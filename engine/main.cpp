@@ -222,6 +222,32 @@ bool  g_have_last_feet = false;
 // Defined below, where the creature globals are.
 void stamp_trample();
 
+// Sparks off the campfires (ADR-008 phase 3). A fire is a steady source
+// rather than an event, so this is the one emitter on a clock: a small
+// burst every `every` seconds from each fire near the camera, rising on
+// its own buoyancy and blown with the wind like everything else.
+//
+// Only fires in reach: a spark is centimetres across and the per-kind
+// budget is a thousand, so spending it on fires over the horizon would
+// starve the one the player is standing at -- the trample map's rule
+// about whose trail matters, in a different coat.
+void spark_frame(float dt) {
+    static float acc = 0.0f;
+    const float every = 0.11f;
+    acc += dt;
+    if (acc < every) return;
+    acc = 0.0f;
+    const float reach2 = 45.0f * 45.0f;
+    for (const engine::LocalLight& l : g_renderer.lights()) {
+        const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
+                    dz = l.pos[2] - g_camera.z;
+        if (dx * dx + dy * dy + dz * dz > reach2) continue;
+        const float at[3] = {l.pos[0], l.pos[1] + 0.22f, l.pos[2]};
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("spark", at, up);
+    }
+}
+
 // Hand the renderer this frame's pose (or nothing), and the torch's hand.
 void publish_character() {
     // What is standing in the ground cover, pressed into the trample map
@@ -1101,6 +1127,13 @@ bool swing_at_creature(const float eye[3], const float dir[3], const engine::pla
     float point[3] = {0, 0, 0};
     const uint32_t id = g_combat.strike(g_creatures.live(), eye, dir, tool.reach_m, tool.damage, died, point);
     if (!id) return false;
+    // Blood where the blow landed, thrown back towards whoever struck:
+    // `strike` gives the point, which is why it is taken before anything
+    // that might kill the creature and lose it.
+    {
+        const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
+        g_renderer.emit_particles("blood", point, back);
+    }
     engine::mobs::Mob* m = g_creatures.find_live(id);
     if (!m) return false;
     const std::string name = g_creature_table.kinds[size_t(m->kind)].name;
@@ -1148,6 +1181,15 @@ void land_swing(float t) {
         const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
                               -fwd[2] + up[2] * 0.8f};
         g_renderer.emit_particles("wood_chip", at, dir);
+        // ... and a standing tree shakes leaves down with it. Not a felled
+        // log: a bole on the ground has no crown left to shake (the crown
+        // came off against the ground, see Felling).
+        if (!b.piece) {
+            const float crown[3] = {at[0] + up[0] * 5.0f, at[1] + up[1] * 5.0f,
+                                    at[2] + up[2] * 5.0f};
+            const float down[3] = {0.0f, -1.0f, 0.0f};
+            g_renderer.emit_particles("leaf", crown, down);
+        }
     }
     switch (r) {
     case engine::TreeFelling::kChopNothing:
@@ -1201,6 +1243,15 @@ void felling_hits_frame(float dt) {
     if (g_surv.dead()) return;
     g_surv.damage(dmg);
     g_hurt = 1.0f;
+    // Blood at the chest. The HUD line is said once for a dozen frames of
+    // one tree bearing down (below), but the BLEEDING is not one event --
+    // it goes on as long as the weight does, which is what it should look
+    // like; the per-kind budget is what stops it piling up.
+    {
+        const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
+        const float up2[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("blood", chest, up2);
+    }
     // A tree bearing down on them hurts for a dozen frames running, and
     // that is ONE thing happening: the health goes every frame, the line
     // is said once.
@@ -1241,6 +1292,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         m.feet_y = g_feet[1];
     }
     felling_hits_frame(dt);
+    spark_frame(dt);
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
@@ -5579,6 +5631,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const float dir[3] = {-fwd[0] + up[0] * 1.2f, -fwd[1] + up[1] * 1.2f,
                                   -fwd[2] + up[2] * 1.2f};
             g_particle_emitted = g_renderer.emit_particles("wood_chip", at, dir);
+            // ...and a spark burst beside it, so the ADDITIVE pass is
+            // covered too. Sparks otherwise come only from spark_frame,
+            // which a capture never runs -- they would be exactly as
+            // unverifiable as the chips were before this mode existed.
+            const float sat[3] = {at[0], at[1] - 0.5f, at[2]};
+            const float sup[3] = {0.0f, 1.0f, 0.0f};
+            g_particle_emitted += g_renderer.emit_particles("spark", sat, sup);
             for (int k = 0; k < 3; ++k) g_particle_at[k] = at[k];
         }
 

@@ -14,13 +14,19 @@ struct Particle {
     float3 pos;  float life;    // seconds left; <= 0 is a dead slot
     float3 vel;  float size;    // metres across
     uint   kind; float life0;   // life at birth, for the fade
-    uint   seed; uint  colour;  // packed 10:10:10 linear rgb
+    uint   seed; uint  colour;  // 10:10:10 linear rgb, and bit 30 the draw mode
 };
 
 uint pt_pack_rgb(float3 c) {
     const uint3 q = uint3(saturate(c) * 1023.0f + 0.5f);
     return q.x | (q.y << 10) | (q.z << 20);
 }
+
+// Bit 30 of the colour word: additive rather than cutout. The draw needs
+// the kind's mode and has no kind buffer to read it from (the pool takes
+// the one root SRV), and thirty bits of colour leave two spare, so it
+// travels with the particle like the colour does.
+#define PT_ADDITIVE_BIT 0x40000000u
 
 float3 pt_unpack_rgb(uint v) {
     return float3(float(v & 1023u), float((v >> 10) & 1023u),

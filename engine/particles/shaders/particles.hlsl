@@ -149,7 +149,7 @@ void cs_spawn(uint3 id : SV_DispatchThreadID) {
     p.seed = seed;
     // The kind colour travels with the particle: the draw has no root
     // slot to look it up (particle_common.hlsli says why).
-    p.colour = pt_pack_rgb(k.colour.rgb);
+    p.colour = pt_pack_rgb(k.colour.rgb) | (k.bounce.w > 0.5f ? PT_ADDITIVE_BIT : 0u);
     u_pool[index] = p;
 }
 

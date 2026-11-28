@@ -33,6 +33,11 @@ cbuffer MeshConstants : register(b0) {
 
 StructuredBuffer<Particle> g_pool : register(t0);
 
+// What an additive speck is worth at its middle. A campfire is 1500 lm and
+// its embers read against it, so this is in nits and bright enough to show
+// against a lit scene without blowing the meter: auto-exposure sees it.
+static const float kSparkNits = 40.0f;
+
 struct VSOut {
     float4 clip  : SV_Position;
     float3 world : TEXCOORD0;
@@ -42,12 +47,14 @@ struct VSOut {
     nointerpolation float  fade   : TEXCOORD4;
 };
 
-VSOut vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+VSOut vs_core(uint vid, uint iid, bool want_additive) {
     const Particle p = g_pool[iid];
     VSOut o;
-    if (p.life <= 0.0f) {
-        // A dead slot: collapse it off screen. One degenerate triangle is
-        // the whole cost of not compacting the pool.
+    const bool additive = (p.colour & PT_ADDITIVE_BIT) != 0u;
+    if (p.life <= 0.0f || additive != want_additive) {
+        // A dead slot, or one belonging to the other pass: collapse it
+        // off screen. One degenerate triangle is the whole cost of not
+        // compacting the pool, and of drawing both modes from one.
         o.clip = float4(0.0f, 0.0f, -1.0f, 0.0f);
         o.world = float3(0, 0, 0);
         o.uv = float2(0, 0);
@@ -84,6 +91,13 @@ VSOut vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     return o;
 }
 
+VSOut vs_particle(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    return vs_core(vid, iid, false);
+}
+VSOut vs_particle_add(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    return vs_core(vid, iid, true);
+}
+
 SceneOut ps_particle(VSOut i) {
     // Round, cut hard: an alpha TEST, never a blend, so the draw stays
     // order-independent and writes depth like any other opaque surface.
@@ -105,4 +119,25 @@ SceneOut ps_particle(VSOut i) {
                      ambient_light(s, i.world) + local_lights(s, i.world, i.clip) +
                          flash_light(s, i.world),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
+}
+
+
+// The additive pass: a spark is a light leaving a speck, not a surface
+// catching one, so it is not shaded at all. It goes into the AMBIENT
+// target with alpha 0, exactly as the mushrooms' glow and the local
+// lights do -- GTAO has no business darkening something that emits.
+//
+// The fade is smooth here rather than dithered: the pass is blended, so
+// there is no depth order to protect and no reason to throw pixels away.
+SceneOut ps_particle_add(VSOut i) {
+    const float rr = dot(i.uv, i.uv);
+    if (rr > 1.0f) discard;
+    // Soft-edged: a spark is a glow, and a hard rim on one reads as a disc.
+    const float core = saturate(1.0f - rr);
+    const float3 glow = i.colour * (kSparkNits * core * core * i.fade);
+    SceneOut o;
+    o.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    o.ambient = float4(min(glow, kSceneMaxNits), 0.0f);
+    o.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    return o;
 }

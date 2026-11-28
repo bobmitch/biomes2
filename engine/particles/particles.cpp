@@ -205,6 +205,40 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
             error = "particles: CreateGraphicsPipelineState failed";
             return false;
         }
+
+        // The additive pass, for emissive kinds. It runs AFTER the cutout
+        // one and tests against the depth that wrote, with no depth write
+        // of its own: a glow should not occlude what is behind it.
+        // Additive is commutative, so this pass needs no sorting either --
+        // which is the other half of why the layer sorts nothing at all
+        // (decision 13).
+        ComPtr<ID3DBlob> ps_add, vs_add;
+        if (!compile_shader("engine/particles/shaders/particles_draw.hlsl", "vs_particle_add",
+                            "vs_5_1", vs_add, error) ||
+            !compile_shader("engine/particles/shaders/particles_draw.hlsl", "ps_particle_add",
+                            "ps_5_1", ps_add, error))
+            return false;
+        pd.VS = {vs_add->GetBufferPointer(), vs_add->GetBufferSize()};
+        pd.PS = {ps_add->GetBufferPointer(), ps_add->GetBufferSize()};
+        pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        for (UINT i = 0; i < 3; ++i) {
+            D3D12_RENDER_TARGET_BLEND_DESC& rt = pd.BlendState.RenderTarget[i];
+            rt.BlendEnable = TRUE;
+            rt.SrcBlend = D3D12_BLEND_ONE;
+            rt.DestBlend = D3D12_BLEND_ONE;
+            rt.BlendOp = D3D12_BLEND_OP_ADD;
+            // Alpha adds zero: the direct target's contact-shadow mask and
+            // the ambient target's AO factor belong to whatever surface is
+            // behind, and a glow in the air has no business changing them.
+            rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+            rt.DestBlendAlpha = D3D12_BLEND_ONE;
+            rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        }
+        if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&draw_add_pso_)))) {
+            error = "particles: additive CreateGraphicsPipelineState failed";
+            return false;
+        }
     }
 
     ready_ = true;
@@ -315,12 +349,20 @@ void Particles::record_draw(ID3D12GraphicsCommandList* cmd) {
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     cmd->ResourceBarrier(1, &b);
 
-    cmd->SetPipelineState(draw_pso_.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     // Root parameter 1 is the terrain root's SRV at t0, where the rocks put
     // their instance range and the mushrooms theirs.
     cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
+    // Both passes walk the WHOLE pool and each drops what is not its own
+    // (the draw mode rides in the particle, see particle_common.hlsli).
+    // Two passes over a few thousand instances of six vertices is nothing
+    // against keeping two lists sorted by a mode that never changes.
+    cmd->SetPipelineState(draw_pso_.Get());
     cmd->DrawInstanced(6, pool_size_, 0, 0);
+    if (draw_add_pso_) {
+        cmd->SetPipelineState(draw_add_pso_.Get());
+        cmd->DrawInstanced(6, pool_size_, 0, 0);
+    }
 
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     cmd->ResourceBarrier(1, &b);
