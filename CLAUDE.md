@@ -22,6 +22,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), and layer 10's forage plants (`forage.h`): streaming in 64 m zones, picks and regrowth, drawing, picking with E. |
 | `engine/player/` | The player's survival: items (`items.h`), the 8 x 4 inventory, health / stamina / food / the game clock (`survival.h`), item icons painted from data (`icons.h`), the player as heard and seen (`stealth.h`). No GPU. |
 | `engine/nav/` | The navmesh (ADR-007): `nav_tile.h` builds one Recast/Detour tile from the field's solid spans, the water and the obstacles; `nav_world.h` streams tiles round the player on workers and answers queries. Recast/Detour is the `third_party/recastnavigation` submodule (v1.6.0, zlib). |
+| `engine/particles/` | Particles, ambient fields and smoke (ADR-008, phase 1 only): `environment.h`, the substrate -- the wind at a point, whether it is under cover, whether a point is solid, the way out -- compiled as C++ AND HLSL. Sampling is per language (three of the four read the near field's textures); the MEANING is shared. `--env-probe` checks the two compilations agree. Nothing else is built. |
 | `engine/mobs/` | Creatures (ADR-007, being built): `perception.h`, the arithmetic of hearing (dB) and sight (cone, range, light); `creature_table.h` (`game/data/creatures.json`); `creatures.h`, the zones that spawn, freeze, save and thaw them; `locomotion.h`, how they move; `minds.h`, what they notice (perception on a think tick) and the Lua host for their behaviours (`game/scripts/creatures/*.lua`); `combat.h`, blows both ways. No GPU. |
 | `game/data/` | `items.json`: every item, the player's numbers, the clock, the start inventory, and the `logs` block (what a felled tree is worth and what it takes to break up). Gameplay data, outside the hash. |
 | `tools/validate/` | Headless N-seed harness. CI entry point. |
@@ -123,6 +124,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot`, `--flight <s>`, `--walk <s>`, `--overhang`, `--dig`, `--dig-save`,
 `--dig-verify`, `--dig-stress`, `--check-dialect`, `--probe-field`,
 `--band-report`, `--sea-report`, `--swim`, `--dig-water`, `--blend-report`, `--tab-test`,
+`--env-probe` (the particle substrate as C++ against HLSL, on its own bare device: no window, no world; see `engine/particles/`),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk),
