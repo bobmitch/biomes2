@@ -4383,6 +4383,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             pw.ptr += UINT64(NearField::kSrvOcc) *
                       device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             particles_.record(cmd_.Get(), pf, pw);
+            if (particle_readback_) particles_.record_readback(cmd_.Get());
         }
         tr(shadow_map_.Get(), ps | nps, ps);
         tr(light_atlas_.Get(), ps | nps, ps);
@@ -6183,6 +6184,24 @@ bool Renderer::aim_terrain(const float from[3], const float dir[3], float reach,
     }
     dist = t1;
     for (int k = 0; k < 3; ++k) hit[k] = from[k] + dir[k] * t1;
+    return true;
+}
+
+bool Renderer::particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed) {
+    live = 0; lo_y = 1e30f; hi_y = -1e30f; mean_speed = 0.0f;
+    if (!particles_on_ || !particles_.ready()) return false;
+    const Particles::Readback* p = particles_.map_readback();
+    if (!p) return false;
+    double sp = 0.0;
+    for (UINT i = 0; i < particles_.pool_size(); ++i) {
+        if (p[i].life <= 0.0f) continue;
+        ++live;
+        if (p[i].pos[1] < lo_y) lo_y = p[i].pos[1];
+        if (p[i].pos[1] > hi_y) hi_y = p[i].pos[1];
+        sp += std::sqrt(double(p[i].vel[0]) * p[i].vel[0] + double(p[i].vel[1]) * p[i].vel[1] +
+                        double(p[i].vel[2]) * p[i].vel[2]);
+    }
+    if (live) mean_speed = float(sp / live);
     return true;
 }
 

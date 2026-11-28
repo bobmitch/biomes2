@@ -313,6 +313,12 @@ public:
     // kind is unknown or the frame's queue is already full.
     int                    emit_particles(const char* id, const float pos[3], const float dir[3]);
     void                   set_particles(bool on) { particles_on_ = on; }
+    // Copy the pool out every frame, for the headless guard: nothing else
+    // can see whether a particle was drawn, and 240 KB a frame is only
+    // worth paying when something is asking.
+    void                   set_particle_readback(bool on) { particle_readback_ = on; }
+    // What the live particles were doing at the last frame's readback.
+    bool                   particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed);
     const Particles&       particles() const { return particles_; }
     void set_mushrooms(bool on) { mushrooms_on_ = on; }
     // Picks the mushroom nearest along the camera's ray within `reach` of
@@ -1018,6 +1024,7 @@ private:
     GlowMushrooms    mushrooms_;
     Particles        particles_;
     bool             particles_on_ = true;
+    bool             particle_readback_ = false;
     bool             mushrooms_on_ = true;
     Forage           forage_;
     bool             forage_on_ = true;
