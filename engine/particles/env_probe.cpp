@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "engine/particles/environment.h"
+#include "engine/particles/test_device.h"
 #include "engine/render/shader_compile.h"
 
 namespace engine {
@@ -143,97 +144,6 @@ bool near_enough(float a, float b, float tol) {
     return d <= tol * m;
 }
 
-// --- a bare compute device --------------------------------------------------
-struct Gpu {
-    ComPtr<ID3D12Device> device;
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12CommandAllocator> alloc;
-    ComPtr<ID3D12GraphicsCommandList> cmd;
-    ComPtr<ID3D12Fence> fence;
-    HANDLE event = nullptr;
-    UINT64 fence_value = 0;
-
-    bool init(std::string& error) {
-        ComPtr<IDXGIFactory4> factory;
-        if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) {
-            error = "CreateDXGIFactory2 failed";
-            return false;
-        }
-        ComPtr<IDXGIAdapter1> adapter;
-        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
-            DXGI_ADAPTER_DESC1 d = {};
-            adapter->GetDesc1(&d);
-            if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-            if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
-                                            IID_PPV_ARGS(&device)))) break;
-            device.Reset();
-        }
-        if (!device) { error = "no D3D12 device"; return false; }
-        D3D12_COMMAND_QUEUE_DESC qd = {};
-        qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)))) {
-            error = "CreateCommandQueue failed"; return false;
-        }
-        if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                  IID_PPV_ARGS(&alloc))) ||
-            FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                             alloc.Get(), nullptr, IID_PPV_ARGS(&cmd)))) {
-            error = "command list creation failed"; return false;
-        }
-        cmd->Close();
-        if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
-            error = "CreateFence failed"; return false;
-        }
-        event = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-        return event != nullptr;
-    }
-
-    void wait() {
-        ++fence_value;
-        queue->Signal(fence.Get(), fence_value);
-        if (fence->GetCompletedValue() < fence_value) {
-            fence->SetEventOnCompletion(fence_value, event);
-            WaitForSingleObject(event, INFINITE);
-        }
-    }
-
-    // A buffer. `uav` adds ALLOW_UNORDERED_ACCESS, which a buffer bound
-    // through a ROOT UAV must have: root descriptors are not bounds checked
-    // and this machine has no debug layer, so the whole of M1's world upload
-    // missing that one flag showed up as DEVICE_HUNG (CLAUDE.md).
-    bool buffer(ComPtr<ID3D12Resource>& out, size_t bytes, D3D12_HEAP_TYPE heap,
-                bool uav, D3D12_RESOURCE_STATES state) {
-        D3D12_HEAP_PROPERTIES hp = {};
-        hp.Type = heap;
-        D3D12_RESOURCE_DESC rd = {};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = bytes < 256 ? 256 : bytes;
-        rd.Height = 1;
-        rd.DepthOrArraySize = 1;
-        rd.MipLevels = 1;
-        rd.Format = DXGI_FORMAT_UNKNOWN;
-        rd.SampleDesc.Count = 1;
-        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        rd.Flags = uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
-                       : D3D12_RESOURCE_FLAG_NONE;
-        return SUCCEEDED(device->CreateCommittedResource(
-            &hp, D3D12_HEAP_FLAG_NONE, &rd, state, nullptr, IID_PPV_ARGS(&out)));
-    }
-};
-
-template <class T>
-bool upload(Gpu& g, ComPtr<ID3D12Resource>& out, const std::vector<T>& data) {
-    if (!g.buffer(out, data.size() * sizeof(T), D3D12_HEAP_TYPE_UPLOAD, false,
-                  D3D12_RESOURCE_STATE_GENERIC_READ))
-        return false;
-    void* p = nullptr;
-    D3D12_RANGE none = {0, 0};
-    if (FAILED(out->Map(0, &none, &p))) return false;
-    std::memcpy(p, data.data(), data.size() * sizeof(T));
-    out->Unmap(0, nullptr);
-    return true;
-}
-
 }  // namespace
 
 int run_env_probe(const char* path) {
@@ -284,7 +194,7 @@ int run_env_probe(const char* path) {
         cpu_esc[i].found = found ? 1.0f : 0.0f;
     }
 
-    Gpu g;
+    testgpu::Device g;
     std::string error;
     if (!g.init(error)) {
         REPORT("FAILED: %s\n", error.c_str());
@@ -360,7 +270,7 @@ int run_env_probe(const char* path) {
     ComPtr<ID3D12Resource> cases_buf, esc_buf, env_uav, esc_uav, env_rb, esc_rb;
     const size_t env_bytes = cases.size() * sizeof(PtEnvOut);
     const size_t esc_bytes = escs.size() * sizeof(PtEscOut);
-    if (!upload(g, cases_buf, case_data) || !upload(g, esc_buf, esc_data) ||
+    if (!g.upload(cases_buf, case_data) || !g.upload(esc_buf, esc_data) ||
         !g.buffer(env_uav, env_bytes, D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
         !g.buffer(esc_uav, esc_bytes, D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
         !g.buffer(env_rb, env_bytes, D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST) ||

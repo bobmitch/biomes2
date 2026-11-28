@@ -1,0 +1,289 @@
+#include "engine/particles/particles.h"
+
+#include "engine/render/shader_compile.h"
+
+#include <cmath>
+#include <cstring>
+
+namespace engine {
+
+namespace {
+
+// Must match KindGpu in particles.hlsl.
+struct KindGpu {
+    float forces[4];     // gravity 0/1, drag per s, buoyancy, wind 0/1
+    float bounce[4];     // restitution, friction, collide mode, draw mode
+    float size_life[4];  // size lo, hi, life lo, hi
+    float emit[4];       // shape, half angle (rad), speed lo, hi
+    float colour[4];
+};
+static_assert(sizeof(KindGpu) == 80, "KindGpu must match the shader");
+
+float collide_code(particles::Collide c) {
+    switch (c) {
+        case particles::Collide::None: return 0.0f;
+        case particles::Collide::Bounce: return 1.0f;
+        case particles::Collide::Stick: return 2.0f;
+        default: return 3.0f;
+    }
+}
+float shape_code(particles::EmitShape s) {
+    switch (s) {
+        case particles::EmitShape::Point: return 0.0f;
+        case particles::EmitShape::Cone: return 1.0f;
+        case particles::EmitShape::Sphere: return 2.0f;
+        default: return 3.0f;
+    }
+}
+
+bool make_buffer(ID3D12Device* d, Microsoft::WRL::ComPtr<ID3D12Resource>& out,
+                 size_t bytes, D3D12_HEAP_TYPE heap, bool uav,
+                 D3D12_RESOURCE_STATES state) {
+    D3D12_HEAP_PROPERTIES hp = {};
+    hp.Type = heap;
+    D3D12_RESOURCE_DESC rd = {};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = bytes < 256 ? 256 : bytes;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    // A buffer bound through a ROOT UAV must carry this flag: root
+    // descriptors are not bounds checked and there is no debug layer here,
+    // so a missing flag shows up as DEVICE_HUNG (CLAUDE.md).
+    rd.Flags = uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                   : D3D12_RESOURCE_FLAG_NONE;
+    return SUCCEEDED(d->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                                                state, nullptr, IID_PPV_ARGS(&out)));
+}
+
+}  // namespace
+
+bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table,
+                     std::string& error) {
+    device_ = device;
+    table_ = table;
+    begin_.clear();
+    cursor_.clear();
+
+    // The pool is the sum of the kinds' budgets; the table's global cap is
+    // the ceiling on that sum, which is what makes it mean anything.
+    long long sum = 0;
+    for (const particles::ParticleKind& k : table_.kinds) {
+        begin_.push_back(int(sum));
+        cursor_.push_back(0u);
+        sum += k.budget;
+    }
+    if (sum > table_.total_budget) {
+        error = "particles: the per-kind budgets sum to " + std::to_string(sum) +
+                ", over the global budget.total of " + std::to_string(table_.total_budget);
+        return false;
+    }
+    if (sum <= 0) { error = "particles: an empty pool"; return false; }
+    pool_size_ = UINT(sum);
+
+    std::vector<KindGpu> gpu(table_.kinds.size());
+    for (size_t i = 0; i < table_.kinds.size(); ++i) {
+        const particles::ParticleKind& k = table_.kinds[i];
+        KindGpu& g = gpu[i];
+        g.forces[0] = k.gravity ? 1.0f : 0.0f;
+        g.forces[1] = k.drag_on ? k.drag : 0.0f;
+        g.forces[2] = k.buoyant ? k.buoyancy : 0.0f;
+        g.forces[3] = k.wind ? 1.0f : 0.0f;
+        g.bounce[0] = k.restitution;
+        g.bounce[1] = k.friction;
+        g.bounce[2] = collide_code(k.collide);
+        g.bounce[3] = k.draw == particles::Draw::Cutout ? 0.0f : 1.0f;
+        g.size_life[0] = k.size_m.lo; g.size_life[1] = k.size_m.hi;
+        g.size_life[2] = k.life_s.lo; g.size_life[3] = k.life_s.hi;
+        g.emit[0] = shape_code(k.emit.shape);
+        g.emit[1] = k.emit.half_angle_deg * 3.14159265f / 180.0f;
+        g.emit[2] = k.emit.speed.lo; g.emit[3] = k.emit.speed.hi;
+        g.colour[0] = k.colour[0]; g.colour[1] = k.colour[1];
+        g.colour[2] = k.colour[2]; g.colour[3] = 0.0f;
+    }
+
+    ComPtr<ID3DBlob> cs_spawn, cs_int;
+    if (!compile_shader("engine/particles/shaders/particles.hlsl", "cs_spawn",
+                        "cs_5_1", cs_spawn, error) ||
+        !compile_shader("engine/particles/shaders/particles.hlsl", "cs_integrate",
+                        "cs_5_1", cs_int, error))
+        return false;
+
+    // b0 as 24 root constants (the Sim cbuffer), t0/t1 and u0 as root
+    // descriptors, t2/t3 as a table the caller points at the near field's
+    // volumes. 24 + 2 + 2 + 2 + 2 = 32 of the 64 DWORDs.
+    D3D12_DESCRIPTOR_RANGE world_range = {};
+    world_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    world_range.NumDescriptors = 2;
+    world_range.BaseShaderRegister = 2;
+    D3D12_ROOT_PARAMETER rp[5] = {};
+    rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rp[0].Constants.Num32BitValues = 24;
+    rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    rp[2].Descriptor.ShaderRegister = 1;
+    rp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    rp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rp[4].DescriptorTable.NumDescriptorRanges = 1;
+    rp[4].DescriptorTable.pDescriptorRanges = &world_range;
+    D3D12_ROOT_SIGNATURE_DESC rsd = {};
+    rsd.NumParameters = 5;
+    rsd.pParameters = rp;
+    ComPtr<ID3DBlob> rsb, rse;
+    if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsb, &rse))) {
+        error = "particles: D3D12SerializeRootSignature failed";
+        return false;
+    }
+    if (FAILED(device_->CreateRootSignature(0, rsb->GetBufferPointer(), rsb->GetBufferSize(),
+                                            IID_PPV_ARGS(&root_)))) {
+        error = "particles: CreateRootSignature failed";
+        return false;
+    }
+    auto pso = [&](ID3DBlob* cs, ComPtr<ID3D12PipelineState>& p) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+        pd.pRootSignature = root_.Get();
+        pd.CS.pShaderBytecode = cs->GetBufferPointer();
+        pd.CS.BytecodeLength = cs->GetBufferSize();
+        return SUCCEEDED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&p)));
+    };
+    if (!pso(cs_spawn.Get(), spawn_pso_) || !pso(cs_int.Get(), integrate_pso_)) {
+        error = "particles: CreateComputePipelineState failed";
+        return false;
+    }
+
+    if (!make_buffer(device_.Get(), kinds_, gpu.size() * sizeof(KindGpu),
+                     D3D12_HEAP_TYPE_UPLOAD, false, D3D12_RESOURCE_STATE_GENERIC_READ) ||
+        !make_buffer(device_.Get(), reqs_buf_, kMaxRequests * sizeof(Req),
+                     D3D12_HEAP_TYPE_UPLOAD, false, D3D12_RESOURCE_STATE_GENERIC_READ) ||
+        !make_buffer(device_.Get(), pool_, size_t(pool_size_) * sizeof(Readback),
+                     D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
+        !make_buffer(device_.Get(), readback_, size_t(pool_size_) * sizeof(Readback),
+                     D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST)) {
+        error = "particles: buffer creation failed";
+        return false;
+    }
+    void* p = nullptr;
+    D3D12_RANGE none = {0, 0};
+    if (FAILED(kinds_->Map(0, &none, &p))) { error = "particles: kind upload Map failed"; return false; }
+    std::memcpy(p, gpu.data(), gpu.size() * sizeof(KindGpu));
+    kinds_->Unmap(0, nullptr);
+
+    ready_ = true;
+    return true;
+}
+
+int Particles::emit(int kind, const float pos[3], const float dir[3]) {
+    if (!ready_ || kind < 0 || size_t(kind) >= table_.kinds.size()) return 0;
+    // The queue's own cap, the trample map's rule: `add` stops when full,
+    // so whoever emitted first this frame wins rather than the last.
+    if (reqs_.size() >= kMaxRequests) return 0;
+    const particles::ParticleKind& k = table_.kinds[size_t(kind)];
+
+    seed_ = seed_ * 1664525u + 1013904223u;
+    const float u = float(seed_ >> 8) / 16777216.0f;
+    int count = int(k.emit.count.lo + u * (k.emit.count.hi - k.emit.count.lo) + 0.5f);
+    if (count < 1) count = 1;
+    if (count > int(kMaxPerBurst)) count = int(kMaxPerBurst);
+    if (count > k.budget) count = k.budget;
+
+    float d[3] = {dir[0], dir[1], dir[2]};
+    const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (len > 1e-6f) { d[0] /= len; d[1] /= len; d[2] /= len; }
+    else { d[0] = 0.0f; d[1] = 1.0f; d[2] = 0.0f; }
+
+    Req r = {};
+    r.pos_seed[0] = pos[0]; r.pos_seed[1] = pos[1]; r.pos_seed[2] = pos[2];
+    std::memcpy(&r.pos_seed[3], &seed_, 4);
+    r.dir_count[0] = d[0]; r.dir_count[1] = d[1]; r.dir_count[2] = d[2];
+    r.dir_count[3] = float(count);
+    r.kind = unsigned(kind);
+    r.begin = unsigned(begin_[size_t(kind)]);
+    r.ring = unsigned(k.budget);
+    r.base = cursor_[size_t(kind)];
+    cursor_[size_t(kind)] += unsigned(count);
+    reqs_.push_back(r);
+    return count;
+}
+
+void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
+                       D3D12_GPU_DESCRIPTOR_HANDLE world) {
+    if (!ready_) return;
+
+    const UINT nreq = UINT(reqs_.size());
+    if (nreq) {
+        void* p = nullptr;
+        D3D12_RANGE none = {0, 0};
+        if (SUCCEEDED(reqs_buf_->Map(0, &none, &p))) {
+            std::memcpy(p, reqs_.data(), reqs_.size() * sizeof(Req));
+            reqs_buf_->Unmap(0, nullptr);
+        }
+    }
+
+    struct Sim {
+        float dt_time[4];
+        float wind_dir_drift[4];
+        float wind[4];
+        int nf_origin[4];
+        int nf_dims[4];
+        unsigned counts[4];
+    } sim = {};
+    sim.dt_time[0] = f.dt;
+    sim.dt_time[1] = f.time;
+    sim.wind_dir_drift[0] = f.wind_dir[0]; sim.wind_dir_drift[1] = f.wind_dir[1];
+    sim.wind_dir_drift[2] = f.drift[0];    sim.wind_dir_drift[3] = f.drift[1];
+    sim.wind[0] = f.wind_speed; sim.wind[1] = f.gust;
+    sim.wind[2] = f.cover_from; sim.wind[3] = f.cover_to;
+    for (int i = 0; i < 3; ++i) { sim.nf_origin[i] = f.nf_origin[i]; sim.nf_dims[i] = f.nf_dims[i]; }
+    sim.nf_origin[3] = f.bound;
+    sim.counts[0] = nreq;
+    sim.counts[1] = kMaxPerBurst;
+    sim.counts[2] = pool_size_;
+
+    cmd->SetComputeRootSignature(root_.Get());
+    cmd->SetComputeRoot32BitConstants(0, 24, &sim, 0);
+    cmd->SetComputeRootShaderResourceView(1, kinds_->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(2, reqs_buf_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(3, pool_->GetGPUVirtualAddress());
+    if (world.ptr) cmd->SetComputeRootDescriptorTable(4, world);
+
+    D3D12_RESOURCE_BARRIER uav = {};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uav.UAV.pResource = pool_.Get();
+
+    if (nreq) {
+        cmd->SetPipelineState(spawn_pso_.Get());
+        cmd->Dispatch((nreq * kMaxPerBurst + 63) / 64, 1, 1);
+        // The integrate reads what the spawn wrote.
+        cmd->ResourceBarrier(1, &uav);
+    }
+    cmd->SetPipelineState(integrate_pso_.Get());
+    cmd->Dispatch((pool_size_ + 63) / 64, 1, 1);
+    cmd->ResourceBarrier(1, &uav);
+    reqs_.clear();
+}
+
+void Particles::record_readback(ID3D12GraphicsCommandList* cmd) {
+    if (!ready_) return;
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = pool_.Get();
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    cmd->ResourceBarrier(1, &b);
+    cmd->CopyResource(readback_.Get(), pool_.Get());
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    cmd->ResourceBarrier(1, &b);
+}
+
+const Particles::Readback* Particles::map_readback() {
+    if (!ready_) return nullptr;
+    void* p = nullptr;
+    D3D12_RANGE whole = {0, size_t(pool_size_) * sizeof(Readback)};
+    if (FAILED(readback_->Map(0, &whole, &p))) return nullptr;
+    return static_cast<const Readback*>(p);
+}
+
+}  // namespace engine
