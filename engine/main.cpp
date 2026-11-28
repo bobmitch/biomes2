@@ -44,6 +44,7 @@
 #include "engine/render/sky.h"
 #include "engine/camera.h"
 #include "engine/particles/env_probe.h"
+#include "engine/particles/particle_test.h"
 #include "engine/physics/physics_world.h"
 #include "engine/trees/felling.h"
 #include "engine/ui/ui.h"
@@ -4897,6 +4898,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // no world, no renderer -- so it runs before any of them exist.
     if (std::string(cmdline ? cmdline : "").find("--env-probe") != std::string::npos) {
         return engine::run_env_probe("build/env_probe.txt");
+    }
+
+    // --particle-test (ADR-008 phase 2) is the particle table's own rules,
+    // on a table it writes itself so the shipping data cannot move it. No
+    // device, no world: it is JSON and validation.
+    if (std::string(cmdline ? cmdline : "").find("--particle-test") != std::string::npos) {
+        return engine::run_particle_test("build/particle_test.txt");
     }
 
     {

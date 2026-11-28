@@ -1,0 +1,110 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// The particle table: game/data/particles.json (ADR-008 decision 3).
+//
+// A KIND IS A ROW OF DATA, not a C++ type. This is the decision the whole
+// design turns on: the engine knows a closed vocabulary of modules -- emit
+// shapes, forces, collision responses, draw modes -- and a row composes
+// them, so a new effect is a row and zero C++. A genuinely new MODULE is
+// C++, and that is meant to be rare; if it stops being rare the vocabulary
+// is wrong and wants revisiting, not extending.
+//
+// Everything here is presentation and gameplay-adjacent, never upstream of
+// the golden hash. The shape follows creature_table.h, down to the
+// two-pass load, because the reasons are the same: a table the designer
+// edits, validated once at load with an error that names the row.
+//
+// Phase 2 builds the BALLISTIC layer only. The loader REFUSES an ambient
+// or medium row rather than accepting one that would quietly never draw --
+// an unimplemented layer should fail loudly at load, not silently at
+// runtime, and relaxing the check is one line when phase 4 arrives.
+// ---------------------------------------------------------------------------
+#include <string>
+#include <vector>
+
+namespace engine {
+namespace particles {
+
+// Which of ADR-008's three categories a kind belongs to. Only Ballistic is
+// built; the others are named so the table can say what it means and the
+// loader can say what is not ready.
+enum class Layer { Ballistic, Ambient, Medium };
+
+// Cutout is alpha-tested and lit through lighting.hlsli like everything
+// else; Additive is emissive and unlit. Between them they are
+// order-independent, which is what lets the whole layer sort nothing
+// (ADR-008 decision 13: soft alpha is knowingly foreclosed).
+enum class Draw { Cutout, Additive };
+
+enum class EmitShape { Point, Cone, Sphere, Disc };
+enum class Collide { None, Bounce, Stick, Die };
+
+// Decision 7. Parsed and validated here; nothing acts on it yet.
+enum class LightMode { None, Group, Each };
+
+struct Range {
+    float lo = 0.0f, hi = 0.0f;
+    float mid() const { return 0.5f * (lo + hi); }
+};
+
+struct Emit {
+    EmitShape shape = EmitShape::Cone;
+    float half_angle_deg = 30.0f;
+    Range speed{1.0f, 3.0f};
+    Range count{4.0f, 8.0f};
+};
+
+// `on_hit` names another kind, so a chip striking stone throws a puff and
+// combinations nobody anticipated are data rather than code. Resolved in
+// the load's second pass, because a row may name one declared after it.
+struct OnHit {
+    std::string kind_id;
+    int kind = -1;       // index into ParticleTable::kinds, -1 none
+    float chance = 0.0f;
+};
+
+struct Light {
+    LightMode mode = LightMode::None;
+    float lumens = 0.0f;      // per particle; a group sums its live ones
+    float range_m = 0.0f;
+    int max_lights = 1;       // the row's own cap, decision 7
+    float lumens_max = 0.0f;  // ...and its lumens ceiling
+};
+
+struct ParticleKind {
+    std::string id;
+    Layer layer = Layer::Ballistic;
+    Draw draw = Draw::Cutout;
+    Range size_m{0.02f, 0.05f};
+    float colour[3] = {1.0f, 1.0f, 1.0f};   // LINEAR; the file is sRGB 0-255
+    Range life_s{1.0f, 2.0f};
+    Emit emit;
+    bool gravity = false, drag_on = false, wind = false, buoyant = false;
+    float drag = 1.0f;        // per second, on speed
+    float buoyancy = 0.0f;    // m/s^2 upward, for things lighter than air
+    Collide collide = Collide::None;
+    float restitution = 0.2f;
+    float friction = 0.5f;
+    OnHit on_hit;
+    Light light;
+    int budget = 1000;        // live particles this kind may hold
+};
+
+struct ParticleTable {
+    std::vector<ParticleKind> kinds;
+    int total_budget = 40000;   // the global cap: what the pool is sized to
+
+    int find(const std::string& id) const;
+    // Replaces the table, or leaves it untouched and fills `error`. The
+    // error names the row, because a table is edited by hand.
+    bool load(const char* path, std::string& error);
+};
+
+const char* layer_name(Layer l);
+const char* draw_name(Draw d);
+const char* shape_name(EmitShape s);
+const char* collide_name(Collide c);
+const char* light_name(LightMode m);
+
+}  // namespace particles
+}  // namespace engine

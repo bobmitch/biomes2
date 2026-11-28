@@ -1,0 +1,72 @@
+{
+  "_comment": [
+    "Particles (ADR-008 decision 3): a KIND IS A ROW HERE, not a C++ type.",
+    "The engine knows a closed vocabulary of modules -- emit shapes, forces,",
+    "collision responses, draw modes -- and a row composes them, so a new",
+    "effect is a row and zero C++. A genuinely new MODULE is C++, and that is",
+    "meant to be rare; if it stops being rare the vocabulary is wrong.",
+    "",
+    "Gameplay-adjacent presentation, outside the golden hash. Colours are",
+    "sRGB 0-255 as typed, linearised at load like every other authored",
+    "colour in the engine.",
+    "",
+    "layer:   ballistic | ambient | medium. Only ballistic is built (phase 2);",
+    "         ambient is phase 4 and medium phases 6-7, and the loader says so",
+    "         rather than accepting a row that would quietly never draw.",
+    "draw:    cutout (alpha-tested, lit) | additive (emissive, unlit).",
+    "forces:  gravity, drag, wind, buoyancy -- any combination.",
+    "collide: none | bounce | stick | die.",
+    "on_hit:  names another kind, so particles compose into combinations",
+    "         nobody specified. The named kind must exist.",
+    "light:   none | group | each (decision 7). PARSED AND VALIDATED, acted",
+    "         on by nothing yet: phase 4 is what lights a kind.",
+    "budget:  live particles this kind may hold. The global cap sizes the",
+    "         pool; a kind over its own cap drops the OLDEST, never the",
+    "         newest, so a burst always shows something."
+  ],
+
+  "budget": { "total": 40000 },
+
+  "kinds": [
+    {
+      "id": "wood_chip",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.015, 0.045],
+      "colour": [168, 130, 84],
+      "life_s": [2.5, 5.0],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 38,
+        "speed": [1.8, 4.5],
+        "count": [6, 11]
+      },
+      "forces": ["gravity", "drag", "wind"],
+      "drag": 1.1,
+      "collide": "bounce",
+      "restitution": 0.22,
+      "friction": 0.65,
+      "on_hit": { "kind": "dust_puff", "chance": 0.25 },
+      "budget": 2000
+    },
+    {
+      "id": "dust_puff",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.05, 0.14],
+      "colour": [150, 138, 118],
+      "life_s": [0.6, 1.4],
+      "emit": {
+        "shape": "sphere",
+        "half_angle_deg": 90,
+        "speed": [0.15, 0.6],
+        "count": [2, 4]
+      },
+      "forces": ["drag", "wind", "buoyancy"],
+      "drag": 3.2,
+      "buoyancy": 0.35,
+      "collide": "none",
+      "budget": 3000
+    }
+  ]
+}
