@@ -402,7 +402,7 @@ int run_particle_test(const char* path) {
                     !make_world(g, occ, top, up_occ, up_top, heap.Get())) {
                     ++failures;
                     REPORT("  FAIL could not build the test world\n");
-                } else if (!sim.init(g.device.Get(), st, pe)) {
+                } else if (!sim.init(g.device.Get(), st, nullptr, pe)) {
                     ++failures;
                     REPORT("  FAIL Particles::init: %s\n", pe.c_str());
                 } else {

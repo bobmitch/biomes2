@@ -53,8 +53,14 @@ public:
         int bound = 0;
     };
 
+    // `mesh_root` is the TERRAIN's root signature, which the draw runs
+    // on as the rocks, mushrooms and forage do -- the frame's constants,
+    // the shadow table, the local lights and the near field's probes are
+    // already bound there, and the pool goes in its root SRV at t0.
+    // Passing null builds the simulation only, which is what the
+    // headless test wants.
     bool init(ID3D12Device* device, const particles::ParticleTable& table,
-              std::string& error);
+              ID3D12RootSignature* mesh_root, std::string& error);
     bool ready() const { return ready_; }
     UINT pool_size() const { return pool_size_; }
     const particles::ParticleTable& table() const { return table_; }
@@ -79,6 +85,10 @@ public:
         unsigned kind; float life0;
         unsigned seed; unsigned pad;
     };
+    // Draws every live particle as a camera-facing cutout quad. The
+    // caller has the terrain's root signature and its constants bound.
+    void record_draw(ID3D12GraphicsCommandList* cmd);
+
     void record_readback(ID3D12GraphicsCommandList* cmd);
     const Readback* map_readback();
     int slice_begin(int kind) const { return begin_[size_t(kind)]; }
@@ -102,6 +112,7 @@ private:
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12RootSignature> root_;
     ComPtr<ID3D12PipelineState> spawn_pso_, integrate_pso_;
+    ComPtr<ID3D12PipelineState> draw_pso_;
     ComPtr<ID3D12Resource> kinds_, reqs_buf_, pool_, readback_;
 };
 

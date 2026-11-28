@@ -18,13 +18,7 @@
 // everything it is then turned into comes from the shared header.
 // ---------------------------------------------------------------------------
 #include "engine/particles/environment.h"
-
-struct Particle {
-    float3 pos;  float life;    // seconds left; <= 0 is a dead slot
-    float3 vel;  float size;    // metres across
-    uint   kind; float life0;   // life at birth, for the fade
-    uint   seed; uint  pad;
-};
+#include "engine/particles/shaders/particle_common.hlsli"
 
 // One per kind, from ParticleTable. Packed as float4s so the two sides
 // cannot disagree about layout.
@@ -153,7 +147,9 @@ void cs_spawn(uint3 id : SV_DispatchThreadID) {
     p.life0 = p.life;
     p.kind = r.kind;
     p.seed = seed;
-    p.pad = 0u;
+    // The kind colour travels with the particle: the draw has no root
+    // slot to look it up (particle_common.hlsli says why).
+    p.colour = pt_pack_rgb(k.colour.rgb);
     u_pool[index] = p;
 }
 

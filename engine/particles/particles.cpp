@@ -2,6 +2,7 @@
 
 #include "engine/render/shader_compile.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -61,7 +62,7 @@ bool make_buffer(ID3D12Device* d, Microsoft::WRL::ComPtr<ID3D12Resource>& out,
 }  // namespace
 
 bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table,
-                     std::string& error) {
+                     ID3D12RootSignature* mesh_root, std::string& error) {
     device_ = device;
     table_ = table;
     begin_.clear();
@@ -170,6 +171,42 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     std::memcpy(p, gpu.data(), gpu.size() * sizeof(KindGpu));
     kinds_->Unmap(0, nullptr);
 
+    // The draw, on the terrain's root signature. No input layout and no
+    // vertex buffer: six vertex ids make the quad and SV_InstanceID walks
+    // the pool, so a dead slot costs one degenerate triangle.
+    if (mesh_root) {
+        ComPtr<ID3DBlob> vs, ps;
+        if (!compile_shader("engine/particles/shaders/particles_draw.hlsl", "vs_particle",
+                            "vs_5_1", vs, error) ||
+            !compile_shader("engine/particles/shaders/particles_draw.hlsl", "ps_particle",
+                            "ps_5_1", ps, error))
+            return false;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
+        pd.pRootSignature = mesh_root;
+        pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+        pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+        pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        pd.RasterizerState.DepthClipEnable = TRUE;
+        for (UINT i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
+            pd.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        pd.DepthStencilState.DepthEnable = TRUE;
+        pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+        pd.SampleMask = UINT_MAX;
+        pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pd.NumRenderTargets = 3;   // direct, ambient, the puddle mask
+        pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        pd.SampleDesc.Count = 1;
+        if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&draw_pso_)))) {
+            error = "particles: CreateGraphicsPipelineState failed";
+            return false;
+        }
+    }
+
     ready_ = true;
     return true;
 }
@@ -262,6 +299,31 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     cmd->Dispatch((pool_size_ + 63) / 64, 1, 1);
     cmd->ResourceBarrier(1, &uav);
     reqs_.clear();
+}
+
+void Particles::record_draw(ID3D12GraphicsCommandList* cmd) {
+    if (!ready_ || !draw_pso_) return;
+    // The pool is a UAV between frames; the draw reads it as an SRV, so it
+    // is handed over and handed back. Without the transition the read is
+    // undefined and this machine has no debug layer to say so.
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = pool_.Get();
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    cmd->ResourceBarrier(1, &b);
+
+    cmd->SetPipelineState(draw_pso_.Get());
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // Root parameter 1 is the terrain root's SRV at t0, where the rocks put
+    // their instance range and the mushrooms theirs.
+    cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
+    cmd->DrawInstanced(6, pool_size_, 0, 0);
+
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    cmd->ResourceBarrier(1, &b);
 }
 
 void Particles::record_readback(ID3D12GraphicsCommandList* cmd) {

@@ -1131,6 +1131,18 @@ void land_swing(float t) {
     const float dmg = tool_dmg > 0.0f ? tool_dmg : g_felling.tuning().chop_damage;
     engine::TreeFelling::Blow b;
     const int r = g_felling.chop(eye, fwd, t, dmg, &b);
+    // Wood chips where the axe bit (ADR-008 phase 2). The blow carries no
+    // point of its own, so the bite is taken a short way down the swing --
+    // about where an axe meets a trunk from the swinger's eye. They fly
+    // back towards whoever swung and upwards, as they do off a real one.
+    if (r != engine::TreeFelling::kChopNothing) {
+        const float bite = 1.2f;
+        const float at[3] = {eye[0] + fwd[0] * bite, eye[1] + fwd[1] * bite,
+                             eye[2] + fwd[2] * bite};
+        const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
+                              -fwd[2] + up[2] * 0.8f};
+        g_renderer.emit_particles("wood_chip", at, dir);
+    }
     switch (r) {
     case engine::TreeFelling::kChopNothing:
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");

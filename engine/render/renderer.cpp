@@ -3183,6 +3183,26 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         if (!mushrooms_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
             return false;
         mushrooms_.set_world(&world_.world());
+
+    // Particles (ADR-008 phase 2). A table that will not load is not fatal:
+    // the engine runs with no particles and says so, as a missing character
+    // pack does. The draw rides the terrain's root signature.
+    {
+        particles::ParticleTable ptab;
+        std::string perr;
+        if (!ptab.load("game/data/particles.json", perr)) {
+            startup_log().push_back(std::make_pair(std::string("particles: ") + perr, 0.0));
+            particles_on_ = false;
+        } else if (!particles_.init(device_.Get(), ptab, mesh_root_.Get(), perr)) {
+            startup_log().push_back(std::make_pair(std::string("particles: ") + perr, 0.0));
+            particles_on_ = false;
+        } else {
+            char line[160];
+            std::snprintf(line, sizeof line, "particles: %zu kinds, pool %u",
+                          ptab.kinds.size(), particles_.pool_size());
+            startup_log().push_back(std::make_pair(std::string(line), 0.0));
+        }
+    }
         // Layer 10's plants: their meshes, and one placement worker.
         if (!forage_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
             return false;
@@ -4330,6 +4350,40 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         tr(shadow_map_.Get(), ps, ps | nps);
         tr(light_atlas_.Get(), ps, ps | nps);
         near_.record(cmd_.Get(), UINT(frame_), world_, shadow_cb_[frame_]->GetGPUVirtualAddress(), cloud, &prof_);
+        // Particles simulate against the near field's own volumes, so they
+        // go straight after it: the occupancy and the top surface are at
+        // NearField::kSrvOcc and kSrvTop, which are adjacent, so the two
+        // make the table the pass wants with no heap of its own.
+        if (particles_on_ && particles_.ready()) {
+            Particles::Frame pf;
+            // A real frame step from view.time, as the ocean takes its
+            // own just above; the override is what the headless adaptation
+            // and dig tests drive the clock with.
+            float pdt = particles_t_ < 0.0f ? 0.0f : view.time - particles_t_;
+            particles_t_ = view.time;
+            if (post_dt_override_ >= 0.0f) pdt = post_dt_override_;
+            pf.dt = pdt < 0.0f ? 0.0f : (pdt > 0.1f ? 0.1f : pdt);
+            pf.time = float(weather_t_);
+            pf.wind_dir[0] = weather_now_.wind_dir[0];
+            pf.wind_dir[1] = weather_now_.wind_dir[1];
+            pf.drift[0] = weather_now_.drift[0];
+            pf.drift[1] = weather_now_.drift[1];
+            pf.wind_speed = weather_now_.wind_speed;
+            pf.gust = weather_now_.gust;
+            pf.nf_dims[0] = NearField::kNx;
+            pf.nf_dims[1] = NearField::kNy;
+            pf.nf_dims[2] = NearField::kNz;
+            pf.bound = near_.have_origin() ? 1 : 0;
+            if (pf.bound) {
+                pf.nf_origin[0] = near_.origin()[0];
+                pf.nf_origin[1] = near_.origin()[1];
+                pf.nf_origin[2] = near_.origin()[2];
+            }
+            D3D12_GPU_DESCRIPTOR_HANDLE pw = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+            pw.ptr += UINT64(NearField::kSrvOcc) *
+                      device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            particles_.record(cmd_.Get(), pf, pw);
+        }
         tr(shadow_map_.Get(), ps | nps, ps);
         tr(light_atlas_.Get(), ps | nps, ps);
     }
@@ -4491,6 +4545,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         if (rocks_on_ && rocks_.ready() && !wire) rocks_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "rocks");
         if (mushrooms_on_ && mushrooms_.ready() && !wire) mushrooms_.record(cmd_.Get(), UINT(frame_));
+        if (particles_on_ && particles_.ready() && !wire) particles_.record_draw(cmd_.Get());
         if (forage_on_ && forage_.ready() && !wire) forage_.record(cmd_.Get(), UINT(frame_));
         // The player's character, on the same root.
         if (!wire) character_.record(cmd_.Get(), UINT(frame_));
@@ -6129,6 +6184,13 @@ bool Renderer::aim_terrain(const float from[3], const float dir[3], float reach,
     dist = t1;
     for (int k = 0; k < 3; ++k) hit[k] = from[k] + dir[k] * t1;
     return true;
+}
+
+int Renderer::emit_particles(const char* id, const float pos[3], const float dir[3]) {
+    if (!particles_on_ || !particles_.ready() || !id) return 0;
+    const int k = particles_.table().find(id);
+    if (k < 0) return 0;
+    return particles_.emit(k, pos, dir);
 }
 
 bool Renderer::pick_mushroom(const float eye[3], const float dir[3], const float hand[3], float reach) {

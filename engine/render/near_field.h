@@ -124,6 +124,11 @@ public:
     // which a sunlit wall's light passes through.
     bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT cloud_shadow_srv, std::string& error);
     bool ready() const { return ready_; }
+    // The volume's min world voxel (a multiple of kBlock) and whether it
+    // has one yet. The particle layer samples the same volume and has to
+    // address it the same way (engine/particles/).
+    const int* origin() const { return origin_; }
+    bool have_origin() const { return have_origin_; }
     // The world whose underground air the sky-access flood labels
     // (sky_access.h). Without it no air is ever marked sealed.
     void set_world(const WorldGpu* world, const BrickStore* edits) { sky_.init(world, edits, sky_reach_); }
