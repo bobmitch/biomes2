@@ -213,6 +213,10 @@ bool g_trample = true;           // --no-trample, for A/B
 // --particle-burst (ADR-008 phase 2): the guard that the particle layer
 // has something to draw. Nothing else in the engine can see it.
 bool  g_particle_burst = false;
+// Where the lighting burst was thrown, and whether there was ground to
+// throw it over: the group light's subject (ADR-008 decision 7).
+float g_particle_lit[3] = {0.0f, 0.0f, 0.0f};
+bool  g_particle_lit_ok = false;
 int   g_particle_emitted = 0;
 int   g_particle_fail = 0;
 float g_particle_at[3] = {0.0f, 0.0f, 0.0f};
@@ -416,6 +420,43 @@ void write_mushroom_report(FILE* f, float x, float y, float z) {
     if (gm.nearest(p, c))
         std::fprintf(f, "  nearest cluster: (%.1f, %.1f, %.1f), %.1f m away\n", c[0], c[1], c[2],
                      std::sqrt((c[0] - x) * (c[0] - x) + (c[1] - y) * (c[1] - y) + (c[2] - z) * (c[2] - z)));
+}
+
+// What the particle layer's lighting kinds are putting into the light list
+// (ADR-008 decision 7), and -- the thing worth reading -- what each one is
+// WORTH against the placed lights beside it. A particle light has no
+// reserved budget: it joins the one importance sort, lumens over distance
+// squared, so a fire near the camera outranks a shower across the clearing
+// by arithmetic rather than by a rule anybody has to maintain. This line
+// prints that arithmetic rather than asserting the rule.
+void write_particle_light_report(FILE* f, float x, float y, float z) {
+    if (!g_renderer.particles().ready()) return;
+    std::vector<engine::LocalLight> pl;
+    g_renderer.particles().lights(pl);
+    float total = 0.0f;
+    for (size_t i = 0; i < pl.size(); ++i) total += pl[i].lumens;
+    std::fprintf(f, "particle lights: %zu alight, %.0f lm in all%s\n", pl.size(), total,
+                 g_renderer.particle_lights() ? "" : " (SUPPRESSED, --no-particle-lights)");
+    auto importance = [&](const engine::LocalLight& l) {
+        const float dx = l.pos[0] - x, dy = l.pos[1] - y, dz = l.pos[2] - z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        return l.lumens / (d2 > 1.0f ? d2 : 1.0f);
+    };
+    // The best placed light, for scale.
+    const engine::LocalLight* top = nullptr;
+    for (const engine::LocalLight& l : g_renderer.lights())
+        if (!top || importance(l) > importance(*top)) top = &l;
+    for (size_t i = 0; i < pl.size(); ++i) {
+        const float dx = pl[i].pos[0] - x, dy = pl[i].pos[1] - y, dz = pl[i].pos[2] - z;
+        std::fprintf(f, "  %08x: %.0f lm at (%.1f, %.1f, %.1f), %.1f m off, importance %.2f",
+                     pl[i].id, pl[i].lumens, pl[i].pos[0], pl[i].pos[1], pl[i].pos[2],
+                     std::sqrt(dx * dx + dy * dy + dz * dz), importance(pl[i]));
+        if (top)
+            std::fprintf(f, " against the best placed light's %.2f (%s)", importance(*top),
+                         importance(*top) > importance(pl[i]) ? "the placed one wins"
+                                                              : "this one wins");
+        std::fprintf(f, "\n");
+    }
 }
 
 // Hand this frame's streamed height patches to physics, and drop the ones
@@ -5441,6 +5482,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-rocks") != std::string::npos) g_renderer.set_rocks(false);
         if (c2.find("--no-mushrooms") != std::string::npos) g_renderer.set_mushrooms(false);
         if (c2.find("--no-forage") != std::string::npos) g_renderer.set_forage(false);
+        // The ILLUMINATION a lighting particle kind casts (ADR-008
+        // decision 7), without taking the particles themselves away: the
+        // two are different things and a pixel count cannot tell them
+        // apart unless they can be switched apart.
+        if (c2.find("--no-particle-lights") != std::string::npos)
+            g_renderer.set_particle_lights(false);
         // Bare ground (GroundLook): --no-ground-look is the scans as they
         // were; the others set one part. Not "--ground-...": --ground is
         // taken (the camera at eye height), and a find() for it matches.
@@ -5766,6 +5813,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const float ddir[3] = {0.0f, -1.0f, 0.0f};
                 for (int b = 0; b < 3; ++b)
                     g_particle_emitted += g_renderer.emit_particles("wood_chip", dat, ddir);
+
+                // ...AND A SHOWER OF SPARKS OVER THE SAME GROUND, which is
+                // the group light's own subject (ADR-008 decision 7). A
+                // guard can only see what is in shot, and the near-camera
+                // spark burst above is 22 m in the air at the default
+                // vantage: it lights nothing anyone can measure. These are
+                // 0.6 m over real ground, so the pool of light they cast
+                // IS the measurement -- the sparks themselves are drawn
+                // identically with the light on or off, so what differs
+                // between the two captures is only the illumination.
+                const float lat[3] = {land[0], land[1] + 0.6f, land[2]};
+                const float lup[3] = {0.0f, 1.0f, 0.0f};
+                for (int b = 0; b < 40; ++b) {
+                    const int n = g_renderer.emit_particles("spark", lat, lup, 0.35f);
+                    g_particle_emitted += n;
+                    g_particle_sparks += n;
+                }
+                for (int k = 0; k < 3; ++k) g_particle_lit[k] = lat[k];
+                g_particle_lit_ok = in_frame;
             }
             g_particle_landed = landed;
             g_particle_in_frame = in_frame;
@@ -6071,16 +6137,35 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // are invisible at noon too. So the guard asks the question
                 // where the answer exists: both captures of this pair at
                 // 23:00, which is still a controlled A/B.
+                //
+                // THREE night captures now, not two, because the LIGHT a
+                // shower casts (decision 7) is a third thing the layer's
+                // own pixels cannot tell from the other two: the sparks
+                // are drawn identically whether or not they illuminate
+                // anything. Still adjacent in pairs:
+                //
+                //   N1 everything on          N1 vs N2: the LIGHT
+                //   N2 the group light off    N2 vs N3: the ADDITIVE pass
+                //   N3 ...and the additive pass off too
+                //
+                // The spark pair is shot with the light off in BOTH, which
+                // changes nothing about it: the additive draw does not read
+                // a local light.
                 const float was_hour = g_renderer.time_of_day();
                 g_renderer.set_time_of_day(23.0f);
                 const std::string night_path = shot_path + ".night.bmp";
                 std::string e6;
                 const bool ok4 = g_renderer.capture(v, night_path.c_str(), e6);
+                g_renderer.set_particle_lights(false);
+                const std::string nolight_path = shot_path + ".nolight.bmp";
+                std::string e7;
+                const bool ok5 = g_renderer.capture(v, nolight_path.c_str(), e7);
                 g_renderer.set_particles_additive(false);
                 const std::string noadd_path = shot_path + ".noadditive.bmp";
                 std::string e5;
                 const bool ok3 = g_renderer.capture(v, noadd_path.c_str(), e5);
                 g_renderer.set_particles_additive(true);
+                g_renderer.set_particle_lights(true);
                 g_renderer.set_time_of_day(was_hour);
 
                 g_renderer.set_particles(false);
@@ -6096,14 +6181,46 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // simulated and invisible" survived six measurements that
                 // each concluded something false about the pipeline.
                 int an = 0, amid = 0, afar = 0;
-                const bool read_add = ok3 && ok4 &&
+                const bool read_add = ok3 && ok5 &&
                                       diff("at 23:00, with the ADDITIVE pass off (the sparks)",
-                                           night_path.c_str(), noadd_path.c_str(),
+                                           nolight_path.c_str(), noadd_path.c_str(),
                                            an, amid, afar);
                 if (pf2)
                     std::fprintf(pf2, "  (%d sparks emitted)\n", g_particle_sparks);
                 say(read_add, "the same scene shot again with the additive pass off");
                 say(read_add && afar > 250, "the SPARKS are on the screen");
+
+                // THE GROUP LIGHT (ADR-008 decision 7). Emissive and
+                // illuminating are different things, and this pair is the
+                // only place the difference shows: the sparks are drawn
+                // the same in both captures, so every pixel that moves is
+                // ground the shower lit.
+                //
+                // The UPPER bound matters as much as the lower one. A
+                // light bright enough to shift auto-exposure would move
+                // the WHOLE frame, which reads as an enormous count and
+                // proves nothing about where the light went. A pool of
+                // light is local; a metering shift is not.
+                int ln = 0, lmid = 0, lfar = 0;
+                const bool read_light = ok4 && ok5 &&
+                                        diff("at 23:00, with the group light off (the LIGHT)",
+                                             night_path.c_str(), nolight_path.c_str(),
+                                             ln, lmid, lfar);
+                const int frame_px = int(g_res_w) * int(g_res_h);
+                if (pf2 && read_light)
+                    std::fprintf(pf2, "  the lit pixels are %.1f%% of the frame"
+                                      " (a metering shift would be most of it)\n",
+                                 100.0 * double(lfar) / double(frame_px ? frame_px : 1));
+                if (g_particle_lit_ok) {
+                    say(read_light, "the same scene shot again with the group light off");
+                    say(read_light && lfar > 200,
+                        "the spark shower LIGHTS THE GROUND it is over");
+                    say(read_light && lfar < frame_px / 2,
+                        "...locally, and not by moving the whole frame's exposure");
+                } else if (pf2) {
+                    std::fprintf(pf2, "\nno ground in frame to light: the group light is"
+                                      " unmeasured this run\n");
+                }
 
                 int near_lvl = 0, mid = 0;
                 // The chips go back to being the SHOT against the layer
@@ -6875,6 +6992,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                          st.vertices, st.indices, st.indices / 3, st.overflowed);
             write_rock_report(f, g_camera.x, g_camera.z, false);
             write_mushroom_report(f, g_camera.x, g_camera.y, g_camera.z);
+            write_particle_light_report(f, g_camera.x, g_camera.y, g_camera.z);
             {
                 // The cascades as configured, and what a texel of each
                 // covers: the near one against the sun's own penumbra

@@ -316,6 +316,12 @@ public:
     void                   set_particles(bool on) { particles_on_ = on; }
     // The additive pass alone, for the guard's third capture.
     void                   set_particles_additive(bool on) { particles_.set_additive(on); }
+    // The light a lighting kind's groups cast, for A/B. The particles are
+    // drawn either way: this is the ILLUMINATION, which is the thing
+    // decision 7 is about and the thing a pixel count over the layer
+    // cannot otherwise tell from the glow.
+    void                   set_particle_lights(bool on) { particle_lights_on_ = on; }
+    bool                   particle_lights() const { return particle_lights_on_; }
     // Copy the pool out every frame, for the headless guard: nothing else
     // can see whether a particle was drawn, and 240 KB a frame is only
     // worth paying when something is asking.
@@ -1035,6 +1041,7 @@ private:
     GlowMushrooms    mushrooms_;
     Particles        particles_;
     bool             particles_on_ = true;
+    bool             particle_lights_on_ = true;
     bool             particle_readback_ = false;
     bool             mushrooms_on_ = true;
     Forage           forage_;

@@ -1,7 +1,7 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
-Status: **accepted**, 2026-11-28. Phases 1, 2 and most of 3 are built
-(`engine/particles/`); layers C and D, decals and particle lights are not.
+Status: **accepted**, 2026-11-28. Phases 1, 2, most of 3 and phase 4 are
+built (`engine/particles/`); layers C and D and decals are not.
 Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
@@ -335,6 +335,38 @@ tiers:
   free visually: at any distance where a shower's illumination reads at
   all, the shower is smaller than its own falloff, so a point at the
   centroid and the true sum are indistinguishable.
+- **BUILT, and the plan had the grouping wrong: a group is an EMITTER, not
+  a kind.** "ONE light at the live particles' centroid" reads as one light
+  per ROW, and that is wrong the moment two campfires throw the same
+  `spark` row -- the centroid of every spark in the world hangs in the air
+  between them, lighting neither fire. So `max_lights` is how many GROUPS
+  the kind may hold, the CPU picks a burst's group when it queues it (it is
+  the one place the emitter is known: within two metres of a group's last
+  origin joins it, else a free slot, else the dimmest -- the trample map's
+  budget rule again), and the index rides in three spare bits of the
+  particle's kind word, as the cut and the draw mode already ride in
+  theirs. A `spark` row with six groups gives a light to each of six fires.
+- **BUILT: the REDUCTION is on the GPU, and the light is a frame late.**
+  The centroid and the live count are facts about the simulation, and the
+  simulation is on the GPU; the alternative was for the CPU to model what
+  its own bursts were doing from their emit times and the row's life range,
+  which is a second copy of the simulation free to drift from the first --
+  the bug `environment.h` exists to prevent. One thread group per group
+  slot, striding the kind's ring; the result is copied back and read when
+  that frame index comes round, which is the light-stats contract already
+  in `record_lights`. A frame or two on a shower that lives a second is not
+  visible, and the arithmetic is checkable: `--particle-test` section D
+  compares the GPU's centroid with the CPU's own mean over the same pool.
+- **BUILT, and loud rather than silent: a lighting kind may not be an
+  `on_hit` target.** An `on_hit` burst is spawned on the GPU from a
+  collision the CPU never sees, so its particles would have no emitter
+  group and would light nothing -- quietly. The loader refuses it, as it
+  refuses an unbuilt layer and for the same reason. Giving a hit a group of
+  its own is real work, not a line.
+- **BUILT, and a trap worth naming: a particle light must not call itself a
+  flame.** `flicker` is the engine's own word for one, and `spark_frame`
+  throws a spark burst off every light with it -- so a spark group's light
+  claiming to flicker would throw sparks off itself, for ever.
 - **`"each"` is real but small** -- a thrown torch, a dropped ember, a
   single magic bolt. Two to four, not two hundred.
 - **Thousands of individually lighting particles are not a budget to tune
@@ -551,13 +583,25 @@ the test that the split in decision 1 was drawn in the right place.
    leaves (from a struck tree), dust (from `impacts_frame` when one lands,
    beside the trample stamp that already fires there), blood (from
    `on_hurt`), and one `on_hit` chain to prove kinds compose.
-4. **A kind that casts light** (decision 7): the spark burst given
-   `"group"`, in a cave at night so the walls show it. The test is
-   `--lights-report`'s own: the burst takes ONE slot, the row's lumens
-   ceiling holds, it is sorted out by a nearer fire rather than by a rule
-   of its own, and the frame cost is within noise of the same burst
-   emissive-only. A still each way (`build/particle_light.bmp`), since
-   "the walls lit up" is not a number.
+4. **A kind that casts light** (decision 7). **BUILT**, and the test is
+   not where this said it would be. `--lights-report` places lights and
+   measures cost; it does not throw particles, and "the walls lit up" is a
+   PICTURE, so the check belongs where the pictures already are.
+   `--shot ... --particle-burst` now throws a shower over real ground as
+   well as in front of the camera -- a guard can only see what is in shot
+   -- and takes a THIRD night capture with the group light suppressed. The
+   sparks are drawn identically in both, so every pixel that moves is
+   ground the shower lit: 4,052 pixels over 96 levels, 0.4% of the frame,
+   against a drift floor of 106 with `--no-particle-lights` (which is the
+   mutation test: the check goes red). The UPPER bound is asserted too,
+   because a light bright enough to move auto-exposure would move the whole
+   frame and prove nothing about where its light went; 97% of the moved
+   pixels are in the two screen cells holding the shower. Cost 4.008 ms
+   against 4.021 with the light suppressed -- within noise, as this
+   predicted. The lumens ceiling and the sum are `--particle-test` section
+   D's, and the shot report prints each group's importance against the best
+   placed light's, which is the "sorted out by a nearer fire" claim as a
+   number rather than a rule.
 5. **One ambient field**: snow or pollen, by biome, no spawn queue. The
    test is that it costs what the rain costs and holds still in the world
    while the camera moves (two `--no-taa` stills a metre apart).

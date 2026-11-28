@@ -2230,6 +2230,10 @@ void Renderer::record_lights(const ViewConstants& view) {
         }
         stats_pending_[frame_] = false;
     }
+    // ...and so has the particle layer's light-group readback, for the same
+    // reason and on the same contract (ADR-008 decision 7). Read before the
+    // list below is built, since that is what it feeds.
+    if (particles_on_ && particles_.ready()) particles_.read_groups(UINT(frame_));
 
     // --- this frame's lights: the torch at the camera, then the placed ones
     struct Active { LocalLight l; float importance; };
@@ -2258,6 +2262,13 @@ void Renderer::record_lights(const ViewConstants& view) {
     // stable per cluster, so a cluster keeps its shadow slot).
     std::vector<LocalLight> emitters;
     if (mushrooms_on_) mushrooms_.lights(cam, emitters);
+    // Particle groups that are alight (ADR-008 decision 7): ordinary lights
+    // with no budget of their own, so a fire near the camera outranks a
+    // spark shower across the clearing by the sort below and by nothing
+    // else. They are a frame or two behind the simulation, which for a
+    // shower that lives a second is not visible.
+    if (particles_on_ && particle_lights_on_ && particles_.ready())
+        particles_.lights(emitters);
     for (size_t i = 0; i < lights_.size() + emitters.size(); ++i) {
         Active a;
         a.l = i < lights_.size() ? lights_[i] : emitters[i - lights_.size()];
@@ -4382,6 +4393,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             D3D12_GPU_DESCRIPTOR_HANDLE pw = srv_heap_->GetGPUDescriptorHandleForHeapStart();
             pw.ptr += UINT64(NearField::kSrvOcc) *
                       device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            pf.index = UINT(frame_);
             particles_.record(cmd_.Get(), pf, pw);
             if (particle_readback_) particles_.record_readback(cmd_.Get());
         }

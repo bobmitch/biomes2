@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "engine/particles/particle_table.h"
+#include "engine/render/local_lights.h"
 
 namespace engine {
 
@@ -36,8 +37,21 @@ public:
     // dispatch's width. The table's emit.count is clamped to it at init.
     static const UINT kMaxPerBurst = 64;
     static const UINT kMaxRequests = 256;   // bursts queued between records
+    // Two frames in flight, as the renderer has: the group readback a
+    // frame writes is read when that frame index comes round again, which
+    // is the one place its fence is known to have been waited for.
+    static const UINT kFrames = 2;
+    // A burst joins an existing group if its origin is within this of the
+    // group's -- a group is ONE EMITTER, and a campfire's bed is half a
+    // metre across. Two fires further apart than this get a light each.
+    static const float kGroupMerge;
+    // ...and a group with nothing live is only free once no burst has gone
+    // into it for this long, because the live count is a frame or two old
+    // and a group that has just taken its first burst still reads empty.
+    static const unsigned kGroupStale = 10;
 
     struct Frame {
+        UINT index = 0;          // which of kFrames: whose readback this fills
         float dt = 0.0f;
         float time = 0.0f;
         float wind_dir[2] = {1.0f, 0.0f};
@@ -106,11 +120,30 @@ public:
 
     void record_readback(ID3D12GraphicsCommandList* cmd);
     const Readback* map_readback();
+
+    // --- light groups (ADR-008 decision 7) ---------------------------------
+    // What the reduction wrote for one group: where its live particles are
+    // and how many. Matches GroupLight in particle_common.hlsli.
+    struct GroupLight { float centre[3]; float alive; };
+
+    // Take the readback this frame index last wrote. The caller must have
+    // waited that frame's fence, which the renderer has by the time its
+    // allocator comes back -- the same contract the light stats run on.
+    void read_groups(UINT frame);
+    // Every group that is alight, as ordinary local lights. They join the
+    // renderer's existing importance sort (lumens over distance squared)
+    // with no budget of their own, so a fire 5 m off beats a spark shower
+    // 40 m off and there is no second policy to keep in step.
+    void lights(std::vector<LocalLight>& out) const;
+    const std::vector<GroupLight>& groups() const { return last_groups_; }
+    int first_group(int kind) const { return first_group_[size_t(kind)]; }
     int slice_begin(int kind) const { return begin_[size_t(kind)]; }
     int slice_ring(int kind) const { return table_.kinds[size_t(kind)].budget; }
 
 private:
     void pool_for_draw(ID3D12GraphicsCommandList* cmd, bool to_srv);
+    // Which group a burst of `kind` at `pos` belongs to, local to the kind.
+    int pick_group(int kind, const float pos[3]);
 
     bool ready_ = false;
     bool draw_additive_ = true;
@@ -125,7 +158,8 @@ private:
         float dir_count[4];
         unsigned kind;
         float radius;        // the emitter's own scatter; see particles.hlsl
-        unsigned pad0, pad1;
+        unsigned group;      // ...and which of its kind's light groups
+        unsigned pad1;
     };
     std::vector<Req> reqs_;
 
@@ -136,6 +170,18 @@ private:
     ComPtr<ID3D12PipelineState> draw_pso_, draw_add_pso_;
     ComPtr<ID3D12Resource> kinds_, reqs_buf_, pool_, readback_;
     ComPtr<ID3D12Resource> cursor_buf_, hits_;
+    ComPtr<ID3D12PipelineState> group_pso_;
+    ComPtr<ID3D12Resource> groups_, groups_rb_[kFrames];
+    bool groups_pending_[kFrames] = {};
+    // Where each kind's run of group slots starts, and how the CPU
+    // remembers what it put in them: the EMITTER's place (for matching the
+    // next burst) and when it last did, which is all the grouping needs.
+    std::vector<int> first_group_;
+    UINT group_count_ = 0;
+    struct GroupCpu { float origin[3] = {0, 0, 0}; unsigned last = 0; bool active = false; };
+    std::vector<GroupCpu> group_cpu_;
+    std::vector<GroupLight> last_groups_;
+    unsigned frames_ = 0;
 };
 
 }  // namespace engine

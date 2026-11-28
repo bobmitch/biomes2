@@ -629,11 +629,11 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Particles and smoke (ADR-008; phases 1, 2 and most of 3 built)
+## Particles and smoke (ADR-008; phases 1, 2, most of 3, and 4 built)
 
 `docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
-substrate, the table and the ballistic layer are in the tree
-(`engine/particles/`); ambient fields and media are not. Three categories over one
+substrate, the table, the ballistic layer and the lights a kind can cast
+are in the tree (`engine/particles/`); ambient fields and media are not. Three categories over one
 dual-compiled substrate, split by what is STORED rather than by what the
 effect is called: **ballistic** (sparks, chips, leaves, dust, blood -- a
 persistent buffer, spawned and freed, drawn as unsorted cards),
@@ -711,7 +711,11 @@ What is recorded here because it constrains OTHER work:
   or a torch are still emitted only in play and checked by nobody.
   `--combat-test` drives the real swing at a creature but never renders,
   so it cannot see a particle; giving it a render loop is what would
-  close the blood half.
+  close the blood half. **`spark_frame` is in the WINDOW loop alone** --
+  no headless mode calls `survival_frame` -- so nothing checks that a
+  fire's own sparks are thrown, or that the group light they cast follows
+  a moving torch. `--particle-burst` throws its showers itself, as it
+  throws its chips, so it proves the layer and not that caller.
 - **Only felled wood can raise dust on impact.** The rule is the energy
   at a contact (`felling.h`'s `kTurfJoules`, `kDirtJoules`) and would
   serve any dynamic body, but the contact listener only watches the
@@ -735,18 +739,43 @@ What is recorded here because it constrains OTHER work:
   gradient -- the far side of a thick cloud is as bright as the near
   side. That is the honest limit of hard-alpha motes; the medium layer
   (ADR-008 decision 6) is what actually solves it.
-- **Particle lights share the ONE light budget, by design.** A kind may
-  cast light (`"group"`: one light at the live particles' centroid, lumens
-  summed, the glow mushrooms' pattern; or `"each"`, capped at a few), and
-  it takes a slot of `kMaxLights` 256 and joins the existing importance
-  sort on lumens over distance squared -- no reserved budget, so a fire
-  5 m off beats a spark shower 40 m off with no policy to maintain.
-  Thousands of individually lighting particles are structurally out of
-  reach, not merely untuned: the clustered forward path is O(lights in
-  the cluster) per pixel and 46.5 per lit cluster already costs 4.42 ms.
-  Whoever adds emitters that want to light the ground en masse needs a
-  different technique (light it from the medium, or splat an irradiance
-  volume), not more slots. [ADR-008 decision 7]
+- **Particle lights share the ONE light budget, by design** -- built
+  (phase 4), and the `spark` row carries one. A kind's live particles are
+  reduced on the GPU to one light per GROUP (`"group"`: the centroid,
+  lumens summed and capped; or `"each"`, one per particle, a few at most),
+  each an ordinary local light taking a slot of `kMaxLights` 256 and
+  joining the existing importance sort on lumens over distance squared --
+  no reserved budget, so a fire 5 m off beats a spark shower 40 m off with
+  no policy to maintain. Thousands of individually lighting particles are
+  structurally out of reach, not merely untuned: the clustered forward
+  path is O(lights in the cluster) per pixel and 46.5 per lit cluster
+  already costs 4.42 ms. Whoever adds emitters that want to light the
+  ground en masse needs a different technique (light it from the medium,
+  or splat an irradiance volume), not more slots. [ADR-008 decision 7]
+- **A group is an EMITTER, matched within two metres, and more emitters
+  than `max_lights` share a light.** The CPU puts a burst in the nearest
+  group within `Particles::kGroupMerge` (2 m), else a free one, else the
+  DIMMEST -- so with the `spark` row's six groups, a seventh fire in
+  earshot re-homes the group with least alight and two fires briefly share
+  a light hanging between them. Nobody has seen seven fires at once; the
+  fix if it matters is more groups, not a different rule.
+- **A kind thrown by `on_hit` cannot light, and the loader says so.** The
+  hit burst is spawned on the GPU from a collision the CPU never sees, so
+  it has no emitter group; the table refuses a lighting kind as an
+  `on_hit` target rather than letting one light nothing quietly. Giving a
+  hit a group of its own is the work that would lift it.
+- **`"each"` is built and nothing uses it.** One light per particle, the
+  newest few, found by walking back from the ring cursor on one thread --
+  which is why the loader caps such a kind's budget at
+  `kMaxEachBudget` (64). It is covered by `--particle-test` and by no
+  picture at all: the first thrown torch or dropped ember is what will
+  actually exercise it.
+- **A group light is a frame or two behind its particles**, because the
+  centroid is reduced on the GPU and read back on the light stats'
+  contract. Invisible for a shower that lives a second; a long-lived fast
+  kind (a thrown torch) would trail, and the fix is the same one the
+  carried torch already has -- `LocalLightGpu::moving` and the near
+  field's fast-light memory -- which a particle light does not set.
 - **Ribbons, trails and beams are not a particle kind.** An arrow's wake,
   a sword arc, a whip, and the magic beams `local_lights.h` already
   anticipates are connected geometry extruded along a path over time: a

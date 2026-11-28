@@ -149,7 +149,7 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 // nothing at runtime, which is the kind of silence that
                 // costs an afternoon.
                 if (k.layer == Layer::Ambient)
-                    throw std::runtime_error("layer 'ambient' is ADR-008 phase 4; not built yet");
+                    throw std::runtime_error("layer 'ambient' is ADR-008 phase 5; not built yet");
                 if (k.layer == Layer::Medium)
                     throw std::runtime_error("layer 'medium' is ADR-008 phases 6-7; not built yet");
                 if (e.has("draw")) k.draw = parse_draw(e.string("draw"));
@@ -227,6 +227,7 @@ bool ParticleTable::load(const char* path, std::string& error) {
                     if (l.has("range_m")) k.light.range_m = float(l.number("range_m"));
                     if (l.has("max_lights")) k.light.max_lights = int(l.number("max_lights"));
                     if (l.has("lumens_max")) k.light.lumens_max = float(l.number("lumens_max"));
+                    if (l.has("shadow")) k.light.shadow = l.boolean("shadow");
                     if (k.light.mode != LightMode::None) {
                         // Decision 7: every row that casts light declares a
                         // count cap AND a lumens ceiling, so a kind cannot
@@ -235,8 +236,18 @@ bool ParticleTable::load(const char* path, std::string& error) {
                             throw std::runtime_error("light: lumens and range_m must be above 0");
                         if (k.light.max_lights < 1)
                             throw std::runtime_error("light.max_lights must be at least 1");
+                        // max_lights is how many GROUPS the kind may hold,
+                        // one light each: two fires throwing the same spark
+                        // row want a light apiece, and one centroid over
+                        // both would hang in the air between them.
+                        if (k.light.max_lights > kMaxLightGroups)
+                            throw std::runtime_error("light.max_lights is over kMaxLightGroups");
                         if (k.light.lumens_max < k.light.lumens)
                             throw std::runtime_error("light.lumens_max is below one particle's lumens");
+                        // "Two to four, not two hundred."
+                        if (k.light.mode == LightMode::Each && k.light.max_lights > 4)
+                            throw std::runtime_error(
+                                "light 'each': max_lights is 4 at most (decision 7)");
                     }
                 }
 
@@ -244,6 +255,13 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 if (k.budget <= 0) throw std::runtime_error("budget must be above 0");
                 if (k.budget > total)
                     throw std::runtime_error("budget is over the global budget.total");
+                // AFTER the budget is known: `each` finds its newest live
+                // few by scanning the kind's ring on one thread
+                // (particles.hlsl says why), which is only cheap on a
+                // small ring -- and decision 7 wants it small anyway.
+                if (k.light.mode == LightMode::Each && k.budget > kMaxEachBudget)
+                    throw std::runtime_error("light 'each': the kind's budget is over "
+                                             "kMaxEachBudget (decision 7 wants a few, not hundreds)");
             } catch (const std::exception& ex) {
                 throw std::runtime_error("kind '" + k.id + "': " + ex.what());
             }
@@ -262,6 +280,19 @@ bool ParticleTable::load(const char* path, std::string& error) {
                                          k.on_hit.kind_id + "'");
             if (found == int(&k - loaded.data()))
                 throw std::runtime_error("kind '" + k.id + "': on_hit names itself");
+            // A LIGHTING kind cannot be thrown by on_hit. Which group a
+            // particle belongs to is assigned by the CPU when it queues the
+            // burst, and an on_hit burst is spawned on the GPU from a
+            // collision the CPU never sees, so such a particle would have
+            // no group and light nothing -- silently. Loud at load instead
+            // (the layer check above is here for the same reason). Whoever
+            // wants it gives the hit a group of its own, which is a real
+            // piece of work and not a line.
+            if (loaded[size_t(found)].light.mode != LightMode::None)
+                throw std::runtime_error("kind '" + k.id + "': on_hit names '" +
+                                         k.on_hit.kind_id +
+                                         "', which casts light -- a kind thrown by on_hit has no "
+                                         "emitter group to light from");
             k.on_hit.kind = found;
         }
     } catch (const std::exception& ex) {

@@ -48,8 +48,27 @@ enum class Cut { Disc, Triangle };
 enum class EmitShape { Point, Cone, Sphere, Disc };
 enum class Collide { None, Bounce, Stick, Die };
 
-// Decision 7. Parsed and validated here; nothing acts on it yet.
+// Decision 7: a kind may cast light, and emissive is not the same as
+// illuminating. `Group` is one light at the live particles' centroid with
+// their lumens summed -- the glow mushrooms' pattern, one light for nine
+// of them -- and it is the default for anything bursty: at any distance
+// where a shower's illumination reads at all, the shower is smaller than
+// its own falloff, so the centroid and the true sum are the same picture.
+// `Each` is one light per particle and stays small by rule, not by taste.
 enum class LightMode { None, Group, Each };
+
+// A lighting kind's live particles are split into GROUPS by where they
+// were emitted, because one centroid over a whole kind is wrong the moment
+// two fires throw sparks: the light would hang in the air between them.
+// A group is a light, so `light.max_lights` is how many groups the kind
+// may hold, and this is the ceiling on that.
+static const int kMaxLightGroups = 8;
+// ...and over the whole table, which is what the GPU buffer is sized to.
+static const int kMaxGroupsTotal = 64;
+// `Each` scans its kind's ring serially to find the newest live few
+// (particles.hlsl says why), so its budget is capped where that is cheap.
+// Decision 7: "two to four, not two hundred".
+static const int kMaxEachBudget = 64;
 
 struct Range {
     float lo = 0.0f, hi = 0.0f;
@@ -78,6 +97,10 @@ struct Light {
     float range_m = 0.0f;
     int max_lights = 1;       // the row's own cap, decision 7
     float lumens_max = 0.0f;  // ...and its lumens ceiling
+    // Unshadowed by DEFAULT, so it lights through walls: for a burst a
+    // metre from the fire that threw it nobody will see that, and the
+    // 24 shadow slots are spoken for. Shadowed is opt-in and stays rare.
+    bool shadow = false;
 };
 
 struct ParticleKind {
