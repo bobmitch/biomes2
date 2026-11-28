@@ -629,10 +629,11 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Future design: particles and smoke (ADR-008, nothing built)
+## Particles and smoke (ADR-008; phases 1, 2 and most of 3 built)
 
-`docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. There is no
-particle, decal or smoke code in the tree. Three categories over one
+`docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
+substrate, the table and the ballistic layer are in the tree
+(`engine/particles/`); ambient fields and media are not. Three categories over one
 dual-compiled substrate, split by what is STORED rather than by what the
 effect is called: **ballistic** (sparks, chips, leaves, dust, blood -- a
 persistent buffer, spawned and freed, drawn as unsorted cards),
@@ -669,15 +670,71 @@ What is recorded here because it constrains OTHER work:
   toroidal camera-centred texture of world state with a decay, read by
   whichever shader already draws that surface, forgetting whatever
   scrolls past its edge. Blood, scorch and char all fit it. Undecided.
-- **Soft alpha is foreclosed, knowingly.** Particles sort nothing, which
-  is only free because additive blending is order-independent and
-  alpha-TESTED cutouts write depth. Semi-transparent soft alpha is the
-  case that excludes -- it went unnoticed in the ADR's first draft
-  because every founding effect happens to be a cutout or additive. The
-  first want of a soft dust puff, or a translucent wisp too small for the
-  froxels, hits it. Escapes, cheapest first: push it to the medium layer;
-  accept additive; weighted-blended OIT, a real fallback at a real cost.
+- **Soft alpha is foreclosed, knowingly, and a FOURTH escape is now in
+  the tree.** Particles sort nothing, which is only free because
+  additive blending is order-independent and alpha-TESTED cutouts write
+  depth. Semi-transparent soft alpha is the case that excludes. The
+  first want of it was `dust_puff`, exactly as the ADR predicted, and it
+  was answered without giving any of that up: the `cloud` draw mode cuts
+  a card into a lattice of specks that thins with age, which is the
+  trees' `leaf_cluster` trick (solid blobs rather than a halftone, TAA
+  resolving them into something soft). Still alpha-tested, still
+  order-independent, no new target. **It is not a substitute for real
+  soft alpha**: it has no partial coverage per pixel, so it reads as a
+  cloud of motes and not as a translucent veil, and a thing that wants
+  to be SEEN THROUGH rather than seen past still hits the wall. The
+  other escapes, cheapest first, are unchanged: push it to the medium
+  layer (ruled out for a small near puff by the ADR's own decision 9 --
+  froxels are view-aligned and log-spaced, so the first metre is
+  blobby); accept additive; weighted-blended OIT, a real fallback at a
+  real cost (two more targets and a resolve on every scene PSO, plus
+  the translucent overdraw the trees' depth prepass exists to kill).
   [ADR-008 decision 13]
+- **A kind's emissive brightness is a shader constant, not data**, which
+  decision 3 says it should not be. `kSparkNitsLo/Hi` in
+  `particles_draw.hlsl` are what an additive speck is worth at its
+  middle, for every additive kind alike -- and they are tuned for NIGHT,
+  because one range cannot serve both ends of the day (an ember reads as
+  an ember only near where the exposure clips, and that is tens of nits
+  beside a fire and thousands at noon). A second additive kind meant to
+  be seen in daylight is what breaks this. The draw runs on the terrain's root signature with one root
+  SRV and the pool takes it, so there is nowhere a per-kind table could be
+  read from, and the particle's packed colour word is full (thirty bits of
+  colour, two of draw mode). A second additive kind wanting a different
+  brightness is what forces the question; the cheap answer is to spend
+  colour precision on an exponent, the honest one a root slot.
+  [ADR-008 decision 3]
+- **The game's emitters are tested only where `--fell` reaches them.**
+  That mode now swings through `land_swing`, so the axe's chips and the
+  dust of a falling tree are asserted -- but blood (`swing_at_creature`,
+  `on_hurt`), the leaves off a struck tree, and the sparks off a campfire
+  or a torch are still emitted only in play and checked by nobody.
+  `--combat-test` drives the real swing at a creature but never renders,
+  so it cannot see a particle; giving it a render loop is what would
+  close the blood half.
+- **Only felled wood can raise dust on impact.** The rule is the energy
+  at a contact (`felling.h`'s `kTurfJoules`, `kDirtJoules`) and would
+  serve any dynamic body, but the contact listener only watches the
+  felling pieces: creatures, the player and anything a future physics
+  feature drops are not watched, so none of them kicks up anything.
+  Whoever wants that generalises `PhysicsWorld::watch_contacts` rather
+  than writing a second rule.
+- **Turf and soil are thrown wherever a tree lands**, with no idea what
+  the ground is: a trunk coming down on bare rock or a beach still
+  throws grass blades. The biome and the ground cover are both known at
+  that point (the foliage bake has the cell), so it is a lookup nobody
+  has written, not a missing fact.
+- **The carried torch has no model.** `set_torch_anchor` puts the light
+  over the right fist and the animator holds the arm up (`Idle_Torch_
+  Loop`), and sparks now come off it as off any flame -- but there is
+  nothing drawn in the hand, so the light and the sparks come from
+  mid-air. A first-person view would want one too.
+- **A cloud mote's shading is per-mote, not through the cloud.** Each
+  one is lit on its own normal and returns a fixed share of the light
+  (`kCloudLit`), so a puff has no self-shadowing and no real depth
+  gradient -- the far side of a thick cloud is as bright as the near
+  side. That is the honest limit of hard-alpha motes; the medium layer
+  (ADR-008 decision 6) is what actually solves it.
 - **Particle lights share the ONE light budget, by design.** A kind may
   cast light (`"group"`: one light at the live particles' centroid, lumens
   summed, the glow mushrooms' pattern; or `"each"`, capped at a few), and

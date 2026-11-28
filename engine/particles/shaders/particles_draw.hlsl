@@ -33,10 +33,76 @@ cbuffer MeshConstants : register(b0) {
 
 StructuredBuffer<Particle> g_pool : register(t0);
 
-// What an additive speck is worth at its middle. A campfire is 1500 lm and
-// its embers read against it, so this is in nits and bright enough to show
-// against a lit scene without blowing the meter: auto-exposure sees it.
-static const float kSparkNits = 40.0f;
+// WHAT AN ADDITIVE SPECK IS WORTH, and the whole difficulty is that one
+// number cannot serve both ends of the day.
+//
+// It was 40 nits, which is five stops under middle grey at a daylit
+// exposure: correctly invisible, and the reason sparks were filed as never
+// drawn. Raised to 3000 they were visible by day and came out WHITE at
+// night, which is what a player reported -- and that is not a bug in the
+// tonemap. Beside a campfire the meter settles near 2.7 nits of middle
+// grey, so anything over about 250 clips every channel and AgX takes it to
+// white. An orange ember wants its RED clipped and its green near the
+// clip: 40 to 110 nits. In daylight that is invisible, and so is a real
+// spark at noon, so NIGHT IS WHAT THESE ARE TUNED FOR.
+//
+// Per particle, skewed low, so a shower holds dim embers, bright orange
+// ones and a few white-hot -- which is the "variety of intensity" a flat
+// constant cannot give however it is set.
+static const float kSparkNitsLo = 8.0f;
+static const float kSparkNitsHi = 200.0f;
+// ...and it COOLS. An ember leaving a fire is yellow-white and the one
+// that has been in the air a second is a dull red: brightness falls faster
+// than life does and the green and blue go with it.
+static const float kSparkCool = 0.75f;
+
+// The most elongated a cutout speck gets: 1 is a disc, and a chip or a
+// leaf wants an axis for its tumble to show against.
+static const float kFlatMax = 2.4f;
+
+// --- the cloud mode (dust) --------------------------------------------------
+// ADR-008 decision 13 forecloses soft alpha, and a puff of dust is the
+// first thing to want it: as one opaque disc, `dust_puff` read as a flat
+// grey lozenge punched into the ground. The three escapes the ADR names
+// are the medium layer, additive, and weighted-blended OIT; what is done
+// here is the fourth, which the engine had already invented for the trees
+// -- `leaf_cluster` in leaf.hlsli cuts a far leaf card into solid blobs
+// rather than halftoning it, and TAA resolves them into a soft crown.
+//
+// So a cloud particle is cut into SPECKS, and the specks thin as it ages.
+// It stays alpha-TESTED: order-independent, depth-writing, no sorting, no
+// new target, nothing else in the frame changed (decision 13 intact).
+//
+// The pattern is fixed in the CARD, not on the screen -- the willow's
+// lesson. A screen-fixed pattern stands still while the thing slides under
+// it, TAA throws its history away and the result crawls.
+static const float kCloudGrow = 3.2f;     // final size over `size_m`
+static const float kSpeckVary = 0.22f;    // how far a speck's colour strays
+// What share of a NEW MOTE is kept. It is not the cloud's opacity and is
+// nowhere near it: the motes overlap about nine deep in the middle of a
+// puff, so they compound -- at half a mote the core measured 97% opaque,
+// which is exactly what "too opaque" looked like. A sixteenth a mote is
+// roughly half the cloud, and that was MEASURED rather than judged:
+// --particle-burst's two shots compared over the puff give the share of
+// pixels the dust actually took.
+static const float kCloudOpacity = 0.06f;
+// How much of the sun a mote actually sends back. A puff of dust is not an
+// opaque Lambertian plate: most of the light goes THROUGH it. At the full
+// diffuse term a sunlit mote is thousands of nits against a shaded wood,
+// every mote clips to white whatever its normal is doing, and the cloud
+// reads as one flat cut-out shape -- which is what it did, and no amount
+// of silhouette work fixes it, because the billows only show once the near
+// side is lit and the far side is not.
+static const float kCloudLit = 0.33f;     // ...the share of the sun it returns
+static const float kCloudWrap = 0.6f;     // leaf_sun_light's wrap
+static const float kCloudThrough = 0.35f; // ...and its transmission
+
+uint hash_pt(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
 
 struct VSOut {
     float4 clip  : SV_Position;
@@ -45,12 +111,22 @@ struct VSOut {
     nointerpolation float3 colour : TEXCOORD2;
     nointerpolation float3 nrm    : TEXCOORD3;
     nointerpolation float  fade   : TEXCOORD4;
+    // A cloud's own: whether this IS one, the share of its life it has
+    // spent (0 new, 1 gone), and a per-particle seed, so its specks are
+    // its own and stand still in its card while it drifts.
+    nointerpolation float4 cloud : TEXCOORD5;
 };
 
 VSOut vs_core(uint vid, uint iid, bool want_additive) {
     const Particle p = g_pool[iid];
     VSOut o;
-    const bool additive = (p.colour & PT_ADDITIVE_BIT) != 0u;
+    const uint mode = pt_mode(p.colour);
+    const bool additive = mode == PT_MODE_ADDITIVE;
+    const bool cloud = mode == PT_MODE_CLOUD;
+    // Cutout and cloud share a pass and a pipeline: both are alpha-TESTED
+    // and depth-writing, and only the cut and the lighting differ, so the
+    // pixel shader branches rather than the pool being walked a third
+    // time for a handful of motes.
     if (p.life <= 0.0f || additive != want_additive) {
         // A dead slot, or one belonging to the other pass: collapse it
         // off screen. One degenerate triangle is the whole cost of not
@@ -61,6 +137,7 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
         o.colour = float3(0, 0, 0);
         o.nrm = float3(0, 1, 0);
         o.fade = 0.0f;
+        o.cloud = float4(0, 0, 0, 0);
         return o;
     }
     // Two triangles from six vertex ids.
@@ -76,16 +153,76 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     const float3 right = normalize(cross(up, to_cam));
     up = cross(to_cam, right);
 
-    const float r = p.size * 0.5f;
-    o.world = p.pos + (right * c.x + up * c.y) * r;
+    const float age = saturate(1.0f - p.life / max(p.life0, 1e-3f));
+    // A CLOUD GROWS. Dust that keeps one size for its whole life reads as
+    // a disc that someone switched off; `size_m` is what it leaves the
+    // ground at, and by the end it is kCloudGrow times that. The spread
+    // is in the card alone -- the simulation is untouched, so collision,
+    // the budgets and the readback see exactly what they did.
+    const float grow = cloud ? lerp(1.0f, kCloudGrow, sqrt(age)) : 1.0f;
+    const float r = p.size * 0.5f * grow;
+    // IT TUMBLES. A camera-facing quad with no roll is a sticker: a leaf
+    // came down perfectly level and a chip flew without turning, which a
+    // player noticed before anything else about them. The spin is the
+    // particle's own (sign and phase from its seed) and goes with how fast
+    // it is moving, so a leaf settling turns lazily and one that has just
+    // been shaken off whips round -- no data and no new force, since a
+    // card's roll changes nothing but the card.
+    //
+    // Its clock is the particle's OWN AGE, not the frame's: there is no
+    // time in the mesh constants, and age is in the pool already.
+    const float spd = length(p.vel);
+    const uint sh = hash_pt(p.seed + 977u);
+    const float sgn = (sh & 1u) != 0u ? 1.0f : -1.0f;
+    const float ang = float(hash_pt(p.seed + 331u) & 0xffffu) * (6.2831853f / 65536.0f) +
+                      sgn * (p.life0 - p.life) * (0.5f + 0.9f * spd) *
+                      (0.4f + 1.2f * float(sh >> 8 & 0xffu) * (1.0f / 255.0f));
+    const float ca = cos(ang), sa = sin(ang);
+    const float2 cr = float2(c.x * ca - c.y * sa, c.x * sa + c.y * ca);
+    o.world = p.pos + (right * cr.x + up * cr.y) * r;
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.uv = c;
     o.colour = pt_unpack_rgb(p.colour);
+    // Every speck a little lighter or darker than its row's colour. Dozens
+    // of motes all at exactly one value read as one object; a spread of
+    // them reads as a cloud with something inside it. Not for the additive
+    // pass, where the spread is in the heat instead.
+    if (!additive)
+        o.colour *= lerp(1.0f - kSpeckVary, 1.0f + kSpeckVary,
+                         float(hash_pt(p.seed + 1289u) & 0xffffu) * (1.0f / 65535.0f));
+    // The third slot is whichever pass owns this particle: a cloud's
+    // speck seed, or an additive speck's own heat in nits. They are
+    // different passes and never both.
+    const float hu = float(hash_pt(p.seed + 1013u) & 0xffffu) * (1.0f / 65535.0f);
+    const float heat = lerp(kSparkNitsLo, kSparkNitsHi, hu * hu);
+    // How long and thin this cutout speck is. A ROUND speck cannot show
+    // that it is turning, however carefully it is spun -- which is why a
+    // player said leaves fell without any rotation at all: the shape was
+    // a circle, and the roll above was doing nothing visible. An ellipse
+    // has an axis, so the same roll reads as a chip flipping and a leaf
+    // turning over as it comes down.
+    const float aspect = lerp(1.0f, kFlatMax,
+                              float(hash_pt(p.seed + 557u) & 0xffffu) * (1.0f / 65535.0f));
+    o.cloud = float4(cloud ? 1.0f : 0.0f, age,
+                     cloud ? float(hash_pt(p.seed) & 0xffffu) : (additive ? heat : aspect),
+                     float(pt_cut(p.kind)));
     // A speck's shading normal is MOSTLY UP with a little view bias. Facing
     // the camera alone lights every particle the same whatever the sun is
     // doing, which reads as a sticker; straight up goes black edge-on to a
     // low sun. Debris on the ground catches the sky, so up it mostly is.
     o.nrm = normalize(float3(0, 1, 0) + to_cam * 0.35f);
+    // A CLOUD MOTE FACES OUTWARD, and that is what gives a puff its volume.
+    // Forty motes sharing one normal are forty cards of one colour, and
+    // merge into a flat cut-out shape however good the silhouette is: the
+    // billows only read once the near side is lit and the far side is not.
+    // A sphere emit hands each mote an outward velocity already, so its own
+    // direction of travel IS the lump's normal, with enough up and view
+    // bias left in to keep it from going black.
+    if (cloud) {
+        const float vl = length(p.vel);
+        const float3 outward = vl > 1e-3f ? p.vel / vl : float3(0, 1, 0);
+        o.nrm = normalize(outward * 0.85f + float3(0, 1, 0) * 0.35f + to_cam * 0.2f);
+    }
     // The last fifth of a life fades out, so nothing pops.
     o.fade = saturate(p.life / max(p.life0 * 0.2f, 1e-3f));
     return o;
@@ -98,20 +235,105 @@ VSOut vs_particle_add(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     return vs_core(vid, iid, true);
 }
 
+// How much of a cloud MOTE survives at this point, and the answer is an
+// OPACITY, stochastically.
+//
+// ADR-008 decision 13 forecloses soft alpha, and dust is the one effect
+// that really wants it: a solid mote reads as a pebble however good the
+// cloud's silhouette is. What the layer CAN do is spend coverage instead
+// of alpha -- keep a share of the pixels at random and let TAA resolve
+// them -- which is the trees' dither fade used as translucency rather
+// than as a fade. A mote starts at kCloudOpacity and thins to nothing as
+// it ages, so the cloud EXPANDS AND THINS instead of shrinking away.
+//
+// Two things make it work rather than crawl. The pattern is fixed in the
+// CARD, so it travels with the mote and TAA averages it into a soft grey
+// (a screen-fixed one stands still while the thing slides under it, which
+// is the willow's lesson). And the motes OVERLAP: forty of them at half
+// coverage compound to a dense middle and a thin edge, which is what a
+// volume of dust actually is -- the depth does the work that per-pixel
+// alpha would have done.
+//
+// Still alpha-TESTED: order-independent, depth-writing, no new target
+// (decision 13 intact).
+float cloud_keep(float2 uv, float age, float seed, float card_px) {
+    const float rr = dot(uv, uv);
+    if (rr > 1.0f) return 0.0f;
+    // Half to begin with, thinning to nothing by the end of its life, and
+    // falling away towards the rim so a mote has no edge to speak of.
+    const float a = kCloudOpacity * (1.0f - age * age) * (1.0f - rr * rr);
+    if (a <= 0.001f) return 0.0f;
+    // A CELL TO THE PIXEL. At a pixel and a half the kept pixels read as
+    // FLECKS rather than as thin dust: at this coverage a cell is only
+    // kept now and then, so anything bigger than a pixel shows up as a
+    // speck of its own instead of dissolving into the resolve.
+    const float cells = clamp(card_px, 2.0f, 96.0f);
+    const int2 cell = int2(floor((uv * 0.5f + 0.5f) * cells));
+    const uint h = hash_pt(uint(cell.x + 37) * 73856093u ^
+                           uint(cell.y + 61) * 19349663u ^ uint(seed) * 83492791u);
+    return float(h & 0xffffu) * (1.0f / 65535.0f) < a ? 1.0f : 0.0f;
+}
+
 SceneOut ps_particle(VSOut i) {
-    // Round, cut hard: an alpha TEST, never a blend, so the draw stays
+    const uint2 px = uint2(i.clip.xy);
+    const float dither = frac(sin(dot(float2(px), float2(12.9898f, 78.233f))) * 43758.5453f);
+    const float3 v = normalize(cam_pos - i.world);
+    const float3 n = normalize(i.nrm);
+    // The card's width in pixels, with uv running -1..1. Taken HERE, in
+    // uniform control flow, because a derivative inside the branch below
+    // is undefined (see cloud_keep).
+    const float card_px = 2.0f / max(fwidth(i.uv.x), 1e-5f);
+
+    if (i.cloud.x > 0.5f) {
+        // A CLOUD: cut into specks, and lit as a volume of motes rather
+        // than a plate -- `leaf_sun_light`'s wrap and transmission, which
+        // is the same problem (dust catches light from every side, and a
+        // plate's N.L turns a puff black the moment the sun is behind
+        // it). Not a new lighting model: the leaves' one, used again.
+        // No screen dither here: the opacity above IS the fade, and it is
+        // fixed in the card, where a screen-fixed one would crawl.
+        if (cloud_keep(i.uv, i.cloud.y, i.cloud.z, card_px) <= 0.0f) discard;
+        const float shc = shadow_factor(i.world, n);
+        const Surface sc = make_surface(i.colour, 1.0f, n, v);
+        // The SKY's share goes down with the sun's, and for the same
+        // reason: a mote passes most of what reaches it. Scaling only the
+        // direct term left the ambient alone holding the cloud over the
+        // clip, and it stayed a flat white cut-out.
+        return scene_out(leaf_sun_light(sc.albedo, n, v, kCloudWrap, kCloudThrough, shc) *
+                             kCloudLit,
+                         (ambient_light(sc, i.world) + local_lights(sc, i.world, i.clip) +
+                          flash_light(sc, i.world)) * kCloudLit,
+                         i.world, cam_pos, far_plane,
+                         // Dust is in the air, not sitting in a crease:
+                         // no contact shadow and little AO.
+                         0.0f, 0.3f);
+    }
+
+    // Cut hard: an alpha TEST, never a blend, so the draw stays
     // order-independent and writes depth like any other opaque surface.
-    const float rr = dot(i.uv, i.uv);
-    if (rr > 1.0f) discard;
+    // The shape is the KIND's (`cut` in particles.json), and it is what
+    // the vertex shader's roll shows against -- a disc turning looks like
+    // a disc standing still.
+    if (i.cloud.w > 0.5f) {
+        // A TRIANGLE: a splinter, which is what comes off wood. Three
+        // half-planes of an equilateral one with its apex along the card's
+        // +y, each edge half the circumradius from the middle. Narrowed
+        // across rather than squashed along, so a high aspect is a long
+        // thin splinter and not a squat wedge.
+        const float2 t = float2(i.uv.x * i.cloud.z, i.uv.y);
+        if (dot(t, float2(0.0f, -1.0f)) > 0.5f) discard;
+        if (dot(t, float2(0.86602540f, 0.5f)) > 0.5f) discard;
+        if (dot(t, float2(-0.86602540f, 0.5f)) > 0.5f) discard;
+    } else {
+        // A DISC, elongated along the card's own x into an ellipse.
+        const float2 e = float2(i.uv.x, i.uv.y * i.cloud.z);
+        if (dot(e, e) > 1.0f) discard;
+    }
     // The fade is a dither against a screen pattern rather than alpha, for
     // the same reason the trees' distance fade is: TAA resolves a dithered
     // fade and cannot resolve a blend that changes the depth order.
-    const uint2 px = uint2(i.clip.xy);
-    const float dither = frac(sin(dot(float2(px), float2(12.9898f, 78.233f))) * 43758.5453f);
     if (i.fade < dither) discard;
 
-    const float3 v = normalize(cam_pos - i.world);
-    const float3 n = normalize(i.nrm);
     const Surface s = make_surface(i.colour, 0.8f, n, v);
     const float lam = dot(n, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
@@ -134,7 +356,15 @@ SceneOut ps_particle_add(VSOut i) {
     if (rr > 1.0f) discard;
     // Soft-edged: a spark is a glow, and a hard rim on one reads as a disc.
     const float core = saturate(1.0f - rr);
-    const float3 glow = i.colour * (kSparkNits * core * core * i.fade);
+    // This speck's own heat (cloud.z carries it for the additive pass) and
+    // its cooling: the longer it has been in the air the dimmer and redder
+    // it is, which is what an ember does and what stops a shower reading
+    // as one brightness of dot.
+    const float age = i.cloud.y;
+    const float nits = i.cloud.z * lerp(1.0f, 1.0f - kSparkCool, age);
+    float3 tint = i.colour;
+    tint.gb *= lerp(1.0f, 0.35f, age);
+    const float3 glow = tint * (nits * core * core * i.fade);
     SceneOut o;
     o.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
     o.ambient = float4(min(glow, kSceneMaxNits), 0.0f);

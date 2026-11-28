@@ -269,6 +269,51 @@ void TreeFelling::update(float x, float z, float dt) {
         const float up_y = 1.0f - 2.0f * (p.rot[0] * p.rot[0] + p.rot[2] * p.rot[2]);
         const float tilt = std::acos((std::max)(-1.0f, (std::min)(1.0f, up_y))) * 57.29578f;
         if (p.crowned && p.hinge && tilt >= tune_.hinge_release_deg) release_hinge(p);
+        // DUST WHERE IT HITS THE GROUND, at every place along its length
+        // rather than at one point. A trunk comes down over about a second
+        // and touches in several places as it does -- the butt, the middle,
+        // the far end as it slaps over -- and a player who felled one said
+        // exactly that: dust only came from an axe on a log, never from the
+        // tree landing. Each contact against the GROUND (never a prop: a
+        // tree tangling in its neighbour throws no dust) that is far
+        // enough from the places this piece has already used gets a burst.
+        // Remembering them is what keeps a body at rest -- in contact
+        // every frame from then on -- from pouring dust out forever.
+        // Once it has settled, forget where it has dusted: a piece knocked
+        // about again is a new landing, not the same one continuing.
+        if (p.slow_s > kDustForget) p.dust_n = 0;
+        if (renderer_ && sp > kDustSpeed && p.dust_n < Piece::kDustMarks) {
+            const std::vector<PhysicsWorld::Touch>& ts = physics_->touches();
+            for (size_t ti = 0; ti < ts.size() && p.dust_n < Piece::kDustMarks; ++ti) {
+                if (ts[ti].body != p.body || ts[ti].prop) continue;
+                const float* q = ts[ti].point;
+                bool used = false;
+                for (int m = 0; m < p.dust_n && !used; ++m) {
+                    const float ddx = q[0] - p.dust_at[m][0], ddy = q[1] - p.dust_at[m][1],
+                                ddz = q[2] - p.dust_at[m][2];
+                    used = ddx * ddx + ddy * ddy + ddz * ddz < kDustApart * kDustApart;
+                }
+                if (used) continue;
+                for (int m = 0; m < 3; ++m) p.dust_at[p.dust_n][m] = q[m];
+                ++p.dust_n;
+                const float at[3] = {q[0], q[1] + 0.08f, q[2]};
+                const float up[3] = {0.0f, 1.0f, 0.0f};
+                // Scattered over about the trunk's own width, so it is a
+                // line of dust along the log and not a point under it.
+                const float spread = (std::max)(p.r, 0.15f) * 2.0f;
+                renderer_->emit_particles("dust_puff", at, up, spread);
+                // WHAT ELSE comes up is the energy's business. Dust is what
+                // any landing raises; turf and soil take a real blow, and
+                // the same arithmetic would serve any dynamic body the
+                // engine watches -- today that is felled wood, which is
+                // everything with a body of its own.
+                const float joules = 0.5f * p.mass * sp * sp;
+                if (joules > kTurfJoules)
+                    renderer_->emit_particles("grass_blade", at, up, spread);
+                if (joules > kDirtJoules)
+                    renderer_->emit_particles("dirt", at, up, spread);
+            }
+        }
         if (p.crowned) {
             // The crown comes off the moment it MEETS THE GROUND, which
             // in the open is the first thing a falling tree touches at all.

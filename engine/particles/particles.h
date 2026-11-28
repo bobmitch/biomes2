@@ -69,7 +69,11 @@ public:
     // particles it will spawn, or 0 if the request queue is full this
     // frame -- the trample map's rule: `add` stops when it is full, and
     // whoever emitted first wins.
-    int emit(int kind, const float pos[3], const float dir[3]);
+    // `radius` scatters the origin over the EMITTER -- half a metre for a
+    // campfire, a few centimetres for a torch -- so a spark leaves from
+    // somewhere in the flame rather than from one point. Negative takes
+    // the row's own `emit.radius_m`.
+    int emit(int kind, const float pos[3], const float dir[3], float radius = -1.0f);
     size_t queued() const { return reqs_.size(); }
 
     // Spawn, then integrate. `world` is a GPU handle to a two-entry table
@@ -85,9 +89,20 @@ public:
         unsigned kind; float life0;
         unsigned seed; unsigned pad;
     };
-    // Draws every live particle as a camera-facing cutout quad. The
-    // caller has the terrain's root signature and its constants bound.
+    // Draws every live CUTOUT particle as a camera-facing quad, lit and
+    // depth-writing like any other opaque surface. The caller has the
+    // terrain's root signature and its constants bound.
     void record_draw(ID3D12GraphicsCommandList* cmd);
+    // ...and the ADDITIVE ones, which must be recorded after every opaque
+    // pass in the scene: they write no depth, so anything drawn later
+    // paints over them (particles.cpp says what that cost).
+    void record_draw_additive(ID3D12GraphicsCommandList* cmd);
+    // Turn the ADDITIVE pass off on its own, leaving the cutout one. For
+    // the headless guard: the two passes draw into the same two targets,
+    // so a pixel count over the whole layer cannot tell them apart -- and
+    // that blindness is what had the additive pass filed as broken for a
+    // day when it was working and merely dim.
+    void set_additive(bool on) { draw_additive_ = on; }
 
     void record_readback(ID3D12GraphicsCommandList* cmd);
     const Readback* map_readback();
@@ -95,7 +110,10 @@ public:
     int slice_ring(int kind) const { return table_.kinds[size_t(kind)].budget; }
 
 private:
+    void pool_for_draw(ID3D12GraphicsCommandList* cmd, bool to_srv);
+
     bool ready_ = false;
+    bool draw_additive_ = true;
     particles::ParticleTable table_;
     std::vector<int> begin_;        // each kind's slice start
     std::vector<unsigned> cursor_;  // ...and its ring cursor
@@ -105,7 +123,9 @@ private:
     struct Req {
         float pos_seed[4];
         float dir_count[4];
-        unsigned kind, begin, ring, base;
+        unsigned kind;
+        float radius;        // the emitter's own scatter; see particles.hlsl
+        unsigned pad0, pad1;
     };
     std::vector<Req> reqs_;
 

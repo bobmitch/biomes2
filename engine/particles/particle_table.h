@@ -34,7 +34,16 @@ enum class Layer { Ballistic, Ambient, Medium };
 // else; Additive is emissive and unlit. Between them they are
 // order-independent, which is what lets the whole layer sort nothing
 // (ADR-008 decision 13: soft alpha is knowingly foreclosed).
-enum class Draw { Cutout, Additive };
+// Cloud is the third draw mode, for dust and anything else that is a
+// volume of motes rather than a solid speck: still alpha-TESTED, so the
+// layer still sorts nothing (ADR-008 decision 13), but cut as a cloud of
+// specks whose coverage thins with age instead of as one opaque disc.
+enum class Draw { Cutout, Additive, Cloud };
+
+// The SHAPE a cutout speck is cut to. A disc cannot show that it is
+// turning, so the tumble in the draw needs something with an axis; a
+// triangle is a splinter, which is what comes off wood.
+enum class Cut { Disc, Triangle };
 
 enum class EmitShape { Point, Cone, Sphere, Disc };
 enum class Collide { None, Bounce, Stick, Die };
@@ -75,18 +84,28 @@ struct ParticleKind {
     std::string id;
     Layer layer = Layer::Ballistic;
     Draw draw = Draw::Cutout;
+    Cut  cut = Cut::Disc;
     Range size_m{0.02f, 0.05f};
     float colour[3] = {1.0f, 1.0f, 1.0f};   // LINEAR; the file is sRGB 0-255
     Range life_s{1.0f, 2.0f};
     Emit emit;
     bool gravity = false, drag_on = false, wind = false, buoyant = false;
+    // A leaf sheers from side to side as it falls, and drag cannot do that:
+    // drag only ever pulls a particle towards the air's own motion.
+    bool flutter_on = false;
     float drag = 1.0f;        // per second, on speed
     float buoyancy = 0.0f;    // m/s^2 upward, for things lighter than air
+    float flutter = 0.0f;     // m/s^2 across the fall
     Collide collide = Collide::None;
     float restitution = 0.2f;
     float friction = 0.5f;
     OnHit on_hit;
     Light light;
+    // The default scatter of this kind's origin when the caller names none.
+    // The EMITTER usually knows better -- a fire is half a metre across and
+    // a torch is not, and the same spark row serves both -- so a burst may
+    // pass its own; this is only the fallback.
+    float emit_radius_m = 0.0f;
     int budget = 1000;        // live particles this kind may hold
 };
 
@@ -102,6 +121,7 @@ struct ParticleTable {
 
 const char* layer_name(Layer l);
 const char* draw_name(Draw d);
+const char* cut_name(Cut c);
 const char* shape_name(EmitShape s);
 const char* collide_name(Collide c);
 const char* light_name(LightMode m);

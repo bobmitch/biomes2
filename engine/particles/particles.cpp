@@ -19,8 +19,9 @@ struct KindGpu {
     float colour[4];
     float slice[4];      // begin, ring (its budget), unused, unused
     float hit[4];        // on_hit kind (-1 none), chance, count lo, hi
+    float extra[4];      // flutter m/s^2, the row's emitter radius, cut, unused
 };
-static_assert(sizeof(KindGpu) == 112, "KindGpu must match the shader");
+static_assert(sizeof(KindGpu) == 128, "KindGpu must match the shader");
 
 // A HitEvent in particle_common.hlsli.
 struct HitEventGpu { float pos[3]; unsigned kind; float nrm[3]; unsigned seed; };
@@ -103,7 +104,11 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.bounce[0] = k.restitution;
         g.bounce[1] = k.friction;
         g.bounce[2] = collide_code(k.collide);
-        g.bounce[3] = k.draw == particles::Draw::Cutout ? 0.0f : 1.0f;
+        // The DRAW MODE as a code, 0 cutout / 1 additive / 2 cloud; the
+        // spawn packs it into the particle's top two colour bits.
+        g.bounce[3] = k.draw == particles::Draw::Cutout
+                          ? 0.0f
+                          : (k.draw == particles::Draw::Additive ? 1.0f : 2.0f);
         g.size_life[0] = k.size_m.lo; g.size_life[1] = k.size_m.hi;
         g.size_life[2] = k.life_s.lo; g.size_life[3] = k.life_s.hi;
         g.emit[0] = shape_code(k.emit.shape);
@@ -124,6 +129,10 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         } else {
             g.hit[2] = g.hit[3] = 0.0f;
         }
+        g.extra[0] = k.flutter_on ? k.flutter : 0.0f;
+        g.extra[1] = k.emit_radius_m;
+        g.extra[2] = k.cut == particles::Cut::Triangle ? 1.0f : 0.0f;
+        g.extra[3] = 0.0f;
     }
 
     ComPtr<ID3DBlob> cs_spawn, cs_int, cs_reset, cs_hit;
@@ -307,7 +316,7 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     return true;
 }
 
-int Particles::emit(int kind, const float pos[3], const float dir[3]) {
+int Particles::emit(int kind, const float pos[3], const float dir[3], float radius) {
     if (!ready_ || kind < 0 || size_t(kind) >= table_.kinds.size()) return 0;
     // The queue's own cap, the trample map's rule: `add` stops when full,
     // so whoever emitted first this frame wins rather than the last.
@@ -334,7 +343,11 @@ int Particles::emit(int kind, const float pos[3], const float dir[3]) {
     // The slot is the GPU's to pick now: cs_integrate has to allocate too
     // (on_hit), and two allocators on one ring is a race.
     r.kind = unsigned(kind);
-    r.begin = r.ring = r.base = 0u;
+    // Negative asks for the row's own default: the emitter usually knows
+    // its own size, but a caller that does not should not have to invent
+    // one (particles.hlsl says why it is the emitter's and not the kind's).
+    r.radius = radius < 0.0f ? k.emit_radius_m : radius;
+    r.pad0 = r.pad1 = 0u;
     reqs_.push_back(r);
     return count;
 }
@@ -415,37 +428,68 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     reqs_.clear();
 }
 
-void Particles::record_draw(ID3D12GraphicsCommandList* cmd) {
-    if (!ready_ || !draw_pso_) return;
-    // The pool is a UAV between frames; the draw reads it as an SRV, so it
-    // is handed over and handed back. Without the transition the read is
-    // undefined and this machine has no debug layer to say so.
+// The pool is a UAV between frames; a draw reads it as an SRV, so it is
+// handed over and handed back around each one. Without the transition the
+// read is undefined and this machine has no debug layer to say so.
+void Particles::pool_for_draw(ID3D12GraphicsCommandList* cmd, bool to_srv) {
     D3D12_RESOURCE_BARRIER b = {};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition.pResource = pool_.Get();
-    b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
-                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    b.Transition.StateBefore = to_srv ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                                      : (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    b.Transition.StateAfter = to_srv ? (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+                                     : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     cmd->ResourceBarrier(1, &b);
+}
 
+// Both passes walk the WHOLE pool and each drops what is not its own (the
+// draw mode rides in the particle, see particle_common.hlsli). Two passes
+// over a few thousand instances of six vertices is nothing against keeping
+// two lists sorted by a mode that never changes.
+void Particles::record_draw(ID3D12GraphicsCommandList* cmd) {
+    if (!ready_ || !draw_pso_) return;
+    pool_for_draw(cmd, true);
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     // Root parameter 1 is the terrain root's SRV at t0, where the rocks put
     // their instance range and the mushrooms theirs.
     cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
-    // Both passes walk the WHOLE pool and each drops what is not its own
-    // (the draw mode rides in the particle, see particle_common.hlsli).
-    // Two passes over a few thousand instances of six vertices is nothing
-    // against keeping two lists sorted by a mode that never changes.
     cmd->SetPipelineState(draw_pso_.Get());
     cmd->DrawInstanced(6, pool_size_, 0, 0);
-    if (draw_add_pso_) {
-        cmd->SetPipelineState(draw_add_pso_.Get());
-        cmd->DrawInstanced(6, pool_size_, 0, 0);
-    }
+    pool_for_draw(cmd, false);
+}
 
-    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-    cmd->ResourceBarrier(1, &b);
+// THE ADDITIVE PASS GOES LAST, after every opaque thing in the scene, and
+// that is the whole reason sparks could not be seen.
+//
+// It is blended and writes no depth -- a glow must not occlude what is
+// behind it -- so it leaves the depth buffer holding whatever was there
+// BEFORE it, which near the camera is the distant ground. Drawn where the
+// cutout pass is, among the opaque geometry, every pass that followed
+// (forage, the character, the trees and their prepass, the ground cover)
+// then passed its own depth test against that untouched depth and painted
+// straight over the sparks. In the spawn wood -- canopy and grass over
+// most of the frame -- that was all of them.
+//
+// The cutout pass does not care: it writes depth like any other opaque
+// surface, which is why chips were visible all along and the fault read as
+// "the additive pipeline is broken". It was not: `--gpu-profile` has the
+// additive draw rasterising 100 primitives and running 1,171 pixel-shader
+// invocations a frame while nothing reached the screen.
+//
+// Blended last is the ordinary rule, and the only thing this layer needs
+// of the order: additive is commutative, so these still sort among
+// THEMSELVES not at all (decision 13).
+void Particles::record_draw_additive(ID3D12GraphicsCommandList* cmd) {
+    if (!ready_ || !draw_add_pso_ || !draw_additive_) return;
+    pool_for_draw(cmd, true);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
+    cmd->SetPipelineState(draw_add_pso_.Get());
+    cmd->DrawInstanced(6, pool_size_, 0, 0);
+    pool_for_draw(cmd, false);
 }
 
 void Particles::record_readback(ID3D12GraphicsCommandList* cmd) {
@@ -471,3 +515,4 @@ const Particles::Readback* Particles::map_readback() {
 }
 
 }  // namespace engine
+

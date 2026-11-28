@@ -22,11 +22,41 @@ uint pt_pack_rgb(float3 c) {
     return q.x | (q.y << 10) | (q.z << 20);
 }
 
-// Bit 30 of the colour word: additive rather than cutout. The draw needs
-// the kind's mode and has no kind buffer to read it from (the pool takes
-// the one root SRV), and thirty bits of colour leave two spare, so it
-// travels with the particle like the colour does.
-#define PT_ADDITIVE_BIT 0x40000000u
+// The top TWO bits of the colour word are the draw mode: 0 cutout, 1
+// additive, 2 cloud. The draw needs the kind's mode and has no kind buffer
+// to read it from (the pool takes the one root SRV), and thirty bits of
+// colour leave exactly two spare, so the mode travels with the particle as
+// the colour does.
+#define PT_MODE_SHIFT 30u
+#define PT_MODE_CUTOUT   0u
+#define PT_MODE_ADDITIVE 1u
+#define PT_MODE_CLOUD    2u
+uint pt_mode(uint colour) { return colour >> PT_MODE_SHIFT; }
+
+// ...which left nowhere in the colour word for "this particle has already
+// spent its on_hit", so that rides in the top bit of the KIND word, where
+// a table of five rows leaves thirty-one bits unused. Read a kind through
+// pt_kind(), never raw.
+//
+// It exists because a chip that comes to rest is in contact EVERY FRAME --
+// cs_integrate holds it at its last good position and the next step still
+// wants to enter the rock -- and the roll is a fixed function of the seed,
+// so without this one chip threw a fresh puff per frame for as long as it
+// lay there: 42 live puffs under 18 chips where the chance is a quarter
+// and a burst is two to four. A chip striking stone throws A puff.
+#define PT_HIT_SPENT_BIT 0x80000000u
+
+// ...and the CUT -- what shape a cutout speck is cut to -- rides in the
+// same word, for the same reason the draw mode rides in the colour: the
+// draw has one root SRV and the pool takes it, so there is no kind table
+// to look anything up in. A table of a handful of rows needs sixteen bits
+// at the very most, which leaves the rest of the word free.
+#define PT_KIND_MASK  0x0000ffffu
+#define PT_CUT_SHIFT  16u
+#define PT_CUT_DISC      0u
+#define PT_CUT_TRIANGLE  1u
+uint pt_kind(uint kind) { return kind & PT_KIND_MASK; }
+uint pt_cut(uint kind) { return (kind >> PT_CUT_SHIFT) & 7u; }
 
 float3 pt_unpack_rgb(uint v) {
     return float3(float(v & 1023u), float((v >> 10) & 1023u),
