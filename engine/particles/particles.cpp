@@ -17,8 +17,16 @@ struct KindGpu {
     float size_life[4];  // size lo, hi, life lo, hi
     float emit[4];       // shape, half angle (rad), speed lo, hi
     float colour[4];
+    float slice[4];      // begin, ring (its budget), unused, unused
+    float hit[4];        // on_hit kind (-1 none), chance, count lo, hi
 };
-static_assert(sizeof(KindGpu) == 80, "KindGpu must match the shader");
+static_assert(sizeof(KindGpu) == 112, "KindGpu must match the shader");
+
+// A HitEvent in particle_common.hlsli.
+struct HitEventGpu { float pos[3]; unsigned kind; float nrm[3]; unsigned seed; };
+static_assert(sizeof(HitEventGpu) == 32, "HitEvent must match the shader");
+const unsigned kMaxHits = 256;        // particles.hlsl kMaxHits
+const unsigned kMaxHitSpawn = 8;      // ...and kMaxHitSpawn
 
 float collide_code(particles::Collide c) {
     switch (c) {
@@ -103,13 +111,30 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.emit[2] = k.emit.speed.lo; g.emit[3] = k.emit.speed.hi;
         g.colour[0] = k.colour[0]; g.colour[1] = k.colour[1];
         g.colour[2] = k.colour[2]; g.colour[3] = 0.0f;
+        g.slice[0] = float(begin_[i]); g.slice[1] = float(k.budget);
+        g.slice[2] = g.slice[3] = 0.0f;
+        // The on_hit target's own emit.count decides how many a hit throws,
+        // because that is the spawning kind's business, not the striker's.
+        g.hit[0] = float(k.on_hit.kind);
+        g.hit[1] = k.on_hit.chance;
+        if (k.on_hit.kind >= 0) {
+            const particles::ParticleKind& t = table_.kinds[size_t(k.on_hit.kind)];
+            g.hit[2] = t.emit.count.lo;
+            g.hit[3] = t.emit.count.hi;
+        } else {
+            g.hit[2] = g.hit[3] = 0.0f;
+        }
     }
 
-    ComPtr<ID3DBlob> cs_spawn, cs_int;
+    ComPtr<ID3DBlob> cs_spawn, cs_int, cs_reset, cs_hit;
     if (!compile_shader("engine/particles/shaders/particles.hlsl", "cs_spawn",
                         "cs_5_1", cs_spawn, error) ||
         !compile_shader("engine/particles/shaders/particles.hlsl", "cs_integrate",
-                        "cs_5_1", cs_int, error))
+                        "cs_5_1", cs_int, error) ||
+        !compile_shader("engine/particles/shaders/particles.hlsl", "cs_hit_reset",
+                        "cs_5_1", cs_reset, error) ||
+        !compile_shader("engine/particles/shaders/particles.hlsl", "cs_hit_spawn",
+                        "cs_5_1", cs_hit, error))
         return false;
 
     // b0 as 24 root constants (the Sim cbuffer), t0/t1 and u0 as root
@@ -119,7 +144,7 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     world_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     world_range.NumDescriptors = 2;
     world_range.BaseShaderRegister = 2;
-    D3D12_ROOT_PARAMETER rp[5] = {};
+    D3D12_ROOT_PARAMETER rp[7] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[0].Constants.Num32BitValues = 24;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -129,8 +154,12 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     rp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     rp[4].DescriptorTable.NumDescriptorRanges = 1;
     rp[4].DescriptorTable.pDescriptorRanges = &world_range;
+    rp[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;   // the ring cursors
+    rp[5].Descriptor.ShaderRegister = 1;
+    rp[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;   // the hit events
+    rp[6].Descriptor.ShaderRegister = 2;
     D3D12_ROOT_SIGNATURE_DESC rsd = {};
-    rsd.NumParameters = 5;
+    rsd.NumParameters = 7;
     rsd.pParameters = rp;
     ComPtr<ID3DBlob> rsb, rse;
     if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsb, &rse))) {
@@ -149,7 +178,8 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         pd.CS.BytecodeLength = cs->GetBufferSize();
         return SUCCEEDED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&p)));
     };
-    if (!pso(cs_spawn.Get(), spawn_pso_) || !pso(cs_int.Get(), integrate_pso_)) {
+    if (!pso(cs_spawn.Get(), spawn_pso_) || !pso(cs_int.Get(), integrate_pso_) ||
+        !pso(cs_reset.Get(), hit_reset_pso_) || !pso(cs_hit.Get(), hit_spawn_pso_)) {
         error = "particles: CreateComputePipelineState failed";
         return false;
     }
@@ -161,7 +191,12 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         !make_buffer(device_.Get(), pool_, size_t(pool_size_) * sizeof(Readback),
                      D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
         !make_buffer(device_.Get(), readback_, size_t(pool_size_) * sizeof(Readback),
-                     D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST)) {
+                     D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST) ||
+        // One cursor a kind, and one more slot for the hit counter.
+        !make_buffer(device_.Get(), cursor_buf_, (table_.kinds.size() + 1) * sizeof(unsigned),
+                     D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
+        !make_buffer(device_.Get(), hits_, size_t(kMaxHits) * sizeof(HitEventGpu),
+                     D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
         error = "particles: buffer creation failed";
         return false;
     }
@@ -296,11 +331,10 @@ int Particles::emit(int kind, const float pos[3], const float dir[3]) {
     std::memcpy(&r.pos_seed[3], &seed_, 4);
     r.dir_count[0] = d[0]; r.dir_count[1] = d[1]; r.dir_count[2] = d[2];
     r.dir_count[3] = float(count);
+    // The slot is the GPU's to pick now: cs_integrate has to allocate too
+    // (on_hit), and two allocators on one ring is a race.
     r.kind = unsigned(kind);
-    r.begin = unsigned(begin_[size_t(kind)]);
-    r.ring = unsigned(k.budget);
-    r.base = cursor_[size_t(kind)];
-    cursor_[size_t(kind)] += unsigned(count);
+    r.begin = r.ring = r.base = 0u;
     reqs_.push_back(r);
     return count;
 }
@@ -338,6 +372,7 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     sim.counts[0] = nreq;
     sim.counts[1] = kMaxPerBurst;
     sim.counts[2] = pool_size_;
+    sim.counts[3] = unsigned(table_.kinds.size());   // the hit counter's slot
 
     cmd->SetComputeRootSignature(root_.Get());
     cmd->SetComputeRoot32BitConstants(0, 24, &sim, 0);
@@ -345,10 +380,21 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     cmd->SetComputeRootShaderResourceView(2, reqs_buf_->GetGPUVirtualAddress());
     cmd->SetComputeRootUnorderedAccessView(3, pool_->GetGPUVirtualAddress());
     if (world.ptr) cmd->SetComputeRootDescriptorTable(4, world);
+    cmd->SetComputeRootUnorderedAccessView(5, cursor_buf_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(6, hits_->GetGPUVirtualAddress());
 
     D3D12_RESOURCE_BARRIER uav = {};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     uav.UAV.pResource = pool_.Get();
+
+    D3D12_RESOURCE_BARRIER cuav = {};
+    cuav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    cuav.UAV.pResource = cursor_buf_.Get();
+
+    // Last frame's hit count goes before anything can add to it.
+    cmd->SetPipelineState(hit_reset_pso_.Get());
+    cmd->Dispatch(1, 1, 1);
+    cmd->ResourceBarrier(1, &cuav);
 
     if (nreq) {
         cmd->SetPipelineState(spawn_pso_.Get());
@@ -358,6 +404,13 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     }
     cmd->SetPipelineState(integrate_pso_.Get());
     cmd->Dispatch((pool_size_ + 63) / 64, 1, 1);
+    // on_hit spawns in a pass of its OWN, after this one: a particle
+    // written into a slot another thread is still integrating would tear a
+    // store that nothing makes atomic.
+    cmd->ResourceBarrier(1, &uav);
+    cmd->ResourceBarrier(1, &cuav);
+    cmd->SetPipelineState(hit_spawn_pso_.Get());
+    cmd->Dispatch((kMaxHits * kMaxHitSpawn + 63) / 64, 1, 1);
     cmd->ResourceBarrier(1, &uav);
     reqs_.clear();
 }

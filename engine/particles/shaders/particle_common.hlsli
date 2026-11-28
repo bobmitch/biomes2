@@ -33,4 +33,14 @@ float3 pt_unpack_rgb(uint v) {
                   float((v >> 20) & 1023u)) * (1.0f / 1023.0f);
 }
 
+// A collision that owes another kind a burst (ADR-008 decision 3's
+// `on_hit`). cs_integrate appends one; a LATER pass spawns from it, with a
+// barrier between, because a thread writing a particle into a slot that
+// another thread is integrating would tear a 48-byte store that nothing
+// makes atomic.
+struct HitEvent {
+    float3 pos;  uint kind;   // the kind to spawn, already resolved
+    float3 nrm;  uint seed;
+};
+
 #endif

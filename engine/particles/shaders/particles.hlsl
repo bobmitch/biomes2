@@ -28,6 +28,8 @@ struct KindGpu {
     float4 size_life;   // size lo, size hi, life lo, life hi
     float4 emit;        // shape, half angle (radians), speed lo, speed hi
     float4 colour;      // linear rgb, unused
+    float4 slice;       // begin, ring (its budget), unused, unused
+    float4 hit;         // on_hit kind (-1 none), chance, count lo, count hi
 };
 
 // A burst. The CPU has already rolled the count and reserved the slots, so
@@ -46,7 +48,16 @@ StructuredBuffer<KindGpu>    g_kinds : register(t0);
 StructuredBuffer<SpawnReq>   g_reqs  : register(t1);
 Texture3D<float>             g_occ   : register(t2);   // the near field's occupancy
 Texture2D<float>             g_top   : register(t3);   // ...and its per-column top surface
-RWStructuredBuffer<Particle> u_pool  : register(u0);
+RWStructuredBuffer<Particle> u_pool   : register(u0);
+// One cursor per kind, then ONE more slot: the hit counter. The cursors
+// moved here from the CPU when on_hit arrived -- cs_integrate cannot ask
+// the CPU for a slot, and two allocators on one ring is a race, so there
+// is one owner and it is the GPU.
+RWStructuredBuffer<uint>     u_cursor : register(u1);
+RWStructuredBuffer<HitEvent> u_hits   : register(u2);
+
+static const uint kMaxHits = 256u;        // a frame's worth; the rest are lost
+static const uint kMaxHitSpawn = 8u;      // ...and this many from each
 
 cbuffer Sim : register(b0) {
     float4 g_dt_time;        // dt, time, (unused), (unused)
@@ -54,7 +65,7 @@ cbuffer Sim : register(b0) {
     float4 g_wind;           // speed, gust, cover_from, cover_to
     int4   g_nf_origin;      // the near field volume's origin voxel, w: 1 if bound
     int4   g_nf_dims;        // its dimensions
-    uint4  g_counts;         // requests, max count per request, pool size, (unused)
+    uint4  g_counts;         // requests, max count per request, pool size, kind count
 }
 
 // --- the world, sampled -----------------------------------------------------
@@ -115,6 +126,42 @@ float3 cone_dir(float3 axis, float half_angle, uint s) {
 }
 
 // --- spawn ------------------------------------------------------------------
+// One particle of `kind` at `at`, aimed along `dir`. The slot comes from
+// the kind's own ring cursor, atomically, so the request pass and the
+// on_hit pass allocate the same way and neither has to know about the
+// other. A ring is oldest-eviction, which is decision 3's rule.
+void spawn_one(uint kind, float3 at, float3 dir, uint seed) {
+    const KindGpu k = g_kinds[kind];
+    const uint ring = max(uint(k.slice.y), 1u);
+    uint slot;
+    InterlockedAdd(u_cursor[kind], 1u, slot);
+    const uint index = uint(k.slice.x) + (slot % ring);
+
+    Particle p;
+    p.pos = at;
+    const float sp = lerp(k.emit.z, k.emit.w, rnd(seed + 11u));
+    const uint shape = uint(k.emit.x);
+    float3 d;
+    if (shape == 0u) {               // point: straight along the aim
+        d = dir;
+    } else if (shape == 2u) {        // sphere: anywhere
+        d = cone_dir(dir, 3.14159265f, seed + 23u);
+    } else {                         // cone and disc
+        d = cone_dir(dir, k.emit.y, seed + 23u);
+    }
+    p.vel = d * sp;
+    p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u));
+    p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
+    p.life0 = p.life;
+    p.kind = kind;
+    p.seed = seed;
+    // The kind colour travels with the particle: the draw has no root
+    // slot to look it up (particle_common.hlsli says why).
+    p.colour = pt_pack_rgb(k.colour.rgb) | (k.bounce.w > 0.5f ? PT_ADDITIVE_BIT : 0u);
+    u_pool[index] = p;
+}
+
+// The request pass: what the CPU asked for this frame.
 [numthreads(64, 1, 1)]
 void cs_spawn(uint3 id : SV_DispatchThreadID) {
     const uint req = id.x / g_counts.y;
@@ -122,35 +169,29 @@ void cs_spawn(uint3 id : SV_DispatchThreadID) {
     if (req >= g_counts.x) return;
     const SpawnReq r = g_reqs[req];
     if (n >= uint(r.dir_count.w)) return;
+    spawn_one(r.kind, r.pos_seed.xyz, r.dir_count.xyz,
+              asuint(r.pos_seed.w) + n * 2654435761u);
+}
 
-    const KindGpu k = g_kinds[r.kind];
-    const uint seed = asuint(r.pos_seed.w) + n * 2654435761u;
-    // The CPU reserved `count` consecutive cursor values, so this particle
-    // takes its own, wrapped into the kind's slice.
-    const uint index = r.begin + ((r.base + n) % r.ring);
+// The hit counter, cleared before anything can add to it.
+[numthreads(1, 1, 1)]
+void cs_hit_reset() { u_cursor[g_counts.w] = 0u; }
 
-    Particle p;
-    p.pos = r.pos_seed.xyz;
-    const float sp = lerp(k.emit.z, k.emit.w, rnd(seed + 11u));
-    const uint shape = uint(k.emit.x);
-    float3 dir;
-    if (shape == 0u) {               // point: straight along the aim
-        dir = r.dir_count.xyz;
-    } else if (shape == 2u) {        // sphere: anywhere
-        dir = cone_dir(r.dir_count.xyz, 3.14159265f, seed + 23u);
-    } else {                         // cone and disc
-        dir = cone_dir(r.dir_count.xyz, k.emit.y, seed + 23u);
-    }
-    p.vel = dir * sp;
-    p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u));
-    p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
-    p.life0 = p.life;
-    p.kind = r.kind;
-    p.seed = seed;
-    // The kind colour travels with the particle: the draw has no root
-    // slot to look it up (particle_common.hlsli says why).
-    p.colour = pt_pack_rgb(k.colour.rgb) | (k.bounce.w > 0.5f ? PT_ADDITIVE_BIT : 0u);
-    u_pool[index] = p;
+// ...and the pass that spawns from what cs_integrate recorded, AFTER it,
+// with a barrier between: a particle written into a slot another thread is
+// integrating would tear a store nothing makes atomic.
+[numthreads(64, 1, 1)]
+void cs_hit_spawn(uint3 id : SV_DispatchThreadID) {
+    const uint h = id.x / kMaxHitSpawn;
+    const uint n = id.x % kMaxHitSpawn;
+    const uint have = min(u_cursor[g_counts.w], kMaxHits);
+    if (h >= have) return;
+    const HitEvent e = u_hits[h];
+    const KindGpu k = g_kinds[e.kind];
+    const uint want = uint(lerp(k.emit.z * 0.0f + k.hit.z, k.hit.w, rnd(e.seed + 5u)) + 0.5f);
+    if (n >= min(max(want, 1u), kMaxHitSpawn)) return;
+    // Off the surface it struck, so a puff does not start inside the rock.
+    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u);
 }
 
 // --- integrate --------------------------------------------------------------
@@ -185,7 +226,23 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
     if (mode != 0u) {
         const PtEnvRaw there = sample_env(want);
         if (there.known > 0.5f && pt_solid(there.density)) {
-            if (mode == 3u) { p.life = 0.0f; u_pool[id.x] = p; return; }
+            // `die` records its hit too, before it goes: a droplet that
+            // bursts is exactly the case on_hit is for.
+            if (mode == 3u) {
+                if (k.hit.x >= 0.0f && rnd(p.seed + 101u) < k.hit.y) {
+                    uint slot;
+                    InterlockedAdd(u_cursor[g_counts.w], 1u, slot);
+                    if (slot < kMaxHits) {
+                        HitEvent e;
+                        e.pos = want;
+                        e.kind = uint(k.hit.x);
+                        e.nrm = float3(0, 1, 0);
+                        e.seed = p.seed ^ (slot * 2654435761u);
+                        u_hits[slot] = e;
+                    }
+                }
+                p.life = 0.0f; u_pool[id.x] = p; return;
+            }
             // The surface normal from the occupancy's own gradient: the
             // same volume the hit was found in, so they cannot disagree.
             const float h = 1.0f;
@@ -198,6 +255,21 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
             // is NaN, which is the cave-shading trap in CLAUDE.md. Up is
             // the honest fallback for something falling.
             n = nl > 1e-6f ? -n / nl : float3(0, 1, 0);
+            // What this kind owes another on landing (decision 3's on_hit):
+            // a chip striking stone throws a puff, and the combination is
+            // data rather than code.
+            if (k.hit.x >= 0.0f && rnd(p.seed + 101u) < k.hit.y) {
+                uint slot;
+                InterlockedAdd(u_cursor[g_counts.w], 1u, slot);
+                if (slot < kMaxHits) {
+                    HitEvent e;
+                    e.pos = want;
+                    e.kind = uint(k.hit.x);
+                    e.nrm = n;
+                    e.seed = p.seed ^ (slot * 2654435761u);
+                    u_hits[slot] = e;
+                }
+            }
             if (mode == 2u) {            // stick
                 p.vel = float3(0, 0, 0);
             } else {                     // bounce

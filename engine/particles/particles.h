@@ -112,8 +112,10 @@ private:
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12RootSignature> root_;
     ComPtr<ID3D12PipelineState> spawn_pso_, integrate_pso_;
+    ComPtr<ID3D12PipelineState> hit_reset_pso_, hit_spawn_pso_;
     ComPtr<ID3D12PipelineState> draw_pso_, draw_add_pso_;
     ComPtr<ID3D12Resource> kinds_, reqs_buf_, pool_, readback_;
+    ComPtr<ID3D12Resource> cursor_buf_, hits_;
 };
 
 }  // namespace engine

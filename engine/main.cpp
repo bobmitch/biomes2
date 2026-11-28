@@ -5619,8 +5619,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
             // 1/20 s a frame over sixteen frames is 0.8 s of flight: long
-            // enough for a chip thrown at 2-4 m/s to arc, fall and start
-            // bouncing, which is what there is to look at.
+            // enough for a chip thrown at 2-4 m/s to arc and fall, and
+            // tuned so the burst is still IN FRAME when the still is
+            // taken. 1/12 was tried for on_hit's sake and the chips landed
+            // out of view: the pixel count fell from 204 to 6.
             g_renderer.set_post_dt_override(1.0f / 20.0f);
             g_renderer.set_particle_readback(true);
             float fwd[3], right[3], up[3];
@@ -5638,6 +5640,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const float sat[3] = {at[0], at[1] - 0.5f, at[2]};
             const float sup[3] = {0.0f, 1.0f, 0.0f};
             g_particle_emitted += g_renderer.emit_particles("spark", sat, sup);
+            // A second chip burst thrown DOWN at the ground a metre off, so
+            // something actually LANDS inside the window and on_hit has a
+            // collision to hang its dust on. The first burst arcs and is
+            // what the pixel count sees; this one is for the chain.
+            const float dat[3] = {at[0], at[1] - 0.4f, at[2]};
+            const float ddir[3] = {0.0f, -1.0f, 0.0f};
+            g_particle_emitted += g_renderer.emit_particles("wood_chip", dat, ddir);
             for (int k = 0; k < 3; ++k) g_particle_at[k] = at[k];
         }
 
@@ -5815,6 +5824,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             say(got && live > 0 && lo < g_particle_at[1],
                 "at least one fell below where it was thrown");
             say(got && live > 0 && speed > 0.05f, "they are still moving");
+            // on_hit (decision 3): a chip that lands throws a dust puff, so
+            // more are alive than were emitted. REPORTED, not asserted: the
+            // chance is 0.25 a chip and seven chips leave a one-in-eight
+            // run with no hit at all, and a test that fails one run in
+            // eight is worse than one that prints the number.
+            if (pf2)
+                std::fprintf(pf2, "%d alive against %d emitted: on_hit threw %d\n",
+                             live, g_particle_emitted, live - g_particle_emitted);
 
             // THE PIXELS. Everything above would stay green with the draw
             // call deleted -- the particles would exist, move and fall,
