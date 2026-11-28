@@ -311,14 +311,25 @@ public:
     // Throw a burst of `id` (a kind in game/data/particles.json) from
     // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
     // kind is unknown or the frame's queue is already full.
-    int                    emit_particles(const char* id, const float pos[3], const float dir[3]);
+    int                    emit_particles(const char* id, const float pos[3], const float dir[3],
+                                          float radius = -1.0f);
     void                   set_particles(bool on) { particles_on_ = on; }
+    // The additive pass alone, for the guard's third capture.
+    void                   set_particles_additive(bool on) { particles_.set_additive(on); }
     // Copy the pool out every frame, for the headless guard: nothing else
     // can see whether a particle was drawn, and 240 KB a frame is only
     // worth paying when something is asking.
     void                   set_particle_readback(bool on) { particle_readback_ = on; }
     // What the live particles were doing at the last frame's readback.
     bool                   particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed);
+    // ...and how many of ONE kind are alive there, -1 if the pool could not
+    // be read; with `centre` given, only those within `radius` of it. The
+    // place is what separates a kind's sources: a dust puff at the landing
+    // site came from `on_hit` and one thrown in front of the camera did
+    // not, and a bare count over the kind cannot tell them apart.
+    int                    particle_live_kind(const char* id,
+                                              const float centre[3] = nullptr,
+                                              float radius = 0.0f);
     const Particles&       particles() const { return particles_; }
     void set_mushrooms(bool on) { mushrooms_on_ = on; }
     // Picks the mushroom nearest along the camera's ray within `reach` of

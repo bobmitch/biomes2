@@ -1,9 +1,10 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
-Status: **proposed**, 2026-11-28. Nothing is built; there is no particle,
-decal or smoke code in the tree. Everything below is the plan. Tuning goes
-in data (decision 3), never in the golden hash: nothing here is upstream
-of it.
+Status: **accepted**, 2026-11-28. Phases 1, 2 and most of 3 are built
+(`engine/particles/`); layers C and D, decals and particle lights are not.
+Everything below is the plan, with what building it changed marked **BUILT**
+in place. Tuning goes in data (decision 3), never in the golden hash:
+nothing here is upstream of it.
 
 Amended twice the same day, before any code. First after *"is this open
 ended enough to accommodate ideas we have not had yet?"* -- which it was
@@ -203,6 +204,49 @@ GPU-simulated, persistent buffer, CPU-fed spawn queue.
 - **Three scene targets, like every other scene PSO**, with the puddle mask
   written zero: a chip falling over a puddle should clear it, as grass and
   rock do.
+- **BUILT, and the one thing the plan did not say: the ADDITIVE pass is
+  recorded LAST of the scene, after the ground cover.** Emissive kinds are
+  blended and must not write depth -- a glow has no business occluding what
+  is behind it -- so they leave the depth buffer holding whatever was there
+  before, which near the camera is the distant ground. Recorded with the
+  cutout pass among the opaque geometry, every pass that follows (forage,
+  the character, the trees and their prepass, the ground cover) passes its
+  own depth test against that untouched depth and paints over them. That
+  cost a day of looking at the PSO, the blend state and the pixel shader,
+  all of which were correct. Blended last is the ordinary rule; additive
+  being commutative is why these still sort among THEMSELVES not at all,
+  which is the property decision 13 depends on.
+- **BUILT: the vocabulary grew by three, all of them parameters of modules
+  that already existed rather than new modules** -- which is the test
+  decision 3 set itself. A `cloud` draw mode (decision 13); a `flutter`
+  force, because drag can only pull a particle towards the air's own motion
+  and so cannot make a leaf sheer as it falls; and an emitter RADIUS, which
+  is the one that says something about the interface. A fire is half a
+  metre across and a torch is not, and both throw the same `spark` row, so
+  the scatter of a burst's origin belongs to the EMITTER and not to the
+  kind: it is an argument to `emit`, with the row's `emit.radius_m` as the
+  fallback for a caller that has no opinion. Decision 3's `where` was
+  already "a TRANSFORM, optionally ATTACHED"; this is the first piece of
+  that transform to be wanted, and it was wanted within a day of play.
+- **BUILT, and it took a player to see it: an emissive kind cannot be
+  authored in absolute nits alone.** A spark reads as an ember only while
+  its luminance is within a stop or two of where the exposure clips --
+  beside a campfire at night that is tens of nits, and at noon it is
+  thousands. One constant is either invisible by day or white by night, and
+  no tonemap setting changes that, because the RATIO to the scene is what
+  decides and exposure cannot alter a ratio. Sparks are tuned for night,
+  where fires are. A kind that must read in both would need its brightness
+  relative to the adapted exposure, which is a departure from ADR-004 L1's
+  "everything in physical units" and should be taken deliberately if ever.
+- **BUILT: what the layer costs to test.** A pixel count over the whole
+  layer cannot tell the two passes apart -- it read the same with the
+  additive pass drawing nothing at all. Each draw mode needs its own A/B
+  (one capture per pass suppressed) and its own subject in frame, and the
+  captures must be compared with their NEIGHBOURS, because successive
+  captures of one scene drift and the drift grows with how far apart they
+  are. `--gpu-profile`'s pipeline statistics answer "did this draw
+  rasterise anything" outright and should be the FIRST instrument reached
+  for, not the last.
 - **Collision against the occupancy volume**: one fetch, bounce, friction,
   settle, then `on_hit`. Past the volume, the heightfield GI's top map, as
   the rain's splashes already do.
@@ -465,6 +509,21 @@ So that it is a known cost rather than a discovery mid-playtest:
   dust, or a translucent wisp too small for froxels, hits this. Escapes,
   cheapest first: push it to Layer D; accept additive; weighted-blended
   OIT, which is a real fallback and a real cost.
+  **BUILT, and there is a FOURTH escape the first draft missed**, which is
+  the one `dust_puff` took: a `cloud` draw mode that cuts the card into a
+  lattice of SPECKS thinning with age rather than drawing one disc. It is
+  the trees' `leaf_cluster` trick -- solid blobs instead of a halftone,
+  with TAA resolving them into something soft -- so it stays alpha-tested,
+  order-independent and depth-writing, and costs no new target and no
+  change to any other pass. The lattice follows the card's size on screen,
+  one cell up to fourteen, because a fixed lattice on a four-pixel card is
+  a lottery per pixel. **It is not soft alpha and does not pretend to be**:
+  there is no partial coverage per pixel, so it reads as a cloud of motes
+  and not as a veil, and the first thing that must be seen THROUGH rather
+  than past still hits the wall and still has the three escapes above.
+  Layer D was weighed first and ruled out by decision 9's own argument: the
+  froxels are view-aligned and log-spaced, so the near metre is blobby, and
+  that is the bit the ADR already says belongs in Layer B.
 - **Ribbons and trails** -- an arrow's wake, a sword arc, a whip, a comet.
   Connected geometry extruded along a path over time: a fourth renderer
   over the same substrate, not a particle kind.
@@ -478,16 +537,17 @@ the test that the split in decision 1 was drawn in the right place.
 
 ## Phases, each with a headless test
 
-1. **The substrate.** `environment.h`, dual-compiled, with a CPU-side test
+1. **The substrate. BUILT.** `environment.h`, dual-compiled, with a CPU-side test
    that its four queries agree with the GPU's at sampled points -- the
    `--probe-field` pattern, a tolerance comparison, never a hash.
-2. **The data table and one kind: wood chips.** `particles.json`, the
+2. **The data table and one kind: wood chips. BUILT.** `particles.json`, the
    module vocabulary, `emit` from C++ and Lua, the per-kind budget. Spawn
    from `land_swing`, collide, settle, fade. `--particle-test`: a chop,
    counts live and settled, a kind added by editing JSON only (the test
    writes its own table, as `--survival-test` does, so retuning the
    shipping data moves nothing), a still, and the pass's cost.
-3. **The rest of the founding kinds**: sparks (additive, from a campfire),
+3. **The rest of the founding kinds. BUILT** except the decal half of
+   blood (decision 12): sparks (additive, from a campfire),
    leaves (from a struck tree), dust (from `impacts_frame` when one lands,
    beside the trample stamp that already fires there), blood (from
    `on_hurt`), and one `on_hit` chain to prove kinds compose.

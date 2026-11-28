@@ -74,6 +74,23 @@ public:
     // kRestFor. Same reason: a bare trunk is a capsule, and it would creep
     // down any slope for ever.
     static constexpr float kRestSpeed = 0.35f;
+    // What a landing has to be doing to raise dust, and how far apart two
+    // of its contacts count as different places. Below the speed it is a
+    // log settling, which raises none; nearer than that it is one impact
+    // seen twice.
+    static constexpr float kDustSpeed = 2.0f;    // m/s at the moving end
+    static constexpr float kDustApart = 1.2f;    // metres
+    // ...and what a landing has to be WORTH, in joules at the contact
+    // (half m v squared on the piece's own mass), to tear more than dust
+    // out of the ground. A round of firewood dropped is a few hundred
+    // joules and raises dust; a bole coming down is tens of kilojoules and
+    // throws turf. Energy rather than speed, because a three-tonne oak and
+    // a billet arriving at the same speed are not the same event.
+    static constexpr float kTurfJoules = 2000.0f;    // grass torn up
+    static constexpr float kDirtJoules = 8000.0f;    // ...and soil with it
+    // How long at rest before a piece may raise dust again, so a log
+    // knocked about later is not silent for having landed once.
+    static constexpr float kDustForget = 1.0f;       // seconds
     static constexpr float kRestFor = 0.5f;
 
     // What one swing did.
@@ -236,6 +253,14 @@ private:
         float    hit_time = -100.0f;
         float    age = 0.0f;
         float    slow_s = 0.0f;    // how long it has been creeping rather than moving
+        // Where this piece has already thrown dust as it came down. A log
+        // lands along its LENGTH, over a second or so and at several
+        // places, so one puff at one point is not what a falling tree
+        // looks like -- but a body at rest is in contact every frame, so
+        // the points it has already used have to be remembered.
+        static const int kDustMarks = 6;
+        float    dust_at[kDustMarks][3] = {};
+        int      dust_n = 0;
         uint32_t body = 0;
         uint32_t hinge = 0;        // the stump it is still pivoting on, while it falls
         // What each thing it has met has already taken from it, as the

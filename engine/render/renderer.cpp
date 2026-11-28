@@ -4546,7 +4546,11 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         if (rocks_on_ && rocks_.ready() && !wire) rocks_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "rocks");
         if (mushrooms_on_ && mushrooms_.ready() && !wire) mushrooms_.record(cmd_.Get(), UINT(frame_));
-        if (particles_on_ && particles_.ready() && !wire) particles_.record_draw(cmd_.Get());
+        if (particles_on_ && particles_.ready() && !wire) {
+            prof_.stat_begin(cmd_.Get(), "particles");
+            particles_.record_draw(cmd_.Get());
+            prof_.stat_end(cmd_.Get());
+        }
         if (forage_on_ && forage_.ready() && !wire) forage_.record(cmd_.Get(), UINT(frame_));
         // The player's character, on the same root.
         if (!wire) character_.record(cmd_.Get(), UINT(frame_));
@@ -4595,6 +4599,24 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         foliage_.record(cmd_.Get(), frame_, fi, foliage_settings_);
         prof_.stat_end(cmd_.Get());
         prof_.mark(cmd_.Get(), "foliage");
+    }
+
+    // The particles' ADDITIVE pass, LAST of the scene: blended, no depth
+    // write, so everything opaque has to be down before it (particles.cpp
+    // says what being drawn among the opaque passes cost). It needs the
+    // terrain's root signature and constants back, which the ground cover
+    // and the trees have each left set to their own.
+    if (particles_on_ && particles_.ready() && mode_ != Mode::Wireframe) {
+        bind_shader_heaps(cmd_.Get());
+        cmd_->SetGraphicsRootSignature(mesh_root_.Get());
+        cmd_->SetGraphicsRootDescriptorTable(7, scan_sampler());
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(MeshConstants) / 4, &mc, 0);
+        cmd_->SetGraphicsRootConstantBufferView(3, shadow_cb_[frame_]->GetGPUVirtualAddress());
+        cmd_->SetGraphicsRootDescriptorTable(4, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+        prof_.stat_begin(cmd_.Get(), "particles add");
+        particles_.record_draw_additive(cmd_.Get());
+        prof_.stat_end(cmd_.Get());
+        prof_.mark(cmd_.Get(), "particles add");
     }
 
     // The sea's constants. It DRAWS in record_post, after the composite, onto
@@ -6205,11 +6227,33 @@ bool Renderer::particle_stats(int& live, float& lo_y, float& hi_y, float& mean_s
     return true;
 }
 
-int Renderer::emit_particles(const char* id, const float pos[3], const float dir[3]) {
+int Renderer::particle_live_kind(const char* id, const float centre[3], float radius) {
+    if (!particles_on_ || !particles_.ready() || !id) return -1;
+    const int k = particles_.table().find(id);
+    if (k < 0) return -1;
+    const Particles::Readback* p = particles_.map_readback();
+    if (!p) return -1;
+    int n = 0;
+    for (UINT i = 0; i < particles_.pool_size(); ++i) {
+        // The kind word carries on_hit's spent flag and the cut above it
+        // (particle_common.hlsli); the kind itself is the low sixteen bits.
+        if (p[i].life <= 0.0f || int(p[i].kind & 0xffffu) != k) continue;
+        if (centre) {
+            const float dx = p[i].pos[0] - centre[0], dy = p[i].pos[1] - centre[1],
+                        dz = p[i].pos[2] - centre[2];
+            if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
+        }
+        ++n;
+    }
+    return n;
+}
+
+int Renderer::emit_particles(const char* id, const float pos[3], const float dir[3],
+                             float radius) {
     if (!particles_on_ || !particles_.ready() || !id) return 0;
     const int k = particles_.table().find(id);
     if (k < 0) return 0;
-    return particles_.emit(k, pos, dir);
+    return particles_.emit(k, pos, dir, radius);
 }
 
 bool Renderer::pick_mushroom(const float eye[3], const float dir[3], const float hand[3], float reach) {

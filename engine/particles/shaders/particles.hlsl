@@ -30,6 +30,7 @@ struct KindGpu {
     float4 colour;      // linear rgb, unused
     float4 slice;       // begin, ring (its budget), unused, unused
     float4 hit;         // on_hit kind (-1 none), chance, count lo, count hi
+    float4 extra;       // flutter m/s^2, the kind's emitter radius, cut, unused
 };
 
 // A burst. The CPU has already rolled the count and reserved the slots, so
@@ -41,7 +42,14 @@ struct SpawnReq {
     // budget), `base` the cursor value this burst starts at. A particle's
     // slot is begin + (base + n) % ring: the ring, which is what makes the
     // oldest fall out when a kind overruns its budget.
-    uint   kind;  uint begin;  uint ring;  uint base;
+    // `radius` scatters the origin: a fire is half a metre across and a
+    // torch a few centimetres, and a spark leaves from somewhere IN the
+    // flame rather than from one point. It belongs to the emitter, not to
+    // the kind -- the same spark row serves both -- so it rides on the
+    // request; the row's own `emit.radius_m` is the default when a caller
+    // passes none. These three words were `begin`, `ring` and `base` and
+    // have been dead since the ring cursors moved to the GPU.
+    uint   kind;  float radius;  uint pad0;  uint pad1;
 };
 
 StructuredBuffer<KindGpu>    g_kinds : register(t0);
@@ -130,7 +138,7 @@ float3 cone_dir(float3 axis, float half_angle, uint s) {
 // the kind's own ring cursor, atomically, so the request pass and the
 // on_hit pass allocate the same way and neither has to know about the
 // other. A ring is oldest-eviction, which is decision 3's rule.
-void spawn_one(uint kind, float3 at, float3 dir, uint seed) {
+void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius) {
     const KindGpu k = g_kinds[kind];
     const uint ring = max(uint(k.slice.y), 1u);
     uint slot;
@@ -138,6 +146,14 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed) {
     const uint index = uint(k.slice.x) + (slot % ring);
 
     Particle p;
+    // Scattered over the emitter: a disc in the ground plane, which is the
+    // shape of a fire bed, with a little height on it. Flat random in the
+    // disc would crowd the middle, so the radius goes as sqrt.
+    if (radius > 0.0f) {
+        const float rr = radius * sqrt(rnd(seed + 61u));
+        const float ph = rnd(seed + 71u) * 6.2831853f;
+        at += float3(rr * cos(ph), (rnd(seed + 83u) - 0.3f) * radius * 0.6f, rr * sin(ph));
+    }
     p.pos = at;
     const float sp = lerp(k.emit.z, k.emit.w, rnd(seed + 11u));
     const uint shape = uint(k.emit.x);
@@ -153,11 +169,12 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed) {
     p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u));
     p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
     p.life0 = p.life;
-    p.kind = kind;
+    // The cut travels with the particle, in the kind word's spare bits.
+    p.kind = kind | (uint(k.extra.z + 0.5f) << PT_CUT_SHIFT);
     p.seed = seed;
     // The kind colour travels with the particle: the draw has no root
     // slot to look it up (particle_common.hlsli says why).
-    p.colour = pt_pack_rgb(k.colour.rgb) | (k.bounce.w > 0.5f ? PT_ADDITIVE_BIT : 0u);
+    p.colour = pt_pack_rgb(k.colour.rgb) | (uint(k.bounce.w + 0.5f) << PT_MODE_SHIFT);
     u_pool[index] = p;
 }
 
@@ -170,7 +187,7 @@ void cs_spawn(uint3 id : SV_DispatchThreadID) {
     const SpawnReq r = g_reqs[req];
     if (n >= uint(r.dir_count.w)) return;
     spawn_one(r.kind, r.pos_seed.xyz, r.dir_count.xyz,
-              asuint(r.pos_seed.w) + n * 2654435761u);
+              asuint(r.pos_seed.w) + n * 2654435761u, r.radius);
 }
 
 // The hit counter, cleared before anything can add to it.
@@ -191,7 +208,7 @@ void cs_hit_spawn(uint3 id : SV_DispatchThreadID) {
     const uint want = uint(lerp(k.emit.z * 0.0f + k.hit.z, k.hit.w, rnd(e.seed + 5u)) + 0.5f);
     if (n >= min(max(want, 1u), kMaxHitSpawn)) return;
     // Off the surface it struck, so a puff does not start inside the rock.
-    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u);
+    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u, 0.0f);
 }
 
 // --- integrate --------------------------------------------------------------
@@ -205,7 +222,7 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
     p.life -= dt;
     if (p.life <= 0.0f) { p.life = 0.0f; u_pool[id.x] = p; return; }
 
-    const KindGpu k = g_kinds[p.kind];
+    const KindGpu k = g_kinds[pt_kind(p.kind)];
     const PtEnvRaw raw = sample_env(p.pos);
     const PtEnvParams prm = sim_params();
 
@@ -219,6 +236,23 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
     }
     if (k.forces.x > 0.5f) p.vel.y -= 9.81f * dt;
     if (k.forces.z != 0.0f) p.vel.y += k.forces.z * dt;
+    // FLUTTER: a leaf does not fall straight down, it sheers from side to
+    // side, and drag alone cannot do that -- drag only ever pulls a
+    // particle towards the air's own motion. One more force module
+    // (decision 3's closed vocabulary), not a fudge in the draw: it is an
+    // acceleration like the others, so collision and the readback see the
+    // path the eye does. Across the fall, at the particle's own rate and
+    // phase, and only while it is actually falling.
+    if (k.extra.x > 0.0f) {
+        const float ph = rnd(p.seed + 211u) * 6.2831853f;
+        const float rate = 2.2f + 2.6f * rnd(p.seed + 223u);
+        const float t = (p.life0 - p.life) * rate + ph;
+        // Across the way it is going, in the horizontal plane.
+        float3 across = float3(-p.vel.z, 0.0f, p.vel.x);
+        const float al = length(across);
+        across = al > 1e-3f ? across / al : float3(1, 0, 0);
+        p.vel += across * (k.extra.x * sin(t) * dt);
+    }
 
     const float3 want = p.pos + p.vel * dt;
 
@@ -257,8 +291,15 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
             n = nl > 1e-6f ? -n / nl : float3(0, 1, 0);
             // What this kind owes another on landing (decision 3's on_hit):
             // a chip striking stone throws a puff, and the combination is
-            // data rather than code.
-            if (k.hit.x >= 0.0f && rnd(p.seed + 101u) < k.hit.y) {
+            // data rather than code. ONCE: a chip that has come to rest is
+            // in contact every frame from then on, and the roll is a fixed
+            // function of its seed, so an ungated hit was a dust FOUNTAIN
+            // under every settled chip for as long as it lay there (42 live
+            // puffs under 18 chips in --particle-burst, where the chance is
+            // a quarter and a burst throws two to four).
+            if (k.hit.x >= 0.0f && (p.kind & PT_HIT_SPENT_BIT) == 0u &&
+                rnd(p.seed + 101u) < k.hit.y) {
+                p.kind |= PT_HIT_SPENT_BIT;
                 uint slot;
                 InterlockedAdd(u_cursor[g_counts.w], 1u, slot);
                 if (slot < kMaxHits) {

@@ -23,10 +23,17 @@ Layer parse_layer(const std::string& s) {
     throw std::runtime_error("layer '" + s + "': ballistic, ambient or medium");
 }
 
+Cut parse_cut(const std::string& s) {
+    if (s == "disc") return Cut::Disc;
+    if (s == "triangle") return Cut::Triangle;
+    throw std::runtime_error("cut '" + s + "': disc or triangle");
+}
+
 Draw parse_draw(const std::string& s) {
     if (s == "cutout") return Draw::Cutout;
     if (s == "additive") return Draw::Additive;
-    throw std::runtime_error("draw '" + s + "': cutout or additive");
+    if (s == "cloud") return Draw::Cloud;
+    throw std::runtime_error("draw '" + s + "': cutout, additive or cloud");
 }
 
 EmitShape parse_shape(const std::string& s) {
@@ -82,7 +89,11 @@ const char* layer_name(Layer l) {
         default: return "medium";
     }
 }
-const char* draw_name(Draw d) { return d == Draw::Cutout ? "cutout" : "additive"; }
+const char* cut_name(Cut c) { return c == Cut::Disc ? "disc" : "triangle"; }
+
+const char* draw_name(Draw d) {
+    return d == Draw::Cutout ? "cutout" : (d == Draw::Additive ? "additive" : "cloud");
+}
 const char* shape_name(EmitShape s) {
     switch (s) {
         case EmitShape::Point: return "point";
@@ -142,6 +153,7 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 if (k.layer == Layer::Medium)
                     throw std::runtime_error("layer 'medium' is ADR-008 phases 6-7; not built yet");
                 if (e.has("draw")) k.draw = parse_draw(e.string("draw"));
+                if (e.has("cut")) k.cut = parse_cut(e.string("cut"));
 
                 k.size_m = parse_range(e, "size_m", k.size_m);
                 k.life_s = parse_range(e, "life_s", k.life_s);
@@ -163,6 +175,9 @@ bool ParticleTable::load(const char* path, std::string& error) {
                     const jsonlite::Value& m = e.at("emit");
                     if (m.has("shape")) k.emit.shape = parse_shape(m.string("shape"));
                     if (m.has("half_angle_deg")) k.emit.half_angle_deg = float(m.number("half_angle_deg"));
+                    if (m.has("radius_m")) k.emit_radius_m = float(m.number("radius_m"));
+                    if (k.emit_radius_m < 0.0f)
+                        throw std::runtime_error("emit.radius_m must not be negative");
                     k.emit.speed = parse_range(m, "speed", k.emit.speed);
                     k.emit.count = parse_range(m, "count", k.emit.count);
                     if (k.emit.half_angle_deg < 0.0f || k.emit.half_angle_deg > 180.0f)
@@ -178,11 +193,14 @@ bool ParticleTable::load(const char* path, std::string& error) {
                         else if (f == "drag") k.drag_on = true;
                         else if (f == "wind") k.wind = true;
                         else if (f == "buoyancy") k.buoyant = true;
-                        else throw std::runtime_error("force '" + f + "': gravity, drag, wind or buoyancy");
+                        else if (f == "flutter") k.flutter_on = true;
+                        else throw std::runtime_error(
+                            "force '" + f + "': gravity, drag, wind, buoyancy or flutter");
                     }
                 }
                 if (e.has("drag")) k.drag = float(e.number("drag"));
                 if (e.has("buoyancy")) k.buoyancy = float(e.number("buoyancy"));
+                if (e.has("flutter")) k.flutter = float(e.number("flutter"));
                 if (k.drag < 0.0f) throw std::runtime_error("drag must not be negative");
 
                 if (e.has("collide")) k.collide = parse_collide(e.string("collide"));
