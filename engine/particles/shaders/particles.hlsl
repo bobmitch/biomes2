@@ -1,0 +1,286 @@
+// ---------------------------------------------------------------------------
+// The ballistic layer's simulation (ADR-008 phase 2): spawn and integrate.
+//
+// THE POOL IS LAID OUT AS PER-KIND RING SLICES. Each kind owns a
+// contiguous run of `budget` slots and a cursor that only ever rises; a
+// spawn writes at cursor % budget. That gives decision 3's rule -- "a kind
+// over its cap drops the OLDEST, never the newest, so a burst always shows
+// something" -- for nothing, with no free list, no compaction and no
+// atomics in the integrate pass. A ring IS oldest-eviction.
+//
+// The CPU owns the cursors, because it knows every spawn and allocation is
+// then trivial and deterministic; the GPU does the per-particle work, which
+// is what it is for.
+//
+// Sampling the world is this file's job, not environment.h's: the header
+// shares the MEANING and leaves the fetch to each language (it says why).
+// So `sample_env` below fills a PtEnvRaw from the near field's volumes, and
+// everything it is then turned into comes from the shared header.
+// ---------------------------------------------------------------------------
+#include "engine/particles/environment.h"
+#include "engine/particles/shaders/particle_common.hlsli"
+
+// One per kind, from ParticleTable. Packed as float4s so the two sides
+// cannot disagree about layout.
+struct KindGpu {
+    float4 forces;      // gravity 0/1, drag per s, buoyancy m/s^2, wind 0/1
+    float4 bounce;      // restitution, friction, collide mode, draw mode
+    float4 size_life;   // size lo, size hi, life lo, life hi
+    float4 emit;        // shape, half angle (radians), speed lo, speed hi
+    float4 colour;      // linear rgb, unused
+    float4 slice;       // begin, ring (its budget), unused, unused
+    float4 hit;         // on_hit kind (-1 none), chance, count lo, count hi
+};
+
+// A burst. The CPU has already rolled the count and reserved the slots, so
+// `base` and `count` are exact and the GPU only has to fill them in.
+struct SpawnReq {
+    float4 pos_seed;    // xyz the origin, w the seed as a float bit pattern
+    float4 dir_count;   // xyz the aim (unit), w the count
+    // `begin` is the kind's slice in the pool, `ring` its length (its
+    // budget), `base` the cursor value this burst starts at. A particle's
+    // slot is begin + (base + n) % ring: the ring, which is what makes the
+    // oldest fall out when a kind overruns its budget.
+    uint   kind;  uint begin;  uint ring;  uint base;
+};
+
+StructuredBuffer<KindGpu>    g_kinds : register(t0);
+StructuredBuffer<SpawnReq>   g_reqs  : register(t1);
+Texture3D<float>             g_occ   : register(t2);   // the near field's occupancy
+Texture2D<float>             g_top   : register(t3);   // ...and its per-column top surface
+RWStructuredBuffer<Particle> u_pool   : register(u0);
+// One cursor per kind, then ONE more slot: the hit counter. The cursors
+// moved here from the CPU when on_hit arrived -- cs_integrate cannot ask
+// the CPU for a slot, and two allocators on one ring is a race, so there
+// is one owner and it is the GPU.
+RWStructuredBuffer<uint>     u_cursor : register(u1);
+RWStructuredBuffer<HitEvent> u_hits   : register(u2);
+
+static const uint kMaxHits = 256u;        // a frame's worth; the rest are lost
+static const uint kMaxHitSpawn = 8u;      // ...and this many from each
+
+cbuffer Sim : register(b0) {
+    float4 g_dt_time;        // dt, time, (unused), (unused)
+    float4 g_wind_dir_drift; // wind_dir.xy, drift.xy
+    float4 g_wind;           // speed, gust, cover_from, cover_to
+    int4   g_nf_origin;      // the near field volume's origin voxel, w: 1 if bound
+    int4   g_nf_dims;        // its dimensions
+    uint4  g_counts;         // requests, max count per request, pool size, kind count
+}
+
+// --- the world, sampled -----------------------------------------------------
+int3 nf_wrap_p(int3 w, int3 d) { return ((w % d) + d) % d; }
+
+PtEnvRaw sample_env(float3 p) {
+    PtEnvRaw raw;
+    raw.density = -1.0f;
+    raw.top = -1.0e9f;
+    raw.sky_dist = 0.0f;   // ballistic kinds do not read sky access: only
+                           // a medium needs the way out (decision 8).
+    raw.known = 0.0f;
+    if (g_nf_origin.w == 0) return raw;
+    const int3 c = int3(floor(p + 0.5f));
+    const int3 rel = c - g_nf_origin.xyz;
+    if (any(rel < 2) || any(rel >= g_nf_dims.xyz - 2)) return raw;
+    const int3 s = nf_wrap_p(c, g_nf_dims.xyz);
+    // Occupancy is the ramp cs_nf_occ wrote; environment.h turns it back
+    // into the density it came from so the shared meaning is one formula.
+    raw.density = g_occ.Load(int4(s, 0)) - 0.5f;
+    raw.top = g_top.Load(int3(s.xz, 0));
+    raw.known = 1.0f;
+    return raw;
+}
+
+PtEnvParams sim_params() {
+    PtEnvParams prm;
+    prm.wind_dir = g_wind_dir_drift.xy;
+    prm.drift = g_wind_dir_drift.zw;
+    prm.wind_speed = g_wind.x;
+    prm.gust = g_wind.y;
+    prm.time = g_dt_time.y;
+    prm.sky_inv_l = 1.0f / 12.0f;
+    prm.cover_from = g_wind.z;
+    prm.cover_to = g_wind.w;
+    prm.pad = 0.0f;
+    return prm;
+}
+
+// --- randomness -------------------------------------------------------------
+uint hash_u(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+float rnd(uint s) { return float(hash_u(s) & 0xFFFFFFu) / 16777216.0f; }
+
+// A direction in a cone of `half_angle` about `axis`, uniform on the cap.
+float3 cone_dir(float3 axis, float half_angle, uint s) {
+    const float ct = lerp(cos(half_angle), 1.0f, rnd(s));
+    const float st = sqrt(saturate(1.0f - ct * ct));
+    const float ph = rnd(s + 7919u) * 6.2831853f;
+    float3 up = abs(axis.y) < 0.9f ? float3(0, 1, 0) : float3(1, 0, 0);
+    const float3 t = normalize(cross(up, axis));
+    const float3 b = cross(axis, t);
+    return normalize(axis * ct + (t * cos(ph) + b * sin(ph)) * st);
+}
+
+// --- spawn ------------------------------------------------------------------
+// One particle of `kind` at `at`, aimed along `dir`. The slot comes from
+// the kind's own ring cursor, atomically, so the request pass and the
+// on_hit pass allocate the same way and neither has to know about the
+// other. A ring is oldest-eviction, which is decision 3's rule.
+void spawn_one(uint kind, float3 at, float3 dir, uint seed) {
+    const KindGpu k = g_kinds[kind];
+    const uint ring = max(uint(k.slice.y), 1u);
+    uint slot;
+    InterlockedAdd(u_cursor[kind], 1u, slot);
+    const uint index = uint(k.slice.x) + (slot % ring);
+
+    Particle p;
+    p.pos = at;
+    const float sp = lerp(k.emit.z, k.emit.w, rnd(seed + 11u));
+    const uint shape = uint(k.emit.x);
+    float3 d;
+    if (shape == 0u) {               // point: straight along the aim
+        d = dir;
+    } else if (shape == 2u) {        // sphere: anywhere
+        d = cone_dir(dir, 3.14159265f, seed + 23u);
+    } else {                         // cone and disc
+        d = cone_dir(dir, k.emit.y, seed + 23u);
+    }
+    p.vel = d * sp;
+    p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u));
+    p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
+    p.life0 = p.life;
+    p.kind = kind;
+    p.seed = seed;
+    // The kind colour travels with the particle: the draw has no root
+    // slot to look it up (particle_common.hlsli says why).
+    p.colour = pt_pack_rgb(k.colour.rgb) | (k.bounce.w > 0.5f ? PT_ADDITIVE_BIT : 0u);
+    u_pool[index] = p;
+}
+
+// The request pass: what the CPU asked for this frame.
+[numthreads(64, 1, 1)]
+void cs_spawn(uint3 id : SV_DispatchThreadID) {
+    const uint req = id.x / g_counts.y;
+    const uint n = id.x % g_counts.y;
+    if (req >= g_counts.x) return;
+    const SpawnReq r = g_reqs[req];
+    if (n >= uint(r.dir_count.w)) return;
+    spawn_one(r.kind, r.pos_seed.xyz, r.dir_count.xyz,
+              asuint(r.pos_seed.w) + n * 2654435761u);
+}
+
+// The hit counter, cleared before anything can add to it.
+[numthreads(1, 1, 1)]
+void cs_hit_reset() { u_cursor[g_counts.w] = 0u; }
+
+// ...and the pass that spawns from what cs_integrate recorded, AFTER it,
+// with a barrier between: a particle written into a slot another thread is
+// integrating would tear a store nothing makes atomic.
+[numthreads(64, 1, 1)]
+void cs_hit_spawn(uint3 id : SV_DispatchThreadID) {
+    const uint h = id.x / kMaxHitSpawn;
+    const uint n = id.x % kMaxHitSpawn;
+    const uint have = min(u_cursor[g_counts.w], kMaxHits);
+    if (h >= have) return;
+    const HitEvent e = u_hits[h];
+    const KindGpu k = g_kinds[e.kind];
+    const uint want = uint(lerp(k.emit.z * 0.0f + k.hit.z, k.hit.w, rnd(e.seed + 5u)) + 0.5f);
+    if (n >= min(max(want, 1u), kMaxHitSpawn)) return;
+    // Off the surface it struck, so a puff does not start inside the rock.
+    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u);
+}
+
+// --- integrate --------------------------------------------------------------
+[numthreads(64, 1, 1)]
+void cs_integrate(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= g_counts.z) return;
+    Particle p = u_pool[id.x];
+    if (p.life <= 0.0f) return;
+
+    const float dt = g_dt_time.x;
+    p.life -= dt;
+    if (p.life <= 0.0f) { p.life = 0.0f; u_pool[id.x] = p; return; }
+
+    const KindGpu k = g_kinds[p.kind];
+    const PtEnvRaw raw = sample_env(p.pos);
+    const PtEnvParams prm = sim_params();
+
+    // Wind acts THROUGH drag, which is what wind is: a kind with wind and
+    // no drag feels nothing, and that is correct rather than an oversight.
+    float3 air = float3(0, 0, 0);
+    if (k.forces.w > 0.5f) air = pt_wind(prm, raw, p.pos.x, p.pos.y, p.pos.z);
+    if (k.forces.y > 0.0f) {
+        const float a = saturate(k.forces.y * dt);
+        p.vel += (air - p.vel) * a;
+    }
+    if (k.forces.x > 0.5f) p.vel.y -= 9.81f * dt;
+    if (k.forces.z != 0.0f) p.vel.y += k.forces.z * dt;
+
+    const float3 want = p.pos + p.vel * dt;
+
+    const uint mode = uint(k.bounce.z);   // 0 none, 1 bounce, 2 stick, 3 die
+    if (mode != 0u) {
+        const PtEnvRaw there = sample_env(want);
+        if (there.known > 0.5f && pt_solid(there.density)) {
+            // `die` records its hit too, before it goes: a droplet that
+            // bursts is exactly the case on_hit is for.
+            if (mode == 3u) {
+                if (k.hit.x >= 0.0f && rnd(p.seed + 101u) < k.hit.y) {
+                    uint slot;
+                    InterlockedAdd(u_cursor[g_counts.w], 1u, slot);
+                    if (slot < kMaxHits) {
+                        HitEvent e;
+                        e.pos = want;
+                        e.kind = uint(k.hit.x);
+                        e.nrm = float3(0, 1, 0);
+                        e.seed = p.seed ^ (slot * 2654435761u);
+                        u_hits[slot] = e;
+                    }
+                }
+                p.life = 0.0f; u_pool[id.x] = p; return;
+            }
+            // The surface normal from the occupancy's own gradient: the
+            // same volume the hit was found in, so they cannot disagree.
+            const float h = 1.0f;
+            float3 n = float3(
+                sample_env(want + float3(h, 0, 0)).density - sample_env(want - float3(h, 0, 0)).density,
+                sample_env(want + float3(0, h, 0)).density - sample_env(want - float3(0, h, 0)).density,
+                sample_env(want + float3(0, 0, h)).density - sample_env(want - float3(0, 0, h)).density);
+            const float nl = length(n);
+            // A fully carved cell has no gradient at all and normalize(0)
+            // is NaN, which is the cave-shading trap in CLAUDE.md. Up is
+            // the honest fallback for something falling.
+            n = nl > 1e-6f ? -n / nl : float3(0, 1, 0);
+            // What this kind owes another on landing (decision 3's on_hit):
+            // a chip striking stone throws a puff, and the combination is
+            // data rather than code.
+            if (k.hit.x >= 0.0f && rnd(p.seed + 101u) < k.hit.y) {
+                uint slot;
+                InterlockedAdd(u_cursor[g_counts.w], 1u, slot);
+                if (slot < kMaxHits) {
+                    HitEvent e;
+                    e.pos = want;
+                    e.kind = uint(k.hit.x);
+                    e.nrm = n;
+                    e.seed = p.seed ^ (slot * 2654435761u);
+                    u_hits[slot] = e;
+                }
+            }
+            if (mode == 2u) {            // stick
+                p.vel = float3(0, 0, 0);
+            } else {                     // bounce
+                const float vn = dot(p.vel, n);
+                const float3 vt = p.vel - n * vn;
+                p.vel = vt * saturate(1.0f - k.bounce.y) - n * vn * k.bounce.x;
+            }
+            u_pool[id.x] = p;            // held at the last good position
+            return;
+        }
+    }
+    p.pos = want;
+    u_pool[id.x] = p;
+}

@@ -1,0 +1,121 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// The ballistic particle system (ADR-008 phase 2, decision 4): a persistent
+// GPU pool, a CPU-fed spawn queue, and one integrate pass a frame.
+//
+// THE POOL IS PER-KIND RING SLICES. Each kind owns a contiguous run of
+// `budget` slots and a cursor that only rises; a spawn writes at
+// begin + cursor % budget. Decision 3 asks that a kind over its cap drop
+// the OLDEST and never the newest, so a burst always shows something --
+// and a ring is exactly that, with no free list, no compaction and no
+// atomics in the integrate pass.
+//
+// The CPU owns the cursors and rolls each burst's count, because it knows
+// every spawn and allocation is then trivial and deterministic; the GPU
+// does the per-particle work. Nothing here is saved or gameplay-
+// authoritative: a particle is a moment, as the felling debris is.
+//
+// It draws nothing yet. The draw, the emit bindings and the spawn from
+// land_swing are the rest of phase 2.
+// ---------------------------------------------------------------------------
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <string>
+#include <vector>
+
+#include "engine/particles/particle_table.h"
+
+namespace engine {
+
+class Particles {
+public:
+    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+
+    // At most this many particles per burst, which also sets the spawn
+    // dispatch's width. The table's emit.count is clamped to it at init.
+    static const UINT kMaxPerBurst = 64;
+    static const UINT kMaxRequests = 256;   // bursts queued between records
+
+    struct Frame {
+        float dt = 0.0f;
+        float time = 0.0f;
+        float wind_dir[2] = {1.0f, 0.0f};
+        float drift[2] = {0.0f, 0.0f};
+        float wind_speed = 0.0f;
+        float gust = 0.0f;
+        float cover_from = 0.5f;
+        float cover_to = 1.5f;
+        // The near field's volume, for collision and shelter. `bound` 0
+        // means no world: nothing collides and nothing is sheltered.
+        int nf_origin[3] = {0, 0, 0};
+        int nf_dims[3] = {128, 64, 128};
+        int bound = 0;
+    };
+
+    // `mesh_root` is the TERRAIN's root signature, which the draw runs
+    // on as the rocks, mushrooms and forage do -- the frame's constants,
+    // the shadow table, the local lights and the near field's probes are
+    // already bound there, and the pool goes in its root SRV at t0.
+    // Passing null builds the simulation only, which is what the
+    // headless test wants.
+    bool init(ID3D12Device* device, const particles::ParticleTable& table,
+              ID3D12RootSignature* mesh_root, std::string& error);
+    bool ready() const { return ready_; }
+    UINT pool_size() const { return pool_size_; }
+    const particles::ParticleTable& table() const { return table_; }
+
+    // Queue a burst of `kind` at `pos` aimed along `dir`. Returns how many
+    // particles it will spawn, or 0 if the request queue is full this
+    // frame -- the trample map's rule: `add` stops when it is full, and
+    // whoever emitted first wins.
+    int emit(int kind, const float pos[3], const float dir[3]);
+    size_t queued() const { return reqs_.size(); }
+
+    // Spawn, then integrate. `world` is a GPU handle to a two-entry table
+    // (the occupancy SRV, then the top-surface SRV), or {0} for no world.
+    void record(ID3D12GraphicsCommandList* cmd, const Frame& f,
+                D3D12_GPU_DESCRIPTOR_HANDLE world);
+
+    // For tests: copy the pool out and read it. One particle is 48 bytes,
+    // laid out as particles.hlsl's `Particle`.
+    struct Readback {
+        float pos[3]; float life;
+        float vel[3]; float size;
+        unsigned kind; float life0;
+        unsigned seed; unsigned pad;
+    };
+    // Draws every live particle as a camera-facing cutout quad. The
+    // caller has the terrain's root signature and its constants bound.
+    void record_draw(ID3D12GraphicsCommandList* cmd);
+
+    void record_readback(ID3D12GraphicsCommandList* cmd);
+    const Readback* map_readback();
+    int slice_begin(int kind) const { return begin_[size_t(kind)]; }
+    int slice_ring(int kind) const { return table_.kinds[size_t(kind)].budget; }
+
+private:
+    bool ready_ = false;
+    particles::ParticleTable table_;
+    std::vector<int> begin_;        // each kind's slice start
+    std::vector<unsigned> cursor_;  // ...and its ring cursor
+    UINT pool_size_ = 0;
+    unsigned seed_ = 0x9e3779b9u;
+
+    struct Req {
+        float pos_seed[4];
+        float dir_count[4];
+        unsigned kind, begin, ring, base;
+    };
+    std::vector<Req> reqs_;
+
+    ComPtr<ID3D12Device> device_;
+    ComPtr<ID3D12RootSignature> root_;
+    ComPtr<ID3D12PipelineState> spawn_pso_, integrate_pso_;
+    ComPtr<ID3D12PipelineState> hit_reset_pso_, hit_spawn_pso_;
+    ComPtr<ID3D12PipelineState> draw_pso_, draw_add_pso_;
+    ComPtr<ID3D12Resource> kinds_, reqs_buf_, pool_, readback_;
+    ComPtr<ID3D12Resource> cursor_buf_, hits_;
+};
+
+}  // namespace engine

@@ -35,6 +35,7 @@
 #include "engine/render/foam_pattern.h"
 #include "engine/rocks/rock_field.h"
 #include "engine/rocks/rock_renderer.h"
+#include "engine/particles/particles.h"
 #include "engine/props/glow_mushrooms.h"
 #include "engine/props/forage.h"
 #include "engine/character/character_renderer.h"
@@ -307,6 +308,18 @@ public:
     // Glowing mushrooms in the caves (engine/props/glow_mushrooms.h;
     // --no-mushrooms): populated near the camera, a light per cluster.
     GlowMushrooms&         mushrooms() { return mushrooms_; }
+    // Throw a burst of `id` (a kind in game/data/particles.json) from
+    // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
+    // kind is unknown or the frame's queue is already full.
+    int                    emit_particles(const char* id, const float pos[3], const float dir[3]);
+    void                   set_particles(bool on) { particles_on_ = on; }
+    // Copy the pool out every frame, for the headless guard: nothing else
+    // can see whether a particle was drawn, and 240 KB a frame is only
+    // worth paying when something is asking.
+    void                   set_particle_readback(bool on) { particle_readback_ = on; }
+    // What the live particles were doing at the last frame's readback.
+    bool                   particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed);
+    const Particles&       particles() const { return particles_; }
     void set_mushrooms(bool on) { mushrooms_on_ = on; }
     // Picks the mushroom nearest along the camera's ray within `reach` of
     // `hand` and in front of the terrain the ray meets: true if one was.
@@ -836,6 +849,7 @@ private:
     void record_clouds();
     bool detail_on_ = true;
     float ocean_t_ = -1.0f;
+    float particles_t_ = -1.0f;   // last frame's view.time, for the particle step
     // archetypes.json's "water": what the sea's body does to light.
     struct WaterOptics {
         float extinction[3] = {0.40f, 0.11f, 0.09f};   // per metre, linear rgb
@@ -1008,6 +1022,9 @@ private:
     RockRenderer     rocks_;
     bool             rocks_on_ = true;
     GlowMushrooms    mushrooms_;
+    Particles        particles_;
+    bool             particles_on_ = true;
+    bool             particle_readback_ = false;
     bool             mushrooms_on_ = true;
     Forage           forage_;
     bool             forage_on_ = true;

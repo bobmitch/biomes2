@@ -43,6 +43,8 @@
 #include "engine/render/shader_compile.h"
 #include "engine/render/sky.h"
 #include "engine/camera.h"
+#include "engine/particles/env_probe.h"
+#include "engine/particles/particle_test.h"
 #include "engine/physics/physics_world.h"
 #include "engine/trees/felling.h"
 #include "engine/ui/ui.h"
@@ -208,11 +210,43 @@ void update_character(float dt, float t, float vx, float vz) {
 const float kPushRadius = 0.5f;
 const float kPushStrength = 1.4f;
 bool g_trample = true;           // --no-trample, for A/B
+// --particle-burst (ADR-008 phase 2): the guard that the particle layer
+// has something to draw. Nothing else in the engine can see it.
+bool  g_particle_burst = false;
+int   g_particle_emitted = 0;
+int   g_particle_fail = 0;
+float g_particle_at[3] = {0.0f, 0.0f, 0.0f};
 float g_last_feet[2] = {0.0f, 0.0f};
 bool  g_have_last_feet = false;
 
 // Defined below, where the creature globals are.
 void stamp_trample();
+
+// Sparks off the campfires (ADR-008 phase 3). A fire is a steady source
+// rather than an event, so this is the one emitter on a clock: a small
+// burst every `every` seconds from each fire near the camera, rising on
+// its own buoyancy and blown with the wind like everything else.
+//
+// Only fires in reach: a spark is centimetres across and the per-kind
+// budget is a thousand, so spending it on fires over the horizon would
+// starve the one the player is standing at -- the trample map's rule
+// about whose trail matters, in a different coat.
+void spark_frame(float dt) {
+    static float acc = 0.0f;
+    const float every = 0.11f;
+    acc += dt;
+    if (acc < every) return;
+    acc = 0.0f;
+    const float reach2 = 45.0f * 45.0f;
+    for (const engine::LocalLight& l : g_renderer.lights()) {
+        const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
+                    dz = l.pos[2] - g_camera.z;
+        if (dx * dx + dy * dy + dz * dz > reach2) continue;
+        const float at[3] = {l.pos[0], l.pos[1] + 0.22f, l.pos[2]};
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("spark", at, up);
+    }
+}
 
 // Hand the renderer this frame's pose (or nothing), and the torch's hand.
 void publish_character() {
@@ -1093,6 +1127,13 @@ bool swing_at_creature(const float eye[3], const float dir[3], const engine::pla
     float point[3] = {0, 0, 0};
     const uint32_t id = g_combat.strike(g_creatures.live(), eye, dir, tool.reach_m, tool.damage, died, point);
     if (!id) return false;
+    // Blood where the blow landed, thrown back towards whoever struck:
+    // `strike` gives the point, which is why it is taken before anything
+    // that might kill the creature and lose it.
+    {
+        const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
+        g_renderer.emit_particles("blood", point, back);
+    }
     engine::mobs::Mob* m = g_creatures.find_live(id);
     if (!m) return false;
     const std::string name = g_creature_table.kinds[size_t(m->kind)].name;
@@ -1129,6 +1170,27 @@ void land_swing(float t) {
     const float dmg = tool_dmg > 0.0f ? tool_dmg : g_felling.tuning().chop_damage;
     engine::TreeFelling::Blow b;
     const int r = g_felling.chop(eye, fwd, t, dmg, &b);
+    // Wood chips where the axe bit (ADR-008 phase 2). The blow carries no
+    // point of its own, so the bite is taken a short way down the swing --
+    // about where an axe meets a trunk from the swinger's eye. They fly
+    // back towards whoever swung and upwards, as they do off a real one.
+    if (r != engine::TreeFelling::kChopNothing) {
+        const float bite = 1.2f;
+        const float at[3] = {eye[0] + fwd[0] * bite, eye[1] + fwd[1] * bite,
+                             eye[2] + fwd[2] * bite};
+        const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
+                              -fwd[2] + up[2] * 0.8f};
+        g_renderer.emit_particles("wood_chip", at, dir);
+        // ... and a standing tree shakes leaves down with it. Not a felled
+        // log: a bole on the ground has no crown left to shake (the crown
+        // came off against the ground, see Felling).
+        if (!b.piece) {
+            const float crown[3] = {at[0] + up[0] * 5.0f, at[1] + up[1] * 5.0f,
+                                    at[2] + up[2] * 5.0f};
+            const float down[3] = {0.0f, -1.0f, 0.0f};
+            g_renderer.emit_particles("leaf", crown, down);
+        }
+    }
     switch (r) {
     case engine::TreeFelling::kChopNothing:
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
@@ -1181,6 +1243,15 @@ void felling_hits_frame(float dt) {
     if (g_surv.dead()) return;
     g_surv.damage(dmg);
     g_hurt = 1.0f;
+    // Blood at the chest. The HUD line is said once for a dozen frames of
+    // one tree bearing down (below), but the BLEEDING is not one event --
+    // it goes on as long as the weight does, which is what it should look
+    // like; the per-kind budget is what stops it piling up.
+    {
+        const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
+        const float up2[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("blood", chest, up2);
+    }
     // A tree bearing down on them hurts for a dozen frames running, and
     // that is ONE thing happening: the health goes every frame, the line
     // is said once.
@@ -1221,6 +1292,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         m.feet_y = g_feet[1];
     }
     felling_hits_frame(dt);
+    spark_frame(dt);
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
@@ -4888,6 +4960,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         return ok ? 0 : 1;
     }
 
+    // --env-probe (ADR-008 phase 1) asks the same question of the particle
+    // substrate that --check-dialect asks of the field: does
+    // engine/particles/environment.h mean the same thing to both compilers?
+    // It runs the shared functions on both sides over one table of cases and
+    // compares with a tolerance. It makes its own bare device -- no window,
+    // no world, no renderer -- so it runs before any of them exist.
+    if (std::string(cmdline ? cmdline : "").find("--env-probe") != std::string::npos) {
+        return engine::run_env_probe("build/env_probe.txt");
+    }
+
+    // --particle-test (ADR-008 phase 2) is the particle table's own rules,
+    // on a table it writes itself so the shipping data cannot move it. No
+    // device, no world: it is JSON and validation.
+    if (std::string(cmdline ? cmdline : "").find("--particle-test") != std::string::npos) {
+        return engine::run_particle_test("build/particle_test.txt");
+    }
+
     {
         const std::string rs = cmdline ? cmdline : "";
         const size_t r = rs.find("--res ");
@@ -5517,6 +5606,50 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
+        // --particle-burst: throw a burst of wood chips in front of the
+        // camera and let the still's own warm-up frames fly them.
+        //
+        // A still cannot show this for the reason --trample cannot show a
+        // trail: the thing is MOTION, and nothing moves during a capture.
+        // The trample map holds its path down every frame; particles cannot
+        // -- re-emitting would stack sixteen bursts instead of flying one --
+        // so the clock is what is held open instead. The sixteen frames TAA
+        // needs to converge each step the simulation by the override below,
+        // which is the only moving part of this.
+        if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
+            g_particle_burst = true;
+            // 1/20 s a frame over sixteen frames is 0.8 s of flight: long
+            // enough for a chip thrown at 2-4 m/s to arc and fall, and
+            // tuned so the burst is still IN FRAME when the still is
+            // taken. 1/12 was tried for on_hit's sake and the chips landed
+            // out of view: the pixel count fell from 204 to 6.
+            g_renderer.set_post_dt_override(1.0f / 20.0f);
+            g_renderer.set_particle_readback(true);
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            const float at[3] = {g_camera.x + fwd[0] * 2.5f, g_camera.y + fwd[1] * 2.5f,
+                                 g_camera.z + fwd[2] * 2.5f};
+            // Back towards the camera and up, as chips come off an axe.
+            const float dir[3] = {-fwd[0] + up[0] * 1.2f, -fwd[1] + up[1] * 1.2f,
+                                  -fwd[2] + up[2] * 1.2f};
+            g_particle_emitted = g_renderer.emit_particles("wood_chip", at, dir);
+            // ...and a spark burst beside it, so the ADDITIVE pass is
+            // covered too. Sparks otherwise come only from spark_frame,
+            // which a capture never runs -- they would be exactly as
+            // unverifiable as the chips were before this mode existed.
+            const float sat[3] = {at[0], at[1] - 0.5f, at[2]};
+            const float sup[3] = {0.0f, 1.0f, 0.0f};
+            g_particle_emitted += g_renderer.emit_particles("spark", sat, sup);
+            // A second chip burst thrown DOWN at the ground a metre off, so
+            // something actually LANDS inside the window and on_hit has a
+            // collision to hang its dust on. The first burst arcs and is
+            // what the pixel count sees; this one is for the chain.
+            const float dat[3] = {at[0], at[1] - 0.4f, at[2]};
+            const float ddir[3] = {0.0f, -1.0f, 0.0f};
+            g_particle_emitted += g_renderer.emit_particles("wood_chip", dat, ddir);
+            for (int k = 0; k < 3; ++k) g_particle_at[k] = at[k];
+        }
+
         // --dig-row: before the still, one aimed dig of every size, left to
         // right across the view at 60% of its height (smallest on the left),
         // through the same Renderer::dig_aimed the right mouse uses.
@@ -5659,6 +5792,115 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
 
         bool ok = g_renderer.capture(v, shot_path.c_str(), error);
+        // --particle-burst's guard. Nothing else in the engine can see
+        // whether a particle was drawn: every other check would stay green
+        // with the draw deleted, which is exactly the silence this exists
+        // to break.
+        if (g_particle_burst) {
+            int live = 0;
+            float lo = 0.0f, hi = 0.0f, speed = 0.0f;
+            const bool got = g_renderer.particle_stats(live, lo, hi, speed);
+            const std::string pp = shot_path + ".particles.txt";
+            FILE* pf2 = std::fopen(pp.c_str(), "w");
+            int bad = 0;
+            auto say = [&](bool good, const char* what) {
+                if (!good) ++bad;
+                if (pf2) std::fprintf(pf2, "  %-4s %s\n", good ? "ok" : "FAIL", what);
+            };
+            if (pf2) {
+                std::fprintf(pf2, "--particle-burst: one burst of wood chips, flown by the\n"
+                                  "still's own sixteen warm-up frames at 1/20 s each.\n\n");
+                std::fprintf(pf2, "emitted %d at (%.2f, %.2f, %.2f)\n",
+                             g_particle_emitted, g_particle_at[0], g_particle_at[1], g_particle_at[2]);
+                if (got)
+                    std::fprintf(pf2, "live %d, y %.2f to %.2f, mean speed %.2f m/s\n\n",
+                                 live, lo, hi, speed);
+                else
+                    std::fprintf(pf2, "the pool could not be read back\n\n");
+            }
+            say(g_particle_emitted > 0, "the burst was emitted");
+            say(got, "the pool read back");
+            say(live > 0, "chips are alive after the flight");
+            say(got && live > 0 && lo < g_particle_at[1],
+                "at least one fell below where it was thrown");
+            say(got && live > 0 && speed > 0.05f, "they are still moving");
+            // on_hit (decision 3): a chip that lands throws a dust puff, so
+            // more are alive than were emitted. REPORTED, not asserted: the
+            // chance is 0.25 a chip and seven chips leave a one-in-eight
+            // run with no hit at all, and a test that fails one run in
+            // eight is worse than one that prints the number.
+            if (pf2)
+                std::fprintf(pf2, "%d alive against %d emitted: on_hit threw %d\n",
+                             live, g_particle_emitted, live - g_particle_emitted);
+
+            // THE PIXELS. Everything above would stay green with the draw
+            // call deleted -- the particles would exist, move and fall,
+            // unseen -- which is the regression this whole mode is for. So
+            // the same scene is shot again with the layer off and the two
+            // are compared. Both captures settle the same world from the
+            // same state, so what differs is the chips.
+            int moved = 0;
+            {
+                g_renderer.set_particles(false);
+                const std::string off_path = shot_path + ".noparticles.bmp";
+                std::string e4;
+                const bool ok2 = g_renderer.capture(v, off_path.c_str(), e4);
+                g_renderer.set_particles(true);
+                std::vector<unsigned char> a, b2;
+                auto slurp = [](const char* path, std::vector<unsigned char>& out) {
+                    FILE* f3 = std::fopen(path, "rb");
+                    if (!f3) return false;
+                    std::fseek(f3, 0, SEEK_END);
+                    const long n = std::ftell(f3);
+                    std::fseek(f3, 54, SEEK_SET);   // past the BMP header
+                    if (n <= 54) { std::fclose(f3); return false; }
+                    out.resize(size_t(n - 54));
+                    const size_t got2 = std::fread(out.data(), 1, out.size(), f3);
+                    std::fclose(f3);
+                    return got2 == out.size();
+                };
+                const bool read_both = ok2 && slurp(shot_path.c_str(), a) &&
+                                       slurp(off_path.c_str(), b2) && a.size() == b2.size();
+                // AT THREE THRESHOLDS, because the first version of this
+                // counted at 8 levels and got 74,976 pixels -- 8% of the
+                // frame for seven chips that should cover about a
+                // thousand. That count was the two captures' temporal
+                // passes drifting, not the chips, and it would have passed
+                // with the draw deleted: a guard measuring the wrong thing
+                // is worse than none. A lit, opaque chip against terrain
+                // moves a pixel by tens of levels; drift does not.
+                int near_lvl = 0, mid = 0;
+                if (read_both) {
+                    for (size_t i = 0; i + 2 < a.size(); i += 3) {
+                        const int d0 = int(a[i]) - b2[i], d1 = int(a[i + 1]) - b2[i + 1],
+                                  d2 = int(a[i + 2]) - b2[i + 2];
+                        const int e0 = d0 < 0 ? -d0 : d0, e1 = d1 < 0 ? -d1 : d1,
+                                  e2 = d2 < 0 ? -d2 : d2;
+                        const int m = e0 > e1 ? (e0 > e2 ? e0 : e2) : (e1 > e2 ? e1 : e2);
+                        if (m > 8) ++near_lvl;
+                        if (m > 32) ++mid;
+                        if (m > 96) ++moved;
+                    }
+                }
+                if (pf2) {
+                    std::fprintf(pf2, "\nagainst the same shot with the layer off:\n");
+                    std::fprintf(pf2, "  %7d pixels differ by more than 8 levels  (mostly drift)\n", near_lvl);
+                    std::fprintf(pf2, "  %7d by more than 32\n", mid);
+                    std::fprintf(pf2, "  %7d by more than 96 levels  (the chips)\n", moved);
+                }
+                say(read_both, "the same scene shot again with particles off");
+                say(read_both && moved > 50, "the chips are ON THE SCREEN");
+            }
+            if (pf2) {
+                std::fprintf(pf2, "\n%s\n", bad ? "FAILED" : "the draw has something to draw");
+                std::fprintf(pf2, "\nThis is the one check in the engine that would go red if\n"
+                                  "the particle draw were deleted: every other test passes\n"
+                                  "with particles simulating unseen. What it does not judge is\n"
+                                  "whether they look right -- that is still the eye's.\n");
+                std::fclose(pf2);
+            }
+            g_particle_fail = bad;
+        }
         // --dig-play <n>: after the still has settled, n frames of play (a
         // simulated 1/60 s each) with a small dig at the view's middle every
         // sixth, each frame timed on the wall clock with its dig: what digging
@@ -6588,7 +6830,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             MessageBoxA(nullptr, error.c_str(), "Capture failed", MB_OK | MB_ICONERROR);
             return 1;
         }
-        return 0;
+        // --particle-burst is a guard, so it has to be able to fail the run.
+        // A report nobody reads is not a check.
+        return g_particle_fail;
     }
 
     if (std::string(cmdline ? cmdline : "").find("--normal-check") != std::string::npos) {

@@ -1,0 +1,524 @@
+// ---------------------------------------------------------------------------
+// `engine.exe --particle-test` (ADR-008 phase 2).
+//
+// Section A is the table's own rules, on a table this file writes, so
+// retuning game/data/particles.json moves nothing here -- the trick
+// --survival-test uses, and for the same reason: a test that reads the
+// shipping data tests the data, not the code. It covers what a row means,
+// that the closed vocabulary COMPOSES (a kind using every module at once,
+// added by writing JSON and no C++, which is decision 3's whole claim),
+// and that every way of writing a bad row is refused with an error that
+// names the row.
+//
+// Section B loads the shipping table and prints it, so a change to the
+// data shows up in the report without failing the test.
+// ---------------------------------------------------------------------------
+#include "engine/particles/particle_test.h"
+
+#include "engine/particles/particle_table.h"
+#include "engine/particles/particles.h"
+#include "engine/particles/test_device.h"
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace engine {
+namespace {
+
+using namespace engine::particles;
+
+bool write_file(const char* path, const std::string& text) {
+    FILE* f = std::fopen(path, "w");
+    if (!f) return false;
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+    return true;
+}
+
+// A table using every module in the vocabulary at once. If this loads,
+// a new effect really is a row and no C++.
+const char* kGoodTable = R"JSON({
+  "budget": { "total": 12000 },
+  "kinds": [
+    {
+      "id": "test_chip",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.01, 0.04],
+      "colour": [255, 128, 0],
+      "life_s": [2.0, 4.0],
+      "emit": { "shape": "cone", "half_angle_deg": 30,
+                "speed": [2.0, 5.0], "count": [6, 12] },
+      "forces": ["gravity", "drag", "wind"],
+      "drag": 1.5,
+      "collide": "bounce",
+      "restitution": 0.25,
+      "friction": 0.6,
+      "on_hit": { "kind": "test_puff", "chance": 0.3 },
+      "budget": 2000
+    },
+    {
+      "id": "test_puff",
+      "layer": "ballistic",
+      "draw": "additive",
+      "size_m": 0.2,
+      "life_s": 1.0,
+      "emit": { "shape": "sphere", "speed": 0.5, "count": 3 },
+      "forces": ["buoyancy"],
+      "buoyancy": 0.4,
+      "collide": "none",
+      "budget": 500
+    },
+    {
+      "id": "test_ember",
+      "layer": "ballistic",
+      "draw": "additive",
+      "size_m": [0.01, 0.02],
+      "colour": [255, 180, 60],
+      "life_s": [1.0, 2.0],
+      "emit": { "shape": "disc", "half_angle_deg": 12,
+                "speed": [0.5, 2.0], "count": [1, 3] },
+      "forces": ["gravity", "drag", "wind", "buoyancy"],
+      "drag": 2.0,
+      "buoyancy": 1.2,
+      "collide": "die",
+      "on_hit": { "kind": "test_puff", "chance": 1.0 },
+      "light": { "mode": "group", "lumens": 2.0, "range_m": 3.0,
+                 "max_lights": 1, "lumens_max": 40.0 },
+      "budget": 400
+    }
+  ]
+})JSON";
+
+
+// A table for section C: three kinds whose behaviour is arithmetic anyone
+// can check by hand, rather than the shipping ones whose numbers are
+// chosen to look right.
+const char* kSimTable = R"JSON({
+  "budget": { "total": 200 },
+  "kinds": [
+    { "id": "faller", "life_s": 100, "size_m": 0.05,
+      "emit": { "shape": "point", "speed": 0, "count": 8 },
+      "forces": ["gravity"],
+      "collide": "bounce", "restitution": 0.0, "friction": 1.0, "budget": 32 },
+    { "id": "brief", "life_s": 0.5, "size_m": 0.05,
+      "emit": { "shape": "point", "speed": 0, "count": 4 },
+      "collide": "none", "budget": 16 },
+    { "id": "blown", "life_s": 100, "size_m": 0.05,
+      "emit": { "shape": "point", "speed": 0, "count": 4 },
+      "forces": ["wind", "drag"], "drag": 10.0,
+      "collide": "none", "budget": 16 }
+  ]
+})JSON";
+
+// A world of exactly known shape: 32 x 32 x 32 of 1 m, solid up to and
+// including y = 7, air above. The top surface is therefore 8. Synthetic
+// rather than the real near field on purpose -- a test that has to find a
+// flat piece of ground first is testing the world, not the simulation.
+const int kSimDim = 32;
+const float kSimFloorTop = 8.0f;
+
+bool make_world(engine::testgpu::Device& g,
+                Microsoft::WRL::ComPtr<ID3D12Resource>& occ,
+                Microsoft::WRL::ComPtr<ID3D12Resource>& top,
+                Microsoft::WRL::ComPtr<ID3D12Resource>& upload_occ,
+                Microsoft::WRL::ComPtr<ID3D12Resource>& upload_top,
+                ID3D12DescriptorHeap* heap) {
+    D3D12_HEAP_PROPERTIES def = {};
+    def.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+    D3D12_RESOURCE_DESC od = {};
+    od.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    od.Width = UINT(kSimDim); od.Height = UINT(kSimDim); od.DepthOrArraySize = UINT16(kSimDim);
+    od.MipLevels = 1; od.Format = DXGI_FORMAT_R32_FLOAT; od.SampleDesc.Count = 1;
+    if (FAILED(g.device->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &od,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&occ)))) return false;
+
+    D3D12_RESOURCE_DESC td = od;
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.DepthOrArraySize = 1;
+    if (FAILED(g.device->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&top)))) return false;
+
+    auto fill = [&](ID3D12Resource* dst, const D3D12_RESOURCE_DESC& desc,
+                    Microsoft::WRL::ComPtr<ID3D12Resource>& up, bool is_occ) {
+        UINT rows = 0; UINT64 row_bytes = 0, total = 0;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp = {};
+        g.device->GetCopyableFootprints(&desc, 0, 1, 0, &fp, &rows, &row_bytes, &total);
+        if (!g.buffer(up, size_t(total), D3D12_HEAP_TYPE_UPLOAD, false,
+                      D3D12_RESOURCE_STATE_GENERIC_READ)) return false;
+        unsigned char* p = nullptr;
+        D3D12_RANGE none = {0, 0};
+        if (FAILED(up->Map(0, &none, reinterpret_cast<void**>(&p)))) return false;
+        const UINT slices = is_occ ? UINT(kSimDim) : 1u;
+        for (UINT z = 0; z < slices; ++z)
+            for (UINT y = 0; y < rows; ++y) {
+                float* row = reinterpret_cast<float*>(
+                    p + fp.Offset + (size_t(z) * rows + y) * fp.Footprint.RowPitch);
+                for (int x = 0; x < kSimDim; ++x) {
+                    // Texture3D is indexed (x, y, z); the slice index IS y
+                    // for an occupancy volume laid out as the near field's.
+                    row[x] = is_occ ? (int(y) <= 7 ? 1.0f : 0.0f) : kSimFloorTop;
+                }
+            }
+        up->Unmap(0, nullptr);
+        D3D12_TEXTURE_COPY_LOCATION d = {}, s = {};
+        d.pResource = dst; d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; d.SubresourceIndex = 0;
+        s.pResource = up.Get(); s.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; s.PlacedFootprint = fp;
+        g.cmd->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
+        return true;
+    };
+
+    g.begin();
+    if (!fill(occ.Get(), od, upload_occ, true)) return false;
+    if (!fill(top.Get(), td, upload_top, false)) return false;
+    D3D12_RESOURCE_BARRIER b[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        b[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b[i].Transition.pResource = i == 0 ? occ.Get() : top.Get();
+        b[i].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        b[i].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        b[i].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    }
+    g.cmd->ResourceBarrier(2, b);
+    g.submit();
+
+    const UINT inc = g.device->GetDescriptorHandleIncrementSize(
+        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Format = DXGI_FORMAT_R32_FLOAT;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+    sd.Texture3D.MipLevels = 1;
+    g.device->CreateShaderResourceView(occ.Get(), &sd, h);
+    h.ptr += inc;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    g.device->CreateShaderResourceView(top.Get(), &sd, h);
+    return true;
+}
+
+struct Bad { const char* why; const char* json; const char* expect; };
+
+const Bad kBad[] = {
+    {"a duplicate id", R"({"kinds":[
+        {"id":"a","collide":"none"},{"id":"a","collide":"none"}]})", "twice"},
+    {"an unknown layer", R"({"kinds":[{"id":"a","layer":"fog"}]})", "ballistic, ambient or medium"},
+    {"an ambient row, which is phase 4", R"({"kinds":[{"id":"a","layer":"ambient"}]})", "not built yet"},
+    {"a medium row, which is phases 6-7", R"({"kinds":[{"id":"a","layer":"medium"}]})", "not built yet"},
+    {"an unknown draw mode", R"({"kinds":[{"id":"a","draw":"blend"}]})", "cutout or additive"},
+    {"an unknown emit shape", R"({"kinds":[{"id":"a","emit":{"shape":"ring"}}]})", "point, cone, sphere or disc"},
+    {"an unknown force", R"({"kinds":[{"id":"a","forces":["magnetism"]}]})", "gravity, drag, wind or buoyancy"},
+    {"an unknown collide", R"({"kinds":[{"id":"a","collide":"splat"}]})", "none, bounce, stick or die"},
+    {"a backwards range", R"({"kinds":[{"id":"a","life_s":[4,1]}]})", "hi is below lo"},
+    {"a zero lifetime", R"({"kinds":[{"id":"a","life_s":0}]})", "life_s must be above 0"},
+    {"a colour out of range", R"({"kinds":[{"id":"a","colour":[300,0,0]}]})", "sRGB 0-255"},
+    {"a colour of the wrong length", R"({"kinds":[{"id":"a","colour":[1,2]}]})", "[r, g, b]"},
+    {"restitution over 1", R"({"kinds":[{"id":"a","collide":"bounce","restitution":1.5}]})", "restitution is 0 to 1"},
+    {"on_hit naming no kind", R"({"kinds":[
+        {"id":"a","collide":"bounce","on_hit":{"kind":"ghost"}}]})", "names no kind"},
+    {"on_hit naming itself", R"({"kinds":[
+        {"id":"a","collide":"bounce","on_hit":{"kind":"a"}}]})", "names itself"},
+    {"on_hit with no collision to hang on", R"({"kinds":[
+        {"id":"a","collide":"none","on_hit":{"kind":"a"}}]})", "needs a collide"},
+    {"a budget over the global cap", R"({"budget":{"total":100},
+        "kinds":[{"id":"a","budget":500}]})", "over the global"},
+    {"a light with no lumens", R"({"kinds":[
+        {"id":"a","light":{"mode":"group","range_m":3}}]})", "must be above 0"},
+    {"a light whose ceiling is below one particle", R"({"kinds":[
+        {"id":"a","light":{"mode":"each","lumens":10,"range_m":3,"lumens_max":2}}]})", "below one particle"},
+    {"an empty table", R"({"kinds":[]})", "no kinds"},
+};
+
+}  // namespace
+
+int run_particle_test(const char* path) {
+    FILE* f = std::fopen(path, "w");
+#define REPORT(...) do { if (f) std::fprintf(f, __VA_ARGS__); } while (0)
+    REPORT("--particle-test: the particle table (ADR-008 phase 2)\n\n");
+    int failures = 0;
+    auto check = [&](bool ok, const char* what) {
+        if (!ok) { ++failures; REPORT("  FAIL %s\n", what); }
+        return ok;
+    };
+
+    // --- A: the rules, on a table this test writes --------------------------
+    REPORT("--- A: a table of its own, so the shipping data cannot move this ---\n\n");
+    const char* good_path = "build/particle_test_table.json";
+    if (!write_file(good_path, kGoodTable)) {
+        REPORT("FAILED: could not write %s\n", good_path);
+        if (f) std::fclose(f);
+        return 1;
+    }
+
+    ParticleTable t;
+    std::string error;
+    if (!t.load(good_path, error)) {
+        REPORT("FAILED to load the test table: %s\n", error.c_str());
+        if (f) std::fclose(f);
+        return 1;
+    }
+    REPORT("loaded %zu kinds, global budget %d\n\n", t.kinds.size(), t.total_budget);
+    check(t.kinds.size() == 3, "three kinds");
+    check(t.total_budget == 12000, "the global budget is read");
+
+    const int chip = t.find("test_chip");
+    const int puff = t.find("test_puff");
+    const int ember = t.find("test_ember");
+    if (check(chip >= 0 && puff >= 0 && ember >= 0, "every kind is found by id")) {
+        const ParticleKind& c = t.kinds[size_t(chip)];
+        check(c.layer == Layer::Ballistic, "chip: layer");
+        check(c.draw == Draw::Cutout, "chip: draw");
+        check(c.size_m.lo == 0.01f && c.size_m.hi == 0.04f, "chip: size range");
+        check(c.life_s.lo == 2.0f && c.life_s.hi == 4.0f, "chip: life range");
+        check(c.emit.shape == EmitShape::Cone, "chip: emit shape");
+        check(c.emit.count.lo == 6.0f && c.emit.count.hi == 12.0f, "chip: emit count");
+        check(c.gravity && c.drag_on && c.wind && !c.buoyant, "chip: the three forces it asked for");
+        check(c.collide == Collide::Bounce, "chip: collide");
+        check(c.restitution == 0.25f && c.friction == 0.6f, "chip: bounce numbers");
+        check(c.on_hit.kind == puff, "chip: on_hit resolves to the puff");
+        check(c.on_hit.chance == 0.3f, "chip: on_hit chance");
+        check(c.budget == 2000, "chip: budget");
+        check(c.light.mode == LightMode::None, "chip: no light by default");
+        // sRGB 255,128,0 linearised: 1, ~0.2158, 0.
+        check(c.colour[0] > 0.999f && c.colour[0] < 1.001f, "chip: red linearises to 1");
+        check(c.colour[1] > 0.21f && c.colour[1] < 0.22f, "chip: green linearises off the sRGB curve");
+        check(c.colour[2] == 0.0f, "chip: blue stays 0");
+
+        const ParticleKind& p = t.kinds[size_t(puff)];
+        check(p.draw == Draw::Additive, "puff: additive");
+        check(p.size_m.lo == 0.2f && p.size_m.hi == 0.2f, "puff: one number is a degenerate range");
+        check(p.emit.count.lo == 3.0f && p.emit.count.hi == 3.0f, "puff: so is its count");
+        check(p.buoyant && !p.gravity, "puff: buoyancy alone");
+        check(p.on_hit.kind < 0, "puff: no on_hit");
+
+        const ParticleKind& em = t.kinds[size_t(ember)];
+        check(em.gravity && em.drag_on && em.wind && em.buoyant, "ember: all four forces compose");
+        check(em.collide == Collide::Die, "ember: collide die");
+        check(em.emit.shape == EmitShape::Disc, "ember: disc emitter");
+        check(em.on_hit.kind == puff, "ember: a second kind may name the same target");
+        check(em.light.mode == LightMode::Group, "ember: a group light (decision 7)");
+        check(em.light.lumens == 2.0f && em.light.range_m == 3.0f, "ember: its light numbers");
+        check(em.light.lumens_max == 40.0f, "ember: its lumens ceiling");
+    }
+    REPORT("  a kind using every module at once loaded with no C++ change,\n"
+           "  which is decision 3's claim: a new effect is a row.\n\n");
+
+    // --- the ways a row can be wrong ---------------------------------------
+    REPORT("--- every bad row is refused, with an error naming it ---\n\n");
+    const char* bad_path = "build/particle_test_bad.json";
+    for (const Bad& b : kBad) {
+        if (!write_file(bad_path, b.json)) { ++failures; continue; }
+        ParticleTable bt;
+        std::string be;
+        const bool loaded = bt.load(bad_path, be);
+        if (loaded) {
+            ++failures;
+            REPORT("  FAIL %-44s was ACCEPTED\n", b.why);
+            continue;
+        }
+        if (be.find(b.expect) == std::string::npos) {
+            ++failures;
+            REPORT("  FAIL %-44s refused, but the error did not say '%s':\n        %s\n",
+                   b.why, b.expect, be.c_str());
+            continue;
+        }
+        REPORT("  ok   %-44s %s\n", b.why, be.c_str());
+    }
+
+    // A refused table must leave the old one untouched: a designer who
+    // saves a typo should keep playing with what was loaded before.
+    {
+        ParticleTable keep;
+        std::string e2;
+        keep.load(good_path, e2);
+        const size_t before = keep.kinds.size();
+        write_file(bad_path, R"({"kinds":[{"id":"a","layer":"fog"}]})");
+        const bool ok = keep.load(bad_path, e2);
+        REPORT("\n");
+        check(!ok, "a bad table is refused");
+        check(keep.kinds.size() == before, "...and leaves the table that was loaded alone");
+    }
+
+    // --- B: the shipping table ---------------------------------------------
+    REPORT("\n--- B: game/data/particles.json as it ships ---\n\n");
+    ParticleTable ship;
+    std::string se;
+    if (!ship.load("game/data/particles.json", se)) {
+        ++failures;
+        REPORT("  FAIL the shipping table did not load: %s\n", se.c_str());
+    } else {
+        REPORT("global budget %d over %zu kinds\n\n", ship.total_budget, ship.kinds.size());
+        REPORT("%-12s %-10s %-9s %-13s %-22s %7s %-10s\n",
+               "id", "layer", "draw", "life s", "forces", "budget", "on_hit");
+        int sum = 0;
+        for (const ParticleKind& k : ship.kinds) {
+            char forces[64];
+            std::snprintf(forces, sizeof forces, "%s%s%s%s",
+                          k.gravity ? "gravity " : "", k.drag_on ? "drag " : "",
+                          k.wind ? "wind " : "", k.buoyant ? "buoyancy" : "");
+            char life[16];
+            std::snprintf(life, sizeof life, "%.1f-%.1f", k.life_s.lo, k.life_s.hi);
+            REPORT("%-12s %-10s %-9s %-13s %-22s %7d %-10s\n",
+                   k.id.c_str(), layer_name(k.layer), draw_name(k.draw), life, forces,
+                   k.budget, k.on_hit.kind >= 0 ? ship.kinds[size_t(k.on_hit.kind)].id.c_str() : "-");
+            sum += k.budget;
+        }
+        REPORT("\nper-kind budgets sum to %d of the global %d\n", sum, ship.total_budget);
+        check(sum <= ship.total_budget,
+              "the per-kind budgets fit inside the global cap");
+    }
+
+
+    // --- C: spawn and integrate, on the GPU --------------------------------
+    REPORT("\n--- C: the simulation, on a world of known shape ---\n\n");
+    REPORT("a 32 m cube, solid to y = 7, so the top surface is y = %.0f.\n\n", kSimFloorTop);
+    {
+        const char* sim_path = "build/particle_test_sim.json";
+        ParticleTable st;
+        std::string e3;
+        if (!write_file(sim_path, kSimTable) || !st.load(sim_path, e3)) {
+            ++failures;
+            REPORT("  FAIL the simulation table did not load: %s\n", e3.c_str());
+        } else {
+            testgpu::Device g;
+            std::string ge;
+            if (!g.init(ge)) {
+                ++failures;
+                REPORT("  FAIL no device: %s\n", ge.c_str());
+            } else {
+                Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
+                D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+                hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+                hd.NumDescriptors = 2;
+                hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+                Microsoft::WRL::ComPtr<ID3D12Resource> occ, top, up_occ, up_top;
+                Particles sim;
+                std::string pe;
+                if (FAILED(g.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))) ||
+                    !make_world(g, occ, top, up_occ, up_top, heap.Get())) {
+                    ++failures;
+                    REPORT("  FAIL could not build the test world\n");
+                } else if (!sim.init(g.device.Get(), st, nullptr, pe)) {
+                    ++failures;
+                    REPORT("  FAIL Particles::init: %s\n", pe.c_str());
+                } else {
+                    const int faller = st.find("faller");
+                    const int brief = st.find("brief");
+                    const int blown = st.find("blown");
+                    REPORT("pool %u slots over %zu kinds\n", sim.pool_size(), st.kinds.size());
+
+                    const float at[3] = {16.0f, 20.0f, 16.0f};
+                    const float up[3] = {0.0f, 1.0f, 0.0f};
+                    const int nf = sim.emit(faller, at, up);
+                    const int nb = sim.emit(brief, at, up);
+                    const int nw = sim.emit(blown, at, up);
+                    check(nf == 8 && nb == 4 && nw == 4, "each burst spawns its count");
+
+                    Particles::Frame fr;
+                    fr.dt = 1.0f / 60.0f;
+                    fr.wind_dir[0] = 1.0f; fr.wind_dir[1] = 0.0f;
+                    fr.wind_speed = 10.0f;
+                    fr.gust = 0.0f;          // no gust: the wind is exactly 10 m/s along +x
+                    fr.bound = 1;
+                    fr.nf_dims[0] = kSimDim;
+                    fr.nf_dims[1] = kSimDim;
+                    fr.nf_dims[2] = kSimDim;
+
+                    ID3D12DescriptorHeap* heaps[] = {heap.Get()};
+                    g.begin();
+                    g.cmd->SetDescriptorHeaps(1, heaps);
+                    const D3D12_GPU_DESCRIPTOR_HANDLE world =
+                        heap->GetGPUDescriptorHandleForHeapStart();
+                    for (int step = 0; step < 120; ++step) {   // two seconds
+                        fr.time = float(step) * fr.dt;
+                        sim.record(g.cmd.Get(), fr, world);
+                    }
+                    sim.record_readback(g.cmd.Get());
+                    g.submit();
+
+                    const Particles::Readback* pool = sim.map_readback();
+                    if (!pool) {
+                        ++failures;
+                        REPORT("  FAIL could not map the pool (device removed 0x%08lx)\n",
+                               (unsigned long)g.device->GetDeviceRemovedReason());
+                    } else {
+                        auto slice = [&](int kind, int& alive, float mean[3], float& vy) {
+                            alive = 0; vy = 0.0f;
+                            mean[0] = mean[1] = mean[2] = 0.0f;
+                            const int b = sim.slice_begin(kind), n = sim.slice_ring(kind);
+                            for (int i = b; i < b + n; ++i) {
+                                if (pool[i].life <= 0.0f) continue;
+                                ++alive;
+                                for (int c = 0; c < 3; ++c) mean[c] += pool[i].pos[c];
+                                vy += pool[i].vel[1];
+                            }
+                            if (alive) {
+                                for (int c = 0; c < 3; ++c) mean[c] /= float(alive);
+                                vy /= float(alive);
+                            }
+                        };
+                        int a; float m[3], vy;
+
+                        slice(faller, a, m, vy);
+                        REPORT("faller  %d alive, mean (%.2f, %.2f, %.2f), mean vel.y %.3f\n",
+                               a, m[0], m[1], m[2], vy);
+                        check(a == 8, "faller: all eight survive (its life is 100 s)");
+                        check(m[1] > 7.0f && m[1] < 9.5f,
+                              "faller: it fell 12 m and is resting on the floor at y = 8");
+                        check(vy > -1.5f && vy < 1.5f,
+                              "faller: restitution 0 and friction 1, so it is not bouncing");
+                        check(m[0] > 15.5f && m[0] < 16.5f,
+                              "faller: no wind force on it, so it fell straight down");
+
+                        slice(brief, a, m, vy);
+                        REPORT("brief   %d alive\n", a);
+                        check(a == 0, "brief: a 0.5 s life is over after 2 s");
+
+                        slice(blown, a, m, vy);
+                        REPORT("blown   %d alive, mean (%.2f, %.2f, %.2f)\n",
+                               a, m[0], m[1], m[2]);
+                        check(a == 4, "blown: all four survive");
+                        check(m[0] > 24.0f,
+                              "blown: drag 10 carries it downwind at about the wind's 10 m/s");
+                        check(m[1] > 19.5f && m[1] < 20.5f,
+                              "blown: no gravity on it, so it held its height");
+                        check(m[2] > 15.5f && m[2] < 16.5f,
+                              "blown: and it went downwind only, which is +x");
+                    }
+
+                    // The ring: emit far past the budget and the OLDEST
+                    // fall out, which is decision 3's rule and what a ring
+                    // gives for nothing.
+                    for (int i = 0; i < 8; ++i) sim.emit(faller, at, up);
+                    g.begin();
+                    g.cmd->SetDescriptorHeaps(1, heaps);
+                    sim.record(g.cmd.Get(), fr, world);
+                    sim.record_readback(g.cmd.Get());
+                    g.submit();
+                    const Particles::Readback* pool2 = sim.map_readback();
+                    if (pool2) {
+                        int alive = 0;
+                        const int b = sim.slice_begin(faller), n = sim.slice_ring(faller);
+                        for (int i = b; i < b + n; ++i) if (pool2[i].life > 0.0f) ++alive;
+                        REPORT("\nring    64 more emitted into a budget of %d: %d alive\n", n, alive);
+                        check(alive == n, "the ring holds exactly its budget, never more");
+                    }
+                }
+            }
+        }
+    }
+
+    REPORT("\nfailures: %d\n", failures);
+    REPORT("\nNot covered yet: nothing DRAWS a particle. The table, the pool,\n"
+           "the spawn and the integrate pass are here; the draw on the\n"
+           "scene's three targets, emit from C++ and Lua, and the spawn from\n"
+           "land_swing are the rest of phase 2.\n");
+    if (f) std::fclose(f);
+    return failures;
+}
+
+}  // namespace engine
