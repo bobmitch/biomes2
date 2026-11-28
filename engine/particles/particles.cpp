@@ -218,12 +218,26 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
             !compile_shader("engine/particles/shaders/particles_draw.hlsl", "ps_particle_add",
                             "ps_5_1", ps_add, error))
             return false;
-        pd.VS = {vs_add->GetBufferPointer(), vs_add->GetBufferSize()};
-        pd.PS = {ps_add->GetBufferPointer(), ps_add->GetBufferSize()};
-        pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-        for (UINT i = 0; i < 3; ++i) {
-            D3D12_RENDER_TARGET_BLEND_DESC& rt = pd.BlendState.RenderTarget[i];
+        // A FRESH desc, not the cutout one mutated. The first version
+        // mutated it and the pass drew nothing at all -- not its pixel
+        // shader, which was proved never to run, and not the blend, which
+        // was proved innocent by disabling it (CLAUDE.md has the
+        // bisection). Every field is set here instead of inherited,
+        // because "the same as that one except" is exactly the shape of
+        // bug that cost a day.
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC ad = {};
+        ad.pRootSignature = mesh_root;
+        ad.VS = {vs_add->GetBufferPointer(), vs_add->GetBufferSize()};
+        ad.PS = {ps_add->GetBufferPointer(), ps_add->GetBufferSize()};
+        ad.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        ad.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        ad.RasterizerState.DepthClipEnable = TRUE;
+        ad.BlendState.AlphaToCoverageEnable = FALSE;
+        ad.BlendState.IndependentBlendEnable = FALSE;
+        for (UINT i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
+            D3D12_RENDER_TARGET_BLEND_DESC& rt = ad.BlendState.RenderTarget[i];
             rt.BlendEnable = TRUE;
+            rt.LogicOpEnable = FALSE;
             rt.SrcBlend = D3D12_BLEND_ONE;
             rt.DestBlend = D3D12_BLEND_ONE;
             rt.BlendOp = D3D12_BLEND_OP_ADD;
@@ -233,9 +247,22 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
             rt.SrcBlendAlpha = D3D12_BLEND_ONE;
             rt.DestBlendAlpha = D3D12_BLEND_ONE;
             rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            rt.LogicOp = D3D12_LOGIC_OP_NOOP;
             rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         }
-        if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&draw_add_pso_)))) {
+        ad.DepthStencilState.DepthEnable = TRUE;
+        ad.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        ad.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+        ad.DepthStencilState.StencilEnable = FALSE;
+        ad.SampleMask = UINT_MAX;
+        ad.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        ad.NumRenderTargets = 3;
+        ad.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        ad.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        ad.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        ad.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        ad.SampleDesc.Count = 1;
+        if (FAILED(device_->CreateGraphicsPipelineState(&ad, IID_PPV_ARGS(&draw_add_pso_)))) {
             error = "particles: additive CreateGraphicsPipelineState failed";
             return false;
         }
