@@ -126,6 +126,32 @@ struct Ambient {
     float rain_max = 1.0f;           // gone by this much rain
 };
 
+// Layer D's row (ADR-008 decision 6). A MEDIUM is density and temperature
+// on a grid, advected and injected into the mist's froxels; smoke is the
+// first instance of it and not the layer, so steam, poison gas and a dust
+// cloud are this row with other numbers.
+struct MediumRow {
+    float extinction = 0.9f;        // per metre at density 1
+    float albedo[3] = {0.30f, 0.30f, 0.30f};   // LINEAR; soot is dark
+    float buoyancy = 2.2f;          // m/s^2 per unit of temperature
+    float cool_s = 1.6f;            // the temperature's e-folding
+    float fade_s = 7.0f;            // ...and the density's, far longer
+    float swirl = 0.5f;             // m/s of wobble, scaled by temperature
+    // What a source puts in, per second of density and at what heat. The
+    // EMITTER scales both -- a campfire is not a torch -- as it does a
+    // spark burst's radius.
+    float emit_rate = 1.3f;
+    float emit_temp = 1.0f;
+    float emit_radius_m = 0.45f;
+    // The emission channel (decision 6), which is what makes flame
+    // possible at all: hot medium adds radiance before the phase-weighted
+    // sum, so it glows through its own smoke and needs no light slot to
+    // look right. glow_nits 0 leaves a medium purely absorbing.
+    float glow_from = 0.55f;        // the temperature it starts to glow at
+    float glow_nits = 0.0f;         // ...and what it is worth at temperature 1
+    float glow_colour[3] = {1.0f, 0.42f, 0.10f};
+};
+
 struct ParticleKind {
     std::string id;
     Layer layer = Layer::Ballistic;
@@ -148,6 +174,7 @@ struct ParticleKind {
     OnHit on_hit;
     Light light;
     Ambient ambient;
+    MediumRow medium;
     // The default scatter of this kind's origin when the caller names none.
     // The EMITTER usually knows better -- a fire is half a metre across and
     // a torch is not, and the same spark row serves both -- so a burst may

@@ -1,7 +1,7 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
-Status: **accepted**, 2026-11-28. Phases 1, 2, most of 3, 4 and 5 are
-built (`engine/particles/`); layer D, decals and the medium are not.
+Status: **accepted**, 2026-11-28. Phases 1 to 6 are built
+(`engine/particles/`); phase 7 (media under cover) and decals are not.
 Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
@@ -346,6 +346,36 @@ there is no pressure projection and no fluid simulation. A medium with
 negative buoyancy (gas heavier than air) pools in hollows by the same
 arithmetic with the sign flipped, which is free and worth having.
 
+**BUILT** (`medium.{h,cpp}`, `shaders/medium.hlsl`), and four things it
+settled:
+
+- **The store is DENSE and the sparsity is in the DISPATCH.** 128 x 64 x
+  128 cells of density and temperature is 4 MB a buffer, less than one of
+  the scans, and an allocator to save it would cost more to write and far
+  more to debug than the memory is worth. What actually matters is the
+  WORK, and that is per 8 m block: a block with nothing in it, and no
+  neighbour with anything, is never dispatched. Measured at 1440p: **0.019
+  ms with a plume over a campfire (45 blocks live), 0.010 ms in a world
+  with no fire in it at all.**
+- **It shares the near field's window exactly** -- the same origin, the
+  same cells, toroidal the same way -- so phase 7's walls (the occupancy
+  volume) and escape routes (the sky-access flood) will line up with it
+  cell for cell without a second addressing scheme.
+- **A source smaller than a cell EVAPORATES**, and that is the thing to
+  know before tuning one. A campfire authored as a 0.5 m ball on a 1 m
+  grid put about 0.005 of density into one cell; the next frame's
+  semi-Lagrangian fetch split it over eight neighbours, each fell under
+  the "this cell is empty" epsilon, and the whole plume vanished with the
+  block list reading 0. A source has to be at least a cell or two across
+  AND dense enough to survive the splitting: 1.1 m and twenty-two units a
+  second, which is a quantity with no physical meaning and is simply what
+  that grid needs.
+- **The semi-Lagrangian smear is the look's ceiling.** Six seconds is 180
+  advection steps and each one is a trilinear fetch, so a campfire's plume
+  arrives soft and wide rather than as a crisp column. That is decision 9's
+  own prediction -- the crisp first metre belongs in Layer B -- and not a
+  bug to tune out.
+
 **A medium carries EMISSION as well as density and albedo**, one more
 channel, and it is what makes flame possible at all. Fire is a hot
 emissive medium: without an emission term a flame can only be faked as a
@@ -671,7 +701,24 @@ the test that the split in decision 1 was drawn in the right place.
    across; the mutant (`BIOMES_AMBIENT_FOLLOW=1`, in the tree) gives 0.113
    against 0.070 and the check goes red.
 6. **Media in the open**: the grid, buoyancy, wind, injection into the
-   froxels. A campfire plume. `--smoke-test` with a still and a cost.
+   froxels. A campfire plume. **BUILT.** `--shot ... --smoke-test` lights
+   a campfire six metres ahead, RUNS the world for six seconds (a plume
+   takes seconds to climb, where a still's warm-up is under one), shoots
+   it, and shoots it again with the volume unread -- which is the only
+   A/B this layer can have, because it is drawn by the mist and there is
+   no draw call to delete. It asserts the smoke is in the picture and that
+   its middle is ABOVE the fire that made it. Cost 0.019 ms at 1440p.
+   **Two measurement bugs cost most of the day and are worth the lines.**
+   The ping-pong was keyed on the renderer's frame index, and
+   `step_offscreen` -- which is what this mode and every other "run the
+   world forward" mode uses -- does not advance it: the simulation
+   advected an empty buffer every frame, nothing ever accumulated, and the
+   symptom was indistinguishable from the volume never reaching
+   `cs_fog_inject`. The ping-pong is the class's own counter now. And the
+   `--gpu-profile` mark went in after the medium's passes with no mark
+   before them, so it measured the particle simulation as well: three A/B
+   runs came back identical to the millisecond before anyone noticed they
+   were all measuring the same other pass.
 7. **Media under cover**: the ceiling rule and the sky-access gradient.
    The test is the shipping world's forest cave and a dug tunnel -- a fire
    in the chamber fills it and the smoke leaves by the mouth, and a fire in

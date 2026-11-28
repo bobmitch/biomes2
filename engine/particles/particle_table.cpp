@@ -148,8 +148,6 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 // An unimplemented layer fails HERE rather than drawing
                 // nothing at runtime, which is the kind of silence that
                 // costs an afternoon.
-                if (k.layer == Layer::Medium)
-                    throw std::runtime_error("layer 'medium' is ADR-008 phases 6-7; not built yet");
                 if (e.has("draw")) k.draw = parse_draw(e.string("draw"));
                 if (e.has("cut")) k.cut = parse_cut(e.string("cut"));
 
@@ -255,7 +253,58 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 // that asks for them is a misunderstanding, and saying so at
                 // load is cheaper than wondering later why a flake never
                 // bounced.
-                if (k.layer == Layer::Ambient) {
+                // --- layer D (decision 6) -------------------------------
+                // A medium is a grid, not a particle: none of the ballistic
+                // modules reach it either, and its numbers are its own.
+                if (k.layer == Layer::Medium) {
+                    if (k.collide != Collide::None || !k.on_hit.kind_id.empty())
+                        throw std::runtime_error("a medium row cannot collide: it is a field on a grid");
+                    if (k.gravity || k.drag_on || k.wind || k.buoyant || k.flutter_on)
+                        throw std::runtime_error("a medium row takes no forces: medium.buoyancy and "
+                                                 "the wind it is advected in are its motion");
+                    if (k.light.mode != LightMode::None)
+                        throw std::runtime_error("a medium row casts no local light: medium.glow_nits "
+                                                 "is its emission, and decision 7's light is a "
+                                                 "separate mechanism beside it");
+                    if (e.has("budget"))
+                        throw std::runtime_error("a medium row has no budget: it owns no pool slots");
+                    if (!e.has("medium"))
+                        throw std::runtime_error("layer 'medium' needs a `medium` block");
+                    const jsonlite::Value& m = e.at("medium");
+                    if (m.has("extinction")) k.medium.extinction = float(m.number("extinction"));
+                    if (m.has("buoyancy")) k.medium.buoyancy = float(m.number("buoyancy"));
+                    if (m.has("cool_s")) k.medium.cool_s = float(m.number("cool_s"));
+                    if (m.has("fade_s")) k.medium.fade_s = float(m.number("fade_s"));
+                    if (m.has("swirl")) k.medium.swirl = float(m.number("swirl"));
+                    if (m.has("emit_rate")) k.medium.emit_rate = float(m.number("emit_rate"));
+                    if (m.has("emit_temp")) k.medium.emit_temp = float(m.number("emit_temp"));
+                    if (m.has("emit_radius_m")) k.medium.emit_radius_m = float(m.number("emit_radius_m"));
+                    if (m.has("glow_from")) k.medium.glow_from = float(m.number("glow_from"));
+                    if (m.has("glow_nits")) k.medium.glow_nits = float(m.number("glow_nits"));
+                    auto colour3 = [&](const char* key, float out[3]) {
+                        if (!m.has(key)) return;
+                        const jsonlite::Array& c = m.array(key);
+                        if (c.size() != 3)
+                            throw std::runtime_error(std::string("medium.") + key +
+                                                     " is [r, g, b], sRGB 0-255");
+                        for (int i = 0; i < 3; ++i) {
+                            const double v = c[size_t(i)].num;
+                            if (v < 0.0 || v > 255.0)
+                                throw std::runtime_error(std::string("medium.") + key +
+                                                         " is sRGB 0-255");
+                            out[i] = srgb_to_linear(float(v) / 255.0f);
+                        }
+                    };
+                    colour3("albedo", k.medium.albedo);
+                    colour3("glow_colour", k.medium.glow_colour);
+                    if (k.medium.extinction <= 0.0f)
+                        throw std::runtime_error("medium.extinction must be above 0");
+                    if (k.medium.cool_s <= 0.0f || k.medium.fade_s <= 0.0f)
+                        throw std::runtime_error("medium.cool_s and fade_s must be above 0");
+                    if (k.medium.emit_radius_m <= 0.0f)
+                        throw std::runtime_error("medium.emit_radius_m must be above 0");
+                    k.budget = 0;
+                } else if (k.layer == Layer::Ambient) {
                     if (k.draw != Draw::Cutout)
                         throw std::runtime_error(
                             "an ambient row is 'cutout' for now: the field draws alpha-tested, "
@@ -311,6 +360,8 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 } else {
                     if (e.has("ambient"))
                         throw std::runtime_error("an `ambient` block needs layer 'ambient'");
+                    if (e.has("medium"))
+                        throw std::runtime_error("a `medium` block needs layer 'medium'");
                     if (e.has("budget")) k.budget = int(e.number("budget"));
                     if (k.budget <= 0) throw std::runtime_error("budget must be above 0");
                     if (k.budget > total)
@@ -329,6 +380,19 @@ bool ParticleTable::load(const char* path, std::string& error) {
             loaded.push_back(k);
         }
         if (loaded.empty()) throw std::runtime_error("no kinds");
+        // ONE medium kind for now, and loudly. The volume stores density
+        // and temperature and has no channel saying WHICH medium a cell
+        // holds, so a second row would quietly share the first's grid and
+        // be drawn with its albedo. Two media want two volumes, which is
+        // real work and not a line.
+        {
+            int media = 0;
+            for (const ParticleKind& k : loaded)
+                if (k.layer == Layer::Medium) ++media;
+            if (media > 1)
+                throw std::runtime_error("two medium rows: the volume has no channel for which "
+                                         "medium a cell holds, so only one is built");
+        }
 
         // Second pass: a row may name a kind declared after it.
         for (ParticleKind& k : loaded) {

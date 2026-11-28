@@ -109,7 +109,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           kHeapSlots = kFogOpenUav + 6;
+           // [.. +6 .. +9] layer D's two volumes (Medium), an SRV and a UAV
+           // each: the mist reads whichever one this frame wrote (t31).
+           kMediumFirst = kFogOpenUav + 6,
+           kHeapSlots = kMediumFirst + MediumField::kSlots;
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
@@ -271,8 +274,14 @@ struct FogConstants {
     float screen_w;     float screen_h;  float density_scale; float cam_sky;
     float cloud_shadow[4]; // ADR-005 C2: last frame's cloud-shadow map (extent 0: none yet)
     float mist_top[4];     // the exploration fog: the patches thin above x m, e-folding y m
+    // ADR-008 decision 9: the medium is drawn by raising the mist's
+    // extinction, so its numbers ride in the mist's own constants.
+    float medium[4];        // extinction, 1 if there is a volume, glow from, glow nits
+    float medium_albedo[4]; // linear rgb
+    float medium_glow[4];   // linear rgb
+    float medium_org[4];    // the volume's origin voxel
 };
-static_assert(sizeof(FogConstants) == 224, "FogConstants must match fog.hlsl");
+static_assert(sizeof(FogConstants) == 288, "FogConstants must match fog.hlsl");
 // Matches cbuffer RtConstants in rt_shadow.hlsl.
 struct RtConstants {
     float inv_view_proj[16];
@@ -1832,6 +1841,7 @@ bool Renderer::create_fog(std::string& error) {
         shadow[5].NumDescriptors = 1;
         shadow[5].BaseShaderRegister = 30;
         shadow[5].OffsetInDescriptorsFromTableStart = NearField::kSrvVis;
+
         shadow[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         shadow[0].NumDescriptors = 1;
         shadow[0].BaseShaderRegister = 8;
@@ -1859,7 +1869,7 @@ bool Renderer::create_fog(std::string& error) {
                                                       D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
                                                       D3D12_DESCRIPTOR_RANGE_TYPE_UAV};
         const UINT regs[5] = {0, 1, 2, 0, 1};
-        D3D12_ROOT_PARAMETER p[10] = {};
+        D3D12_ROOT_PARAMETER p[11] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -1885,8 +1895,18 @@ bool Renderer::create_fog(std::string& error) {
             p[8 + k].DescriptorTable.NumDescriptorRanges = 1;
             p[8 + k].DescriptorTable.pDescriptorRanges = &open_r[k];
         }
-        for (int k = 0; k < 10; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        D3D12_STATIC_SAMPLER_DESC ss[3] = {};
+        // t31, layer D's volume (ADR-008 decision 9), in a parameter of its
+        // own: WHICH of the two volumes it is changes with the frame, and a
+        // range's offset inside a table does not.
+        D3D12_DESCRIPTOR_RANGE med_r = {};
+        med_r.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        med_r.NumDescriptors = 1;
+        med_r.BaseShaderRegister = 31;
+        p[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[10].DescriptorTable.NumDescriptorRanges = 1;
+        p[10].DescriptorTable.pDescriptorRanges = &med_r;
+        for (int k = 0; k < 11; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_STATIC_SAMPLER_DESC ss[4] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         ss[0].AddressU = ss[0].AddressV = ss[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         ss[0].MaxLOD = D3D12_FLOAT32_MAX;
@@ -1902,10 +1922,16 @@ bool Renderer::create_fog(std::string& error) {
         // s3: g_gi_linear (shadow.hlsli), the heightfield's maps.
         ss[2] = ss[0];
         ss[2].ShaderRegister = 3;
+        // s4: the medium's volume, which is TOROIDAL -- the wrap IS the
+        // addressing, so one trilinear fetch does what the simulation's
+        // own hand-written one has to work for.
+        ss[3] = ss[0];
+        ss[3].ShaderRegister = 4;
+        ss[3].AddressU = ss[3].AddressV = ss[3].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 10;
+        rsd.NumParameters = 11;
         rsd.pParameters = p;
-        rsd.NumStaticSamplers = 3;
+        rsd.NumStaticSamplers = 4;
         rsd.pStaticSamplers = ss;
         ComPtr<ID3DBlob> sig, err;
         HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err);
@@ -2011,6 +2037,29 @@ void Renderer::record_fog() {
     // the clouds record after the mist. None until the map has been made once.
     if (clouds_on_ && clouds_.ready() && clouds_.shadow_ready()) clouds_.shadow_params(fc.cloud_shadow);
     fc.cam_sky = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+    // Layer D (ADR-008 decision 9): the medium raises this kernel's
+    // extinction and brings its own albedo, which is the whole of how it
+    // is drawn. Its volume is whichever of the two this frame wrote.
+    const bool med = medium_on_ && medium_.ready() && medium_.any() && near_on_;
+    if (med) {
+        const particles::MediumRow& mr = medium_.row();
+        // BIOMES_MEDIUM_X: the extinction, multiplied. The instrument for
+        // "is there any medium at all" -- a layer with no draw of its own
+        // cannot be bisected by turning passes off, so the way to find out
+        // whether the volume reaches this kernel is to make what is in it
+        // impossible to miss.
+        static const char* med_x = std::getenv("BIOMES_MEDIUM_X");
+        static const float med_mul = med_x ? float(std::atof(med_x)) : 1.0f;
+        fc.medium[0] = mr.extinction * med_mul;
+        fc.medium[1] = 1.0f;
+        fc.medium[2] = mr.glow_from;
+        fc.medium[3] = mr.glow_nits;
+        for (int i = 0; i < 3; ++i) {
+            fc.medium_albedo[i] = mr.albedo[i];
+            fc.medium_glow[i] = mr.glow_colour[i];
+        }
+        for (int i = 0; i < 3; ++i) fc.medium_org[i] = float(near_.origin()[i]);
+    }
     std::memcpy(fog_cb_cpu_[frame_], &fc, sizeof fc);
 
     // The sun's shadow map and the light atlas are read by pixel shaders
@@ -2035,6 +2084,9 @@ void Renderer::record_fog() {
     cmd_->SetComputeRootDescriptorTable(5, at(30 + cur));       // this frame's, read by the integrate pass
     cmd_->SetComputeRootDescriptorTable(6, at(33 + cur));       // this frame's, written
     cmd_->SetComputeRootDescriptorTable(7, at(35));
+    // The medium's volume, or volume A when there is none: a table has to
+    // point somewhere, and the constants say whether it is read.
+    cmd_->SetComputeRootDescriptorTable(10, med ? medium_.srv() : at(kMediumFirst));
     cmd_->SetComputeRootDescriptorTable(8, at(kFogOpenUav));
     cmd_->SetComputeRootDescriptorTable(9, at(kFogOpenAvgUav));
     if (fog_open_avg_read_) { tr(fog_open_avg_.Get(), nps, ua); fog_open_avg_read_ = false; }
@@ -2234,6 +2286,7 @@ void Renderer::record_lights(const ViewConstants& view) {
     // reason and on the same contract (ADR-008 decision 7). Read before the
     // list below is built, since that is what it feeds.
     if (particles_on_ && particles_.ready()) particles_.read_groups(UINT(frame_));
+    if (medium_on_ && medium_.ready()) medium_.read_active(UINT(frame_));
 
     // --- this frame's lights: the torch at the camera, then the placed ones
     struct Active { LocalLight l; float importance; };
@@ -3227,6 +3280,18 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                 char al[160];
                 std::snprintf(al, sizeof al, "ambient fields: %zu kinds", ambient_.states().size());
                 startup_log().push_back(std::make_pair(std::string(al), 0.0));
+            }
+            // Layer D (ADR-008 phase 6): the medium's grid, in the near
+            // field's own window so that phase 7's walls line up with it.
+            std::string merr;
+            if (!medium_.init(device_.Get(), ptab, srv_heap_.Get(), kMediumFirst, merr)) {
+                startup_log().push_back(std::make_pair(std::string("medium: ") + merr, 0.0));
+                medium_on_ = false;
+            } else if (medium_.any()) {
+                char ml[160];
+                std::snprintf(ml, sizeof ml, "medium: %d x %d x %d of 1 m, %d blocks",
+                              MediumField::kNx, MediumField::kNy, MediumField::kNz, MediumField::kBlocks);
+                startup_log().push_back(std::make_pair(std::string(ml), 0.0));
             }
         }
     }
@@ -4445,6 +4510,61 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             pf.index = UINT(frame_);
             particles_.record(cmd_.Get(), pf, pw);
             if (particle_readback_) particles_.record_readback(cmd_.Get());
+            // The ballistic layer's own mark: without it the medium's mark
+            // below measures both, which is how three A/B runs of the
+            // medium came back identical to the millisecond.
+            prof_.mark(cmd_.Get(), "particles sim");
+            // Layer D, in the same window and from the same weather. Its
+            // sources are the FLAMES among the local lights -- `flicker` is
+            // the engine's own word for one, as it is for the sparks -- so
+            // a campfire smokes without anything placing a smoke emitter.
+            if (medium_on_ && medium_.ready() && medium_.any() && pf.bound) {
+                medium_.clear_emitters();
+                const particles::MediumRow& mr = medium_.row();
+                for (const LocalLight& l : lights_) {
+                    if (l.flicker < 0.5f) continue;
+                    const float dx = l.pos[0] - view.cam_pos[0], dy = l.pos[1] - view.cam_pos[1],
+                                dz = l.pos[2] - view.cam_pos[2];
+                    if (dx * dx + dy * dy + dz * dz > 80.0f * 80.0f) continue;
+                    MediumField::Emitter e;
+                    e.pos[0] = l.pos[0];
+                    e.pos[1] = l.pos[1] + 0.15f;
+                    e.pos[2] = l.pos[2];
+                    // HOW BIG THE FIRE IS, from the one number the light
+                    // already carries, as spark_frame takes its own: a
+                    // campfire is 1500 lm and half a metre across, a torch
+                    // 200 and a flame on a stick. One rule, nothing to keep
+                    // in step by hand.
+                    const float sz = std::sqrt((std::max)(l.lumens, 1.0f) / 1500.0f);
+                    e.radius = mr.emit_radius_m * (std::max)(sz, 0.35f);
+                    e.rate = mr.emit_rate * sz;
+                    e.temperature = mr.emit_temp;
+                    medium_.add_emitter(e);
+                }
+                if (torch_on_) {
+                    MediumField::Emitter e;
+                    for (int i = 0; i < 3; ++i) e.pos[i] = torch_anchor_[i];
+                    e.pos[1] += 0.1f;
+                    const float sz = std::sqrt(200.0f / 1500.0f);
+                    e.radius = mr.emit_radius_m * 0.35f;
+                    e.rate = mr.emit_rate * sz;
+                    e.temperature = mr.emit_temp;
+                    if (torch_anchored_) medium_.add_emitter(e);
+                }
+                MediumField::Frame mf;
+                mf.index = UINT(frame_);
+                mf.dt = pf.dt;
+                mf.time = float(weather_t_);
+                for (int i = 0; i < 3; ++i) mf.origin[i] = near_.origin()[i];
+                mf.wind_dir[0] = weather_now_.wind_dir[0];
+                mf.wind_dir[1] = weather_now_.wind_dir[1];
+                mf.wind_speed = weather_now_.wind_speed;
+                mf.gust = weather_now_.gust;
+                mf.drift[0] = weather_now_.drift[0];
+                mf.drift[1] = weather_now_.drift[1];
+                medium_.record(cmd_.Get(), mf);
+                prof_.mark(cmd_.Get(), "medium");
+            }
         }
         tr(shadow_map_.Get(), ps | nps, ps);
         tr(light_atlas_.Get(), ps | nps, ps);

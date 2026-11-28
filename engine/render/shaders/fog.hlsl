@@ -35,6 +35,12 @@ cbuffer FogConstants : register(b0) {
     float  screen_w;   float screen_h;    float density_scale; float cam_sky;   // cam_sky: the heightfield GI's share of open sky at the eye
     float4 cloud_shadow;  // ADR-005 C2: the cloud-shadow map's centre x, z, half extent (0: none), base altitude
     float4 mist_top;      // the exploration fog: the patches thin above x m by e-folding y m (peaks stay clear)
+    // ADR-008 decision 9: the medium is drawn HERE, by raising this
+    // kernel's extinction, rather than by cards of its own.
+    float4 medium;        // extinction per metre at density 1, 1 if there is a volume, glow from, glow nits
+    float4 medium_albedo; // linear rgb; soot is dark and steam is not
+    float4 medium_glow;   // linear rgb of the emission (decision 6)
+    float4 medium_org;    // the volume's origin voxel
 };
 
 Texture2D<float4>   g_fog_map    : register(t0);   // fog.h: density, thinning height, surface y
@@ -46,9 +52,30 @@ RWTexture3D<float>  u_open       : register(u2);   // how much the ground over e
 RWTexture3D<float>  u_open_avg   : register(u3);   // its mean along the ray to each slice's far side
 SamplerState        g_lin        : register(s0);
 Texture2D<float>    g_cloud_shadow : register(t60);   // clouds.hlsl cs_shadow, last frame's
+Texture3D<float2>   g_medium : register(t31);   // ADR-008 layer D: density, temperature
+SamplerState        g_wrap   : register(s4);    // ...which is toroidal, so WRAP
 #include "engine/render/shaders/cloud_shadow.hlsli"
 
 static const uint kFX = 160, kFY = 90, kFZ = 128;
+
+// The medium's window (Medium::kNx/kNy/kNz, checked there). Its store is
+// toroidal, so a world point's texel is simply p / dims under a WRAP
+// sampler -- one trilinear fetch, where the simulation's own fetch has to
+// be written out by hand because IT cares about the window's edge.
+static const float3 kMedDims = float3(128.0f, 64.0f, 128.0f);
+
+// Density and temperature at a world point, faded out over the last couple
+// of cells of the window: past the edge the sampler wraps round to the far
+// side, and a plume appearing on the opposite edge of the window would be
+// a very odd bug to meet later.
+float2 medium_at(float3 p) {
+    if (medium.y < 0.5f) return float2(0.0f, 0.0f);
+    const float3 rel = p - medium_org.xyz;
+    if (any(rel < 0.0f) || any(rel >= kMedDims)) return float2(0.0f, 0.0f);
+    const float3 e = min(rel, kMedDims - 1.0f - rel);
+    const float fade = saturate(min(e.x, min(e.y, e.z)) * 0.5f);
+    return g_medium.SampleLevel(g_wrap, p / kMedDims, 0).xy * fade;
+}
 
 float slice_z(float s) { return near_z * exp(s / float(kFZ) * log_ratio); }
 
@@ -129,8 +156,31 @@ void cs_fog_inject(uint3 id : SV_DispatchThreadID) {
     float k_here;
     const float open_here = nf_openness(p, k_here);
     const bool in_rock = open_here < 0.0f;
-    const float sigma_t = in_rock ? 0.0f : fog_density(p);
-    const float sigma_s = sigma_t * albedo;
+    float sigma_t = in_rock ? 0.0f : fog_density(p);
+    float3 sigma_s = sigma_t * albedo;
+    // THE MEDIUM (ADR-008 decision 9). It raises the extinction here and
+    // brings its own albedo, which is the whole of its drawing: the sun
+    // through the cascades, the clouds' shadow, every local light in this
+    // froxel's cluster with its own shadow, the depth compositing and the
+    // temporal history below are all already written, and smoke gets them
+    // for nothing. No sorting, no overdraw, and the cost is the froxel
+    // count rather than the amount of smoke.
+    float3 emission = float3(0.0f, 0.0f, 0.0f);
+    if (medium.y > 0.5f && !in_rock) {
+        const float2 m = medium_at(p);
+        if (m.x > 0.0f) {
+            const float ms = m.x * medium.x;
+            sigma_t += ms;
+            sigma_s += ms * medium_albedo.rgb;
+            // The emission channel (decision 6): hot medium is its own
+            // light. A medium with glow_nits 0 purely absorbs, which is
+            // what smoke does.
+            if (medium.w > 0.0f && m.y > medium.z) {
+                const float h = (m.y - medium.z) / max(1.0f - medium.z, 1e-3f);
+                emission = medium_glow.rgb * (medium.w * h * h * min(m.x, 1.0f));
+            }
+        }
+    }
 
     // Radiance arriving at the point, weighted by the phase towards the eye.
     // The cosine is between the light's direction of travel (-l) and the
@@ -200,7 +250,7 @@ void cs_fog_inject(uint3 id : SV_DispatchThreadID) {
         L += l_flash_col.rgb * (l_flash.w / r2) * hg_phase(dot(d, fd * rsqrt(r2)), phase_g);
         flash_lit = 1.0f;
     }
-    float4 cur = float4(L * sigma_s, sigma_t);
+    float4 cur = float4(L * sigma_s + emission, sigma_t);
 
     if (history_valid != 0u) {
         // Where this froxel's centre was last frame: perspective w is view

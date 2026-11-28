@@ -629,12 +629,12 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Particles and smoke (ADR-008; phases 1, 2, most of 3, 4 and 5 built)
+## Particles and smoke (ADR-008; phases 1-6 built, 7 not)
 
 `docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
-substrate, the table, the ballistic layer, the lights a kind can cast and
-the ambient fields are in the tree (`engine/particles/`); the media are
-not. Three categories over one
+substrate, the table, the ballistic layer, the lights a kind can cast, the
+ambient fields and the medium IN THE OPEN are in the tree
+(`engine/particles/`); the medium under cover (phase 7) is not. Three categories over one
 dual-compiled substrate, split by what is STORED rather than by what the
 effect is called: **ballistic** (sparks, chips, leaves, dust, blood -- a
 persistent buffer, spawned and freed, drawn as unsorted cards),
@@ -804,6 +804,31 @@ What is recorded here because it constrains OTHER work:
   The box is 28 m and biome blends are hundreds of metres, so this has not
   shown; a field whose density varied per mote would need the biome blend
   per mote, which is a world lookup in a vertex shader.
+- **The medium has no walls and no way out yet** -- phase 7, the whole of
+  decision 8. Buoyancy carries it up and the wind carries it along, and
+  nothing stops it at a ceiling or sends it down the sky-access gradient
+  to a cave mouth, so smoke in a tunnel goes through the rock. The two
+  things it needs are already built and already addressed in the same
+  window: the near field's 1 m occupancy, and the flood's distance to the
+  sky. [ADR-008 decision 8]
+- **One medium kind, and the loader says so.** The volume holds density
+  and temperature and has no channel for WHICH medium a cell holds, so a
+  second row would share the first's grid and be drawn with its albedo.
+  Steam beside smoke means a second volume, which is memory and another
+  pass, not a line.
+- **The emission channel is built and nothing uses it.** `medium.glow_nits`
+  adds radiance before the phase-weighted sum, which is what decision 6
+  says a flame needs; the shipping `smoke` row leaves it 0, so the medium
+  purely absorbs. A campfire therefore still has a light and no flame.
+- **A medium source must be bigger than a cell.** A 0.5 m ball on the 1 m
+  grid evaporated: the advect's trilinear fetch splits a cell over eight
+  neighbours and each fell under the empty-cell epsilon. The shipping
+  source is 1.1 m and its rate is a number with no physical meaning --
+  what that grid needs for a plume to survive its own advection.
+- **A plume is soft and wide, by construction.** 180 advection steps over
+  six seconds is 180 trilinear fetches, and semi-Lagrangian advection
+  diffuses at every one. The crisp first metre over a flame is Layer B's
+  (ADR-008 decision 9 says so outright); nothing has been built for it.
 - **Ribbons, trails and beams are not a particle kind.** An arrow's wake,
   a sword arc, a whip, and the magic beams `local_lights.h` already
   anticipates are connected geometry extruded along a path over time: a

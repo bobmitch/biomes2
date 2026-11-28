@@ -35,6 +35,12 @@
     "         ordinary local lights: no reserved budget, so a nearer fire",
     "         outranks them by the one importance sort. Unshadowed unless",
     "         the row says shadow: true, which should stay rare.",
+    "medium:  layer D's own block (extinction, albedo, buoyancy, cool_s,",
+    "         fade_s, swirl, what a source puts in, and the EMISSION --",
+    "         glow_nits 0 leaves a medium purely absorbing, which is what",
+    "         smoke is; raise it and the medium is its own light, which is",
+    "         what a flame needs. One medium row only: the volume has no",
+    "         channel for which medium a cell holds.",
     "ambient: layer C's own block (count, box_m, fall_m_s, drift, sway_m,",
     "         min_px, and the `where`: altitude_m, hours, rain_max). WHICH",
     "         BIOMES is not here -- a biome's own row in archetypes.json",
@@ -189,6 +195,24 @@
         "altitude_m": [-4, 500],
         "hours": [6, 20],
         "rain_max": 0.35
+      }
+    },
+    {
+      "id": "smoke",
+      "layer": "medium",
+      "medium": {
+        "extinction": 1.1,
+        "albedo": [96, 94, 92],
+        "buoyancy": 2.6,
+        "cool_s": 1.5,
+        "fade_s": 6.0,
+        "swirl": 0.55,
+        "emit_rate": 22.0,
+        "emit_temp": 1.0,
+        "emit_radius_m": 1.1,
+        "glow_from": 0.65,
+        "glow_nits": 0,
+        "glow_colour": [255, 150, 60]
       }
     },
     {

@@ -94,6 +94,14 @@ const char* kGoodTable = R"JSON({
       }
     },
     {
+      "id": "test_haze",
+      "layer": "medium",
+      "medium": { "extinction": 0.8, "albedo": [90, 90, 92], "buoyancy": 2.0,
+                  "cool_s": 1.5, "fade_s": 6.0, "swirl": 0.4,
+                  "emit_rate": 10.0, "emit_temp": 1.0, "emit_radius_m": 1.0,
+                  "glow_from": 0.6, "glow_nits": 0, "glow_colour": [255, 150, 60] }
+    },
+    {
       "id": "test_ember",
       "layer": "ballistic",
       "draw": "additive",
@@ -258,7 +266,16 @@ const Bad kBad[] = {
         {"id":"a","layer":"ambient","budget":10,"ambient":{"count":10}}]})", "owns no pool slots"},
     {"an ambient block on a ballistic row", R"({"kinds":[
         {"id":"a","ambient":{"count":10}}]})", "needs layer 'ambient'"},
-    {"a medium row, which is phases 6-7", R"({"kinds":[{"id":"a","layer":"medium"}]})", "not built yet"},
+    {"a medium row with no medium block", R"({"kinds":[{"id":"a","layer":"medium"}]})",
+        "needs a `medium` block"},
+    {"a medium row that wants to collide", R"({"kinds":[
+        {"id":"a","layer":"medium","collide":"bounce","medium":{}}]})", "cannot collide"},
+    {"a medium row that wants a light", R"({"kinds":[
+        {"id":"a","layer":"medium","light":{"mode":"group","lumens":2,"range_m":3,"lumens_max":9},
+         "medium":{}}]})", "casts no local light"},
+    {"two medium rows", R"({"kinds":[
+        {"id":"a","layer":"medium","medium":{}},{"id":"b","layer":"medium","medium":{}}]})",
+        "two medium rows"},
     {"an unknown draw mode", R"({"kinds":[{"id":"a","draw":"blend"}]})", "cutout, additive or cloud"},
     {"an unknown emit shape", R"({"kinds":[{"id":"a","emit":{"shape":"ring"}}]})", "point, cone, sphere or disc"},
     {"an unknown force", R"({"kinds":[{"id":"a","forces":["magnetism"]}]})", "gravity, drag, wind, buoyancy or flutter"},
@@ -315,7 +332,7 @@ int run_particle_test(const char* path) {
         return 1;
     }
     REPORT("loaded %zu kinds, global budget %d\n\n", t.kinds.size(), t.total_budget);
-    check(t.kinds.size() == 4, "four kinds, one of them a whole other LAYER");
+    check(t.kinds.size() == 5, "five kinds over all three of ADR-008's layers");
     check(t.total_budget == 12000, "the global budget is read");
 
     const int chip = t.find("test_chip");

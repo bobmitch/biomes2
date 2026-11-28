@@ -213,6 +213,9 @@ bool g_trample = true;           // --no-trample, for A/B
 // --particle-burst (ADR-008 phase 2): the guard that the particle layer
 // has something to draw. Nothing else in the engine can see it.
 bool  g_particle_burst = false;
+// --smoke-test: where the fire was put, and where it ended up on screen.
+bool  g_smoke_test = false;
+float g_smoke_fire[3] = {0.0f, 0.0f, 0.0f};
 // Where the lighting burst was thrown, and whether there was ground to
 // throw it over: the group light's subject (ADR-008 decision 7).
 float g_particle_lit[3] = {0.0f, 0.0f, 0.0f};
@@ -5490,6 +5493,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_renderer.set_particle_lights(false);
         // Layer C (ADR-008 decision 5): the ambient fields.
         if (c2.find("--no-ambient") != std::string::npos) g_renderer.set_ambient_field(false);
+        // Layer D (ADR-008 decision 6): the medium the mist draws.
+        if (c2.find("--no-medium") != std::string::npos) g_renderer.set_medium(false);
         // Bare ground (GroundLook): --no-ground-look is the scans as they
         // were; the others set one part. Not "--ground-...": --ground is
         // taken (the camera at eye height), and a find() for it matches.
@@ -5850,6 +5855,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             for (int k = 0; k < 3; ++k) g_particle_at[k] = at[k];
         }
 
+        // --smoke-test: layer D (ADR-008 phase 6). A campfire is lit six
+        // metres ahead and the world is RUN -- a plume takes seconds to
+        // climb, where a still's warm-up is under one -- then shot, and
+        // shot again with the medium off. The pair is the measurement: the
+        // mist is drawn either way, so what differs is the smoke.
+        if (std::string(cmdline ? cmdline : "").find("--smoke-test") != std::string::npos) {
+            g_smoke_test = true;
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            const float fx = g_camera.x + fwd[0] * 6.0f, fz = g_camera.z + fwd[2] * 6.0f;
+            engine::LocalLight fire = engine::make_campfire();
+            fire.pos[0] = fx;
+            fire.pos[1] = g_renderer.world().height(fx, fz) + 0.2f;
+            fire.pos[2] = fz;
+            g_renderer.add_light(fire);
+            for (int i = 0; i < 3; ++i) g_smoke_fire[i] = fire.pos[i];
+            // Six seconds of it, a simulated thirtieth at a time: a plume
+            // leaves the fire fast and idles at its top, and the top is the
+            // part a still has to have reached.
+            g_renderer.set_post_dt_override(1.0f / 30.0f);
+            for (int i = 0; i < 180; ++i) g_renderer.step_offscreen(v);
+        }
+
         // --dig-row: before the still, one aimed dig of every size, left to
         // right across the view at 60% of its height (smallest on the left),
         // through the same Renderer::dig_aimed the right mouse uses.
@@ -5992,6 +6020,102 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
 
         bool ok = g_renderer.capture(v, shot_path.c_str(), error);
+        // --smoke-test's pair. The medium is drawn by the MIST (decision 9),
+        // so there is no draw call to switch off and no layer to count
+        // pixels over: the only way to see it is the same scene with the
+        // volume not read at all.
+        if (g_smoke_test) {
+            const std::string sp2 = shot_path + ".smoke.txt";
+            FILE* sf = std::fopen(sp2.c_str(), "w");
+            int bad = 0;
+            auto say = [&](bool good, const char* what) {
+                if (!good) ++bad;
+                if (sf) std::fprintf(sf, "  %-4s %s\n", good ? "ok" : "FAIL", what);
+            };
+            const std::string off = shot_path + ".nomedium.bmp";
+            std::string e9;
+            g_renderer.set_medium(false);
+            const bool ok9 = g_renderer.capture(v, off.c_str(), e9);
+            g_renderer.set_medium(true);
+            auto slurp = [](const std::string& path, std::vector<unsigned char>& out) {
+                FILE* f3 = std::fopen(path.c_str(), "rb");
+                if (!f3) return false;
+                std::fseek(f3, 0, SEEK_END);
+                const long n = std::ftell(f3);
+                std::fseek(f3, 54, SEEK_SET);
+                if (n <= 54) { std::fclose(f3); return false; }
+                out.resize(size_t(n - 54));
+                const size_t got = std::fread(out.data(), 1, out.size(), f3);
+                std::fclose(f3);
+                return got == out.size();
+            };
+            std::vector<unsigned char> A, B;
+            const int W = int(g_res_w), H = int(g_res_h);
+            const bool read = ok9 && slurp(shot_path, A) && slurp(off, B) && A.size() == B.size() &&
+                              size_t(W) * size_t(H) * 3 == A.size();
+            // Where the fire is on screen, so "the plume went UP" is a
+            // question about pixels and not about faith. The BMP's rows run
+            // bottom to top, which is why the test's own y is flipped.
+            float fy_screen = float(H) * 0.5f, fx_screen = float(W) * 0.5f;
+            {
+                engine::ViewConstants vv = v;
+                float d[3];
+                for (int i = 0; i < 3; ++i) d[i] = g_smoke_fire[i] - vv.cam_pos[i];
+                const float zf = d[0] * vv.cam_fwd[0] + d[1] * vv.cam_fwd[1] + d[2] * vv.cam_fwd[2];
+                const float xr = d[0] * vv.cam_right[0] + d[1] * vv.cam_right[1] + d[2] * vv.cam_right[2];
+                const float yu = d[0] * vv.cam_up[0] + d[1] * vv.cam_up[1] + d[2] * vv.cam_up[2];
+                if (zf > 0.1f) {
+                    fx_screen = (0.5f + 0.5f * xr / (zf * vv.tan_half_fov * vv.aspect)) * float(W);
+                    fy_screen = (0.5f - 0.5f * yu / (zf * vv.tan_half_fov)) * float(H);
+                }
+            }
+            size_t moved = 0;
+            double sum_y = 0.0, sum_x = 0.0;
+            if (read) {
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x) {
+                        const size_t o = (size_t(y) * size_t(W) + size_t(x)) * 3;
+                        const int d0 = std::abs(int(A[o]) - int(B[o]));
+                        const int d1 = std::abs(int(A[o + 1]) - int(B[o + 1]));
+                        const int d2 = std::abs(int(A[o + 2]) - int(B[o + 2]));
+                        if ((d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2)) <= 8) continue;
+                        ++moved;
+                        sum_x += double(x);
+                        sum_y += double(H - 1 - y);   // the BMP is bottom-up
+                    }
+            }
+            const double cx = moved ? sum_x / double(moved) : 0.0;
+            const double cy = moved ? sum_y / double(moved) : 0.0;
+            if (sf) {
+                std::fprintf(sf, "--smoke-test: layer D (ADR-008 phase 6), six seconds of a campfire\n\n");
+                std::fprintf(sf, "fire at (%.1f, %.1f, %.1f), on screen at (%.0f, %.0f from the bottom)\n",
+                             g_smoke_fire[0], g_smoke_fire[1], g_smoke_fire[2], fx_screen,
+                             float(H) - fy_screen);
+                std::fprintf(sf, "%zu sources this frame, %u blocks simulated\n",
+                             g_renderer.medium().emitters(), g_renderer.medium().active_blocks());
+                std::fprintf(sf, "%zu pixels differ from the same scene with the volume unread, "
+                                 "their middle at (%.0f, %.0f)\n\n", moved, cx, cy);
+            }
+            say(g_renderer.medium().any(), "the table has a medium row and the volume was built");
+            say(read, "the same scene shot again with the medium off, and both read back");
+            say(read && moved > 400, "THE SMOKE IS IN THE PICTURE");
+            // The BMP's rows run bottom to top and the projection above is
+            // top-down, so the fire's own row has to be flipped before the
+            // two can be compared at all.
+            const double fy_up = double(H) - double(fy_screen);
+            say(read && moved > 400 && cy > fy_up + 20.0,
+                "...and it went UP: its middle is well above the fire that made it");
+            if (sf) {
+                std::fprintf(sf, "\n%s\n", bad ? "FAILED" : "the medium is simulated and drawn");
+                std::fprintf(sf, "\nThe medium is drawn by the MIST (decision 9), so there is no\n"
+                                 "draw call to delete and no layer to count: this pair is the\n"
+                                 "only thing in the engine that would go red if the volume\n"
+                                 "stopped reaching cs_fog_inject.\n");
+                std::fclose(sf);
+            }
+            g_particle_fail += bad;
+        }
+
         // --particle-burst's guard. Nothing else in the engine can see
         // whether a particle was drawn: every other check would stay green
         // with the draw deleted, which is exactly the silence this exists
