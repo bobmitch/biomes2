@@ -255,6 +255,7 @@ if(BIOMES2_ENGINE)
     engine/mobs/minds.cpp
     engine/nav/nav_tile.cpp
     engine/nav/nav_world.cpp
+    engine/particles/env_probe.cpp
     engine/player/icons.cpp
     engine/character/character_model.cpp
     engine/character/character_renderer.cpp

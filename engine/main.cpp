@@ -43,6 +43,7 @@
 #include "engine/render/shader_compile.h"
 #include "engine/render/sky.h"
 #include "engine/camera.h"
+#include "engine/particles/env_probe.h"
 #include "engine/physics/physics_world.h"
 #include "engine/trees/felling.h"
 #include "engine/ui/ui.h"
@@ -4886,6 +4887,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(f);
         }
         return ok ? 0 : 1;
+    }
+
+    // --env-probe (ADR-008 phase 1) asks the same question of the particle
+    // substrate that --check-dialect asks of the field: does
+    // engine/particles/environment.h mean the same thing to both compilers?
+    // It runs the shared functions on both sides over one table of cases and
+    // compares with a tolerance. It makes its own bare device -- no window,
+    // no world, no renderer -- so it runs before any of them exist.
+    if (std::string(cmdline ? cmdline : "").find("--env-probe") != std::string::npos) {
+        return engine::run_env_probe("build/env_probe.txt");
     }
 
     {
