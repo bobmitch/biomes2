@@ -87,7 +87,7 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     for (const particles::ParticleKind& k : table_.kinds) {
         begin_.push_back(int(sum));
         cursor_.push_back(0u);
-        sum += k.budget;
+        sum += k.budget;   // an ambient row's is 0: it owns no pool
         // Each lighting kind owns a contiguous run of group slots, as it
         // owns a run of the pool: one light per group (decision 7).
         first_group_.push_back(int(group_count_));
@@ -354,6 +354,11 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
 
 int Particles::emit(int kind, const float pos[3], const float dir[3], float radius) {
     if (!ready_ || kind < 0 || size_t(kind) >= table_.kinds.size()) return 0;
+    // An AMBIENT kind owns no pool slots and has no spawn moment at all
+    // (ADR-008 decision 5): it is a field, not an event, and AmbientField
+    // draws it. Emitting one is a caller's mistake, not a quiet no-op, but
+    // it is a cheap one to absorb.
+    if (table_.kinds[size_t(kind)].layer != particles::Layer::Ballistic) return 0;
     // The queue's own cap, the trample map's rule: `add` stops when full,
     // so whoever emitted first this frame wins rather than the last.
     if (reqs_.size() >= kMaxRequests) return 0;

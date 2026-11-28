@@ -74,6 +74,7 @@
       "fog": {"density": 0.0012, "height": 90.0}, "detail_fine": 0.75, "material_id": 0, "water_level_offset": 0.0,
       "rocks": {"boulders": 0.04, "outcrops": 0.05, "cover": 0.25},
       "forage": {"strawberry": 0.5},
+      "ambient": {"pollen": 1.0},
       "ground": {"grass": 1.00, "cover": 0.85, "height": [0.25, 0.60], "color": [0.28, 0.44, 0.11], "dry_color": [0.58, 0.52, 0.26], "dry": 0.15, "narrow": 0, "flowers": 0.10, "bushes": 0.012},
       "trees": {"density": 0.30, "cover": 0.85, "species": {"oak": 3, "birch": 2, "maple": 1}},
       "caves": {"per_km2": 1.0, "mouth": [5.0, 7.0], "tunnel": [12.0, 24.0], "radius": [1.8, 2.4], "turn": 0.30, "depth": [8.0, 13.0], "chambers": 1, "chamber": [10.0, 15.0], "chamber_height": [4.0, 6.0], "sealed": 0.0}
@@ -86,6 +87,7 @@
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [10.0, 160.0],
       "fog": {"density": 0.0009, "height": 60.0}, "detail_fine": 0.70, "material_id": 1, "water_level_offset": 0.0,
       "rocks": {"boulders": 0.06, "outcrops": 0.05, "cover": 0.35},
+      "ambient": {"pollen": 0.45},
       "ground": {"grass": 0.55, "cover": 0.70, "height": [0.15, 0.40], "color": [0.20, 0.35, 0.09], "dry_color": [0.45, 0.42, 0.20], "dry": 0.10, "narrow": 0, "flowers": 0.015, "bushes": 0.09},
       "trees": {"density": 0.55, "cover": 0.80, "species": {"oak": 3, "maple": 2.5, "beech": 2.5, "birch": 2, "pine": 0.6, "fir": 0.4}},
       "caves": {"per_km2": 2.0, "mouth": [3.0, 4.5], "tunnel": [60.0, 150.0], "radius": [1.6, 2.2], "turn": 0.45, "depth": [15.0, 35.0], "chambers": 1, "chamber": [25.0, 40.0], "chamber_height": [9.0, 14.0], "sealed": 0.0}

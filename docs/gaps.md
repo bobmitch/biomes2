@@ -629,11 +629,12 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Particles and smoke (ADR-008; phases 1, 2, most of 3, and 4 built)
+## Particles and smoke (ADR-008; phases 1, 2, most of 3, 4 and 5 built)
 
 `docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
-substrate, the table, the ballistic layer and the lights a kind can cast
-are in the tree (`engine/particles/`); ambient fields and media are not. Three categories over one
+substrate, the table, the ballistic layer, the lights a kind can cast and
+the ambient fields are in the tree (`engine/particles/`); the media are
+not. Three categories over one
 dual-compiled substrate, split by what is STORED rather than by what the
 effect is called: **ballistic** (sparks, chips, leaves, dust, blood -- a
 persistent buffer, spawned and freed, drawn as unsorted cards),
@@ -776,6 +777,33 @@ What is recorded here because it constrains OTHER work:
   kind (a thrown torch) would trail, and the fix is the same one the
   carried torch already has -- `LocalLightGpu::moving` and the near
   field's fast-light memory -- which a particle light does not set.
+- **An ambient field is visible in the SUN and nowhere else**, by rule.
+  A mote with no sun on it has no contrast against the air it stands in,
+  and hard alpha (decision 13) spends whole pixels, so one drawn anyway is
+  a speck of dirt on the lens -- measured at (45, 59, 59) against air at
+  (100, 125, 125). Its coverage goes with `max(shadow, kMoteShadeFloor)`,
+  so pollen appears in the beams and in the open and is gone under a
+  crown. The floor (0.12) is what an overcast day leaves, chosen by eye;
+  snow under cloud is the case that will want a better answer than a
+  constant. [ADR-008 decision 5]
+- **A field's transport is the MEAN wind, not the gust.** A closed form in
+  time is what lets layer C store nothing, and a gust that varies with
+  position cannot be integrated without state, so the gust is read at the
+  mote's own place and drives its SWAY instead. A gust is therefore seen
+  to stir the field but not to carry it downwind in a body, which is what
+  a real one does.
+- **Nothing in a field is sheltered by anything but ROCK.** `pt_cover`
+  (the near field's top surface) thins motes out under a roof, which is
+  what keeps pollen out of a cave; the canopy map, which the rain uses to
+  keep drops out from under crowns, is not read, so pollen drifts through
+  a closed canopy as if it were open. It is one fetch in the same shader
+  whenever anyone wants it.
+- **Its `where` is a density at ONE POINT, the camera's**, so a field is
+  all-or-nothing across a boundary the camera has not crossed: standing a
+  metre inside a meadow puts pollen over the whole box, forest included.
+  The box is 28 m and biome blends are hundreds of metres, so this has not
+  shown; a field whose density varied per mote would need the biome blend
+  per mote, which is a world lookup in a vertex shader.
 - **Ribbons, trails and beams are not a particle kind.** An arrow's wake,
   a sword arc, a whip, and the magic beams `local_lights.h` already
   anticipates are connected geometry extruded along a path over time: a

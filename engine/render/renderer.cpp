@@ -3213,6 +3213,22 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                           ptab.kinds.size(), particles_.pool_size());
             startup_log().push_back(std::make_pair(std::string(line), 0.0));
         }
+        // Layer C, the ambient fields (ADR-008 phase 5). Nothing is stored
+        // and there is no pool: it only needs the table's ambient rows and
+        // the biomes' own `ambient` blocks, which it reads out of
+        // archetypes.json itself as FogMap reads `fog`.
+        if (particles_on_) {
+            std::string aerr;
+            if (!ambient_.init(device_.Get(), ptab, "worldgen/data/archetypes.json",
+                               mesh_root_.Get(), aerr)) {
+                startup_log().push_back(std::make_pair(std::string("ambient: ") + aerr, 0.0));
+                ambient_on_ = false;
+            } else if (ambient_.any()) {
+                char al[160];
+                std::snprintf(al, sizeof al, "ambient fields: %zu kinds", ambient_.states().size());
+                startup_log().push_back(std::make_pair(std::string(al), 0.0));
+            }
+        }
     }
         // Layer 10's plants: their meshes, and one placement worker.
         if (!forage_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
@@ -4279,6 +4295,39 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         ocean_t_ = view.time;
         ocean_.update(view.time, dt, weather_now_.sea_wind, weather_now_.wind_dir, sea_);
     }
+    // Layer C's density, evaluated AT THE CAMERA (ADR-008 decision 5).
+    // This is the whole of an ambient field's bookkeeping: how many motes
+    // of each kind there are here, now. No spawn decision is ever made and
+    // nothing is kept, so a field the camera has walked out of costs its
+    // row in a table and no instances at all.
+    if (ambient_on_ && ambient_.ready() && ambient_.any() && mode_ != Mode::Wireframe) {
+        AmbientField::Frame af;
+        af.index = UINT(frame_);
+        af.time = float(weather_t_);
+        for (int i = 0; i < 3; ++i) af.cam[i] = view.cam_pos[i];
+        // Radians a pixel: what the sub-pixel rule needs to know to stop a
+        // mote being drawn thinner than it can be seen.
+        af.pixel_angle = height_ > 0 ? 2.0f * view.tan_half_fov / float(height_) : 0.001f;
+        af.wind_dir[0] = weather_now_.wind_dir[0];
+        af.wind_dir[1] = weather_now_.wind_dir[1];
+        af.wind_speed = weather_now_.wind_speed;
+        af.gust = weather_now_.gust;
+        af.drift[0] = weather_now_.drift[0];
+        af.drift[1] = weather_now_.drift[1];
+        af.hour = time_hours_;
+        af.rain = rain_intensity();
+        // The blend at the camera's own column, the same weights layer 4
+        // mixes heights with -- so a field fades across a biome boundary
+        // exactly as the ground under it does.
+        ambient_weight_.assign(world_.table().size(), 0.0f);
+        int bi[4];
+        float bw[4];
+        const int n = worldgen::biome_mix(world_.world(), world_.params(),
+                                          view.cam_pos[0], view.cam_pos[2], bi, bw);
+        for (int i = 0; i < n; ++i)
+            if (bi[i] >= 0 && size_t(bi[i]) < ambient_weight_.size()) ambient_weight_[size_t(bi[i])] += bw[i];
+        ambient_.update(af, ambient_weight_);
+    }
     // The canopy map (ADR-004 L6): before anything lit reads it.
     canopy_built_ = false;
     if (canopy_.ready() && canopy_on_) {
@@ -4562,6 +4611,14 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             prof_.stat_begin(cmd_.Get(), "particles");
             particles_.record_draw(cmd_.Get());
             prof_.stat_end(cmd_.Get());
+        }
+        // Layer C, beside layer B and on the same root: alpha-tested and
+        // depth-writing, so it is just another opaque surface.
+        if (ambient_on_ && ambient_.ready() && !wire) {
+            prof_.stat_begin(cmd_.Get(), "ambient field");
+            ambient_.record_draw(cmd_.Get(), UINT(frame_));
+            prof_.stat_end(cmd_.Get());
+            prof_.mark(cmd_.Get(), "ambient field");
         }
         if (forage_on_ && forage_.ready() && !wire) forage_.record(cmd_.Get(), UINT(frame_));
         // The player's character, on the same root.

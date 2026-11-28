@@ -103,6 +103,29 @@ struct Light {
     bool shadow = false;
 };
 
+// Layer C's row (ADR-008 decision 5). An ambient field has no spawn
+// moment and no lifetime, so none of the ballistic modules apply to it:
+// what it has instead is a BOX, a count, how it moves, and a `where` --
+// the field whose value at the camera decides how many of it there are.
+//
+// WHICH BIOMES is NOT here. Invariant 7: no biome is named in engine code
+// or, by the same argument, in a table the engine owns. A biome's own row
+// in archetypes.json carries an `ambient` block naming this kind's id,
+// exactly as it carries `fog`, `trees` and `forage`, and AmbientField
+// reads it there.
+struct Ambient {
+    int   count = 2000;              // motes in the box at full density
+    float box_m[3] = {40.0f, 18.0f, 40.0f};
+    float fall_m_s = 0.2f;
+    float drift = 0.5f;              // the share of the mean wind it is carried at
+    float sway_m = 0.4f;             // how far it wanders across the fall
+    float min_px = 1.2f;             // never drawn thinner than this, coverage cut to match
+    // --- the `where`: a field, evaluated at the camera ---
+    float altitude_m[2] = {-1.0e9f, 1.0e9f};
+    float hours[2] = {0.0f, 24.0f};  // lo > hi wraps midnight
+    float rain_max = 1.0f;           // gone by this much rain
+};
+
 struct ParticleKind {
     std::string id;
     Layer layer = Layer::Ballistic;
@@ -124,6 +147,7 @@ struct ParticleKind {
     float friction = 0.5f;
     OnHit on_hit;
     Light light;
+    Ambient ambient;
     // The default scatter of this kind's origin when the caller names none.
     // The EMITTER usually knows better -- a fire is half a metre across and
     // a torch is not, and the same spark row serves both -- so a burst may

@@ -1,7 +1,7 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
-Status: **accepted**, 2026-11-28. Phases 1, 2, most of 3 and phase 4 are
-built (`engine/particles/`); layers C and D and decals are not.
+Status: **accepted**, 2026-11-28. Phases 1, 2, most of 3, 4 and 5 are
+built (`engine/particles/`); layer D, decals and the medium are not.
 Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
@@ -272,6 +272,58 @@ camera, not a spawn decision.
 This category was missing from the first draft entirely, which is how a
 design gets quietly tied to its examples: all six founding effects happen
 to be Layer B or D.
+
+**BUILT** (`engine/particles/ambient.{h,cpp}`, `shaders/ambient.hlsl`),
+and what building it settled:
+
+- **The `where` is split in two, and the half that names biomes is not in
+  particles.json.** Invariant 7 forbids naming a biome in engine code, and
+  a table the engine owns is the same thing: so a biome's OWN row in
+  archetypes.json carries `"ambient": {"pollen": 1.0}`, exactly as it
+  carries `fog`, `trees` and `forage`, and the kind's row carries only
+  what it IS -- the box, the count, the fall, the sway -- plus the parts of
+  the `where` that are not about biomes (an altitude band, an hour window,
+  a rain ceiling). `AmbientField` re-parses archetypes.json for that block
+  the way `FogMap` re-parses it for `fog`: worldgen's own loader is
+  untouched, so nothing in layer C can reach the golden hash.
+- **The density is blended with the SAME weights layer 4 mixes heights
+  with** (`worldgen::biome_mix` at the camera's column), so a field fades
+  across a biome boundary exactly as the ground under it does.
+- **Transport is the MEAN wind, and the gust drives the SWAY.** A closed
+  form in time is what makes "nothing stored" possible, and a gust that
+  varies with position cannot be integrated without state. So the gust
+  field is read at the mote's own place and decides how hard it is thrown
+  about, which is enough for a gust to be seen crossing the pollen as it
+  crosses the grass -- the thing decision 2 asks for -- without a frame of
+  state anywhere.
+- **`pt_cover` is layer C's first outside caller**, and it is the
+  substrate working as designed: the SAMPLING is per caller (the ambient
+  draw reads `g_nf_top` off the terrain's root where the ballistic pass
+  reads its own binding) and the MEANING is `environment.h`'s, written
+  once. A mote drifting into a cave mouth thins out across the threshold
+  rather than vanishing at a line, because cover is a ramp.
+- **A mote is not a plate, and a mote in the shade is not there.** Two
+  measurements, in this order. A shaded mote came out (45, 59, 59) against
+  air at (100, 125, 125) and read as a speck of dirt on the lens -- so the
+  ambient term was doubled, on the honest grounds that a mote intercepts
+  light from every direction where a surface gets a hemisphere. That moved
+  it to (50, 68, 58) and no further: **a mote's light is not the ambient,
+  it is the SUN it scatters**. Hard alpha (decision 13) spends whole
+  pixels and cannot draw "slightly darker than the background", so a mote
+  with no sun on it has no business being drawn at all. Its coverage now
+  goes with how sunlit it is, and pollen appears where pollen is actually
+  seen: in the beams and in the open, gone under a crown. Sunlit motes
+  were already right at (232, 224, 186), which is why the sun term was
+  never touched.
+- **Sub-pixel is handled the rain's way**: a mote is never drawn thinner
+  than about a pixel and the coverage it did not earn is taken back
+  stochastically, in the card (not on the screen -- the willow's lesson),
+  which TAA resolves. Without it a 3 cm mote at 3 m was a nine-pixel dark
+  blob and the same mote at 20 m was aliasing.
+- **Cost: 0.037 ms at 1440p for 18,000 motes**, and the frame is within
+  run-to-run noise (5.716 ms against 5.835 with the field off -- the
+  measurement that matters is the pass's own). Which is what this
+  category was for.
 
 ### 6. Layer D, media: a sparse world grid
 
@@ -602,9 +654,22 @@ the test that the split in decision 1 was drawn in the right place.
    D's, and the shot report prints each group's importance against the best
    placed light's, which is the "sorted out by a nearer fire" claim as a
    number rather than a rule.
-5. **One ambient field**: snow or pollen, by biome, no spawn queue. The
-   test is that it costs what the rain costs and holds still in the world
-   while the camera moves (two `--no-taa` stills a metre apart).
+5. **One ambient field**: pollen, by biome, no spawn queue. **BUILT.**
+   Cost 0.037 ms at 1440p for 18,000 motes, the frame within noise, which
+   is the rain's own order. The world-locked half is `--ambient-test`, and
+   the shape of it is worth keeping because the obvious version does not
+   work: four captures, at the camera and a metre right, each with the
+   field and without, differenced into two MOTE MASKS. Comparing the masks
+   at zero shift and asking for little overlap separates nothing (0.025
+   against the mutant's 0.113) -- a mote's coverage is stochastic and its
+   shading depends on where it is, so even a field riding along with the
+   camera does not repaint the same pixels. What separates them is not HOW
+   MUCH the masks overlap but WHERE: a field that travels with the camera
+   lines up best AT ZERO SHIFT by construction, and one standing in the
+   world lines up nowhere in particular, because every mote moves by its
+   own parallax. Measured 0.020 at zero against 0.050 sixteen pixels
+   across; the mutant (`BIOMES_AMBIENT_FOLLOW=1`, in the tree) gives 0.113
+   against 0.070 and the check goes red.
 6. **Media in the open**: the grid, buoyancy, wind, injection into the
    froxels. A campfire plume. `--smoke-test` with a still and a cost.
 7. **Media under cover**: the ceiling rule and the sky-access gradient.

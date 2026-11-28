@@ -77,6 +77,23 @@ const char* kGoodTable = R"JSON({
       "budget": 500
     },
     {
+      "id": "test_motes",
+      "layer": "ambient",
+      "draw": "cutout",
+      "size_m": [0.004, 0.009],
+      "colour": [230, 220, 160],
+      "ambient": {
+        "count": 1500,
+        "box_m": [30, 14, 30],
+        "fall_m_s": 0.2,
+        "drift": 0.4,
+        "sway_m": 0.3,
+        "altitude_m": [0, 400],
+        "hours": [6, 20],
+        "rain_max": 0.3
+      }
+    },
+    {
       "id": "test_ember",
       "layer": "ballistic",
       "draw": "additive",
@@ -231,7 +248,16 @@ const Bad kBad[] = {
     {"a duplicate id", R"({"kinds":[
         {"id":"a","collide":"none"},{"id":"a","collide":"none"}]})", "twice"},
     {"an unknown layer", R"({"kinds":[{"id":"a","layer":"fog"}]})", "ballistic, ambient or medium"},
-    {"an ambient row, which is phase 5", R"({"kinds":[{"id":"a","layer":"ambient"}]})", "not built yet"},
+    {"an ambient row with no ambient block", R"({"kinds":[{"id":"a","layer":"ambient"}]})",
+        "needs an `ambient` block"},
+    {"an ambient row that wants to collide", R"({"kinds":[
+        {"id":"a","layer":"ambient","collide":"bounce","ambient":{"count":10}}]})", "cannot collide"},
+    {"an ambient row that wants forces", R"({"kinds":[
+        {"id":"a","layer":"ambient","forces":["gravity"],"ambient":{"count":10}}]})", "takes no forces"},
+    {"an ambient row that wants a budget", R"({"kinds":[
+        {"id":"a","layer":"ambient","budget":10,"ambient":{"count":10}}]})", "owns no pool slots"},
+    {"an ambient block on a ballistic row", R"({"kinds":[
+        {"id":"a","ambient":{"count":10}}]})", "needs layer 'ambient'"},
     {"a medium row, which is phases 6-7", R"({"kinds":[{"id":"a","layer":"medium"}]})", "not built yet"},
     {"an unknown draw mode", R"({"kinds":[{"id":"a","draw":"blend"}]})", "cutout, additive or cloud"},
     {"an unknown emit shape", R"({"kinds":[{"id":"a","emit":{"shape":"ring"}}]})", "point, cone, sphere or disc"},
@@ -289,7 +315,7 @@ int run_particle_test(const char* path) {
         return 1;
     }
     REPORT("loaded %zu kinds, global budget %d\n\n", t.kinds.size(), t.total_budget);
-    check(t.kinds.size() == 3, "three kinds");
+    check(t.kinds.size() == 4, "four kinds, one of them a whole other LAYER");
     check(t.total_budget == 12000, "the global budget is read");
 
     const int chip = t.find("test_chip");
@@ -381,6 +407,8 @@ int run_particle_test(const char* path) {
         REPORT("global budget %d over %zu kinds\n\n", ship.total_budget, ship.kinds.size());
         REPORT("%-12s %-10s %-9s %-13s %-22s %7s %-10s\n",
                "id", "layer", "draw", "life s", "forces", "budget", "on_hit");
+        REPORT("%-12s %-10s %-9s %-13s %-22s %7s %-10s\n\n", "", "", "", "(ambient:", "its motion)",
+               "count", "");
         int sum = 0;
         for (const ParticleKind& k : ship.kinds) {
             char forces[64];
@@ -389,9 +417,18 @@ int run_particle_test(const char* path) {
                           k.wind ? "wind " : "", k.buoyant ? "buoyancy" : "");
             char life[16];
             std::snprintf(life, sizeof life, "%.1f-%.1f", k.life_s.lo, k.life_s.hi);
+            // An AMBIENT row has neither a lifetime nor a pool slice: what
+            // it has is a count, which is what goes in that column.
+            const bool amb = k.layer == Layer::Ambient;
+            if (amb) {
+                std::snprintf(forces, sizeof forces, "fall %.2f drift %.2f", k.ambient.fall_m_s,
+                              k.ambient.drift);
+                std::snprintf(life, sizeof life, "-");
+            }
             REPORT("%-12s %-10s %-9s %-13s %-22s %7d %-10s\n",
                    k.id.c_str(), layer_name(k.layer), draw_name(k.draw), life, forces,
-                   k.budget, k.on_hit.kind >= 0 ? ship.kinds[size_t(k.on_hit.kind)].id.c_str() : "-");
+                   amb ? k.ambient.count : k.budget,
+                   k.on_hit.kind >= 0 ? ship.kinds[size_t(k.on_hit.kind)].id.c_str() : "-");
             sum += k.budget;
         }
         REPORT("\nper-kind budgets sum to %d of the global %d\n", sum, ship.total_budget);

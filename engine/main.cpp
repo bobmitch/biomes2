@@ -5488,6 +5488,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // apart unless they can be switched apart.
         if (c2.find("--no-particle-lights") != std::string::npos)
             g_renderer.set_particle_lights(false);
+        // Layer C (ADR-008 decision 5): the ambient fields.
+        if (c2.find("--no-ambient") != std::string::npos) g_renderer.set_ambient_field(false);
         // Bare ground (GroundLook): --no-ground-look is the scans as they
         // were; the others set one part. Not "--ground-...": --ground is
         // taken (the camera at eye height), and a find() for it matches.
@@ -5705,6 +5707,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // which is the only moving part of this.
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
+            // THE AMBIENT FIELD IS OFF FOR THIS, in every capture. Layer C
+            // is drawn on the same two targets as the bursts and it MOVES
+            // between captures (it runs off the weather's clock, which the
+            // burst's frozen simulation does not stop), so its motes land
+            // on the drift floor of every pair here: the chips' count went
+            // 155 -> 500 the day pollen arrived, for nothing to do with
+            // chips. This mode measures the ballistic layer; layer C has
+            // `--ambient-test`.
             // 1/20 s a frame over sixteen frames is 0.8 s of flight: long
             // enough for a chip thrown at 2-4 m/s to arc and fall, and
             // tuned so the burst is still IN FRAME when the still is
@@ -5712,6 +5722,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // out of view: the pixel count fell from 204 to 6.
             g_renderer.set_post_dt_override(1.0f / 20.0f);
             g_renderer.set_particle_readback(true);
+            g_renderer.set_ambient_field(false);
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             const float at[3] = {g_camera.x + fwd[0] * 2.5f, g_camera.y + fwd[1] * 2.5f,
@@ -6243,6 +6254,152 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::fclose(pf2);
             }
             g_particle_fail = bad;
+        }
+        // --ambient-test: layer C's own guard (ADR-008 phase 5).
+        //
+        // Two things have to be true of an ambient field and neither is
+        // visible in one still. It must DRAW -- the whole layer could be
+        // simulating nothing, as the ballistic one did for a day -- and it
+        // must STAND IN THE WORLD while the camera moves. The second is
+        // the failure that matters: a field spawned relative to the camera
+        // looks almost right in a still and is obviously wrong the moment
+        // anyone walks, because the motes travel with you.
+        //
+        // So: four captures. At the camera and a metre to its right, each
+        // with the field and without it. Differencing a pair gives that
+        // view's MOTE MASK; the two masks are then compared. A field that
+        // rides along with the camera puts its motes at the same pixels
+        // from both places and the masks overlap almost entirely; a field
+        // standing in the world is seen past by a metre, and the near
+        // motes -- which are the big, bright ones -- move most. The
+        // mutation is in the tree: BIOMES_AMBIENT_FOLLOW=1.
+        if (std::string(cmdline ? cmdline : "").find("--ambient-test") != std::string::npos) {
+            const engine::AmbientField& af = g_renderer.ambient_field();
+            const std::string ap = shot_path + ".ambient.txt";
+            FILE* afp = std::fopen(ap.c_str(), "w");
+            int bad = 0;
+            auto say = [&](bool good, const char* what) {
+                if (!good) ++bad;
+                if (afp) std::fprintf(afp, "  %-4s %s\n", good ? "ok" : "FAIL", what);
+            };
+            auto slurp = [](const std::string& path, std::vector<unsigned char>& out) {
+                FILE* f3 = std::fopen(path.c_str(), "rb");
+                if (!f3) return false;
+                std::fseek(f3, 0, SEEK_END);
+                const long n = std::ftell(f3);
+                std::fseek(f3, 54, SEEK_SET);
+                if (n <= 54) { std::fclose(f3); return false; }
+                out.resize(size_t(n - 54));
+                const size_t got = std::fread(out.data(), 1, out.size(), f3);
+                std::fclose(f3);
+                return got == out.size();
+            };
+            if (afp) {
+                std::fprintf(afp, "--ambient-test: layer C (ADR-008 phase 5), from (%.1f, %.1f, %.1f)\n\n",
+                             g_camera.x, g_camera.y, g_camera.z);
+                std::fprintf(afp, "%u motes drawn%s\n", af.live(),
+                             std::getenv("BIOMES_AMBIENT_FOLLOW") ? "  (BIOMES_AMBIENT_FOLLOW: the mutant)" : "");
+                for (size_t i = 0; i < af.states().size(); ++i)
+                    std::fprintf(afp, "  %-12s density %.3f -> %u motes\n", af.states()[i].id.c_str(),
+                                 af.states()[i].density, af.states()[i].live);
+            }
+            const std::string pa = shot_path + ".amb_a.bmp", pa0 = shot_path + ".amb_a_off.bmp";
+            const std::string pb = shot_path + ".amb_b.bmp", pb0 = shot_path + ".amb_b_off.bmp";
+            std::string ea;
+            bool got = g_renderer.capture(v, pa.c_str(), ea);
+            g_renderer.set_ambient_field(false);
+            got = g_renderer.capture(v, pa0.c_str(), ea) && got;
+            g_renderer.set_ambient_field(true);
+            // A METRE TO THE RIGHT, and nothing else changed: same clock,
+            // same weather, same look direction.
+            float fwd[3], right[3], up2[3];
+            g_camera.basis(fwd, right, up2);
+            const float was[3] = {g_camera.x, g_camera.y, g_camera.z};
+            g_camera.x += right[0]; g_camera.y += right[1]; g_camera.z += right[2];
+            engine::ViewConstants v2 = {};
+            fill_view(g_camera, g_res_w, g_res_h, v.time, v2);
+            got = g_renderer.capture(v2, pb.c_str(), ea) && got;
+            g_renderer.set_ambient_field(false);
+            got = g_renderer.capture(v2, pb0.c_str(), ea) && got;
+            g_renderer.set_ambient_field(true);
+            g_camera.x = was[0]; g_camera.y = was[1]; g_camera.z = was[2];
+
+            std::vector<unsigned char> A, A0, B, B0;
+            const bool read = got && slurp(pa, A) && slurp(pa0, A0) && slurp(pb, B) && slurp(pb0, B0) &&
+                              A.size() == A0.size() && B.size() == B0.size() && A.size() == B.size();
+            // The two mote masks, and HOW WELL THEY LINE UP AT EACH SHIFT.
+            //
+            // The first version compared them at zero shift and asked for
+            // little overlap. It did not work: 0.025 against the mutant's
+            // 0.113, which is no separation worth a threshold -- a mote's
+            // coverage is stochastic and its shading depends on where it
+            // is, so even a field riding along with the camera does not
+            // repaint the same pixels. What separates them is not HOW MUCH
+            // the masks overlap but WHERE: a field that travels with the
+            // camera lines up best at zero shift by construction, and a
+            // field standing in the world lines up nowhere in particular,
+            // because every mote moves by its own parallax. Measured:
+            // 0.025 at zero against 0.057 sixteen pixels across for the
+            // real one, 0.113 against 0.070 for the mutant.
+            const int W = int(g_res_w), H = int(g_res_h);
+            std::vector<unsigned char> ma;
+            std::vector<int> b_pts;
+            size_t na = 0, nb = 0;
+            if (read && size_t(W) * size_t(H) * 3 == A.size()) {
+                ma.assign(size_t(W) * size_t(H), 0);
+                for (int i = 0; i < W * H; ++i) {
+                    auto moved = [&](const std::vector<unsigned char>& x,
+                                     const std::vector<unsigned char>& y) {
+                        const size_t o = size_t(i) * 3;
+                        const int d0 = std::abs(int(x[o]) - int(y[o]));
+                        const int d1 = std::abs(int(x[o + 1]) - int(y[o + 1]));
+                        const int d2 = std::abs(int(x[o + 2]) - int(y[o + 2]));
+                        return (d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2)) > 24;
+                    };
+                    if (moved(A, A0)) { ma[size_t(i)] = 1; ++na; }
+                    if (moved(B, B0)) { ++nb; b_pts.push_back(i); }
+                }
+            }
+            const size_t least = na < nb ? na : nb;
+            auto overlap_at = [&](int dx, int dy) {
+                size_t n = 0;
+                for (size_t q = 0; q < b_pts.size(); ++q) {
+                    const int x = (b_pts[q] % W) + dx, y = (b_pts[q] / W) + dy;
+                    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                    n += ma[size_t(y) * size_t(W) + size_t(x)];
+                }
+                return least ? double(n) / double(least) : 1.0;
+            };
+            double o_zero = 1.0, o_best = 0.0;
+            int bx = 0, by = 0;
+            if (least) {
+                o_zero = overlap_at(0, 0);
+                for (int dy = -6; dy <= 6; ++dy)
+                    for (int dx = -32; dx <= 32; ++dx) {
+                        if (!dx && !dy) continue;
+                        const double o = overlap_at(dx, dy);
+                        if (o > o_best) { o_best = o; bx = dx; by = dy; }
+                    }
+            }
+            if (afp) {
+                std::fprintf(afp, "\nmote pixels: %zu from here, %zu from a metre right\n", na, nb);
+                std::fprintf(afp, "the masks line up %.4f at no shift at all, and %.4f at their"
+                                  " best shift (%d, %d)\n\n", o_zero, o_best, bx, by);
+            }
+            say(read, "four captures taken and read back");
+            say(af.live() > 0, "the density field at this camera asks for motes");
+            say(read && na > 150 && nb > 150, "motes are ON THE SCREEN from both places");
+            say(read && o_zero < o_best,
+                "...and they STAYED IN THE WORLD: the two views line up no better at zero shift "
+                "than anywhere else, where a field riding the camera lines up there best");
+            if (afp) {
+                std::fprintf(afp, "\n%s\n", bad ? "FAILED" : "the field is drawn and world-locked");
+                std::fprintf(afp, "\nWhat this cannot see: whether a mote is in the RIGHT place,\n"
+                                  "only that it is not in the camera's. The closed form is in\n"
+                                  "ambient.hlsl and BIOMES_AMBIENT_FOLLOW is its mutant.\n");
+                std::fclose(afp);
+            }
+            g_particle_fail += bad;
         }
         // --dig-play <n>: after the still has settled, n frames of play (a
         // simulated 1/60 s each) with a small dig at the view's middle every
@@ -6993,6 +7150,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             write_rock_report(f, g_camera.x, g_camera.z, false);
             write_mushroom_report(f, g_camera.x, g_camera.y, g_camera.z);
             write_particle_light_report(f, g_camera.x, g_camera.y, g_camera.z);
+            {
+                // Layer C: what the density field came to HERE, which is
+                // the whole of an ambient field's state (decision 5).
+                const engine::AmbientField& af = g_renderer.ambient_field();
+                if (af.any()) {
+                    std::fprintf(f, "ambient fields: %u motes drawn\n", af.live());
+                    for (size_t i = 0; i < af.states().size(); ++i)
+                        std::fprintf(f, "  %-12s density %.3f -> %u motes\n",
+                                     af.states()[i].id.c_str(), af.states()[i].density,
+                                     af.states()[i].live);
+                }
+            }
             {
                 // The cascades as configured, and what a texel of each
                 // covers: the near one against the sun's own penumbra

@@ -148,8 +148,6 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 // An unimplemented layer fails HERE rather than drawing
                 // nothing at runtime, which is the kind of silence that
                 // costs an afternoon.
-                if (k.layer == Layer::Ambient)
-                    throw std::runtime_error("layer 'ambient' is ADR-008 phase 5; not built yet");
                 if (k.layer == Layer::Medium)
                     throw std::runtime_error("layer 'medium' is ADR-008 phases 6-7; not built yet");
                 if (e.has("draw")) k.draw = parse_draw(e.string("draw"));
@@ -251,10 +249,73 @@ bool ParticleTable::load(const char* path, std::string& error) {
                     }
                 }
 
-                if (e.has("budget")) k.budget = int(e.number("budget"));
-                if (k.budget <= 0) throw std::runtime_error("budget must be above 0");
-                if (k.budget > total)
-                    throw std::runtime_error("budget is over the global budget.total");
+                // --- layer C (decision 5) -------------------------------
+                // An ambient field has no spawn moment and no lifetime, so
+                // none of the ballistic modules mean anything on one. A row
+                // that asks for them is a misunderstanding, and saying so at
+                // load is cheaper than wondering later why a flake never
+                // bounced.
+                if (k.layer == Layer::Ambient) {
+                    if (k.draw != Draw::Cutout)
+                        throw std::runtime_error(
+                            "an ambient row is 'cutout' for now: the field draws alpha-tested, "
+                            "and additive (fireflies) wants a blended pass of its own");
+                    if (k.collide != Collide::None || !k.on_hit.kind_id.empty())
+                        throw std::runtime_error("an ambient row cannot collide: it has no lifetime to end");
+                    if (k.gravity || k.drag_on || k.wind || k.buoyant || k.flutter_on)
+                        throw std::runtime_error(
+                            "an ambient row takes no forces: its motion is fall_m_s, drift and sway_m, "
+                            "because a closed form in time is what lets it store nothing");
+                    if (k.light.mode != LightMode::None)
+                        throw std::runtime_error(
+                            "an ambient row cannot cast light: its motes have no groups and are "
+                            "everywhere at once");
+                    if (e.has("budget"))
+                        throw std::runtime_error("an ambient row has no budget: it owns no pool slots. "
+                                                 "ambient.count is how many there are");
+                    if (!e.has("ambient"))
+                        throw std::runtime_error("layer 'ambient' needs an `ambient` block: a field "
+                                                 "has no spawn moment, so its box and its `where` are "
+                                                 "all there is of it");
+                    const jsonlite::Value& m = e.at("ambient");
+                    if (m.has("count")) k.ambient.count = int(m.number("count"));
+                    if (m.has("box_m")) {
+                        const jsonlite::Array& b = m.array("box_m");
+                        if (b.size() != 3) throw std::runtime_error("ambient.box_m is [x, y, z] metres");
+                        for (int i = 0; i < 3; ++i) k.ambient.box_m[i] = float(b[size_t(i)].num);
+                    }
+                    if (m.has("fall_m_s")) k.ambient.fall_m_s = float(m.number("fall_m_s"));
+                    if (m.has("drift")) k.ambient.drift = float(m.number("drift"));
+                    if (m.has("sway_m")) k.ambient.sway_m = float(m.number("sway_m"));
+                    if (m.has("min_px")) k.ambient.min_px = float(m.number("min_px"));
+                    auto pair = [&](const char* key, float out[2]) {
+                        if (!m.has(key)) return;
+                        const jsonlite::Array& a = m.array(key);
+                        if (a.size() != 2)
+                            throw std::runtime_error(std::string("ambient.") + key + " is [lo, hi]");
+                        out[0] = float(a[0].num);
+                        out[1] = float(a[1].num);
+                    };
+                    pair("altitude_m", k.ambient.altitude_m);
+                    pair("hours", k.ambient.hours);
+                    if (m.has("rain_max")) k.ambient.rain_max = float(m.number("rain_max"));
+                    if (k.ambient.count < 1) throw std::runtime_error("ambient.count must be at least 1");
+                    for (int i = 0; i < 3; ++i)
+                        if (k.ambient.box_m[i] <= 1.0f)
+                            throw std::runtime_error("ambient.box_m must be over a metre");
+                    if (k.ambient.altitude_m[1] < k.ambient.altitude_m[0])
+                        throw std::runtime_error("ambient.altitude_m: hi is below lo");
+                    // The pool is the ballistic layer's; an ambient kind
+                    // takes none of it (particles.cpp skips its slice).
+                    k.budget = 0;
+                } else {
+                    if (e.has("ambient"))
+                        throw std::runtime_error("an `ambient` block needs layer 'ambient'");
+                    if (e.has("budget")) k.budget = int(e.number("budget"));
+                    if (k.budget <= 0) throw std::runtime_error("budget must be above 0");
+                    if (k.budget > total)
+                        throw std::runtime_error("budget is over the global budget.total");
+                }
                 // AFTER the budget is known: `each` finds its newest live
                 // few by scanning the kind's ring on one thread
                 // (particles.hlsl says why), which is only cheap on a
