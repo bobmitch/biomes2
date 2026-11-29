@@ -284,6 +284,69 @@ void spark_frame(float dt) {
     }
 }
 
+// A FOOTSTEP's grit (particles.json's `grit`): a few specks kicked up
+// and back off the boot as it plants, gone in under a second. The cheapest
+// particle in the game to walk out and look at -- the table, the emit path,
+// the pool and the draw, end to end, at arm's length -- which is what it is
+// for: every other emitter needs a tree, a fire or a fight to fire it.
+//
+// It is a one-shot burst per step and NOT a running emitter. The ballistic
+// layer has no such thing as a persistent emitter, which is the design and
+// not an omission: a kind is a row and a burst is an event, so there is
+// nothing to start and nothing to clear.
+//
+// A step is THE ANIMATOR'S OWN FOOTFALL, not a timer and not a distance of
+// our own: the gait phase is advanced by distance over the blended stride,
+// so its two halves are the two feet planting, and the grit cannot drift
+// out of step with the leg that threw it however fast the player is going.
+// Crouching has a phase of its own, so a sneaking player throws none --
+// which is the right answer for a mechanic built on being unheard.
+void footstep_frame() {
+    static int   half = -1;       // which foot the animator had down
+    static float walked = 0.0f;   // ...or how far since the last step, with none
+    if (!g_walk || !g_physics.character_supported() ||
+        g_physics.medium() != engine::Medium::Dry) {
+        half = -1;
+        walked = 0.0f;
+        return;
+    }
+    bool step = false;
+    if (g_anim.ready() && g_char_speed > 0.4f) {
+        // THE ANIMATOR'S OWN FOOTFALL. Its gait phase is advanced by
+        // distance over the blended stride, so the phase's two halves are
+        // the two feet planting and the grit cannot drift out of step with
+        // the leg that threw it, at a walk or at a sprint.
+        const int now = int(g_anim.phase() * 2.0f) & 1;
+        step = half >= 0 && now != half;
+        half = now;
+        walked = 0.0f;
+    } else if (g_have_last_feet) {
+        // With no character pack -- and in the headless modes, which move
+        // the capsule without animating it -- there is no phase to read, so
+        // a stride of travel stands in for one. Worth having rather than
+        // falling silent: an emitter nothing can reach is an emitter
+        // nothing tests, which is how the game's own emitters went quiet
+        // with every check in the engine green.
+        const float dx = g_feet[0] - g_last_feet[0], dz = g_feet[2] - g_last_feet[1];
+        walked += std::sqrt(dx * dx + dz * dz);
+        if (walked >= 0.8f) { step = true; walked = 0.0f; }
+        half = -1;
+    }
+    if (!step) return;
+    // Up, and BACK the way they came: a planting foot pushes the ground
+    // behind it, which is where the grit goes.
+    float dir[3] = {0.0f, 1.0f, 0.0f};
+    if (g_have_last_feet) {
+        const float dx = g_feet[0] - g_last_feet[0], dz = g_feet[2] - g_last_feet[1];
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (d > 1e-4f) { dir[0] = -dx / d * 0.6f; dir[2] = -dz / d * 0.6f; }
+    }
+    const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    for (int i = 0; i < 3; ++i) dir[i] /= dl;
+    const float at[3] = {g_feet[0], g_feet[1] + 0.04f, g_feet[2]};
+    g_renderer.emit_particles("grit", at, dir);
+}
+
 // Hand the renderer this frame's pose (or nothing), and the torch's hand.
 void publish_character() {
     // What is standing in the ground cover, pressed into the trample map
@@ -291,6 +354,8 @@ void publish_character() {
     // and stump. In that order, because the map takes 64 capsules a frame
     // and the player's own trail is the one nobody will forgive missing.
     if (g_trample) stamp_trample();
+    // ...and the grit off the boot, from the same two positions.
+    footstep_frame();
     // ... and where they are standing for a tree to come down ON. Only on
     // foot: a flying camera is not a body and cannot be hit.
     if (g_walk)
@@ -5753,18 +5818,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_particle_emitted += n;
                 g_particle_sparks += n;
             }
-            // A DUST burst in front of the camera, so the third draw mode
-            // has a subject of its own at a size the eye can judge. The
-            // puffs `on_hit` throws are where the chips land, which is
-            // wherever the ground happens to be -- at the spawn vantage
-            // 15 m below and four pixels across, which is no use for
-            // either looking at the cloud cut or counting it. In play a
-            // puff happens at the end of an axe, which is this distance.
-            const float dat2[3] = {g_camera.x + fwd[0] * 4.5f,
-                                   g_camera.y + fwd[1] * 4.5f - 0.3f,
-                                   g_camera.z + fwd[2] * 4.5f};
-            const float dup[3] = {0.0f, 1.0f, 0.0f};
-            g_particle_emitted += g_renderer.emit_particles("dust_puff", dat2, dup);
+            // There WAS a dust burst in front of the camera here, to give
+            // the `cloud` draw mode a subject of its own at a size the eye
+            // could judge. The dust is gone (it never convinced anybody:
+            // see felling.cpp) and the draw mode is in the engine with
+            // nothing using it, so there is nothing to photograph. Put a
+            // subject back here the day a kind draws as a cloud again --
+            // a guard can only see what is in shot.
 
             // ...and bursts thrown at GROUND THAT IS ACTUALLY THERE, which
             // is what the first version of this got wrong. It threw a burst
@@ -6035,12 +6095,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // land by construction rather than by luck, and ~25 of them at
             // a 0.25 chance leave one run in a thousand with no puff. It
             // only stands down when there was no ground to throw at.
-            // AT THE LANDING SITE, within a few metres of it: the burst
-            // thrown in front of the camera to give the cloud mode a
-            // subject is the same kind, so a bare count of dust puffs says
-            // "yes" whether on_hit fired or not -- and the check did go
-            // green with the collision never recorded at all.
-            const int puffs = g_renderer.particle_live_kind("dust_puff", g_particle_land, 4.0f);
+            // AT THE LANDING SITE, within a few metres of it. It was a
+            // bare count once, with another burst of the same kind thrown
+            // in front of the camera, so it said "yes" whether on_hit had
+            // fired or not -- and it did go green with the collision never
+            // recorded at all. Nothing else throws grit during a capture
+            // (the boot does, and a shot has nobody walking), but the
+            // place is the honest test and costs nothing to keep.
+            const int puffs = g_renderer.particle_live_kind("grit", g_particle_land, 4.0f);
             if (pf2) {
                 if (g_particle_landed)
                     std::fprintf(pf2, "landing bursts thrown at (%.2f, %.2f, %.2f), %s\n",
@@ -6049,13 +6111,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 else
                     std::fprintf(pf2, "no ground within the near field's volume to land on\n");
                 std::fprintf(pf2, "%d alive against %d emitted; sparks alive: %d of %d; "
-                                  "dust puffs alive: %d in all, %d at the landing site\n",
+                                  "grit alive: %d in all, %d at the landing site\n",
                              live, g_particle_emitted,
                              g_renderer.particle_live_kind("spark"), g_particle_sparks,
-                             g_renderer.particle_live_kind("dust_puff"), puffs);
+                             g_renderer.particle_live_kind("grit"), puffs);
             }
             if (g_particle_landed)
-                say(puffs > 0, "a chip landed and on_hit threw a dust puff");
+                say(puffs > 0, "a chip landed and on_hit threw grit");
 
             // THE PIXELS. Everything above would stay green with the draw
             // call deleted -- the particles would exist, move and fall,
@@ -9217,7 +9279,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // `land_swing` and the real felling, so it is the one place those
         // callers are exercised; it only had to be asked.
         g_renderer.set_particle_readback(true);
-        int max_chips = 0, max_dust = 0;
+        int max_chips = 0, max_grit = 0, max_turf = 0;
 
         LARGE_INTEGER tf, t0, tp;
         QueryPerformanceFrequency(&tf);
@@ -9238,9 +9300,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             fill_view(g_camera, w, h, tt, v);
             g_renderer.render(v);
             const int nc = g_renderer.particle_live_kind("wood_chip");
-            const int nd = g_renderer.particle_live_kind("dust_puff");
+            const int nd = g_renderer.particle_live_kind("grit");
+            const int ncl = g_renderer.particle_live_kind("grass_blade");
             if (nc > max_chips) max_chips = nc;
-            if (nd > max_dust) max_dust = nd;
+            if (nd > max_grit) max_grit = nd;
+            if (ncl > max_turf) max_turf = ncl;
             return true;
         };
 
@@ -9363,6 +9427,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         unsigned long long frames = 0;
         size_t colliders_seen = 0;
         bool crown_shot = false;
+        bool crown_cam_ok = false, dust_shot = false;
+        int  dust_shot_cloud = -1, dust_shot_puff = -1;
+        int  dust_shot_near = -1;
+        engine::Camera crown_cam = {};
+        double crown_cam_at = 0.0;
         double shed_at = -1.0;      // when the crown came off, after the cut
         float  shed_tilt = 0.0f;    // ... and how far over the trunk was
         double next_swing = 4.5;
@@ -9485,8 +9554,50 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     engine::ViewConstants v2 = {};
                     fill_view(c, float(cr2.right - cr2.left), float(cr2.bottom - cr2.top), float(total), v2);
                     std::string cerr;
+                    // FREEZE THE SIMULATION FOR THE SHUTTER. A capture
+                    // renders sixteen warm-up frames for TAA, and those
+                    // frames advance the particles like any others -- so a
+                    // still of a landing photographed a cloud that had
+                    // aged most of a life while the shutter was open, and
+                    // a cloud mote's coverage thins to nothing as it ages.
+                    // Dust was invisible in every --fell still for that
+                    // reason alone, with the motes alive, in frame and in
+                    // front of the camera the whole time. (--particle-burst
+                    // sets this the other way for the same reason: it WANTS
+                    // its burst flown, so it hands the still a dt.)
+                    g_renderer.set_post_dt_override(0.0f);
                     g_renderer.capture(v2, "build/fell_crown.bmp", cerr);
+                    g_renderer.set_post_dt_override(-1.0f);
+                    crown_cam = c;
+                    crown_cam_at = total;
+                    crown_cam_ok = true;
                 }
+            }
+            // ...AND THE SAME VIEW A MOMENT LATER, which is the only way to
+            // see what the landing threw. fell_crown.bmp is shot on the frame
+            // the crown sheds -- the frame the tree first MEETS the ground --
+            // and the dust of that contact is raised later in the same frame,
+            // after the capture, so the pair's first half can never hold any.
+            // A guard can only see what is in shot (--particle-burst's own
+            // lesson), and a count read back from the pool says a puff exists
+            // somewhere, never that anyone could have seen it. Same camera,
+            // same tree, 0.4 s apart: whatever differs between the two IS
+            // the dust, the turf and the soil.
+            if (crown_cam_ok && !dust_shot && total - crown_cam_at > 0.4) {
+                dust_shot = true;
+                RECT cr3;
+                GetClientRect(hwnd, &cr3);
+                engine::ViewConstants v3 = {};
+                fill_view(crown_cam, float(cr3.right - cr3.left), float(cr3.bottom - cr3.top),
+                          float(total), v3);
+                std::string derr;
+                const float dc[3] = {crown_cam.x, crown_cam.y, crown_cam.z};
+                dust_shot_near = g_renderer.particle_live_kind("grass_blade", dc, 30.0f);
+                dust_shot_cloud = g_renderer.particle_live_kind("grass_blade");
+                dust_shot_puff = g_renderer.particle_live_kind("grit");
+                g_renderer.set_post_dt_override(0.0f);
+                g_renderer.capture(v3, "build/fell_land.bmp", derr);
+                g_renderer.set_post_dt_override(-1.0f);
             }
         }
 
@@ -9511,8 +9622,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                      grounded_frames);
         std::fprintf(f, "2. swings to fell: %d of %d needed: %s\n", swings, need, felled ? "felled" : "NOT FELLED");
         std::fprintf(f, "   particles the game's own emitters threw: %d wood chips at the bite,\n"
-                        "   %d dust puffs (on_hit where a chip landed, and the tree coming down)\n",
-                     max_chips, max_dust);
+                        "   %d of grit where a chip landed (the on_hit chain), and %d blades of\n"
+                        "   turf torn up where the tree came down. The DUST a landing used to\n"
+                        "   raise is gone: see felling.cpp -- hard alpha cannot draw a cloud\n"
+                        "   anyone believes, so it waits for soft alpha\n",
+                     max_chips, max_grit, max_turf);
         std::fprintf(f, "3. the log: tipped to %.0f degrees, %s, deepest a trunk midpoint went below the\n"
                         "   ground %.2f m (negative: it lies on it)\n",
                      max_tilt, rested ? "came to rest" : "STILL MOVING after 16 s", mid_sink);
@@ -9525,6 +9639,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             " the first thing it met\n", shed_at, shed_tilt);
         else
             std::fprintf(f, "   the crown NEVER came off\n");
+        std::fprintf(f, "   in the landing still: %d blades of turf (%d within 30 m of that\n"
+                        "   camera) and %d of grit alive\n",
+                     dust_shot_cloud, dust_shot_near, dust_shot_puff);
+        std::fprintf(f, "   build/fell_crown.bmp and fell_land.bmp are one camera 0.4 s apart,\n"
+                        "   the contact and what it threw: only the second can hold any of it\n");
         std::fprintf(f, "   still standing in the tree field: %s\n", standing ? "YES -- FAIL" : "no");
         std::fprintf(f, "frames %llu, felled trees %zu, physics props %zu\n", frames, g_felling.felled(),
                      g_physics.prop_count());
@@ -9549,7 +9668,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // emitted them itself.
         std::fprintf(f, "   (asserted: the axe throws chips, and a tree coming down raises dust)\n");
         const bool fall_pass = grounded_at_walk && blocked && felled && max_tilt > 60.0f && rested &&
-                               mid_sink < 0.6f && !standing && max_chips > 0 && max_dust > 0 &&
+                               mid_sink < 0.6f && !standing && max_chips > 0 && max_grit > 0 && max_turf > 0 &&
                                shed_at >= 0.0 && shed_at < double(g_items.logs.shed_after_s);
         if (!fall_pass) verdict_fail = 1;
 
@@ -10830,6 +10949,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     if (walk_seconds > 0.0) {
         // --uncapped measures frame cost at ground level, where the grass is:
         // a flight passes too high for blades to be emitted at all.
+        int max_steps = 0;   // grit thrown by the boot, below
+        // ...which only a readback can count: without it particle_live_kind
+        // returns -1 and the check reads as "never fired" whatever happened.
+        g_renderer.set_particle_readback(true);
         const bool walk_uncapped = std::string(cmdline ? cmdline : "").find("--uncapped") != std::string::npos;
         g_renderer.set_vsync(!walk_uncapped);
         std::vector<double> walk_ms;
@@ -10902,6 +11025,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             engine::ViewConstants v = {};
             fill_view(g_camera, w, h, float(total), v);
             g_renderer.render(v);
+            {
+                const int nst = g_renderer.particle_live_kind("grit");
+                if (nst > max_steps) max_steps = nst;
+            }
 
             ++frames;
             // Jolt distinguishes standing from merely touching something, and
@@ -10988,6 +11115,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                          g_renderer.strikes_seen(), g_renderer.ground_strikes_seen(), g_renderer.flash_frames(),
                          g_renderer.lightning().seed(), double(g_renderer.weather_time()));
             std::fprintf(f, "frames %llu, travelled %.0f m\n", frames, travelled);
+            // THE GRIT OFF THE BOOT (particles.json's `grit`, which a chip
+            // landing throws too). Counted
+            // here and nowhere else because this mode walks through
+            // update_character and publish_character, which is the window's
+            // own path: a mode that called the emitter itself would prove
+            // the layer and not the caller, and that is exactly how the
+            // game's emitters went silent with every check in the engine
+            // green.
+            std::fprintf(f, "footsteps: %d of `grit` alive at the most, %s\n",
+                         max_steps, max_steps > 0 ? "thrown" : "NONE -- the emitter never fired");
             std::fprintf(f, "character: %s; camera %.1f m behind (wanted %.1f)%s; speed %.2f m/s, gait phase %.2f, "
                             "run %.2f, planted-foot drop %.3f m\n",
                          (g_renderer.character().note() + "; " +

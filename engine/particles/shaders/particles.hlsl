@@ -177,7 +177,9 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint g
     // The cut travels with the particle, in the kind word's spare bits,
     // and so does the light group (particle_common.hlsli says why).
     p.kind = kind | (uint(k.extra.z + 0.5f) << PT_CUT_SHIFT) |
-             ((group & PT_GROUP_MASK) << PT_GROUP_SHIFT);
+             ((group & PT_GROUP_MASK) << PT_GROUP_SHIFT) |
+             ((uint(saturate(k.colour.w) * float(PT_OPACITY_MASK) + 0.5f) &
+               PT_OPACITY_MASK) << PT_OPACITY_SHIFT);
     p.seed = seed;
     // The kind colour travels with the particle: the draw has no root
     // slot to look it up (particle_common.hlsli says why).

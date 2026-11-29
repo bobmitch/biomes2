@@ -62,6 +62,13 @@ enum class LightMode { None, Group, Each };
 // two fires throw sparks: the light would hang in the air between them.
 // A group is a light, so `light.max_lights` is how many groups the kind
 // may hold, and this is the ceiling on that.
+// The most particles ONE BURST may carry: Particles::kMaxPerBurst, which
+// is the spawn dispatch's width. It lives here, on the portable side,
+// because the LOADER is what has to refuse a row asking for more -- it
+// used to be clamped in silence, so a cloud row could ask for 112 motes,
+// get 64, and read as nothing at all with every check green.
+static const int kMaxBurstCount = 256;
+
 static const int kMaxLightGroups = 8;
 // ...and over the whole table, which is what the GPU buffer is sized to.
 static const int kMaxGroupsTotal = 64;
@@ -131,6 +138,11 @@ struct ParticleKind {
     Layer layer = Layer::Ballistic;
     Draw draw = Draw::Cutout;
     Cut  cut = Cut::Disc;
+    // How thick a CLOUD mote is: the share of its pixels it keeps
+    // (ADR-008 decision 13). Per kind, because a cloud reads by its
+    // motes OVERLAPPING, and an axe chip's puff at arm's length and
+    // a tree's landing cloud at ten metres are not the same density.
+    float opacity = 0.06f;
     Range size_m{0.02f, 0.05f};
     float colour[3] = {1.0f, 1.0f, 1.0f};   // LINEAR; the file is sRGB 0-255
     Range life_s{1.0f, 2.0f};

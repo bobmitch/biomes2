@@ -79,6 +79,26 @@ struct GroupLight {
     float3 centre;  float alive;
 };
 
+// ...and HOW THICK a cloud mote is, six more bits of the same word, for
+// exactly the reason the cut and the group are there: the draw has one
+// root SRV and the pool takes it, so there is no kind table to read.
+//
+// It has to be per kind and cannot be one constant, which is what it was.
+// A cloud is visible only because its motes OVERLAP -- a mote spends a
+// SHARE of its pixels (decision 13) -- so the share that makes an axe
+// chip's puff read at arm's length is not the share that makes a tree's
+// landing cloud read at ten metres: the first has forty motes nine deep
+// in a 16 cm ball, the second a hundred and fifty over half a metre and
+// much further off. One constant at the close puff's value left every
+// landing cloud invisible with 852 motes alive and in frame, and raising
+// it took the close puff to the 97% opaque that was rejected when it was
+// measured. Six bits is 1/63, which is finer than the eye can hold.
+#define PT_OPACITY_SHIFT 22u
+#define PT_OPACITY_MASK  63u
+float pt_opacity(uint kind) {
+    return float((kind >> PT_OPACITY_SHIFT) & PT_OPACITY_MASK) * (1.0f / 63.0f);
+}
+
 float3 pt_unpack_rgb(uint v) {
     return float3(float(v & 1023u), float((v >> 10) & 1023u),
                   float((v >> 20) & 1023u)) * (1.0f / 1023.0f);

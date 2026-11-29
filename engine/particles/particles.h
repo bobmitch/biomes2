@@ -34,8 +34,19 @@ public:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
 
     // At most this many particles per burst, which also sets the spawn
-    // dispatch's width. The table's emit.count is clamped to it at init.
-    static const UINT kMaxPerBurst = 64;
+    // dispatch's width -- nothing is stored per particle here, so it costs
+    // only threads in one dispatch.
+    //
+    // It was 64 and a row asking for more was CLAMPED IN SILENCE, which
+    // made particles.json lie about its own numbers: a dust cloud asking
+    // for 112 motes got 64, and the puff it was tuned for never existed.
+    // A cloud is visible only because its motes OVERLAP -- each spends a
+    // sixteenth of its pixels as coverage -- so a count quietly cut in
+    // half is not a smaller cloud, it is no cloud. The loader now REFUSES
+    // a count over this rather than clamping it.
+    static const UINT kMaxPerBurst = 256;
+    static_assert(int(kMaxPerBurst) == particles::kMaxBurstCount,
+                  "the loader refuses counts over kMaxBurstCount; keep them equal");
     static const UINT kMaxRequests = 256;   // bursts queued between records
     // Two frames in flight, as the renderer has: the group readback a
     // frame writes is read when that frame index comes round again, which
