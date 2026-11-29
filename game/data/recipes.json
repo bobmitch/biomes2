@@ -33,6 +33,43 @@
       "piece": "workbench",
       "category": "building/stations",
       "cost": [{"item": "wood", "count": 10}]
-    }
+    },
+
+    {"id": "wood_panel_1x1", "name": "Wood panel 1x1", "piece": "wood_panel_1x1",
+     "station": "workbench", "category": "building/walls",
+     "description": "A metre square. Trim, infill, and everything a box is not.",
+     "cost": [{"item": "wood", "count": 1}]},
+    {"id": "wood_panel_1x2", "name": "Wood panel 1x2", "piece": "wood_panel_1x2",
+     "station": "workbench", "category": "building/walls",
+     "cost": [{"item": "wood", "count": 2}]},
+    {"id": "wood_wall_2x1", "name": "Wood wall 2x1", "piece": "wood_wall_2x1",
+     "station": "workbench", "category": "building/walls",
+     "cost": [{"item": "wood", "count": 2}]},
+    {"id": "wood_wall_2x2", "name": "Wood wall 2x2", "piece": "wood_wall_2x2",
+     "station": "workbench", "category": "building/walls",
+     "description": "A wall you can stand behind.",
+     "cost": [{"item": "wood", "count": 4}]},
+
+    {"id": "wood_floor_1x1", "name": "Wood floor 1x1", "piece": "wood_floor_1x1",
+     "station": "workbench", "category": "building/floors",
+     "cost": [{"item": "wood", "count": 1}]},
+    {"id": "wood_floor_2x2", "name": "Wood floor 2x2", "piece": "wood_floor_2x2",
+     "station": "workbench", "category": "building/floors",
+     "cost": [{"item": "wood", "count": 4}]},
+
+    {"id": "wood_roof_1x1", "name": "Wood roof 1x1", "piece": "wood_roof_1x1",
+     "station": "workbench", "category": "building/roofs",
+     "cost": [{"item": "wood", "count": 1}]},
+    {"id": "wood_roof_2x2", "name": "Wood roof 2x2", "piece": "wood_roof_2x2",
+     "station": "workbench", "category": "building/roofs",
+     "description": "Forty-five degrees. Its eave meets a wall's top edge.",
+     "cost": [{"item": "wood", "count": 4}]},
+
+    {"id": "wood_beam_2", "name": "Wood beam", "piece": "wood_beam_2",
+     "station": "workbench", "category": "building/frame",
+     "cost": [{"item": "wood", "count": 2}]},
+    {"id": "wood_post_2", "name": "Wood post", "piece": "wood_post_2",
+     "station": "workbench", "category": "building/frame",
+     "cost": [{"item": "wood", "count": 2}]}
   ]
 }

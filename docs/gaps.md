@@ -256,10 +256,68 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **No station exists to build, so two whole branches of crafting are
-  correct and unreachable**: a `station` recipe always reads "You need a
-  workbench for that", and a `piece` recipe "That is built, not crafted".
-  Both are phase 2. [Recipes, crafting and the journal]
+- **A building is invisible to the navmesh, the near field and the
+  sky-access flood** (ADR-009 phase 3, decision 8). A creature paths
+  straight through a wall; the probes light a hut's inside as open
+  ground, which is why an interior reads as flat black rather than as a
+  dim room. `Structures::solid_cell` is written and nothing calls it.
+  [Building; ADR-009]
+- **Grass grows through a floor.** The foliage bake has a `bare` mask for
+  dug ground and the forage plants, and buildings are not in it.
+  [Building; Ground cover]
+- **A placed piece takes no damage** (phase 4): health is stored and
+  nothing subtracts from it, so a falling tree passes through a roof and
+  `Structures::damage` has no caller. [Building]
+- **A wall run cannot close a loop, and two parts built apart do not
+  share a frame.** Target-first placement makes every piece exact in its
+  PARENT's frame, which is enough for runs and planes; what it cannot do
+  is notice that the fourth wall of a square should meet the first, or
+  line up a hut raised on one side of a clearing with one raised on the
+  other. That is what a per-structure frame is still for (ADR-009
+  decision 9b, B), and it wants a `frame_id` on `Placed` -- a save
+  migration if it is added after people have built. [Building; ADR-009]
+- **The candidate joint cannot be cycled.** The solver picks one of the
+  target's edges and there is no key to step to the next, which is the
+  single most-installed Valheim building mod. Target-first made it cheap
+  -- the list is this piece's edges in table order, so the stable
+  ordering problem is gone -- and it is now an index and a key.
+  [Building; ADR-009]
+- **The piece's rotation is one axis.** The wheel turns about the world
+  vertical, which is what a wall, a floor, a post and a beam want; a roof
+  cannot be pitched or rolled, and a piece cannot be laid on its side.
+  [Building]
+- **A socket is chosen by distance alone, with no sense of what the
+  piece in hand is FOR.** Pointing at the inner half of a floor with a
+  wall in hand gives a wall across the middle rather than one on the
+  nearest rim, which is right for an interior wall and wrong if what was
+  wanted was the edge. Cycling the candidate joint would settle it
+  without a rule. [Building]
+- **A corner socket is in the data and nothing reads it.** Since the join
+  is chosen by sliding ALONG an edge, the four corner sockets of every
+  piece are unused by the solver; they are harmless, carry their kinds,
+  and are what a future diagonal or post-at-the-corner rule would use.
+  [Building]
+- **The build menu does not say WHY a tile is grey at a glance.** A tile
+  short of materials shows its cost in red; one short of a workbench
+  shows it in green and is merely dim, and the two read alike until the
+  footer is read. With one station and one material it has not bitten.
+  [Building]
+- **A station recipe's refusal always names a workbench.**
+  `Survival::craft_message` returns a `const char*`, so "You need a
+  workbench for that" is a constant and cannot name the station the
+  recipe actually asked for, nor its radius. [Recipes, crafting and the
+  journal; Building]
+- **A structure is never cleaned up**: cells far from the player drop
+  their bodies but the pieces are kept for ever, and nothing limits how
+  much may be built. [Building]
+- **A placed workbench cannot be interacted with.** Standing within its
+  20 m is all it does: a station recipe is made from the inventory with
+  the bench merely in reach, and there is no bench UI. The plan is that
+  using one opens the crafting half -- tools, clothes, weapons and
+  ammunition (a spear to throw and pick up, a bow, arrows) from materials
+  that do not exist yet (feathers, rocks) -- which needs item rows and no
+  engine work, plus an E prompt on the piece. [Building; Recipes,
+  crafting and the journal]
 - **Crafting is instant and there is no repair**: no progress bar, no
   partial work, nothing to mend. [Recipes, crafting and the journal]
 - **Debris stamps nothing and shades no grass**: it is left out of the

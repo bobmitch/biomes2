@@ -39,6 +39,7 @@
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
 #include "engine/props/drops.h"
+#include "engine/build/build_renderer.h"
 #include "engine/props/forage.h"
 #include "engine/character/character_renderer.h"
 
@@ -316,6 +317,17 @@ public:
     Drops&                 drops() { return drops_; }
     const Drops&           drops() const { return drops_; }
     void set_drops(bool on) { drops_on_ = on; }
+    // What the player has built (engine/build/, ADR-009 phase 2;
+    // --no-build). The renderer owns the DRAW; the structures map itself
+    // lives in the window loop, as the felling does.
+    build::BuildRenderer&  builds() { return builds_; }
+    // Built once the piece table has loaded: it needs the device and the
+    // terrain's root signature, which only the renderer has.
+    bool init_builds(const build::PieceTable* table, std::string& error);
+    void set_build_draw(bool on) { build_on_ = on; }
+    // This frame's ghost, or null: the piece about to be placed.
+    void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
+    void set_structures(const build::Structures* s) { structures_ = s; }
     // Throw a burst of `id` (a kind in game/data/particles.json) from
     // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
     // kind is unknown or the frame's queue is already full.
@@ -1057,6 +1069,11 @@ private:
     bool             rocks_on_ = true;
     GlowMushrooms    mushrooms_;
     Drops            drops_;
+    build::BuildRenderer builds_;
+    const build::Structures* structures_ = nullptr;
+    const build::Ghost* ghost_ = nullptr;
+    build::Ghost     ghost_copy_;
+    bool             have_ghost_ = false;
     Particles        particles_;
     bool             particles_on_ = true;
     bool             particle_lights_on_ = true;
@@ -1066,6 +1083,7 @@ private:
     bool             particle_readback_ = false;
     bool             mushrooms_on_ = true;
     bool             drops_on_ = true;
+    bool             build_on_ = true;
     Forage           forage_;
     bool             forage_on_ = true;
     double           game_time_ = 14.0 * 3600.0;

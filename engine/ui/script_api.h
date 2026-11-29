@@ -39,9 +39,16 @@
 // each with what it needs, what they have of it, and why it cannot be made
 // right now:
 //   engine.recipes() -> { {id, name, description, category, station, output,
-//                          count, builds, can_make, blocked,
+//                          count, builds, can_make, blocked, selected,
 //                          cost = { {id, name, need, have}, ... }}, ... }
+//                         what is MADE in the inventory: never a piece
 //   engine.craft(id) -> ok, message
+// Building (ADR-009 phase 2) is the other half of the same table, and the
+// hammer is what opens it: a piece is PLACED, never made into the bag, so
+// these never appear in recipes() and the build menu is the only way to
+// reach them. `selected` is the one the hammer currently holds.
+//   engine.build_recipes() -> the same fields, pieces only
+//   engine.build_select(id)       put that piece in the hammer's hand
 //   engine.journal(count) -> { {day, hour, cat, text, subject, toast}, ... }
 //                            newest first; count 0 or absent is all of it
 //   engine.toasts() -> { ... }    the entries that announced themselves
@@ -137,6 +144,7 @@ struct RecipeView {
     bool builds = false;        // the output is a construction piece
     bool can_make = false;
     std::string blocked;        // why not, "" when it can
+    bool selected = false;      // build recipes: the one in the hammer's hand
     std::vector<RecipeCostView> cost;
 };
 
@@ -174,6 +182,9 @@ struct Host {
     // made, otherwise why it was not.
     std::function<std::vector<RecipeView>()> recipes;
     std::function<std::string(const std::string&)> craft;
+    // The build menu: the piece recipes, and which one the hammer holds.
+    std::function<std::vector<RecipeView>()> build_recipes;
+    std::function<void(const std::string&)> build_select;
     std::function<std::vector<JournalView>(int)> journal;   // newest first; 0 = all
     std::function<std::vector<JournalView>()> toasts;       // drained
     ImageSource image;

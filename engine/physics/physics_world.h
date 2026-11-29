@@ -124,6 +124,14 @@ public:
     // add_prop_mesh returns the shape's index, or -1.
     int      add_prop_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     uint32_t add_static_prop(int mesh, const float pos[3], const float rot[4], float scale);
+    // One static body whose mesh is ITS OWN, in world coordinates: for
+    // geometry that is built once and thrown away, where add_prop_mesh's
+    // shape table -- which only ever grows, because the rocks' twelve
+    // models are made at startup and never freed -- would leak a shape
+    // every time. A construction cell (ADR-009 decision 7) is remeshed
+    // whenever a piece in it changes, so it uses this and `remove_body`
+    // takes the shape with the body.
+    uint32_t add_static_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     const std::string& prop_error() const { return prop_error_; }
     void     remove_body(uint32_t handle);
     // Where a body is: its shape origin and rotation. `active` false once

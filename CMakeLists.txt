@@ -245,6 +245,10 @@ if(BIOMES2_ENGINE)
     engine/props/glow_mushrooms.cpp
     engine/props/forage.cpp
     engine/props/drops.cpp
+    engine/build/piece_table.cpp
+    engine/build/structures.cpp
+    engine/build/placement.cpp
+    engine/build/build_renderer.cpp
     engine/player/items.cpp
     engine/player/inventory.cpp
     engine/player/recipes.cpp

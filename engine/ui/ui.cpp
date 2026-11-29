@@ -175,6 +175,17 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
         if (name && !(lp & (1 << 30)) && call_on_key(name)) return true;   // not on auto-repeat
     }
 
+    // The right and middle buttons reach the script the same way the keys
+    // do, and for the same reason: with the hammer out right mouse is the
+    // build menu, which is a document. They arrive here whether or not the
+    // mouse is captured -- the capture check below is about RmlUi's own
+    // pointer, and a captured player right-clicking is exactly the case
+    // this exists for. Behind the pause menu they are the menu's, as the
+    // keys are, so the script never sees them there.
+    if ((msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) && !modal()) {
+        if (call_on_key(msg == WM_RBUTTONDOWN ? "rmb" : "mmb")) return true;
+    }
+
     const bool is_mouse = msg == WM_MOUSEMOVE || msg == WM_MOUSEWHEEL || msg == WM_MOUSELEAVE ||
                           (msg >= WM_LBUTTONDOWN && msg <= WM_MBUTTONDBLCLK);
     const bool is_key = msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR ||

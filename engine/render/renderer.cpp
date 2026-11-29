@@ -1516,6 +1516,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
         cmd_->ExecuteIndirect(cmd_sig_.Get(), kSlots, mesher_.draw_args(), 0, nullptr, 0);
         // Rocks: the same root and constants, their own casters.
         if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
+        if (build_on_ && builds_.ready() && mode_ != Mode::Wireframe) builds_.record_shadow(cmd_.Get(), UINT(frame_));
         if (mode_ != Mode::Wireframe) character_.record_shadow(cmd_.Get(), UINT(frame_));
         {
             static const char* kLabel[4] = {"shadow c0 terrain + rocks", "shadow c1 terrain + rocks",
@@ -2653,6 +2654,7 @@ void Renderer::record_lights(const ViewConstants& view) {
         light_stats_.chunk_draws += UINT(slots.size());
         // Rocks: the sun's list, culled by the face's own frustum on the GPU.
         if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
+        if (build_on_ && builds_.ready() && mode_ != Mode::Wireframe) builds_.record_shadow(cmd_.Get(), UINT(frame_));
         // The player's body, last on the terrain's root: it overwrites the
         // constants' cam_pos and far_plane, which nothing after it reads.
         // Creatures (ADR-007) go into any face redrawn near one; their own
@@ -4361,6 +4363,12 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         build_view_proj(view, dvp);
         drops_.prepare(UINT(frame_), view.cam_pos, dvp);
     }
+    if (build_on_ && builds_.ready() && structures_ && mode_ != Mode::Wireframe) {
+        float bvp[16];
+        build_view_proj(view, bvp);
+        builds_.prepare(UINT(frame_), *structures_, view.cam_pos, bvp,
+                        have_ghost_ ? &ghost_copy_ : nullptr);
+    }
     // The character's pose for this frame, before the cascades draw it.
     character_.prepare(UINT(frame_));
     // Local lights (ADR-004 L3): their list, their clusters and their shadow
@@ -4623,6 +4631,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         prof_.mark(cmd_.Get(), "rocks");
         if (mushrooms_on_ && mushrooms_.ready() && !wire) mushrooms_.record(cmd_.Get(), UINT(frame_));
         if (drops_on_ && drops_.ready() && !wire) drops_.record(cmd_.Get(), UINT(frame_));
+        if (build_on_ && builds_.ready() && !wire) builds_.record(cmd_.Get(), UINT(frame_));
         if (particles_on_ && particles_.ready() && !wire) {
             prof_.stat_begin(cmd_.Get(), "particles");
             particles_.record_draw(cmd_.Get());
@@ -6557,6 +6566,11 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
     }
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return r;
+}
+
+bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
+    if (!device_ || !queue_ || !mesh_root_) { error = "renderer not initialised"; return false; }
+    return builds_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), table, error);
 }
 
 void Renderer::slot_report(const char* path) {

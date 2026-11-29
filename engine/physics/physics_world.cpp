@@ -305,6 +305,36 @@ int PhysicsWorld::add_prop_mesh(const float* verts, unsigned nverts, const unsig
     return int(impl_->prop_shapes.size()) - 1;
 }
 
+uint32_t PhysicsWorld::add_static_mesh(const float* verts, unsigned nverts, const unsigned* idx,
+                                       unsigned nidx) {
+    if (!impl_) { prop_error_ = "physics not initialised"; return 0; }
+    JPH::VertexList vl;
+    vl.resize(nverts);
+    for (unsigned i = 0; i < nverts; ++i)
+        vl[i] = JPH::Float3(verts[size_t(i) * 3 + 0], verts[size_t(i) * 3 + 1], verts[size_t(i) * 3 + 2]);
+    JPH::IndexedTriangleList tl;
+    tl.reserve(nidx / 3);
+    for (unsigned t = 0; t + 2 < nidx; t += 3) {
+        const unsigned a = idx[t], b = idx[t + 1], c = idx[t + 2];
+        if (a == b || b == c || a == c || a >= nverts || b >= nverts || c >= nverts) continue;
+        tl.push_back(JPH::IndexedTriangle(a, b, c, 0));
+    }
+    if (tl.empty()) { prop_error_ = "no triangles"; return 0; }
+    JPH::MeshShapeSettings ms(vl, tl);
+    JPH::ShapeSettings::ShapeResult r = ms.Create();
+    if (r.HasError()) { prop_error_ = r.GetError().c_str(); return 0; }
+    // The vertices are already in world space, so the body sits at the
+    // origin and the shape goes when the body does (nothing else holds a
+    // reference to it).
+    JPH::BodyCreationSettings bcs(r.Get(), JPH::RVec3(0, 0, 0), JPH::Quat::sIdentity(),
+                                  JPH::EMotionType::Static, Layers::NON_MOVING);
+    const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
+    if (id.IsInvalid()) return 0;
+    const uint32_t h = id.GetIndexAndSequenceNumber();
+    props_[h] = id;
+    return h;
+}
+
 uint32_t PhysicsWorld::add_static_prop(int mesh, const float pos[3], const float rot[4], float scale) {
     if (!impl_ || mesh < 0 || mesh >= int(impl_->prop_shapes.size()) || scale <= 0.0f) return 0;
     JPH::RefConst<JPH::Shape> shape = new JPH::ScaledShape(impl_->prop_shapes[size_t(mesh)], JPH::Vec3::sReplicate(scale));

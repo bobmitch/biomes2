@@ -290,11 +290,11 @@ int l_captured(lua_State* L) {
     return 1;
 }
 
-int l_recipes(lua_State* L) {
-    Host* h = host_of(L);
+// One list of recipes, shared by the inventory's crafting column and the
+// hammer's build menu: the two halves of one table, told apart by which
+// host function filled the vector, never by a field here.
+void push_recipes(lua_State* L, const std::vector<RecipeView>& v) {
     lua_newtable(L);
-    if (!h || !h->recipes) return 1;
-    const std::vector<RecipeView> v = h->recipes();
     for (size_t i = 0; i < v.size(); ++i) {
         const RecipeView& r = v[i];
         lua_newtable(L);
@@ -308,6 +308,7 @@ int l_recipes(lua_State* L) {
         set_bool(L, "builds", r.builds);
         set_bool(L, "can_make", r.can_make);
         set_str(L, "blocked", r.blocked);
+        set_bool(L, "selected", r.selected);
         lua_newtable(L);
         for (size_t k = 0; k < r.cost.size(); ++k) {
             lua_newtable(L);
@@ -320,7 +321,27 @@ int l_recipes(lua_State* L) {
         lua_setfield(L, -2, "cost");
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
+}
+
+int l_recipes(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->recipes) { lua_newtable(L); return 1; }
+    push_recipes(L, h->recipes());
     return 1;
+}
+
+int l_build_recipes(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->build_recipes) { lua_newtable(L); return 1; }
+    push_recipes(L, h->build_recipes());
+    return 1;
+}
+
+int l_build_select(lua_State* L) {
+    Host* h = host_of(L);
+    const char* id = luaL_checkstring(L, 1);
+    if (h && h->build_select) h->build_select(id);
+    return 0;
 }
 
 int l_craft(lua_State* L) {
@@ -396,6 +417,8 @@ void open_engine_module(lua_State* L, Host* host) {
         {"captured", l_captured},
         {"recipes", l_recipes},
         {"craft", l_craft},
+        {"build_recipes", l_build_recipes},
+        {"build_select", l_build_select},
         {"journal", l_journal},
         {"toasts", l_toasts},
         {nullptr, nullptr},

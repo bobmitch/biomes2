@@ -310,7 +310,11 @@ void Survival::note_held(int item, bool announce) {
 void Survival::refresh_known(bool announce, const std::string& because) {
     if (!recipes_) return;
     known_.resize(size_t(recipes_->size()), 0);
-    std::vector<std::string> fresh;
+    // MADE and BUILT are told apart, because they are reached in
+    // different places: one in the inventory's crafting column, the other
+    // in the hammer's build menu. A toast that says "you can now make a
+    // wall" sends the player looking in the wrong window.
+    std::vector<std::string> fresh[2];
     for (int i = 0; i < recipes_->size(); ++i) {
         if (known_[size_t(i)]) continue;
         const RecipeDef& d = (*recipes_)[i];
@@ -320,19 +324,71 @@ void Survival::refresh_known(bool announce, const std::string& because) {
         known_[size_t(i)] = 1;
         if (d.hidden) continue;                  // granted, not learned
         if (announce) {
-            journal_.add(clock_, JournalCat::Recipe, "Learned to make " + d.name + ".", d.id, false);
-            fresh.push_back(d.name);
+            journal_.add(clock_, JournalCat::Recipe,
+                         std::string("Learned to ") + (d.builds() ? "build " : "make ") + d.name + ".",
+                         d.id, false);
+            fresh[d.builds() ? 1 : 0].push_back(d.name);
         }
     }
-    if (fresh.empty()) return;
+    if (fresh[0].empty() && fresh[1].empty()) return;
     // One toast for the group, however many it unlocked: picking up a
     // material that opens six recipes is one thing happening, not six.
-    std::string list = fresh[0];
-    for (size_t i = 1; i + 1 < fresh.size(); ++i) list += ", " + fresh[i];
-    if (fresh.size() > 1) list += " and " + fresh.back();
-    const std::string head = because.empty() ? std::string("You can now make: ")
-                                             : because + " -- you can now make: ";
-    journal_.add(clock_, JournalCat::Recipe, head + list, std::string(), true);
+    auto listed = [](const std::vector<std::string>& v) {
+        std::string s = v[0];
+        for (size_t i = 1; i + 1 < v.size(); ++i) s += ", " + v[i];
+        if (v.size() > 1) s += " and " + v.back();
+        return s;
+    };
+    std::string body;
+    if (!fresh[0].empty()) body = "make: " + listed(fresh[0]);
+    if (!fresh[1].empty()) {
+        if (!body.empty()) body += "; and ";
+        body += "build: " + listed(fresh[1]);
+    }
+    const std::string head = because.empty() ? std::string("You can now ") : because + " -- you can now ";
+    journal_.add(clock_, JournalCat::Recipe, head + body, std::string(), true);
+}
+
+// A build recipe's cost on `inv`: on a copy it answers can_build, on the
+// real inventory it is take_for_build. One evaluator, as crafting has one,
+// so the build menu's greying and the hammer's click can never disagree.
+// There is no room check: the output goes into the world, not the bag.
+CraftResult Survival::resolve_build(int recipe, Inventory& inv) const {
+    if (dead_) return CraftResult::Dead;
+    if (!recipes_ || !recipes_->valid(recipe)) return CraftResult::NoRecipe;
+    if (!known(recipe)) return CraftResult::Unknown;
+    const RecipeDef& d = (*recipes_)[recipe];
+    if (!d.builds()) return CraftResult::NoRecipe;
+    if (!d.station.empty() && station_level(d.station) < d.station_level) return CraftResult::NoStation;
+    for (size_t k = 0; k < d.cost.size(); ++k) {
+        const int it = table_->find(d.cost[k].item);
+        if (it < 0 || inv.count_of(it) < d.cost[k].count) return CraftResult::Missing;
+    }
+    for (size_t k = 0; k < d.cost.size(); ++k)
+        inv.remove(table_->find(d.cost[k].item), d.cost[k].count);
+    return CraftResult::Ok;
+}
+
+CraftResult Survival::can_build(int recipe) const {
+    Inventory copy = inv_;
+    return resolve_build(recipe, copy);
+}
+
+CraftResult Survival::take_for_build(int recipe) {
+    const CraftResult r = resolve_build(recipe, inv_);
+    if (r != CraftResult::Ok) return r;
+    // The equipped tool may have just been spent as an ingredient.
+    if (Inventory::valid(equipped_) && inv_.at(equipped_).empty()) equipped_ = -1;
+    return r;
+}
+
+void Survival::refund(int recipe) {
+    if (!recipes_ || !recipes_->valid(recipe)) return;
+    const RecipeDef& d = (*recipes_)[recipe];
+    for (size_t k = 0; k < d.cost.size(); ++k) {
+        const int it = table_->find(d.cost[k].item);
+        if (it >= 0) give(it, d.cost[k].count);
+    }
 }
 
 const char* Survival::craft_message(CraftResult r) {

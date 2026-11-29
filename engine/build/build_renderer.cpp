@@ -1,0 +1,325 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "engine/build/build_renderer.h"
+#include "engine/render/shader_compile.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace engine {
+namespace build {
+
+namespace {
+
+const char* kShader = "engine/render/shaders/build.hlsl";
+
+std::string hr_text(const char* what, HRESULT hr) {
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "%s failed: 0x%08lX", what, static_cast<unsigned long>(hr));
+    return buf;
+}
+
+float srgb_to_linear(float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+Microsoft::WRL::ComPtr<ID3D12Resource> buffer(ID3D12Device* dev, UINT64 bytes, D3D12_HEAP_TYPE type,
+                                              D3D12_RESOURCE_STATES state) {
+    D3D12_HEAP_PROPERTIES hp = {};
+    hp.Type = type;
+    D3D12_RESOURCE_DESC d = {};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    d.Width = bytes;
+    d.Height = 1;
+    d.DepthOrArraySize = 1;
+    d.MipLevels = 1;
+    d.SampleDesc.Count = 1;
+    d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    Microsoft::WRL::ComPtr<ID3D12Resource> r;
+    dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r));
+    return r;
+}
+
+void frustum_planes(const float m[16], float p[6][4]) {
+    for (int i = 0; i < 4; ++i) {
+        p[0][i] = m[i * 4 + 3] + m[i * 4 + 0];
+        p[1][i] = m[i * 4 + 3] - m[i * 4 + 0];
+        p[2][i] = m[i * 4 + 3] + m[i * 4 + 1];
+        p[3][i] = m[i * 4 + 3] - m[i * 4 + 1];
+        p[4][i] = m[i * 4 + 2];
+        p[5][i] = m[i * 4 + 3] - m[i * 4 + 2];
+    }
+    for (int k = 0; k < 6; ++k) {
+        const float n = std::sqrt(p[k][0] * p[k][0] + p[k][1] * p[k][1] + p[k][2] * p[k][2]);
+        if (n > 0.0f) for (int i = 0; i < 4; ++i) p[k][i] /= n;
+    }
+}
+
+}  // namespace
+
+bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
+                         ID3D12RootSignature* mesh_root, const PieceTable* table,
+                         std::string& error) {
+    table_ = table;
+    if (!table_ || table_->size() == 0) { error = "no piece table"; return false; }
+    // One vertex and index buffer for every piece type, with its range.
+    std::vector<PieceDef::Vertex> verts;
+    std::vector<uint32_t> idx;
+    models_.resize(size_t(table_->size()) + 1);     // the piece types, then the bar
+    for (int i = 0; i < table_->size(); ++i) {
+        const PieceDef& d = (*table_)[i];
+        Model m;
+        m.base = uint32_t(verts.size());
+        m.first = uint32_t(idx.size());
+        m.count = uint32_t(d.idx.size());
+        // ABSOLUTE indices and base vertex 0: SV_VertexID does not include
+        // BaseVertexLocation on this driver, and every tree model read
+        // model 0's vertices for a whole release because of it.
+        for (uint32_t k : d.idx) idx.push_back(m.base + k);
+        verts.insert(verts.end(), d.verts.begin(), d.verts.end());
+        models_[size_t(i)] = m;
+    }
+    // THE BAR: a unit cube about the origin, scaled per instance into an
+    // edge marker. One model, however many edges are shown.
+    {
+        Model m;
+        m.base = uint32_t(verts.size());
+        m.first = uint32_t(idx.size());
+        static const int kFace[6][4] = {{0, 2, 6, 4}, {1, 5, 7, 3}, {0, 4, 5, 1},
+                                        {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 6, 7, 5}};
+        static const float kNrm[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0},
+                                         {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+        for (int f = 0; f < 6; ++f) {
+            const uint32_t base = uint32_t(verts.size());
+            for (int c = 0; c < 4; ++c) {
+                const int b = kFace[f][c];
+                PieceDef::Vertex v = {};
+                v.pos[0] = (b & 1) ? 1.0f : -1.0f;
+                v.pos[1] = (b & 2) ? 1.0f : -1.0f;
+                v.pos[2] = (b & 4) ? 1.0f : -1.0f;
+                for (int k = 0; k < 3; ++k) v.nrm[k] = kNrm[f][k];
+                verts.push_back(v);
+            }
+            idx.push_back(base); idx.push_back(base + 1); idx.push_back(base + 2);
+            idx.push_back(base); idx.push_back(base + 2); idx.push_back(base + 3);
+        }
+        m.count = uint32_t(idx.size()) - m.first;
+        models_.back() = m;
+    }
+
+    const UINT64 vbytes = verts.size() * sizeof(PieceDef::Vertex), ibytes = idx.size() * 4;
+    vb_ = buffer(device, vbytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    ib_ = buffer(device, ibytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    ComPtr<ID3D12Resource> up = buffer(device, vbytes + ibytes, D3D12_HEAP_TYPE_UPLOAD,
+                                       D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!vb_ || !ib_ || !up) { error = "build mesh buffers"; return false; }
+    {
+        uint8_t* p = nullptr;
+        up->Map(0, nullptr, reinterpret_cast<void**>(&p));
+        std::memcpy(p, verts.data(), size_t(vbytes));
+        std::memcpy(p + vbytes, idx.data(), size_t(ibytes));
+        up->Unmap(0, nullptr);
+        ComPtr<ID3D12CommandAllocator> alloc;
+        ComPtr<ID3D12GraphicsCommandList> cmd;
+        ComPtr<ID3D12Fence> fence;
+        HRESULT hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
+        if (SUCCEEDED(hr)) hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(),
+                                                          nullptr, IID_PPV_ARGS(&cmd));
+        if (SUCCEEDED(hr)) hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+        if (FAILED(hr)) { error = hr_text("build upload setup", hr); return false; }
+        cmd->CopyBufferRegion(vb_.Get(), 0, up.Get(), 0, vbytes);
+        cmd->CopyBufferRegion(ib_.Get(), 0, up.Get(), vbytes, ibytes);
+        D3D12_RESOURCE_BARRIER b[2] = {};
+        for (int k = 0; k < 2; ++k) {
+            b[k].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b[k].Transition.pResource = k == 0 ? vb_.Get() : ib_.Get();
+            b[k].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            b[k].Transition.StateAfter = k == 0 ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+                                                : D3D12_RESOURCE_STATE_INDEX_BUFFER;
+            b[k].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        }
+        cmd->ResourceBarrier(2, b);
+        cmd->Close();
+        ID3D12CommandList* lists[] = {cmd.Get()};
+        queue->ExecuteCommandLists(1, lists);
+        queue->Signal(fence.Get(), 1);
+        if (fence->GetCompletedValue() < 1) {
+            HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+            fence->SetEventOnCompletion(1, ev);
+            WaitForSingleObject(ev, INFINITE);
+            CloseHandle(ev);
+        }
+    }
+    vbv_.BufferLocation = vb_->GetGPUVirtualAddress();
+    vbv_.SizeInBytes = UINT(vbytes);
+    vbv_.StrideInBytes = sizeof(PieceDef::Vertex);
+    ibv_.BufferLocation = ib_->GetGPUVirtualAddress();
+    ibv_.SizeInBytes = UINT(ibytes);
+    ibv_.Format = DXGI_FORMAT_R32_UINT;
+
+    for (UINT f = 0; f < kFrames; ++f) {
+        inst_[f] = buffer(device, UINT64(kMaxDrawn) * sizeof(BuildGpu), D3D12_HEAP_TYPE_UPLOAD,
+                          D3D12_RESOURCE_STATE_GENERIC_READ);
+        if (!inst_[f]) { error = "build instance buffer"; return false; }
+        inst_[f]->Map(0, nullptr, reinterpret_cast<void**>(&inst_cpu_[f]));
+    }
+
+    ComPtr<ID3DBlob> vs, ps, vss;
+    if (!compile_shader(kShader, "vs_build", "vs_5_1", vs, error)) return false;
+    if (!compile_shader(kShader, "ps_build", "ps_5_1", ps, error)) return false;
+    if (!compile_shader(kShader, "vs_build_shadow", "vs_5_1", vss, error)) return false;
+    const D3D12_INPUT_ELEMENT_DESC layout[2] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
+    pd.pRootSignature = mesh_root;
+    pd.InputLayout = {layout, 2};
+    pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    for (UINT i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
+        pd.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.DepthStencilState.DepthEnable = TRUE;
+    pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    pd.SampleMask = UINT_MAX;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 3;
+    pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    pd.SampleDesc.Count = 1;
+    HRESULT hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_));
+    if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (build)", hr); return false; }
+    // Under the sun: depth only, both faces, the terrain caster's bias --
+    // a hut has to shade its own floor.
+    pd.VS = {vss->GetBufferPointer(), vss->GetBufferSize()};
+    pd.PS = {nullptr, 0};
+    pd.NumRenderTargets = 0;
+    pd.RTVFormats[0] = pd.RTVFormats[1] = pd.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.RasterizerState.SlopeScaledDepthBias = 2.0f;
+    pd.RasterizerState.DepthBiasClamp = 0.002f;
+    hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&shadow_pso_));
+    if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (build shadow)", hr); return false; }
+    ready_ = true;
+    return true;
+}
+
+void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
+                            const float view_proj[16], const Ghost* ghost) {
+    groups_[frame].clear();
+    ghost_group_[frame] = -1;
+    marker_group_[frame] = -1;
+    drawn_ = 0;
+    if (!ready_) return;
+    float planes[6][4];
+    frustum_planes(view_proj, planes);
+    BuildGpu* out = inst_cpu_[frame];
+    UINT n = 0;
+    const std::vector<Placed>& placed = s.pieces();
+    // Grouped by model, so each type is one draw. The LAST model is the
+    // marker bar, which belongs to no piece type and is filled below.
+    for (uint32_t m = 0; m < uint32_t(table_->size()); ++m) {
+        const UINT first = n;
+        const PieceDef& d = (*table_)[int(m)];
+        float radius = 0.0f;
+        for (int k = 0; k < 3; ++k) radius = (std::max)(radius, (std::max)(std::fabs(d.lo[k]),
+                                                                           std::fabs(d.hi[k])));
+        radius *= 1.74f;
+        for (const Placed& q : placed) {
+            if (q.type != m || n >= kMaxDrawn) continue;
+            const float dx = q.pos[0] - cam[0], dz = q.pos[2] - cam[2];
+            if (dx * dx + dz * dz > (kDrawDist + radius) * (kDrawDist + radius)) continue;
+            bool in = true;
+            for (int p = 0; p < 6 && in; ++p)
+                if (planes[p][0] * q.pos[0] + planes[p][1] * q.pos[1] + planes[p][2] * q.pos[2] +
+                    planes[p][3] < -radius) in = false;
+            if (!in) continue;
+            BuildGpu g = {};
+            for (int k = 0; k < 3; ++k) g.pos[k] = q.pos[k];
+            for (int k = 0; k < 4; ++k) g.rot[k] = q.rot[k];
+            for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
+            g.mode = 0.0f;
+            out[n++] = g;
+        }
+        if (n > first) groups_[frame].push_back(Group{m, first, n - first});
+    }
+    drawn_ = n;
+    // The ghost last, as its own group: it is one instance of one model
+    // and the pixel shader tells it apart by `mode`.
+    if (ghost && ghost->type >= 0 && n < kMaxDrawn) {
+        BuildGpu g = {};
+        for (int k = 0; k < 3; ++k) g.pos[k] = ghost->pos[k];
+        for (int k = 0; k < 4; ++k) g.rot[k] = ghost->rot[k];
+        g.mode = ghost->ok ? 1.0f : 2.0f;
+        const UINT first = n;
+        out[n++] = g;
+        ghost_group_[frame] = int(groups_[frame].size());
+        groups_[frame].push_back(Group{uint32_t(ghost->type), first, 1});
+    }
+    // THE JOINT, after the ghost: the chosen edge lit and the target's
+    // other usable edges faint. The solver worked the bars out (it owns
+    // the frame maths); this only instances them.
+    if (ghost && ghost->snapped && ghost->edges > 0) {
+        const UINT first = n;
+        for (int e = 0; e < ghost->edges && n < kMaxDrawn; ++e) {
+            BuildGpu g = {};
+            for (int k = 0; k < 3; ++k) g.pos[k] = ghost->edge_p[e][k];
+            for (int k = 0; k < 4; ++k) g.rot[k] = ghost->edge_rot[e][k];
+            const float thin = ghost->edge_chosen[e] ? 0.035f : 0.022f;
+            g.tint[0] = (std::max)(0.05f, ghost->edge_half[e]);
+            g.tint[1] = thin;
+            g.tint[2] = thin;
+            g.mode = ghost->edge_chosen[e] ? 3.0f : 4.0f;
+            out[n++] = g;
+        }
+        if (n > first) {
+            marker_group_[frame] = int(groups_[frame].size());
+            groups_[frame].push_back(Group{bar_model(), first, n - first});
+        }
+    }
+}
+
+void BuildRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
+    if (!ready_ || groups_[frame].empty()) return;
+    cmd->SetPipelineState(pso_.Get());
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->IASetVertexBuffers(0, 1, &vbv_);
+    cmd->IASetIndexBuffer(&ibv_);
+    const D3D12_GPU_VIRTUAL_ADDRESS va = inst_[frame]->GetGPUVirtualAddress();
+    for (const Group& g : groups_[frame]) {
+        const Model& m = models_[g.model];
+        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
+        cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
+    }
+}
+
+void BuildRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame) {
+    if (!ready_ || groups_[frame].empty()) return;
+    cmd->SetPipelineState(shadow_pso_.Get());
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->IASetVertexBuffers(0, 1, &vbv_);
+    cmd->IASetIndexBuffer(&ibv_);
+    const D3D12_GPU_VIRTUAL_ADDRESS va = inst_[frame]->GetGPUVirtualAddress();
+    for (size_t i = 0; i < groups_[frame].size(); ++i) {
+        // The ghost casts nothing: it is not there yet. Nor do the
+        // markers, which are not in the world at all.
+        if (int(i) == ghost_group_[frame] || int(i) == marker_group_[frame]) continue;
+        const Group& g = groups_[frame][i];
+        const Model& m = models_[g.model];
+        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
+        cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
+    }
+}
+
+}  // namespace build
+}  // namespace engine

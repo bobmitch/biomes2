@@ -1,8 +1,11 @@
 # ADR-009: Materials, recipes and construction
 
-Status: **accepted**, 2026-11-29. **Phase 1 is BUILT** (recipes, discovery,
-the journal and the jackhammer); the construction layer itself -- phases
-2-5 -- is not, and `engine/build/` does not exist. Everything below is the
+Status: **accepted**, 2026-11-29. **Phases 1 and 2 are BUILT** -- recipes,
+discovery, the journal and the jackhammer, then the construction layer
+itself (`engine/build/`): pieces as parameters, the build cell, merged
+collision, snapping and the hammer. Phase 3 (telling the navmesh, the near
+field and the sky-access flood about a building), phase 4 (damage, and the
+drop layer that is already built) and phase 5 (the cost) are not. Everything below is the
 plan, with what building it changed marked **BUILT** in place, as ADR-008
 does.
 
@@ -12,6 +15,18 @@ sizes as PARAMETERS rather than authored meshes (decision 1b), right mouse
 became the hammer's remove so digging moved onto a tool (decision 13), and
 the full refund on destruction turned out to need a thing the engine does
 not have -- an item on the ground (decision 12b).
+
+Amended a second time, after phase 2 was played: **the hammer opens a
+BUILD MENU on right mouse**, removal moved to middle mouse and **the
+wheel turns the ghost** (decision 13's table below), the build radius came
+down from 50 m to 20 (decision 10), and a construction piece left the inventory's crafting column
+altogether -- the hammer is the only way to reach one, so nothing is ever
+"made" at a bench and then carried. The crafting half of the table is what
+a workbench will later be USED for, interactively: tools, clothes, weapons
+and ammunition (a spear to throw and retrieve, a bow, arrows) from
+materials that do not exist yet -- feathers, rocks. That is item rows and
+an E prompt on the piece, not engine work, which is the point of having
+one table with two outputs.
 
 Tuning goes in data, never in the golden hash: nothing here is upstream of
 it. `worldgen/` does not learn that buildings exist.
@@ -180,6 +195,20 @@ data change and adding the FIELD later is a migration of every row.
 
 **A recipe names items and pieces by id, never by index**, as the forage
 table and saves already do, so the tables can be reordered.
+
+**BUILT, and the one table has two READERS.** `item` rows are the
+inventory's crafting column (`engine.recipes()`) and `piece` rows are the
+hammer's build menu (`engine.build_recipes()`), filtered from the same
+vector by `recipe_views(bool)` and disjoint by construction. They were one
+list at first, and every wall sat in the inventory wearing "That is built,
+not crafted" -- a list of things you cannot do, in the wrong window. The
+availability question had to split with it: `can_craft` refuses every
+piece with `NeedsBuilding`, correctly, so `resolve_build` is a second
+evaluator beside `resolve_craft` -- the same gates on the cost and the
+station, no room check, since a piece goes into the WORLD -- run on a copy
+to ask and on the real inventory to take, so the menu's greying and the
+hammer's click can never disagree. The announcement splits the same way:
+"you can now make: ...; and build: ...".
 
 The loader refuses, loudly, at startup: an unknown item or piece id, a cost
 that names the recipe's own output, a station that is not a piece with a
@@ -463,24 +492,186 @@ Edge-only and smart is what is asked for and is what this gives: the `kind`
 field exists so a roof can refuse to snap to a floor's interior edge later,
 without any code change.
 
-**Validity**, checked every frame and shown by the ghost's colour: the
-piece does not interpenetrate another piece or the terrain beyond a
-tolerance, it is inside a station's radius (decision 10), it is supported
-(decision 11), and the player can pay for it.
+**BUILT, and the plan above was half of a system.** Snap points are not
+authored in JSON after all -- decision 1b derives them from the shape, so
+a wall's eight sockets and a floor's thirteen come out of `w`, `h` and
+`thickness` and cannot drift from the geometry. Three things were built on
+top of the plan, each because a measurement said so.
+
+**A socket has a KIND, and that is what makes a straight line straight.**
+"Nearest valid pair, corner to corner and edge to edge" has no notion of
+WHICH edge, and the solver can satisfy any correspondence you hand it. The
+measurement is `--build-test`'s section 9: six walls, aimed a little
+further along a line each time. Walls 0-3 came out perfect, and then wall
+4 joined wall 3's TOP edge instead of its side -- a metre up, a metre
+along and flipped 180 degrees -- and wall 5 inherited the mistake. A run
+of walls became a staircase. So a socket now carries one of nine kinds
+(`Side`, `Foot`, `Head`, `Rim`, `Deck`, `Slope`, `Eave`, `Ridge`, `End`)
+and `snap_mates` is a short symmetric table: a seam joins a seam, a foot
+stands on a head or a deck, a rim meets a rim or an eave. **Everything not
+in the table does not join**, which is the whole point -- the rule we had
+was a socket that joins everything.
+
+It also gave the floor a **DECK**: five sockets on its upper face, one over
+each rim midpoint with its tangent along that edge, and one in the middle.
+That is where a wall's foot stands, so a wall placed at a floor's edge runs
+along it instead of being tipped into its rim; and the middle one is the
+"central point" a post or a beam wants, which is the socket kind
+`End` mates with.
+
+**The player's turn is about the WORLD VERTICAL.** It used to be about the
+joint's normal, which for a wall meeting another wall's side is horizontal
+-- so a notch of the wheel tipped the wall over. A wall, a floor, a post
+and a beam all want yaw; only a roof's pitch will want another axis, and
+it can have one when it does.
+
+**SNAP MODES on Q**, cycling `auto` -> `edge` -> `corner` -> `free`. One
+solver, one kind matrix; a mode is a predicate over which of a piece's own
+sockets are offered, which is why adding one is three lines and not a
+second code path. `edge` brings two pieces' MIDDLES together and `corner`
+brings their ENDS flush, and for unequal pieces those differ: a 1 m panel
+against a 2 m wall lands 0.50 m apart under the two modes, measured. That
+half-module offset is the control a decorative builder actually asks for.
+Alt stays as a momentary `free` over whatever Q has chosen -- holding a key
+is right for "just this once", a mode for "from now on".
+
+### 9b. Target-first solving: the piece, the edge, the module
+
+**The options below were a menu and option A was taken, generalised.** The
+record of what the menu was for is kept at the end, because the reasoning
+that demoted B and C is worth having.
+
+Edge to edge is the dominant case by a long way, so it is now THE PATH
+rather than one outcome of a nearest-socket search:
+
+1. **The TARGET PIECE, from the ray.** The piece the ray hits, else the
+   piece whose world BOX is nearest the aim point, within 2.5 m. A piece
+   is a metre or two across and steady under camera jitter; one socket of
+   thirteen is not. The BOX and not the centre: a centre sits a metre
+   inside a 2 m wall, so a player standing beside a run and pointing past
+   its end misses it by the width of the very piece they are extending.
+2. **The EDGE, in the target's own frame.** The aim, taken into the
+   target's model space and normalised by its half-extents, is a point in
+   a unit box; the NEAREST mating socket to it, in that same box, is the
+   edge being pointed at. The normalisation floors a half-extent at
+   0.25 m, or a 12 cm thickness would dominate and a hand's breadth off a
+   wall's face would read as a strong preference for its front.
+
+   **This was a sign test -- "which outward normal does the aim agree
+   with" -- and the floor is why it is not.** A sign test distinguishes
+   FACES, and a wall mates with nothing on a floor but its five DECK
+   sockets, every one of which points (0, 1, 0). All five scored the
+   same, the first always won, and a wall could be stood on ONE edge of
+   a floor and no other, from any position, in any snap mode. It was
+   found by playing it; no test could have failed, because every test
+   there was aimed at a WALL, whose four edges face four ways. Distance
+   in the normalised box is the same idea done on POSITIONS, and it tells
+   apart sockets that share a face. The lesson is narrower than "test the
+   caller" and worth keeping beside it: **a discriminator has to be
+   tested on the case where the things it compares are alike.**
+3. **Place in the TARGET'S FRAME, one module along that edge.**
+
+Step 3 is the point. Each piece is exactly a module from its parent, in
+its parent's frame, so runs are collinear and coplanar BY CONSTRUCTION,
+not by every join happening to pick well -- and **the ground is never
+consulted**, which is what fixed the sixth wall climbing a module on a
+slope. The player was never pointing at the ground.
+
+**Measured** (`--build-test` section 9, six walls aimed a little further
+along a line each time, over ground that rises 1.36 m across the run):
+
+| | collinear | square | on the module | ON THE LEVEL |
+| --- | --- | --- | --- | --- |
+| nearest socket, no kinds | 0.000 m | 180 deg | -- | 4 of 6 |
+| nearest socket + kinds | 0.000 m | 0.00 deg | 0.000 m | 5 of 6 |
+| **target first** | **0.000 m** | **0.00 deg** | **0.000 m** | **6 of 6** |
+
+And a floor's four edges, each with a wall stood on it from an aim near
+that rim, plus a fifth across its middle on the central deck: five aims,
+five different joints, the nearest two walls 1.41 m apart.
+
+**EDGE VERSUS CORNER BECAME CONTINUOUS.** How far ALONG the chosen edge
+the aim falls decides it, quantised to the ghost's own half-extent along
+that edge and clamped to how far it can slide without hanging off the
+end. Two equal pieces have exactly one slot -- centred, which is a run --
+and a 1 m panel on a 2 m wall has three: flush, centred, flush, 0.50 m
+apart. Q remains the override (`edge` forces the middle, `corner` the
+end, `free` turns it all off), and the four corner sockets of every piece
+are now unread by the solver.
+
+**HYSTERESIS, two numbers of state.** Once a target and an edge are
+chosen they are held until something beats them by a margin (0.5 m of
+score, 0.25 of the normalised dot). It is the difference between a ghost
+that feels solid and one that feels nervous, and both halves are
+asserted: a nudge of the aim does not move the joint, a real look does.
+`Placement::release()` forgets it when a piece is placed or taken away.
+
+**THE FIRST PIECE FACES THE PLAYER.** The free branch was
+`quat_axis(up, turn * 22.5)` and nothing else, so the first wall of every
+structure came out facing world +x however the player had walked up to
+the spot -- visible in the test for as long as it had existed, as "wall
+0, free, yaw +0.00" with the camera along -z. `Aim::dir` was already
+there and unused for orientation; its heading is now snapped to the same
+22.5 degrees the wheel steps in, with the wheel as an offset.
+
+**THE JOINT IS DRAWN, NOT THE SOCKET CLOUD.** The chosen edge is a bright
+amber bar and the target's other usable edges are faint dashed ones.
+Thirteen dots per piece is clutter and would advertise a model the solver
+no longer uses. The bars are worked out in the SOLVER, where the frame
+and quaternion maths already live, and the renderer only instances a unit
+bar scaled by them; `BuildGpu::tint` carries the size, because a marker's
+colour is its `mode` and the instance struct has nowhere else to put a
+scale -- the same bargain the particle layer makes with its packed bits.
+`build/build_joint.bmp` is the picture. The reason it exists is in the
+record: every snapping fault so far was found by a test rather than by
+looking.
+
+#### What this demoted, and what the menu was
+
+**A per-structure FRAME (was B) is no longer needed for straightness** --
+inheriting the parent's frame does it -- and is wanted now only for LOOP
+CLOSURE (the fourth wall of a square meeting the first) and for joining
+parts built separately. It still needs a `frame_id` on `Placed`, which is
+a save migration once people have built, so the cost of delay is real but
+the urgency is gone.
+
+**Candidate CYCLING (was C) became nearly free.** The hard part was never
+the stepping, it was a STABLE ORDER so the choice does not jump as the
+camera moves a pixel. The list is now "this target's edges, in table
+order": the problem has gone, and what is left is an index and a key.
+
+**A WORLD grid (Space Engineers) stays rejected.** It gives perfect
+alignment and takes away the organic, terrain-following placement that
+suits this world; a hut on a hillside should sit on the hillside.
 
 ### 10. Stations and the build radius
 
 A **station is a piece** with a `station` block, not a separate concept:
 
 ```json
-"station": {"name": "workbench", "level": 1, "radius_m": 50, "needs_roof": false}
+"station": {"name": "workbench", "level": 1, "radius_m": 20, "needs_roof": false}
 ```
 
 - A recipe with `station: "workbench"` can be made only with a built
   workbench of at least `station_level` within its radius of the player.
 - A BUILD recipe additionally requires the **piece's own position** to be
   inside the radius, not just the player's -- or a player standing at the
-  edge builds a wall 50 m further out.
+  edge builds a wall 20 m further out.
+- **The radius is 20 m** (it was 50 in the first draft). A base is meant
+  to grow by planting more benches, not by one bench owning a field.
+- **BUILT: and the two halves of the question were wired separately,
+  which is how one of them came to be missing for a day.** Placement asks
+  `Structures::station_for(name, player, where_the_piece_goes)` -- both
+  points, as this decision says. The cost is taken by
+  `Survival::take_for_build`, which asks `station_level(name)` off a list
+  `set_stations` fills, and **nothing called `set_stations`**: the ghost
+  went green and the click said "You need a workbench for that", for
+  every piece in the game, and the torch -- the one crafted recipe with
+  a station -- could never be made either. `build_frame` now hands
+  `Structures::stations_near(player)` to the survival layer every frame.
+  The crafting half genuinely asks a smaller question (where the PLAYER
+  is, nothing about a piece), so the two calls are both right; what was
+  missing was anyone making the second one.
 - The radius is drawn in build mode as a ground ring, and the station a
   piece belongs to is remembered on placement (the `support` word is spare
   for it) so that later rules -- destroying the workbench, overlapping
@@ -640,8 +831,13 @@ work for that reason.
 ### 13. Build mode, and digging becomes a TOOL
 
 Right mouse currently **digs** (`Renderer::dig_aimed`), held repeats, and
-`,` / `.` size the dig. The hammer wants that button, and it gets it:
-**right mouse removes a piece.**
+`,` / `.` size the dig. The hammer wants that button, and it gets it.
+
+**BUILT, and then amended once it was played**: right mouse is the
+hammer's **build menu**, and removing a piece moved to **middle mouse**.
+Opening the menu is the commoner action by far, and a wheel CLICK is where
+a builder reaches for "take that down" anyway, since the wheel's turn
+already picks the piece.
 
 **Digging moves onto an equippable `jackhammer`** -- a testing item, in
 `items.json`'s `start` block by default while the game is being built, and
@@ -654,10 +850,16 @@ one row in the item table, and the window loop stops special-casing RMB.
 | hammer | jackhammer | axe / torch / empty hands |
 | --- | --- | --- |
 | LMB place the ghost | LMB dig | LMB swing the tool |
-| RMB remove a piece (refund) | RMB fill | RMB -- |
-| wheel cycle the piece | `,` `.` dig radius | wheel camera distance |
-| R rotate 22.5 degrees (Shift: back) | -- | -- |
+| RMB the build menu | RMB fill | RMB -- |
+| MMB remove a piece (refund) | -- | -- |
+| wheel turn 22.5 degrees | `,` `.` dig radius | wheel camera distance |
+| Shift + wheel change the piece | -- | -- |
 | Alt free placement | -- | -- |
+
+The wheel ended up on the TURN rather than on the piece, and R went
+away: with a menu to choose from, choosing happens once and turning
+happens between every placement, so the commoner verb took the bare
+wheel.
 
 Three things fall out of it, all of them improvements:
 
@@ -736,7 +938,49 @@ retroactive unlock when a row is added, a craft that spends exactly its
 cost, a craft refused for a missing station, the journal's round trip
 through a save.
 
-**Phase 2 -- the build layer.** `pieces.json`, the piece models, the
+**Phase 2 -- the build layer. BUILT** (2026-11-29). What it changed on the
+way: `PhysicsWorld::add_static_mesh` had to exist, because `add_prop_mesh`'s
+shape table only ever grows and a cell remeshed on every placement would
+leak a shape each time -- this body owns its mesh instead. A station turned
+out to need the recipe's name passed IN (placement does not know what a
+recipe asks for), which is the same separation decision 1 drew between the
+two tables. And the boxes were wound inside out: D3D's front face here is
+CLOCKWISE SEEN FROM OUTSIDE, as the rocks' meshes are, and wound the other
+way a thin wall still passes -- its two sides look alike and the pixel
+shader turns the normal to the eye -- while a chunky piece draws its own
+dark interior, which is how the workbench came out as a black hole in the
+grass. 22 checks, 0 failures.
+
+**Phase 2c -- target-first snapping** (2026-11-29). Decision 9b, option A
+generalised: the piece, then the edge, then the module along it. With it,
+the first piece's facing, continuous edge-versus-corner, hysteresis on the
+joint, and the joint drawn. 38 checks, 0 failures, and a run of six walls
+that does not climb a 1.36 m slope.
+
+**Phase 2b -- the build menu, and the station bug it found** (2026-11-29,
+after the first play). The menu itself is a document and a script
+(`game/ui/build.rml`, `game/scripts/build.lua`) plus two calls,
+`engine.build_recipes()` and `engine.build_select(id)`; right mouse opens
+it and the pieces left the crafting column (decision 2's BUILT note).
+Two things came out of writing it, and the second is the lesson:
+
+- **Right and middle mouse now reach `game.on_key` as `"rmb"` and
+  `"mmb"`**, the way Tab and J do, before the capture check -- a captured
+  player right-clicking with the hammer out is the whole case -- and the
+  window's own bindings are the fallback when the script does not consume
+  them. There is no new hook and no C++-calls-Lua path.
+- **No station recipe had ever been built or crafted, and the ghost said
+  it was fine.** Placement asks `Structures::station_for`; the COST is
+  taken by `Survival::take_for_build`, which asks a list nobody filled.
+  Decision 10's BUILT note has it. It survived a full green `--build-test`
+  because that test placed the hut with `Structures::place` and the bench
+  -- *the one piece that needs no station* -- through `build_place`. The
+  rule this engine keeps relearning is sharper than "test the caller":
+  **test the caller on an input that can fail.** The test now puts a
+  station-gated wall up and takes it back through the window's own path.
+
+27 checks, 0 failures.
+`pieces.json`, the piece models, the
 structures map, cells, placement with snapping, the merged collision per
 cell, save/load anchored to the field id. `--build-test`: raise a workbench
 and a 3x3x2 hut at the spawn, assert the piece count and the ONE body per
@@ -822,9 +1066,10 @@ digging as a tool and the full refund on destruction were settled on
    recipe -- otherwise it announces itself in the journal and reads as
    content. A `"hidden": true` flag on a recipe row would cover it, and
    would also cover anything else granted rather than learned.
-3. **Do panels and walls share a build-menu category** (one list of seven
-   sizes) or sit in two? Decision 1b splits the names; the menu is a
-   separate choice and a Lua one.
+3. ~~**Do panels and walls share a build-menu category**?~~ **Settled by
+   building it**: one, `building/walls`. The menu's tabs are the last part
+   of each recipe's category path, derived in Lua, so splitting them later
+   is one word per row in `recipes.json` and no code.
 4. **What are `despawn_days` and `merge_m` for drops?** A day and two
    metres are the opening guesses. Too short and a base flattened while you
    are away leaves nothing; too long and the world fills with bodies.

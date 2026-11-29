@@ -1,0 +1,153 @@
+// ---------------------------------------------------------------------------
+// What the player has built: the placed pieces, and the BUILD CELL that is
+// the unit of everything about them.
+// (docs/adr-009-materials-recipes-construction.md, decisions 5, 6, 7, 11.)
+//
+// Construction is its own layer. Not the brick store -- a wall would be
+// destroyed a voxel at a time with no notion of the piece, a 12 cm panel is
+// under the 0.5 m lattice, and the terrain mesher would remesh every
+// structure -- and not the tree or rock streamers, which place things that
+// are a pure function of a cell, where nothing about a building is
+// derivable from the seed.
+//
+// THE CELL IS 8 m AND SERVES FIVE CONSUMERS, which is what makes it worth
+// defining at all: the merged collision (one static mesh per cell, rebuilt
+// when a piece in it changes), the instance range to draw, the box to
+// re-answer when the voxelisation is asked, the navmesh's obstacle list,
+// and the record granularity of a save. Small enough that rebuilding one
+// on a change is cheap, big enough that a wall is not spread over hundreds.
+//
+// EVERY WRITE GOES THROUGH place / remove / damage, which mark the cell
+// dirty and bump a generation. Nothing else may touch the map. That is the
+// discipline that keeps the five in step, and it is cheap now and
+// impossible to retrofit.
+//
+// Collision is ONE STATIC MESH PER CELL, not a body per piece: a planar
+// wall of forty panels is one shape. The pieces stay individual in the map,
+// so destroying one is still a piece going away -- the merged shape is a
+// derived artefact, the same relationship the mesher's chunk has with the
+// field.
+// ---------------------------------------------------------------------------
+#ifndef ENGINE_BUILD_STRUCTURES_H
+#define ENGINE_BUILD_STRUCTURES_H
+
+#include "engine/build/piece_table.h"
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace engine {
+
+class PhysicsWorld;
+
+namespace build {
+
+struct Placed {
+    uint32_t id = 0;        // stable, monotonic: the save identity
+    uint16_t type = 0;      // into the PieceTable
+    float pos[3] = {0, 0, 0};
+    float rot[4] = {0, 0, 0, 1};
+    float health = 0.0f;
+    double placed_s = 0.0;  // game seconds
+    // RESERVED (decision 11). Valheim's integrity falls with distance from
+    // the ground along the connection graph and pieces below zero break;
+    // adding the algorithm later is work, adding the FIELD later is a save
+    // migration, and retrofitting the graph is worse -- so `place` records
+    // its contacts from the first commit even though nothing reads them.
+    uint32_t support = 0;
+    bool grounded = false;             // it touches the ground itself
+    std::vector<uint32_t> contacts;    // the pieces it was placed against
+};
+
+class Structures {
+public:
+    static constexpr float kCell = 8.0f;           // metres, the build cell
+    static constexpr float kPhysicsRadius = 64.0f; // cells with a body round the player
+    static constexpr float kTouch = 0.12f;         // how close counts as touching
+
+    void init(const PieceTable* table, PhysicsWorld* physics) { table_ = table; physics_ = physics; }
+    const PieceTable* table() const { return table_; }
+
+    // --- the only three writers ------------------------------------------
+    uint32_t place(int type, const float pos[3], const float rot[4], double game_s);
+    bool remove(uint32_t id);
+    // Returns true if it was destroyed by this.
+    bool damage(uint32_t id, float hp);
+    void clear();
+
+    // Bodies for the cells near the player, dropped for the ones far off;
+    // dirty cells remeshed. Called once a frame, like the trunks' sync.
+    void update(const float player[3]);
+
+    const std::vector<Placed>& pieces() const { return p_; }
+    const Placed* find(uint32_t id) const;
+    size_t cells() const { return cells_.size(); }
+    size_t bodies() const;
+    uint64_t generation() const { return gen_; }
+
+    // --- what the world has to be told (decision 8, phase 3) --------------
+    // Is any part of a placed piece inside this 1 m cell? Conservative: a
+    // piece's box is inflated to at least one cell across its thinnest
+    // axis, because a 12 cm panel is thinner than the lattice and a
+    // centre-inside test would miss a hut entirely.
+    bool solid_cell(int cx, int cy, int cz) const;
+
+    // --- placement's questions --------------------------------------------
+    // Does this pose overlap a placed piece by more than `slack`?
+    bool overlaps(int type, const float pos[3], const float rot[4], float slack,
+                  uint32_t ignore = 0) const;
+    // The pieces this pose touches, and whether it reaches the ground.
+    void touching(int type, const float pos[3], const float rot[4],
+                  std::vector<uint32_t>& out) const;
+    // The best station of `name` in reach of BOTH points, or 0; `level` is
+    // what it offers.
+    uint32_t station_for(const std::string& name, const float player[3], const float at[3],
+                         int& level) const;
+    // Every station in reach of ONE point, as (name, best level): what
+    // the player can use right now. This is the crafting side of the same
+    // question -- a recipe made at a bench only asks where the PLAYER is,
+    // where a piece also asks where the piece would go -- and it is what
+    // Survival::set_stations takes.
+    void stations_near(const float player[3],
+                       std::vector<std::pair<std::string, int> >& out) const;
+    // The nearest piece along a ray, within `reach` of `hand`.
+    bool aim(const float eye[3], const float dir[3], const float hand[3], float reach,
+             uint32_t& out, float& dist) const;
+
+    bool save(const char* path, uint64_t field_id, std::string& error) const;
+    bool load(const char* path, uint64_t field_id, std::string& error, bool& mismatch);
+
+private:
+    struct Cell {
+        std::vector<uint32_t> ids;
+        uint32_t body = 0;
+        bool dirty = true;
+    };
+    static uint64_t key_of(int cx, int cy, int cz) {
+        return (uint64_t(uint32_t(cx) & 0x1FFFFF) << 42) | (uint64_t(uint32_t(cy) & 0x1FFFFF) << 21) |
+               uint64_t(uint32_t(cz) & 0x1FFFFF);
+    }
+    static void cell_of(const float p[3], int c[3]);
+    void dirty_at(const float p[3]);
+    void rebuild(uint64_t key, Cell& c);
+    void box_world(const Placed& q, float lo[3], float hi[3]) const;
+
+    const PieceTable* table_ = nullptr;
+    PhysicsWorld* physics_ = nullptr;
+    std::vector<Placed> p_;
+    std::unordered_map<uint32_t, size_t> at_;      // id -> index in p_
+    std::unordered_map<uint64_t, Cell> cells_;
+    uint32_t next_id_ = 1;
+    uint64_t gen_ = 1;
+};
+
+// Model point -> world, for a piece's pose.
+void piece_point(const float pos[3], const float rot[4], const float local[3], float out[3]);
+void piece_dir(const float rot[4], const float local[3], float out[3]);
+
+}  // namespace build
+}  // namespace engine
+
+#endif

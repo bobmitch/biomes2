@@ -5,8 +5,11 @@ dist/
 *.tsbuildinfo
 
 # CMake / C++
-build/
-out/
+# ANCHORED. An unanchored `build/` matches a `build` directory at ANY
+# depth, and engine/build/ -- the whole construction layer -- was silently
+# untracked for a day because of it.
+/build/
+/out/
 cmake-build-*/
 *.o
 *.obj

@@ -115,6 +115,18 @@ public:
     // ... and make it: spends the cost and gives the output, or changes
     // nothing at all. Never partial.
     CraftResult craft(int recipe);
+    // A BUILD recipe's cost, taken for a piece about to be placed: the
+    // same gates as craft() minus the output, which goes into the world
+    // rather than the bag. The build layer calls this and `refund` when a
+    // piece comes back down (ADR-009 decision 12: everything refunds in
+    // full).
+    CraftResult take_for_build(int recipe);
+    // ... and the same question asked without taking anything, which is
+    // what the BUILD MENU greys a row by. can_craft() cannot answer it:
+    // it refuses every piece with NeedsBuilding, correctly, because a
+    // piece is not made into a bag.
+    CraftResult can_build(int recipe) const;
+    void refund(int recipe);
     static const char* craft_message(CraftResult r);
 
     Journal& journal() { return journal_; }
@@ -173,6 +185,9 @@ private:
     // The craft performed on `inv`: on a copy it answers can_craft, on the
     // real inventory it is the craft.
     CraftResult resolve_craft(int recipe, Inventory& inv) const;
+    // The same for a BUILD recipe: on a copy it answers can_build, on the
+    // real inventory it is take_for_build.
+    CraftResult resolve_build(int recipe, Inventory& inv) const;
 
     const ItemTable* table_ = nullptr;
     const RecipeTable* recipes_ = nullptr;
