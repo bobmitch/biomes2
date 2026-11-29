@@ -1,7 +1,9 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
-Status: **accepted**, 2026-11-28. Phases 1, 2 and most of 3 are built
-(`engine/particles/`); layers C and D, decals and particle lights are not.
+Status: **accepted**, 2026-11-28. Phases 1, 2, most of 3, 4 and 5 are
+built (`engine/particles/`). **Layer D, the medium, was built and REMOVED**
+the same day: see "Layer D: built and removed" below, and the git tag
+`smoke-last`. Decals are not built.
 Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
@@ -273,6 +275,58 @@ This category was missing from the first draft entirely, which is how a
 design gets quietly tied to its examples: all six founding effects happen
 to be Layer B or D.
 
+**BUILT** (`engine/particles/ambient.{h,cpp}`, `shaders/ambient.hlsl`),
+and what building it settled:
+
+- **The `where` is split in two, and the half that names biomes is not in
+  particles.json.** Invariant 7 forbids naming a biome in engine code, and
+  a table the engine owns is the same thing: so a biome's OWN row in
+  archetypes.json carries `"ambient": {"pollen": 1.0}`, exactly as it
+  carries `fog`, `trees` and `forage`, and the kind's row carries only
+  what it IS -- the box, the count, the fall, the sway -- plus the parts of
+  the `where` that are not about biomes (an altitude band, an hour window,
+  a rain ceiling). `AmbientField` re-parses archetypes.json for that block
+  the way `FogMap` re-parses it for `fog`: worldgen's own loader is
+  untouched, so nothing in layer C can reach the golden hash.
+- **The density is blended with the SAME weights layer 4 mixes heights
+  with** (`worldgen::biome_mix` at the camera's column), so a field fades
+  across a biome boundary exactly as the ground under it does.
+- **Transport is the MEAN wind, and the gust drives the SWAY.** A closed
+  form in time is what makes "nothing stored" possible, and a gust that
+  varies with position cannot be integrated without state. So the gust
+  field is read at the mote's own place and decides how hard it is thrown
+  about, which is enough for a gust to be seen crossing the pollen as it
+  crosses the grass -- the thing decision 2 asks for -- without a frame of
+  state anywhere.
+- **`pt_cover` is layer C's first outside caller**, and it is the
+  substrate working as designed: the SAMPLING is per caller (the ambient
+  draw reads `g_nf_top` off the terrain's root where the ballistic pass
+  reads its own binding) and the MEANING is `environment.h`'s, written
+  once. A mote drifting into a cave mouth thins out across the threshold
+  rather than vanishing at a line, because cover is a ramp.
+- **A mote is not a plate, and a mote in the shade is not there.** Two
+  measurements, in this order. A shaded mote came out (45, 59, 59) against
+  air at (100, 125, 125) and read as a speck of dirt on the lens -- so the
+  ambient term was doubled, on the honest grounds that a mote intercepts
+  light from every direction where a surface gets a hemisphere. That moved
+  it to (50, 68, 58) and no further: **a mote's light is not the ambient,
+  it is the SUN it scatters**. Hard alpha (decision 13) spends whole
+  pixels and cannot draw "slightly darker than the background", so a mote
+  with no sun on it has no business being drawn at all. Its coverage now
+  goes with how sunlit it is, and pollen appears where pollen is actually
+  seen: in the beams and in the open, gone under a crown. Sunlit motes
+  were already right at (232, 224, 186), which is why the sun term was
+  never touched.
+- **Sub-pixel is handled the rain's way**: a mote is never drawn thinner
+  than about a pixel and the coverage it did not earn is taken back
+  stochastically, in the card (not on the screen -- the willow's lesson),
+  which TAA resolves. Without it a 3 cm mote at 3 m was a nine-pixel dark
+  blob and the same mote at 20 m was aliasing.
+- **Cost: 0.037 ms at 1440p for 18,000 motes**, and the frame is within
+  run-to-run noise (5.716 ms against 5.835 with the field off -- the
+  measurement that matters is the pass's own). Which is what this
+  category was for.
+
 ### 6. Layer D, media: a sparse world grid
 
 **Smoke is the first instance of this layer, not the layer.** Density,
@@ -335,6 +389,38 @@ tiers:
   free visually: at any distance where a shower's illumination reads at
   all, the shower is smaller than its own falloff, so a point at the
   centroid and the true sum are indistinguishable.
+- **BUILT, and the plan had the grouping wrong: a group is an EMITTER, not
+  a kind.** "ONE light at the live particles' centroid" reads as one light
+  per ROW, and that is wrong the moment two campfires throw the same
+  `spark` row -- the centroid of every spark in the world hangs in the air
+  between them, lighting neither fire. So `max_lights` is how many GROUPS
+  the kind may hold, the CPU picks a burst's group when it queues it (it is
+  the one place the emitter is known: within two metres of a group's last
+  origin joins it, else a free slot, else the dimmest -- the trample map's
+  budget rule again), and the index rides in three spare bits of the
+  particle's kind word, as the cut and the draw mode already ride in
+  theirs. A `spark` row with six groups gives a light to each of six fires.
+- **BUILT: the REDUCTION is on the GPU, and the light is a frame late.**
+  The centroid and the live count are facts about the simulation, and the
+  simulation is on the GPU; the alternative was for the CPU to model what
+  its own bursts were doing from their emit times and the row's life range,
+  which is a second copy of the simulation free to drift from the first --
+  the bug `environment.h` exists to prevent. One thread group per group
+  slot, striding the kind's ring; the result is copied back and read when
+  that frame index comes round, which is the light-stats contract already
+  in `record_lights`. A frame or two on a shower that lives a second is not
+  visible, and the arithmetic is checkable: `--particle-test` section D
+  compares the GPU's centroid with the CPU's own mean over the same pool.
+- **BUILT, and loud rather than silent: a lighting kind may not be an
+  `on_hit` target.** An `on_hit` burst is spawned on the GPU from a
+  collision the CPU never sees, so its particles would have no emitter
+  group and would light nothing -- quietly. The loader refuses it, as it
+  refuses an unbuilt layer and for the same reason. Giving a hit a group of
+  its own is real work, not a line.
+- **BUILT, and a trap worth naming: a particle light must not call itself a
+  flame.** `flicker` is the engine's own word for one, and `spark_frame`
+  throws a spark burst off every light with it -- so a spark group's light
+  claiming to flicker would throw sparks off itself, for ever.
 - **`"each"` is real but small** -- a thrown torch, a dropped ember, a
   single magic bolt. Two to four, not two hundred.
 - **Thousands of individually lighting particles are not a budget to tune
@@ -551,23 +637,112 @@ the test that the split in decision 1 was drawn in the right place.
    leaves (from a struck tree), dust (from `impacts_frame` when one lands,
    beside the trample stamp that already fires there), blood (from
    `on_hurt`), and one `on_hit` chain to prove kinds compose.
-4. **A kind that casts light** (decision 7): the spark burst given
-   `"group"`, in a cave at night so the walls show it. The test is
-   `--lights-report`'s own: the burst takes ONE slot, the row's lumens
-   ceiling holds, it is sorted out by a nearer fire rather than by a rule
-   of its own, and the frame cost is within noise of the same burst
-   emissive-only. A still each way (`build/particle_light.bmp`), since
-   "the walls lit up" is not a number.
-5. **One ambient field**: snow or pollen, by biome, no spawn queue. The
-   test is that it costs what the rain costs and holds still in the world
-   while the camera moves (two `--no-taa` stills a metre apart).
+4. **A kind that casts light** (decision 7). **BUILT**, and the test is
+   not where this said it would be. `--lights-report` places lights and
+   measures cost; it does not throw particles, and "the walls lit up" is a
+   PICTURE, so the check belongs where the pictures already are.
+   `--shot ... --particle-burst` now throws a shower over real ground as
+   well as in front of the camera -- a guard can only see what is in shot
+   -- and takes a THIRD night capture with the group light suppressed. The
+   sparks are drawn identically in both, so every pixel that moves is
+   ground the shower lit: 4,052 pixels over 96 levels, 0.4% of the frame,
+   against a drift floor of 106 with `--no-particle-lights` (which is the
+   mutation test: the check goes red). The UPPER bound is asserted too,
+   because a light bright enough to move auto-exposure would move the whole
+   frame and prove nothing about where its light went; 97% of the moved
+   pixels are in the two screen cells holding the shower. Cost 4.008 ms
+   against 4.021 with the light suppressed -- within noise, as this
+   predicted. The lumens ceiling and the sum are `--particle-test` section
+   D's, and the shot report prints each group's importance against the best
+   placed light's, which is the "sorted out by a nearer fire" claim as a
+   number rather than a rule.
+5. **One ambient field**: pollen, by biome, no spawn queue. **BUILT.**
+   Cost 0.037 ms at 1440p for 18,000 motes, the frame within noise, which
+   is the rain's own order. The world-locked half is `--ambient-test`, and
+   the shape of it is worth keeping because the obvious version does not
+   work: four captures, at the camera and a metre right, each with the
+   field and without, differenced into two MOTE MASKS. Comparing the masks
+   at zero shift and asking for little overlap separates nothing (0.025
+   against the mutant's 0.113) -- a mote's coverage is stochastic and its
+   shading depends on where it is, so even a field riding along with the
+   camera does not repaint the same pixels. What separates them is not HOW
+   MUCH the masks overlap but WHERE: a field that travels with the camera
+   lines up best AT ZERO SHIFT by construction, and one standing in the
+   world lines up nowhere in particular, because every mote moves by its
+   own parallax. Measured 0.020 at zero against 0.050 sixteen pixels
+   across; the mutant (`BIOMES_AMBIENT_FOLLOW=1`, in the tree) gives 0.113
+   against 0.070 and the check goes red.
 6. **Media in the open**: the grid, buoyancy, wind, injection into the
    froxels. A campfire plume. `--smoke-test` with a still and a cost.
+   **Built, and removed with phase 7 -- see below.**
 7. **Media under cover**: the ceiling rule and the sky-access gradient.
    The test is the shipping world's forest cave and a dug tunnel -- a fire
    in the chamber fills it and the smoke leaves by the mouth, and a fire in
    a sealed chamber fills it and stays. Both are already-reachable places
-   with `--cave-walk` and `--dig-tunnel`.
+   with `--cave-walk` and `--dig-tunnel`. **Built, and removed -- below.**
+
+## Layer D: built and removed (git tag `smoke-last`)
+
+Both phases were built and taken out again the same day. Everything is in
+the tag: `git show smoke-last:engine/particles/medium.cpp`,
+`git checkout smoke-last -- <path>` for a file,
+`git log smoke-last` for its history -- `medium.{h,cpp}`,
+`shaders/medium.hlsl`, the medium row in `particle_table`, the injection
+in `fog.hlsl` and `renderer.cpp`, and `--smoke-test` with the room it digs
+itself.
+
+**Why it went: it was not worth looking at.** A campfire's plume read as a
+soft grey drift rather than as smoke, and the machinery under it is a lot
+of surface for that -- a 4 MB toroidal grid in the near field's window,
+five compute passes, a block list with an indirect dispatch, a probe with
+its own readback, and a fourth root parameter on the mist. The mechanics
+worked and are measured below; the picture did not earn them. It can come
+back when there is a reason to want smoke badly enough to tune it.
+
+What it taught, which applies to anything built on the same substrate:
+
+- **A cell under a ceiling could never be filled**, and that is the trap
+  for anything written against a BACKWARD advection. A cell does not push
+  its medium on, it PULLS from wherever its own velocity came from, so
+  decision 8's "blocked above, so it spreads sideways INSTEAD" gives that
+  cell a purely horizontal velocity and it can only ever pull from its
+  empty neighbours. The plume read 2.58, 1.55, 0.75 up the column and then
+  exactly 0.000, every tick, for ever. The rise has to stand; a roof stops
+  a medium by being rock.
+- **"It dilutes before it reaches the roof" was an INFERENCE**, from probes
+  at 1.0 m, 2.5 m and 4.5 m with a two-metre gap in them, and it was
+  wrong -- and it had been written into three documents before anyone
+  probed the gap. A cliff and a tail look the same through widely spaced
+  samples.
+- **Under a roof is a BAND, not a cell**: a round tunnel's topmost air cell
+  is a ridge one cell wide with rock either side, so a spill that only
+  runs where the cell directly above is solid has nowhere to go.
+- **A source is a COLUMN, not a ball**, and a source smaller than a cell
+  evaporates: the trilinear fetch splits it over eight neighbours and each
+  falls under the empty-cell epsilon. What lifts a real plume is
+  entrainment, which a derived-velocity layer does not model, so the
+  column has to be injected -- the same move phase 3 made when a spark
+  burst gained an emitter radius.
+- **A ping-pong keyed on the renderer's frame index never swaps** under
+  `step_offscreen`, which every "run the world forward" mode uses. The
+  simulation advected an empty buffer every frame and nothing accumulated,
+  which is indistinguishable from the volume never reaching the shader.
+- **A GPU mark with no mark in front of it measures two passes.** Three
+  A/B runs came back identical to the millisecond before anyone noticed
+  they were all measuring the particle simulation. The `particles sim`
+  mark is kept.
+- **A count of changed pixels could not see it at all**: two captures of a
+  ground-level wood differ on 14,755 pixels by over 32 levels with the
+  layer DEAD, against 16,196 with a plume in frame, and freezing the clock
+  does not touch it. A MEAN over a box where the effect is, against the
+  same mean where it is not, separates cleanly and takes out the exposure
+  shift as well -- and it has to be ABSOLUTE, because a plume lightens a
+  shaded wood and darkens a tunnel.
+- **A layer drawn by the mist has no draw call to delete**, so a probe --
+  the CPU asking the volume about a few world points -- is not a luxury,
+  it is the only way to ask it anything.
+- `out` is a keyword in HLSL, and naming a local that is a syntax error
+  reported as a complaint about `any`.
 
 ## Alternatives considered
 

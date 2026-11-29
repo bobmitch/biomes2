@@ -48,8 +48,27 @@ enum class Cut { Disc, Triangle };
 enum class EmitShape { Point, Cone, Sphere, Disc };
 enum class Collide { None, Bounce, Stick, Die };
 
-// Decision 7. Parsed and validated here; nothing acts on it yet.
+// Decision 7: a kind may cast light, and emissive is not the same as
+// illuminating. `Group` is one light at the live particles' centroid with
+// their lumens summed -- the glow mushrooms' pattern, one light for nine
+// of them -- and it is the default for anything bursty: at any distance
+// where a shower's illumination reads at all, the shower is smaller than
+// its own falloff, so the centroid and the true sum are the same picture.
+// `Each` is one light per particle and stays small by rule, not by taste.
 enum class LightMode { None, Group, Each };
+
+// A lighting kind's live particles are split into GROUPS by where they
+// were emitted, because one centroid over a whole kind is wrong the moment
+// two fires throw sparks: the light would hang in the air between them.
+// A group is a light, so `light.max_lights` is how many groups the kind
+// may hold, and this is the ceiling on that.
+static const int kMaxLightGroups = 8;
+// ...and over the whole table, which is what the GPU buffer is sized to.
+static const int kMaxGroupsTotal = 64;
+// `Each` scans its kind's ring serially to find the newest live few
+// (particles.hlsl says why), so its budget is capped where that is cheap.
+// Decision 7: "two to four, not two hundred".
+static const int kMaxEachBudget = 64;
 
 struct Range {
     float lo = 0.0f, hi = 0.0f;
@@ -78,6 +97,33 @@ struct Light {
     float range_m = 0.0f;
     int max_lights = 1;       // the row's own cap, decision 7
     float lumens_max = 0.0f;  // ...and its lumens ceiling
+    // Unshadowed by DEFAULT, so it lights through walls: for a burst a
+    // metre from the fire that threw it nobody will see that, and the
+    // 24 shadow slots are spoken for. Shadowed is opt-in and stays rare.
+    bool shadow = false;
+};
+
+// Layer C's row (ADR-008 decision 5). An ambient field has no spawn
+// moment and no lifetime, so none of the ballistic modules apply to it:
+// what it has instead is a BOX, a count, how it moves, and a `where` --
+// the field whose value at the camera decides how many of it there are.
+//
+// WHICH BIOMES is NOT here. Invariant 7: no biome is named in engine code
+// or, by the same argument, in a table the engine owns. A biome's own row
+// in archetypes.json carries an `ambient` block naming this kind's id,
+// exactly as it carries `fog`, `trees` and `forage`, and AmbientField
+// reads it there.
+struct Ambient {
+    int   count = 2000;              // motes in the box at full density
+    float box_m[3] = {40.0f, 18.0f, 40.0f};
+    float fall_m_s = 0.2f;
+    float drift = 0.5f;              // the share of the mean wind it is carried at
+    float sway_m = 0.4f;             // how far it wanders across the fall
+    float min_px = 1.2f;             // never drawn thinner than this, coverage cut to match
+    // --- the `where`: a field, evaluated at the camera ---
+    float altitude_m[2] = {-1.0e9f, 1.0e9f};
+    float hours[2] = {0.0f, 24.0f};  // lo > hi wraps midnight
+    float rain_max = 1.0f;           // gone by this much rain
 };
 
 struct ParticleKind {
@@ -101,6 +147,7 @@ struct ParticleKind {
     float friction = 0.5f;
     OnHit on_hit;
     Light light;
+    Ambient ambient;
     // The default scatter of this kind's origin when the caller names none.
     // The EMITTER usually knows better -- a fire is half a metre across and
     // a torch is not, and the same spark row serves both -- so a burst may

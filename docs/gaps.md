@@ -629,11 +629,12 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Particles and smoke (ADR-008; phases 1, 2 and most of 3 built)
+## Particles and smoke (ADR-008; phases 1-5 built, layer D removed)
 
 `docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
-substrate, the table and the ballistic layer are in the tree
-(`engine/particles/`); ambient fields and media are not. Three categories over one
+substrate, the table, the ballistic layer, the lights a kind can cast and
+the ambient fields are in the tree (`engine/particles/`); the media are
+not. Three categories over one
 dual-compiled substrate, split by what is STORED rather than by what the
 effect is called: **ballistic** (sparks, chips, leaves, dust, blood -- a
 persistent buffer, spawned and freed, drawn as unsorted cards),
@@ -646,6 +647,19 @@ sky-access flood's distance-to-sky, already built, already threaded,
 already edit-aware. **A kind is a row in `game/data/particles.json`, not
 a C++ type**, emitted from C++ or Lua, with `on_hit` naming another kind
 so particles compose -- that decision is what the design turns on.
+
+**Layer D, the medium, was built and REMOVED** (git tag `smoke-last`,
+docs/adr-008 "Layer D: built and removed"): both phases worked and the
+picture did not earn the machinery -- a campfire's plume read as a soft
+grey drift, under a 4 MB toroidal grid, five compute passes, a block list
+with an indirect dispatch, a probe with its own readback and a fourth root
+parameter on the mist. It can come back when there is a reason to want
+smoke badly enough to tune it; the ADR lists what it taught, and the two
+things worth repeating here are that a cell under a ceiling could never be
+filled in a BACKWARD advection (it pulls, so a purely horizontal velocity
+pulls only from empty neighbours), and that "it dilutes before it reaches
+the roof" was an INFERENCE from probes with a two-metre gap in them that
+reached three documents before anyone probed the gap.
 
 What is recorded here because it constrains OTHER work:
 
@@ -711,7 +725,11 @@ What is recorded here because it constrains OTHER work:
   or a torch are still emitted only in play and checked by nobody.
   `--combat-test` drives the real swing at a creature but never renders,
   so it cannot see a particle; giving it a render loop is what would
-  close the blood half.
+  close the blood half. **`spark_frame` is in the WINDOW loop alone** --
+  no headless mode calls `survival_frame` -- so nothing checks that a
+  fire's own sparks are thrown, or that the group light they cast follows
+  a moving torch. `--particle-burst` throws its showers itself, as it
+  throws its chips, so it proves the layer and not that caller.
 - **Only felled wood can raise dust on impact.** The rule is the energy
   at a contact (`felling.h`'s `kTurfJoules`, `kDirtJoules`) and would
   serve any dynamic body, but the contact listener only watches the
@@ -735,18 +753,70 @@ What is recorded here because it constrains OTHER work:
   gradient -- the far side of a thick cloud is as bright as the near
   side. That is the honest limit of hard-alpha motes; the medium layer
   (ADR-008 decision 6) is what actually solves it.
-- **Particle lights share the ONE light budget, by design.** A kind may
-  cast light (`"group"`: one light at the live particles' centroid, lumens
-  summed, the glow mushrooms' pattern; or `"each"`, capped at a few), and
-  it takes a slot of `kMaxLights` 256 and joins the existing importance
-  sort on lumens over distance squared -- no reserved budget, so a fire
-  5 m off beats a spark shower 40 m off with no policy to maintain.
-  Thousands of individually lighting particles are structurally out of
-  reach, not merely untuned: the clustered forward path is O(lights in
-  the cluster) per pixel and 46.5 per lit cluster already costs 4.42 ms.
-  Whoever adds emitters that want to light the ground en masse needs a
-  different technique (light it from the medium, or splat an irradiance
-  volume), not more slots. [ADR-008 decision 7]
+- **Particle lights share the ONE light budget, by design** -- built
+  (phase 4), and the `spark` row carries one. A kind's live particles are
+  reduced on the GPU to one light per GROUP (`"group"`: the centroid,
+  lumens summed and capped; or `"each"`, one per particle, a few at most),
+  each an ordinary local light taking a slot of `kMaxLights` 256 and
+  joining the existing importance sort on lumens over distance squared --
+  no reserved budget, so a fire 5 m off beats a spark shower 40 m off with
+  no policy to maintain. Thousands of individually lighting particles are
+  structurally out of reach, not merely untuned: the clustered forward
+  path is O(lights in the cluster) per pixel and 46.5 per lit cluster
+  already costs 4.42 ms. Whoever adds emitters that want to light the
+  ground en masse needs a different technique (light it from the medium,
+  or splat an irradiance volume), not more slots. [ADR-008 decision 7]
+- **A group is an EMITTER, matched within two metres, and more emitters
+  than `max_lights` share a light.** The CPU puts a burst in the nearest
+  group within `Particles::kGroupMerge` (2 m), else a free one, else the
+  DIMMEST -- so with the `spark` row's six groups, a seventh fire in
+  earshot re-homes the group with least alight and two fires briefly share
+  a light hanging between them. Nobody has seen seven fires at once; the
+  fix if it matters is more groups, not a different rule.
+- **A kind thrown by `on_hit` cannot light, and the loader says so.** The
+  hit burst is spawned on the GPU from a collision the CPU never sees, so
+  it has no emitter group; the table refuses a lighting kind as an
+  `on_hit` target rather than letting one light nothing quietly. Giving a
+  hit a group of its own is the work that would lift it.
+- **`"each"` is built and nothing uses it.** One light per particle, the
+  newest few, found by walking back from the ring cursor on one thread --
+  which is why the loader caps such a kind's budget at
+  `kMaxEachBudget` (64). It is covered by `--particle-test` and by no
+  picture at all: the first thrown torch or dropped ember is what will
+  actually exercise it.
+- **A group light is a frame or two behind its particles**, because the
+  centroid is reduced on the GPU and read back on the light stats'
+  contract. Invisible for a shower that lives a second; a long-lived fast
+  kind (a thrown torch) would trail, and the fix is the same one the
+  carried torch already has -- `LocalLightGpu::moving` and the near
+  field's fast-light memory -- which a particle light does not set.
+- **An ambient field is visible in the SUN and nowhere else**, by rule.
+  A mote with no sun on it has no contrast against the air it stands in,
+  and hard alpha (decision 13) spends whole pixels, so one drawn anyway is
+  a speck of dirt on the lens -- measured at (45, 59, 59) against air at
+  (100, 125, 125). Its coverage goes with `max(shadow, kMoteShadeFloor)`,
+  so pollen appears in the beams and in the open and is gone under a
+  crown. The floor (0.12) is what an overcast day leaves, chosen by eye;
+  snow under cloud is the case that will want a better answer than a
+  constant. [ADR-008 decision 5]
+- **A field's transport is the MEAN wind, not the gust.** A closed form in
+  time is what lets layer C store nothing, and a gust that varies with
+  position cannot be integrated without state, so the gust is read at the
+  mote's own place and drives its SWAY instead. A gust is therefore seen
+  to stir the field but not to carry it downwind in a body, which is what
+  a real one does.
+- **Nothing in a field is sheltered by anything but ROCK.** `pt_cover`
+  (the near field's top surface) thins motes out under a roof, which is
+  what keeps pollen out of a cave; the canopy map, which the rain uses to
+  keep drops out from under crowns, is not read, so pollen drifts through
+  a closed canopy as if it were open. It is one fetch in the same shader
+  whenever anyone wants it.
+- **Its `where` is a density at ONE POINT, the camera's**, so a field is
+  all-or-nothing across a boundary the camera has not crossed: standing a
+  metre inside a meadow puts pollen over the whole box, forest included.
+  The box is 28 m and biome blends are hundreds of metres, so this has not
+  shown; a field whose density varied per mote would need the biome blend
+  per mote, which is a world lookup in a vertex shader.
 - **Ribbons, trails and beams are not a particle kind.** An arrow's wake,
   a sword arc, a whip, and the magic beams `local_lights.h` already
   anticipates are connected geometry extruded along a path over time: a

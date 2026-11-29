@@ -58,6 +58,27 @@ uint pt_mode(uint colour) { return colour >> PT_MODE_SHIFT; }
 uint pt_kind(uint kind) { return kind & PT_KIND_MASK; }
 uint pt_cut(uint kind) { return (kind >> PT_CUT_SHIFT) & 7u; }
 
+// ...and the GROUP, three more bits of the same word (ADR-008 decision 7).
+// A lighting kind's live particles are reduced to ONE light per group, and
+// a group is an EMITTER: two campfires throwing the same `spark` row want a
+// light apiece, where one centroid over the whole kind would hang in the air
+// between them. The CPU picks the group when it queues the burst -- it knows
+// where the emitter is, which is the thing being grouped -- so the index
+// only has to travel with the particle, as the cut and the colour do.
+// It is LOCAL to the kind (0..light.max_lights-1); the CPU adds the kind's
+// own first slot to reach the group buffer.
+#define PT_GROUP_SHIFT 19u
+#define PT_GROUP_MASK  7u
+uint pt_group(uint kind) { return (kind >> PT_GROUP_SHIFT) & PT_GROUP_MASK; }
+
+// What the reduction writes, one per group slot: where the live particles
+// are and how many there are. The CPU turns that into lumens (the row's
+// per-particle figure, summed and capped) and a position, one frame late,
+// which is nothing for a shower that lives a second.
+struct GroupLight {
+    float3 centre;  float alive;
+};
+
 float3 pt_unpack_rgb(uint v) {
     return float3(float(v & 1023u), float((v >> 10) & 1023u),
                   float((v >> 20) & 1023u)) * (1.0f / 1023.0f);

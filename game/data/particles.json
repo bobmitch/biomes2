@@ -10,8 +10,8 @@
     "sRGB 0-255 as typed, linearised at load like every other authored",
     "colour in the engine.",
     "",
-    "layer:   ballistic | ambient | medium. Only ballistic is built (phase 2);",
-    "         ambient is phase 4 and medium phases 6-7, and the loader says so",
+    "layer:   ballistic | ambient | medium. Medium is phases 6-7 and the",
+    "         loader says so",
     "         rather than accepting a row that would quietly never draw.",
     "draw:    cutout (alpha-tested, lit) | additive (emissive, unlit) |",
     "cut:     the shape a cutout speck is cut to -- disc (the default) or",
@@ -25,8 +25,22 @@
     "collide: none | bounce | stick | die.",
     "on_hit:  names another kind, so particles compose into combinations",
     "         nobody specified. The named kind must exist.",
-    "light:   none | group | each (decision 7). PARSED AND VALIDATED, acted",
-    "         on by nothing yet: phase 4 is what lights a kind.",
+    "light:   none | group | each (decision 7). A kind's live particles are",
+    "         grouped by WHERE THEY WERE EMITTED -- two fires throwing the",
+    "         same row want a light each -- and `group` puts one light at",
+    "         each group's centroid with its lumens summed and capped.",
+    "         `each` is one light per particle, a few at most. max_lights is",
+    "         how many groups (lights) the kind may hold at once; lumens is",
+    "         per PARTICLE and lumens_max the ceiling on their sum. They are",
+    "         ordinary local lights: no reserved budget, so a nearer fire",
+    "         outranks them by the one importance sort. Unshadowed unless",
+    "         the row says shadow: true, which should stay rare.",
+    "ambient: layer C's own block (count, box_m, fall_m_s, drift, sway_m,",
+    "         min_px, and the `where`: altitude_m, hours, rain_max). WHICH",
+    "         BIOMES is not here -- a biome's own row in archetypes.json",
+    "         carries an `ambient` block naming this kind, as it carries",
+    "         fog and forage, because no biome may be named in engine code",
+    "         or in a table the engine owns (invariant 7).",
     "budget:  live particles this kind may hold. The global cap sizes the",
     "         pool; a kind over its own cap drops the OLDEST, never the",
     "         newest, so a burst always shows something."
@@ -111,6 +125,13 @@
       "drag": 1.6,
       "buoyancy": 1.5,
       "collide": "none",
+      "light": {
+        "mode": "group",
+        "lumens": 1.5,
+        "range_m": 7.0,
+        "max_lights": 6,
+        "lumens_max": 140
+      },
       "budget": 1200
     },
     {
@@ -151,6 +172,24 @@
       "flutter": 3.2,
       "collide": "stick",
       "budget": 1500
+    },
+    {
+      "id": "pollen",
+      "layer": "ambient",
+      "draw": "cutout",
+      "size_m": [0.003, 0.008],
+      "colour": [238, 230, 168],
+      "ambient": {
+        "count": 18000,
+        "box_m": [28, 14, 28],
+        "fall_m_s": 0.16,
+        "drift": 0.45,
+        "sway_m": 0.45,
+        "min_px": 1.2,
+        "altitude_m": [-4, 500],
+        "hours": [6, 20],
+        "rain_max": 0.35
+      }
     },
     {
       "id": "dust_puff",

@@ -12,6 +12,11 @@
 //
 // Section B loads the shipping table and prints it, so a change to the
 // data shows up in the report without failing the test.
+//
+// Section C runs the simulation on a world of known shape, and section D
+// the light groups over it (ADR-008 decision 7): the GPU's reduction
+// against the CPU's own mean over the same pool, which is the one check
+// worth making about a readback -- two independent sums agreeing.
 // ---------------------------------------------------------------------------
 #include "engine/particles/particle_test.h"
 
@@ -72,6 +77,23 @@ const char* kGoodTable = R"JSON({
       "budget": 500
     },
     {
+      "id": "test_motes",
+      "layer": "ambient",
+      "draw": "cutout",
+      "size_m": [0.004, 0.009],
+      "colour": [230, 220, 160],
+      "ambient": {
+        "count": 1500,
+        "box_m": [30, 14, 30],
+        "fall_m_s": 0.2,
+        "drift": 0.4,
+        "sway_m": 0.3,
+        "altitude_m": [0, 400],
+        "hours": [6, 20],
+        "rain_max": 0.3
+      }
+    },
+    {
       "id": "test_ember",
       "layer": "ballistic",
       "draw": "additive",
@@ -109,7 +131,19 @@ const char* kSimTable = R"JSON({
     { "id": "blown", "life_s": 100, "size_m": 0.05,
       "emit": { "shape": "point", "speed": 0, "count": 4 },
       "forces": ["wind", "drag"], "drag": 10.0,
-      "collide": "none", "budget": 16 }
+      "collide": "none", "budget": 16 },
+    { "id": "lamp", "life_s": 100, "size_m": 0.05,
+      "emit": { "shape": "point", "speed": 0, "count": 6 },
+      "collide": "none",
+      "light": { "mode": "group", "lumens": 2.0, "range_m": 5.0,
+                 "max_lights": 2, "lumens_max": 30.0 },
+      "budget": 64 },
+    { "id": "lamp_each", "life_s": 100, "size_m": 0.05,
+      "emit": { "shape": "point", "speed": 0, "count": 3 },
+      "collide": "none",
+      "light": { "mode": "each", "lumens": 4.0, "range_m": 3.0,
+                 "max_lights": 2, "lumens_max": 8.0 },
+      "budget": 16 }
   ]
 })JSON";
 
@@ -119,6 +153,13 @@ const char* kSimTable = R"JSON({
 // flat piece of ground first is testing the world, not the simulation.
 const int kSimDim = 32;
 const float kSimFloorTop = 8.0f;
+
+// Section D's emitters, well inside the world and well apart: A and B are
+// ten metres from each other, far past the two-metre radius a burst joins
+// an existing group within, so they must land in groups of their own.
+const float kLampA[3] = {6.0f, 20.0f, 6.0f};
+const float kLampB[3] = {16.0f, 20.0f, 6.0f};
+const float kLampC[3] = {6.0f, 20.0f, 16.0f};
 
 bool make_world(engine::testgpu::Device& g,
                 Microsoft::WRL::ComPtr<ID3D12Resource>& occ,
@@ -207,7 +248,16 @@ const Bad kBad[] = {
     {"a duplicate id", R"({"kinds":[
         {"id":"a","collide":"none"},{"id":"a","collide":"none"}]})", "twice"},
     {"an unknown layer", R"({"kinds":[{"id":"a","layer":"fog"}]})", "ballistic, ambient or medium"},
-    {"an ambient row, which is phase 4", R"({"kinds":[{"id":"a","layer":"ambient"}]})", "not built yet"},
+    {"an ambient row with no ambient block", R"({"kinds":[{"id":"a","layer":"ambient"}]})",
+        "needs an `ambient` block"},
+    {"an ambient row that wants to collide", R"({"kinds":[
+        {"id":"a","layer":"ambient","collide":"bounce","ambient":{"count":10}}]})", "cannot collide"},
+    {"an ambient row that wants forces", R"({"kinds":[
+        {"id":"a","layer":"ambient","forces":["gravity"],"ambient":{"count":10}}]})", "takes no forces"},
+    {"an ambient row that wants a budget", R"({"kinds":[
+        {"id":"a","layer":"ambient","budget":10,"ambient":{"count":10}}]})", "owns no pool slots"},
+    {"an ambient block on a ballistic row", R"({"kinds":[
+        {"id":"a","ambient":{"count":10}}]})", "needs layer 'ambient'"},
     {"a medium row, which is phases 6-7", R"({"kinds":[{"id":"a","layer":"medium"}]})", "not built yet"},
     {"an unknown draw mode", R"({"kinds":[{"id":"a","draw":"blend"}]})", "cutout, additive or cloud"},
     {"an unknown emit shape", R"({"kinds":[{"id":"a","emit":{"shape":"ring"}}]})", "point, cone, sphere or disc"},
@@ -265,7 +315,7 @@ int run_particle_test(const char* path) {
         return 1;
     }
     REPORT("loaded %zu kinds, global budget %d\n\n", t.kinds.size(), t.total_budget);
-    check(t.kinds.size() == 3, "three kinds");
+    check(t.kinds.size() == 4, "four kinds, one of them a whole other LAYER");
     check(t.total_budget == 12000, "the global budget is read");
 
     const int chip = t.find("test_chip");
@@ -357,6 +407,8 @@ int run_particle_test(const char* path) {
         REPORT("global budget %d over %zu kinds\n\n", ship.total_budget, ship.kinds.size());
         REPORT("%-12s %-10s %-9s %-13s %-22s %7s %-10s\n",
                "id", "layer", "draw", "life s", "forces", "budget", "on_hit");
+        REPORT("%-12s %-10s %-9s %-13s %-22s %7s %-10s\n\n", "", "", "", "(ambient:", "its motion)",
+               "count", "");
         int sum = 0;
         for (const ParticleKind& k : ship.kinds) {
             char forces[64];
@@ -365,9 +417,18 @@ int run_particle_test(const char* path) {
                           k.wind ? "wind " : "", k.buoyant ? "buoyancy" : "");
             char life[16];
             std::snprintf(life, sizeof life, "%.1f-%.1f", k.life_s.lo, k.life_s.hi);
+            // An AMBIENT row has neither a lifetime nor a pool slice: what
+            // it has is a count, which is what goes in that column.
+            const bool amb = k.layer == Layer::Ambient;
+            if (amb) {
+                std::snprintf(forces, sizeof forces, "fall %.2f drift %.2f", k.ambient.fall_m_s,
+                              k.ambient.drift);
+                std::snprintf(life, sizeof life, "-");
+            }
             REPORT("%-12s %-10s %-9s %-13s %-22s %7d %-10s\n",
                    k.id.c_str(), layer_name(k.layer), draw_name(k.draw), life, forces,
-                   k.budget, k.on_hit.kind >= 0 ? ship.kinds[size_t(k.on_hit.kind)].id.c_str() : "-");
+                   amb ? k.ambient.count : k.budget,
+                   k.on_hit.kind >= 0 ? ship.kinds[size_t(k.on_hit.kind)].id.c_str() : "-");
             sum += k.budget;
         }
         REPORT("\nper-kind budgets sum to %d of the global %d\n", sum, ship.total_budget);
@@ -420,6 +481,22 @@ int run_particle_test(const char* path) {
                     const int nb = sim.emit(brief, at, up);
                     const int nw = sim.emit(blown, at, up);
                     check(nf == 8 && nb == 4 && nw == 4, "each burst spawns its count");
+
+                    // Section D's subjects (decision 7). `lamp` has no
+                    // forces and leaves at speed 0, so every particle
+                    // stays exactly where it was emitted and the centroid
+                    // the GPU reduces to is a number anyone can predict.
+                    // ONE burst at A, THREE at B ten metres away: two
+                    // emitters, so two groups, and the second is over the
+                    // row's lumens ceiling where the first is under it.
+                    const int lamp = st.find("lamp");
+                    const int lamp_each = st.find("lamp_each");
+                    const float lamp_a[3] = {kLampA[0], kLampA[1], kLampA[2]};
+                    const float lamp_b[3] = {kLampB[0], kLampB[1], kLampB[2]};
+                    const float lamp_c[3] = {kLampC[0], kLampC[1], kLampC[2]};
+                    sim.emit(lamp, lamp_a, up);
+                    for (int i = 0; i < 3; ++i) sim.emit(lamp, lamp_b, up);
+                    sim.emit(lamp_each, lamp_c, up);
 
                     Particles::Frame fr;
                     fr.dt = 1.0f / 60.0f;
@@ -491,6 +568,93 @@ int run_particle_test(const char* path) {
                               "blown: no gravity on it, so it held its height");
                         check(m[2] > 15.5f && m[2] < 16.5f,
                               "blown: and it went downwind only, which is +x");
+
+                        // --- D: the light groups (decision 7) -----------
+                        //
+                        // What is checked is the thing the CPU cannot see
+                        // for itself: the GPU's reduction. Its centroid is
+                        // compared against the CPU's OWN mean over the same
+                        // pool, grouped by the index it reads out of each
+                        // particle's kind word -- two independent sums of
+                        // the same particles, which is the only kind of
+                        // agreement worth asserting about a readback.
+                        REPORT("\n--- D: the light groups (decision 7) ---\n\n");
+                        sim.read_groups(0);
+                        const std::vector<Particles::GroupLight>& gl = sim.groups();
+                        const int gl_first = sim.first_group(lamp);
+                        const int ge_first = sim.first_group(lamp_each);
+                        check(gl.size() == 4, "four group slots: lamp's two and lamp_each's two");
+
+                        // The CPU's own mean, per group, off the readback.
+                        float cpu[2][3] = {};
+                        int cpu_n[2] = {0, 0};
+                        {
+                            const int b = sim.slice_begin(lamp), n = sim.slice_ring(lamp);
+                            for (int i = b; i < b + n; ++i) {
+                                if (pool[i].life <= 0.0f) continue;
+                                const int g = int((pool[i].kind >> 19) & 7u);
+                                if (g < 0 || g > 1) continue;
+                                for (int c = 0; c < 3; ++c) cpu[g][c] += pool[i].pos[c];
+                                ++cpu_n[g];
+                            }
+                            for (int g = 0; g < 2; ++g)
+                                if (cpu_n[g])
+                                    for (int c = 0; c < 3; ++c) cpu[g][c] /= float(cpu_n[g]);
+                        }
+                        if (gl.size() == 4) {
+                            for (int g = 0; g < 2; ++g) {
+                                const Particles::GroupLight& e = gl[size_t(gl_first + g)];
+                                const float* want = g == 0 ? kLampA : kLampB;
+                                const float d = std::sqrt(
+                                    (e.centre[0] - cpu[g][0]) * (e.centre[0] - cpu[g][0]) +
+                                    (e.centre[1] - cpu[g][1]) * (e.centre[1] - cpu[g][1]) +
+                                    (e.centre[2] - cpu[g][2]) * (e.centre[2] - cpu[g][2]));
+                                REPORT("lamp group %d: %.0f alive at (%.2f, %.2f, %.2f); the CPU's own "
+                                       "mean over %d is %.4f m away\n",
+                                       g, e.alive, e.centre[0], e.centre[1], e.centre[2], cpu_n[g], d);
+                                check(int(e.alive + 0.5f) == cpu_n[g],
+                                      "the GPU and the CPU count the same live particles");
+                                check(d < 0.01f, "...and put their centroid in the same place");
+                                const float dw = std::sqrt(
+                                    (e.centre[0] - want[0]) * (e.centre[0] - want[0]) +
+                                    (e.centre[2] - want[2]) * (e.centre[2] - want[2]));
+                                check(dw < 0.01f, "...which is where the burst was emitted");
+                            }
+                            check(int(gl[size_t(gl_first)].alive + 0.5f) == 6 &&
+                                      int(gl[size_t(gl_first + 1)].alive + 0.5f) == 18,
+                                  "one burst went to A and three to B: a group is an EMITTER");
+                            check(int(gl[size_t(ge_first)].alive + 0.5f) == 1 &&
+                                      int(gl[size_t(ge_first + 1)].alive + 0.5f) == 1,
+                                  "'each': one entry per particle, capped at max_lights");
+                        }
+
+                        // ...and what the renderer is handed. The lumens
+                        // are the row's per-particle figure summed and
+                        // capped: A's six are under its ceiling, B's
+                        // eighteen are over it, which is the ceiling
+                        // decision 7 makes every lighting row declare.
+                        std::vector<LocalLight> out;
+                        sim.lights(out);
+                        REPORT("\n%zu local lights:", out.size());
+                        for (size_t i = 0; i < out.size(); ++i)
+                            REPORT(" [%08x %.1f lm at (%.1f, %.1f, %.1f)]", out[i].id, out[i].lumens,
+                                   out[i].pos[0], out[i].pos[1], out[i].pos[2]);
+                        REPORT("\n");
+                        check(out.size() == 4, "four lights: two groups and two of 'each'");
+                        if (out.size() == 4) {
+                            check(std::fabs(out[0].lumens - 12.0f) < 0.01f,
+                                  "A: six particles at 2 lm each, under the ceiling");
+                            check(std::fabs(out[1].lumens - 30.0f) < 0.01f,
+                                  "B: eighteen would be 36, held at the row's lumens_max of 30");
+                            check(std::fabs(out[2].lumens - 4.0f) < 0.01f &&
+                                      std::fabs(out[3].lumens - 4.0f) < 0.01f,
+                                  "'each': one particle's lumens apiece");
+                            check(out[0].id != out[1].id && !out[0].shadow,
+                                  "stable ids, and unshadowed by default (decision 7)");
+                            check(out[0].flicker == 0.0f,
+                                  "NOT a flame: spark_frame throws sparks off every flicker it "
+                                  "finds, and a spark light calling itself one would feed itself");
+                        }
                     }
 
                     // The ring: emit far past the budget and the OLDEST
@@ -516,10 +680,13 @@ int run_particle_test(const char* path) {
     }
 
     REPORT("\nfailures: %d\n", failures);
-    REPORT("\nNot covered yet: nothing DRAWS a particle. The table, the pool,\n"
-           "the spawn and the integrate pass are here; the draw on the\n"
-           "scene's three targets, emit from C++ and Lua, and the spawn from\n"
-           "land_swing are the rest of phase 2.\n");
+    REPORT("\nNot covered here: anything DRAWN, and anything LIT. This mode\n"
+           "has no window and no world -- the pool, the table, the\n"
+           "simulation and the light groups' arithmetic are what it can\n"
+           "see. That the draw puts particles on the screen, and that a\n"
+           "group light reaches the ground under a shower, is\n"
+           "`--shot ... --particle-burst`; that the GAME's own emitters\n"
+           "still call emit is `--fell`.\n");
     if (f) std::fclose(f);
     return failures;
 }

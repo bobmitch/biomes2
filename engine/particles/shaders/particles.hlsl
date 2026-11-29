@@ -28,9 +28,9 @@ struct KindGpu {
     float4 size_life;   // size lo, size hi, life lo, life hi
     float4 emit;        // shape, half angle (radians), speed lo, speed hi
     float4 colour;      // linear rgb, unused
-    float4 slice;       // begin, ring (its budget), unused, unused
+    float4 slice;       // begin, ring (its budget), first light group, group count
     float4 hit;         // on_hit kind (-1 none), chance, count lo, count hi
-    float4 extra;       // flutter m/s^2, the kind's emitter radius, cut, unused
+    float4 extra;       // flutter m/s^2, the kind's emitter radius, cut, light mode
 };
 
 // A burst. The CPU has already rolled the count and reserved the slots, so
@@ -47,9 +47,11 @@ struct SpawnReq {
     // flame rather than from one point. It belongs to the emitter, not to
     // the kind -- the same spark row serves both -- so it rides on the
     // request; the row's own `emit.radius_m` is the default when a caller
-    // passes none. These three words were `begin`, `ring` and `base` and
-    // have been dead since the ring cursors moved to the GPU.
-    uint   kind;  float radius;  uint pad0;  uint pad1;
+    // passes none. Two of these three words were `begin`,
+    // `ring` and `base` and have been dead since the ring cursors moved to
+    // the GPU; `group` is the first of them to be wanted back, by the light
+    // groups of ADR-008 decision 7.
+    uint   kind;  float radius;  uint group;  uint pad1;
 };
 
 StructuredBuffer<KindGpu>    g_kinds : register(t0);
@@ -63,6 +65,9 @@ RWStructuredBuffer<Particle> u_pool   : register(u0);
 // is one owner and it is the GPU.
 RWStructuredBuffer<uint>     u_cursor : register(u1);
 RWStructuredBuffer<HitEvent> u_hits   : register(u2);
+// One entry per LIGHT GROUP over the whole table, written by cs_group_light
+// and read back by the CPU a frame later (decision 7).
+RWStructuredBuffer<GroupLight> u_groups : register(u3);
 
 static const uint kMaxHits = 256u;        // a frame's worth; the rest are lost
 static const uint kMaxHitSpawn = 8u;      // ...and this many from each
@@ -138,7 +143,7 @@ float3 cone_dir(float3 axis, float half_angle, uint s) {
 // the kind's own ring cursor, atomically, so the request pass and the
 // on_hit pass allocate the same way and neither has to know about the
 // other. A ring is oldest-eviction, which is decision 3's rule.
-void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius) {
+void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint group) {
     const KindGpu k = g_kinds[kind];
     const uint ring = max(uint(k.slice.y), 1u);
     uint slot;
@@ -169,8 +174,10 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius) {
     p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u));
     p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
     p.life0 = p.life;
-    // The cut travels with the particle, in the kind word's spare bits.
-    p.kind = kind | (uint(k.extra.z + 0.5f) << PT_CUT_SHIFT);
+    // The cut travels with the particle, in the kind word's spare bits,
+    // and so does the light group (particle_common.hlsli says why).
+    p.kind = kind | (uint(k.extra.z + 0.5f) << PT_CUT_SHIFT) |
+             ((group & PT_GROUP_MASK) << PT_GROUP_SHIFT);
     p.seed = seed;
     // The kind colour travels with the particle: the draw has no root
     // slot to look it up (particle_common.hlsli says why).
@@ -187,7 +194,7 @@ void cs_spawn(uint3 id : SV_DispatchThreadID) {
     const SpawnReq r = g_reqs[req];
     if (n >= uint(r.dir_count.w)) return;
     spawn_one(r.kind, r.pos_seed.xyz, r.dir_count.xyz,
-              asuint(r.pos_seed.w) + n * 2654435761u, r.radius);
+              asuint(r.pos_seed.w) + n * 2654435761u, r.radius, r.group);
 }
 
 // The hit counter, cleared before anything can add to it.
@@ -208,7 +215,11 @@ void cs_hit_spawn(uint3 id : SV_DispatchThreadID) {
     const uint want = uint(lerp(k.emit.z * 0.0f + k.hit.z, k.hit.w, rnd(e.seed + 5u)) + 0.5f);
     if (n >= min(max(want, 1u), kMaxHitSpawn)) return;
     // Off the surface it struck, so a puff does not start inside the rock.
-    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u, 0.0f);
+    // Group 0: an on_hit burst is spawned here, from a collision the CPU
+    // never saw, so it has no emitter group -- which is why the table
+    // REFUSES a lighting kind as an on_hit target rather than letting one
+    // light from a group it was never put in (particle_table.cpp).
+    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u, 0.0f, 0u);
 }
 
 // --- integrate --------------------------------------------------------------
@@ -324,4 +335,99 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
     }
     p.pos = want;
     u_pool[id.x] = p;
+}
+
+// --- the light groups (ADR-008 decision 7) ----------------------------------
+// One light per GROUP of live particles, at their centroid, with their
+// lumens summed -- the glow mushrooms' pattern, which is one light for nine
+// mushrooms dimming as they are picked. A spark shower is the same shape.
+//
+// THE REDUCTION IS HERE AND NOT ON THE CPU because the centroid and the
+// live count are facts about the simulation, and the simulation is on the
+// GPU. The alternative was for the CPU to model what its own bursts were
+// doing from the emit times and the kind's life range -- a second copy of
+// the simulation, free to drift from the first, which is this codebase's
+// recurring bug and the reason environment.h is shared at all. One frame of
+// latency on a light inside a shower that lives a second is nothing.
+//
+// One thread GROUP per group slot, each thread striding the kind's ring, so
+// a kind with six groups walks its ring six times: a few thousand loads for
+// the whole table, against keeping six lists the simulation would have to
+// maintain.
+groupshared float3 gs_sum[64];
+groupshared uint   gs_n[64];
+
+[numthreads(64, 1, 1)]
+void cs_group_light(uint3 gid : SV_GroupID, uint t : SV_GroupThreadID) {
+    const uint kind = gid.x;
+    const uint local = gid.y;
+    if (kind >= g_counts.w) return;
+    const KindGpu k = g_kinds[kind];
+    const uint groups = uint(k.slice.w);
+    if (local >= groups) return;             // this kind casts no light
+    const uint first = uint(k.slice.z);
+    const uint begin = uint(k.slice.x);
+    const uint ring = max(uint(k.slice.y), 1u);
+
+    // `each`: one light per PARTICLE, the newest few, which decision 7 caps
+    // at a handful. Found by walking back from the ring cursor on one
+    // thread -- the ring is in spawn order, so back from the cursor IS
+    // newest first -- and the table refuses an `each` kind a big budget so
+    // that walk stays short.
+    //
+    // NOTE the shape of this: the `each` branch returns under a condition
+    // every thread in the group agrees on (`mode`), and only THEN narrows
+    // to one thread. Returning on `t` first and reaching the barriers
+    // below on the other path is X4026 -- "thread sync operation must be
+    // in non-varying flow control" -- because the compiler cannot prove
+    // the threads that left were not going to sync.
+    if (uint(k.extra.w + 0.5f) == 2u) {
+        if (local == 0u && t == 0u) {
+            const uint cur = u_cursor[kind];
+            uint found = 0u;
+            for (uint i = 0u; i < ring && found < groups; ++i) {
+                if (i >= cur) break;         // the ring has not wrapped this far
+                const Particle p = u_pool[begin + ((cur - 1u - i) % ring)];
+                if (p.life <= 0.0f) continue;
+                GroupLight g;
+                g.centre = p.pos;
+                g.alive = 1.0f;
+                u_groups[first + found] = g;
+                ++found;
+            }
+            for (uint j = found; j < groups; ++j) {
+                GroupLight g;
+                g.centre = float3(0, 0, 0);
+                g.alive = 0.0f;
+                u_groups[first + j] = g;
+            }
+        }
+        return;
+    }
+
+    float3 sum = float3(0, 0, 0);
+    uint n = 0u;
+    for (uint i = t; i < ring; i += 64u) {
+        const Particle p = u_pool[begin + i];
+        if (p.life <= 0.0f) continue;
+        if (pt_group(p.kind) != local) continue;
+        sum += p.pos;
+        ++n;
+    }
+    gs_sum[t] = sum;
+    gs_n[t] = n;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (t < s) { gs_sum[t] += gs_sum[t + s]; gs_n[t] += gs_n[t + s]; }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (t != 0u) return;
+    const uint cnt = gs_n[0];
+    GroupLight g;
+    // A group with nothing live is written as nothing live, every frame:
+    // the CPU reads this buffer whole and a stale entry would be a light
+    // left burning where a shower went out.
+    g.centre = cnt > 0u ? gs_sum[0] / float(cnt) : float3(0, 0, 0);
+    g.alive = float(cnt);
+    u_groups[first + local] = g;
 }

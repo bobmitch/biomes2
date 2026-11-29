@@ -2230,6 +2230,10 @@ void Renderer::record_lights(const ViewConstants& view) {
         }
         stats_pending_[frame_] = false;
     }
+    // ...and so has the particle layer's light-group readback, for the same
+    // reason and on the same contract (ADR-008 decision 7). Read before the
+    // list below is built, since that is what it feeds.
+    if (particles_on_ && particles_.ready()) particles_.read_groups(UINT(frame_));
 
     // --- this frame's lights: the torch at the camera, then the placed ones
     struct Active { LocalLight l; float importance; };
@@ -2258,6 +2262,13 @@ void Renderer::record_lights(const ViewConstants& view) {
     // stable per cluster, so a cluster keeps its shadow slot).
     std::vector<LocalLight> emitters;
     if (mushrooms_on_) mushrooms_.lights(cam, emitters);
+    // Particle groups that are alight (ADR-008 decision 7): ordinary lights
+    // with no budget of their own, so a fire near the camera outranks a
+    // spark shower across the clearing by the sort below and by nothing
+    // else. They are a frame or two behind the simulation, which for a
+    // shower that lives a second is not visible.
+    if (particles_on_ && particle_lights_on_ && particles_.ready())
+        particles_.lights(emitters);
     for (size_t i = 0; i < lights_.size() + emitters.size(); ++i) {
         Active a;
         a.l = i < lights_.size() ? lights_[i] : emitters[i - lights_.size()];
@@ -3201,6 +3212,22 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             std::snprintf(line, sizeof line, "particles: %zu kinds, pool %u",
                           ptab.kinds.size(), particles_.pool_size());
             startup_log().push_back(std::make_pair(std::string(line), 0.0));
+        }
+        // Layer C, the ambient fields (ADR-008 phase 5). Nothing is stored
+        // and there is no pool: it only needs the table's ambient rows and
+        // the biomes' own `ambient` blocks, which it reads out of
+        // archetypes.json itself as FogMap reads `fog`.
+        if (particles_on_) {
+            std::string aerr;
+            if (!ambient_.init(device_.Get(), ptab, "worldgen/data/archetypes.json",
+                               mesh_root_.Get(), aerr)) {
+                startup_log().push_back(std::make_pair(std::string("ambient: ") + aerr, 0.0));
+                ambient_on_ = false;
+            } else if (ambient_.any()) {
+                char al[160];
+                std::snprintf(al, sizeof al, "ambient fields: %zu kinds", ambient_.states().size());
+                startup_log().push_back(std::make_pair(std::string(al), 0.0));
+            }
         }
     }
         // Layer 10's plants: their meshes, and one placement worker.
@@ -4268,6 +4295,39 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         ocean_t_ = view.time;
         ocean_.update(view.time, dt, weather_now_.sea_wind, weather_now_.wind_dir, sea_);
     }
+    // Layer C's density, evaluated AT THE CAMERA (ADR-008 decision 5).
+    // This is the whole of an ambient field's bookkeeping: how many motes
+    // of each kind there are here, now. No spawn decision is ever made and
+    // nothing is kept, so a field the camera has walked out of costs its
+    // row in a table and no instances at all.
+    if (ambient_on_ && ambient_.ready() && ambient_.any() && mode_ != Mode::Wireframe) {
+        AmbientField::Frame af;
+        af.index = UINT(frame_);
+        af.time = float(weather_t_);
+        for (int i = 0; i < 3; ++i) af.cam[i] = view.cam_pos[i];
+        // Radians a pixel: what the sub-pixel rule needs to know to stop a
+        // mote being drawn thinner than it can be seen.
+        af.pixel_angle = height_ > 0 ? 2.0f * view.tan_half_fov / float(height_) : 0.001f;
+        af.wind_dir[0] = weather_now_.wind_dir[0];
+        af.wind_dir[1] = weather_now_.wind_dir[1];
+        af.wind_speed = weather_now_.wind_speed;
+        af.gust = weather_now_.gust;
+        af.drift[0] = weather_now_.drift[0];
+        af.drift[1] = weather_now_.drift[1];
+        af.hour = time_hours_;
+        af.rain = rain_intensity();
+        // The blend at the camera's own column, the same weights layer 4
+        // mixes heights with -- so a field fades across a biome boundary
+        // exactly as the ground under it does.
+        ambient_weight_.assign(world_.table().size(), 0.0f);
+        int bi[4];
+        float bw[4];
+        const int n = worldgen::biome_mix(world_.world(), world_.params(),
+                                          view.cam_pos[0], view.cam_pos[2], bi, bw);
+        for (int i = 0; i < n; ++i)
+            if (bi[i] >= 0 && size_t(bi[i]) < ambient_weight_.size()) ambient_weight_[size_t(bi[i])] += bw[i];
+        ambient_.update(af, ambient_weight_);
+    }
     // The canopy map (ADR-004 L6): before anything lit reads it.
     canopy_built_ = false;
     if (canopy_.ready() && canopy_on_) {
@@ -4382,8 +4442,15 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             D3D12_GPU_DESCRIPTOR_HANDLE pw = srv_heap_->GetGPUDescriptorHandleForHeapStart();
             pw.ptr += UINT64(NearField::kSrvOcc) *
                       device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            pf.index = UINT(frame_);
             particles_.record(cmd_.Get(), pf, pw);
             if (particle_readback_) particles_.record_readback(cmd_.Get());
+            // The ballistic layer's OWN mark. A mark measures everything
+            // since the last one, so without this the particles' time was
+            // inside the near field's -- and a pass added after them with
+            // no mark in front of it measured both, which is how three A/B
+            // runs of a new layer came back identical to the millisecond.
+            prof_.mark(cmd_.Get(), "particles sim");
         }
         tr(shadow_map_.Get(), ps | nps, ps);
         tr(light_atlas_.Get(), ps | nps, ps);
@@ -4550,6 +4617,14 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             prof_.stat_begin(cmd_.Get(), "particles");
             particles_.record_draw(cmd_.Get());
             prof_.stat_end(cmd_.Get());
+        }
+        // Layer C, beside layer B and on the same root: alpha-tested and
+        // depth-writing, so it is just another opaque surface.
+        if (ambient_on_ && ambient_.ready() && !wire) {
+            prof_.stat_begin(cmd_.Get(), "ambient field");
+            ambient_.record_draw(cmd_.Get(), UINT(frame_));
+            prof_.stat_end(cmd_.Get());
+            prof_.mark(cmd_.Get(), "ambient field");
         }
         if (forage_on_ && forage_.ready() && !wire) forage_.record(cmd_.Get(), UINT(frame_));
         // The player's character, on the same root.

@@ -8,6 +8,8 @@
 
 namespace engine {
 
+const float Particles::kGroupMerge = 2.0f;
+
 namespace {
 
 // Must match KindGpu in particles.hlsl.
@@ -17,9 +19,9 @@ struct KindGpu {
     float size_life[4];  // size lo, hi, life lo, hi
     float emit[4];       // shape, half angle (rad), speed lo, hi
     float colour[4];
-    float slice[4];      // begin, ring (its budget), unused, unused
+    float slice[4];      // begin, ring, first light group, group count
     float hit[4];        // on_hit kind (-1 none), chance, count lo, hi
-    float extra[4];      // flutter m/s^2, the row's emitter radius, cut, unused
+    float extra[4];      // flutter m/s^2, the row's emitter radius, cut, light mode
 };
 static_assert(sizeof(KindGpu) == 128, "KindGpu must match the shader");
 
@@ -80,11 +82,24 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     // The pool is the sum of the kinds' budgets; the table's global cap is
     // the ceiling on that sum, which is what makes it mean anything.
     long long sum = 0;
+    first_group_.clear();
+    group_count_ = 0;
     for (const particles::ParticleKind& k : table_.kinds) {
         begin_.push_back(int(sum));
         cursor_.push_back(0u);
-        sum += k.budget;
+        sum += k.budget;   // an ambient row's is 0: it owns no pool
+        // Each lighting kind owns a contiguous run of group slots, as it
+        // owns a run of the pool: one light per group (decision 7).
+        first_group_.push_back(int(group_count_));
+        if (k.light.mode != particles::LightMode::None) group_count_ += UINT(k.light.max_lights);
     }
+    if (group_count_ > UINT(particles::kMaxGroupsTotal)) {
+        error = "particles: the kinds' light.max_lights sum to " + std::to_string(group_count_) +
+                ", over kMaxGroupsTotal";
+        return false;
+    }
+    group_cpu_.assign(size_t(group_count_), GroupCpu());
+    last_groups_.assign(size_t(group_count_), GroupLight());
     if (sum > table_.total_budget) {
         error = "particles: the per-kind budgets sum to " + std::to_string(sum) +
                 ", over the global budget.total of " + std::to_string(table_.total_budget);
@@ -117,7 +132,8 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.colour[0] = k.colour[0]; g.colour[1] = k.colour[1];
         g.colour[2] = k.colour[2]; g.colour[3] = 0.0f;
         g.slice[0] = float(begin_[i]); g.slice[1] = float(k.budget);
-        g.slice[2] = g.slice[3] = 0.0f;
+        g.slice[2] = float(first_group_[i]);
+        g.slice[3] = float(k.light.mode == particles::LightMode::None ? 0 : k.light.max_lights);
         // The on_hit target's own emit.count decides how many a hit throws,
         // because that is the spawning kind's business, not the striker's.
         g.hit[0] = float(k.on_hit.kind);
@@ -132,11 +148,15 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.extra[0] = k.flutter_on ? k.flutter : 0.0f;
         g.extra[1] = k.emit_radius_m;
         g.extra[2] = k.cut == particles::Cut::Triangle ? 1.0f : 0.0f;
-        g.extra[3] = 0.0f;
+        g.extra[3] = k.light.mode == particles::LightMode::None
+                         ? 0.0f
+                         : (k.light.mode == particles::LightMode::Group ? 1.0f : 2.0f);
     }
 
-    ComPtr<ID3DBlob> cs_spawn, cs_int, cs_reset, cs_hit;
-    if (!compile_shader("engine/particles/shaders/particles.hlsl", "cs_spawn",
+    ComPtr<ID3DBlob> cs_spawn, cs_int, cs_reset, cs_hit, cs_group;
+    if (!compile_shader("engine/particles/shaders/particles.hlsl", "cs_group_light",
+                        "cs_5_1", cs_group, error) ||
+        !compile_shader("engine/particles/shaders/particles.hlsl", "cs_spawn",
                         "cs_5_1", cs_spawn, error) ||
         !compile_shader("engine/particles/shaders/particles.hlsl", "cs_integrate",
                         "cs_5_1", cs_int, error) ||
@@ -153,7 +173,7 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     world_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     world_range.NumDescriptors = 2;
     world_range.BaseShaderRegister = 2;
-    D3D12_ROOT_PARAMETER rp[7] = {};
+    D3D12_ROOT_PARAMETER rp[8] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[0].Constants.Num32BitValues = 24;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -167,8 +187,10 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     rp[5].Descriptor.ShaderRegister = 1;
     rp[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;   // the hit events
     rp[6].Descriptor.ShaderRegister = 2;
+    rp[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;   // the light groups
+    rp[7].Descriptor.ShaderRegister = 3;
     D3D12_ROOT_SIGNATURE_DESC rsd = {};
-    rsd.NumParameters = 7;
+    rsd.NumParameters = 8;
     rsd.pParameters = rp;
     ComPtr<ID3DBlob> rsb, rse;
     if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsb, &rse))) {
@@ -188,7 +210,8 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         return SUCCEEDED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(&p)));
     };
     if (!pso(cs_spawn.Get(), spawn_pso_) || !pso(cs_int.Get(), integrate_pso_) ||
-        !pso(cs_reset.Get(), hit_reset_pso_) || !pso(cs_hit.Get(), hit_spawn_pso_)) {
+        !pso(cs_reset.Get(), hit_reset_pso_) || !pso(cs_hit.Get(), hit_spawn_pso_) ||
+        !pso(cs_group.Get(), group_pso_)) {
         error = "particles: CreateComputePipelineState failed";
         return false;
     }
@@ -205,10 +228,23 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         !make_buffer(device_.Get(), cursor_buf_, (table_.kinds.size() + 1) * sizeof(unsigned),
                      D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
         !make_buffer(device_.Get(), hits_, size_t(kMaxHits) * sizeof(HitEventGpu),
+                     D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
+        // One entry per light group, and a readback a frame in flight. A
+        // table with no lighting kind still gets the minimum 256 bytes,
+        // which is simpler than a null everywhere it is bound.
+        !make_buffer(device_.Get(), groups_,
+                     size_t((std::max)(group_count_, 1u)) * sizeof(GroupLight),
                      D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
         error = "particles: buffer creation failed";
         return false;
     }
+    for (UINT i = 0; i < kFrames; ++i)
+        if (!make_buffer(device_.Get(), groups_rb_[i],
+                         size_t((std::max)(group_count_, 1u)) * sizeof(GroupLight),
+                         D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST)) {
+            error = "particles: group readback creation failed";
+            return false;
+        }
     void* p = nullptr;
     D3D12_RANGE none = {0, 0};
     if (FAILED(kinds_->Map(0, &none, &p))) { error = "particles: kind upload Map failed"; return false; }
@@ -318,6 +354,11 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
 
 int Particles::emit(int kind, const float pos[3], const float dir[3], float radius) {
     if (!ready_ || kind < 0 || size_t(kind) >= table_.kinds.size()) return 0;
+    // An AMBIENT kind owns no pool slots and has no spawn moment at all
+    // (ADR-008 decision 5): it is a field, not an event, and AmbientField
+    // draws it. Emitting one is a caller's mistake, not a quiet no-op, but
+    // it is a cheap one to absorb.
+    if (table_.kinds[size_t(kind)].layer != particles::Layer::Ballistic) return 0;
     // The queue's own cap, the trample map's rule: `add` stops when full,
     // so whoever emitted first this frame wins rather than the last.
     if (reqs_.size() >= kMaxRequests) return 0;
@@ -347,7 +388,15 @@ int Particles::emit(int kind, const float pos[3], const float dir[3], float radi
     // its own size, but a caller that does not should not have to invent
     // one (particles.hlsl says why it is the emitter's and not the kind's).
     r.radius = radius < 0.0f ? k.emit_radius_m : radius;
-    r.pad0 = r.pad1 = 0u;
+    // WHICH LIGHT GROUP, if this kind lights at all (decision 7). The CPU
+    // decides it here because here is where the EMITTER is known, and an
+    // emitter is the thing being grouped: two campfires throwing the same
+    // spark row want a light each, where one centroid over the kind would
+    // hang in the air between them.
+    r.group = k.light.mode == particles::LightMode::None
+                  ? 0u
+                  : unsigned(pick_group(kind, pos));
+    r.pad1 = 0u;
     reqs_.push_back(r);
     return count;
 }
@@ -395,6 +444,7 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     if (world.ptr) cmd->SetComputeRootDescriptorTable(4, world);
     cmd->SetComputeRootUnorderedAccessView(5, cursor_buf_->GetGPUVirtualAddress());
     cmd->SetComputeRootUnorderedAccessView(6, hits_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(7, groups_->GetGPUVirtualAddress());
 
     D3D12_RESOURCE_BARRIER uav = {};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -425,6 +475,29 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     cmd->SetPipelineState(hit_spawn_pso_.Get());
     cmd->Dispatch((kMaxHits * kMaxHitSpawn + 63) / 64, 1, 1);
     cmd->ResourceBarrier(1, &uav);
+
+    // The light groups, LAST, so they describe the pool as this frame
+    // leaves it, and copied out for the CPU to read when this frame index
+    // comes round again. One thread group per slot; kinds that cast no
+    // light return on their first instruction.
+    if (group_count_) {
+        cmd->SetPipelineState(group_pso_.Get());
+        cmd->Dispatch(UINT(table_.kinds.size()), UINT(particles::kMaxLightGroups), 1);
+        D3D12_RESOURCE_BARRIER gb = {};
+        gb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        gb.Transition.pResource = groups_.Get();
+        gb.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        gb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        gb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmd->ResourceBarrier(1, &gb);
+        const UINT slot = f.index % kFrames;
+        cmd->CopyBufferRegion(groups_rb_[slot].Get(), 0, groups_.Get(), 0,
+                              UINT64(group_count_) * sizeof(GroupLight));
+        std::swap(gb.Transition.StateBefore, gb.Transition.StateAfter);
+        cmd->ResourceBarrier(1, &gb);
+        groups_pending_[slot] = true;
+    }
+    ++frames_;
     reqs_.clear();
 }
 
@@ -504,6 +577,99 @@ void Particles::record_readback(ID3D12GraphicsCommandList* cmd) {
     cmd->CopyResource(readback_.Get(), pool_.Get());
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     cmd->ResourceBarrier(1, &b);
+}
+
+// A group is ONE EMITTER. The alternative -- one light per kind -- is
+// wrong the moment two fires throw the same row: the centroid of all the
+// sparks in the world hangs in the air between them, lighting neither.
+//
+// Matching is by where the burst CAME FROM, not by where its particles
+// have got to, because the emitter is the thing that persists: a shower
+// drifts downwind and the next burst still belongs to the fire.
+int Particles::pick_group(int kind, const float pos[3]) {
+    const particles::ParticleKind& k = table_.kinds[size_t(kind)];
+    const int first = first_group_[size_t(kind)];
+    const int n = k.light.max_lights;
+    int best = -1, freed = -1, dimmest = 0;
+    float best_d2 = kGroupMerge * kGroupMerge, dim = 1e30f;
+    for (int g = 0; g < n; ++g) {
+        const GroupCpu& c = group_cpu_[size_t(first + g)];
+        const float alive = last_groups_[size_t(first + g)].alive;
+        // Free: nothing alight AND nothing emitted into it lately. The
+        // live count is a frame or two old, so a group that has just taken
+        // its first burst still reads empty and must not be handed away.
+        if (!c.active || (alive <= 0.0f && frames_ - c.last > kGroupStale)) {
+            if (freed < 0) freed = g;
+            continue;
+        }
+        const float dx = c.origin[0] - pos[0], dy = c.origin[1] - pos[1],
+                    dz = c.origin[2] - pos[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best_d2) { best_d2 = d2; best = g; }
+        if (alive < dim) { dim = alive; dimmest = g; }
+    }
+    // Near one, else a free one, else the DIMMEST -- the trample map's
+    // rule in another coat: the budget is the order, and the group with
+    // least alight is the one whose light will be missed least.
+    const int g = best >= 0 ? best : (freed >= 0 ? freed : dimmest);
+    GroupCpu& c = group_cpu_[size_t(first + g)];
+    for (int i = 0; i < 3; ++i) c.origin[i] = pos[i];
+    c.last = frames_;
+    c.active = true;
+    return g;
+}
+
+void Particles::read_groups(UINT frame) {
+    if (!ready_ || !group_count_) return;
+    const UINT slot = frame % kFrames;
+    if (!groups_pending_[slot]) return;
+    void* p = nullptr;
+    const D3D12_RANGE whole = {0, size_t(group_count_) * sizeof(GroupLight)};
+    if (FAILED(groups_rb_[slot]->Map(0, &whole, &p))) return;
+    std::memcpy(last_groups_.data(), p, size_t(group_count_) * sizeof(GroupLight));
+    const D3D12_RANGE none = {0, 0};
+    groups_rb_[slot]->Unmap(0, &none);
+}
+
+void Particles::lights(std::vector<LocalLight>& out) const {
+    if (!ready_ || !group_count_) return;
+    for (size_t i = 0; i < table_.kinds.size(); ++i) {
+        const particles::ParticleKind& k = table_.kinds[i];
+        if (k.light.mode == particles::LightMode::None) continue;
+        const int first = first_group_[i];
+        for (int g = 0; g < k.light.max_lights; ++g) {
+            const GroupLight& gl = last_groups_[size_t(first + g)];
+            if (gl.alive < 1.0f) continue;
+            float lm = k.light.lumens * gl.alive;
+            if (lm > k.light.lumens_max) lm = k.light.lumens_max;
+            // Under a lumen is not a light, it is arithmetic: a slot of
+            // the 256 for something nobody can see is the one cost
+            // decision 7 asks this layer not to impose.
+            if (lm < 1.0f) continue;
+            LocalLight l;
+            for (int c = 0; c < 3; ++c) l.pos[c] = gl.centre[c];
+            l.lumens = lm;
+            l.range = k.light.range_m;
+            l.shadow = k.light.shadow;
+            // NOT a flame. `flicker` is the engine's own word for one, and
+            // main.cpp's spark_frame throws sparks off every light that
+            // claims to be a flame -- so a spark group calling itself one
+            // would throw sparks off itself, for ever.
+            l.flicker = 0.0f;
+            // The light's COLOUR, not its power: the kind's own colour at
+            // a luminance of 1, which is what LocalLight::color means.
+            const float lum = 0.2126f * k.colour[0] + 0.7152f * k.colour[1] +
+                              0.0722f * k.colour[2];
+            if (lum > 1e-4f)
+                for (int c = 0; c < 3; ++c) l.color[c] = k.colour[c] / lum;
+            // Stable per (kind, group), so a group keeps whatever the
+            // renderer gives a light that stays: a shadow slot, its cached
+            // faces, the near field's fast-light memory. The high bit
+            // marks the mushrooms' ids; this one marks these.
+            l.id = 0x40000000u | (unsigned(i) << 8) | unsigned(g);
+            out.push_back(l);
+        }
+    }
 }
 
 const Particles::Readback* Particles::map_readback() {
