@@ -4445,6 +4445,12 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             pf.index = UINT(frame_);
             particles_.record(cmd_.Get(), pf, pw);
             if (particle_readback_) particles_.record_readback(cmd_.Get());
+            // The ballistic layer's OWN mark. A mark measures everything
+            // since the last one, so without this the particles' time was
+            // inside the near field's -- and a pass added after them with
+            // no mark in front of it measured both, which is how three A/B
+            // runs of a new layer came back identical to the millisecond.
+            prof_.mark(cmd_.Get(), "particles sim");
         }
         tr(shadow_map_.Get(), ps | nps, ps);
         tr(light_atlas_.Get(), ps | nps, ps);

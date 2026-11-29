@@ -629,7 +629,7 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Particles and smoke (ADR-008; phases 1, 2, most of 3, 4 and 5 built)
+## Particles and smoke (ADR-008; phases 1-5 built, layer D removed)
 
 `docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
 substrate, the table, the ballistic layer, the lights a kind can cast and
@@ -647,6 +647,19 @@ sky-access flood's distance-to-sky, already built, already threaded,
 already edit-aware. **A kind is a row in `game/data/particles.json`, not
 a C++ type**, emitted from C++ or Lua, with `on_hit` naming another kind
 so particles compose -- that decision is what the design turns on.
+
+**Layer D, the medium, was built and REMOVED** (git tag `smoke-last`,
+docs/adr-008 "Layer D: built and removed"): both phases worked and the
+picture did not earn the machinery -- a campfire's plume read as a soft
+grey drift, under a 4 MB toroidal grid, five compute passes, a block list
+with an indirect dispatch, a probe with its own readback and a fourth root
+parameter on the mist. It can come back when there is a reason to want
+smoke badly enough to tune it; the ADR lists what it taught, and the two
+things worth repeating here are that a cell under a ceiling could never be
+filled in a BACKWARD advection (it pulls, so a purely horizontal velocity
+pulls only from empty neighbours), and that "it dilutes before it reaches
+the roof" was an INFERENCE from probes with a two-metre gap in them that
+reached three documents before anyone probed the gap.
 
 What is recorded here because it constrains OTHER work:
 

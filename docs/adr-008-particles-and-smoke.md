@@ -1,7 +1,9 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
 Status: **accepted**, 2026-11-28. Phases 1, 2, most of 3, 4 and 5 are
-built (`engine/particles/`); layer D, decals and the medium are not.
+built (`engine/particles/`). **Layer D, the medium, was built and REMOVED**
+the same day: see "Layer D: built and removed" below, and the git tag
+`smoke-last`. Decals are not built.
 Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
@@ -672,11 +674,75 @@ the test that the split in decision 1 was drawn in the right place.
    against 0.070 and the check goes red.
 6. **Media in the open**: the grid, buoyancy, wind, injection into the
    froxels. A campfire plume. `--smoke-test` with a still and a cost.
+   **Built, and removed with phase 7 -- see below.**
 7. **Media under cover**: the ceiling rule and the sky-access gradient.
    The test is the shipping world's forest cave and a dug tunnel -- a fire
    in the chamber fills it and the smoke leaves by the mouth, and a fire in
    a sealed chamber fills it and stays. Both are already-reachable places
-   with `--cave-walk` and `--dig-tunnel`.
+   with `--cave-walk` and `--dig-tunnel`. **Built, and removed -- below.**
+
+## Layer D: built and removed (git tag `smoke-last`)
+
+Both phases were built and taken out again the same day. Everything is in
+the tag: `git show smoke-last:engine/particles/medium.cpp`,
+`git checkout smoke-last -- <path>` for a file,
+`git log smoke-last` for its history -- `medium.{h,cpp}`,
+`shaders/medium.hlsl`, the medium row in `particle_table`, the injection
+in `fog.hlsl` and `renderer.cpp`, and `--smoke-test` with the room it digs
+itself.
+
+**Why it went: it was not worth looking at.** A campfire's plume read as a
+soft grey drift rather than as smoke, and the machinery under it is a lot
+of surface for that -- a 4 MB toroidal grid in the near field's window,
+five compute passes, a block list with an indirect dispatch, a probe with
+its own readback, and a fourth root parameter on the mist. The mechanics
+worked and are measured below; the picture did not earn them. It can come
+back when there is a reason to want smoke badly enough to tune it.
+
+What it taught, which applies to anything built on the same substrate:
+
+- **A cell under a ceiling could never be filled**, and that is the trap
+  for anything written against a BACKWARD advection. A cell does not push
+  its medium on, it PULLS from wherever its own velocity came from, so
+  decision 8's "blocked above, so it spreads sideways INSTEAD" gives that
+  cell a purely horizontal velocity and it can only ever pull from its
+  empty neighbours. The plume read 2.58, 1.55, 0.75 up the column and then
+  exactly 0.000, every tick, for ever. The rise has to stand; a roof stops
+  a medium by being rock.
+- **"It dilutes before it reaches the roof" was an INFERENCE**, from probes
+  at 1.0 m, 2.5 m and 4.5 m with a two-metre gap in them, and it was
+  wrong -- and it had been written into three documents before anyone
+  probed the gap. A cliff and a tail look the same through widely spaced
+  samples.
+- **Under a roof is a BAND, not a cell**: a round tunnel's topmost air cell
+  is a ridge one cell wide with rock either side, so a spill that only
+  runs where the cell directly above is solid has nowhere to go.
+- **A source is a COLUMN, not a ball**, and a source smaller than a cell
+  evaporates: the trilinear fetch splits it over eight neighbours and each
+  falls under the empty-cell epsilon. What lifts a real plume is
+  entrainment, which a derived-velocity layer does not model, so the
+  column has to be injected -- the same move phase 3 made when a spark
+  burst gained an emitter radius.
+- **A ping-pong keyed on the renderer's frame index never swaps** under
+  `step_offscreen`, which every "run the world forward" mode uses. The
+  simulation advected an empty buffer every frame and nothing accumulated,
+  which is indistinguishable from the volume never reaching the shader.
+- **A GPU mark with no mark in front of it measures two passes.** Three
+  A/B runs came back identical to the millisecond before anyone noticed
+  they were all measuring the particle simulation. The `particles sim`
+  mark is kept.
+- **A count of changed pixels could not see it at all**: two captures of a
+  ground-level wood differ on 14,755 pixels by over 32 levels with the
+  layer DEAD, against 16,196 with a plume in frame, and freezing the clock
+  does not touch it. A MEAN over a box where the effect is, against the
+  same mean where it is not, separates cleanly and takes out the exposure
+  shift as well -- and it has to be ABSOLUTE, because a plume lightens a
+  shaded wood and darkens a tunnel.
+- **A layer drawn by the mist has no draw call to delete**, so a probe --
+  the CPU asking the volume about a few world points -- is not a luxury,
+  it is the only way to ask it anything.
+- `out` is a keyword in HLSL, and naming a local that is a syntax error
+  reported as a complaint about `any`.
 
 ## Alternatives considered
 
