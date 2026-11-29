@@ -3144,6 +3144,39 @@ int run_mimic_test() {
         const float eye[3] = {m[0], m[1] + 1.6f, m[2]}, chest[3] = {p[0], p[1] + 1.2f, p[2]};
         return minds_clear(eye, chest);
     };
+    // ... AND THE SAME RAY WITH THE WORLD LOADED AS THE TEST WILL HAVE IT.
+    // A ray is only as honest as the colliders it passes through, and
+    // nothing in this engine is a collider until something is NEAR it:
+    // trunks, stumps and resting logs are streamed within 40 m of one
+    // point (TreeFelling::update) and terrain mesh shapes round the
+    // PLAYER. The search below ran with the player still at the spawn and
+    // the trunks loaded round the MIMIC, so the far half of every 48 m
+    // sight line it checked ran through an empty world and came back
+    // clear. It picked a site with a trunk two metres from the far end,
+    // and section 3 was red for it from the day v18 moved the world --
+    // the mimic was right not to see them, and the check was wrong to
+    // promise it could. This stands the player where the test will stand
+    // them, lets the world arrive, and asks again.
+    int confirmed = 0;
+    auto sight_confirm = [&](const float m[3], const float p[3]) {
+        g_physics.place_character(p[0], p[1] + 0.05f, p[2]);
+        for (int i = 0; i < 40; ++i) {
+            MSG mm = {};
+            while (PeekMessageA(&mm, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&mm); DispatchMessageA(&mm); }
+            g_physics.place_character(p[0], p[1] + 0.05f, p[2]);
+            step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+            g_physics.character_position(g_feet);
+            tsim += 1.0f / 60.0f;
+            g_felling.update(g_feet[0], g_feet[2], 1.0f / 60.0f);
+            g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
+            engine::ViewConstants cv = {};
+            fill_view(g_camera, g_res_w, g_res_h, tsim, cv);
+            g_renderer.render(cv);
+            g_nav.update(g_feet[0], g_feet[2], kNavRadius);
+        }
+        ++confirmed;
+        return sight_clear(m, p);
+    };
     // A mimic's place and a line both ways of clear sight over the mesh, out
     // to 48 m ahead and 16 m behind, with points 30 m out 15 and 30 degrees
     // off the line.
@@ -3169,11 +3202,24 @@ int run_mimic_test() {
                     if (ok && (!on_mesh(m0[0] + std::sin(b) * 30.0f, m0[2] + std::cos(b) * 30.0f, q) || !sight_clear(m0, q)))
                         ok = false;
                 }
+                // The two lines the test asserts are SEEN along, re-cast
+                // with the player standing at the far end of each. The
+                // cheap pass above stays as the pre-filter -- it is free
+                // and it does reject the hopeless sites near the mimic.
+                const float conf[2][2] = {{45.0f, 0.0f}, {30.0f, 0.2617994f}};
+                for (int c = 0; c < 2 && ok; ++c) {
+                    float q[3];
+                    const float b = a + conf[c][1];
+                    if (!on_mesh(m0[0] + std::sin(b) * conf[c][0], m0[2] + std::cos(b) * conf[c][0], q) ||
+                        !sight_confirm(m0, q))
+                        ok = false;
+                }
                 if (ok) { std::memcpy(M, m0, sizeof M); dir[0] = dx; dir[1] = dz; found = true; }
             }
         }
-    std::snprintf(buf, sizeof buf, "a place for the mimic with clear sight 48 m ahead and 16 behind: (%.1f, %.1f, %.1f) facing (%.2f, %.2f)",
-                  M[0], M[1], M[2], dir[0], dir[1]);
+    std::snprintf(buf, sizeof buf, "a place for the mimic with clear sight 48 m ahead and 16 behind: "
+                  "(%.1f, %.1f, %.1f) facing (%.2f, %.2f), %d line(s) confirmed with the player standing "
+                  "at the far end", M[0], M[1], M[2], dir[0], dir[1], confirmed);
     check(found, buf);
     if (!found) { std::fclose(f); return fails; }
     const float face_yaw = std::atan2(dir[0], dir[1]);
@@ -3315,6 +3361,63 @@ int run_mimic_test() {
         run(3.0f, &s0, nullptr);
         check(!has(s0, APPROACH) && !has(s0, CHASE), "standing still at 45 m by day: " + trace(s0));
         act.speed = 8.0f;
+        // WHY IT DOES OR DOES NOT SEE, at the moment the sprint starts:
+        // range, the angle off its facing, both rays, and the two terms
+        // the range is multiplied by. Section 4 has printed this for its
+        // own case since it was written; section 3 went red and had
+        // nothing to read.
+        {
+            const Mob* w = C.find_live(mid);
+            const float eye[3] = {w->pos[0], w->pos[1] + 1.6f, w->pos[2]};
+            const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
+            const float head2[3] = {g_feet[0], g_feet[1] + 1.7f, g_feet[2]};
+            float ang = std::atan2(chest[0] - eye[0], chest[2] - eye[2]) - w->yaw;
+            ang -= 6.2831853f * std::floor((ang + 3.14159265f) / 6.2831853f);
+            const float dx2 = chest[0] - eye[0], dz2 = chest[2] - eye[2], dy2 = chest[1] - eye[1];
+            const float flat = std::sqrt(dx2 * dx2 + dz2 * dz2);
+            g_stealth.update(1.0f / 60.0f, [&] {
+                engine::player::StealthInput si;
+                si.body = true; si.grounded = true; si.speed = 8.0f;
+                si.crouching = false; si.lux = act.lux;
+                return si;
+            }());
+            std::fprintf(f, "      %.1f m flat (%.1f m rise), %.1f deg off its facing, ray to chest %d "
+                            "to head %d, visibility %.2f, lux %.0f, range %.0f m\n",
+                         flat, dy2, ang * 57.29578f, int(minds_clear(eye, chest)),
+                         int(minds_clear(eye, head2)), g_stealth.visibility(), g_stealth.lux(),
+                         g_creature_table.kinds[size_t(mimic)].view_range_m * g_stealth.visibility());
+            // WHAT blocks it: the GENERATED ground along the line, against
+            // the ray's own height, so a rise is told from a trunk, a rock
+            // or a chunk with no collider.
+            {
+                float worst = -1e9f, at_m = 0.0f;
+                for (float t2 = 1.0f; t2 < flat; t2 += 1.0f) {
+                    const float u = t2 / flat;
+                    const float gx = eye[0] + (chest[0] - eye[0]) * u;
+                    const float gz = eye[2] + (chest[2] - eye[2]) * u;
+                    const float ry = eye[1] + (chest[1] - eye[1]) * u;
+                    const float gh = wg.height(gx, gz);
+                    if (gh - ry > worst) { worst = gh - ry; at_m = t2; }
+                }
+                float hit_t = -1.0f;
+                {
+                    const float dd[3] = {chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]};
+                    const float l2 = std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
+                    const float u2[3] = {dd[0] / l2, dd[1] / l2, dd[2] / l2};
+                    int prop = 0;
+                    hit_t = g_physics.probe_ray(eye, u2, l2 - 0.3f, prop);
+                    if (hit_t < 0.0f)
+                        std::fprintf(f, "      the ray is clear; the GENERATED ground comes within "
+                                        "%.2f m of the line at %.0f m along\n", -worst, at_m);
+                    else
+                        std::fprintf(f, "      the ray is STOPPED at %.1f m by a %s; the GENERATED "
+                                        "ground rises to %+.2f m above the line at %.0f m along, so "
+                                        "a %s is what blocks it\n",
+                                     hit_t, prop ? "prop" : "terrain mesh", worst, at_m,
+                                     worst > 0.0f ? "rise" : "trunk, rock or log");
+                }
+            }
+        }
         Seen s;
         int gait_approach = -1, gait_chase = -1;
         float chase_dist = -1.0f;

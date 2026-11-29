@@ -286,13 +286,14 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   vertical, which is what a wall, a floor, a post and a beam want; a roof
   cannot be pitched or rolled, and a piece cannot be laid on its side.
   [Building]
-- **`--mimic-test` section 3 has been red since before this work.** A
-  sprinting player 45 m ahead in clear daylight is not seen: the mimic
-  stays IDLE for the whole 40 s where it should walk, then run from
-  39 m. Identical numbers at `be4eedd`, `36376f7` and today, so it is
-  not the build layer; the likely suspect is the v18 world move putting
-  a rise between the test's two fixed points, but nobody has looked.
-  Every other creature check passes. [Creatures]
+- **A creature's sight is blocked only by trunks within 40 m of the
+  PLAYER.** Trunk, stump and log colliders are streamed round the player
+  (`TreeFelling::update`), so the far half of a 45 m sight line runs
+  through a wood that has no colliders in it at all and a creature sees
+  through it. The terrain does block at any range (mesh shapes stream
+  further), and a creature only matters when it is near, so this has
+  never been seen in play -- but it is why a creature at the edge of its
+  own view range sees better than it should. [Creatures]
 - **The ghost is one blended layer and does not sort against itself.**
   Front faces only, which is exact for a convex piece and is all there
   is today; a future L-shape or arch would show its far side through

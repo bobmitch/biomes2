@@ -2630,6 +2630,24 @@ behaviour scripts): every phase of the ADR.**
   `land_swing` at the impact -- and three swings of the axe kill it; a
   wounded one comes back wounded through a save.
   `build/combat_hit.bmp` is the pair, from off the player's shoulder.
+- **A RAY IS ONLY AS HONEST AS THE COLLIDERS IT PASSES, and nothing in
+  this engine is a collider until something is NEAR it.** Trunks, stumps
+  and resting logs are streamed within 40 m of one point
+  (`TreeFelling::update`) and terrain mesh shapes round the PLAYER, so a
+  sight line cast from a creature's end while the player is somewhere
+  else runs through an empty world and comes back CLEAR. `--mimic-test`
+  searches for a site with 48 m of clear sight and was checking its
+  candidates exactly that way: it chose one with a trunk two metres from
+  the far end, and section 3 -- a sprinting player unseen at 45 m -- was
+  red from the day v18 moved the world. The mimic was right not to see
+  them; the check was wrong to promise it could. The cheap pass is kept
+  as a pre-filter and the two lines the test asserts are SEEN along are
+  now re-cast with the player STANDING at the far end and the world let
+  in (`sight_confirm`; the report says how many were confirmed). Section
+  3 also prints why it does or does not see -- range, the angle off its
+  facing, both rays, visibility, lux -- and, when a ray is stopped,
+  whether the GENERATED ground reaches the line, which is what told a
+  trunk from a rise in one reading.
 - `--mimic-test` (`build/mimic_test.txt`): a player whose speed, crouch and
   light the test sets, at places along a line of clear sight: a jog 15 m
   behind (ALERT 0.7 s, standing, CHASE at 1.2 s as it turns and sees); a
