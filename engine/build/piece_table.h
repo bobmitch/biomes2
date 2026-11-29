@@ -17,6 +17,14 @@
 // `station` block, which is what lets a workbench be an ordinary piece that
 // happens to permit building round it.
 //
+// EVERY KIND READS ITS NUMBERS THE SAME WAY: w across, h up, thickness
+// deep, except a floor and a roof, whose h is DEPTH because they lie
+// down. A post and a beam used to be the exception -- a post was square
+// from `thickness` and ignored its `w`, a beam was `thickness` tall and
+// ignored its `h` -- so two of the three numbers in those rows were a
+// lie. A POST STANDS (h up) AND A BEAM LIES (w along), and that, with
+// their sockets, is the whole difference between them.
+//
 // The 1 m pieces are called PANELS and the 2 m ones WALLS. That is `name`
 // and `category` and nothing in the engine depends on it: they are used for
 // different work (one is trim and detail, the other is a room), and a
@@ -42,15 +50,15 @@ enum class PieceKind { Wall, Floor, Roof45, Post, Beam };
 // walls 4 and 5 climbed a metre and flipped 180 degrees. The kind is what
 // says a seam is a seam and a floor is something you stand on.
 enum class SnapKind : unsigned char {
-    Side,    // a vertical seam: a wall's left and right
-    Foot,    // the underside of something that stands up
+    Side,    // a vertical seam: a wall's left and right, a post's shaft
+    Foot,    // the underside of something that stands up, or of a beam
     Head,    // the top of something that stands up
     Rim,     // the horizontal edge of something that lies flat
     Deck,    // the upper face of something flat: where a wall or post stands
     Slope,   // a roof's own side seam
     Eave,    // a roof's low edge
     Ridge,   // a roof's high edge
-    End,     // a post's or a beam's end
+    End,     // a BEAM's end, which faces along the beam
 };
 
 // Symmetric, and deliberately short. Everything not listed does not join,

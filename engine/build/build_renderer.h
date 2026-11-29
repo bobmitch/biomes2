@@ -37,7 +37,12 @@ namespace build {
 
 struct BuildGpu {
     float pos[3];
-    float pad0;
+    // WHICH GRAIN: the piece's own kind, so the pixel shader can lay
+    // clapboard on a wall's outside, studs on its inside and planks down
+    // a floor's own x. It was padding; a float of padding beside a float3
+    // is exactly the room a one-value lookup needs, and the shader gets
+    // nothing but this struct.
+    float look;
     float rot[4];      // quaternion
     // `tint` is the colour of a PIECE and the half-extents of a MARKER.
     // There is nowhere else to put a scale -- this struct is the whole of

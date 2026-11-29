@@ -10285,7 +10285,191 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
-        // --- 11. stills ----------------------------------------------------------
+        // --- 11. a half-size piece lands on a QUADRANT, never astride ----------
+        // The second thing a player found: a 1 m panel on a 2 m wall had
+        // THREE slots -- flush, centred, flush -- and the middle one
+        // straddles both halves of the wall, lines up with nothing, and
+        // is the easiest of the three to point at. The lattice runs from
+        // flush at the low end in whole modules of the GHOST now, so a
+        // half-size piece has exactly the two slots that tile.
+        std::fprintf(f, "\n11. a 1 m piece on a 2 m one: the slots it has\n");
+        {
+            const int t_panel = g_pieces.find("wood_panel_1x1");
+            const int t_fl1 = g_pieces.find("wood_floor_1x1");
+            // (target id, piece in hand, the socket's tangent in the
+            // target's model frame, how far the sweep runs along it)
+            struct Case { const char* what; int target; int hand; float dir[3]; float at[3]; };
+            const engine::build::PieceDef& w2 = g_pieces[t_wall];
+            const engine::build::PieceDef& f2 = g_pieces[t_floor];
+            const float bx = site[0] + 6.0f, bz = site[2] + 7.0f;
+            const float by = wg.height(bx, bz);
+            const float wpos[3] = {bx, by, bz};
+            const float fpos2[3] = {bx + 5.0f, wg.height(bx + 5.0f, bz), bz};
+            const float ident[4] = {0, 0, 0, 1};
+            const uint32_t wid = g_structures.place(t_wall, wpos, ident, g_surv.game_seconds());
+            const uint32_t f2id = g_structures.place(t_floor, fpos2, ident, g_surv.game_seconds());
+            check(wid != 0 && f2id != 0, "a 2x2 wall and a 2x2 floor to halve");
+            const Case cases[2] = {
+                // A panel along the 2 m wall's TOP edge: its foot on the
+                // wall's head, sliding across the wall's own width.
+                {"a 1x1 panel along a 2x2 wall's top", int(wid), t_panel,
+                 {1.0f, 0.0f, 0.0f}, {0.0f, w2.h, 0.0f}},
+                // A 1x1 floor along a 2x2 floor's +x rim, sliding in z.
+                {"a 1x1 floor along a 2x2 floor's rim", int(f2id), t_fl1,
+                 {0.0f, 0.0f, 1.0f}, {0.5f * f2.w, 0.0f, 0.0f}},
+            };
+            for (int c = 0; c < 2 && wid && f2id; ++c) {
+                const Case& cs = cases[c];
+                const engine::build::Placed* tq = g_structures.find(uint32_t(cs.target));
+                engine::build::Aim qa;
+                qa.type = cs.hand;
+                qa.station = "workbench";
+                qa.mode = engine::build::SnapMode::Auto;
+                qa.has_ground = true;
+                for (int k = 0; k < 3; ++k) qa.hand[k] = tq->pos[k];
+                qa.hand[1] += 1.2f;
+                for (int k = 0; k < 3; ++k) qa.eye[k] = qa.hand[k];
+                qa.eye[1] += 10.0f;
+                qa.dir[0] = 0.0f; qa.dir[1] = 1.0f; qa.dir[2] = 0.0f;   // at the sky: no ray hit
+                // Sweep the aim from one end of that edge to the other.
+                std::vector<float> slots;
+                float astride = 0.0f;
+                for (int k = 0; k <= 12; ++k) {
+                    g_placement.release();
+                    const float u = -0.95f + 1.90f * float(k) / 12.0f;
+                    float local[3];
+                    for (int m2 = 0; m2 < 3; ++m2) local[m2] = cs.at[m2] + cs.dir[m2] * u;
+                    engine::build::piece_point(tq->pos, tq->rot, local, qa.ground);
+                    const engine::build::Ghost gg = g_placement.solve(qa);
+                    if (!gg.snapped) continue;
+                    float along = 0.0f;
+                    for (int m2 = 0; m2 < 3; ++m2)
+                        along += (gg.pos[m2] - tq->pos[m2]) * cs.dir[m2];
+                    astride = (std::max)(astride, 1.0f - (std::min)(1.0f, std::fabs(along) / 0.25f));
+                    bool seen = false;
+                    for (float s2 : slots) if (std::fabs(s2 - along) < 0.01f) seen = true;
+                    if (!seen) slots.push_back(along);
+                }
+                std::sort(slots.begin(), slots.end());
+                std::fprintf(f, "   %s: %zu slot(s) at", cs.what, slots.size());
+                for (float s2 : slots) std::fprintf(f, " %+.3f", s2);
+                std::fprintf(f, " m\n");
+                // TWO slots, a whole module apart, and NEITHER astride the
+                // middle. Before this the sweep gave three and the middle
+                // one sat at 0.
+                const bool pair = slots.size() == 2 &&
+                                  std::fabs(std::fabs(slots[0]) - 0.5f) < 0.01f &&
+                                  std::fabs(std::fabs(slots[1]) - 0.5f) < 0.01f &&
+                                  std::fabs((slots[1] - slots[0]) - 1.0f) < 0.01f;
+                std::snprintf(buf, sizeof buf,
+                              "%s: two quadrants, a module apart, none astride the middle",
+                              cs.what);
+                check(pair && astride < 0.01f, buf);
+            }
+            if (wid) g_structures.remove(wid);
+            if (f2id) g_structures.remove(f2id);
+            g_placement.release();
+        }
+
+        // --- 12. a POST stands and a BEAM lies ---------------------------------
+        // "What is the difference between post and beam -- they seem
+        // almost the same, and they both seemed vertical." They WERE both
+        // vertical, for two reasons at once. A beam's ends are the only
+        // sockets it had, they face ALONG it, and `End` mated with a
+        // deck and with a post's head -- and the pose rule puts a ghost's
+        // socket normal onto the target's, so a beam's own LENGTH was
+        // turned onto a face pointing straight up. It has a Foot and a
+        // Deck of its own now, and `End` mates with `End` and a Side.
+        std::fprintf(f, "\n12. a post stands, a beam lies\n");
+        {
+            const int t_post = g_pieces.find("wood_post_2");
+            const int t_beam = g_pieces.find("wood_beam_2");
+            check(t_post >= 0 && t_beam >= 0, "a post and a beam are in the table");
+            if (t_post >= 0 && t_beam >= 0) {
+                const engine::build::PieceDef& pd = g_pieces[t_post];
+                // The shapes themselves, before anything is placed: one is
+                // tall, the other long, and the data no longer lies about
+                // which (both used to ignore one of their three numbers).
+                const engine::build::PieceDef& bd = g_pieces[t_beam];
+                std::snprintf(buf, sizeof buf,
+                              "the post is %.2f x %.2f x %.2f m and the beam %.2f x %.2f x %.2f",
+                              pd.hi[0] - pd.lo[0], pd.hi[1] - pd.lo[1], pd.hi[2] - pd.lo[2],
+                              bd.hi[0] - bd.lo[0], bd.hi[1] - bd.lo[1], bd.hi[2] - bd.lo[2]);
+                check(pd.hi[1] - pd.lo[1] > 1.5f && pd.hi[0] - pd.lo[0] < 0.5f &&
+                          bd.hi[0] - bd.lo[0] > 1.5f && bd.hi[1] - bd.lo[1] < 0.5f, buf);
+
+                const float px = site[0] + 6.0f, pz = site[2] + 12.0f;
+                const float py = wg.height(px, pz);
+                const float ppos[3] = {px, py, pz};
+                const float ident[4] = {0, 0, 0, 1};
+                const uint32_t pid = g_structures.place(t_post, ppos, ident, g_surv.game_seconds());
+                check(pid != 0, "a post standing on the ground");
+                // A beam in hand, aimed at the post's HEAD and then at its
+                // SIDE. Its own long axis is model x, so turning that by
+                // the ghost's pose says which way the beam lies.
+                const char* where[2] = {"on the post's head", "into the post's side"};
+                const float aim_at[2][3] = {{0.0f, 2.0f, 0.0f}, {0.1f, 1.0f, 0.0f}};
+                for (int c = 0; c < 2 && pid; ++c) {
+                    g_placement.release();
+                    engine::build::Aim ba;
+                    ba.type = t_beam;
+                    ba.station = "workbench";
+                    ba.mode = engine::build::SnapMode::Auto;
+                    ba.has_ground = true;
+                    for (int k = 0; k < 3; ++k) ba.hand[k] = ppos[k];
+                    ba.hand[1] += 1.4f;
+                    for (int k = 0; k < 3; ++k) ba.eye[k] = ba.hand[k];
+                    ba.eye[1] += 10.0f;
+                    ba.dir[0] = 0.0f; ba.dir[1] = 1.0f; ba.dir[2] = 0.0f;
+                    engine::build::piece_point(ppos, ident, aim_at[c], ba.ground);
+                    const engine::build::Ghost bg = g_placement.solve(ba);
+                    const float along_x[3] = {1.0f, 0.0f, 0.0f};
+                    float axis[3];
+                    engine::build::piece_dir(bg.rot, along_x, axis);
+                    const float tiltdeg = std::asin((std::min)(1.0f, std::fabs(axis[1]))) * 57.29578f;
+                    std::snprintf(buf, sizeof buf,
+                                  "a beam %s lies flat: its length is %.1f deg off level%s",
+                                  where[c], tiltdeg, bg.snapped ? "" : " (NOT SNAPPED)");
+                    check(bg.snapped && tiltdeg < 5.0f, buf);
+                }
+                // And the post itself STANDS when it is put on a floor.
+                {
+                    g_placement.release();
+                    const float fx = px + 4.0f, fz = pz;
+                    const float fy = wg.height(fx, fz);
+                    const float fp[3] = {fx, fy, fz};
+                    const uint32_t fid2 =
+                        g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
+                    engine::build::Aim pa;
+                    pa.type = t_post;
+                    pa.station = "workbench";
+                    pa.mode = engine::build::SnapMode::Auto;
+                    pa.has_ground = true;
+                    for (int k = 0; k < 3; ++k) pa.hand[k] = fp[k];
+                    pa.hand[1] += 1.4f;
+                    for (int k = 0; k < 3; ++k) pa.eye[k] = pa.hand[k];
+                    pa.eye[1] += 10.0f;
+                    pa.dir[0] = 0.0f; pa.dir[1] = 1.0f; pa.dir[2] = 0.0f;
+                    const float mid[3] = {0.0f, g_pieces[t_floor].thickness, 0.0f};
+                    engine::build::piece_point(fp, ident, mid, pa.ground);
+                    const engine::build::Ghost pg = g_placement.solve(pa);
+                    const float up_local[3] = {0.0f, 1.0f, 0.0f};
+                    float axis[3];
+                    engine::build::piece_dir(pg.rot, up_local, axis);
+                    const float offdeg =
+                        std::acos((std::min)(1.0f, (std::max)(-1.0f, axis[1]))) * 57.29578f;
+                    std::snprintf(buf, sizeof buf,
+                                  "a post on a floor's deck stands up: %.1f deg off vertical%s",
+                                  offdeg, pg.snapped ? "" : " (NOT SNAPPED)");
+                    check(pg.snapped && offdeg < 5.0f, buf);
+                    if (fid2) g_structures.remove(fid2);
+                }
+                if (pid) g_structures.remove(pid);
+                g_placement.release();
+            }
+        }
+
+        // --- 13. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
@@ -10311,6 +10495,71 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             c.pitch = -0.08f;
             fill_view(c, w, h, 0.0f, v);
             g_renderer.capture(v, "build/build_inside.bmp", err);
+
+            // THE TWO FACES OF A WALL, and a post with a beam across two
+            // of them. A wall in a ring has whichever face the ring gave
+            // it, so the hut's own stills cannot answer "which side am I
+            // looking at"; this is one wall at a KNOWN pose, shot from
+            // each side, with the frame beside it so a post and a beam
+            // can be told apart in the same picture.
+            {
+                const float cx = hx - 14.0f, cz = hz + 10.0f;
+                const float cy = wg.height(cx, cz);
+                const float ident[4] = {0, 0, 0, 1};
+                const float wp[3] = {cx, cy, cz};
+                uint32_t sw = g_structures.place(t_wall, wp, ident, g_surv.game_seconds());
+                const int t_post2 = g_pieces.find("wood_post_2");
+                const int t_beam2 = g_pieces.find("wood_beam_2");
+                uint32_t sp[2] = {0, 0}, sb = 0;
+                if (t_post2 >= 0 && t_beam2 >= 0) {
+                    float top = 0.0f;
+                    for (int k = 0; k < 2; ++k) {
+                        const float ox = cx + 3.0f + float(k) * 2.0f;
+                        top = (std::max)(top, wg.height(ox, cz));
+                    }
+                    for (int k = 0; k < 2; ++k) {
+                        const float pp[3] = {cx + 3.0f + float(k) * 2.0f, top, cz};
+                        sp[k] = g_structures.place(t_post2, pp, ident, g_surv.game_seconds());
+                    }
+                    const float bp[3] = {cx + 4.0f, top + g_pieces[t_post2].h, cz};
+                    sb = g_structures.place(t_beam2, bp, ident, g_surv.game_seconds());
+                }
+                const bool had_fol2 = g_renderer.foliage_on();
+                g_renderer.set_foliage(false);
+                for (int fr = 0; fr < 4; ++fr) frame(0.0f);
+                // +z is the wall's OUTSIDE: clapboard, lapped. -z is the
+                // inside: sheathing with the studs standing on it.
+                //
+                // THE WALL TURNS, THE CAMERA DOES NOT. Walking round to
+                // the other side puts that face in its own shade -- a
+                // plate has one face in the sun at any hour, and the
+                // first pair of these came out as a black rectangle,
+                // which says nothing about either pattern. Turned, both
+                // stills have the same light, the same camera and the
+                // same wall, and differ only in the face they show.
+                uint32_t shown = sw;
+                for (int side = 0; side < 2; ++side) {
+                    if (side && shown) {
+                        g_structures.remove(shown);
+                        const float back[4] = {0, 1, 0, 0};     // half a turn about y
+                        shown = g_structures.place(t_wall, wp, back, g_surv.game_seconds());
+                        for (int fr = 0; fr < 2; ++fr) frame(0.0f);
+                    }
+                    engine::Camera fc = g_camera;
+                    fc.x = cx + 2.0f; fc.y = cy + 1.6f; fc.z = cz + 5.0f;
+                    fc.yaw = std::atan2(cx + 2.0f - fc.x, cz - fc.z);
+                    fc.pitch = -0.10f;
+                    engine::ViewConstants fv = {};
+                    fill_view(fc, w, h, 0.0f, fv);
+                    g_renderer.capture(fv, side ? "build/build_face_in.bmp"
+                                                : "build/build_face_out.bmp", err);
+                }
+                sw = shown;
+                g_renderer.set_foliage(had_fol2);
+                if (sw) g_structures.remove(sw);
+                for (int k = 0; k < 2; ++k) if (sp[k]) g_structures.remove(sp[k]);
+                if (sb) g_structures.remove(sb);
+            }
 
             // THE GHOST AND ITS JOINT. The whole reason for drawing the
             // joint is that nobody can see what the solver chose, so the
@@ -10374,7 +10623,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             g_renderer.set_trees(had_trees);
-            std::fprintf(f, "\n11. stills\n"
+            std::fprintf(f, "\n13. stills\n"
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"

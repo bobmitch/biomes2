@@ -23,11 +23,14 @@
 // was never pointing at the ground.
 //
 // EDGE VERSUS CORNER IS CONTINUOUS: how far ALONG the chosen edge you
-// point decides it, quantised to the ghost's own half-extent and clamped
-// so it cannot hang off the end. Point at the middle of a 2 m wall's top
-// edge and a 1 m panel centres on it; point at either end and it lands
-// flush. Q overrides that (`edge` forces the middle, `corner` the end) and
-// turns snapping off altogether.
+// point decides it, and THE GHOST'S OWN EDGES LAND ON THE TARGET'S GRID.
+// The slots run from flush at the low end, one whole module of the GHOST
+// apart, clamped so it cannot hang off: two equal pieces have exactly one
+// -- centred, which is a run -- and a 1 m panel on a 2 m wall has TWO,
+// each filling one half of it. A half-module step from the MIDDLE gave
+// that panel a third slot straddling both halves, which is the easiest
+// one to point at and lines up with nothing. Q overrides it (`edge`
+// forces the middle, `corner` the end) and turns snapping off.
 //
 // Snapping SETS THE ORIENTATION -- the ghost takes the pose the joint
 // implies, preferring the one nearest its target's, so a run keeps one

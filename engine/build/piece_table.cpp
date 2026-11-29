@@ -73,11 +73,11 @@ void snap(std::vector<SnapPoint>& out, float px, float py, float pz,
 bool snap_mates(SnapKind a, SnapKind b) {
     if (a > b) { const SnapKind c = a; a = b; b = c; }   // the table is symmetric
     switch (a) {
-        case SnapKind::Side:  return b == SnapKind::Side;
+        case SnapKind::Side:  return b == SnapKind::Side || b == SnapKind::End;
         case SnapKind::Foot:  return b == SnapKind::Head || b == SnapKind::Deck;
-        case SnapKind::Head:  return b == SnapKind::Eave || b == SnapKind::End;
+        case SnapKind::Head:  return b == SnapKind::Eave;
         case SnapKind::Rim:   return b == SnapKind::Rim || b == SnapKind::Eave;
-        case SnapKind::Deck:  return b == SnapKind::End;
+        case SnapKind::Deck:  return false;              // Foot took it above
         case SnapKind::Slope: return b == SnapKind::Slope;
         case SnapKind::Eave:  return false;              // taken above
         case SnapKind::Ridge: return b == SnapKind::Ridge;
@@ -185,22 +185,48 @@ void PieceTable::build_geometry(PieceDef& d) {
             snap(d.snaps, x1, 0.5f * rise, 0.0f, 1, 0, 0, 0, 0, 1, false, SnapKind::Slope);
             break;
         }
+        // A POST STANDS AND A BEAM LIES, and that is the whole
+        // difference between them. Both used to read their numbers
+        // differently from every other kind -- a post was square from
+        // `thickness` and ignored its row's `w`, a beam was `t` tall and
+        // ignored its `h` -- so the data said one thing and the mesh was
+        // another. Both are w across, h up, thickness deep now, which is
+        // the wall's own reading.
         case PieceKind::Post: {
-            const float lo[3] = {-0.5f * t, 0.0f, -0.5f * t};
-            const float hi[3] = {0.5f * t, d.h, 0.5f * t};
+            const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
             add_box(d.verts, d.idx, lo, hi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
-            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, false, SnapKind::End);
-            snap(d.snaps, 0.0f, d.h, 0.0f, 0, 1, 0, 1, 0, 0, false, SnapKind::End);
+            // Its ends are a FOOT and a HEAD, like a wall's, not two
+            // `End`s: that is what stands it on a floor's deck and
+            // stacks it on another post, and it is half of why a beam
+            // used to stand on end.
+            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, false, SnapKind::Foot);
+            snap(d.snaps, 0.0f, d.h, 0.0f, 0, 1, 0, 1, 0, 0, false, SnapKind::Head);
+            // And its shaft takes a beam's end or a wall's seam, which is
+            // what framing a wall between two posts means.
+            snap(d.snaps, -0.5f * d.w, 0.5f * d.h, 0.0f, -1, 0, 0, 0, 1, 0, false, SnapKind::Side);
+            snap(d.snaps, 0.5f * d.w, 0.5f * d.h, 0.0f, 1, 0, 0, 0, 1, 0, false, SnapKind::Side);
             break;
         }
         case PieceKind::Beam: {
             const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
-            const float hi[3] = {0.5f * d.w, t, 0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
             add_box(d.verts, d.idx, lo, hi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
-            snap(d.snaps, -0.5f * d.w, 0.5f * t, 0.0f, -1, 0, 0, 0, 1, 0, false, SnapKind::End);
-            snap(d.snaps, 0.5f * d.w, 0.5f * t, 0.0f, 1, 0, 0, 0, 1, 0, false, SnapKind::End);
+            // Its ENDS run along it, so a beam joined by one of them
+            // stays horizontal: a socket's normal decides the pose, and
+            // a beam's own length is the direction its end faces.
+            snap(d.snaps, -0.5f * d.w, 0.5f * d.h, 0.0f, -1, 0, 0, 0, 1, 0, false, SnapKind::End);
+            snap(d.snaps, 0.5f * d.w, 0.5f * d.h, 0.0f, 1, 0, 0, 0, 1, 0, false, SnapKind::End);
+            // Its underside and its top. A beam LIES ON posts and things
+            // STAND ON it, and `End` could do neither: mating an end to a
+            // deck or a post's head turns the beam's length onto that
+            // face's normal, which is straight up -- so every beam stood
+            // on end and looked like a short post, which is exactly how
+            // this was reported.
+            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, false, SnapKind::Foot);
+            snap(d.snaps, 0.0f, d.h, 0.0f, 0, 1, 0, 1, 0, 0, false, SnapKind::Deck);
             break;
         }
     }

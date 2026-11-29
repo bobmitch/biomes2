@@ -1953,10 +1953,26 @@ to turn, is free again.
   `beam`) and its numbers -- and the mesh, the collision hull AND the
   snap points are all derived from them. A `3x1` wall is one more row in
   the data and no code, and a snap point can never be out of step with
-  the geometry it sits on because nobody typed it twice. Walls read
-  width x height, floors and roofs width x depth; the 1 m set are
-  *panels* and the 2 m set *walls*, which is `name` and `category` and
-  nothing the engine depends on.
+  the geometry it sits on because nobody typed it twice. **Every kind
+  reads its numbers the same way** -- w across, h up, thickness deep --
+  except a floor and a roof, whose h is DEPTH because they lie down; the
+  1 m set are *panels* and the 2 m set *walls*, which is `name` and
+  `category` and nothing the engine depends on.
+- **A POST STANDS AND A BEAM LIES, and for a while neither did.** Two of
+  the three numbers in those rows were a lie -- a post was built square
+  from `thickness` and ignored its `w`, a beam was `thickness` tall and
+  ignored its `h` -- and worse, *both looked vertical in play*. A beam's
+  only sockets were its two `End`s, which face ALONG it, and `End` mated
+  with a `Deck` and with a post's `Head`; snapping puts the ghost
+  socket's NORMAL onto the target's, so mating an end to a face pointing
+  straight up turned the beam's own LENGTH straight up and it stood on
+  the post like a short post. A beam has a `Foot` and a `Deck` of its
+  own now (it LIES ON things and things STAND ON it), `End` mates with
+  `End` and with a `Side`, and a post's ends are a `Foot` and a `Head`
+  like a wall's, with `Side` sockets up its shaft. A portal frame -- two
+  posts, a beam across their heads -- is three placements and no special
+  case. **A socket's normal is a claim about the piece's own
+  orientation, not only about which face it is on.**
 - **The BUILD CELL is 8 m and serves five consumers**, which is what
   makes it worth defining: the merged collision, the instance range, the
   box to re-answer when the voxelisation is asked (phase 3), the
@@ -2027,17 +2043,51 @@ to turn, is free again.
   stands a wall on each of a floor's four edges and a fifth across its
   middle, and asserts the five are different.
 - **EDGE VERSUS CORNER IS CONTINUOUS**: how far ALONG the chosen edge you
-  point decides it, quantised to the ghost's own half-extent and clamped
-  to how far it can slide without hanging off. Two equal pieces have one
-  slot -- centred, which is a run -- and a 1 m panel on a 2 m wall has
-  three: flush, centred, flush, **0.50 m apart**, measured. Q is the
-  override, cycling auto / edge (always the middle) / corner (always
-  flush) / free.
+  point decides it, clamped to how far the ghost can slide without
+  hanging off. Q is the override, cycling auto / edge (always the
+  middle) / corner (always flush) / free.
+- **... and THE GHOST'S OWN EDGES LAND ON THE TARGET'S GRID.** The slots
+  run from flush at the low end, one WHOLE module of the ghost apart, so
+  two equal pieces have exactly one -- centred, which is a run -- and a
+  1 m panel on a 2 m wall has exactly TWO, each filling one half of it.
+  The step was the ghost's HALF-extent from the MIDDLE, so that panel
+  had three and the middle one straddled both halves: the easiest of the
+  three to point at, and the one that lines up with nothing -- a second
+  panel beside it cannot tile and one above it cannot either. Found by
+  playing it, *"the 1x1 tiles want to snap centrally and they should
+  snap to a quadrant"*. A whole module from the low end is the same rule
+  at every ratio of sizes, so halves are not special-cased.
+  `--build-test` section 11 SWEEPS thirteen aims along the edge and
+  asserts the distinct slots are two, a module apart, none within a
+  quarter-metre of the middle; the old lattice reports three.
 - **Snapping SETS the orientation**, preferring the pose nearest the
   TARGET'S so a run keeps one facing, and the player's turn is then
   applied **about the world vertical** -- about the joint's normal, which
   is what it used to be, a notch of the wheel TIPPED A WALL OVER, since a
   wall-to-wall seam's normal is horizontal.
+- **THE GRAIN IS A PARAMETER TOO** (`build.hlsl`'s `grain_look`), and it
+  is there to be READ, not admired: **a wall's +z face is clapboard and
+  its -z face is sheathing with studs on it**, so inside and outside can
+  be told apart; a floor's planks run along its own x, which is the only
+  thing that says which way a square is turned; a roof gets shingle rows
+  across the slope; a post and a beam get grain down their length and
+  RINGS on their sawn ends. All of it is a function of the MODEL-space
+  position in metres, so a 1 m panel and a 3 m wall are the same boards
+  at the same pitch and a new row in pieces.json needs no art -- the
+  same argument decision 1b makes for the mesh. Scans were the
+  alternative and the library has ground, rock and bark and no planks,
+  so it would have meant 180 MB a fresh checkout does not have.
+  **The studs are half a metre apart anchored at x = 0**: every piece is
+  a whole or half metre wide, so one lands on each EDGE at any size and
+  two walls butted together read as ONE stud at the seam -- the pattern
+  tiles for the same reason the placement lattice does. The ghost
+  carries the grain at half strength, because which way round a wall
+  faces is a thing to decide while the wheel can still change it.
+  `fwidth` is taken ONCE at the top of the pixel shader, before any
+  branch: `mode` and `look` are per instance, and ADR-008's `cloud` mode
+  lost a whole particle kind to a derivative in non-uniform flow. The
+  kind rides in the instance struct's PADDING, which is exactly the room
+  a one-value lookup needs.
 - **The FIRST piece faces the player.** The free branch knew only the
   wheel, so every first wall came out facing world +x however you had
   walked up to the spot; `Aim::dir` was sitting there unused. Its heading
@@ -2141,11 +2191,24 @@ to turn, is free again.
   **a RUN of six walls** aimed a little further along a line each time, asserted collinear, square, on the module and
   ON THE LEVEL over ground that rises 1.36 m -- the test that found the
   staircase and then the test that proves target-first solving -- with
-  the first of them asserted to FACE the player who put it down.
+  the first of them asserted to FACE the player who put it down; then
+  **a 1 m piece swept along a 2 m one**, thirteen aims from end to end,
+  the distinct slots asserted to be two and a module apart with none
+  astride the middle; and **a post standing and a beam lying** -- the
+  shapes themselves, a beam on a post's head and into its side, and a
+  post on a floor's deck, each asserted within 5 degrees of level or of
+  vertical. Both were mutation-tested: the old lattice reports three
+  slots at -0.500, +0.000, +0.500 and the old sockets put the beam
+  **90.0 deg off level**.
   `build/build_hut.bmp` and `build_inside.bmp`, **with the trees off**:
   the spawn is a wood and a 4 m hut is behind three trunks from anywhere
   far enough back to see it. `build_joint.bmp` is the ghost with its
   joint drawn, trees and grass off and framed on the bar itself.
+  `build_face_out.bmp` and `build_face_in.bmp` are one wall and a portal
+  frame beside it, and **the wall TURNS between them while the camera
+  does not**: a plate has one face in its own shade at any hour, and the
+  first pair came out as a black rectangle, which says nothing about
+  either pattern.
 - **Later, and the reason the split matters**: the workbench becomes
   INTERACTABLE, and what it opens is the crafting half -- tools, clothes,
   weapons and ammunition (a throwable and retrievable spear, a bow,

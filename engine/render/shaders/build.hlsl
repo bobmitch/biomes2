@@ -33,7 +33,7 @@ cbuffer MeshConstants : register(b0) {
 };
 
 struct BuildInst {
-    float3 pos;  float pad0;
+    float3 pos;  float look;     // `look` is the piece's KIND: which grain
     float4 rot;
     float3 tint; float mode;
 };
@@ -50,6 +50,13 @@ struct VSOut {
     float3 nrm   : TEXCOORD1;
     nointerpolation float3 tint : TEXCOORD2;
     nointerpolation float  mode : TEXCOORD3;
+    // The grain lives in MODEL space, so the pixel shader needs the model
+    // position (per pixel), the face it is on and the kind (both constant
+    // over a face), and the pose to put a bent normal back in the world.
+    float3 local : TEXCOORD4;
+    nointerpolation float3 lnrm : TEXCOORD5;
+    nointerpolation float4 qrot : TEXCOORD6;
+    nointerpolation float  look : TEXCOORD7;
 };
 
 float3 qrot_build(float4 q, float3 v) {
@@ -68,12 +75,170 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.tint = b.tint;
     o.mode = b.mode;
+    o.local = p;
+    o.lnrm = v.nrm;
+    o.qrot = b.rot;
+    o.look = b.look;
     return o;
 }
 
 float4 vs_build_shadow(VSIn v, uint iid : SV_InstanceID) : SV_Position {
     const BuildInst b = g_build[iid];
     return mul(float4(b.pos + qrot_build(b.rot, v.pos), 1.0f), view_proj);
+}
+
+// ---------------------------------------------------------------------------
+// THE GRAIN. A piece's SIZE is a parameter (piece_table.h), so its LOOK has
+// to be one too: everything below is a function of the MODEL-space position
+// in metres, so a 1 m panel and a 3 m wall are the same boards at the same
+// pitch, a new row in pieces.json needs no art, and nothing can be out of
+// step with geometry nobody authored.
+//
+// It has a job beyond looking like wood. A wall's two faces are TOLD APART
+// -- clapboard outside, sheathing and studs inside -- and a floor's planks
+// run along its own x, so which way round a piece is turned can be read at
+// a glance, on the ghost as well as on what is built. That was the ask;
+// whether it arrived as a texture or as geometry explicitly was not, and
+// procedural is what keeps it out of the 180 MB of scans a fresh checkout
+// does not have -- which hold ground, rock and bark, and no planks.
+// ---------------------------------------------------------------------------
+
+float grain_hash(float2 c) {
+    return frac(sin(dot(c, float2(127.1f, 311.7f))) * 43758.5453f);
+}
+
+// A run of boards. `across` stacks across them and `along` runs down one,
+// both in metres; `d` is a pixel's own size in those two directions, so
+// the grooves antialias instead of sparkling. `stagger` is the butt-joint
+// pitch (0 for one unbroken board) and `lap` darkens one side of each,
+// which is what makes clapboard and shingles read as overlaps rather than
+// as lines. Returns the shade; `tilt` is the groove's slope ACROSS the
+// boards, to bend the normal with.
+float grain_boards(float along, float across, float2 d, float pitch,
+                   float stagger, float lap, out float tilt) {
+    const float u = across / pitch;
+    const float row = floor(u);
+    const float f = u - row;
+    const float w = max(0.045f, (d.x / pitch) * 1.5f);
+    const float groove = 1.0f - smoothstep(0.0f, w, min(f, 1.0f - f));
+
+    float butt = 0.0f;
+    float seg = 0.0f;
+    if (stagger > 0.0f) {
+        // Offset per row by its own hash, so the joints do not line up
+        // into one seam running across the floor.
+        const float t2 = along / stagger + grain_hash(float2(row, 11.0f));
+        seg = floor(t2);
+        const float fv = t2 - seg;
+        const float wv = max(0.015f, (d.y / stagger) * 1.5f);
+        butt = 1.0f - smoothstep(0.0f, wv, min(fv, 1.0f - fv));
+    }
+    tilt = (f - 0.5f) * 2.0f * groove;
+    const float tone = 0.84f + 0.30f * grain_hash(float2(row, seg));
+    const float shade = 1.0f - lap * (1.0f - smoothstep(0.0f, 0.3f, f));
+    return tone * shade * (1.0f - 0.5f * max(groove, butt));
+}
+
+// A sawn end: rings about the middle of the face.
+float grain_end(float2 q, float2 d) {
+    const float r = length(q) * (1.0f + 0.25f * grain_hash(floor(q * 9.0f)));
+    const float u = r / 0.028f;
+    const float w = max(0.12f, (max(d.x, d.y) / 0.028f) * 1.5f);
+    const float f = frac(u);
+    return 0.62f + 0.22f * smoothstep(0.0f, w, min(f, 1.0f - f));
+}
+
+// The whole of a piece's look, in MODEL space: the shade, and a tilt to
+// bend the model normal with. `dl` is the pixel's model-space footprint,
+// taken ONCE at the top of the pixel shader -- a screen-space derivative
+// in non-uniform control flow is undefined, and this is reached through a
+// branch on a per-instance value.
+float grain_look(float look, float3 p, float3 n, float3 dl, out float3 bend) {
+    bend = float3(0.0f, 0.0f, 0.0f);
+    const float3 an = abs(n);
+    float tilt = 0.0f;
+    float s = 0.8f;
+
+    if (look < 0.5f) {
+        // A WALL. Its broad faces are +-z, and +z is the OUTSIDE: the one
+        // the first piece turns towards the player who put it down.
+        if (an.z > 0.5f) {
+            if (n.z > 0.0f) {
+                s = grain_boards(p.x, p.y, float2(dl.y, dl.x), 0.22f, 0.0f, 0.30f, tilt);
+                bend.y = tilt * 0.7f;
+            } else {
+                // Inside: vertical sheathing, and the STUDS standing on
+                // it -- the cue that reads at any distance, and the one
+                // that says at a glance which side of a wall you are on.
+                //
+                // HALF A METRE APART, ANCHORED AT x = 0, because every
+                // piece in the table is a whole or half metre wide: a
+                // stud then lands on each EDGE whatever the size, so two
+                // walls butted together read as one stud at the seam and
+                // nothing has to know the piece's own width. 60 cm was
+                // honest framing and put them nowhere in particular.
+                s = grain_boards(p.y, p.x, float2(dl.x, dl.y), 0.25f, 0.0f, 0.0f, tilt);
+                bend.x = tilt * 0.5f;
+                const float su = frac(p.x / 0.5f + 0.5f) - 0.5f;
+                const float sx = abs(su) * 0.5f;
+                const float sw2 = max(0.004f, dl.x * 1.5f);
+                const float stud = 1.0f - smoothstep(0.05f - sw2, 0.05f + sw2, sx);
+                // Dark right beside it, where the sheathing is in its
+                // shadow, and ordinary further off: three steps, so it
+                // reads as proud in any light rather than as a stripe.
+                const float away = smoothstep(0.05f, 0.08f, sx);
+                const float tone = 1.18f + 0.10f * grain_hash(float2(floor(p.x / 0.5f + 0.5f), 5.0f));
+                s = lerp(s * (0.45f + 0.55f * away), tone, stud);
+                bend.x = lerp(bend.x, su * 2.0f * 0.3f, stud);
+            }
+        } else if (an.y > 0.5f) {
+            s = 0.70f;                       // the thin top and bottom edges
+        } else {
+            s = grain_boards(p.y, p.z, float2(dl.z, dl.y), 0.22f, 0.0f, 0.0f, tilt) * 0.9f;
+        }
+    } else if (look < 1.5f) {
+        // A FLOOR. Planks along its own x -- which is what says which way
+        // round the thing is turned.
+        if (n.y > 0.5f) {
+            s = grain_boards(p.x, p.z, float2(dl.z, dl.x), 0.20f, 1.0f, 0.10f, tilt);
+            bend.z = tilt * 0.7f;
+        } else if (n.y < -0.5f) {
+            s = grain_boards(p.z, p.x, float2(dl.x, dl.z), 0.50f, 0.0f, 0.0f, tilt) * 0.72f;
+        } else if (an.x > 0.5f) {
+            // The plank ENDS show on this rim, so the stacking continues.
+            s = grain_boards(p.y, p.z, float2(dl.z, dl.y), 0.20f, 0.0f, 0.0f, tilt) * 0.80f;
+        } else {
+            s = 0.74f;
+        }
+    } else if (look < 2.5f) {
+        // A ROOF. Shingle rows across the slope, lapped hard, boards under.
+        const float3 up_slope = normalize(float3(0.0f, 1.0f, 1.0f));
+        if (n.y > 0.3f) {
+            const float a2 = dot(p, up_slope);
+            const float ds = max(dl.y, dl.z);
+            s = grain_boards(p.x, a2, float2(ds, dl.x), 0.26f, 0.9f, 0.40f, tilt);
+            bend += up_slope * tilt * 0.8f;
+        } else if (n.y < -0.3f) {
+            s = grain_boards(dot(p, up_slope), p.x, float2(dl.x, dl.y), 0.30f, 0.0f, 0.0f, tilt) * 0.70f;
+        } else {
+            s = 0.72f;
+        }
+    } else {
+        // A TIMBER: a post or a beam, one sawn stick. Fine grain down its
+        // length and rings on its cut ends. `look` 3 STANDS and 4 LIES
+        // along x, which is the whole difference between them.
+        if (look < 3.5f) {
+            if (an.y > 0.5f) s = grain_end(p.xz, dl.xz);
+            else if (an.x > 0.5f) s = grain_boards(p.y, p.z, float2(dl.z, dl.y), 0.035f, 0.0f, 0.0f, tilt);
+            else s = grain_boards(p.y, p.x, float2(dl.x, dl.y), 0.035f, 0.0f, 0.0f, tilt);
+        } else {
+            if (an.x > 0.5f) s = grain_end(p.yz, dl.yz);
+            else if (an.y > 0.5f) s = grain_boards(p.x, p.z, float2(dl.z, dl.x), 0.035f, 0.0f, 0.0f, tilt);
+            else s = grain_boards(p.x, p.y, float2(dl.y, dl.x), 0.035f, 0.0f, 0.0f, tilt);
+        }
+        s = lerp(1.0f, s, 0.55f);            // grain, not planking
+    }
+    return s;
 }
 
 // A marker's own colour: the chosen joint is a bright amber bar, the
@@ -83,6 +248,11 @@ float4 vs_build_shadow(VSIn v, uint iid : SV_InstanceID) : SV_Position {
 
 SceneOut ps_build(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
+    // UNCONDITIONALLY, before any branch: a derivative in non-uniform
+    // control flow is undefined, and `mode` and `look` are per instance.
+    // The particle layer lost a whole draw mode to exactly this -- fwidth
+    // inside the branch returned NaN and every comparison went false.
+    const float3 dl = abs(fwidth(i.local)) + 1e-6f;
     float3 n = normalize(i.nrm);
     if (dot(n, v) < 0.0f) n = -n;
     if (i.mode > 2.5f) {
@@ -107,11 +277,26 @@ SceneOut ps_build(VSOut i) {
                               1.0000f, 0.5000f, 0.8750f, 0.3750f};
         if (kD[p.y * 4u + p.x] > 0.55f) discard;
         const float3 c = i.mode < 1.5f ? float3(0.35f, 1.0f, 0.45f) : float3(1.0f, 0.3f, 0.25f);
-        const float lit = 0.55f + 0.45f * saturate(dot(n, normalize(float3(0.4f, 0.8f, 0.3f))));
-        return scene_flat(c * lit);
+        // The grain shows through the green, so which face is the OUTSIDE
+        // and which way the planks run can be seen BEFORE it is placed,
+        // which is when the wheel can still do something about it.
+        float3 gbend;
+        const float3 gl = normalize(i.lnrm);
+        const float gs = grain_look(i.look, i.local, gl, dl, gbend);
+        float3 gn = normalize(qrot_build(i.qrot, normalize(gl + gbend * 0.25f)));
+        if (dot(gn, v) < 0.0f) gn = -gn;
+        const float lit = 0.55f + 0.45f * saturate(dot(gn, normalize(float3(0.4f, 0.8f, 0.3f))));
+        return scene_flat(c * lit * lerp(1.0f, gs, 0.55f));
     }
-    float3 albedo = i.tint;
-    float rough = 0.72f;
+    // The grain bends the normal as well as shading it: a groove between
+    // two boards has to catch the sun, or it is a drawing of a groove.
+    float3 bend;
+    const float3 lg = normalize(i.lnrm);
+    const float grain = grain_look(i.look, i.local, lg, dl, bend);
+    n = normalize(qrot_build(i.qrot, normalize(lg + bend * 0.30f)));
+    if (dot(n, v) < 0.0f) n = -n;
+    float3 albedo = i.tint * grain;
+    float rough = 0.72f + 0.10f * saturate(1.0f - grain);
     const float wet = wet_at(i.world, n);
     wet_surface(albedo, rough, n, n, 0.7f, wet);
     const Surface s = make_surface(albedo, rough, n, v);

@@ -1,5 +1,5 @@
 {
-  "_note": "What a construction piece IS (engine/build/piece_table.h, docs/adr-009-materials-recipes-construction.md decision 1b). Gameplay data, never in the golden hash. SIZES ARE PARAMETERS: `shape` is a closed-vocabulary kind (wall, floor, roof_45, post, beam) and its numbers, and the mesh, the collision hull and the SNAP POINTS are all derived from them -- a 3x1 wall is one more row here and no code, and a snap point can never be out of step with the geometry it sits on because nobody typed it twice. For a wall, w x h is width x height; for a floor and a roof it is width x depth. The module is 1 m. The 1 m pieces are PANELS and the 2 m ones WALLS: the same kind, a different name and a different place in the build menu, because they are used for different work -- one is trim and detail, the other is a room. A piece with a `station` block lets things be built within radius_m of it; that is all a workbench is.",
+  "_note": "What a construction piece IS (engine/build/piece_table.h, docs/adr-009-materials-recipes-construction.md decision 1b). Gameplay data, never in the golden hash. SIZES ARE PARAMETERS: `shape` is a closed-vocabulary kind (wall, floor, roof_45, post, beam) and its numbers, and the mesh, the collision hull and the SNAP POINTS are all derived from them -- a 3x1 wall is one more row here and no code, and a snap point can never be out of step with the geometry it sits on because nobody typed it twice. EVERY KIND READS ITS NUMBERS THE SAME WAY -- w across, h up, thickness deep -- except a floor and a roof, whose h is DEPTH because they lie down. A post STANDS (2 m of h) and a beam LIES (2 m of w), and that, with their sockets, is the whole difference between them. The module is 1 m. The 1 m pieces are PANELS and the 2 m ones WALLS: the same kind, a different name and a different place in the build menu, because they are used for different work -- one is trim and detail, the other is a room. A piece with a `station` block lets things be built within radius_m of it; that is all a workbench is.",
   "pieces": [
     {
       "id": "wood_panel_1x1",
@@ -67,17 +67,17 @@
     },
     {
       "id": "wood_beam_2",
-      "name": "Wood beam",
+      "name": "Wood beam (across)",
       "category": "frame",
-      "shape": {"kind": "beam", "w": 2.0, "h": 0.2, "thickness": 0.18},
+      "shape": {"kind": "beam", "w": 2.0, "h": 0.2, "thickness": 0.2},
       "colour": "#6b4527",
       "health": 240
     },
     {
       "id": "wood_post_2",
-      "name": "Wood post",
+      "name": "Wood post (upright)",
       "category": "frame",
-      "shape": {"kind": "post", "w": 0.2, "h": 2.0, "thickness": 0.18},
+      "shape": {"kind": "post", "w": 0.2, "h": 2.0, "thickness": 0.2},
       "colour": "#6b4527",
       "health": 240
     },

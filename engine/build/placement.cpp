@@ -353,12 +353,12 @@ Ghost Placement::solve(const Aim& a) {
                 if (best_sock >= 0) {
                     const SnapPoint& s = d.snaps[size_t(best_sock)];
                     // EDGE VERSUS CORNER, from how far ALONG the edge the
-                    // aim fell. The step is the ghost's own half-extent
-                    // along that edge and the clamp is how far it can
-                    // slide without hanging off the end, so two equal
-                    // pieces have one slot -- centred, which is a run --
-                    // and a 1 m panel on a 2 m wall has three: flush,
-                    // centred, flush.
+                    // aim fell -- and THE GHOST'S OWN EDGES LAND ON THE
+                    // TARGET'S GRID. The slots run from flush at the low
+                    // end, one module of the GHOST apart, so two equal
+                    // pieces have exactly one -- centred, which is a run
+                    // -- and a 1 m panel on a 2 m wall has TWO, each
+                    // covering one half of it.
                     const float ghalf = extent_along(d, rot, wt);
                     const float thalf = extent_along(qd, q->rot, wt);
                     const float limit = (std::max)(0.0f, thalf - ghalf);
@@ -368,9 +368,22 @@ Ghost Placement::solve(const Aim& a) {
                     if (a.mode == SnapMode::Corner) {
                         offset = along < 0.0f ? -limit : limit;
                     } else if (a.mode != SnapMode::Edge && limit > 1e-4f) {
-                        const float quantum = (std::max)(0.25f, ghalf);
-                        offset = std::floor(along / quantum + 0.5f) * quantum;
-                        offset = (std::min)(limit, (std::max)(-limit, offset));
+                        // The step was the ghost's HALF-extent and the
+                        // lattice ran from the MIDDLE, so that panel had
+                        // three slots and the middle one straddled both
+                        // halves of the wall -- the slot an aim falls in
+                        // most easily, and the one that lines up with
+                        // nothing. Found by playing it: "the 1x1 tiles
+                        // want to snap centrally, and they should snap to
+                        // a quadrant". A WHOLE module from the low end is
+                        // what tiles, and it is the same rule for every
+                        // ratio of sizes, so nothing is special-cased for
+                        // halves.
+                        const float quantum = 2.0f * ghalf;
+                        if (quantum > 1e-4f) {
+                            const float k = std::floor((along + limit) / quantum + 0.5f);
+                            offset = (std::min)(limit, -limit + k * quantum);
+                        }
                     }
                     const float jp[3] = {wp[0] + wt[0] * offset, wp[1] + wt[1] * offset,
                                          wp[2] + wt[2] * offset};

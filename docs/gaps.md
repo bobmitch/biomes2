@@ -286,6 +286,15 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   vertical, which is what a wall, a floor, a post and a beam want; a roof
   cannot be pitched or rolled, and a piece cannot be laid on its side.
   [Building]
+- **A built piece has ONE wood and no scan.** The grain is procedural
+  from the model-space position (`build.hlsl`, ADR-009 decision 6c), so
+  a wall read from 30 cm is flat colour and a bent normal -- no bark,
+  no weathering, no per-material look, and the boards of two abutting
+  pieces line up only because both sit on the module. A planks scan
+  would mean a new ambientCG set in `scans.json` and the fetch script,
+  and the build pipeline binding the scan arrays; the procedural
+  pattern has to stay as the fallback for a checkout with no packs.
+  [Building]
 - **A socket is chosen by distance alone, with no sense of what the
   piece in hand is FOR.** Pointing at the inner half of a floor with a
   wall in hand gives a wall across the middle rather than one on the

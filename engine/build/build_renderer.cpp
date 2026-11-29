@@ -248,6 +248,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             for (int k = 0; k < 3; ++k) g.pos[k] = q.pos[k];
             for (int k = 0; k < 4; ++k) g.rot[k] = q.rot[k];
             for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
+            g.look = float(int(d.kind));
             g.mode = 0.0f;
             out[n++] = g;
         }
@@ -260,6 +261,10 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         BuildGpu g = {};
         for (int k = 0; k < 3; ++k) g.pos[k] = ghost->pos[k];
         for (int k = 0; k < 4; ++k) g.rot[k] = ghost->rot[k];
+        // The ghost carries its grain too, faintly: which way round a
+        // wall faces is a thing to decide BEFORE putting it down, and a
+        // flat green slab says nothing about it.
+        g.look = float(int((*table_)[ghost->type].kind));
         g.mode = ghost->ok ? 1.0f : 2.0f;
         const UINT first = n;
         out[n++] = g;

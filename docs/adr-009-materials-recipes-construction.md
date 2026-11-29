@@ -151,6 +151,35 @@ derived from `kind` and the numbers**, so a `3x1` wall is one more row and
 no code, and a snap point can never be out of step with the geometry it
 sits on because nobody typed it twice.
 
+**EVERY KIND READS ITS NUMBERS THE SAME WAY, and two of them did not.**
+`w` across, `h` up, `thickness` deep -- except a floor and a roof, whose
+`h` is DEPTH because they lie down. A **post** was built square from
+`thickness` alone and ignored its row's `w`; a **beam** was `thickness`
+tall and ignored its `h`. Two of the three numbers in those rows were a
+lie, and nobody could have found that from the data. Both read w / h /
+thickness now, which also makes the difference between them legible in
+the table: **a post STANDS (2 m of h) and a beam LIES (2 m of w).**
+
+That difference had been invisible in PLAY as well, and for a sharper
+reason -- *"what is the difference between post and beam? They seem
+almost the same, and they both seemed vertical."* They were. A beam's
+only sockets were its two `End`s, which face ALONG it, and `End` mated
+with a `Deck` and with a post's `Head`. Decision 9's pose rule puts the
+ghost socket's NORMAL onto the target's, so mating a beam's end to a
+face pointing straight up turned the beam's own LENGTH straight up: a
+beam dropped on a post stood on it like a short post. A beam has a
+`Foot` and a `Deck` of its own now -- it LIES ON things and things STAND
+ON it -- `End` mates with `End` and with a `Side`, and a post's ends
+became a `Foot` and a `Head` like a wall's, with `Side` sockets up its
+shaft so a beam can butt into it. A portal frame -- two posts and a beam
+across their heads -- is three placements and no special case.
+
+**The lesson is decision 9's own, pushed one step further.** A socket's
+KIND stopped the solver satisfying a correspondence it should not; what
+this adds is that **a socket's NORMAL is a claim about the piece's own
+orientation, not just about which face it is on.** `End` on a beam says
+"my length points this way", and anything it mates with inherits that.
+
 **The 1 m pieces get their own name.** `1x1` and `1x2` are *panels*, `2x1`
 and `2x2` are *walls* -- the same `kind`, a different label and a different
 place in the build menu, because they are used for different work: one is
@@ -390,6 +419,73 @@ LODs per piece and the depth prepass. A named later optimisation, deferred:
 faces for nobody, and a per-cell pass could drop the hidden ones at merge
 time. Worth it at a town's scale, not at a hut's. Do not build it first.
 
+### 6c. The grain is a PARAMETER too, and it has a job
+
+*"We may need to apply textures to these pieces, even if placeholders from
+a creative-commons source, so I can see inside wall vs outside wall (could
+be beams/geometry not texture, doesn't matter) -- same with floor tile
+direction."* The ask is **legibility**, not fidelity, and it names what it
+does not care about, so the choice is open.
+
+**Procedural, in the pixel shader, from the MODEL-space position in
+metres** (`build.hlsl`'s `grain_look`). Decision 1b says a piece's size is
+a parameter; its look has to be one too, or the two drift apart the first
+time someone adds a `3x1` row. A function of model-space metres gives a
+1 m panel and a 3 m wall the same boards at the same pitch, needs no art
+for a new row, and cannot be out of step with geometry nobody authored.
+
+Scans were the alternative and are the wrong tool here twice over: the
+library (`assets/textures/scans.json`) has ground, rock and bark and no
+planks, so it would mean a new ambientCG set and a change to the fetch
+script -- 180 MB a fresh checkout does not have, for a pattern that has to
+degrade gracefully when it is missing anyway. The cost of procedural is
+real and named below.
+
+What it draws, and why each one:
+
+| | |
+| --- | --- |
+| wall, +z | clapboard: horizontal boards, each lapped over the one below |
+| wall, -z | vertical sheathing with **studs** standing proud on it |
+| floor, top | planks along the piece's own **x**, butt joints staggered |
+| roof | shingle rows across the slope, lapped hard |
+| post, beam | fine grain down its length, **rings on its sawn ends** |
+
+The wall's two faces are the point: **+z is the OUTSIDE**, which is the
+face the first piece of a structure turns towards the player who puts it
+down, and a run inherits its parent's facing, so a hut's walls agree
+without anyone deciding. A floor's planks say which way it is turned, which
+is otherwise invisible on a square.
+
+**The studs are half a metre apart, anchored at x = 0.** Every piece in the
+table is a whole or half metre wide, so a stud lands on each EDGE at any
+size and two walls butted together read as ONE stud at the seam -- the
+pattern tiles for the same reason the placement lattice does, and neither
+has to know the piece's own width. 60 cm is honest framing and put them
+nowhere in particular.
+
+**The ghost carries it too, at half strength.** Which way round a wall
+faces is a thing to decide BEFORE putting it down, while the wheel can
+still do something about it, and a flat green slab says nothing about it.
+
+Two mechanics worth keeping:
+
+- **`fwidth` is taken once, unconditionally, at the top of the pixel
+  shader.** A screen-space derivative in non-uniform control flow is
+  undefined, and both `mode` and `look` vary per instance. ADR-008's
+  `cloud` draw mode lost a whole particle kind to exactly this -- `fwidth`
+  inside the branch returned NaN and every comparison went false.
+- **The kind rides in the instance's PADDING.** `BuildGpu` was
+  `float3 pos; float pad0; ...`; a float of padding beside a float3 is
+  exactly the room a one-value lookup needs, and the shader gets nothing
+  but this struct. The same bargain `tint` already makes by being a
+  marker's size.
+
+**Not done, and known:** one wood, no per-material look; the boards of two
+abutting pieces line up only because both sit on the module (a run offset
+by a hand's breadth would show it); no normal map, no scan detail, so a
+wall read from 30 cm is flat colour and a bent normal.
+
 ### 7. Collision: ONE static mesh shape per build cell, rebuilt on change
 
 This is the direct answer to *"recalculated to be performant, not thousands
@@ -591,13 +687,34 @@ that rim, plus a fifth across its middle on the central deck: five aims,
 five different joints, the nearest two walls 1.41 m apart.
 
 **EDGE VERSUS CORNER BECAME CONTINUOUS.** How far ALONG the chosen edge
-the aim falls decides it, quantised to the ghost's own half-extent along
-that edge and clamped to how far it can slide without hanging off the
-end. Two equal pieces have exactly one slot -- centred, which is a run --
-and a 1 m panel on a 2 m wall has three: flush, centred, flush, 0.50 m
-apart. Q remains the override (`edge` forces the middle, `corner` the
-end, `free` turns it all off), and the four corner sockets of every piece
-are now unread by the solver.
+the aim falls decides it, clamped to how far the ghost can slide without
+hanging off the end. Q remains the override (`edge` forces the middle,
+`corner` the end, `free` turns it all off), and the four corner sockets
+of every piece are now unread by the solver.
+
+**AND THE GHOST'S OWN EDGES LAND ON THE TARGET'S GRID.** The slots run
+from flush at the low end, ONE WHOLE MODULE OF THE GHOST apart:
+
+    offset_k = -(thalf - ghalf) + k x 2 ghalf,  clamped to +-(thalf - ghalf)
+
+Two equal pieces have exactly one slot -- centred, which is a run -- and
+a 1 m panel on a 2 m wall has exactly TWO, each filling one half of it.
+
+The step was the ghost's HALF-extent and the lattice ran from the
+MIDDLE, so that panel had three, and the middle one straddled both
+halves of the wall. It is the slot an aim falls in most easily (it owns
+the quarter-metre either side of dead centre) and it lines up with
+nothing: a second panel beside it cannot tile, and a panel above it
+cannot either. Found by playing it -- *"the 1x1 floor and wall tiles
+want to snap centrally, and they should snap to a quadrant"*. A whole
+module from the low end is what tiles, it is the same rule at every
+ratio of sizes, and nothing is special-cased for halves.
+
+`--build-test` section 11 is the guard, and it sweeps rather than
+sampling: thirteen aims from one end of the target's edge to the other,
+the distinct slots collected, and asserted to be TWO, a module apart,
+with none within a quarter-metre of the middle. With the old lattice it
+reports three at -0.500, +0.000, +0.500 and goes red.
 
 **HYSTERESIS, two numbers of state.** Once a target and an edge are
 chosen they are held until something beats them by a margin (0.5 m of
