@@ -443,18 +443,26 @@ Ghost Placement::solve(const Aim& a) {
         g.target = 0;
         for (int k = 0; k < 3; ++k) g.pos[k] = at[k];
         if (a.mode != SnapMode::Free && ground_) g.pos[1] = ground_(at[0], at[2], at[1] + 1.0f);
-        // THE FIRST PIECE FACES THE PLAYER. It used to take world +x
-        // whichever way you walked up, because the only thing in this
-        // branch was the player's own turn and the aim's own heading was
-        // sitting right there unused. Snapped to the same 22.5 degrees the
-        // wheel steps in, so a wall put down by eye is still on the dial.
-        float head = 0.0f;
-        if (std::fabs(a.dir[0]) > 1e-5f || std::fabs(a.dir[2]) > 1e-5f) {
-            head = std::atan2(-a.dir[0], -a.dir[2]);
-            const float quantum = kTurnStep * 3.14159265f / 180.0f;
-            head = std::floor(head / quantum + 0.5f) * quantum;
+        // THE LAST PIECE'S FACING CARRIES OVER, and only the very first
+        // one FACES THE PLAYER. The first used to take world +x whichever
+        // way you walked up, because the only thing in this branch was
+        // the player's own turn and the aim's heading sat here unused;
+        // and every one after it did the same, so a run of free-standing
+        // pieces had to be dialled back to true by hand each time, which
+        // is the commonest act in build mode taxed.
+        float spin[4];
+        quat_axis(up, step, spin);
+        if (have_last_) {
+            quat_mul(spin, last_rot_, g.rot);
+        } else {
+            float head = 0.0f;
+            if (std::fabs(a.dir[0]) > 1e-5f || std::fabs(a.dir[2]) > 1e-5f) {
+                head = std::atan2(-a.dir[0], -a.dir[2]);
+                const float quantum = kTurnStep * 3.14159265f / 180.0f;
+                head = std::floor(head / quantum + 0.5f) * quantum;
+            }
+            quat_axis(up, head + step, g.rot);
         }
-        quat_axis(up, head + step, g.rot);
     }
 
     // --- may it go there? -------------------------------------------------

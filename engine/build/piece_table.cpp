@@ -230,24 +230,30 @@ void PieceTable::build_geometry(PieceDef& d) {
             break;
         }
     }
-    // The collision hull is the piece's OWN BOX, wound the other way: the
-    // draw's triangles are counter-clockwise from outside for D3D and Jolt
-    // reads those as back faces, whose rays it ignores -- the trap the
-    // rocks' physics copy already records. A box rather than the mesh
-    // because a merged cell wants as few triangles as it can get away with
-    // and nothing is gained by colliding a roof's bevel exactly.
+    // THE COLLISION HULL IS THE DRAWN MESH, wound the other way: the
+    // draw's triangles are clockwise from outside for D3D and Jolt reads
+    // those as back faces, whose rays it ignores -- the trap the rocks'
+    // physics copy already records.
+    //
+    // It was the piece's axis-aligned BOX, on the grounds that a merged
+    // cell wants as few triangles as it can get and nothing is gained by
+    // colliding a roof's bevel exactly. The first half is true and the
+    // second was wrong about which piece: every other kind IS a box, so
+    // the box cost nothing and bought nothing, and a ROOF is a sheared
+    // plate whose box is the whole 2 x 2 x 2 m of air it leans over. A
+    // roofed room could not be walked into, and a player reported exactly
+    // that, guessing the cause exactly. The mesh is six quads for every
+    // kind in the table, roof included, so this is the same twelve
+    // triangles and the right shape.
     {
-        std::vector<PieceDef::Vertex> hv;
-        std::vector<uint32_t> hi2;
-        add_box(hv, hi2, d.lo, d.hi);
-        d.hull.reserve(hv.size() * 3);
-        for (const PieceDef::Vertex& x : hv)
+        d.hull.reserve(d.verts.size() * 3);
+        for (const PieceDef::Vertex& x : d.verts)
             for (int k = 0; k < 3; ++k) d.hull.push_back(x.pos[k]);
-        d.hull_idx.reserve(hi2.size());
-        for (size_t i = 0; i + 2 < hi2.size(); i += 3) {
-            d.hull_idx.push_back(hi2[i]);
-            d.hull_idx.push_back(hi2[i + 2]);
-            d.hull_idx.push_back(hi2[i + 1]);
+        d.hull_idx.reserve(d.idx.size());
+        for (size_t i = 0; i + 2 < d.idx.size(); i += 3) {
+            d.hull_idx.push_back(d.idx[i]);
+            d.hull_idx.push_back(d.idx[i + 2]);
+            d.hull_idx.push_back(d.idx[i + 1]);
         }
     }
     // Normals are per face already; the snap frames are unit.

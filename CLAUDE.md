@@ -1979,6 +1979,34 @@ to turn, is free again.
   navmesh's obstacle list (phase 3) and a save's granularity. **Every
   write goes through `place` / `remove` / `damage`**, which dirty the
   cell and bump a generation; nothing else may touch the map.
+- **A PIECE'S COLLISION HULL IS ITS DRAWN MESH, not its box.** It was
+  the axis-aligned box, on the grounds that a merged cell wants as few
+  triangles as it can get and nothing is gained by colliding a roof's
+  bevel exactly. The first half is true and the second was wrong about
+  which piece: every other kind IS a box, so the box cost nothing and
+  bought nothing, and a ROOF is a sheared plate whose box is the whole
+  2 x 2 x 2 m of air it leans over. **A roofed room could not be walked
+  into**, and a player reported exactly that and guessed the cause
+  exactly. The mesh is six quads for every kind in the table, roof
+  included, so it is the same twelve triangles and the right shape.
+- **AND THE PLAYER WAS 2.30 M TALL.** Jolt's capsule takes the half
+  height of its CYLINDER, so the body is 2 x (half + radius), and at
+  0.80 + 0.35 that is 2.30 -- half a metre taller than the character
+  drawn inside it and half a metre taller than the agent the NAVMESH is
+  built for (`nav_tile.h`: radius 0.4, height 1.8). Three numbers
+  describing one person disagreed, and the mesh was promising headroom
+  the body did not have: *"when building a floor with two poles and then
+  two beams across, the player cannot enter the hole made"* -- a doorway
+  two metres under a beam, which is every doorway anyone builds. It is
+  0.55 + 0.35 now, an honest 1.80, which is where the walk camera's
+  pivot (1.55 m over the feet) always said the head was.
+  **`main.cpp` had its OWN COPY of those two numbers**, used by the view
+  constants and by `--overhang`'s verdict, so the fix moved physics and
+  left the test doing its arithmetic at 2.30: a capsule correctly
+  stopped 3 cm under a slab was reported as "a COLLISION FAILURE". One
+  source of truth now (`character_height`, `character_half_height`,
+  `character_radius`), and `--build-test` asserts the body and the
+  navmesh's agent agree.
 - **Collision is ONE merged static mesh per cell**, not a body per
   piece: the 14-piece hut in `--build-test` is **2 bodies**. The pieces
   stay individual in the map, so destroying one is still a piece going
@@ -2108,10 +2136,19 @@ to turn, is free again.
   lost a whole particle kind to a derivative in non-uniform flow. The
   kind rides in the instance struct's PADDING, which is exactly the room
   a one-value lookup needs.
-- **The FIRST piece faces the player.** The free branch knew only the
-  wheel, so every first wall came out facing world +x however you had
-  walked up to the spot; `Aim::dir` was sitting there unused. Its heading
-  is snapped to the same 22.5 degrees the wheel steps in.
+- **The FIRST piece faces the player, and every one after it KEEPS THE
+  LAST FACING.** The free branch knew only the wheel, so every wall came
+  out facing world +x however you had walked up to the spot; `Aim::dir`
+  was sitting there unused. Its heading is snapped to the same 22.5
+  degrees the wheel steps in -- but only for the very first piece, since
+  after that the pose just placed is the better answer: going on in a
+  straight line is the commonest act in build mode and *"it gets
+  annoying having to rotate constantly to reposition back to the same
+  orientation"*. **The wheel is FOLDED INTO the kept pose and reset**
+  (`keep_facing`, `g_build_turn = 0`), or the turn would be applied
+  twice and every piece in a run would come out a notch further round.
+  A SNAPPED piece is untouched by this: it takes its target's frame,
+  which it already knew.
 - **HYSTERESIS, two numbers of state**: once a target piece and an edge
   are chosen they are kept until something beats them by a margin (0.5 m
   of score, 0.25 of the normalised dot). It is the difference between a
@@ -2226,6 +2263,15 @@ to turn, is free again.
   none, and solid has nearly all. 87% against the dither's 4%, 71,211
   changed pixels against 38,945; no threshold to tune, and it is the
   very property that makes the ghost readable on the first frame.
+  Section 9 also puts down **two FREE walls from two different
+  directions** and asserts the second kept the first's facing (0.00 deg
+  apart; without the carry-over, 45), and section 14 **walks the
+  character through a post-and-beam doorway and in under a roof** --
+  the two halves of the headroom report -- having first asserted the
+  body is the navmesh's own agent height. All of them mutation-tested:
+  the 2.30 m player stops 0.47 m short of the beam, the box hull stops
+  them 0.37 m short of the roof's edge, and the aim's heading puts the
+  second free wall 45 degrees out.
   `build/build_hut.bmp` and `build_inside.bmp`, **with the trees off**:
   the spawn is a wood and a 4 m hut is behind three trunks from anywhere
   far enough back to see it. `build_joint.bmp` is the ghost with its

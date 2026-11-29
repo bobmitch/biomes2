@@ -127,8 +127,14 @@ double g_mesh_resid_voxel = 0.0;
 unsigned long long g_mesh_verts_checked = 0;
 double g_mesh_y_lo = 1e9, g_mesh_y_hi = -1e9;
 size_t g_mesh_max_verts = 0, g_mesh_max_idx = 0;
-const float kCapsuleRadius = 0.35f;
-const float kCapsuleHalf = 0.80f;
+// The player's capsule lives in ONE place, PhysicsWorld, and everything
+// here asks it. There used to be a copy of its two numbers right here,
+// used by the view constants AND by --overhang's verdict, so shortening
+// the body to its honest 1.80 m moved physics and left the test doing
+// its arithmetic at 2.30: the capsule was correctly stopped under a
+// slab and the report called it "a COLLISION FAILURE" because it put
+// the head half a metre too high. Two sources of truth for one number,
+// and only one of them changed.
 const float kEyeAboveFeet = 1.60f;
 
 // --- The player in walk mode: a character and a third-person camera -------
@@ -1077,6 +1083,12 @@ void build_place() {
     // under the crosshair now, and it is almost always the one just put
     // down (ADR-009 decision 9b's hysteresis).
     g_placement.release();
+    // THE FACING CARRIES OVER to the next free placement, and the wheel
+    // is FOLDED INTO IT and reset: the pose just placed already holds
+    // the turn, so leaving the dial where it was would apply it twice
+    // and every piece in a run would come out a notch further round.
+    g_placement.keep_facing(g_ghost.rot);
+    g_build_turn = 0;
     const engine::build::PieceDef& pd = g_pieces[g_ghost.type];
     if (pd.station.is) {
         g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Build,
@@ -2109,10 +2121,10 @@ void fill_view(const engine::Camera& cam, float w, float h, float t,
     // The raymarch draws the capsule about its centre, so the feet are lifted
     // by the half extent.
     v.cap_pos[0] = g_feet[0];
-    v.cap_pos[1] = g_feet[1] + kCapsuleHalf + kCapsuleRadius;
+    v.cap_pos[1] = g_feet[1] + 0.5f * g_physics.character_height();
     v.cap_pos[2] = g_feet[2];
-    v.cap_r = g_walk ? kCapsuleRadius : 0.0f;
-    v.cap_half = kCapsuleHalf;
+    v.cap_r = g_walk ? g_physics.character_radius() : 0.0f;
+    v.cap_half = g_physics.character_half_height();
 }
 
 // F8: a folder that stands someone else exactly here. snapshot.txt's "args:"
@@ -9012,7 +9024,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             if (total >= 10.5 && !launched) {
                 launched = true;
-                const float head = g_feet[1] + 2.0f * (kCapsuleHalf + kCapsuleRadius);
+                const float head = g_feet[1] + g_physics.character_height();
                 launch_probe = g_physics.probe_up(g_feet[0], head, g_feet[2], 60.0f);
                 // Every LOD 0 chunk the column passes through from the floor to
                 // the slab's top: which kind of body stands for each.
@@ -9063,7 +9075,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             if (total >= 17.5 && cav_placed && !cav_launched) {
                 cav_launched = true;
-                const float head = g_feet[1] + 2.0f * (kCapsuleHalf + kCapsuleRadius);
+                const float head = g_feet[1] + g_physics.character_height();
                 cav_probe = g_physics.probe_up(g_feet[0], head, g_feet[2], 20.0f);
                 const float S0 = engine::lod_chunk_size(0);
                 engine::ChunkKey k;
@@ -9087,11 +9099,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_physics.character_position(g_feet);
             if (launched && total < 14.0 && g_feet[1] > launch_peak) launch_peak = g_feet[1];
             if (cav_launched) {
-                const double hd = double(g_feet[1]) + 2.0 * double(kCapsuleHalf + kCapsuleRadius);
+                const double hd = double(g_feet[1]) + double(g_physics.character_height());
                 if (hd > cav_head_peak) cav_head_peak = hd;
             }
             if (launched && total < 14.0 && !crossed &&
-                g_feet[1] + 2.0f * (kCapsuleHalf + kCapsuleRadius) > ov_under + 0.5f) {
+                g_feet[1] + g_physics.character_height() > ov_under + 0.5f) {
                 crossed = true;
                 const float cx = g_feet[0] - ov_x, cz = g_feet[2] - ov_z;
                 side_at_cross = std::sqrt(cx * cx + cz * cz);
@@ -9178,7 +9190,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                          ov_under, ov_ground, ov_gap);
             std::fprintf(f, "the slab is %.2f m thick and stays solid %.1f m out in\n"
                             "every direction, against a capsule %.2f m across\n\n",
-                         ov_thick, ov_span, kCapsuleRadius * 2.0f);
+                         ov_thick, ov_span, g_physics.character_radius() * 2.0f);
             std::fprintf(f, "%s roof: underside rises at most %.2f m per metre (good: >= 3 m wide, <= 0.40)\n",
                          ov_is_fallback ? "FALLBACK (no wide, level roof found)" : "a wide, near-level",
                          ov_slope);
@@ -9194,12 +9206,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (launched) {
                 std::fprintf(f, "  the capsule's feet peaked at %.2f m\n", launch_peak);
                 std::fprintf(f, "  its head therefore reached %.2f m\n",
-                             launch_peak + double(kCapsuleHalf + kCapsuleRadius) * 2.0);
+                             launch_peak + double(g_physics.character_height()));
                 if (ov_span < 1.0f) {
                     std::fprintf(f, "  the roof is only %.1f m wide, which a capsule"
                                     " %.2f m across can\n  rise beside, so what"
                                     " follows is not evidence about the ceiling\n",
-                                 ov_span, kCapsuleRadius * 2.0f);
+                                 ov_span, g_physics.character_radius() * 2.0f);
                 }
                 // The verdict is about WHERE the head crossed the underside,
                 // not only whether it got higher than it.
@@ -10101,12 +10113,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // Aim a little further along a line each time and put a wall
         // down. What comes out says whether snapping gives straight lines
         // and flat planes, which is the whole job (ADR-009 decision 9).
-        std::fprintf(f, "\n9. a run of six walls, aimed along a line\n");
+        std::fprintf(f, "\n9. a run of six walls, and the facing that carries over\n");
         {
             const bool was_cap = g_captured;
             g_captured = true;
             build_select("wood_wall_2x2");
             g_build_turn = 0;
+            // THE FIRST piece faces the player, and this asserts that, so
+            // it has to start with no previous one -- section 8 put a
+            // wall down and its facing now carries. Finding this is the
+            // feature working: in play only the first piece of a session
+            // has nothing to inherit from.
+            g_placement.forget_facing();
             const float sx = site[0] - 10.0f, sz = site[2] - 2.0f;
             std::vector<float> ys, yaws, xs, zs;
             for (int i = 0; i < 6; ++i) {
@@ -10194,6 +10212,69 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                              wg.height(sx + 10.0f, sz) - wg.height(sx, sz));
             } else {
                 check(false, "a run of walls could not be built at all");
+            }
+
+            // THE FACING CARRIES OVER BETWEEN FREE PLACEMENTS. Two walls
+            // far enough apart that neither is in the other's reach, put
+            // down from two different directions: the second must come
+            // out at the first's angle, not at the one the player
+            // happens to be looking along. Every free placement used to
+            // take the aim's own heading, so a run of free-standing
+            // pieces had to be dialled back to true by hand each time --
+            // "it is most common to keep building in a straight line,
+            // and it gets annoying having to rotate constantly".
+            {
+                g_placement.forget_facing();
+                const float spot[2][2] = {{site[0] - 12.0f, site[2] + 8.0f},
+                                          {site[0] - 6.0f, site[2] + 14.0f}};
+                // Walk up to each from a DIFFERENT side, so the heading
+                // the aim would give is nowhere near the same.
+                const float from[2][2] = {{0.0f, -3.2f}, {-3.2f, 0.0f}};
+                float yaws[2] = {0.0f, 0.0f};
+                uint32_t made[2] = {0, 0};
+                for (int c = 0; c < 2; ++c) {
+                    const float tx = spot[c][0], tz = spot[c][1];
+                    const float ty = wg.height(tx, tz);
+                    g_build_turn = c == 0 ? 2 : 0;    // 45 degrees on the first only
+                    g_physics.place_character(tx + from[c][0], ty + 1.0f, tz + from[c][1]);
+                    for (int k = 0; k < 30; ++k) {
+                        g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                        g_physics.character_position(g_feet);
+                        frame(0.0f);
+                    }
+                    float head[3];
+                    chop_origin(head);
+                    float dir[3] = {tx - head[0], ty + 0.2f - head[1], tz - head[2]};
+                    const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                    for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                    g_camera.yaw = std::atan2(dir[0], dir[2]);
+                    g_camera.pitch = std::asin(dir[1]);
+                    g_camera.x = head[0] - dir[0] * g_cam_dist;
+                    g_camera.y = head[1] - dir[1] * g_cam_dist;
+                    g_camera.z = head[2] - dir[2] * g_cam_dist;
+                    const size_t had = g_structures.pieces().size();
+                    build_frame(0.0f);
+                    const bool snapped = g_ghost.snapped;
+                    build_place();
+                    if (g_structures.pieces().size() == had) continue;
+                    const engine::build::Placed& q = g_structures.pieces().back();
+                    made[c] = q.id;
+                    yaws[c] = std::atan2(2.0f * (q.rot[3] * q.rot[1] + q.rot[0] * q.rot[2]),
+                                         1.0f - 2.0f * (q.rot[1] * q.rot[1] + q.rot[0] * q.rot[0])) *
+                              57.29578f;
+                    std::fprintf(f, "   free wall %d at (%.1f, %.1f) approached from %s: yaw %+7.2f%s\n",
+                                 c, tx, tz, c == 0 ? "the south" : "the west", yaws[c],
+                                 snapped ? "  (SNAPPED, not free)" : "");
+                }
+                float d = std::fabs(yaws[1] - yaws[0]);
+                if (d > 180.0f) d = 360.0f - d;
+                std::snprintf(buf, sizeof buf,
+                              "the second free wall kept the first's facing (%.2f deg apart)", d);
+                check(made[0] && made[1] && d < 1.0f, buf);
+                for (int c = 0; c < 2; ++c) if (made[c]) g_structures.remove(made[c]);
+                g_build_turn = 0;
+                g_placement.release();
+                g_placement.forget_facing();
             }
             g_captured = was_cap;
         }
@@ -10586,7 +10667,105 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
-        // --- 14. stills ----------------------------------------------------------
+        // --- 14. a doorway, and standing under a roof --------------------------
+        // Both halves of what a player hit: "cannot enter a room with a
+        // roof built -- maybe the roof has cube collision over the
+        // extents of the entire object and not simply the shape of the
+        // geometry -- but also when building a floor with two poles and
+        // then two beams across, the player cannot enter the hole made."
+        // Two causes, and the guess about the roof was right.
+        std::fprintf(f, "\n14. a doorway, and standing under a roof\n");
+        {
+            std::snprintf(buf, sizeof buf,
+                          "the player is %.2f m head to heel, which is the navmesh's own agent "
+                          "(%.2f m)", g_physics.character_height(), engine::nav::Agent().height);
+            check(std::fabs(g_physics.character_height() - engine::nav::Agent().height) < 0.01f, buf);
+
+            const int t_post3 = g_pieces.find("wood_post_2");
+            const int t_beam3 = g_pieces.find("wood_beam_2");
+            const int t_roof3 = g_pieces.find("wood_roof_2x2");
+            const float ident[4] = {0, 0, 0, 1};
+
+            // A FLOOR, TWO POSTS AND A BEAM ACROSS THEM -- the frame the
+            // report describes. The gap is 1.8 m wide and, standing on
+            // the floor, 2.0 m under the beam; a 1.80 m player walks
+            // through it and the 2.30 m one could not.
+            if (t_post3 >= 0 && t_beam3 >= 0) {
+                const float dx = site[0] + 14.0f, dz = site[2] + 4.0f;
+                const float dy = wg.height(dx, dz);
+                const float fp[3] = {dx, dy, dz};
+                const float ft = g_pieces[t_floor].thickness;
+                const uint32_t fid = g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
+                const float pl[3] = {dx - 1.0f, dy + ft, dz};
+                const float pr[3] = {dx + 1.0f, dy + ft, dz};
+                const uint32_t p1 = g_structures.place(t_post3, pl, ident, g_surv.game_seconds());
+                const uint32_t p2 = g_structures.place(t_post3, pr, ident, g_surv.game_seconds());
+                const float bp[3] = {dx, dy + ft + g_pieces[t_post3].h, dz};
+                const uint32_t bm = g_structures.place(t_beam3, bp, ident, g_surv.game_seconds());
+                check(fid && p1 && p2 && bm, "a floor, two posts 2 m apart and a beam across them");
+                // Walk at it from -z, straight through the gap. update()
+                // takes a WORLD velocity, not forward and strafe.
+                g_physics.place_character(dx, dy + 1.0f, dz - 3.2f);
+                for (int i = 0; i < 30; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                const float from = g_feet[2];
+                for (int i = 0; i < 180; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 4.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "three seconds at the doorway took them from z %.2f to %.2f "
+                              "(the beam is at %.2f): %s", from, g_feet[2], dz,
+                              g_feet[2] > dz + 0.6f ? "THROUGH" : "stopped");
+                check(g_feet[2] > dz + 0.6f, buf);
+                if (bm) g_structures.remove(bm);
+                if (p1) g_structures.remove(p1);
+                if (p2) g_structures.remove(p2);
+                if (fid) g_structures.remove(fid);
+            }
+
+            // UNDER A ROOF. Its box is the whole 2 x 2 x 2 m of air it
+            // leans over; its MESH is a plate 17 cm thick. Set so the
+            // high end clears a standing player easily and the box does
+            // not: with the box as the hull they are stopped a capsule's
+            // radius short of the eave, with the mesh they walk in.
+            if (t_roof3 >= 0) {
+                const float rx = site[0] + 14.0f, rz = site[2] + 10.0f;
+                const float ry = wg.height(rx, rz) + 1.4f;
+                const float rp[3] = {rx, ry, rz};
+                const uint32_t rid = g_structures.place(t_roof3, rp, ident, g_surv.game_seconds());
+                check(rid != 0, "a roof, its eave 1.4 m up and its ridge 3.4 m");
+                g_physics.place_character(rx, wg.height(rx, rz + 3.5f) + 1.0f, rz + 3.5f);
+                for (int i = 0; i < 30; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                for (int i = 0; i < 180; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, -4.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "three seconds under the roof left them at z %.2f (its high edge is "
+                              "%.2f, its eave %.2f): %s", g_feet[2], rz + 1.0f, rz - 1.0f,
+                              g_feet[2] < rz + 0.4f ? "UNDER IT" : "stopped outside");
+                check(g_feet[2] < rz + 0.4f, buf);
+                if (rid) g_structures.remove(rid);
+            }
+            g_placement.release();
+            g_placement.forget_facing();
+        }
+
+        // --- 15. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
@@ -10740,7 +10919,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             g_renderer.set_trees(had_trees);
-            std::fprintf(f, "\n14. stills\n"
+            std::fprintf(f, "\n15. stills\n"
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"
@@ -12876,7 +13055,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (fl < flt_min) flt_min = fl;
                 if (fl > flt_max) flt_max = fl;
                 flt_sum += fl;
-                if (g_physics.submersion() >= 2.0f * (kCapsuleHalf + kCapsuleRadius) - 1e-3f)
+                if (g_physics.submersion() >= g_physics.character_height() - 1e-3f)
                     ++fully_under;
             }
 
@@ -13203,7 +13382,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const float gz = (wg.height(g_feet[0], g_feet[2] + e) -
                                   wg.height(g_feet[0], g_feet[2] - e)) / (2.0f * e);
                 const double grad = std::sqrt(double(gx) * gx + double(gz) * gz);
-                const double expected = kCapsuleRadius * (std::sqrt(1.0 + grad * grad) - 1.0);
+                const double expected = g_physics.character_radius() * (std::sqrt(1.0 + grad * grad) - 1.0);
                 const double excess = hover - expected;
                 const double aex = excess < 0.0 ? -excess : excess;
                 excess_sum += aex;

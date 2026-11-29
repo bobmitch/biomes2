@@ -558,6 +558,51 @@ A piece is still individually destroyable because the piece map is the
 truth and the merged shape is a derived artefact -- the same relationship
 the mesher's chunk has with the field.
 
+### 7b. A piece's hull is its MESH, and the player is 1.80 m
+
+Two numbers that had never been checked against each other, found
+together by one report: *"cannot enter a room with a roof built -- which
+means the roof maybe has cube collision over the extents of the entire
+object and not simply the shape of the geometry -- but also when
+building a floor with two poles and then two beams across, the player
+cannot enter the hole made."* Two causes, and the guess about the roof
+was exactly right.
+
+**The hull was the piece's axis-aligned BOX**, on the stated grounds
+that a merged cell wants as few triangles as it can get and nothing is
+gained by colliding a roof's bevel exactly. The first half is true; the
+second was wrong about which piece. Every other kind IS a box, so the
+box cost nothing and bought nothing -- and a `roof_45` is a sheared
+plate whose box is the whole 2 x 2 x 2 m of air it leans over. The hull
+is the drawn mesh now, wound the other way for Jolt: six quads for every
+kind in the table, roof included, so it is the same twelve triangles and
+the right shape.
+
+**And the player was 2.30 m tall.** Jolt's `CapsuleShape` takes the half
+height of its CYLINDER, so the body is 2 x (half + radius); at
+0.80 + 0.35 that is 2.30 m -- half a metre taller than the character
+drawn inside it, and half a metre taller than the agent the NAVMESH is
+built for (`nav_tile.h`: radius 0.4, height 1.8). Three numbers
+describing one person disagreed, and the mesh was promising headroom the
+body did not have. A doorway two metres under a beam is every doorway
+anyone builds. It is 1.80 m now, which is where the walk camera's pivot
+(1.55 m over the feet) always said the head was.
+
+**`main.cpp` kept its own copy of those two numbers**, used by the view
+constants and by `--overhang`'s verdict. So the fix moved physics and
+left the test doing its arithmetic at 2.30: a capsule correctly stopped
+three centimetres under a slab was reported as "a COLLISION FAILURE",
+with the head placed half a metre too high. One source of truth now
+(`PhysicsWorld::character_height`, `_half_height`, `_radius`), and
+`--build-test` asserts the body and the navmesh's agent agree -- which
+is the check that would have caught the original disagreement.
+
+`--build-test` section 14 walks the character through a post-and-beam
+doorway (floor, two posts 2 m apart, a beam across their heads) and in
+under a roof. Mutation-tested both ways: the 2.30 m player stops 0.47 m
+short of the beam, and the box hull stops them 0.37 m short of the
+roof's high edge.
+
 ### 8. Voxelisation: `solid(box)` and a generation, as ADR-008 asked
 
 The build layer offers two things and nothing more:
@@ -768,13 +813,30 @@ that feels solid and one that feels nervous, and both halves are
 asserted: a nudge of the aim does not move the joint, a real look does.
 `Placement::release()` forgets it when a piece is placed or taken away.
 
-**THE FIRST PIECE FACES THE PLAYER.** The free branch was
-`quat_axis(up, turn * 22.5)` and nothing else, so the first wall of every
-structure came out facing world +x however the player had walked up to
-the spot -- visible in the test for as long as it had existed, as "wall
-0, free, yaw +0.00" with the camera along -z. `Aim::dir` was already
-there and unused for orientation; its heading is now snapped to the same
-22.5 degrees the wheel steps in, with the wheel as an offset.
+**THE FIRST PIECE FACES THE PLAYER, AND EVERY ONE AFTER IT KEEPS THE
+LAST FACING.** The free branch was `quat_axis(up, turn * 22.5)` and
+nothing else, so the first wall of every structure came out facing world
++x however the player had walked up to the spot -- visible in the test
+for as long as it had existed, as "wall 0, free, yaw +0.00" with the
+camera along -z. `Aim::dir` was already there and unused for
+orientation; its heading is now snapped to the same 22.5 degrees the
+wheel steps in, with the wheel as an offset.
+
+That fixed the FIRST piece and left every later free one taking the
+heading the player happened to be looking along, which is the wrong
+answer for the commonest act in build mode: *"it is most common to keep
+building in a straight line, and it gets annoying having to rotate
+constantly to reposition back to the same orientation."* A placed piece
+now sets the pose the next FREE one starts from (`keep_facing`), and
+**the wheel is folded into it and reset to zero** -- the placed pose
+already holds the turn, so leaving the dial where it was would apply it
+twice and walk every piece in a run a notch further round. A SNAPPED
+piece is untouched: it takes its target's frame, which is a better
+answer than any memory.
+
+`--build-test` section 9 puts two free walls down from two different
+directions, far enough apart that neither is in the other's reach:
+0.00 degrees apart, against 45 with the carry-over removed.
 
 **THE JOINT IS DRAWN, NOT THE SOCKET CLOUD.** The chosen edge is a bright
 amber bar and the target's other usable edges are faint dashed ones.

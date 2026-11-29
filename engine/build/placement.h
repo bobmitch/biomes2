@@ -38,6 +38,13 @@
 // ABOUT THE WORLD VERTICAL. One axis for now: a wall, a floor, a post and
 // a beam all want yaw and only a roof's pitch will want another.
 //
+// WITH NOTHING IN REACH, THE LAST PIECE'S FACING CARRIES OVER (and the
+// wheel's own turn is folded into it and reset, so the two cannot
+// compound). Only the very first piece of a session faces the player.
+// Going on in a straight line is the commonest act in build mode, and
+// re-dialling the wheel back to where it was after every placement is a
+// tax on it.
+//
 // Support, for now (decision 11): the first piece of a structure must touch
 // the real, EDITED ground, and every later one must touch a placed piece.
 // Nothing propagates -- a cantilever forty metres out stands.
@@ -141,6 +148,17 @@ public:
     // Forget the held target: once a piece has been placed or taken away,
     // what is under the crosshair is a different world.
     void release() { hold_target_ = 0; hold_edge_ = -1; }
+    // THE FACING CARRIES OVER. A piece put down sets the pose the next
+    // FREE one starts from, because the common thing is to go on in a
+    // straight line and re-dialling the wheel back to where it was after
+    // every placement is a tax on the commonest act in build mode. A
+    // snapped piece still takes its target's frame -- it has a better
+    // answer -- so this only decides what happens with nothing in reach.
+    void keep_facing(const float rot[4]) {
+        for (int k = 0; k < 4; ++k) last_rot_[k] = rot[k];
+        have_last_ = true;
+    }
+    void forget_facing() { have_last_ = false; }
 
 private:
     const PieceTable* table_ = nullptr;
@@ -149,6 +167,8 @@ private:
     StationFn station_;
     uint32_t hold_target_ = 0;
     int hold_edge_ = -1;
+    float last_rot_[4] = {0, 0, 0, 1};
+    bool  have_last_ = false;
 };
 
 }  // namespace build
