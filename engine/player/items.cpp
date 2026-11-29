@@ -158,6 +158,17 @@ bool ItemTable::load(const char* path, std::string& error) {
                                          "impact_per_chop and debris_fade_s > 0, 0.05 < split_at < 0.95, "
                                          "1..8 billets, 0..8 debris_pieces, crown_mass_share 0..0.5");
         }
+        if (root.has("drops")) {
+            const jsonlite::Value& p = root.at("drops");
+            auto num = [&](const char* k, float& v) { if (p.has(k)) v = float(p.number(k)); };
+            DropTuning& d = drops;
+            num("merge_m", d.merge_m);
+            num("despawn_days", d.despawn_days);
+            num("size", d.size);
+            num("fade_s", d.fade_s);
+            if (d.merge_m < 0.0f || d.despawn_days <= 0.0f || d.size <= 0.02f || d.fade_s <= 0.0f)
+                throw std::runtime_error("drops: merge_m >= 0, despawn_days, size and fade_s > 0");
+        }
         if (root.has("clock")) {
             const jsonlite::Value& c = root.at("clock");
             if (c.has("day_length_min")) day_length_s = float(c.number("day_length_min")) * 60.0f;
@@ -189,7 +200,10 @@ bool ItemTable::load(const char* path, std::string& error) {
                 const std::string use = e.string("use");
                 if (use == "axe") d.use = ToolUse::Axe;
                 else if (use == "torch") d.use = ToolUse::Torch;
-                else throw std::runtime_error(d.id + ": a tool's use is axe or torch");
+                else if (use == "dig") d.use = ToolUse::Dig;
+                else if (use == "hammer") d.use = ToolUse::Hammer;
+                else if (use == "weapon") d.use = ToolUse::Weapon;
+                else throw std::runtime_error(d.id + ": a tool's use is axe, torch, dig, hammer or weapon");
                 d.stack = 1;
                 if (e.has("tool")) {
                     const jsonlite::Value& t = e.at("tool");

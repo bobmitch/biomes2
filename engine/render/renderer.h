@@ -38,6 +38,7 @@
 #include "engine/particles/particles.h"
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
+#include "engine/props/drops.h"
 #include "engine/props/forage.h"
 #include "engine/character/character_renderer.h"
 
@@ -309,6 +310,12 @@ public:
     // Glowing mushrooms in the caves (engine/props/glow_mushrooms.h;
     // --no-mushrooms): populated near the camera, a light per cluster.
     GlowMushrooms&         mushrooms() { return mushrooms_; }
+    // Items lying on the ground (engine/props/drops.h, ADR-009 decision
+    // 12b; --no-drops): what a billeted log leaves, and later what a
+    // destroyed building piece refunds.
+    Drops&                 drops() { return drops_; }
+    const Drops&           drops() const { return drops_; }
+    void set_drops(bool on) { drops_on_ = on; }
     // Throw a burst of `id` (a kind in game/data/particles.json) from
     // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
     // kind is unknown or the frame's queue is already full.
@@ -695,7 +702,13 @@ public:
         size_t voxels = 0;
         double ms = 0.0;      // the CPU time the aim and the edit took
     };
-    AimedDig dig_aimed(const float from[3], const float dir[3], float reach, float radius);
+    // `fill` is the same aim the other way: the sphere becomes rock rather
+    // than air, centred on the nearest AIR lattice point just short of the
+    // surface, so a hole can be put back. `edit_sphere` has always written
+    // both (min(old, d - r) for a dig, the reverse for a fill); until the
+    // jackhammer (ADR-009 decision 13) nothing called the fill.
+    AimedDig dig_aimed(const float from[3], const float dir[3], float reach, float radius,
+                       bool fill = false);
     // The first ground at or below `from_y` on the vertical through (x, z),
     // edits included; `from_y` itself if there is none within 200 m.
     float ground_below(float x, float z, float from_y, bool with_edits = true) const;
@@ -1043,6 +1056,7 @@ private:
     RockRenderer     rocks_;
     bool             rocks_on_ = true;
     GlowMushrooms    mushrooms_;
+    Drops            drops_;
     Particles        particles_;
     bool             particles_on_ = true;
     bool             particle_lights_on_ = true;
@@ -1051,6 +1065,7 @@ private:
     std::vector<float> ambient_weight_;   // the camera column's biome blend
     bool             particle_readback_ = false;
     bool             mushrooms_on_ = true;
+    bool             drops_on_ = true;
     Forage           forage_;
     bool             forage_on_ = true;
     double           game_time_ = 14.0 * 3600.0;

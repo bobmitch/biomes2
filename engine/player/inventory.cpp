@@ -41,6 +41,23 @@ int Inventory::take(int slot, int count) {
     return got;
 }
 
+int Inventory::remove(int item, int count) {
+    if (count <= 0 || item < 0) return 0;
+    int took = 0;
+    // Smallest stacks first: spending three wood from a 1 and a 40 leaves
+    // one stack of 38 rather than two stacks.
+    while (took < count) {
+        int best = -1;
+        for (int i = 0; i < kSlots; ++i) {
+            if (s_[i].empty() || s_[i].item != item) continue;
+            if (best < 0 || s_[i].count < s_[best].count) best = i;
+        }
+        if (best < 0) break;
+        took += take(best, count - took);
+    }
+    return took;
+}
+
 int Inventory::count_of(int item) const {
     int n = 0;
     for (const Slot& s : s_)

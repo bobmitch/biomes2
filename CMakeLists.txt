@@ -244,8 +244,11 @@ if(BIOMES2_ENGINE)
     engine/rocks/rock_renderer.cpp
     engine/props/glow_mushrooms.cpp
     engine/props/forage.cpp
+    engine/props/drops.cpp
     engine/player/items.cpp
     engine/player/inventory.cpp
+    engine/player/recipes.cpp
+    engine/player/journal.cpp
     engine/player/survival.cpp
     engine/player/stealth.cpp
     engine/mobs/combat.cpp

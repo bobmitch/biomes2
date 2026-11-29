@@ -251,6 +251,12 @@ void TreeFelling::update(float x, float z, float dt) {
         physics_->body_pose(p.body, p.pos, p.rot, active);
         p.age += dt;
         if (dt <= 0.0f) continue;
+        // A round that has become wood on the ground: it only has to get
+        // out of the way. Nothing else in this loop applies to it.
+        if (p.fading) {
+            p.fade -= dt / kBilletFade;
+            continue;
+        }
         float lin[3] = {0, 0, 0}, ang[3] = {0, 0, 0};
         physics_->body_velocity(p.body, lin, ang);
         // How fast its far end is going. For a bare trunk that is its own
@@ -396,6 +402,18 @@ void TreeFelling::update(float x, float z, float dt) {
         ++i;
     }
 
+    // Rounds that have become wood on the ground: once faded out they go,
+    // body and all. Erased here rather than in the loop above, which holds
+    // iterators into the map.
+    for (std::unordered_map<uint64_t, Piece>::iterator it = pieces_.begin(); it != pieces_.end();) {
+        if (it->second.fading && it->second.fade <= 0.0f) {
+            if (it->second.body) physics_->remove_body(it->second.body);
+            it = pieces_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     // What the renderer draws of all of it: a stump per felled tree, a band
     // of the mesh per piece, and a band of the crown per clump of debris.
     std::vector<TreeGpuInstance> extra;
@@ -425,7 +443,7 @@ void TreeFelling::update(float x, float z, float dt) {
             // Still a whole tree above the cut: crown and all, as it falls.
             g.mode = tree_mode(kTreeLog);
         } else {
-            g.mode = tree_mode(kTreePiece);
+            g.mode = tree_mode(kTreePiece, p.fade);
             g.clip_lo = p.lo;
             g.clip_hi = p.hi;
             g.cap_lo = p.cap_lo;
@@ -1137,7 +1155,23 @@ int TreeFelling::billet(Piece& p, float time) {
         const float lo = parent.lo + (parent.hi - parent.lo) * float(i) / float(n);
         const float hi = parent.lo + (parent.hi - parent.lo) * float(i + 1) / float(n);
         Piece* q = make_piece(parent, lo, hi, 2, parent.pos, parent.rot, vel, spin, false);
-        if (q) { q->hit_time = time; wood += q->wood; }
+        if (!q) continue;
+        q->hit_time = time;
+        wood += q->wood;
+        // The round is now only the SIGHT of the log coming apart: it
+        // fades out over kBilletFade and what is left behind is a bundle
+        // of wood (ADR-009 decision 12b), the same object every other
+        // source of wood leaves. The caller drains `dropped_` and puts
+        // them there -- felling knows nothing about items.
+        q->fading = true;
+        q->fade = 1.0f;
+        Dropped g;
+        const float mid = 0.5f * (q->lo + q->hi);
+        const float ax = 0.5f * (q->ax_lo[0] + q->ax_hi[0]);
+        const float az = 0.5f * (q->ax_lo[1] + q->ax_hi[1]);
+        model_point(q->pos, q->rot, q->scale, ax, mid, az, g.pos);
+        g.wood = q->wood;
+        dropped_.push_back(g);
     }
     return wood;
 }
@@ -1147,7 +1181,7 @@ bool TreeFelling::aim_wood(const float eye[3], const float dir[3], float reach, 
     float best = reach;
     for (std::unordered_map<uint64_t, Piece>::const_iterator it = pieces_.begin(); it != pieces_.end(); ++it) {
         const Piece& p = it->second;
-        if (p.stage < 2) continue;
+        if (p.stage < 2 || p.fading) continue;   // a fading round is wood on the ground now
         float a[3], b[3];
         model_point(p.pos, p.rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], a);
         model_point(p.pos, p.rot, p.scale, p.ax_hi[0], p.hi, p.ax_hi[1], b);
@@ -1190,6 +1224,9 @@ void TreeFelling::shapes(std::vector<Shape>& out) const {
     }
     for (std::unordered_map<uint64_t, Piece>::const_iterator it = pieces_.begin(); it != pieces_.end(); ++it) {
         const Piece& p = it->second;
+        // A fading round is gone in under a second: not worth a navmesh
+        // rebuild, which is the same call debris is left out of.
+        if (p.fading) continue;
         float pos[3], rot[4];
         bool active = false;
         if (!physics_->body_pose(p.body, pos, rot, active)) continue;

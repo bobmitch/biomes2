@@ -32,6 +32,11 @@ public:
     int add_at(int slot, int item, int count);
     // Takes up to `count` from a slot; returns how many it took.
     int take(int slot, int count);
+    // Takes up to `count` of an item from wherever it is, smallest stacks
+    // first, so crafting tidies up rather than fragmenting further. Returns
+    // how many it took; the caller checks `count_of` first if it needs all
+    // or nothing (crafting does).
+    int remove(int item, int count);
     int count_of(int item) const;
     // How many more of `item` would fit.
     int room_for(int item) const;

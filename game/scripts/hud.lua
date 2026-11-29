@@ -16,6 +16,12 @@ local hotbar_hidden = false
 local msgs = {}         -- {text, born}
 local kMsgLife = 5.0
 local kMsgMax = 5
+-- Toasts: the journal entries that announced themselves (ADR-009 decision
+-- 4). A toast is a flag on an entry, not a system of its own -- the engine
+-- hands them over once and they stay in the log for the journal screen.
+local toasts = {}       -- {text, subject, born}
+local kToastLife = 7.0
+local kToastMax = 3
 
 local function esc(s)
 	return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
@@ -97,6 +103,36 @@ local function update_messages()
 	end
 end
 
+-- Toasts stack under the clock, newest at the bottom, each fading over its
+-- last second. Drained from the engine, so one is raised exactly once.
+local function update_toasts()
+	local now = engine.time()
+	local changed = false
+	for _, t in ipairs(engine.toasts()) do
+		toasts[#toasts + 1] = {text = t.text, subject = t.subject, born = now}
+		changed = true
+	end
+	while #toasts > kToastMax do table.remove(toasts, 1); changed = true end
+	while #toasts > 0 and now - toasts[1].born > kToastLife do table.remove(toasts, 1); changed = true end
+	if changed then
+		local rows = {}
+		for i, t in ipairs(toasts) do
+			local icon = ""
+			if t.subject and t.subject ~= "" then
+				icon = string.format('<img src="icon:%s"/>', t.subject)
+			end
+			rows[#rows + 1] = string.format('<div class="toast" id="toast%d">%s<span>%s</span></div>',
+				i, icon, esc(t.text))
+		end
+		last["toasts"] = nil
+		set("toasts", table.concat(rows))
+		for i = 1, kToastMax do last["toast" .. i .. ".o"] = nil end
+	end
+	for i, t in ipairs(toasts) do
+		set_opacity("toast" .. i, math.min(1, kToastLife - (now - t.born)))
+	end
+end
+
 local function update_hotbar(p)
 	local inv = engine.inventory()
 	local rows = {}
@@ -170,15 +206,23 @@ function hud.update(paused)
 		if paused then doc:Hide() else doc:Show() end
 	end
 	if paused then return end
-	local i = math.floor(engine.get("dig_radius") + 0.5)
-	set("dig", "<span>dig radius " .. esc(names[i + 1] or "?") .. " &nbsp;&nbsp; [right click] dig &nbsp; [, .] size</span>")
 
 	local prompt = engine.prompt()
 	set("prompt", prompt ~= "" and ("<span>" .. esc(prompt) .. "</span>") or "")
 	update_messages()
+	update_toasts()
 
 	local p = engine.player()
 	if not p then return end
+	-- Digging is a TOOL, not a mouse button (ADR-009 decision 13), so the
+	-- radius line is only there when the jackhammer is in hand.
+	if p.hand == "dig" then
+		local i = math.floor(engine.get("dig_radius") + 0.5)
+		set("dig", "<span>radius " .. esc(names[i + 1] or "?") ..
+			" &nbsp;&nbsp; [click] dig &nbsp; [right click] fill &nbsp; [, .] size</span>")
+	else
+		set("dig", "")
+	end
 	if hotbar_hidden then set("hotbar", "") else update_hotbar(p) end
 	update_vitals(p)
 	update_stealth(p)

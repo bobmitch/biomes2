@@ -1,0 +1,38 @@
+{
+  "_note": "What can be made, from what, and where (engine/player/recipes.h, docs/adr-009-materials-recipes-construction.md). Gameplay data, never in the golden hash. A recipe makes an ITEM (crafting) or a PIECE (building) -- the only structural difference between the two: the cost, the station and the discovery rule are the same and share one evaluator. `station` empty or absent means the hands, craftable from the inventory screen with nothing else; otherwise a station of at least `station_level` must be within its radius. DISCOVERY IS A PROPERTY OF MATERIALS: a recipe is known once the player has HELD every item in its `cost`, which is a set saved on the player, so a recipe added to this table later unlocks retroactively in an older save. Nothing stores which recipes are known. `hidden` is for something granted rather than learned: never announced, never in the journal, never in the craft list. Costs name items by id (game/data/items.json) and pieces by id (game/data/pieces.json, phase 2).",
+  "recipes": [
+    {
+      "id": "hammer",
+      "name": "Hammer",
+      "description": "Wood and more wood. Everything that gets built starts here.",
+      "item": "hammer",
+      "category": "tools",
+      "cost": [{"item": "wood", "count": 3}]
+    },
+    {
+      "id": "club",
+      "name": "Club",
+      "description": "A heavy length of wood, swung at whatever will not leave you alone.",
+      "item": "club",
+      "category": "tools",
+      "cost": [{"item": "wood", "count": 4}]
+    },
+    {
+      "id": "torch",
+      "name": "Torch",
+      "description": "A spare. Made at the workbench, where there is pitch to dip it in.",
+      "item": "torch",
+      "station": "workbench",
+      "category": "tools",
+      "cost": [{"item": "wood", "count": 2}]
+    },
+    {
+      "id": "workbench",
+      "name": "Workbench",
+      "description": "A bench to work at. Everything else is built within reach of one.",
+      "piece": "workbench",
+      "category": "building/stations",
+      "cost": [{"item": "wood", "count": 10}]
+    }
+  ]
+}

@@ -531,6 +531,12 @@ smoke, which is the only place the difference can be seen.
 ### 11. Buildings must be VOXELISED -- not necessarily stored as voxels
 
 **Noted now, deferred by agreement; nothing is built for it.**
+*Taken up by `docs/adr-009-materials-recipes-construction.md` (proposed
+2026-11-29), whose decision 8 adopts this contract verbatim -- `solid_cell`
+/ `solid_mask` over a box and a generation that bumps on every change --
+and names the trap it has to survive: a 10-20 cm wall panel is thinner than
+the 1 m lattice, so the test must be OVERLAP against a hull inflated to one
+cell across its thinnest axis, not a cell centre inside it.*
 
 Fill and spill ride entirely on the occupancy volume and the sky-access
 flood, and today **both read the field plus the EDIT STORE** -- the field

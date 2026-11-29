@@ -3194,6 +3194,10 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         if (!mushrooms_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
             return false;
         mushrooms_.set_world(&world_.world());
+        // Items lying on the ground (ADR-009 decision 12b), on the same
+        // root signature right after the mushrooms. No world of its own:
+        // a drop exists only because something put it there.
+        if (!drops_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), error)) return false;
 
     // Particles (ADR-008 phase 2). A table that will not load is not fatal:
     // the engine runs with no particles and says so, as a missing character
@@ -4352,6 +4356,11 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         build_view_proj(view, fvp);
         forage_.prepare(UINT(frame_), view.cam_pos, fvp, game_time_);
     }
+    if (drops_on_ && drops_.ready() && mode_ != Mode::Wireframe) {
+        float dvp[16];
+        build_view_proj(view, dvp);
+        drops_.prepare(UINT(frame_), view.cam_pos, dvp);
+    }
     // The character's pose for this frame, before the cascades draw it.
     character_.prepare(UINT(frame_));
     // Local lights (ADR-004 L3): their list, their clusters and their shadow
@@ -4613,6 +4622,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         if (rocks_on_ && rocks_.ready() && !wire) rocks_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "rocks");
         if (mushrooms_on_ && mushrooms_.ready() && !wire) mushrooms_.record(cmd_.Get(), UINT(frame_));
+        if (drops_on_ && drops_.ready() && !wire) drops_.record(cmd_.Get(), UINT(frame_));
         if (particles_on_ && particles_.ready() && !wire) {
             prof_.stat_begin(cmd_.Get(), "particles");
             particles_.record_draw(cmd_.Get());
@@ -6505,7 +6515,8 @@ void Renderer::settle_rocks(float dt, bool settle) {
     rock_field_seen_ = rock_field_.version();
 }
 
-Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], float reach, float radius) {
+Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], float reach, float radius,
+                                       bool fill) {
     AimedDig r;
     const auto start = std::chrono::steady_clock::now();
     if (aim_terrain(from, dir, reach, r.hit_pos, r.dist)) {
@@ -6513,9 +6524,12 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
         // Half a voxel past the surface along the ray, then the nearest of
         // that cell's eight corners which is rock. Centring on the hit itself
         // put the smallest dig's one lattice point in the air above about
-        // half the time, and it removed nothing.
+        // half the time, and it removed nothing. A FILL steps the other way,
+        // half a voxel SHORT of the surface, and wants the nearest air
+        // corner: rock laid on the face rather than inside it.
+        const float step = fill ? -0.5f * kEditVoxel : 0.5f * kEditVoxel;
         float p[3];
-        for (int k = 0; k < 3; ++k) p[k] = r.hit_pos[k] + dir[k] * (0.5f * kEditVoxel);
+        for (int k = 0; k < 3; ++k) p[k] = r.hit_pos[k] + dir[k] * step;
         const int x0 = int(std::floor(p[0] / kEditVoxel));
         const int y0 = int(std::floor(p[1] / kEditVoxel));
         const int z0 = int(std::floor(p[2] / kEditVoxel));
@@ -6527,7 +6541,8 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
                         dz = float(vz) * kEditVoxel - p[2];
             const float q = dx * dx + dy * dy + dz * dz;
             if (q < any_best) { any_best = q; ax = vx; ay = vy; az = vz; }
-            if (q < best && lattice_density(edits_, world_, vx, vy, vz) > 0.0f) {
+            const float d = lattice_density(edits_, world_, vx, vy, vz);
+            if (q < best && (fill ? d <= 0.0f : d > 0.0f)) {
                 best = q; bx = vx; by = vy; bz = vz;
             }
         }
@@ -6536,7 +6551,7 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
         r.centre[1] = float(by) * kEditVoxel;
         r.centre[2] = float(bz) * kEditVoxel;
         const size_t before = edits_.edited_voxels();
-        r.dug = dig(r.centre[0], r.centre[1], r.centre[2], radius, -4.0f, 1);
+        r.dug = dig(r.centre[0], r.centre[1], r.centre[2], radius, fill ? 4.0f : -4.0f, 1);
         // Newly owned points only: a re-dig of the same spot writes none.
         r.voxels = edits_.edited_voxels() - before;
     }

@@ -19,7 +19,9 @@ end
 
 local settings = require("settings")
 require("hud")
+require("craft")        -- before the inventory: its document holds the craft list
 require("inventory")
+require("journal")
 require("menu")
 require("tuning")
 
@@ -31,7 +33,8 @@ game = {}
 -- Return true to consume the key.
 function game.on_key(name)
 	if name == "escape" then
-		if inventory.is_open() then inventory.close()
+		if journal.is_open() then journal.close()
+		elseif inventory.is_open() then inventory.close()
 		elseif menu.is_open() then menu.back()
 		else menu.open() end
 		return true
@@ -42,7 +45,13 @@ function game.on_key(name)
 	-- The rest are play's: behind the menu they are the menu's.
 	if menu.is_open() then return false end
 	if name == "tab" then
+		if journal.is_open() then journal.close() end
 		inventory.toggle()
+		return true
+	end
+	if name == "j" then
+		if inventory.is_open() then inventory.close(false) end
+		journal.toggle()
 		return true
 	end
 	local n = tonumber(name)
@@ -59,13 +68,16 @@ function game.on_update(dt)
 	tuning.update(dt)
 	menu.update()
 	if menu.is_open() and inventory.is_open() then inventory.close(false) end
+	if menu.is_open() and journal.is_open() then journal.close(false) end
 	inventory.update()
+	journal.update()
 	hud.update(menu.is_open())
 end
 
 -- First, so the menu and the panel draw over it.
 hud.init(ctx)
 inventory.init(ctx)
+journal.init(ctx)
 if not menu.init(ctx) then error("the pause menu did not load") end
 tuning.init(ctx)
 settings.apply(settings.load())

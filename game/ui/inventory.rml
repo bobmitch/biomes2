@@ -51,6 +51,46 @@
 			color: #ffffff;
 		}
 		#gap { height: 8dp; width: 100%; }
+		/* ---- crafting (game/scripts/craft.lua, ADR-009) ---- */
+		#craft {
+			width: 300dp;
+			margin-left: 16dp;
+			display: flex;
+			flex-direction: column;
+		}
+		#craftlist {
+			height: 352dp;
+			overflow-y: auto;
+			padding-right: 6dp;
+		}
+		#craftlist .none { font-size: 14dp; color: #ffffff80; padding: 6dp 2dp; }
+		#craftlist .cat {
+			font-size: 12dp;
+			color: #ffffff70;
+			margin: 8dp 0 4dp 0;
+			text-transform: uppercase;
+		}
+		.crow {
+			display: flex;
+			flex-direction: row;
+			align-items: center;
+			padding: 5dp 6dp;
+			margin-bottom: 4dp;
+			background-color: #ffffff0c;
+			border: 1dp #ffffff18;
+			border-radius: 4dp;
+		}
+		.crow:hover { border-color: #ffffff70; background-color: #ffffff18; }
+		.crow.off { opacity: 0.55; }
+		.crow.builds { border-left: 3dp #70a8ff; }
+		.crow img { width: 34dp; height: 34dp; margin-right: 8dp; }
+		.crow .body { flex: 1; }
+		.crow .nm { font-size: 16dp; color: #fff4d8; }
+		.crow .nm .n { color: #ffd070; }
+		.crow .cost { font-size: 13dp; color: #c0c6ce; }
+		.crow .cost .short { color: #ff9a7a; }
+		.crow .cost .ok { color: #9ad48a; }
+		.crow .why { font-size: 12dp; color: #ffb070; }
 		#info {
 			width: 260dp;
 			margin-left: 16dp;
@@ -70,7 +110,11 @@
 		<div id="left">
 			<h1>Inventory</h1>
 			<div id="grid"></div>
-			<div id="hint">Click: take / place &nbsp; Shift + click: split &nbsp; Right click: eat / equip &nbsp; Tab: close</div>
+			<div id="hint">Click: take / place &nbsp; Shift + click: split &nbsp; Right click: eat / equip &nbsp; Tab: close &nbsp; J: journal</div>
+		</div>
+		<div id="craft">
+			<h1>Crafting</h1>
+			<div id="craftlist"></div>
 		</div>
 		<div id="info"></div>
 	</div>

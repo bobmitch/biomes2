@@ -19,12 +19,12 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw. |
 | `tools/models/` | `pack_character.py`: the rigged glTF characters and the animation library in `assets/models/` (not in git) to `assets/models/packed/` (`*.chr`, `ual.anim`). |
 | `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders. |
-| `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), and layer 10's forage plants (`forage.h`): streaming in 64 m zones, picks and regrowth, drawing, picking with E. |
-| `engine/player/` | The player's survival: items (`items.h`), the 8 x 4 inventory, health / stamina / food / the game clock (`survival.h`), item icons painted from data (`icons.h`), the player as heard and seen (`stealth.h`). No GPU. |
+| `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), layer 10's forage plants (`forage.h`) -- streaming in 64 m zones, picks and regrowth, drawing, picking with E -- and items lying on the GROUND (`drops.h`), which is where a billeted log's wood goes and, later, a destroyed building piece's refund. |
+| `engine/player/` | The player's survival: items (`items.h`), the 8 x 4 inventory, health / stamina / food / the game clock (`survival.h`), item icons painted from data (`icons.h`), the player as heard and seen (`stealth.h`), what can be made (`recipes.h`) and the log of what has happened (`journal.h`). No GPU. |
 | `engine/nav/` | The navmesh (ADR-007): `nav_tile.h` builds one Recast/Detour tile from the field's solid spans, the water and the obstacles; `nav_world.h` streams tiles round the player on workers and answers queries. Recast/Detour is the `third_party/recastnavigation` submodule (v1.6.0, zlib). |
 | `engine/particles/` | Particles, ambient fields and smoke (ADR-008; phases 1, 2 and most of 3): `environment.h`, the substrate -- the wind at a point, whether it is under cover, whether a point is solid, the way out -- compiled as C++ AND HLSL, sampling per language (three of the four read the near field's textures), the MEANING shared; `--env-probe` checks the two agree. `particle_table.h` reads `game/data/particles.json`, where **a kind is a ROW, not a C++ type** -- a closed vocabulary of modules (emit shapes, forces, collision responses, draw modes) that a row composes, with `on_hit` naming another kind so they chain. `particles.h` is the ballistic layer: the pool is **per-kind RING slices**, so "a kind over its cap drops the oldest" falls out with no free list, no compaction and no atomics; the CPU owns the cursors and rolls each burst, the GPU spawns and integrates (`particles.hlsl`), colliding against the near field's occupancy. `--particle-test` covers the table's rules and the simulation on a synthetic world. The draw (`particles_draw.hlsl`) is on the TERRAIN's root signature after the rocks and mushrooms, as they are -- no vertex buffer, `DrawInstanced(6, pool)` with the quad from `SV_VertexID`. **Three draw modes, two passes**: `cutout` (alpha-tested, depth-writing, lit like any other surface) and `cloud` share one pass and branch in the pixel shader; `additive` has its own, blended and depth-testing only, recorded LAST of the scene (below). Both passes walk the whole pool and drop what is not theirs -- the mode is the top two bits of the particle's packed colour, since the draw has one root SRV and the pool takes it; `Renderer::emit_particles(id, pos, dir)` throws a burst, and `land_swing` throws wood chips where the axe bites -- **played and confirmed** (2026-11-28): chopping throws chips that fall, bounce and fade as the table asks. Cracks 0 with an empty pool. `--shot ... --particle-burst` is the guard: it throws a burst 2.5 m ahead, lets the still's own sixteen warm-up frames fly it (`--post-dt` held at 1/20, since nothing moves during a capture -- `--trample`'s problem with the other answer), reads the pool back, then shoots the scene again and counts the pixels that move. It takes FOUR captures in two adjacent pairs: the shot against the layer off (the chips), and -- AT 23:00 -- the scene against itself with the additive pass off (the sparks). The night pair is forced by what a spark is: it reads as an ember only while its luminance is within a stop or two of where the exposure clips, which beside a campfire is tens of nits, and tens of nits against a daylit scene of thousands is nothing AT ANY EXPOSURE -- the ratio is what matters and exposure cannot change it. **Both of those things matter.** Comparing both against the first shot put the additive measurement against a drift floor bigger than its own signal (the two captures of a windy wood differ by 226 pixels over 96 levels on their own, two apart, against 6 adjacent), and the check passed with the additive draw deleted. And the SIMULATION IS FROZEN for the two comparison captures (`--post-dt` 0): each capture flies the burst another 0.8 s, so without it the second shot holds the same chips somewhere else and the count was the chips' own movement -- 204 pixels, exactly the chips' number, with no spark among them. Current: sparks 2330 against a floor of 37, chips 734 against 6. `<shot>.particles.txt`, exit code = failures. **It throws its own subject for each draw mode**, because a guard can only see what is in shot: chips at 2.5 m, sparks at 1.1 m (at the chips' distance a one-centimetre spark is a two-pixel dot and seventy of them are under the drift), and chip bursts from 0.9 m over REAL GROUND found by marching the view ray from low in the frame upward -- which is how `on_hit` is observed at all. Each subject is a tuning problem in BOTH directions: with the additive pair shot in DAYLIGHT, the dust burst that used to stand in for the cloud mode resolved differently enough under TAA between captures to take the sparks' floor from 67 pixels to 758, which was more than the sparks were worth -- moving that pair to night removed the problem rather than tuning round it. And `on_hit` is counted only within 4 m OF THE LANDING SITE, because another burst of the same kind was in shot and a bare count said "yes" with the collision never recorded. **Phase 3 in part**: seven ballistic kinds (`wood_chip`, `leaf`, `blood`, `spark`, `grit`, `dirt`, `grass_blade`) and pollen, with leaves shaken from a struck tree, blood at the blow (`swing_at_creature`'s own hit point) and on the player when a tree lands on them, and sparks off every campfire within 45 m on a 0.11 s clock. **The additive pass was DRAWN IN THE WRONG PLACE, and nothing was wrong with the PSO, the blend or the shaders** (fixed 2026-11-28). It is blended and writes no depth -- a glow must not occlude what is behind it -- so it leaves the depth buffer holding what was there before it, which near the camera is the distant ground. Recorded among the opaque geometry with the cutout pass, every pass that followed -- forage, the character, the trees and their prepass, the ground cover -- passed its own depth test against that untouched depth and painted straight over the sparks; in the spawn wood that is most of the frame. `record_draw_additive` is now recorded after the ground cover, last of the scene, and sparks read as sparks in daylight. Blended last is the ordinary rule; additive is commutative, so they still sort among themselves not at all. **Six measurements had each concluded something false about the pipeline**, and the reason is worth keeping: a pixel count over the WHOLE layer cannot tell the two passes apart, so "the spark kind set to cutout draws" and "the additive PSO draws nothing at 100x brightness" were both read off a number the cutout chips dominated. What settled it was `--gpu-profile`'s pipeline statistics -- the additive draw rasterising 100 primitives and running 1,171 pixel-shader invocations a frame while nothing reached the screen, which rules out every state and every shader in one reading -- and then a marked debug colour (`scene_flat`) with `--no-trees --no-foliage --no-forage`, where the sparks appeared. **Reach for the pipeline statistics before bisecting a PSO.** **What a spark is WORTH went round twice, and the second trip is the lesson.** 40 nits is five stops under middle grey in daylight, so a spark was correctly invisible even once it was drawn; raised to 3000 it was visible by day and came out WHITE at night, which a player reported. That is not the tonemap: beside a campfire the meter settles near 2.7 nits of middle grey, so anything over ~250 clips every channel and AgX takes it to white, while an orange ember wants its RED clipped and its green near the clip -- 40 to 110 nits. **One constant cannot serve both ends of the day, and night is what sparks are for**, so it is now 8 to 200 nits PER PARTICLE (skewed low, from the seed) and cooling as it ages, dimmer and redder: a shower holds dim embers, bright orange ones and a few white-hot, which is the variety a flat constant cannot give however it is set. In daylight they are faint, as real sparks at noon are. It is still a shader constant pair, which decision 3 says it should not be -- the draw has one root SRV and the pool takes it, so there is nowhere a per-kind table could be read from (gaps.md). **`on_hit` fires, once per landing, and is guarded**: the ring cursors moved to the GPU (an atomic per spawn, so `cs_integrate` can allocate too -- two allocators on one ring is a race), a collision records a `HitEvent`, and `cs_hit_spawn` spawns from it in a pass of its OWN after a barrier, since writing a particle into a slot another thread is integrating would tear a store nothing makes atomic. **It works in play** (seen 2026-11-28: chopping a felled trunk throws chips, the chips land, and `dust_puff` appears -- nothing else can spawn that kind). **`--particle-burst` saw none of it, and the test was the thing that was wrong**: its chips were thrown from 2.5 m ahead of a camera 22 m up, so they were still 16 m in the air when the still was taken. The window is 0.8 s by construction (the burst has to stay in frame), so a landing is arranged in SPACE rather than waited for in time -- the guard now finds real ground along the view ray and throws from 0.9 m over it. It counts the puffs BY KIND (nothing else spawns a dust puff during a capture) and asserts them, where `live - emitted` also moves when a life runs out. That immediately found a second fault: **a hit fired every frame, not once**. A chip at rest is in contact every frame -- cs_integrate holds it at its last good position and the next step still wants to enter the rock -- and the roll is a fixed function of the seed, so one chip threw a fresh puff per frame for as long as it lay there: 42 live puffs under 18 chips where the chance is a quarter. A spent bit in the particle (the kind word's top bit) fixed it; 7 puffs now. **The dust is a CLOUD, not a disc** (2026-11-28; the dust is REMOVED -- see the end of this entry -- and this and the paragraph on motes below are kept for what they taught): it read as a flat grey lozenge, which is decision 13's foreclosed soft alpha arriving exactly where the ADR said it would. Of the three escapes the ADR names, the medium layer is ruled out by its own decision 9 (froxels are view-aligned and log-spaced, so the first metre is blobby -- that bit belongs in Layer B), and weighted-blended OIT costs two more targets and a resolve on every scene PSO plus the translucent overdraw the trees' prepass exists to kill. What is done instead is a fourth escape the engine had already invented for the trees: **`draw: "cloud"`**, a third draw mode that stays alpha-TESTED -- order-independent, depth-writing, no new target, nothing else in the frame changed -- and cuts the card into a lattice of SPECKS whose coverage thins with age, so a puff tears apart and goes instead of a disc switching off. It also GROWS to 2.6x over its life (in the card alone; the simulation is untouched) and is lit by `leaf_sun_light`'s wrap and transmission, because dust catches light from every side and a plate's N.L turns a puff black the moment the sun is behind it. **The lattice follows the card's size on screen**, one cell up to fourteen -- the trees' `leaf_cluster` lesson: a fixed five cells on a four-pixel puff is a lottery per pixel, and it came out as nothing at all. Two traps on the way: the mode needed two bits, which is why on_hit's spent flag moved to the kind word; and **a screen-space derivative inside the cloud branch is undefined** (non-uniform control flow) -- `fwidth` there returned NaN, every comparison went false and the whole kind drew nothing, so the card's pixel width is measured in the caller. **What a first play session changed** (2026-11-28, all of it from watching rather than measuring). **Sparks**: white at night (above); half as many as wanted; and thrown from ONE POINT, where a fire is half a metre across. A burst now carries its own emitter RADIUS -- scattered over a disc at the origin -- and it belongs to the emitter and not to the kind, since the same spark row serves a campfire and a torch; it rides in the spawn request's dead words (`begin`, `ring`, `base` have meant nothing since the ring cursors moved to the GPU), and a row's `emit.radius_m` is the fallback. `spark_frame` takes the rate AND the radius from the LIGHT'S OWN LUMENS -- a campfire's 1500 gives two bursts a tick over half a metre -- so there is one rule and nothing to keep in step by hand. The RATE has a floor of one burst a tick, though, which straight lumens does not give: a torch's 200 came out at one burst in four ticks and read as the odd stray ember rather than as a flame, where what is wanted is a small campfire. Only the radius really falls away with the flame (18 cm for a torch). It also gates on `flicker`, the engine's own word for a flame, which stops the cave mushrooms (local lights too, 4 lumens of steady blue) throwing orange sparks at anyone who walks into a cave. **Leaves fell without turning, and the spin was not the problem: the SHAPE was.** A cutout speck was cut as a disc, and a disc cannot show that it is rotating however carefully it is spun. Cutout specks have a SHAPE of their own now -- the row's `cut`, disc or triangle -- elongated up to 2.4x from the particle's own seed, and the card rolls on the particle's own age at a rate that goes with its speed, so a chip flips as it flies and a leaf turns over as it falls, for no new force. `wood_chip` is a TRIANGLE: a splinter, narrowed across rather than squashed along, so a high aspect is a long thin one and not a squat wedge. The cut rides in the KIND word's spare bits (the kind itself is the low sixteen) for the same reason the draw mode rides in the colour: the draw has one root SRV and the pool takes it, so there is no kind table to look anything up in. **Sizes are the ones they started with**: chips 1.5-4.5 cm and blood 1.2-3.5 cm were doubled when they seemed too faint to see, and put straight back -- what was missing was the SHAPE, not the area. Leaves also gained **`flutter`**, a force module of their own: drag can only ever pull a particle towards the air's own motion, so it cannot make a leaf sheer from side to side, which is the thing that makes one read as a leaf. **Dust is DOZENS OF MOTES, not one clever card** (removed since; see the end), and that took two goes. The first cut a single card into a lattice of specks across its face, and the verdict on it was exact: "a disc texture of dots instead of voluminous dust puffs". It is right and it is structural -- every dot on one card lies in one plane at one depth, so no pattern however good gives the thing volume. **Volume comes from the motes being in different places.** `dust_puff` throws 40-56 of 4-13 cm over a 16 cm radius now, and each one is TRANSLUCENT, by spending COVERAGE instead of alpha. Decision 13 forecloses soft alpha and dust is the effect that really wants it; what the layer can do instead is keep a SHARE of a mote's pixels at random and let TAA resolve them -- the trees' dither used as translucency rather than as a fade. Two things make that work rather than crawl: the pattern is fixed in the CARD, so it travels with the mote (a screen-fixed one stands still while the thing slides under it -- the willow's lesson), and a cell is ONE PIXEL, because at a pixel and a half the kept pixels read as flecks: at this coverage a cell is only kept now and then, so anything bigger shows up as a speck of its own. **The per-mote share is not the cloud's opacity and is nowhere near it** -- the motes overlap about nine deep in the middle, so they compound: half a mote measured 97% opaque in the core, which is what "too opaque" looked like, and a sixteenth (`kCloudOpacity` 0.06) is roughly half. MEASURED, not judged: `--particle-burst`'s two shots compared over the puff give the share of pixels the dust took. A mote no longer shrinks as it ages either -- that was fighting the growth, and sqrt(0.3) x 2.4 is hardly any expansion at all. It keeps its disc, grows over the WHOLE life rather than at the end of it, and thins away instead, which is what a puff of dust does. Getting there was a balance, and both ends of it look wrong in a way worth remembering: motes bigger than the spread are a heap of pale pebbles, and motes smaller than it are a scatter of separate lumps -- a cloud wants them OVERLAPPING at the core and frayed at the silhouette. **Then it was a flat white cut-out anyway**, and the reason is not the silhouette: at a 0.29 albedo in full sun a mote is thousands of nits against a shaded wood, every one of them clips, and the billows cannot show until the near side is lit and the far side is not. Two things fixed that. A mote's normal is its own direction of TRAVEL -- a sphere emit hands each one an outward velocity already, which is exactly a lump's normal -- and a mote returns only `kCloudLit` (a third) of what reaches it, direct AND ambient, because a puff of dust is not an opaque Lambertian plate and most of the light goes through it. Scaling the sun alone was not enough: the sky term held it over the clip by itself. And it came only from an axe on a log, because `on_hit` was the only thing throwing it -- a falling TREE now raises it where it lands, at up to six places along its length (`felling.h`'s `kDustApart`, 1.2 m apart, over `kDustSpeed`), which is what a trunk coming down actually does. Remembering the places is what stops a body at rest -- in contact every frame from then on -- pouring dust out forever, and they are FORGOTTEN once it has lain still for `kDustForget`, so a log knocked about later is a new landing rather than silent for having landed once. **What else comes up is the ENERGY's business**, half m v squared on the piece's own mass at the contact: dust is what any landing raises, `grass_blade` over `kTurfJoules` (2 kJ) and `dirt` over `kDirtJoules` (8 kJ), so a round of firewood dropped puffs and a bole coming down throws turf. Energy and not speed, because a three-tonne oak and a billet arriving at the same speed are not the same event. It applies to every piece with a body of its own, which today is all the felled wood there is -- creatures and the player are not watched for contacts, so nothing else in the engine can raise dust yet (gaps.md). **The guard proved the layer and nothing that USES it** (2026-11-28, found by a player, not by a test): every check was green while chips, blood and dust had stopped reaching the screen, because `--particle-burst` calls `emit_particles` ITSELF. It exercises the pool, the simulation, both passes and the draw, and says nothing about whether chopping throws chips -- the game's own emitters had no test at all. `--fell` drives a real tree from the first blow to firewood and renders every frame, so it is where that belongs, and it was chopping by calling `TreeFelling::chop` DIRECTLY -- past `land_swing`, which is the only place the axe's chips and blood are thrown. It now swings the way the player does (`land_swing` returns the chop result for it) and ASSERTS that the axe threw chips and the falling tree raised dust: 108 and 134 on the shipping seed, 0 and FAIL with the one emit line removed. **A test that stands in for the caller tests everything except the caller.** **Phase 4: a kind can cast LIGHT** (decision 7), and the `spark` row does -- 1.5 lm a particle, 7 m, capped at 140. **Emissive and illuminating are different things**, and the plan's grouping was wrong in a way worth keeping: "one light at the live particles' centroid" reads as one light per KIND, which is wrong the moment two campfires throw the same row -- the centroid of every spark in the world hangs in the air between them, lighting neither. **A group is an EMITTER**: `light.max_lights` is how many groups a kind may hold, the CPU picks a burst's group where it queues it (within `kGroupMerge` 2 m of a group's last origin joins it, else a free slot, else the DIMMEST -- the trample map's budget rule), and the index rides in three spare bits of the particle's kind word as the cut and the draw mode ride in theirs. **The reduction is on the GPU and the light is a frame late**: the centroid and the live count are facts about the simulation and the simulation is on the GPU, where the alternative was the CPU modelling its own bursts from their emit times and the row's life range -- a second copy of the simulation, free to drift, which is the bug `environment.h` exists to prevent. `cs_group_light` is one thread group per slot striding the kind's ring, copied back and read when that frame index comes round (`record_lights`'s own contract, beside the light stats). A group light is an ORDINARY `LocalLight`: no reserved budget, so it joins the one importance sort and a nearer fire outranks it by arithmetic (the shot report's `particle lights:` line prints that comparison); unshadowed unless the row asks; and **flicker 0, which is not cosmetic** -- `spark_frame` throws sparks off every light that calls itself a flame, so a spark group claiming to be one would feed itself for ever. **A lighting kind may not be an `on_hit` target**, and the loader refuses it: a hit burst is spawned on the GPU from a collision the CPU never saw, so it has no group and would light nothing silently. `--particle-test` section D is the arithmetic -- the GPU's centroid against the CPU's own mean over the same pool, two independent sums of the same particles -- and `--particle-burst` is the picture: a shower thrown over REAL GROUND (a guard can only see what is in shot) and a third night capture with the light suppressed, where the sparks are drawn identically in both so every pixel that moves is ground the shower lit. 4,052 pixels over 96 levels, 0.4% of the frame and 97% of them in the two screen cells holding the shower, against 106 with `--no-particle-lights`; the frame 4.008 ms against 4.021. **The upper bound is asserted as well as the lower**: a light bright enough to shift auto-exposure would move the WHOLE frame, which reads as an enormous count and proves nothing about where the light went. `"each"` (one light per particle, a few at most) is built and nothing uses it. **LAYER D, THE MEDIUM (smoke), WAS BUILT AND REMOVED** -- git tag `smoke-last`, and ADR-008's "Layer D: built and removed" for what it taught. Both phases worked; the picture did not earn the machinery (a campfire's plume read as a soft grey drift, under a 4 MB toroidal grid, five compute passes, a block list with an indirect dispatch, a probe with its own readback and a fourth root parameter on the mist). The two findings to carry forward: **a cell under a ceiling could never be filled**, because a BACKWARD advection PULLS and "blocked above, so it spreads sideways instead" leaves that cell pulling only from its empty neighbours; and **"it dilutes before it reaches the roof" was an INFERENCE** from probes with a two-metre gap in them, which reached three documents before anyone probed the gap. **Phase 5: LAYER C, the ambient fields** (`ambient.{h,cpp}`, `shaders/ambient.hlsl`) -- pollen, and snow, ash and fireflies by the same code. **Nothing is stored**: these have no spawn moment and no lifetime, so there is no pool, no queue and no free list -- a mote is a hash of its index and the clock, wrapped into a box round the camera, which is `rain.h`'s pattern made general. The whole of the class's bookkeeping is DECIDING HOW MANY there are: the row's `where` is a field evaluated at the camera, and zero density is zero instances and no cost. **Which biomes is NOT in particles.json**: invariant 7 forbids naming a biome in engine code and a table the engine owns is the same thing, so a biome's own row in archetypes.json carries `"ambient": {"pollen": 1.0}` as it carries `fog` and `forage`, read there by `AmbientField` the way `FogMap` reads `fog` -- worldgen's loader untouched, nothing upstream of the hash. The blend is `worldgen::biome_mix`'s own weights, so a field fades at a boundary as the ground does. **Transport is the MEAN wind and the GUST drives the sway**, because a closed form in time is what lets it store nothing and a gust that varies with position cannot be integrated without state -- so a gust is seen to stir the field without being the thing that carries it. `pt_cover` is the substrate's first outside caller (the sampling per caller, the meaning shared), so a mote thins out across a cave mouth instead of vanishing at a line. **Two measurements decided what a mote IS.** A shaded mote came out (45, 59, 59) against air at (100, 125, 125) and read as dirt on the lens; doubling its ambient on the honest grounds that a mote intercepts light from every direction where a plate gets a hemisphere took it to (50, 68, 58) and no further -- **a mote's light is not the ambient, it is the SUN it scatters**. Hard alpha spends whole pixels and cannot draw "slightly darker than the background", so coverage now goes with how sunlit a mote is and pollen appears in the beams and in the open and is gone under a crown (sunlit motes were right all along at (232, 224, 186)). Sub-pixel is the rain's rule: never thinner than about a pixel, the coverage it did not earn taken back stochastically IN THE CARD. **Cost 0.037 ms at 1440p for 18,000 motes**, the frame within noise. `--shot ... --ambient-test` is the guard, and its shape is the lesson: four captures (here and a metre right, with the field and without) differenced into two MOTE MASKS, compared not by HOW MUCH they overlap but by WHERE -- comparing at zero shift separates nothing (0.025 against the mutant's 0.113), because a mote's coverage is stochastic and even a field riding the camera does not repaint the same pixels, while a field that travels with the camera lines up BEST AT ZERO SHIFT by construction and one standing in the world lines up nowhere (0.020 at zero against 0.050 sixteen pixels across; the mutant, `BIOMES_AMBIENT_FOLLOW=1`, 0.113 against 0.070, and the check goes red). `--particle-burst` holds the field OFF throughout: layer C moves on the weather's clock, which that mode's frozen simulation does not stop, so its motes landed on every pair's drift floor (the chips' count 155 -> 500 the day pollen arrived). **A FIRST POLISH PASS, and the DUST CAME OUT AGAIN** (2026-11-28). Every kind's `emit.count` is doubled bar the spark's, and a wood chip is 3-9 cm where it was 1.5-4.5 -- the size that was tried and reverted when the fault was the SHAPE, and which stands now that a chip is a triangle. **The dust is gone**, both kinds: a landing raises turf and soil (the energy rule, unchanged) and nothing below `kTurfJoules`, and a chip landing throws `grit` instead of a puff. It was removed on the picture, not on the cost -- 'visible now, but not sure how to make it look convincing' -- and the reason it cannot be made convincing is structural, which is why it waits rather than gets tuned: **hard alpha spends whole pixels**, so a `cloud` mote buys its softness by throwing pixels away, and it only reads where dozens overlap several deep. That makes a cloud a DENSITY of motes, not a count of them -- and a cloud wide enough to be a tree coming down needs motes so big it stops looking like dust. ADR-008 decision 13's foreclosed soft alpha, arriving exactly where the ADR said it would. The machinery stays in the engine with nothing using it: the `cloud` draw mode, and the per-kind `opacity` the attempt forced (gaps.md). **Three real faults were found getting there, and all three are fixed and worth keeping.** **`kMaxPerBurst` was 64 and a row asking for more was CLAMPED IN SILENCE**, so the table lied about its own numbers -- doubling a cloud's 56 motes to 112 bought nothing. It is 256 now and the loader REFUSES a bigger count rather than clamping it (`particles::kMaxBurstCount`, static_asserted equal). **A mote's thickness is the ROW's**, six bits of the kind word beside the cut and the group (`PT_OPACITY_SHIFT`, 1/63): one constant could not serve a puff at arm's length and a cloud ten metres off, which is decision 3's rule arriving where the spark's nits still have not. **And the last one was the TEST: a capture renders sixteen warm-up frames for TAA, and those frames advance the particles like any others.** A still of a landing therefore photographed a cloud that had aged most of a life while the shutter was open -- and a cloud mote thins to nothing as it ages -- so dust read as nothing in every `--fell` still with 852 motes alive, in frame and in front of the camera. `--fell` freezes the simulation for its two shutters (`--particle-burst` sets the same dial the other way, because it WANTS its burst flown) and shoots one camera 0.4 s apart: `fell_crown.bmp` is the contact, `fell_land.bmp` what it threw. Every other still of something that lives a second or two has the same problem and nobody has looked. **`grit` is the emitter you can walk out and see**: three to five specks of the ground, cutout and bouncing, off the boot as it plants AND where a chip lands -- the same effect, so the `on_hit` chain keeps a user now the dust has none. The boot's is on the ANIMATOR'S OWN gait phase (advanced by distance over the blended stride, so it cannot drift out of step with the leg that threw it), with a stride of travel standing in where there is no animator; crouching has a phase of its own, so a sneaking player throws none. `--walk` asserts it and nothing else does, because that mode goes through `update_character` and `publish_character`, which is the window's own path: a mode that called the emitter itself would prove the layer and not the caller. Doubling pollen to 36,000 motes is within run-to-run noise (an uncapped walk 3.86 ms against 4.05 with the fields off). Lua `emit` is not there. |
 | `engine/mobs/` | Creatures (ADR-007, being built): `perception.h`, the arithmetic of hearing (dB) and sight (cone, range, light); `creature_table.h` (`game/data/creatures.json`); `creatures.h`, the zones that spawn, freeze, save and thaw them; `locomotion.h`, how they move; `minds.h`, what they notice (perception on a think tick) and the Lua host for their behaviours (`game/scripts/creatures/*.lua`); `combat.h`, blows both ways. No GPU. |
-| `game/data/` | `items.json`: every item, the player's numbers, the clock, the start inventory, and the `logs` block (what a felled tree is worth and what it takes to break up). Gameplay data, outside the hash. |
+| `game/data/` | `items.json`: every item, the player's numbers, the clock, the start inventory, and the `logs` block (what a felled tree is worth and what it takes to break up). `recipes.json`: what can be made, from what, and where. Gameplay data, outside the hash. |
 | `tools/validate/` | Headless N-seed harness. CI entry point. |
 | `tools/view/` | Native world viewer (Win32), Windows only: seeds as maps plus their gameplay numbers. See "The world viewer". |
 | `tools/shared/` | Presentation (`render.h`) and gameplay measures of a seed (`seed_metrics.h`), shared by the harness and the viewer. |
@@ -128,6 +128,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--particle-test` (the particle table's rules, on a table it writes itself, and the light groups' arithmetic against the CPU's own mean over the pool),
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
+`--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk),
@@ -148,9 +149,9 @@ Every mode takes `--seed <n>` (which world; 0 by default, and every view
 measured in this file is seed 0), `--character male|female` (which pack; male by default) and
 `--time <hours>` (ADR-004 L2: 14 by default, which is the
 pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
-`--wind-dir <deg>` and `--swell <m>` (automatic weather otherwise), `--torch` (carry one), `--no-light-shadows`, `--no-fog` and
+`--wind-dir <deg>` and `--swell <m>` (automatic weather otherwise), `--torch` (carry one), `--give <item> [count]` (repeatable: put something in the bag as if it had been picked up, so it teaches its recipes and raises its toast -- what a still of the crafting panel needs), `--no-light-shadows`, `--no-fog` and
 `--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
-`--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-particle-lights` (the light a
+`--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-particle-lights` (the light a
 particle kind casts, leaving the particles drawn), `--no-ambient` (layer
 C's fields),
 `--no-forest-shell`, `--no-clouds`, `--no-rain`, `--rain <0..1>`, `--wet <0..1>`,
@@ -1216,9 +1217,24 @@ replaces its base, and the rest becomes a chain of things:
   (`health_per_m3` of its own wood, never under `min_health`) in the axe's
   own currency. Chop a whole log through and it breaks in two at
   `split_at`; chop a half through and it comes apart into `billets` rounds,
-  as many as it takes for none to be longer than `billet_max_m`. **E** picks
-  a round up for `wood_per_m3` of its volume (`wood`, items.json). The
+  as many as it takes for none to be longer than `billet_max_m`. The
   pieces are the chain: 7 swings to split, 5 to billet, in `--fell`.
+- **The rounds are not what you pick up: they FADE and leave BUNDLES**
+  (2026-11-29, ADR-009 decision 12b). A round was a band of the species'
+  trunk at whatever radius it happened to have up the tree, so the four
+  pieces of one log were four different objects; wood should look like
+  wood whatever it came out of, and the same bundle is what a destroyed
+  wooden wall will leave. So billeting marks each round `fading` (gone
+  over `kBilletFade`, 0.7 s, with a burst of chips over it) and reports a
+  `Dropped` where it stood; `TreeFelling` knows nothing about items, and
+  the caller drains `dropped()` into `engine/props/drops.h`. **E** picks a
+  bundle up for `wood_per_m3` of the round's volume (`wood`, items.json).
+  `aim_wood` and `take_wood` survive for whole logs and halves and are
+  unreachable in play.
+  **The cost of this is real and worth knowing**: a round of firewood was
+  the best subject the bump mechanic had (111 kg, short, shoved metres by
+  a sprint), and there are no rounds now. Logs and halves remain, and at
+  0.34 m across the player CLIMBS one as often as shoves it.
 - **Nothing new is modelled.** A piece is drawn as a BAND of the species'
   own mesh -- `kTreePiece` in the instance's packed `mode` -- with the
   cut's own disc moved to each end, scaled to the trunk's radius there and
@@ -1416,15 +1432,22 @@ replaces its base, and the rest becomes a chain of things:
   meets the ground, and the report's `the crown broke off at` line is the
   check that it was the ground and not the `shed_after_s` timer), shoving
   the whole log and getting nowhere, chopping it in two, chopping a half
-  into rounds, E on a round (`+3 Wood`), and walking into a round twice at
-  each gait to see the knocks scale, and a SECOND tree felled onto the
+  into rounds -- which leave 3 BUNDLES of wood, the rounds themselves
+  fading -- E on a bundle (`+3 Wood`, through `Drops::aim`) and the
+  bundles back through a save, and walking into the remaining HALF twice
+  at each gait to see the knocks scale, and a SECOND tree felled onto the
   player standing 62% of the way out along it (`build/fell_crush.bmp`),
   which is the one phase that can kill them. **Phases 4 and 8 walk in, back off and
   walk in again** rather than leaning for three seconds and seeing whether
   the terrain helped: every run starts from the same stand-off at the same
   gait, so the ground only gets to decide how far the piece then slides.
   That is what fixed the flakiness at its cause -- the lean version passed
-  three runs in five, this passes four of four;
+  three runs in five, this passes four of four. **And a walk-in stops the
+  moment it connects**: holding forward into a log a third of a metre
+  across CLIMBS it (Jolt's step-up is 0.4 m and clambering is allowed),
+  which swallowed the jog's knock entirely once phase 8's subject became a
+  3.4 m half instead of a short round.
+  `build/fell.bmp`, `fell_bundle.bmp` (one bundle up close),
   `build/fell.bmp`, `fell_crown.bmp` (shot on the clumps appearing, so it
   is always the moment the crown comes off) and `fell_wood.bmp`. `--fell-save` then `--fell-verify` in a second
   process checks the log is where it rested and the tree does not stand.
@@ -1773,8 +1796,14 @@ Valheim's rules, deliberately (`engine/player/`, data in
   it in hand: a creature in the swing's way takes it instead of the tree,
   at the swing's impact -- see Creatures and stealth)
   and the torch (in hand = the carried light; `F` still toggles the light
-  directly, for debugging). A new game starts with both (`start` in
-  items.json). **Left Ctrl** crouches (see Creatures and stealth).
+  directly, for debugging). A new game starts with both, and with the
+  **jackhammer** (`start` in items.json). **Left Ctrl** crouches (see
+  Creatures and stealth).
+  **What a tool DOES is `ToolUse`, and digging is one of them**: `axe`
+  (chops and fights), `weapon` (fights, fells nothing -- the club),
+  `torch`, `dig` (the jackhammer) and `hammer` (building, ADR-009 phase 2,
+  nothing yet). `swings()` is the one predicate for "can this be swung at
+  a creature".
   **Tab** opens the inventory (the old fly/walk toggle is
   **F10**, a system key: `WM_SYSKEYDOWN`): click takes a stack, click again
   places it (merge or swap), Shift + click splits into an empty slot, right
@@ -1819,6 +1848,143 @@ Valheim's rules, deliberately (`engine/player/`, data in
 - **Not done**: see gaps.md -- the window loop itself (keys, the clock
   running, sprint drain, a jump's cost, fall damage, the respawn) has only
   been run through its parts headlessly, not played.
+
+### Items on the ground (ADR-009 decision 12b)
+
+`engine/props/drops.{h,cpp}`, `shaders/drops.hlsl`; tuning in items.json's
+`drops` block. **Nothing in this engine had ever put an item on the
+ground** -- everything picked up was picked from its own system by its own
+path, which is also why a dead creature drops nothing. This is that code,
+built once and shared.
+
+- **A bundle, drawn the same whatever made it**: one procedural model
+  (three short logs in a heap, cut ends and all), instanced on the
+  TERRAIN's root signature after the mushrooms, tinted per item -- so a
+  future material is a colour, not a mesh. Lit like any opaque surface,
+  the local lights and the wet world included; it casts no shadow yet.
+  The fade is the trees' dither, because this pipeline is alpha-tested and
+  depth-writing like everything else (ADR-008 decision 13).
+- **Merged on spawn, and that is the feature**: a new bundle within
+  `merge_m` of one of the same item joins its count. **0.8 m is a
+  compromise, not a solved problem** -- it has to be under a round's
+  spacing along a log (`billet_max_m`, 1.2 m) or a whole log's wood
+  collapses into one pickup, and that leaves it too small to merge a
+  1 m-module wall coming down. Buildings will want one drop per destroyed
+  CELL rather than per piece (gaps.md).
+- **STATIC, and SET DOWN rather than dropped.** A bundle is placed on the
+  edited ground under it (`set_ground`, `Renderer::ground_below`, so one
+  left over a dug pit lands on the pit's floor), given a yaw of its own
+  from its id, and collided with ONE STATIC CAPSULE along its length
+  (`add_static_capsule`). There is no falling phase at all. A dynamic
+  body would have to tumble, settle, be levelled and then be swapped for
+  this anyway, and every step of that was a way for a heap of logs to come
+  to rest standing on its ends -- which is exactly what the first version
+  did, because a sphere has no idea which way up its contents are. It also
+  rests with its CENTRE a radius up, so the model floated by that much
+  until the draw subtracted it. Both problems are gone with the body.
+- **Nothing ticks and nothing moves**: `update` only notices the ones
+  whose time is up. Gone `despawn_days` game days after it was made,
+  compared against the clock when it is looked at -- the forage's
+  regrowth rule.
+- **Sized at `drops.size` (0.85 m) and the aim radius goes with it**
+  (`pick_radius`, 0.25 + 0.6 x size): a fixed radius makes a big drop no
+  easier to aim at than a small one, which is the opposite of what the eye
+  expects.
+- **THE REACH IS FROM THE HAND; THE RAY IS NOT CAPPED BY IT.** `aim`
+  capped the ray at `reach` as well, and in third person the camera is
+  `g_cam_dist` (4.5 m) behind the player -- so a bundle a metre from their
+  hand is five metres along the ray and every one of them was rejected.
+  It worked only in first person, which reads as *"the player model is
+  blocking the raycast"*. `Forage::aim` had the right shape all along:
+  gate on the distance from the HAND and on the terrain the ray met,
+  never on how far along the ray the thing is, and score by
+  `t + 3 x perpendicular` so the one under the crosshair wins.
+- Saved to `build/drops.bin` on F6, anchored to the field id like the
+  edits and the felled trees. `--no-drops` for A/B.
+- `--fell` phases 6 and 7 are the guard: a half chopped through leaves
+  **3 bundles** and 1 trunk piece, and then **the window's own `pick_up`
+  and `update_prompt` are driven**, not `Drops::aim` behind them -- the
+  crosshair must say `[E] Pick up 3 wood` and the wood must land in the
+  inventory, **from an eye `g_cam_dist` behind the player** -- the
+  distance is printed and asserted over 1 m, because the bug this phase
+  exists for only happens in third person and a check that quietly became
+  first person would go green with the game unplayable. A ray down onto a
+  bundle must also hit a STATIC prop. The bundles come back through a
+  save. Two real faults came out of writing it: the reach is measured
+  from the PLAYER'S HEAD (`chop_origin`), so a test that moved only the
+  camera picked up nothing -- and once it walked up properly, the
+  third-person ray cap above.
+  `build/fell_bundle.bmp` is one up close -- the wide shot had it four
+  pixels across, which is no way to look at the thing a player walks up
+  to.
+
+### Recipes, crafting and the journal (ADR-009 phase 1)
+
+`docs/adr-009-materials-recipes-construction.md` is the plan for materials,
+recipes and construction. **Phase 1 is built**; phases 2-5 (the build layer
+itself) are not, and `engine/build/` does not exist.
+
+- **A recipe is a ROW OF DATA** in `game/data/recipes.json`
+  (`engine/player/recipes.h`), never a C++ type: id, output (`item` OR
+  `piece`), `count`, `cost`, `station` + `station_level`, `category`,
+  `hidden`. A BUILD recipe's output is a piece, which is the only
+  structural difference between crafting and building -- the cost, the
+  station and the discovery rule are identical and share one evaluator
+  (`Survival::resolve_craft`).
+- **DISCOVERY IS A PROPERTY OF MATERIALS, not of recipes.** The player
+  keeps one set -- every item id ever HELD, added to in exactly one place,
+  `Survival::give` -- and a recipe is known when every id in its cost is in
+  it. **The known list is derived, never stored**, which is the whole point:
+  a recipe added to the table next month is known in a save written before
+  it existed. `--craft-test` asserts that directly, by loading an old save
+  against a table with one more row in it.
+  Anything that hands the player an item MUST go through `give`, or its
+  recipes are never learned.
+- **Announcement is one journal entry per recipe and ONE TOAST for the
+  group**: picking up a material that unlocks six things is one thing
+  happening, not six. Silent on `new_game` and on `load` -- the recipes are
+  known either way, but nobody wants a toast for what they started with.
+- **The journal** (`engine/player/journal.h`) is one timestamped log and **a
+  toast is a FLAG on an entry**, not a system of its own: `take_toasts()`
+  drains what announced itself, and the entry stays in the log. Saved into
+  `build/player.txt` as `held` and `log` lines; a reloaded toast never
+  re-raises (`Journal::restore`). `take_messages()` keeps its own job, the
+  transient HUD line -- a message is gone in three seconds, an entry is
+  forever.
+- **The UI**: `J` opens the journal (`game/ui/journal.rml`,
+  `game/scripts/journal.lua`), filtered by category; the inventory grew a
+  **Crafting** column (`game/scripts/craft.lua`) listing only what is known,
+  each row with its cost, what is in the bag and why it cannot be made;
+  toasts stack under the clock. New in script_api: `engine.recipes()`,
+  `engine.craft(id)`, `engine.journal(count)`, `engine.toasts()`, and
+  `engine.player().hand`.
+  **`J` used to toggle contact shadows**; that is in the tuning panel
+  ("Contact shadows") and the key still works when the UI is absent.
+- **DIGGING IS A TOOL, not a mouse button** (ADR-009 decision 13). Right
+  mouse is the hammer's remove, so the dig moved onto an equippable
+  `jackhammer` -- a testing item, granted by `start` and in no recipe.
+  Equipped: **left click digs, right click FILLS**, `,` `.` size it. The
+  fill was implemented in `edit_sphere` from the beginning ("min(old,
+  d - r) for a dig, the reverse for a fill") and nothing had ever called
+  it; `dig_aimed` takes a `fill` flag and centres on the nearest AIR
+  lattice point just short of the surface instead of the nearest rock one.
+  Every `--dig-*` mode calls `dig_aimed` directly and is untouched. With no
+  item table loaded right mouse keeps the old binding, so a broken
+  items.json does not take the debug dig with it.
+- `--craft-test` (`build/craft_test.txt`, exit code = failures) is the
+  guard, in two parts: **A**, the rules on tables it writes itself, so
+  retuning recipes.json moves nothing there -- the loader's seven refusals,
+  discovery, the group toast, a hidden recipe never announced, a craft
+  spending exactly its cost, a refused craft spending nothing, the station
+  gate both ways, a piece refused as "built, not crafted", the save's round
+  trip, and the retroactive unlock; and **B**, the shipping tables, which
+  is the only thing that catches a typo in the data everybody plays.
+  Stills: `build/craft_ui.bmp` and `craft_journal.bmp`
+  (`--shot ... --give wood 20 --ui "inventory.open()"`).
+- **Not done**: no station exists to build, so every station recipe reads
+  "You need a workbench for that" and every `piece` recipe "That is built,
+  not crafted" -- both correct, both phase 2. Crafting is instant (no
+  progress bar) and there is no repair.
 
 ### Creatures and stealth (ADR-007)
 

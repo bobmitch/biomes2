@@ -33,12 +33,18 @@ void Survival::new_game(float hour) {
     health_ = tuning().base_health;
     stamina_ = tuning().base_stamina;
     clock_ = double(hour) * 3600.0;
+    held_.clear();
+    journal_.clear();
+    known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     for (const StartItem& s : table_->start) {
         const int it = table_->find(s.id);
         if (it < 0) continue;
         int left = s.count;
         if (Inventory::valid(s.slot)) left = inv_.add_at(s.slot, it, left);
         if (left > 0) inv_.add(it, left);
+        // Silently: the recipes a start item unlocks are known from the
+        // first second, and nobody wants a toast for what they woke up with.
+        note_held(it, false);
     }
 }
 
@@ -268,7 +274,127 @@ bool Survival::split_slot(int from, int to) {
 }
 
 int Survival::give(int item, int count) {
-    return inv_.add(item, count);
+    const int left = inv_.add(item, count);
+    // Held only if some of it actually arrived: a pick-up that bounced off
+    // a full inventory was never in the player's hands.
+    if (left < count) note_held(item, true);
+    return left;
+}
+
+// --- Crafting ---------------------------------------------------------
+
+void Survival::set_recipes(const RecipeTable* r) {
+    recipes_ = r;
+    known_.assign(size_t(r ? r->size() : 0), 0);
+    refresh_known(false, std::string());
+}
+
+int Survival::station_level(const std::string& name) const {
+    int best = 0;
+    for (size_t i = 0; i < stations_.size(); ++i)
+        if (stations_[i].first == name && stations_[i].second > best) best = stations_[i].second;
+    return best;
+}
+
+bool Survival::known(int recipe) const {
+    return recipes_ && recipes_->valid(recipe) && recipe < int(known_.size()) && known_[size_t(recipe)] != 0;
+}
+
+void Survival::note_held(int item, bool announce) {
+    if (!table_ || !table_->valid(item)) return;
+    const std::string& id = (*table_)[item].id;
+    if (!held_.insert(id).second) return;        // already known of old
+    refresh_known(announce, (*table_)[item].name);
+}
+
+void Survival::refresh_known(bool announce, const std::string& because) {
+    if (!recipes_) return;
+    known_.resize(size_t(recipes_->size()), 0);
+    std::vector<std::string> fresh;
+    for (int i = 0; i < recipes_->size(); ++i) {
+        if (known_[size_t(i)]) continue;
+        const RecipeDef& d = (*recipes_)[i];
+        bool all = true;
+        for (size_t k = 0; k < d.cost.size() && all; ++k) all = held_.count(d.cost[k].item) != 0;
+        if (!all) continue;
+        known_[size_t(i)] = 1;
+        if (d.hidden) continue;                  // granted, not learned
+        if (announce) {
+            journal_.add(clock_, JournalCat::Recipe, "Learned to make " + d.name + ".", d.id, false);
+            fresh.push_back(d.name);
+        }
+    }
+    if (fresh.empty()) return;
+    // One toast for the group, however many it unlocked: picking up a
+    // material that opens six recipes is one thing happening, not six.
+    std::string list = fresh[0];
+    for (size_t i = 1; i + 1 < fresh.size(); ++i) list += ", " + fresh[i];
+    if (fresh.size() > 1) list += " and " + fresh.back();
+    const std::string head = because.empty() ? std::string("You can now make: ")
+                                             : because + " -- you can now make: ";
+    journal_.add(clock_, JournalCat::Recipe, head + list, std::string(), true);
+}
+
+const char* Survival::craft_message(CraftResult r) {
+    switch (r) {
+        case CraftResult::Ok: return "";
+        case CraftResult::NoRecipe: return "No such recipe";
+        case CraftResult::Unknown: return "You do not know how to make that";
+        case CraftResult::NoStation: return "You need a workbench for that";
+        case CraftResult::Missing: return "Not enough materials";
+        case CraftResult::NoRoom: return "No room for it";
+        case CraftResult::NeedsBuilding: return "That is built, not crafted";
+        case CraftResult::Dead: return "";
+    }
+    return "";
+}
+
+// The whole of the craft, performed on `inv`. Run on a COPY it answers
+// can_craft; run on the real inventory it is the craft. Doing it twice over
+// -- once to ask, once to do -- is how "is there room?" stays exact: room
+// is measured after the cost has come out, and a bag full of nothing but
+// wood has room for a hammer the moment three of them leave.
+CraftResult Survival::resolve_craft(int recipe, Inventory& inv) const {
+    if (dead_) return CraftResult::Dead;
+    if (!recipes_ || !recipes_->valid(recipe)) return CraftResult::NoRecipe;
+    if (!known(recipe)) return CraftResult::Unknown;
+    const RecipeDef& d = (*recipes_)[recipe];
+    // A build recipe is placed with the hammer, not made in a bag. Until
+    // the build layer exists (ADR-009 phase 2) nothing can take the output.
+    if (d.builds()) return CraftResult::NeedsBuilding;
+    if (!d.station.empty() && station_level(d.station) < d.station_level) return CraftResult::NoStation;
+    const int out = table_->find(d.item);
+    if (out < 0) return CraftResult::NoRecipe;
+    for (size_t k = 0; k < d.cost.size(); ++k) {
+        const int it = table_->find(d.cost[k].item);
+        if (it < 0 || inv.count_of(it) < d.cost[k].count) return CraftResult::Missing;
+    }
+    for (size_t k = 0; k < d.cost.size(); ++k)
+        inv.remove(table_->find(d.cost[k].item), d.cost[k].count);
+    if (inv.add(out, d.count) > 0) return CraftResult::NoRoom;
+    return CraftResult::Ok;
+}
+
+CraftResult Survival::can_craft(int recipe) const {
+    Inventory copy = inv_;
+    return resolve_craft(recipe, copy);
+}
+
+CraftResult Survival::craft(int recipe) {
+    // Ask on a copy first: a craft refused halfway must change nothing, and
+    // the only refusal that can arrive late is NoRoom.
+    const CraftResult asked = can_craft(recipe);
+    if (asked != CraftResult::Ok) return asked;
+    const RecipeDef& d = (*recipes_)[recipe];
+    const CraftResult done = resolve_craft(recipe, inv_);
+    if (done != CraftResult::Ok) return done;
+    // The equipped tool may have just been spent as an ingredient.
+    if (Inventory::valid(equipped_) && inv_.at(equipped_).empty()) equipped_ = -1;
+    note_held(table_->find(d.item), true);   // making a thing is holding it
+    const std::string what = d.count > 1 ? d.name + " x" + std::to_string(d.count) : d.name;
+    journal_.add(clock_, JournalCat::Craft, "Made " + what + ".", d.item, false);
+    say("Made " + lower(what));
+    return CraftResult::Ok;
 }
 
 std::vector<std::string> Survival::take_messages() {
@@ -288,6 +414,17 @@ bool Survival::save(const char* path, std::string& error) const {
         const Slot& s = inv_.at(i);
         if (!s.empty()) std::fprintf(f, "slot %d %s %d\n", i, (*table_)[s.item].id.c_str(), s.count);
     }
+    // Discovery: what has ever been held. The KNOWN RECIPES are not saved
+    // -- they are derived from this, so a recipe added to the table after
+    // this save was written is known the moment it loads (ADR-009
+    // decision 3).
+    for (std::set<std::string>::const_iterator it = held_.begin(); it != held_.end(); ++it)
+        std::fprintf(f, "held %s\n", it->c_str());
+    // The journal, text, one line each; the message is last so it may hold
+    // spaces. A subject of "-" is none.
+    for (const JournalEntry& e : journal_.entries())
+        std::fprintf(f, "log %.3f %s %d %s %s\n", e.game_seconds, journal_cat_name(e.cat),
+                     e.toast ? 1 : 0, e.subject.empty() ? "-" : e.subject.c_str(), e.text.c_str());
     std::fclose(f);
     return true;
 }
@@ -306,6 +443,9 @@ bool Survival::load(const char* path, std::string& error) {
     equipped_ = -1;
     dead_ = false;
     airborne_ = false;
+    held_.clear();
+    journal_.clear();
+    known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     while (std::fgets(line, sizeof line, f)) {
         char key[32] = "", id[96] = "";
         double v = 0.0;
@@ -327,8 +467,31 @@ bool Survival::load(const char* path, std::string& error) {
         } else if (k == "slot" && std::sscanf(line, "%*s %d %95s %d", &a, id, &b) == 3) {
             const int it = table_->find(id);
             if (it >= 0) inv_.add_at(a, it, b);
+        } else if (k == "held" && std::sscanf(line, "%*s %95s", id) == 1) {
+            // Kept even if the item table no longer has it: a material
+            // renamed under a save should not silently forget the recipes
+            // it taught, and an id nobody asks about costs a string.
+            held_.insert(id);
+        } else if (k == "log") {
+            char cat[32] = "", subj[96] = "";
+            int toast = 0, used = 0;
+            if (std::sscanf(line, "%*s %lf %31s %d %95s %n", &v, cat, &toast, subj, &used) >= 4 && used > 0) {
+                std::string text = line + used;
+                while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+                JournalEntry e;
+                e.game_seconds = v;
+                e.cat = journal_cat_from(cat);
+                e.text = text;
+                if (std::string(subj) != "-") e.subject = subj;
+                e.toast = toast != 0;
+                journal_.restore(e);
+            }
         }
     }
+    // Derived, never stored, and SILENT: a save read back must not fire a
+    // toast for every recipe the player learned last session. New rows in
+    // the table become known here too, which is the point of the rule.
+    refresh_known(false, std::string());
     std::fclose(f);
     if (Inventory::valid(equipped_) && (inv_.at(equipped_).empty() ||
                                         (*table_)[inv_.at(equipped_).item].kind != ItemKind::Tool))

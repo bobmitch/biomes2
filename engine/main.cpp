@@ -101,6 +101,10 @@ const float kPickReach = 2.5f;
 const float kDigRepeat = 0.2f;
 int   g_dig_size = 0;
 bool  g_want_dig = false, g_dig_held = false;
+// Which half of the jackhammer is held down: left carves, right fills
+// (ADR-009 decision 13). Recorded at the press, so a held button repeats
+// the same verb.
+bool  g_dig_fill = false;
 float g_dig_timer = 0.0f;
 // The capsule's feet, read back from Jolt each frame. Kept here so the camera
 // and the raymarch's capsule agree with what physics actually did, rather than
@@ -715,8 +719,10 @@ void jump_to_cave(int step) {
 // the clock moves and the body spends stamina. Headless modes keep the clock
 // where --time put it.
 engine::player::ItemTable g_items;
+engine::player::RecipeTable g_recipes;
 engine::player::Survival  g_surv;
 bool  g_surv_ok = false;        // game/data/items.json loaded
+bool  g_recipes_ok = false;     // game/data/recipes.json too: crafting is on
 bool  g_surv_run = false;       // the window loop is running it
 float g_tree_hit_quiet = 10.0f; // seconds since a log last hit the player
 std::vector<std::string> g_hud_msgs;   // the HUD's message line, drained by the script
@@ -781,11 +787,77 @@ void push_frame(float dt) {
 }
 
 // 1-8, or a right click in the inventory: eat, equip, put away.
+// Is the jackhammer in hand? Digging is a TOOL, not a mouse button
+// (ADR-009 decision 13): what the hands do is the equipped tool's business.
+bool dig_in_hand() {
+    return g_surv_ok && g_surv.hand() == engine::player::ToolUse::Dig;
+}
+
 void use_hotbar_slot(int slot) {
     if (!g_surv_ok) return;
     const std::string m = g_surv.use_slot(slot);
     if (!m.empty()) hud_say(m);
     drain_survival_messages();
+}
+
+// --- What the UI is told about crafting and the journal (ADR-009) -------
+// Only KNOWN recipes are listed, since the whole point of the discovery
+// rule is that you cannot see what you have not met. Each carries what it
+// needs and what the player has of it, so the script never has to work out
+// "Wood 2 / 3" from the inventory itself.
+std::vector<engine::ui::RecipeView> recipe_views() {
+    std::vector<engine::ui::RecipeView> out;
+    if (!g_surv_ok || !g_recipes_ok) return out;
+    for (int i = 0; i < g_recipes.size(); ++i) {
+        if (!g_surv.known(i)) continue;
+        const engine::player::RecipeDef& d = g_recipes[i];
+        if (d.hidden) continue;
+        engine::ui::RecipeView v;
+        v.id = d.id;
+        v.name = d.name;
+        v.description = d.description;
+        v.category = d.category;
+        v.station = d.station;
+        v.output = d.builds() ? d.piece : d.item;
+        v.count = d.count;
+        v.builds = d.builds();
+        const engine::player::CraftResult c = g_surv.can_craft(i);
+        v.can_make = c == engine::player::CraftResult::Ok;
+        if (!v.can_make) v.blocked = engine::player::Survival::craft_message(c);
+        for (const engine::player::Ingredient& g : d.cost) {
+            engine::ui::RecipeCostView cv;
+            cv.id = g.item;
+            cv.need = g.count;
+            const int it = g_items.find(g.item);
+            cv.name = it >= 0 ? g_items[it].name : g.item;
+            cv.have = it >= 0 ? g_surv.inventory().count_of(it) : 0;
+            v.cost.push_back(cv);
+        }
+        out.push_back(v);
+    }
+    return out;
+}
+
+engine::ui::JournalView journal_view(const engine::player::JournalEntry& e) {
+    engine::ui::JournalView v;
+    v.game_seconds = e.game_seconds;
+    v.day = int(e.game_seconds / 86400.0) + 1;
+    v.hour = float(std::fmod(e.game_seconds, 86400.0) / 3600.0);
+    v.cat = engine::player::journal_cat_name(e.cat);
+    v.text = e.text;
+    v.subject = e.subject;
+    v.toast = e.toast;
+    return v;
+}
+
+// Newest first; `count` 0 is all of it.
+std::vector<engine::ui::JournalView> journal_views(int count) {
+    std::vector<engine::ui::JournalView> out;
+    if (!g_surv_ok) return out;
+    const std::vector<engine::player::JournalEntry>& e = g_surv.journal().entries();
+    const size_t want = count > 0 && size_t(count) < e.size() ? size_t(count) : e.size();
+    for (size_t i = 0; i < want; ++i) out.push_back(journal_view(e[e.size() - 1 - i]));
+    return out;
 }
 
 // F10: walk (third person) or fly.
@@ -803,14 +875,49 @@ void toggle_walk() {
     g_stealth_air = false;
 }
 
-// E: a round of firewood under the crosshair, else the ripe forage plant
-// there, else a glowing mushroom.
+// Wood the felling layer has just left on the ground, and the drops' own
+// frame. A log chopped into rounds does not leave the rounds any more
+// (ADR-009 decision 12b): the rounds fade out over kBilletFade and a
+// BUNDLE is left in each one's place -- the same object a destroyed
+// building piece will leave, so wood looks like wood whatever made it.
+void drops_frame(float dt) {
+    for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
+        g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
+                               g_renderer.game_time());
+        // The round coming apart: chips where it was, thrown upward and
+        // outward, so the swap from geometry to bundle is covered by
+        // something happening rather than a thing blinking out.
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("wood_chip", g.pos, up);
+    }
+    g_felling.clear_dropped();
+    g_renderer.drops().update(dt, g_renderer.game_time());
+}
+
+// E: a bundle of wood under the crosshair, else a round of firewood, else
+// the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
     float hand[3];
     chop_origin(hand);
+    engine::Drops::Pick dp;
+    if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+        const int item = g_items.find(dp.item);
+        if (item < 0) { hud_say("items.json does not list " + dp.item); return; }
+        // g_surv_ok, not g_surv_run, as the forage and mushroom branches
+        // below: a headless mode with the item table loaded can pick a
+        // bundle up, which is what lets --fell drive THIS function rather
+        // than stand in for it.
+        const int room = g_surv_ok ? g_surv.inventory().room_for(item) : 0;
+        if (room <= 0) { hud_say("Your inventory is full"); return; }
+        const int n = g_renderer.drops().take(dp.id, room);
+        if (n <= 0) return;
+        const int left = g_surv_ok ? g_surv.give(item, n) : 0;
+        hud_say("+" + std::to_string(n - left) + " " + g_items[item].name);
+        return;
+    }
     engine::TreeFelling::Pick wp;
     if (g_felling.aim_wood(hand, fwd, kPickReach, wp)) {
         const int item = g_items.find(g_felling.tuning().wood_item);
@@ -858,6 +965,13 @@ void update_prompt() {
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
     float hand[3];
     chop_origin(hand);
+    engine::Drops::Pick dp;
+    if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+        const int item = g_items.find(dp.item);
+        g_prompt = "[E] Pick up " + std::to_string(dp.count) + " " +
+                   (item >= 0 ? lower_case(g_items[item].name) : dp.item);
+        return;
+    }
     engine::TreeFelling::Pick wp;
     if (g_felling.aim_wood(hand, fwd, kPickReach, wp)) {
         g_prompt = "[E] Pick up wood";
@@ -1308,6 +1422,11 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     // A creature in the swing's way takes it; the tree behind it does not
     // (one swing, one target).
     if (swing_at_creature(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
+    // A WEAPON fights and fells nothing: a club is for what comes at you,
+    // and a tree is the axe's job. The creature above took its blow either
+    // way, so this gate is only about the wood.
+    if (g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon)
+        return engine::TreeFelling::kChopNothing;
     // What the tool takes off wood. With no item table in hand the
     // reference chop stands, so a chop still fells a tree.
     const float tool_dmg = g_swing.tool().damage;
@@ -1479,18 +1598,25 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             zoom(float(GET_WHEEL_DELTA_WPARAM(wp)) / float(WHEEL_DELTA));
             return 0;
         case WM_LBUTTONDOWN:
-            // The first click captures the mouse; once captured, a click is
-            // a swing of the axe.
-            if (g_captured) g_want_chop = true;
-            else set_capture(hwnd, true);
+            // The first click captures the mouse; once captured, what a
+            // click does is the EQUIPPED TOOL's business (ADR-009 decision
+            // 13) -- the jackhammer digs, everything else swings.
+            if (!g_captured) set_capture(hwnd, true);
+            else if (dig_in_hand()) { g_want_dig = true; g_dig_fill = false; g_dig_held = true; g_dig_timer = 0.0f; }
+            else g_want_chop = true;
+            return 0;
+        case WM_LBUTTONUP:
+            if (!g_dig_fill) g_dig_held = false;
             return 0;
         case WM_RBUTTONDOWN:
-            // Dig where the screen centre meets the ground; held, keep digging.
-            if (g_captured) { g_want_dig = true; g_dig_held = true; g_dig_timer = 0.0f; }
-            else set_capture(hwnd, true);
+            // The jackhammer's other half: fill where the dig would carve.
+            // With no survival loaded there is no tool to equip, so right
+            // mouse keeps the old binding and the debug dig still works.
+            if (!g_captured) set_capture(hwnd, true);
+            else if (dig_in_hand() || !g_surv_ok) { g_want_dig = true; g_dig_fill = g_surv_ok; g_dig_held = true; g_dig_timer = 0.0f; }
             return 0;
         case WM_RBUTTONUP:
-            g_dig_held = false;
+            if (g_dig_fill || !g_surv_ok) g_dig_held = false;
             return 0;
         case WM_SYSKEYDOWN:
             // F10 is a system key: it arrives here, never as WM_KEYDOWN.
@@ -2150,6 +2276,14 @@ void setup_ui(HWND hwnd) {
             p.day = g_surv.day();
             p.hour = g_surv.hour();
             p.equipped = g_surv.equipped() + 1;
+            switch (g_surv.hand()) {
+                case engine::player::ToolUse::Axe: p.hand = "axe"; break;
+                case engine::player::ToolUse::Torch: p.hand = "torch"; break;
+                case engine::player::ToolUse::Dig: p.hand = "dig"; break;
+                case engine::player::ToolUse::Hammer: p.hand = "hammer"; break;
+                case engine::player::ToolUse::Weapon: p.hand = "weapon"; break;
+                default: break;
+            }
             p.crouching = g_walk && g_crouch;
             p.noise_db = g_stealth.level_db();
             p.visibility = g_stealth.visibility();
@@ -2207,6 +2341,22 @@ void setup_ui(HWND hwnd) {
             return m;
         };
         g_host.captured = [] { return g_captured; };
+        g_host.recipes = [] { return recipe_views(); };
+        g_host.craft = [](const std::string& id) {
+            if (!g_recipes_ok) return std::string("no crafting");
+            const int r = g_recipes.find(id);
+            const engine::player::CraftResult c = g_surv.craft(r);
+            if (c == engine::player::CraftResult::Ok) return std::string();
+            return std::string(engine::player::Survival::craft_message(c));
+        };
+        g_host.journal = [](int count) { return journal_views(count); };
+        g_host.toasts = [] {
+            std::vector<engine::ui::JournalView> v;
+            if (!g_surv_ok) return v;
+            for (const engine::player::JournalEntry& e : g_surv.journal().take_toasts())
+                v.push_back(journal_view(e));
+            return v;
+        };
         g_host.image = [](const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h) {
             const int i = g_items.find(name);
             if (i < 0) return false;
@@ -3485,9 +3635,11 @@ int run_combat_test() {
                                   "the blow lands %.2f s after the press (impact_s %.2f), not on it",
                                   waited, axe_tool.impact_s);
                     check(landed && std::fabs(waited - axe_tool.impact_s) < 0.03f, buf);
-                    std::snprintf(buf, sizeof buf, "the first swing hits: health %.0f -> %.0f of %.0f",
-                                  before, after ? after->health : 0.0f, full);
-                    check(hit && after && after->health < before, buf);
+                    // It may be dead already: the axe's damage is data, and
+                    // one swing of a sharp enough one is the whole mimic.
+                    std::snprintf(buf, sizeof buf, "the first swing hits: health %.0f -> %s of %.0f",
+                                  before, after ? std::to_string(int(after->health)).c_str() : "dead", full);
+                    check(hit && (!after || after->health < before), buf);
                 }
                 if (!after) killed = true;
                 run(0.4f, nullptr);
@@ -3517,9 +3669,13 @@ int run_combat_test() {
         if (const Mob* cur = C.find_live(id2)) {
             float eye[3], dir[3];
             aim(*cur, eye, dir);
-            swing_at_creature(eye, dir, g_items.valid(g_items.find("axe"))
-                                            ? g_items[g_items.find("axe")].tool
-                                            : engine::player::ToolStats());
+            // A measured scratch, not the axe: what is being tested is that
+            // a WOUND survives a save, and the axe's damage is data -- one
+            // swing of a sharp enough one leaves nothing to save.
+            engine::player::ToolStats scratch;
+            scratch.damage = MK.health * 0.25f;
+            scratch.reach_m = 2.6f;
+            swing_at_creature(eye, dir, scratch);
         }
         const Mob* hurt_mob = C.find_live(id2);
         const float left = hurt_mob ? hurt_mob->health : -1.0f;
@@ -4258,6 +4414,261 @@ int run_mob_test() {
         check(shot && g_renderer.character().creatures() > 0, buf);
     }
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+    std::fclose(f);
+    return fails;
+}
+
+// --craft-test (ADR-009 phase 1): recipes, discovery and the journal, on a
+// TABLE IT WRITES ITSELF -- so retuning game/data/recipes.json moves nothing
+// here -- and then once over the SHIPPING tables, which is the only thing
+// that can catch a typo in the data everybody actually plays.
+// build/craft_test.txt says PASS or FAIL per check; the exit code is the
+// number of failures. No device, no window, no world: pure CPU.
+int run_craft_test() {
+    using namespace engine::player;
+    std::remove("build/craft_test.txt");
+    FILE* f = std::fopen("build/craft_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        if (!ok) ++fails;
+    };
+
+    const char* kItems = "build/craft_test_items.json";
+    const char* kRecipes = "build/craft_test_recipes.json";
+    const char* kSave = "build/craft_test_player.txt";
+
+    std::fprintf(f, "A. the rules, on tables this test writes\n");
+    ItemTable T;
+    RecipeTable R;
+    {
+        FILE* jf = std::fopen(kItems, "w");
+        std::fprintf(jf, "{\"player\": {\"base_health\": 25, \"base_stamina\": 50},\n"
+                         " \"start\": [{\"item\": \"knife\", \"slot\": 0}],\n"
+                         " \"items\": [\n"
+                         "  {\"id\": \"wood\", \"name\": \"Wood\", \"stack\": 50},\n"
+                         "  {\"id\": \"stone\", \"name\": \"Stone\", \"stack\": 50},\n"
+                         "  {\"id\": \"flint\", \"name\": \"Flint\", \"stack\": 50},\n"
+                         "  {\"id\": \"knife\", \"name\": \"Knife\", \"kind\": \"tool\", \"use\": \"weapon\"},\n"
+                         "  {\"id\": \"mallet\", \"name\": \"Mallet\", \"kind\": \"tool\", \"use\": \"hammer\"},\n"
+                         "  {\"id\": \"spade\", \"name\": \"Spade\", \"kind\": \"tool\", \"use\": \"dig\"},\n"
+                         "  {\"id\": \"pick\", \"name\": \"Pick\", \"kind\": \"tool\", \"use\": \"axe\"}\n"
+                         " ]}\n");
+        std::fclose(jf);
+        std::string err;
+        check(T.load(kItems, err), "test item table loads " + err);
+        if (T.size() == 0) { std::fclose(f); return 1; }
+    }
+    auto write_recipes = [&](bool with_late) {
+        FILE* jf = std::fopen(kRecipes, "w");
+        std::fprintf(jf, "{\"recipes\": [\n"
+                         "  {\"id\": \"mallet\", \"name\": \"Mallet\", \"item\": \"mallet\", "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 3}]},\n"
+                         "  {\"id\": \"spade\", \"name\": \"Spade\", \"item\": \"spade\", "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 2}, {\"item\": \"stone\", \"count\": 1}]},\n"
+                         "  {\"id\": \"bench\", \"name\": \"Bench\", \"piece\": \"bench\", "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 4}]},\n"
+                         "  {\"id\": \"planks\", \"name\": \"Planks\", \"item\": \"wood\", \"count\": 2, "
+                         "\"station\": \"bench\", \"cost\": [{\"item\": \"stone\", \"count\": 1}]},\n"
+                         "  {\"id\": \"secret\", \"name\": \"Secret\", \"item\": \"pick\", \"hidden\": true, "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 1}]}%s\n"
+                         " ]}\n",
+                     with_late ? ",\n  {\"id\": \"late\", \"name\": \"Late\", \"item\": \"pick\", "
+                                 "\"cost\": [{\"item\": \"wood\", \"count\": 1}]}"
+                               : "");
+        std::fclose(jf);
+    };
+    write_recipes(false);
+    {
+        std::string err;
+        check(R.load(kRecipes, T, err), "test recipe table loads " + err);
+        if (R.size() == 0) { std::fclose(f); return 1; }
+    }
+    const int WOOD = T.find("wood"), STONE = T.find("stone"), MALLET = T.find("mallet");
+    const int r_mallet = R.find("mallet"), r_spade = R.find("spade"),
+              r_bench = R.find("bench"), r_planks = R.find("planks"), r_secret = R.find("secret");
+
+    // The loader refuses what it promised to refuse (decision 2).
+    {
+        auto refuses = [&](const char* body, const char* what) {
+            FILE* jf = std::fopen("build/craft_test_bad.json", "w");
+            std::fprintf(jf, "%s", body);
+            std::fclose(jf);
+            RecipeTable bad;
+            std::string err;
+            check(!bad.load("build/craft_test_bad.json", T, err), std::string("refused: ") + what);
+        };
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"nope\", \"cost\": [{\"item\": \"wood\"}]}]}",
+                "an unknown output item");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"cost\": [{\"item\": \"nope\"}]}]}",
+                "an unknown ingredient");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"wood\", \"cost\": [{\"item\": \"wood\"}]}]}",
+                "a recipe that costs its own output");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"cost\": []}]}",
+                "a recipe with no cost at all");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"piece\": \"p\", "
+                "\"cost\": [{\"item\": \"wood\"}]}]}", "a recipe that makes both an item and a piece");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"cost\": [{\"item\": \"wood\"}]},"
+                "{\"id\": \"x\", \"item\": \"spade\", \"cost\": [{\"item\": \"stone\"}]}]}", "one id twice");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"station\": \"nowhere\", "
+                "\"cost\": [{\"item\": \"wood\"}]}]}", "a station no recipe builds");
+    }
+
+    Survival s;
+    s.init(&T);
+    s.set_recipes(&R);
+    s.new_game(8.0f);
+
+    // Discovery is a property of MATERIALS (decision 3).
+    check(!s.known(r_mallet) && !s.known(r_spade), "knowing nothing at the start");
+    check(s.held("knife") && !s.held("wood"), "the start item is held, nothing else is");
+    check(s.journal().take_toasts().empty(), "a new game announces nothing");
+
+    s.give(WOOD, 10);
+    check(s.known(r_mallet), "holding wood teaches the mallet");
+    check(!s.known(r_spade), "... and not the spade, which also wants stone");
+    {
+        const std::vector<JournalEntry> t = s.journal().take_toasts();
+        check(t.size() == 1, "one toast for the group, however many it unlocked");
+        check(t.size() == 1 && t[0].text.find("Mallet") != std::string::npos &&
+                  t[0].text.find("Wood") != std::string::npos,
+              t.empty() ? std::string("(no toast)") : "the toast names the material and the recipe: " + t[0].text);
+    }
+    // A hidden recipe is known and never announced.
+    check(s.known(r_secret), "a hidden recipe is known like any other");
+    {
+        bool mentioned = false;
+        for (const JournalEntry& e : s.journal().entries())
+            if (e.subject == "secret" || e.text.find("Secret") != std::string::npos) mentioned = true;
+        check(!mentioned, "... and is in neither the journal nor a toast");
+    }
+
+    s.give(STONE, 2);
+    check(s.known(r_spade), "stone completes the spade");
+    check(s.journal().take_toasts().size() == 1, "a second material, a second toast");
+
+    // Crafting spends exactly the cost, and nothing else.
+    const int wood_before = s.inventory().count_of(WOOD);
+    check(s.craft(r_mallet) == CraftResult::Ok, "the mallet is made");
+    check(s.inventory().count_of(WOOD) == wood_before - 3, "it spent exactly three wood");
+    check(s.inventory().count_of(MALLET) == 1, "... and the mallet is in the bag");
+    check(s.held("mallet"), "making a thing counts as holding it");
+    {
+        bool logged = false;
+        for (const JournalEntry& e : s.journal().entries())
+            if (e.cat == JournalCat::Craft && e.subject == "mallet") logged = true;
+        check(logged, "the journal records what was made");
+    }
+
+    // A station recipe cannot be made with no station in reach, and can
+    // with one. A build recipe is never crafted at all.
+    check(s.can_craft(r_planks) == CraftResult::NoStation, "no bench, no planks");
+    {
+        std::vector<std::pair<std::string, int> > st;
+        st.push_back(std::make_pair(std::string("bench"), 1));
+        s.set_stations(st);
+        check(s.can_craft(r_planks) == CraftResult::Ok, "a bench in reach, and the planks can be made");
+        s.set_stations(std::vector<std::pair<std::string, int> >());
+        check(s.can_craft(r_planks) == CraftResult::NoStation, "... and not once it is out of reach again");
+    }
+    check(s.can_craft(r_bench) == CraftResult::NeedsBuilding, "a piece is built, not crafted");
+
+    // Not enough, and nothing moves.
+    {
+        const int wood = s.inventory().count_of(WOOD), stone = s.inventory().count_of(STONE);
+        s.inventory().remove(WOOD, wood);      // spend it all
+        check(s.craft(r_mallet) == CraftResult::Missing, "no wood, no mallet");
+        check(s.inventory().count_of(STONE) == stone, "a refused craft spends nothing");
+        check(s.known(r_mallet), "... and the recipe is still known with the bag empty");
+        s.give(WOOD, wood);
+    }
+
+    // A save's round trip: the held set and the journal, and the known list
+    // DERIVED from the first rather than stored.
+    const size_t entries = s.journal().size();
+    {
+        std::string e2;
+        check(s.save(kSave, e2), "the player saves " + e2);
+        Survival r2;
+        r2.init(&T);
+        r2.set_recipes(&R);
+        r2.new_game(8.0f);
+        check(r2.load(kSave, e2), "... and loads back " + e2);
+        check(r2.held("wood") && r2.held("stone") && r2.held("mallet"), "the held set came back");
+        check(r2.known(r_mallet) && r2.known(r_spade), "the recipes are known again");
+        check(r2.journal().size() == entries, "the journal came back whole");
+        check(r2.journal().take_toasts().empty(), "... and reading a save raises no toasts");
+    }
+
+    // The point of deriving: a recipe added to the table LATER is known in
+    // a save written before it existed.
+    {
+        write_recipes(true);
+        RecipeTable R2;
+        std::string e2;
+        check(R2.load(kRecipes, T, e2), "a table with one more recipe loads " + e2);
+        Survival r3;
+        r3.init(&T);
+        r3.set_recipes(&R2);
+        r3.new_game(8.0f);
+        check(r3.load(kSave, e2), "the OLD save loads against it " + e2);
+        const int r_late = R2.find("late");
+        check(r3.known(r_late), "a recipe added after the save was written is known retroactively");
+        check(r3.journal().take_toasts().empty(), "... silently, with no toast storm on load");
+        write_recipes(false);
+    }
+
+    // --- B. the shipping tables ------------------------------------------
+    std::fprintf(f, "\nB. game/data/items.json and game/data/recipes.json\n");
+    {
+        ItemTable SI;
+        RecipeTable SR;
+        std::string err;
+        const bool items_ok = SI.load("game/data/items.json", err);
+        check(items_ok, "the shipping item table loads " + err);
+        const bool rec_ok = items_ok && SR.load("game/data/recipes.json", SI, err);
+        check(rec_ok, "the shipping recipe table loads " + err);
+        if (rec_ok) {
+            Survival sp;
+            sp.init(&SI);
+            sp.set_recipes(&SR);
+            sp.new_game(14.0f);
+            const int r_hammer = SR.find("hammer"), r_club = SR.find("club");
+            check(r_hammer >= 0 && r_club >= 0, "the hammer and the club are in the table");
+            check(!sp.known(r_hammer), "a new game does not know the hammer yet");
+            check(sp.hand() == ToolUse::None, "and starts with empty hands");
+            const int w = SI.find("wood");
+            sp.give(w, 8);
+            check(sp.known(r_hammer) && sp.known(r_club), "picking up wood teaches the hammer and the club");
+            const std::vector<JournalEntry> t = sp.journal().take_toasts();
+            check(t.size() == 1, "one toast for both");
+            check(sp.craft(r_hammer) == CraftResult::Ok, "the hammer is made from the hands");
+            check(sp.craft(r_club) == CraftResult::Ok, "and the club, from what is left");
+            check(sp.inventory().count_of(w) == 1, "8 wood less 3 and 4 leaves 1");
+            // The jackhammer is granted, never learned: it is in `start`
+            // and in no recipe, so nothing announces it.
+            check(SR.find("jackhammer") < 0, "the jackhammer is granted, not a recipe");
+            const int jh = SI.find("jackhammer");
+            check(jh >= 0 && SI[jh].use == ToolUse::Dig, "... and it is a digging tool");
+            // Equipping it is what moves digging off the mouse button.
+            int slot = -1;
+            for (int i = 0; i < Inventory::kSlots; ++i)
+                if (!sp.inventory().at(i).empty() && sp.inventory().at(i).item == jh) slot = i;
+            check(slot >= 0, "the jackhammer is in the start inventory");
+            if (slot >= 0) {
+                sp.use_slot(slot);
+                check(sp.hand() == ToolUse::Dig, "equipped, the hands dig");
+            }
+            const int axe = SI.find("axe");
+            check(axe >= 0 && engine::player::swings(SI[axe].use), "the axe swings");
+            const int club = SI.find("club");
+            check(club >= 0 && engine::player::swings(SI[club].use), "so does the club");
+            check(jh >= 0 && !engine::player::swings(SI[jh].use), "the jackhammer does not");
+        }
+    }
+
+    std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
     std::fclose(f);
     return fails;
 }
@@ -5178,6 +5589,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool leak_mode = hl.find("--leak-test") != std::string::npos;
     const bool pit_mode = hl.find("--dig-water") != std::string::npos;
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
+    const bool craft_mode = hl.find("--craft-test") != std::string::npos;
     const bool mob_mode = hl.find("--mob-test") != std::string::npos;
     const bool nav_mode = hl.find("--nav-report") != std::string::npos;
     const bool move_mode = hl.find("--move-test") != std::string::npos;
@@ -5192,7 +5604,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           dig_seconds > 0.0 || mode_dig_save || mode_dig_verify ||
                           mode_dig_stress || sea_shot ||
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
+                          craft_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos;
+
+    // --craft-test wants no device, no physics and no world: it is the item
+    // table, the recipe table and the player's own rules. Out before any of
+    // that is built, so it runs on a machine with no GPU at all.
+    if (craft_mode) return run_craft_test();
 
     std::string error;
     if (!g_physics.init(error)) {
@@ -5372,19 +5790,47 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     {
         std::string err;
         g_surv_ok = g_items.load("game/data/items.json", err);
+        std::string rerr;
         if (g_surv_ok) {
             g_surv.init(&g_items);
+            // The recipes before the new game: new_game marks the start
+            // items held, and what they unlock is known from second one.
+            g_recipes_ok = g_recipes.load("game/data/recipes.json", g_items, rerr);
+            if (g_recipes_ok) g_surv.set_recipes(&g_recipes);
             g_surv.new_game(14.0f);
             g_stealth.set_tuning(g_items.stealth);
         }
         // What a felled tree is worth and what it takes to break up, even
         // without survival: the defaults in LogTuning stand if it failed.
         if (g_surv_ok) g_felling.set_tuning(g_items.logs);
+        // Items lying on the ground (ADR-009 decision 12b). The tint is
+        // the item's own, so a bundle of wood is brown and the next
+        // material is a colour rather than a mesh; the icon's biggest
+        // shape would be a cleverer source and is not worth the guessing.
+        g_renderer.drops().set_physics(&g_physics);
+        // Where a bundle comes to rest: the EDITED ground under it, so one
+        // dropped over a dug pit lands on the pit's floor.
+        g_renderer.drops().set_ground([](float x, float z, float from_y) {
+            return g_renderer.ground_below(x, z, from_y);
+        });
+        if (g_surv_ok) {
+            g_renderer.drops().set_tuning(g_items.drops);
+            const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
+            g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
+        }
         if (FILE* sf = std::fopen("build/startup.txt", "a")) {
-            if (g_surv_ok)
+            if (g_surv_ok) {
                 std::fprintf(sf, "           items: %d in game/data/items.json, %d to start with, a day is %.0f min\n",
                              g_items.size(), int(g_items.start.size()), g_items.day_length_s / 60.0f);
-            else
+                if (g_recipes_ok) {
+                    int known = 0;
+                    for (int i = 0; i < g_recipes.size(); ++i) known += g_surv.known(i) ? 1 : 0;
+                    std::fprintf(sf, "         recipes: %d in game/data/recipes.json, %d known at the start\n",
+                                 g_recipes.size(), known);
+                } else {
+                    std::fprintf(sf, "         recipes NOT loaded (no crafting): %s\n", rerr.c_str());
+                }
+            } else
                 std::fprintf(sf, "           items NOT loaded (no HUD stats, no inventory): %s\n", err.c_str());
             std::fclose(sf);
         }
@@ -5487,6 +5933,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-post") != std::string::npos) {
             g_renderer.set_taa(false); g_renderer.set_ao(false); g_renderer.set_contact(false);
         }
+        // --give <item> [count] (any number): put something in the bag, as
+        // if it had been picked up -- so it teaches its recipes and raises
+        // its toast, which is what makes it useful for a still of the
+        // crafting panel. A testing flag; nothing in play uses it.
+        for (size_t gp = c2.find("--give "); gp != std::string::npos; gp = c2.find("--give ", gp + 7)) {
+            char id[96] = "";
+            int n = 1;
+            const int got = std::sscanf(c2.c_str() + gp + 7, "%95s %d", id, &n);
+            if (got >= 1 && g_surv_ok) {
+                const int it = g_items.find(id);
+                if (it >= 0) g_surv.give(it, got >= 2 && n > 0 ? n : 1);
+            }
+        }
         // Local lights (ADR-004 L3): carry a torch; local shadows off for A/B.
         if (c2.find("--torch") != std::string::npos) g_renderer.set_carried_torch(true);
         if (c2.find("--no-light-shadows") != std::string::npos) g_renderer.set_light_shadows(false);
@@ -5497,6 +5956,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-ssgi") != std::string::npos) g_renderer.set_ssgi(false);
         if (c2.find("--no-hfgi") != std::string::npos) g_renderer.set_hfgi(false);
         if (c2.find("--no-near-field") != std::string::npos) g_renderer.set_near_field(false);
+        if (c2.find("--no-drops") != std::string::npos) g_renderer.set_drops(false);
         // --fire x y z (any number): a campfire there -- what a snapshot
         // writes for each one dropped with V.
         for (size_t fp = c2.find("--fire "); fp != std::string::npos; fp = c2.find("--fire ", fp + 7)) {
@@ -9712,6 +10172,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_felling.set_player(g_feet, 2.0f * g_physics.character_half_extent(),
                                      g_physics.character_radius());
                 g_felling.update(g_feet[0], g_feet[2], dt_s);
+                // The wood a billeted log leaves on the ground, and the
+                // bundles' own frame: the window loop's own call, so this
+                // test exercises the caller and not just the layer.
+                drops_frame(dt_s);
                 frame(tsim);
             };
             auto settle = [&](float seconds) {
@@ -9805,11 +10269,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     settle(0.35f);
                     for (float e = 0.0f; e < 1.0f; e += 1.0f / 60.0f) {
                         step(1.0f / 60.0f, dir[0] * gait, dir[2] * gait);
+                        bool got = false;
                         for (const engine::PhysicsWorld::Bump& b : g_physics.bumps()) {
                             ++landed;
                             mass = b.mass;
                             speed = b.speed;
+                            got = true;
                         }
+                        // Stop pushing the moment it connects. Holding
+                        // forward into a log a third of a metre across
+                        // CLIMBS it -- Jolt's step-up is 0.4 m and
+                        // clambering is allowed -- which is a different
+                        // mechanic and was swallowing the jog's knock
+                        // entirely now that the subject is a 3.4 m half
+                        // rather than a short round.
+                        if (got) break;
                     }
                     settle(0.6f);           // let it slide to a stop
                 }
@@ -9894,33 +10368,133 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 settle(0.25f);
             }
             settle(1.5f);
-            billets_made = int(g_felling.pieces()) - 1;   // the other half is still there
-            std::fprintf(f, "6. a half, chopped through: %d swings, %d rounds of firewood worth %d wood: %s\n",
-                         billet_swings, billets_made, wood_made, billet_ok ? "FIREWOOD" : "FAILED");
-            billet_ok = billet_ok && billets_made >= 2 && wood_made >= 1;
+            // The rounds themselves are gone by now: a billeted log leaves
+            // BUNDLES OF WOOD, not rounds (ADR-009 decision 12b), and the
+            // rounds fade out over kBilletFade. So what is counted is what
+            // is lying on the ground, which is also what the player sees.
+            billets_made = int(g_renderer.drops().drops().size());
+            // A bundle is a STATIC prop, not scenery and not a loose body:
+            // a ray straight down onto it must hit a prop, the way the
+            // rocks' probe does in --walk. Without this nothing would
+            // notice if the collider stopped being made.
+            bool bundle_solid = false;
+            float bundle_hit = -1.0f;
+            if (!g_renderer.drops().drops().empty()) {
+                const engine::Drops::Drop& b0 = g_renderer.drops().drops()[0];
+                const float from[3] = {b0.pos[0], b0.pos[1] + 1.0f, b0.pos[2]};
+                const float down[3] = {0.0f, -1.0f, 0.0f};
+                int prop = 0;
+                bundle_hit = g_physics.probe_ray(from, down, 1.6f, prop);
+                bundle_solid = bundle_hit > 0.0f && prop != 0 && bundle_hit < 1.0f;
+            }
+            std::fprintf(f, "6. a half, chopped through: %d swings, %d bundles of wood worth %d wood "
+                            "(%zu trunk pieces left, the other half): %s\n"
+                            "   a ray down onto a bundle hits a static prop %.2f m down "
+                            "(it is %.2f m over the ground): %s\n",
+                         billet_swings, billets_made, wood_made, g_felling.pieces(),
+                         billet_ok ? "FIREWOOD" : "FAILED",
+                         bundle_hit, 1.0f, bundle_solid ? "solid" : "NOT SOLID");
+            billet_ok = billet_ok && billets_made >= 2 && wood_made >= 1 && g_felling.pieces() == 1 &&
+                        bundle_solid;
 
-            // 7. E on a round: it goes, and the wood is in the inventory.
+            // 7. E on a bundle: it goes, and the wood is in the inventory.
+            // Aimed as the player aims it -- the camera stood off the
+            // bundle and Drops::aim run from the eye -- not take() called
+            // behind the aim, which would prove the layer and not the
+            // reach.
+            int bundles_before = 0;
             {
                 const int item = g_items.find(g_felling.tuning().wood_item);
                 const int had = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
-                // Whichever of the pieces lying about is a round: the other
-                // half of the log is still there and E must not take it.
+                bundles_before = int(g_renderer.drops().drops().size());
+                // Through PICK_UP, the window's own E, with the camera
+                // aimed as a player aims it -- not Drops::aim called
+                // behind it. The layer already has a test; what has never
+                // had one is the caller, and that is exactly how the
+                // particles went silent with every check green.
+                std::string prompt_seen;
+                const bool was_captured = g_captured;
+                g_captured = true;                     // update_prompt only runs captured
                 for (int w = 0; w < 8 && wood_taken == 0; ++w) {
-                    if (!look_at(w, eye, dir)) break;
-                    engine::TreeFelling::Pick wp;
-                    if (!g_felling.aim_wood(eye, dir, 2.5f, wp)) continue;
-                    wood_taken = g_felling.take_wood(wp.key);
-                    if (g_surv_ok && item >= 0 && wood_taken > 0) g_surv.give(item, wood_taken);
+                    if (w >= int(g_renderer.drops().drops().size())) break;
+                    const float tgt[3] = {g_renderer.drops().drops()[size_t(w)].pos[0],
+                                          g_renderer.drops().drops()[size_t(w)].pos[1],
+                                          g_renderer.drops().drops()[size_t(w)].pos[2]};
+                    // WALK UP TO IT. The reach is measured from the
+                    // player's head (chop_origin), not from the camera,
+                    // which in third person is four metres further back --
+                    // so moving only the camera proves nothing and was the
+                    // first thing this check caught.
+                    const float stand[3] = {tgt[0] + 0.95f, 0.0f, tgt[2] + 0.95f};
+                    g_physics.place_character(stand[0], wg.height(stand[0], stand[2]) + 0.5f, stand[2]);
+                    settle(0.5f);
+                    float head[3];
+                    chop_origin(head);
+                    for (int k = 0; k < 3; ++k) dir[k] = tgt[k] - head[k];
+                    const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                    for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                    g_camera.yaw = std::atan2(dir[0], dir[2]);
+                    g_camera.pitch = std::asin(dir[1]);
+                    // THIRD PERSON, which is how the game opens: the eye
+                    // is g_cam_dist BEHIND the player, so a bundle at
+                    // their feet is five metres along the camera's ray
+                    // while being one from their hand. Putting the camera
+                    // at the head instead is first person, and a check
+                    // written that way passed while the thing could not
+                    // be picked up in play at all.
+                    g_camera.x = head[0] - dir[0] * g_cam_dist;
+                    g_camera.y = head[1] - dir[1] * g_cam_dist;
+                    g_camera.z = head[2] - dir[2] * g_cam_dist;
+                    const int before_pick = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
+                    update_prompt();
+                    if (prompt_seen.empty()) prompt_seen = g_prompt;
+                    pick_up();
+                    const int after_pick = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
+                    wood_taken = after_pick - before_pick;
                 }
+                g_captured = was_captured;
                 settle(0.5f);
                 const int now = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
-                pick_ok = wood_taken > 0 && (!g_surv_ok || now - had == wood_taken);
-                std::fprintf(f, "7. E on a round: +%d %s in the inventory (%d -> %d), %zu pieces left: %s\n",
+                const int left = int(g_renderer.drops().drops().size());
+                pick_ok = wood_taken > 0 && (!g_surv_ok || now - had == wood_taken) &&
+                          left == bundles_before - 1;
+                // ... and the bundles through a save: they are world state
+                // now, like the edits and the felled trees, and nothing
+                // else would notice if the format drifted.
+                engine::Drops dcheck;
+                std::string derr;
+                bool dmis = false;
+                const bool saved = g_renderer.drops().save("build/fell_drops.bin", wg.field_id(), derr);
+                const bool rt = saved &&
+                                dcheck.load("build/fell_drops.bin", wg.field_id(), derr, dmis) &&
+                                dcheck.drops().size() == g_renderer.drops().drops().size() &&
+                                !dcheck.drops().empty() &&
+                                dcheck.drops()[0].count == g_renderer.drops().drops()[0].count;
+                // The prompt is what a player sees before they press E, so
+                // it is asserted too: a bundle you cannot aim at, with a
+                // silent crosshair, is the failure this phase exists for.
+                const bool prompted = prompt_seen.find("[E]") != std::string::npos &&
+                                      prompt_seen.find("ood") != std::string::npos;
+                // ... and it was a THIRD-PERSON eye. Asserted, because the
+                // bug this phase exists for only happens when the camera
+                // is behind the player, and a check that quietly became
+                // first person would go green with the game broken.
+                const bool third = g_cam_dist > 1.0f;
+                pick_ok = pick_ok && rt && prompted && third;
+                std::fprintf(f, "7. E on a bundle, through the window's own pick_up, from a\n"
+                                "   third-person eye %.1f m behind the player: the crosshair said\n"
+                                "   \"%s\"; +%d %s in the inventory (%d -> %d),\n"
+                                "   %d bundles left of %d, %zu back through a save: %s\n",
+                             g_cam_dist, prompt_seen.c_str(),
                              wood_taken, item >= 0 ? g_items[item].name.c_str() : "wood", had, now,
-                             g_felling.pieces(), pick_ok ? "picked up" : "FAILED");
+                             left, bundles_before, dcheck.drops().size(),
+                             pick_ok ? "picked up" : "FAILED");
             }
 
-            // 8. A round, walked into at each of the three gaits. The
+            // 8. A PIECE of the log, walked into at each of the three
+            // gaits -- the remaining half, since the rounds are wood on
+            // the ground now (ADR-009 decision 12b) and a bundle is not a
+            // body to shove. The
             // distance goes as the SQUARE of the approach speed, because
             // the impulse is linear in it and the slide that follows is
             // v^2 / 2a -- so a walk barely marks it and a sprint sends it.
@@ -9932,7 +10506,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const bool got_round = got_w && got_j && got_s;
             round_bumps = bw + bj + bs;
             round_moved = round_walk + round_jog + round_sprint;
-            std::fprintf(f, "8. a round, %.1f m and %.0f kg, walked into twice at each gait:\n"
+            std::fprintf(f, "8. a piece, %.1f m and %.0f kg, walked into twice at each gait:\n"
                             "   walk %.2f m (%d knocks), jog %.2f m (%d), sprint %.2f m (%d)\n",
                          round_len, round_mass, round_walk, bw, round_jog, bj, round_sprint, bs);
             // What the arithmetic says each knock should be worth: the
@@ -9964,7 +10538,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const float per_j = bj ? round_jog / float(bj) : 0.0f;
             const float per_s = bs ? round_sprint / float(bs) : 0.0f;
             const bool scales = per_s > per_j && per_j > per_w;
-            const bool gradient = round_jog > log_moved;
+            // PER KNOCK, not per attempt. Phase 4 lands six on the bole and
+            // this lands two on a piece, so the totals answer different
+            // questions -- they only agreed while this phase bumped a
+            // 111 kg round, and a half is 191 kg. What is meant is that the
+            // lighter piece shifts where the whole log hardly does.
+            const float per_log = log_bumps ? log_moved / float(log_bumps) : 0.0f;
+            const bool gradient = per_j > per_log * 1.5f;
             // The sustained heave is NOT asserted here: this tree's bole is
             // 0.33 m across, so the player climbs it rather than leaning on
             // it, which is now allowed. It still earns its stamina against
@@ -9972,10 +10552,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // and the line above reports what little it got here.
             push_ok = got_log && got_round && leaned && landed && scales && gradient &&
                       round_moved > 0.3f;
-            std::fprintf(f, "   per knock: walk %.2f m, jog %.2f m, sprint %.2f m\n"
+            std::fprintf(f, "   per knock: walk %.2f m, jog %.2f m, sprint %.2f m "
+                            "(the whole bole: %.2f m)\n"
                             "   every walk-in landed a knock %s, they scale with the gait %s, and\n"
-                            "   the bole takes the same six and goes far less %s: %s\n",
-                         per_w, per_j, per_s,
+                            "   a jog shifts this piece far more than the whole bole %s: %s\n",
+                         per_w, per_j, per_s, per_log,
                          landed ? "yes" : "NO", scales ? "yes" : "NO", gradient ? "yes" : "NO",
                          push_ok ? "yes" : "FAILED");
 
@@ -9991,6 +10572,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 fill_view(c, float(cr.right - cr.left), float(cr.bottom - cr.top), tsim, v);
                 std::string err;
                 g_renderer.capture(v, "build/fell_wood.bmp", err);
+            }
+            // ... and ONE BUNDLE, close enough to judge. The wide shot has
+            // it four pixels across, which is no way to look at the thing
+            // a player walks up to.
+            if (!g_renderer.drops().drops().empty()) {
+                const engine::Drops::Drop& b = g_renderer.drops().drops()[0];
+                engine::Camera c = g_camera;
+                c.x = b.pos[0] + 1.45f; c.y = b.pos[1] + 0.95f; c.z = b.pos[2] + 1.45f;
+                c.yaw = std::atan2(b.pos[0] - c.x, b.pos[2] - c.z);
+                c.pitch = -0.52f;
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                engine::ViewConstants v = {};
+                fill_view(c, float(cr.right - cr.left), float(cr.bottom - cr.top), tsim, v);
+                std::string err;
+                g_renderer.capture(v, "build/fell_bundle.bmp", err);
+                std::fprintf(f, "   build/fell_bundle.bmp is one bundle up close (%d wood)\n", b.count);
             }
         }
         if (!(split_ok && billet_ok && pick_ok && push_ok)) verdict_fail = 1;
@@ -11572,6 +12170,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // shed and their debris aged out; then any swing, save or load the
         // window asked for this frame.
         g_felling.update(g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z, float(dt));
+        drops_frame(float(dt));
         for (const engine::TreeFelling::Impact& im : g_felling.impacts())
             if (im.felled) hud_say("Timber! -- it took another down with it");
         g_felling.clear_impacts();
@@ -11587,9 +12186,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         if (g_swing.take_buffered()) g_want_chop = true;
         if (g_want_chop && g_surv_run) {
-            if (g_surv.hand() != engine::player::ToolUse::Axe) {
+            // The axe or a club: a weapon fights but fells nothing (that
+            // part is land_swing's). A torch, a hammer or empty hands do
+            // not swing at all.
+            if (!engine::player::swings(g_surv.hand())) {
                 g_want_chop = false;
-                hud_say("Equip the axe to chop (1-8)");
+                hud_say("Equip the axe or a club to swing (1-8)");
             } else if (g_walk && !g_surv.spend(g_surv.tuning().axe_cost)) {
                 g_want_chop = false;
                 hud_say("Too tired to swing");
@@ -11639,11 +12241,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_camera.basis(fwd, right, up);
             const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
             const engine::Renderer::AimedDig d =
-                g_renderer.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size]);
+                g_renderer.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size], g_dig_fill);
             if (d.hit && g_walk) g_ev_dug = true;
             if (d.dug && g_nav_ok) nav_invalidate_around(d.centre, kDigRadii[g_dig_size] + engine::kEditBand + 0.5f);
-            if (!d.hit) std::snprintf(g_tree_msg, sizeof g_tree_msg, "dig: no ground within %.0f m", kDigReach);
-            else std::snprintf(g_tree_msg, sizeof g_tree_msg, "dug r %.2f m at %.1f m, %zu voxels, %.1f ms",
+            if (!d.hit) std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s: no ground within %.0f m",
+                                      g_dig_fill ? "fill" : "dig", kDigReach);
+            else std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s r %.2f m at %.1f m, %zu voxels, %.1f ms",
+                               g_dig_fill ? "filled" : "dug",
                                kDigRadii[g_dig_size], d.dist, d.voxels, d.ms);
         }
         stealth_frame(float(dt));
@@ -11671,6 +12275,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 ok = g_renderer.save_edits("build/edits.bin", err) &&
                      g_felling.save("build/trees.bin", g_renderer.world().field_id(), err) &&
                      g_renderer.forage().save("build/forage.bin", g_renderer.world().field_id(), err) &&
+                     g_renderer.drops().save("build/drops.bin", g_renderer.world().field_id(), err) &&
                      (!g_surv_ok || g_surv.save("build/player.txt", err)) &&
                      (!g_creatures_ok || g_creatures.save("build/mobs.bin", err));
                 hud_say(ok ? "Saved" : "Save FAILED: " + err);
@@ -11678,12 +12283,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 ok = g_renderer.load_edits("build/edits.bin", err, mismatch);
                 const bool ok2 = g_felling.load("build/trees.bin", g_renderer.world().field_id(), err, mismatch);
                 const bool ok3 = g_renderer.forage().load("build/forage.bin", g_renderer.world().field_id(), err);
+                bool dmis = false;
+                const bool ok3b = g_renderer.drops().load("build/drops.bin", g_renderer.world().field_id(),
+                                                          err, dmis);
+                mismatch = mismatch || dmis;
                 const bool ok4 = g_surv_ok && g_surv.load("build/player.txt", err);
                 if (ok4) { g_surv.reset_fall(); g_jump_window = 0.0f; }
                 const bool ok5 = g_creatures_ok && g_creatures.load("build/mobs.bin", err);
                 if (ok5) { g_mob_anim.clear(); g_loco.clear(); g_minds.clear(); g_combat.clear(); }
                 if (g_nav_ok) g_nav.invalidate_all();
-                hud_say((ok || ok2 || ok3 || ok4 || ok5) ? "Loaded" : "Nothing to load");
+                hud_say((ok || ok2 || ok3 || ok3b || ok4 || ok5) ? "Loaded" : "Nothing to load");
             }
             g_want_save = g_want_load = false;
         }

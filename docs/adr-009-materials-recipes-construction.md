@@ -1,0 +1,837 @@
+# ADR-009: Materials, recipes and construction
+
+Status: **accepted**, 2026-11-29. **Phase 1 is BUILT** (recipes, discovery,
+the journal and the jackhammer); the construction layer itself -- phases
+2-5 -- is not, and `engine/build/` does not exist. Everything below is the
+plan, with what building it changed marked **BUILT** in place, as ADR-008
+does.
+
+Amended once, before any code, after the first four questions were
+answered: the 1 m set became the full `1x1`/`1x2`/`2x1`/`2x2` matrix with
+sizes as PARAMETERS rather than authored meshes (decision 1b), right mouse
+became the hammer's remove so digging moved onto a tool (decision 13), and
+the full refund on destruction turned out to need a thing the engine does
+not have -- an item on the ground (decision 12b).
+
+Tuning goes in data, never in the golden hash: nothing here is upstream of
+it. `worldgen/` does not learn that buildings exist.
+
+## Context
+
+The world can be taken apart and almost nothing can be put together. A tree
+is felled, broken into rounds and picked up as `wood`; `docs/gaps.md` has
+said for a while that *"a felled tree's pieces do not burn, build or stack
+in the world -- the wood goes into the inventory and stops there"*. There is
+one resource, two foods and two tools, and the only mark a player leaves on
+the world is a hole dug in it.
+
+What is wanted is Valheim's shape, deliberately, as the rest of the survival
+layer already is (`engine/player/`, and the standing preference that
+gameplay follows Valheim where it has an answer):
+
+- A recipe becomes known once the player has **held** everything it needs.
+- Crafting happens in the inventory for the simplest things, and at a
+  **station** (workbench, forge, cooking fire) for the rest.
+- A **hammer** puts up pieces -- walls, floors, roofs -- and nothing can be
+  built outside a **workbench's radius** (50 m to start).
+- A new recipe **announces itself** (a toast) and is **written down**
+  (a journal the player can go back through).
+- Pieces are **destructible individually** but must not cost a draw call
+  and a rigid body each.
+
+Three things in the tree already constrain the answer, and all three are
+recorded decisions rather than accidents:
+
+1. **`docs/gaps.md`**: *"NPCs and player constructions will NOT edit voxels;
+   constructions are expected to be their own layer (not the brick store,
+   maybe not the tree/rock instance streamers either)."*
+2. **ADR-008 decision 11**: whatever layer they live in, buildings must be
+   **voxelisable on demand** -- a cheap "is this 1 m cell solid" over a box,
+   and a generation that bumps when one changes. Without it the near field's
+   probes light the inside of a hut with open sky, and (later) smoke pours
+   through the walls.
+3. **`engine/nav/nav_tile.h`** is the precedent for how: the main thread
+   GATHERS trunks, rocks, stumps and resting logs into a flat list, and the
+   worker stamps them as solid spans. The navmesh needs buildings in that
+   list regardless, or creatures path through walls.
+
+So the hard part of this ADR is not the recipes. It is that a building is
+the first thing in the engine that is **player-authored, persistent, solid,
+and not terrain** -- and four existing systems have to be told about it.
+
+### Settled before writing this
+
+- A module is **1 m**, and the set is the full matrix: `1x1`, `1x2`, `2x1`
+  and `2x2`, all four heavily used. **The 1 m pieces are not an afterthought
+  of the 2 m ones** -- they are what lets a builder make decorative choices
+  rather than boxes, and building communities lean on them. 1 m is also
+  exactly the near field's occupancy cell and two edit voxels, which is what
+  makes decision 8 exact instead of approximate.
+- The target is **up to 10,000 pieces** resident without trouble: streamed
+  in build cells round the player, merged collision per cell, culled
+  instances. **Towns** -- zone streaming, impostors for distant structures,
+  NPC-owned buildings -- are a wanted future goal, not this ADR (see
+  "Later").
+- Pieces carry **health** in the axe's currency. **Everything refunds in
+  full** -- the hammer's secondary removes a piece and returns its cost, and
+  a piece DESTROYED returns exactly what it takes to rebuild it. There is no
+  penalty branch anywhere, which turns out to need a thing the engine does
+  not have (decision 12b).
+- **Right mouse is the hammer's remove.** Digging stops being a mouse button
+  and becomes a TOOL -- a `jackhammer`, a testing item by default
+  (decision 13).
+- The log is a **general event journal**, of which recipes are the first
+  category.
+
+## Decisions
+
+### 1. Three tables, one shape: items, recipes, pieces
+
+`game/data/items.json` stays exactly what it is. Two files join it, read by
+the same loader at startup and reloadable the way `archetypes.json` is in
+the viewer:
+
+- **`game/data/recipes.json`** -- what can be made, from what, and where.
+- **`game/data/pieces.json`** -- what a construction piece IS: its geometry,
+  its collision hull, its snap points, its health, its station block if it
+  is one.
+
+They are separate files because their identities are different. A recipe is
+`(output, station, cost)`; a piece is geometry and snap frames; an item is a
+thing in a slot with an icon. One file holding all three would make every
+piece define a phantom item and every recipe carry dead geometry fields.
+
+A **build recipe's output is a piece, not an item** (`"piece":
+"wood_wall_1x1"` instead of `"item": "hammer"`), which is the only
+structural difference between crafting and building: the cost, the station
+and the discovery rule are identical, so they share one evaluator.
+
+### 1b. Sizes are PARAMETERS of a piece, not twelve authored meshes
+
+The wall set alone is `1x1`, `1x2`, `2x1` and `2x2` -- **width x height**,
+so `1x2` is a metre wide and two tall and `2x1` is the other way round; for
+floors and roofs the same pair reads width x depth. Four sizes times wall,
+floor and roof is twelve rows before a second material exists, and twelve
+hand-built meshes is how a piece table becomes unmaintainable.
+
+So a piece's geometry is a **shape and its numbers**, built at load the way
+every other mesh in this engine is built (trees, rocks, forage, the
+mushrooms, even the item icons):
+
+```json
+{
+  "id": "wood_panel_1x1",
+  "name": "Wood panel",
+  "category": "building/walls",
+  "shape": {"kind": "wall", "w": 1, "h": 1, "thickness": 0.12},
+  "material": "wood",
+  "health": 200
+}
+```
+
+`kind` is a closed vocabulary -- `wall`, `floor`, `roof_45`, `beam`, `post`,
+`stair`, `station` -- exactly as a particle kind composes from a closed set
+of modules. The mesh, the collision hull and the **snap points are all
+derived from `kind` and the numbers**, so a `3x1` wall is one more row and
+no code, and a snap point can never be out of step with the geometry it
+sits on because nobody typed it twice.
+
+**The 1 m pieces get their own name.** `1x1` and `1x2` are *panels*, `2x1`
+and `2x2` are *walls* -- the same `kind`, a different label and a different
+place in the build menu, because they are used for different work: one is
+trim and detail, the other is a room. **They are not a cut-down version of
+the big set**; a builder reaches for them to make something that is not a
+box, which is most of what makes a base somebody's. Nothing in the engine
+depends on the distinction: it is `name` and `category`, which is exactly
+where a purely presentational split belongs, and renaming them later costs
+a data edit.
+
+### 2. A recipe is a ROW OF DATA, not a C++ type
+
+Verbatim from ADR-008 decision 3, for the same reason: the moment a recipe
+needs a C++ class, adding a recipe needs a programmer, and the table stops
+being where tuning lives.
+
+```json
+{
+  "id": "hammer",
+  "name": "Hammer",
+  "item": "hammer", "count": 1,
+  "station": null, "station_level": 0,
+  "cost": [{"item": "wood", "count": 3}],
+  "category": "tools"
+}
+```
+
+```json
+{
+  "id": "wood_wall_1x1",
+  "piece": "wood_wall_1x1",
+  "station": "workbench", "station_level": 1,
+  "cost": [{"item": "wood", "count": 2}],
+  "category": "building/walls"
+}
+```
+
+`station: null` means the hands -- craftable from the inventory screen with
+nothing else. `station_level` exists from the first commit even though every
+station is level 1 today, because adding a level to a station later is a
+data change and adding the FIELD later is a migration of every row.
+
+**A recipe names items and pieces by id, never by index**, as the forage
+table and saves already do, so the tables can be reordered.
+
+The loader refuses, loudly, at startup: an unknown item or piece id, a cost
+that names the recipe's own output, a station that is not a piece with a
+`station` block, a piece with no snap points, two recipes with one id. A
+table that does not load keeps the last good one and says why, as
+`view.exe` does with `archetypes.json`.
+
+### 3. Discovery is a property of MATERIALS, not of recipes
+
+The rule the player sees is "hold everything a recipe needs and you know
+it". The rule the engine keeps is one set: **every item id the player has
+ever held** (`known_`), added to in exactly one place -- `Survival::give`
+-- and saved.
+
+A recipe is **known** when every id in its `cost` is in that set. Nothing
+else is stored: the known-recipe list is derived, recomputed when the set
+grows, which is at most once per new kind of thing picked up in a session.
+
+Three consequences worth having, which is why it is this way round and not
+a saved list of recipe ids:
+
+- **A recipe added to the table later unlocks retroactively.** A save made
+  before `wood_floor_2x2` existed knows it the moment the table does,
+  because the player already held wood. During development, where the table
+  changes weekly, the alternative is a save that can never see new content.
+- **A recipe's cost can be retuned** without stranding anyone.
+- **Holding is permanent**: spending the last of your wood does not forget
+  the hammer. Valheim's rule, and the one players expect.
+
+Discovery does **not** depend on having the station. A recipe whose station
+is not built is known, announced, and shown with "Needs: Workbench" --
+which is how the workbench itself gets asked for.
+
+**Announcement fires on the transition**, once, with the material that
+caused it named: *"Wood -- you can now make: Hammer, Club"*. The engine
+emits one journal entry per newly-known recipe and one toast for the group,
+so picking up a material that unlocks six things is one toast, not six.
+
+### 4. The journal: one timestamped log; a toast is a flag on an entry
+
+`engine/player/journal.h`, beside `survival.h`, no GPU and no window, so a
+headless test drives it directly.
+
+```c++
+struct Entry {
+    double game_seconds;    // Survival's clock: day and hour come from it
+    Category cat;           // Recipe, Discovery, Build, Death, Combat, Milestone
+    std::string text;       // already composed, in the player's language
+    std::string subject;    // an item / recipe / creature id, for an icon
+    bool toast;             // did it announce itself
+};
+```
+
+- **Capped and durable**: a ring of a few thousand entries, saved as text
+  beside `build/player.txt` (items by id, so the tables can change under a
+  save), with the oldest dropped. Text, because the journal is the one thing
+  a player might want to read outside the game.
+- **`engine.messages()` keeps its job** -- the transient HUD line -- and
+  does not become the journal. They are different lifetimes: a message is
+  gone in three seconds, an entry is forever.
+- **New in `script_api.h`**: `engine.journal(from, count)` -> entries newest
+  first, `engine.toasts()` -> the ones raised since the last call (drained,
+  as `messages()` is), `engine.recipes()` -> the known recipes with their
+  cost, station and whether each is craftable right now.
+- **C++ routes, Lua decides** (the existing rule): `journal.lua` draws the
+  toast stack and the journal screen; the engine never decides how long a
+  toast is on screen or what it looks like.
+
+Recipes are the first category to fill it. Deaths, first sightings, first
+kills and "raised a workbench" cost a line each at their call sites.
+
+### 5. Construction is its own layer: `engine/build/`
+
+Not the brick store (gaps.md), and not the tree or rock streamers -- those
+place things that are a pure function of a cell, and nothing about a
+building is derivable from the seed.
+
+```
+engine/player/recipes.{h,cpp}        recipes.json; the table          BUILT
+engine/player/journal.{h,cpp}        the log and its toasts           BUILT
+engine/build/piece_table.{h,cpp}     pieces.json; the models and hulls
+engine/build/structures.{h,cpp}      the placed pieces, cells, save/load
+engine/build/placement.{h,cpp}       the ghost, snapping, validity
+engine/build/build_renderer.{h,cpp}  instanced draw, shadows, GI
+engine/build/shaders/build.hlsl
+```
+
+**The recipes did NOT end up in `engine/build/`, and that is deliberate.**
+This listing had them there; building phase 1 showed they do not belong.
+A recipe depends on the ITEM table and the inventory and on nothing else --
+crafting a hammer works in a game with no construction system at all, and
+`--craft-test` runs with no device, no world and no build layer. Discovery
+lives on the player (`Survival`), so the table lives beside it. The build
+layer will be a CONSUMER of `RecipeTable`, not its owner.
+
+**A piece record is small and flat:**
+
+```c++
+struct Piece {
+    uint32_t id;        // stable, monotonic: the save identity
+    uint16_t type;      // index into the piece table
+    float    pos[3];    // the piece's origin, world metres
+    float    rot[4];    // quaternion
+    float    health;
+    float    placed_s;  // game seconds, for the journal and for decay later
+    uint32_t support;   // RESERVED (decision 11), 0 today
+};
+```
+
+At 48 bytes, 10,000 pieces is under half a megabyte. Keeping them in one
+flat vector with a free list, and an index from id, is the whole data
+structure. No octree: every query is "near the player" or "in this cell",
+and the cell grid answers both by construction -- the same argument
+`forage.h` makes for not building a BVH.
+
+### 6. The BUILD CELL is the unit of everything, and that is the point
+
+An 8 m cubic cell, aligned to the world origin (so `floor(p / 8)`), holding
+the ids of the pieces whose origin falls in it.
+
+One grid, **five consumers**, which is what makes it worth defining at all:
+
+| consumer | what the cell gives it |
+| --- | --- |
+| collision | one merged static mesh shape per cell (decision 7) |
+| drawing | the instance range to upload and cull (decision 6b) |
+| voxelisation | the box to re-answer when a piece changes (decision 8) |
+| the navmesh | the obstacle list for the tiles it touches |
+| saving | the record granularity, and later the streaming unit |
+
+A cell is the right size for the same reason the mesher's chunk is: small
+enough that rebuilding one on a change is cheap, big enough that a wall is
+not spread over hundreds of them. At 1 m modules an 8 m cell holds on the
+order of a hundred pieces.
+
+**Every write goes through one function** -- `Structures::place`,
+`::remove`, `::damage` -- which marks the cell dirty and bumps a
+generation. Nothing else may touch the map. That is the discipline that
+keeps the five consumers in step, and it is cheap to enforce now and
+impossible to retrofit.
+
+### 6b. Drawing: instanced and culled -- merging meshes is the WRONG answer
+
+The ask was *"not hundreds of draw calls for a giant wall, when it is really
+just one giant object"*. The arithmetic says the draw calls are already
+solved and the thing to actually worry about is different, so this is worth
+spelling out before anyone builds a mesh merger.
+
+**Instancing makes draw calls independent of piece count.** The rocks
+already do exactly this (`engine/rocks/rock_renderer.h`): a CPU cull into an
+upload buffer, grouped by model and level, one `DrawIndexedInstanced` per
+group. A wall of 400 panels is **one draw call** with 400 instances --
+merging them into one mesh would also be one draw call, and would cost a
+vertex-buffer rebuild on every placement, a per-piece fade and health tint
+that no longer exists, and a destruction path that has to re-split the
+merge. Merging buys nothing that instancing has not already bought.
+
+So: **one draw per (piece model, LOD)**, on the TERRAIN's root signature
+after the rocks -- where the mushrooms, the forage and the rocks all already
+are, because the frame constants, the shadow table, the near field's probes
+and the scans are bound there and a new root signature would have to
+re-declare all of it.
+
+- The cull is the rocks' CPU cull to start (10,000 pieces against a frustum
+  is nothing). If it ever shows, the trees' GPU cull with `ExecuteIndirect`
+  is the upgrade, and the instance layout here is deliberately the trees'
+  shape so that move is mechanical.
+- **Into the shadow cascades, every shadowed local light's faces, and the
+  heightfield GI's top-down pass.** A hut that does not darken its own
+  inside is the failure everybody sees first, and all three are needed for
+  it -- the near field (decision 8) handles the rest.
+- A dithered fade over the last 12% of the draw distance, as the rocks and
+  trees have, so a piece does not pop.
+
+**What DOES scale with piece count is vertices and overdraw**, not draws,
+and the honest answer is the one the terrain and the trees already use: two
+LODs per piece and the depth prepass. A named later optimisation, deferred:
+**interior face culling** -- a wall buried between two others draws both its
+faces for nobody, and a per-cell pass could drop the hidden ones at merge
+time. Worth it at a town's scale, not at a hut's. Do not build it first.
+
+### 7. Collision: ONE static mesh shape per build cell, rebuilt on change
+
+This is the direct answer to *"recalculated to be performant, not thousands
+of individual pieces in a single planar wall"*, and it needs no new physics
+code: `PhysicsWorld::add_prop_mesh` (a mesh shape from vertices and indices)
+and `add_static_prop` (a scaled static body on it) are what the rocks use.
+
+- A dirty cell's pieces are **appended into one index/vertex list** from
+  each piece type's own collision hull, transformed by its pose, and handed
+  to `add_prop_mesh`; the cell's old body is removed and the new one added.
+  One body, one shape, per 8 m cell.
+- **Only cells within the physics radius** have a body at all -- the trunks'
+  and rocks' 40 m diff-by-id pattern, driven from the same per-frame sync.
+- A rebuild is bounded by the cell: a hundred pieces of a few dozen
+  triangles each is a few thousand triangles, well under a millisecond, so
+  it can be synchronous on placement. If it measures badly, it moves to the
+  worker the navmesh already has -- but **measure it before building the
+  thread**, because a threaded rebuild means a frame where the player can
+  walk through the wall they just placed.
+- **Static mesh shapes, not convex hulls**: Jolt's mesh shapes are for
+  exactly this, and a building is never a dynamic body. Decision 14 says
+  what that forecloses.
+
+A piece is still individually destroyable because the piece map is the
+truth and the merged shape is a derived artefact -- the same relationship
+the mesher's chunk has with the field.
+
+### 8. Voxelisation: `solid(box)` and a generation, as ADR-008 asked
+
+The build layer offers two things and nothing more:
+
+```c++
+// Is any part of a placed piece inside this 1 m cell?
+bool solid_cell(int cx, int cy, int cz) const;
+// ... and over a box, for a batch: fills a mask.
+void solid_mask(const Box& b, uint8_t* out) const;
+uint64_t generation() const;   // bumps on every place / remove / destroy
+```
+
+Three consumers, all of which already do this for something else:
+
+- **The near field's fill** (`cs_nf_fill` and the edit scatter): a cell
+  inside a building is written solid, exactly as an edit is, **without
+  entering the brick store**. This is what stops probes lighting a hut's
+  inside with open sky.
+- **The sky-access flood** (`sky_access.h`), which already reads the edit
+  store under a shared lock and already carries a generation; buildings are
+  a third source, and a placement forgets the cells within reach of it the
+  way a dig already does.
+- **`nav_tile.h`'s obstacle list**, gathered on the main thread and stamped
+  by the worker. The navmesh needs this regardless.
+
+**The trap, named now because it will otherwise be found as a bug:** a wall
+panel is 10-20 cm thick and pieces may be rotated off-axis (decision 9), so
+**a cell-centre-inside-the-hull test misses walls entirely** -- the panel is
+thinner than the lattice, the centres fall either side of it, and the hut
+voxelises as nothing at all. The navmesh already hit the same thing and the
+fix is recorded in CLAUDE.md: *"eroding by one 0.5 m cell clears a blocked
+cell's sides, not its corners"*, fixed by inflating by a whole cell. So:
+**voxelise a piece's oriented box inflated to at least one cell across its
+thinnest axis**, and test OVERLAP, not containment. Conservative is correct
+here -- a cell wrongly called solid darkens a little too much; a cell
+wrongly called air leaks daylight into a sealed room and lets a creature
+walk through the wall.
+
+The 1 m module is chosen partly for this: an axis-aligned 1 m piece on the
+1 m lattice fills whole cells exactly, so the inflation only ever matters
+for the thin and the turned.
+
+### 9. Snapping: snap points are data; the nearest valid PAIR wins
+
+Each piece type carries a list of snap points in its own frame -- position,
+plus a frame (normal and tangent) so that two points can be brought into
+correspondence rather than merely into proximity:
+
+```json
+"snaps": [
+  {"p": [0, 0, 0], "n": [0, 0, -1], "t": [1, 0, 0], "kind": "edge"},
+  {"p": [1, 0, 0], "n": [0, 0, -1], "t": [1, 0, 0], "kind": "edge"},
+  {"p": [0, 1, 0], "n": [0, 0, -1], "t": [1, 0, 0], "kind": "corner"}
+]
+```
+
+Placement, each frame the hammer is in hand:
+
+1. Cast from the eye to find the aim point (the existing `probe_ray`
+   against terrain and props, plus the piece map).
+2. Gather every snap point of every placed piece within ~2 m of it.
+3. Gather the ghost's own snap points under its current rotation.
+4. Choose the pair minimising distance; align the ghost so the two coincide
+   and their frames oppose. **Snapping sets the orientation**: a snapped
+   piece takes the rotation the joint implies, and the player's own rotation
+   is then applied about the joint's axis in 22.5 degree steps (16 of them).
+5. With no snap in reach, the ghost sits at the aim point, rotated in 22.5
+   degree steps about world up, resting on the surface normal.
+6. **A modifier (Alt held) disables snapping entirely** and gives free
+   position and free rotation, at the cost of all of the above.
+
+Edge-only and smart is what is asked for and is what this gives: the `kind`
+field exists so a roof can refuse to snap to a floor's interior edge later,
+without any code change.
+
+**Validity**, checked every frame and shown by the ghost's colour: the
+piece does not interpenetrate another piece or the terrain beyond a
+tolerance, it is inside a station's radius (decision 10), it is supported
+(decision 11), and the player can pay for it.
+
+### 10. Stations and the build radius
+
+A **station is a piece** with a `station` block, not a separate concept:
+
+```json
+"station": {"name": "workbench", "level": 1, "radius_m": 50, "needs_roof": false}
+```
+
+- A recipe with `station: "workbench"` can be made only with a built
+  workbench of at least `station_level` within its radius of the player.
+- A BUILD recipe additionally requires the **piece's own position** to be
+  inside the radius, not just the player's -- or a player standing at the
+  edge builds a wall 50 m further out.
+- The radius is drawn in build mode as a ground ring, and the station a
+  piece belongs to is remembered on placement (the `support` word is spare
+  for it) so that later rules -- destroying the workbench, overlapping
+  radii -- have something to reason about.
+- `needs_roof` is in the data and unenforced today; see decision 14.
+
+### 11. Support for now: ground, or touching something supported
+
+As agreed, limits are a later conversation. The rule to start:
+
+- The **first piece of a structure must be in contact with the ground** --
+  the real, edited terrain surface, not the generated one (`ground_below`
+  with edits, which the tree settling already uses), so a foundation laid in
+  a pit is on the pit's floor.
+- Every later piece must **touch at least one placed piece** (or the ground
+  itself). Contact is a snap connection, or hull overlap within a tolerance.
+- Nothing propagates. A piece 40 m out on an unsupported cantilever stands.
+
+**`Piece::support` is reserved now and written as zero.** Valheim's
+integrity is a value that falls with distance from the ground along the
+connection graph, and pieces below zero break. Adding that later is a data
+and an algorithm change; adding the FIELD later is a save migration, and
+retrofitting the **connection graph** later is worse -- so `place` records
+its contacts from the first commit even though nothing reads them.
+
+### 12. Damage: one currency, the axe's, and the paths already exist
+
+A piece's health is in the same currency as a tree's and a creature's --
+the reference axe's `chop_damage` is one chop -- which is the trick
+`items.json`'s `logs` block already uses and the reason no second scale of
+damage is needed anywhere.
+
+- **A creature's blow and the player's swing** already resolve as a ray
+  against a target (`engine/mobs/combat.h`, `engine/player/swing.h`);
+  pieces become a target kind. One swing, one target, as now.
+- **A falling tree already hurts what it lands on.** `felling.h`'s
+  `impacts_frame` tests a moving log against standing trees, resting logs
+  and the player, with the energy rule (the reduced mass at the contact
+  times the closing speed) and the peak-load rule. **Buildings are a fourth
+  target** in that same loop, and get the mechanic for nearly free: a tree
+  dropped on your roof goes through it.
+- **The hammer's secondary (right mouse) removes a piece and refunds it in
+  full**, into the inventory. Only pieces -- never terrain -- and only
+  within reach.
+- **A piece destroyed by damage returns its full cost too.** There is no
+  penalty branch anywhere: whatever took the piece down, exactly what it
+  takes to rebuild comes back. That is a simpler rule than Valheim's and a
+  kinder one, and it removes a whole class of tuning (what share, by what
+  cause) that nobody would enjoy.
+
+**But a full refund on destruction needs somewhere for it to GO**, and a
+tree can flatten a roof with the player two hundred metres away. That is
+decision 12b, and it is the one genuinely new subsystem this ADR asks for.
+
+### 12b. Drops: the engine has no item on the ground, and this is where it starts
+
+**BUILT** (2026-11-29), ahead of the rest of phase 4 and for a reason that
+was not the refund at all: a felled log's rounds were four different
+objects -- bands of the species' trunk at whatever radius they had up the
+tree -- and wood should look like wood whatever it came out of. So
+billeting now leaves BUNDLES and the rounds fade away under a burst of
+chips, which is the same layer the refund needs, arriving early because
+something else wanted it first. `engine/props/drops.{h,cpp}`.
+What building it settled, beyond the plan:
+- **`merge_m` is a compromise and not a solved problem.** It has to be
+  under a round's spacing along a log (`billet_max_m`, 1.2 m) or a whole
+  log's wood collapses into one pickup -- and 0.8 m is then far too small
+  to merge a 1 m-module wall coming down, which is what the merge was for.
+  Buildings will want **one drop per destroyed CELL**, not per piece.
+- **A bundle cannot be shoved**, because its body goes once it has come to
+  rest. That is the right trade against a permanent dynamic body each, and
+  it costs the bump mechanic its best subject: a 111 kg round was the
+  thing a sprint sent metres, and there are no rounds now.
+- The draw reuses nothing: a prop renderer of its own, on the terrain's
+  root signature after the mushrooms. Drawing it as a band of the tree
+  mesh (the pieces' own trick) was considered and rejected -- it would tie
+  a generic drop to a species' trunk, which a destroyed stone wall cannot
+  have.
+- **A drop is STATIC and is SET DOWN, not dropped.** The first version
+  gave it a dynamic sphere to fall and settle on, and a sphere gets two
+  things wrong: it rests with its CENTRE a radius off the ground, so a
+  model whose base is at y 0 floats by exactly that; and it has no idea
+  which way up its contents are, so a bundle of firewood comes to rest
+  standing on its ends. Both were corrected in the draw, and then the
+  whole phase was deleted: a drop is now placed on the edited ground
+  under it with a yaw of its own and one static capsule. A pile of
+  firewood is scenery, and a drop that can be shoved is a drop that
+  drifts and needs a body for ever.
+- **The pick was tested against the LAYER and not the CALLER, and the
+  caller was broken.** `Drops::aim` worked from the first run; `pick_up`
+  measures reach from the player's HEAD (`chop_origin`), which in third
+  person is four metres in front of the camera, so a test that moved only
+  the camera would have shipped a bundle nobody could pick up. The test
+  now drives `pick_up` and `update_prompt` and asserts the crosshair's
+  words. This is the third time that lesson has been paid for here
+  (CLAUDE.md records it for the axe's particles and for `--walk`'s grit):
+  **a test that stands in for the caller tests everything except the
+  caller.**
+- **... and then the rewritten test was still first person, and still
+  wrong.** Driving `pick_up` is not enough if the camera is at the
+  player's head: `aim` capped the ray at the pick REACH, and in third
+  person the eye is 4.5 m behind, so a bundle a metre from the hand is
+  five metres along the ray and was rejected. The game was unpickable in
+  the only view it opens in, and the check was green. The reach belongs to
+  the HAND and the ray belongs to the camera -- `Forage::aim` had it right
+  -- and the test now asserts the eye really was behind the player.
+  **Two lessons, not one: test the caller, and test it in the view the
+  game actually runs in.**
+
+Nothing in this engine has ever put an item in the world. Everything the
+player picks up is picked from **its own system**, by a bespoke path: a
+forage plant (`aim_forage`), a cave mushroom, a round of firewood (a
+`TreeFelling` piece). A creature at zero health simply leaves the live list
+-- **nothing drops**, and there is no code that could make it.
+
+A refund that must survive the player not being there is the first thing
+that cannot be done that way. So: a small, shared layer.
+
+```c++
+struct Drop {
+    uint32_t id;
+    uint16_t item;        // the item table
+    uint16_t count;
+    float pos[3], rot[4];
+    double spawn_s;       // game seconds: for despawn, and for the journal
+};
+```
+
+- **Drawn and collided on the precedents that exist.** A drop is a light
+  dynamic body on the firewood round's own shape (a short prism, which stops
+  on a slope where a sphere rolls for ever -- the icosahedron lesson),
+  drawn instanced on the terrain's root signature beside the forage, and
+  picked with **E** through the same prompt path.
+- **Merged on spawn, hard.** A destroyed 40-panel wall must not become 40
+  bodies: a new drop of the same item within `merge_m` of an existing one
+  joins its count instead. This is not an optimisation, it is the feature --
+  gaps.md already records that *"every piece of every felled tree keeps a
+  body for ever"*, and a drop layer that repeats that mistake is worse,
+  because buildings come down all at once.
+- **Despawn is by the clock, not a timer**: a drop is gone `despawn_days`
+  game days after `spawn_s`, compared on access, which is the forage
+  regrowth trick and the weather's -- nothing ticks.
+- **A body only within the physics radius**, asleep otherwise; past the
+  draw distance a drop is a record and nothing else.
+- **Into the inventory instead, where that is honest**: a hammer removal
+  and a pick-up go straight to the inventory, and only the overflow lands
+  on the ground. A destruction with nobody near always drops.
+- Saved beside the pieces, anchored to the same field id.
+
+**This is shared machinery, and that is the argument for building it
+properly here rather than as a construction detail.** Creature loot wants
+it (ADR-007 left `kill` dropping nothing). A death tombstone wants it. A
+felled tree's rounds could eventually be it, which would delete a special
+case rather than add one. It is listed in the phases as its own piece of
+work for that reason.
+
+### 13. Build mode, and digging becomes a TOOL
+
+Right mouse currently **digs** (`Renderer::dig_aimed`), held repeats, and
+`,` / `.` size the dig. The hammer wants that button, and it gets it:
+**right mouse removes a piece.**
+
+**Digging moves onto an equippable `jackhammer`** -- a testing item, in
+`items.json`'s `start` block by default while the game is being built, and
+nothing a player is meant to find. That is not a workaround, it is the rule
+the rest of the game already follows: *what the hands do is the equipped
+tool's business* (the axe chops and fights, the torch lights), and digging
+was the one verb bolted to a mouse button instead. A new `ToolUse::Dig`,
+one row in the item table, and the window loop stops special-casing RMB.
+
+| hammer | jackhammer | axe / torch / empty hands |
+| --- | --- | --- |
+| LMB place the ghost | LMB dig | LMB swing the tool |
+| RMB remove a piece (refund) | RMB fill | RMB -- |
+| wheel cycle the piece | `,` `.` dig radius | wheel camera distance |
+| R rotate 22.5 degrees (Shift: back) | -- | -- |
+| Alt free placement | -- | -- |
+
+Three things fall out of it, all of them improvements:
+
+- **RMB fill costs almost nothing.** `edit_sphere` already writes a signed
+  distance and the fill is *"the reverse for a dig"* -- it is implemented
+  and unreachable today because no input calls it. The jackhammer gets both
+  halves of the verb.
+- **The dig can go through the swing clock.** `swing.h` already lands the
+  axe's blow at the animation's `impact_s` rather than on the button; a
+  jackhammer with its own `tool` block gets the same, so the hole appears
+  when the tool bites. Today's dig is instant, which is the only action in
+  the game that still is.
+- **No headless mode changes.** `--dig-row`, `--dig-tunnel`,
+  `--dig-burst`, `--dig-settle`, `--dig-water`, `--dig-play` and the rest
+  call `Renderer::dig_aimed` directly and never touch the mouse, so moving
+  the binding cannot break a report. The one thing to watch is that
+  `--walk`'s stamina accounting reads `dig_cost`, which is unchanged.
+
+The ghost is drawn by the build renderer with a translucent cutout -- the
+particles' `cloud` mode is the precedent for getting translucency out of an
+alpha-tested pipeline, and ADR-008 is explicit that genuine soft alpha is
+foreclosed.
+
+### 14. What this design does NOT support, said plainly
+
+In ADR-008's spirit, because the honest list is more useful than the
+optimistic one:
+
+- **Nothing moves.** Structures are static bodies and a static
+  voxelisation. A drawbridge, a cart, a raft or a ship is not a
+  construction under this design. ADR-008 says why it is the case to settle
+  first: a moving structure re-floods the sky-access grid every frame.
+- **No structural integrity, no collapse, no decay** (decision 11 reserves
+  the field and the graph, and nothing else).
+- **No interiors.** "Am I indoors" -- which a fireplace, a bed, shelter from
+  rain and a comfort bonus all eventually want -- is not answered. The near
+  field's sky access is the obvious candidate once buildings are voxelised
+  into it (a point with no path to the sky is inside), and that is a
+  pleasing reuse, but it is not designed here.
+- **No doors, containers, beds or furniture with state.** A piece has a
+  pose and a health; it has no open/closed, no contents, no owner.
+- **No repair.** Health only falls.
+- **No fire, no burning, no material-specific resistances.**
+- **No snapping to terrain features**, only to pieces and the ground plane.
+- **No multiplayer, no ownership, no NPC-built structures.**
+- **Terrain under a building is not watched**: dig out a foundation and the
+  structure hangs in the air. Trees and rocks settle into a dig
+  (`settle_trees`, `settle_rocks`); buildings deliberately will not, because
+  a building that falls needs decision 11's graph first.
+
+## Phases, each with a headless test
+
+Nothing here is finished without a mode that fails loudly, as every other
+system in this engine has.
+
+**Phase 1 -- items, recipes, the journal. BUILT** (2026-11-29). What it
+changed on the way, beyond the plan: the recipe table moved to
+`engine/player/` (decision 5); `Inventory::remove` had to exist at all;
+`can_craft` and `craft` became ONE function run on a copy or on the real
+inventory, because "is there room?" is only exact if the cost has already
+come out -- a bag full of wood has room for a hammer the moment three of
+them leave; `Journal::restore` is separate from `add` so reading a save
+does not replay last session's announcements across the screen; and the
+toast's icon and the journal's are guarded on the item table, since a
+recipe's subject can be a PIECE and RmlUi draws an image it cannot load as
+a white box. 60 checks, 0 failures.
+`recipes.json`, the discovery
+set, `can_craft`, the journal and the toasts; crafting from the inventory
+screen for station-less recipes. The hammer and the club as the first two
+recipes. **Digging moves onto the jackhammer here** (decision 13), not
+later: it frees right mouse before phase 2 needs it, and it is a
+self-contained change that every `--dig-*` report can be re-run against.
+`--craft-test`: a table it writes itself (so retuning
+`recipes.json` moves nothing in the test), then discovery on pick-up,
+retroactive unlock when a row is added, a craft that spends exactly its
+cost, a craft refused for a missing station, the journal's round trip
+through a save.
+
+**Phase 2 -- the build layer.** `pieces.json`, the piece models, the
+structures map, cells, placement with snapping, the merged collision per
+cell, save/load anchored to the field id. `--build-test`: raise a workbench
+and a 3x3x2 hut at the spawn, assert the piece count and the ONE body per
+cell, walk the character into a wall and not through it, save, reload in a
+second process and find every piece where it was; stills of the hut inside
+and out.
+
+**Phase 3 -- the world is told.** `solid_mask` and the generation; the near
+field, the sky-access flood and the navmesh stamp. `--build-test` extended:
+the hut's inside is dark at noon with the doorway blocked (the leak test's
+instrument -- *measure the nits*, do not judge the still), a creature paths
+round the hut rather than through it, a path exists through the doorway.
+**This is the phase that will find the thin-wall voxelisation trap**, so the
+test asserts the cell mask of a single rotated wall panel directly.
+
+**Phase 4 -- taking it down, and the drop layer.** Health, the hammer's
+removal and refund into the inventory, the felling impact path against
+pieces, creature blows -- and `engine/props/drops.{h,cpp}` (decision 12b),
+which is a piece of work in its own right and is the gate on the rest of
+this phase, since a destroyed piece has nowhere to put its refund without
+it. `--build-test`: fell a tree onto a roof and assert the pieces it
+destroyed and the energy it delivered, as `--fell-chain` already does for
+trees, **and that the drops it left are the exact cost of rebuilding them**
+-- merged into few bodies rather than one per piece, picked up with E, gone
+after `despawn_days`, and back where they were through a save. The merge is
+the assertion that matters: flatten a 40-panel wall and count the bodies.
+
+**Phase 5 -- the cost.** LODs, the fade, the shadow and GI passes, a
+`--gpu-profile` reading of a 2,000-piece base, and only then any thought of
+interior face culling.
+
+## Later -- towns
+
+Wanted, and out of scope here. What this ADR does to make it reachable:
+
+- The **build cell** is already the streaming unit; zone streaming is a map
+  of cells on disk instead of a map in memory, and `forage.h`'s
+  worker-streamed tiles are the pattern.
+- The **instance layout** is the trees', so a GPU cull with
+  `ExecuteIndirect` and **impostors** for distant structures is the same
+  move the trees already made (`tree_renderer.h`, octahedral impostors baked
+  at startup) -- for a town the bake is per-structure and at runtime, which
+  is the new part.
+- **gaps.md's NPC note** expects constructions to ride the same zones as
+  NPCs, with a zone's catch-up advancing construction. Nothing here
+  contradicts it: a piece's `placed_s` is a game time, so "this wall was
+  half built when you left" is a value, not a simulation.
+- The **far forest shell** is the precedent for what a town looks like past
+  the draw distance: not the pieces, but their expectation.
+
+## Alternatives considered
+
+- **Pieces as voxel edits in the brick store.** Rejected by gaps.md before
+  this ADR, and rightly: a wall would be destroyed a voxel at a time with no
+  notion of the piece, the edit store would grow without bound, a 10 cm
+  panel is under the 0.5 m lattice, and every structure would be remeshed by
+  the terrain mesher. What survives of the idea is that buildings must be
+  *voxelisable* (decision 8), which is a different claim.
+- **One merged mesh per structure, rebuilt on change.** Rejected in decision
+  6b: it does not beat instancing on draw calls, which was the actual worry,
+  and it costs a rebuild, the per-piece tint and fade, and a harder
+  destruction path.
+- **A saved list of known recipe ids.** Rejected in decision 3: new content
+  would never reach an existing save, which during development is most
+  saves.
+- **A grid-locked building system** (pieces snap only to a global lattice).
+  Simpler snapping, exact voxelisation, and no 22.5 degree rotation at all
+  -- which is the thing explicitly asked for, so no.
+- **Convex decomposition for collision.** Unnecessary: these bodies are
+  static, and Jolt's mesh shapes are the right tool for static geometry.
+
+## Open questions
+
+Carried into the build, not blocking it. Sizes, the hammer's right mouse,
+digging as a tool and the full refund on destruction were settled on
+2026-11-29 and are decisions above, not questions.
+
+1. **Roof pitch**: 45 degrees to start -- one piece, or a pair (slope and
+   the ridge cap)? And does a 45 degree roof snap to a wall's top edge
+   directly, or need an eave?
+2. **Is the jackhammer in the recipe table at all?** It is a testing item,
+   so it probably wants to be *given* by the `start` block and NOT be a
+   recipe -- otherwise it announces itself in the journal and reads as
+   content. A `"hidden": true` flag on a recipe row would cover it, and
+   would also cover anything else granted rather than learned.
+3. **Do panels and walls share a build-menu category** (one list of seven
+   sizes) or sit in two? Decision 1b splits the names; the menu is a
+   separate choice and a Lua one.
+4. **What are `despawn_days` and `merge_m` for drops?** A day and two
+   metres are the opening guesses. Too short and a base flattened while you
+   are away leaves nothing; too long and the world fills with bodies.
+5. **Can a station be destroyed while its structures stand?** Today's answer
+   is yes and nothing happens; Valheim's is the same.
+6. **What else is a material?** Stone, resin, leather, flint. The recipe
+   table does not care, but the first ten items decide whether the
+   discovery rule feels generous or stingy.
+7. **Does crafting take time** (a progress bar), or is it instant?
+   Instant is assumed.

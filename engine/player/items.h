@@ -21,7 +21,16 @@ namespace engine {
 namespace player {
 
 enum class ItemKind { Resource, Food, Tool };
-enum class ToolUse { None, Axe, Torch };
+// What a tool does in the hands. Digging is one of these rather than a
+// mouse button (ADR-009 decision 13): what the hands do is the equipped
+// tool's business, and digging was the one verb bolted to the mouse.
+// Hammer places and removes construction pieces (ADR-009 phase 2) and does
+// nothing yet; Weapon swings at creatures but fells no trees.
+enum class ToolUse { None, Axe, Torch, Dig, Hammer, Weapon };
+
+// Can this tool be swung at a creature? The axe and a weapon can; a torch,
+// a jackhammer and a hammer cannot.
+inline bool swings(ToolUse u) { return u == ToolUse::Axe || u == ToolUse::Weapon; }
 
 struct FoodStats {
     float health = 0.0f;       // added to max health while it lasts (at full value)
@@ -152,6 +161,16 @@ struct LogTuning {
     float debris_fade_s = 2.5f;      // ... and how long they take to go
 };
 
+// An item lying on the ground (items.json `drops`, engine/props/drops.h).
+// What a billeted log leaves and, later, what a destroyed building piece
+// refunds -- one bundle, drawn the same whatever made it.
+struct DropTuning {
+    float merge_m = 1.4f;        // a new bundle this near one of the same item joins it
+    float despawn_days = 3.0f;   // game days before it goes, against the clock
+    float size = 0.42f;          // the bundle, metres across
+    float fade_s = 1.0f;         // ... and how long it takes to go
+};
+
 struct StartItem {
     std::string id;
     int count = 1;
@@ -169,6 +188,7 @@ public:
     PlayerTuning tuning;
     StealthTuning stealth;          // the `stealth` block: the player as heard and seen
     LogTuning logs;                 // the `logs` block: felled trees, and the wood in them
+    DropTuning drops;               // the `drops` block: items lying on the ground
     float day_length_s = 1800.0f;   // real seconds of play for 24 game hours
     std::vector<StartItem> start;
 

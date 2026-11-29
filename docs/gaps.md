@@ -226,7 +226,42 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   seconds, which is why it has not been worth a hull. [Felling]
 - **A felled tree's pieces do not burn, build or stack in the world.** The
   wood goes into the inventory and stops there -- there is no construction
-  yet, and a campfire (V) takes no fuel. [Felling; Survival]
+  yet, and a campfire (V) takes no fuel. Wood now BUYS something (ADR-009
+  phase 1 is built: it makes a hammer and a club, and teaches the
+  workbench), but nothing can be placed in the world.
+  `docs/adr-009-materials-recipes-construction.md` is the plan for the
+  rest: 1 m modules, 8 m build cells, instanced draws, one merged static
+  mesh shape per cell, and the `solid(box)` + generation contract ADR-008
+  decision 11 asks for. [Felling; Survival]
+- **A dead creature still drops nothing** (ADR-007's `kill`), though the
+  layer it would need now exists: `engine/props/drops.h` puts an item on
+  the ground, and a felled log's wood goes through it. Loot is one call.
+  [Creatures and stealth; Items on the ground]
+- **A drop's `merge_m` cannot serve both jobs it has.** It must be under a
+  round's spacing along a log (1.2 m) or a whole log's wood collapses into
+  one pickup, which leaves 0.8 m -- too small to merge a 1 m-module wall
+  coming down, which is what merging was for. A destroyed building should
+  leave one drop per CELL rather than per piece; nothing does that yet.
+  [Items on the ground; ADR-009]
+- **A bundle cannot be shoved about**: it is a STATIC capsule, by choice,
+  so nothing accumulates dynamic bodies. The cost is that the bump
+  mechanic lost its best subject -- a 111 kg round of firewood, which a
+  sprint sent metres -- and what is left to shove is logs and halves,
+  which at 0.34 m across the player climbs as often as moves.
+  [Items on the ground; Felling]
+- **A bundle never falls**: it is set down on the ground under where it
+  was made. A drop from a destroyed wall five metres up will appear at
+  its foot rather than tumbling, which nothing has noticed yet because
+  the only source is a log already lying down. [Items on the ground]
+- **A drop casts no shadow and is not in the cascades, the local lights'
+  faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
+  40 cm object; it has not looked wrong yet. [Items on the ground]
+- **No station exists to build, so two whole branches of crafting are
+  correct and unreachable**: a `station` recipe always reads "You need a
+  workbench for that", and a `piece` recipe "That is built, not crafted".
+  Both are phase 2. [Recipes, crafting and the journal]
+- **Crafting is instant and there is no repair**: no progress bar, no
+  partial work, nothing to mend. [Recipes, crafting and the journal]
 - **Debris stamps nothing and shades no grass**: it is left out of the
   trample map and the navmesh on purpose (a rebuild for something that
   lives five seconds), so a crown lies ON the sward rather than in it.

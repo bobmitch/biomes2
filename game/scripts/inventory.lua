@@ -37,6 +37,7 @@ function inventory.init(ctx)
 		if i == 8 then rows[#rows + 1] = '<div id="gap"></div>' end
 	end
 	doc:GetElementById("grid").inner_rml = table.concat(rows)
+	craft.init(doc)
 	return true
 end
 
@@ -95,6 +96,7 @@ end
 
 function inventory.hover(i)
 	hover = i
+	craft.hover(nil)      -- the mouse left the craft list
 end
 
 local function info_rml(s)
@@ -138,8 +140,10 @@ function inventory.refresh()
 			el:SetClass("held", held == i)
 		end
 	end
-	local show = inv[held or hover or 0]
-	local rml = info_rml(show)
+	craft.refresh()
+	-- A recipe under the mouse wins the info panel; otherwise the slot.
+	local rml = craft.info_rml()
+	if not rml then rml = info_rml(inv[held or hover or 0]) end
 	if rml ~= last_info then
 		last_info = rml
 		doc:GetElementById("info").inner_rml = rml ~= "" and rml or '<p>Nothing here.</p>'
