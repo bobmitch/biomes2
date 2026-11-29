@@ -1,7 +1,7 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
-Status: **accepted**, 2026-11-28. Phases 1 to 6 are built
-(`engine/particles/`); phase 7 (media under cover) and decals are not.
+Status: **accepted**, 2026-11-28. Phases 1 to 6 are built and phase 7 in
+part (`engine/particles/`); decals are not.
 Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
@@ -518,6 +518,40 @@ at the ceiling and only sink once the chamber was full. Buoyancy running
 first is what keeps that honest -- the gradient is only consulted once a
 cell cannot rise.
 
+**BUILT IN PART, and the half that is not is worth being exact about.**
+
+- **The walls hold, and that is measured.** The medium reads the near
+  field's 1 m occupancy: rock holds none, a backtrace never reaches into
+  it, and a source is never put inside one. `--smoke-test --dig-tunnel`
+  probes the volume directly -- the only way to ask a layer with no draw
+  call -- and finds 2.58 of density a metre over the fire, 0.75 two and a
+  half metres up, and **0.000 in the two probes that are IN ROCK**, where
+  the flood also reads its 255. The tunnel fills instead of leaking: the
+  box the plume is in goes 23 luma DARKER, against 1 luma of drift in a
+  control box across the frame.
+- **The escape route is read, and it is right.** The sky-access distances
+  along the tunnel come back 27 m at the fire, 24 at two and a half metres
+  towards the mouth, 20 at five: the gradient decision 8 rides on is there,
+  per cell, and `med_escape` walks down it.
+- **THE SPILL HAS NEVER BEEN SEEN TO CARRY ANYTHING**, and the reason is
+  not the rule. On a 1 m grid a narrow plume dilutes about fourfold every
+  metre and a half -- 2.58 to 0.75 -- so it thins away before it reaches
+  the roof of a four-metre tunnel, the "blocked above" branch is never
+  taken, and nothing ever runs along a ceiling. That is the advection's own
+  numerical diffusion. Four things were tried and are recorded so nobody
+  repeats them: a velocity that exists where the medium is not (the upwind
+  drive -- a real bug, and fixed: an empty cell over a fire had no
+  temperature, so no velocity, so it backtraced to itself and stayed empty
+  for ever); a floor under the rise, so a cold plume still climbs; the
+  spill paid for out of DENSITY rather than the denied buoyancy; and a
+  10 Hz tick instead of a per-frame one, which is the right thing for its
+  own sake (a step that moves a twentieth of a cell takes 95% of itself
+  and 5% of its neighbour, three hundred times over) and moved the plume
+  hardly at all. **The lever is a less diffusive advection** -- MacCormack
+  or BFECC, both two more passes over the same data -- and until one is in,
+  the spill is implemented and unproven, which is what `--smoke-test`
+  prints instead of asserting.
+
 ### 9. Media are drawn by the mist, not by cards
 
 The medium raises `sigma_t` in `cs_fog_inject` and carries its own albedo
@@ -720,10 +754,16 @@ the test that the split in decision 1 was drawn in the right place.
    runs came back identical to the millisecond before anyone noticed they
    were all measuring the same other pass.
 7. **Media under cover**: the ceiling rule and the sky-access gradient.
-   The test is the shipping world's forest cave and a dug tunnel -- a fire
-   in the chamber fills it and the smoke leaves by the mouth, and a fire in
-   a sealed chamber fills it and stays. Both are already-reachable places
-   with `--cave-walk` and `--dig-tunnel`.
+   **BUILT IN PART.** The walls hold and are measured; the escape field is
+   read and is right; the spill has never carried anything, because the
+   plume dilutes before it reaches a ceiling (decision 8 above has the
+   numbers and the four things tried). `--smoke-test --dig-tunnel` is the
+   test: it probes the volume at six world points -- the only way to ask
+   this layer anything -- and asserts smoke over the fire and NONE inside
+   rock, prints what the spill did, and compares a box where the plume is
+   against one where it is not (+1.06 against -1.17 in the open, -23.41
+   against +1.94 in a tunnel, 0.65 of difference with the medium dead).
+   The sealed-chamber half is not written.
 
 ## Alternatives considered
 

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace engine {
 
@@ -138,7 +139,18 @@ bool MediumField::init(ID3D12Device* device, const particles::ParticleTable& tab
     r_uav.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     r_uav.NumDescriptors = 1;
     r_uav.BaseShaderRegister = 0;
-    D3D12_ROOT_PARAMETER rp[5] = {};
+    // The world's two SRVs (the occupancy and the top surface, adjacent in
+    // the heap) and the sky-access UAV, which stays in UAV state and is
+    // read through it rather than transitioned for one fetch.
+    D3D12_DESCRIPTOR_RANGE r_world = {};
+    r_world.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    r_world.NumDescriptors = 2;
+    r_world.BaseShaderRegister = 1;
+    D3D12_DESCRIPTOR_RANGE r_sky = {};
+    r_sky.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    r_sky.NumDescriptors = 1;
+    r_sky.BaseShaderRegister = 3;
+    D3D12_ROOT_PARAMETER rp[9] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     rp[1].DescriptorTable.NumDescriptorRanges = 1;
@@ -150,8 +162,18 @@ bool MediumField::init(ID3D12Device* device, const particles::ParticleTable& tab
     rp[3].Descriptor.ShaderRegister = 1;
     rp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     rp[4].Descriptor.ShaderRegister = 2;
+    rp[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rp[5].DescriptorTable.NumDescriptorRanges = 1;
+    rp[5].DescriptorTable.pDescriptorRanges = &r_world;
+    rp[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rp[6].DescriptorTable.NumDescriptorRanges = 1;
+    rp[6].DescriptorTable.pDescriptorRanges = &r_sky;
+    rp[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;      // the probe's points
+    rp[7].Descriptor.ShaderRegister = 3;
+    rp[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;      // ...and its answers
+    rp[8].Descriptor.ShaderRegister = 4;
     D3D12_ROOT_SIGNATURE_DESC rsd = {};
-    rsd.NumParameters = 5;
+    rsd.NumParameters = 9;
     rsd.pParameters = rp;
     ComPtr<ID3DBlob> sig, err;
     if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err)) ||
@@ -162,11 +184,11 @@ bool MediumField::init(ID3D12Device* device, const particles::ParticleTable& tab
         return false;
     }
 
-    const char* entries[5] = {"cs_medium_begin", "cs_medium_list", "cs_medium_clear",
-                              "cs_medium_advect", "cs_medium_emit"};
-    ComPtr<ID3D12PipelineState>* outs[5] = {&begin_pso_, &list_pso_, &clear_pso_, &advect_pso_,
-                                            &emit_pso_};
-    for (int i = 0; i < 5; ++i) {
+    const char* entries[6] = {"cs_medium_begin", "cs_medium_list", "cs_medium_clear",
+                              "cs_medium_advect", "cs_medium_emit", "cs_medium_probe"};
+    ComPtr<ID3D12PipelineState>* outs[6] = {&begin_pso_, &list_pso_, &clear_pso_, &advect_pso_,
+                                            &emit_pso_, &probe_pso_};
+    for (int i = 0; i < 6; ++i) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader("engine/particles/shaders/medium.hlsl", entries[i], "cs_5_1", cs, error))
             return false;
@@ -181,6 +203,29 @@ bool MediumField::init(ID3D12Device* device, const particles::ParticleTable& tab
         }
         *outs[i] = pso;
     }
+    // The probe: the points in, the answers out, and a readback a frame.
+    if (!make_buffer(device_.Get(), probe_in_, size_t(kMaxProbes) * 16, D3D12_HEAP_TYPE_UPLOAD, false,
+                     D3D12_RESOURCE_STATE_GENERIC_READ) ||
+        !make_buffer(device_.Get(), probe_out_, size_t(kMaxProbes) * 16, D3D12_HEAP_TYPE_DEFAULT, true,
+                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
+        error = "medium: probe buffer creation failed";
+        return false;
+    }
+    {
+        D3D12_RANGE none = {0, 0};
+        if (FAILED(probe_in_->Map(0, &none, &probe_in_cpu_))) {
+            error = "medium: probe Map failed";
+            return false;
+        }
+        std::memset(probe_in_cpu_, 0, size_t(kMaxProbes) * 16);
+    }
+    for (int i = 0; i < 2; ++i)
+        if (!make_buffer(device_.Get(), probe_rb_[i], size_t(kMaxProbes) * 16,
+                         D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST)) {
+            error = "medium: probe readback creation failed";
+            return false;
+        }
+
     D3D12_INDIRECT_ARGUMENT_DESC arg = {};
     arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
     D3D12_COMMAND_SIGNATURE_DESC csd = {};
@@ -199,6 +244,62 @@ D3D12_GPU_DESCRIPTOR_HANDLE MediumField::srv() const {
     D3D12_GPU_DESCRIPTOR_HANDLE h = heap_->GetGPUDescriptorHandleForHeapStart();
     h.ptr += UINT64(first_ + cur_) * inc_;
     return h;
+}
+
+void MediumField::ask(const std::vector<float>& points_xyz) {
+    probe_n_ = UINT((std::min)(points_xyz.size() / 3, size_t(kMaxProbes)));
+    if (!probe_in_cpu_) return;
+    float* out = static_cast<float*>(probe_in_cpu_);
+    std::memset(out, 0, size_t(kMaxProbes) * 16);
+    for (UINT i = 0; i < probe_n_; ++i)
+        for (int k = 0; k < 3; ++k) out[i * 4 + k] = points_xyz[size_t(i) * 3 + size_t(k)];
+}
+
+// After record(), with the SRV pointed at the volume it just wrote: the
+// probe's `g_prev` is then this frame's field, which is what a caller
+// asking "is there smoke here" means.
+void MediumField::record_probe(ID3D12GraphicsCommandList* cmd, UINT frame) {
+    if (!ready_ || kind_ < 0 || !probe_n_) return;
+    D3D12_GPU_DESCRIPTOR_HANDLE gh = heap_->GetGPUDescriptorHandleForHeapStart();
+    D3D12_GPU_DESCRIPTOR_HANDLE srv_cur = gh;
+    srv_cur.ptr += UINT64(first_ + cur_) * inc_;
+    cmd->SetComputeRootSignature(root_.Get());
+    cmd->SetComputeRootConstantBufferView(0, cb_[cur_]->GetGPUVirtualAddress());
+    cmd->SetComputeRootDescriptorTable(1, srv_cur);
+    if (world_.ptr) cmd->SetComputeRootDescriptorTable(5, world_);
+    if (sky_.ptr) cmd->SetComputeRootDescriptorTable(6, sky_);
+    cmd->SetComputeRootShaderResourceView(7, probe_in_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(8, probe_out_->GetGPUVirtualAddress());
+    cmd->SetPipelineState(probe_pso_.Get());
+    cmd->Dispatch(1, 1, 1);
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = probe_out_.Get();
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    cmd->ResourceBarrier(1, &b);
+    cmd->CopyResource(probe_rb_[frame & 1u].Get(), probe_out_.Get());
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    cmd->ResourceBarrier(1, &b);
+    probe_pending_[frame & 1u] = true;
+}
+
+void MediumField::read_probe(UINT frame) {
+    const UINT slot = frame & 1u;
+    if (!ready_ || kind_ < 0 || !probe_pending_[slot]) return;
+    void* p = nullptr;
+    const D3D12_RANGE whole = {0, size_t(kMaxProbes) * 16};
+    if (FAILED(probe_rb_[slot]->Map(0, &whole, &p))) return;
+    const float* v = static_cast<const float*>(p);
+    for (UINT i = 0; i < kMaxProbes; ++i) {
+        probes_[i].density = v[i * 4 + 0];
+        probes_[i].temperature = v[i * 4 + 1];
+        probes_[i].rock = v[i * 4 + 2] > 0.5f;
+        probes_[i].sky_m = v[i * 4 + 3];
+    }
+    const D3D12_RANGE none = {0, 0};
+    probe_rb_[slot]->Unmap(0, &none);
 }
 
 void MediumField::read_active(UINT frame) {
@@ -260,6 +361,12 @@ void MediumField::record(ID3D12GraphicsCommandList* cmd, const Frame& f) {
     cmd->SetComputeRootDescriptorTable(2, uav_cur);
     cmd->SetComputeRootUnorderedAccessView(3, blocks_->GetGPUVirtualAddress());
     cmd->SetComputeRootUnorderedAccessView(4, list_->GetGPUVirtualAddress());
+    // The walls and the way out (decision 8). With no world handed over --
+    // the near field not ready -- the medium still rises and blows, which
+    // is the open-air rule and the honest fallback.
+    if (world_.ptr) cmd->SetComputeRootDescriptorTable(5, world_);
+    if (sky_.ptr) cmd->SetComputeRootDescriptorTable(6, sky_);
+    cmd->SetComputeRootShaderResourceView(7, probe_in_->GetGPUVirtualAddress());
 
     D3D12_RESOURCE_BARRIER u_list = {};
     u_list.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;

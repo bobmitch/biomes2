@@ -330,6 +330,7 @@ public:
     void                   set_medium(bool on) { medium_on_ = on; }
     bool                   medium_on() const { return medium_on_; }
     const MediumField&     medium() const { return medium_; }
+    MediumField&           medium_mut() { return medium_; }
     bool                   particle_lights() const { return particle_lights_on_; }
     // Copy the pool out every frame, for the headless guard: nothing else
     // can see whether a particle was drawn, and 240 KB a frame is only
@@ -1055,6 +1056,7 @@ private:
     bool             ambient_on_ = true;
     MediumField      medium_;
     bool             medium_on_ = true;
+    float            medium_dt_ = 0.0f;   // the medium's own 10 Hz tick
     std::vector<float> ambient_weight_;   // the camera column's biome blend
     bool             particle_readback_ = false;
     bool             mushrooms_on_ = true;

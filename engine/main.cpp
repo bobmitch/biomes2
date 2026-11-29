@@ -5855,29 +5855,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             for (int k = 0; k < 3; ++k) g_particle_at[k] = at[k];
         }
 
-        // --smoke-test: layer D (ADR-008 phase 6). A campfire is lit six
-        // metres ahead and the world is RUN -- a plume takes seconds to
-        // climb, where a still's warm-up is under one -- then shot, and
-        // shot again with the medium off. The pair is the measurement: the
-        // mist is drawn either way, so what differs is the smoke.
-        if (std::string(cmdline ? cmdline : "").find("--smoke-test") != std::string::npos) {
-            g_smoke_test = true;
-            float fwd[3], right[3], up[3];
-            g_camera.basis(fwd, right, up);
-            const float fx = g_camera.x + fwd[0] * 6.0f, fz = g_camera.z + fwd[2] * 6.0f;
-            engine::LocalLight fire = engine::make_campfire();
-            fire.pos[0] = fx;
-            fire.pos[1] = g_renderer.world().height(fx, fz) + 0.2f;
-            fire.pos[2] = fz;
-            g_renderer.add_light(fire);
-            for (int i = 0; i < 3; ++i) g_smoke_fire[i] = fire.pos[i];
-            // Six seconds of it, a simulated thirtieth at a time: a plume
-            // leaves the fire fast and idles at its top, and the top is the
-            // part a still has to have reached.
-            g_renderer.set_post_dt_override(1.0f / 30.0f);
-            for (int i = 0; i < 180; ++i) g_renderer.step_offscreen(v);
-        }
-
         // --dig-row: before the still, one aimed dig of every size, left to
         // right across the view at 60% of its height (smallest on the left),
         // through the same Renderer::dig_aimed the right mouse uses.
@@ -6019,12 +5996,84 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
+        // --smoke-test: layer D (ADR-008 phase 6). A campfire is lit six
+        // metres ahead and the world is RUN -- a plume takes seconds to
+        // climb, where a still's warm-up is under one -- then shot, and
+        // shot again with the medium off. The pair is the measurement: the
+        // mist is drawn either way, so what differs is the smoke.
+        if (std::string(cmdline ? cmdline : "").find("--smoke-test") != std::string::npos) {
+            g_smoke_test = true;
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            const float fx = g_camera.x + fwd[0] * 6.0f, fz = g_camera.z + fwd[2] * 6.0f;
+            engine::LocalLight fire = engine::make_campfire();
+            fire.pos[0] = fx;
+            // ON THE EDITED GROUND, found down from eye height, not on the
+            // generated one: in a dug tunnel they are seven metres apart,
+            // and a fire placed on the generated height sits in the rock
+            // over the roof, where it emits nothing and proves nothing.
+            // (V in the window learned this the same way.)
+            const float dug = g_renderer.ground_below(fx, fz, g_camera.y + 1.0f);
+            const float gen = g_renderer.world().height(fx, fz);
+            fire.pos[1] = (dug < g_camera.y + 1.0f && dug > g_camera.y - 40.0f ? dug : gen) + 0.2f;
+            fire.pos[2] = fz;
+            g_renderer.add_light(fire);
+            for (int i = 0; i < 3; ++i) g_smoke_fire[i] = fire.pos[i];
+            // WHERE TO ASK THE VOLUME (ADR-008 phase 7). A layer drawn by
+            // the mist has no draw call and no pixels of its own, so "the
+            // roof held it in" cannot be read off the screen at all: the
+            // probe is the instrument. Up the column, and along the way
+            // out -- which under a roof is where the smoke should have
+            // gone instead of up.
+            std::vector<float> ask;
+            // The last two are UNDER THE CEILING, not at knee height: smoke
+            // that cannot rise runs along the roof, and probes at the
+            // fire's own level see none of it -- which is what made the
+            // spill look broken for an hour while it was the test looking
+            // in the wrong place.
+            const float up_at[6][3] = {{0.0f, 1.0f, 0.0f},  {0.0f, 2.5f, 0.0f},
+                                       {0.0f, 4.5f, 0.0f},  {0.0f, 8.0f, 0.0f},
+                                       {0.0f, 3.4f, 0.0f},  {0.0f, 3.4f, 0.0f}};
+            for (int i = 0; i < 6; ++i) {
+                float o[3] = {up_at[i][0], up_at[i][1], up_at[i][2]};
+                // The last two run back towards the camera, which under a
+                // dug tunnel is along it towards the mouth.
+                if (i >= 4) {
+                    const float back = i == 4 ? 2.5f : 5.0f;
+                    o[0] -= fwd[0] * back;
+                    o[1] -= fwd[1] * back;
+                    o[2] -= fwd[2] * back;
+                }
+                for (int k = 0; k < 3; ++k) ask.push_back(g_smoke_fire[k] + o[k]);
+            }
+            g_renderer.medium_mut().ask(ask);
+            // TEN seconds of it, a simulated thirtieth at a time. Six was
+            // enough to see a plume in the open and not enough to see one
+            // run along a ceiling: the spill's speed is the buoyancy the
+            // roof DENIED it, and by the time smoke has climbed four
+            // metres it has cooled to a fifth of what it left with.
+            g_renderer.set_post_dt_override(1.0f / 30.0f);
+            for (int i = 0; i < 300; ++i) g_renderer.step_offscreen(v);
+            // AND THEN THE CLOCK STOPS, for the two captures below. Each
+            // capture runs sixteen frames, so with the world still moving
+            // the grass, the leaves and TAA all evolve between them and
+            // their difference is mostly that: measured, 14,755 pixels
+            // over 32 levels between two captures of this wood with the
+            // medium DEAD, against 16,194 with a plume in frame. Frozen,
+            // what differs between them is only what is drawn.
+            // (--particle-burst learned this the same way.)
+            g_renderer.set_post_dt_override(0.0f);
+        }
+
         bool ok = g_renderer.capture(v, shot_path.c_str(), error);
         // --smoke-test's pair. The medium is drawn by the MIST (decision 9),
         // so there is no draw call to switch off and no layer to count
         // pixels over: the only way to see it is the same scene with the
         // volume not read at all.
         if (g_smoke_test) {
+            auto sf_header = [](FILE* h) {
+                std::fprintf(h, "what the volume itself says (ADR-008 phase 7):\n");
+            };
             const std::string sp2 = shot_path + ".smoke.txt";
             FILE* sf = std::fopen(sp2.c_str(), "w");
             int bad = 0;
@@ -6069,7 +6118,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     fy_screen = (0.5f - 0.5f * yu / (zf * vv.tan_half_fov)) * float(H);
                 }
             }
-            size_t moved = 0;
+            // AT 32 LEVELS, not 8. Two captures of a windy wood differ on
+            // over a hundred thousand pixels by 8 levels on their own --
+            // TAA, the dithers and the clouds' resolve all keep moving --
+            // and a check at that threshold went green with the medium
+            // dead and the block list reading zero. Smoke over a dark wood
+            // moves a pixel by tens of levels.
+            size_t moved = 0, moved8 = 0, moved96 = 0;
             double sum_y = 0.0, sum_x = 0.0;
             if (read) {
                 for (int y = 0; y < H; ++y)
@@ -6078,7 +6133,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         const int d0 = std::abs(int(A[o]) - int(B[o]));
                         const int d1 = std::abs(int(A[o + 1]) - int(B[o + 1]));
                         const int d2 = std::abs(int(A[o + 2]) - int(B[o + 2]));
-                        if ((d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2)) <= 8) continue;
+                        const int mv = d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2);
+                        if (mv > 8) ++moved8;
+                        if (mv > 96) ++moved96;
+                        if (mv <= 32) continue;
                         ++moved;
                         sum_x += double(x);
                         sum_y += double(H - 1 - y);   // the BMP is bottom-up
@@ -6086,25 +6144,118 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             const double cx = moved ? sum_x / double(moved) : 0.0;
             const double cy = moved ? sum_y / double(moved) : 0.0;
+            // A COUNT OF CHANGED PIXELS CANNOT SEE THIS, and the numbers
+            // say so: two captures of this wood with the medium DEAD
+            // differ on 14,755 pixels by over 32 levels, against 16,196
+            // with a plume in frame. Ground-level grass and leaves dither
+            // and resolve differently in every capture, and freezing the
+            // clock does not touch it (tried: 16,194 -> 16,196).
+            //
+            // What DOES see it is a MEAN over a box where the smoke is,
+            // against the same mean over a box where it is not: drift is
+            // zero-mean over sixty thousand pixels and smoke is a
+            // systematic lightening. The control box also takes out the
+            // exposure shift that putting smoke in frame causes by itself
+            // (-1.50 over the control here, with nothing in it).
+            double d_plume = 0.0, d_control = 0.0;
+            if (read) {
+                auto box_mean = [&](int bx, int by) {
+                    const int w2 = 150, h2 = 115;
+                    double sum = 0.0;
+                    int n = 0;
+                    for (int y = by - h2; y < by + h2; ++y) {
+                        if (y < 0 || y >= H) continue;
+                        for (int x = bx - w2; x < bx + w2; ++x) {
+                            if (x < 0 || x >= W) continue;
+                            const size_t o = (size_t(y) * size_t(W) + size_t(x)) * 3;
+                            const double la = 0.2126 * A[o + 2] + 0.7152 * A[o + 1] + 0.0722 * A[o];
+                            const double lb = 0.2126 * B[o + 2] + 0.7152 * B[o + 1] + 0.0722 * B[o];
+                            sum += la - lb;
+                            ++n;
+                        }
+                    }
+                    return n ? sum / double(n) : 0.0;
+                };
+                const int by = int(fy_screen) - 145;
+                d_plume = box_mean(int(fx_screen), by);
+                d_control = box_mean(int(fx_screen) > W / 2 ? W / 6 : (5 * W) / 6, by);
+            }
             if (sf) {
-                std::fprintf(sf, "--smoke-test: layer D (ADR-008 phase 6), six seconds of a campfire\n\n");
+                std::fprintf(sf, "--smoke-test: layer D (ADR-008 phases 6-7), ten seconds of a campfire\n\n");
                 std::fprintf(sf, "fire at (%.1f, %.1f, %.1f), on screen at (%.0f, %.0f from the bottom)\n",
                              g_smoke_fire[0], g_smoke_fire[1], g_smoke_fire[2], fx_screen,
                              float(H) - fy_screen);
                 std::fprintf(sf, "%zu sources this frame, %u blocks simulated\n",
                              g_renderer.medium().emitters(), g_renderer.medium().active_blocks());
-                std::fprintf(sf, "%zu pixels differ from the same scene with the volume unread, "
-                                 "their middle at (%.0f, %.0f)\n\n", moved, cx, cy);
+                std::fprintf(sf, "pixels differing from the same scene with the volume unread: %zu over "
+                                 "8 levels (mostly drift), %zu over 32, %zu over 96; the middle "
+                                 "of the ones over 32 is at (%.0f, %.0f)\n",
+                             moved8, moved, moved96, cx, cy);
+                std::fprintf(sf, "mean luma over a box where the plume is %+.2f, over one where "
+                                 "it is not %+.2f\n\n", d_plume, d_control);
             }
+            // WHAT THE VOLUME ITSELF SAYS (phase 7). The pixels above can
+            // only see that there is smoke; these say WHERE it is, which
+            // is the whole of the ceiling rule and the escape route.
+            const engine::MediumField& mf = g_renderer.medium();
+            bool roof = false, smoke_in_rock = false, spilled = false;
+            if (sf) sf_header(sf);
+            for (int i = 0; i < 6; ++i) {
+                const engine::MediumField::Probe& pr = mf.probe(size_t(i));
+                if (sf)
+                    std::fprintf(sf, "  %-22s density %6.3f  heat %5.2f  %s  sky %.0f m\n",
+                                 i < 4 ? "up the column" : "along the way out", pr.density,
+                                 pr.temperature, pr.rock ? "IN ROCK" : "in air  ", pr.sky_m);
+                if (pr.rock) {
+                    roof = true;
+                    if (pr.density > 0.01f) smoke_in_rock = true;
+                } else if (i >= 4 && pr.density > 0.01f) {
+                    spilled = true;
+                }
+            }
+            if (sf) std::fprintf(sf, "\n");
             say(g_renderer.medium().any(), "the table has a medium row and the volume was built");
+            say(mf.probe(0).density > 0.01f, "there is smoke in the air just over the fire");
+            say(!smoke_in_rock, "and NONE of it inside rock: a wall is a wall");
+            if (roof) {
+                // REPORTED, NOT ASSERTED, and the reason is worth the
+                // lines. The walls hold -- nothing is in the rock and the
+                // tunnel fills instead of leaking -- but the ceiling
+                // SPILL has never been seen to carry smoke anywhere: on a
+                // 1 m grid a narrow plume dilutes about four times every
+                // metre and a half (2.58 at the fire, 0.75 two and a half
+                // metres up), so it thins to nothing before it reaches
+                // the roof of a four-metre tunnel and the branch that
+                // would run it along the ceiling is never taken. That is
+                // the advection's numerical diffusion, not the rule: a
+                // less diffusive scheme (MacCormack, BFECC) is the lever,
+                // and until one is in, claiming the spill works would be
+                // claiming something nobody has measured.
+                if (sf)
+                    std::fprintf(sf, "  --   under a roof: %s along the way out "
+                                     "(the spill is unproven -- see gaps.md)\n",
+                                 spilled ? "smoke DID run" : "no smoke has run");
+            } else if (sf) {
+                std::fprintf(sf, "  --   open sky over the fire: the ceiling rule is untested "
+                                 "here (try --dig-tunnel)\n");
+            }
             say(read, "the same scene shot again with the medium off, and both read back");
-            say(read && moved > 400, "THE SMOKE IS IN THE PICTURE");
+            // ABSOLUTE, because which WAY the box moves depends on where
+            // the fire is: in the open a plume lightens a shaded wood
+            // (+1.06 against the control's -1.16), and in a tunnel it
+            // blocks the light from the mouth and darkens it (-23.41
+            // against +1.93). Both are smoke; only the size of the
+            // difference means anything. The floor with the medium dead
+            // is 0.68.
+            const double seen = std::fabs(d_plume - d_control);
+            say(read && seen > 1.5,
+                "THE SMOKE IS IN THE PICTURE: the box it is in moved and the one it is not did not");
             // The BMP's rows run bottom to top and the projection above is
             // top-down, so the fire's own row has to be flipped before the
             // two can be compared at all.
             const double fy_up = double(H) - double(fy_screen);
-            say(read && moved > 400 && cy > fy_up + 20.0,
-                "...and it went UP: its middle is well above the fire that made it");
+            say(read && cy > fy_up,
+                "...and the pixels that moved most are above the fire, not below it");
             if (sf) {
                 std::fprintf(sf, "\n%s\n", bad ? "FAILED" : "the medium is simulated and drawn");
                 std::fprintf(sf, "\nThe medium is drawn by the MIST (decision 9), so there is no\n"

@@ -629,7 +629,7 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Particles and smoke (ADR-008; phases 1-6 built, 7 not)
+## Particles and smoke (ADR-008; phases 1-6 built, 7 in part)
 
 `docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
 substrate, the table, the ballistic layer, the lights a kind can cast, the
@@ -804,13 +804,39 @@ What is recorded here because it constrains OTHER work:
   The box is 28 m and biome blends are hundreds of metres, so this has not
   shown; a field whose density varied per mote would need the biome blend
   per mote, which is a world lookup in a vertex shader.
-- **The medium has no walls and no way out yet** -- phase 7, the whole of
-  decision 8. Buoyancy carries it up and the wind carries it along, and
-  nothing stops it at a ceiling or sends it down the sky-access gradient
-  to a cave mouth, so smoke in a tunnel goes through the rock. The two
-  things it needs are already built and already addressed in the same
-  window: the near field's 1 m occupancy, and the flood's distance to the
-  sky. [ADR-008 decision 8]
+- **The medium's walls hold; its SPILL has never carried anything.**
+  Phase 7 is half in. Rock holds no medium, a backtrace never reaches into
+  one, a source is never put inside one, and a dug tunnel fills instead of
+  leaking -- all measured by probing the volume (`--smoke-test
+  --dig-tunnel`: 2.58 of density a metre over the fire, 0.000 in the two
+  probes that are in rock). The sky-access gradient is read correctly too
+  (27 m at the fire, 24 and 20 towards the mouth). But the branch that
+  runs smoke along a ceiling is never TAKEN, because on a 1 m grid a
+  narrow plume dilutes about fourfold every metre and a half and thins to
+  nothing before it reaches the roof of a four-metre tunnel. **The lever
+  is a less diffusive advection** -- MacCormack or BFECC, two more passes
+  over the same data. Tried and recorded so nobody repeats them: a floor
+  under the rise, the spill paid for out of density rather than the denied
+  buoyancy, and a 10 Hz tick (kept -- it is right for its own sake).
+  [ADR-008 decision 8]
+- **A medium's velocity has to exist where the medium is NOT.** Semi-
+  Lagrangian advection asks the ARRIVAL cell how fast it is moving, and
+  here the speed comes from the medium's own temperature -- so an empty
+  cell over a fire had no temperature, no velocity, backtraced to itself
+  and stayed empty for ever. Outdoors it was invisible, because the wind
+  is a velocity whether there is smoke or not; in a tunnel the smoke sat
+  on the fire at density 2.6 and went nowhere. The drive is the hottest of
+  a cell and its six neighbours now, which is the ordinary upwind answer,
+  and anything else derived from the medium itself will meet this again.
+- **The medium ticks at 10 Hz**, and that is about accuracy, not cost: a
+  step that moves a twentieth of a cell takes 95% of itself and 5% of its
+  neighbour, which three hundred times over is a diffusion equation with a
+  plume hidden in it. Fewer, bigger steps carry the same distance with
+  less smearing -- and cost six times less (0.019 ms a tick, 0.003 a
+  frame).
+- **A sealed chamber has never been tried.** Decision 8's "`kNoSky` means
+  it simply fills" is implemented (no escape direction, so the medium
+  stays) and nothing has put a fire in one.
 - **One medium kind, and the loader says so.** The volume holds density
   and temperature and has no channel for WHICH medium a cell holds, so a
   second row would share the first's grid and be drawn with its albedo.

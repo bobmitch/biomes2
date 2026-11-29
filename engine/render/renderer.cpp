@@ -2286,7 +2286,10 @@ void Renderer::record_lights(const ViewConstants& view) {
     // reason and on the same contract (ADR-008 decision 7). Read before the
     // list below is built, since that is what it feeds.
     if (particles_on_ && particles_.ready()) particles_.read_groups(UINT(frame_));
-    if (medium_on_ && medium_.ready()) medium_.read_active(UINT(frame_));
+    if (medium_on_ && medium_.ready()) {
+        medium_.read_active(UINT(frame_));
+        medium_.read_probe(UINT(frame_));
+    }
 
     // --- this frame's lights: the torch at the camera, then the placed ones
     struct Active { LocalLight l; float importance; };
@@ -4551,9 +4554,22 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
                     e.temperature = mr.emit_temp;
                     if (torch_anchored_) medium_.add_emitter(e);
                 }
+                // THE MEDIUM TICKS AT 10 Hz, not at the frame rate, and that
+                // is about ACCURACY rather than cost. Semi-Lagrangian
+                // advection smears worst when a step moves a small
+                // fraction of a cell: at 60 Hz a 3 m/s plume moves a
+                // twentieth of a cell and takes 90% of itself and 10% of
+                // below, three hundred times over, which is a diffusion
+                // equation with a plume hidden inside it. Fewer, bigger
+                // steps carry the same distance with a fraction of the
+                // smearing -- and cost six times less.
+                medium_dt_ += pf.dt;
+                if (medium_dt_ < 0.1f) { prof_.mark(cmd_.Get(), "medium"); }
+                else {
                 MediumField::Frame mf;
                 mf.index = UINT(frame_);
-                mf.dt = pf.dt;
+                mf.dt = (std::min)(medium_dt_, 0.25f);
+                medium_dt_ = 0.0f;
                 mf.time = float(weather_t_);
                 for (int i = 0; i < 3; ++i) mf.origin[i] = near_.origin()[i];
                 mf.wind_dir[0] = weather_now_.wind_dir[0];
@@ -4562,8 +4578,21 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
                 mf.gust = weather_now_.gust;
                 mf.drift[0] = weather_now_.drift[0];
                 mf.drift[1] = weather_now_.drift[1];
+                // The walls and the way out (ADR-008 decision 8): the near
+                // field's own occupancy and top surface, and the sky
+                // flood's distances. The same window, so no second
+                // addressing scheme and nothing to keep in step.
+                D3D12_GPU_DESCRIPTOR_HANDLE wh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+                D3D12_GPU_DESCRIPTOR_HANDLE sh = wh;
+                const UINT minc = device_->GetDescriptorHandleIncrementSize(
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                wh.ptr += UINT64(NearField::kSrvOcc) * minc;
+                sh.ptr += UINT64(NearField::kUavSky) * minc;
+                medium_.set_world(wh, sh);
                 medium_.record(cmd_.Get(), mf);
+                medium_.record_probe(cmd_.Get(), UINT(frame_));
                 prof_.mark(cmd_.Get(), "medium");
+                }
             }
         }
         tr(shadow_map_.Get(), ps | nps, ps);

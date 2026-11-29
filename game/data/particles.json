@@ -203,9 +203,9 @@
       "medium": {
         "extinction": 1.1,
         "albedo": [96, 94, 92],
-        "buoyancy": 2.6,
-        "cool_s": 1.5,
-        "fade_s": 6.0,
+        "buoyancy": 3.0,
+        "cool_s": 6.0,
+        "fade_s": 12.0,
         "swirl": 0.55,
         "emit_rate": 22.0,
         "emit_temp": 1.0,

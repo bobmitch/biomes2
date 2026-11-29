@@ -60,9 +60,21 @@ public:
         float drift[2] = {0.0f, 0.0f};
     };
 
+    // At most this many world points can be asked at once.
+    static const UINT kMaxProbes = 16;
+    struct Probe {
+        float density = 0.0f, temperature = 0.0f;
+        bool  rock = false;
+        float sky_m = 255.0f;    // metres to the open sky by path, 255 none
+    };
+
     // `first_slot` is where this class's four descriptors go in the
-    // renderer's shared heap. A table with no medium row leaves `any()`
-    // false and nothing is created.
+    // renderer's shared heap. `world` is a GPU handle to the near field's
+    // occupancy and top-surface SRVs (adjacent, NearField::kSrvOcc), which
+    // are the walls, and `sky` to its sky-access UAV, which is the way
+    // out: decision 8 rides on both and both already exist.
+    // A table with no medium row leaves `any()` false and nothing is
+    // created.
     bool init(ID3D12Device* device, const particles::ParticleTable& table,
               ID3D12DescriptorHeap* heap, UINT first_slot, std::string& error);
     bool ready() const { return ready_; }
@@ -80,6 +92,17 @@ public:
     // Advect, then emit. Leaves the frame's volume readable as an SRV and
     // the other one writable, which is the state the next frame wants.
     void record(ID3D12GraphicsCommandList* cmd, const Frame& f);
+    void set_world(D3D12_GPU_DESCRIPTOR_HANDLE world, D3D12_GPU_DESCRIPTOR_HANDLE sky) {
+        world_ = world;
+        sky_ = sky;
+    }
+    // Ask the volume about some world points. The answer lands two frames
+    // later, which is what a readback costs; --smoke-test settles the
+    // world for seconds before it asks, so that is free there.
+    void ask(const std::vector<float>& points_xyz);   // 3 floats a point
+    void record_probe(ID3D12GraphicsCommandList* cmd, UINT frame);
+    void read_probe(UINT frame);
+    const Probe& probe(size_t i) const { return probes_[i]; }
     // Where the mist should read the volume this call last wrote.
     D3D12_GPU_DESCRIPTOR_HANDLE srv() const;
     // For the report and for --smoke-test: how many blocks the frame this
@@ -112,11 +135,18 @@ private:
     ComPtr<ID3D12DescriptorHeap> heap_;
     UINT first_ = 0, inc_ = 0;
     ComPtr<ID3D12RootSignature> root_;
-    ComPtr<ID3D12PipelineState> begin_pso_, list_pso_, clear_pso_, advect_pso_, emit_pso_;
+    ComPtr<ID3D12PipelineState> begin_pso_, list_pso_, clear_pso_, advect_pso_, emit_pso_,
+        probe_pso_;
     ComPtr<ID3D12CommandSignature> dispatch_sig_;
     ComPtr<ID3D12Resource> vol_[2];
     ComPtr<ID3D12Resource> blocks_, list_, cb_[2], count_rb_[2];
     bool count_pending_[2] = {};
+    D3D12_GPU_DESCRIPTOR_HANDLE world_ = {}, sky_ = {};
+    ComPtr<ID3D12Resource> probe_in_, probe_out_, probe_rb_[2];
+    void* probe_in_cpu_ = nullptr;
+    UINT probe_n_ = 0;
+    bool probe_pending_[2] = {};
+    Probe probes_[kMaxProbes];
     void* cb_cpu_[2] = {};
 };
 

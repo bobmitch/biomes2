@@ -43,9 +43,21 @@ cbuffer MediumConstants : register(b0) {
 };
 
 Texture3D<float2>   g_prev   : register(t0);   // density, temperature
+// The world, from the near field's own volumes -- the same window, so no
+// second addressing scheme (ADR-008 decision 8). The sky distances are
+// read through their UAV because that is the state they live in; nothing
+// here writes them.
+Texture3D<float>    g_occ    : register(t1);   // 1 m occupancy: over 0.5 is rock
+Texture2D<float>    g_top    : register(t2);   // the real top surface per column
+RWTexture3D<uint>   u_sky    : register(u3);   // metres to the sky by path, 255 none
 RWTexture3D<float2> u_cur    : register(u0);
 RWStructuredBuffer<uint> u_blocks : register(u1);   // per block: 1 if it holds medium
 RWStructuredBuffer<uint> u_list   : register(u2);   // the active blocks, then the indirect args
+// A handful of world points the CPU wants the field at: the only way to
+// ask this layer a question, since it has no draw call of its own and
+// nothing else in the engine can see inside it.
+StructuredBuffer<float4> g_probe_in  : register(t3);
+RWStructuredBuffer<float4> u_probe_out : register(u4);
 
 static const uint kBlock = 8u;          // cells a side; the sky flood's own brick
 static const uint kMaxEmitters = 8u;
@@ -53,8 +65,36 @@ static const uint kMaxEmitters = 8u;
 // enough that a plume's thin top is not cut off, high enough that a block
 // does not stay alive for ever on a rounding error.
 static const float kMedEpsilon = 0.002f;
+// How fast medium that CANNOT RISE runs along under the ceiling, as a
+// share of the buoyancy it was denied. Not 1: a plume that hits a roof
+// slows down, it does not turn the corner at speed.
+static const float kSpill = 0.7f;
+// The flood's "no sky within the reach, or sealed" (sky_access.h kNoSky).
+static const float kNoSky = 255.0f;
 
 int3 med_wrap(int3 c) { return ((c % g_dims.xyz) + g_dims.xyz) % g_dims.xyz; }
+
+// --- the world (ADR-008 decision 2's substrate, sampled for this caller) ---
+bool med_in_window(int3 cell) {
+    const int3 rel = cell - g_origin.xyz;
+    return !(any(rel < 0) || any(rel >= g_dims.xyz));
+}
+
+// Rock. The occupancy is the ramp cs_nf_occ wrote, and `pt_solid` in
+// environment.h is what it MEANS -- shared, not a second threshold.
+bool med_solid(int3 cell) {
+    if (!med_in_window(cell)) return false;
+    return pt_solid(g_occ.Load(int4(med_wrap(cell), 0)) - 0.5f);
+}
+
+// How far this air is from the open sky BY PATH (sky_access.h), which is
+// the escape route decision 8 rides on: it is already built, already
+// threaded and already edit-aware. Rock, and anything outside the window,
+// is "no sky" so that nothing is ever sent that way.
+float med_sky(int3 cell) {
+    if (!med_in_window(cell) || med_solid(cell)) return kNoSky;
+    return float(u_sky[med_wrap(cell)] & 0xffu);
+}
 uint3 med_block_dims() { return uint3(g_dims.xyz) / kBlock; }
 
 bool med_inside(int3 cell, int3 origin) {
@@ -89,8 +129,57 @@ float2 med_sample(float3 p) {
 // TEMPERATURE, not with density, so a plume leaves the fire fast and idles
 // at its top -- which is most of what makes smoke read as smoke rather than
 // as a rising column of fog.
-float3 med_velocity(float3 p, float2 m) {
-    float3 v = float3(0.0f, g_decay.z * m.y, 0.0f);
+// WHICH WAY IS OUT, for medium that cannot rise: one step down the
+// sky-access gradient. Four horizontal neighbours, and the one nearest the
+// sky wins; nothing wins if this cell is already the nearest, or if there
+// is no sky within the flood's reach at all -- and then the medium simply
+// FILLS, which is correct and is a mechanic (smoke yourself out of your
+// own cave, then dig a vent).
+float3 med_escape(int3 cell) {
+    const float here = med_sky(cell);
+    if (here >= kNoSky) return float3(0.0f, 0.0f, 0.0f);
+    float best = here;
+    float3 dir = float3(0.0f, 0.0f, 0.0f);
+    const int3 steps[4] = {int3(1, 0, 0), int3(-1, 0, 0), int3(0, 0, 1), int3(0, 0, -1)};
+    [unroll] for (int i = 0; i < 4; ++i) {
+        const float s = med_sky(cell + steps[i]);
+        if (s < best) { best = s; dir = float3(steps[i]); }
+    }
+    return dir;
+}
+
+// A MEDIUM RISES WHILE IT IS THERE; the temperature only says HOW FAST.
+// On a 1 m grid a narrow plume loses its heat to the advection's own
+// dilution long before it loses it to cooling -- measured, 0.47 at the
+// fire and 0.12 two and a half metres up -- so buoyancy taken from the
+// temperature alone stalls the plume in mid-air before it ever reaches a
+// ceiling, and the whole of decision 8 then never runs. Smoke really is
+// lighter than the air until it has mixed, so a floor on the rise is the
+// honest fix rather than a fudge.
+static const float kRiseFloor = 0.3f;
+
+float3 med_velocity(float3 p, float2 m, int3 cell) {
+    // 1. BUOYANCY UP, with the temperature deciding how fast.
+    const float up = g_decay.z * max(m.y, kRiseFloor * saturate(m.x));
+    float3 v = float3(0.0f, 0.0f, 0.0f);
+    // 2. BLOCKED ABOVE? One occupancy fetch. If so the rise becomes a
+    //    spread along the ceiling, which is what fills a chamber from the
+    //    top down, as real smoke does.
+    // 3. ...and the direction of that spread is DOWN THE SKY-ACCESS
+    //    GRADIENT, so medium that cannot rise arrives at the way out.
+    if (med_solid(cell + int3(0, 1, 0))) {
+        // THE SPILL IS DRIVEN BY WHAT IS PILED UP, not by what is left of
+        // the heat. A plume climbing four metres on a 1 m grid loses most
+        // of its temperature to the advection's own dilution long before
+        // it loses it to cooling -- measured, 0.47 at the fire and 0.12
+        // under the roof -- so a spill paid for out of the DENIED BUOYANCY
+        // stalls to a few centimetres a second and a chamber never fills
+        // from the top. What actually spreads smoke along a ceiling is the
+        // head of medium pressing there, which is its DENSITY.
+        v += med_escape(cell) * (g_decay.z * kSpill * saturate(m.x));
+    } else {
+        v.y += up;
+    }
     // The wind everything else in the engine bends in, at this point, with
     // its gust: `wind.h` through the substrate, never a second copy.
     const float g = wind_gust_at(p.x, p.z, g_step.z, g_step.w, g_wind.y,
@@ -190,26 +279,60 @@ void cs_medium_advect(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID, uint
     // the error is well under a cell.
     const float2 here = med_load_prev(cell);
     const float dt = g_step.x;
-    float3 v = med_velocity(p, here);
-    // CFL: never step more than a cell, or the fetch skips over what it
-    // should have carried and the plume tears.
-    const float sp = length(v) * dt;
-    if (sp > 1.0f) v *= 1.0f / sp;
-    float2 m = med_sample(p - v * dt);
+    // ROCK HOLDS NO MEDIUM. A cell inside a wall is empty and stays empty,
+    // which is also what stops a plume passing through a ceiling: the cell
+    // under the roof can only spread sideways from there.
+    //
+    // Written as a FLAG and not an early return, because the barriers
+    // below have to stay in uniform control flow: a thread leaving here
+    // while its neighbours sync is X4026, and the compiler is right.
+    const bool rock = med_solid(cell);
+    float2 m = float2(0.0f, 0.0f);
+    if (!rock) {
+        // THE VELOCITY HAS TO EXIST WHERE THE MEDIUM IS NOT YET, or a
+        // plume cannot climb at all. Semi-Lagrangian advection asks the
+        // ARRIVAL cell how fast it is moving, and here the speed is
+        // derived from the medium's own temperature -- so an empty cell
+        // over a fire has no temperature, no velocity, backtraces to
+        // itself and stays empty for ever. Outdoors it was hidden: the
+        // wind is a velocity whether there is smoke or not, so the plume
+        // drifted sideways and looked alive. In a tunnel, with the wind
+        // sheltered away, the smoke simply sat on the fire at density 2.6
+        // and went nowhere.
+        //
+        // So the drive is the HOTTEST of this cell and its six
+        // neighbours: the front of a plume then inherits the speed of
+        // what is about to arrive, which is the ordinary upwind answer.
+        float2 drive = here;
+        const int3 nb[6] = {int3(0, -1, 0), int3(0, 1, 0), int3(1, 0, 0),
+                            int3(-1, 0, 0), int3(0, 0, 1), int3(0, 0, -1)};
+        [unroll] for (int k = 0; k < 6; ++k) drive = max(drive, med_load_prev(cell + nb[k]));
+        float3 v = med_velocity(p, drive, cell);
+        // CFL: never step more than a cell, or the fetch skips over what
+        // it should have carried and the plume tears.
+        const float sp = length(v) * dt;
+        if (sp > 1.0f) v *= 1.0f / sp;
+        // The backtrace must not reach INTO rock, or the cell beside a
+        // wall would be fed from inside it and the plume would thin away
+        // wherever it touched one.
+        float3 from = p - v * dt;
+        if (med_solid(int3(floor(from)))) from = p;
+        m = med_sample(from);
 
-    // Cooling and fading, each on its own clock: the smoke outlives the
-    // heat by a long way, which is why a plume stops rising long before it
-    // stops being there.
-    m.y *= exp(-dt / max(g_decay.y, 1e-3f));
-    m.x *= exp(-dt / max(g_decay.x, 1e-3f));
-    if (m.x < kMedEpsilon) m = float2(0.0f, 0.0f);
+        // Cooling and fading, each on its own clock: the smoke outlives
+        // the heat by a long way, which is why a plume stops rising long
+        // before it stops being there.
+        m.y *= exp(-dt / max(g_decay.y, 1e-3f));
+        m.x *= exp(-dt / max(g_decay.x, 1e-3f));
+        if (m.x < kMedEpsilon) m = float2(0.0f, 0.0f);
+    }
 
     u_cur[uint3(med_wrap(cell))] = m;
     // A block stays on the list ONE FRAME past emptying, because the two
     // buffers alternate: the frame it writes zero here, the other buffer
     // still holds what it had, and a block that stopped being dispatched
     // now would leave that behind to come back when the buffers swap.
-    if (m.x >= kMedEpsilon || here.x >= kMedEpsilon) InterlockedOr(gs_any, 1u);
+    if (m.x >= kMedEpsilon || (!rock && here.x >= kMedEpsilon)) InterlockedOr(gs_any, 1u);
     GroupMemoryBarrierWithGroupSync();
     if (li == 0u && gs_any != 0u) u_blocks[bi] = 1u;
 }
@@ -225,6 +348,7 @@ void cs_medium_emit(uint3 id : SV_DispatchThreadID) {
     const float radius = g_emit[e].w;
     const int3 cell = int3(floor(at)) + int3(int(id.x), int(id.y), int(id.z % 16u)) - int3(8, 8, 8);
     if (!med_inside(cell, g_origin.xyz)) return;
+    if (med_solid(cell)) return;        // a wall is not somewhere smoke starts
     const float3 p = float3(cell) + 0.5f;
     const float d = length(p - at);
     if (d > radius) return;
@@ -244,4 +368,19 @@ void cs_medium_emit(uint3 id : SV_DispatchThreadID) {
         const uint3 bb = uint3(cell - g_origin.xyz) / kBlock;
         u_blocks[bb.x + bd.x * (bb.y + bd.y * bb.z)] = 1u;
     }
+}
+
+// --- the probe ---------------------------------------------------------------
+// The CPU asking the volume a question. This layer has no draw call, so
+// "is there smoke here, and none there" cannot be answered from the screen
+// at all; --smoke-test's assertions about the ceiling and the way out are
+// these numbers. xyz the world point; the answer is (density, temperature,
+// 1 if the point is in rock, the flood's metres to the sky).
+[numthreads(16, 1, 1)]
+void cs_medium_probe(uint3 id : SV_DispatchThreadID) {
+    const float3 p = g_probe_in[id.x].xyz;
+    const int3 cell = int3(floor(p));
+    float2 m = float2(0.0f, 0.0f);
+    if (med_in_window(cell)) m = g_prev.Load(int4(med_wrap(cell), 0));
+    u_probe_out[id.x] = float4(m.x, m.y, med_solid(cell) ? 1.0f : 0.0f, med_sky(cell));
 }
