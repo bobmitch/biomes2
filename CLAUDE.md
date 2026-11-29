@@ -2080,9 +2080,29 @@ to turn, is free again.
   **The studs are half a metre apart anchored at x = 0**: every piece is
   a whole or half metre wide, so one lands on each EDGE at any size and
   two walls butted together read as ONE stud at the seam -- the pattern
-  tiles for the same reason the placement lattice does. The ghost
-  carries the grain at half strength, because which way round a wall
-  faces is a thing to decide while the wheel can still change it.
+  tiles for the same reason the placement lattice does.
+- **THE GHOST IS THE PIECE ITSELF, SEMI-TRANSPARENT**: same grain, same
+  lighting, same exposure, washed green or red and blended at about half
+  opacity, because which way round a wall faces is a thing to decide
+  while the wheel can still change it. It was a flat colour behind a 4x4
+  ordered dither FIXED IN SCREEN SPACE, and that is what read as *"a
+  stand-in that fades in over time"* -- nothing faded; as the aim moved
+  each pixel flipped between the ghost and the ground behind it, TAA's
+  clamp fought that, and it only looked like a surface once the player
+  held still. Three things follow. **Blended means LAST**: it is
+  recorded after the ground cover beside the particles' additive pass,
+  for the reason ADR-008 paid six measurements to learn -- though it
+  still WRITES depth (front faces only, and a piece is convex, so one
+  layer), which gives TAA a motion vector and hides the sparks behind
+  it. **It is lit as if IN THE OPEN** -- no cascade shadow, no AO, a
+  wrapped terminator: the honest version was measured first and
+  vanished (tens of nits on the hut's shaded side against sunlit grass
+  in the thousands), and a thing that is not there yet has no business
+  standing in the shade of what it is about to join; keeping the
+  exposure is what `scene_flat` threw away, so it still reads in a cave
+  and a torch lights it. **And the joint markers ignore depth now**,
+  which is how that was found: they tested LESS like any solid and were
+  only ever visible through the dither's holes.
   `fwidth` is taken ONCE at the top of the pixel shader, before any
   branch: `mode` and `look` are per instance, and ADR-008's `cloud` mode
   lost a whole particle kind to a derivative in non-uniform flow. The
@@ -2199,7 +2219,13 @@ to turn, is free again.
   post on a floor's deck, each asserted within 5 degrees of level or of
   vertical. Both were mutation-tested: the old lattice reports three
   slots at -0.500, +0.000, +0.500 and the old sockets put the beam
-  **90.0 deg off level**.
+  **90.0 deg off level**. Then **the ghost is SOLID, not a screen
+  door** -- with TAA off, two captures differing only by the ghost, and
+  the share of 2x2 blocks of the changed region that are FULLY changed:
+  a 45% screen door keeps exactly two of any four pixels so it can have
+  none, and solid has nearly all. 87% against the dither's 4%, 71,211
+  changed pixels against 38,945; no threshold to tune, and it is the
+  very property that makes the ghost readable on the first frame.
   `build/build_hut.bmp` and `build_inside.bmp`, **with the trees off**:
   the spawn is a wood and a 4 m hut is behind three trunks from anywhere
   far enough back to see it. `build_joint.bmp` is the ghost with its

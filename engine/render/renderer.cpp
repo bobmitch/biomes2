@@ -4695,6 +4695,24 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         prof_.mark(cmd_.Get(), "foliage");
     }
 
+    // The build GHOST and its joint markers, after everything opaque and
+    // before the sparks. The ghost is ALPHA BLENDED, so the scene behind
+    // it has to be finished first -- the same rule the additive pass
+    // below is here for -- and it writes depth, so a spark behind it is
+    // correctly hidden. Like that pass it needs the terrain's root
+    // signature and constants back: the ground cover and the trees have
+    // each left their own set.
+    if (build_on_ && builds_.has_overlay(UINT(frame_)) && mode_ != Mode::Wireframe) {
+        bind_shader_heaps(cmd_.Get());
+        cmd_->SetGraphicsRootSignature(mesh_root_.Get());
+        cmd_->SetGraphicsRootDescriptorTable(7, scan_sampler());
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(MeshConstants) / 4, &mc, 0);
+        cmd_->SetGraphicsRootConstantBufferView(3, shadow_cb_[frame_]->GetGPUVirtualAddress());
+        cmd_->SetGraphicsRootDescriptorTable(4, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+        builds_.record_overlay(cmd_.Get(), UINT(frame_));
+        prof_.mark(cmd_.Get(), "build ghost");
+    }
+
     // The particles' ADDITIVE pass, LAST of the scene: blended, no depth
     // write, so everything opaque has to be down before it (particles.cpp
     // says what being drawn among the opaque passes cost). It needs the

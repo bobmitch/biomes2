@@ -286,6 +286,13 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   vertical, which is what a wall, a floor, a post and a beam want; a roof
   cannot be pitched or rolled, and a piece cannot be laid on its side.
   [Building]
+- **The ghost is one blended layer and does not sort against itself.**
+  Front faces only, which is exact for a convex piece and is all there
+  is today; a future L-shape or arch would show its far side through
+  its near one. It also writes depth, so the post chain's AO and
+  contact shadows treat a thing that is not there yet as an occluder --
+  a faint darkening round its silhouette, which the old opaque ghost
+  had too. [Building]
 - **A built piece has ONE wood and no scan.** The grain is procedural
   from the model-space position (`build.hlsl`, ADR-009 decision 6c), so
   a wall read from 30 cm is flat colour and a bent normal -- no bark,

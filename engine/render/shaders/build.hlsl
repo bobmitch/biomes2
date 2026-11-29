@@ -103,6 +103,12 @@ float4 vs_build_shadow(VSIn v, uint iid : SV_InstanceID) : SV_Position {
 // does not have -- which hold ground, rock and bark, and no planks.
 // ---------------------------------------------------------------------------
 
+// How far the ghost's wood goes green or red, and how much of it shows
+// face on and at a grazing angle.
+static const float kGhostWash = 0.62f;
+static const float kGhostAlpha = 0.46f;
+static const float kGhostRimAlpha = 0.92f;
+
 float grain_hash(float2 c) {
     return frac(sin(dot(c, float2(127.1f, 311.7f))) * 43758.5453f);
 }
@@ -265,28 +271,58 @@ SceneOut ps_build(VSOut i) {
         return scene_flat(float3(0.45f, 0.62f, 0.85f) * lit);
     }
     if (i.mode > 0.5f) {
-        // The ghost: a screen door, so the wall behind it still reads, and
-        // green or red for whether it may go there. Marked as a debug
-        // colour (a NEGATIVE ambient alpha) so auto-exposure does not
-        // meter it and the tonemap passes it straight through -- the same
-        // trick --mesh-debug's magenta uses.
-        const uint2 p = uint2(i.clip.xy) & 3u;
-        const float kD[16] = {0.0625f, 0.5625f, 0.1875f, 0.6875f,
-                              0.8125f, 0.3125f, 0.9375f, 0.4375f,
-                              0.2500f, 0.7500f, 0.1250f, 0.6250f,
-                              1.0000f, 0.5000f, 0.8750f, 0.3750f};
-        if (kD[p.y * 4u + p.x] > 0.55f) discard;
+        // THE GHOST: the piece AS IT WILL BE -- lit, grained, and seen
+        // through -- washed green where it may go and red where it may
+        // not. It was a flat colour behind a 4x4 screen door, and the
+        // screen door is what made it slow to read: the pattern is fixed
+        // in SCREEN space, so as the aim moves each pixel flips between
+        // the ghost and the ground behind it, TAA's variance clamp fights
+        // that, and the thing only resolves once the player holds still.
+        // It read as "a stand-in that fades in over time", and the
+        // waiting was in the way of judging a placement. The pipeline is
+        // alpha blended now (build_renderer.cpp) and this draws the real
+        // surface, so it is right on the first frame.
         const float3 c = i.mode < 1.5f ? float3(0.35f, 1.0f, 0.45f) : float3(1.0f, 0.3f, 0.25f);
-        // The grain shows through the green, so which face is the OUTSIDE
-        // and which way the planks run can be seen BEFORE it is placed,
-        // which is when the wheel can still do something about it.
         float3 gbend;
         const float3 gl = normalize(i.lnrm);
         const float gs = grain_look(i.look, i.local, gl, dl, gbend);
-        float3 gn = normalize(qrot_build(i.qrot, normalize(gl + gbend * 0.25f)));
+        float3 gn = normalize(qrot_build(i.qrot, normalize(gl + gbend * 0.30f)));
         if (dot(gn, v) < 0.0f) gn = -gn;
-        const float lit = 0.55f + 0.45f * saturate(dot(gn, normalize(float3(0.4f, 0.8f, 0.3f))));
-        return scene_flat(c * lit * lerp(1.0f, gs, 0.55f));
+        // THE WASH IS ON THE ALBEDO, not on the lit result. A reflectance
+        // reads the same at noon and in a cave; a colour in nits is right
+        // at one exposure and black or white at the others, which is the
+        // problem `scene_flat` existed to dodge and which lighting the
+        // ghost properly solves outright.
+        const float3 ga = lerp(i.tint, c, kGhostWash) * gs;
+        const Surface gsurf = make_surface(ga, 0.65f, gn, v);
+        // LIT AS IF IT WERE IN THE OPEN: no cascade shadow, no ambient
+        // occlusion, and a WRAPPED terminator so no face of it is black.
+        // It is not there yet, so it has no business standing in the
+        // shade of the thing it is about to join -- and a ghost the
+        // player cannot see is not a ghost. The first version shaded it
+        // honestly and it vanished: on the shaded side of the test hut
+        // it was a few tens of nits against sunlit grass in the
+        // thousands, which blended to a faintly paler pane. That is
+        // exactly the failure `scene_flat` existed to dodge, and this
+        // dodges it without leaving the exposure behind -- the ghost is
+        // still metered and tonemapped like any surface, so it reads in
+        // a cave as well as at noon, and a torch still lights it.
+        const float lam = saturate((dot(gn, kSunDir) + 0.35f) / 1.35f);
+        const float up = 0.5f + 0.5f * gn.y;
+        const float3 gdirect = ga / kPi * kSunLux * lam;
+        const float3 gambient = ga * lerp(kGroundRadiance, kSkyMean, up) +
+                                local_lights(gsurf, i.world, i.clip);
+        // OPACITY FROM THE FRESNEL: a silhouette is where a translucent
+        // thing is thickest, so the outline reads without a second pass
+        // and the faces stay see-through.
+        const float rim = pow(1.0f - saturate(dot(gn, v)), 2.5f);
+        const float alpha = lerp(kGhostAlpha, kGhostRimAlpha, rim);
+        // `contact` and `ao` ARE the blend factor here: the pipeline
+        // blends each target by its own alpha, and those two channels are
+        // what it reads. They keep their old meaning as well -- a surface
+        // half there takes half the contact shadow and half the AO --
+        // so one number serves both and nothing had to be widened.
+        return scene_out(gdirect, gambient, i.world, cam_pos, far_plane, alpha, alpha);
     }
     // The grain bends the normal as well as shading it: a groove between
     // two boards has to catch the sun, or it is a drawing of a groove.

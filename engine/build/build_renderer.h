@@ -72,6 +72,23 @@ public:
     void prepare(UINT frame, const Structures& s, const float cam[3], const float view_proj[16],
                  const Ghost* ghost);
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
+    // The GHOST and its joint markers, AFTER everything opaque. The ghost
+    // is alpha blended -- the piece as it will be, seen through -- so the
+    // scene behind it has to be finished before it is drawn, which is the
+    // rule the particles' additive pass is recorded last for. It still
+    // writes depth (front faces only, and every piece is convex, so that
+    // is exactly one layer), so TAA reprojects it like any surface and
+    // nothing behind it shows through twice. The markers go on TOP of it,
+    // opaque: they are the thing the player is meant to read, and they
+    // are `scene_flat` debug colours, whose NEGATIVE alpha mark would not
+    // survive being blended over.
+    void record_overlay(ID3D12GraphicsCommandList* cmd, UINT frame);
+    // Whether there is one at all, so the caller does not rebind the
+    // terrain's root signature and constants for nothing: with no hammer
+    // in hand there is no ghost, which is most of the game.
+    bool has_overlay(UINT frame) const {
+        return ready_ && (ghost_group_[frame] >= 0 || marker_group_[frame] >= 0);
+    }
     // Into a shadow cascade or a light's face: the same instances, no ghost.
     void record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame);
     size_t drawn() const { return drawn_; }
@@ -93,7 +110,7 @@ private:
     BuildGpu* inst_cpu_[kFrames] = {};
     D3D12_VERTEX_BUFFER_VIEW vbv_ = {};
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
-    ComPtr<ID3D12PipelineState> pso_, shadow_pso_;
+    ComPtr<ID3D12PipelineState> pso_, shadow_pso_, ghost_pso_, marker_pso_;
     std::vector<Group> groups_[kFrames];
     int ghost_group_[kFrames] = {-1, -1};
     int marker_group_[kFrames] = {-1, -1};

@@ -464,9 +464,54 @@ pattern tiles for the same reason the placement lattice does, and neither
 has to know the piece's own width. 60 cm is honest framing and put them
 nowhere in particular.
 
-**The ghost carries it too, at half strength.** Which way round a wall
-faces is a thing to decide BEFORE putting it down, while the wheel can
-still do something about it, and a flat green slab says nothing about it.
+**THE GHOST IS THE PIECE ITSELF, SEMI-TRANSPARENT.** Which way round a
+wall faces is a thing to decide BEFORE putting it down, while the wheel
+can still do something about it, and a flat green slab says nothing
+about it -- so the ghost is drawn with the same grain, the same
+lighting and the same exposure as the real thing, washed green or red
+and blended at about half opacity.
+
+**The ask that forced it was about LATENCY, not looks**: *"a
+fully-textured semi transparent version instead of a stand-in that
+fades in over time -- the delay is annoying for waiting to see if you
+got placement correct."* Nothing faded. The ghost was a flat colour
+behind a 4x4 ordered dither **fixed in screen space**, so as the aim
+moved every pixel flipped between the ghost and the ground behind it;
+TAA's variance clamp fought that, and the thing only looked like a
+surface once the player held still. A dither is a cheap way to be
+see-through in an opaque pass, and this is what it costs.
+
+Three things follow from making it real:
+
+- **Blended means LAST.** A translucent surface cannot be drawn before
+  the things behind it, so the ghost is recorded after the ground
+  cover, beside the particles' additive pass and for the same reason
+  (ADR-008 names the six measurements that cost). It still WRITES
+  depth -- front faces only, and every piece is convex, so that is
+  exactly one layer -- which gives TAA a motion vector for it and
+  correctly hides the sparks behind it.
+- **It is lit as if it were IN THE OPEN**: no cascade shadow, no
+  ambient occlusion, a wrapped terminator. The honest version was
+  measured first and it vanished -- on the shaded side of the test hut
+  the ghost was tens of nits against sunlit grass in the thousands, and
+  blended to a faintly paler pane. A thing that is not there yet has no
+  business standing in the shade of the thing it is about to join. This
+  keeps the exposure (so it reads in a cave, and a torch lights it)
+  where `scene_flat` threw it away.
+- **The joint markers stopped being visible, and that is how the depth
+  rule was found.** They tested LESS like any solid and were only ever
+  seen through the dither's holes; the moment the ghost went solid they
+  were behind it. They ignore depth now, which is right on its own
+  terms -- a 3.5 cm bar saying WHICH joint the solver chose is the one
+  thing the player is being asked to read.
+
+**The guard is COVERAGE, in one still** (`--build-test` section 13):
+with TAA off, two captures that differ only by the ghost, and the share
+of 2x2 blocks of the changed region that are FULLY changed. A 45%
+screen door keeps exactly two of any four pixels, so it can have none;
+solid has nearly all. Measured **87% against the dither's 4%**, with
+71,211 changed pixels against 38,945 -- no threshold to tune, and it is
+the very property that makes the ghost readable on the first frame.
 
 Two mechanics worth keeping:
 

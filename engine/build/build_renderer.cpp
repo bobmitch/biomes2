@@ -199,6 +199,51 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     pd.SampleDesc.Count = 1;
     HRESULT hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_));
     if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (build)", hr); return false; }
+    // THE GHOST: the same shaders, ALPHA BLENDED. It was a flat colour
+    // behind a 4x4 screen door, and the screen door is what made it slow
+    // to read -- the pattern is fixed in SCREEN space, so as the aim
+    // moves each pixel flips between the ghost and what is behind it,
+    // TAA's clamp fights that, and the thing only settles once the
+    // player holds still. Blended, it is right on the first frame.
+    //
+    // Depth still WRITES, and the cull is still back faces, so a convex
+    // piece draws exactly one layer; that one layer is enough to give TAA
+    // a motion vector and to hide the sparks behind it. The puddle mask
+    // (target 2) is masked OFF instead of being blended: a ghost is not a
+    // surface, and the opaque pipeline's zero there was quietly taking
+    // the reflection out of any puddle it stood over.
+    {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC gd = pd;
+        gd.BlendState.IndependentBlendEnable = TRUE;
+        for (int t = 0; t < 2; ++t) {
+            D3D12_RENDER_TARGET_BLEND_DESC& b = gd.BlendState.RenderTarget[t];
+            b.BlendEnable = TRUE;
+            b.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+            b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+            b.BlendOp = D3D12_BLEND_OP_ADD;
+            b.SrcBlendAlpha = D3D12_BLEND_SRC_ALPHA;
+            b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+            b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        }
+        gd.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;
+        hr = device->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&ghost_pso_));
+        if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (build ghost)", hr); return false; }
+        // THE JOINT MARKERS IGNORE DEPTH ALTOGETHER. They used to test
+        // LESS like any solid, and they were visible only because the
+        // ghost in front of them was a screen door and they showed
+        // through its holes; the moment the ghost became solid they
+        // disappeared, which is what finding this looked like. A bar is
+        // a 3.5 cm affordance saying WHICH joint the solver chose -- the
+        // one thing the player is being asked to read -- so being hidden
+        // by the very piece it is about to attach is backwards, and
+        // seeing the target's far edges through it is useful rather than
+        // wrong. It still WRITES depth, so TAA reprojects it like a
+        // surface instead of smearing it off the background.
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC md = pd;
+        md.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        hr = device->CreateGraphicsPipelineState(&md, IID_PPV_ARGS(&marker_pso_));
+        if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (build marker)", hr); return false; }
+    }
     // Under the sun: depth only, both faces, the terrain caster's bias --
     // a hut has to shade its own floor.
     pd.VS = {vss->GetBufferPointer(), vss->GetBufferSize()};
@@ -301,7 +346,30 @@ void BuildRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
     cmd->IASetVertexBuffers(0, 1, &vbv_);
     cmd->IASetIndexBuffer(&ibv_);
     const D3D12_GPU_VIRTUAL_ADDRESS va = inst_[frame]->GetGPUVirtualAddress();
-    for (const Group& g : groups_[frame]) {
+    for (size_t i = 0; i < groups_[frame].size(); ++i) {
+        // The ghost and the markers are drawn later, over the finished
+        // scene: see record_overlay.
+        if (int(i) == ghost_group_[frame] || int(i) == marker_group_[frame]) continue;
+        const Group& g = groups_[frame][i];
+        const Model& m = models_[g.model];
+        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
+        cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
+    }
+}
+
+void BuildRenderer::record_overlay(ID3D12GraphicsCommandList* cmd, UINT frame) {
+    if (!ready_) return;
+    if (ghost_group_[frame] < 0 && marker_group_[frame] < 0) return;
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->IASetVertexBuffers(0, 1, &vbv_);
+    cmd->IASetIndexBuffer(&ibv_);
+    const D3D12_GPU_VIRTUAL_ADDRESS va = inst_[frame]->GetGPUVirtualAddress();
+    // The ghost blended, then the markers opaque ON TOP of it.
+    const int order[2] = {ghost_group_[frame], marker_group_[frame]};
+    for (int k = 0; k < 2; ++k) {
+        if (order[k] < 0) continue;
+        cmd->SetPipelineState(k == 0 ? ghost_pso_.Get() : marker_pso_.Get());
+        const Group& g = groups_[frame][size_t(order[k])];
         const Model& m = models_[g.model];
         cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
         cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);

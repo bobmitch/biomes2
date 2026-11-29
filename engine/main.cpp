@@ -10469,7 +10469,124 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
-        // --- 13. stills ----------------------------------------------------------
+        // --- 13. the ghost is SOLID, not a screen door -------------------------
+        // What the player reported: "a stand-in that fades in over time
+        // -- the delay is annoying for waiting to see if you got the
+        // placement correct". Nothing faded; the ghost was a flat colour
+        // behind a 4x4 ordered dither fixed in SCREEN space, so as the
+        // aim moved each pixel flipped between the ghost and the ground
+        // behind it and only TAA's accumulation made it look like a
+        // surface -- which takes frames, and never arrives while you are
+        // still moving.
+        //
+        // The property that fixes it is COVERAGE, and it is measurable
+        // in one still: with TAA OFF, is the ghost's own area painted
+        // whole? A 45% screen door leaves no 2x2 block of its silhouette
+        // fully its own -- the kernel keeps exactly two of any four --
+        // so the share of FULL 2x2 blocks separates the two completely,
+        // 0 against nearly all, with no threshold to tune.
+        std::fprintf(f, "\n13. the ghost is solid, not a screen door\n");
+        {
+            const engine::build::Placed* tw = nullptr;
+            for (const engine::build::Placed& p : g_structures.pieces())
+                if (int(p.type) == t_wall) { tw = &p; break; }
+            RECT cr0;
+            GetClientRect(hwnd, &cr0);
+            const float cw = float(cr0.right - cr0.left), ch = float(cr0.bottom - cr0.top);
+            if (tw) {
+                const float wh2 = g_pieces[t_wall].h;
+                const float out_local[3] = {0.0f, wh2 * 0.6f, -2.6f};
+                float stand[3];
+                engine::build::piece_point(tw->pos, tw->rot, out_local, stand);
+                const float look2[3] = {tw->pos[0] - stand[0],
+                                        tw->pos[1] + wh2 * 0.75f - stand[1],
+                                        tw->pos[2] - stand[2]};
+                const float ll2 = std::sqrt(look2[0] * look2[0] + look2[1] * look2[1] +
+                                            look2[2] * look2[2]);
+                engine::build::Aim ga;
+                ga.type = t_wall;
+                ga.station = "workbench";
+                ga.mode = engine::build::SnapMode::Auto;
+                for (int k = 0; k < 3; ++k) {
+                    ga.hand[k] = stand[k];
+                    ga.eye[k] = stand[k] - look2[k] / ll2 * 2.0f;
+                    ga.dir[k] = look2[k] / ll2;
+                }
+                g_placement.release();
+                const engine::build::Ghost gg = g_placement.solve(ga);
+                g_placement.release();
+                // Trees, grass and TAA off: the two captures must differ
+                // ONLY by the ghost, and TAA is the very thing this is
+                // measuring the absence of.
+                const bool had_taa = g_renderer.taa();
+                const bool had_tr = g_renderer.trees_on();
+                const bool had_fo = g_renderer.foliage_on();
+                g_renderer.set_taa(false);
+                g_renderer.set_trees(false);
+                g_renderer.set_foliage(false);
+                engine::Camera gc = g_camera;
+                gc.x = ga.eye[0]; gc.y = ga.eye[1]; gc.z = ga.eye[2];
+                gc.yaw = std::atan2(ga.dir[0], ga.dir[2]);
+                gc.pitch = std::asin((std::min)(1.0f, (std::max)(-1.0f, ga.dir[1])));
+                engine::ViewConstants gv = {};
+                fill_view(gc, cw, ch, 0.0f, gv);
+                std::string ge;
+                g_renderer.set_ghost(&gg);
+                bool shot = g_renderer.capture(gv, "build/build_ghost_on.bmp", ge);
+                g_renderer.set_ghost(nullptr);
+                shot = g_renderer.capture(gv, "build/build_ghost_off.bmp", ge) && shot;
+                g_renderer.set_taa(had_taa);
+                g_renderer.set_trees(had_tr);
+                g_renderer.set_foliage(had_fo);
+
+                auto slurp = [](const char* p, std::vector<unsigned char>& out) {
+                    FILE* b = std::fopen(p, "rb");
+                    if (!b) return false;
+                    std::fseek(b, 0, SEEK_END);
+                    const long n = std::ftell(b);
+                    std::fseek(b, 54, SEEK_SET);
+                    if (n <= 54) { std::fclose(b); return false; }
+                    out.resize(size_t(n - 54));
+                    const size_t got = std::fread(out.data(), 1, out.size(), b);
+                    std::fclose(b);
+                    return got == out.size();
+                };
+                std::vector<unsigned char> ON, OFF;
+                const int W = int(cw), H = int(ch);
+                const bool read = shot && slurp("build/build_ghost_on.bmp", ON) &&
+                                  slurp("build/build_ghost_off.bmp", OFF) &&
+                                  ON.size() == OFF.size() &&
+                                  size_t(W) * size_t(H) * 3 == ON.size();
+                int changed = 0, full = 0, part = 0;
+                if (read) {
+                    std::vector<unsigned char> mask(size_t(W) * size_t(H), 0);
+                    for (int i = 0; i < W * H; ++i) {
+                        const size_t o = size_t(i) * 3;
+                        int d = 0;
+                        for (int k = 0; k < 3; ++k)
+                            d = (std::max)(d, std::abs(int(ON[o + k]) - int(OFF[o + k])));
+                        if (d > 16) { mask[size_t(i)] = 1; ++changed; }
+                    }
+                    for (int y = 0; y + 1 < H; y += 2)
+                        for (int x = 0; x + 1 < W; x += 2) {
+                            const int n = mask[size_t(y) * W + x] + mask[size_t(y) * W + x + 1] +
+                                          mask[size_t(y + 1) * W + x] + mask[size_t(y + 1) * W + x + 1];
+                            if (n == 4) ++full;
+                            else if (n > 0) ++part;
+                        }
+                }
+                const float share = (full + part) > 0 ? float(full) / float(full + part) : 0.0f;
+                std::snprintf(buf, sizeof buf,
+                              "with TAA off the ghost paints its whole area: %d pixels, %d of %d "
+                              "2x2 blocks full (%.0f%%, a 45%% screen door gives 0)",
+                              changed, full, full + part, share * 100.0f);
+                check(read && changed > 20000 && share > 0.6f, buf);
+            } else {
+                check(false, "a wall to aim at");
+            }
+        }
+
+        // --- 14. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
@@ -10623,7 +10740,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             g_renderer.set_trees(had_trees);
-            std::fprintf(f, "\n13. stills\n"
+            std::fprintf(f, "\n14. stills\n"
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"
