@@ -2044,6 +2044,47 @@ to turn, is free again.
   never consulted**. Measured, on a slope that rises 1.36 m over the run:
   six walls, **collinear to 0 mm, square to 0 degrees, 6 of 6 on the
   level**. Two of six used to climb a module there.
+- **EVERY PIECE TILES ON THE METRE, and the roof did not.** *"Need 1 m
+  45 degree roofs to be snappable in their centre such that they look
+  identical to the 2 m version... we need all our pieces where possible
+  to be snappable such that all buildings share a common METRE level of
+  building."* A 2x2 roof is two metres across AND two up the slope, so
+  it takes FOUR 1 m pieces -- and **stacking up the slope had no mate at
+  all**: `Eave` joined a wall's head and a floor's rim, never a ridge,
+  so the second row went wherever the solver could satisfy something.
+  `Eave` mates `Ridge` now, and four 1 m roofs cover the 2x2's plate to
+  **0 mm**, each placed by the solver from the one before it.
+- **A SOCKET CARRIES THE HALF-LENGTH OF ITS OWN EDGE** (`SnapPoint::
+  span`), set where the shape's numbers are. It used to be measured from
+  the piece's axis-aligned BOX at solve time, which is exact for every
+  edge that runs along a model axis -- a wall's, a floor's, a post's, a
+  beam's -- and wrong for a ROOF's sloping side, where the box's extent
+  along the slope is the plate's length plus a share of the thickness:
+  6 cm a step, compounding down a run. The side's TANGENT was horizontal
+  too, so a step along it moved a smaller roof sideways at a constant
+  height and took it half a metre off the plate. Both only show when the
+  sizes differ, which is why two equal pieces always looked right.
+- **A PAIR CAN ONLY SAY ONE THING, and the roof's sockets were wrong for
+  it twice.** A pair means "normals nose to nose, tangents AGREE", and
+  that fixes the whole rotation -- so **a socket's normal is a claim
+  about which way its piece must TURN**, not only about which face it is
+  on. A roof resting on a wall is a `Foot` (under the eave, at the
+  underside so it does not sink a thickness in), because mating the
+  `Eave` -- whose normal faces along the slope -- with a head that faces
+  UP tipped the whole roof onto its back, **90.0 degrees**, measured.
+  Nobody had ever snapped a roof to a wall, so it had never been seen.
+  By the same rule two plates cannot be joined nose to nose at a RIDGE
+  (both normals AND both tangents opposed): `Ridge` mating `Ridge` was
+  in the table from the first day, unreachable, and would have come out
+  upside down. **A gable is each slope on ITS OWN WALL**, which lands
+  exactly because both eaves are on the module -- two 1 m roofs on the
+  two walls of a 2 m room meet at the ridge to 0 mm.
+- **A ROOF'S PITCH IS A PARAMETER** (`shape.rise`, defaulting to the
+  depth, which is the 45 degrees the kind is named for). The mesh, the
+  hull and every socket follow from it, including the vertical drop that
+  gives the plate its thickness -- which was written as `t x 1.4142`, a
+  constant only ever right at 45. `wood_roof_2x2x1` is 26.6 degrees and
+  two of them share their edge to 0 mm.
 - **A socket has a KIND**, which is what stops the solver satisfying a
   correspondence it should not. "Nearest valid pair, corner to corner"
   has no notion of WHICH edge: measured in `--build-test` section 9,
@@ -2263,6 +2304,16 @@ to turn, is free again.
   none, and solid has nearly all. 87% against the dither's 4%, 71,211
   changed pixels against 38,945; no threshold to tune, and it is the
   very property that makes the ghost readable on the first frame.
+  Section 15 is the ROOF: four 1 m pieces built by the solver from each
+  other against one 2x2's plate (0 mm), a 1 m roof on a 2 m one's
+  sloping side (on the plate to 0 mm, its two slots 1.414 m apart --
+  ONE module of the ghost along the slope, not 1 m and not 1.06), a
+  roof standing upright on a wall's head with two of them meeting at a
+  ridge, and the 26.6 degree piece. Mutation-tested: without Eave to
+  Ridge the four spread sideways in a row 1000 mm out, with a
+  horizontal slope tangent the 1 m roof hangs 354 mm off the plate and
+  its slots fall 1.000 m apart, and resting a roof by its eave tips it
+  90.0 degrees onto its back.
   Section 9 also puts down **two FREE walls from two different
   directions** and asserts the second kept the first's facing (0.00 deg
   apart; without the carry-over, 45), and section 14 **walks the

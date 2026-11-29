@@ -65,6 +65,11 @@
      "description": "Forty-five degrees. Its eave meets a wall's top edge.",
      "cost": [{"item": "wood", "count": 4}]},
 
+    {"id": "wood_roof_2x2x1", "name": "Wood roof 2x2 shallow", "piece": "wood_roof_2x2x1",
+     "station": "workbench", "category": "building/roofs",
+     "description": "Twenty-seven degrees: two metres across for one of rise.",
+     "cost": [{"item": "wood", "count": 4}]},
+
     {"id": "wood_beam_2", "name": "Wood beam", "piece": "wood_beam_2",
      "station": "workbench", "category": "building/frame",
      "cost": [{"item": "wood", "count": 2}]},

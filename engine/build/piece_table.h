@@ -61,6 +61,24 @@ enum class SnapKind : unsigned char {
     End,     // a BEAM's end, which faces along the beam
 };
 
+// A NOTE ON WHAT A PAIR CAN SAY, because the roof's sockets were wrong
+// for a year on the strength of not knowing it. A pair means "bring the
+// normals nose to nose and let the tangents AGREE", and that fixes the
+// whole rotation. So a socket's normal is a claim about which way its
+// piece must TURN, not only about which face it is on -- which is why a
+// beam's `End` cannot also be what rests it on a post (it would stand
+// the beam up), and why a roof's `Eave` cannot also be what rests it on
+// a wall (it would tip the roof onto its back). A face that SITS on
+// something is a `Foot`, whatever edge it is near.
+//
+// It also means two plates cannot be snapped nose to nose at a RIDGE:
+// that is the second one TURNED HALF ROUND from the first, both normals
+// and both tangents opposed, and the pair language cannot say it (nor
+// can the solver choose it -- it prefers the pose nearest the target's,
+// which is the one that is not turned). A gable is built by putting each
+// slope on ITS OWN WALL, which lands exactly, because both eaves are on
+// the module. docs/gaps.md keeps the rest.
+
 // Symmetric, and deliberately short. Everything not listed does not join,
 // which is the point: a socket that joins everything is the rule we had.
 bool snap_mates(SnapKind a, SnapKind b);
@@ -73,6 +91,19 @@ struct SnapPoint {
     float p[3] = {0, 0, 0};
     float n[3] = {0, 0, 1};
     float t[3] = {1, 0, 0};
+    // HALF THE LENGTH OF THE EDGE this socket is the middle of, along `t`.
+    // It is what the solver slides a smaller piece along a bigger one by
+    // (ADR-009 decision 9b), and it is set HERE, where w, h, rise and the
+    // slope's own length are known exactly.
+    //
+    // It used to be measured from the piece's axis-aligned BOX at solve
+    // time. That is exact whenever the edge runs along a model axis,
+    // which is every edge of a wall, a floor, a post and a beam -- and
+    // wrong for a ROOF's sloping side, where the box's extent along the
+    // slope is the plate's length PLUS a share of the thickness. Nobody
+    // can type a span that disagrees with the geometry, because both come
+    // from the same three numbers a line apart.
+    float span = 0.5f;
     bool  corner = false;      // an end of an edge rather than its middle
     SnapKind kind = SnapKind::Side;
 };
@@ -92,6 +123,12 @@ struct PieceDef {
     std::string category;      // "building/walls", ... the build menu's grouping
     PieceKind kind = PieceKind::Wall;
     float w = 1.0f, h = 1.0f;  // metres: width x height (wall) or width x depth (floor, roof)
+    // A ROOF'S RISE over its depth, 0 meaning "the same as the depth",
+    // which is the 45 degrees the kind is named for. A 2 x 2 plate that
+    // rises 1 is 26.6 degrees, and every socket, the mesh and the hull
+    // follow from it: the pitch is a PARAMETER like every other number
+    // here, so a shallower roof is one more row and no code.
+    float rise = 0.0f;
     float thickness = 0.12f;
     float health = 200.0f;
     float colour[3] = {0.45f, 0.31f, 0.18f};   // sRGB as typed

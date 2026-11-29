@@ -558,6 +558,72 @@ A piece is still individually destroyable because the piece map is the
 truth and the merged shape is a derived artefact -- the same relationship
 the mesher's chunk has with the field.
 
+### 6d. Every piece tiles on the metre, and a pair can only say one thing
+
+*"Need 1 m 45 degree roofs to be snappable in their centre such that
+they look identical to the 2 m version when snapped together... we need
+all our pieces where possible to be snappable such that all buildings
+share a common METRE level of building."*
+
+A 2 x 2 roof is two metres across AND two metres up the slope, so it
+takes FOUR of the 1 m pieces -- and stacking up the slope **had no mate
+at all**. `Eave` joined a wall's head and a floor's rim and never a
+ridge, so a second row went wherever the solver could satisfy
+something. `Eave` mates `Ridge` now and four 1 m roofs cover the 2 x 2's
+plate to **0 mm**, each one placed by the solver from the one before it.
+
+Three things came out of making that true, and the third is the one to
+remember.
+
+**A SOCKET CARRIES THE HALF-LENGTH OF ITS OWN EDGE** (`SnapPoint::span`),
+set in `build_geometry` where w, h, rise and the slope's length are all
+in hand. It was measured from the piece's axis-aligned BOX at solve
+time, which is exact for every edge that runs along a model axis -- a
+wall's, a floor's, a post's, a beam's -- and wrong for a roof's sloping
+side, where the box's extent along the slope is the plate's length plus
+a share of the thickness: 6 cm a step, compounding down a run. The
+side's TANGENT was horizontal too, so a step along it moved a smaller
+roof sideways at a constant height and took it half a metre off the
+plate. Both faults only show when the two sizes differ, which is why
+every pair of equal pieces always looked right -- equal pieces have one
+slot and land on it either way.
+
+**A ROOF'S PITCH IS A PARAMETER** (`shape.rise`, defaulting to the
+depth, which is the 45 degrees the kind is named for). The mesh, the
+collision hull and every socket follow from it, including the vertical
+drop that gives the plate its thickness -- written as `t x 1.4142`, a
+constant only ever right at 45 degrees. `wood_roof_2x2x1` is 26.6
+degrees; two of them share their edge to 0 mm.
+
+**AND A PAIR CAN ONLY SAY ONE THING.** A pair means "bring the normals
+nose to nose and let the tangents AGREE", and that fixes the whole
+rotation. So **a socket's normal is a claim about which way its piece
+must TURN**, not only about which face it is on. Two consequences, both
+of them bugs that had been sitting in the table unreached:
+
+- A roof resting on a wall is a **`Foot`**, under the eave. Mating the
+  `Eave` -- whose normal faces along the slope -- with a head that faces
+  UP tips the whole roof onto its back, 90.0 degrees, measured. Nobody
+  had ever snapped a roof to a wall (the hut in `--build-test` poses its
+  own by hand), so it had never been seen. At the underside rather than
+  the plate's edge, or the roof sinks a thickness into the wall and
+  placement refuses it.
+- Two plates **cannot** be joined nose to nose at a ridge: that is the
+  second one turned half round, both normals AND both tangents opposed.
+  `Ridge` mating `Ridge` was in the table from the first day, was never
+  reachable (the solver prefers the pose nearest the target's, and the
+  continuation always won), and would have come out upside down. It is
+  gone. A gable is each slope on **its own wall**, which lands exactly
+  because both eaves are on the module -- measured, two 1 m roofs on the
+  two walls of a 2 m room meet at the ridge to 0 mm. Candidate cycling
+  is what would unlock the direct join: the turned candidate is already
+  generated and already scored, it simply never wins.
+
+This is the same lesson the beam taught one size up (decision 1b), and
+it is worth stating as a rule for any new kind: **before adding a
+socket, say what pose it forces on the piece that mates with it.** A
+face that SITS on something is a `Foot`, whatever edge it is near.
+
 ### 7b. A piece's hull is its MESH, and the player is 1.80 m
 
 Two numbers that had never been checked against each other, found

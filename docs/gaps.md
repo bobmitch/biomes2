@@ -301,6 +301,21 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   contact shadows treat a thing that is not there yet as an occluder --
   a faint darkening round its silhouette, which the old opaque ghost
   had too. [Building]
+- **A GABLE CANNOT BE SNAPPED NOSE TO NOSE AT THE RIDGE.** A socket
+  pair says "normals nose to nose, tangents AGREE", and the second
+  slope of a gable is the first TURNED HALF ROUND -- both normals and
+  both tangents opposed -- which the pair language cannot express, and
+  which the solver would refuse anyway (it prefers the pose nearest the
+  target's, which is the one that is not turned). The workaround is
+  exact and is what a builder does anyway: put each slope on ITS OWN
+  wall, and they meet at the ridge, because both eaves are on the
+  module. Candidate CYCLING is what would unlock the direct join -- the
+  turned candidate is already generated and already scored, it just
+  never wins. [Building; ADR-009]
+- **Mixed pitches meet at a kink, silently.** `Eave` mates `Ridge`
+  whatever the two plates' `rise`, so a 45 degree roof will happily
+  continue a 26.6 degree one and the join is exact but the slope is
+  not. Nothing refuses it and nothing says so. [Building]
 - **A built piece has ONE wood and no scan.** The grain is procedural
   from the model-space position (`build.hlsl`, ADR-009 decision 6c), so
   a wall read from 30 cm is flat colour and a bent normal -- no bark,

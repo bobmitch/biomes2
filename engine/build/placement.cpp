@@ -134,21 +134,6 @@ void world_box(const PieceDef& d, const Placed& q, float lo[3], float hi[3]) {
     }
 }
 
-// How far a piece reaches from its centre along a WORLD direction.
-float extent_along(const PieceDef& d, const float rot[4], const float u[3]) {
-    float c[3], h[3];
-    local_box(d, c, h);
-    float e = 0.0f;
-    for (int k = 0; k < 3; ++k) {
-        float ax[3] = {0, 0, 0};
-        ax[k] = 1.0f;
-        float w[3];
-        piece_dir(rot, ax, w);
-        e += std::fabs(dot3(w, u)) * h[k];
-    }
-    return e;
-}
-
 }  // namespace
 
 const char* snap_mode_name(SnapMode m) {
@@ -359,8 +344,19 @@ Ghost Placement::solve(const Aim& a) {
                     // pieces have exactly one -- centred, which is a run
                     // -- and a 1 m panel on a 2 m wall has TWO, each
                     // covering one half of it.
-                    const float ghalf = extent_along(d, rot, wt);
-                    const float thalf = extent_along(qd, q->rot, wt);
+                    // HALF THE EDGE, FROM THE SOCKET ITSELF. It was
+                    // measured from the piece's axis-aligned box along
+                    // the joint's tangent, which is exact for every edge
+                    // that runs along a model axis -- a wall's, a
+                    // floor's, a post's, a beam's -- and wrong for a
+                    // ROOF's sloping side, where the box's extent along
+                    // the slope is the plate's length plus a share of
+                    // the thickness: 6 cm per step on a 1 m roof, and it
+                    // compounds down a run. piece_table.h sets the span
+                    // where the shape's numbers are, a line from the
+                    // geometry they also build.
+                    const float ghalf = s.span;
+                    const float thalf = w.span;
                     const float limit = (std::max)(0.0f, thalf - ghalf);
                     const float rp[3] = {hit[0] - wp[0], hit[1] - wp[1], hit[2] - wp[2]};
                     const float along = dot3(rp, wt);
@@ -428,8 +424,7 @@ Ghost Placement::solve(const Aim& a) {
                         for (int k = 0; k < 3; ++k)
                             g.edge_p[k0][k] = (chosen ? jp[k] : ep[k]) + en[k] * 0.03f;
                         for (int k = 0; k < 4; ++k) g.edge_rot[k0][k] = eq[k];
-                        g.edge_half[k0] = chosen ? (std::min)(ghalf, thalf)
-                                                 : extent_along(qd, q->rot, et);
+                        g.edge_half[k0] = chosen ? (std::min)(ghalf, thalf) : e.span;
                         g.edge_chosen[k0] = chosen;
                     }
                 }

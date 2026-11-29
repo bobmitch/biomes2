@@ -10868,7 +10868,336 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_placement.forget_facing();
         }
 
-        // --- 15. stills ----------------------------------------------------------
+        // --- 15. four 1 m roofs ARE one 2 m roof -------------------------------
+        // "Need 1 m 45 degree roofs to be snappable in their centre such
+        // that they look identical to the 2 m version when snapped
+        // together... we need all our pieces where possible to be
+        // snappable such that all buildings share a common METRE level."
+        // A 2 x 2 roof is two metres across AND two metres up the slope,
+        // so it takes FOUR of the 1 m pieces, two side by side and two
+        // stacked -- and stacking had no mate at all (`Eave` joined a
+        // wall's head and a floor's rim, never a ridge), so the second
+        // row went wherever the solver could satisfy something.
+        std::fprintf(f, "\n15. four 1 m roofs are one 2 m roof\n");
+        {
+            const int t_r1 = g_pieces.find("wood_roof_1x1");
+            const int t_r2 = g_pieces.find("wood_roof_2x2");
+            const int t_r27 = g_pieces.find("wood_roof_2x2x1");
+            check(t_r1 >= 0 && t_r2 >= 0 && t_r27 >= 0, "the three roofs are in the table");
+            const float ident[4] = {0, 0, 0, 1};
+            // The plate's four corners in the WORLD, for any roof: the
+            // piece's own low and high edges, which is what "identical"
+            // has to mean.
+            auto plate_of = [&](int type, const float pos[3], const float rot[4], float out[4][3]) {
+                const engine::build::PieceDef& pd = g_pieces[type];
+                const float rise = pd.rise > 0.0f ? pd.rise : pd.h;
+                const float c[4][3] = {{-0.5f * pd.w, 0.0f, -0.5f * pd.h},
+                                       {0.5f * pd.w, 0.0f, -0.5f * pd.h},
+                                       {0.5f * pd.w, rise, 0.5f * pd.h},
+                                       {-0.5f * pd.w, rise, 0.5f * pd.h}};
+                for (int i = 0; i < 4; ++i) engine::build::piece_point(pos, rot, c[i], out[i]);
+            };
+
+            if (t_r1 >= 0 && t_r2 >= 0) {
+                const float bx = site[0] - 16.0f, bz = site[2] - 10.0f;
+                const float by = wg.height(bx, bz) + 3.0f;
+                // ONE 2 x 2, as the thing to match -- WORKED OUT, NOT
+                // PLACED. A roof standing in the same space is the
+                // nearest box to every aim point the four are built
+                // from, so the solver targets IT and the test measures
+                // nothing: the first version put the second row two
+                // metres up instead of one, because it was snapping to
+                // the thing it was supposed to be compared against.
+                const float big[3] = {bx, by, bz};
+                float want[4][3];
+                plate_of(t_r2, big, ident, want);
+                // FOUR 1 x 1s, every one of them PLACED BY THE SOLVER
+                // from the one before it -- the first free at the 2 x 2's
+                // low left corner, then along its eave, then up the slope
+                // from each of those. Placing them by arithmetic would
+                // prove the arithmetic and not the snapping.
+                const float first[3] = {want[0][0] + 0.5f, want[0][1], want[0][2] + 0.5f};
+                uint32_t made[4] = {0, 0, 0, 0};
+                made[0] = g_structures.place(t_r1, first, ident, g_surv.game_seconds());
+                engine::build::Aim ra;
+                ra.type = t_r1;
+                ra.station = "workbench";
+                ra.mode = engine::build::SnapMode::Auto;
+                ra.has_ground = true;
+                ra.dir[0] = 0.0f; ra.dir[1] = 1.0f; ra.dir[2] = 0.0f;   // at the sky: no ray hit
+                // (from, the socket to aim at in the target's own frame)
+                const int from_of[3] = {0, 0, 1};
+                const char* what[3] = {"beside the first, along its eave",
+                                       "up the slope from the first",
+                                       "up the slope from the second"};
+                for (int c = 0; c < 3 && made[c < 2 ? 0 : 1]; ++c) {
+                    const engine::build::Placed* tq = g_structures.find(made[from_of[c]]);
+                    if (!tq) break;
+                    const engine::build::PieceDef& td = g_pieces[t_r1];
+                    const float rise = td.rise > 0.0f ? td.rise : td.h;
+                    // c == 0 aims at the target's +x SIDE, the others at
+                    // its RIDGE.
+                    const float spot[3] = {c == 0 ? 0.5f * td.w : 0.0f,
+                                           c == 0 ? 0.5f * rise : rise,
+                                           c == 0 ? 0.0f : 0.5f * td.h};
+                    g_placement.release();
+                    engine::build::piece_point(tq->pos, tq->rot, spot, ra.ground);
+                    for (int k = 0; k < 3; ++k) ra.hand[k] = ra.ground[k];
+                    ra.hand[1] += 0.5f;
+                    for (int k = 0; k < 3; ++k) ra.eye[k] = ra.hand[k];
+                    ra.eye[1] += 10.0f;
+                    const engine::build::Ghost rg = g_placement.solve(ra);
+                    std::fprintf(f, "   roof %d %-34s %s at (%.3f, %.3f, %.3f)\n", c + 1, what[c],
+                                 rg.snapped ? "snapped" : "FREE", rg.pos[0], rg.pos[1], rg.pos[2]);
+                    if (!rg.snapped) continue;
+                    made[c + 1] = g_structures.place(t_r1, rg.pos, rg.rot, g_surv.game_seconds());
+                }
+                int up = 0;
+                for (int c = 0; c < 4; ++c) if (made[c]) ++up;
+                // The four plates' own corners, against the 2 x 2's.
+                float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                for (int c = 0; c < 4; ++c) {
+                    if (!made[c]) continue;
+                    const engine::build::Placed* q = g_structures.find(made[c]);
+                    float pl[4][3];
+                    plate_of(t_r1, q->pos, q->rot, pl);
+                    for (int i = 0; i < 4; ++i)
+                        for (int k = 0; k < 3; ++k) {
+                            lo[k] = (std::min)(lo[k], pl[i][k]);
+                            hi[k] = (std::max)(hi[k], pl[i][k]);
+                        }
+                }
+                float wlo[3] = {1e30f, 1e30f, 1e30f}, whi[3] = {-1e30f, -1e30f, -1e30f};
+                for (int i = 0; i < 4; ++i)
+                    for (int k = 0; k < 3; ++k) {
+                        wlo[k] = (std::min)(wlo[k], want[i][k]);
+                        whi[k] = (std::max)(whi[k], want[i][k]);
+                    }
+                float off = 0.0f;
+                for (int k = 0; k < 3; ++k) {
+                    off = (std::max)(off, std::fabs(lo[k] - wlo[k]));
+                    off = (std::max)(off, std::fabs(hi[k] - whi[k]));
+                }
+                std::fprintf(f, "   the four cover (%.3f %.3f %.3f)..(%.3f %.3f %.3f);"
+                                " the 2x2 covers (%.3f %.3f %.3f)..(%.3f %.3f %.3f)\n",
+                             lo[0], lo[1], lo[2], hi[0], hi[1], hi[2],
+                             wlo[0], wlo[1], wlo[2], whi[0], whi[1], whi[2]);
+                std::snprintf(buf, sizeof buf,
+                              "%d of 4 went up, and their plates cover the 2x2's to %.0f mm",
+                              up, off * 1000.0f);
+                check(up == 4 && off < 0.002f, buf);
+                for (int c = 0; c < 4; ++c) if (made[c]) g_structures.remove(made[c]);
+                g_placement.release();
+            }
+
+            // A 1 m ROOF ALONG A 2 m ONE'S SIDE, which is where sliding
+            // a smaller piece along a bigger one meets a SLOPING edge.
+            // Two numbers were wrong and both only show when the sizes
+            // differ (equal pieces have one slot and land on it either
+            // way): the side's tangent ran horizontally, so a step along
+            // it moved the ghost sideways at a constant height and took
+            // it half a metre off the plate; and its span came from the
+            // piece's BOX, whose extent along the slope is the plate's
+            // length plus a share of the thickness -- 6 cm a step, and
+            // it compounds.
+            if (t_r1 >= 0 && t_r2 >= 0) {
+                const float px = site[0] - 30.0f, pz = site[2] - 16.0f;
+                const float py = wg.height(px, pz) + 3.0f;
+                const float pp[3] = {px, py, pz};
+                const uint32_t pid = g_structures.place(t_r2, pp, ident, g_surv.game_seconds());
+                float big4[4][3];
+                plate_of(t_r2, pp, ident, big4);
+                // Its +x edge, as a line: corner 1 (low) to corner 2 (high).
+                float ed[3];
+                for (int k = 0; k < 3; ++k) ed[k] = big4[2][k] - big4[1][k];
+                const float el = std::sqrt(ed[0] * ed[0] + ed[1] * ed[1] + ed[2] * ed[2]);
+                for (int k = 0; k < 3; ++k) ed[k] /= el;
+                auto off_line = [&](const float q[3]) {
+                    float v[3];
+                    for (int k = 0; k < 3; ++k) v[k] = q[k] - big4[1][k];
+                    const float t3 = v[0] * ed[0] + v[1] * ed[1] + v[2] * ed[2];
+                    float d = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        const float e2 = v[k] - ed[k] * t3;
+                        d += e2 * e2;
+                    }
+                    return std::sqrt(d);
+                };
+                engine::build::Aim pa2;
+                pa2.type = t_r1;
+                pa2.station = "workbench";
+                pa2.mode = engine::build::SnapMode::Auto;
+                pa2.has_ground = true;
+                pa2.dir[0] = 0.0f; pa2.dir[1] = 1.0f; pa2.dir[2] = 0.0f;
+                const engine::build::PieceDef& bd2 = g_pieces[t_r2];
+                const float brise = bd2.rise > 0.0f ? bd2.rise : bd2.h;
+                float worst = 0.0f, apart = 0.0f;
+                float seen[2][3] = {};
+                for (int c = 0; c < 2; ++c) {
+                    // Low half of its side, then high half.
+                    const float u = c ? 0.25f : -0.25f;
+                    const float spot[3] = {0.5f * bd2.w, (0.5f + u) * brise, u * bd2.h};
+                    g_placement.release();
+                    engine::build::piece_point(pp, ident, spot, pa2.ground);
+                    for (int k = 0; k < 3; ++k) { pa2.hand[k] = pa2.ground[k]; pa2.eye[k] = pa2.ground[k]; }
+                    pa2.hand[1] += 0.5f;
+                    pa2.eye[1] += 10.0f;
+                    const engine::build::Ghost pg = g_placement.solve(pa2);
+                    float pl[4][3];
+                    plate_of(t_r1, pg.pos, pg.rot, pl);
+                    // Its -x edge is corners 0 (low) and 3 (high): both
+                    // must lie ON the 2 x 2's +x edge.
+                    worst = (std::max)(worst, (std::max)(off_line(pl[0]), off_line(pl[3])));
+                    for (int k = 0; k < 3; ++k) seen[c][k] = pg.pos[k];
+                    std::fprintf(f, "   a 1 m roof on the 2 m one's %s side: %s at (%.3f, %.3f, %.3f), "
+                                    "%.0f mm off its edge\n", c ? "upper" : "lower",
+                                 pg.snapped ? "snapped" : "FREE", pg.pos[0], pg.pos[1], pg.pos[2],
+                                 (std::max)(off_line(pl[0]), off_line(pl[3])) * 1000.0f);
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const float dd = seen[1][k] - seen[0][k];
+                    apart += dd * dd;
+                }
+                apart = std::sqrt(apart);
+                // One module of the GHOST along the slope: sqrt(2) for a
+                // 1 x 1 at 45 degrees, not 1 m and not 1.06.
+                std::snprintf(buf, sizeof buf,
+                              "the two slots are on the plate to %.0f mm and %.3f m apart "
+                              "(one 1 m roof up the slope is %.3f m)",
+                              worst * 1000.0f, apart, std::sqrt(2.0f));
+                check(worst < 0.002f && std::fabs(apart - std::sqrt(2.0f)) < 0.002f, buf);
+                if (pid) g_structures.remove(pid);
+                g_placement.release();
+            }
+
+            // A ROOF ON A WALL, AND THE GABLE THAT MAKES. A roof rests
+            // on things by its FOOT, under the eave -- `Eave` used to do
+            // that job too and could not, because its normal faces along
+            // the slope and bringing that nose to nose with a head, which
+            // faces UP, tipped the whole roof onto its back. Nobody had
+            // ever snapped a roof to a wall, so it had never been seen.
+            //
+            // And two slopes, each on ITS OWN WALL of a two-metre room,
+            // meet at the ridge by construction -- which is how a gable
+            // is built here, since the pair language cannot say "nose to
+            // nose at the ridge" (gaps.md, and piece_table.h's note).
+            const int t_p12 = g_pieces.find("wood_panel_1x2");
+            // A ONE-METRE wall, so the roof is the same width as what it
+            // stands on and centres: a 1 m roof on a 2 m wall picks one
+            // of its two quadrants, correctly, and the first version of
+            // this check read that metre as a failure.
+            if (t_r1 >= 0 && t_p12 >= 0) {
+                const float gx = site[0] - 26.0f, gz = site[2] - 10.0f;
+                const float gy = wg.height(gx, gz);
+                const float half[4] = {0, 1, 0, 0};     // a half turn about y
+                const float wa[3] = {gx, gy, gz - 1.0f};
+                const float wb[3] = {gx, gy, gz + 1.0f};
+                const uint32_t w1 = g_structures.place(t_p12, wa, ident, g_surv.game_seconds());
+                const uint32_t w2 = g_structures.place(t_p12, wb, half, g_surv.game_seconds());
+                const engine::build::PieceDef& wd2 = g_pieces[t_p12];
+                engine::build::Aim ga;
+                ga.type = t_r1;
+                ga.station = "workbench";
+                ga.mode = engine::build::SnapMode::Auto;
+                ga.has_ground = true;
+                ga.dir[0] = 0.0f; ga.dir[1] = 1.0f; ga.dir[2] = 0.0f;
+                uint32_t rr[2] = {0, 0};
+                float tipped = 0.0f;
+                for (int c = 0; c < 2 && w1 && w2; ++c) {
+                    const engine::build::Placed* tq = g_structures.find(c ? w2 : w1);
+                    const float spot[3] = {0.0f, wd2.h, 0.0f};    // the middle of its head
+                    g_placement.release();
+                    engine::build::piece_point(tq->pos, tq->rot, spot, ga.ground);
+                    for (int k = 0; k < 3; ++k) { ga.hand[k] = ga.ground[k]; ga.eye[k] = ga.ground[k]; }
+                    ga.hand[1] += 0.5f;
+                    ga.eye[1] += 10.0f;
+                    const engine::build::Ghost gg2 = g_placement.solve(ga);
+                    const float up_l[3] = {0.0f, 1.0f, 0.0f};
+                    float up_w[3];
+                    engine::build::piece_dir(gg2.rot, up_l, up_w);
+                    tipped = (std::max)(tipped, 1.0f - up_w[1]);
+                    std::fprintf(f, "   a roof on wall %d: %s, its own up is (%.2f, %.2f, %.2f)\n",
+                                 c, gg2.snapped ? "snapped" : "FREE", up_w[0], up_w[1], up_w[2]);
+                    if (gg2.snapped) rr[c] = g_structures.place(t_r1, gg2.pos, gg2.rot,
+                                                                g_surv.game_seconds());
+                }
+                float ridge_gap = 99.0f;
+                if (rr[0] && rr[1]) {
+                    float p0[4][3], p1[4][3];
+                    const engine::build::Placed* q0 = g_structures.find(rr[0]);
+                    const engine::build::Placed* q1 = g_structures.find(rr[1]);
+                    plate_of(t_r1, q0->pos, q0->rot, p0);
+                    plate_of(t_r1, q1->pos, q1->rot, p1);
+                    float a2 = 0.0f, b2 = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        a2 = (std::max)(a2, std::fabs(p0[2][k] - p1[3][k]));
+                        b2 = (std::max)(b2, std::fabs(p0[3][k] - p1[2][k]));
+                    }
+                    ridge_gap = (std::max)(a2, b2);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "a roof stands upright on a wall's head (%.1f deg off) and two of them, "
+                              "one per wall, meet at the ridge to %.0f mm",
+                              std::acos((std::min)(1.0f, 1.0f - tipped)) * 57.29578f,
+                              ridge_gap * 1000.0f);
+                check(tipped < 0.01f && ridge_gap < 0.002f, buf);
+                for (int c = 0; c < 2; ++c) if (rr[c]) g_structures.remove(rr[c]);
+                if (w1) g_structures.remove(w1);
+                if (w2) g_structures.remove(w2);
+                g_placement.release();
+            }
+
+
+            // THE PITCH IS A PARAMETER. Two shallow roofs side by side
+            // meet exactly, and their plate is 26.6 degrees, not 45.
+            if (t_r27 >= 0) {
+                const float sx = site[0] - 16.0f, sz = site[2] - 16.0f;
+                const float sy = wg.height(sx, sz) + 3.0f;
+                const float sp[3] = {sx, sy, sz};
+                const uint32_t s1 = g_structures.place(t_r27, sp, ident, g_surv.game_seconds());
+                const engine::build::PieceDef& sd = g_pieces[t_r27];
+                const float pitch = std::atan2(sd.rise, sd.h) * 57.29578f;
+                engine::build::Aim sa;
+                sa.type = t_r27;
+                sa.station = "workbench";
+                sa.mode = engine::build::SnapMode::Auto;
+                sa.has_ground = true;
+                sa.dir[0] = 0.0f; sa.dir[1] = 1.0f; sa.dir[2] = 0.0f;
+                const float spot[3] = {0.5f * sd.w, 0.5f * sd.rise, 0.0f};
+                g_placement.release();
+                engine::build::piece_point(sp, ident, spot, sa.ground);
+                for (int k = 0; k < 3; ++k) { sa.hand[k] = sa.ground[k]; sa.eye[k] = sa.ground[k]; }
+                sa.hand[1] += 0.5f;
+                sa.eye[1] += 10.0f;
+                const engine::build::Ghost sg = g_placement.solve(sa);
+                uint32_t s2 = 0;
+                float seam = 99.0f;
+                if (sg.snapped) {
+                    s2 = g_structures.place(t_r27, sg.pos, sg.rot, g_surv.game_seconds());
+                    float a4[4][3], b4[4][3];
+                    plate_of(t_r27, sp, ident, a4);
+                    plate_of(t_r27, sg.pos, sg.rot, b4);
+                    // The first's +x edge is corners 1 and 2; the second's
+                    // -x edge is corners 0 and 3. They must be the same line.
+                    float d1 = 0.0f, d2 = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        d1 = (std::max)(d1, std::fabs(a4[1][k] - b4[0][k]));
+                        d2 = (std::max)(d2, std::fabs(a4[2][k] - b4[3][k]));
+                    }
+                    seam = (std::max)(d1, d2);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "a %.1f degree roof: two side by side share their edge to %.0f mm",
+                              pitch, seam * 1000.0f);
+                check(sg.snapped && seam < 0.002f && pitch > 26.0f && pitch < 27.0f, buf);
+                if (s2) g_structures.remove(s2);
+                if (s1) g_structures.remove(s1);
+                g_placement.release();
+            }
+            g_placement.forget_facing();
+        }
+
+        // --- 16. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
@@ -11022,7 +11351,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             g_renderer.set_trees(had_trees);
-            std::fprintf(f, "\n15. stills\n"
+            std::fprintf(f, "\n16. stills\n"
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"
