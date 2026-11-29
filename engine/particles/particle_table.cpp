@@ -152,6 +152,17 @@ bool ParticleTable::load(const char* path, std::string& error) {
                     throw std::runtime_error("layer 'medium' is ADR-008 phases 6-7; not built yet");
                 if (e.has("draw")) k.draw = parse_draw(e.string("draw"));
                 if (e.has("cut")) k.cut = parse_cut(e.string("cut"));
+                // A CLOUD mote's share of its pixels. Per kind and not one
+                // constant, because a cloud reads only by its motes
+                // overlapping: the close puff's share leaves a landing
+                // cloud invisible, and the landing cloud's share takes the
+                // close puff to the 97% opaque that was rejected when it
+                // was measured. Six bits in the particle's kind word.
+                if (e.has("opacity")) {
+                    k.opacity = float(e.number("opacity"));
+                    if (k.opacity <= 0.0f || k.opacity > 1.0f)
+                        throw std::runtime_error("opacity is over 0 and at most 1");
+                }
 
                 k.size_m = parse_range(e, "size_m", k.size_m);
                 k.life_s = parse_range(e, "life_s", k.life_s);
@@ -182,6 +193,13 @@ bool ParticleTable::load(const char* path, std::string& error) {
                         throw std::runtime_error("emit.half_angle_deg is 0 to 180");
                     if (k.emit.speed.lo < 0.0f) throw std::runtime_error("emit.speed must not be negative");
                     if (k.emit.count.lo < 1.0f) throw std::runtime_error("emit.count must be at least 1");
+                    // ...and no more than a burst can carry. Clamping it
+                    // instead let a row ask for a cloud and get half of
+                    // one, with nothing anywhere saying so.
+                    if (k.emit.count.hi > float(kMaxBurstCount))
+                        throw std::runtime_error("emit.count is at most " +
+                                                 std::to_string(kMaxBurstCount) +
+                                                 " (Particles::kMaxPerBurst)");
                 }
 
                 if (e.has("forces")) {

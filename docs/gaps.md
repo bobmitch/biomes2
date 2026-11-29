@@ -684,53 +684,76 @@ What is recorded here because it constrains OTHER work:
   toroidal camera-centred texture of world state with a decay, read by
   whichever shader already draws that surface, forgetting whatever
   scrolls past its edge. Blood, scorch and char all fit it. Undecided.
-- **Soft alpha is foreclosed, knowingly, and a FOURTH escape is now in
-  the tree.** Particles sort nothing, which is only free because
-  additive blending is order-independent and alpha-TESTED cutouts write
-  depth. Semi-transparent soft alpha is the case that excludes. The
-  first want of it was `dust_puff`, exactly as the ADR predicted, and it
-  was answered without giving any of that up: the `cloud` draw mode cuts
-  a card into a lattice of specks that thins with age, which is the
-  trees' `leaf_cluster` trick (solid blobs rather than a halftone, TAA
-  resolving them into something soft). Still alpha-tested, still
-  order-independent, no new target. **It is not a substitute for real
-  soft alpha**: it has no partial coverage per pixel, so it reads as a
-  cloud of motes and not as a translucent veil, and a thing that wants
-  to be SEEN THROUGH rather than seen past still hits the wall. The
-  other escapes, cheapest first, are unchanged: push it to the medium
-  layer (ruled out for a small near puff by the ADR's own decision 9 --
-  froxels are view-aligned and log-spaced, so the first metre is
-  blobby); accept additive; weighted-blended OIT, a real fallback at a
-  real cost (two more targets and a resolve on every scene PSO, plus
-  the translucent overdraw the trees' depth prepass exists to kill).
+- **Soft alpha is foreclosed, knowingly, and the fourth escape was
+  tried in anger and GAVE UP THE EFFECT.** Particles sort nothing,
+  which is only free because additive blending is order-independent
+  and alpha-TESTED cutouts write depth; semi-transparent soft alpha is
+  the case that excludes. The first want of it was dust, exactly as
+  the ADR predicted, and the answer was a `cloud` draw mode: a card
+  cut into a lattice of specks that thins with age, the trees'
+  `leaf_cluster` trick, still alpha-tested and order-independent with
+  no new target. **It was built, tuned twice, and then taken out of
+  the game (2026-11-28) because it never convinced anybody.** The
+  limit is arithmetic, not tuning: hard alpha spends WHOLE PIXELS, so
+  a mote buys softness by throwing pixels away and reads only where
+  dozens overlap several deep. A cloud is therefore a DENSITY of
+  motes, and one wide enough to be a tree coming down needs motes so
+  big it stops looking like dust. The mode and the per-kind `opacity`
+  it forced are still in the engine with no row using them, so the
+  next attempt starts further on -- and `--particle-burst` has a note
+  where its cloud subject used to be, because a guard can only see
+  what is in shot. The other escapes, cheapest first, are unchanged:
+  push it to the medium layer (ruled out for a small near puff by the
+  ADR's own decision 9 -- froxels are view-aligned and log-spaced, so
+  the first metre is blobby); accept additive; weighted-blended OIT, a
+  real fallback at a real cost (two more targets and a resolve on
+  every scene PSO, plus the translucent overdraw the trees' depth
+  prepass exists to kill). **Dust is the effect waiting on it**, and
+  with it anything a player should see THROUGH rather than past.
   [ADR-008 decision 13]
 - **A kind's emissive brightness is a shader constant, not data**, which
-  decision 3 says it should not be. `kSparkNitsLo/Hi` in
-  `particles_draw.hlsl` are what an additive speck is worth at its
-  middle, for every additive kind alike -- and they are tuned for NIGHT,
-  because one range cannot serve both ends of the day (an ember reads as
-  an ember only near where the exposure clips, and that is tens of nits
-  beside a fire and thousands at noon). A second additive kind meant to
-  be seen in daylight is what breaks this. The draw runs on the terrain's root signature with one root
-  SRV and the pool takes it, so there is nowhere a per-kind table could be
-  read from, and the particle's packed colour word is full (thirty bits of
-  colour, two of draw mode). A second additive kind wanting a different
-  brightness is what forces the question; the cheap answer is to spend
-  colour precision on an exponent, the honest one a root slot.
-  [ADR-008 decision 3]
-- **The game's emitters are tested only where `--fell` reaches them.**
-  That mode now swings through `land_swing`, so the axe's chips and the
-  dust of a falling tree are asserted -- but blood (`swing_at_creature`,
-  `on_hurt`), the leaves off a struck tree, and the sparks off a campfire
-  or a torch are still emitted only in play and checked by nobody.
-  `--combat-test` drives the real swing at a creature but never renders,
-  so it cannot see a particle; giving it a render loop is what would
-  close the blood half. **`spark_frame` is in the WINDOW loop alone** --
-  no headless mode calls `survival_frame` -- so nothing checks that a
-  fire's own sparks are thrown, or that the group light they cast follows
-  a moving torch. `--particle-burst` throws its showers itself, as it
+  decision 3 says it should not be -- and HALF of this is now fixed, so
+  the other half has a worked example to copy. A cloud mote's thickness
+  WAS such a constant and is now the row's `opacity`, carried in six
+  bits of the particle's kind word beside the cut and the group
+  (`PT_OPACITY_SHIFT`); what forced it was a second cloud kind
+  (`dust_cloud`) needing a different density from the first, which is
+  exactly the case this entry predicted -- and both of those kinds have
+  since gone, so `opacity` is in the engine with no row using it, ready
+  for whatever draws as a cloud next. `kSparkNitsLo/Hi` in
+  `particles_draw.hlsl` are still one pair for every additive kind
+  alike, tuned for NIGHT, because one range cannot serve both ends of
+  the day (an ember reads as an ember only near where the exposure
+  clips, and that is tens of nits beside a fire and thousands at noon).
+  A second additive kind meant to be seen in daylight is what breaks
+  it, and the kind word has bits left. [ADR-008 decision 3]
+- **Most of the game's own emitters are still tested by nobody.**
+  `--fell` swings through `land_swing`, so the axe's chips and the
+  dust of a falling tree are asserted, and `--walk` asserts the
+  `footstep` grit -- that one deliberately in the mode that goes
+  through `publish_character`, the window's own path, rather than in
+  a mode that would call the emitter itself. Still unchecked: blood
+  (`swing_at_creature`, `on_hurt`), the leaves off a struck tree, and
+  the sparks off a campfire or a torch. `--combat-test` drives the
+  real swing at a creature but never renders, so it cannot see a
+  particle; giving it a render loop is what would close the blood
+  half. **`spark_frame` is in the WINDOW loop alone** -- no headless
+  mode calls `survival_frame` -- so nothing checks that a fire's own
+  sparks are thrown, or that the group light they cast follows a
+  moving torch. `--particle-burst` throws its showers itself, as it
   throws its chips, so it proves the layer and not that caller.
-- **Only felled wood can raise dust on impact.** The rule is the energy
+- **A capture ADVANCES the simulation, which is a trap for a still of
+  anything short-lived.** It renders sixteen warm-up frames for TAA
+  and those frames step the particles, so a still of a landing
+  photographed a cloud that had aged most of a life while the shutter
+  was open -- which is why dust read as nothing in every `--fell`
+  still while 852 motes were alive and in frame. `--fell` freezes the
+  simulation for its two shutters now. Every other still of something
+  that lives a second or two has the same problem and nobody has
+  looked. [Particles and smoke]
+- **Only felled wood can throw anything on impact** (and no longer
+  dust: a landing raises turf and soil, and nothing at all under
+  `kTurfJoules`, where the dust used to be). The rule is the energy
   at a contact (`felling.h`'s `kTurfJoules`, `kDirtJoules`) and would
   serve any dynamic body, but the contact listener only watches the
   felling pieces: creatures, the player and anything a future physics

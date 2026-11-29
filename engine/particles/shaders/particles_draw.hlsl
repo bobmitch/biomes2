@@ -85,6 +85,14 @@ static const float kSpeckVary = 0.22f;    // how far a speck's colour strays
 // roughly half the cloud, and that was MEASURED rather than judged:
 // --particle-burst's two shots compared over the puff give the share of
 // pixels the dust actually took.
+// The DEFAULT share of a new mote's pixels, for a row that names none.
+// A row's own `opacity` overrides it and rides in six bits of the kind
+// word: one constant cannot serve both an axe chip's puff at arm's
+// length and a tree's landing cloud ten metres off, because what makes
+// a cloud visible is its motes OVERLAPPING and those two clouds are
+// nowhere near the same density. 0.06 is the close puff's, measured:
+// half a mote came out 97% opaque in the core, and a sixteenth is
+// roughly half.
 static const float kCloudOpacity = 0.06f;
 // How much of the sun a mote actually sends back. A puff of dust is not an
 // opaque Lambertian plate: most of the light goes THROUGH it. At the full
@@ -203,9 +211,11 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     // turning over as it comes down.
     const float aspect = lerp(1.0f, kFlatMax,
                               float(hash_pt(p.seed + 557u) & 0xffffu) * (1.0f / 65535.0f));
+    // The fourth slot is the pass's own too: a CLOUD has no cut, so it
+    // carries the row's mote thickness there instead.
     o.cloud = float4(cloud ? 1.0f : 0.0f, age,
                      cloud ? float(hash_pt(p.seed) & 0xffffu) : (additive ? heat : aspect),
-                     float(pt_cut(p.kind)));
+                     cloud ? pt_opacity(p.kind) : float(pt_cut(p.kind)));
     // A speck's shading normal is MOSTLY UP with a little view bias. Facing
     // the camera alone lights every particle the same whatever the sun is
     // doing, which reads as a sticker; straight up goes black edge-on to a
@@ -256,12 +266,13 @@ VSOut vs_particle_add(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 //
 // Still alpha-TESTED: order-independent, depth-writing, no new target
 // (decision 13 intact).
-float cloud_keep(float2 uv, float age, float seed, float card_px) {
+float cloud_keep(float2 uv, float age, float seed, float card_px, float opacity) {
     const float rr = dot(uv, uv);
     if (rr > 1.0f) return 0.0f;
     // Half to begin with, thinning to nothing by the end of its life, and
     // falling away towards the rim so a mote has no edge to speak of.
-    const float a = kCloudOpacity * (1.0f - age * age) * (1.0f - rr * rr);
+    const float a = (opacity > 0.0f ? opacity : kCloudOpacity) *
+                    (1.0f - age * age) * (1.0f - rr * rr);
     if (a <= 0.001f) return 0.0f;
     // A CELL TO THE PIXEL. At a pixel and a half the kept pixels read as
     // FLECKS rather than as thin dust: at this coverage a cell is only
@@ -292,7 +303,7 @@ SceneOut ps_particle(VSOut i) {
         // it). Not a new lighting model: the leaves' one, used again.
         // No screen dither here: the opacity above IS the fade, and it is
         // fixed in the card, where a screen-fixed one would crawl.
-        if (cloud_keep(i.uv, i.cloud.y, i.cloud.z, card_px) <= 0.0f) discard;
+        if (cloud_keep(i.uv, i.cloud.y, i.cloud.z, card_px, i.cloud.w) <= 0.0f) discard;
         const float shc = shadow_factor(i.world, n);
         const Surface sc = make_surface(i.colour, 1.0f, n, v);
         // The SKY's share goes down with the sun's, and for the same

@@ -130,7 +130,10 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.emit[1] = k.emit.half_angle_deg * 3.14159265f / 180.0f;
         g.emit[2] = k.emit.speed.lo; g.emit[3] = k.emit.speed.hi;
         g.colour[0] = k.colour[0]; g.colour[1] = k.colour[1];
-        g.colour[2] = k.colour[2]; g.colour[3] = 0.0f;
+        g.colour[2] = k.colour[2];
+        // The spare colour slot carries a CLOUD mote's thickness, which
+        // the spawn packs into six bits of the particle's kind word.
+        g.colour[3] = k.opacity;
         g.slice[0] = float(begin_[i]); g.slice[1] = float(k.budget);
         g.slice[2] = float(first_group_[i]);
         g.slice[3] = float(k.light.mode == particles::LightMode::None ? 0 : k.light.max_lights);

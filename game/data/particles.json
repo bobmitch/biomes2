@@ -54,22 +54,22 @@
       "layer": "ballistic",
       "draw": "cutout",
       "cut": "triangle",
-      "size_m": [0.015, 0.045],
+      "size_m": [0.030, 0.090],
       "colour": [168, 130, 84],
       "life_s": [2.5, 5.0],
       "emit": {
         "shape": "cone",
         "half_angle_deg": 38,
         "speed": [1.8, 4.5],
-        "count": [6, 11]
+        "count": [12, 22]
       },
       "forces": ["gravity", "drag", "wind"],
       "drag": 1.1,
       "collide": "bounce",
       "restitution": 0.22,
       "friction": 0.65,
-      "on_hit": { "kind": "dust_puff", "chance": 0.25 },
-      "budget": 2000
+      "on_hit": { "kind": "grit", "chance": 0.25 },
+      "budget": 4000
     },
     {
       "id": "leaf",
@@ -81,13 +81,13 @@
       "emit": {
         "shape": "sphere",
         "speed": [0.4, 1.4],
-        "count": [3, 7]
+        "count": [6, 14]
       },
       "forces": ["gravity", "drag", "wind", "flutter"],
       "drag": 4.5,
       "flutter": 2.6,
       "collide": "stick",
-      "budget": 1500
+      "budget": 3000
     },
     {
       "id": "blood",
@@ -100,12 +100,12 @@
         "shape": "cone",
         "half_angle_deg": 50,
         "speed": [1.5, 4.0],
-        "count": [5, 10]
+        "count": [10, 20]
       },
       "forces": ["gravity", "drag"],
       "drag": 0.8,
       "collide": "die",
-      "budget": 1000
+      "budget": 2000
     },
     {
       "id": "spark",
@@ -146,12 +146,12 @@
         "half_angle_deg": 55,
         "radius_m": 0.25,
         "speed": [1.4, 4.6],
-        "count": [10, 20]
+        "count": [20, 40]
       },
       "forces": ["gravity", "drag", "wind"],
       "drag": 0.9,
       "collide": "die",
-      "budget": 2000
+      "budget": 4000
     },
     {
       "id": "grass_blade",
@@ -165,13 +165,13 @@
         "half_angle_deg": 65,
         "radius_m": 0.3,
         "speed": [0.9, 3.2],
-        "count": [6, 14]
+        "count": [12, 28]
       },
       "forces": ["gravity", "drag", "wind", "flutter"],
       "drag": 3.6,
       "flutter": 3.2,
       "collide": "stick",
-      "budget": 1500
+      "budget": 3000
     },
     {
       "id": "pollen",
@@ -180,7 +180,7 @@
       "size_m": [0.003, 0.008],
       "colour": [238, 230, 168],
       "ambient": {
-        "count": 18000,
+        "count": 36000,
         "box_m": [28, 14, 28],
         "fall_m_s": 0.16,
         "drift": 0.45,
@@ -192,24 +192,48 @@
       }
     },
     {
-      "id": "dust_puff",
+      "_comment": [
+        "GRIT: a few specks of the ground kicked up and settling in under",
+        "a second -- off the boot as it plants, and where a wood chip",
+        "lands, which is the `on_hit` chain that proves kinds compose.",
+        "",
+        "CUTOUT, and that is the whole lesson of the dust this replaced.",
+        "A cloud mote spends COVERAGE rather than alpha (ADR-008 decision",
+        "13), so a cloud reads only where dozens of motes overlap several",
+        "deep: three or four cloud motes are close to nothing at all, and",
+        "a cloud big enough to be a tree's landing needs motes so large",
+        "that it stops reading as dust. Four solid specks at the boot are",
+        "what a footfall actually throws, and they are the cheapest thing",
+        "in the game to walk out and look at -- the layer, the table, the",
+        "emit path and the draw, end to end, at arm's length."
+      ],
+      "id": "grit",
       "layer": "ballistic",
-      "draw": "cloud",
-      "size_m": [0.04, 0.13],
+      "draw": "cutout",
+      "size_m": [0.012, 0.032],
       "colour": [150, 138, 118],
-      "life_s": [1.3, 3.2],
+      "life_s": [0.35, 0.9],
       "emit": {
-        "shape": "sphere",
-        "half_angle_deg": 90,
-        "radius_m": 0.16,
-        "speed": [0.12, 0.75],
-        "count": [40, 56]
+        "shape": "cone",
+        "half_angle_deg": 70,
+        "radius_m": 0.08,
+        "speed": [0.5, 1.8],
+        "count": [3, 5]
       },
-      "forces": ["drag", "wind", "buoyancy"],
-      "drag": 2.4,
-      "buoyancy": 0.45,
-      "collide": "none",
-      "budget": 4000
+      "forces": ["gravity", "drag", "wind"],
+      "drag": 2.8,
+      "_collide_note": [
+        "BOUNCE, not die. A speck thrown where something hit the ground",
+        "is already touching it, so `die` killed most of a burst in its",
+        "first frames -- --particle-burst counted 0 of them alive after",
+        "its flight while --fell, which reads the pool a frame after the",
+        "chop, counted ten. Skittering and fading is truer anyway."
+      ],
+      "collide": "bounce",
+      "restitution": 0.18,
+      "friction": 0.7,
+      "_budget_note": "two callers now: the boot and a chip landing",
+      "budget": 1200
     }
   ]
 }
