@@ -93,8 +93,9 @@ bool snap_mates(SnapKind a, SnapKind b) {
         // solver prefers the pose nearest the target's, which is the
         // continuation, and eight notches gives the apex.
         case SnapKind::Eave:  return b == SnapKind::Ridge;
-        case SnapKind::Ridge: return false;              // Eave took it above
+        case SnapKind::Ridge: return b == SnapKind::Apex;    // a gable; Eave took the rest
         case SnapKind::End:   return b == SnapKind::End;
+        case SnapKind::Apex:  return false;                  // taken above
     }
     return false;
 }
@@ -214,6 +215,9 @@ void PieceTable::build_geometry(PieceDef& d) {
             // the plate plus a share of the thickness.
             snap(d.snaps, 0.0f, 0.0f, z0, 0, 0, -1, 1, 0, 0, 0.5f * d.w, false, SnapKind::Eave);
             snap(d.snaps, 0.0f, rise, z1, 0, 0, 1, 1, 0, 0, 0.5f * d.w, false, SnapKind::Ridge);
+            // The same edge with its tangent REVERSED, which is the far
+            // side of a gable: see SnapKind::Apex.
+            snap(d.snaps, 0.0f, rise, z1, 0, 0, 1, -1, 0, 0, 0.5f * d.w, false, SnapKind::Apex);
             // AND A FOOT, under the eave, which is what RESTS it on a
             // wall's head or a floor's deck. `Eave` used to do that job
             // as well, and could not: its normal faces along the slope,

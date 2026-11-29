@@ -925,10 +925,27 @@ parts built separately. It still needs a `frame_id` on `Placed`, which is
 a save migration once people have built, so the cost of delay is real but
 the urgency is gone.
 
-**Candidate CYCLING (was C) became nearly free.** The hard part was never
-the stepping, it was a STABLE ORDER so the choice does not jump as the
-camera moves a pixel. The list is now "this target's edges, in table
-order": the problem has gone, and what is left is an index and a key.
+**Candidate CYCLING (was C) became nearly free, and is now BUILT.** The
+hard part was never the stepping, it was a STABLE ORDER so the choice
+does not jump as the camera moves a pixel. The list is now every
+(target edge, ghost socket) pair the two pieces could make, in table
+order -- as stable as the target, which already has hysteresis -- and
+what was left was an index and a key. **R** takes that many places on
+from the join the aim and the pose rule choose (Shift + R back); the
+STEP is held rather than the join, so the aim still decides where the
+cycle starts, and it resets when the target changes, because "the third
+join of whatever I am pointing at" is not a thing anyone means. The HUD
+says `joint 2/8`.
+
+It earns its place on the GABLE. A ridge offers two joins -- the plate
+that carries on up it, and the one turned half round nose to nose --
+and **the solver will never choose the second**, because the rule that
+keeps a run facing one way prefers the pose that is not turned. That is
+not a bug in the rule; it is the rule being right about runs and wrong
+about this one join, and a key is the honest answer. `Apex` says the
+turned join in a language that can only say "normals nose to nose,
+tangents agree" (decision 6d), and R reaches it: measured, joint 2 of 8
+carries the slope on and joint 3 is the gable, both to 0 mm.
 
 **A WORLD grid (Space Engineers) stays rejected.** It gives perfect
 alignment and takes away the organic, terrain-following placement that

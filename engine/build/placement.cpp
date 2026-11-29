@@ -229,6 +229,13 @@ Ghost Placement::solve(const Aim& a) {
         if (ray_hit && tid == rid)
             for (int k = 0; k < 3; ++k) hit[k] = a.eye[k] + a.dir[k] * rdist;
 
+        // THE STEP BELONGS TO THE TARGET. Looking at a different piece
+        // starts again at the join the aim and the pose rule choose:
+        // "the third join of whatever I happen to be pointing at" is
+        // not a thing anyone means, and carrying the offset across
+        // would land somewhere different for every piece.
+        if (tid != cycle_target_) { cycle_ = 0; cycle_target_ = tid; }
+
         const Placed* q = tid ? str_->find(tid) : nullptr;
         if (q) {
             const PieceDef& qd = (*table_)[q->type];
@@ -299,43 +306,98 @@ Ghost Placement::solve(const Aim& a) {
                 if (!hw.corner && edge_dist(hw) < best_d + kHoldEdge) best_edge = hold_edge_;
             }
 
-            if (best_edge >= 0) {
-                const SnapPoint& w = qd.snaps[size_t(best_edge)];
-                float wp[3], wn[3], wt[3];
-                piece_point(q->pos, q->rot, w.p, wp);
-                piece_dir(q->rot, w.n, wn);
-                piece_dir(q->rot, w.t, wt);
+            const int aim_edge = best_edge;
 
+            if (best_edge >= 0) {
                 // --- 3. PLACE IN THE TARGET'S FRAME ----------------------
-                // The ghost's own mating socket decides which of its faces
-                // joins. Prefer the one whose pose comes out NEAREST THE
-                // TARGET'S, so a run keeps one facing instead of flipping
-                // between two that are geometrically alike.
-                float tf[9];
-                const float back[3] = {-wn[0], -wn[1], -wn[2]};
-                frame_of(back, wt, tf);
+                // EVERY JOIN THESE TWO PIECES COULD MAKE, in table order:
+                // the target's edges, and under each the ghost's sockets
+                // that mate with it. The aim picks the edge and the pose
+                // rule picks the socket; R steps on from there.
+                //
+                // This is what decision 9b put off, and it was awkward
+                // only while a candidate was "the nearest socket
+                // anywhere in reach": that list reordered itself as the
+                // camera breathed, so an index into it meant nothing one
+                // frame to the next. Target-first solving made it "this
+                // target's edges", which is as stable as the target, and
+                // the target has hysteresis. What was left was an index
+                // and a key.
+                struct Join { short edge, sock; };
+                Join joins[kMaxJoins];
+                int njoins = 0;
+                for (size_t i = 0; i < qd.snaps.size() && njoins < kMaxJoins; ++i) {
+                    if (qd.snaps[i].corner) continue;
+                    for (size_t j = 0; j < d.snaps.size() && njoins < kMaxJoins; ++j) {
+                        if (d.snaps[j].corner) continue;
+                        if (!snap_mates(d.snaps[j].kind, qd.snaps[i].kind)) continue;
+                        joins[njoins].edge = short(i);
+                        joins[njoins].sock = short(j);
+                        ++njoins;
+                    }
+                }
+                g.candidates = njoins;
+
                 float spin[4];
                 quat_axis(up, step, spin);
-                int best_sock = -1;
-                float best_align = -1.0f;
-                float rot[4] = {0, 0, 0, 1};
-                for (size_t j = 0; j < d.snaps.size(); ++j) {
-                    const SnapPoint& s = d.snaps[j];
-                    if (s.corner || !snap_mates(s.kind, w.kind)) continue;
-                    float sf[9], m[9];
-                    frame_of(s.n, s.t, sf);
+                // The pose a join implies: the ghost's socket normal
+                // nose to nose with the target's and their tangents
+                // agreeing fixes the whole rotation, and the player's
+                // own turn is then applied about world up.
+                auto pose_of = [&](int edge, int sock, float out[4]) {
+                    const SnapPoint& ww = qd.snaps[size_t(edge)];
+                    const SnapPoint& ss = d.snaps[size_t(sock)];
+                    float wn2[3], wt2[3];
+                    piece_dir(q->rot, ww.n, wn2);
+                    piece_dir(q->rot, ww.t, wt2);
+                    const float back[3] = {-wn2[0], -wn2[1], -wn2[2]};
+                    float tf[9], sf[9], m[9], base[4];
+                    frame_of(back, wt2, tf);
+                    frame_of(ss.n, ss.t, sf);
                     mul_abt(tf, sf, m);
-                    float base[4], cand[4];
                     quat_of(m, base);
-                    quat_mul(spin, base, cand);
+                    quat_mul(spin, base, out);
+                };
+
+                // THE DEFAULT is the aim's edge, and of its sockets the
+                // one whose pose comes out NEAREST THE TARGET'S, so a
+                // run keeps one facing instead of flipping between two
+                // that are geometrically alike.
+                int chosen = -1;
+                float best_align = -1.0f;
+                for (int c = 0; c < njoins; ++c) {
+                    if (joins[c].edge != short(best_edge)) continue;
+                    float cand[4];
+                    pose_of(joins[c].edge, joins[c].sock, cand);
                     const float al = std::fabs(cand[0] * q->rot[0] + cand[1] * q->rot[1] +
                                                cand[2] * q->rot[2] + cand[3] * q->rot[3]);
                     if (al <= best_align) continue;
                     best_align = al;
-                    best_sock = int(j);
-                    for (int k = 0; k < 4; ++k) rot[k] = cand[k];
+                    chosen = c;
                 }
+                // THE STEP IS HELD, NOT THE JOIN. The aim still decides
+                // where the cycle starts, so walking round a piece does
+                // not carry the player's choice with it -- and a key
+                // that meant "the third join of whatever is nearest"
+                // would land somewhere different every time the nearest
+                // thing changed.
+                if (chosen >= 0 && njoins > 1 && cycle_) {
+                    int n = (chosen + cycle_) % njoins;
+                    if (n < 0) n += njoins;
+                    chosen = n;
+                }
+                const int best_sock = chosen >= 0 ? int(joins[chosen].sock) : -1;
+                if (chosen >= 0) best_edge = int(joins[chosen].edge);
+                g.candidate = chosen;
+
                 if (best_sock >= 0) {
+                    const SnapPoint& w = qd.snaps[size_t(best_edge)];
+                    float wp[3], wn[3], wt[3];
+                    piece_point(q->pos, q->rot, w.p, wp);
+                    piece_dir(q->rot, w.n, wn);
+                    piece_dir(q->rot, w.t, wt);
+                    float rot[4];
+                    pose_of(best_edge, best_sock, rot);
                     const SnapPoint& s = d.snaps[size_t(best_sock)];
                     // EDGE VERSUS CORNER, from how far ALONG the edge the
                     // aim fell -- and THE GHOST'S OWN EDGES LAND ON THE
@@ -397,7 +459,11 @@ Ghost Placement::solve(const Aim& a) {
                     for (int k = 0; k < 4; ++k) g.rot[k] = rot[k];
                     g.joint_half = (std::min)(ghalf, thalf);
                     hold_target_ = tid;
-                    hold_edge_ = best_edge;
+                    // The AIM's edge, not the cycled one: the cycle is an
+                    // offset applied on top each frame, so holding its
+                    // result would apply it twice and walk round the list
+                    // on its own.
+                    hold_edge_ = aim_edge;
 
                     // The bars to draw: the chosen edge at the JOINT, and
                     // the target's other usable edges where they lie. Each

@@ -59,6 +59,20 @@ enum class SnapKind : unsigned char {
     Eave,    // a roof's low edge
     Ridge,   // a roof's high edge
     End,     // a BEAM's end, which faces along the beam
+    // THE RIDGE AGAIN, THE OTHER WAY ROUND: the same edge with the
+    // tangent reversed, which is how a GABLE is said in a language that
+    // can only say "normals nose to nose, tangents agree". Mating a
+    // ridge to an apex turns the ghost half round about the vertical --
+    // out of the frames, with nothing special-cased -- and that is
+    // exactly the second slope of a gable.
+    //
+    // It is only ever the GHOST's. It sits exactly where the ridge
+    // does, so step 2 (nearest mating socket in the target's box) ties
+    // and keeps the FIRST, which is the ridge. And the solver will
+    // never CHOOSE it: a gable is the one pose that is turned from its
+    // target, and the rule that keeps a run facing one way prefers the
+    // pose that is not. R reaches it (decision 6d).
+    Apex,
 };
 
 // A NOTE ON WHAT A PAIR CAN SAY, because the roof's sockets were wrong
@@ -71,13 +85,11 @@ enum class SnapKind : unsigned char {
 // a wall (it would tip the roof onto its back). A face that SITS on
 // something is a `Foot`, whatever edge it is near.
 //
-// It also means two plates cannot be snapped nose to nose at a RIDGE:
-// that is the second one TURNED HALF ROUND from the first, both normals
-// and both tangents opposed, and the pair language cannot say it (nor
-// can the solver choose it -- it prefers the pose nearest the target's,
-// which is the one that is not turned). A gable is built by putting each
-// slope on ITS OWN WALL, which lands exactly, because both eaves are on
-// the module. docs/gaps.md keeps the rest.
+// Two plates nose to nose at a RIDGE is the one join that needs saying
+// twice: it is the second one TURNED HALF ROUND, both normals AND both
+// tangents opposed, which one pair cannot express. `Apex` is the same
+// edge with its tangent reversed, which says it -- and because the
+// solver will never CHOOSE a turned pose, R is what reaches it.
 
 // Symmetric, and deliberately short. Everything not listed does not join,
 // which is the point: a socket that joins everything is the rule we had.

@@ -77,7 +77,8 @@ struct Ghost {
     float pos[3] = {0, 0, 0};
     float rot[4] = {0, 0, 0, 1};
     bool  snapped = false;
-    int   candidates = 0;         // the target's edges this piece could join
+    int   candidates = 0;         // every join these two pieces could make
+    int   candidate = -1;         // which of them is chosen, -1 for none
     bool  grounded = false;       // it touches the ground itself
     uint32_t station = 0;         // the station that authorises it, 0 for none
     std::string why;              // why not, for the HUD; "" when ok
@@ -134,6 +135,9 @@ public:
     // How deep two pieces may overlap before it is refused: a hair, so
     // coincident faces are fine and a wall through a wall is not.
     static constexpr float kOverlapSlack = 0.08f;
+    // How many (target edge, ghost socket) pairs are listed at once. The
+    // fullest pair in the table today is a floor under a wall, at nine.
+    static const int kMaxJoins = 64;
 
     void init(const PieceTable* t, const Structures* s) { table_ = t; str_ = s; }
     // The ground under a point, through the EDITED field.
@@ -147,7 +151,15 @@ public:
     Ghost solve(const Aim& a);
     // Forget the held target: once a piece has been placed or taken away,
     // what is under the crosshair is a different world.
-    void release() { hold_target_ = 0; hold_edge_ = -1; }
+    void release() { hold_target_ = 0; hold_edge_ = -1; cycle_ = 0; }
+    // R STEPS THROUGH THE JOINS this pair of pieces could make. The aim
+    // and the pose rule choose one; this is how many places on from it
+    // to take, which is what lets a player reach a join the rules would
+    // not have picked -- the gable at a ridge being the one that forced
+    // it (ADR-009 decision 6d: the second slope is the first turned half
+    // round, and the solver prefers the pose that is NOT turned).
+    void cycle_joint(int d) { cycle_ += d; }
+    int  cycled() const { return cycle_; }
     // THE FACING CARRIES OVER. A piece put down sets the pose the next
     // FREE one starts from, because the common thing is to go on in a
     // straight line and re-dialling the wheel back to where it was after
@@ -167,6 +179,8 @@ private:
     StationFn station_;
     uint32_t hold_target_ = 0;
     int hold_edge_ = -1;
+    int cycle_ = 0;
+    uint32_t cycle_target_ = 0;
     float last_rot_[4] = {0, 0, 0, 1};
     bool  have_last_ = false;
 };

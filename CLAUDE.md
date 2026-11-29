@@ -1941,12 +1941,14 @@ built once and shared.
 `--no-build` for A/B. **The hammer IS build mode**: left click places,
 **right click opens the BUILD MENU**, **middle click takes a piece back in
 full**, **the wheel TURNS the ghost 22.5 degrees a notch**, Shift + wheel
-quick-swaps the piece without opening the menu, **Q cycles the snap mode**
-(auto / edge / corner / free) and Alt is a momentary free over whatever Q
-says. Turning is what a builder does between every placement and
-choosing a piece is what they do once, so the two swapped places the
-moment the menu existed: the wheel took the common verb and R, which used
-to turn, is free again.
+quick-swaps the piece without opening the menu, **R steps through the
+JOINS** this piece could make with the one it is pointed at (Shift + R
+back), **Q cycles the snap mode** (auto / edge / corner / free) and Alt
+is a momentary free over whatever Q says. Turning is what a builder does
+between every placement and choosing a piece is what they do once, so
+the two swapped places the moment the menu existed: the wheel took the
+common verb, and R -- which used to turn -- took the other thing a
+builder reaches for often enough to want a key.
 
 - **SIZES ARE PARAMETERS, not twelve authored meshes.** A piece is a
   `shape` -- a closed-vocabulary kind (`wall`, `floor`, `roof_45`, `post`,
@@ -2085,6 +2087,29 @@ to turn, is free again.
   gives the plate its thickness -- which was written as `t x 1.4142`, a
   constant only ever right at 45. `wood_roof_2x2x1` is 26.6 degrees and
   two of them share their edge to 0 mm.
+- **R STEPS THROUGH THE JOINS, and that is what makes the unchoosable
+  ones reachable.** `solve` lists every (target edge, ghost socket)
+  pair the two pieces could make, in table order; the aim picks the
+  edge and the pose rule picks the socket, and R takes that many places
+  on. It was decision 9b's "later" and it was awkward only while a
+  candidate was "the nearest socket anywhere in reach" -- that list
+  reordered itself as the camera breathed, so an index into it meant
+  nothing one frame to the next. Target-first solving made it "this
+  target's edges", as stable as the target, and the target already has
+  hysteresis; what was left was an index and a key. **The STEP is held,
+  not the join** -- the aim still decides where the cycle starts -- and
+  it resets when the target changes, because "the third join of
+  whatever I am pointing at" is not a thing anyone means. The HUD says
+  `joint 2/8` when there is more than one.
+  The join it exists for is the **GABLE**: a ridge offers the plate
+  that carries on up it and the one turned half round nose to nose,
+  and the solver will never CHOOSE the second, because the rule that
+  keeps a run facing one way prefers the pose that is not turned. So
+  `Apex` is back -- the ridge's own edge with its tangent reversed,
+  which is how "both normals and both tangents opposed" is said in a
+  language that can only say "normals nose to nose, tangents agree" --
+  and R is what reaches it. Measured: joint 2 of 8 carries the slope
+  on, joint 3 is the gable, both to 0 mm.
 - **A socket has a KIND**, which is what stops the solver satisfying a
   correspondence it should not. "Nearest valid pair, corner to corner"
   has no notion of WHICH edge: measured in `--build-test` section 9,
@@ -2309,11 +2334,14 @@ to turn, is free again.
   sloping side (on the plate to 0 mm, its two slots 1.414 m apart --
   ONE module of the ghost along the slope, not 1 m and not 1.06), a
   roof standing upright on a wall's head with two of them meeting at a
-  ridge, and the 26.6 degree piece. Mutation-tested: without Eave to
+  ridge, the 26.6
+  degree piece, and **R reaching the gable** (joint 2 of 8 carries on,
+  joint 3 is the gable, both 0 mm). Mutation-tested: without Eave to
   Ridge the four spread sideways in a row 1000 mm out, with a
   horizontal slope tangent the 1 m roof hangs 354 mm off the plate and
-  its slots fall 1.000 m apart, and resting a roof by its eave tips it
-  90.0 degrees onto its back.
+  its slots fall 1.000 m apart, resting a roof by its eave tips it 90.0
+  degrees onto its back, and with the step ignored R leaves the ghost
+  on the continuation, 1000 mm from a gable.
   Section 9 also puts down **two FREE walls from two different
   directions** and asserts the second kept the first's facing (0.00 deg
   apart; without the carry-over, 45), and section 14 **walks the

@@ -1204,9 +1204,19 @@ void update_prompt() {
             g_prompt += "   (snap: ";
             g_prompt += engine::build::snap_mode_name(g_build_free ? engine::build::SnapMode::Free
                                                                    : g_snap_mode);
-            g_prompt += g_ghost.snapped ? ", joined)" : ")";
+            g_prompt += g_ghost.snapped ? ", joined" : "";
+            if (g_ghost.snapped && g_ghost.candidates > 1) {
+                char j[32];
+                std::snprintf(j, sizeof j, ", joint %d/%d", g_ghost.candidate + 1,
+                              g_ghost.candidates);
+                g_prompt += j;
+            }
+            g_prompt += ")";
             if (!g_ghost.ok && !g_ghost.why.empty()) g_prompt += " -- " + g_ghost.why;
-            else g_prompt += "   [click] build   [wheel] turn   [Q] snap mode   [right] menu";
+            else if (g_ghost.snapped && g_ghost.candidates > 1)
+                g_prompt += "   [click] build   [wheel] turn   [R] joint   [Q] snap   [right] menu";
+            else
+                g_prompt += "   [click] build   [wheel] turn   [Q] snap mode   [right] menu";
         }
         return;
     }
@@ -2018,6 +2028,17 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     engine::build::SnapMode::Free, engine::build::SnapMode::Auto};
                 g_snap_mode = next[int(g_snap_mode)];
                 hud_say(std::string("Snap: ") + engine::build::snap_mode_name(g_snap_mode));
+                return 0;
+            }
+            // R STEPS THROUGH THE JOINS this piece could make with the
+            // one it is pointed at. R is the key the WHEEL took when
+            // turning moved onto it (ADR-009 decision 9), and this is
+            // the other thing a builder reaches for often enough to
+            // want a key: the aim and the pose rule pick one join, and
+            // some of the rest the rules will never pick -- the gable
+            // at a ridge being the one that forced it.
+            if (wp == 'R' && hammer_in_hand() && g_captured) {
+                g_placement.cycle_joint((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
                 return 0;
             }
             if (wp == 'V') {
@@ -10987,6 +11008,65 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                               up, off * 1000.0f);
                 check(up == 4 && off < 0.002f, buf);
                 for (int c = 0; c < 4; ++c) if (made[c]) g_structures.remove(made[c]);
+                g_placement.release();
+            }
+
+            // R REACHES THE GABLE. A ridge offers two joins -- the
+            // plate that carries on up it, and the one turned half
+            // round nose to nose -- and the solver will never choose
+            // the second, because the rule that keeps a run facing one
+            // way prefers the pose that is NOT turned. The aim picks
+            // the first and R steps to the other.
+            if (t_r1 >= 0) {
+                const float cx2 = site[0] - 34.0f, cz2 = site[2] - 10.0f;
+                const float cy2 = wg.height(cx2, cz2) + 3.0f;
+                const float cp[3] = {cx2, cy2, cz2};
+                const uint32_t c1 = g_structures.place(t_r1, cp, ident, g_surv.game_seconds());
+                const engine::build::PieceDef& cd2 = g_pieces[t_r1];
+                const float crise = cd2.rise > 0.0f ? cd2.rise : cd2.h;
+                float base4[4][3];
+                plate_of(t_r1, cp, ident, base4);
+                engine::build::Aim ca;
+                ca.type = t_r1;
+                ca.station = "workbench";
+                ca.mode = engine::build::SnapMode::Auto;
+                ca.has_ground = true;
+                ca.dir[0] = 0.0f; ca.dir[1] = 1.0f; ca.dir[2] = 0.0f;
+                const float spot[3] = {0.0f, crise, 0.5f * cd2.h};
+                engine::build::piece_point(cp, ident, spot, ca.ground);
+                for (int k = 0; k < 3; ++k) { ca.hand[k] = ca.ground[k]; ca.eye[k] = ca.ground[k]; }
+                ca.hand[1] += 0.5f;
+                ca.eye[1] += 10.0f;
+                float carry = 99.0f, gable = 99.0f;
+                int njoins = 0;
+                g_placement.release();
+                for (int step2 = 0; step2 < 2 && c1; ++step2) {
+                    if (step2) g_placement.cycle_joint(1);
+                    const engine::build::Ghost cg = g_placement.solve(ca);
+                    njoins = cg.candidates;
+                    float pl[4][3];
+                    plate_of(t_r1, cg.pos, cg.rot, pl);
+                    // CARRYING ON is the ghost's LOW edge on the
+                    // target's high one; a GABLE is its HIGH edge there,
+                    // with the plate leaning the other way.
+                    float lo = 0.0f, hi = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        lo = (std::max)(lo, std::fabs(pl[0][k] - base4[3][k]));
+                        lo = (std::max)(lo, std::fabs(pl[1][k] - base4[2][k]));
+                        hi = (std::max)(hi, std::fabs(pl[2][k] - base4[3][k]));
+                        hi = (std::max)(hi, std::fabs(pl[3][k] - base4[2][k]));
+                    }
+                    if (step2) gable = hi; else carry = lo;
+                    std::fprintf(f, "   at the ridge, joint %d of %d: %s\n", cg.candidate + 1,
+                                 cg.candidates, step2 ? "the GABLE" : "the slope CARRIES ON");
+                }
+                g_placement.cycle_joint(-1);
+                std::snprintf(buf, sizeof buf,
+                              "a ridge offers %d joins: at rest the slope carries on (%.0f mm), one "
+                              "step on is a gable (%.0f mm)", njoins, carry * 1000.0f,
+                              gable * 1000.0f);
+                check(njoins > 1 && carry < 0.002f && gable < 0.002f, buf);
+                if (c1) g_structures.remove(c1);
                 g_placement.release();
             }
 

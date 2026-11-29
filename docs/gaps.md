@@ -276,12 +276,6 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   other. That is what a per-structure frame is still for (ADR-009
   decision 9b, B), and it wants a `frame_id` on `Placed` -- a save
   migration if it is added after people have built. [Building; ADR-009]
-- **The candidate joint cannot be cycled.** The solver picks one of the
-  target's edges and there is no key to step to the next, which is the
-  single most-installed Valheim building mod. Target-first made it cheap
-  -- the list is this piece's edges in table order, so the stable
-  ordering problem is gone -- and it is now an index and a key.
-  [Building; ADR-009]
 - **The piece's rotation is one axis.** The wheel turns about the world
   vertical, which is what a wall, a floor, a post and a beam want; a roof
   cannot be pitched or rolled, and a piece cannot be laid on its side.
@@ -301,17 +295,11 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   contact shadows treat a thing that is not there yet as an occluder --
   a faint darkening round its silhouette, which the old opaque ghost
   had too. [Building]
-- **A GABLE CANNOT BE SNAPPED NOSE TO NOSE AT THE RIDGE.** A socket
-  pair says "normals nose to nose, tangents AGREE", and the second
-  slope of a gable is the first TURNED HALF ROUND -- both normals and
-  both tangents opposed -- which the pair language cannot express, and
-  which the solver would refuse anyway (it prefers the pose nearest the
-  target's, which is the one that is not turned). The workaround is
-  exact and is what a builder does anyway: put each slope on ITS OWN
-  wall, and they meet at the ridge, because both eaves are on the
-  module. Candidate CYCLING is what would unlock the direct join -- the
-  turned candidate is already generated and already scored, it just
-  never wins. [Building; ADR-009]
+- **The joint markers do not say WHICH join R has reached.** The bars
+  mark the target's EDGES, so the gable and the continuation at a ridge
+  draw the same bar -- only the ghost itself, turned, tells them apart.
+  The HUD's `joint 2/8` is the whole of the feedback, and eight is a
+  lot of steps to count through. [Building]
 - **Mixed pitches meet at a kink, silently.** `Eave` mates `Ridge`
   whatever the two plates' `rise`, so a 45 degree roof will happily
   continue a 26.6 degree one and the join is exact but the slope is
