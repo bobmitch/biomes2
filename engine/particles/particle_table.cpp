@@ -279,6 +279,8 @@ bool ParticleTable::load(const char* path, std::string& error) {
                     if (m.has("emit_rate")) k.medium.emit_rate = float(m.number("emit_rate"));
                     if (m.has("emit_temp")) k.medium.emit_temp = float(m.number("emit_temp"));
                     if (m.has("emit_radius_m")) k.medium.emit_radius_m = float(m.number("emit_radius_m"));
+                    if (m.has("column_m")) k.medium.column_m = float(m.number("column_m"));
+                    if (m.has("drain")) k.medium.drain = float(m.number("drain"));
                     if (m.has("glow_from")) k.medium.glow_from = float(m.number("glow_from"));
                     if (m.has("glow_nits")) k.medium.glow_nits = float(m.number("glow_nits"));
                     auto colour3 = [&](const char* key, float out[3]) {
@@ -303,6 +305,11 @@ bool ParticleTable::load(const char* path, std::string& error) {
                         throw std::runtime_error("medium.cool_s and fade_s must be above 0");
                     if (k.medium.emit_radius_m <= 0.0f)
                         throw std::runtime_error("medium.emit_radius_m must be above 0");
+                    if (k.medium.column_m < 0.0f)
+                        throw std::runtime_error("medium.column_m must not be negative");
+                    if (k.medium.drain <= 0.0f)
+                        throw std::runtime_error("medium.drain must be above 0: without it a medium "
+                                                 "never quite goes and its blocks are simulated for ever");
                     k.budget = 0;
                 } else if (k.layer == Layer::Ambient) {
                     if (k.draw != Draw::Cutout)

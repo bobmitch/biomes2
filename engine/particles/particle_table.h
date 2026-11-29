@@ -143,6 +143,15 @@ struct MediumRow {
     float emit_rate = 1.3f;
     float emit_temp = 1.0f;
     float emit_radius_m = 0.45f;
+    // A SOURCE IS A COLUMN: this is how tall, in metres. What lifts a
+    // fire's plume is entrainment, which this layer does not model, so the
+    // column is injected rather than hoped for.
+    float column_m = 1.8f;
+    // ...and what takes the LAST of a medium away. An exponential never
+    // reaches zero, so without a subtractive drain a cell that has ever
+    // held smoke holds a little for ever and its block is simulated for
+    // ever with it. Per second.
+    float drain = 0.05f;
     // The emission channel (decision 6), which is what makes flame
     // possible at all: hot medium adds radiance before the phase-weighted
     // sum, so it glows through its own smoke and needs no light slot to

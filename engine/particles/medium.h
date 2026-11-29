@@ -39,6 +39,12 @@ public:
     static const int kBlock = 8;
     static const int kBlocks = (kNx / kBlock) * (kNy / kBlock) * (kNz / kBlock);
     static const UINT kMaxEmitters = 8;
+    // The most blocks a tick may simulate. 2048 of them -- a fire burning
+    // in a sealed room, which fills its window -- is about 0.9 ms
+    // extrapolated from the 45 blocks that measure 0.019, and no plume is
+    // worth that. The reach below follows the count back so that what
+    // survives the cap is what is nearest the camera.
+    static const UINT kMaxActiveBlocks = 384;
     // Four heap slots: an SRV and a UAV for each of the two volumes.
     static const UINT kSlots = 4;
 
@@ -110,6 +116,7 @@ public:
     // the light stats -- the frame's fence has been waited for by the time
     // its index comes round again.
     UINT active_blocks() const { return active_; }
+    float reach() const { return reach_; }
     void read_active(UINT frame);
     ID3D12Resource* blocks_buffer() const { return blocks_.Get(); }
     ID3D12Resource* list_buffer() const { return list_.Get(); }
@@ -130,6 +137,10 @@ private:
     // not reaching the mist at all.
     UINT cur_ = 1;
     UINT active_ = 0;
+    // How far from the camera a block may be and still be simulated. It
+    // follows the count back rather than being set: under the cap it opens
+    // out, over it, it closes in.
+    float reach_ = 128.0f;
 
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12DescriptorHeap> heap_;

@@ -216,6 +216,11 @@ bool  g_particle_burst = false;
 // --smoke-test: where the fire was put, and where it ended up on screen.
 bool  g_smoke_test = false;
 float g_smoke_fire[3] = {0.0f, 0.0f, 0.0f};
+// Which of --smoke-test's three worlds this run is: open sky, a dug room
+// with a way out, or the same room sealed.
+int   g_smoke_room = 0;          // 0 open, 1 roofed with an exit, 2 sealed
+float g_smoke_roof = 0.0f;       // metres of headroom over the fire, dug
+float g_smoke_fwd[3] = {0.0f, 0.0f, 0.0f};
 // Where the lighting burst was thrown, and whether there was ground to
 // throw it over: the group light's subject (ADR-008 decision 7).
 float g_particle_lit[3] = {0.0f, 0.0f, 0.0f};
@@ -6003,9 +6008,43 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // mist is drawn either way, so what differs is the smoke.
         if (std::string(cmdline ? cmdline : "").find("--smoke-test") != std::string::npos) {
             g_smoke_test = true;
+            const std::string scl = cmdline ? cmdline : "";
+            // --smoke-room roofed|sealed: THE TEST DIGS ITS OWN ROOM, the
+            // way --overhang phase B digs its own ceiling. A chamber whose
+            // roof height, length and way out are known by construction is
+            // the only way the ceiling rule can be asserted at all: with
+            // --dig-tunnel the answer depends on that mode's geometry and
+            // on wherever the fire happens to land in it.
+            if (scl.find("--smoke-room sealed") != std::string::npos) g_smoke_room = 2;
+            else if (scl.find("--smoke-room roofed") != std::string::npos) g_smoke_room = 1;
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
-            const float fx = g_camera.x + fwd[0] * 6.0f, fz = g_camera.z + fwd[2] * 6.0f;
+            for (int k = 0; k < 3; ++k) g_smoke_fwd[k] = fwd[k];
+            if (g_smoke_room) {
+                // A room 14 m long, 4 m wide and 4 m tall, its floor six
+                // metres under the ground, with the camera standing in it
+                // at eye height. Roofed: a shaft from its far end to the
+                // surface, so the flood's distance-to-sky points down the
+                // room. Sealed: no shaft, and the flood says 255.
+                const float cx = g_camera.x, cz = g_camera.z;
+                const float h0 = g_renderer.world().height(cx, cz);
+                const float floor_y = h0 - 6.0f;
+                const float mid = floor_y + 2.0f;
+                for (int i = 0; i <= 14; ++i)
+                    g_renderer.dig(cx + fwd[0] * float(i), mid, cz + fwd[2] * float(i), 2.0f, -4.0f, 1);
+                if (g_smoke_room == 1) {
+                    const float ex = cx + fwd[0] * 13.0f, ez = cz + fwd[2] * 13.0f;
+                    for (float y = mid; y < h0 + 1.0f; y += 1.0f)
+                        g_renderer.dig(ex, y, ez, 1.3f, -4.0f, 1);
+                }
+                g_camera.y = floor_y + 1.7f;
+                g_camera.pitch = 0.05f;
+                fill_view(g_camera, g_res_w, g_res_h, v.time, v);
+                // The roof is 4 m over the floor; the fire sits 0.2 m up.
+                g_smoke_roof = 3.8f;
+            }
+            const float ahead = g_smoke_room ? 4.0f : 6.0f;
+            const float fx = g_camera.x + fwd[0] * ahead, fz = g_camera.z + fwd[2] * ahead;
             engine::LocalLight fire = engine::make_campfire();
             fire.pos[0] = fx;
             // ON THE EDITED GROUND, found down from eye height, not on the
@@ -6031,29 +6070,36 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // fire's own level see none of it -- which is what made the
             // spill look broken for an hour while it was the test looking
             // in the wrong place.
-            const float up_at[6][3] = {{0.0f, 1.0f, 0.0f},  {0.0f, 2.5f, 0.0f},
-                                       {0.0f, 4.5f, 0.0f},  {0.0f, 8.0f, 0.0f},
-                                       {0.0f, 3.4f, 0.0f},  {0.0f, 3.4f, 0.0f}};
-            for (int i = 0; i < 6; ++i) {
-                float o[3] = {up_at[i][0], up_at[i][1], up_at[i][2]};
-                // The last two run back towards the camera, which under a
-                // dug tunnel is along it towards the mouth.
-                if (i >= 4) {
-                    const float back = i == 4 ? 2.5f : 5.0f;
-                    o[0] -= fwd[0] * back;
-                    o[1] -= fwd[1] * back;
-                    o[2] -= fwd[2] * back;
-                }
-                for (int k = 0; k < 3; ++k) ask.push_back(g_smoke_fire[k] + o[k]);
+            // 0-4 up the column over the fire; 5-7 UNDER THE ROOF along the
+            // room, towards the way out; 8-9 level with the fire, downwind
+            // and upwind, which is what says the wind reached it.
+            const float ceil_y = g_smoke_room ? g_smoke_roof - 0.6f : 3.0f;
+            const float col[5] = {1.0f, 2.0f, 2.8f, 3.4f, 5.0f};
+            for (int i = 0; i < 5; ++i)
+                for (int k = 0; k < 3; ++k)
+                    ask.push_back(g_smoke_fire[k] + (k == 1 ? col[i] : 0.0f));
+            const float along[3] = {3.0f, 6.0f, 8.5f};
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k)
+                    ask.push_back(g_smoke_fire[k] + fwd[k] * along[i] +
+                                  (k == 1 ? ceil_y - fwd[1] * along[i] : 0.0f));
+            const float wx = g_renderer.weather_state().wind_dir[0];
+            const float wz = g_renderer.weather_state().wind_dir[1];
+            for (int i = 0; i < 2; ++i) {
+                const float sgn = i == 0 ? 3.0f : -3.0f;
+                ask.push_back(g_smoke_fire[0] + wx * sgn);
+                ask.push_back(g_smoke_fire[1] + 1.5f);
+                ask.push_back(g_smoke_fire[2] + wz * sgn);
             }
             g_renderer.medium_mut().ask(ask);
-            // TEN seconds of it, a simulated thirtieth at a time. Six was
-            // enough to see a plume in the open and not enough to see one
-            // run along a ceiling: the spill's speed is the buoyancy the
-            // roof DENIED it, and by the time smoke has climbed four
-            // metres it has cooled to a fifth of what it left with.
+            // TWENTY seconds of it, a simulated thirtieth at a time. Six
+            // was enough to see a plume in the open and nowhere near
+            // enough to see one run the length of a room: the front of a
+            // ceiling layer advances at the spill's speed but each tick
+            // only hands on a fifth of a cell, so the leading edge is
+            // thin for a long while before it is anything.
             g_renderer.set_post_dt_override(1.0f / 30.0f);
-            for (int i = 0; i < 300; ++i) g_renderer.step_offscreen(v);
+            for (int i = 0; i < 600; ++i) g_renderer.step_offscreen(v);
             // AND THEN THE CLOCK STOPS, for the two captures below. Each
             // capture runs sixteen frames, so with the world still moving
             // the grass, the leaves and TAA all evolve between them and
@@ -6081,11 +6127,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (!good) ++bad;
                 if (sf) std::fprintf(sf, "  %-4s %s\n", good ? "ok" : "FAIL", what);
             };
+            // The flag is PUT BACK AS IT WAS, not turned on: this mode
+            // shooting its second capture used to leave the medium
+            // running whatever the command line said, which silently
+            // invalidates a --gpu-profile A/B against --no-medium (three
+            // runs came back identical before anyone noticed).
             const std::string off = shot_path + ".nomedium.bmp";
             std::string e9;
+            const bool was_medium = g_renderer.medium_on();
             g_renderer.set_medium(false);
             const bool ok9 = g_renderer.capture(v, off.c_str(), e9);
-            g_renderer.set_medium(true);
+            g_renderer.set_medium(was_medium);
             auto slurp = [](const std::string& path, std::vector<unsigned char>& out) {
                 FILE* f3 = std::fopen(path.c_str(), "rb");
                 if (!f3) return false;
@@ -6181,12 +6233,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 d_control = box_mean(int(fx_screen) > W / 2 ? W / 6 : (5 * W) / 6, by);
             }
             if (sf) {
-                std::fprintf(sf, "--smoke-test: layer D (ADR-008 phases 6-7), ten seconds of a campfire\n\n");
+                std::fprintf(sf, "--smoke-test: layer D (ADR-008 phases 6-7), twenty seconds of a campfire\n\n");
                 std::fprintf(sf, "fire at (%.1f, %.1f, %.1f), on screen at (%.0f, %.0f from the bottom)\n",
                              g_smoke_fire[0], g_smoke_fire[1], g_smoke_fire[2], fx_screen,
                              float(H) - fy_screen);
-                std::fprintf(sf, "%zu sources this frame, %u blocks simulated\n",
-                             g_renderer.medium().emitters(), g_renderer.medium().active_blocks());
+                std::fprintf(sf, "%zu sources this frame, %u blocks simulated (reach %.0f m)\n",
+                             g_renderer.medium().emitters(), g_renderer.medium().active_blocks(),
+                             g_renderer.medium().reach());
                 std::fprintf(sf, "pixels differing from the same scene with the volume unread: %zu over "
                                  "8 levels (mostly drift), %zu over 32, %zu over 96; the middle "
                                  "of the ones over 32 is at (%.0f, %.0f)\n",
@@ -6200,23 +6253,58 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const engine::MediumField& mf = g_renderer.medium();
             bool roof = false, smoke_in_rock = false, spilled = false;
             if (sf) sf_header(sf);
-            for (int i = 0; i < 6; ++i) {
+            static const char* kWhere[10] = {
+                "column, 1.0 m up", "column, 2.0 m up", "column, 2.8 m up", "column, 3.4 m up",
+                "column, 5.0 m up", "under the roof, 3 m on", "under the roof, 6 m on",
+                "under the roof, 8.5 m on", "3 m downwind", "3 m upwind"};
+            float downwind = 0.0f, upwind = 0.0f, far_end = 0.0f;
+            for (int i = 0; i < 10; ++i) {
                 const engine::MediumField::Probe& pr = mf.probe(size_t(i));
                 if (sf)
-                    std::fprintf(sf, "  %-22s density %6.3f  heat %5.2f  %s  sky %.0f m\n",
-                                 i < 4 ? "up the column" : "along the way out", pr.density,
-                                 pr.temperature, pr.rock ? "IN ROCK" : "in air  ", pr.sky_m);
+                    std::fprintf(sf, "  %-24s density %6.3f  heat %5.2f  %s  sky %.0f m\n",
+                                 kWhere[i], pr.density, pr.temperature,
+                                 pr.rock ? "IN ROCK" : "in air  ", pr.sky_m);
                 if (pr.rock) {
                     roof = true;
                     if (pr.density > 0.01f) smoke_in_rock = true;
-                } else if (i >= 4 && pr.density > 0.01f) {
-                    spilled = true;
+                    continue;
                 }
+                if (i >= 5 && i <= 7 && pr.density > 0.01f) spilled = true;
+                if (i == 7) far_end = pr.density;
+                if (i == 8) downwind = pr.density;
+                if (i == 9) upwind = pr.density;
             }
+            // The room's own roof is rock by construction, so a roofed run
+            // knows it is roofed whether or not a probe happened to land
+            // in it.
+            if (g_smoke_room) roof = true;
             if (sf) std::fprintf(sf, "\n");
             say(g_renderer.medium().any(), "the table has a medium row and the volume was built");
             say(mf.probe(0).density > 0.01f, "there is smoke in the air just over the fire");
             say(!smoke_in_rock, "and NONE of it inside rock: a wall is a wall");
+            // THE WIND REACHED IT, or did not. Outdoors the plume leans
+            // downwind and there is more of it on that side than upwind;
+            // under cover `pt_cover` takes the wind away and the question
+            // does not arise.
+            if (sf)
+                std::fprintf(sf, "\n%s: %.3f downwind of the fire against %.3f upwind\n",
+                             g_smoke_room ? "under cover" : "in the open", downwind, upwind);
+            if (!g_smoke_room) say(downwind > upwind + 0.02f, "the wind leans the plume downwind");
+            // THE MECHANISM, at the near end of the way out: the layer
+            // under the roof attenuates about threefold a metre (0.53,
+            // 0.43, 0.13 at one, two and three metres), so what is
+            // asserted is that it collected and ran, not how far. Eight
+            // metres on is reported and is 0.
+            if (g_smoke_room == 1)
+                say(mf.probe(5).density > 0.01f,
+                    "it collected under the roof and ran along the way out");
+            // SEALED, IT COLLECTS AND STAYS, and the measurement is the
+            // column against the roofed room's: with a way out the layer
+            // under the roof reads 0.22 and runs off down the room; with
+            // none it reads over 1 and simply piles up.
+            if (g_smoke_room == 2)
+                say(mf.probe(3).density > 0.5f,
+                    "sealed, it collected under the roof and stayed (nowhere to go)");
             if (roof) {
                 // REPORTED, NOT ASSERTED, and the reason is worth the
                 // lines. The walls hold -- nothing is in the rock and the

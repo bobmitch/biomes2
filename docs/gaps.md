@@ -629,12 +629,16 @@ undecided).
   *Whatever layer they live in, they must be VOXELISABLE on demand: see
   the next section and ADR-008 decision 8.*
 
-## Particles and smoke (ADR-008; phases 1-6 built, 7 in part)
+## Particles and smoke (ADR-008; phases 1-7 built)
 
 `docs/adr-008-particles-and-smoke.md`, proposed 2026-11-28. The
 substrate, the table, the ballistic layer, the lights a kind can cast, the
-ambient fields and the medium IN THE OPEN are in the tree
-(`engine/particles/`); the medium under cover (phase 7) is not. Three categories over one
+ambient fields and the medium -- in the open and under cover -- are all in
+the tree (`engine/particles/`). **A medium is not a fluid simulation and
+is not trying to be one**: fixed constants and simple behaviour are the
+goal, and what it owes is the wind where the wind reaches it, a convincing
+look, collecting under a ceiling and leaving by an opening plausibly, and
+a bounded lifetime. Three categories over one
 dual-compiled substrate, split by what is STORED rather than by what the
 effect is called: **ballistic** (sparks, chips, leaves, dust, blood -- a
 persistent buffer, spawned and freed, drawn as unsorted cards),
@@ -804,21 +808,30 @@ What is recorded here because it constrains OTHER work:
   The box is 28 m and biome blends are hundreds of metres, so this has not
   shown; a field whose density varied per mote would need the biome blend
   per mote, which is a world lookup in a vertex shader.
-- **The medium's walls hold; its SPILL has never carried anything.**
-  Phase 7 is half in. Rock holds no medium, a backtrace never reaches into
-  one, a source is never put inside one, and a dug tunnel fills instead of
-  leaking -- all measured by probing the volume (`--smoke-test
-  --dig-tunnel`: 2.58 of density a metre over the fire, 0.000 in the two
-  probes that are in rock). The sky-access gradient is read correctly too
-  (27 m at the fire, 24 and 20 towards the mouth). But the branch that
-  runs smoke along a ceiling is never TAKEN, because on a 1 m grid a
-  narrow plume dilutes about fourfold every metre and a half and thins to
-  nothing before it reaches the roof of a four-metre tunnel. **The lever
-  is a less diffusive advection** -- MacCormack or BFECC, two more passes
-  over the same data. Tried and recorded so nobody repeats them: a floor
-  under the rise, the spill paid for out of density rather than the denied
-  buoyancy, and a 10 Hz tick (kept -- it is right for its own sake).
-  [ADR-008 decision 8]
+- **A ceiling layer attenuates about threefold a metre**, so smoke
+  collects under a roof and runs along it for a few metres and is nothing
+  by eight. Measured in the room `--smoke-test` digs: 0.53, 0.43, 0.13 at
+  one, two and three metres along. That is the advection's per-tick loss,
+  and chasing it is explicitly OFF the table -- the arithmetic is in
+  ADR-008's alternatives (`h^2 a(1-a) / 2dt`, worst at half a cell a step,
+  which is why the 10 Hz tick changed nothing) and the remedy is a
+  third-order scheme, not a better step. A room reads as full of smoke
+  anyway.
+- **The ceiling cell was the one cell that could never be filled**, and
+  this is the trap to remember for anything else written against a
+  BACKWARD advection. A cell does not push its medium on, it PULLS from
+  wherever its own velocity came from, so "blocked above, so it spreads
+  sideways INSTEAD" gives the cell under a roof a purely horizontal
+  velocity and it can only ever pull from its empty neighbours. The plume
+  stopped dead: 2.58, 1.55, 0.75 up the column and then exactly 0.000, for
+  ever. The rise always stands now and the roof stops the medium by being
+  rock. **It had been written up in three documents as "the plume dilutes
+  before it reaches the roof", which was an inference from probes with a
+  two-metre gap in them and was simply wrong.**
+- **Under a roof is a BAND, not a cell**: a round tunnel's topmost air cell
+  is a ridge one cell wide with rock either side, so a spill that only
+  runs where the cell directly above is solid has nowhere to go. Two cells
+  of headroom. [ADR-008 decision 8]
 - **A medium's velocity has to exist where the medium is NOT.** Semi-
   Lagrangian advection asks the ARRIVAL cell how fast it is moving, and
   here the speed comes from the medium's own temperature -- so an empty
@@ -834,9 +847,20 @@ What is recorded here because it constrains OTHER work:
   plume hidden in it. Fewer, bigger steps carry the same distance with
   less smearing -- and cost six times less (0.019 ms a tick, 0.003 a
   frame).
-- **A sealed chamber has never been tried.** Decision 8's "`kNoSky` means
-  it simply fills" is implemented (no escape direction, so the medium
-  stays) and nothing has put a fire in one.
+- **A medium has a BOUNDED LIFETIME and a block budget.** An exponential
+  fade never reaches zero, so a cell that had ever held smoke held a
+  little for ever and its block was simulated for ever with it: there is a
+  subtractive drain (`medium.drain`) on top of the fade, and the last of a
+  medium goes in finite time. The active list is capped
+  (`kMaxActiveBlocks` 384) and the reach a block may be simulated at
+  follows the count back, so what survives the cap is nearest the camera
+  -- the trample map's rule that the ORDER is the budget. Unbounded, a
+  fire in a sealed room would take the whole 2048-block window, about
+  0.9 ms extrapolated from the 45 blocks that measure 0.019.
+- **Only the eight most important flames smoke**, sorted on lumens over
+  distance squared -- the light list's own measure. Before that it was the
+  first eight in placement order, so in a camp of ten fires the one at
+  your feet could be the one that did not smoke.
 - **One medium kind, and the loader says so.** The volume holds density
   and temperature and has no channel for WHICH medium a cell holds, so a
   second row would share the first's grid and be drawn with its albedo.
@@ -846,11 +870,14 @@ What is recorded here because it constrains OTHER work:
   adds radiance before the phase-weighted sum, which is what decision 6
   says a flame needs; the shipping `smoke` row leaves it 0, so the medium
   purely absorbs. A campfire therefore still has a light and no flame.
-- **A medium source must be bigger than a cell.** A 0.5 m ball on the 1 m
-  grid evaporated: the advect's trilinear fetch splits a cell over eight
-  neighbours and each fell under the empty-cell epsilon. The shipping
-  source is 1.1 m and its rate is a number with no physical meaning --
-  what that grid needs for a plume to survive its own advection.
+- **A medium source must be bigger than a cell, and is a COLUMN.** A
+  0.5 m ball on the 1 m grid evaporated: the advect's trilinear fetch
+  splits a cell over eight neighbours and each fell under the empty-cell
+  epsilon. The shipping source is a vertical capsule 1.1 m across and 2 m
+  tall, hot at its base and cooling up it, injected rather than hoped for
+  -- what lifts a real plume is entrainment, which this layer does not
+  model. Its rate is a number with no physical meaning: what that grid
+  needs for a plume to survive its own advection.
 - **A plume is soft and wide, by construction.** 180 advection steps over
   six seconds is 180 trilinear fetches, and semi-Lagrangian advection
   diffuses at every one. The crisp first metre over a flame is Layer B's

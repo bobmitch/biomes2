@@ -1,7 +1,16 @@
 # ADR-008: Particles, ambient fields, and smoke as a medium
 
-Status: **accepted**, 2026-11-28. Phases 1 to 6 are built and phase 7 in
-part (`engine/particles/`); decals are not.
+Status: **accepted**, 2026-11-28. Phases 1 to 7 are built
+(`engine/particles/`); decals are not.
+
+**A medium is not a fluid simulation and is not trying to be one.**
+Physical correctness is not the goal here: fixed constants and simple
+behaviour are the goal, and what a medium owes is that it honours the wind
+wherever the wind reaches it, looks convincing, collects under a ceiling
+and leaves by an opening in a way that reads as plausible, and dies in
+finite time so the simulation cannot grow without bound. Numerical
+accuracy is explicitly NOT a place to spend effort; the alternatives at
+the end say what was considered and left.
 Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
@@ -518,39 +527,62 @@ at the ceiling and only sink once the chamber was full. Buoyancy running
 first is what keeps that honest -- the gradient is only consulted once a
 cell cannot rise.
 
-**BUILT IN PART, and the half that is not is worth being exact about.**
+**BUILT, and the finding that got it there is worth the space, because
+the first reading of it was wrong in three documents.**
 
-- **The walls hold, and that is measured.** The medium reads the near
-  field's 1 m occupancy: rock holds none, a backtrace never reaches into
-  it, and a source is never put inside one. `--smoke-test --dig-tunnel`
-  probes the volume directly -- the only way to ask a layer with no draw
-  call -- and finds 2.58 of density a metre over the fire, 0.75 two and a
-  half metres up, and **0.000 in the two probes that are IN ROCK**, where
-  the flood also reads its 255. The tunnel fills instead of leaking: the
-  box the plume is in goes 23 luma DARKER, against 1 luma of drift in a
-  control box across the frame.
-- **The escape route is read, and it is right.** The sky-access distances
-  along the tunnel come back 27 m at the fire, 24 at two and a half metres
-  towards the mouth, 20 at five: the gradient decision 8 rides on is there,
-  per cell, and `med_escape` walks down it.
-- **THE SPILL HAS NEVER BEEN SEEN TO CARRY ANYTHING**, and the reason is
-  not the rule. On a 1 m grid a narrow plume dilutes about fourfold every
-  metre and a half -- 2.58 to 0.75 -- so it thins away before it reaches
-  the roof of a four-metre tunnel, the "blocked above" branch is never
-  taken, and nothing ever runs along a ceiling. That is the advection's own
-  numerical diffusion. Four things were tried and are recorded so nobody
-  repeats them: a velocity that exists where the medium is not (the upwind
-  drive -- a real bug, and fixed: an empty cell over a fire had no
-  temperature, so no velocity, so it backtraced to itself and stayed empty
-  for ever); a floor under the rise, so a cold plume still climbs; the
-  spill paid for out of DENSITY rather than the denied buoyancy; and a
-  10 Hz tick instead of a per-frame one, which is the right thing for its
-  own sake (a step that moves a twentieth of a cell takes 95% of itself
-  and 5% of its neighbour, three hundred times over) and moved the plume
-  hardly at all. **The lever is a less diffusive advection** -- MacCormack
-  or BFECC, both two more passes over the same data -- and until one is in,
-  the spill is implemented and unproven, which is what `--smoke-test`
-  prints instead of asserting.
+The plume used to stop dead a couple of metres over the fire, and that was
+filed as "it dilutes before it reaches the roof" -- an INFERENCE, from
+probes at 1.0 m (2.58), 2.5 m (0.75) and 4.5 m (rock) with nothing in
+between. Probing the whole column says otherwise: 2.58, 1.55, 0.75, then
+**exactly 0.000 in the topmost air cell**, every tick, for ever. Not a
+tail: a cliff.
+
+**The cell under the ceiling was the one cell that could never be filled.**
+This advection is BACKWARD -- a cell does not push its medium on, it PULLS
+from wherever its own velocity came from -- and decision 8 above reads
+naturally as "blocked above, so it spreads sideways INSTEAD". Written that
+way the ceiling cell has a purely horizontal velocity, so it pulls only
+from its empty neighbours, and nothing can ever arrive from below. The
+rise always stands now, and the roof stops the medium by being ROCK: the
+cell above is solid, holds nothing, and is written empty. Blocked above
+only ADDS the run along the ceiling.
+
+Three more things the measurements asked for:
+
+- **Under a roof is a BAND, not a cell.** A round tunnel's topmost air cell
+  is a ridge one cell wide with rock either side, so a spill that only
+  runs where the cell directly above is solid has nowhere to go -- every
+  horizontal neighbour is rock. Two cells of headroom is what makes the
+  whole top of a tunnel run along it.
+- **A source is a COLUMN, not a ball.** What lifts a fire's plume is
+  entrainment, which this layer does not model and is not going to, so the
+  column is injected: a vertical capsule a couple of metres tall, hot at
+  its base and cooling up it. The same modelling move phase 3 made when a
+  spark burst gained an emitter radius rather than hoping the simulation
+  would scatter one.
+- **The spill's speed is FIXED**, in metres a second, and not a share of
+  the buoyancy the roof denied: a speed derived from a temperature the
+  grid has already diluted away is how the spill came to be worth
+  centimetres a second. 1.6 m/s, and faster is WORSE -- at 4 m/s the layer
+  is swept out from under the fire before it can build up and three metres
+  along a room went from 0.134 to 0.035.
+
+**What it does now**, measured in a room the test digs itself:
+
+| | open sky | roofed, with a way out | sealed |
+| --- | --- | --- | --- |
+| over the fire, 1 m | 2.29 | 2.29 | 3.08 |
+| under the roof, 3.4 m | -- | 0.22 | 1.07 |
+| 3 m along the ceiling | -- | 0.13 | 0.00 |
+| downwind / upwind at 1.5 m | 0.48 / 0.00 | -- | -- |
+
+In the open it rises and leans downwind; roofed it collects under the roof
+and runs along it towards the way out; sealed it collects and stays, which
+is decision 8's "`kNoSky` means it simply fills" and is a mechanic. The
+ceiling layer attenuates about threefold a metre (0.53, 0.43, 0.13 at one,
+two, three metres), so it is thin by six metres and nothing by eight: that
+is the advection's per-tick loss, it is reported rather than asserted, and
+the alternatives below say why it is not being chased.
 
 ### 9. Media are drawn by the mist, not by cards
 
@@ -754,16 +786,22 @@ the test that the split in decision 1 was drawn in the right place.
    runs came back identical to the millisecond before anyone noticed they
    were all measuring the same other pass.
 7. **Media under cover**: the ceiling rule and the sky-access gradient.
-   **BUILT IN PART.** The walls hold and are measured; the escape field is
-   read and is right; the spill has never carried anything, because the
-   plume dilutes before it reaches a ceiling (decision 8 above has the
-   numbers and the four things tried). `--smoke-test --dig-tunnel` is the
-   test: it probes the volume at six world points -- the only way to ask
-   this layer anything -- and asserts smoke over the fire and NONE inside
-   rock, prints what the spill did, and compares a box where the plume is
-   against one where it is not (+1.06 against -1.17 in the open, -23.41
-   against +1.94 in a tunnel, 0.65 of difference with the medium dead).
-   The sealed-chamber half is not written.
+   **BUILT.** `--smoke-test` DIGS ITS OWN ROOM -- the `--overhang` phase B
+   precedent -- so the ceiling rule does not depend on another mode's
+   geometry or on where a fire happens to land: fourteen metres long, four
+   tall, its floor six metres down, with the camera standing in it, and
+   `--smoke-room roofed` adds a shaft from its far end to the surface so
+   the flood's distance-to-sky points down the room (12, 8, 4, 1 m), while
+   `--smoke-room sealed` leaves it closed and the flood reads 255
+   throughout. Three worlds, each asserted on what it is for: the open sky
+   (the plume leans DOWNWIND, 0.48 against 0.00 upwind), the roofed room
+   (it collects under the roof and runs along it), and the sealed one (it
+   collects and stays, 1.07 under the roof against the roofed room's
+   0.22). In all three, nothing is inside rock. The volume is PROBED at
+   ten world points, which is the only way to ask a layer with no draw
+   call anything, and the pair of captures compares a box where the plume
+   is against one where it is not (+1.06 against -1.17 in the open, -34
+   against +2 in a room, 0.65 of difference with the medium dead).
 
 ## Alternatives considered
 
@@ -806,6 +844,21 @@ it needs inter-particle pressure to fill anything convincingly; it needs
 sorting against the scene; and it would be lit by a different path from the
 mist it stands in, so the two would not match where they meet. The froxel
 route is cheaper, better lit and bounded.
+
+**A less diffusive advection** -- MacCormack, BFECC -- and tuning the step
+so the CFL number lands where the smearing is least. Both are off the
+table by the same argument, and the arithmetic is worth writing down so
+nobody re-derives it. Semi-Lagrangian advection on a cell of size h with a
+step that moves a fraction a of a cell has a numerical diffusivity of
+about `h^2 a (1 - a) / (2 dt)`: WORST at a = 0.5 and zero at a = 0 or 1.
+A plume moving a twentieth of a cell a tick is near the a = 0 end
+already, which is why moving to a 10 Hz tick -- six times the step, a
+still-small a -- changed the plume hardly at all. The remedy is not a
+better CFL number but a scheme whose error is third order rather than
+first, and that is two more passes over the volume for a layer whose job
+is to look like smoke. The ceiling layer attenuates about threefold a
+metre and the room is lit convincingly anyway; a medium is not a fluid
+simulation and does not need to be one.
 
 **A real fluid solver** (pressure projection on the medium grid). Correct,
 and far more than is needed: the behaviour wanted is "rise, then fill, then

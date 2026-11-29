@@ -18,10 +18,11 @@ struct MediumConstants {
     float step[4];
     float wind[4];
     float decay[4];
+    float extra[4];
     float emit[MediumField::kMaxEmitters][4];
     float emit2[MediumField::kMaxEmitters][4];
 };
-static_assert(sizeof(MediumConstants) == 352, "MediumConstants must match medium.hlsl");
+static_assert(sizeof(MediumConstants) == 368, "MediumConstants must match medium.hlsl");
 
 bool make_buffer(ID3D12Device* d, Microsoft::WRL::ComPtr<ID3D12Resource>& out, size_t bytes,
                  D3D12_HEAP_TYPE heap, bool uav, D3D12_RESOURCE_STATES state) {
@@ -342,6 +343,16 @@ void MediumField::record(ID3D12GraphicsCommandList* cmd, const Frame& f) {
     c.decay[1] = row_.cool_s;
     c.decay[2] = row_.buoyancy;
     c.decay[3] = row_.swirl;
+    c.extra[0] = row_.drain;
+    c.extra[1] = row_.column_m;
+    c.extra[2] = float(kMaxActiveBlocks);
+    // The reach closes in when the last tick was near the cap and opens
+    // out when it was not, so the budget is spent on what is nearest
+    // rather than on whichever blocks the list happened to reach first.
+    const float want = float(kMaxActiveBlocks);
+    reach_ = active_ > UINT(want * 0.85f) ? reach_ * 0.88f : reach_ * 1.06f;
+    reach_ = (std::min)(192.0f, (std::max)(24.0f, reach_));
+    c.extra[3] = reach_;
     for (size_t i = 0; i < emitters_.size(); ++i) {
         for (int k = 0; k < 3; ++k) c.emit[i][k] = emitters_[i].pos[k];
         c.emit[i][3] = emitters_[i].radius;

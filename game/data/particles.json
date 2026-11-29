@@ -210,6 +210,8 @@
         "emit_rate": 22.0,
         "emit_temp": 1.0,
         "emit_radius_m": 1.1,
+        "column_m": 2.0,
+        "drain": 0.06,
         "glow_from": 0.65,
         "glow_nits": 0,
         "glow_colour": [255, 150, 60]

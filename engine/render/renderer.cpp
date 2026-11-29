@@ -4524,11 +4524,30 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             if (medium_on_ && medium_.ready() && medium_.any() && pf.bound) {
                 medium_.clear_emitters();
                 const particles::MediumRow& mr = medium_.row();
+                // THE NEAREST FIRES, not the first eight in the list.
+                // `add_emitter` stops when it is full and `lights_` is in
+                // the order they were placed, so in a camp of ten fires
+                // the one at your feet could be the one that did not
+                // smoke. Sorted on the lights' own importance -- lumens
+                // over distance squared -- which is the same measure the
+                // light list itself is ordered by.
+                struct Flame { const LocalLight* l; float importance; };
+                std::vector<Flame> flames;
                 for (const LocalLight& l : lights_) {
                     if (l.flicker < 0.5f) continue;
                     const float dx = l.pos[0] - view.cam_pos[0], dy = l.pos[1] - view.cam_pos[1],
                                 dz = l.pos[2] - view.cam_pos[2];
-                    if (dx * dx + dy * dy + dz * dz > 80.0f * 80.0f) continue;
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 > 80.0f * 80.0f) continue;
+                    Flame f2;
+                    f2.l = &l;
+                    f2.importance = l.lumens / (std::max)(d2, 1.0f);
+                    flames.push_back(f2);
+                }
+                std::stable_sort(flames.begin(), flames.end(),
+                                 [](const Flame& a, const Flame& b) { return a.importance > b.importance; });
+                for (const Flame& fl : flames) {
+                    const LocalLight& l = *fl.l;
                     MediumField::Emitter e;
                     e.pos[0] = l.pos[0];
                     e.pos[1] = l.pos[1] + 0.15f;

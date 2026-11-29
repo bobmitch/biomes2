@@ -36,6 +36,9 @@ cbuffer MediumConstants : register(b0) {
     float4 g_step;         // dt, the clock, the wind's direction x and y
     float4 g_wind;         // wind m/s, gust, drift x, drift z
     float4 g_decay;        // density e-folding s, temperature e-folding s, buoyancy, swirl
+    // the drain a second, the source column's height, the active-block cap,
+    // and how far from the camera a block may be and still be simulated
+    float4 g_extra;
     // Up to kMaxEmitters sources: xyz the middle, w the radius; then the
     // density a second and the temperature it holds the air at.
     float4 g_emit[8];
@@ -65,10 +68,27 @@ static const uint kMaxEmitters = 8u;
 // enough that a plume's thin top is not cut off, high enough that a block
 // does not stay alive for ever on a rounding error.
 static const float kMedEpsilon = 0.002f;
-// How fast medium that CANNOT RISE runs along under the ceiling, as a
-// share of the buoyancy it was denied. Not 1: a plume that hits a roof
-// slows down, it does not turn the corner at speed.
-static const float kSpill = 0.7f;
+// How fast medium under a ceiling runs along it, in metres a second, FIXED.
+// Not a share of the buoyancy it was denied and not a function of its heat:
+// this layer is not a fluid solver and does not pretend to be one, and a
+// speed derived from a temperature the grid has already diluted away is
+// how the spill came to be worth centimetres a second.
+//
+// A walking pace, and faster is WORSE: at 4 m/s the layer is swept out
+// from under the fire before it can build up, and three metres along the
+// room went from 0.134 to 0.035. Measured along a dug room at 1.6: 0.53,
+// 0.43, 0.13 at one, two and three metres -- the layer attenuates about
+// threefold a metre, which is the advection's per-tick loss and is what a
+// less diffusive scheme would buy back.
+static const float kSpillSpeed = 1.6f;
+// ...and how fast a pool that has nowhere to go widens, which is slower:
+// medium spreading because it is piled up, not because it is going
+// anywhere.
+static const float kPoolSpeed = 0.6f;
+// A cell counts as BLOCKED when it is rock or very nearly full. The second
+// half is what fills a chamber downward instead of only sideways: once the
+// layer under the roof is packed, the layer below it is blocked too.
+static const float kPacked = 2.6f;
 // The flood's "no sky within the reach, or sealed" (sky_access.h kNoSky).
 static const float kNoSky = 255.0f;
 
@@ -148,6 +168,28 @@ float3 med_escape(int3 cell) {
     return dir;
 }
 
+// ...and when there is no way out -- sealed, or on a plateau in the
+// flood's byte distances where no neighbour is strictly nearer the sky --
+// the medium POOLS. In a backward advection a pool widens by each cell
+// pulling from whichever neighbour has most in it, which is the same thing
+// said the other way round. `kNoSky` is decision 8's "it simply fills",
+// and that is a mechanic: smoke yourself out of your own cave, then dig a
+// vent.
+float3 med_spread(int3 cell) {
+    // `out` is a KEYWORD in HLSL, and naming a local that is a syntax
+    // error with a confusing message about `any`.
+    const float3 way = med_escape(cell);
+    if (any(way != 0.0f)) return way;   // scaled by kSpillSpeed at the call
+    float best = med_load_prev(cell).x;
+    float3 dir = float3(0.0f, 0.0f, 0.0f);
+    const int3 steps[4] = {int3(1, 0, 0), int3(-1, 0, 0), int3(0, 0, 1), int3(0, 0, -1)};
+    [unroll] for (int i = 0; i < 4; ++i) {
+        const float d = med_load_prev(cell + steps[i]).x;
+        if (d > best) { best = d; dir = float3(steps[i]); }
+    }
+    return dir * (kPoolSpeed / kSpillSpeed);
+}
+
 // A MEDIUM RISES WHILE IT IS THERE; the temperature only says HOW FAST.
 // On a 1 m grid a narrow plume loses its heat to the advection's own
 // dilution long before it loses it to cooling -- measured, 0.47 at the
@@ -167,19 +209,30 @@ float3 med_velocity(float3 p, float2 m, int3 cell) {
     //    top down, as real smoke does.
     // 3. ...and the direction of that spread is DOWN THE SKY-ACCESS
     //    GRADIENT, so medium that cannot rise arrives at the way out.
-    if (med_solid(cell + int3(0, 1, 0))) {
-        // THE SPILL IS DRIVEN BY WHAT IS PILED UP, not by what is left of
-        // the heat. A plume climbing four metres on a 1 m grid loses most
-        // of its temperature to the advection's own dilution long before
-        // it loses it to cooling -- measured, 0.47 at the fire and 0.12
-        // under the roof -- so a spill paid for out of the DENIED BUOYANCY
-        // stalls to a few centimetres a second and a chamber never fills
-        // from the top. What actually spreads smoke along a ceiling is the
-        // head of medium pressing there, which is its DENSITY.
-        v += med_escape(cell) * (g_decay.z * kSpill * saturate(m.x));
-    } else {
-        v.y += up;
-    }
+    // THE RISE IS NOT TAKEN AWAY UNDER A CEILING, and getting that wrong
+    // is why a plume never reached one. This advection is BACKWARD: a cell
+    // does not push its medium on, it PULLS from wherever its own velocity
+    // came from. Give the cell under a roof a purely horizontal velocity
+    // -- "blocked above, so it spreads instead" -- and it pulls only from
+    // its empty neighbours and can never be filled at all. Measured: 2.58,
+    // 1.55, 0.75 up the column and then exactly 0.000 in the topmost air
+    // cell, every tick, for ever.
+    //
+    // So the rise always stands, and the roof stops the medium by being
+    // ROCK: the cell above is solid, holds nothing, and is written empty.
+    // Blocked above only ADDS the run along the ceiling.
+    v.y += up;
+    // UNDER A ROOF IS A BAND, not one cell. A round tunnel's topmost air
+    // cell is a ridge one cell wide with rock either side of it, so a
+    // spill that only runs where the cell DIRECTLY above is solid has
+    // nowhere to go: every horizontal neighbour is rock. Two cells of
+    // headroom is what makes the whole top of a tunnel run along it.
+    // The packed test is the other half: once the layer under the roof is
+    // full, the layer below it is roofed too, and a chamber fills
+    // downward instead of only sideways.
+    const bool roofed = med_solid(cell + int3(0, 1, 0)) || med_solid(cell + int3(0, 2, 0)) ||
+                        med_load_prev(cell + int3(0, 1, 0)).x >= kPacked;
+    if (roofed) v += med_spread(cell) * kSpillSpeed;
     // The wind everything else in the engine bends in, at this point, with
     // its gust: `wind.h` through the substrate, never a second copy.
     const float g = wind_gust_at(p.x, p.z, g_step.z, g_step.w, g_wind.y,
@@ -238,8 +291,19 @@ void cs_medium_list(uint3 id : SV_DispatchThreadID) {
         if (!med_inside(lo, g_prev_origin.xyz) || !med_inside(hi, g_prev_origin.xyz)) live = true;
     }
     if (!live) return;
+    // THE BUDGET IS THE LIST. A fire burning in a sealed room would
+    // otherwise take the whole window -- 2048 blocks, about 0.9 ms
+    // extrapolated from the 45 blocks that cost 0.019 -- so a block beyond
+    // the frame's reach is simply not simulated, and the list is capped on
+    // top of that. The reach follows the count back (medium.cpp), so what
+    // survives is what is nearest the camera: the trample map's rule, that
+    // the ORDER is the budget.
+    const float3 mid = float3(g_origin.xyz) + float3(b * kBlock) + float3(4.0f, 4.0f, 4.0f);
+    const float3 cam = float3(g_origin.xyz) + float3(g_dims.xyz) * 0.5f;
+    if (g_extra.w > 0.0f && distance(mid, cam) > g_extra.w) return;
     uint slot;
     InterlockedAdd(u_list[nb], 1u, slot);
+    if (slot >= uint(g_extra.z)) return;      // over the cap: not this tick
     if (slot < nb) u_list[slot] = id.x;
 }
 
@@ -323,7 +387,12 @@ void cs_medium_advect(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID, uint
         // the heat by a long way, which is why a plume stops rising long
         // before it stops being there.
         m.y *= exp(-dt / max(g_decay.y, 1e-3f));
-        m.x *= exp(-dt / max(g_decay.x, 1e-3f));
+        // A BOUNDED LIFETIME. An exponential never reaches zero, so a cell
+        // that has ever held smoke holds a little for ever and its block
+        // never leaves the list. The subtractive drain is what makes the
+        // last of it go in finite time: thin smoke disappears, thick smoke
+        // hardly notices.
+        m.x = max(0.0f, m.x * exp(-dt / max(g_decay.x, 1e-3f)) - g_extra.x * dt);
         if (m.x < kMedEpsilon) m = float2(0.0f, 0.0f);
     }
 
@@ -346,22 +415,38 @@ void cs_medium_emit(uint3 id : SV_DispatchThreadID) {
     if (e >= uint(g_origin.w)) return;
     const float3 at = g_emit[e].xyz;
     const float radius = g_emit[e].w;
-    const int3 cell = int3(floor(at)) + int3(int(id.x), int(id.y), int(id.z % 16u)) - int3(8, 8, 8);
+    // The box is offset UPWARD, because the column is: a source reaches
+    // two metres over the fire and barely below it.
+    const int3 cell = int3(floor(at)) + int3(int(id.x), int(id.y), int(id.z % 16u)) - int3(8, 4, 8);
     if (!med_inside(cell, g_origin.xyz)) return;
     if (med_solid(cell)) return;        // a wall is not somewhere smoke starts
     const float3 p = float3(cell) + 0.5f;
-    const float d = length(p - at);
+    // A SOURCE IS A COLUMN, not a ball. What lifts a fire's plume is
+    // entrainment -- the fire dragging air up with it -- and this layer
+    // does not model that and is not going to. So the column is INJECTED:
+    // a vertical capsule a couple of metres tall, hot at its base and
+    // cooling up it, which is the same move phase 3 made when a spark
+    // burst gained an emitter radius rather than hoping the simulation
+    // would scatter one.
+    const float h = g_extra.y;
+    const float dy = p.y - at.y;
+    const float3 axis = float3(at.x, at.y + clamp(dy, 0.0f, h), at.z);
+    const float d = length(p - axis);
     if (d > radius) return;
-    // Soft-edged, so a source is a bed of coals and not a cube.
-    const float w = 1.0f - d / max(radius, 1e-3f);
+    // Soft-edged across, so a source is a bed of coals and not a box...
+    float w = 1.0f - d / max(radius, 1e-3f);
+    // ...and fading up the column, so the top of it hands over to the
+    // simulation instead of ending at a line.
+    if (dy > 0.0f) w *= 1.0f - 0.65f * saturate(dy / max(h, 1e-3f));
     const float dt = g_step.x;
     const int3 w3 = med_wrap(cell);
     float2 m = u_cur[uint3(w3)];
     m.x = min(m.x + g_emit2[e].x * w * w * dt, 4.0f);
     // The temperature is HELD at the source's, not accumulated: a fire
     // keeps the air over it at its own heat however long it burns, where a
-    // sum would run away.
-    m.y = max(m.y, g_emit2[e].y * w);
+    // sum would run away. It cools up the column, which is what gives the
+    // plume somewhere to go.
+    m.y = max(m.y, g_emit2[e].y * w * (1.0f - 0.5f * saturate(dy / max(h, 1e-3f))));
     u_cur[uint3(w3)] = m;
     if (m.x >= kMedEpsilon) {
         const uint3 bd = med_block_dims();
