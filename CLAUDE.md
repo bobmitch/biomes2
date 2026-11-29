@@ -2451,6 +2451,51 @@ cancellation and reads **21.75**; a per-cell random density multiplier is a
 quilt under a sward is AO and the contact shadow pooling under each clump
 (`--no-ao --no-contact` removes it), which is the light being right.
 
+**What grounds a sward is the blade's OWN root shade, not the AO pass**, and
+the arithmetic says why before any tuning does. A blade read as floating over
+a floor the grass itself had darkened, and the AO view shows that exactly:
+over a meadow the blades come out near white and the ground between them grey
+(`--post-debug 1`). Three measurements, on the near sward at the spawn
+(`--cam 736 0 -288 0.9 -0.45 --ground --ev100 10 --time 12`), against the same
+view with `--no-ao`:
+- **The AO pass does see the sward**: the buffer reads **0.50** raw there. It
+  was the flat 0.4 weight (`scene_out`'s ambient alpha) letting 8% of it
+  through, so AO was worth **-1.8%** of the sward's luma -- present, and under
+  the eye's threshold.
+- **It could never be worth much**, which is the thing to know before anyone
+  reaches for that knob: the weight scales the AMBIENT only, and ambient is
+  **25% of a sunlit blade's light** (27.2 against 80.3 nits, `--post-debug 6`
+  and `7`). The whole AO pass at full weight is a tenth of a blade, and on
+  grass the sun actually reaches it is worth **-0.1%**. The contact shadow,
+  which multiplies the other 75%, is already worth -6.0% there against AO's
+  -1.8%.
+- So the AO weight is now the HEIGHT up the blade (1 at the root, 0.15 at the
+  tip, cards the same so the 48 m handover does not step): the flat share had
+  been tuned against the one failure a sward has -- blade-on-blade occlusion
+  at the tips, everywhere, which read as mud -- and paid for it at the root,
+  where the occlusion is honest. **-2.7%**, and the roots darken in the AO
+  view.
+- **The lever is `ps_blade`'s own root-to-tip shade**: it reaches the sun as
+  well as the sky, and it does not need a blade to be wide enough for a depth
+  buffer to resolve, which at about a pixel it is not.
+- **And it is TWO numbers, not one, because a sward blocks the sun and the
+  sky differently.** Deepening the single old factor (0.5 -> 0.28) was worth
+  -5.7% over the near sward -- but split by whether the sun reaches the pixel,
+  that is **-7.9% on shaded grass and -1.9% on sunlit**, which is exactly
+  backwards: it read in the shade and did nothing where the light is and the
+  sward most wants grounding. The sky arrives from a whole hemisphere and is
+  thinned gradually down through the canopy; the SUN arrives from one
+  direction through the same depth of blades and near the ground is simply
+  gone. So `shade_foliage` takes `ao` and `ao_dir` apart (`ao_dir < 0` means
+  "the same", for every caller with no sun-specific answer), and a blade is
+  `lerp(0.30, 1, pow(t, 0.95))` for the sky against `lerp(0.06, 1, pow(t,
+  1.7))` for the sun -- Beer-Lambert through the sward, 6% of the sun left at
+  the root and a quarter by mid-blade. **-9.9% sunlit, -14.0% shaded.** Clump
+  cards take the same pair a shade gentler (0.32 / 0.10), since a card is a
+  clump rather than one blade's foot and the two cross-fade over 48-60 m.
+  Walking at 1440p **6.38 ms against the shipped 6.44** -- the whole change is
+  four lerps and a branch.
+
 **Bushes have stems now** (`vs_bush`, 24 quads: six stems, eighteen leaf
 cards). They were fourteen cards round the inside of a ball -- a few
 textures with nothing solid in them -- and evenly 0.4-1.4 m in radius, so
@@ -3853,7 +3898,8 @@ lit tables), [46] UAV; `--post-debug 3` shows it.
   everywhere inside the march, and the cascades already shadow them at their
   own scale. The direct target's alpha says how much contact shadow a surface
   takes (ground and bark 1, grass 0.3 at the root to 0 at the tip, leaves 0);
-  the ambient target's alpha does the same for AO (leaves 0.6, grass 0.4),
+  the ambient target's alpha does the same for AO (leaves 0.6, grass BY
+  HEIGHT up the blade, 1 at the root to 0.15 at the tip -- it was a flat 0.4),
   because dense grass occludes itself in depth everywhere. Measured on a
   meadow still: AO and contact shadows darken the bottom half by ~9.5%
   together; at full strength it was 13.5% and read as mud.

@@ -575,17 +575,30 @@ void wet_leaf_sheen(inout float3 dir, inout float3 amb, float3 n, float3 v, floa
     amb += kSkyMean * (F * 0.2f * wet * gi_sky_visibility(world, nn));
 }
 
+// `ao` occludes the ambient; `ao_dir` the sun, and it is a SEPARATE number
+// because the two are blocked differently and one factor cannot serve both.
+// The sky comes from a whole hemisphere, so a sward thins it towards the
+// ground gradually; the sun comes from ONE direction through the same depth
+// of blades, so near the ground it is simply gone. With one factor a sunlit
+// meadow barely moved however far it was pushed -- the root's direct light,
+// which is three quarters of what a sunlit blade sends, was only being
+// scaled as gently as its ambient could stand. ao_dir < 0 means "the same",
+// which is every caller that has no sun-specific answer.
 SceneOut shade_foliage(float4 clip, float3 albedo_srgb, float3 n, float ao, float3 world, float3 toward_eye,
-                       float contact = 0.0f, float ssao = 0.4f) {
+                       float contact = 0.0f, float ssao = 0.4f, float ao_dir = -1.0f) {
+    if (ao_dir < 0.0f) ao_dir = ao;
     // Rain (ADR-005 C4): wet blades a little darker, and glinting.
     const float wet = l_wet.x;
     const float3 albedo = srgb_to_linear(albedo_srgb) * lerp(1.0f, 0.82f, wet);
     const float sh = shadow_factor(world, float3(0.0f, 1.0f, 0.0f));
-    float3 dir = leaf_sun_light(albedo, n, toward_eye, 0.5f, 0.7f, sh) * (1.09f * ao);
+    float3 dir = leaf_sun_light(albedo, n, toward_eye, 0.5f, 0.7f, sh) * (1.09f * ao_dir);
     float3 amb = albedo / kPi * gi_diffuse(world, n, toward_eye) * ao +
                  local_lights_leaf(albedo, n, toward_eye, 0.5f, 0.7f, world, clip) * ao +
                  flash_leaf(albedo, n, toward_eye, world, 0.5f, 0.7f) * ao;
-    wet_leaf_sheen(dir, amb, n, toward_eye, world, sh, wet * ao);
+    // The sheen is a film on the blade's own surface: the sun's part of it is
+    // as occluded as the sun is, the sky's as the sky is. Taking the mean is
+    // near enough for a term this small.
+    wet_leaf_sheen(dir, amb, n, toward_eye, world, sh, wet * 0.5f * (ao + ao_dir));
     return scene_out(dir, amb, world, cam_pos, far_plane, contact, ssao);
 }
 
@@ -603,8 +616,26 @@ SceneOut ps_blade(FolOut i, bool front : SV_IsFrontFace) {
     // Dry blades go straw from the tip down.
     const float dryness = saturate(i.dry + 0.35f * (funit(i.seed) - 0.5f)) * smoothstep(0.1f, 0.9f, i.uv.y + 0.3f * i.dry);
     float3 albedo = lerp(i.col, i.dcol, dryness);
-    // Root to tip: the base sits in the shade of its neighbours.
-    const float ao = lerp(0.5f, 1.0f, pow(i.uv.y, 0.6f));
+    // Root to tip: the base sits in the shade of its neighbours. This is the
+    // ONLY occlusion a blade has with real authority -- it reaches the sun as
+    // well as the sky, where the screen-space passes reach one or the other,
+    // and it does not depend on a blade being wide enough for a depth buffer
+    // to resolve, which at about a pixel it is not.
+    //   TWO numbers, because a sward blocks the two differently (see
+    // shade_foliage). The sky is thinned gradually down through the canopy;
+    // the SUN comes from one direction through the same depth of blades and
+    // near the ground is simply gone, which is why a meadow's bottom third
+    // reads dark in full sun however bright the day. Beer-Lambert through the
+    // sward is what the direct curve stands for: about 6% of the sun left at
+    // the root, a quarter by mid-blade, the whole of it at the tip.
+    //   Measured at the spawn at noon (--cam 736 0 -288 0.9 -0.45 --ground
+    // --ev100 10), grass pixels split by the sun reaching them, against the
+    // same view with --no-ao: ONE factor at 0.28 was worth -1.9% on sunlit
+    // grass and -7.9% on shaded, which is the complaint exactly -- it reads
+    // in the shade and does nothing where the light is. Two factors: -9.9%
+    // and -14.0%. Walking at 1440p 6.38 ms against the shipped 6.44.
+    const float ao     = lerp(0.30f, 1.0f, pow(i.uv.y, 0.95f));
+    const float ao_dir = lerp(0.06f, 1.0f, pow(i.uv.y, 1.70f));
     // Sunlit tips catch the light: a little warmer and brighter.
     albedo *= 1.0f + 0.25f * i.uv.y * i.uv.y;
     if ((i.flags & 1u) != 0u && i.uv.y > 0.82f) {
@@ -613,10 +644,24 @@ SceneOut ps_blade(FolOut i, bool front : SV_IsFrontFace) {
                : hc == 2u ? float3(0.55f, 0.35f, 0.70f) : float3(0.80f, 0.30f, 0.30f);
     }
     if (debug > 0.5f) return scene_flat(float3(0.9f, 0.9f, 0.1f));
-    // Blades take a little: the base of a sward darkening where it meets a
-    // trunk or a stone reads; blade-on-blade does not.
+    // AO by HEIGHT UP THE BLADE, not a flat share. A flat 0.4 was tuned
+    // against the one failure a sward has -- blade-on-blade occlusion at the
+    // tips, which is everywhere and read as mud -- and paid for it where the
+    // occlusion is honest: the root, in the shade of the ground, its
+    // neighbours, a trunk or a stone. The AO buffer over a meadow reads 0.50
+    // raw; a flat 0.4 lets 8% of that through and the sward floats. Full at
+    // the root and nearly off at the tip takes the darkening where it
+    // belongs and leaves the mud where it was.
+    //   It can never be worth much on its own, and that is worth knowing
+    // before anyone reaches for this knob again: this weight only scales the
+    // AMBIENT, and ambient is 25% of a sunlit blade's light (27.2 against
+    // 80.3 nits, --post-debug 6 and 7 over the near sward at noon). Even at
+    // full weight the whole of the AO pass is a tenth of a blade, and on
+    // SUNLIT grass it is worth -0.1%. The occlusion that grounds a sward is
+    // the pair of root terms above, which reach the sun.
     g_gi_vertex = i.gi;
-    return shade_foliage(i.clip, albedo, n, ao, i.world, normalize(cam_pos - i.world), 0.3f * (1.0f - i.uv.y));
+    return shade_foliage(i.clip, albedo, n, ao, i.world, normalize(cam_pos - i.world),
+                         0.3f * (1.0f - i.uv.y), lerp(1.0f, 0.15f, i.uv.y), ao_dir);
 }
 
 // Two crossed quads, verts 0..7.
@@ -664,10 +709,17 @@ SceneOut ps_card(FolOut i) {
     if (a < dither(i.clip.xy + 17.0f)) discard;
     const float dryness = saturate(i.dry) * smoothstep(0.1f, 0.9f, i.uv.y + 0.3f * i.dry);
     const float3 albedo = lerp(i.col, i.dcol, dryness);
-    const float ao = lerp(0.4f, 1.0f, i.uv.y);
+    // The same two root ramps as a blade (ps_blade), a shade gentler: a card
+    // is a CLUMP, so its base spans several blades' worth of sward rather
+    // than one blade's foot. It stands in for blades from 48 m and the two
+    // cross-fade over 48-60 m, so a different root either side of the
+    // handover would read as a step in brightness across the sward.
+    const float ao     = lerp(0.32f, 1.0f, pow(i.uv.y, 0.95f));
+    const float ao_dir = lerp(0.10f, 1.0f, pow(i.uv.y, 1.50f));
     if (debug > 0.5f) return scene_flat(float3(0.1f, 0.6f, 0.9f));
     g_gi_vertex = i.gi;
-    return shade_foliage(i.clip, albedo, normalize(i.nrm), ao, i.world, normalize(cam_pos - i.world));
+    return shade_foliage(i.clip, albedo, normalize(i.nrm), ao, i.world, normalize(cam_pos - i.world),
+                         0.0f, lerp(1.0f, 0.15f, i.uv.y), ao_dir);
 }
 
 // A bush (verts 0..95): up to six STEMS from its base, tapered ribbons
