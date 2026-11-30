@@ -11391,7 +11391,54 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
-        // --- 17. stills ----------------------------------------------------------
+        // --- 17. no cap truncates a join list ----------------------------------
+        // Every ordered pair of piece types, counted out of the TABLE:
+        // how many (target edge, ghost socket) joins they could make,
+        // and how many of the target's edges mate at all. Both have
+        // caps in the solver and both caps TRUNCATE IN SILENCE -- the
+        // joins at the END of the list become unreachable by R, and if
+        // the aim lands on one of those edges the default is never
+        // found and the ghost does not snap at all.
+        //
+        // It was already over: a floor aimed at a floor makes 66 joins
+        // against a cap of 64, the day the floor got an underside. This
+        // is counted from the data rather than asserted at one site,
+        // because the next row anyone adds to pieces.json is what will
+        // go over it next.
+        std::fprintf(f, "\n17. no cap truncates a join list\n");
+        {
+            int worst_j = 0, worst_e = 0;
+            std::string wj, we;
+            for (int t = 0; t < g_pieces.size(); ++t) {
+                const engine::build::PieceDef& td = g_pieces[t];
+                for (int gg = 0; gg < g_pieces.size(); ++gg) {
+                    const engine::build::PieceDef& gd = g_pieces[gg];
+                    int nj = 0, ne = 0;
+                    for (const engine::build::SnapPoint& ts : td.snaps) {
+                        if (ts.corner) continue;
+                        int here = 0;
+                        for (const engine::build::SnapPoint& gs : gd.snaps) {
+                            if (gs.corner) continue;
+                            if (engine::build::snap_mates(gs.kind, ts.kind)) ++here;
+                        }
+                        nj += here;
+                        if (here) ++ne;
+                    }
+                    if (nj > worst_j) { worst_j = nj; wj = gd.id + " aimed at " + td.id; }
+                    if (ne > worst_e) { worst_e = ne; we = gd.id + " aimed at " + td.id; }
+                }
+            }
+            std::snprintf(buf, sizeof buf,
+                          "the fullest join list is %d (%s), against a cap of %d",
+                          worst_j, wj.c_str(), engine::build::Placement::kMaxJoins);
+            check(worst_j <= engine::build::Placement::kMaxJoins, buf);
+            std::snprintf(buf, sizeof buf,
+                          "the most edges offered at once is %d (%s), against a cap of %d",
+                          worst_e, we.c_str(), engine::build::Ghost::kMaxEdges);
+            check(worst_e <= engine::build::Ghost::kMaxEdges, buf);
+        }
+
+        // --- 18. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
@@ -11545,7 +11592,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             g_renderer.set_trees(had_trees);
-            std::fprintf(f, "\n17. stills\n"
+            std::fprintf(f, "\n18. stills\n"
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"

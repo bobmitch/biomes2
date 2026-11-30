@@ -342,7 +342,14 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   mark the target's EDGES, so the gable and the continuation at a ridge
   draw the same bar -- only the ghost itself, turned, tells them apart.
   The HUD's `joint 2/8` is the whole of the feedback, and eight is a
-  lot of steps to count through. [Building]
+  lot of steps to count through -- a floor on a floor is 66. Two things
+  would help more than a bigger cap: a key that steps by EDGE rather
+  than by join, and drawing the ghost's own mating socket beside the
+  target's. [Building]
+- **A floor offers 14 markers at once**, five of them the undersides
+  directly below five decks, so the bars double up in the same places.
+  Nothing is dropped any more (the cap is 16) but it reads as clutter.
+  [Building]
 - **Mixed pitches meet at a kink, silently.** `Eave` mates `Ridge`
   whatever the two plates' `rise`, so a 45 degree roof will happily
   continue a 26.6 degree one and the join is exact but the slope is

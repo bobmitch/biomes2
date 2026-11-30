@@ -94,7 +94,9 @@ struct Ghost {
     // already live, so the renderer only has to instance them: a unit bar
     // scaled by (half, thin, thin) and posed by `rot`, whose local x runs
     // along the edge.
-    static const int kMaxEdges = 8;
+    // A floor offers 14 mating edges to another floor. At 8 the rest
+    // were silently not drawn.
+    static const int kMaxEdges = 16;
     uint32_t target = 0;          // the piece joined, 0 for none
     int   target_edge = -1;       // which of its sockets
     float joint_p[3] = {0, 0, 0}; // where the two meet, in the world
@@ -135,9 +137,16 @@ public:
     // How deep two pieces may overlap before it is refused: a hair, so
     // coincident faces are fine and a wall through a wall is not.
     static constexpr float kOverlapSlack = 0.08f;
-    // How many (target edge, ghost socket) pairs are listed at once. The
-    // fullest pair in the table today is a floor under a wall, at nine.
-    static const int kMaxJoins = 64;
+    // How many (target edge, ghost socket) pairs are listed at once.
+    // A FLOOR AIMED AT A FLOOR MAKES 66 -- four rims to four rims, five
+    // decks to five feet and five feet to five decks -- so 64 was over
+    // the day the floor got an underside, and the truncation is at the
+    // END of the list: the last joins become unreachable by R, and if
+    // the AIM lands on one of those edges the default is never found
+    // and the ghost does not snap at all. --build-test counts every
+    // ordered pair in the table against this, so the next piece cannot
+    // quietly go over it either.
+    static const int kMaxJoins = 256;
 
     void init(const PieceTable* t, const Structures* s) { table_ = t; str_ = s; }
     // The ground under a point, through the EDITED field.

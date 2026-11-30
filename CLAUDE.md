@@ -2087,6 +2087,19 @@ builder reaches for often enough to want a key.
   gives the plate its thickness -- which was written as `t x 1.4142`, a
   constant only ever right at 45. `wood_roof_2x2x1` is 26.6 degrees and
   two of them share their edge to 0 mm.
+- **NO CAP MAY TRUNCATE A JOIN LIST IN SILENCE.** Two of them do if
+  they are too small -- the solver's `kMaxJoins` and the ghost's
+  `kMaxEdges` -- and both truncate at the END, so the last joins become
+  unreachable by R and, worse, if the AIM lands on one of those edges
+  the default is never found and the ghost does not snap at all. **A
+  floor aimed at a floor makes 66 joins** (four rims to four rims, five
+  decks to five feet, five feet to five decks) **and offers 14 edges**,
+  which went over 64 and 8 the day the floor got an underside.
+  `--build-test` section 17 counts every ordered pair in the TABLE
+  against both caps, so the next row anyone adds to pieces.json cannot
+  go over them quietly either -- which is the only kind of check worth
+  having here, since the fault is invisible at the one site that
+  happens to be tested.
 - **R STEPS THROUGH THE JOINS, and that is what makes the unchoosable
   ones reachable.** `solve` lists every (target edge, ghost socket)
   pair the two pieces could make, in table order; the aim picks the
