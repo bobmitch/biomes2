@@ -5,145 +5,125 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace engine {
 namespace build {
 
 namespace {
 
-void cross3(const float a[3], const float b[3], float o[3]) {
-    o[0] = a[1] * b[2] - a[2] * b[1];
-    o[1] = a[2] * b[0] - a[0] * b[2];
-    o[2] = a[0] * b[1] - a[1] * b[0];
-}
+const float kPi = 3.14159265358979f;
+
+// HOW FAR THE DOTS REACH from the crosshair. Every snap point this near
+// the aim is drawn, so the player can see the whole lattice they are
+// building against instead of the one join the solver chose. Wider than
+// the snap radius on purpose: the point of them is to show the joins you
+// did NOT take, including the one a step to the left would.
+const float kMarkRadius = 2.0f;
+
+// HOW MUCH OF ITSELF A JOIN MAY BURY IN WHAT IS ALREADY BUILT before
+// the solver stops calling it a join. Nothing is ever REFUSED for
+// overlapping (decision 9c stands); this only says what snapping will
+// CHOOSE, and free placement still puts a piece anywhere.
+//
+// It is a SHARE and not a distance, and that is forced rather than
+// stylish. A metre of slack cannot tell the two cases apart: two floor
+// slabs lying half over each other are 1 m into one another and can be
+// separated by lifting one 12 cm, so the shortest way out of a real
+// burial is shorter than the thickness a legitimate join buries. What
+// separates them is the overlap measured AGAINST THE PIECES -- a wall
+// standing on a floor shares 6 cm of a 2 m wall (3%), a beam crossing a
+// post 20 cm of a 2 m beam (10%), a roof climbing from another roof
+// 17 cm of its 2.17 m box (15%) -- where two pieces laid over each
+// other share half of both on some axis, because the lattice can only
+// offset them by whole metres along any axis they are whole metres
+// through. So a quarter is a gap, not a guess.
+const float kBuryShare = 0.25f;
+
+// How near two points must land to be the same join.
+const float kSamePoint = 0.01f;
 
 float dot3(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
-bool norm3(float v[3]) {
-    const float l = std::sqrt(dot3(v, v));
-    if (l < 1e-6f) return false;
-    v[0] /= l; v[1] /= l; v[2] /= l;
-    return true;
-}
-
-// An orthonormal frame from a normal and a tangent, as COLUMNS of m:
-// (t', n x t', n). The tangent is Gram-Schmidted against the normal.
-void frame_of(const float n_in[3], const float t_in[3], float m[9]) {
-    float n[3] = {n_in[0], n_in[1], n_in[2]};
-    if (!norm3(n)) { n[0] = 0; n[1] = 1; n[2] = 0; }
-    float t[3] = {t_in[0], t_in[1], t_in[2]};
-    const float d = dot3(t, n);
-    for (int k = 0; k < 3; ++k) t[k] -= n[k] * d;
-    if (!norm3(t)) {
-        const float alt[3] = {0.0f, 1.0f, 0.0f};
-        float a2[3] = {1.0f, 0.0f, 0.0f};
-        if (std::fabs(n[1]) < 0.9f) { t[0] = alt[0]; t[1] = alt[1]; t[2] = alt[2]; }
-        else { t[0] = a2[0]; t[1] = a2[1]; t[2] = a2[2]; }
-        const float d2 = dot3(t, n);
-        for (int k = 0; k < 3; ++k) t[k] -= n[k] * d2;
-        norm3(t);
-    }
-    float b[3];
-    cross3(n, t, b);
-    m[0] = t[0]; m[3] = b[0]; m[6] = n[0];
-    m[1] = t[1]; m[4] = b[1]; m[7] = n[1];
-    m[2] = t[2]; m[5] = b[2]; m[8] = n[2];
-}
-
-// r = a * b^T, both column-major 3x3.
-void mul_abt(const float a[9], const float b[9], float r[9]) {
-    for (int c = 0; c < 3; ++c)
-        for (int row = 0; row < 3; ++row) {
-            float s = 0.0f;
-            for (int k = 0; k < 3; ++k) s += a[k * 3 + row] * b[k * 3 + c];
-            r[c * 3 + row] = s;
-        }
-}
-
-void quat_of(const float m[9], float q[4]) {
-    const float tr = m[0] + m[4] + m[8];
-    if (tr > 0.0f) {
-        const float s = std::sqrt(tr + 1.0f) * 2.0f;
-        q[3] = 0.25f * s;
-        q[0] = (m[5] - m[7]) / s;
-        q[1] = (m[6] - m[2]) / s;
-        q[2] = (m[1] - m[3]) / s;
-    } else if (m[0] > m[4] && m[0] > m[8]) {
-        const float s = std::sqrt(1.0f + m[0] - m[4] - m[8]) * 2.0f;
-        q[3] = (m[5] - m[7]) / s;
-        q[0] = 0.25f * s;
-        q[1] = (m[3] + m[1]) / s;
-        q[2] = (m[6] + m[2]) / s;
-    } else if (m[4] > m[8]) {
-        const float s = std::sqrt(1.0f + m[4] - m[0] - m[8]) * 2.0f;
-        q[3] = (m[6] - m[2]) / s;
-        q[0] = (m[3] + m[1]) / s;
-        q[1] = 0.25f * s;
-        q[2] = (m[7] + m[5]) / s;
-    } else {
-        const float s = std::sqrt(1.0f + m[8] - m[0] - m[4]) * 2.0f;
-        q[3] = (m[1] - m[3]) / s;
-        q[0] = (m[6] + m[2]) / s;
-        q[1] = (m[7] + m[5]) / s;
-        q[2] = 0.25f * s;
-    }
-}
-
-void quat_mul(const float a[4], const float b[4], float o[4]) {
-    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
-}
-
-void quat_axis(const float axis[3], float radians, float q[4]) {
-    float a[3] = {axis[0], axis[1], axis[2]};
-    if (!norm3(a)) { a[0] = 0; a[1] = 1; a[2] = 0; }
-    const float s = std::sin(radians * 0.5f);
-    q[0] = a[0] * s; q[1] = a[1] * s; q[2] = a[2] * s;
+// A yaw, and nothing else. Every piece wants turning about the world
+// vertical and only a roof's pitch would want another axis -- and a
+// roof's pitch is a parameter of its row, not something the player
+// dials. One angle is also what makes `keep_facing` able to invert the
+// quaternion exactly.
+void quat_yaw(float radians, float q[4]) {
+    q[0] = 0.0f;
+    q[1] = std::sin(radians * 0.5f);
+    q[2] = 0.0f;
     q[3] = std::cos(radians * 0.5f);
 }
 
-void quat_conj(const float q[4], float o[4]) {
-    o[0] = -q[0]; o[1] = -q[1]; o[2] = -q[2]; o[3] = q[3];
-}
+// A piece's box in the world: its REAL one, not the voxeliser's, which is
+// inflated to half a lattice cell on every thin axis and would call a
+// wall standing on a floor a burial.
+struct Box {
+    float c[3];
+    float ax[3][3];
+    float h[3];
+};
 
-// A piece's own box centre and half-extents in its MODEL frame. The origin
-// is the middle of the foot, so the centre is not zero.
-void local_box(const PieceDef& d, float c[3], float h[3]) {
+void box_of(const PieceDef& d, const float pos[3], const float rot[4], Box& b) {
+    float mid[3];
     for (int k = 0; k < 3; ++k) {
-        c[k] = 0.5f * (d.lo[k] + d.hi[k]);
-        h[k] = 0.5f * (d.hi[k] - d.lo[k]);
+        mid[k] = 0.5f * (d.lo[k] + d.hi[k]);
+        b.h[k] = 0.5f * (d.hi[k] - d.lo[k]);
     }
+    piece_point(pos, rot, mid, b.c);
+    const float e[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int k = 0; k < 3; ++k) piece_dir(rot, e[k], b.ax[k]);
 }
 
-// A placed piece's world-space box: the eight corners of its model box,
-// turned and bounded. Structures keeps its own copy of this and keeps it
-// private, and eight points is not worth widening that interface for.
-void world_box(const PieceDef& d, const Placed& q, float lo[3], float hi[3]) {
-    for (int k = 0; k < 3; ++k) { lo[k] = 1e30f; hi[k] = -1e30f; }
-    for (int c = 0; c < 8; ++c) {
-        const float l[3] = {(c & 1) ? d.hi[0] : d.lo[0], (c & 2) ? d.hi[1] : d.lo[1],
-                            (c & 4) ? d.hi[2] : d.lo[2]};
-        float w[3];
-        piece_point(q.pos, q.rot, l, w);
+// HOW MUCH TWO BOXES ARE INSIDE ONE ANOTHER, as a share: along each of
+// their six face axes the overlap against the LARGER of the two pieces'
+// own extents on that axis, and the LEAST of those six. 0 as soon as one
+// axis separates them.
+//
+// Six axes and not fifteen is EXACT here rather than merely
+// conservative, because every pose in this engine is a yaw: the two
+// boxes share a vertical axis, so the question is a box overlap in plan
+// (two axes from each) and an interval in y, and the nine cross products
+// are the degenerate ones.
+//
+// Least-of-the-axes is what makes a thin piece's honest joins cheap: a
+// wall standing on a floor covers the whole slab in plan and is six
+// centimetres into it in y, and the y axis is the one that says so.
+// Against the LARGER extent for the same reason -- 6 cm is half the
+// floor's thickness and 3% of the wall, and it is the wall that is being
+// placed into the world rather than threaded through a slab.
+float bury_share(const Box& a, const Box& b) {
+    const float dc[3] = {b.c[0] - a.c[0], b.c[1] - a.c[1], b.c[2] - a.c[2]};
+    float least = 1e30f;
+    for (int s = 0; s < 2; ++s) {
+        const Box& o = s ? b : a;
         for (int k = 0; k < 3; ++k) {
-            lo[k] = (std::min)(lo[k], w[k]);
-            hi[k] = (std::max)(hi[k], w[k]);
+            const float* ax = o.ax[k];
+            const float ra = std::fabs(dot3(a.ax[0], ax)) * a.h[0] +
+                             std::fabs(dot3(a.ax[1], ax)) * a.h[1] +
+                             std::fabs(dot3(a.ax[2], ax)) * a.h[2];
+            const float rb = std::fabs(dot3(b.ax[0], ax)) * b.h[0] +
+                             std::fabs(dot3(b.ax[1], ax)) * b.h[1] +
+                             std::fabs(dot3(b.ax[2], ax)) * b.h[2];
+            const float over = ra + rb - std::fabs(dot3(dc, ax));
+            if (over <= 0.0f) return 0.0f;
+            const float span = 2.0f * (std::max)(ra, rb);
+            const float share = span > 1e-6f ? over / span : 1.0f;
+            if (share < least) least = share;
         }
     }
+    return least;
 }
 
 }  // namespace
 
-const char* snap_mode_name(SnapMode m) {
-    switch (m) {
-        case SnapMode::Auto:   return "auto";
-        case SnapMode::Edge:   return "edge";
-        case SnapMode::Corner: return "corner";
-        case SnapMode::Free:   return "free";
-    }
-    return "auto";
+const char* snap_mode_name(SnapMode m) { return m == SnapMode::Free ? "free" : "snap"; }
+
+void Placement::keep_facing(const float rot[4]) {
+    last_yaw_ = 2.0f * std::atan2(rot[1], rot[3]);
+    have_last_ = true;
 }
 
 Ghost Placement::solve(const Aim& a) {
@@ -154,384 +134,299 @@ Ghost Placement::solve(const Aim& a) {
         return g;
     }
     const PieceDef& d = (*table_)[a.type];
-    const float step = a.turn * kTurnStep * 3.14159265f / 180.0f;
-    const float up[3] = {0.0f, 1.0f, 0.0f};
+    const float quantum = kTurnStep * kPi / 180.0f;
 
-    // Where the player is pointing at the WORLD: the ground the ray met,
-    // or the end of the reach. A fallback only -- a snapped piece is placed
-    // in its target's frame and never consults it.
-    float at[3];
-    if (a.has_ground) {
-        for (int k = 0; k < 3; ++k) at[k] = a.ground[k];
-    } else {
-        for (int k = 0; k < 3; ++k) at[k] = a.eye[k] + a.dir[k] * a.reach;
+    // --- 1. WHICH WAY IT FACES, which the snap never decides -------------
+    // The wheel, plus a heading carried over from the last piece put
+    // down. A snap cannot change this, so a run of walls keeps one facing
+    // by doing nothing at all -- which is what the pose solver and its
+    // "prefer the orientation nearest the target's" rule existed to
+    // achieve, and achieved only when the guess came out right.
+    {
+        float head = 0.0f;
+        if (have_last_) {
+            head = last_yaw_;
+        } else if (std::fabs(a.dir[0]) > 1e-5f || std::fabs(a.dir[2]) > 1e-5f) {
+            head = std::atan2(-a.dir[0], -a.dir[2]);
+        }
+        head = std::floor(head / quantum + 0.5f) * quantum;
+        quat_yaw(head + float(a.turn) * quantum, g.rot);
     }
 
-    bool have = false;
-
-    if (a.mode != SnapMode::Free) {
-        // --- 1. THE TARGET PIECE, by the ray -----------------------------
-        // The piece the ray hits, else the piece of closest approach.
-        const std::vector<Placed>& placed = str_->pieces();
-        // Smaller is better; 1e30 means "not a candidate at all". The
-        // measure is the piece's BOX to the AIM POINT, not its centre to
-        // the ray: a centre is 1 m inside a 2 m wall, so a player
-        // standing beside a run and pointing at the ground beyond its end
-        // misses it by the width of the piece they are trying to extend.
-        // The box also makes a big piece as easy to hit as a small one,
-        // which the centre does the opposite of.
-        auto score_of = [&](const Placed& q) {
-            float lo[3], hi[3];
-            world_box((*table_)[q.type], q, lo, hi);
-            const float c[3] = {0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]),
-                                0.5f * (lo[2] + hi[2])};
-            const float hx = c[0] - a.hand[0], hy = c[1] - a.hand[1], hz = c[2] - a.hand[2];
-            if (hx * hx + hy * hy + hz * hz > (a.reach + 2.5f) * (a.reach + 2.5f)) return 1e30f;
-            float s = 0.0f;
-            for (int k = 0; k < 3; ++k) {
-                const float o = (std::max)(0.0f, (std::max)(lo[k] - at[k], at[k] - hi[k]));
-                s += o * o;
-            }
-            s = std::sqrt(s);
-            return s > kTargetRadius ? 1e30f : s;
-        };
-
-        uint32_t tid = 0;
-        float tscore = 1e30f;
+    // --- 2. WHERE THE CROSSHAIR IS ---------------------------------------
+    // The nearer of what the terrain ray met and what the pieces did. It
+    // is two things at once and both matter to step 3: where the ghost
+    // sits before any join, and WHICH JOIN THE PLAYER IS POINTING AT.
+    //
+    // THE REACH IS FROM THE HAND AND THE RAY IS FROM THE EYE, and in
+    // third person those are METRES APART -- the drops' own lesson,
+    // learned here a second time. `reach` is a distance from the HAND
+    // (`Structures::aim` has always read it that way and gates its hit
+    // on it), so comparing it against a distance ALONG THE RAY compares
+    // two different things: with the camera 4.5 m behind the player, a
+    // piece a metre in front of them is 5.5 m along the ray, and
+    // `rdist < reach` threw away every piece the aim found more than
+    // half a metre ahead. In third person almost nothing was ever the
+    // target and the ghost fell back to arm's length from the CAMERA --
+    // its own feet -- which from the outside looks like "the model is
+    // interfering with raycasting to objects for snapping". The reach
+    // is turned into a ray parameter ONCE, here, and the comparison is
+    // made along the ray.
+    //
+    // It is ONLY that comparison. How far the terrain ray looks is the
+    // caller's, and clamping its hit to the reach here was tried and
+    // put back: it is a refusal the player never asked for, and in the
+    // window the ray is already cut to the reach plus the camera's own
+    // distance.
+    //
+    // `a.ground` is already the EDITED surface (the caller's terrain ray
+    // marches the edit store), so there is nothing to refine it with: the
+    // solver used to overwrite its y from `ground_` and that was only ever
+    // a no-op in play and a trap everywhere else -- it dragged a ghost
+    // aimed at something ABOVE the terrain down onto the terrain.
+    float t_reach = a.reach;
+    {
+        const float v[3] = {a.hand[0] - a.eye[0], a.hand[1] - a.eye[1], a.hand[2] - a.eye[2]};
+        const float along = dot3(v, a.dir);
+        const float perp2 = dot3(v, v) - along * along;
+        const float r2 = a.reach * a.reach;
+        if (perp2 < r2) {
+            const float h = along + std::sqrt(r2 - perp2);
+            if (h > 0.0f) t_reach = h;
+        }
+    }
+    float at[3];
+    bool nothing_hit = true;
+    {
+        float t = t_reach;
+        if (a.has_ground) {
+            const float v[3] = {a.ground[0] - a.eye[0], a.ground[1] - a.eye[1],
+                                a.ground[2] - a.eye[2]};
+            t = std::sqrt(dot3(v, v));
+            nothing_hit = false;
+        }
         uint32_t rid = 0;
         float rdist = 0.0f;
-        const bool ray_hit = str_->aim(a.eye, a.dir, a.hand, a.reach, rid, rdist);
-        if (ray_hit) {
-            tid = rid;
-            tscore = 0.0f;         // what you are LOOKING at beats every near miss
-        } else {
-            for (const Placed& q : placed) {
-                const float sc = score_of(q);
-                if (sc >= tscore) continue;
-                tscore = sc;
-                tid = q.id;
+        if (str_->aim(a.eye, a.dir, a.hand, a.reach, rid, rdist) && rdist < t) {
+            t = rdist;
+            nothing_hit = false;
+        } else if (a.has_ground) {
+            // The terrain was the nearest thing hit, so take its own
+            // point rather than a reconstruction of it: `a.ground` comes
+            // from a ray through the EDITED field, which is the surface
+            // a piece set down in a dug pit has to stand on. How FAR
+            // that ray looks is the caller's business, not this one's --
+            // in the window it is cut to the hand's reach plus the
+            // camera's own distance, which is the same correction made
+            // in the same place.
+            for (int k = 0; k < 3; ++k) at[k] = a.ground[k];
+            t = -1.0f;
+        }
+        if (t >= 0.0f) for (int k = 0; k < 3; ++k) at[k] = a.eye[k] + a.dir[k] * t;
+    }
+    for (int k = 0; k < 3; ++k) g.pos[k] = at[k];
+
+    // --- 3. THE JOIN ------------------------------------------------------
+    // Still a pure TRANSLATION, and still the ghost never turns. What
+    // changed is WHICH pair of points is chosen, because the first
+    // version's "nearest pair" could not place two 2 x 2 pieces side by
+    // side at all, and the arithmetic of that is worth writing down.
+    //
+    // Point anywhere on a 2 x 2 floor's own top face, with a 2 x 2 floor
+    // in hand. The ghost is put at the hit point, so its lattice is the
+    // target's lattice shifted by the aim's offset from the target's
+    // centre, which is at most 1 m. Every pair that can be chosen moves
+    // the ghost's centre onto a whole metre of the target's -- 0, +-1 or
+    // +-2 m -- and the NEAREST such metre is whichever is nearest the aim
+    // offset, which is +-1 or 0: always a half or whole burial. The tile
+    // beside it, at +-2, is only the nearest pair once the aim is 1.5 m
+    // from the target's centre, which is half a metre PAST its edge --
+    // off the piece, onto whatever is there, and over nothing at all when
+    // extending a deck out into the air. Hence "very difficult to
+    // intuitively place/snap 2 x 2 pieces together".
+    //
+    // Three rules fix it, and each does one job:
+    //
+    // A JOIN IS MEASURED FROM THE CROSSHAIR AS WELL AS FROM THE GHOST.
+    // A candidate's cost is the SMALLER of "how far the target point is
+    // from where you are pointing" and "how far the ghost has to move".
+    // The second is the old rule and keeps the old gesture working --
+    // point at where the piece goes and the nearest join pulls it in.
+    // The first adds the gesture that was missing: point AT a join. Note
+    // what it does to the choice -- the cost of pointing at a join does
+    // not depend on which of the ghost's own points mates to it, so all
+    // of them tie and the next rule decides. The crosshair picks the
+    // JOIN; the alignment picks the MATE.
+    //
+    // A JOIN MAY NOT BURY THE GHOST in what is already built (kBuryShare
+    // above). This is what removes the half-overlaps, and it is the one
+    // thing the old rule could not express: the overlapping placements
+    // are not merely worse than the tiling one, they are not placements
+    // at all. It is every nearby piece and not only the one being joined
+    // to, because the next rule would otherwise score a ghost laid
+    // exactly over some third piece as a perfect fit -- which it is,
+    // arithmetically, and nobody wants it.
+    //
+    // THE BIGGEST JOIN WINS: of what is left, the placement that lands
+    // the most of the ghost's own points on points already there. A 2 x 2
+    // meeting a 2 x 2 along a whole edge shares three points; the same
+    // tile slid a module sideways shares two; corner to corner, one. So
+    // like meets like, which is what a player means by placing floors
+    // contiguously, and it costs no special case for edges -- an edge is
+    // just where several points agree at once. It also settles things no
+    // single pair can see: a 2 m beam laid across two posts 2 m apart
+    // meets BOTH their heads, where the same beam centred on one post
+    // meets one, so the portal frame falls out of the count.
+    //
+    // Ties after all three go to the shortest move, which is the old
+    // rule again, and the first found after that.
+    if (a.mode != SnapMode::Free && !d.snaps.empty()) {
+        static const int kMaxPts = 256;
+        float gw[kMaxPts][3];
+        const int ng = (std::min)(int(d.snaps.size()), kMaxPts);
+        for (int i = 0; i < ng; ++i) piece_point(g.pos, g.rot, d.snaps[size_t(i)].p, gw[i]);
+
+        // Everything near enough to matter, gathered once: the pieces as
+        // boxes (for the burial test) and their points in the world (for
+        // the joins, the dots and the alignment count).
+        std::vector<Box> boxes;
+        std::vector<uint32_t> ids;
+        std::vector<float> pts;     // xyz triples
+        std::vector<int> owner;     // into boxes, per point
+        std::vector<int> mark_of;   // into g.mark_p, per point, -1 undrawn
+        {
+            // The ghost can end up a join away from the aim, so the
+            // gather has to cover where it LANDS as well as where it
+            // starts: the move is at most the snap radius plus the
+            // ghost's own reach, and a piece matters out to the two
+            // radii beyond that.
+            const float gather = 2.0f * d.radius + (std::max)(kMarkRadius, radius_);
+            const std::vector<Placed>& placed = str_->pieces();
+            for (size_t pi = 0; pi < placed.size(); ++pi) {
+                const Placed& q = placed[pi];
+                if (!table_->valid(q.type)) continue;
+                const PieceDef& qd = (*table_)[q.type];
+                const float off[3] = {q.pos[0] - at[0], q.pos[1] - at[1], q.pos[2] - at[2]};
+                const float reach = gather + qd.radius;
+                if (dot3(off, off) > reach * reach) continue;
+                const int bi = int(boxes.size());
+                boxes.push_back(Box());
+                box_of(qd, q.pos, q.rot, boxes[size_t(bi)]);
+                ids.push_back(q.id);
+                for (size_t si = 0; si < qd.snaps.size(); ++si) {
+                    float wp[3];
+                    piece_point(q.pos, q.rot, qd.snaps[si].p, wp);
+                    const float e[3] = {wp[0] - at[0], wp[1] - at[1], wp[2] - at[2]};
+                    int mk = -1;
+                    if (dot3(e, e) <= kMarkRadius * kMarkRadius && g.marks < Ghost::kMaxMarks) {
+                        mk = g.marks++;
+                        for (int k = 0; k < 3; ++k) g.mark_p[mk][k] = wp[k];
+                    }
+                    for (int k = 0; k < 3; ++k) pts.push_back(wp[k]);
+                    owner.push_back(bi);
+                    mark_of.push_back(mk);
+                }
             }
         }
-        // HYSTERESIS. What was already chosen keeps it unless the new one
-        // is clearly better: two numbers of state, and the difference
-        // between a ghost that feels solid and one that feels nervous.
-        if (hold_target_ && hold_target_ != tid) {
-            const Placed* hq = str_->find(hold_target_);
-            if (hq) {
-                const float hs = score_of(*hq);
-                if (hs < 1e29f && hs < tscore + kHoldTarget) tid = hold_target_;
+
+        // Every pair worth looking at, cheapest first.
+        struct Cand { int si; int gi; float cost; };
+        std::vector<Cand> cand;
+        const int npts = int(pts.size() / 3);
+        for (int si = 0; si < npts; ++si) {
+            const float* s = &pts[size_t(si) * 3];
+            const float ea[3] = {s[0] - at[0], s[1] - at[1], s[2] - at[2]};
+            const float da = std::sqrt(dot3(ea, ea));
+            for (int gi = 0; gi < ng; ++gi) {
+                const float eg[3] = {s[0] - gw[gi][0], s[1] - gw[gi][1], s[2] - gw[gi][2]};
+                const float cost = (std::min)(da, std::sqrt(dot3(eg, eg)));
+                if (cost > radius_) continue;
+                Cand c;
+                c.si = si;
+                c.gi = gi;
+                c.cost = cost;
+                cand.push_back(c);
             }
         }
-        // Where ON the target the aim fell: the ray's own hit when it met
-        // this piece, else the point the player is pointing at in the
-        // world. Both are on the ray; the first is exact.
-        float hit[3] = {at[0], at[1], at[2]};
-        if (ray_hit && tid == rid)
-            for (int k = 0; k < 3; ++k) hit[k] = a.eye[k] + a.dir[k] * rdist;
+        std::sort(cand.begin(), cand.end(),
+                  [](const Cand& x, const Cand& y) { return x.cost < y.cost; });
 
-        // THE STEP BELONGS TO THE TARGET. Looking at a different piece
-        // starts again at the join the aim and the pose rule choose:
-        // "the third join of whatever I happen to be pointing at" is
-        // not a thing anyone means, and carrying the offset across
-        // would land somewhere different for every piece.
-        if (tid != cycle_target_) { cycle_ = 0; cycle_target_ = tid; }
+        bool found = false;
+        float best_cost = 0.0f, best_len = 0.0f;
+        int best_share = -1, best_si = -1;
+        float move[3] = {0.0f, 0.0f, 0.0f};
+        int tested = 0;
+        for (size_t ci = 0; ci < cand.size(); ++ci) {
+            // Once something has been found, only what ties with it on
+            // cost can still win -- the alignment count breaks that tie
+            // and nothing else reopens it.
+            if (found && cand[ci].cost > best_cost + 1e-3f) break;
+            if (!found && ++tested > 256) break;
+            const float* s = &pts[size_t(cand[ci].si) * 3];
+            const float* gp = gw[cand[ci].gi];
+            const float t[3] = {s[0] - gp[0], s[1] - gp[1], s[2] - gp[2]};
+            const float pos2[3] = {g.pos[0] + t[0], g.pos[1] + t[1], g.pos[2] + t[2]};
+            Box gb;
+            box_of(d, pos2, g.rot, gb);
+            bool buried = false;
+            for (size_t bi = 0; bi < boxes.size() && !buried; ++bi)
+                if (bury_share(gb, boxes[bi]) > kBuryShare) buried = true;
+            if (buried) continue;
+            // HOW BIG THE JOIN IS: the ghost's own points that land on a
+            // point already there.
+            int share = 0;
+            for (int i = 0; i < ng; ++i) {
+                const float p[3] = {gw[i][0] + t[0], gw[i][1] + t[1], gw[i][2] + t[2]};
+                for (int oi = 0; oi < npts; ++oi) {
+                    const float* o = &pts[size_t(oi) * 3];
+                    const float e[3] = {o[0] - p[0], o[1] - p[1], o[2] - p[2]};
+                    if (dot3(e, e) <= kSamePoint * kSamePoint) { ++share; break; }
+                }
+            }
+            const float len = std::sqrt(dot3(t, t));
+            if (!found) best_cost = cand[ci].cost;
+            if (found && (share < best_share || (share == best_share && len >= best_len - 1e-4f)))
+                continue;
+            found = true;
+            best_share = share;
+            best_len = len;
+            best_si = cand[ci].si;
+            for (int k = 0; k < 3; ++k) move[k] = t[k];
+        }
 
-        const Placed* q = tid ? str_->find(tid) : nullptr;
-        if (q) {
-            const PieceDef& qd = (*table_)[q->type];
-            // --- 2. THE EDGE, in the target's OWN frame ------------------
-            // The aim, taken into the target's model space and normalised
-            // by its half-extents, is a point in a unit box; the nearest
-            // mating socket to it, in the SAME normalised space, is the
-            // edge being pointed at.
-            //
-            // It was the socket whose outward NORMAL that direction most
-            // agreed with, which is a sign test and distinguishes FACES.
-            // That cannot see a floor: a wall only mates with a floor's
-            // five DECK sockets and every one of them points (0, 1, 0),
-            // so all five scored the same and the first always won. A
-            // wall could be put on one edge of a floor and no other, from
-            // anywhere, in any snap mode -- found by playing it. Distance
-            // in the normalised box is the same idea done on POSITIONS,
-            // and it tells apart sockets that share a face.
-            float inv[4];
-            quat_conj(q->rot, inv);
-            const float rel[3] = {hit[0] - q->pos[0], hit[1] - q->pos[1], hit[2] - q->pos[2]};
-            float loc[3];
-            piece_dir(inv, rel, loc);
-            float qc[3], qh[3];
-            local_box(qd, qc, qh);
-            float dn[3];
+        if (found) {
+            g.snapped = true;
+            g.target = ids[size_t(owner[size_t(best_si)])];
+            g.joint_d = best_len;
+            g.joint_share = best_share;
             for (int k = 0; k < 3; ++k) {
-                // A 12 cm thickness must not dominate: a tenth of a metre
-                // off a wall's face is not "strongly towards its front".
-                const float scale = (std::max)(qh[k], 0.25f);
-                dn[k] = (loc[k] - qc[k]) / scale;
+                g.pos[k] += move[k];
+                g.joint_p[k] = pts[size_t(best_si) * 3 + size_t(k)];
             }
-
-            // A socket's own place in that same unit box.
-            auto socket_dn = [&](const SnapPoint& w, float o[3]) {
-                for (int k = 0; k < 3; ++k) {
-                    const float scale = (std::max)(qh[k], 0.25f);
-                    o[k] = (w.p[k] - qc[k]) / scale;
-                }
-            };
-            auto edge_dist = [&](const SnapPoint& w) {
-                float sn[3];
-                socket_dn(w, sn);
-                const float ex = dn[0] - sn[0], ey = dn[1] - sn[1], ez = dn[2] - sn[2];
-                return std::sqrt(ex * ex + ey * ey + ez * ez);
-            };
-
-            int best_edge = -1;
-            float best_d = 1e30f;
-            int cands = 0;
-            for (size_t i = 0; i < qd.snaps.size(); ++i) {
-                const SnapPoint& w = qd.snaps[i];
-                if (w.corner) continue;      // a corner is the END of an edge now
-                bool mates = false;
-                for (const SnapPoint& s : d.snaps)
-                    if (!s.corner && snap_mates(s.kind, w.kind)) { mates = true; break; }
-                if (!mates) continue;
-                ++cands;
-                const float sc = edge_dist(w);
-                if (sc >= best_d) continue;
-                best_d = sc;
-                best_edge = int(i);
-            }
-            g.candidates = cands;
-            if (hold_target_ == tid && hold_edge_ >= 0 && hold_edge_ < int(qd.snaps.size()) &&
-                best_edge >= 0 && hold_edge_ != best_edge) {
-                const SnapPoint& hw = qd.snaps[size_t(hold_edge_)];
-                if (!hw.corner && edge_dist(hw) < best_d + kHoldEdge) best_edge = hold_edge_;
-            }
-
-            const int aim_edge = best_edge;
-
-            if (best_edge >= 0) {
-                // --- 3. PLACE IN THE TARGET'S FRAME ----------------------
-                // EVERY JOIN THESE TWO PIECES COULD MAKE, in table order:
-                // the target's edges, and under each the ghost's sockets
-                // that mate with it. The aim picks the edge and the pose
-                // rule picks the socket; R steps on from there.
-                //
-                // This is what decision 9b put off, and it was awkward
-                // only while a candidate was "the nearest socket
-                // anywhere in reach": that list reordered itself as the
-                // camera breathed, so an index into it meant nothing one
-                // frame to the next. Target-first solving made it "this
-                // target's edges", which is as stable as the target, and
-                // the target has hysteresis. What was left was an index
-                // and a key.
-                struct Join { short edge, sock; };
-                Join joins[kMaxJoins];
-                int njoins = 0;
-                for (size_t i = 0; i < qd.snaps.size() && njoins < kMaxJoins; ++i) {
-                    if (qd.snaps[i].corner) continue;
-                    for (size_t j = 0; j < d.snaps.size() && njoins < kMaxJoins; ++j) {
-                        if (d.snaps[j].corner) continue;
-                        if (!snap_mates(d.snaps[j].kind, qd.snaps[i].kind)) continue;
-                        joins[njoins].edge = short(i);
-                        joins[njoins].sock = short(j);
-                        ++njoins;
-                    }
-                }
-                g.candidates = njoins;
-
-                float spin[4];
-                quat_axis(up, step, spin);
-                // The pose a join implies: the ghost's socket normal
-                // nose to nose with the target's and their tangents
-                // agreeing fixes the whole rotation, and the player's
-                // own turn is then applied about world up.
-                auto pose_of = [&](int edge, int sock, float out[4]) {
-                    const SnapPoint& ww = qd.snaps[size_t(edge)];
-                    const SnapPoint& ss = d.snaps[size_t(sock)];
-                    float wn2[3], wt2[3];
-                    piece_dir(q->rot, ww.n, wn2);
-                    piece_dir(q->rot, ww.t, wt2);
-                    const float back[3] = {-wn2[0], -wn2[1], -wn2[2]};
-                    float tf[9], sf[9], m[9], base[4];
-                    frame_of(back, wt2, tf);
-                    frame_of(ss.n, ss.t, sf);
-                    mul_abt(tf, sf, m);
-                    quat_of(m, base);
-                    quat_mul(spin, base, out);
-                };
-
-                // THE DEFAULT is the aim's edge, and of its sockets the
-                // one whose pose comes out NEAREST THE TARGET'S, so a
-                // run keeps one facing instead of flipping between two
-                // that are geometrically alike.
-                int chosen = -1;
-                float best_align = -1.0f;
-                for (int c = 0; c < njoins; ++c) {
-                    if (joins[c].edge != short(best_edge)) continue;
-                    float cand[4];
-                    pose_of(joins[c].edge, joins[c].sock, cand);
-                    const float al = std::fabs(cand[0] * q->rot[0] + cand[1] * q->rot[1] +
-                                               cand[2] * q->rot[2] + cand[3] * q->rot[3]);
-                    if (al <= best_align) continue;
-                    best_align = al;
-                    chosen = c;
-                }
-                // THE STEP IS HELD, NOT THE JOIN. The aim still decides
-                // where the cycle starts, so walking round a piece does
-                // not carry the player's choice with it -- and a key
-                // that meant "the third join of whatever is nearest"
-                // would land somewhere different every time the nearest
-                // thing changed.
-                if (chosen >= 0 && njoins > 1 && cycle_) {
-                    int n = (chosen + cycle_) % njoins;
-                    if (n < 0) n += njoins;
-                    chosen = n;
-                }
-                const int best_sock = chosen >= 0 ? int(joins[chosen].sock) : -1;
-                if (chosen >= 0) best_edge = int(joins[chosen].edge);
-                g.candidate = chosen;
-
-                if (best_sock >= 0) {
-                    const SnapPoint& w = qd.snaps[size_t(best_edge)];
-                    float wp[3], wn[3], wt[3];
-                    piece_point(q->pos, q->rot, w.p, wp);
-                    piece_dir(q->rot, w.n, wn);
-                    piece_dir(q->rot, w.t, wt);
-                    float rot[4];
-                    pose_of(best_edge, best_sock, rot);
-                    const SnapPoint& s = d.snaps[size_t(best_sock)];
-                    // EDGE VERSUS CORNER, from how far ALONG the edge the
-                    // aim fell -- and THE GHOST'S OWN EDGES LAND ON THE
-                    // TARGET'S GRID. The slots run from flush at the low
-                    // end, one module of the GHOST apart, so two equal
-                    // pieces have exactly one -- centred, which is a run
-                    // -- and a 1 m panel on a 2 m wall has TWO, each
-                    // covering one half of it.
-                    // HALF THE EDGE, FROM THE SOCKET ITSELF. It was
-                    // measured from the piece's axis-aligned box along
-                    // the joint's tangent, which is exact for every edge
-                    // that runs along a model axis -- a wall's, a
-                    // floor's, a post's, a beam's -- and wrong for a
-                    // ROOF's sloping side, where the box's extent along
-                    // the slope is the plate's length plus a share of
-                    // the thickness: 6 cm per step on a 1 m roof, and it
-                    // compounds down a run. piece_table.h sets the span
-                    // where the shape's numbers are, a line from the
-                    // geometry they also build.
-                    const float ghalf = s.span;
-                    const float thalf = w.span;
-                    const float limit = (std::max)(0.0f, thalf - ghalf);
-                    const float rp[3] = {hit[0] - wp[0], hit[1] - wp[1], hit[2] - wp[2]};
-                    const float along = dot3(rp, wt);
-                    float offset = 0.0f;
-                    if (a.mode == SnapMode::Corner) {
-                        offset = along < 0.0f ? -limit : limit;
-                    } else if (a.mode != SnapMode::Edge && limit > 1e-4f) {
-                        // The step was the ghost's HALF-extent and the
-                        // lattice ran from the MIDDLE, so that panel had
-                        // three slots and the middle one straddled both
-                        // halves of the wall -- the slot an aim falls in
-                        // most easily, and the one that lines up with
-                        // nothing. Found by playing it: "the 1x1 tiles
-                        // want to snap centrally, and they should snap to
-                        // a quadrant". A WHOLE module from the low end is
-                        // what tiles, and it is the same rule for every
-                        // ratio of sizes, so nothing is special-cased for
-                        // halves.
-                        const float quantum = 2.0f * ghalf;
-                        if (quantum > 1e-4f) {
-                            const float k = std::floor((along + limit) / quantum + 0.5f);
-                            offset = (std::min)(limit, -limit + k * quantum);
-                        }
-                    }
-                    const float jp[3] = {wp[0] + wt[0] * offset, wp[1] + wt[1] * offset,
-                                         wp[2] + wt[2] * offset};
-                    float off[3];
-                    piece_dir(rot, s.p, off);
-                    have = true;
-                    g.snapped = true;
-                    g.target = tid;
-                    g.target_edge = best_edge;
-                    for (int k = 0; k < 3; ++k) {
-                        g.pos[k] = jp[k] - off[k];
-                        g.joint_p[k] = jp[k];
-                        g.joint_t[k] = wt[k];
-                    }
-                    for (int k = 0; k < 4; ++k) g.rot[k] = rot[k];
-                    g.joint_half = (std::min)(ghalf, thalf);
-                    hold_target_ = tid;
-                    // The AIM's edge, not the cycled one: the cycle is an
-                    // offset applied on top each frame, so holding its
-                    // result would apply it twice and walk round the list
-                    // on its own.
-                    hold_edge_ = aim_edge;
-
-                    // The bars to draw: the chosen edge at the JOINT, and
-                    // the target's other usable edges where they lie. Each
-                    // lifted a hair off the face so it does not fight the
-                    // surface it sits on.
-                    for (size_t i = 0; i < qd.snaps.size() && g.edges < Ghost::kMaxEdges; ++i) {
-                        const SnapPoint& e = qd.snaps[i];
-                        if (e.corner) continue;
-                        bool mates = false;
-                        for (const SnapPoint& s2 : d.snaps)
-                            if (!s2.corner && snap_mates(s2.kind, e.kind)) { mates = true; break; }
-                        if (!mates) continue;
-                        float ep[3], en[3], et[3];
-                        piece_point(q->pos, q->rot, e.p, ep);
-                        piece_dir(q->rot, e.n, en);
-                        piece_dir(q->rot, e.t, et);
-                        const bool chosen = int(i) == best_edge;
-                        float m2[9], eq[4];
-                        frame_of(en, et, m2);      // columns (t, n x t, n)
-                        quat_of(m2, eq);
-                        // frame_of's x column is the TANGENT, which is
-                        // what the bar's own x has to run along.
-                        const int k0 = g.edges++;
-                        for (int k = 0; k < 3; ++k)
-                            g.edge_p[k0][k] = (chosen ? jp[k] : ep[k]) + en[k] * 0.03f;
-                        for (int k = 0; k < 4; ++k) g.edge_rot[k0][k] = eq[k];
-                        g.edge_half[k0] = chosen ? (std::min)(ghalf, thalf) : e.span;
-                        g.edge_chosen[k0] = chosen;
-                    }
-                }
-            }
+            const int mk = mark_of[size_t(best_si)];
+            if (mk >= 0) g.mark_chosen[mk] = true;
         }
     }
 
-    // --- free, or nothing to join to -------------------------------------
-    if (!have) {
-        g.snapped = false;
-        g.target = 0;
-        for (int k = 0; k < 3; ++k) g.pos[k] = at[k];
-        if (a.mode != SnapMode::Free && ground_) g.pos[1] = ground_(at[0], at[2], at[1] + 1.0f);
-        // THE LAST PIECE'S FACING CARRIES OVER, and only the very first
-        // one FACES THE PLAYER. The first used to take world +x whichever
-        // way you walked up, because the only thing in this branch was
-        // the player's own turn and the aim's heading sat here unused;
-        // and every one after it did the same, so a run of free-standing
-        // pieces had to be dialled back to true by hand each time, which
-        // is the commonest act in build mode taxed.
-        float spin[4];
-        quat_axis(up, step, spin);
-        if (have_last_) {
-            quat_mul(spin, last_rot_, g.rot);
-        } else {
-            float head = 0.0f;
-            if (std::fabs(a.dir[0]) > 1e-5f || std::fabs(a.dir[2]) > 1e-5f) {
-                head = std::atan2(-a.dir[0], -a.dir[2]);
-                const float quantum = kTurnStep * 3.14159265f / 180.0f;
-                head = std::floor(head / quantum + 0.5f) * quantum;
-            }
-            quat_axis(up, head + step, g.rot);
-        }
-    }
+    // POINTING AT NOTHING AT ALL puts the ghost at arm's length in the
+    // air, and if nothing joined it there it drops to the ground under
+    // it. The air comes first on purpose: pointing past the edge of a
+    // deck into empty sky is how a floor is carried out over nothing,
+    // and dropping first would put the ghost on the grass four metres
+    // below with no join in reach. Free placement keeps the air, which
+    // is what free placement is for.
+    if (nothing_hit && !g.snapped && a.mode != SnapMode::Free && ground_)
+        g.pos[1] = ground_(g.pos[0], g.pos[2], g.pos[1] + 1.0f);
 
-    // --- may it go there? -------------------------------------------------
-    if (str_->overlaps(a.type, g.pos, g.rot, kOverlapSlack)) {
-        g.why = "it would go through something";
-        return g;
-    }
-    // Support: the ground, or a placed piece.
+    // --- 4. may it go there? ---------------------------------------------
+    // NOTHING IS REFUSED FOR OVERLAPPING (decision 9c). A zero-thickness
+    // skeleton means a wall standing on a floor sinks its 12 cm into the
+    // slab and a beam resting on a post shares its top centimetres, so a
+    // rule that forbade interpenetration would forbid the commonest
+    // joins there are. Step 3 declines to CHOOSE a join that buries the
+    // piece; that is a different question from whether a piece the
+    // player has aimed may be put down, and free placement answers it
+    // yes everywhere.
     float gy = g.pos[1];
     if (ground_) gy = ground_(g.pos[0], g.pos[2], g.pos[1] + 2.0f);
     g.grounded = ground_ && g.pos[1] - gy < 0.25f && g.pos[1] - gy > -0.6f;

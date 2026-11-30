@@ -56,52 +56,78 @@ void add_box(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx,
     }
 }
 
-void snap(std::vector<SnapPoint>& out, float px, float py, float pz,
-          float nx, float ny, float nz, float tx, float ty, float tz, float span,
-          bool corner, SnapKind kind) {
-    SnapPoint s;
-    s.p[0] = px; s.p[1] = py; s.p[2] = pz;
-    s.n[0] = nx; s.n[1] = ny; s.n[2] = nz;
-    s.t[0] = tx; s.t[1] = ty; s.t[2] = tz;
-    s.span = span;
-    s.corner = corner;
-    s.kind = kind;
-    out.push_back(s);
+// --- THE SNAP SKELETON -------------------------------------------------
+// The points of ONE AXIS: every metre from end to end when the extent is
+// a metre or more, both ends included; the axis's own MIDDLE when it is
+// less, which is what "no build thickness" means written as arithmetic.
+//
+// The middle and not the origin, because "centrally in their models" is
+// what a thin piece wants: a beam's line runs down the middle of the
+// beam, not along its underside, so a beam resting on a post's head is
+// half sunk into it rather than wholly above it -- and a floor meets a
+// wall's head on its mid-thickness, which halves the 12 cm every such
+// join buries. It makes no difference at all to a wall (whose thickness
+// is centred on its origin already) or to a post.
+//
+// The count is n = ROUND(extent) spans, not floor and not ceil, so a 1 m
+// edge is one span and grows no midpoint -- the midpoint that used to
+// give a 1 m panel a third slot straddling both halves of a 2 m wall,
+// the easiest of the three to point at and the one that tiles with
+// nothing. A piece whose extent is not a whole number of metres (a
+// workbench's 1.6 m) is divided as evenly as its nearest whole number
+// allows rather than left with a stub.
+void axis_points(float lo, float hi, std::vector<float>& out) {
+    out.clear();
+    const float e = hi - lo;
+    if (e < 1.0f - 1e-4f) { out.push_back(0.5f * (lo + hi)); return; }
+    int n = int(std::floor(e + 0.5f));
+    if (n < 1) n = 1;
+    for (int k = 0; k <= n; ++k) out.push_back(lo + e * float(k) / float(n));
+}
+
+void build_snaps(PieceDef& d) {
+    std::vector<float> xs, ys, zs;
+    if (d.kind == PieceKind::Roof45) {
+        // A ROOF'S LATTICE IS LAID OUT IN PLAN AND LIFTED ONTO THE PLATE.
+        // The slope's own length is 2.83 m on a 2 x 2 at 45 degrees, and
+        // for any pitch worth having it is not a whole number of metres;
+        // its PLAN depth is. So the points are whole metres across and
+        // whole metres deep, at whatever height the pitch puts them --
+        // which is exactly what makes a roof's eave corner land on the
+        // wall top it rests on, and on the ridge corner of the plate
+        // below it, without a socket kind having to say either.
+        const float rise = d.rise > 0.0f ? d.rise : d.h;
+        axis_points(-0.5f * d.w, 0.5f * d.w, xs);
+        axis_points(-0.5f * d.h, 0.5f * d.h, zs);
+        for (size_t i = 0; i < xs.size(); ++i)
+            for (size_t k = 0; k < zs.size(); ++k) {
+                SnapPoint s;
+                s.p[0] = xs[i];
+                s.p[1] = rise * (zs[k] + 0.5f * d.h) / d.h;
+                s.p[2] = zs[k];
+                d.snaps.push_back(s);
+            }
+        return;
+    }
+    // Every other kind is a box, and ONE RULE SERVES ALL FOUR: the
+    // lattice of its three axes, each collapsing to the origin wherever
+    // the piece is under a metre through. A wall's thickness collapses, a
+    // floor's does, a post's two cross sections do and a beam's both do
+    // -- so a wall is a plane, a floor is a plane, and a post and a beam
+    // are lines, with none of them named here.
+    axis_points(d.lo[0], d.hi[0], xs);
+    axis_points(d.lo[1], d.hi[1], ys);
+    axis_points(d.lo[2], d.hi[2], zs);
+    for (size_t i = 0; i < xs.size(); ++i)
+        for (size_t j = 0; j < ys.size(); ++j)
+            for (size_t k = 0; k < zs.size(); ++k) {
+                SnapPoint s;
+                s.p[0] = xs[i]; s.p[1] = ys[j]; s.p[2] = zs[k];
+                d.snaps.push_back(s);
+            }
 }
 
 }  // namespace
-
-bool snap_mates(SnapKind a, SnapKind b) {
-    if (a > b) { const SnapKind c = a; a = b; b = c; }   // the table is symmetric
-    switch (a) {
-        case SnapKind::Side:  return b == SnapKind::Side || b == SnapKind::End;
-        case SnapKind::Foot:  return b == SnapKind::Head || b == SnapKind::Deck;
-        case SnapKind::Head:  return false;              // Foot took it above
-        // A FLOOR CARRIES ON FROM A RIDGE: a flat deck at the top of a
-        // slope, its rim butted to the roof's high edge. Both faces are
-        // vertical and both tangents run across, so it comes out level
-        // with no special case.
-        case SnapKind::Rim:   return b == SnapKind::Rim || b == SnapKind::Ridge;
-        case SnapKind::Deck:  return false;              // Foot took it above
-        case SnapKind::Slope: return b == SnapKind::Slope;
-        // A ROOF CONTINUES UP THE SLOPE: an upper plate's EAVE meets the
-        // ridge of the one below it, which is how two 1 m roofs make the
-        // 2 m one's slope and how any run of them reaches a ridge. It was
-        // missing, so a roof could only ever be put beside another or
-        // nose to nose with it at an apex, and a player building a slope
-        // out of 1 m pieces got whatever the solver could satisfy --
-        // "the offset is real".
-        //
-        // A ridge takes three things now -- the plate that carries on
-        // up it, the one turned half round against it (a gable), and a
-        // floor's rim -- and R steps between them.
-        case SnapKind::Eave:  return b == SnapKind::Ridge;
-        case SnapKind::Ridge: return b == SnapKind::Apex;    // Eave and Rim took the rest
-        case SnapKind::End:   return b == SnapKind::End;
-        case SnapKind::Apex:  return false;                  // taken above
-    }
-    return false;
-}
 
 // The whole of a piece's geometry, from its kind and its numbers. Model
 // space: x across the width, y up, z across the thickness or the depth,
@@ -116,18 +142,6 @@ void PieceTable::build_geometry(PieceDef& d) {
             const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
             add_box(d.verts, d.idx, lo, hi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
-            // The four edges of the face, middle and corners. A wall joins
-            // another along its sides, and sits on a floor or another wall
-            // by its foot.
-            const float hw = 0.5f * d.w, hh = 0.5f * d.h;
-            snap(d.snaps, -hw, hh, 0.0f, -1, 0, 0, 0, 1, 0, hh, false, SnapKind::Side);
-            snap(d.snaps, hw, hh, 0.0f, 1, 0, 0, 0, 1, 0, hh, false, SnapKind::Side);
-            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, hw, false, SnapKind::Foot);
-            snap(d.snaps, 0.0f, d.h, 0.0f, 0, 1, 0, 1, 0, 0, hw, false, SnapKind::Head);
-            snap(d.snaps, -hw, 0.0f, 0.0f, -1, -1, 0, 0, 1, 0, hh, true, SnapKind::Side);
-            snap(d.snaps, hw, 0.0f, 0.0f, 1, -1, 0, 0, 1, 0, hh, true, SnapKind::Side);
-            snap(d.snaps, -hw, d.h, 0.0f, -1, 1, 0, 0, 1, 0, hh, true, SnapKind::Side);
-            snap(d.snaps, hw, d.h, 0.0f, 1, 1, 0, 0, 1, 0, hh, true, SnapKind::Side);
             break;
         }
         case PieceKind::Floor: {
@@ -136,44 +150,6 @@ void PieceTable::build_geometry(PieceDef& d) {
             const float hi[3] = {0.5f * d.w, t, 0.5f * d.h};
             add_box(d.verts, d.idx, lo, hi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
-            const float hw = 0.5f * d.w, hd = 0.5f * d.h;
-            snap(d.snaps, -hw, 0.0f, 0.0f, -1, 0, 0, 0, 0, 1, hd, false, SnapKind::Rim);
-            snap(d.snaps, hw, 0.0f, 0.0f, 1, 0, 0, 0, 0, 1, hd, false, SnapKind::Rim);
-            snap(d.snaps, 0.0f, 0.0f, -hd, 0, 0, -1, 1, 0, 0, hw, false, SnapKind::Rim);
-            snap(d.snaps, 0.0f, 0.0f, hd, 0, 0, 1, 1, 0, 0, hw, false, SnapKind::Rim);
-            snap(d.snaps, -hw, 0.0f, -hd, -1, 0, -1, 1, 0, 0, hw, true, SnapKind::Rim);
-            snap(d.snaps, hw, 0.0f, -hd, 1, 0, -1, 1, 0, 0, hw, true, SnapKind::Rim);
-            snap(d.snaps, -hw, 0.0f, hd, -1, 0, 1, 1, 0, 0, hw, true, SnapKind::Rim);
-            snap(d.snaps, hw, 0.0f, hd, 1, 0, 1, 1, 0, 0, hw, true, SnapKind::Rim);
-            // THE DECK: the top face, where something STANDS. One over each
-            // rim midpoint, its tangent along that edge, so a wall's foot
-            // lands on the floor's edge running the right way; and one in
-            // the middle, which is the "central point" a post or a beam
-            // wants and a wall across the room can use.
-            snap(d.snaps, -hw, t, 0.0f, 0, 1, 0, 0, 0, 1, hd, false, SnapKind::Deck);
-            snap(d.snaps, hw, t, 0.0f, 0, 1, 0, 0, 0, 1, hd, false, SnapKind::Deck);
-            snap(d.snaps, 0.0f, t, -hd, 0, 1, 0, 1, 0, 0, hw, false, SnapKind::Deck);
-            snap(d.snaps, 0.0f, t, hd, 0, 1, 0, 1, 0, 0, hw, false, SnapKind::Deck);
-            snap(d.snaps, 0.0f, t, 0.0f, 0, 1, 0, 1, 0, 0, hw, false, SnapKind::Deck);
-            // AND A FOOT UNDER EACH OF THEM: the same five points, the
-            // other way up. A floor had NO socket on its underside at
-            // all, so it could rest on nothing -- not a wall's head, not
-            // a beam, not a post, not another floor -- and the only join
-            // it had was rim to rim, which lays floors side by side on
-            // one level. There was no second storey, and a player found
-            // it by trying to put one on a roof.
-            //
-            // Five and not one, because a floor's underside is a FACE
-            // and not a line: the rim feet put its EDGE on what it rests
-            // on, which is what a wall's top wants, and the middle one
-            // centres it, which is what a single post wants. They imply
-            // different poses, so the solver picks one and R reaches the
-            // others.
-            snap(d.snaps, -hw, 0.0f, 0.0f, 0, -1, 0, 0, 0, 1, hd, false, SnapKind::Foot);
-            snap(d.snaps, hw, 0.0f, 0.0f, 0, -1, 0, 0, 0, 1, hd, false, SnapKind::Foot);
-            snap(d.snaps, 0.0f, 0.0f, -hd, 0, -1, 0, 1, 0, 0, hw, false, SnapKind::Foot);
-            snap(d.snaps, 0.0f, 0.0f, hd, 0, -1, 0, 1, 0, 0, hw, false, SnapKind::Foot);
-            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, hw, false, SnapKind::Foot);
             break;
         }
         case PieceKind::Roof45: {
@@ -225,35 +201,6 @@ void PieceTable::build_geometry(PieceDef& d) {
             quad(under[1], under[2], plate[2], plate[1], 1.0f, 0.0f, 0.0f);
             d.lo[0] = x0; d.lo[1] = -drop; d.lo[2] = z0;
             d.hi[0] = x1; d.hi[1] = rise;  d.hi[2] = z1;
-            // The eave (low edge), the ridge (high edge) and the two
-            // sides. **A SIDE'S TANGENT RUNS UP THE PLATE**, not along z:
-            // sliding a smaller roof along a bigger one's side has to
-            // move it up the slope and keep it ON the plate, and a
-            // horizontal tangent moved it sideways at a constant height,
-            // which took a 1 m roof half a metre off a 2 m one's face.
-            // Its span is the plate's own half-length, which is the other
-            // half of the same bug: measured from the piece's BOX it came
-            // out 6 cm long, because the box's extent along the slope is
-            // the plate plus a share of the thickness.
-            snap(d.snaps, 0.0f, 0.0f, z0, 0, 0, -1, 1, 0, 0, 0.5f * d.w, false, SnapKind::Eave);
-            snap(d.snaps, 0.0f, rise, z1, 0, 0, 1, 1, 0, 0, 0.5f * d.w, false, SnapKind::Ridge);
-            // The same edge with its tangent REVERSED, which is the far
-            // side of a gable: see SnapKind::Apex.
-            snap(d.snaps, 0.0f, rise, z1, 0, 0, 1, -1, 0, 0, 0.5f * d.w, false, SnapKind::Apex);
-            // AND A FOOT, under the eave, which is what RESTS it on a
-            // wall's head or a floor's deck. `Eave` used to do that job
-            // as well, and could not: its normal faces along the slope,
-            // so bringing it nose to nose with a head -- which faces UP
-            // -- tipped the whole roof onto its back. Nobody had ever
-            // snapped a roof to a wall (the hut in --build-test poses
-            // its own by hand), so it had never been seen. At the
-            // underside, not the plate's edge, or the roof would sink a
-            // thickness into the wall and placement would refuse it.
-            snap(d.snaps, 0.0f, -drop, z0, 0, -1, 0, 1, 0, 0, 0.5f * d.w, false, SnapKind::Foot);
-            snap(d.snaps, x0, 0.5f * rise, 0.0f, -1, 0, 0, 0, rise / slen, d.h / slen,
-                 0.5f * slen, false, SnapKind::Slope);
-            snap(d.snaps, x1, 0.5f * rise, 0.0f, 1, 0, 0, 0, rise / slen, d.h / slen,
-                 0.5f * slen, false, SnapKind::Slope);
             break;
         }
         // A POST STANDS AND A BEAM LIES, and that is the whole
@@ -268,16 +215,6 @@ void PieceTable::build_geometry(PieceDef& d) {
             const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
             add_box(d.verts, d.idx, lo, hi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
-            // Its ends are a FOOT and a HEAD, like a wall's, not two
-            // `End`s: that is what stands it on a floor's deck and
-            // stacks it on another post, and it is half of why a beam
-            // used to stand on end.
-            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, 0.5f * d.w, false, SnapKind::Foot);
-            snap(d.snaps, 0.0f, d.h, 0.0f, 0, 1, 0, 1, 0, 0, 0.5f * d.w, false, SnapKind::Head);
-            // And its shaft takes a beam's end or a wall's seam, which is
-            // what framing a wall between two posts means.
-            snap(d.snaps, -0.5f * d.w, 0.5f * d.h, 0.0f, -1, 0, 0, 0, 1, 0, 0.5f * d.h, false, SnapKind::Side);
-            snap(d.snaps, 0.5f * d.w, 0.5f * d.h, 0.0f, 1, 0, 0, 0, 1, 0, 0.5f * d.h, false, SnapKind::Side);
             break;
         }
         case PieceKind::Beam: {
@@ -285,19 +222,6 @@ void PieceTable::build_geometry(PieceDef& d) {
             const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
             add_box(d.verts, d.idx, lo, hi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
-            // Its ENDS run along it, so a beam joined by one of them
-            // stays horizontal: a socket's normal decides the pose, and
-            // a beam's own length is the direction its end faces.
-            snap(d.snaps, -0.5f * d.w, 0.5f * d.h, 0.0f, -1, 0, 0, 0, 1, 0, 0.5f * d.h, false, SnapKind::End);
-            snap(d.snaps, 0.5f * d.w, 0.5f * d.h, 0.0f, 1, 0, 0, 0, 1, 0, 0.5f * d.h, false, SnapKind::End);
-            // Its underside and its top. A beam LIES ON posts and things
-            // STAND ON it, and `End` could do neither: mating an end to a
-            // deck or a post's head turns the beam's length onto that
-            // face's normal, which is straight up -- so every beam stood
-            // on end and looked like a short post, which is exactly how
-            // this was reported.
-            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, 0.5f * d.w, false, SnapKind::Foot);
-            snap(d.snaps, 0.0f, d.h, 0.0f, 0, 1, 0, 1, 0, 0, 0.5f * d.w, false, SnapKind::Deck);
             break;
         }
     }
@@ -327,14 +251,17 @@ void PieceTable::build_geometry(PieceDef& d) {
             d.hull_idx.push_back(d.idx[i + 1]);
         }
     }
-    // Normals are per face already; the snap frames are unit.
-    for (SnapPoint& s : d.snaps) {
-        for (int w = 0; w < 2; ++w) {
-            float* v = w ? s.t : s.n;
-            const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-            if (l > 1e-6f) { v[0] /= l; v[1] /= l; v[2] /= l; }
-        }
+    // The bounding sphere about the origin, for the snap search.
+    for (int c = 0; c < 8; ++c) {
+        const float l[3] = {(c & 1) ? d.hi[0] : d.lo[0], (c & 2) ? d.hi[1] : d.lo[1],
+                            (c & 4) ? d.hi[2] : d.lo[2]};
+        const float r = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+        if (r > d.radius) d.radius = r;
     }
+    // THE SNAP SKELETON, from the box the mesh has just set. One lattice
+    // for every kind: see SnapPoint in the header for why a point is all
+    // a socket is now.
+    build_snaps(d);
 }
 
 bool PieceTable::load(const char* path, std::string& error) {

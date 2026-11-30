@@ -365,22 +365,55 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
     part: an existing tower either stands grandfathered or falls down
     on load, and that is a design choice, not an implementation one.
   [Building; ADR-009 decision 11]
-- **The joint markers do not say WHICH join R has reached.** The bars
-  mark the target's EDGES, so the gable and the continuation at a ridge
-  draw the same bar -- only the ghost itself, turned, tells them apart.
-  The HUD's `joint 2/8` is the whole of the feedback, and eight is a
-  lot of steps to count through -- a floor on a floor is 66. Two things
-  would help more than a bigger cap: a key that steps by EDGE rather
-  than by join, and drawing the ghost's own mating socket beside the
-  target's. [Building]
-- **A floor offers 14 markers at once**, five of them the undersides
-  directly below five decks, so the bars double up in the same places.
-  Nothing is dropped any more (the cap is 16) but it reads as clutter.
-  [Building]
-- **Mixed pitches meet at a kink, silently.** `Eave` mates `Ridge`
-  whatever the two plates' `rise`, so a 45 degree roof will happily
-  continue a 26.6 degree one and the join is exact but the slope is
-  not. Nothing refuses it and nothing says so. [Building]
+- **A snap can only be reached by POINTING at it.** The crosshair picks
+  the join and there is no override, so one you want but cannot get the
+  crosshair near -- the far side of a piece, or one of two points a
+  centimetre apart on screen from where you stand -- means moving your
+  feet. That is the deliberate trade for losing R (ADR-009 decisions 9c
+  and 9d); if it bites, the escape is a key that steps to the
+  SECOND-nearest join, which is an index into a list the player can see,
+  unlike the one R indexed. [Building]
+- **The dead centre of a tile is ambiguous and the ghost jumps.** Four
+  adjacent places are equally far from a 2x2 piece's middle, so the
+  crosshair crossing the centre line swaps the ghost from one quadrant
+  to the next, and at the exact diagonal of a corner two placements tie
+  on everything and the order of iteration decides. It is inherent in
+  "point at the join you want" and the dots show the alternatives; a
+  hysteresis on the chosen join would steady it if it reads as
+  twitchy. [Building; ADR-009 decision 9d]
+- **Snapping will not CHOOSE a join that buries the ghost, even when
+  that is what you want.** A piece deliberately sunk into another --
+  trim let into a wall, a post through a floor -- has to be placed in
+  free mode (Q, or Alt held), because the solver scores those
+  placements out. Nothing refuses them; it just will not aim for
+  them. [Building; ADR-009 decision 9d]
+- **In third person the player's own body sits under the crosshair.**
+  The walk camera orbits a pivot straight over the feet with no shoulder
+  offset, so aiming down at the ground near the player -- which is most
+  of building -- puts the character model over the thing being pointed
+  at. The aim itself is correct now (the reach and the ray are in one
+  frame, ADR-009 phase 2e), but you still cannot SEE the join you are
+  taking without stepping back or zooming in, which is how the aiming
+  bug came to be reported as "the model was interfering". An offset
+  camera, or fading the body while the hammer is out, would fix
+  it. [Building; the player character]
+- **The dots ignore depth and still include points behind you.**
+  Everything within 2 m of the crosshair is drawn, through walls, so
+  standing in a finished room paints the lattice of the far wall over
+  the near one. Culling to what the ghost could actually reach, or
+  fading them with distance, would thin it. [Building]
+- **A piece set down over empty air drops to the ground unless it
+  snaps.** With neither the terrain nor a piece under the crosshair the
+  ghost sits at arm's length and is pulled to the ground if nothing
+  joined it. Since 9d the gesture for carrying a deck out over a drop is
+  to point at the DECK rather than past it, which works at any reach;
+  pointing past the edge still falls to the grass below unless a join is
+  within the snap radius (1 m). [Building]
+- **Mixed pitches meet at a kink, silently.** Two roofs of different
+  `rise` share a ridge exactly -- both lattices are whole metres in plan
+  -- so a 45 degree plate will happily continue a 26.6 degree one and
+  the join is exact while the slope is not. Nothing refuses it and
+  nothing says so. [Building]
 - **A built piece has ONE wood and no scan.** The grain is procedural
   from the model-space position (`build.hlsl`, ADR-009 decision 6c), so
   a wall read from 30 cm is flat colour and a bent normal -- no bark,
@@ -390,17 +423,12 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   and the build pipeline binding the scan arrays; the procedural
   pattern has to stay as the fallback for a checkout with no packs.
   [Building]
-- **A socket is chosen by distance alone, with no sense of what the
-  piece in hand is FOR.** Pointing at the inner half of a floor with a
-  wall in hand gives a wall across the middle rather than one on the
-  nearest rim, which is right for an interior wall and wrong if what was
-  wanted was the edge. Cycling the candidate joint would settle it
-  without a rule. [Building]
-- **A corner socket is in the data and nothing reads it.** Since the join
-  is chosen by sliding ALONG an edge, the four corner sockets of every
-  piece are unused by the solver; they are harmless, carry their kinds,
-  and are what a future diagonal or post-at-the-corner rule would use.
-  [Building]
+- **Pieces interpenetrate and nothing hides it.** Decision 9c gave up
+  the overlap refusal, so a wall is set 6 cm into the floor it stands on
+  and a beam is half buried in the post it crosses. Nothing shows at
+  these sizes, and the plan is to shape pieces so it stays that way --
+  but no piece has yet been shaped FOR it, and a thicker material will
+  make the sink proportionally bigger. [Building]
 - **The build menu does not say WHY a tile is grey at a glance.** A tile
   short of materials shows its cost in red; one short of a workbench
   shows it in green and is merely dim, and the two read alike until the

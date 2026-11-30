@@ -744,7 +744,7 @@ bool  g_build_ok = false;       // game/data/pieces.json loaded and the draw is 
 int   g_build_recipe = -1;
 int   g_build_turn = 0;         // the player's own rotation, 22.5 degree steps
 bool  g_build_free = false;     // Alt: free placement while held
-engine::build::SnapMode g_snap_mode = engine::build::SnapMode::Auto;   // Q cycles it
+engine::build::SnapMode g_snap_mode = engine::build::SnapMode::Snap;   // Q toggles it
 std::vector<int> g_build_menu;  // the known build recipes, in table order
 uint32_t g_build_placed = 0;    // the last piece put down (reports)
 // What each placed piece cost, so taking it back can give it all back.
@@ -1008,7 +1008,17 @@ void build_aim_from(engine::build::Aim& a) {
     a.mode = g_build_free ? engine::build::SnapMode::Free : g_snap_mode;
     float hit[3];
     float dist = 0.0f;
-    a.has_ground = g_renderer.aim_terrain(eye, fwd, kBuildReach + 4.0f, hit, dist);
+    // LONG ENOUGH TO REACH THE FAR SIDE OF THE HAND'S REACH, which in
+    // third person is the camera distance further along the ray. It was
+    // a flat reach + 4 m, and the camera sits 4.5 m back by default and
+    // as far as 18 m on the wheel -- so the ground more than a few
+    // metres ahead of the player was simply not found, and zoomed out
+    // none of it was. `Placement` clamps the hit to the real reach; this
+    // only has to find the surface.
+    float back = 0.0f;
+    for (int k = 0; k < 3; ++k) back += (hand[k] - eye[k]) * (hand[k] - eye[k]);
+    back = std::sqrt(back);
+    a.has_ground = g_renderer.aim_terrain(eye, fwd, back + kBuildReach + 1.0f, hit, dist);
     if (a.has_ground) for (int k = 0; k < 3; ++k) a.ground[k] = hit[k];
 }
 
@@ -1094,14 +1104,10 @@ void build_place() {
     }
     g_build_placed = id;
     g_build_recipe_of[id] = r;      // what to give back if it comes down
-    // The ghost held on to the piece it was joining; there is a new one
-    // under the crosshair now, and it is almost always the one just put
-    // down (ADR-009 decision 9b's hysteresis).
-    g_placement.release();
-    // THE FACING CARRIES OVER to the next free placement, and the wheel
-    // is FOLDED INTO IT and reset: the pose just placed already holds
-    // the turn, so leaving the dial where it was would apply it twice
-    // and every piece in a run would come out a notch further round.
+    // THE FACING CARRIES OVER to the next piece, and the wheel is FOLDED
+    // INTO IT and reset: the pose just placed already holds the turn, so
+    // leaving the dial where it was would apply it twice and every piece
+    // in a run would come out a notch further round.
     g_placement.keep_facing(g_ghost.rot);
     g_build_turn = 0;
     const engine::build::PieceDef& pd = g_pieces[g_ghost.type];
@@ -1136,7 +1142,6 @@ void build_remove() {
         g_build_recipe_of.erase(it);
     }
     g_structures.remove(id);
-    g_placement.release();          // the held target may be the one just taken
     hud_say("Took back the " + lower_case(name));
 }
 
@@ -1220,18 +1225,10 @@ void update_prompt() {
             g_prompt += engine::build::snap_mode_name(g_build_free ? engine::build::SnapMode::Free
                                                                    : g_snap_mode);
             g_prompt += g_ghost.snapped ? ", joined" : "";
-            if (g_ghost.snapped && g_ghost.candidates > 1) {
-                char j[32];
-                std::snprintf(j, sizeof j, ", joint %d/%d", g_ghost.candidate + 1,
-                              g_ghost.candidates);
-                g_prompt += j;
-            }
             g_prompt += ")";
             if (!g_ghost.ok && !g_ghost.why.empty()) g_prompt += " -- " + g_ghost.why;
-            else if (g_ghost.snapped && g_ghost.candidates > 1)
-                g_prompt += "   [click] build   [wheel] turn   [R] joint   [Q] snap   [right] menu";
             else
-                g_prompt += "   [click] build   [wheel] turn   [Q] snap mode   [right] menu";
+                g_prompt += "   [click] build   [wheel] turn   [Q] snap   [right] menu";
         }
         return;
     }
@@ -2055,27 +2052,24 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // E picks up what the crosshair is on: for now a glowing mushroom
             // in a cave (engine/props/glow_mushrooms.h), counted, no inventory.
             if (wp == 'E') { if (g_captured) g_want_pick = true; return 0; }
-            // The hammer's own keys: Q cycles the SNAP MODE, and holding
-            // Alt is a momentary "free" over whatever it says (ADR-009
-            // decision 9). Turning the ghost is the WHEEL, not a key --
-            // see WM_MOUSEWHEEL above.
+            // The hammer's own keys: Q turns SNAPPING on and off, and
+            // holding Alt is a momentary "free" over whatever it says
+            // (ADR-009 decision 9c). Turning the ghost is the WHEEL, not
+            // a key -- see WM_MOUSEWHEEL above.
+            //
+            // R IS GONE. It stepped through the joins the pose solver
+            // would not choose, and with the solver gone there is no
+            // list to step: a snap is a translation, so the join you get
+            // is the one nearest the crosshair and the way to pick
+            // another is to point at it. What R used to reach -- a wall
+            // across the end of a run, the second slope of a gable -- is
+            // now a turn of the wheel, which is a key whose effect you
+            // can see before you commit to it.
             if (wp == 'Q' && hammer_in_hand() && g_captured) {
-                const engine::build::SnapMode next[4] = {
-                    engine::build::SnapMode::Edge, engine::build::SnapMode::Corner,
-                    engine::build::SnapMode::Free, engine::build::SnapMode::Auto};
-                g_snap_mode = next[int(g_snap_mode)];
+                g_snap_mode = g_snap_mode == engine::build::SnapMode::Free
+                                  ? engine::build::SnapMode::Snap
+                                  : engine::build::SnapMode::Free;
                 hud_say(std::string("Snap: ") + engine::build::snap_mode_name(g_snap_mode));
-                return 0;
-            }
-            // R STEPS THROUGH THE JOINS this piece could make with the
-            // one it is pointed at. R is the key the WHEEL took when
-            // turning moved onto it (ADR-009 decision 9), and this is
-            // the other thing a builder reaches for often enough to
-            // want a key: the aim and the pose rule pick one join, and
-            // some of the rest the rules will never pick -- the gable
-            // at a ridge being the one that forced it.
-            if (wp == 'R' && hammer_in_hand() && g_captured) {
-                g_placement.cycle_joint((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
                 return 0;
             }
             if (wp == 'V') {
@@ -2538,6 +2532,14 @@ void register_tunables() {
         range("nf_sky_falloff", NF, "Daylight's falloff down a cave", 2.0f, 60.0f, 1.0f, "m",
               [] { return S.sky_falloff; }, [](float v) { S.sky_falloff = v; });
     }
+    // THE ONLY TUNING NUMBER SNAPPING HAS (placement.h): how near a join
+    // has to be -- to the crosshair, or to one of the ghost's own points,
+    // whichever is nearer -- before the ghost takes it. One module is the
+    // reasoned value and it is here live anyway, because how grabby a
+    // snap should feel is found by building with it, not by arithmetic.
+    range("build_snap_radius", "Build", "Snap radius",
+          0.25f, 2.0f, 0.05f, "m", [] { return g_placement.snap_radius(); },
+          [](float v) { g_placement.set_snap_radius(v); });
     const char* E = "Exposure";
     range("ev_comp", E, "Exposure compensation", -4.0f, 4.0f, 0.25f, "EV", [&] { return R.ev_comp(); },
           [&](float v) { R.set_ev_comp(v); });
@@ -10453,20 +10455,28 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
 
         // --- 5. what the ghost refuses ---------------------------------------
-        std::fprintf(f, "\n5. what placement refuses\n");
+        std::fprintf(f, "\n5. what placement refuses, and what it no longer does\n");
         {
             engine::build::Aim a;
             a.type = t_wall;
             a.station = "workbench";
             a.mode = engine::build::SnapMode::Free;
             a.has_ground = true;
-            // Right through a standing wall.
+            // A WALL THROUGH A WALL IS ALLOWED NOW, and that is the check
+            // (ADR-009 decision 9c). A zero-thickness skeleton puts a
+            // wall's foot at the UNDERSIDE of the floor it stands on and
+            // a beam's underside on a post's top, so every ordinary join
+            // interpenetrates by a piece thickness; the old refusal would
+            // have forbidden all of them. Overlap is the trade the
+            // lattice is bought with, so it is asserted rather than
+            // merely allowed to happen.
             a.ground[0] = hx; a.ground[1] = hy + 0.12f; a.ground[2] = hz - 2.0f;
             for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
             a.eye[1] += 3.0f;
             a.dir[1] = -1.0f;
             engine::build::Ghost g1 = g_placement.solve(a);
-            check(!g1.ok, std::string("a wall through a wall: ") + (g1.ok ? "ALLOWED" : g1.why));
+            check(g1.ok, std::string("a wall THROUGH a wall is allowed: ") +
+                             (g1.ok ? "yes" : std::string("REFUSED, ") + g1.why));
             // Floating in the air, touching nothing.
             a.ground[0] = hx + 20.0f; a.ground[1] = hy + 9.0f; a.ground[2] = hz + 20.0f;
             for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
@@ -10482,8 +10492,65 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             check(!g3.ok, std::string("120 m from the bench: ") + (g3.ok ? "ALLOWED" : g3.why));
         }
 
-        // --- 6. snapping ------------------------------------------------------
+        // --- 6. snapping: a translation, and nothing else ---------------------
         std::fprintf(f, "\n6. snapping\n");
+        {
+            // THE SKELETON FIRST, because everything else rests on it: a
+            // 1 m lattice on the plane through the model origin, points
+            // every metre with both ends included, and a single point on
+            // any axis under a metre through.
+            struct Want { const char* id; int n; };
+            const Want want[] = {
+                {"wood_wall_2x2", 9},      // 3 across x 3 up, on one plane
+                {"wood_panel_1x1", 4},     // 2 x 2: a 1 m edge is ONE span
+                {"wood_panel_1x2", 6},     // 2 across x 3 up
+                {"wood_wall_2x1", 6},
+                {"wood_floor_2x2", 9},
+                {"wood_floor_1x1", 4},
+                {"wood_beam_2", 3},        // a line: both ends and the middle
+                {"wood_post_2", 3},
+                {"wood_roof_2x2", 9},      // in PLAN, lifted onto the plate
+            };
+            bool lattice_ok = true;
+            std::string lat;
+            for (size_t i = 0; i < sizeof want / sizeof want[0]; ++i) {
+                const int ti = g_pieces.find(want[i].id);
+                const int got = ti >= 0 ? int(g_pieces[ti].snaps.size()) : -1;
+                char one[72];
+                std::snprintf(one, sizeof one, "%s %d/%d  ", want[i].id, got, want[i].n);
+                lat += one;
+                if (got != want[i].n) lattice_ok = false;
+            }
+            check(lattice_ok, "the lattice is what the numbers say: " + lat);
+            // A 1 m PIECE HAS NO MIDPOINT, which is the arithmetic that
+            // keeps a panel out of the straddling slot: n = ROUND(extent)
+            // spans, so a 1 m edge is one span and its only points are
+            // its ends. Section 11 measures what that buys in play.
+            {
+                const int tp = g_pieces.find("wood_panel_1x1");
+                bool mid = false;
+                if (tp >= 0)
+                    for (size_t i = 0; i < g_pieces[tp].snaps.size(); ++i)
+                        if (std::fabs(g_pieces[tp].snaps[i].p[0]) < 1e-3f) mid = true;
+                check(tp >= 0 && !mid,
+                      "a 1 m panel has no point across its middle, so it cannot straddle");
+            }
+            // A ROOF'S POINTS ARE ON WHOLE METRES IN PLAN even though its
+            // slope is 2.83 m long: that is what lands an eave corner on
+            // the wall top under it.
+            {
+                const int tr = g_pieces.find("wood_roof_2x2");
+                bool plan_ok = tr >= 0;
+                if (tr >= 0)
+                    for (size_t i = 0; i < g_pieces[tr].snaps.size(); ++i) {
+                        const float* q = g_pieces[tr].snaps[i].p;
+                        if (std::fabs(q[0] - std::floor(q[0] + 0.5f)) > 1e-3f ||
+                            std::fabs(q[2] - std::floor(q[2] + 0.5f)) > 1e-3f)
+                            plan_ok = false;
+                    }
+                check(plan_ok, "a roof's points are whole metres across and deep");
+            }
+        }
         {
             engine::build::Aim a;
             a.type = t_wall;
@@ -10498,95 +10565,332 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             a.dir[0] = -0.9f; a.dir[1] = -0.4f; a.dir[2] = 0.0f;
             const float dl = std::sqrt(a.dir[0] * a.dir[0] + a.dir[1] * a.dir[1] + a.dir[2] * a.dir[2]);
             for (int k = 0; k < 3; ++k) a.dir[k] /= dl;
-            engine::build::Ghost gs = g_placement.solve(a);
-            std::snprintf(buf, sizeof buf, "a wall aimed at the hut's wall SNAPPED to it (%s) at "
-                                           "(%.2f, %.2f, %.2f)%s%s",
-                          gs.snapped ? "yes" : "NO", gs.pos[0], gs.pos[1], gs.pos[2],
+            const engine::build::Ghost gs = g_placement.solve(a);
+            std::snprintf(buf, sizeof buf, "a wall aimed at the hut's wall JOINED it (%s) at "
+                                           "(%.2f, %.2f, %.2f), moving %.3f m to do it%s%s",
+                          gs.snapped ? "yes" : "NO", gs.pos[0], gs.pos[1], gs.pos[2], gs.joint_d,
                           gs.ok ? "" : ", refused: ", gs.ok ? "" : gs.why.c_str());
-            check(gs.snapped, buf);
-            // A snapped piece lands on the module: its foot within a few
-            // millimetres of a whole metre of the wall it joined.
-            const float dy = std::fabs(gs.pos[1] - (hy + 0.12f)) ;
-            std::snprintf(buf, sizeof buf, "... and its foot is level with the wall's (%.3f m apart) "
-                                           "or stacked on it (%.3f)", dy, std::fabs(dy - 2.0f));
-            check(dy < 0.05f || std::fabs(dy - 2.0f) < 0.05f, buf);
-
-            // THE SNAP MODES (Q). The same aim in each: free joins
-            // nothing, edge and corner both join, and for a 1 m PANEL
-            // against a 2 m wall they join differently -- edge brings the
-            // middles together, corner brings the ends flush -- which is
-            // the whole reason for having both.
+            // THE BOUND IS THE HONEST ONE and it is not the snap radius.
+            // A join is now measured from the CROSSHAIR as well as from the
+            // ghost, so pointing at a join a piece-length from where the
+            // piece lands is the whole point of it: the ghost may have to
+            // travel the radius PLUS its own reach. (This aim is also a
+            // case worth having -- the hut is roofed, so every join over
+            // that wall is buried and the solver has to find a free one
+            // further off.)
+            check(gs.snapped &&
+                      gs.joint_d <= engine::build::Placement::kSnapRadius + g_pieces[t_wall].radius,
+                  buf);
+            // THE TWO SKELETONS REALLY MEET. A snap is "move the ghost so
+            // one of its points lands on one of theirs", so one of its
+            // points must now BE one of theirs, to the millimetre. It is
+            // definitional and it is the one thing a broken transform
+            // would break silently.
+            {
+                float worst = 1e30f;
+                const engine::build::PieceDef& gd = g_pieces[gs.type];
+                for (size_t i = 0; i < gd.snaps.size(); ++i) {
+                    float wp[3];
+                    engine::build::piece_point(gs.pos, gs.rot, gd.snaps[i].p, wp);
+                    float dd = 0.0f;
+                    for (int k = 0; k < 3; ++k) dd += (wp[k] - gs.joint_p[k]) * (wp[k] - gs.joint_p[k]);
+                    worst = (std::min)(worst, std::sqrt(dd));
+                }
+                std::snprintf(buf, sizeof buf,
+                              "... and one of the ghost's own points sits ON the join, %.4f m off",
+                              worst);
+                check(worst < 1e-3f, buf);
+            }
+            // FREE JOINS NOTHING -- and, the point of the whole change,
+            // THE SNAP DID NOT TURN THE PIECE: the pose is the same bit
+            // for bit with snapping on and off. Everything the old solver
+            // did to infer an orientation is gone, so if this ever fails
+            // something has started guessing again.
             a.mode = engine::build::SnapMode::Free;
             const engine::build::Ghost gf = g_placement.solve(a);
-            check(!gf.snapped, "free mode joins nothing");
-            const int t_panel = g_pieces.find("wood_panel_1x2");
-            if (t_panel >= 0) {
-                a.type = t_panel;
-                a.mode = engine::build::SnapMode::Edge;
-                const engine::build::Ghost ge = g_placement.solve(a);
-                a.mode = engine::build::SnapMode::Corner;
-                const engine::build::Ghost gc = g_placement.solve(a);
+            float dq = 0.0f;
+            for (int k = 0; k < 4; ++k) dq += std::fabs(gs.rot[k] - gf.rot[k]);
+            std::snprintf(buf, sizeof buf,
+                          "free joins nothing (%s) and the snap left the pose alone (%.2e apart)",
+                          gf.snapped ? "IT JOINED" : "ok", dq);
+            check(!gf.snapped && dq < 1e-6f, buf);
+            // THE WHEEL IS THE ONLY THING THAT TURNS IT, and it still
+            // turns a piece that is joined to something.
+            a.mode = engine::build::SnapMode::Snap;
+            a.turn = 4;                      // 4 x 22.5 = 90 degrees
+            const engine::build::Ghost gt = g_placement.solve(a);
+            const float yaw0 = 2.0f * std::atan2(gs.rot[1], gs.rot[3]);
+            const float yaw1 = 2.0f * std::atan2(gt.rot[1], gt.rot[3]);
+            float dyaw = (yaw1 - yaw0) * 180.0f / 3.14159265f;
+            while (dyaw < -180.0f) dyaw += 360.0f;
+            while (dyaw > 180.0f) dyaw -= 360.0f;
+            std::snprintf(buf, sizeof buf,
+                          "four notches of the wheel turn a JOINED piece by %.1f degrees (%s)",
+                          dyaw, gt.snapped ? "still joined" : "LOST THE JOIN");
+            check(gt.snapped && std::fabs(std::fabs(dyaw) - 90.0f) < 0.5f, buf);
+            a.turn = 0;
+            // AND NOTHING IN RANGE DOES NOT JOIN. The snap radius is the
+            // only tuning number snapping has; a test that never goes
+            // past its edge is not testing it.
+            a.ground[0] = hx + 40.0f; a.ground[2] = hz + 40.0f;
+            a.ground[1] = wg.height(a.ground[0], a.ground[2]);
+            for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
+            a.eye[1] += 3.0f;
+            a.dir[0] = 0.0f; a.dir[1] = -1.0f; a.dir[2] = 0.0f;
+            const engine::build::Ghost gn = g_placement.solve(a);
+            check(!gn.snapped, "40 m from anything built, the ghost joins nothing");
+        }
+
+        // --- 6b. A DECK: 2 x 2 PIECES MADE CONTIGUOUS BY POINTING AT ONE ------
+        // The failure that forced the join rule, and the one thing in
+        // this file that has to keep working: "very difficult to
+        // intuitively place/snap 2 x 2 pieces together".
+        //
+        // Point ANYWHERE on a 2 x 2 floor's own deck with a 2 x 2 floor
+        // in hand. Under the first rule the ghost sat where the ray hit,
+        // every pair it could take moved its centre onto a whole metre
+        // of the target's, and the NEAREST such metre is 0 or +-1 -- a
+        // whole or half burial, every time, from anywhere on the piece.
+        // The tile beside it only won once the aim was half a metre PAST
+        // the edge, which is off the piece and over nothing at all when
+        // the deck is in the air. So the test aims at the DECK, which is
+        // the gesture, and at three depths into it: near the rim, half
+        // way, and a fifth of the way from the middle.
+        std::fprintf(f, "\n6b. a 2x2 deck, extended by pointing at it\n");
+        {
+            const float dx = site[0] - 10.0f, dz = site[2] + 9.0f;
+            const float dy = wg.height(dx, dz);
+            const float dpos[3] = {dx, dy, dz};
+            const float drot[4] = {0, 0, 0, 1};
+            const uint32_t d0 = g_structures.place(t_floor, dpos, drot, g_surv.game_seconds());
+            const engine::build::PieceDef& dd = g_pieces[t_floor];
+            // SQUARE TO THE WORLD, because the facing carries over from
+            // the last piece put down and the sections before this one
+            // have turned the wheel. A ghost at 45 degrees joins a
+            // square floor at exactly one point, by arithmetic, and the
+            // run comes out at root-two offsets -- which is correct and
+            // is not what this is measuring.
+            g_placement.forget_facing();
+            engine::build::Aim da;
+            da.type = t_floor;
+            da.station = "workbench";
+            da.has_ground = true;
+            // Standing over the deck, looking down at it: the eye above
+            // and the hand at chest height, as a player's are.
+            auto look_at = [&](const float gp[3]) {
+                for (int k = 0; k < 3; ++k) { da.ground[k] = gp[k]; da.hand[k] = gp[k]; }
+                da.hand[1] += 1.5f;
+                for (int k = 0; k < 3; ++k) da.eye[k] = da.hand[k];
+                da.eye[1] += 1.0f;
+                da.dir[0] = 0.0f; da.dir[1] = -1.0f; da.dir[2] = 0.0f;
+            };
+            bool deck_ok = d0 != 0;
+            float worst = 0.0f;
+            int shares = 99;
+            for (int c = 0; c < 4 && deck_ok; ++c) {
+                // 0.9, 0.5 and 0.2 of the way out towards the +x rim,
+                // then 0.9 of the way towards -z.
+                const float ox = c < 3 ? (c == 0 ? 0.9f : c == 1 ? 0.5f : 0.2f) : 0.0f;
+                const float oz = c < 3 ? 0.0f : -0.9f;
+                const float on[3] = {dx + ox, dy + dd.thickness, dz + oz};
+                look_at(on);
+                const engine::build::Ghost dg = g_placement.solve(da);
+                const float want[3] = {dx + (c < 3 ? 2.0f : 0.0f), dy,
+                                       dz + (c < 3 ? 0.0f : -2.0f)};
+                float off = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    off += (dg.pos[k] - want[k]) * (dg.pos[k] - want[k]);
+                off = std::sqrt(off);
+                if (off > worst) worst = off;
+                if (dg.joint_share < shares) shares = dg.joint_share;
+                std::fprintf(f, "   aiming %.1f m onto the deck: the next tile at "
+                                "(%.2f, %.2f, %.2f), %.3f m from where it should be, "
+                                "sharing %d points\n",
+                             c < 3 ? ox : oz, dg.pos[0], dg.pos[1], dg.pos[2], off,
+                             dg.joint_share);
+                if (!dg.snapped || !dg.ok) deck_ok = false;
+            }
+            std::snprintf(buf, sizeof buf,
+                          "four aims onto a 2x2 deck all give the tile beside it, worst %.3f m "
+                          "out, sharing at least %d points (a whole edge is 3)", worst, shares);
+            check(deck_ok && worst < 0.002f && shares == 3, buf);
+            // AND THE OLD GESTURE STILL WORKS: point at the ground where
+            // the tile goes and the nearest pair pulls it in, which is
+            // what every other aim in this file does.
+            if (d0) {
+                const float beside[3] = {dx + 2.05f, dy + 0.03f, dz + 0.05f};
+                look_at(beside);
+                const engine::build::Ghost dg = g_placement.solve(da);
+                const float want[3] = {dx + 2.0f, dy, dz};
+                float off = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    off += (dg.pos[k] - want[k]) * (dg.pos[k] - want[k]);
+                std::snprintf(buf, sizeof buf,
+                              "pointing where the tile GOES still works: %.3f m out",
+                              std::sqrt(off));
+                check(dg.snapped && std::sqrt(off) < 0.002f, buf);
+            }
+            // A RUN OF THREE, each one placed and then pointed at, which
+            // is how a deck is actually laid.
+            if (d0) {
+                float at2[3] = {dx, dy, dz};
+                bool run_ok = true;
+                float worst_gap = 0.0f;
+                std::vector<uint32_t> laid;
+                for (int c = 0; c < 2 && run_ok; ++c) {
+                    const float on[3] = {at2[0] + 0.8f, at2[1] + dd.thickness, at2[2]};
+                    look_at(on);
+                    const engine::build::Ghost dg = g_placement.solve(da);
+                    if (!dg.ok || !dg.snapped) { run_ok = false; break; }
+                    if (std::fabs(dg.pos[0] - at2[0] - 2.0f) > worst_gap)
+                        worst_gap = std::fabs(dg.pos[0] - at2[0] - 2.0f);
+                    if (std::fabs(dg.pos[2] - at2[2]) > worst_gap)
+                        worst_gap = std::fabs(dg.pos[2] - at2[2]);
+                    laid.push_back(g_structures.place(dg.type, dg.pos, dg.rot,
+                                                      g_surv.game_seconds(), dg.grounded));
+                    for (int k = 0; k < 3; ++k) at2[k] = dg.pos[k];
+                }
+                std::snprintf(buf, sizeof buf,
+                              "a deck laid tile by tile: 3 tiles in a row, worst %.3f m off "
+                              "the module", worst_gap);
+                check(run_ok && worst_gap < 0.002f, buf);
+                for (uint32_t id : laid) g_structures.remove(id);
+            }
+            if (d0) g_structures.remove(d0);
+        }
+
+        // --- 6c. THIRD PERSON AIMS AT THE SAME THING AS FIRST PERSON ----------
+        // The second thing the player found, and it is the one fault here
+        // that no amount of solver work would have fixed: "I had to go
+        // into 1st person view, the model was interfering with raycasting
+        // to objects for snapping".
+        //
+        // It was not the model and it was not the raycast. `reach` is a
+        // distance from the HAND and `Structures::aim` has always read it
+        // that way, but the solver compared the hit's distance ALONG THE
+        // RAY against it -- and in third person the camera is 4.5 m
+        // behind the hand, so every piece more than half a metre in front
+        // of the player failed `rdist < reach` and was thrown away. The
+        // ghost then fell back to arm's length from the CAMERA, which is
+        // the player's own feet. First person has eye == hand and none of
+        // it happens, which is exactly what they saw.
+        //
+        // So the check is the INVARIANT, not the symptom: the same aim
+        // from a third-person eye and a first-person one puts the piece
+        // in the same place. It goes through build_frame, which is the
+        // window's own path -- a test that called `solve` itself would
+        // pass with build_aim_from's terrain ray still too short.
+        std::fprintf(f, "\n6c. third person aims at what first person does\n");
+        {
+            float head[3];
+            chop_origin(head);
+            // A wall 3 m in front of the player, and the aim level at its
+            // upper half so the terrain ray finds nothing: the piece ray
+            // is the whole of the question.
+            const float wx = head[0], wz = head[2] + 3.0f;
+            const float wy = wg.height(wx, wz);
+            const float wpos[3] = {wx, wy, wz};
+            const float wrot[4] = {0, 0, 0, 1};
+            const uint32_t wid = g_structures.place(t_wall, wpos, wrot, g_surv.game_seconds(), true);
+            int wall_recipe = -1;
+            for (size_t i = 0; i < g_build_menu.size(); ++i)
+                if (g_recipes[g_build_menu[i]].piece == g_pieces[t_wall].id)
+                    wall_recipe = g_build_menu[i];
+            check(wid != 0 && wall_recipe >= 0, "a wall 3 m ahead, and a wall in the hammer's hand");
+            if (wid && wall_recipe >= 0) {
+                const int was_recipe = g_build_recipe;
+                const bool was_cap = g_captured;
+                const engine::Camera was_cam = g_camera;
+                g_build_recipe = wall_recipe;
+                g_captured = true;
+                g_placement.forget_facing();
+                float dir[3] = {wpos[0] - head[0], wpos[1] + 1.5f - head[1], wpos[2] - head[2]};
+                const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                g_camera.yaw = std::atan2(dir[0], dir[2]);
+                g_camera.pitch = std::asin(dir[1]);
+                float where[2][3] = {};
+                bool joined[2] = {false, false};
+                float join_reach[2] = {0.0f, 0.0f};
+                for (int c = 0; c < 2; ++c) {
+                    const float back = c == 0 ? 4.5f : 0.0f;   // third person, then first
+                    g_camera.x = head[0] - dir[0] * back;
+                    g_camera.y = head[1] - dir[1] * back;
+                    g_camera.z = head[2] - dir[2] * back;
+                    build_frame(0.0f);
+                    for (int k = 0; k < 3; ++k) where[c][k] = g_ghost.pos[k];
+                    joined[c] = g_ghost.snapped && g_ghost.target == wid;
+                    float jd = 0.0f;
+                    for (int k = 0; k < 3; ++k)
+                        jd += (g_ghost.joint_p[k] - head[k]) * (g_ghost.joint_p[k] - head[k]);
+                    join_reach[c] = std::sqrt(jd);
+                    std::fprintf(f, "   the eye %.1f m behind the hand: the ghost at "
+                                    "(%.2f, %.2f, %.2f), %s, the join %.2f m from the hand\n",
+                                 back, where[c][0], where[c][1], where[c][2],
+                                 joined[c] ? "joined the wall" : "JOINED NOTHING", join_reach[c]);
+                }
                 float apart = 0.0f;
-                for (int k = 0; k < 3; ++k) apart += (ge.pos[k] - gc.pos[k]) * (ge.pos[k] - gc.pos[k]);
+                for (int k = 0; k < 3; ++k)
+                    apart += (where[0][k] - where[1][k]) * (where[0][k] - where[1][k]);
                 apart = std::sqrt(apart);
                 std::snprintf(buf, sizeof buf,
-                              "edge and corner both join and put a 1 m panel %.2f m apart "
-                              "(edge %s, corner %s)", apart,
-                              ge.snapped ? "joined" : "FREE", gc.snapped ? "joined" : "FREE");
-                check(ge.snapped && gc.snapped && apart > 0.4f, buf);
+                              "the same aim from both eyes puts it in the same place, %.4f m "
+                              "apart, both joined (%s), the join within reach (%.2f m of %.1f)",
+                              apart, joined[0] && joined[1] ? "yes" : "NO",
+                              (std::max)(join_reach[0], join_reach[1]), kBuildReach);
+                check(joined[0] && joined[1] && apart < 0.001f &&
+                          (std::max)(join_reach[0], join_reach[1]) <= kBuildReach,
+                      buf);
+                g_build_recipe = was_recipe;
+                g_captured = was_cap;
+                g_camera = was_cam;
             }
-            // HYSTERESIS: a nudge of the aim must not change the joint,
-            // and a real move must. Aimed at one of the hut's own walls,
-            // IN ITS OWN FRAME (the hut's four walls face four ways, so a
-            // world offset means a different thing to each), with the ray
-            // pointing at the sky so that the aim is `ground` and moving
-            // it is one number. The hold is state on the solver, so this
-            // is the only thing in the test whose order matters.
+            if (wid) g_structures.remove(wid);
+            // AND THE TERRAIN RAY IS THE OTHER HALF OF THE SAME MISTAKE.
+            // It was a flat reach + 4 m from the CAMERA, so in third
+            // person the ground more than about four metres ahead of the
+            // player was never found -- and the wheel takes the camera to
+            // 18 m, where none of it was. Zoomed well out, pointing at
+            // the ground at the player's feet put the ghost five metres
+            // BEHIND them, which is `nothing_hit` doing what it is for
+            // with nothing to work from.
             {
-                const engine::build::Placed* tw = nullptr;
-                for (const engine::build::Placed& p : g_structures.pieces())
-                    if (int(p.type) == t_wall) { tw = &p; break; }
-                if (tw) {
-                    const float wh = g_pieces[t_wall].h;
-                    engine::build::Aim ha;
-                    ha.type = t_wall;
-                    ha.station = "workbench";
-                    ha.mode = engine::build::SnapMode::Auto;
-                    ha.has_ground = true;
-                    for (int k = 0; k < 3; ++k) ha.hand[k] = tw->pos[k];
-                    ha.hand[1] += 1.0f;
-                    for (int k = 0; k < 3; ++k) ha.eye[k] = ha.hand[k];
-                    ha.eye[1] += 10.0f;
-                    ha.dir[0] = 0.0f; ha.dir[1] = 1.0f; ha.dir[2] = 0.0f;
-                    auto look_up_the_wall = [&](float frac) {
-                        const float local[3] = {0.0f, wh * frac, 0.0f};
-                        engine::build::piece_point(tw->pos, tw->rot, local, ha.ground);
-                    };
-                    g_placement.release();
-                    look_up_the_wall(0.95f);          // its top
-                    const engine::build::Ghost h0 = g_placement.solve(ha);
-                    look_up_the_wall(0.90f);          // a breath of camera
-                    const engine::build::Ghost h1 = g_placement.solve(ha);
-                    look_up_the_wall(0.10f);          // a real look at its foot
-                    const engine::build::Ghost h2 = g_placement.solve(ha);
-                    g_placement.release();
-                    const engine::build::Ghost h3 = g_placement.solve(ha);   // the honest answer
-                    std::snprintf(buf, sizeof buf,
-                                  "the joint holds through a nudge (edge %d -> %d) and gives way "
-                                  "to a real move (%d, honestly %d)",
-                                  h0.target_edge, h1.target_edge, h2.target_edge, h3.target_edge);
-                    check(h0.snapped && h0.target_edge == h1.target_edge &&
-                              h3.target_edge != h0.target_edge && h2.target_edge == h3.target_edge,
-                          buf);
-                    g_placement.release();
-                }
+                float head2[3];
+                chop_origin(head2);
+                const float gx = head2[0], gz = head2[2] + 3.5f;
+                const float gy = wg.height(gx, gz);
+                float dir2[3] = {gx - head2[0], gy - head2[1], gz - head2[2]};
+                const float dl2 = std::sqrt(dir2[0] * dir2[0] + dir2[1] * dir2[1] + dir2[2] * dir2[2]);
+                for (int k = 0; k < 3; ++k) dir2[k] /= dl2;
+                const int was_recipe = g_build_recipe;
+                const bool was_cap = g_captured;
+                const engine::Camera was_cam = g_camera;
+                int wall_recipe2 = -1;
+                for (size_t i = 0; i < g_build_menu.size(); ++i)
+                    if (g_recipes[g_build_menu[i]].piece == g_pieces[t_wall].id)
+                        wall_recipe2 = g_build_menu[i];
+                if (wall_recipe2 >= 0) g_build_recipe = wall_recipe2;
+                g_captured = true;
+                g_camera.yaw = std::atan2(dir2[0], dir2[2]);
+                g_camera.pitch = std::asin(dir2[1]);
+                g_camera.x = head2[0] - dir2[0] * 10.0f;
+                g_camera.y = head2[1] - dir2[1] * 10.0f;
+                g_camera.z = head2[2] - dir2[2] * 10.0f;
+                build_frame(0.0f);
+                float off = 0.0f;
+                const float want2[3] = {gx, gy, gz};
+                for (int k = 0; k < 3; ++k)
+                    off += (g_ghost.pos[k] - want2[k]) * (g_ghost.pos[k] - want2[k]);
+                off = std::sqrt(off);
+                std::snprintf(buf, sizeof buf,
+                              "with the camera 10 m back, the ground 3.5 m ahead is still found: "
+                              "the ghost %.2f m from it%s%s", off,
+                              g_ghost.ok ? "" : ", refused: ", g_ghost.ok ? "" : g_ghost.why.c_str());
+                check(off < 0.5f, buf);
+                g_build_recipe = was_recipe;
+                g_captured = was_cap;
+                g_camera = was_cam;
             }
-            // The kinds are what stop a seam mating with a foot.
-            check(engine::build::snap_mates(engine::build::SnapKind::Side, engine::build::SnapKind::Side) &&
-                      !engine::build::snap_mates(engine::build::SnapKind::Side, engine::build::SnapKind::Head) &&
-                      engine::build::snap_mates(engine::build::SnapKind::Foot, engine::build::SnapKind::Deck) &&
-                      engine::build::snap_mates(engine::build::SnapKind::Deck, engine::build::SnapKind::Foot),
-                  "a seam joins a seam, a foot stands on a deck, a seam does not meet a head");
         }
 
         // --- 7. through a save -------------------------------------------------
@@ -10760,6 +11064,24 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // Aim a little further along a line each time and put a wall
         // down. What comes out says whether snapping gives straight lines
         // and flat planes, which is the whole job (ADR-009 decision 9).
+        //
+        // WHAT THIS ASSERTS CHANGED WITH DECISION 9c, and the change is
+        // the point rather than a concession to it. The old solver placed
+        // a piece in its TARGET'S frame and never consulted the ground,
+        // so a run could not climb and this said "6 of 6 ON THE LEVEL" on
+        // a slope that rises 1.36 m. A translation puts the ghost where
+        // the player POINTS, and here the player points at rising ground
+        // -- so the run steps UP, by a whole metre, once the ground gets
+        // more than half a module ahead of it. That is the right answer
+        // for someone walking a wall up a hill, and it is what "all
+        // buildings share a common METRE level" buys: the run follows the
+        // hill to the nearest module and can never land between two.
+        //
+        // So what is held here is collinear, square, and ON THE MODULE --
+        // never at a height of its own -- with the climb tracking the
+        // ground's to within half a module. A staircase of ARBITRARY
+        // heights is still the failure this exists to catch; a staircase
+        // of whole metres is a staircase.
         std::fprintf(f, "\n9. a run of six walls, and the facing that carries over\n");
         {
             const bool was_cap = g_captured;
@@ -10829,7 +11151,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 yaws.push_back(yaw * 57.29578f);
             }
             if (ys.size() >= 2) {
-                const engine::build::PieceDef& wd = g_pieces[g_pieces.find("wood_wall_2x2")];
                 float dx = 0.0f, dyaw = 0.0f, off_grid = 0.0f;
                 int level = 0;
                 for (size_t i = 1; i < ys.size(); ++i) {
@@ -10837,26 +11158,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     float a2 = std::fabs(yaws[i] - yaws[0]);
                     if (a2 > 180.0f) a2 = 360.0f - a2;
                     dyaw = (std::max)(dyaw, a2);
-                    // Every wall must sit on the MODULE the run started on
-                    // -- the same level, or a whole wall height above it,
-                    // never at some height of its own.
-                    const float steps = (ys[i] - ys[0]) / wd.h;
-                    off_grid = (std::max)(off_grid, std::fabs(steps - std::floor(steps + 0.5f)) * wd.h);
+                    // Every wall must sit on the MODULE the run started
+                    // on -- a whole number of METRES above or below it,
+                    // which is the lattice's own step, never at a height
+                    // of its own.
+                    const float steps = ys[i] - ys[0];
+                    off_grid = (std::max)(off_grid, std::fabs(steps - std::floor(steps + 0.5f)));
                     if (std::fabs(ys[i] - ys[0]) < 0.01f) ++level;
                 }
+                const float climb = ys.back() - ys[0];
+                const float slope = wg.height(sx + 10.0f, sz) - wg.height(sx, sz);
                 std::snprintf(buf, sizeof buf,
-                              "%zu of 6 stand, collinear to %.3f m, square to %.2f deg, "
-                              "on the module to %.3f m, %d of %zu ON THE LEVEL",
-                              ys.size(), dx, dyaw, off_grid, level + 1, ys.size());
-                // ON THE LEVEL is the whole of decision 9b: a run is
-                // placed in its TARGET'S frame, so the ground under it is
-                // never consulted and a slope cannot walk it upstairs.
-                // Before target-first solving, two of six climbed a module
-                // on this very slope.
+                              "%zu of 6 stand, collinear to %.3f m, square to %.2f deg, on the "
+                              "module to %.3f m; %d on the level, and the run climbs %.2f m "
+                              "where the ground climbs %.2f",
+                              ys.size(), dx, dyaw, off_grid, level + 1, climb, slope);
                 check(ys.size() == 6 && dx < 0.02f && dyaw < 1.0f && off_grid < 0.02f &&
-                          level + 1 == int(ys.size()), buf);
-                std::fprintf(f, "   (the ground rises %.2f m over the run, and the run does not)\n",
-                             wg.height(sx + 10.0f, sz) - wg.height(sx, sz));
+                          std::fabs(climb - slope) < 0.5f, buf);
             } else {
                 check(false, "a run of walls could not be built at all");
             }
@@ -10920,18 +11238,20 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 check(made[0] && made[1] && d < 1.0f, buf);
                 for (int c = 0; c < 2; ++c) if (made[c]) g_structures.remove(made[c]);
                 g_build_turn = 0;
-                g_placement.release();
                 g_placement.forget_facing();
             }
             g_captured = was_cap;
         }
 
         // --- 10. a wall on EACH of a floor's four edges -------------------------
-        // The one a player found: a wall only mates with a floor's DECK
-        // sockets and all five of those point straight up, so the old
-        // "which normal does the aim agree with" test scored them alike
-        // and the first always won. One edge was reachable and no other,
-        // from anywhere, in any snap mode.
+        // The one a player found, and the reason it is still here. A wall
+        // used to mate only with a floor's five DECK sockets, all of them
+        // pointing straight up, so the "which normal does the aim agree
+        // with" test scored them alike and the first always won: one edge
+        // was reachable and no other, from anywhere, in any snap mode.
+        // The sockets are gone and a floor is nine points on a 1 m
+        // lattice, so the question is now simply whether the aim decides
+        // WHERE -- which is the only thing it should ever have decided.
         std::fprintf(f, "\n10. a wall on each of a floor's four edges\n");
         {
             const float fx = site[0] - 4.0f, fz = site[2] + 7.0f;
@@ -10947,36 +11267,39 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                           {fd.w * 0.45f, fd.thickness, 0.0f},
                                           {0.0f, fd.thickness, -fd.h * 0.45f},
                                           {0.0f, fd.thickness, fd.h * 0.45f}};
+                // A WALL IS PUT ON A RIM BY TURNING IT ALONG THAT RIM,
+                // which is the wheel's job and no longer the solver's
+                // (decision 9c). Unturned it runs along x, so it has a
+                // join to make with the +-z rims and none with the +-x
+                // ones: aimed at those it lands across the middle,
+                // correctly -- three of its points on the floor's where
+                // a wall hanging half off the +x rim has two. Turned a
+                // quarter it runs along z and the +-x rims are its.
+                // Nothing is carried over from the pieces already put
+                // down, so the heading is the wheel's alone.
+                g_placement.forget_facing();
                 engine::build::Aim fa;
                 fa.type = t_wall;
                 fa.station = "workbench";
-                fa.mode = engine::build::SnapMode::Auto;
+                fa.mode = engine::build::SnapMode::Snap;
                 fa.has_ground = true;
                 for (int k = 0; k < 3; ++k) fa.hand[k] = fpos[k];
                 fa.hand[1] += 1.5f;
                 for (int k = 0; k < 3; ++k) fa.eye[k] = fa.hand[k];
                 fa.eye[1] += 10.0f;
                 fa.dir[0] = 0.0f; fa.dir[1] = 1.0f; fa.dir[2] = 0.0f;   // at the sky: no ray hit
-                int edges[4] = {-1, -1, -1, -1};
                 float where[4][3] = {};
                 int joined = 0;
                 for (int e = 0; e < 4; ++e) {
-                    g_placement.release();
+                    fa.turn = e < 2 ? 4 : 0;   // 4 x 22.5 = a quarter turn
                     engine::build::piece_point(fpos, frot, spot[e], fa.ground);
                     const engine::build::Ghost fg = g_placement.solve(fa);
-                    edges[e] = fg.target_edge;
                     for (int k = 0; k < 3; ++k) where[e][k] = fg.pos[k];
                     if (fg.snapped && fg.target == fid) ++joined;
-                    std::fprintf(f, "   aiming at its %s rim: edge %d, wall at (%.2f, %.2f, %.2f) %s\n",
+                    std::fprintf(f, "   aiming at its %s rim: wall at (%.2f, %.2f, %.2f) %s\n",
                                  e == 0 ? "-x" : e == 1 ? "+x" : e == 2 ? "-z" : "+z",
-                                 fg.target_edge, fg.pos[0], fg.pos[1], fg.pos[2],
+                                 fg.pos[0], fg.pos[1], fg.pos[2],
                                  fg.snapped ? "joined" : "FREE");
-                }
-                int distinct = 0;
-                for (int e = 0; e < 4; ++e) {
-                    bool seen = false;
-                    for (int o = 0; o < e; ++o) if (edges[o] == edges[e]) seen = true;
-                    if (!seen) ++distinct;
                 }
                 float nearest = 1e30f;
                 for (int e = 0; e < 4; ++e)
@@ -10986,30 +11309,46 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             dd += (where[e][k] - where[o][k]) * (where[e][k] - where[o][k]);
                         nearest = (std::min)(nearest, std::sqrt(dd));
                     }
+                // AND THEY LAND ON THE MODULE: each one a whole number of
+                // metres from the floor's own origin in x and z, because
+                // both lattices are whole metres and a snap only slides
+                // one onto the other.
+                bool on_module = true;
+                for (int e = 0; e < 4; ++e)
+                    for (int k = 0; k < 3; k += 2) {
+                        const float o = where[e][k] - fpos[k];
+                        if (std::fabs(o - std::floor(o + 0.5f)) > 0.002f) on_module = false;
+                    }
                 std::snprintf(buf, sizeof buf,
-                              "four aims, four different edges (%d joined, %d distinct, nearest "
-                              "two walls %.2f m apart)", joined, distinct, nearest);
-                check(joined == 4 && distinct == 4 && nearest > 0.5f, buf);
-                // ... and the MIDDLE is the fifth: the central deck, which
-                // is the socket a post or a beam will want and which puts
-                // an interior wall across the room.
+                              "four aims, four different places (%d joined, nearest two walls "
+                              "%.2f m apart, all on the module: %s)", joined, nearest,
+                              on_module ? "yes" : "NO");
+                check(joined == 4 && nearest > 0.5f && on_module, buf);
+                // ... and the MIDDLE is a fifth place: the floor's own
+                // centre point, which is what puts an interior wall
+                // across the room.
                 {
-                    g_placement.release();
+                    fa.turn = 0;
                     const float mid[3] = {0.0f, fd.thickness, 0.0f};
                     engine::build::piece_point(fpos, frot, mid, fa.ground);
                     const engine::build::Ghost mg = g_placement.solve(fa);
                     float dd = 0.0f;
-                    for (int k = 0; k < 3; ++k)
+                    for (int k = 0; k < 3; k += 2)
                         dd += (mg.pos[k] - fpos[k]) * (mg.pos[k] - fpos[k]);
                     bool fresh = true;
-                    for (int e = 0; e < 4; ++e) if (edges[e] == mg.target_edge) fresh = false;
+                    for (int e = 0; e < 4; ++e) {
+                        float ee = 0.0f;
+                        for (int k = 0; k < 3; ++k)
+                            ee += (mg.pos[k] - where[e][k]) * (mg.pos[k] - where[e][k]);
+                        if (ee < 0.01f) fresh = false;
+                    }
                     std::snprintf(buf, sizeof buf,
-                                  "aiming at its middle: edge %d, a wall across the room %.2f m "
-                                  "from its centre", mg.target_edge, std::sqrt(dd));
+                                  "aiming at its middle: a wall across the room %.2f m from its "
+                                  "centre, and not one of the four (%s)", std::sqrt(dd),
+                                  fresh ? "yes" : "NO");
                     check(mg.snapped && fresh && std::sqrt(dd) < 0.3f, buf);
                 }
                 g_structures.remove(fid);
-                g_placement.release();
             }
         }
 
@@ -11052,7 +11391,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 engine::build::Aim qa;
                 qa.type = cs.hand;
                 qa.station = "workbench";
-                qa.mode = engine::build::SnapMode::Auto;
+                qa.mode = engine::build::SnapMode::Snap;
                 qa.has_ground = true;
                 for (int k = 0; k < 3; ++k) qa.hand[k] = tq->pos[k];
                 qa.hand[1] += 1.2f;
@@ -11063,7 +11402,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::vector<float> slots;
                 float astride = 0.0f;
                 for (int k = 0; k <= 12; ++k) {
-                    g_placement.release();
                     const float u = -0.95f + 1.90f * float(k) / 12.0f;
                     float local[3];
                     for (int m2 = 0; m2 < 3; ++m2) local[m2] = cs.at[m2] + cs.dir[m2] * u;
@@ -11096,7 +11434,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             if (wid) g_structures.remove(wid);
             if (f2id) g_structures.remove(f2id);
-            g_placement.release();
         }
 
         // --- 12. a POST stands and a BEAM lies ---------------------------------
@@ -11138,11 +11475,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const char* where[2] = {"on the post's head", "into the post's side"};
                 const float aim_at[2][3] = {{0.0f, 2.0f, 0.0f}, {0.1f, 1.0f, 0.0f}};
                 for (int c = 0; c < 2 && pid; ++c) {
-                    g_placement.release();
                     engine::build::Aim ba;
                     ba.type = t_beam;
                     ba.station = "workbench";
-                    ba.mode = engine::build::SnapMode::Auto;
+                    ba.mode = engine::build::SnapMode::Snap;
                     ba.has_ground = true;
                     for (int k = 0; k < 3; ++k) ba.hand[k] = ppos[k];
                     ba.hand[1] += 1.4f;
@@ -11162,7 +11498,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
                 // And the post itself STANDS when it is put on a floor.
                 {
-                    g_placement.release();
                     const float fx = px + 4.0f, fz = pz;
                     const float fy = wg.height(fx, fz);
                     const float fp[3] = {fx, fy, fz};
@@ -11171,7 +11506,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     engine::build::Aim pa;
                     pa.type = t_post;
                     pa.station = "workbench";
-                    pa.mode = engine::build::SnapMode::Auto;
+                    pa.mode = engine::build::SnapMode::Snap;
                     pa.has_ground = true;
                     for (int k = 0; k < 3; ++k) pa.hand[k] = fp[k];
                     pa.hand[1] += 1.4f;
@@ -11193,7 +11528,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (fid2) g_structures.remove(fid2);
                 }
                 if (pid) g_structures.remove(pid);
-                g_placement.release();
             }
         }
 
@@ -11223,26 +11557,40 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const float cw = float(cr0.right - cr0.left), ch = float(cr0.bottom - cr0.top);
             if (tw) {
                 const float wh2 = g_pieces[t_wall].h;
-                const float out_local[3] = {0.0f, wh2 * 0.6f, -2.6f};
+                // THE SUBJECT IS THE GHOST AND NOTHING ELSE. It stands on
+                // open ground a few metres clear of the hut, so nothing
+                // joins it, no snap dots are drawn and nothing else
+                // differs between the two captures: every changed pixel
+                // is the ghost's own area, which is what the share is a
+                // share of. (It used to be solved against the hut's wall,
+                // where the answer moved the day the join rule did -- a
+                // test of the ghost's PAINT should not be a test of where
+                // the solver puts it.)
+                const float out_local[3] = {0.0f, 0.0f, -2.6f};
                 float stand[3];
                 engine::build::piece_point(tw->pos, tw->rot, out_local, stand);
-                const float look2[3] = {tw->pos[0] - stand[0],
-                                        tw->pos[1] + wh2 * 0.75f - stand[1],
-                                        tw->pos[2] - stand[2]};
+                stand[1] = wg.height(stand[0], stand[2]);
+                const float back_local[3] = {0.0f, 0.0f, -6.0f};
+                float from[3];
+                engine::build::piece_point(tw->pos, tw->rot, back_local, from);
+                from[1] = wg.height(from[0], from[2]) + 1.6f;
+                const float look2[3] = {stand[0] - from[0],
+                                        stand[1] + wh2 * 0.5f - from[1],
+                                        stand[2] - from[2]};
                 const float ll2 = std::sqrt(look2[0] * look2[0] + look2[1] * look2[1] +
                                             look2[2] * look2[2]);
                 engine::build::Aim ga;
                 ga.type = t_wall;
                 ga.station = "workbench";
-                ga.mode = engine::build::SnapMode::Auto;
+                ga.mode = engine::build::SnapMode::Snap;
+                ga.has_ground = true;
                 for (int k = 0; k < 3; ++k) {
-                    ga.hand[k] = stand[k];
-                    ga.eye[k] = stand[k] - look2[k] / ll2 * 2.0f;
+                    ga.ground[k] = stand[k];
+                    ga.hand[k] = from[k];
+                    ga.eye[k] = from[k];
                     ga.dir[k] = look2[k] / ll2;
                 }
-                g_placement.release();
                 const engine::build::Ghost gg = g_placement.solve(ga);
-                g_placement.release();
                 // Trees, grass and TAA off: the two captures must differ
                 // ONLY by the ghost, and TAA is the very thing this is
                 // measuring the absence of.
@@ -11308,7 +11656,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                               "with TAA off the ghost paints its whole area: %d pixels, %d of %d "
                               "2x2 blocks full (%.0f%%, a 45%% screen door gives 0)",
                               changed, full, full + part, share * 100.0f);
-                check(read && changed > 20000 && share > 0.6f, buf);
+                // The bound on `changed` only says a ghost was drawn at
+                // all, so that `share` is not a ratio of nothing. The
+                // share itself is read against a screen door's ZERO and
+                // not against 100: the silhouette's own rim is half a
+                // block wide all the way round, and the ghost is
+                // BLENDED, so where its wood happens to match the ground
+                // behind it a pixel does not count as changed.
+                check(read && changed > 15000 && share > 0.6f, buf);
             } else {
                 check(false, "a wall to aim at");
             }
@@ -11408,7 +11763,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 check(g_feet[2] < rz + 0.4f, buf);
                 if (rid) g_structures.remove(rid);
             }
-            g_placement.release();
             g_placement.forget_facing();
         }
 
@@ -11466,11 +11820,28 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 engine::build::Aim ra;
                 ra.type = t_r1;
                 ra.station = "workbench";
-                ra.mode = engine::build::SnapMode::Auto;
+                ra.mode = engine::build::SnapMode::Snap;
                 ra.has_ground = true;
                 ra.dir[0] = 0.0f; ra.dir[1] = 1.0f; ra.dir[2] = 0.0f;   // at the sky: no ray hit
-                // (from, the socket to aim at in the target's own frame)
+                // AIM WHERE THE PIECE GOES, not at a socket on the
+                // target. That is the whole difference the new snap
+                // makes to how a thing is built: there is no edge to
+                // nominate and no join to pick, so the player puts the
+                // ghost roughly where they want the next plate and it
+                // is pulled onto the lattice. Each aim below is one
+                // module off the target in the target's own frame, and
+                // then deliberately a sloppy 10-15 cm out, so the snap
+                // has real work to do rather than being handed the
+                // answer.
+                //
+                // (from, one module along in the target's frame)
                 const int from_of[3] = {0, 0, 1};
+                const float step_of[3][3] = {{1.0f, 0.0f, 0.0f},    // across, along the eave
+                                             {0.0f, 1.0f, 1.0f},    // up the slope
+                                             {0.0f, 1.0f, 1.0f}};
+                const float slop[3][3] = {{0.15f, 0.10f, -0.20f},
+                                          {0.10f, 0.10f, -0.15f},
+                                          {-0.12f, 0.10f, -0.15f}};
                 const char* what[3] = {"beside the first, along its eave",
                                        "up the slope from the first",
                                        "up the slope from the second"};
@@ -11479,12 +11850,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (!tq) break;
                     const engine::build::PieceDef& td = g_pieces[t_r1];
                     const float rise = td.rise > 0.0f ? td.rise : td.h;
-                    // c == 0 aims at the target's +x SIDE, the others at
-                    // its RIDGE.
-                    const float spot[3] = {c == 0 ? 0.5f * td.w : 0.0f,
-                                           c == 0 ? 0.5f * rise : rise,
-                                           c == 0 ? 0.0f : 0.5f * td.h};
-                    g_placement.release();
+                    const float spot[3] = {step_of[c][0] * td.w + slop[c][0],
+                                           step_of[c][1] * rise + slop[c][1],
+                                           step_of[c][2] * td.h + slop[c][2]};
                     engine::build::piece_point(tq->pos, tq->rot, spot, ra.ground);
                     for (int k = 0; k < 3; ++k) ra.hand[k] = ra.ground[k];
                     ra.hand[1] += 0.5f;
@@ -11531,15 +11899,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                               up, off * 1000.0f);
                 check(up == 4 && off < 0.002f, buf);
                 for (int c = 0; c < 4; ++c) if (made[c]) g_structures.remove(made[c]);
-                g_placement.release();
             }
 
-            // R REACHES THE GABLE. A ridge offers two joins -- the
-            // plate that carries on up it, and the one turned half
-            // round nose to nose -- and the solver will never choose
-            // the second, because the rule that keeps a run facing one
-            // way prefers the pose that is NOT turned. The aim picks
-            // the first and R steps to the other.
+            // A GABLE IS THE WHEEL, not a key of its own. Two slopes
+            // meeting at one ridge is the join a pose solver will never
+            // choose -- it is the one plate turned half round, and the
+            // rule that keeps a run facing one way prefers the pose that
+            // is NOT turned -- which is the whole reason R existed. With
+            // snapping reduced to a translation there is no pose to
+            // prefer: turn the piece half round with the wheel and put
+            // it where the second slope goes. Both halves below land on
+            // the same ridge to the millimetre, and the only difference
+            // between them is eight notches and where the player points.
             if (t_r1 >= 0) {
                 const float cx2 = site[0] - 34.0f, cz2 = site[2] - 10.0f;
                 const float cy2 = wg.height(cx2, cz2) + 3.0f;
@@ -11549,24 +11920,28 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const float crise = cd2.rise > 0.0f ? cd2.rise : cd2.h;
                 float base4[4][3];
                 plate_of(t_r1, cp, ident, base4);
+                g_placement.forget_facing();
                 engine::build::Aim ca;
                 ca.type = t_r1;
                 ca.station = "workbench";
-                ca.mode = engine::build::SnapMode::Auto;
+                ca.mode = engine::build::SnapMode::Snap;
                 ca.has_ground = true;
                 ca.dir[0] = 0.0f; ca.dir[1] = 1.0f; ca.dir[2] = 0.0f;
-                const float spot[3] = {0.0f, crise, 0.5f * cd2.h};
-                engine::build::piece_point(cp, ident, spot, ca.ground);
-                for (int k = 0; k < 3; ++k) { ca.hand[k] = ca.ground[k]; ca.eye[k] = ca.ground[k]; }
-                ca.hand[1] += 0.5f;
-                ca.eye[1] += 10.0f;
+                // Carrying on: unturned, aimed at the ridge itself. The
+                // gable: half round, aimed at the far side and lower,
+                // which is where the second slope is going to lie.
+                const float spot[2][3] = {{0.0f, crise, 0.5f * cd2.h},
+                                          {0.0f, 0.3f, 0.5f * cd2.h + 0.6f * cd2.h}};
+                const int turns[2] = {0, 8};
                 float carry = 99.0f, gable = 99.0f;
-                int njoins = 0;
-                g_placement.release();
+                float moved[2] = {0.0f, 0.0f};
                 for (int step2 = 0; step2 < 2 && c1; ++step2) {
-                    if (step2) g_placement.cycle_joint(1);
+                    ca.turn = turns[step2];
+                    engine::build::piece_point(cp, ident, spot[step2], ca.ground);
+                    for (int k = 0; k < 3; ++k) { ca.hand[k] = ca.ground[k]; ca.eye[k] = ca.ground[k]; }
+                    ca.hand[1] += 0.5f;
+                    ca.eye[1] += 10.0f;
                     const engine::build::Ghost cg = g_placement.solve(ca);
-                    njoins = cg.candidates;
                     float pl[4][3];
                     plate_of(t_r1, cg.pos, cg.rot, pl);
                     // CARRYING ON is the ghost's LOW edge on the
@@ -11579,18 +11954,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         hi = (std::max)(hi, std::fabs(pl[2][k] - base4[3][k]));
                         hi = (std::max)(hi, std::fabs(pl[3][k] - base4[2][k]));
                     }
+                    moved[step2] = cg.joint_d;
                     if (step2) gable = hi; else carry = lo;
-                    std::fprintf(f, "   at the ridge, joint %d of %d: %s\n", cg.candidate + 1,
-                                 cg.candidates, step2 ? "the GABLE" : "the slope CARRIES ON");
+                    std::fprintf(f, "   at the ridge, %d notches: %s, %s, moving %.3f m\n",
+                                 turns[step2], step2 ? "the GABLE" : "the slope CARRIES ON",
+                                 cg.snapped ? "joined" : "FREE", cg.joint_d);
                 }
-                g_placement.cycle_joint(-1);
+                ca.turn = 0;
                 std::snprintf(buf, sizeof buf,
-                              "a ridge offers %d joins: at rest the slope carries on (%.0f mm), one "
-                              "step on is a gable (%.0f mm)", njoins, carry * 1000.0f,
-                              gable * 1000.0f);
-                check(njoins > 1 && carry < 0.002f && gable < 0.002f, buf);
+                              "unturned the slope carries on (%.0f mm, from %.2f m away); half "
+                              "round is a gable (%.0f mm, from %.2f m)", carry * 1000.0f, moved[0],
+                              gable * 1000.0f, moved[1]);
+                check(carry < 0.002f && gable < 0.002f, buf);
                 if (c1) g_structures.remove(c1);
-                g_placement.release();
             }
 
             // A 1 m ROOF ALONG A 2 m ONE'S SIDE, which is where sliding
@@ -11629,7 +12005,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 engine::build::Aim pa2;
                 pa2.type = t_r1;
                 pa2.station = "workbench";
-                pa2.mode = engine::build::SnapMode::Auto;
+                pa2.mode = engine::build::SnapMode::Snap;
                 pa2.has_ground = true;
                 pa2.dir[0] = 0.0f; pa2.dir[1] = 1.0f; pa2.dir[2] = 0.0f;
                 const engine::build::PieceDef& bd2 = g_pieces[t_r2];
@@ -11637,10 +12013,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 float worst = 0.0f, apart = 0.0f;
                 float seen[2][3] = {};
                 for (int c = 0; c < 2; ++c) {
-                    // Low half of its side, then high half.
-                    const float u = c ? 0.25f : -0.25f;
-                    const float spot[3] = {0.5f * bd2.w, (0.5f + u) * brise, u * bd2.h};
-                    g_placement.release();
+                    // Where a 1 m plate goes against the 2 m one's +x
+                    // side: half its own width outboard, and one module
+                    // up the slope for the second -- aimed a sloppy
+                    // 10 cm off each time.
+                    const engine::build::PieceDef& sd1 = g_pieces[t_r1];
+                    const float srise = sd1.rise > 0.0f ? sd1.rise : sd1.h;
+                    const float spot[3] = {0.5f * bd2.w + 0.5f * sd1.w + 0.10f,
+                                           (c ? srise : 0.0f) + 0.08f,
+                                           -0.5f * sd1.h + (c ? sd1.h : 0.0f) - 0.12f};
                     engine::build::piece_point(pp, ident, spot, pa2.ground);
                     for (int k = 0; k < 3; ++k) { pa2.hand[k] = pa2.ground[k]; pa2.eye[k] = pa2.ground[k]; }
                     pa2.hand[1] += 0.5f;
@@ -11670,7 +12051,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                               worst * 1000.0f, apart, std::sqrt(2.0f));
                 check(worst < 0.002f && std::fabs(apart - std::sqrt(2.0f)) < 0.002f, buf);
                 if (pid) g_structures.remove(pid);
-                g_placement.release();
             }
 
             // A ROOF ON A WALL, AND THE GABLE THAT MAKES. A roof rests
@@ -11701,15 +12081,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 engine::build::Aim ga;
                 ga.type = t_r1;
                 ga.station = "workbench";
-                ga.mode = engine::build::SnapMode::Auto;
+                ga.mode = engine::build::SnapMode::Snap;
                 ga.has_ground = true;
                 ga.dir[0] = 0.0f; ga.dir[1] = 1.0f; ga.dir[2] = 0.0f;
                 uint32_t rr[2] = {0, 0};
                 float tipped = 0.0f;
                 for (int c = 0; c < 2 && w1 && w2; ++c) {
+                    // THE SECOND SLOPE IS TURNED HALF ROUND, by the
+                    // wheel: the two walls face each other, so the two
+                    // roofs must too, and nothing but the player's own
+                    // turn can say so now.
+                    ga.turn = c ? 8 : 0;
                     const engine::build::Placed* tq = g_structures.find(c ? w2 : w1);
                     const float spot[3] = {0.0f, wd2.h, 0.0f};    // the middle of its head
-                    g_placement.release();
                     engine::build::piece_point(tq->pos, tq->rot, spot, ga.ground);
                     for (int k = 0; k < 3; ++k) { ga.hand[k] = ga.ground[k]; ga.eye[k] = ga.ground[k]; }
                     ga.hand[1] += 0.5f;
@@ -11747,7 +12131,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 for (int c = 0; c < 2; ++c) if (rr[c]) g_structures.remove(rr[c]);
                 if (w1) g_structures.remove(w1);
                 if (w2) g_structures.remove(w2);
-                g_placement.release();
             }
 
 
@@ -11763,11 +12146,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 engine::build::Aim sa;
                 sa.type = t_r27;
                 sa.station = "workbench";
-                sa.mode = engine::build::SnapMode::Auto;
+                sa.mode = engine::build::SnapMode::Snap;
                 sa.has_ground = true;
                 sa.dir[0] = 0.0f; sa.dir[1] = 1.0f; sa.dir[2] = 0.0f;
-                const float spot[3] = {0.5f * sd.w, 0.5f * sd.rise, 0.0f};
-                g_placement.release();
+                // One whole module across, aimed a sloppy 10 cm off.
+                const float spot[3] = {sd.w + 0.10f, 0.08f, -0.12f};
                 engine::build::piece_point(sp, ident, spot, sa.ground);
                 for (int k = 0; k < 3; ++k) { sa.hand[k] = sa.ground[k]; sa.eye[k] = sa.ground[k]; }
                 sa.hand[1] += 0.5f;
@@ -11795,7 +12178,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 check(sg.snapped && seam < 0.002f && pitch > 26.0f && pitch < 27.0f, buf);
                 if (s2) g_structures.remove(s2);
                 if (s1) g_structures.remove(s1);
-                g_placement.release();
             }
             g_placement.forget_facing();
         }
@@ -11817,9 +12199,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const float ident[4] = {0, 0, 0, 1};
             // (what to stand it on, where its own top is, what to call it)
             struct Case { int type; const char* what; float top_local[3]; bool level_top; };
+            // The beam is aimed at half a module off its line, because
+            // a 1 m floor's points are its four CORNERS and it has no
+            // middle to offer: it lands with a corner on the beam, not
+            // astride it, and aiming at the beam's own centre asks it to
+            // reach half its diagonal.
             const Case cases[3] = {
                 {t_p12b, "a wall's head", {0.0f, 2.0f, 0.0f}, true},
-                {t_beam4, "a beam's deck", {0.0f, 0.2f, 0.0f}, true},
+                {t_beam4, "a beam's line", {0.5f, 0.2f, 0.5f}, true},
                 {t_r1b, "a roof's ridge", {0.0f, 1.0f, 0.5f}, false},
             };
             for (int c = 0; c < 3; ++c) {
@@ -11832,29 +12219,37 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 engine::build::Aim fa2;
                 fa2.type = t_f1;
                 fa2.station = "workbench";
-                fa2.mode = engine::build::SnapMode::Auto;
+                fa2.mode = engine::build::SnapMode::Snap;
                 fa2.has_ground = true;
                 fa2.dir[0] = 0.0f; fa2.dir[1] = 1.0f; fa2.dir[2] = 0.0f;
                 engine::build::piece_point(op, ident, cases[c].top_local, fa2.ground);
                 for (int k = 0; k < 3; ++k) { fa2.hand[k] = fa2.ground[k]; fa2.eye[k] = fa2.ground[k]; }
                 fa2.hand[1] += 0.5f;
                 fa2.eye[1] += 10.0f;
-                g_placement.release();
                 const engine::build::Ghost fg2 = g_placement.solve(fa2);
                 // LEVEL, and its underside where the thing's top is.
                 const float up_l[3] = {0.0f, 1.0f, 0.0f};
                 float up_w[3];
                 engine::build::piece_dir(fg2.rot, up_l, up_w);
                 const float tilt = std::acos((std::min)(1.0f, (std::max)(-1.0f, up_w[1]))) * 57.29578f;
-                float want_y = op[1] + cases[c].top_local[1];
-                const float dy = fg2.pos[1] - want_y;
+                // THE FLOOR'S OWN PLANE LANDS ON THE JOIN, which is what
+                // resting on something means now: the slab has no build
+                // thickness, so its mid-thickness plane is the thing
+                // being joined and its visible underside is half a slab
+                // below that. The gap is reported because it is what the
+                // eye sees, and it is NOT what is asserted -- asserting
+                // it would be asserting that pieces do not interpenetrate,
+                // which is the rule this layer gave up on purpose.
+                const float plane = fg2.pos[1] + 0.5f * g_pieces[t_f1].thickness;
+                const float dp = plane - fg2.joint_p[1];
+                const float gap = fg2.pos[1] - (op[1] + cases[c].top_local[1]);
                 std::snprintf(buf, sizeof buf,
-                              "a floor on %s: %s, %.1f deg off level, its underside %.0f mm from "
-                              "the top it rests on", cases[c].what,
-                              fg2.snapped ? "snapped" : "FREE", tilt, dy * 1000.0f);
-                check(fg2.snapped && tilt < 0.5f && std::fabs(dy) < 0.002f, buf);
+                              "a floor on %s: %s, %.1f deg off level, its own plane %.0f mm from "
+                              "the join (its underside sits %.0f mm into the top)",
+                              cases[c].what, fg2.snapped ? "snapped" : "FREE", tilt,
+                              dp * 1000.0f, -gap * 1000.0f);
+                check(fg2.snapped && tilt < 0.5f && std::fabs(dp) < 0.002f, buf);
                 if (sid) g_structures.remove(sid);
-                g_placement.release();
             }
             g_placement.forget_facing();
 
@@ -11914,51 +12309,40 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
-        // --- 17. no cap truncates a join list ----------------------------------
-        // Every ordered pair of piece types, counted out of the TABLE:
-        // how many (target edge, ghost socket) joins they could make,
-        // and how many of the target's edges mate at all. Both have
-        // caps in the solver and both caps TRUNCATE IN SILENCE -- the
-        // joins at the END of the list become unreachable by R, and if
-        // the aim lands on one of those edges the default is never
-        // found and the ghost does not snap at all.
+        // --- 17. no cap truncates the lattice ----------------------------------
+        // The join list and its cap are gone with the solver that built
+        // them, but the lesson they taught is not: this layer has two
+        // fixed-size arrays left and BOTH TRUNCATE IN SILENCE. The
+        // solver transforms at most `kMaxPts` of a ghost's points, so a
+        // piece over that would be snappable by only part of itself; the
+        // ghost shows at most `kMaxMarks` dots, so past that the player
+        // stops being shown joins that still work.
         //
-        // It was already over: a floor aimed at a floor makes 66 joins
-        // against a cap of 64, the day the floor got an underside. This
-        // is counted from the data rather than asserted at one site,
-        // because the next row anyone adds to pieces.json is what will
-        // go over it next.
-        std::fprintf(f, "\n17. no cap truncates a join list\n");
+        // Counted out of the TABLE rather than asserted at one site,
+        // because what goes over a cap next is the next row anyone adds
+        // to pieces.json -- the floor's underside is what went over the
+        // old one, the day it was added, at a site no test aimed at.
+        std::fprintf(f, "\n17. no cap truncates the lattice\n");
         {
-            int worst_j = 0, worst_e = 0;
-            std::string wj, we;
+            int worst = 0;
+            std::string ww;
             for (int t = 0; t < g_pieces.size(); ++t) {
-                const engine::build::PieceDef& td = g_pieces[t];
-                for (int gg = 0; gg < g_pieces.size(); ++gg) {
-                    const engine::build::PieceDef& gd = g_pieces[gg];
-                    int nj = 0, ne = 0;
-                    for (const engine::build::SnapPoint& ts : td.snaps) {
-                        if (ts.corner) continue;
-                        int here = 0;
-                        for (const engine::build::SnapPoint& gs : gd.snaps) {
-                            if (gs.corner) continue;
-                            if (engine::build::snap_mates(gs.kind, ts.kind)) ++here;
-                        }
-                        nj += here;
-                        if (here) ++ne;
-                    }
-                    if (nj > worst_j) { worst_j = nj; wj = gd.id + " aimed at " + td.id; }
-                    if (ne > worst_e) { worst_e = ne; we = gd.id + " aimed at " + td.id; }
-                }
+                const int n = int(g_pieces[t].snaps.size());
+                if (n > worst) { worst = n; ww = g_pieces[t].id; }
             }
             std::snprintf(buf, sizeof buf,
-                          "the fullest join list is %d (%s), against a cap of %d",
-                          worst_j, wj.c_str(), engine::build::Placement::kMaxJoins);
-            check(worst_j <= engine::build::Placement::kMaxJoins, buf);
+                          "the fullest skeleton is %d points (%s), against the solver's %d",
+                          worst, ww.c_str(), 256);
+            check(worst <= 256, buf);
+            // How many points a ghost can be shown at once: every piece
+            // within the mark radius of it contributes its whole
+            // skeleton, and the pieces that crowd together most are the
+            // 1 m ones, which is four points each.
             std::snprintf(buf, sizeof buf,
-                          "the most edges offered at once is %d (%s), against a cap of %d",
-                          worst_e, we.c_str(), engine::build::Ghost::kMaxEdges);
-            check(worst_e <= engine::build::Ghost::kMaxEdges, buf);
+                          "the ghost draws at most %d of them, which is %d of the fullest pieces",
+                          engine::build::Ghost::kMaxMarks,
+                          worst > 0 ? engine::build::Ghost::kMaxMarks / worst : 0);
+            check(engine::build::Ghost::kMaxMarks >= 4 * worst, buf);
         }
 
         // --- 18. voxelisation: what the rest of the engine is told -------------
@@ -12381,11 +12765,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (sb) g_structures.remove(sb);
             }
 
-            // THE GHOST AND ITS JOINT. The whole reason for drawing the
-            // joint is that nobody can see what the solver chose, so the
-            // test that proves the solver also has to leave a picture of
-            // it: a wall in hand aimed at the hut's, the chosen edge lit
-            // and the target's other usable edges faint.
+            // THE GHOST AND THE LATTICE. The whole reason for drawing
+            // the snap points is that nobody can otherwise see what
+            // there is to join to, so the test that proves the snap
+            // also has to leave a picture of it: a wall in hand aimed
+            // at the hut's, the point taken lit and the others faint.
             {
                 const engine::build::Placed* tw = nullptr;
                 for (const engine::build::Placed& p : g_structures.pieces())
@@ -12403,15 +12787,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     engine::build::Aim ja;
                     ja.type = t_wall;
                     ja.station = "workbench";
-                    ja.mode = engine::build::SnapMode::Auto;
+                    ja.mode = engine::build::SnapMode::Snap;
                     for (int k = 0; k < 3; ++k) {
                         ja.hand[k] = stand[k];
                         ja.eye[k] = stand[k] - look[k] / ll * 2.2f;
                         ja.dir[k] = look[k] / ll;
                     }
-                    g_placement.release();
                     const engine::build::Ghost jg = g_placement.solve(ja);
-                    g_placement.release();
                     g_renderer.set_ghost(&jg);
                     // Framed on the JOINT, not on the aim: the aim stands
                     // where a player stands and this still is about a
@@ -12436,10 +12818,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     g_renderer.set_ghost(nullptr);
                     g_renderer.set_foliage(had_fol);
                     std::snprintf(buf, sizeof buf,
-                                  "the joint is drawn: %d edges offered, the chosen one at "
-                                  "(%.2f, %.2f, %.2f)", jg.edges, jg.joint_p[0], jg.joint_p[1],
+                                  "the lattice is drawn: %d points in reach, the one taken at "
+                                  "(%.2f, %.2f, %.2f)", jg.marks, jg.joint_p[0], jg.joint_p[1],
                                   jg.joint_p[2]);
-                    check(jg.snapped && jg.edges >= 2, buf);
+                    check(jg.snapped && jg.marks >= 2, buf);
                 }
             }
             g_renderer.set_trees(had_trees);
@@ -12447,8 +12829,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"
-                            "build/build_joint.bmp is the ghost and the JOINT -- the edge it\n"
-                            "chose lit, the target's other usable edges faint.\n");
+                            "build/build_joint.bmp is the ghost and the LATTICE -- every\n"
+                            "snap point in reach as a faint cube, the one taken lit amber.\n");
         }
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

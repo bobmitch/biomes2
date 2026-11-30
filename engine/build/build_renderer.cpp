@@ -84,8 +84,8 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
         verts.insert(verts.end(), d.verts.begin(), d.verts.end());
         models_[size_t(i)] = m;
     }
-    // THE BAR: a unit cube about the origin, scaled per instance into an
-    // edge marker. One model, however many edges are shown.
+    // THE MARK: a unit cube about the origin, scaled per instance into a
+    // snap-point dot. One model, however many points are shown.
     {
         Model m;
         m.base = uint32_t(verts.size());
@@ -316,20 +316,25 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         ghost_group_[frame] = int(groups_[frame].size());
         groups_[frame].push_back(Group{uint32_t(ghost->type), first, 1});
     }
-    // THE JOINT, after the ghost: the chosen edge lit and the target's
-    // other usable edges faint. The solver worked the bars out (it owns
-    // the frame maths); this only instances them.
-    if (ghost && ghost->snapped && ghost->edges > 0) {
+    // THE SNAP POINTS IN REACH, after the ghost: every one near enough to
+    // be joined to, as a small cube, with the one actually taken lit and
+    // larger. It was the chosen EDGE as a bright bar and the target's
+    // other edges as faint ones -- which told the player where the solver
+    // had landed and nothing about where else it could land, so finding
+    // the next join still meant walking up to it. Dots show the whole
+    // lattice at once, which is the half of "I cannot see the edge I am
+    // attaching to" that no amount of solver work was going to fix.
+    if (ghost && ghost->marks > 0) {
         const UINT first = n;
-        for (int e = 0; e < ghost->edges && n < kMaxDrawn; ++e) {
+        for (int e = 0; e < ghost->marks && n < kMaxDrawn; ++e) {
             BuildGpu g = {};
-            for (int k = 0; k < 3; ++k) g.pos[k] = ghost->edge_p[e][k];
-            for (int k = 0; k < 4; ++k) g.rot[k] = ghost->edge_rot[e][k];
-            const float thin = ghost->edge_chosen[e] ? 0.035f : 0.022f;
-            g.tint[0] = (std::max)(0.05f, ghost->edge_half[e]);
-            g.tint[1] = thin;
-            g.tint[2] = thin;
-            g.mode = ghost->edge_chosen[e] ? 3.0f : 4.0f;
+            for (int k = 0; k < 3; ++k) g.pos[k] = ghost->mark_p[e][k];
+            g.rot[3] = 1.0f;
+            const float r = ghost->mark_chosen[e] ? 0.055f : 0.028f;
+            g.tint[0] = r;
+            g.tint[1] = r;
+            g.tint[2] = r;
+            g.mode = ghost->mark_chosen[e] ? 3.0f : 4.0f;
             out[n++] = g;
         }
         if (n > first) {

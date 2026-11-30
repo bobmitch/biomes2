@@ -1,53 +1,63 @@
 // ---------------------------------------------------------------------------
 // Where the piece in your hand would go: the ghost, the snap and whether it
 // may be put there.
-// (docs/adr-009-materials-recipes-construction.md, decisions 9 and 9b.)
+// (docs/adr-009-materials-recipes-construction.md, decisions 9, 9b and 9c.)
 //
-// TARGET FIRST, NOT SOCKET FIRST. Edge to edge is what building IS, so it
-// is the path rather than one outcome of a nearest-socket search:
+// SNAPPING MOVES THE GHOST AND NEVER TURNS IT. That one rule is the whole
+// of it, and it is Valheim's: take the ghost's own snap points where the
+// aim has put them, take the snap points of every piece near enough to
+// matter, pair one with the other and translate the ghost so the two
+// coincide. Which way the piece faces is the wheel's business and nobody
+// else's.
 //
-//   1. pick the TARGET PIECE by the ray -- the piece it hits, else the
-//      piece of closest approach. A piece is a metre or two across and
-//      stable under camera jitter; one socket out of thirteen is not;
-//   2. pick the EDGE by projecting the aim into that piece's OWN frame --
-//      the nearest mating socket in NORMALISED local coordinates (a
-//      wall's left, right, top or bottom; a floor's four rims, its deck
-//      edges and its middle), which is a competition among four or five
-//      sockets on ONE piece rather than among every socket in reach;
-//   3. place in the TARGET'S FRAME, one module along that edge.
+// WHICH PAIR is three rules, each doing one job, and placement.cpp's
+// step 3 has the arithmetic that forced them:
+//   - a join is measured from the CROSSHAIR as well as from the ghost,
+//     so pointing AT a join works as well as pointing at where the piece
+//     goes -- and since the crosshair's distance does not depend on
+//     which of the ghost's points mates there, the aim picks the JOIN
+//     and the next rule picks the MATE;
+//   - a join may not BURY the ghost in what is already built, which is
+//     what stops two 2 x 2 pieces landing half over each other;
+//   - of what is left, THE BIGGEST JOIN WINS -- the placement that lands
+//     most of the ghost's own points on points already there, so like
+//     meets like along a whole edge with no rule about edges anywhere.
 //
-// Step 3 is the point. Each piece is exactly a module from its parent, in
-// its parent's frame, so a run is collinear and coplanar BY CONSTRUCTION
-// rather than by every join happening to choose well. The ground is not
-// consulted at all, which is what stops a run climbing a slope: the player
-// was never pointing at the ground.
+// WHAT THAT REPLACED, and why. Snapping used to infer the pose as well as
+// the place: a target piece chosen by the ray (with hysteresis so it did
+// not flicker), an edge chosen by projecting the aim into that piece's own
+// normalised box, a table of socket KINDS saying which edges were allowed
+// to meet, a rotation solved from the two mating faces, a lattice of slots
+// sliding a smaller piece along a bigger one, and R to step through the
+// joins the rules would not have chosen. Every piece of that machinery was
+// correct and each was built to fix something real. Together they were
+// unlearnable -- hard to place common items contiguously, especially
+// floors, and especially where the edge being attached to cannot be seen
+// -- because a player cannot see an inferred pose coming, and the one key
+// that let them override it needed them to know what the solver had
+// decided in order to know how far to step from it.
 //
-// EDGE VERSUS CORNER IS CONTINUOUS: how far ALONG the chosen edge you
-// point decides it, and THE GHOST'S OWN EDGES LAND ON THE TARGET'S GRID.
-// The slots run from flush at the low end, one whole module of the GHOST
-// apart, clamped so it cannot hang off: two equal pieces have exactly one
-// -- centred, which is a run -- and a 1 m panel on a 2 m wall has TWO,
-// each filling one half of it. A half-module step from the MIDDLE gave
-// that panel a third slot straddling both halves, which is the easiest
-// one to point at and lines up with nothing. Q overrides it (`edge`
-// forces the middle, `corner` the end) and turns snapping off.
+// A translation has nothing to guess at. The ghost is where you pointed;
+// it jumps to the nearest join; if that is not the join you wanted, point
+// somewhere else, which is the only instruction anyone needs. The pieces'
+// skeletons are a 1 m lattice with no thickness (see SnapPoint), so every
+// join lands on a whole metre by construction, and a run is collinear
+// because both pieces' points are.
 //
-// Snapping SETS THE ORIENTATION -- the ghost takes the pose the joint
-// implies, preferring the one nearest its target's, so a run keeps one
-// facing -- and the player's own turn is then applied in 22.5 degree steps
-// ABOUT THE WORLD VERTICAL. One axis for now: a wall, a floor, a post and
-// a beam all want yaw and only a roof's pitch will want another.
+// WHAT IT COSTS, honestly: you must turn the piece yourself before it will
+// land the way you want. Snapping used to do that for you, when it guessed
+// right. A wall across the end of a run is now a 90 degree turn of the
+// wheel, and the second slope of a gable is 180 -- where R used to reach
+// them. That is the trade, and it is the right way round: turning is one
+// visible key with one visible effect, where R was an invisible index into
+// a list only the solver could see.
 //
-// WITH NOTHING IN REACH, THE LAST PIECE'S FACING CARRIES OVER (and the
-// wheel's own turn is folded into it and reset, so the two cannot
-// compound). Only the very first piece of a session faces the player.
-// Going on in a straight line is the commonest act in build mode, and
-// re-dialling the wheel back to where it was after every placement is a
-// tax on it.
-//
-// Support, for now (decision 11): the first piece of a structure must touch
-// the real, EDITED ground, and every later one must touch a placed piece.
-// Nothing propagates -- a cantilever forty metres out stands.
+// Support, for now (decision 11): the first piece of a structure must
+// touch the real, EDITED ground, and every later one must touch a placed
+// piece. Nothing propagates -- a cantilever forty metres out stands. There
+// is no overlap refusal at all (decision 9c): a zero-thickness skeleton
+// means a wall sinks its 12 cm into the floor it stands on, so a rule
+// forbidding interpenetration would forbid the joins this exists to make.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_BUILD_PLACEMENT_H
 #define ENGINE_BUILD_PLACEMENT_H
@@ -60,14 +70,12 @@
 namespace engine {
 namespace build {
 
-// WHICH JOIN the aim may make (Q in build mode). Every mode runs the same
-// solver; they differ only in where along the chosen edge the join sits,
-// which is why adding one is a line and not a second code path.
-//   auto    from the aim: the middle, flush, or a step between
-//   edge    always the middle of the target's edge
-//   corner  always flush with its end
-//   free    no snapping; the ghost follows the aim and the ground
-enum class SnapMode : unsigned char { Auto, Edge, Corner, Free };
+// Snapping on, or off. It was four modes -- auto, edge, corner, free --
+// and three of them were places along an edge for the slot lattice to put
+// a piece in. The lattice is the skeleton's now, so what is left is the
+// only distinction a player ever meant by the key: join to what is there,
+// or do not.
+enum class SnapMode : unsigned char { Snap, Free };
 
 const char* snap_mode_name(SnapMode m);
 
@@ -77,36 +85,35 @@ struct Ghost {
     float pos[3] = {0, 0, 0};
     float rot[4] = {0, 0, 0, 1};
     bool  snapped = false;
-    int   candidates = 0;         // every join these two pieces could make
-    int   candidate = -1;         // which of them is chosen, -1 for none
     bool  grounded = false;       // it touches the ground itself
     uint32_t station = 0;         // the station that authorises it, 0 for none
     std::string why;              // why not, for the HUD; "" when ok
 
-    // THE JOINT, for drawing it (decision 9b, D). NOT THE SOCKET CLOUD:
-    // the edge that was chosen, lit, and the target's other usable edges,
-    // faint. Thirteen dots per piece is clutter, and it would advertise a
-    // model the solver no longer uses. Every snapping fault so far was
-    // found by a test rather than by looking, which is the real reason
-    // this is here at all.
-    //
-    // The bars are worked out HERE, where the frame and quaternion maths
-    // already live, so the renderer only has to instance them: a unit bar
-    // scaled by (half, thin, thin) and posed by `rot`, whose local x runs
-    // along the edge.
-    // A floor offers 14 mating edges to another floor. At 8 the rest
-    // were silently not drawn.
-    static const int kMaxEdges = 16;
-    uint32_t target = 0;          // the piece joined, 0 for none
-    int   target_edge = -1;       // which of its sockets
-    float joint_p[3] = {0, 0, 0}; // where the two meet, in the world
-    float joint_t[3] = {1, 0, 0}; // along the mating edges
-    float joint_half = 0.0f;      // half the length of the shorter of them
-    int   edges = 0;
-    float edge_p[kMaxEdges][3] = {};
-    float edge_rot[kMaxEdges][4] = {};
-    float edge_half[kMaxEdges] = {};
-    bool  edge_chosen[kMaxEdges] = {};
+    // THE JOIN: the world point the two skeletons were brought together
+    // at, which piece owned it, and how far the ghost had to move to get
+    // there. The distance is what the snap radius is compared against,
+    // and it is worth reporting -- a test that asserts a piece snapped
+    // should be able to say it snapped from 4 cm and not from 70.
+    uint32_t target = 0;
+    float joint_p[3] = {0, 0, 0};
+    float joint_d = 0.0f;
+    // How many of the ghost's own points landed on a point already
+    // there: 3 where a 2 x 2 meets a 2 x 2 along a whole edge, 1 at a
+    // corner. The number the solver chose by, reported for the same
+    // reason the distance is -- a test that asserts two floors tiled
+    // should be able to say they met along an edge and not at a corner.
+    int joint_share = 0;
+
+    // THE POINTS IN REACH, drawn as dots with the joined one lit. This is
+    // the direct answer to not being able to see what you are attaching
+    // to: the old ghost drew the chosen EDGE as a bar, which said where
+    // the solver had landed but nothing about where else it could have,
+    // so the only way to find the next join was to walk up to it. Dots
+    // show the whole lattice you are building against at once.
+    static const int kMaxMarks = 64;
+    int   marks = 0;
+    float mark_p[kMaxMarks][3] = {};
+    bool  mark_chosen[kMaxMarks] = {};
 };
 
 struct Aim {
@@ -116,7 +123,7 @@ struct Aim {
     float hand[3] = {0, 0, 0};    // the player's head: the reach is from here
     float reach = 5.0f;
     int   turn = 0;               // the player's own rotation, in 22.5 degree steps
-    SnapMode mode = SnapMode::Auto;   // Q cycles it; Alt forces Free while held
+    SnapMode mode = SnapMode::Snap;   // Q toggles it; Alt forces Free while held
     bool  has_ground = false;     // the terrain the ray met ...
     float ground[3] = {0, 0, 0};  // ... and where
     // The station this piece's RECIPE asks for, "" for the hands. The
@@ -126,27 +133,17 @@ struct Aim {
 
 class Placement {
 public:
-    // How far off the ray a piece may be and still be the target.
-    static constexpr float kTargetRadius = 2.5f;
     static constexpr float kTurnStep = 22.5f;
-    // How much better a new target or edge must be before it takes over
-    // from the one already chosen. Without it the ghost flickers between
-    // two joints as the camera breathes.
-    static constexpr float kHoldTarget = 0.5f;    // metres of score
-    static constexpr float kHoldEdge = 0.25f;     // of the normalised box
-    // How deep two pieces may overlap before it is refused: a hair, so
-    // coincident faces are fine and a wall through a wall is not.
-    static constexpr float kOverlapSlack = 0.08f;
-    // How many (target edge, ghost socket) pairs are listed at once.
-    // A FLOOR AIMED AT A FLOOR MAKES 66 -- four rims to four rims, five
-    // decks to five feet and five feet to five decks -- so 64 was over
-    // the day the floor got an underside, and the truncation is at the
-    // END of the list: the last joins become unreachable by R, and if
-    // the AIM lands on one of those edges the default is never found
-    // and the ghost does not snap at all. --build-test counts every
-    // ordered pair in the table against this, so the next piece cannot
-    // quietly go over it either.
-    static const int kMaxJoins = 256;
+    // HOW NEAR A JOIN HAS TO BE -- to the crosshair, or to one of the
+    // ghost's own points, whichever is nearer. The only tuning number
+    // the snap has, and ONE MODULE is the honest value for it rather
+    // than a taste: the lattice is 1 m, so a point anywhere on a piece's
+    // own surface is within half a module's diagonal (0.71 m) of one of
+    // that piece's joins, and a radius of a module means every surface
+    // you can point at offers you its lattice. Smaller and the middle of
+    // a 2 x 2 face reaches nothing; larger and it grabs at joins a whole
+    // piece away. Q turns it off and Alt is a momentary override.
+    static constexpr float kSnapRadius = 1.0f;
 
     void init(const PieceTable* t, const Structures* s) { table_ = t; str_ = s; }
     // The ground under a point, through the EDITED field.
@@ -156,29 +153,18 @@ public:
     // point -- the caller knows the recipe, this does not.
     using StationFn = std::function<uint32_t(const std::string& name, const float at[3], int& level)>;
     void set_station(const StationFn& s) { station_ = s; }
+    void set_snap_radius(float r) { radius_ = r > 0.0f ? r : kSnapRadius; }
+    float snap_radius() const { return radius_; }
 
     Ghost solve(const Aim& a);
-    // Forget the held target: once a piece has been placed or taken away,
-    // what is under the crosshair is a different world.
-    void release() { hold_target_ = 0; hold_edge_ = -1; cycle_ = 0; }
-    // R STEPS THROUGH THE JOINS this pair of pieces could make. The aim
-    // and the pose rule choose one; this is how many places on from it
-    // to take, which is what lets a player reach a join the rules would
-    // not have picked -- the gable at a ridge being the one that forced
-    // it (ADR-009 decision 6d: the second slope is the first turned half
-    // round, and the solver prefers the pose that is NOT turned).
-    void cycle_joint(int d) { cycle_ += d; }
-    int  cycled() const { return cycle_; }
-    // THE FACING CARRIES OVER. A piece put down sets the pose the next
-    // FREE one starts from, because the common thing is to go on in a
-    // straight line and re-dialling the wheel back to where it was after
-    // every placement is a tax on the commonest act in build mode. A
-    // snapped piece still takes its target's frame -- it has a better
-    // answer -- so this only decides what happens with nothing in reach.
-    void keep_facing(const float rot[4]) {
-        for (int k = 0; k < 4; ++k) last_rot_[k] = rot[k];
-        have_last_ = true;
-    }
+
+    // THE FACING CARRIES OVER, which costs nothing now that it is one
+    // angle. A piece put down leaves the next one facing the same way,
+    // because going on in a straight line is the commonest act in build
+    // mode; only the very first piece of a session takes the player's own
+    // heading. The caller folds the wheel's turn in here and zeroes it, so
+    // the two cannot compound.
+    void keep_facing(const float rot[4]);
     void forget_facing() { have_last_ = false; }
 
 private:
@@ -186,11 +172,8 @@ private:
     const Structures* str_ = nullptr;
     GroundFn ground_;
     StationFn station_;
-    uint32_t hold_target_ = 0;
-    int hold_edge_ = -1;
-    int cycle_ = 0;
-    uint32_t cycle_target_ = 0;
-    float last_rot_[4] = {0, 0, 0, 1};
+    float radius_ = kSnapRadius;
+    float last_yaw_ = 0.0f;
     bool  have_last_ = false;
 };
 

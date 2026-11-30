@@ -247,10 +247,17 @@ float grain_look(float look, float3 p, float3 n, float3 dl, out float3 bend) {
     return s;
 }
 
-// A marker's own colour: the chosen joint is a bright amber bar, the
-// target's other edges a faint blue-grey hint. Marked as debug colours
-// (a NEGATIVE ambient alpha) so auto-exposure does not meter them -- a
-// bright bar in a dark wood would otherwise stop the whole frame down.
+// A marker's own colour: the snap point actually taken is a bright
+// amber cube, the other points in reach faint blue-grey ones. Marked as
+// debug colours (a NEGATIVE ambient alpha) so auto-exposure does not
+// meter them -- a bright mark in a dark wood would otherwise stop the
+// whole frame down.
+//
+// THEY ARE SOLID. The faint ones used to be half-dithered, which read as
+// a suggestion when a marker was a bar 2 m long and reads as mottled
+// noise now that it is a cube 3 cm across: at five pixels a dot, half
+// the pixels is three or four of them. Dimmer is how a hint is said at
+// this size.
 
 SceneOut ps_build(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
@@ -264,11 +271,7 @@ SceneOut ps_build(VSOut i) {
     if (i.mode > 2.5f) {
         const float lit = 0.70f + 0.30f * saturate(dot(n, normalize(float3(0.4f, 0.8f, 0.3f))));
         if (i.mode < 3.5f) return scene_flat(float3(1.0f, 0.72f, 0.18f) * lit);
-        // The others are hints, not instructions: half the pixels, so
-        // they read as a suggestion beside the solid one.
-        const uint2 q = uint2(i.clip.xy) & 1u;
-        if (((q.x + q.y) & 1u) == 0u) discard;
-        return scene_flat(float3(0.45f, 0.62f, 0.85f) * lit);
+        return scene_flat(float3(0.42f, 0.58f, 0.80f) * lit);
     }
     if (i.mode > 0.5f) {
         // THE GHOST: the piece AS IT WILL BE -- lit, grained, and seen

@@ -845,6 +845,10 @@ so turning the pointer off read exactly the same number to four figures.
 
 ### 9. Snapping: snap points are data; the nearest valid PAIR wins
 
+> **Superseded by 9c** (2026-11-29). Kept as the record: the socket
+> frames, the kinds and the pose rule described here are no longer in
+> the engine, and 9c says what replaced them and why.
+
 Each piece type carries a list of snap points in its own frame -- position,
 plus a frame (normal and tangent) so that two points can be brought into
 correspondence rather than merely into proximity:
@@ -920,6 +924,11 @@ Alt stays as a momentary `free` over whatever Q has chosen -- holding a key
 is right for "just this once", a mode for "from now on".
 
 ### 9b. Target-first solving: the piece, the edge, the module
+
+> **Superseded by 9c** (2026-11-29), one day after it shipped. Every
+> part of it worked and the whole was still unlearnable; 9c has the
+> diagnosis. Kept because the measurements here are the baseline 9c is
+> read against.
 
 **The options below were a menu and option A was taken, generalised.** The
 record of what the menu was for is kept at the end, because the reasoning
@@ -1082,6 +1091,213 @@ carries the slope on and joint 3 is the gable, both to 0 mm.
 **A WORLD grid (Space Engineers) stays rejected.** It gives perfect
 alignment and takes away the organic, terrain-following placement that
 suits this world; a hut on a hillside should sit on the hillside.
+
+
+### 9c. SUPERSEDES 9b: a snap MOVES the ghost and never turns it
+
+> REFINED BY 9d (which pair of points, and why "closest" was not
+> enough). The translation rule below stands; the choice does not.
+
+**Decisions 9 and 9b are history from here.** Everything above them about
+socket kinds, the edge search, the pose rule, the slot lattice, target
+hysteresis and R stands as the record of what was built and why; none of
+it is in the engine any more. The record is worth keeping because every
+piece of that machinery was correct, each was added to fix something
+real, and the thing they added up to was still wrong.
+
+**What was reported** (2026-11-29, with a screenshot of a floor refusing
+to extend): *"snapping appears to now be overly complicated and now hard
+to easily and consistently place common build items contiguously --
+especially floors, and where you can't see the actual edge you are
+attempting to attach to (without creeping up to the edge). Our snapping
+system should allow for building in 1 m increments easily and
+intuitively... our R key system is making this too complex."*
+
+**The diagnosis is one sentence: snapping was inferring the POSE.** Every
+hard part followed from that. A pose inferred from two mating faces is
+ambiguous -- a ridge offers both the plate that carries on up the slope
+and the one turned half round against it -- so something had to break the
+tie; the tie-break was a preference rule, which meant some joins could
+never be chosen, which is why R had to exist. And R is unusable by
+construction: it is an index into a list only the solver can see, so to
+know how far to step you must already know what the solver decided.
+Socket KINDS existed to keep the pose rule from satisfying a
+correspondence it should not; the edge search existed to pick which pose
+to infer; the slot lattice existed to slide the result along. Remove the
+inference and all four fall away together.
+
+**The rule now, which is Valheim's:**
+
+1. the ghost goes where the player is POINTING -- the nearer of what the
+   terrain ray met and what the pieces did, or arm's length in the air
+   with neither in reach;
+2. of every pair (one of the ghost's snap points, one belonging to a
+   piece near it), take the CLOSEST, and translate the ghost so the two
+   coincide;
+3. which way the piece faces is the WHEEL's, and nothing else ever
+   touches it.
+
+Nearest is the right test and not merely the easy one: |P - S| IS how far
+the ghost must move, so the pair that wins is the join that disturbs the
+aim least. Point somewhere else and a different join wins. That is the
+entire instruction set.
+
+**THE SKELETON IS A 1 m LATTICE WITH NO THICKNESS.** A piece has
+thickness to the eye and to physics and none at all to construction:
+along any axis it is under a metre through, its points collapse to the
+MIDDLE of that axis -- centrally in the model, which is what makes a beam
+lie half sunk into the post it crosses instead of perched on it. Along
+any axis of a metre or more the points run every metre, both ends
+included. A roof is the one shape laid out differently: its lattice is in
+PLAN and lifted onto the plate, because a 45 degree slope is 2.83 m long
+and will never be a whole number of metres while its plan depth always
+is.
+
+So a 2 x 2 floor has NINE points, a 2 m beam three along its line, and a
+1 m panel just its two ends -- `n = round(extent)` spans, so a 1 m edge
+is ONE span and grows no midpoint. That is not an accident of the
+arithmetic: a midpoint on a 1 m piece is exactly the third slot that
+straddled both halves of a 2 m wall, which decision 9b had to special-
+case a lattice to avoid and which now cannot arise.
+
+Everything lands on a whole metre by construction, so a run is collinear
+because both pieces' points are. A storey is exactly 2.00 m foot to foot
+rather than 2.12, because a floor slab contributes nothing to it.
+
+**THERE IS NO OVERLAP REFUSAL.** The price of a zero-thickness skeleton
+is that every ordinary join interpenetrates by half a piece thickness --
+a wall standing on a floor is set 6 cm into the slab. A rule forbidding
+that would forbid the joins this exists to make, so placement does not
+test for overlap at all; support (touch the ground, or touch something
+built) is the only geometric gate left. Pieces will overlap here and
+there, and the answer is to shape them so it does not show.
+
+**WHAT IT COSTS, said plainly.** You must turn a piece yourself before it
+will land the way you want: a wall across the end of a run is a 90 degree
+turn of the wheel, and the second slope of a gable is 180. Snapping used
+to do that for you, when it guessed right. That is the trade and it is
+the right way round -- turning is one visible key with one visible
+effect, where R was an invisible index.
+
+**The ghost draws the LATTICE, not the chosen edge.** Every snap point
+within 2 m is a small cube with the one taken lit amber. The old ghost
+drew the chosen edge as a bar, which said where the solver had landed and
+nothing about where else it could have, so the only way to find the next
+join was to walk up to it -- which is the other half of "I cannot see the
+edge I am attaching to", and no amount of solver work was going to fix
+it.
+
+**Measured** (`--build-test`, all of section 6 and sections 9 to 17 rewritten
+around the new rule):
+
+| | before | after |
+| --- | --- | --- |
+| `placement.cpp` | 561 lines | 211 |
+| socket kinds | 10, with a mating table | none |
+| keys in build mode | wheel, Q (4 modes), R, Alt | wheel, Q (on/off), Alt |
+| a run of six walls | collinear 0.000 m, square 0.00 deg | the same |
+| a 1 m panel on a 2 m wall | 2 slots, a module apart | the same |
+| a gable | R, joint 3 of 8 | 8 notches of the wheel |
+
+**A run on a slope now CLIMBS, in whole metres, and that is the change
+rather than a concession to it.** The old solver placed in the target's
+frame and never consulted the ground, so six walls up a 1.36 m rise came
+out dead level. A translation puts the ghost where the player points, and
+pointing at rising ground steps the run up a module once the ground is
+more than half a module ahead. For someone walking a wall up a hill that
+is the answer they want, and the lattice still guarantees the thing worth
+guaranteeing: a wall can never land between two modules. A staircase of
+arbitrary heights is the failure; a staircase of whole metres is a
+staircase.
+
+### 9d. REFINES 9c: which pair, and why "closest" was not enough
+
+9c made snapping a translation and that stands. What it got wrong is
+WHICH PAIR, and the fault is not a tuning miss: it is a property of the
+lattice, so it was certain to show up on every piece 2 m or more across.
+
+**The arithmetic.** Point anywhere on a 2 x 2 floor's own deck with a
+2 x 2 floor in hand. The ghost sits at the hit point, so its lattice is
+the target's shifted by the aim's offset from the target's centre, which
+is at most 1 m. Every pair that can be taken moves the ghost's centre
+onto a WHOLE METRE of the target's -- 0, +-1 or +-2 m -- so the nearest
+such metre is whichever is nearest the aim offset, and that is 0 or +-1:
+a whole or a half burial, from anywhere on the piece. The tile beside it,
+at +-2, only becomes the closest pair once the aim is 1.5 m from the
+target's centre, which is half a metre PAST its edge -- off the piece,
+onto whatever happens to be there, and over nothing at all when the deck
+is in the air. A 1 m panel hides this completely, because for a 1 m piece
+"+-1" IS the tile beside it, which is why 9c's own tests passed.
+
+The player's report was exact: "very difficult to intuitively place/snap
+2 x 2 pieces together... it should favour pairs of snap points but should
+also consider if the points form a continuous edge, and if the object
+being built has at its current orientation a same length edge being
+snapped to, favour the whole edge being snapped together -- or maybe our
+current system, but prevent snapping where there is intersection with the
+object being snapped against." Both halves of that are right, and they
+are the second and third rules below. The first is what makes them
+reachable.
+
+**1. A join is measured from the CROSSHAIR as well as from the ghost.** A
+candidate's cost is the smaller of |S - aim| and |S - G|. The second is
+9c's rule and keeps its gesture: point where the piece goes and the
+nearest join pulls it in. The first adds the gesture that was missing --
+point AT a join -- and it is shaped this way for what it does to the
+CHOICE as much as for the reach: the crosshair's distance does not depend
+on which of the ghost's own points mates there, so all of them tie and
+the rules below decide. **The aim picks the JOIN; the alignment picks the
+MATE.**
+
+**2. A join may not BURY the ghost in what is already built.** This is
+the player's own suggestion and it is what removes the half-overlaps: the
+overlapping placements are not merely worse than the tiling one, they are
+not placements at all. One deviation from the report, and it is forced by
+rule 3: it is every nearby piece and not only the one being joined to,
+because a ghost laid exactly over some third piece is arithmetically a
+perfect alignment and would win. Nothing is REFUSED for overlapping --
+9c settled that and it still stands -- this is only what snapping will
+CHOOSE, and free placement puts a piece anywhere.
+
+**3. The BIGGEST JOIN wins.** Of what is left, the placement that lands
+the most of the ghost's own points on points already there. A 2 x 2
+meeting a 2 x 2 along a whole edge shares three points, the same tile
+slid a module sideways shares two, corner to corner one. So like meets
+like, and it needs no rule about edges at all: an edge is where several
+points agree at once. It settles things no single pair can see -- a 2 m
+beam laid across two posts 2 m apart meets BOTH their heads, where the
+same beam centred on one post meets one, so a portal frame falls out of
+the count. Ties go to the shortest move.
+
+**BURIAL IS A SHARE, NOT A DISTANCE, and the obvious measure is wrong.**
+Penetration depth -- the shortest translation that separates two boxes --
+says a wall standing on a floor is 6 cm in, which is true, and that two
+floor slabs lying HALF OVER EACH OTHER are 12 cm in, because the cheapest
+way to separate two coplanar slabs is to lift one by its thickness. The
+shortest way out of a real burial is shorter than the thickness an honest
+join buries, so no distance can separate the two cases. What does is the
+overlap measured against the pieces: along each of the six face axes, the
+overlap over the LARGER of the two extents on that axis, and the LEAST of
+the six. A wall on a floor is 3% of the wall, a beam crossing a post 10%
+of the beam, a roof climbing from another roof 15% of its box; two pieces
+laid over each other share half of both on some axis, because the lattice
+can only offset them by whole metres along any axis they are whole metres
+through. The threshold is a quarter, in a gap between 15% and 50%.
+
+**The snap radius is ONE MODULE** (1.0 m, was 0.75), and it is reasoned
+rather than tasted: the lattice is 1 m, so a point anywhere on a piece's
+surface is within half a module's diagonal (0.71 m) of one of that
+piece's own joins, and a radius of a module means every surface you can
+point at offers you its lattice. It is live in the tuning panel's Build
+group, because how grabby a snap should feel is found by building.
+
+**What this costs.** A wall put on a floor's +-x rim has to be TURNED
+along that rim first, as it always did; aimed at those rims unturned it
+now lands across the floor's middle rather than hanging half off, which
+is rule 3 arriving and is the better answer. And pointing at the dead
+centre of a tile is ambiguous by construction -- four adjacent tiles are
+equally far -- so the ghost picks the quadrant the crosshair leans into
+and jumps as it crosses the middle. The dots show all four.
 
 ### 10. Stations and the build radius
 
@@ -1436,6 +1652,49 @@ way a thin wall still passes -- its two sides look alike and the pixel
 shader turns the normal to the eye -- while a chunky piece draws its own
 dark interior, which is how the workbench came out as a black hole in the
 grass. 22 checks, 0 failures.
+
+**Phase 2e -- which pair** (2026-11-30, the day after 2d, on the same
+player's second report: "very difficult to intuitively place/snap 2 x 2
+pieces together"). Decision 9d. 2d's closest-pair rule could not place
+two 2 x 2 pieces side by side from anywhere ON one of them -- a property
+of the lattice, not a tuning miss, and invisible to every 1 m piece,
+which is why 2d's own tests passed it. Three rules now: a join is
+measured from the CROSSHAIR as well as from the ghost, so the aim picks
+the join and the alignment picks the mate; a join may not BURY the ghost
+in what is built; and of what is left the BIGGEST join wins. Burial is a
+SHARE of the pieces and not a distance -- the shortest way out of a real
+burial is shorter than the thickness an honest join buries. The snap
+radius went to one module and is live in the tuning panel. `--build-test`
+grew section 6b, the reported case: four aims onto a 2 x 2 deck, each
+giving the tile beside it to 0.000 m sharing a whole edge, the old
+gesture still exact, and a deck laid tile by tile.
+
+The same play session found the other half, and it is not the solver
+at all: "I had to go into 1st person view, the model was interfering
+with raycasting to objects for snapping". `reach` is a distance from
+the HAND, which `Structures::aim` has always read correctly, but the
+solver compared the hit's distance ALONG THE RAY against it -- and the
+camera is 4.5 m behind the player, so every piece more than half a
+metre in front of them was thrown away and the ghost fell back to
+arm's length from the CAMERA, its own feet. First person has eye ==
+hand and none of it happens. The terrain ray was the same mistake in
+the caller (a flat reach + 4 m from the camera, where the wheel takes
+the camera to 18 m). Section 6c asserts the INVARIANT -- the same aim
+from both eyes puts the piece in the same place -- through build_frame,
+because a check calling `solve` itself would not see the ray's length.
+With the old lines back: 3.46 m apart, third person joined nothing, and
+a ghost 7.95 m from where it was pointed with the camera 10 m out.
+68 checks, 0 failures.
+
+**Phase 2d -- snapping becomes a TRANSLATION** (2026-11-29, the day after
+2c, on a player's report). Decision 9c: the closest pair of snap points
+wins and the ghost MOVES to meet it, never turns. A piece's skeleton is a
+1 m lattice with no build thickness; socket kinds, the pose rule, the
+edge search, the slot lattice, target hysteresis and R are all gone, and
+`placement.cpp` went from 561 lines to 211. Q became snap on/off, the
+ghost draws every snap point in reach, and a gable is eight notches of
+the wheel. `--build-test` section 6 and sections 9 to 17 were rewritten
+around the new rule: 62 checks, 0 failures.
 
 **Phase 2c -- target-first snapping** (2026-11-29). Decision 9b, option A
 generalised: the piece, then the edge, then the module along it. With it,

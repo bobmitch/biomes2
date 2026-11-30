@@ -42,82 +42,56 @@ namespace build {
 
 enum class PieceKind { Wall, Floor, Roof45, Post, Beam };
 
-// WHAT SORT OF JOIN a socket makes. Without this the rule is "any edge
-// point may meet any edge point", which is a correspondence the solver can
-// always satisfy and often should not: a wall's SIDE mating with the wall
-// before it's TOP is perfectly well defined, and it turns a run of walls
-// into a staircase -- measured, in `--build-test`'s run of six, where
-// walls 4 and 5 climbed a metre and flipped 180 degrees. The kind is what
-// says a seam is a seam and a floor is something you stand on.
-enum class SnapKind : unsigned char {
-    Side,    // a vertical seam: a wall's left and right, a post's shaft
-    Foot,    // the underside of something that stands up, or of a beam
-    Head,    // the top of something that stands up
-    Rim,     // the horizontal edge of something that lies flat
-    Deck,    // the upper face of something flat: where a wall or post stands
-    Slope,   // a roof's own side seam
-    Eave,    // a roof's low edge
-    Ridge,   // a roof's high edge
-    End,     // a BEAM's end, which faces along the beam
-    // THE RIDGE AGAIN, THE OTHER WAY ROUND: the same edge with the
-    // tangent reversed, which is how a GABLE is said in a language that
-    // can only say "normals nose to nose, tangents agree". Mating a
-    // ridge to an apex turns the ghost half round about the vertical --
-    // out of the frames, with nothing special-cased -- and that is
-    // exactly the second slope of a gable.
-    //
-    // It is only ever the GHOST's. It sits exactly where the ridge
-    // does, so step 2 (nearest mating socket in the target's box) ties
-    // and keeps the FIRST, which is the ridge. And the solver will
-    // never CHOOSE it: a gable is the one pose that is turned from its
-    // target, and the rule that keeps a run facing one way prefers the
-    // pose that is not. R reaches it (decision 6d).
-    Apex,
-};
-
-// A NOTE ON WHAT A PAIR CAN SAY, because the roof's sockets were wrong
-// for a year on the strength of not knowing it. A pair means "bring the
-// normals nose to nose and let the tangents AGREE", and that fixes the
-// whole rotation. So a socket's normal is a claim about which way its
-// piece must TURN, not only about which face it is on -- which is why a
-// beam's `End` cannot also be what rests it on a post (it would stand
-// the beam up), and why a roof's `Eave` cannot also be what rests it on
-// a wall (it would tip the roof onto its back). A face that SITS on
-// something is a `Foot`, whatever edge it is near.
+// WHERE TWO PIECES MAY BE JOINED: a bare POINT, and nothing else.
 //
-// Two plates nose to nose at a RIDGE is the one join that needs saying
-// twice: it is the second one TURNED HALF ROUND, both normals AND both
-// tangents opposed, which one pair cannot express. `Apex` is the same
-// edge with its tangent reversed, which says it -- and because the
-// solver will never CHOOSE a turned pose, R is what reaches it.
-
-// Symmetric, and deliberately short. Everything not listed does not join,
-// which is the point: a socket that joins everything is the rule we had.
-bool snap_mates(SnapKind a, SnapKind b);
-
-// Where two pieces may be joined. `n` points OUT of the face it is on and
-// `t` runs along it, so bringing two points together means making their
-// normals oppose and their tangents agree -- a correspondence, not merely a
-// proximity.
+// A socket used to carry a normal, a tangent, half the length of its own
+// edge and a KIND, with a short symmetric table saying which kinds mate.
+// All of that existed to answer one question -- WHICH WAY SHOULD THE
+// GHOST TURN -- and the answer was never worth its price. A pose
+// inferred from two mating faces is ambiguous (a ridge offers both the
+// plate that carries on up the slope and the one turned half round
+// against it), so R had to exist to step through the ambiguity, and R is
+// what made the whole thing unlearnable: "snapping appears to now be
+// overly complicated and hard to easily and consistently place common
+// build items contiguously".
+//
+// SNAPPING MOVES THE GHOST AND NEVER TURNS IT (decision 9c, which is
+// Valheim's rule). With no pose to infer, a socket needs no frame; with
+// no frame there is nothing for a kind to protect, so any point may meet
+// any point. What comes of it is decided by the two things the player
+// can see: where they are pointing, and which way they have already
+// turned the wheel.
+//
+// THE SKELETON IS ZERO-THICKNESS. A piece has thickness to the eye and
+// to physics and none at all to construction: along any axis the piece
+// is under a metre through, its points collapse to the MIDDLE of that
+// axis. So a wall is its mid-thickness plane, a floor is the plane
+// halfway through its slab, and a post and a beam are their centrelines
+// -- centrally in their models, which is what makes a beam lie half
+// sunk into the post it crosses rather than perched on top of it. (A
+// roof is the exception worth naming: its lattice is laid out in PLAN
+// and lifted onto the PLATE, so a roof's points are on its upper face.)
+//
+// Two consequences, both wanted. A storey is exactly 2.00 m foot to
+// foot rather than 2.12, because a floor slab contributes nothing to
+// it, and every join lands on a whole metre. And pieces INTERPENETRATE
+// by half a thickness wherever they meet -- a wall standing on a floor
+// is set 6 cm into the slab. That is the trade the lattice is bought
+// with: a shape made to cover the join is cheaper than a lattice that
+// has to know about thickness, and placement refuses no overlap at all.
+//
+// AND IT IS A 1 m LATTICE. Along any extent of a whole metre or more the
+// points run every metre, both ends included; any extent under a metre
+// collapses to the origin. A 2 x 2 floor therefore has NINE points (four
+// corners, four edge middles, one centre), a 2 m beam three along its
+// line, and a 1 m panel just its two ends. That last is not an accident
+// of the arithmetic but the point of it: the spans are n = round(extent),
+// so a 1 m edge is ONE span and grows no midpoint -- and a midpoint on a
+// 1 m piece is exactly what used to give a panel a third slot straddling
+// both halves of a 2 m wall, the easiest of the three to point at and
+// the one that tiles with nothing.
 struct SnapPoint {
     float p[3] = {0, 0, 0};
-    float n[3] = {0, 0, 1};
-    float t[3] = {1, 0, 0};
-    // HALF THE LENGTH OF THE EDGE this socket is the middle of, along `t`.
-    // It is what the solver slides a smaller piece along a bigger one by
-    // (ADR-009 decision 9b), and it is set HERE, where w, h, rise and the
-    // slope's own length are known exactly.
-    //
-    // It used to be measured from the piece's axis-aligned BOX at solve
-    // time. That is exact whenever the edge runs along a model axis,
-    // which is every edge of a wall, a floor, a post and a beam -- and
-    // wrong for a ROOF's sloping side, where the box's extent along the
-    // slope is the plate's length PLUS a share of the thickness. Nobody
-    // can type a span that disagrees with the geometry, because both come
-    // from the same three numbers a line apart.
-    float span = 0.5f;
-    bool  corner = false;      // an end of an edge rather than its middle
-    SnapKind kind = SnapKind::Side;
 };
 
 // A station's reach (ADR-009 decision 10): a piece with one of these lets
@@ -150,6 +124,10 @@ struct PieceDef {
     // The model's own axis-aligned bounds, origin at the middle of its
     // FOOT (so a wall stands on y 0 and a floor lies at y 0).
     float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+    // The longest corner of that box from the origin, which no rotation
+    // can lengthen: the bounding sphere the snap search rejects pieces on
+    // before it looks at a single point of them.
+    float radius = 0.0f;
     // The drawn mesh, and the hull the merged cell collider is built from
     // (the same box, wound for Jolt). Model space.
     struct Vertex { float pos[3]; float nrm[3]; };
