@@ -1943,14 +1943,14 @@ built once and shared.
 `--no-build` for A/B. **The hammer IS build mode**: left click places,
 **right click opens the BUILD MENU**, **middle click takes a piece back in
 full**, **the wheel TURNS the ghost 22.5 degrees a notch**, Shift + wheel
-quick-swaps the piece without opening the menu, **R steps through the
-JOINS** this piece could make with the one it is pointed at (Shift + R
-back), **Q cycles the snap mode** (auto / edge / corner / free) and Alt
-is a momentary free over whatever Q says. Turning is what a builder does
-between every placement and choosing a piece is what they do once, so
-the two swapped places the moment the menu existed: the wheel took the
-common verb, and R -- which used to turn -- took the other thing a
-builder reaches for often enough to want a key.
+quick-swaps the piece without opening the menu, **Q turns snapping on and
+off** and Alt is a momentary free while held. Turning is what a builder
+does between every placement and choosing a piece is what they do once,
+so the wheel has the common verb and the menu has the other.
+**R is gone** (ADR-009 decision 9c): it stepped through the joins the
+pose solver would not choose, and with the solver gone there is no list
+to step -- a snap is a translation, so the join you get is the one
+nearest the crosshair and the way to pick another is to point at it.
 
 - **SIZES ARE PARAMETERS, not twelve authored meshes.** A piece is a
   `shape` -- a closed-vocabulary kind (`wall`, `floor`, `roof_45`, `post`,
@@ -1965,18 +1965,20 @@ builder reaches for often enough to want a key.
 - **A POST STANDS AND A BEAM LIES, and for a while neither did.** Two of
   the three numbers in those rows were a lie -- a post was built square
   from `thickness` and ignored its `w`, a beam was `thickness` tall and
-  ignored its `h` -- and worse, *both looked vertical in play*. A beam's
-  only sockets were its two `End`s, which face ALONG it, and `End` mated
-  with a `Deck` and with a post's `Head`; snapping puts the ghost
-  socket's NORMAL onto the target's, so mating an end to a face pointing
-  straight up turned the beam's own LENGTH straight up and it stood on
-  the post like a short post. A beam has a `Foot` and a `Deck` of its
-  own now (it LIES ON things and things STAND ON it), `End` mates with
-  `End` and with a `Side`, and a post's ends are a `Foot` and a `Head`
-  like a wall's, with `Side` sockets up its shaft. A portal frame -- two
-  posts, a beam across their heads -- is three placements and no special
-  case. **A socket's normal is a claim about the piece's own
-  orientation, not only about which face it is on.**
+  ignored its `h` -- so the data said one thing and the mesh was another.
+  Both are w across, h up, thickness deep now, which is the wall's own
+  reading, and a portal frame -- two posts, a beam across their heads --
+  is three placements and no special case.
+  **Both also looked VERTICAL in play, and that half of it is gone with
+  its cause.** A beam's only sockets were its two `End`s, which face
+  along the beam, and snapping put the ghost socket's NORMAL onto the
+  target's -- so mating an end to a post's head, which faces up, turned
+  the beam's own length straight up and it stood like a short post. No
+  socket has a normal any more and a snap never turns anything (decision
+  9c), so that failure cannot recur; what is left of the lesson is about
+  DATA, not sockets: a row that describes a shape has to be read the
+  same way by the mesh, the hull and the lattice, and the way to know it
+  is to look at the shape rather than at a still of it.
 - **The BUILD CELL is 8 m and serves five consumers**, which is what
   makes it worth defining: the merged collision, the instance range, the
   box to re-answer when the voxelisation is asked (phase 3), the
@@ -2026,168 +2028,190 @@ builder reaches for often enough to want a key.
   per-piece tint, and a destruction path that has to re-split the merge.
   On the terrain's root signature after the drops, and into the cascades,
   so a hut shades its own floor.
-- **Snapping is TARGET FIRST, not socket first**, and that is what makes
-  a run straight (ADR-009 decision 9b). Edge to edge is what building IS,
-  so it is the path rather than one outcome of a nearest-socket search:
-  **(1)** the TARGET PIECE comes from the ray -- the piece it hits, else
-  the piece whose world BOX is nearest the aim point, within 2.5 m. A
-  piece is a metre or two across and steady under camera jitter; one
-  socket of thirteen is not. The box and not the centre, or a player
-  standing beside a run and pointing past its end misses it by the width
-  of the piece they are extending. **(2)** the EDGE comes from projecting
-  the aim into that piece's OWN frame, normalised by its half-extents,
-  and taking the NEAREST mating socket in that unit box -- a competition
-  among the four or five sockets of ONE piece, not among every socket in
-  reach. A 12 cm thickness is floored at 0.25 m in the normalisation, or
-  a hand's breadth off a wall's face would read as a strong preference
-  for its front. **(3)** the piece is placed in the TARGET'S FRAME, one
-  module along that edge.
-  Step 3 is the point: each piece is exactly a module from its parent in
-  its parent's frame, so a run is collinear and coplanar BY CONSTRUCTION
-  rather than by every join happening to choose well, and **the ground is
-  never consulted**. Measured, on a slope that rises 1.36 m over the run:
-  six walls, **collinear to 0 mm, square to 0 degrees, 6 of 6 on the
-  level**. Two of six used to climb a module there.
-- **EVERY PIECE TILES ON THE METRE, and the roof did not.** *"Need 1 m
-  45 degree roofs to be snappable in their centre such that they look
-  identical to the 2 m version... we need all our pieces where possible
-  to be snappable such that all buildings share a common METRE level of
-  building."* A 2x2 roof is two metres across AND two up the slope, so
-  it takes FOUR 1 m pieces -- and **stacking up the slope had no mate at
-  all**: `Eave` joined a wall's head and a floor's rim, never a ridge,
-  so the second row went wherever the solver could satisfy something.
-  `Eave` mates `Ridge` now, and four 1 m roofs cover the 2x2's plate to
-  **0 mm**, each placed by the solver from the one before it.
-- **A SOCKET CARRIES THE HALF-LENGTH OF ITS OWN EDGE** (`SnapPoint::
-  span`), set where the shape's numbers are. It used to be measured from
-  the piece's axis-aligned BOX at solve time, which is exact for every
-  edge that runs along a model axis -- a wall's, a floor's, a post's, a
-  beam's -- and wrong for a ROOF's sloping side, where the box's extent
-  along the slope is the plate's length plus a share of the thickness:
-  6 cm a step, compounding down a run. The side's TANGENT was horizontal
-  too, so a step along it moved a smaller roof sideways at a constant
-  height and took it half a metre off the plate. Both only show when the
-  sizes differ, which is why two equal pieces always looked right.
-- **A PAIR CAN ONLY SAY ONE THING, and the roof's sockets were wrong for
-  it twice.** A pair means "normals nose to nose, tangents AGREE", and
-  that fixes the whole rotation -- so **a socket's normal is a claim
-  about which way its piece must TURN**, not only about which face it is
-  on. A roof resting on a wall is a `Foot` (under the eave, at the
-  underside so it does not sink a thickness in), because mating the
-  `Eave` -- whose normal faces along the slope -- with a head that faces
-  UP tipped the whole roof onto its back, **90.0 degrees**, measured.
-  Nobody had ever snapped a roof to a wall, so it had never been seen.
-  By the same rule two plates cannot be joined nose to nose at a RIDGE
-  (both normals AND both tangents opposed): `Ridge` mating `Ridge` was
-  in the table from the first day, unreachable, and would have come out
-  upside down. **A gable is each slope on ITS OWN WALL**, which lands
-  exactly because both eaves are on the module -- two 1 m roofs on the
-  two walls of a 2 m room meet at the ridge to 0 mm.
+- **A SNAP MOVES THE GHOST AND NEVER TURNS IT** (ADR-009 decision 9c,
+  which is Valheim's rule). The ghost goes where the player is pointing
+  -- the nearer of what the terrain ray met and what the pieces did, or
+  arm's length in the air with neither in reach; one of its own snap
+  points is paired with one belonging to a piece near it and the ghost is
+  TRANSLATED so the two coincide. Which way the piece faces is the
+  WHEEL's and nothing else ever touches it.
+- **WHICH PAIR is three rules, and the first version had only half of
+  one.** It took the CLOSEST pair, which is "the join that disturbs the
+  aim least" and is right as far as it goes -- and it could not place two
+  2x2 pieces side by side at all. **The arithmetic is worth keeping,
+  because it is a property of the lattice and will be true of every piece
+  2 m or more across.** Point anywhere on a 2x2 floor's own deck with a
+  2x2 floor in hand: the ghost sits at the hit point, so its lattice is
+  the target's shifted by the aim's offset from the target's centre,
+  which is at most 1 m. Every pair that can be taken moves the ghost's
+  centre onto a WHOLE METRE of the target's -- 0, +-1 or +-2 m -- and the
+  nearest such metre is whichever is nearest the aim offset, so it is 0
+  or +-1: a whole or half burial, from anywhere on the piece. The tile
+  beside it, at +-2, only wins once the aim is 1.5 m from the target's
+  centre, which is half a metre PAST its edge -- off the piece, onto
+  whatever is there, and over nothing at all when the deck is in the air.
+  Hence "very difficult to intuitively place/snap 2x2 pieces together",
+  and hence the screenshot of a deck that would not extend. A 1 m panel
+  hides it, because for a 1 m piece "+-1" IS the tile beside it.
+  - **A JOIN IS MEASURED FROM THE CROSSHAIR AS WELL AS FROM THE GHOST.**
+    A candidate's cost is the SMALLER of how far the target point is
+    from where you are pointing and how far the ghost would have to
+    move. The second is the old rule and keeps the old gesture working
+    -- point where the piece goes and the nearest join pulls it in.
+    The first adds the gesture that was missing: **point AT a join.**
+    Note what it does to the CHOICE, which is the real reason it is
+    shaped this way: the crosshair's distance does not depend on which
+    of the ghost's own points mates there, so all of them tie and the
+    next rules decide. **The aim picks the JOIN; the alignment picks
+    the MATE.**
+  - **A JOIN MAY NOT BURY THE GHOST** in what is already built. This is
+    what removes the half-overlaps, and it is the thing the old rule
+    could not express: the overlapping placements are not merely worse
+    than the tiling one, they are not placements at all. It is every
+    nearby piece and not only the one being joined to, because the next
+    rule would otherwise score a ghost laid exactly over some third
+    piece as a perfect fit -- which it is, arithmetically. Nothing is
+    REFUSED for overlapping, which decision 9c settled and which still
+    stands; this is only what snapping will CHOOSE, and free placement
+    puts a piece anywhere.
+  - **THE BIGGEST JOIN WINS**: of what is left, the placement that lands
+    the most of the ghost's own points on points already there. A 2x2
+    meeting a 2x2 along a whole edge shares THREE points; the same tile
+    slid a module sideways shares two; corner to corner, one. So like
+    meets like -- "if the current object has, at its current
+    orientation, a same length edge being snapped to, favour the whole
+    edge" -- and it costs no rule about edges anywhere, because an edge
+    is just where several points agree at once. It also settles what no
+    single pair can see: a 2 m beam laid across two posts 2 m apart
+    meets BOTH their heads where the same beam centred on one post meets
+    one, so the portal frame falls out of the count. Ties go to the
+    shortest move, and the first found after that.
+- **BURIAL IS A SHARE, NOT A DISTANCE** (`kBuryShare`, a quarter), and
+  the obvious measure is wrong in a way worth recording. Penetration
+  depth -- the shortest translation that separates two boxes -- says a
+  wall standing on a floor is 6 cm in (true) and that two floor slabs
+  lying HALF OVER EACH OTHER are 12 cm in, because the cheapest way to
+  separate two coplanar slabs is to lift one by its thickness. The
+  shortest way out of a real burial is shorter than the thickness an
+  honest join buries, so no distance can separate them. What does is the
+  overlap measured AGAINST THE PIECES: along each of the six face axes,
+  the overlap over the LARGER of the two pieces' extents on that axis,
+  and the LEAST of those six. A wall on a floor is 6 cm of a 2 m wall
+  (3%), a beam crossing a post 20 cm of a 2 m beam (10%), a roof climbing
+  from another roof 17 cm of its 2.17 m box (15%); two pieces laid over
+  each other share half of both on some axis, because the lattice can
+  only offset them by whole metres along any axis they are whole metres
+  through. 15% against 50% is a gap, not a guess. Six axes and not
+  fifteen is EXACT rather than conservative here: every pose is a yaw, so
+  the two boxes share a vertical axis and the nine cross products are the
+  degenerate ones.
+- **The snap radius is ONE MODULE** (`kSnapRadius` 1.0 m, and the tuning
+  panel's Build group has it live). It is reasoned, not tasted: the
+  lattice is 1 m, so a point anywhere on a piece's own surface is within
+  half a module's diagonal (0.71 m) of one of that piece's joins, and a
+  radius of a module means every surface you can point at offers you its
+  lattice. Smaller and the middle of a 2x2 face reaches nothing; larger
+  and it grabs at joins a whole piece away.
+- **THE REACH IS FROM THE HAND; THE RAY IS FROM THE EYE, and in third
+  person those are METRES APART** -- the drops' own lesson, learned here
+  a second time and reported the same way: *"I had to go into 1st person
+  view, the model was interfering with raycasting to objects for
+  snapping"*. It was not the model and it was not the raycast.
+  `Structures::aim` has always read `reach` as a distance from the hand
+  and gates its hit on that, but the solver compared the hit's distance
+  ALONG THE RAY against the same number -- and with the camera 4.5 m
+  behind the player, a piece a metre in front of them is 5.5 m along the
+  ray, so `rdist < reach` threw away every piece further than half a
+  metre ahead. In third person almost nothing was ever the aim's target,
+  and the ghost fell back to arm's length from the CAMERA, which is the
+  player's own feet. First person has eye == hand and none of it happens.
+  The reach is turned into a ray parameter once, at the top of step 2,
+  and the comparison is made along the ray.
+  **The terrain ray was the other half of the same mistake**: a flat
+  `kBuildReach + 4` from the camera, where the camera sits 4.5 m back by
+  default and as far as 18 m on the wheel, so the ground more than about
+  four metres ahead was never found and zoomed out none of it was. It is
+  the camera's own distance plus the reach now. Clamping the terrain HIT
+  to the reach as well was tried and put back: it is a refusal nobody
+  asked for, and the ray's length already bounds it.
+  **Measured by putting the old line back** (`--build-test` 6c): the same
+  aim from a third-person eye and a first-person one landed **3.46 m
+  apart**, the third-person one joined NOTHING with its ghost 0.61 m from
+  the hand where first person joined the wall at 3.17 m; and with the
+  camera 10 m back, the ground 3.5 m ahead put the ghost **7.95 m** from
+  where it was pointed.
+- **THE SKELETON IS A 1 m LATTICE WITH NO BUILD THICKNESS.** A piece has
+  thickness to the eye and to physics and none to construction: along any
+  axis it is under a metre through, its points collapse to the MIDDLE of
+  that axis -- centrally in the model, which is what lets a beam lie half
+  sunk into the post it crosses instead of perched on it. Along any axis
+  of a metre or more they run every metre, both ends included. So a 2x2
+  floor has NINE points (four corners, four edge middles, a centre), a
+  2 m beam three along its line, and **a 1 m panel just its two ends**:
+  the spans are `n = round(extent)`, so a 1 m edge is ONE span and grows
+  no midpoint. That last is the point of the arithmetic rather than an
+  accident of it -- a midpoint on a 1 m piece is exactly the third slot
+  that used to straddle both halves of a 2 m wall.
+  A ROOF is the one shape laid out differently: its lattice is in PLAN
+  and lifted onto the plate, because a 45 degree slope is 2.83 m long and
+  will never be a whole number of metres while its plan depth always is.
+  That is what lands an eave corner on the wall top under it and on the
+  ridge corner of the plate below it, with nothing having to say so.
+  Everything is on a whole metre by construction, so a run is collinear
+  because both pieces' points are, and **a storey is exactly 2.00 m foot
+  to foot** rather than 2.12, because a floor slab contributes nothing.
+- **WHAT THIS REPLACED, and why it is worth writing down.** Snapping used
+  to infer the POSE as well as the place: a target piece chosen by the
+  ray with hysteresis, an edge chosen by projecting the aim into that
+  piece's own normalised box, ten socket KINDS and a mating table saying
+  which edges were allowed to meet, a rotation solved from the two mating
+  faces, a lattice of slots sliding a smaller piece along a bigger one,
+  and R to step through the joins the rules would never choose. Every
+  part of it was correct and each was built to fix something real; the
+  whole was unlearnable, and a player said so a day after it shipped:
+  *"snapping appears to now be overly complicated and now hard to easily
+  and consistently place common build items contiguously -- especially
+  floors, and where you can't see the actual edge you are attempting to
+  attach to... our R key system is making this too complex."*
+  **The diagnosis is one sentence: it was inferring the pose.** A pose
+  inferred from two mating faces is ambiguous -- a ridge offers both the
+  plate that carries on up the slope and the one turned half round
+  against it -- so a preference rule had to break the tie, which made
+  some joins unchoosable, which is why R had to exist. And R cannot be
+  used: it is an index into a list only the solver can see, so to know
+  how far to step you must already know what the solver decided. Kinds
+  existed to stop the pose rule satisfying a correspondence it should
+  not; the edge search existed to pick which pose to infer; the slot
+  lattice existed to slide the result along. Take the inference away and
+  all four fall together. `placement.cpp` went from 561 lines to 211.
+- **WHAT IT COSTS, said plainly**: you must turn a piece yourself before
+  it will land the way you want. A wall across the end of a run is a 90
+  degree turn of the wheel and the second slope of a gable is 180 --
+  where R used to reach them. That is the trade, and it is the right way
+  round: turning is one visible key with one visible effect, where R was
+  an invisible index. The one measured consequence is that **a run on a
+  slope now CLIMBS in whole metres**: the old solver placed in the
+  target's frame and never consulted the ground, so six walls up a 1.36 m
+  rise came out dead level; a translation puts the ghost where the player
+  points, and pointing at rising ground steps the run up a module once
+  the ground is more than half a module ahead. That is what someone
+  walking a wall up a hill wants, and the lattice still guarantees the
+  part worth guaranteeing -- a wall can never land BETWEEN two modules.
 - **A ROOF'S PITCH IS A PARAMETER** (`shape.rise`, defaulting to the
   depth, which is the 45 degrees the kind is named for). The mesh, the
-  hull and every socket follow from it, including the vertical drop that
+  hull and the lattice follow from it, including the vertical drop that
   gives the plate its thickness -- which was written as `t x 1.4142`, a
   constant only ever right at 45. `wood_roof_2x2x1` is 26.6 degrees and
   two of them share their edge to 0 mm.
-- **NO CAP MAY TRUNCATE A JOIN LIST IN SILENCE.** Two of them do if
-  they are too small -- the solver's `kMaxJoins` and the ghost's
-  `kMaxEdges` -- and both truncate at the END, so the last joins become
-  unreachable by R and, worse, if the AIM lands on one of those edges
-  the default is never found and the ghost does not snap at all. **A
-  floor aimed at a floor makes 66 joins** (four rims to four rims, five
-  decks to five feet, five feet to five decks) **and offers 14 edges**,
-  which went over 64 and 8 the day the floor got an underside.
-  `--build-test` section 17 counts every ordered pair in the TABLE
-  against both caps, so the next row anyone adds to pieces.json cannot
-  go over them quietly either -- which is the only kind of check worth
-  having here, since the fault is invisible at the one site that
-  happens to be tested.
-- **R STEPS THROUGH THE JOINS, and that is what makes the unchoosable
-  ones reachable.** `solve` lists every (target edge, ghost socket)
-  pair the two pieces could make, in table order; the aim picks the
-  edge and the pose rule picks the socket, and R takes that many places
-  on. It was decision 9b's "later" and it was awkward only while a
-  candidate was "the nearest socket anywhere in reach" -- that list
-  reordered itself as the camera breathed, so an index into it meant
-  nothing one frame to the next. Target-first solving made it "this
-  target's edges", as stable as the target, and the target already has
-  hysteresis; what was left was an index and a key. **The STEP is held,
-  not the join** -- the aim still decides where the cycle starts -- and
-  it resets when the target changes, because "the third join of
-  whatever I am pointing at" is not a thing anyone means. The HUD says
-  `joint 2/8` when there is more than one.
-  The join it exists for is the **GABLE**: a ridge offers the plate
-  that carries on up it and the one turned half round nose to nose,
-  and the solver will never CHOOSE the second, because the rule that
-  keeps a run facing one way prefers the pose that is not turned. So
-  `Apex` is back -- the ridge's own edge with its tangent reversed,
-  which is how "both normals and both tangents opposed" is said in a
-  language that can only say "normals nose to nose, tangents agree" --
-  and R is what reaches it. Measured: joint 2 of 8 carries the slope
-  on, joint 3 is the gable, both to 0 mm.
-- **A socket has a KIND**, which is what stops the solver satisfying a
-  correspondence it should not. "Nearest valid pair, corner to corner"
-  has no notion of WHICH edge: measured in `--build-test` section 9,
-  walls 0 to 3 were perfect and then **wall 4 joined wall 3's TOP edge
-  instead of its side**, a metre up and flipped 180 degrees, with wall 5
-  inheriting it -- a run of walls became a staircase. Nine kinds
-  (`Side`, `Foot`, `Head`, `Rim`, `Deck`, `Slope`, `Eave`, `Ridge`,
-  `End`) and `snap_mates`, a short symmetric table: a seam joins a seam,
-  a foot stands on a head or a deck, a rim meets a rim or an eave.
-  **Everything not in the table does not join.**
-- **A FLOOR HAD NO UNDERSIDE, so it could rest on nothing.** Its only
-  mating kinds were `Rim` (to another rim, which lays floors side by
-  side on one level) and `Deck` (what stands ON it) -- so it could not
-  be put on a wall's head, a beam, a post or another floor. **There was
-  no second storey**, and nobody had tried: a player found it by
-  reaching for a floor on top of a ROOF. It has five `Foot` sockets
-  now, the Deck's own five points the other way up -- five and not one
-  because its underside is a FACE and not a line, so the rim feet put
-  its EDGE on what it rests on (a wall's top) and the middle one
-  centres it (a single post). They imply different poses, so the solver
-  picks one and R reaches the others. With it: a floor on a wall's head
-  or a beam's deck, level, its underside on the top it rests on to
-  **0 mm**. And `Rim` mates `Ridge`, so a flat deck carries on from the
-  top of a slope -- which is what the player was actually asking for.
-- **A floor has a DECK**, five sockets on its upper face: one over each
-  rim midpoint with its tangent along that edge -- so a wall placed at a
-  floor's edge stands ON it running the right way, instead of being
-  tipped into its rim -- and one in the MIDDLE, which is the central
-  point a post or a beam wants (`End` mates with `Deck`) and which puts
-  an interior wall across a room.
-- **Step 2 was a sign test and the deck is why it is not.** Agreement
-  with a socket's outward NORMAL distinguishes FACES, and a wall mates
-  with nothing on a floor but those five decks -- every one of them
-  pointing (0, 1, 0). All five scored alike, the first always won, and a
-  wall could be stood on ONE edge of a floor and no other, from
-  anywhere, in any snap mode. Found by playing it, not by a test.
-  Distance in the normalised box is the same idea done on POSITIONS and
-  tells apart sockets that share a face; `--build-test` section 10 now
-  stands a wall on each of a floor's four edges and a fifth across its
-  middle, and asserts the five are different.
-- **EDGE VERSUS CORNER IS CONTINUOUS**: how far ALONG the chosen edge you
-  point decides it, clamped to how far the ghost can slide without
-  hanging off. Q is the override, cycling auto / edge (always the
-  middle) / corner (always flush) / free.
-- **... and THE GHOST'S OWN EDGES LAND ON THE TARGET'S GRID.** The slots
-  run from flush at the low end, one WHOLE module of the ghost apart, so
-  two equal pieces have exactly one -- centred, which is a run -- and a
-  1 m panel on a 2 m wall has exactly TWO, each filling one half of it.
-  The step was the ghost's HALF-extent from the MIDDLE, so that panel
-  had three and the middle one straddled both halves: the easiest of the
-  three to point at, and the one that lines up with nothing -- a second
-  panel beside it cannot tile and one above it cannot either. Found by
-  playing it, *"the 1x1 tiles want to snap centrally and they should
-  snap to a quadrant"*. A whole module from the low end is the same rule
-  at every ratio of sizes, so halves are not special-cased.
-  `--build-test` section 11 SWEEPS thirteen aims along the edge and
-  asserts the distinct slots are two, a module apart, none within a
-  quarter-metre of the middle; the old lattice reports three.
-- **Snapping SETS the orientation**, preferring the pose nearest the
-  TARGET'S so a run keeps one facing, and the player's turn is then
-  applied **about the world vertical** -- about the joint's normal, which
-  is what it used to be, a notch of the wheel TIPPED A WALL OVER, since a
-  wall-to-wall seam's normal is horizontal.
+- **NO CAP MAY TRUNCATE THE LATTICE IN SILENCE.** Two fixed-size arrays
+  are left and both truncate at the END: the solver transforms at most
+  256 of a ghost's points, and the ghost shows at most 64 dots. Over
+  either, a piece would be snappable by only part of itself, or the
+  player would stop being shown joins that still work. `--build-test`
+  section 17 counts them out of the TABLE rather than at one site,
+  because what goes over a cap next is the next row anyone adds to
+  pieces.json -- which is exactly how the old join cap went over, the day
+  the floor got an underside, at a site no test aimed at.
 - **THE GRAIN IS A PARAMETER TOO** (`build.hlsl`'s `grain_look`), and it
   is there to be READ, not admired: **a wall's +z face is clapboard and
   its -z face is sheathing with studs on it**, so inside and outside can
@@ -2244,26 +2268,30 @@ builder reaches for often enough to want a key.
   twice and every piece in a run would come out a notch further round.
   A SNAPPED piece is untouched by this: it takes its target's frame,
   which it already knew.
-- **HYSTERESIS, two numbers of state**: once a target piece and an edge
-  are chosen they are kept until something beats them by a margin (0.5 m
-  of score, 0.25 of the normalised dot). It is the difference between a
-  ghost that feels solid and one that feels nervous, and
-  `--build-test` asserts both halves -- a nudge of the aim does not move
-  the joint, a real look does. `Placement::release()` forgets it when a
-  piece is placed or taken away, since what is under the crosshair is
-  then a different world.
-- **The JOINT is drawn, not the socket cloud**: the chosen edge as a
-  bright amber bar and the target's other usable edges as faint dashed
-  ones. Thirteen dots a piece is clutter and would advertise a model the
-  solver no longer uses. The bars are worked out in the SOLVER, where the
-  frame and quaternion maths already live, and the renderer only
-  instances a unit bar scaled by them -- `BuildGpu::tint` carries the
-  size for a marker, because a marker's colour is its `mode` and there is
-  one instance struct with nowhere else to put a scale. `build_joint.bmp`
-  is the picture, and the reason for it is in the record: every snapping
-  fault so far was found by a test rather than by looking.
+- **THE GHOST DRAWS THE LATTICE, not the chosen edge**: every snap point
+  within 2 m of the CROSSHAIR (which is where the joins in reach now
+  are -- see the join rule above) is a small blue-grey cube and the one
+  actually taken
+  is a larger amber one. It was the chosen EDGE as a bright bar and the
+  target's other edges as faint dashed ones, which told the player where
+  the solver had landed and nothing about where else it could have -- so
+  finding the next join still meant walking up to it, which is the half
+  of *"you can't see the actual edge you are attempting to attach to"*
+  that no amount of solver work was ever going to fix. The marks are
+  worked out in the SOLVER, where the geometry already is, and the
+  renderer only instances a unit cube scaled by `BuildGpu::tint` (a
+  marker's colour is its `mode`, so `tint` is free to carry a size).
+  They are SOLID: the faint ones used to be half-dithered, which reads
+  as a suggestion on a bar two metres long and as mottled noise on a
+  cube three centimetres across. They ignore depth, so the lattice
+  behind a wall is still visible. `build_joint.bmp` is the picture.
 - **Support, for now**: the first piece must touch the edited ground and
-  every later one must touch a placed piece. Nothing propagates, so a
+  every later one must touch a placed piece -- and **nothing is refused
+  for overlapping any more**. A zero-thickness skeleton puts a wall's
+  foot on the mid-plane of the floor it stands on, so every ordinary
+  join interpenetrates by half a piece thickness; the old refusal (a
+  hair of slack, so coincident faces were fine and a wall through a wall
+  was not) would have forbidden them all. Nothing propagates either, so a
   tower of any height stands and a cantilever forty metres out stands.
   The connection graph is RECORDED and read by nobody, because adding
   the field later is a save migration and retrofitting the graph is
@@ -2344,67 +2372,114 @@ builder reaches for often enough to want a key.
   (those assertions are about the map and the cells, and aiming at
   thirteen exact poses proves nothing more); then one body per cell, a
   ray at a wall hitting a prop, a character run at a wall for three
-  seconds and still outside, the three refusals (through a wall, in mid
-  air, 120 m from the bench), a snap landing on the module, and the save's
-  round trip; then the menu as the UI sees it -- no piece in the crafting
-  column and no item in the menu, exactly one piece in hand, a click
+  seconds and still outside, and **what placement refuses and what it no
+  longer does** -- in mid air and 120 m from the bench are refused, and a
+  wall driven THROUGH a wall is asserted to be ALLOWED, because a
+  zero-thickness skeleton makes every ordinary join interpenetrate and a
+  rule against that would forbid them all. Then the save's round trip;
+  then the menu as the UI sees it -- no piece in the crafting column and
+  no item in the menu, exactly one piece in hand, a click
   (`build_select` by id) and Shift + wheel's step off it and back, the
   selection surviving a rebuilt menu, a wheel notch turning the ghost by
   22.5 degrees (solved directly, because `build_frame` reads Alt off the
   keyboard and would otherwise pick the test's placement mode for it),
-  and **a station-gated wall put up
-  and taken back through `build_frame` / `build_place` / `build_remove`**,
-  which is the check the station bug needed; the snap modes and the
-  kinds, and HYSTERESIS both ways (a nudge does not move the joint, a
-  real look does); a wall stood on EACH of a floor's four edges and a
-  fifth across its middle, five aims and five different joints; then
-  **a RUN of six walls** aimed a little further along a line each time, asserted collinear, square, on the module and
-  ON THE LEVEL over ground that rises 1.36 m -- the test that found the
-  staircase and then the test that proves target-first solving -- with
-  the first of them asserted to FACE the player who put it down; then
-  **a 1 m piece swept along a 2 m one**, thirteen aims from end to end,
-  the distinct slots asserted to be two and a module apart with none
-  astride the middle; and **a post standing and a beam lying** -- the
-  shapes themselves, a beam on a post's head and into its side, and a
-  post on a floor's deck, each asserted within 5 degrees of level or of
-  vertical. Both were mutation-tested: the old lattice reports three
-  slots at -0.500, +0.000, +0.500 and the old sockets put the beam
-  **90.0 deg off level**. Then **the ghost is SOLID, not a screen
-  door** -- with TAA off, two captures differing only by the ghost, and
-  the share of 2x2 blocks of the changed region that are FULLY changed:
-  a 45% screen door keeps exactly two of any four pixels so it can have
-  none, and solid has nearly all. 87% against the dither's 4%, 71,211
-  changed pixels against 38,945; no threshold to tune, and it is the
-  very property that makes the ghost readable on the first frame.
-  Section 15 is the ROOF: four 1 m pieces built by the solver from each
-  other against one 2x2's plate (0 mm), a 1 m roof on a 2 m one's
-  sloping side (on the plate to 0 mm, its two slots 1.414 m apart --
-  ONE module of the ghost along the slope, not 1 m and not 1.06), a
-  roof standing upright on a wall's head with two of them meeting at a
-  ridge, the 26.6
-  degree piece, and **R reaching the gable** (joint 2 of 8 carries on,
-  joint 3 is the gable, both 0 mm). Section 16 rests a floor on a
-  wall's head, a beam's deck and a roof's ridge. Mutation-tested:
-  without Eave to Ridge the four roofs spread sideways in a row 1000 mm
-  out, with a horizontal slope tangent the 1 m roof hangs 354 mm off
-  the plate and its slots fall 1.000 m apart, resting a roof by its
-  eave tips it 90.0 degrees onto its back, with the step ignored R
-  leaves the ghost on the continuation 1000 mm from a gable, and
-  without the floor's feet all three of its rests fall through -- 2.12
-  m below the wall's top.
-  Section 9 also puts down **two FREE walls from two different
-  directions** and asserts the second kept the first's facing (0.00 deg
-  apart; without the carry-over, 45), and section 14 **walks the
-  character through a post-and-beam doorway and in under a roof** --
-  the two halves of the headroom report -- having first asserted the
-  body is the navmesh's own agent height. All of them mutation-tested:
-  the 2.30 m player stops 0.47 m short of the beam, the box hull stops
-  them 0.37 m short of the roof's edge, and the aim's heading puts the
-  second free wall 45 degrees out.
+  and **a station-gated wall put up and taken back through `build_frame`
+  / `build_place` / `build_remove`**, which is the check the station bug
+  needed.
+  **Section 6 is snapping itself**, and it starts with the LATTICE
+  because everything else rests on it: nine points on a 2x2 wall, four on
+  a 1 m panel, three along a 2 m beam, nine on a roof -- and a 1 m panel
+  asserted to have no point across its middle, which is the arithmetic
+  that keeps it out of the straddling slot. Then a wall aimed at the
+  hut's wall joins it -- and the hut is ROOFED, so every join over that
+  wall is buried and the solver has to find a free one further off,
+  which is why the distance asserted there is the honest bound (the snap
+  radius PLUS the ghost's own reach) and not the radius. One of its own
+  points is
+  asserted to sit ON the join to 0.0000 m, free joins nothing, **the snap
+  is asserted to have left the pose alone bit for bit** (the one property
+  the whole change rests on -- if it ever fails, something has started
+  guessing again), four notches of the wheel turn a JOINED piece by 90
+  degrees, and 40 m from anything the ghost joins nothing.
+  **Section 6b is the fault a player reported**, and it is the one check
+  here that must never go red again: a 2x2 floor on open ground, aimed at
+  from FOUR PLACES ON ITS OWN DECK -- 0.9 m, 0.5 m and 0.2 m out towards
+  one rim, and 0.9 m towards another -- each giving the tile beside it to
+  **0.000 m** and sharing **3 points**, which is a whole edge. Then
+  pointing at the ground where the tile GOES, which is the old gesture
+  and still works to 0.000 m; then a deck LAID TILE BY TILE, each one
+  pointed at to get the next. It squares the ghost to the world first
+  (`forget_facing`), because the facing carries over from the pieces the
+  earlier sections put down and a ghost at 45 degrees joins a square
+  floor at exactly one point, by arithmetic -- correct, and not what this
+  is measuring.
+  **Section 6c is the SECOND thing that play found**, and it is the
+  invariant rather than the symptom: the same aim from a third-person eye
+  and a first-person one must put the piece in the SAME PLACE. A wall 3 m
+  ahead, the aim level at its upper half so the terrain ray finds nothing
+  and the piece ray is the whole question, solved with the camera 4.5 m
+  back and then at the hand -- 0.0000 m apart, both joined, the join 3.17
+  m from the hand. Then, with the camera 10 m back, the ground 3.5 m
+  ahead is still found. Both go through **build_frame**, the window's own
+  path: a check that called `solve` itself would pass with
+  build_aim_from's terrain ray still too short.
+  Then **a RUN of six walls** aimed a little further along a line each
+  time over ground that rises 1.36 m: collinear, square, every wall a
+  whole number of METRES from the first, and the run's climb within half
+  a module of the ground's -- it steps up 1.00 m where the ground goes up
+  1.36, which is the change decision 9c made and not a concession to it.
+  The first of them is asserted to FACE the player who put it down.
+  Then **a wall stood on each of a floor's four edges and a fifth across
+  its middle** -- and a wall is put on a rim by TURNING it along that
+  rim, which is the wheel's job and no longer the solver's: unturned it
+  runs along x and has a join to make with the two z rims and none with
+  the x ones, where aimed it lands across the middle, which is CORRECT
+  and is the biggest-join rule arriving (three of its points on the
+  floor's, where a wall hanging half off a rim has two). Four different
+  places, all on the module, the fifth the floor's own centre.
+  Then **a 1 m piece swept along a 2 m one**, thirteen
+  aims end to end, the distinct slots asserted to be two and a module
+  apart with none astride the middle; and **a post standing and a beam
+  lying**. Then **the ghost is SOLID, not a screen door** -- with TAA
+  off, two captures differing only by the ghost, and the share of 2x2
+  blocks of the changed region that are FULLY changed: a 45% screen door
+  keeps exactly two of any four pixels so it can have none, and solid has
+  nearly all. **Its subject is a ghost standing CLEAR of everything** on
+  open ground with the camera behind it: nothing joins it, no dots are
+  drawn and nothing else differs between the two captures, so every
+  changed pixel is the ghost's own area. It used to be solved against the
+  hut's wall and moved the day the join rule did -- a test of the ghost's
+  PAINT should not be a test of where the solver puts it.
+  Section 15 is the ROOF, and every aim in it was rewritten to **aim
+  where the piece GOES** rather than at a socket on the target, which is
+  the whole difference the new rule makes to how a thing is built -- each
+  one a module off in the target's frame and then a deliberate 10-15 cm
+  out, so the snap has work to do: four 1 m pieces built from each other
+  against one 2x2's plate (0 mm), a 1 m roof on a 2 m one's sloping side
+  (0 mm, its two slots 1.414 m apart -- one module along the slope), two
+  roofs on the two walls of a gable meeting at the ridge to 0 mm with
+  **the second turned half round by the wheel**, the 26.6 degree piece,
+  and **the gable at a ridge reached by eight notches** (unturned the
+  slope carries on from 0.50 m away, half round is the gable from
+  0.32 m). Section 16 rests a floor on a wall's head, a beam's line and a
+  roof's ridge, and asserts **the floor's own PLANE lands on the join**
+  rather than its underside on the top -- the visible gap is reported and
+  deliberately not asserted, since asserting it would be asserting that
+  pieces do not interpenetrate.
+  Section 14 **walks the character through a post-and-beam doorway and in
+  under a roof** -- the two halves of the headroom report -- having first
+  asserted the body is the navmesh's own agent height; mutation-tested,
+  the 2.30 m player stops 0.47 m short of the beam and the box hull stops
+  them 0.37 m short of the roof's edge. Section 9 also puts down **two
+  FREE walls from two different directions** and asserts the second kept
+  the first's facing (0.00 deg apart; without the carry-over, 45).
+  Section 17 counts the fullest skeleton in the table against the
+  solver's own cap and the ghost's, because what goes over a cap next is
+  the next row anyone adds to pieces.json.
   `build/build_hut.bmp` and `build_inside.bmp`, **with the trees off**:
   the spawn is a wood and a 4 m hut is behind three trunks from anywhere
-  far enough back to see it. `build_joint.bmp` is the ghost with its
-  joint drawn, trees and grass off and framed on the bar itself.
+  far enough back to see it. `build_joint.bmp` is the ghost with the
+  lattice drawn -- the point taken lit amber, the others in reach faint.
   `build_face_out.bmp` and `build_face_in.bmp` are one wall and a portal
   frame beside it, and **the wall TURNS between them while the camera
   does not**: a plate has one face in its own shade at any hour, and the
@@ -2417,13 +2492,13 @@ builder reaches for often enough to want a key.
   are `item` recipes with `"station": "workbench"` and nothing new in the
   engine. Building is the hammer's half and needs no bench visit at all,
   which is why the two lists had to come apart now rather than later.
-- **What target-first DEMOTED**: a per-structure frame is no longer
-  needed for straightness -- each piece inherits its parent's frame by
-  being placed in it -- and is now only wanted for loop closure (a wall
-  run that comes back round to meet itself) and for joining two parts
-  built separately. Candidate CYCLING became nearly free: the list is
-  "this target's edges" in table order, so the stable-ordering problem
-  that made it awkward has gone; it is an index and a key.
+- **What a TRANSLATION demoted**: a per-structure frame is not needed for
+  straightness -- every piece's points are on the same 1 m lattice, so a
+  run is collinear by arithmetic -- and is now only wanted for loop
+  closure (a wall run that comes back round to meet itself) and for
+  joining two parts built separately. Candidate CYCLING is gone with the
+  list it indexed; the way to reach a different join is to point at it,
+  and the way to reach a turned one is the wheel.
 - **PHASE 3: THE REST OF THE ENGINE IS TOLD A BUILDING IS THERE.** A
   creature paths round a wall, a room meters as a room, and no grass
   grows up through a floor. Four consumers off one primitive, and the
