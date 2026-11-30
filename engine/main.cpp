@@ -6675,7 +6675,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-hfgi") != std::string::npos) g_renderer.set_hfgi(false);
         if (c2.find("--no-near-field") != std::string::npos) g_renderer.set_near_field(false);
         if (c2.find("--no-drops") != std::string::npos) g_renderer.set_drops(false);
-        if (c2.find("--no-build") != std::string::npos) g_renderer.set_build_draw(false);
+        // `--no-build` is a PREFIX of `--no-build-gi` and `find()` does
+        // not care, so the longer name is tested first and the shorter
+        // only matches when it ends the word (CLAUDE.md's --ground trap).
+        if (c2.find("--no-build-gi") != std::string::npos) g_renderer.set_build_gi(false);
+        for (size_t at = c2.find("--no-build"); at != std::string::npos; at = c2.find("--no-build", at + 10))
+            if (at + 10 >= c2.size() || c2[at + 10] == ' ') { g_renderer.set_build_draw(false); break; }
         // --fire x y z (any number): a campfire there -- what a snapshot
         // writes for each one dropped with V.
         for (size_t fp = c2.find("--fire "); fp != std::string::npos; fp = c2.find("--fire ", fp + 7)) {
@@ -9779,6 +9784,172 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         std::fprintf(f, "\nverdict: sealed and unlit, the heightfield GI %.3g nits with mist, %.3g without (%s) -- under "
                         "0.01, a moonlit meadow; the bare fallback leaks %.4g; a carried torch %.3g\n",
                      dark, dark_clear, dark >= 0.0 && dark < 0.01 && dark_clear < 0.01 ? "PASS" : "LEAKS", fallback, torch);
+        // --- A HUT ON THE SURFACE (ADR-009 decision 8, phase 3) ------------
+        // The chamber above is the failure a GI is judged by; this is the
+        // same question asked of the thing a PLAYER makes. A sealed hut
+        // standing in full daylight must read as a dark room, and it did
+        // not: the near field's fill knew only the field and the edits,
+        // so every probe inside a hut traced rays through its walls, and
+        // the sky-access flood's cheapest shortcut -- air over the
+        // terrain is open sky BY CONSTRUCTION -- handed its air the whole
+        // sky without looking at anything.
+        //
+        // THE TEST CARRIES ITS OWN CONTROL: `--no-build-gi` leaves the
+        // hut drawn, shadowing and collidable, and takes it out of the
+        // near field and the flood alone. So the comparison is of one
+        // scene with itself, and the only thing that moves is what the
+        // lighting was told.
+        {
+            const float hx = cx + 24.0f, hz = cz;
+            const float hgy = wg.height(hx, hz);
+            std::fprintf(f, "\na hut on the surface at (%.0f, %.1f, %.0f), 4 m across, two courses of "
+                            "wall and a roof\n", hx, hgy, hz);
+            const int t_floor = g_pieces.find("wood_floor_2x2");
+            const int t_wall = g_pieces.find("wood_wall_2x2");
+            const int t_roof = g_pieces.find("wood_roof_2x2");
+            if (!g_build_ok || t_floor < 0 || t_wall < 0 || t_roof < 0) {
+                std::fprintf(f, "  VOID: the piece table did not load\n");
+            } else {
+                auto yq = [](float deg, float q[4]) {
+                    const float r = deg * 3.14159265f / 180.0f;
+                    q[0] = 0.0f; q[1] = std::sin(r * 0.5f); q[2] = 0.0f; q[3] = std::cos(r * 0.5f);
+                };
+                uint32_t door[2] = {0, 0};
+                float q0[4];
+                yq(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
+                    const float p[3] = {px, wg.height(px, pz), pz};
+                    g_structures.place(t_floor, p, q0, 0.0);
+                }
+                const float top = hgy + 0.12f;
+                for (int course = 0; course < 2; ++course)
+                    for (int side = 0; side < 4; ++side)
+                        for (int half = 0; half < 2; ++half) {
+                            const float al = half ? 1.0f : -1.0f;
+                            float p[3], q[4];
+                            if (side == 0) { p[0] = hx + al; p[2] = hz - 2.0f; yq(0.0f, q); }
+                            else if (side == 1) { p[0] = hx + al; p[2] = hz + 2.0f; yq(0.0f, q); }
+                            else if (side == 2) { p[0] = hx - 2.0f; p[2] = hz + al; yq(90.0f, q); }
+                            else { p[0] = hx + 2.0f; p[2] = hz + al; yq(90.0f, q); }
+                            p[1] = top + 2.0f * float(course);
+                            const uint32_t id = g_structures.place(t_wall, p, q, 0.0);
+                            if (side == 0 && half == 0) door[course] = id;
+                        }
+                // A FLAT CEILING OF FLOOR PIECES, not a gabled roof. Two
+                // 2x2 roof slopes over a square hut leave the two GABLE
+                // ENDS open -- four square metres of sky each -- and the
+                // first version of this measured 29.6 nits inside a "sealed"
+                // hut that was open to the sky at both ends. The word is
+                // sealed or the test says nothing.
+                (void)t_roof;
+                for (int i = 0; i < 4; ++i) {
+                    const float p[3] = {hx + ((i & 1) ? 1.0f : -1.0f), top + 4.0f,
+                                        hz + ((i & 2) ? 1.0f : -1.0f)};
+                    g_structures.place(t_floor, p, q0, 0.0);
+                }
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+
+                // Eye height inside, and the same spot as it was in the
+                // open before the hut went up.
+                int sky_dist = 0;
+                auto measure = [&](const char* name, const char* path) {
+                    g_camera.x = hx; g_camera.y = hgy + 1.5f; g_camera.z = hz;
+                    g_camera.yaw = 0.0f; g_camera.pitch = -0.1f;
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    std::string err;
+                    g_renderer.capture(v, path, err);
+                    for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                    g_renderer.capture(v, path, err);
+                    const engine::Renderer::ExposureReport& ex = g_renderer.last_exposure();
+                    double nits = -1.0;
+                    if (ex.valid && !ex.bins.empty()) {
+                        double total = 0.0;
+                        for (unsigned b : ex.bins) total += b;
+                        const double step = (ex.log_max - ex.log_min) / double(ex.bins.size());
+                        double seen = 0.0, acc = 0.0, w = 0.0;
+                        for (size_t b = 0; b < ex.bins.size(); ++b) {
+                            const double lo2 = seen / total, hi2 = (seen + ex.bins[b]) / total;
+                            seen += ex.bins[b];
+                            const double in = (std::min)(hi2, 0.9) - (std::max)(lo2, 0.1);
+                            if (in <= 0.0) continue;
+                            acc += in * (ex.log_min + (double(b) + 0.5) * step);
+                            w += in;
+                        }
+                        if (w > 0.0) nits = std::exp2(acc / w);
+                    }
+                    // The FLOOD's own half of the answer, beside the
+                    // probes': metres to the open sky by path from the
+                    // camera's own cell, 255 where there is none.
+                    std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), the camera %d m from the sky "
+                                    "by path (darkness %.2f) -> %s\n",
+                                 name, nits, ex.ev100, g_renderer.near_field().camera_sky_dist(),
+                                 g_renderer.near_field().camera_dark(), path);
+                    sky_dist = g_renderer.near_field().camera_sky_dist();
+                    return nits;
+                };
+                const double sealed_told = measure("sealed, the GI told", "build/leak_hut.bmp");
+                const int d_sealed = sky_dist;
+                g_renderer.set_build_gi(false);
+                const double sealed_blind = measure("sealed, the GI NOT told (--no-build-gi)",
+                                                    "build/leak_hut_blind.bmp");
+                const int d_blind = sky_dist;
+                g_renderer.set_build_gi(true);
+                for (int c = 0; c < 2; ++c)
+                    if (door[c]) g_structures.remove(door[c]);
+                build_world_changed();
+                const double with_door = measure("a 2 x 4 m doorway opened", "build/leak_hut_door.bmp");
+                const int d_door = sky_dist;
+                // The flood's own half, beside the probes': sealed is 255
+                // (no path to the sky at all), a doorway is a few metres,
+                // and NOT TOLD is 0 -- air over the terrain, open sky by
+                // construction, which is the shortcut this fixes.
+                const bool flood_ok = d_sealed == 255 && d_blind == 0 && d_door > 0 && d_door < 20;
+                // WHAT IT COSTS, standing in the hut: the same frame with
+                // the layer told and not told, offscreen (no present, no
+                // vsync), after each has settled. The new work is all on
+                // the CPU in `NearField::plan` -- `any_in_box` off the
+                // build cell grid, then `solid_block` over the 512 points
+                // of a block that holds something -- and the GPU's passes
+                // and dispatches are the same either way.
+                {
+                    g_camera.x = hx; g_camera.y = hgy + 1.5f; g_camera.z = hz;
+                    g_camera.yaw = 0.0f; g_camera.pitch = -0.1f;
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    LARGE_INTEGER fq;
+                    QueryPerformanceFrequency(&fq);
+                    auto run = [&](int n) {
+                        for (int i = 0; i < 120; ++i) g_renderer.step_offscreen(v);
+                        LARGE_INTEGER a, b;
+                        QueryPerformanceCounter(&a);
+                        for (int i = 0; i < n; ++i) g_renderer.step_offscreen(v);
+                        QueryPerformanceCounter(&b);
+                        return double(b.QuadPart - a.QuadPart) * 1000.0 / double(fq.QuadPart) / double(n);
+                    };
+                    const double told = run(240);
+                    g_renderer.set_build_gi(false);
+                    const double blind = run(240);
+                    g_renderer.set_build_gi(true);
+                    std::fprintf(f, "\n  cost at %.0f x %.0f, standing in it: %.3f ms a frame told, %.3f "
+                                    "ms not told\n",
+                                 g_res_w, g_res_h, told, blind);
+                }
+                std::fprintf(f, "\n  verdict: a sealed hut is %.3g nits against %.3g with the lighting not "
+                                "told (%.1fx), and %.3g with a doorway in it (%.1fx the sealed room); the "
+                                "flood puts the camera %d m / %d m / %d m from the sky -- %s\n",
+                             sealed_told, sealed_blind,
+                             sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0, with_door,
+                             sealed_told > 0.0 ? with_door / sealed_told : 0.0, d_sealed, d_blind, d_door,
+                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 &&
+                              with_door > sealed_told * 2.0 && flood_ok)
+                                 ? "PASS"
+                                 : "FAIL");
+            }
+        }
+
         std::fclose(f);
         g_renderer.shutdown();
         g_physics.shutdown();

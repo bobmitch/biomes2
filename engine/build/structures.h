@@ -34,6 +34,8 @@
 #include "engine/build/piece_table.h"
 
 #include <cstdint>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -147,6 +149,20 @@ public:
     static const size_t kMaxChanged = 64;
     void take_changed(std::vector<float>& out);
 
+    // ANOTHER THREAD READING THE MAP holds this for its reads: the
+    // sky-access flood's worker does, as it already holds the edit
+    // store's own lock, and for the same reason -- the main thread may
+    // be placing a piece while it reads. The three writers take it
+    // exclusively themselves, so nothing at a call site has to remember.
+    //
+    // The queries above do NOT take it. They are the main thread's, and
+    // the main thread is the writer; a lock inside them would also be
+    // taken twice over (solid_cell calls solid_block), which a
+    // shared_mutex does not promise to survive.
+    std::shared_lock<std::shared_mutex> read_lock() const {
+        return std::shared_lock<std::shared_mutex>(mu_);
+    }
+
     // --- placement's questions --------------------------------------------
     // Does this pose overlap a placed piece by more than `slack`?
     bool overlaps(int type, const float pos[3], const float rot[4], float slack,
@@ -198,6 +214,7 @@ private:
     std::unordered_map<uint32_t, size_t> at_;      // id -> index in p_
     std::unordered_map<uint64_t, Cell> cells_;
     std::vector<float> changed_;                   // 6 floats a box, since the last drain
+    mutable std::shared_mutex mu_;                 // see read_lock()
     uint32_t next_id_ = 1;
     uint64_t gen_ = 1;
 };

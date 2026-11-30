@@ -799,6 +799,47 @@ edit store's own `column_top`, which is already read there for the same
 reason. And the navmesh takes `hull_triangles` instead of any of them: a
 box stamped as a solid prism would fill the air under a roof.
 
+**The near field and the flood, BUILT.** The fill scatters a cell inside a
+piece into the density volume as SOLID, in the same list the edits use and
+never through the brick store, at a metre inside rock -- which
+`cs_nf_occ`'s 1 m ramp takes to full occupancy, so a probe's ray meets a
+wall as it meets a cliff. It goes in AFTER the edits and the shader takes
+the last entry for a point, so a wall standing in a dug pit is still a
+wall. `cs_nf_top` runs after that scatter, so the real top surface lands
+on the ROOF, which is what makes the reader blend a room's points to the
+probes instead of to the open heightfield.
+
+**The flood needed the shortcut corrected more than it needed the rock.**
+Air over the terrain is open sky BY CONSTRUCTION (`open_above`) -- it is
+the thing that keeps the flood from evaluating the whole sky -- and a roof
+is exactly what makes it false. So `column_tops` raises `open_above` the
+way the edit store's own `column_top` already did, `may_seal` and
+`may_seal_cheap` say yes where something is built (or a hut on open ground
+is never asked about at all and reads open), and a cell inside a piece is
+`kRock`. The worker reads the map under `Structures::read_lock`, as it
+reads the edits under theirs.
+
+**The measurement, and it carries its own control.** `--leak-test` raises
+a sealed 4 m hut of two courses and a flat ceiling on the surface at
+14:00 and stands the camera in it. `--no-build-gi` leaves the hut drawn,
+shadowing and collidable and takes it out of the near field and the flood
+alone, so the comparison is one scene against itself: **29.4 nits told
+against 469 not told**, 15.9x, and 411 with a doorway opened. The flood's
+own half says the same thing in its own units: the camera is **255 m**
+from the sky by path (none), **0 m** with the layer not told, and **3 m**
+through the doorway. Cost at 2560 x 1440 standing in the room: 7.0 ms a
+frame against 6.7 -- more probes are under cover, so more of them trace,
+and the flood runs where it otherwise would not.
+
+Two things cost a measurement each on the way. **A gabled roof does not
+seal a square hut**: two 2x2 slopes leave the two GABLE ENDS open, four
+square metres of sky each, and the first version of this read 29.6 nits
+inside a "sealed" room that was open at both ends -- it is a flat ceiling
+of floor pieces now. And **the toggle changed nothing until the volume was
+refilled**: a block keeps its density until something asks for it again,
+so turning the pointer off read exactly the same number to four figures.
+`set_build_gi` invalidates.
+
 ### 9. Snapping: snap points are data; the nearest valid PAIR wins
 
 Each piece type carries a list of snap points in its own frame -- position,

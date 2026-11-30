@@ -54,6 +54,9 @@ namespace engine {
 
 class BrickStore;
 class WorldGpu;
+namespace build {
+class Structures;
+}
 
 class SkyAccess {
 public:
@@ -71,6 +74,17 @@ public:
     // Starts the worker. `edits` is read under the edit lock only. `reach_m`
     // caps the paths (at most 254 m): the cost is the air within it.
     void init(const WorldGpu* world, const BrickStore* edits, float reach_m);
+    // WHAT THE PLAYER HAS BUILT (ADR-009 decision 8, phase 3), a third
+    // source beside the field and the edits. A cell inside a piece is
+    // ROCK, and -- which matters more -- a cell under something built is
+    // no longer open sky BY CONSTRUCTION: air over the terrain is the
+    // flood's cheapest shortcut (`open_above`) and a ROOF is exactly what
+    // makes it false. Without this a sealed hut's inside reads as open
+    // ground, since the shortcut never looks at the field at all.
+    //
+    // The worker reads it under `Structures::read_lock`, as it reads the
+    // edits under theirs.
+    void set_structures(const build::Structures* s) { structures_ = s; }
     void shutdown();
     float reach() const { return float(reach_); }
 
@@ -145,10 +159,15 @@ private:
     int sky_floor(int x, int z);
     float density(int x, int y, int z) const;
     bool has_edits_locked(int bx, int by, int bz) const;
+    // Does anything built stand in this 8 m brick, and how high does it
+    // reach over each of its 64 columns? Under the structures' read lock.
+    bool has_build(int bx, int by, int bz) const;
+    void build_tops(int bx, int bz, float* out) const;   // 64 floats, -1e30 where none
 
     const WorldGpu* world_ = nullptr;
     bool placed_ = false;   // the world has placed caves (layer 7 since v19)
     const BrickStore* edits_ = nullptr;
+    const build::Structures* structures_ = nullptr;
     bool caves_ = false;
     int reach_ = 96;
     float cave_depth_ = 0.0f;              // the deepest cave_depth_max of any caving biome, + margin

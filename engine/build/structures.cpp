@@ -89,6 +89,7 @@ void Structures::dirty_at(const float p[3]) {
 uint32_t Structures::place(int type, const float pos[3], const float rot[4], double game_s,
                            bool grounded) {
     if (!table_ || !table_->valid(type)) return 0;
+    std::unique_lock<std::shared_mutex> wlk(mu_);   // the flood's worker reads the map
     Placed q;
     q.id = next_id_++;
     q.type = uint16_t(type);
@@ -137,6 +138,7 @@ const Placed* Structures::find(uint32_t id) const {
 bool Structures::remove(uint32_t id) {
     std::unordered_map<uint32_t, size_t>::iterator it = at_.find(id);
     if (it == at_.end()) return false;
+    std::unique_lock<std::shared_mutex> wlk(mu_);
     const size_t at = it->second;
     float lo[3], hi[3];
     box_world(p_[at], lo, hi);
@@ -175,6 +177,7 @@ bool Structures::damage(uint32_t id, float hp) {
 }
 
 void Structures::clear() {
+    std::unique_lock<std::shared_mutex> wlk(mu_);
     // Everything that was standing is a change: a load clears before it
     // reads, and the world has to be told the old hut has gone.
     if (!p_.empty() && table_) {

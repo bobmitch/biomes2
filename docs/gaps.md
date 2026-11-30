@@ -256,10 +256,13 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **A building is invisible to the near field and the sky-access flood**
-  (ADR-009 phase 3, decision 8). The probes light a hut's inside as open
-  ground. The navmesh is told (`--nav-report` H).
-  [Building; ADR-009]
+- **A hut's inside is lit by its own four walls and nothing else.** The
+  near field now knows a building is there, so a room reads as a dim room
+  (`--leak-test`: sealed, 29.4 nits against 469 with the layer not told),
+  but every lever that would make it look right is still missing -- a
+  piece has no window, nothing emits, and the walls bounce at the near
+  field's one hard-coded albedo rather than at the piece's own colour.
+  [Building; ADR-004 L6]
 - **A 4 m hut with ONE course of wall and a roof on it has no navmesh
   inside it at all**, so nothing can walk in however wide the door --
   measured in `--nav-report` H, where the same hut with TWO courses and

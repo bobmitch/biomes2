@@ -6,6 +6,7 @@
 #include "engine/render/gpu_profile.h"
 #include "engine/field/world_gpu.h"
 #include "engine/svdag/brick_store.h"
+#include "engine/build/structures.h"
 #include "engine/render/shader_heaps.h"
 #include "worldgen/assign/json_lite.h"
 
@@ -595,28 +596,56 @@ void NearField::plan(const float cam[3], const BrickStore* edits, bool settle, f
                     const uint32_t pi = probe_storage(w[0] * 4 + px, w[1] * 4 + py, w[2] * 4 + pz);
                     if (!probe_dirty_[pi]) { probe_dirty_[pi] = 1; dirty_probes_.push_back(pi); }
                 }
-        // The player's edits over it: the 1 m points that hold one, at their
-        // absolute value (the edit store's lattice is 0.5 m; point 2w is w).
-        if (!edits || edits->brick_count() == 0) continue;
         const float lo[3] = {float(w[0] * kBlock) - 0.5f, float(w[1] * kBlock) - 0.5f, float(w[2] * kBlock) - 0.5f};
         const float hi[3] = {lo[0] + float(kBlock), lo[1] + float(kBlock), lo[2] + float(kBlock)};
-        edits->bricks_in_box(lo, hi, touched);
-        if (touched.empty()) continue;
-        for (int z = 0; z < kBlock; ++z)
-            for (int y = 0; y < kBlock; ++y)
-                for (int x = 0; x < kBlock; ++x) {
-                    const int vx = w[0] * kBlock + x, vy = w[1] * kBlock + y, vz = w[2] * kBlock + z;
-                    float d = 0.0f;
-                    if (!edits->edited_at(2 * vx, 2 * vy, 2 * vz, d)) continue;
-                    if (edit_list_.size() / 4 >= size_t(kMaxEdits)) continue;
-                    const uint32_t si = uint32_t((wrap(vz, kNz) * kNy + wrap(vy, kNy)) * kNx + wrap(vx, kNx));
-                    float bits;
-                    std::memcpy(&bits, &si, 4);
-                    edit_list_.push_back(bits);
-                    edit_list_.push_back(d);
-                    edit_list_.push_back(0.0f);
-                    edit_list_.push_back(0.0f);
-                }
+        auto scatter = [&](int vx, int vy, int vz, float d) {
+            if (edit_list_.size() / 4 >= size_t(kMaxEdits)) return;
+            const uint32_t si = uint32_t((wrap(vz, kNz) * kNy + wrap(vy, kNy)) * kNx + wrap(vx, kNx));
+            float bits;
+            std::memcpy(&bits, &si, 4);
+            edit_list_.push_back(bits);
+            edit_list_.push_back(d);
+            edit_list_.push_back(0.0f);
+            edit_list_.push_back(0.0f);
+        };
+        // The player's edits over it: the 1 m points that hold one, at their
+        // absolute value (the edit store's lattice is 0.5 m; point 2w is w).
+        if (edits && edits->brick_count() > 0) {
+            edits->bricks_in_box(lo, hi, touched);
+            if (!touched.empty())
+                for (int z = 0; z < kBlock; ++z)
+                    for (int y = 0; y < kBlock; ++y)
+                        for (int x = 0; x < kBlock; ++x) {
+                            const int vx = w[0] * kBlock + x, vy = w[1] * kBlock + y, vz = w[2] * kBlock + z;
+                            float d = 0.0f;
+                            if (!edits->edited_at(2 * vx, 2 * vy, 2 * vz, d)) continue;
+                            scatter(vx, vy, vz, d);
+                        }
+        }
+        // WHAT THE PLAYER HAS BUILT (ADR-009 decision 8, phase 3), written
+        // SOLID into the same scatter and never into the brick store: a
+        // building is its own layer, and a 12 cm wall is thinner than the
+        // 0.5 m edit lattice anyway. kNfBuildDensity is a metre inside
+        // rock, which `cs_nf_occ`'s 1 m ramp takes to full occupancy -- so
+        // a probe's ray meets a wall as it meets a cliff, and `cs_nf_top`
+        // (which runs after this scatter) puts the real top surface on the
+        // ROOF, which is what makes the reader blend a room's points to
+        // the probes instead of to the open heightfield.
+        //
+        // AFTER the edits, and the shader takes the LAST entry for a
+        // point: a wall standing in a dug pit is still a wall, and the
+        // floor of a hut must not be dissolved by a dig under it.
+        if (structures_ && structures_->any_in_box(lo, hi)) {
+            uint8_t mask[size_t(kBlock) * kBlock * kBlock];
+            const int v0[3] = {w[0] * kBlock, w[1] * kBlock, w[2] * kBlock};
+            const int bn[3] = {kBlock, kBlock, kBlock};
+            structures_->solid_block(v0, bn, mask);
+            for (int z = 0; z < kBlock; ++z)
+                for (int y = 0; y < kBlock; ++y)
+                    for (int x = 0; x < kBlock; ++x)
+                        if (mask[size_t((z * kBlock + y) * kBlock + x)])
+                            scatter(v0[0] + x, v0[1] + y, v0[2] + z, kNfBuildDensity);
+        }
     }
     // An edit since the last plan: the blocks held within its reach are
     // asked again, and every block still waiting (its question was asked

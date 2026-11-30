@@ -327,7 +327,27 @@ public:
     void set_build_draw(bool on) { build_on_ = on; }
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
-    void set_structures(const build::Structures* s) { structures_ = s; }
+    // The piece map, for drawing AND for the near field's fill and the
+    // sky-access flood (ADR-009 decision 8, phase 3).
+    void set_structures(const build::Structures* s) {
+        structures_ = s;
+        near_.set_structures(build_gi_ ? s : nullptr);
+    }
+    // `--no-build-gi`: the pieces are still DRAWN and still collide, and
+    // the near field and the flood are not told they are there. The A/B
+    // for phase 3's lighting half, and the control --leak-test measures
+    // its sealed hut against.
+    void set_build_gi(bool on) {
+        build_gi_ = on;
+        near_.set_structures(on ? structures_ : nullptr);
+        // The volume ALREADY HOLDS what it was told: a block keeps its
+        // density until something asks for it again, so turning the
+        // pointer off changes nothing until the blocks are refilled.
+        // (That is what made the first measurement of this read exactly
+        // the same number with the switch either way.)
+        near_.invalidate_all();
+    }
+    bool build_gi() const { return build_gi_; }
     // A piece came or went inside this world box (ADR-009 decision 8,
     // phase 3). The same three things a dig tells, minus the terrain
     // mesher: a building is not in the field, so no chunk is remeshed.
@@ -1075,6 +1095,7 @@ private:
     Drops            drops_;
     build::BuildRenderer builds_;
     const build::Structures* structures_ = nullptr;
+    bool build_gi_ = true;      // --no-build-gi
     const build::Ghost* ghost_ = nullptr;
     build::Ghost     ghost_copy_;
     bool             have_ghost_ = false;
