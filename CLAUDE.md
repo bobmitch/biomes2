@@ -2250,11 +2250,26 @@ builder reaches for often enough to want a key.
 - **Support, for now**: the first piece must touch the edited ground and
   every later one must touch a placed piece. Nothing propagates, so a
   tower of any height stands and a cantilever forty metres out stands.
-  The connection graph is RECORDED (`Placed::contacts`, `support`) and
-  read by nobody, because adding the field later is a save migration
-  and retrofitting the graph is worse -- so **the groundwork for a
-  structural-integrity rule is already in the save**, and what is
-  missing is the propagation and what it costs a piece. See gaps.md.
+  The connection graph is RECORDED and read by nobody, because adding
+  the field later is a save migration and retrofitting the graph is
+  worse: `Placed::contacts` is what a piece was placed against,
+  `grounded` whether it touches the real EDITED ground, `support` is
+  reserved. **`grounded` was a hard-coded false** -- the only setter
+  was the save's loader, so every structure ever written recorded every
+  piece as ungrounded, which is worse than not recording it: the saves
+  would have been WRONG when a rule first read them, which is exactly
+  what reserving the field was meant to prevent. `--build-test`
+  section 16 asserts the graph through a save.
+  **The structural rule itself is deliberately not decided**: it
+  depends on materials that do not exist (stone on a wood frame is a
+  different question from stone on stone) and on how much realism is
+  wanted. ADR-009 decision 11b and gaps.md list what is solid --
+  including the three prerequisites nobody has: a piece has no
+  MATERIAL (the ADR's own example JSON showed one the loader never
+  read), the graph has no EDGE LENGTH (Valheim's value falls with
+  distance ALONG it, which is what caps an unsupported span), and
+  ground contact GOES STALE because a structure is never told about a
+  dig.
 - **A station is a PIECE with a `station` block** -- that is all a
   workbench is. A build recipe needs one within its `radius_m` (20 m) of
   the player AND of where the piece would go, or someone at the edge of

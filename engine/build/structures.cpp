@@ -56,7 +56,8 @@ void Structures::dirty_at(const float p[3]) {
     cells_[key_of(c[0], c[1], c[2])].dirty = true;
 }
 
-uint32_t Structures::place(int type, const float pos[3], const float rot[4], double game_s) {
+uint32_t Structures::place(int type, const float pos[3], const float rot[4], double game_s,
+                           bool grounded) {
     if (!table_ || !table_->valid(type)) return 0;
     Placed q;
     q.id = next_id_++;
@@ -70,7 +71,15 @@ uint32_t Structures::place(int type, const float pos[3], const float rot[4], dou
     touching(type, pos, rot, q.contacts);
     float lo[3], hi[3];
     box_world(q, lo, hi);
-    q.grounded = false;        // the caller's rule; set by `grounded` below
+    // WHETHER IT STANDS ON THE GROUND. This was hard-coded false with a
+    // comment saying the caller would set it, and no caller could: the
+    // only setter was the save's loader, so every structure ever written
+    // recorded `grounded = false` for every piece. Decision 11 records
+    // the graph from the first commit precisely so that adding the rule
+    // later is not a save migration -- and a third of the graph being a
+    // constant would have defeated that quietly, since the saves would
+    // all have been wrong rather than missing.
+    q.grounded = grounded;
     at_[q.id] = p_.size();
     p_.push_back(q);
     // Every cell the box touches is dirtied, not just the one its origin

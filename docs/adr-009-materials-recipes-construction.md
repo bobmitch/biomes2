@@ -139,7 +139,6 @@ mushrooms, even the item icons):
   "name": "Wood panel",
   "category": "building/walls",
   "shape": {"kind": "wall", "w": 1, "h": 1, "thickness": 0.12},
-  "material": "wood",
   "health": 200
 }
 ```
@@ -1020,6 +1019,53 @@ A **station is a piece** with a `station` block, not a separate concept:
   for it) so that later rules -- destroying the workbench, overlapping
   radii -- have something to reason about.
 - `needs_roof` is in the data and unenforced today; see decision 14.
+
+### 11b. What a structural rule will need, and why it is not decided
+
+Deferred on purpose, by the player: *"not sure we're in a position to
+decide on integrity yet. It may have rules depending on new materials
+we have not yet included (stone, iron) such that you can't place stone
+on top of regular wood frames -- maybe this could be possible depending
+on the integrity of layers underneath. Valheim's horizontal span limit
+without direct attachment to ground / permanent fixture could be a good
+starting point. Depends on how much realism we shoot for."*
+
+That is the right call and the reason is worth keeping: **the rule's
+shape depends on a material axis that does not exist yet.** "Stone on a
+wood frame" is a different question from "stone on stone", and a design
+settled before the second material arrives would be settled against one
+case. What follows is only what is SOLID today, so the decision can be
+taken later without archaeology. `docs/gaps.md` carries the same list
+where a reader will trip over it.
+
+**Already in place.** The connection graph is recorded from the first
+commit (decision 11): `Placed::contacts` is every piece a piece was
+placed against, `Placed::grounded` whether it touches the real, EDITED
+ground, and `support` is reserved and unused. Contacts are rebuilt
+geometrically on load, so they are not in the file; `grounded` is,
+because only `Placement` can work it out. And there is exactly ONE
+place to hook a recompute: `place`, `remove` and `damage` are the only
+writers and each already dirties its cells and bumps a generation.
+
+**`grounded` was a hard-coded false until 2026-11-30**, with a comment
+saying the caller would set it and no caller that could -- the only
+setter was the save's own loader. Every structure ever written recorded
+every piece as ungrounded, which is worse than not recording it at all:
+the whole point of reserving the field was that saves made before the
+rule would carry the truth, and instead they would have carried a lie.
+`--build-test` section 16 now asserts it, through a save.
+
+**Not in place, and each a prerequisite rather than a design choice.**
+
+| | |
+| --- | --- |
+| a piece has no MATERIAL | this decision's own example JSON showed `"material": "wood"` and the loader never read it; one line in `PieceDef`, one in the loader |
+| the graph has no EDGE LENGTH | Valheim's value falls with distance ALONG the graph, far faster horizontally than vertically, which is exactly what caps an unsupported span; `contacts` is a bare id list, so a length is derived from the two poses or recorded |
+| ground contact GOES STALE | the terrain is editable and a structure is never told about a dig (phase 3), so digging out from under a wall leaves it `grounded`; the trees and rocks already solve this shape (`settle_trees`, `settle_rocks`, off the edit store's generation) |
+
+**And one genuine design question, not an implementation one:** a save
+written before the rule. An existing tower either stands grandfathered
+or falls down on load, and no amount of groundwork decides that.
 
 ### 11. Support for now: ground, or touching something supported
 

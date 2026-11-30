@@ -1071,7 +1071,7 @@ void build_place() {
         return;
     }
     const uint32_t id = g_structures.place(g_ghost.type, g_ghost.pos, g_ghost.rot,
-                                           g_surv.game_seconds());
+                                           g_surv.game_seconds(), g_ghost.grounded);
     if (!id) {
         g_surv.refund(r);
         hud_say("Cannot build there");
@@ -11334,6 +11334,61 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_placement.release();
             }
             g_placement.forget_facing();
+
+            // THE GRAPH A STRUCTURAL RULE WILL READ, which is recorded
+            // from the first commit so that adding the rule is not a
+            // save migration (ADR-009 decision 11) -- and a third of
+            // which was a constant. `grounded` was hard-coded false
+            // with a comment saying the caller would set it, and no
+            // caller could; the only setter was the save's own loader,
+            // so every structure ever written recorded every piece as
+            // ungrounded. That is worse than missing: the saves would
+            // have been WRONG when the rule finally read them.
+            //
+            // This asserts the graph and nothing about integrity: one
+            // piece on the ground, one on top of it, their contacts,
+            // and both through a save.
+            if (t_p12b >= 0) {
+                const float gx2 = site[0] - 20.0f, gz2 = site[2] - 28.0f;
+                const float gy2 = wg.height(gx2, gz2);
+                const float lo_p[3] = {gx2, gy2, gz2};
+                const float ident2[4] = {0, 0, 0, 1};
+                const uint32_t low = g_structures.place(t_p12b, lo_p, ident2,
+                                                        g_surv.game_seconds(), true);
+                const float hi_p[3] = {gx2, gy2 + g_pieces[t_p12b].h, gz2};
+                const uint32_t high = g_structures.place(t_p12b, hi_p, ident2,
+                                                         g_surv.game_seconds(), false);
+                const engine::build::Placed* a3 = g_structures.find(low);
+                const engine::build::Placed* b3 = g_structures.find(high);
+                bool joined = false;
+                if (b3) for (uint32_t c : b3->contacts) if (c == low) joined = true;
+                std::snprintf(buf, sizeof buf,
+                              "the graph: the lower piece is grounded (%d) and the upper is not "
+                              "(%d), and the upper records the lower as a contact (%d)",
+                              a3 && a3->grounded, b3 && !b3->grounded, int(joined));
+                check(a3 && a3->grounded && b3 && !b3->grounded && joined, buf);
+                std::string ge2;
+                const bool wrote = g_structures.save("build/build_graph.bin", wg.field_id(), ge2);
+                engine::build::Structures back2;
+                back2.init(&g_pieces, nullptr);
+                bool mis2 = false;
+                const bool read2 = wrote && back2.load("build/build_graph.bin", wg.field_id(),
+                                                       ge2, mis2);
+                // Against the LIVE set, not a number: the save holds
+                // every piece the earlier sections left standing, so a
+                // count of its own proves nothing.
+                int kept = 0, want = 0;
+                for (const engine::build::Placed& q : g_structures.pieces()) if (q.grounded) ++want;
+                if (read2) for (const engine::build::Placed& q : back2.pieces()) if (q.grounded) ++kept;
+                std::snprintf(buf, sizeof buf,
+                              "... and it survives a save: %d of %zu come back grounded, against "
+                              "%d of %zu live", kept, read2 ? back2.pieces().size() : size_t(0),
+                              want, g_structures.pieces().size());
+                check(read2 && want > 0 && kept == want &&
+                          back2.pieces().size() == g_structures.pieces().size(), buf);
+                if (high) g_structures.remove(high);
+                if (low) g_structures.remove(low);
+            }
         }
 
         // --- 17. stills ----------------------------------------------------------

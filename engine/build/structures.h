@@ -71,7 +71,12 @@ public:
     const PieceTable* table() const { return table_; }
 
     // --- the only three writers ------------------------------------------
-    uint32_t place(int type, const float pos[3], const float rot[4], double game_s);
+    // `grounded` is the caller's: whether the piece touches the real,
+    // EDITED ground. Only `Placement` knows -- it is the one thing here
+    // that can ask the field -- and it already works it out for its own
+    // support rule, so it is passed in rather than recomputed.
+    uint32_t place(int type, const float pos[3], const float rot[4], double game_s,
+                   bool grounded = false);
     bool remove(uint32_t id);
     // Returns true if it was destroyed by this.
     bool damage(uint32_t id, float hp);

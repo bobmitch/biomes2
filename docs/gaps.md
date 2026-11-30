@@ -295,21 +295,49 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   contact shadows treat a thing that is not there yet as an occluder --
   a faint darkening round its silhouette, which the old opaque ghost
   had too. [Building]
-- **NOTHING LIMITS HOW TALL OR HOW FAR OUT A STRUCTURE GOES.** Support
-  is "touch the ground, or touch a placed piece" and it does not
-  propagate, so a tower of a hundred walls stands on one and a
-  cantilever forty metres out stands on nothing. A player asked for
-  the mechanism several games have, and the groundwork is already in
-  the save: `Placed::contacts` and `support` record the connection
-  graph and nobody reads them, precisely so the rule could be added
-  without a migration. What is missing is the propagation -- a value
-  that falls with distance from the ground along the graph, refusing a
-  piece below a floor (Valheim) or breaking what is already there
-  (Rust, Space Engineers) -- and the per-kind numbers that go with it,
-  which belong in pieces.json beside `health`. It wants a decision
-  before it wants code: which of those two it is, whether it is
-  retroactive, and what it does to a structure that loads from a save
-  written before it. [Building; ADR-009 decision 11]
+- **NOTHING LIMITS HOW TALL OR HOW FAR OUT A STRUCTURE GOES**, and the
+  decision is deliberately NOT taken yet: it depends on materials that
+  do not exist (stone on a wood frame is a different question from
+  stone on stone), and on how much realism the game wants, and both are
+  better answered once building has been played. Support is "touch the
+  ground, or touch a placed piece" and it does not propagate, so a
+  tower of a hundred walls stands on one and a cantilever forty metres
+  out stands on nothing. What is SOLID, so the decision can be taken
+  later without archaeology:
+  - **The graph is recorded and now records the truth.**
+    `Placed::contacts` is every piece a piece was placed against, and
+    `Placed::grounded` whether it touches the real, EDITED ground.
+    `support` is reserved and unused. Contacts are rebuilt
+    geometrically on load (cheap, so they are not in the file);
+    `grounded` is in the file, because only `Placement` can work it
+    out. **`grounded` was a hard-coded false until 2026-11-30** -- the
+    only setter was the loader, so every save ever written recorded
+    every piece as ungrounded, which is worse than not recording it:
+    the saves would have been WRONG when the rule first read them.
+  - **There is exactly ONE place to hook a recompute.** `place`,
+    `remove` and `damage` are the only writers, each already dirties
+    its 8 m cells and bumps a generation.
+  - **A piece has no MATERIAL.** ADR-009 decision 1b's own example JSON
+    shows `"material": "wood"`; the loader has never read it and
+    pieces.json has never carried it. A rule like "stone may not stand
+    on a wood frame" needs that field first, and it is one line in
+    `PieceDef` and one in the loader.
+  - **The graph has no EDGE LENGTH.** Valheim's rule falls with
+    distance along the connection graph, far faster horizontally than
+    vertically, which is what caps a span without a ground contact --
+    the starting point the player named. `contacts` is a bare id list,
+    so the distance and the direction of each join would have to be
+    derived from the two pieces' poses (available) or recorded.
+  - **GROUND CONTACT GOES STALE and nothing notices.** The terrain is
+    editable and a structure is never told about a dig (phase 3), so
+    digging out from under a wall leaves it `grounded`. The trees and
+    rocks already solve this shape of problem (`settle_trees`,
+    `settle_rocks`, driven by the edit store's generation); a
+    structural rule would want the same hook.
+  - **A save written before the rule** is the one genuinely awkward
+    part: an existing tower either stands grandfathered or falls down
+    on load, and that is a design choice, not an implementation one.
+  [Building; ADR-009 decision 11]
 - **The joint markers do not say WHICH join R has reached.** The bars
   mark the target's EDGES, so the gable and the continuation at a ridge
   draw the same bar -- only the ghost itself, turned, tells them apart.
