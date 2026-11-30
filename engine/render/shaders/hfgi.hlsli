@@ -71,7 +71,19 @@ bool nf_clear(float3 a, float3 b) {
 // sees the other side of it), and by whether rock lies between it and the
 // point -- the visibility volume (cs_nf_vis) -- so a tunnel under a metre of
 // roof does not borrow the sunlit probes over it. False where the volume
-// does not reach; true with zeros where every probe is walled off.
+// does not reach OR where no probe stands near the point at all; true with
+// zeros where every probe that DOES stand near it is walled off.
+//
+// Those last two were one case for as long as the volume has existed, and
+// the difference is the whole of a lit room going black. A probe buried in
+// rock is switched off and leaves no bit, exactly as a probe behind a wall
+// does, so "no bit anywhere" meant both "rock all round, and dark" and
+// "nobody to ask". Inside a BUILDING the second one happens: every piece is
+// written a cell thick or more into a 1 m lattice, a 4 m room's probes land
+// in that fake rock, and the reader -- standing in real air, on a floor
+// under an open sky -- was told its ambient was zero. kNfVisPlaced says
+// which case it is, and `false` hands the point back to the caller's own
+// rule for open air instead of painting it black.
 bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
     vis = sr = sg = sb = float4(0.0f, 0.0f, 0.0f, 0.0f);
     if (l_nf.w < 0.5f) return false;
@@ -113,8 +125,12 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
     if (wsum > 1e-6f) {
         const float inv = 1.0f / wsum;
         vis *= inv; sr *= inv; sg *= inv; sb *= inv;
+        return true;
     }
-    return true;
+    // Nothing contributed. Darkness is the answer only if there was a probe
+    // to give it; with none placed near the point the near field knows
+    // nothing about it and must say so.
+    return (vmask & kNfVisPlaced) != 0u;
 }
 
 // How much of open air's ambient light reaches a point OF AIR under the top

@@ -621,8 +621,9 @@ last run's.
 
 ### Snapshots: standing exactly where someone was (F8, `--snapshot`)
 
-F8 in the window writes `build/snapshots/<yyyymmdd-hhmmss>/`: `edits.bin`
-and `trees.bin` (F6's saves), `shot.bmp` (the view as a still) and
+F8 in the window writes `build/snapshots/<yyyymmdd-hhmmss>/`: `edits.bin`,
+`trees.bin` and `structures.bin` (F6's saves), `shot.bmp` (the view as a
+still) and
 `snapshot.txt`, whose `args:` line is command-line flags -- `--cam`,
 `--time`, the weather fixed as it was (`--sea-state --wind --wind-dir
 --swell`), `--wet` (the ground's wetness is the weather's HISTORY: fixing
@@ -638,8 +639,14 @@ there (walking again once the ground has streamed in, 90 frames);
 one each; `--fire-ground x z` puts one on the edited ground under a point
 (a pit's floor, for a test). V itself now lands a fire on the EDITED
 ground, found down from eye height: it used the generated height, so a
-fire dropped into a pit floated where the surface had been. Not kept:
-logs' poses beyond trees.bin, the clock's own weather.
+fire dropped into a pit floated where the surface had been. **What the
+player has BUILT travels with a snapshot** (`structures.bin`, the same
+file F6 writes): a snapshot is for standing exactly where someone was,
+and since ADR-009 phase 2 that is as likely to be a hut as a hillside --
+without it a report about a building reproduced as bare ground, which is
+how a day went by with a lighting fault in one nobody could re-open.
+`snapshot.txt` says how many pieces it carries. Not kept: logs' poses
+beyond trees.bin, the clock's own weather.
 
 ### UI and scripting: Lua and RmlUi
 
@@ -4756,6 +4763,58 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   placed piece is scattered solid in the same list the edits use, and the
   sky-access flood stops calling the air over a hut open by construction.
   See Building for the measurements and `--no-build-gi` for the A/B.
+- **"NO PROBE TO ASK" IS NOT "NO LIGHT HERE", and for as long as the
+  volume has existed it was the same answer** (found 2026-11-30 by a
+  player, in a hut they had just built: dead-black patches on the floor
+  and the walls that "read as shadows, but are not from any light I think
+  I have in the scene" -- and they were not shadows at all, they were the
+  ambient going to exactly zero, which turns every real sun shadow inside
+  a room into a hole). `cs_nf_vis` packs which of the 27 probes round a
+  voxel it can see into bits 0..26, and a probe leaves no bit for two
+  unrelated reasons: ROCK BETWEEN (a tunnel under a metre of roof must
+  not borrow the sunlit probes over it -- the honest dark the volume
+  exists for) and NO PROBE PLACED (`nf_probe_mode` switched it off, every
+  candidate within 0.9 m buried). `nf_sample` saw one empty mask for both
+  and returned, by its own contract, "true with zeros" -- which
+  `hfgi_sample` takes at `knf >= 1` as the whole answer and paints black,
+  with no fallback.
+  **A BUILDING is where the second one happens**, because its lattice is
+  fake rock and there is a lot of it: `solid_block` marks every 1 m cell
+  the piece's box OVERLAPS, and `piece_obb` inflates a piece to at least
+  `kVoxelInflate` (0.25 m) half-thickness -- so a 12 cm wall claims every
+  lattice point within 0.75 m of its plane, a band a metre and a half
+  wide, and a floor claims the air up to 0.75 m over itself. In a 4 m
+  room the 2 m probe lattice lands in that band, every probe switches
+  off, and a reader standing in real air on a real floor under an open
+  sky was told its ambient was zero.
+  Bit 27 (`kNfVisPlaced`, near_field_common.hlsli) separates them: set
+  when at least one of the 27 was PLACED, visible or not. `nf_sample`
+  returns false where it is clear -- the near field says it does not
+  know, and the caller keeps its own rule for open air -- and true with
+  zeros only where a probe really is walled off.
+  **Measured** on `--build-test`'s hut, the ambient target alone
+  (`--post-debug 7 --ev100 10`): dead-black pixels (luma < 6) **87,715 ->
+  1,269**, mean 104.5 -> 139.9. `kVoxelInflate` 0 gives the same picture
+  to the digit, which is what says the inflation is the proximate cause
+  and the conflated answer the real one -- the bit is kept over the
+  constant because it costs nothing and leaves the flood, the navmesh and
+  the grass exactly as they were. **No leak**: `--leak-test` sealed
+  0.00101 nits, a sealed hut 29.0 against 465.6 with the layer not told
+  (16.1x) and 399.4 with a doorway. The natural world does not move at
+  all -- a cave mouth still is identical (0 pixels over 2 levels), since
+  wherever there is real air there is a probe in it -- and walking is
+  6.42 ms, unchanged.
+  **Two things made it live a long time.** `--no-build-gi` does NOT
+  remove it (it takes the building out of the near field, and the patches
+  that remain are the sun shadows that now have no ambient to sit in), so
+  the obvious A/B exonerated the obvious suspect; `--no-hfgi` is the one
+  that removes it outright, because it switches off the reader. And
+  `--build-test`'s own `build_inside.bmp` had been showing it since the
+  day the hut was first drawn: black wall faces beside sunlit ones read
+  as contrast, not as a fault. **Look at the AMBIENT TARGET
+  (`--post-debug 7`) before calling a dark region a shadow**: a shadow
+  has a shape the sun explains, and 87,000 pixels of ambient zero bounded
+  by straight axis-aligned edges do not.
 - **Not done**: see gaps.md -- the walls' own material, emitters as a
   kind of light, and the volume's reach. How dark a deep tunnel LOOKS is
   not the near field's: it gives the light (none, sealed), and dark vision

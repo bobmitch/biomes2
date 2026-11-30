@@ -29,7 +29,8 @@
 //   , .         dig radius, 0.5 m (one voxel) to 8 m; Shift: exposure
 //   - =         tree draw distance, 100 to 2000 m in 50 m steps
 //   F6 / F9     save / load: dig edits and felled trees, under build/
-//   F8          snapshot: camera, time, weather, edits and a still, under
+//   F8          snapshot: camera, time, weather, edits, what is built and
+//               a still, under
 //               build/snapshots/<time>/; --snapshot <that dir> stands you there
 //   L           sun shadows on / off
 //   G           ground cover (grass, flowers, bushes) on / off
@@ -2181,11 +2182,11 @@ void fill_view(const engine::Camera& cam, float w, float h, float t,
 
 // F8: a folder that stands someone else exactly here. snapshot.txt's "args:"
 // line is command-line flags (camera, time, fixed weather, exposure, torch,
-// walking), which --snapshot <dir> appends to the command line; edits.bin
-// and trees.bin are F6's saves; shot.bmp and shot.bmp.txt are this view as
-// a still, its exposure report included (the meter, the histogram), so what
-// the screen showed can be compared with what a rerun shows. Returns the
-// folder, or "" if it could not be written.
+// walking), which --snapshot <dir> appends to the command line; edits.bin,
+// trees.bin and structures.bin are F6's saves; shot.bmp and shot.bmp.txt
+// are this view as a still, its exposure report included (the meter, the
+// histogram), so what the screen showed can be compared with what a rerun
+// shows. Returns the folder, or "" if it could not be written.
 std::string write_snapshot(const engine::ViewConstants& view) {
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -2198,6 +2199,12 @@ std::string write_snapshot(const engine::ViewConstants& view) {
     std::string err;
     g_renderer.save_edits((dir + "/edits.bin").c_str(), err);
     g_felling.save((dir + "/trees.bin").c_str(), g_renderer.world().field_id(), err);
+    // What the player has BUILT. A snapshot is for standing exactly where
+    // someone was, and since ADR-009 phase 2 that is as likely to be a hut
+    // as a hillside -- without it a snapshot reproduces the view with the
+    // building gone, which is what makes a report about one impossible to
+    // follow up. F6 writes build/structures.bin; this is its own copy.
+    if (g_build_ok) g_structures.save((dir + "/structures.bin").c_str(), g_renderer.world().field_id(), err);
     FILE* f = std::fopen((dir + "/snapshot.txt").c_str(), "w");
     if (!f) return "";
     const engine::WeatherState& ws = g_renderer.weather_state();
@@ -2232,8 +2239,9 @@ std::string write_snapshot(const engine::ViewConstants& view) {
                  g_renderer.edits().edited_voxels(), g_renderer.edits().brick_count());
     std::fprintf(f, "# near field: %s, %s; heightfield GI %s\n", g_renderer.near_field_on() ? "on" : "off",
                  g_renderer.near_field().ready() ? "ready" : "not ready", g_renderer.hfgi() ? "on" : "off");
-    std::fprintf(f, "# campfires: %zu; not kept: logs' poses beyond trees.bin, the clock's own weather\n",
-                 g_renderer.lights().size());
+    std::fprintf(f, "# campfires: %zu; pieces built: %zu; not kept: logs' poses beyond trees.bin, "
+                    "the clock's own weather\n",
+                 g_renderer.lights().size(), g_build_ok ? g_structures.pieces().size() : size_t(0));
     std::fclose(f);
     g_renderer.capture(view, (dir + "/shot.bmp").c_str(), err);
     // What the meter made of it: the still adapts instantly, so this is the
@@ -6676,6 +6684,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         bool mismatch = false;
         g_renderer.load_edits((g_snapshot_dir + "/edits.bin").c_str(), err, mismatch);
         g_felling.load((g_snapshot_dir + "/trees.bin").c_str(), g_renderer.world().field_id(), err, mismatch);
+        if (g_build_ok) {
+            bool bmis = false;
+            g_structures.load((g_snapshot_dir + "/structures.bin").c_str(), g_renderer.world().field_id(),
+                              err, bmis);
+            mismatch = mismatch || bmis;
+        }
         const std::string cl = cmdline;
         const size_t sw = cl.find("--snap-walk ");
         if (sw != std::string::npos &&
