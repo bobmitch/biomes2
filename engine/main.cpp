@@ -11438,7 +11438,251 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             check(worst_e <= engine::build::Ghost::kMaxEdges, buf);
         }
 
-        // --- 18. stills ----------------------------------------------------------
+        // --- 18. voxelisation: what the rest of the engine is told -------------
+        // ADR-009 decision 8. `solid_cell` was DECLARED, IMPLEMENTED AND
+        // CALLED BY NOTHING for the whole of phase 2, which in this layer
+        // has meant wrong three times out of three (the roof's sockets,
+        // the floor's underside, the join cap). It is the one thing every
+        // phase 3 consumer rests on, so it is measured before any of them
+        // is wired to it.
+        //
+        // The lattice is the CONSUMERS': the near field's fill and the
+        // sky-access flood both evaluate the field AT integer metres, so
+        // a point stands for the cell CENTRED on it.
+        //
+        // EVERY SUBJECT HERE IS ITS OWN, a few hundred metres from the
+        // hut and ON THE LATTICE. The first version measured the hut that
+        // sections 2-17 had been building against, and its nine interior
+        // points all came out solid -- correctly: by section 18 a dozen
+        // test walls from the snapping sections are standing in it.
+        std::fprintf(f, "\n18. voxelisation for the near field, the flood and the navmesh\n");
+        {
+            const int t_panel = g_pieces.find("wood_panel_1x1");
+            const int t_beam = g_pieces.find("wood_beam_2");
+            check(t_panel >= 0 && t_beam >= 0, "the 1 m panel and the 2 m beam exist");
+            const float ox = std::floor(hx) + 200.0f, oz = std::floor(hz) + 200.0f;
+            const float oy = std::floor(hy);
+            if (t_panel >= 0 && t_beam >= 0) {
+                // (a) THE NAMED TRAP: a 12 cm panel, square on and turned.
+                // A centre-inside-the-hull test marks nothing at all here
+                // -- the panel is thinner than the lattice and the points
+                // fall either side of it.
+                for (int turn = 0; turn < 2; ++turn) {
+                    float q[4];
+                    yaw_q(turn ? 45.0f : 0.0f, q);
+                    const float p[3] = {ox + 0.5f, oy, oz + 0.5f};
+                    const uint32_t id = g_structures.place(t_panel, p, q, 0.0);
+                    int n = 0;
+                    for (int z = -3; z <= 3; ++z)
+                        for (int x = -3; x <= 3; ++x)
+                            if (g_structures.solid_cell(int(ox) + x, int(oy), int(oz) + z)) ++n;
+                    std::snprintf(buf, sizeof buf,
+                                  "a 12 cm panel turned %2d deg voxelises as %d solid cells, not 0",
+                                  turn ? 45 : 0, n);
+                    check(n > 0, buf);
+                    g_structures.remove(id);
+                }
+
+                // (b) THE ORIENTED BOX, not the world bound of it. The
+                // shipped rule bounded the turned box on the WORLD axes
+                // and inflated those, which is the same thing for an
+                // axis-aligned piece and nothing like it for a turned
+                // one. A 2 m beam at 45 degrees bounds a SQUARE in plan,
+                // so the marked region comes out as wide as it is long;
+                // the oriented box marks a BAR. That is the difference,
+                // said as a number: how far the solid cells reach along
+                // the beam against how far across it.
+                {
+                    float q[4];
+                    yaw_q(45.0f, q);
+                    const float p[3] = {ox, oy, oz};
+                    const uint32_t id = g_structures.place(t_beam, p, q, 0.0);
+                    float a[3], b[3];
+                    const float la[3] = {-1.0f, 0.0f, 0.0f}, lb[3] = {1.0f, 0.0f, 0.0f};
+                    engine::build::piece_point(p, q, la, a);
+                    engine::build::piece_point(p, q, lb, b);
+                    float ux = b[0] - a[0], uz = b[2] - a[2];
+                    const float ul = std::sqrt(ux * ux + uz * uz);
+                    ux /= ul; uz /= ul;
+                    float along = 0.0f, across = 0.0f;
+                    int n = 0;
+                    for (int z = -3; z <= 3; ++z)
+                        for (int x = -3; x <= 3; ++x) {
+                            if (!g_structures.solid_cell(int(ox) + x, int(oy), int(oz) + z)) continue;
+                            ++n;
+                            const float dx = float(int(ox) + x) - p[0], dz = float(int(oz) + z) - p[2];
+                            along = (std::max)(along, std::fabs(dx * ux + dz * uz));
+                            across = (std::max)(across, std::fabs(dx * uz - dz * ux));
+                        }
+                    std::snprintf(buf, sizeof buf,
+                                  "a 2 m beam at 45 deg: %d solid cells, reaching %.2f m along it and "
+                                  "%.2f m across -- a bar, not a square",
+                                  n, along, across);
+                    // The beam is +-1 m along and, inflated, +-0.5 m
+                    // across; a lattice point's own cell adds half a metre
+                    // either way. So along reaches ~1.5 and across ~1.0,
+                    // and the world bound would make both ~1.06.
+                    check(n > 0 && along >= 1.4f && across <= 1.05f, buf);
+                    g_structures.remove(id);
+                }
+
+                // (c) A HUT ON THE LATTICE: its walls solid and its inside
+                // AIR. That is the shape every consumer needs -- a wall
+                // the navmesh can stamp and a room the near field can
+                // leave dark -- and it is what the inflation has to not
+                // destroy: a wall inflated to exactly a cell shares its
+                // faces with the cells either side, so the overlap test
+                // is strict or a 4 m hut loses two of its three columns
+                // of interior air.
+                std::vector<uint32_t> hut;
+                if (t_floor >= 0 && t_wall >= 0 && t_roof >= 0) {
+                    float q0[4];
+                    yaw_q(0.0f, q0);
+                    for (int i = 0; i < 4; ++i) {
+                        const float p[3] = {ox + ((i & 1) ? 1.0f : -1.0f), oy,
+                                            oz + ((i & 2) ? 1.0f : -1.0f)};
+                        hut.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                    }
+                    for (int side = 0; side < 4; ++side)
+                        for (int half = 0; half < 2; ++half) {
+                            if (side == 0 && half == 0) continue;     // the doorway
+                            const float al = half ? 1.0f : -1.0f;
+                            float p[3], q[4];
+                            if (side == 0) { p[0] = ox + al; p[2] = oz - 2.0f; yaw_q(0.0f, q); }
+                            else if (side == 1) { p[0] = ox + al; p[2] = oz + 2.0f; yaw_q(0.0f, q); }
+                            else if (side == 2) { p[0] = ox - 2.0f; p[2] = oz + al; yaw_q(90.0f, q); }
+                            else { p[0] = ox + 2.0f; p[2] = oz + al; yaw_q(90.0f, q); }
+                            p[1] = oy + 0.12f;
+                            hut.push_back(g_structures.place(t_wall, p, q, 0.0));
+                        }
+                    for (int r = 0; r < 2; ++r) {
+                        float p[3], q[4];
+                        yaw_q(r ? 180.0f : 0.0f, q);
+                        p[0] = ox;
+                        p[1] = oy + 2.12f;
+                        p[2] = oz + (r ? 1.0f : -1.0f);
+                        hut.push_back(g_structures.place(t_roof, p, q, 0.0));
+                    }
+                }
+                const int fy = int(oy) + 1;      // a metre over the floor
+                {
+                    int wall = 0, inside = 0;
+                    const int wo[4][2] = {{0, -2}, {0, 2}, {-2, 0}, {2, 0}};
+                    for (int d = 0; d < 4; ++d)
+                        if (g_structures.solid_cell(int(ox) + wo[d][0], fy, int(oz) + wo[d][1])) ++wall;
+                    for (int z = -1; z <= 1; ++z)
+                        for (int x = -1; x <= 1; ++x)
+                            if (!g_structures.solid_cell(int(ox) + x, fy, int(oz) + z)) ++inside;
+                    std::snprintf(buf, sizeof buf,
+                                  "a 4 m hut, a metre over its floor: %d of its 4 wall lines solid, %d "
+                                  "of its 9 inside points air",
+                                  wall, inside);
+                    check(wall == 4 && inside == 9, buf);
+                }
+
+                // (d) THE SAME ANSWER IN A BLOCK as one cell at a time.
+                // The near field's fill asks 512 points of every 8 m block
+                // it scrolls in, and a batch that disagreed with the
+                // single would be a bug invisible from either side.
+                {
+                    const int v0[3] = {int(ox) - 4, int(oy) - 1, int(oz) - 4};
+                    const int n[3] = {8, 8, 8};
+                    std::vector<uint8_t> mask(512, 0);
+                    g_structures.solid_block(v0, n, mask.data());
+                    int solid = 0, differ = 0;
+                    for (int z = 0; z < 8; ++z)
+                        for (int y = 0; y < 8; ++y)
+                            for (int x = 0; x < 8; ++x) {
+                                const uint8_t m = mask[size_t((z * 8 + y) * 8 + x)];
+                                if (m) ++solid;
+                                if ((m != 0) !=
+                                    g_structures.solid_cell(v0[0] + x, v0[1] + y, v0[2] + z))
+                                    ++differ;
+                            }
+                    std::snprintf(buf, sizeof buf,
+                                  "an 8 m block of it: %d of 512 points solid, %d disagree with the "
+                                  "single-cell answer",
+                                  solid, differ);
+                    check(differ == 0 && solid > 0, buf);
+                }
+
+                // (e) THE COLUMN TOPS the flood's `open_above` needs: air
+                // over the terrain is open sky BY CONSTRUCTION, and a roof
+                // is what makes that false.
+                {
+                    std::vector<float> tops(64, 0.0f);
+                    const int x0 = int(std::floor(ox / 8.0f)) * 8, z0 = int(std::floor(oz / 8.0f)) * 8;
+                    g_structures.column_tops(x0, z0, 8, tops.data());
+                    float best = -1e30f;
+                    int covered = 0;
+                    for (float v : tops)
+                        if (v > -1e29f) { ++covered; best = (std::max)(best, v); }
+                    // The hut's own middle column: under the ridge, so its
+                    // top is the roof and not the floor. (The block need
+                    // not hold the whole hut -- a 4 m hut straddles the 8 m
+                    // grid as often as not -- so the count is a reading and
+                    // the middle column is the check.)
+                    const float mid = tops[size_t(int(oz) - z0) * 8 + size_t(int(ox) - x0)];
+                    std::snprintf(buf, sizeof buf,
+                                  "%d of that block's 64 columns have something built over them; its "
+                                  "middle column's top is %.2f m, the ridge is at %.2f",
+                                  covered, mid, oy + 4.12f);
+                    check(covered > 0 && mid > oy + 3.5f && best > oy + 3.5f, buf);
+                }
+
+                // (f) THE HULLS the navmesh rasterises: the drawn mesh, in
+                // the world. A box stamped as a solid prism would fill the
+                // air under a roof, so the worker gets triangles.
+                {
+                    const float lo[3] = {ox - 4.0f, oy - 1.0f, oz - 4.0f};
+                    const float hi[3] = {ox + 4.0f, oy + 7.0f, oz + 4.0f};
+                    std::vector<float> hv;
+                    std::vector<int> ht;
+                    g_structures.hull_triangles(lo, hi, hv, ht);
+                    bool near_it = !hv.empty();
+                    for (size_t i = 0; i + 2 < hv.size(); i += 3)
+                        if (hv[i] < lo[0] - 8.0f || hv[i] > hi[0] + 8.0f) near_it = false;
+                    std::snprintf(buf, sizeof buf,
+                                  "it hands the navmesh %zu vertices and %zu triangles, all of them "
+                                  "near it",
+                                  hv.size() / 3, ht.size() / 3);
+                    check(!ht.empty() && ht.size() % 3 == 0 && near_it, buf);
+                }
+
+                // (g) THE CELL GRID IS WHAT MAKES IT AFFORDABLE. The fill
+                // asks for blocks nowhere near a building far more often
+                // than near one, so the empty answer must not walk the
+                // piece list.
+                {
+                    const float nlo[3] = {ox + 400.0f, oy, oz + 400.0f};
+                    const float nhi[3] = {ox + 408.0f, oy + 8.0f, oz + 408.0f};
+                    const float flo[3] = {ox - 4.0f, oy - 1.0f, oz - 4.0f};
+                    const float fhi[3] = {ox + 4.0f, oy + 7.0f, oz + 4.0f};
+                    check(g_structures.any_in_box(flo, fhi), "any_in_box finds the hut");
+                    check(!g_structures.any_in_box(nlo, nhi), "any_in_box says no 400 m away");
+                    const int v0[3] = {int(ox) + 400, int(oy), int(oz) + 400};
+                    const int n[3] = {8, 8, 8};
+                    std::vector<uint8_t> mask(512, 1);
+                    LARGE_INTEGER fq, q0, q1;
+                    QueryPerformanceFrequency(&fq);
+                    QueryPerformanceCounter(&q0);
+                    for (int i = 0; i < 1000; ++i) g_structures.solid_block(v0, n, mask.data());
+                    QueryPerformanceCounter(&q1);
+                    const double us = double(q1.QuadPart - q0.QuadPart) * 1e6 / double(fq.QuadPart) / 1000.0;
+                    int any = 0;
+                    for (uint8_t m : mask) any += m;
+                    std::snprintf(buf, sizeof buf,
+                                  "an empty 8 m block (512 points) costs %.2f us over %zu pieces and "
+                                  "answers 0 solid",
+                                  us, g_structures.pieces().size());
+                    check(any == 0 && us < 20.0, buf);
+                }
+                for (uint32_t id : hut)
+                    if (id) g_structures.remove(id);
+            }
+        }
+
+        // --- 19. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);

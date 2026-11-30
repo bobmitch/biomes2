@@ -746,6 +746,59 @@ The 1 m module is chosen partly for this: an axis-aligned 1 m piece on the
 1 m lattice fills whole cells exactly, so the inflation only ever matters
 for the thin and the turned.
 
+**BUILT, and the primitive was wrong in two ways that only a test could
+see.** `solid_cell` was declared, implemented and **called by nothing** for
+the whole of phase 2. In this layer that has meant wrong three times out of
+three -- the roof's sockets tipped a roof onto its back, the floor had no
+socket on its underside, the join cap truncated in silence -- so it was
+measured before a single consumer was wired to it (`--build-test`
+section 18, every subject its own and on the lattice).
+
+- **It bounded the turned box on the WORLD axes and inflated those**, where
+  this decision says the ORIENTED box. For an axis-aligned piece the two
+  are the same and for a turned one they are nothing alike: a 2 m beam at
+  45 degrees bounds a SQUARE in plan, so the solid cells came out reaching
+  as far across the beam as along it -- **1.41 m and 1.41 m**, where the
+  oriented box gives 1.41 and 0.71. Two corners of that square hold no wood
+  and are a metre from the beam. Said as a shape: the marked region must be
+  a BAR, and it was a square.
+- **The cell it answered for was [c, c + 1), and both consumers want
+  [c - 0.5, c + 0.5).** The near field's fill and the sky-access flood both
+  evaluate the field AT integer metres, so a lattice point stands for the
+  cell CENTRED on it. Half a metre of silent offset, which is four times
+  the width of the thing being voxelised.
+- **And the inflation here was too much by half, measured.** A whole cell
+  across the thinnest axis takes a 12 cm FLOOR to 0.56 m above itself and
+  marks the lattice point A METRE OVER THE FLOOR solid -- the point the
+  player stands in, and the only place a 4 m room's interior probe can be.
+  All nine of the test hut's inside points came out rock. The trap this
+  decision names is CONTAINMENT, and OVERLAP does not have it at all: any
+  box with a volume meets the inside of some cell, so the inflation is a
+  belt on a test that needs none. It is **half a cell** now
+  (`Structures::kVoxelInflate`), which still leaves a thin piece a real
+  share of a cell for the occupancy ramp to find.
+
+The test is six axes of separation, not fifteen: dropping the nine cross
+products can only report an overlap that is not there, which is the safe
+side and half the arithmetic. It is STRICT, or a wall inflated to exactly
+a cell claims the cells either side of it and a 4 m hut loses two of its
+three columns of interior air. Three mutants, each caught by the check it
+is for: the world bound (the beam reads 1.41 across), containment (a 12 cm
+panel voxelises as 0 cells, the hut's walls as 0 of 4), a whole cell of
+inflation (0 of the hut's 9 inside points are air).
+
+**The interface grew three things the consumers needed and one cell at a
+time could not give.** `solid_block` answers a block of the lattice in one
+pass off the BUILD CELL grid, because the near field's fill asks 512 points
+of every 8 m block it scrolls in and the first version walked every piece
+in the world per cell -- an empty 8 m block now costs **0.07 us**.
+`any_in_box` is the cheap gate off the cell grid alone. `column_tops`
+is what the flood's `open_above` needs: air over the terrain is open sky BY
+CONSTRUCTION, and a roof is what makes that false -- the same shape as the
+edit store's own `column_top`, which is already read there for the same
+reason. And the navmesh takes `hull_triangles` instead of any of them: a
+box stamped as a solid prism would fill the air under a roof.
+
 ### 9. Snapping: snap points are data; the nearest valid PAIR wins
 
 Each piece type carries a list of snap points in its own frame -- position,

@@ -223,30 +223,199 @@ size_t Structures::bodies() const {
     return n;
 }
 
-bool Structures::solid_cell(int cx, int cy, int cz) const {
-    // The 1 m voxel's box, and a piece inflated to at least one cell across
-    // its thinnest axis. A wall panel is 12 cm thick and may be turned off
-    // axis, so testing whether the voxel's CENTRE is inside the hull misses
-    // it entirely and the hut voxelises as nothing at all -- the navmesh's
-    // own lesson, fixed the same way.
-    const float lo[3] = {float(cx), float(cy), float(cz)};
-    const float hi[3] = {float(cx) + 1.0f, float(cy) + 1.0f, float(cz) + 1.0f};
-    for (const Placed& q : p_) {
-        float blo[3], bhi[3];
-        box_world(q, blo, bhi);
-        bool hit = true;
-        for (int k = 0; k < 3 && hit; ++k) {
-            float a = blo[k], b = bhi[k];
-            if (b - a < 1.0f) {                 // thinner than the lattice: inflate it
-                const float m = 0.5f * (a + b);
-                a = m - 0.5f;
-                b = m + 0.5f;
-            }
-            if (hi[k] < a || lo[k] > b) hit = false;
-        }
-        if (hit) return true;
+// --- voxelisation (decision 8, phase 3) ------------------------------------
+// A piece as an ORIENTED box in the world, inflated in its OWN frame so no
+// axis is thinner than a lattice cell. The first version bounded the turned
+// box on the WORLD axes and inflated those, which is the same thing for an
+// axis-aligned piece and nothing like it for a turned one: a 2 m beam at 45
+// degrees bounds 1.5 m square in plan, and two corners of that square hold
+// no wood at all and are a metre from the beam. Measured, --build-test 18.
+struct Obb {
+    float c[3];          // centre, world
+    float ax[3][3];      // the piece's own axes, unit, world
+    float h[3];          // half extents, inflated
+    float lo[3], hi[3];  // the world bound of all that, for ranging
+};
+
+namespace {
+// Does the oriented box strictly overlap the axis-aligned one? Six axes,
+// not fifteen: leaving out the nine cross products can only report an
+// overlap that is not there, which is the safe side here and is half the
+// arithmetic. STRICT, because a wall inflated to exactly a cell shares its
+// faces with the cells either side and must not claim them -- a 4 m hut's
+// walls would otherwise eat two of its three columns of interior air.
+bool obb_hits_box(const Obb& o, const float lo[3], const float hi[3]) {
+    const float bc[3] = {0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])};
+    const float bh[3] = {0.5f * (hi[0] - lo[0]), 0.5f * (hi[1] - lo[1]), 0.5f * (hi[2] - lo[2])};
+    const float dc[3] = {o.c[0] - bc[0], o.c[1] - bc[1], o.c[2] - bc[2]};
+    for (int k = 0; k < 3; ++k) {
+        const float r = std::fabs(o.ax[0][k]) * o.h[0] + std::fabs(o.ax[1][k]) * o.h[1] +
+                        std::fabs(o.ax[2][k]) * o.h[2];
+        if (std::fabs(dc[k]) >= bh[k] + r) return false;
     }
+    for (int k = 0; k < 3; ++k) {
+        const float* a = o.ax[k];
+        const float r = std::fabs(a[0]) * bh[0] + std::fabs(a[1]) * bh[1] + std::fabs(a[2]) * bh[2];
+        if (std::fabs(dc[0] * a[0] + dc[1] * a[1] + dc[2] * a[2]) >= r + o.h[k]) return false;
+    }
+    return true;
+}
+}  // namespace
+
+void Structures::piece_obb(const Placed& q, Obb& o) const {
+    const PieceDef& d = (*table_)[q.type];
+    float mid[3];
+    for (int k = 0; k < 3; ++k) {
+        mid[k] = 0.5f * (d.lo[k] + d.hi[k]);
+        // HALF A CELL ACROSS THE THIN AXES, and decision 8's whole cell
+        // was measured and halved. The trap it names is CONTAINMENT: a
+        // 12 cm panel is thinner than the lattice and the points fall
+        // either side of it. Overlap does not have that trap at all --
+        // any box with a volume meets the inside of some cell -- so the
+        // inflation is a belt on a test that needs none, and a whole
+        // cell is half a metre of solid round every surface. A 12 cm
+        // FLOOR so inflated reaches 0.56 m above itself and marks the
+        // lattice point A METRE OVER THE FLOOR solid: the point the
+        // player stands in, and the only place a 4 m room's interior
+        // probe can be. Measured -- all nine of the test hut's inside
+        // points came out rock. Half a cell keeps a thin piece worth a
+        // real share of a cell for the occupancy ramp to find, and
+        // leaves the room its air.
+        o.h[k] = (std::max)(0.5f * (d.hi[k] - d.lo[k]), kVoxelInflate);
+    }
+    piece_point(q.pos, q.rot, mid, o.c);
+    const float e[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int k = 0; k < 3; ++k) piece_dir(q.rot, e[k], o.ax[k]);
+    for (int k = 0; k < 3; ++k) {
+        const float r = std::fabs(o.ax[0][k]) * o.h[0] + std::fabs(o.ax[1][k]) * o.h[1] +
+                        std::fabs(o.ax[2][k]) * o.h[2];
+        o.lo[k] = o.c[k] - r;
+        o.hi[k] = o.c[k] + r;
+    }
+}
+
+// Every piece whose BUILD CELL meets the world box, once each.
+void Structures::gather(const float lo[3], const float hi[3], std::vector<uint32_t>& out) const {
+    out.clear();
+    int c0[3], c1[3];
+    cell_of(lo, c0);
+    cell_of(hi, c1);
+    for (int z = c0[2]; z <= c1[2]; ++z)
+        for (int y = c0[1]; y <= c1[1]; ++y)
+            for (int x = c0[0]; x <= c1[0]; ++x) {
+                std::unordered_map<uint64_t, Cell>::const_iterator it = cells_.find(key_of(x, y, z));
+                if (it == cells_.end()) continue;
+                for (uint32_t id : it->second.ids) out.push_back(id);
+            }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+bool Structures::any_in_box(const float lo[3], const float hi[3]) const {
+    if (p_.empty()) return false;
+    int c0[3], c1[3];
+    cell_of(lo, c0);
+    cell_of(hi, c1);
+    for (int z = c0[2]; z <= c1[2]; ++z)
+        for (int y = c0[1]; y <= c1[1]; ++y)
+            for (int x = c0[0]; x <= c1[0]; ++x) {
+                std::unordered_map<uint64_t, Cell>::const_iterator it = cells_.find(key_of(x, y, z));
+                if (it != cells_.end() && !it->second.ids.empty()) return true;
+            }
     return false;
+}
+
+void Structures::solid_block(const int v0[3], const int n[3], uint8_t* out) const {
+    std::memset(out, 0, size_t(n[0]) * size_t(n[1]) * size_t(n[2]));
+    if (p_.empty()) return;
+    const float lo[3] = {float(v0[0]) - 0.5f, float(v0[1]) - 0.5f, float(v0[2]) - 0.5f};
+    const float hi[3] = {float(v0[0] + n[0]) - 0.5f, float(v0[1] + n[1]) - 0.5f,
+                         float(v0[2] + n[2]) - 0.5f};
+    std::vector<uint32_t> ids;
+    gather(lo, hi, ids);
+    for (uint32_t id : ids) {
+        const Placed* q = find(id);
+        if (!q) continue;
+        Obb o;
+        piece_obb(*q, o);
+        int a[3], b[3];
+        for (int k = 0; k < 3; ++k) {
+            // The lattice points whose own cell can reach the piece.
+            a[k] = (std::max)(v0[k], int(std::ceil(o.lo[k] - 0.5f)));
+            b[k] = (std::min)(v0[k] + n[k] - 1, int(std::floor(o.hi[k] + 0.5f)));
+        }
+        for (int z = a[2]; z <= b[2]; ++z)
+            for (int y = a[1]; y <= b[1]; ++y) {
+                const size_t row = (size_t(z - v0[2]) * size_t(n[1]) + size_t(y - v0[1])) * size_t(n[0]);
+                for (int x = a[0]; x <= b[0]; ++x) {
+                    if (out[row + size_t(x - v0[0])]) continue;
+                    const float clo[3] = {float(x) - 0.5f, float(y) - 0.5f, float(z) - 0.5f};
+                    const float chi[3] = {float(x) + 0.5f, float(y) + 0.5f, float(z) + 0.5f};
+                    if (obb_hits_box(o, clo, chi)) out[row + size_t(x - v0[0])] = 1;
+                }
+            }
+    }
+}
+
+bool Structures::solid_cell(int cx, int cy, int cz) const {
+    const int v0[3] = {cx, cy, cz};
+    const int n[3] = {1, 1, 1};
+    uint8_t m = 0;
+    solid_block(v0, n, &m);
+    return m != 0;
+}
+
+void Structures::column_tops(int x0, int z0, int n, float* out) const {
+    for (int i = 0; i < n * n; ++i) out[i] = -1e30f;
+    if (p_.empty()) return;
+    // Every build cell in this 8 m column of the world, AT ANY HEIGHT: a
+    // roof two cells up is exactly what the flood needs to hear about.
+    const int cx = int(std::floor(float(x0) / kCell)), cz = int(std::floor(float(z0) / kCell));
+    auto un = [](int v) { return v >= (1 << 20) ? v - (1 << 21) : v; };
+    for (std::unordered_map<uint64_t, Cell>::const_iterator it = cells_.begin(); it != cells_.end(); ++it) {
+        if (un(int((it->first >> 42) & 0x1FFFFF)) != cx || un(int(it->first & 0x1FFFFF)) != cz) continue;
+        for (uint32_t id : it->second.ids) {
+            const Placed* q = find(id);
+            if (!q) continue;
+            Obb o;
+            piece_obb(*q, o);
+            const int a0 = (std::max)(x0, int(std::ceil(o.lo[0] - 0.5f)));
+            const int a1 = (std::min)(x0 + n - 1, int(std::floor(o.hi[0] + 0.5f)));
+            const int b0 = (std::max)(z0, int(std::ceil(o.lo[2] - 0.5f)));
+            const int b1 = (std::min)(z0 + n - 1, int(std::floor(o.hi[2] + 0.5f)));
+            for (int z = b0; z <= b1; ++z)
+                for (int x = a0; x <= a1; ++x) {
+                    float& v = out[size_t(z - z0) * size_t(n) + size_t(x - x0)];
+                    v = (std::max)(v, o.hi[1]);
+                }
+        }
+    }
+}
+
+void Structures::hull_triangles(const float lo[3], const float hi[3], std::vector<float>& verts,
+                                std::vector<int>& tris) const {
+    if (p_.empty()) return;
+    std::vector<uint32_t> ids;
+    gather(lo, hi, ids);
+    for (uint32_t id : ids) {
+        const Placed* q = find(id);
+        if (!q) continue;
+        float blo[3], bhi[3];
+        box_world(*q, blo, bhi);
+        bool miss = false;
+        for (int k = 0; k < 3 && !miss; ++k)
+            if (bhi[k] < lo[k] || blo[k] > hi[k]) miss = true;
+        if (miss) continue;
+        const PieceDef& d = (*table_)[q->type];
+        const int base = int(verts.size() / 3);
+        for (size_t v = 0; v + 2 < d.hull.size(); v += 3) {
+            const float l[3] = {d.hull[v], d.hull[v + 1], d.hull[v + 2]};
+            float w[3];
+            piece_point(q->pos, q->rot, l, w);
+            for (int k = 0; k < 3; ++k) verts.push_back(w[k]);
+        }
+        for (uint32_t i : d.hull_idx) tris.push_back(base + int(i));
+    }
 }
 
 bool Structures::overlaps(int type, const float pos[3], const float rot[4], float slack,

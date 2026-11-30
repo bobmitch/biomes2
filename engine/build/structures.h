@@ -44,6 +44,9 @@ class PhysicsWorld;
 
 namespace build {
 
+// A piece's oriented box, inflated to the lattice (structures.cpp).
+struct Obb;
+
 struct Placed {
     uint32_t id = 0;        // stable, monotonic: the save identity
     uint16_t type = 0;      // into the PieceTable
@@ -66,6 +69,10 @@ public:
     static constexpr float kCell = 8.0f;           // metres, the build cell
     static constexpr float kPhysicsRadius = 64.0f; // cells with a body round the player
     static constexpr float kTouch = 0.12f;         // how close counts as touching
+    // The least HALF extent a piece is voxelised with, on any axis: half
+    // a 1 m lattice cell. See piece_obb -- decision 8 asked for a whole
+    // cell and a whole cell marks the air a metre over a floor solid.
+    static constexpr float kVoxelInflate = 0.25f;
 
     void init(const PieceTable* table, PhysicsWorld* physics) { table_ = table; physics_ = physics; }
     const PieceTable* table() const { return table_; }
@@ -93,11 +100,44 @@ public:
     uint64_t generation() const { return gen_; }
 
     // --- what the world has to be told (decision 8, phase 3) --------------
-    // Is any part of a placed piece inside this 1 m cell? Conservative: a
-    // piece's box is inflated to at least one cell across its thinnest
-    // axis, because a 12 cm panel is thinner than the lattice and a
-    // centre-inside test would miss a hut entirely.
+    // THE LATTICE IS THE CONSUMERS', NOT THIS LAYER'S. The near field's
+    // fill and the sky-access flood both evaluate the field AT integer
+    // metres (`real_terrain_density(x, y, z, 1)`, `density(x, y, z)`), so
+    // the cell a lattice point stands for is the one CENTRED on it,
+    // [c - 0.5, c + 0.5). It is said here because the first version
+    // answered for [c, c + 1) and nothing called it: half a metre of
+    // silent offset in both consumers, which is the width of the thing
+    // being voxelised.
+    //
+    // Conservative by construction: a piece's ORIENTED box is inflated in
+    // its OWN frame to at least one cell across every axis thinner than
+    // one, and the test is OVERLAP, never containment -- a 12 cm panel is
+    // thinner than the lattice and a centre-inside test voxelises a hut
+    // as nothing at all. A cell wrongly called solid darkens a little too
+    // much; a cell wrongly called air leaks daylight into a sealed room
+    // and lets a creature walk through the wall.
     bool solid_cell(int cx, int cy, int cz) const;
+    // The same question over a block of the lattice at once, one byte a
+    // point, x fastest. The candidates come from the BUILD CELLS the
+    // block touches, so the cost is the pieces near it and not every
+    // piece in the world -- which is what makes it usable by the near
+    // field, whose fill asks 512 points of every 8 m block it scrolls in.
+    void solid_block(const int v0[3], const int n[3], uint8_t* out) const;
+    // Is any piece at all inside this world box? The cheap gate the
+    // consumers ask first, off the cell grid alone.
+    bool any_in_box(const float lo[3], const float hi[3]) const;
+    // The highest point of any piece over each 1 m column of an 8 m
+    // block, or -1e30 where there is none. The sky-access flood's
+    // `open_above` needs it for the same reason it needs the edit
+    // store's `column_top`: air over the terrain is open sky BY
+    // CONSTRUCTION, and a roof is what makes that false.
+    void column_tops(int x0, int z0, int n, float* out) const;
+    // The world-space hull triangles of every piece overlapping a box,
+    // appended. The navmesh's worker rasterises them (nav_tile.cpp): a
+    // box stamped as a solid prism would fill the air under a roof, and
+    // the hull is already the drawn mesh (decision 7).
+    void hull_triangles(const float lo[3], const float hi[3], std::vector<float>& verts,
+                        std::vector<int>& tris) const;
 
     // --- placement's questions --------------------------------------------
     // Does this pose overlap a placed piece by more than `slack`?
@@ -138,6 +178,10 @@ private:
     void dirty_at(const float p[3]);
     void rebuild(uint64_t key, Cell& c);
     void box_world(const Placed& q, float lo[3], float hi[3]) const;
+    // The piece as an oriented box, inflated; and every piece whose build
+    // cell meets a world box, once each.
+    void piece_obb(const Placed& q, Obb& o) const;
+    void gather(const float lo[3], const float hi[3], std::vector<uint32_t>& out) const;
 
     const PieceTable* table_ = nullptr;
     PhysicsWorld* physics_ = nullptr;
