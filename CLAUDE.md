@@ -133,7 +133,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, and the grass a floor bares),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
-`--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk),
+`--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
 `--mimic-test` (the mimic's script: heard, unheard, seen, chased, stared, lost, by moonlight and torchlight),
 `--combat-test` (blows both ways: a windup that lands or is stepped out of, the player's axe, a death),
 `--clock-jump` (with `--shot`: the light under the ground after the clock
@@ -2510,7 +2510,16 @@ builder reaches for often enough to want a key.
   sealed, has no way in (2 tiles rebuilt in 465 ms); with its doorway
   opened the path in is complete, 7.3 m against 7.0 m straight, ends
   0.00 m from the middle and crosses the ring of walls only at the
-  doorway. `--leak-test`'s hut: **30.9 nits sealed against 466 with the
+  doorway. **`--move-test` L walks a CREATURE down it**, because a path
+  query is the mesh's own answer and what phase 3 is for is a mimic that
+  does not walk through a hut: a sealed one across its route, and the
+  walker is there in 15.1 s, 0.59 m off, its closest approach to the
+  middle **2.30 m** and **0 frames** inside the walls (not rasterised:
+  0.01 m and 143 frames). **That settle loop has to RENDER**, and the
+  first version did not: a tile waits on the tree and rock fields
+  (`NavWorld::set_ready`) and those only advance on a rendered frame, so
+  twenty thousand frames of physics alone dispatched no job at all and
+  the walker set off across a mesh that had never heard of the hut. `--leak-test`'s hut: **30.9 nits sealed against 466 with the
   layer not told** (15.1x) and 404 with a doorway, and the flood puts the
   camera **255 m / 0 m / 3 m** from the sky in those three. `--build-test`
   19: a camera low over meadow sees **15134 near blades**, a 4 m deck of

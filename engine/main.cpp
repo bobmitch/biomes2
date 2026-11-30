@@ -1023,8 +1023,8 @@ void build_aim_from(engine::build::Aim& a) {
 // Drained once and handed to all four, the way a dig's box is. It is a
 // free function rather than something inside build_frame because the
 // headless modes place pieces without a ghost. (Defined below, where the
-// navmesh is.)
-void build_world_changed();
+// navmesh is.) Returns the number of boxes it handed on, for the reports.
+size_t build_world_changed();
 
 // The ghost, once a frame: what would be placed and whether it may be.
 void build_frame(float dt) {
@@ -1377,9 +1377,10 @@ void gather_nav(engine::nav::TileInput& in) {
     }
 }
 
-void build_world_changed() {
+size_t build_world_changed() {
     static std::vector<float> boxes;
     g_structures.take_changed(boxes);
+    const size_t n = boxes.size() / 6;
     for (size_t i = 0; i + 5 < boxes.size(); i += 6) {
         const float lo[3] = {boxes[i], boxes[i + 1], boxes[i + 2]};
         const float hi[3] = {boxes[i + 3], boxes[i + 4], boxes[i + 5]};
@@ -1387,6 +1388,7 @@ void build_world_changed() {
         if (g_nav_ok) g_nav.invalidate_box(lo, hi);
     }
     boxes.clear();
+    return n;
 }
 
 void nav_invalidate_around(const float c[3], float r) {
@@ -4809,6 +4811,113 @@ int run_move_test() {
             g_physics.remove_body(logb);
             C.clear();
             run(0.1f, 0, nullptr, false);
+        }
+
+        // L. A HUT ACROSS THE PATH (ADR-009 decision 8, phase 3).
+        // --nav-report H already asks the navmesh whether a route round a
+        // wall exists; this walks a CREATURE down it. The two are not the
+        // same claim -- a path query is the mesh's own answer, and what
+        // phase 3 is for is a mimic that does not walk through a hut --
+        // and this layer has been bitten twice by a test that stood in
+        // for the caller.
+        {
+            const int t_floor = g_pieces.find("wood_floor_2x2");
+            const int t_wall = g_pieces.find("wood_wall_2x2");
+            if (!g_build_ok || t_floor < 0 || t_wall < 0) {
+                check(false, "the hut's piece types exist");
+            } else {
+                // Four metres square, centred on the half-way point, and
+                // SEALED: the walker has to go round it.
+                const float hy = wg.height(q[0], q[2]);
+                std::vector<uint32_t> hut;
+                auto yq = [](float deg, float out[4]) {
+                    const float r = deg * 3.14159265f / 180.0f;
+                    out[0] = 0.0f; out[1] = std::sin(r * 0.5f); out[2] = 0.0f; out[3] = std::cos(r * 0.5f);
+                };
+                float q0[4];
+                yq(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float px = q[0] + ((i & 1) ? 1.0f : -1.0f), pz = q[2] + ((i & 2) ? 1.0f : -1.0f);
+                    const float p[3] = {px, wg.height(px, pz), pz};
+                    hut.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                }
+                for (int course = 0; course < 2; ++course)
+                    for (int side = 0; side < 4; ++side)
+                        for (int half = 0; half < 2; ++half) {
+                            const float al = half ? 1.0f : -1.0f;
+                            float p[3], qq[4];
+                            if (side == 0) { p[0] = q[0] + al; p[2] = q[2] - 2.0f; yq(0.0f, qq); }
+                            else if (side == 1) { p[0] = q[0] + al; p[2] = q[2] + 2.0f; yq(0.0f, qq); }
+                            else if (side == 2) { p[0] = q[0] - 2.0f; p[2] = q[2] + al; yq(90.0f, qq); }
+                            else { p[0] = q[0] + 2.0f; p[2] = q[2] + al; yq(90.0f, qq); }
+                            p[1] = hy + 0.12f + 2.0f * float(course);
+                            hut.push_back(g_structures.place(t_wall, p, qq, 0.0));
+                        }
+                const size_t built_before = g_nav.stats().built;
+                const size_t nboxes = build_world_changed();
+                // The tiles it touches, rebuilt before anything walks.
+                // IT HAS TO RENDER. A tile waits on the tree and rock
+                // fields (`NavWorld::set_ready`) and those only advance on
+                // a rendered frame, so a settle loop of physics alone
+                // dispatches no job at all: the first version of this sat
+                // through twenty thousand frames with `want` raised and
+                // `have` behind it, and the walker set off across a mesh
+                // that had never heard of the hut (0 tiles rebuilt, 143
+                // frames inside the walls).
+                auto settle_nav = [&]() {
+                    for (int i = 0; i < 4000; ++i) {
+                        MSG mm = {};
+                        while (PeekMessageA(&mm, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&mm); DispatchMessageA(&mm); }
+                        step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                        tsim += 1.0f / 60.0f;
+                        engine::ViewConstants vv = {};
+                        fill_view(g_camera, g_res_w, g_res_h, tsim, vv);
+                        g_renderer.render(vv);
+                        g_nav.update(player[0], player[2], kNavRadius);
+                        if (i >= 30 && g_nav.settled()) break;
+                    }
+                };
+                settle_nav();
+                const uint32_t w4 = C.spawn_at(mimic, a, 0.0f, now);
+                m = C.find_live(w4);
+                m->gait = 1;
+                std::memcpy(m->goal, b, sizeof m->goal);
+                float inside_worst = 1e30f;
+                int in_hut = 0;
+                float t5 = 0.0f;
+                for (; t5 < 90.0f; t5 += 1.0f / 60.0f) {
+                    run(1.0f / 60.0f, 0, nullptr, false);
+                    const Mob* mm = C.find_live(w4);
+                    if (!mm) break;
+                    const float ex = std::fabs(mm->pos[0] - q[0]), ez = std::fabs(mm->pos[2] - q[2]);
+                    // Inside the ring of walls, by the agent's own radius:
+                    // a creature brushing the outside of a wall is fine.
+                    if (ex < 1.6f && ez < 1.6f) ++in_hut;
+                    inside_worst = (std::min)(inside_worst, (std::max)(ex, ez));
+                    if (mm->gait == 0) break;
+                }
+                m = C.find_live(w4);
+                const float arrived = m ? hd(m->pos, b) : 1e30f;
+                std::vector<float> hvv;
+                std::vector<int> htt;
+                const float glo[3] = {q[0] - 8.0f, -1e5f, q[2] - 8.0f};
+                const float ghi[3] = {q[0] + 8.0f, 1e5f, q[2] + 8.0f};
+                g_structures.hull_triangles(glo, ghi, hvv, htt);
+                std::snprintf(buf, sizeof buf,
+                              "a sealed 4 m hut across the path at (%.0f, %.0f) -- %zu pieces, %zu hull "
+                              "triangles to the worker, %zu boxes handed on, %zu tiles rebuilt: the "
+                              "walker is there in %.1f s, %.2f m off, and its closest approach to the "
+                              "middle was %.2f m (%d frames inside the walls)",
+                              q[0], q[2], hut.size(), htt.size() / 3, nboxes,
+                              g_nav.stats().built - built_before, t5, arrived, inside_worst, in_hut);
+                check(arrived < 1.5f && in_hut == 0, buf);
+                for (uint32_t id : hut)
+                    if (id) g_structures.remove(id);
+                build_world_changed();
+                C.clear();
+                run(0.1f, 0, nullptr, false);
+                settle_nav();
+            }
         }
     }
 
