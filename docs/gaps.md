@@ -275,8 +275,12 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   simply a lower roof pitch -- and all three change every tile in the
   world, so none has been pulled on a hut nobody has built yet.
   [Building; ADR-007]
-- **Grass grows through a floor.** The foliage bake has a `bare` mask for
-  dug ground and the forage plants, and buildings are not in it.
+- **Grass is bared by a piece's BOX, not its shape.** The foliage bake's
+  `bare` mask takes a 0.5 m column where anything built stands within a
+  metre of the ground, and the column grid is what the mask is -- so a
+  piece set at an angle clears a staircase-edged patch, and a post 12 cm
+  across clears half a metre round itself. Nobody has seen it: the pieces
+  that touch the ground are a metre or two across and square on.
   [Building; Ground cover]
 - **A placed piece takes no damage** (phase 4): health is stored and
   nothing subtracts from it, so a falling tree passes through a roof and

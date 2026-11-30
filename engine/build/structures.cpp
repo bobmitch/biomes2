@@ -414,31 +414,48 @@ bool Structures::solid_cell(int cx, int cy, int cz) const {
     return m != 0;
 }
 
-void Structures::column_tops(int x0, int z0, int n, float* out) const {
-    for (int i = 0; i < n * n; ++i) out[i] = -1e30f;
+// Every piece over a patch of ground, AT ANY HEIGHT: a roof two build
+// cells up is exactly what the flood and the grass need to hear about, so
+// the y range cannot be used to narrow the search and the cells are
+// walked by their x and z alone. There are a couple of hundred cells in a
+// town, so walking them is nothing.
+void Structures::column_span(float x0, float z0, float step, int n, float* lo, float* hi) const {
+    for (int i = 0; i < n * n; ++i) { lo[i] = 1e30f; hi[i] = -1e30f; }
     if (p_.empty()) return;
-    // Every build cell in this 8 m column of the world, AT ANY HEIGHT: a
-    // roof two cells up is exactly what the flood needs to hear about.
-    const int cx = int(std::floor(float(x0) / kCell)), cz = int(std::floor(float(z0) / kCell));
+    const int cx0 = int(std::floor(x0 / kCell)), cx1 = int(std::floor((x0 + step * float(n)) / kCell));
+    const int cz0 = int(std::floor(z0 / kCell)), cz1 = int(std::floor((z0 + step * float(n)) / kCell));
     auto un = [](int v) { return v >= (1 << 20) ? v - (1 << 21) : v; };
+    std::vector<uint32_t> seen;
     for (std::unordered_map<uint64_t, Cell>::const_iterator it = cells_.begin(); it != cells_.end(); ++it) {
-        if (un(int((it->first >> 42) & 0x1FFFFF)) != cx || un(int(it->first & 0x1FFFFF)) != cz) continue;
-        for (uint32_t id : it->second.ids) {
-            const Placed* q = find(id);
-            if (!q) continue;
-            Obb o;
-            piece_obb(*q, o);
-            const int a0 = (std::max)(x0, int(std::ceil(o.lo[0] - 0.5f)));
-            const int a1 = (std::min)(x0 + n - 1, int(std::floor(o.hi[0] + 0.5f)));
-            const int b0 = (std::max)(z0, int(std::ceil(o.lo[2] - 0.5f)));
-            const int b1 = (std::min)(z0 + n - 1, int(std::floor(o.hi[2] + 0.5f)));
-            for (int z = b0; z <= b1; ++z)
-                for (int x = a0; x <= a1; ++x) {
-                    float& v = out[size_t(z - z0) * size_t(n) + size_t(x - x0)];
-                    v = (std::max)(v, o.hi[1]);
-                }
-        }
+        const int cx = un(int((it->first >> 42) & 0x1FFFFF)), cz = un(int(it->first & 0x1FFFFF));
+        if (cx < cx0 || cx > cx1 || cz < cz0 || cz > cz1) continue;
+        for (uint32_t id : it->second.ids) seen.push_back(id);
     }
+    std::sort(seen.begin(), seen.end());
+    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+    for (uint32_t id : seen) {
+        const Placed* q = find(id);
+        if (!q) continue;
+        Obb o;
+        piece_obb(*q, o);
+        const int a0 = (std::max)(0, int(std::floor((o.lo[0] - x0) / step)));
+        const int a1 = (std::min)(n - 1, int(std::floor((o.hi[0] - x0) / step)));
+        const int b0 = (std::max)(0, int(std::floor((o.lo[2] - z0) / step)));
+        const int b1 = (std::min)(n - 1, int(std::floor((o.hi[2] - z0) / step)));
+        for (int z = b0; z <= b1; ++z)
+            for (int x = a0; x <= a1; ++x) {
+                const size_t i = size_t(z) * size_t(n) + size_t(x);
+                lo[i] = (std::min)(lo[i], o.lo[1]);
+                hi[i] = (std::max)(hi[i], o.hi[1]);
+            }
+    }
+}
+
+void Structures::column_tops(int x0, int z0, int n, float* out) const {
+    std::vector<float> lo(size_t(n) * size_t(n));
+    // The lattice point's own cell, [c - 0.5, c + 0.5), as everywhere else
+    // in this layer's voxelisation.
+    column_span(float(x0) - 0.5f, float(z0) - 0.5f, 1.0f, n, lo.data(), out);
 }
 
 void Structures::hull_triangles(const float lo[3], const float hi[3], std::vector<float>& verts,

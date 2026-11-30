@@ -134,6 +134,13 @@ public:
     // store's `column_top`: air over the terrain is open sky BY
     // CONSTRUCTION, and a roof is what makes that false.
     void column_tops(int x0, int z0, int n, float* out) const;
+    // The same question over an n x n grid of `step` m cells from
+    // (x0, z0), and BOTH ends of it: the lowest and highest y of anything
+    // built over each cell, 1e30 / -1e30 where there is none. The foliage
+    // bake needs the low end as well as the high, because "something is
+    // standing here" and "something is four metres overhead" are
+    // different answers for a meadow. x fastest.
+    void column_span(float x0, float z0, float step, int n, float* lo, float* hi) const;
     // The world-space hull triangles of every piece overlapping a box,
     // appended. The navmesh's worker rasterises them (nav_tile.cpp): a
     // box stamped as a solid prism would fill the air under a roof, and

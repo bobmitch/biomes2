@@ -352,6 +352,9 @@ public:
     // phase 3). The same three things a dig tells, minus the terrain
     // mesher: a building is not in the field, so no chunk is remeshed.
     void build_changed(const float lo[3], const float hi[3]);
+    // The foliage bake's `bare` mask for a tile, the build layer's half:
+    // no grass grows up through a floor. (The forage's own is beside it.)
+    void build_clear_tops(int sx0, int sz0, float* tops);
     // Throw a burst of `id` (a kind in game/data/particles.json) from
     // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
     // kind is unknown or the frame's queue is already full.

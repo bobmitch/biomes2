@@ -3250,6 +3250,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     // No grass grows up through a forage plant: the bake bares its foot.
     foliage_.set_bare_fn([this](int sx0, int sz0, float* tops) {
         if (forage_on_) forage_.clear_tops(sx0, sz0, tops);
+        build_clear_tops(sx0, sz0, tops);
     });
     startup_log().push_back(std::make_pair(std::string("phase: foliage pipelines"), startup_now_ms() - t0));
     t0 = startup_now_ms();
@@ -6260,6 +6261,33 @@ bool Renderer::dig(float x, float y, float z, float radius, float strength,
     near_.invalidate_box(lo, hi);
     stats_.chunks_invalidated = streamer_.last_invalidated();
     return true;
+}
+
+// NO GRASS THROUGH A FLOOR (ADR-009 decision 8, phase 3). The bake's
+// `bare` mask is already how the player's edits and the forage plants
+// keep a column clear; a building is the third thing standing on the
+// ground, and the hook was sitting there.
+//
+// ONLY WHAT STANDS ON THE GROUND BARES IT. The shader's rule is "a top
+// at or above the ground less a metre", so reporting a piece's top
+// unconditionally would stop a meadow under a roof four metres up and
+// under a deck on posts -- which is ground a player can still walk on.
+// So the LOW end of each column decides and the high end is what is
+// reported. The ground is asked only for the columns that hold
+// something, which in a world with no buildings is none of them: the
+// whole function is an `any_in_box` off the build cell grid.
+void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
+    if (!structures_) return;
+    const float x0 = float(sx0) * 0.5f, z0 = float(sz0) * 0.5f;
+    const float lo[3] = {x0, -1.0e5f, z0}, hi[3] = {x0 + 16.0f, 1.0e5f, z0 + 16.0f};
+    if (!structures_->any_in_box(lo, hi)) return;
+    float blo[32 * 32], bhi[32 * 32];
+    structures_->column_span(x0, z0, 0.5f, 32, blo, bhi);
+    for (int i = 0; i < 32 * 32; ++i) {
+        if (blo[i] > 1.0e29f) continue;
+        const float x = x0 + (float(i % 32) + 0.5f) * 0.5f, z = z0 + (float(i / 32) + 0.5f) * 0.5f;
+        if (blo[i] <= world_.height(x, z) + 1.0f) tops[i] = (std::max)(tops[i], bhi[i]);
+    }
 }
 
 void Renderer::build_changed(const float lo[3], const float hi[3]) {

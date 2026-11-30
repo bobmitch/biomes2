@@ -12096,7 +12096,91 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
-        // --- 19. stills ----------------------------------------------------------
+        // --- 19. no grass through a floor --------------------------------------
+        // The last of phase 3's consumers (ADR-009 decision 8), and the
+        // cheapest: the foliage bake already has a `bare` mask that the
+        // player's edits and the forage plants write into, and a
+        // building is the third thing standing on the ground.
+        //
+        // MEASURED THROUGH THE REAL PATH, not through the helper that
+        // fills the mask: `foliage_counts` reads back what `cs_emit`
+        // actually put in the near blade list this frame, so the bake,
+        // the mask, the emit and the invalidation are all in it. A
+        // camera low over a patch of meadow, with the floor there and
+        // with it taken away.
+        std::fprintf(f, "\n19. no grass grows up through a floor\n");
+        {
+            // Open meadow well clear of the hut and of every test piece.
+            const float gx = site[0] - 40.0f, gz = site[2] - 40.0f;
+            const float gy = wg.height(gx, gz);
+            const bool had_grass = g_renderer.foliage_on();
+            const bool had_trees2 = g_renderer.trees_on();
+            g_renderer.set_foliage(true);
+            g_renderer.set_trees(false);
+            engine::Camera gc = g_camera;
+            gc.x = gx; gc.y = gy + 2.2f; gc.z = gz - 3.0f;
+            gc.yaw = 0.0f; gc.pitch = -0.55f;
+            auto blades = [&]() {
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                const float w = float(cr.right - cr.left), h = float(cr.bottom - cr.top);
+                engine::ViewConstants v = {};
+                fill_view(gc, w, h, 0.0f, v);
+                for (int i = 0; i < 40; ++i) g_renderer.render(v);
+                uint32_t fc[5] = {0, 0, 0, 0, 0};
+                std::string ferr;
+                return g_renderer.foliage_counts(fc, ferr) ? fc[0] : 0u;
+            };
+            const uint32_t bare_ground = blades();
+            // A 4 x 4 deck of floors on the ground there.
+            std::vector<uint32_t> deck;
+            if (t_floor >= 0) {
+                float q0[4];
+                yaw_q(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float px = gx + ((i & 1) ? 1.0f : -1.0f), pz = gz + ((i & 2) ? 1.0f : -1.0f);
+                    const float p[3] = {px, wg.height(px, pz), pz};
+                    deck.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                }
+            }
+            build_world_changed();
+            const uint32_t with_floor = blades();
+            // And a roof FOUR METRES UP over the same ground, which is
+            // not a reason for a meadow to stop: a deck on posts is
+            // ground a player still walks on.
+            for (uint32_t id : deck)
+                if (id) g_structures.remove(id);
+            deck.clear();
+            if (t_floor >= 0) {
+                float q0[4];
+                yaw_q(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float p[3] = {gx + ((i & 1) ? 1.0f : -1.0f), gy + 4.0f,
+                                        gz + ((i & 2) ? 1.0f : -1.0f)};
+                    deck.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                }
+            }
+            build_world_changed();
+            const uint32_t overhead = blades();
+            for (uint32_t id : deck)
+                if (id) g_structures.remove(id);
+            build_world_changed();
+            blades();
+            std::snprintf(buf, sizeof buf,
+                          "a 4 m deck of floors on open meadow at (%.0f, %.0f): %u near blades in view "
+                          "become %u",
+                          gx, gz, bare_ground, with_floor);
+            check(bare_ground > 200 && with_floor < bare_ground, buf);
+            std::snprintf(buf, sizeof buf,
+                          "and the same deck FOUR METRES UP leaves %u -- a roof is not a reason for a "
+                          "meadow to stop",
+                          overhead);
+            check(overhead > with_floor && overhead >= bare_ground * 9 / 10, buf);
+            g_renderer.set_foliage(had_grass);
+            g_renderer.set_trees(had_trees2);
+        }
+
+        // --- 20. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
