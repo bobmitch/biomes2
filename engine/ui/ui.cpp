@@ -166,12 +166,24 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
 
     // The keys the script owns, whatever else is going on.
     if (msg == WM_KEYDOWN) {
-        // Tab and 1-8 too: the inventory and the hotbar are the script's.
+        // Tab, J and 1-8 too: the inventory, the journal and the hotbar are
+        // the script's.
         static const char* kDigits[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
         const char* name = wp == VK_ESCAPE ? "escape" : wp == VK_F1 ? "f1" : wp == VK_OEM_3 ? "grave"
-                         : wp == VK_TAB ? "tab"
+                         : wp == VK_TAB ? "tab" : wp == 'J' ? "j"
                          : (wp >= '1' && wp <= '9') ? kDigits[wp - '1'] : nullptr;
         if (name && !(lp & (1 << 30)) && call_on_key(name)) return true;   // not on auto-repeat
+    }
+
+    // The right and middle buttons reach the script the same way the keys
+    // do, and for the same reason: with the hammer out right mouse is the
+    // build menu, which is a document. They arrive here whether or not the
+    // mouse is captured -- the capture check below is about RmlUi's own
+    // pointer, and a captured player right-clicking is exactly the case
+    // this exists for. Behind the pause menu they are the menu's, as the
+    // keys are, so the script never sees them there.
+    if ((msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) && !modal()) {
+        if (call_on_key(msg == WM_RBUTTONDOWN ? "rmb" : "mmb")) return true;
     }
 
     const bool is_mouse = msg == WM_MOUSEMOVE || msg == WM_MOUSEWHEEL || msg == WM_MOUSELEAVE ||

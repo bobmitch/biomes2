@@ -49,6 +49,9 @@
 #include "engine/trees/felling.h"
 #include "engine/ui/ui.h"
 #include "engine/player/icons.h"
+#include "engine/build/piece_table.h"
+#include "engine/build/placement.h"
+#include "engine/build/structures.h"
 #include "engine/player/survival.h"
 #include "engine/player/swing.h"
 #include "engine/mobs/combat.h"
@@ -101,6 +104,10 @@ const float kPickReach = 2.5f;
 const float kDigRepeat = 0.2f;
 int   g_dig_size = 0;
 bool  g_want_dig = false, g_dig_held = false;
+// Which half of the jackhammer is held down: left carves, right fills
+// (ADR-009 decision 13). Recorded at the press, so a held button repeats
+// the same verb.
+bool  g_dig_fill = false;
 float g_dig_timer = 0.0f;
 // The capsule's feet, read back from Jolt each frame. Kept here so the camera
 // and the raymarch's capsule agree with what physics actually did, rather than
@@ -120,8 +127,14 @@ double g_mesh_resid_voxel = 0.0;
 unsigned long long g_mesh_verts_checked = 0;
 double g_mesh_y_lo = 1e9, g_mesh_y_hi = -1e9;
 size_t g_mesh_max_verts = 0, g_mesh_max_idx = 0;
-const float kCapsuleRadius = 0.35f;
-const float kCapsuleHalf = 0.80f;
+// The player's capsule lives in ONE place, PhysicsWorld, and everything
+// here asks it. There used to be a copy of its two numbers right here,
+// used by the view constants AND by --overhang's verdict, so shortening
+// the body to its honest 1.80 m moved physics and left the test doing
+// its arithmetic at 2.30: the capsule was correctly stopped under a
+// slab and the report called it "a COLLISION FAILURE" because it put
+// the head half a metre too high. Two sources of truth for one number,
+// and only one of them changed.
 const float kEyeAboveFeet = 1.60f;
 
 // --- The player in walk mode: a character and a third-person camera -------
@@ -715,8 +728,33 @@ void jump_to_cave(int step) {
 // the clock moves and the body spends stamina. Headless modes keep the clock
 // where --time put it.
 engine::player::ItemTable g_items;
+engine::player::RecipeTable g_recipes;
+// What the player can build (ADR-009 phase 2). The piece table and the
+// structures map live here, as the felling does: the renderer owns only
+// the draw.
+engine::build::PieceTable  g_pieces;
+engine::build::Structures  g_structures;
+engine::build::Placement   g_placement;
+engine::build::Ghost       g_ghost;
+bool  g_build_ok = false;       // game/data/pieces.json loaded and the draw is up
+// Which BUILD recipe is in hand, as a RECIPE INDEX and not a position in
+// the menu below: the menu is rebuilt whenever discovery moves, and a
+// position would quietly come to mean a different piece the moment a new
+// recipe was learned earlier in the table.
+int   g_build_recipe = -1;
+int   g_build_turn = 0;         // the player's own rotation, 22.5 degree steps
+bool  g_build_free = false;     // Alt: free placement while held
+engine::build::SnapMode g_snap_mode = engine::build::SnapMode::Auto;   // Q cycles it
+std::vector<int> g_build_menu;  // the known build recipes, in table order
+uint32_t g_build_placed = 0;    // the last piece put down (reports)
+// What each placed piece cost, so taking it back can give it all back.
+// Not saved: a loaded structure refunds by its piece's own recipe instead.
+std::unordered_map<uint32_t, int> g_build_recipe_of;
+const float kBuildReach = 5.0f;
+bool g_want_build = false, g_want_unbuild = false;
 engine::player::Survival  g_surv;
 bool  g_surv_ok = false;        // game/data/items.json loaded
+bool  g_recipes_ok = false;     // game/data/recipes.json too: crafting is on
 bool  g_surv_run = false;       // the window loop is running it
 float g_tree_hit_quiet = 10.0f; // seconds since a log last hit the player
 std::vector<std::string> g_hud_msgs;   // the HUD's message line, drained by the script
@@ -781,11 +819,95 @@ void push_frame(float dt) {
 }
 
 // 1-8, or a right click in the inventory: eat, equip, put away.
+// Is the jackhammer in hand? Digging is a TOOL, not a mouse button
+// (ADR-009 decision 13): what the hands do is the equipped tool's business.
+bool dig_in_hand() {
+    return g_surv_ok && g_surv.hand() == engine::player::ToolUse::Dig;
+}
+
 void use_hotbar_slot(int slot) {
     if (!g_surv_ok) return;
     const std::string m = g_surv.use_slot(slot);
     if (!m.empty()) hud_say(m);
     drain_survival_messages();
+}
+
+// --- What the UI is told about crafting and the journal (ADR-009) -------
+// Only KNOWN recipes are listed, since the whole point of the discovery
+// rule is that you cannot see what you have not met. Each carries what it
+// needs and what the player has of it, so the script never has to work out
+// "Wood 2 / 3" from the inventory itself.
+int  build_recipe_in_hand();   // below, with the rest of the build layer
+void build_refresh_menu();
+
+// The known recipes, one half of the table at a time: `want_builds` false
+// is the inventory's crafting column, true is the hammer's build menu. A
+// piece is PLACED and never made into the bag, so the two lists are
+// disjoint by construction and neither has to explain the other's rows --
+// the crafting column used to carry every wall with "That is built, not
+// crafted" on it, which is a list of things you cannot do.
+std::vector<engine::ui::RecipeView> recipe_views(bool want_builds) {
+    std::vector<engine::ui::RecipeView> out;
+    if (!g_surv_ok || !g_recipes_ok) return out;
+    // The menu decides what is in hand, and it is rebuilt here rather
+    // than relied on: the build frame refreshes it every frame, but the
+    // UI can ask before the first one has run.
+    if (want_builds) build_refresh_menu();
+    const int in_hand = want_builds ? build_recipe_in_hand() : -1;
+    for (int i = 0; i < g_recipes.size(); ++i) {
+        if (!g_surv.known(i)) continue;
+        const engine::player::RecipeDef& d = g_recipes[i];
+        if (d.hidden) continue;
+        if (d.builds() != want_builds) continue;
+        // A piece the table does not describe cannot be built or shown.
+        if (want_builds && (!g_build_ok || g_pieces.find(d.piece) < 0)) continue;
+        engine::ui::RecipeView v;
+        v.selected = i == in_hand;
+        v.id = d.id;
+        v.name = d.name;
+        v.description = d.description;
+        v.category = d.category;
+        v.station = d.station;
+        v.output = d.builds() ? d.piece : d.item;
+        v.count = d.count;
+        v.builds = d.builds();
+        const engine::player::CraftResult c = want_builds ? g_surv.can_build(i) : g_surv.can_craft(i);
+        v.can_make = c == engine::player::CraftResult::Ok;
+        if (!v.can_make) v.blocked = engine::player::Survival::craft_message(c);
+        for (const engine::player::Ingredient& g : d.cost) {
+            engine::ui::RecipeCostView cv;
+            cv.id = g.item;
+            cv.need = g.count;
+            const int it = g_items.find(g.item);
+            cv.name = it >= 0 ? g_items[it].name : g.item;
+            cv.have = it >= 0 ? g_surv.inventory().count_of(it) : 0;
+            v.cost.push_back(cv);
+        }
+        out.push_back(v);
+    }
+    return out;
+}
+
+engine::ui::JournalView journal_view(const engine::player::JournalEntry& e) {
+    engine::ui::JournalView v;
+    v.game_seconds = e.game_seconds;
+    v.day = int(e.game_seconds / 86400.0) + 1;
+    v.hour = float(std::fmod(e.game_seconds, 86400.0) / 3600.0);
+    v.cat = engine::player::journal_cat_name(e.cat);
+    v.text = e.text;
+    v.subject = e.subject;
+    v.toast = e.toast;
+    return v;
+}
+
+// Newest first; `count` 0 is all of it.
+std::vector<engine::ui::JournalView> journal_views(int count) {
+    std::vector<engine::ui::JournalView> out;
+    if (!g_surv_ok) return out;
+    const std::vector<engine::player::JournalEntry>& e = g_surv.journal().entries();
+    const size_t want = count > 0 && size_t(count) < e.size() ? size_t(count) : e.size();
+    for (size_t i = 0; i < want; ++i) out.push_back(journal_view(e[e.size() - 1 - i]));
+    return out;
 }
 
 // F10: walk (third person) or fly.
@@ -803,14 +925,245 @@ void toggle_walk() {
     g_stealth_air = false;
 }
 
-// E: a round of firewood under the crosshair, else the ripe forage plant
-// there, else a glowing mushroom.
+// Wood the felling layer has just left on the ground, and the drops' own
+// frame. A log chopped into rounds does not leave the rounds any more
+// (ADR-009 decision 12b): the rounds fade out over kBilletFade and a
+// BUNDLE is left in each one's place -- the same object a destroyed
+// building piece will leave, so wood looks like wood whatever made it.
+void drops_frame(float dt) {
+    for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
+        g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
+                               g_renderer.game_time());
+        // The round coming apart: chips where it was, thrown upward and
+        // outward, so the swap from geometry to bundle is covered by
+        // something happening rather than a thing blinking out.
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("wood_chip", g.pos, up);
+    }
+    g_felling.clear_dropped();
+    g_renderer.drops().update(dt, g_renderer.game_time());
+}
+
+// --- Building (ADR-009 phase 2) ----------------------------------------
+
+bool hammer_in_hand() {
+    return g_surv_ok && g_surv.hand() == engine::player::ToolUse::Hammer;
+}
+
+// The BUILD recipes the player knows, in table order: what the wheel
+// cycles through. Rebuilt whenever discovery moves, which is cheap and
+// happens a handful of times a session.
+void build_refresh_menu() {
+    g_build_menu.clear();
+    if (!g_recipes_ok || !g_build_ok) return;
+    for (int i = 0; i < g_recipes.size(); ++i) {
+        const engine::player::RecipeDef& d = g_recipes[i];
+        if (!d.builds() || d.hidden || !g_surv.known(i)) continue;
+        if (g_pieces.find(d.piece) < 0) continue;
+        g_build_menu.push_back(i);
+    }
+    bool still = false;
+    for (size_t i = 0; i < g_build_menu.size(); ++i)
+        if (g_build_menu[i] == g_build_recipe) { still = true; break; }
+    if (!still) g_build_recipe = g_build_menu.empty() ? -1 : g_build_menu[0];
+}
+
+int build_recipe_in_hand() { return g_build_recipe; }
+
+// What the build menu's click does (engine.build_select): put that piece
+// in the hammer's hand. A named function rather than the host lambda, so
+// --build-test can drive the same code with no UI up.
+void build_select(const std::string& id) {
+    if (!g_recipes_ok) return;
+    const int r = g_recipes.find(id);
+    for (size_t i = 0; i < g_build_menu.size(); ++i)
+        if (g_build_menu[i] == r) { g_build_recipe = r; return; }
+}
+
+// Shift + wheel's quick-swap: a step through the menu from whatever is
+// in hand, without opening anything. (The bare wheel TURNS the ghost.)
+void build_step(int by) {
+    const int n = int(g_build_menu.size());
+    if (n <= 0) return;
+    int at = 0;
+    for (int i = 0; i < n; ++i)
+        if (g_build_menu[size_t(i)] == g_build_recipe) { at = i; break; }
+    g_build_recipe = g_build_menu[size_t(((at + by) % n + n) % n)];
+}
+
+// Where the player's hands are, and where they are looking from: the
+// camera for the RAY, the head for the REACH. In third person those are
+// metres apart, which is the whole of the drops' pick-up lesson.
+void build_aim_from(engine::build::Aim& a) {
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    for (int k = 0; k < 3; ++k) { a.eye[k] = eye[k]; a.dir[k] = fwd[k]; a.hand[k] = hand[k]; }
+    a.reach = kBuildReach;
+    a.turn = g_build_turn;
+    // Alt is a momentary override of whatever Q has chosen: holding a key
+    // is right for "just this once", a mode is right for "from now on".
+    a.mode = g_build_free ? engine::build::SnapMode::Free : g_snap_mode;
+    float hit[3];
+    float dist = 0.0f;
+    a.has_ground = g_renderer.aim_terrain(eye, fwd, kBuildReach + 4.0f, hit, dist);
+    if (a.has_ground) for (int k = 0; k < 3; ++k) a.ground[k] = hit[k];
+}
+
+// A PIECE CAME OR WENT, so four other systems have to hear about it
+// (ADR-009 decision 8, phase 3): the navmesh (or a creature walks through
+// the wall), the near field's fill and the sky-access flood (or the probes
+// light the inside with open sky), and the grass (or it grows through the
+// floor). `Structures` bumps its generation on place / remove / damage and
+// nothing else may touch the map, so there is exactly one place to drain
+// and exactly one place to hang this off.
+//
+// Drained once and handed to all four, the way a dig's box is. It is a
+// free function rather than something inside build_frame because the
+// headless modes place pieces without a ghost. (Defined below, where the
+// navmesh is.) Returns the number of boxes it handed on, for the reports.
+size_t build_world_changed();
+
+// The ghost, once a frame: what would be placed and whether it may be.
+void build_frame(float dt) {
+    (void)dt;
+    if (!g_build_ok) return;
+    build_world_changed();
+    g_build_free = (GetKeyState(VK_MENU) & 0x8000) != 0;   // Alt: free placement
+    build_refresh_menu();
+    const float at[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] : g_camera.y,
+                         g_walk ? g_feet[2] : g_camera.z};
+    g_structures.update(at);
+    g_renderer.set_structures(&g_structures);
+    // THE STATIONS IN REACH, every frame, for the whole survival layer:
+    // the crafting column's rows, and take_for_build's own gate when the
+    // hammer puts a wall up. Placement asks `station_for` separately,
+    // because a piece also has to be in reach of the bench; this is the
+    // player-only half, and it is what makes a workbench mean anything to
+    // a recipe. Without it nothing with a `station` could ever be made --
+    // the torch included.
+    if (g_surv_ok) {
+        std::vector<std::pair<std::string, int> > st;
+        g_structures.stations_near(at, st);
+        g_surv.set_stations(st);
+    }
+    g_ghost = engine::build::Ghost();
+    const int r = build_recipe_in_hand();
+    if (!hammer_in_hand() || !g_captured || g_paused || r < 0) {
+        g_renderer.set_ghost(nullptr);
+        return;
+    }
+    engine::build::Aim a;
+    a.type = g_pieces.find(g_recipes[r].piece);
+    a.station = g_recipes[r].station;
+    build_aim_from(a);
+    g_ghost = g_placement.solve(a);
+    // Can it be paid for? Asked last, because "no wood" should not hide
+    // "it would go through something".
+    if (g_ghost.ok) {
+        const engine::player::CraftResult c = g_surv.can_build(r);
+        if (c == engine::player::CraftResult::Missing) {
+            g_ghost.ok = false;
+            g_ghost.why = "not enough materials";
+        }
+    }
+    g_renderer.set_ghost(&g_ghost);
+}
+
+// Left click with the hammer: pay for it and put it there.
+void build_place() {
+    const int r = build_recipe_in_hand();
+    if (r < 0) { hud_say("Nothing to build yet"); return; }
+    if (!g_ghost.ok) {
+        hud_say(g_ghost.why.empty() ? std::string("Cannot build there") : g_ghost.why);
+        return;
+    }
+    const engine::player::CraftResult c = g_surv.take_for_build(r);
+    if (c != engine::player::CraftResult::Ok) {
+        hud_say(engine::player::Survival::craft_message(c));
+        return;
+    }
+    const uint32_t id = g_structures.place(g_ghost.type, g_ghost.pos, g_ghost.rot,
+                                           g_surv.game_seconds(), g_ghost.grounded);
+    if (!id) {
+        g_surv.refund(r);
+        hud_say("Cannot build there");
+        return;
+    }
+    g_build_placed = id;
+    g_build_recipe_of[id] = r;      // what to give back if it comes down
+    // The ghost held on to the piece it was joining; there is a new one
+    // under the crosshair now, and it is almost always the one just put
+    // down (ADR-009 decision 9b's hysteresis).
+    g_placement.release();
+    // THE FACING CARRIES OVER to the next free placement, and the wheel
+    // is FOLDED INTO IT and reset: the pose just placed already holds
+    // the turn, so leaving the dial where it was would apply it twice
+    // and every piece in a run would come out a notch further round.
+    g_placement.keep_facing(g_ghost.rot);
+    g_build_turn = 0;
+    const engine::build::PieceDef& pd = g_pieces[g_ghost.type];
+    if (pd.station.is) {
+        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Build,
+                             "Raised a " + lower_case(pd.name) + ".", std::string(), true);
+    }
+    hud_say("Built " + lower_case(pd.name));
+    // The navmesh is NOT told yet: stamping a building into it is phase 3
+    // (ADR-009 decision 8), along with the near field and the sky-access
+    // flood. Until then a creature walks through a wall.
+}
+
+// Right click with the hammer: take it back, in full.
+void build_remove() {
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    uint32_t id = 0;
+    float dist = 0.0f;
+    if (!g_structures.aim(eye, fwd, hand, kBuildReach, id, dist)) {
+        hud_say("Nothing of yours in reach");
+        return;
+    }
+    const engine::build::Placed* q = g_structures.find(id);
+    const std::string name = q ? g_pieces[q->type].name : std::string("piece");
+    std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(id);
+    if (it != g_build_recipe_of.end()) {
+        g_surv.refund(it->second);
+        g_build_recipe_of.erase(it);
+    }
+    g_structures.remove(id);
+    g_placement.release();          // the held target may be the one just taken
+    hud_say("Took back the " + lower_case(name));
+}
+
+// E: a bundle of wood under the crosshair, else a round of firewood, else
+// the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
     float hand[3];
     chop_origin(hand);
+    engine::Drops::Pick dp;
+    if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+        const int item = g_items.find(dp.item);
+        if (item < 0) { hud_say("items.json does not list " + dp.item); return; }
+        // g_surv_ok, not g_surv_run, as the forage and mushroom branches
+        // below: a headless mode with the item table loaded can pick a
+        // bundle up, which is what lets --fell drive THIS function rather
+        // than stand in for it.
+        const int room = g_surv_ok ? g_surv.inventory().room_for(item) : 0;
+        if (room <= 0) { hud_say("Your inventory is full"); return; }
+        const int n = g_renderer.drops().take(dp.id, room);
+        if (n <= 0) return;
+        const int left = g_surv_ok ? g_surv.give(item, n) : 0;
+        hud_say("+" + std::to_string(n - left) + " " + g_items[item].name);
+        return;
+    }
     engine::TreeFelling::Pick wp;
     if (g_felling.aim_wood(hand, fwd, kPickReach, wp)) {
         const int item = g_items.find(g_felling.tuning().wood_item);
@@ -853,11 +1206,47 @@ void pick_up() {
 void update_prompt() {
     g_prompt.clear();
     if (!g_captured || g_paused) return;
+    // With the hammer out the crosshair is the BUILD line: what is in
+    // hand, and why it cannot go where you are pointing. The build menu
+    // (right mouse) is where the piece is chosen; this is what the wheel's
+    // quick-swap changed to, and the reason the ghost is red.
+    if (hammer_in_hand()) {
+        const int r = build_recipe_in_hand();
+        if (r < 0) {
+            g_prompt = "Nothing to build yet -- [right] build menu";
+        } else {
+            g_prompt = g_recipes[r].name;
+            g_prompt += "   (snap: ";
+            g_prompt += engine::build::snap_mode_name(g_build_free ? engine::build::SnapMode::Free
+                                                                   : g_snap_mode);
+            g_prompt += g_ghost.snapped ? ", joined" : "";
+            if (g_ghost.snapped && g_ghost.candidates > 1) {
+                char j[32];
+                std::snprintf(j, sizeof j, ", joint %d/%d", g_ghost.candidate + 1,
+                              g_ghost.candidates);
+                g_prompt += j;
+            }
+            g_prompt += ")";
+            if (!g_ghost.ok && !g_ghost.why.empty()) g_prompt += " -- " + g_ghost.why;
+            else if (g_ghost.snapped && g_ghost.candidates > 1)
+                g_prompt += "   [click] build   [wheel] turn   [R] joint   [Q] snap   [right] menu";
+            else
+                g_prompt += "   [click] build   [wheel] turn   [Q] snap mode   [right] menu";
+        }
+        return;
+    }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
     float hand[3];
     chop_origin(hand);
+    engine::Drops::Pick dp;
+    if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+        const int item = g_items.find(dp.item);
+        g_prompt = "[E] Pick up " + std::to_string(dp.count) + " " +
+                   (item >= 0 ? lower_case(g_items[item].name) : dp.item);
+        return;
+    }
     engine::TreeFelling::Pick wp;
     if (g_felling.aim_wood(hand, fwd, kPickReach, wp)) {
         g_prompt = "[E] Pick up wood";
@@ -972,12 +1361,34 @@ void gather_nav(engine::nav::TileInput& in) {
         in.obstacles.push_back(o);
     }
     for (const engine::nav::Obstacle& o : g_nav_extra) in.obstacles.push_back(o);
+    // What the player has built (ADR-009 decision 8, phase 3): the hulls,
+    // in the world, for the worker to rasterise. The gather is the main
+    // thread's, as the trunks' and the bricks' are, so the worker never
+    // touches the piece map while a placement is changing it.
+    {
+        const float blo[3] = {x0, -1e5f, z0}, bhi[3] = {x1, 1e5f, z1};
+        g_structures.hull_triangles(blo, bhi, in.build_verts, in.build_tris);
+    }
     const float brick_m = float(engine::kBrickSide) * engine::kEditVoxel;
     for (const auto& b : g_renderer.edits().all()) {
         const float bx = float(b.first.x) * brick_m, bz = float(b.first.z) * brick_m;
         if (bx + brick_m < x0 || bx > x1 || bz + brick_m < z0 || bz > z1) continue;
         in.bricks.push_back(std::make_pair(b.first, std::make_shared<engine::Brick>(b.second)));
     }
+}
+
+size_t build_world_changed() {
+    static std::vector<float> boxes;
+    g_structures.take_changed(boxes);
+    const size_t n = boxes.size() / 6;
+    for (size_t i = 0; i + 5 < boxes.size(); i += 6) {
+        const float lo[3] = {boxes[i], boxes[i + 1], boxes[i + 2]};
+        const float hi[3] = {boxes[i + 3], boxes[i + 4], boxes[i + 5]};
+        g_renderer.build_changed(lo, hi);
+        if (g_nav_ok) g_nav.invalidate_box(lo, hi);
+    }
+    boxes.clear();
+    return n;
 }
 
 void nav_invalidate_around(const float c[3], float r) {
@@ -1308,6 +1719,11 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     // A creature in the swing's way takes it; the tree behind it does not
     // (one swing, one target).
     if (swing_at_creature(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
+    // A WEAPON fights and fells nothing: a club is for what comes at you,
+    // and a tree is the axe's job. The creature above took its blow either
+    // way, so this gate is only about the wood.
+    if (g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon)
+        return engine::TreeFelling::kChopNothing;
     // What the tool takes off wood. With no item table in hand the
     // reference chop stands, so a chop still fells a tree.
     const float tool_dmg = g_swing.tool().damage;
@@ -1473,24 +1889,57 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 else g_renderer.resize(LOWORD(lp), HIWORD(lp));
             }
             return 0;
-        case WM_MOUSEWHEEL:
-            // Walking: the camera's distance from the character. Flying:
-            // the speed.
-            zoom(float(GET_WHEEL_DELTA_WPARAM(wp)) / float(WHEEL_DELTA));
+        case WM_MOUSEWHEEL: {
+            const float notches = float(GET_WHEEL_DELTA_WPARAM(wp)) / float(WHEEL_DELTA);
+            // With a piece in hand the wheel TURNS it, 22.5 degrees a
+            // notch -- the thing a builder does between every placement,
+            // where choosing a piece happens once and now has a menu of
+            // its own. Shift + wheel is still the quick-swap. With empty
+            // hands it is the camera's distance (walking) or the speed
+            // (flying).
+            if (hammer_in_hand() && g_captured && build_recipe_in_hand() >= 0) {
+                if (GetKeyState(VK_SHIFT) & 0x8000) build_step(-int(notches));
+                else g_build_turn = ((g_build_turn + int(notches)) % 16 + 16) % 16;
+                return 0;
+            }
+            zoom(notches);
             return 0;
+        }
         case WM_LBUTTONDOWN:
-            // The first click captures the mouse; once captured, a click is
-            // a swing of the axe.
-            if (g_captured) g_want_chop = true;
-            else set_capture(hwnd, true);
+            // The first click captures the mouse; once captured, what a
+            // click does is the EQUIPPED TOOL's business (ADR-009 decision
+            // 13) -- the jackhammer digs, everything else swings.
+            if (!g_captured) set_capture(hwnd, true);
+            else if (dig_in_hand()) { g_want_dig = true; g_dig_fill = false; g_dig_held = true; g_dig_timer = 0.0f; }
+            else if (hammer_in_hand()) g_want_build = true;
+            else g_want_chop = true;
+            return 0;
+        case WM_LBUTTONUP:
+            if (!g_dig_fill) g_dig_held = false;
             return 0;
         case WM_RBUTTONDOWN:
-            // Dig where the screen centre meets the ground; held, keep digging.
-            if (g_captured) { g_want_dig = true; g_dig_held = true; g_dig_timer = 0.0f; }
-            else set_capture(hwnd, true);
+            // The jackhammer's other half: fill where the dig would carve.
+            // With no survival loaded there is no tool to equip, so right
+            // mouse keeps the old binding and the debug dig still works.
+            //
+            // With the hammer out right mouse opens the BUILD MENU, and
+            // that is the script's (game.on_key("rmb") in ui.cpp, which
+            // consumes it before this runs). What is left here is the
+            // fallback for a session with no UI at all: take the piece
+            // back, which was this button's job before the menu existed.
+            if (!g_captured) set_capture(hwnd, true);
+            else if (dig_in_hand() || !g_surv_ok) { g_want_dig = true; g_dig_fill = g_surv_ok; g_dig_held = true; g_dig_timer = 0.0f; }
+            else if (hammer_in_hand()) g_want_unbuild = true;
             return 0;
         case WM_RBUTTONUP:
-            g_dig_held = false;
+            if (g_dig_fill || !g_surv_ok) g_dig_held = false;
+            return 0;
+        case WM_MBUTTONDOWN:
+            // The hammer's remove. It moved off right mouse when that
+            // became the build menu, and a wheel CLICK is where a builder
+            // reaches for it anyway -- the wheel's turn already picks the
+            // piece.
+            if (g_captured && hammer_in_hand()) g_want_unbuild = true;
             return 0;
         case WM_SYSKEYDOWN:
             // F10 is a system key: it arrives here, never as WM_KEYDOWN.
@@ -1606,6 +2055,29 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // E picks up what the crosshair is on: for now a glowing mushroom
             // in a cave (engine/props/glow_mushrooms.h), counted, no inventory.
             if (wp == 'E') { if (g_captured) g_want_pick = true; return 0; }
+            // The hammer's own keys: Q cycles the SNAP MODE, and holding
+            // Alt is a momentary "free" over whatever it says (ADR-009
+            // decision 9). Turning the ghost is the WHEEL, not a key --
+            // see WM_MOUSEWHEEL above.
+            if (wp == 'Q' && hammer_in_hand() && g_captured) {
+                const engine::build::SnapMode next[4] = {
+                    engine::build::SnapMode::Edge, engine::build::SnapMode::Corner,
+                    engine::build::SnapMode::Free, engine::build::SnapMode::Auto};
+                g_snap_mode = next[int(g_snap_mode)];
+                hud_say(std::string("Snap: ") + engine::build::snap_mode_name(g_snap_mode));
+                return 0;
+            }
+            // R STEPS THROUGH THE JOINS this piece could make with the
+            // one it is pointed at. R is the key the WHEEL took when
+            // turning moved onto it (ADR-009 decision 9), and this is
+            // the other thing a builder reaches for often enough to
+            // want a key: the aim and the pose rule pick one join, and
+            // some of the rest the rules will never pick -- the gable
+            // at a ridge being the one that forced it.
+            if (wp == 'R' && hammer_in_hand() && g_captured) {
+                g_placement.cycle_joint((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
+                return 0;
+            }
             if (wp == 'V') {
                 float f[3], r[3], u[3];
                 g_camera.basis(f, r, u);
@@ -1707,10 +2179,10 @@ void fill_view(const engine::Camera& cam, float w, float h, float t,
     // The raymarch draws the capsule about its centre, so the feet are lifted
     // by the half extent.
     v.cap_pos[0] = g_feet[0];
-    v.cap_pos[1] = g_feet[1] + kCapsuleHalf + kCapsuleRadius;
+    v.cap_pos[1] = g_feet[1] + 0.5f * g_physics.character_height();
     v.cap_pos[2] = g_feet[2];
-    v.cap_r = g_walk ? kCapsuleRadius : 0.0f;
-    v.cap_half = kCapsuleHalf;
+    v.cap_r = g_walk ? g_physics.character_radius() : 0.0f;
+    v.cap_half = g_physics.character_half_height();
 }
 
 // F8: a folder that stands someone else exactly here. snapshot.txt's "args:"
@@ -2150,6 +2622,14 @@ void setup_ui(HWND hwnd) {
             p.day = g_surv.day();
             p.hour = g_surv.hour();
             p.equipped = g_surv.equipped() + 1;
+            switch (g_surv.hand()) {
+                case engine::player::ToolUse::Axe: p.hand = "axe"; break;
+                case engine::player::ToolUse::Torch: p.hand = "torch"; break;
+                case engine::player::ToolUse::Dig: p.hand = "dig"; break;
+                case engine::player::ToolUse::Hammer: p.hand = "hammer"; break;
+                case engine::player::ToolUse::Weapon: p.hand = "weapon"; break;
+                default: break;
+            }
             p.crouching = g_walk && g_crouch;
             p.noise_db = g_stealth.level_db();
             p.visibility = g_stealth.visibility();
@@ -2207,6 +2687,24 @@ void setup_ui(HWND hwnd) {
             return m;
         };
         g_host.captured = [] { return g_captured; };
+        g_host.recipes = [] { return recipe_views(false); };
+        g_host.build_recipes = [] { return recipe_views(true); };
+        g_host.build_select = [](const std::string& id) { build_select(id); };
+        g_host.craft = [](const std::string& id) {
+            if (!g_recipes_ok) return std::string("no crafting");
+            const int r = g_recipes.find(id);
+            const engine::player::CraftResult c = g_surv.craft(r);
+            if (c == engine::player::CraftResult::Ok) return std::string();
+            return std::string(engine::player::Survival::craft_message(c));
+        };
+        g_host.journal = [](int count) { return journal_views(count); };
+        g_host.toasts = [] {
+            std::vector<engine::ui::JournalView> v;
+            if (!g_surv_ok) return v;
+            for (const engine::player::JournalEntry& e : g_surv.journal().take_toasts())
+                v.push_back(journal_view(e));
+            return v;
+        };
         g_host.image = [](const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h) {
             const int i = g_items.find(name);
             if (i < 0) return false;
@@ -2550,7 +3048,215 @@ int run_nav_report() {
         check(!still || q[1] < pt[1] - 2.0f, buf);
     }
 
-    // H. The map: 256 m round the spawn at 0.5 m a pixel.
+    // H. WHAT THE PLAYER HAS BUILT (ADR-009 decision 8, phase 3).
+    // A hut on open ground: the mesh must go ROUND its walls and IN at its
+    // doorway. Before this a creature walked through a wall, because the
+    // tile's obstacle list held trunks, rocks, stumps and logs and nothing
+    // a player had made.
+    //
+    // The pieces are rasterised as HULL TRIANGLES, not stamped as
+    // obstacles: a wall is not a cylinder, and a box stamped as a solid
+    // prism fills the air under a roof. Rasterising also means NO
+    // INFLATION, which is what makes the doorway passable at all -- the
+    // obstacles above are widened by a whole 0.5 m cell because a thin
+    // trunk can fall between two cell centres, and a 2 m doorway widened
+    // half a metre either side and then eroded by the agent's own 0.5 m
+    // has nothing left of it.
+    std::fprintf(f, "\nH. a hut\n");
+    {
+        // Flattest open ground 12-30 m from the spawn that is on the mesh
+        // and clear of the log and the dig.
+        float site[3] = {g_spawn.x, g_spawn.ground, g_spawn.z};
+        float flattest = 1e30f;
+        for (const auto& o : onmesh) {
+            const float dx = o[0] - g_spawn.x, dz = o[2] - g_spawn.z;
+            const float d = std::sqrt(dx * dx + dz * dz);
+            if (d < 12.0f || d > 30.0f) continue;
+            if (plan_dist(o.data(), log.a, log.b) < 14.0f) continue;
+            float lo = 1e30f, hi = -1e30f;
+            for (int k = 0; k < 9; ++k) {
+                const float ox = float(k % 3 - 1) * 3.0f, oz = float(k / 3 - 1) * 3.0f;
+                const float y = wg.height(o[0] + ox, o[2] + oz);
+                lo = (std::min)(lo, y);
+                hi = (std::max)(hi, y);
+            }
+            if (hi - lo < flattest) { flattest = hi - lo; site[0] = o[0]; site[1] = o[1]; site[2] = o[2]; }
+        }
+        const float hy = wg.height(site[0], site[2]);
+        const int t_floor = g_pieces.find("wood_floor_2x2");
+        const int t_wall = g_pieces.find("wood_wall_2x2");
+        const int t_roof = g_pieces.find("wood_roof_2x2");
+        auto yaw_q = [](float deg, float q[4]) {
+            const float r = deg * 3.14159265f / 180.0f;
+            q[0] = 0.0f; q[1] = std::sin(r * 0.5f); q[2] = 0.0f; q[3] = std::cos(r * 0.5f);
+        };
+        if (t_floor < 0 || t_wall < 0 || t_roof < 0) {
+            check(false, "the hut's piece types exist");
+        } else {
+            const float top = hy + 0.12f;
+            // TWO COURSES OF WALL and the roof above them, which is the
+            // hut someone can stand up in -- and which one course is NOT:
+            // the lower-course variant is measured at the end of this
+            // section, and its inside carries no mesh at all.
+            std::vector<uint32_t> hut, course2;
+            uint32_t door[2] = {0, 0};
+            auto wall_ring = [&](float base, int course) {
+                for (int side = 0; side < 4; ++side)
+                    for (int half = 0; half < 2; ++half) {
+                        const float al = half ? 1.0f : -1.0f;
+                        float p[3], q[4];
+                        if (side == 0) { p[0] = site[0] + al; p[2] = site[2] - 2.0f; yaw_q(0.0f, q); }
+                        else if (side == 1) { p[0] = site[0] + al; p[2] = site[2] + 2.0f; yaw_q(0.0f, q); }
+                        else if (side == 2) { p[0] = site[0] - 2.0f; p[2] = site[2] + al; yaw_q(90.0f, q); }
+                        else { p[0] = site[0] + 2.0f; p[2] = site[2] + al; yaw_q(90.0f, q); }
+                        p[1] = base;
+                        const uint32_t id = g_structures.place(t_wall, p, q, 0.0);
+                        // The north wall's left half is the DOORWAY, in
+                        // both courses: held back so it can be taken away.
+                        if (side == 0 && half == 0) door[course] = id;
+                        else if (course) course2.push_back(id);
+                        else hut.push_back(id);
+                    }
+            };
+            float q0[4];
+            yaw_q(0.0f, q0);
+            for (int i = 0; i < 4; ++i) {
+                const float px = site[0] + ((i & 1) ? 1.0f : -1.0f), pz = site[2] + ((i & 2) ? 1.0f : -1.0f);
+                const float p[3] = {px, wg.height(px, pz), pz};
+                hut.push_back(g_structures.place(t_floor, p, q0, 0.0));
+            }
+            wall_ring(top, 0);
+            wall_ring(top + 2.0f, 1);
+            for (int r = 0; r < 2; ++r) {
+                float p[3], q[4];
+                yaw_q(r ? 180.0f : 0.0f, q);
+                p[0] = site[0];
+                p[1] = top + 4.0f;
+                p[2] = site[2] + (r ? 1.0f : -1.0f);
+                course2.push_back(g_structures.place(t_roof, p, q, 0.0));
+            }
+
+            const float inside[3] = {site[0], hy + 0.3f, site[2]};
+            const float outside[3] = {site[0], hy, site[2] - 7.0f};
+            const float ext[3] = {0.45f, 2.0f, 0.45f};
+            // On the mesh AT this point, not merely the nearest poly:
+            // Detour returns the closest point of any poly overlapping the
+            // search box, which for an enclosed room is one outside it.
+            auto on_mesh_at = [&](const float p[3], float out[3]) {
+                if (!g_nav.nearest(p, ext, kGround, out)) return false;
+                return std::fabs(out[0] - p[0]) < 0.6f && std::fabs(out[2] - p[2]) < 0.6f;
+            };
+
+            // Walled up to start with, so "no way in" is measured first.
+            const size_t built0 = g_nav.stats().built;
+            build_world_changed();
+            const auto re = settle(1, 20000);
+            const size_t rebuilt = g_nav.stats().built - built0;
+            {
+                std::vector<float> pts;
+                float len = 0.0f;
+                bool complete = false;
+                const bool reaches = g_nav.path(outside, inside, kGround, pts, &len, &complete) && complete;
+                float q[3];
+                const bool floor_on_mesh = on_mesh_at(inside, q);
+                std::snprintf(buf, sizeof buf,
+                              "sealed, 4 m across, two courses of wall and a roof, at (%.0f, %.0f): %zu "
+                              "tiles rebuilt in %.0f ms; a path in from 7 m out is %s, and its floor is %s",
+                              site[0], site[2], rebuilt, re.second,
+                              reaches ? "COMPLETE" : "not complete",
+                              floor_on_mesh ? "on the mesh (an island)" : "off the mesh");
+                check(rebuilt > 0 && !reaches, buf);
+            }
+
+            // The doorway, both courses: a 2 m x 4 m opening.
+            {
+                const size_t b1 = g_nav.stats().built;
+                for (int c = 0; c < 2; ++c)
+                    if (door[c]) g_structures.remove(door[c]);
+                build_world_changed();
+                const auto re2 = settle(1, 20000);
+                std::vector<float> dpts;
+                float dlen = 0.0f;
+                bool dcomplete = false;
+                const bool ok = g_nav.path(outside, inside, kGround, dpts, &dlen, &dcomplete);
+                const float straight = 7.0f;
+                float q[3];
+                const bool floor_on_mesh = on_mesh_at(inside, q);
+                const float* endp = dpts.empty() ? outside : &dpts[dpts.size() - 3];
+                const float miss = std::sqrt((endp[0] - inside[0]) * (endp[0] - inside[0]) +
+                                             (endp[2] - inside[2]) * (endp[2] - inside[2]));
+                std::snprintf(buf, sizeof buf,
+                              "the doorway opened (%zu tiles, %.0f ms): the floor is %s and the path in is "
+                              "%s, %.1f m against %.1f m straight, ending %.2f m from the middle",
+                              g_nav.stats().built - b1, re2.second,
+                              floor_on_mesh ? "on the mesh" : "OFF the mesh",
+                              ok && dcomplete ? "complete" : "NOT complete", dlen, straight, miss);
+                check(ok && dcomplete && floor_on_mesh && dlen > straight && miss < 0.6f, buf);
+
+                // ... and it goes THROUGH the doorway and not through a
+                // wall: no sampled point of it stands on the ring of walls
+                // anywhere but the doorway's own half of the north side.
+                int through_wall = 0;
+                for (size_t i = 0; i + 5 < dpts.size(); i += 3) {
+                    const float* a = &dpts[i];
+                    const float* b = &dpts[i + 3];
+                    for (int k = 0; k <= 40; ++k) {
+                        const float u = float(k) / 40.0f;
+                        const float px = a[0] + (b[0] - a[0]) * u, pz = a[2] + (b[2] - a[2]) * u;
+                        const float ex = std::fabs(px - site[0]), ez = std::fabs(pz - site[2]);
+                        const bool on_ring = (ex > 1.7f && ex < 2.3f && ez < 2.3f) ||
+                                             (ez > 1.7f && ez < 2.3f && ex < 2.3f);
+                        const bool in_door = pz < site[2] - 1.5f && px < site[0];
+                        if (on_ring && !in_door) ++through_wall;
+                    }
+                }
+                std::snprintf(buf, sizeof buf,
+                              "and it crosses the ring of walls only at the doorway (%d sampled points of "
+                              "it stand on a wall elsewhere)",
+                              through_wall);
+                check(through_wall == 0, buf);
+            }
+
+            // ONE COURSE AND A ROOF: the --build-test hut, and a hut a
+            // creature cannot get into however wide its door. Reported,
+            // not asserted -- it is a fact about Recast's quantisation
+            // and the eaves, not about this wiring (docs/gaps.md).
+            {
+                const size_t b2 = g_nav.stats().built;
+                for (uint32_t id : course2)
+                    if (id) g_structures.remove(id);
+                course2.clear();
+                for (int r = 0; r < 2; ++r) {
+                    float p[3], q[4];
+                    yaw_q(r ? 180.0f : 0.0f, q);
+                    p[0] = site[0];
+                    p[1] = top + 2.0f;
+                    p[2] = site[2] + (r ? 1.0f : -1.0f);
+                    course2.push_back(g_structures.place(t_roof, p, q, 0.0));
+                }
+                build_world_changed();
+                settle(1, 20000);
+                std::vector<float> pts;
+                float len = 0.0f;
+                bool complete = false;
+                const bool ok = g_nav.path(outside, inside, kGround, pts, &len, &complete);
+                float q[3];
+                std::fprintf(f, "      one course and the roof on top of it (the --build-test hut), "
+                                "doorway still open, %zu tiles: the floor is %s and the path in is %s\n",
+                             g_nav.stats().built - b2, on_mesh_at(inside, q) ? "on the mesh" : "OFF the mesh",
+                             ok && complete ? "complete" : "NOT complete");
+            }
+
+            for (uint32_t id : course2)
+                if (id) g_structures.remove(id);
+            for (uint32_t id : hut)
+                if (id) g_structures.remove(id);
+            build_world_changed();
+            settle(1, 20000);
+        }
+    }
+
+    // I. The map: 256 m round the spawn at 0.5 m a pixel.
     {
         const int N = 512;
         const float m_px = 0.5f, x0 = g_spawn.x - 128.0f, z0 = g_spawn.z - 128.0f;
@@ -2704,6 +3410,39 @@ int run_mimic_test() {
         const float eye[3] = {m[0], m[1] + 1.6f, m[2]}, chest[3] = {p[0], p[1] + 1.2f, p[2]};
         return minds_clear(eye, chest);
     };
+    // ... AND THE SAME RAY WITH THE WORLD LOADED AS THE TEST WILL HAVE IT.
+    // A ray is only as honest as the colliders it passes through, and
+    // nothing in this engine is a collider until something is NEAR it:
+    // trunks, stumps and resting logs are streamed within 40 m of one
+    // point (TreeFelling::update) and terrain mesh shapes round the
+    // PLAYER. The search below ran with the player still at the spawn and
+    // the trunks loaded round the MIMIC, so the far half of every 48 m
+    // sight line it checked ran through an empty world and came back
+    // clear. It picked a site with a trunk two metres from the far end,
+    // and section 3 was red for it from the day v18 moved the world --
+    // the mimic was right not to see them, and the check was wrong to
+    // promise it could. This stands the player where the test will stand
+    // them, lets the world arrive, and asks again.
+    int confirmed = 0;
+    auto sight_confirm = [&](const float m[3], const float p[3]) {
+        g_physics.place_character(p[0], p[1] + 0.05f, p[2]);
+        for (int i = 0; i < 40; ++i) {
+            MSG mm = {};
+            while (PeekMessageA(&mm, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&mm); DispatchMessageA(&mm); }
+            g_physics.place_character(p[0], p[1] + 0.05f, p[2]);
+            step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+            g_physics.character_position(g_feet);
+            tsim += 1.0f / 60.0f;
+            g_felling.update(g_feet[0], g_feet[2], 1.0f / 60.0f);
+            g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
+            engine::ViewConstants cv = {};
+            fill_view(g_camera, g_res_w, g_res_h, tsim, cv);
+            g_renderer.render(cv);
+            g_nav.update(g_feet[0], g_feet[2], kNavRadius);
+        }
+        ++confirmed;
+        return sight_clear(m, p);
+    };
     // A mimic's place and a line both ways of clear sight over the mesh, out
     // to 48 m ahead and 16 m behind, with points 30 m out 15 and 30 degrees
     // off the line.
@@ -2729,11 +3468,24 @@ int run_mimic_test() {
                     if (ok && (!on_mesh(m0[0] + std::sin(b) * 30.0f, m0[2] + std::cos(b) * 30.0f, q) || !sight_clear(m0, q)))
                         ok = false;
                 }
+                // The two lines the test asserts are SEEN along, re-cast
+                // with the player standing at the far end of each. The
+                // cheap pass above stays as the pre-filter -- it is free
+                // and it does reject the hopeless sites near the mimic.
+                const float conf[2][2] = {{45.0f, 0.0f}, {30.0f, 0.2617994f}};
+                for (int c = 0; c < 2 && ok; ++c) {
+                    float q[3];
+                    const float b = a + conf[c][1];
+                    if (!on_mesh(m0[0] + std::sin(b) * conf[c][0], m0[2] + std::cos(b) * conf[c][0], q) ||
+                        !sight_confirm(m0, q))
+                        ok = false;
+                }
                 if (ok) { std::memcpy(M, m0, sizeof M); dir[0] = dx; dir[1] = dz; found = true; }
             }
         }
-    std::snprintf(buf, sizeof buf, "a place for the mimic with clear sight 48 m ahead and 16 behind: (%.1f, %.1f, %.1f) facing (%.2f, %.2f)",
-                  M[0], M[1], M[2], dir[0], dir[1]);
+    std::snprintf(buf, sizeof buf, "a place for the mimic with clear sight 48 m ahead and 16 behind: "
+                  "(%.1f, %.1f, %.1f) facing (%.2f, %.2f), %d line(s) confirmed with the player standing "
+                  "at the far end", M[0], M[1], M[2], dir[0], dir[1], confirmed);
     check(found, buf);
     if (!found) { std::fclose(f); return fails; }
     const float face_yaw = std::atan2(dir[0], dir[1]);
@@ -2875,6 +3627,63 @@ int run_mimic_test() {
         run(3.0f, &s0, nullptr);
         check(!has(s0, APPROACH) && !has(s0, CHASE), "standing still at 45 m by day: " + trace(s0));
         act.speed = 8.0f;
+        // WHY IT DOES OR DOES NOT SEE, at the moment the sprint starts:
+        // range, the angle off its facing, both rays, and the two terms
+        // the range is multiplied by. Section 4 has printed this for its
+        // own case since it was written; section 3 went red and had
+        // nothing to read.
+        {
+            const Mob* w = C.find_live(mid);
+            const float eye[3] = {w->pos[0], w->pos[1] + 1.6f, w->pos[2]};
+            const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
+            const float head2[3] = {g_feet[0], g_feet[1] + 1.7f, g_feet[2]};
+            float ang = std::atan2(chest[0] - eye[0], chest[2] - eye[2]) - w->yaw;
+            ang -= 6.2831853f * std::floor((ang + 3.14159265f) / 6.2831853f);
+            const float dx2 = chest[0] - eye[0], dz2 = chest[2] - eye[2], dy2 = chest[1] - eye[1];
+            const float flat = std::sqrt(dx2 * dx2 + dz2 * dz2);
+            g_stealth.update(1.0f / 60.0f, [&] {
+                engine::player::StealthInput si;
+                si.body = true; si.grounded = true; si.speed = 8.0f;
+                si.crouching = false; si.lux = act.lux;
+                return si;
+            }());
+            std::fprintf(f, "      %.1f m flat (%.1f m rise), %.1f deg off its facing, ray to chest %d "
+                            "to head %d, visibility %.2f, lux %.0f, range %.0f m\n",
+                         flat, dy2, ang * 57.29578f, int(minds_clear(eye, chest)),
+                         int(minds_clear(eye, head2)), g_stealth.visibility(), g_stealth.lux(),
+                         g_creature_table.kinds[size_t(mimic)].view_range_m * g_stealth.visibility());
+            // WHAT blocks it: the GENERATED ground along the line, against
+            // the ray's own height, so a rise is told from a trunk, a rock
+            // or a chunk with no collider.
+            {
+                float worst = -1e9f, at_m = 0.0f;
+                for (float t2 = 1.0f; t2 < flat; t2 += 1.0f) {
+                    const float u = t2 / flat;
+                    const float gx = eye[0] + (chest[0] - eye[0]) * u;
+                    const float gz = eye[2] + (chest[2] - eye[2]) * u;
+                    const float ry = eye[1] + (chest[1] - eye[1]) * u;
+                    const float gh = wg.height(gx, gz);
+                    if (gh - ry > worst) { worst = gh - ry; at_m = t2; }
+                }
+                float hit_t = -1.0f;
+                {
+                    const float dd[3] = {chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]};
+                    const float l2 = std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
+                    const float u2[3] = {dd[0] / l2, dd[1] / l2, dd[2] / l2};
+                    int prop = 0;
+                    hit_t = g_physics.probe_ray(eye, u2, l2 - 0.3f, prop);
+                    if (hit_t < 0.0f)
+                        std::fprintf(f, "      the ray is clear; the GENERATED ground comes within "
+                                        "%.2f m of the line at %.0f m along\n", -worst, at_m);
+                    else
+                        std::fprintf(f, "      the ray is STOPPED at %.1f m by a %s; the GENERATED "
+                                        "ground rises to %+.2f m above the line at %.0f m along, so "
+                                        "a %s is what blocks it\n",
+                                     hit_t, prop ? "prop" : "terrain mesh", worst, at_m,
+                                     worst > 0.0f ? "rise" : "trunk, rock or log");
+                }
+            }
+        }
         Seen s;
         int gait_approach = -1, gait_chase = -1;
         float chase_dist = -1.0f;
@@ -3485,9 +4294,11 @@ int run_combat_test() {
                                   "the blow lands %.2f s after the press (impact_s %.2f), not on it",
                                   waited, axe_tool.impact_s);
                     check(landed && std::fabs(waited - axe_tool.impact_s) < 0.03f, buf);
-                    std::snprintf(buf, sizeof buf, "the first swing hits: health %.0f -> %.0f of %.0f",
-                                  before, after ? after->health : 0.0f, full);
-                    check(hit && after && after->health < before, buf);
+                    // It may be dead already: the axe's damage is data, and
+                    // one swing of a sharp enough one is the whole mimic.
+                    std::snprintf(buf, sizeof buf, "the first swing hits: health %.0f -> %s of %.0f",
+                                  before, after ? std::to_string(int(after->health)).c_str() : "dead", full);
+                    check(hit && (!after || after->health < before), buf);
                 }
                 if (!after) killed = true;
                 run(0.4f, nullptr);
@@ -3517,9 +4328,13 @@ int run_combat_test() {
         if (const Mob* cur = C.find_live(id2)) {
             float eye[3], dir[3];
             aim(*cur, eye, dir);
-            swing_at_creature(eye, dir, g_items.valid(g_items.find("axe"))
-                                            ? g_items[g_items.find("axe")].tool
-                                            : engine::player::ToolStats());
+            // A measured scratch, not the axe: what is being tested is that
+            // a WOUND survives a save, and the axe's damage is data -- one
+            // swing of a sharp enough one leaves nothing to save.
+            engine::player::ToolStats scratch;
+            scratch.damage = MK.health * 0.25f;
+            scratch.reach_m = 2.6f;
+            swing_at_creature(eye, dir, scratch);
         }
         const Mob* hurt_mob = C.find_live(id2);
         const float left = hurt_mob ? hurt_mob->health : -1.0f;
@@ -3997,6 +4812,113 @@ int run_move_test() {
             C.clear();
             run(0.1f, 0, nullptr, false);
         }
+
+        // L. A HUT ACROSS THE PATH (ADR-009 decision 8, phase 3).
+        // --nav-report H already asks the navmesh whether a route round a
+        // wall exists; this walks a CREATURE down it. The two are not the
+        // same claim -- a path query is the mesh's own answer, and what
+        // phase 3 is for is a mimic that does not walk through a hut --
+        // and this layer has been bitten twice by a test that stood in
+        // for the caller.
+        {
+            const int t_floor = g_pieces.find("wood_floor_2x2");
+            const int t_wall = g_pieces.find("wood_wall_2x2");
+            if (!g_build_ok || t_floor < 0 || t_wall < 0) {
+                check(false, "the hut's piece types exist");
+            } else {
+                // Four metres square, centred on the half-way point, and
+                // SEALED: the walker has to go round it.
+                const float hy = wg.height(q[0], q[2]);
+                std::vector<uint32_t> hut;
+                auto yq = [](float deg, float out[4]) {
+                    const float r = deg * 3.14159265f / 180.0f;
+                    out[0] = 0.0f; out[1] = std::sin(r * 0.5f); out[2] = 0.0f; out[3] = std::cos(r * 0.5f);
+                };
+                float q0[4];
+                yq(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float px = q[0] + ((i & 1) ? 1.0f : -1.0f), pz = q[2] + ((i & 2) ? 1.0f : -1.0f);
+                    const float p[3] = {px, wg.height(px, pz), pz};
+                    hut.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                }
+                for (int course = 0; course < 2; ++course)
+                    for (int side = 0; side < 4; ++side)
+                        for (int half = 0; half < 2; ++half) {
+                            const float al = half ? 1.0f : -1.0f;
+                            float p[3], qq[4];
+                            if (side == 0) { p[0] = q[0] + al; p[2] = q[2] - 2.0f; yq(0.0f, qq); }
+                            else if (side == 1) { p[0] = q[0] + al; p[2] = q[2] + 2.0f; yq(0.0f, qq); }
+                            else if (side == 2) { p[0] = q[0] - 2.0f; p[2] = q[2] + al; yq(90.0f, qq); }
+                            else { p[0] = q[0] + 2.0f; p[2] = q[2] + al; yq(90.0f, qq); }
+                            p[1] = hy + 0.12f + 2.0f * float(course);
+                            hut.push_back(g_structures.place(t_wall, p, qq, 0.0));
+                        }
+                const size_t built_before = g_nav.stats().built;
+                const size_t nboxes = build_world_changed();
+                // The tiles it touches, rebuilt before anything walks.
+                // IT HAS TO RENDER. A tile waits on the tree and rock
+                // fields (`NavWorld::set_ready`) and those only advance on
+                // a rendered frame, so a settle loop of physics alone
+                // dispatches no job at all: the first version of this sat
+                // through twenty thousand frames with `want` raised and
+                // `have` behind it, and the walker set off across a mesh
+                // that had never heard of the hut (0 tiles rebuilt, 143
+                // frames inside the walls).
+                auto settle_nav = [&]() {
+                    for (int i = 0; i < 4000; ++i) {
+                        MSG mm = {};
+                        while (PeekMessageA(&mm, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&mm); DispatchMessageA(&mm); }
+                        step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                        tsim += 1.0f / 60.0f;
+                        engine::ViewConstants vv = {};
+                        fill_view(g_camera, g_res_w, g_res_h, tsim, vv);
+                        g_renderer.render(vv);
+                        g_nav.update(player[0], player[2], kNavRadius);
+                        if (i >= 30 && g_nav.settled()) break;
+                    }
+                };
+                settle_nav();
+                const uint32_t w4 = C.spawn_at(mimic, a, 0.0f, now);
+                m = C.find_live(w4);
+                m->gait = 1;
+                std::memcpy(m->goal, b, sizeof m->goal);
+                float inside_worst = 1e30f;
+                int in_hut = 0;
+                float t5 = 0.0f;
+                for (; t5 < 90.0f; t5 += 1.0f / 60.0f) {
+                    run(1.0f / 60.0f, 0, nullptr, false);
+                    const Mob* mm = C.find_live(w4);
+                    if (!mm) break;
+                    const float ex = std::fabs(mm->pos[0] - q[0]), ez = std::fabs(mm->pos[2] - q[2]);
+                    // Inside the ring of walls, by the agent's own radius:
+                    // a creature brushing the outside of a wall is fine.
+                    if (ex < 1.6f && ez < 1.6f) ++in_hut;
+                    inside_worst = (std::min)(inside_worst, (std::max)(ex, ez));
+                    if (mm->gait == 0) break;
+                }
+                m = C.find_live(w4);
+                const float arrived = m ? hd(m->pos, b) : 1e30f;
+                std::vector<float> hvv;
+                std::vector<int> htt;
+                const float glo[3] = {q[0] - 8.0f, -1e5f, q[2] - 8.0f};
+                const float ghi[3] = {q[0] + 8.0f, 1e5f, q[2] + 8.0f};
+                g_structures.hull_triangles(glo, ghi, hvv, htt);
+                std::snprintf(buf, sizeof buf,
+                              "a sealed 4 m hut across the path at (%.0f, %.0f) -- %zu pieces, %zu hull "
+                              "triangles to the worker, %zu boxes handed on, %zu tiles rebuilt: the "
+                              "walker is there in %.1f s, %.2f m off, and its closest approach to the "
+                              "middle was %.2f m (%d frames inside the walls)",
+                              q[0], q[2], hut.size(), htt.size() / 3, nboxes,
+                              g_nav.stats().built - built_before, t5, arrived, inside_worst, in_hut);
+                check(arrived < 1.5f && in_hut == 0, buf);
+                for (uint32_t id : hut)
+                    if (id) g_structures.remove(id);
+                build_world_changed();
+                C.clear();
+                run(0.1f, 0, nullptr, false);
+                settle_nav();
+            }
+        }
     }
 
     // F. The still of a walk: one walking past the camera.
@@ -4258,6 +5180,293 @@ int run_mob_test() {
         check(shot && g_renderer.character().creatures() > 0, buf);
     }
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+    std::fclose(f);
+    return fails;
+}
+
+// --craft-test (ADR-009 phase 1): recipes, discovery and the journal, on a
+// TABLE IT WRITES ITSELF -- so retuning game/data/recipes.json moves nothing
+// here -- and then once over the SHIPPING tables, which is the only thing
+// that can catch a typo in the data everybody actually plays.
+// build/craft_test.txt says PASS or FAIL per check; the exit code is the
+// number of failures. No device, no window, no world: pure CPU.
+int run_craft_test() {
+    using namespace engine::player;
+    std::remove("build/craft_test.txt");
+    FILE* f = std::fopen("build/craft_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        if (!ok) ++fails;
+    };
+
+    const char* kItems = "build/craft_test_items.json";
+    const char* kRecipes = "build/craft_test_recipes.json";
+    const char* kSave = "build/craft_test_player.txt";
+
+    std::fprintf(f, "A. the rules, on tables this test writes\n");
+    ItemTable T;
+    RecipeTable R;
+    {
+        FILE* jf = std::fopen(kItems, "w");
+        std::fprintf(jf, "{\"player\": {\"base_health\": 25, \"base_stamina\": 50},\n"
+                         " \"start\": [{\"item\": \"knife\", \"slot\": 0}],\n"
+                         " \"items\": [\n"
+                         "  {\"id\": \"wood\", \"name\": \"Wood\", \"stack\": 50},\n"
+                         "  {\"id\": \"stone\", \"name\": \"Stone\", \"stack\": 50},\n"
+                         "  {\"id\": \"flint\", \"name\": \"Flint\", \"stack\": 50},\n"
+                         "  {\"id\": \"knife\", \"name\": \"Knife\", \"kind\": \"tool\", \"use\": \"weapon\"},\n"
+                         "  {\"id\": \"mallet\", \"name\": \"Mallet\", \"kind\": \"tool\", \"use\": \"hammer\"},\n"
+                         "  {\"id\": \"spade\", \"name\": \"Spade\", \"kind\": \"tool\", \"use\": \"dig\"},\n"
+                         "  {\"id\": \"pick\", \"name\": \"Pick\", \"kind\": \"tool\", \"use\": \"axe\"}\n"
+                         " ]}\n");
+        std::fclose(jf);
+        std::string err;
+        check(T.load(kItems, err), "test item table loads " + err);
+        if (T.size() == 0) { std::fclose(f); return 1; }
+    }
+    auto write_recipes = [&](bool with_late) {
+        FILE* jf = std::fopen(kRecipes, "w");
+        std::fprintf(jf, "{\"recipes\": [\n"
+                         "  {\"id\": \"mallet\", \"name\": \"Mallet\", \"item\": \"mallet\", "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 3}]},\n"
+                         "  {\"id\": \"spade\", \"name\": \"Spade\", \"item\": \"spade\", "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 2}, {\"item\": \"stone\", \"count\": 1}]},\n"
+                         "  {\"id\": \"bench\", \"name\": \"Bench\", \"piece\": \"bench\", "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 4}]},\n"
+                         "  {\"id\": \"shed\", \"name\": \"Shed\", \"piece\": \"shed\", "
+                         "\"station\": \"bench\", \"cost\": [{\"item\": \"wood\", \"count\": 2}]},\n"
+                         "  {\"id\": \"planks\", \"name\": \"Planks\", \"item\": \"wood\", \"count\": 2, "
+                         "\"station\": \"bench\", \"cost\": [{\"item\": \"stone\", \"count\": 1}]},\n"
+                         "  {\"id\": \"secret\", \"name\": \"Secret\", \"item\": \"pick\", \"hidden\": true, "
+                         "\"cost\": [{\"item\": \"wood\", \"count\": 1}]}%s\n"
+                         " ]}\n",
+                     with_late ? ",\n  {\"id\": \"late\", \"name\": \"Late\", \"item\": \"pick\", "
+                                 "\"cost\": [{\"item\": \"wood\", \"count\": 1}]}"
+                               : "");
+        std::fclose(jf);
+    };
+    write_recipes(false);
+    {
+        std::string err;
+        check(R.load(kRecipes, T, err), "test recipe table loads " + err);
+        if (R.size() == 0) { std::fclose(f); return 1; }
+    }
+    const int WOOD = T.find("wood"), STONE = T.find("stone"), MALLET = T.find("mallet");
+    const int r_mallet = R.find("mallet"), r_spade = R.find("spade"),
+              r_bench = R.find("bench"), r_planks = R.find("planks"), r_secret = R.find("secret"),
+              r_shed = R.find("shed");
+
+    // The loader refuses what it promised to refuse (decision 2).
+    {
+        auto refuses = [&](const char* body, const char* what) {
+            FILE* jf = std::fopen("build/craft_test_bad.json", "w");
+            std::fprintf(jf, "%s", body);
+            std::fclose(jf);
+            RecipeTable bad;
+            std::string err;
+            check(!bad.load("build/craft_test_bad.json", T, err), std::string("refused: ") + what);
+        };
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"nope\", \"cost\": [{\"item\": \"wood\"}]}]}",
+                "an unknown output item");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"cost\": [{\"item\": \"nope\"}]}]}",
+                "an unknown ingredient");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"wood\", \"cost\": [{\"item\": \"wood\"}]}]}",
+                "a recipe that costs its own output");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"cost\": []}]}",
+                "a recipe with no cost at all");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"piece\": \"p\", "
+                "\"cost\": [{\"item\": \"wood\"}]}]}", "a recipe that makes both an item and a piece");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"cost\": [{\"item\": \"wood\"}]},"
+                "{\"id\": \"x\", \"item\": \"spade\", \"cost\": [{\"item\": \"stone\"}]}]}", "one id twice");
+        refuses("{\"recipes\": [{\"id\": \"x\", \"item\": \"mallet\", \"station\": \"nowhere\", "
+                "\"cost\": [{\"item\": \"wood\"}]}]}", "a station no recipe builds");
+    }
+
+    Survival s;
+    s.init(&T);
+    s.set_recipes(&R);
+    s.new_game(8.0f);
+
+    // Discovery is a property of MATERIALS (decision 3).
+    check(!s.known(r_mallet) && !s.known(r_spade), "knowing nothing at the start");
+    check(s.held("knife") && !s.held("wood"), "the start item is held, nothing else is");
+    check(s.journal().take_toasts().empty(), "a new game announces nothing");
+
+    s.give(WOOD, 10);
+    check(s.known(r_mallet), "holding wood teaches the mallet");
+    check(!s.known(r_spade), "... and not the spade, which also wants stone");
+    {
+        const std::vector<JournalEntry> t = s.journal().take_toasts();
+        check(t.size() == 1, "one toast for the group, however many it unlocked");
+        check(t.size() == 1 && t[0].text.find("Mallet") != std::string::npos &&
+                  t[0].text.find("Wood") != std::string::npos,
+              t.empty() ? std::string("(no toast)") : "the toast names the material and the recipe: " + t[0].text);
+    }
+    // A hidden recipe is known and never announced.
+    check(s.known(r_secret), "a hidden recipe is known like any other");
+    {
+        bool mentioned = false;
+        for (const JournalEntry& e : s.journal().entries())
+            if (e.subject == "secret" || e.text.find("Secret") != std::string::npos) mentioned = true;
+        check(!mentioned, "... and is in neither the journal nor a toast");
+    }
+
+    s.give(STONE, 2);
+    check(s.known(r_spade), "stone completes the spade");
+    check(s.journal().take_toasts().size() == 1, "a second material, a second toast");
+
+    // Crafting spends exactly the cost, and nothing else.
+    const int wood_before = s.inventory().count_of(WOOD);
+    check(s.craft(r_mallet) == CraftResult::Ok, "the mallet is made");
+    check(s.inventory().count_of(WOOD) == wood_before - 3, "it spent exactly three wood");
+    check(s.inventory().count_of(MALLET) == 1, "... and the mallet is in the bag");
+    check(s.held("mallet"), "making a thing counts as holding it");
+    {
+        bool logged = false;
+        for (const JournalEntry& e : s.journal().entries())
+            if (e.cat == JournalCat::Craft && e.subject == "mallet") logged = true;
+        check(logged, "the journal records what was made");
+    }
+
+    // A station recipe cannot be made with no station in reach, and can
+    // with one. A build recipe is never crafted at all.
+    check(s.can_craft(r_planks) == CraftResult::NoStation, "no bench, no planks");
+    {
+        std::vector<std::pair<std::string, int> > st;
+        st.push_back(std::make_pair(std::string("bench"), 1));
+        s.set_stations(st);
+        check(s.can_craft(r_planks) == CraftResult::Ok, "a bench in reach, and the planks can be made");
+        s.set_stations(std::vector<std::pair<std::string, int> >());
+        check(s.can_craft(r_planks) == CraftResult::NoStation, "... and not once it is out of reach again");
+    }
+    check(s.can_craft(r_bench) == CraftResult::NeedsBuilding, "a piece is built, not crafted");
+
+    // ... and the BUILD MENU asks the other question of the same row
+    // (can_build): the same gates on the cost and the station, no room
+    // check -- the output goes into the WORLD -- and neither question
+    // ever answers the other's, which is what greys a tile correctly.
+    check(s.can_build(r_bench) == CraftResult::Ok, "... and the build menu can build it");
+    check(s.can_build(r_mallet) == CraftResult::NoRecipe, "an item cannot be built");
+    check(s.can_build(r_shed) == CraftResult::NoStation, "no bench, no shed");
+    {
+        std::vector<std::pair<std::string, int> > st;
+        st.push_back(std::make_pair(std::string("bench"), 1));
+        s.set_stations(st);
+        check(s.can_build(r_shed) == CraftResult::Ok, "a bench in reach, and the shed can go up");
+        const int wood = s.inventory().count_of(WOOD);
+        check(s.take_for_build(r_shed) == CraftResult::Ok, "taking its cost for a placement");
+        check(s.inventory().count_of(WOOD) == wood - 2, "... spent exactly two wood");
+        check(!s.held("shed"), "... and put nothing in the bag: a piece goes into the WORLD");
+        s.refund(r_shed);
+        check(s.inventory().count_of(WOOD) == wood, "... and taking it back down refunds in full");
+        s.set_stations(std::vector<std::pair<std::string, int> >());
+    }
+    {
+        const int wood = s.inventory().count_of(WOOD);
+        s.inventory().remove(WOOD, wood);
+        check(s.can_build(r_bench) == CraftResult::Missing, "no wood, no bench");
+        check(s.take_for_build(r_bench) == CraftResult::Missing, "... and the hammer is refused too");
+        check(s.inventory().count_of(WOOD) == 0, "... having spent nothing");
+        s.give(WOOD, wood);
+    }
+
+    // Not enough, and nothing moves.
+    {
+        const int wood = s.inventory().count_of(WOOD), stone = s.inventory().count_of(STONE);
+        s.inventory().remove(WOOD, wood);      // spend it all
+        check(s.craft(r_mallet) == CraftResult::Missing, "no wood, no mallet");
+        check(s.inventory().count_of(STONE) == stone, "a refused craft spends nothing");
+        check(s.known(r_mallet), "... and the recipe is still known with the bag empty");
+        s.give(WOOD, wood);
+    }
+
+    // A save's round trip: the held set and the journal, and the known list
+    // DERIVED from the first rather than stored.
+    const size_t entries = s.journal().size();
+    {
+        std::string e2;
+        check(s.save(kSave, e2), "the player saves " + e2);
+        Survival r2;
+        r2.init(&T);
+        r2.set_recipes(&R);
+        r2.new_game(8.0f);
+        check(r2.load(kSave, e2), "... and loads back " + e2);
+        check(r2.held("wood") && r2.held("stone") && r2.held("mallet"), "the held set came back");
+        check(r2.known(r_mallet) && r2.known(r_spade), "the recipes are known again");
+        check(r2.journal().size() == entries, "the journal came back whole");
+        check(r2.journal().take_toasts().empty(), "... and reading a save raises no toasts");
+    }
+
+    // The point of deriving: a recipe added to the table LATER is known in
+    // a save written before it existed.
+    {
+        write_recipes(true);
+        RecipeTable R2;
+        std::string e2;
+        check(R2.load(kRecipes, T, e2), "a table with one more recipe loads " + e2);
+        Survival r3;
+        r3.init(&T);
+        r3.set_recipes(&R2);
+        r3.new_game(8.0f);
+        check(r3.load(kSave, e2), "the OLD save loads against it " + e2);
+        const int r_late = R2.find("late");
+        check(r3.known(r_late), "a recipe added after the save was written is known retroactively");
+        check(r3.journal().take_toasts().empty(), "... silently, with no toast storm on load");
+        write_recipes(false);
+    }
+
+    // --- B. the shipping tables ------------------------------------------
+    std::fprintf(f, "\nB. game/data/items.json and game/data/recipes.json\n");
+    {
+        ItemTable SI;
+        RecipeTable SR;
+        std::string err;
+        const bool items_ok = SI.load("game/data/items.json", err);
+        check(items_ok, "the shipping item table loads " + err);
+        const bool rec_ok = items_ok && SR.load("game/data/recipes.json", SI, err);
+        check(rec_ok, "the shipping recipe table loads " + err);
+        if (rec_ok) {
+            Survival sp;
+            sp.init(&SI);
+            sp.set_recipes(&SR);
+            sp.new_game(14.0f);
+            const int r_hammer = SR.find("hammer"), r_club = SR.find("club");
+            check(r_hammer >= 0 && r_club >= 0, "the hammer and the club are in the table");
+            check(!sp.known(r_hammer), "a new game does not know the hammer yet");
+            check(sp.hand() == ToolUse::None, "and starts with empty hands");
+            const int w = SI.find("wood");
+            sp.give(w, 8);
+            check(sp.known(r_hammer) && sp.known(r_club), "picking up wood teaches the hammer and the club");
+            const std::vector<JournalEntry> t = sp.journal().take_toasts();
+            check(t.size() == 1, "one toast for both");
+            check(sp.craft(r_hammer) == CraftResult::Ok, "the hammer is made from the hands");
+            check(sp.craft(r_club) == CraftResult::Ok, "and the club, from what is left");
+            check(sp.inventory().count_of(w) == 1, "8 wood less 3 and 4 leaves 1");
+            // The jackhammer is granted, never learned: it is in `start`
+            // and in no recipe, so nothing announces it.
+            check(SR.find("jackhammer") < 0, "the jackhammer is granted, not a recipe");
+            const int jh = SI.find("jackhammer");
+            check(jh >= 0 && SI[jh].use == ToolUse::Dig, "... and it is a digging tool");
+            // Equipping it is what moves digging off the mouse button.
+            int slot = -1;
+            for (int i = 0; i < Inventory::kSlots; ++i)
+                if (!sp.inventory().at(i).empty() && sp.inventory().at(i).item == jh) slot = i;
+            check(slot >= 0, "the jackhammer is in the start inventory");
+            if (slot >= 0) {
+                sp.use_slot(slot);
+                check(sp.hand() == ToolUse::Dig, "equipped, the hands dig");
+            }
+            const int axe = SI.find("axe");
+            check(axe >= 0 && engine::player::swings(SI[axe].use), "the axe swings");
+            const int club = SI.find("club");
+            check(club >= 0 && engine::player::swings(SI[club].use), "so does the club");
+            check(jh >= 0 && !engine::player::swings(SI[jh].use), "the jackhammer does not");
+        }
+    }
+
+    std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
     std::fclose(f);
     return fails;
 }
@@ -5178,6 +6387,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool leak_mode = hl.find("--leak-test") != std::string::npos;
     const bool pit_mode = hl.find("--dig-water") != std::string::npos;
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
+    const bool craft_mode = hl.find("--craft-test") != std::string::npos;
+    const bool build_mode = hl.find("--build-test") != std::string::npos;
     const bool mob_mode = hl.find("--mob-test") != std::string::npos;
     const bool nav_mode = hl.find("--nav-report") != std::string::npos;
     const bool move_mode = hl.find("--move-test") != std::string::npos;
@@ -5192,7 +6403,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           dig_seconds > 0.0 || mode_dig_save || mode_dig_verify ||
                           mode_dig_stress || sea_shot ||
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
+                          craft_mode || build_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos;
+
+    // --craft-test wants no device, no physics and no world: it is the item
+    // table, the recipe table and the player's own rules. Out before any of
+    // that is built, so it runs on a machine with no GPU at all.
+    if (craft_mode) return run_craft_test();
 
     std::string error;
     if (!g_physics.init(error)) {
@@ -5372,19 +6589,75 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     {
         std::string err;
         g_surv_ok = g_items.load("game/data/items.json", err);
+        std::string rerr;
         if (g_surv_ok) {
             g_surv.init(&g_items);
+            // The recipes before the new game: new_game marks the start
+            // items held, and what they unlock is known from second one.
+            g_recipes_ok = g_recipes.load("game/data/recipes.json", g_items, rerr);
+            if (g_recipes_ok) g_surv.set_recipes(&g_recipes);
             g_surv.new_game(14.0f);
             g_stealth.set_tuning(g_items.stealth);
         }
         // What a felled tree is worth and what it takes to break up, even
         // without survival: the defaults in LogTuning stand if it failed.
         if (g_surv_ok) g_felling.set_tuning(g_items.logs);
+        // Items lying on the ground (ADR-009 decision 12b). The tint is
+        // the item's own, so a bundle of wood is brown and the next
+        // material is a colour rather than a mesh; the icon's biggest
+        // shape would be a cleverer source and is not worth the guessing.
+        // What can be built (ADR-009 phase 2). A table that will not load
+        // is not fatal: the engine runs with no building and says so.
+        {
+            std::string perr;
+            g_build_ok = g_pieces.load("game/data/pieces.json", perr);
+            if (g_build_ok) g_build_ok = g_renderer.init_builds(&g_pieces, perr);
+            if (g_build_ok) {
+                g_structures.init(&g_pieces, &g_physics);
+                g_placement.init(&g_pieces, &g_structures);
+                g_placement.set_ground([](float x, float z, float from_y) {
+                    return g_renderer.ground_below(x, z, from_y);
+                });
+                g_placement.set_station([](const std::string& name, const float at[3], int& level) {
+                    const float me[3] = {g_walk ? g_feet[0] : g_camera.x,
+                                         g_walk ? g_feet[1] : g_camera.y,
+                                         g_walk ? g_feet[2] : g_camera.z};
+                    return g_structures.station_for(name, me, at, level);
+                });
+                g_renderer.set_structures(&g_structures);
+            }
+            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                if (g_build_ok)
+                    std::fprintf(sf, "          pieces: %d in game/data/pieces.json\n", g_pieces.size());
+                else
+                    std::fprintf(sf, "          pieces NOT loaded (no building): %s\n", perr.c_str());
+                std::fclose(sf);
+            }
+        }
+        g_renderer.drops().set_physics(&g_physics);
+        // Where a bundle comes to rest: the EDITED ground under it, so one
+        // dropped over a dug pit lands on the pit's floor.
+        g_renderer.drops().set_ground([](float x, float z, float from_y) {
+            return g_renderer.ground_below(x, z, from_y);
+        });
+        if (g_surv_ok) {
+            g_renderer.drops().set_tuning(g_items.drops);
+            const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
+            g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
+        }
         if (FILE* sf = std::fopen("build/startup.txt", "a")) {
-            if (g_surv_ok)
+            if (g_surv_ok) {
                 std::fprintf(sf, "           items: %d in game/data/items.json, %d to start with, a day is %.0f min\n",
                              g_items.size(), int(g_items.start.size()), g_items.day_length_s / 60.0f);
-            else
+                if (g_recipes_ok) {
+                    int known = 0;
+                    for (int i = 0; i < g_recipes.size(); ++i) known += g_surv.known(i) ? 1 : 0;
+                    std::fprintf(sf, "         recipes: %d in game/data/recipes.json, %d known at the start\n",
+                                 g_recipes.size(), known);
+                } else {
+                    std::fprintf(sf, "         recipes NOT loaded (no crafting): %s\n", rerr.c_str());
+                }
+            } else
                 std::fprintf(sf, "           items NOT loaded (no HUD stats, no inventory): %s\n", err.c_str());
             std::fclose(sf);
         }
@@ -5487,6 +6760,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-post") != std::string::npos) {
             g_renderer.set_taa(false); g_renderer.set_ao(false); g_renderer.set_contact(false);
         }
+        // --give <item> [count] (any number): put something in the bag, as
+        // if it had been picked up -- so it teaches its recipes and raises
+        // its toast, which is what makes it useful for a still of the
+        // crafting panel. A testing flag; nothing in play uses it.
+        for (size_t gp = c2.find("--give "); gp != std::string::npos; gp = c2.find("--give ", gp + 7)) {
+            char id[96] = "";
+            int n = 1;
+            const int got = std::sscanf(c2.c_str() + gp + 7, "%95s %d", id, &n);
+            if (got >= 1 && g_surv_ok) {
+                const int it = g_items.find(id);
+                if (it >= 0) g_surv.give(it, got >= 2 && n > 0 ? n : 1);
+            }
+        }
         // Local lights (ADR-004 L3): carry a torch; local shadows off for A/B.
         if (c2.find("--torch") != std::string::npos) g_renderer.set_carried_torch(true);
         if (c2.find("--no-light-shadows") != std::string::npos) g_renderer.set_light_shadows(false);
@@ -5497,6 +6783,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-ssgi") != std::string::npos) g_renderer.set_ssgi(false);
         if (c2.find("--no-hfgi") != std::string::npos) g_renderer.set_hfgi(false);
         if (c2.find("--no-near-field") != std::string::npos) g_renderer.set_near_field(false);
+        if (c2.find("--no-drops") != std::string::npos) g_renderer.set_drops(false);
+        // `--no-build` is a PREFIX of `--no-build-gi` and `find()` does
+        // not care, so the longer name is tested first and the shorter
+        // only matches when it ends the word (CLAUDE.md's --ground trap).
+        if (c2.find("--no-build-gi") != std::string::npos) g_renderer.set_build_gi(false);
+        for (size_t at = c2.find("--no-build"); at != std::string::npos; at = c2.find("--no-build", at + 10))
+            if (at + 10 >= c2.size() || c2[at + 10] == ' ') { g_renderer.set_build_draw(false); break; }
         // --fire x y z (any number): a campfire there -- what a snapshot
         // writes for each one dropped with V.
         for (size_t fp = c2.find("--fire "); fp != std::string::npos; fp = c2.find("--fire ", fp + 7)) {
@@ -8212,7 +9505,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             if (total >= 10.5 && !launched) {
                 launched = true;
-                const float head = g_feet[1] + 2.0f * (kCapsuleHalf + kCapsuleRadius);
+                const float head = g_feet[1] + g_physics.character_height();
                 launch_probe = g_physics.probe_up(g_feet[0], head, g_feet[2], 60.0f);
                 // Every LOD 0 chunk the column passes through from the floor to
                 // the slab's top: which kind of body stands for each.
@@ -8263,7 +9556,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             if (total >= 17.5 && cav_placed && !cav_launched) {
                 cav_launched = true;
-                const float head = g_feet[1] + 2.0f * (kCapsuleHalf + kCapsuleRadius);
+                const float head = g_feet[1] + g_physics.character_height();
                 cav_probe = g_physics.probe_up(g_feet[0], head, g_feet[2], 20.0f);
                 const float S0 = engine::lod_chunk_size(0);
                 engine::ChunkKey k;
@@ -8287,11 +9580,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_physics.character_position(g_feet);
             if (launched && total < 14.0 && g_feet[1] > launch_peak) launch_peak = g_feet[1];
             if (cav_launched) {
-                const double hd = double(g_feet[1]) + 2.0 * double(kCapsuleHalf + kCapsuleRadius);
+                const double hd = double(g_feet[1]) + double(g_physics.character_height());
                 if (hd > cav_head_peak) cav_head_peak = hd;
             }
             if (launched && total < 14.0 && !crossed &&
-                g_feet[1] + 2.0f * (kCapsuleHalf + kCapsuleRadius) > ov_under + 0.5f) {
+                g_feet[1] + g_physics.character_height() > ov_under + 0.5f) {
                 crossed = true;
                 const float cx = g_feet[0] - ov_x, cz = g_feet[2] - ov_z;
                 side_at_cross = std::sqrt(cx * cx + cz * cz);
@@ -8378,7 +9671,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                          ov_under, ov_ground, ov_gap);
             std::fprintf(f, "the slab is %.2f m thick and stays solid %.1f m out in\n"
                             "every direction, against a capsule %.2f m across\n\n",
-                         ov_thick, ov_span, kCapsuleRadius * 2.0f);
+                         ov_thick, ov_span, g_physics.character_radius() * 2.0f);
             std::fprintf(f, "%s roof: underside rises at most %.2f m per metre (good: >= 3 m wide, <= 0.40)\n",
                          ov_is_fallback ? "FALLBACK (no wide, level roof found)" : "a wide, near-level",
                          ov_slope);
@@ -8394,12 +9687,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (launched) {
                 std::fprintf(f, "  the capsule's feet peaked at %.2f m\n", launch_peak);
                 std::fprintf(f, "  its head therefore reached %.2f m\n",
-                             launch_peak + double(kCapsuleHalf + kCapsuleRadius) * 2.0);
+                             launch_peak + double(g_physics.character_height()));
                 if (ov_span < 1.0f) {
                     std::fprintf(f, "  the roof is only %.1f m wide, which a capsule"
                                     " %.2f m across can\n  rise beside, so what"
                                     " follows is not evidence about the ceiling\n",
-                                 ov_span, kCapsuleRadius * 2.0f);
+                                 ov_span, g_physics.character_radius() * 2.0f);
                 }
                 // The verdict is about WHERE the head crossed the underside,
                 // not only whether it got higher than it.
@@ -8600,6 +9893,172 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         std::fprintf(f, "\nverdict: sealed and unlit, the heightfield GI %.3g nits with mist, %.3g without (%s) -- under "
                         "0.01, a moonlit meadow; the bare fallback leaks %.4g; a carried torch %.3g\n",
                      dark, dark_clear, dark >= 0.0 && dark < 0.01 && dark_clear < 0.01 ? "PASS" : "LEAKS", fallback, torch);
+        // --- A HUT ON THE SURFACE (ADR-009 decision 8, phase 3) ------------
+        // The chamber above is the failure a GI is judged by; this is the
+        // same question asked of the thing a PLAYER makes. A sealed hut
+        // standing in full daylight must read as a dark room, and it did
+        // not: the near field's fill knew only the field and the edits,
+        // so every probe inside a hut traced rays through its walls, and
+        // the sky-access flood's cheapest shortcut -- air over the
+        // terrain is open sky BY CONSTRUCTION -- handed its air the whole
+        // sky without looking at anything.
+        //
+        // THE TEST CARRIES ITS OWN CONTROL: `--no-build-gi` leaves the
+        // hut drawn, shadowing and collidable, and takes it out of the
+        // near field and the flood alone. So the comparison is of one
+        // scene with itself, and the only thing that moves is what the
+        // lighting was told.
+        {
+            const float hx = cx + 24.0f, hz = cz;
+            const float hgy = wg.height(hx, hz);
+            std::fprintf(f, "\na hut on the surface at (%.0f, %.1f, %.0f), 4 m across, two courses of "
+                            "wall and a roof\n", hx, hgy, hz);
+            const int t_floor = g_pieces.find("wood_floor_2x2");
+            const int t_wall = g_pieces.find("wood_wall_2x2");
+            const int t_roof = g_pieces.find("wood_roof_2x2");
+            if (!g_build_ok || t_floor < 0 || t_wall < 0 || t_roof < 0) {
+                std::fprintf(f, "  VOID: the piece table did not load\n");
+            } else {
+                auto yq = [](float deg, float q[4]) {
+                    const float r = deg * 3.14159265f / 180.0f;
+                    q[0] = 0.0f; q[1] = std::sin(r * 0.5f); q[2] = 0.0f; q[3] = std::cos(r * 0.5f);
+                };
+                uint32_t door[2] = {0, 0};
+                float q0[4];
+                yq(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
+                    const float p[3] = {px, wg.height(px, pz), pz};
+                    g_structures.place(t_floor, p, q0, 0.0);
+                }
+                const float top = hgy + 0.12f;
+                for (int course = 0; course < 2; ++course)
+                    for (int side = 0; side < 4; ++side)
+                        for (int half = 0; half < 2; ++half) {
+                            const float al = half ? 1.0f : -1.0f;
+                            float p[3], q[4];
+                            if (side == 0) { p[0] = hx + al; p[2] = hz - 2.0f; yq(0.0f, q); }
+                            else if (side == 1) { p[0] = hx + al; p[2] = hz + 2.0f; yq(0.0f, q); }
+                            else if (side == 2) { p[0] = hx - 2.0f; p[2] = hz + al; yq(90.0f, q); }
+                            else { p[0] = hx + 2.0f; p[2] = hz + al; yq(90.0f, q); }
+                            p[1] = top + 2.0f * float(course);
+                            const uint32_t id = g_structures.place(t_wall, p, q, 0.0);
+                            if (side == 0 && half == 0) door[course] = id;
+                        }
+                // A FLAT CEILING OF FLOOR PIECES, not a gabled roof. Two
+                // 2x2 roof slopes over a square hut leave the two GABLE
+                // ENDS open -- four square metres of sky each -- and the
+                // first version of this measured 29.6 nits inside a "sealed"
+                // hut that was open to the sky at both ends. The word is
+                // sealed or the test says nothing.
+                (void)t_roof;
+                for (int i = 0; i < 4; ++i) {
+                    const float p[3] = {hx + ((i & 1) ? 1.0f : -1.0f), top + 4.0f,
+                                        hz + ((i & 2) ? 1.0f : -1.0f)};
+                    g_structures.place(t_floor, p, q0, 0.0);
+                }
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+
+                // Eye height inside, and the same spot as it was in the
+                // open before the hut went up.
+                int sky_dist = 0;
+                auto measure = [&](const char* name, const char* path) {
+                    g_camera.x = hx; g_camera.y = hgy + 1.5f; g_camera.z = hz;
+                    g_camera.yaw = 0.0f; g_camera.pitch = -0.1f;
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    std::string err;
+                    g_renderer.capture(v, path, err);
+                    for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                    g_renderer.capture(v, path, err);
+                    const engine::Renderer::ExposureReport& ex = g_renderer.last_exposure();
+                    double nits = -1.0;
+                    if (ex.valid && !ex.bins.empty()) {
+                        double total = 0.0;
+                        for (unsigned b : ex.bins) total += b;
+                        const double step = (ex.log_max - ex.log_min) / double(ex.bins.size());
+                        double seen = 0.0, acc = 0.0, w = 0.0;
+                        for (size_t b = 0; b < ex.bins.size(); ++b) {
+                            const double lo2 = seen / total, hi2 = (seen + ex.bins[b]) / total;
+                            seen += ex.bins[b];
+                            const double in = (std::min)(hi2, 0.9) - (std::max)(lo2, 0.1);
+                            if (in <= 0.0) continue;
+                            acc += in * (ex.log_min + (double(b) + 0.5) * step);
+                            w += in;
+                        }
+                        if (w > 0.0) nits = std::exp2(acc / w);
+                    }
+                    // The FLOOD's own half of the answer, beside the
+                    // probes': metres to the open sky by path from the
+                    // camera's own cell, 255 where there is none.
+                    std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), the camera %d m from the sky "
+                                    "by path (darkness %.2f) -> %s\n",
+                                 name, nits, ex.ev100, g_renderer.near_field().camera_sky_dist(),
+                                 g_renderer.near_field().camera_dark(), path);
+                    sky_dist = g_renderer.near_field().camera_sky_dist();
+                    return nits;
+                };
+                const double sealed_told = measure("sealed, the GI told", "build/leak_hut.bmp");
+                const int d_sealed = sky_dist;
+                g_renderer.set_build_gi(false);
+                const double sealed_blind = measure("sealed, the GI NOT told (--no-build-gi)",
+                                                    "build/leak_hut_blind.bmp");
+                const int d_blind = sky_dist;
+                g_renderer.set_build_gi(true);
+                for (int c = 0; c < 2; ++c)
+                    if (door[c]) g_structures.remove(door[c]);
+                build_world_changed();
+                const double with_door = measure("a 2 x 4 m doorway opened", "build/leak_hut_door.bmp");
+                const int d_door = sky_dist;
+                // The flood's own half, beside the probes': sealed is 255
+                // (no path to the sky at all), a doorway is a few metres,
+                // and NOT TOLD is 0 -- air over the terrain, open sky by
+                // construction, which is the shortcut this fixes.
+                const bool flood_ok = d_sealed == 255 && d_blind == 0 && d_door > 0 && d_door < 20;
+                // WHAT IT COSTS, standing in the hut: the same frame with
+                // the layer told and not told, offscreen (no present, no
+                // vsync), after each has settled. The new work is all on
+                // the CPU in `NearField::plan` -- `any_in_box` off the
+                // build cell grid, then `solid_block` over the 512 points
+                // of a block that holds something -- and the GPU's passes
+                // and dispatches are the same either way.
+                {
+                    g_camera.x = hx; g_camera.y = hgy + 1.5f; g_camera.z = hz;
+                    g_camera.yaw = 0.0f; g_camera.pitch = -0.1f;
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    LARGE_INTEGER fq;
+                    QueryPerformanceFrequency(&fq);
+                    auto run = [&](int n) {
+                        for (int i = 0; i < 120; ++i) g_renderer.step_offscreen(v);
+                        LARGE_INTEGER a, b;
+                        QueryPerformanceCounter(&a);
+                        for (int i = 0; i < n; ++i) g_renderer.step_offscreen(v);
+                        QueryPerformanceCounter(&b);
+                        return double(b.QuadPart - a.QuadPart) * 1000.0 / double(fq.QuadPart) / double(n);
+                    };
+                    const double told = run(240);
+                    g_renderer.set_build_gi(false);
+                    const double blind = run(240);
+                    g_renderer.set_build_gi(true);
+                    std::fprintf(f, "\n  cost at %.0f x %.0f, standing in it: %.3f ms a frame told, %.3f "
+                                    "ms not told\n",
+                                 g_res_w, g_res_h, told, blind);
+                }
+                std::fprintf(f, "\n  verdict: a sealed hut is %.3g nits against %.3g with the lighting not "
+                                "told (%.1fx), and %.3g with a doorway in it (%.1fx the sealed room); the "
+                                "flood puts the camera %d m / %d m / %d m from the sky -- %s\n",
+                             sealed_told, sealed_blind,
+                             sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0, with_door,
+                             sealed_told > 0.0 ? with_door / sealed_told : 0.0, d_sealed, d_blind, d_door,
+                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 &&
+                              with_door > sealed_told * 2.0 && flood_ok)
+                                 ? "PASS"
+                                 : "FAIL");
+            }
+        }
+
         std::fclose(f);
         g_renderer.shutdown();
         g_physics.shutdown();
@@ -8754,6 +10213,2250 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
+    }
+
+    if (build_mode) {
+        // --build-test (ADR-009 phase 2): the construction layer at the
+        // spawn. A workbench and a hut, the merged collision per cell, a
+        // character walked into a wall, and the whole thing through a save.
+        //
+        // The workbench and the first wall go through THE WINDOW'S OWN
+        // PATH -- the camera aimed as a player aims it, build_frame
+        // solving the ghost, build_place paying for it -- because a test
+        // that stands in for the caller tests everything except the
+        // caller, and this layer has now been bitten by that twice. The
+        // rest of the hut is placed through Structures directly: those
+        // assertions are about the map, the cells and the collision, and
+        // aiming a camera at twelve exact poses proves nothing more.
+        const engine::WorldGpu& wg = g_renderer.world();
+        g_renderer.set_vsync(true);
+        g_walk = true;
+        std::remove("build/build_test.txt");
+        auto frame = [&](float tt) -> bool {
+            sync_physics_terrain();
+            MSG m = {};
+            while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            const float w = float(cr.right - cr.left), h = float(cr.bottom - cr.top);
+            if (w < 1.0f || h < 1.0f) return false;
+            engine::ViewConstants v = {};
+            fill_view(g_camera, w, h, tt, v);
+            g_renderer.render(v);
+            return true;
+        };
+        g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
+        g_camera.y = wg.height(g_camera.x, g_camera.z) + 2.0f;
+        for (int i = 0; i < 600 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
+        for (int i = 0; i < 8; ++i) frame(0.0f);
+
+        FILE* f = std::fopen("build/build_test.txt", "w");
+        if (!f) return 1;
+        int fails = 0;
+        auto check = [&](bool ok, const std::string& what) {
+            std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+            if (!ok) ++fails;
+        };
+        char buf[320];
+        if (!g_build_ok) {
+            std::fprintf(f, "VOID RUN: the piece table did not load\n");
+            std::fclose(f);
+            return 1;
+        }
+        std::fprintf(f, "build test at the spawn (%.1f, %.1f), %d piece types\n\n",
+                     g_spawn.x, g_spawn.z, g_pieces.size());
+
+        // Open ground a little way from the spawn, so the hut is not in a
+        // tree. Flattest of a few tries.
+        float site[3] = {g_spawn.x, 0.0f, g_spawn.z};
+        {
+            float best = 1e30f;
+            for (int i = 0; i < 24; ++i) {
+                const float ang = float(i) * 0.2618f;
+                const float cx = g_spawn.x + std::cos(ang) * 9.0f, cz = g_spawn.z + std::sin(ang) * 9.0f;
+                float lo = 1e30f, hi = -1e30f;
+                for (int k = 0; k < 4; ++k) {
+                    const float ox = (k & 1) ? 2.5f : -2.5f, oz = (k & 2) ? 2.5f : -2.5f;
+                    const float y = wg.height(cx + ox, cz + oz);
+                    lo = (std::min)(lo, y);
+                    hi = (std::max)(hi, y);
+                }
+                if (hi - lo < best) { best = hi - lo; site[0] = cx; site[2] = cz; }
+            }
+            site[1] = wg.height(site[0], site[2]);
+            std::fprintf(f, "site (%.1f, %.2f, %.1f), %.2f m of relief over 5 m\n\n", site[0], site[1],
+                         site[2], best);
+        }
+
+        // Stand the player beside it and give them timber.
+        g_physics.place_character(site[0] + 4.0f, site[1] + 1.0f, site[2] + 4.0f);
+        for (int i = 0; i < 40; ++i) {
+            g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+            g_physics.character_position(g_feet);
+            frame(0.0f);
+        }
+        const int wood = g_items.find("wood");
+        if (g_surv_ok && wood >= 0) g_surv.give(wood, 200);
+        build_refresh_menu();
+
+        // --- 1. the workbench, through the window's own path --------------
+        std::fprintf(f, "1. the workbench, through build_frame and build_place\n");
+        {
+            int bench = -1;
+            for (size_t i = 0; i < g_build_menu.size(); ++i)
+                if (g_recipes[g_build_menu[i]].piece == "workbench") bench = g_build_menu[i];
+            check(bench >= 0, "the workbench is in the build menu");
+            if (bench >= 0) {
+                g_build_recipe = bench;
+                // Equip the hammer: craft one if it is not in the bag.
+                int slot = -1;
+                const int hammer = g_items.find("hammer");
+                if (g_surv_ok && hammer >= 0) {
+                    if (g_surv.inventory().count_of(hammer) == 0) {
+                        const int rh = g_recipes.find("hammer");
+                        g_surv.craft(rh);
+                    }
+                    for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                        if (!g_surv.inventory().at(i).empty() &&
+                            g_surv.inventory().at(i).item == hammer) slot = i;
+                    if (slot >= 0) g_surv.use_slot(slot);
+                }
+                check(hammer_in_hand(), "the hammer is in hand");
+                // Aim at the ground where the bench should go, from a
+                // third-person eye behind the player.
+                const bool was = g_captured;
+                g_captured = true;
+                float head[3];
+                chop_origin(head);
+                float dir[3] = {site[0] - head[0], site[1] + 0.2f - head[1], site[2] - head[2]};
+                const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                g_camera.yaw = std::atan2(dir[0], dir[2]);
+                g_camera.pitch = std::asin(dir[1]);
+                g_camera.x = head[0] - dir[0] * g_cam_dist;
+                g_camera.y = head[1] - dir[1] * g_cam_dist;
+                g_camera.z = head[2] - dir[2] * g_cam_dist;
+                const int had = g_surv_ok ? g_surv.inventory().count_of(wood) : 0;
+                build_frame(0.0f);
+                std::snprintf(buf, sizeof buf, "the ghost says it may go there%s%s",
+                              g_ghost.ok ? "" : ": ", g_ghost.ok ? "" : g_ghost.why.c_str());
+                check(g_ghost.ok, buf);
+                build_place();
+                const int now = g_surv_ok ? g_surv.inventory().count_of(wood) : 0;
+                std::snprintf(buf, sizeof buf, "it cost 10 wood (%d -> %d) and %zu piece stands",
+                              had, now, g_structures.pieces().size());
+                check(g_structures.pieces().size() == 1 && had - now == 10, buf);
+                g_captured = was;
+            }
+        }
+        const uint32_t bench_id = g_structures.pieces().empty() ? 0 : g_structures.pieces()[0].id;
+        float bench_at[3] = {site[0], site[1], site[2]};
+        if (bench_id) for (int k = 0; k < 3; ++k) bench_at[k] = g_structures.pieces()[0].pos[k];
+
+        // --- 2. the hut ----------------------------------------------------
+        std::fprintf(f, "\n2. a 4 x 4 hut: floors, walls with a doorway, and a roof\n");
+        const int t_floor = g_pieces.find("wood_floor_2x2");
+        const int t_wall = g_pieces.find("wood_wall_2x2");
+        const int t_roof = g_pieces.find("wood_roof_2x2");
+        check(t_floor >= 0 && t_wall >= 0 && t_roof >= 0, "the hut's three piece types exist");
+        const float hx = site[0] + 6.0f, hz = site[2];
+        const float hy = wg.height(hx, hz);
+        int placed = 0;
+        auto yaw_q = [](float deg, float q[4]) {
+            const float r = deg * 3.14159265f / 180.0f;
+            q[0] = 0.0f; q[1] = std::sin(r * 0.5f); q[2] = 0.0f; q[3] = std::cos(r * 0.5f);
+        };
+        if (t_floor >= 0 && t_wall >= 0 && t_roof >= 0) {
+            float q0[4];
+            yaw_q(0.0f, q0);
+            for (int i = 0; i < 4; ++i) {
+                const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
+                const float p[3] = {px, wg.height(px, pz), pz};
+                if (g_structures.place(t_floor, p, q0, 0.0)) ++placed;
+            }
+            // Eight walls round the edge, one left out for a doorway.
+            const float top = hy + 0.12f;
+            for (int side = 0; side < 4; ++side) {
+                for (int half = 0; half < 2; ++half) {
+                    if (side == 0 && half == 0) continue;     // the doorway
+                    const float along = half ? 1.0f : -1.0f;
+                    float p[3], q[4];
+                    if (side == 0) { p[0] = hx + along; p[2] = hz - 2.0f; yaw_q(0.0f, q); }
+                    else if (side == 1) { p[0] = hx + along; p[2] = hz + 2.0f; yaw_q(0.0f, q); }
+                    else if (side == 2) { p[0] = hx - 2.0f; p[2] = hz + along; yaw_q(90.0f, q); }
+                    else { p[0] = hx + 2.0f; p[2] = hz + along; yaw_q(90.0f, q); }
+                    p[1] = top;
+                    if (g_structures.place(t_wall, p, q, 0.0)) ++placed;
+                }
+            }
+            // Two roof slopes meeting over the middle.
+            for (int r = 0; r < 2; ++r) {
+                float p[3], q[4];
+                yaw_q(r ? 180.0f : 0.0f, q);
+                p[0] = hx;
+                p[1] = top + 2.0f;
+                p[2] = hz + (r ? 1.0f : -1.0f);
+                if (g_structures.place(t_roof, p, q, 0.0)) ++placed;
+            }
+        }
+        // 4 floors + 7 walls (eight round the edge, one left out for the
+        // doorway) + 2 roof slopes.
+        std::snprintf(buf, sizeof buf, "13 pieces of hut went up (%d) and the bench makes %zu",
+                      placed, g_structures.pieces().size());
+        check(placed == 13 && g_structures.pieces().size() == size_t(placed) + 1, buf);
+
+        // --- 3. one body per cell ------------------------------------------
+        std::fprintf(f, "\n3. collision: ONE merged static mesh per 8 m build cell\n");
+        const float at[3] = {hx, hy, hz};
+        g_physics.place_character(hx + 5.0f, hy + 1.0f, hz);
+        for (int i = 0; i < 20; ++i) {
+            g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+            g_physics.character_position(g_feet);
+            g_structures.update(g_feet);
+            frame(0.0f);
+        }
+        std::snprintf(buf, sizeof buf, "%zu cells hold pieces and there are %zu bodies -- one each",
+                      g_structures.cells(), g_structures.bodies());
+        check(g_structures.cells() > 0 && g_structures.bodies() == g_structures.cells(), buf);
+        std::snprintf(buf, sizeof buf, "%zu pieces, %zu bodies: a wall is not a body per plank",
+                      g_structures.pieces().size(), g_structures.bodies());
+        check(g_structures.bodies() < g_structures.pieces().size(), buf);
+        {
+            // A ray at a wall must hit a prop, not the ground behind it.
+            const float from[3] = {hx + 6.0f, hy + 1.0f, hz + 1.0f};
+            const float dir[3] = {-1.0f, 0.0f, 0.0f};
+            int prop = 0;
+            const float d = g_physics.probe_ray(from, dir, 8.0f, prop);
+            std::snprintf(buf, sizeof buf, "a ray at the east wall hits a prop %.2f m out (the wall is 4 m)", d);
+            check(d > 0.0f && prop != 0 && d < 5.0f, buf);
+        }
+
+        // --- 4. walked into, not through ------------------------------------
+        std::fprintf(f, "\n4. a character walked at the wall\n");
+        {
+            g_physics.place_character(hx + 5.0f, hy + 1.2f, hz + 1.0f);
+            for (int i = 0; i < 30; ++i) {
+                g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                g_physics.character_position(g_feet);
+                frame(0.0f);
+            }
+            for (int i = 0; i < 180; ++i) {
+                g_physics.update(1.0f / 60.0f, -5.0f, 0.0f, false, 0.0f);
+                g_physics.character_position(g_feet);
+                g_structures.update(g_feet);
+                frame(0.0f);
+            }
+            const bool inside = std::fabs(g_feet[0] - hx) < 1.9f && std::fabs(g_feet[2] - hz) < 1.9f;
+            std::snprintf(buf, sizeof buf, "three seconds at a run left them at x %.2f (the wall is at %.2f): %s",
+                          g_feet[0], hx + 2.0f, inside ? "INSIDE" : "outside");
+            check(!inside, buf);
+        }
+
+        // --- 5. what the ghost refuses ---------------------------------------
+        std::fprintf(f, "\n5. what placement refuses\n");
+        {
+            engine::build::Aim a;
+            a.type = t_wall;
+            a.station = "workbench";
+            a.mode = engine::build::SnapMode::Free;
+            a.has_ground = true;
+            // Right through a standing wall.
+            a.ground[0] = hx; a.ground[1] = hy + 0.12f; a.ground[2] = hz - 2.0f;
+            for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
+            a.eye[1] += 3.0f;
+            a.dir[1] = -1.0f;
+            engine::build::Ghost g1 = g_placement.solve(a);
+            check(!g1.ok, std::string("a wall through a wall: ") + (g1.ok ? "ALLOWED" : g1.why));
+            // Floating in the air, touching nothing.
+            a.ground[0] = hx + 20.0f; a.ground[1] = hy + 9.0f; a.ground[2] = hz + 20.0f;
+            for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
+            a.eye[1] += 3.0f;
+            engine::build::Ghost g2 = g_placement.solve(a);
+            check(!g2.ok, std::string("a wall in mid air: ") + (g2.ok ? "ALLOWED" : g2.why));
+            // On the ground but far outside the workbench's 50 m.
+            a.ground[0] = bench_at[0] + 120.0f; a.ground[2] = bench_at[2];
+            a.ground[1] = wg.height(a.ground[0], a.ground[2]);
+            for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
+            a.eye[1] += 3.0f;
+            engine::build::Ghost g3 = g_placement.solve(a);
+            check(!g3.ok, std::string("120 m from the bench: ") + (g3.ok ? "ALLOWED" : g3.why));
+        }
+
+        // --- 6. snapping ------------------------------------------------------
+        std::fprintf(f, "\n6. snapping\n");
+        {
+            engine::build::Aim a;
+            a.type = t_wall;
+            a.station = "workbench";
+            // Point at the top edge of the hut's east wall: a wall should
+            // join it rather than land where the ray hit.
+            a.ground[0] = hx + 2.0f; a.ground[1] = hy + 2.2f; a.ground[2] = hz + 1.0f;
+            a.has_ground = true;
+            for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
+            a.eye[0] += 2.5f;
+            a.eye[1] += 1.0f;
+            a.dir[0] = -0.9f; a.dir[1] = -0.4f; a.dir[2] = 0.0f;
+            const float dl = std::sqrt(a.dir[0] * a.dir[0] + a.dir[1] * a.dir[1] + a.dir[2] * a.dir[2]);
+            for (int k = 0; k < 3; ++k) a.dir[k] /= dl;
+            engine::build::Ghost gs = g_placement.solve(a);
+            std::snprintf(buf, sizeof buf, "a wall aimed at the hut's wall SNAPPED to it (%s) at "
+                                           "(%.2f, %.2f, %.2f)%s%s",
+                          gs.snapped ? "yes" : "NO", gs.pos[0], gs.pos[1], gs.pos[2],
+                          gs.ok ? "" : ", refused: ", gs.ok ? "" : gs.why.c_str());
+            check(gs.snapped, buf);
+            // A snapped piece lands on the module: its foot within a few
+            // millimetres of a whole metre of the wall it joined.
+            const float dy = std::fabs(gs.pos[1] - (hy + 0.12f)) ;
+            std::snprintf(buf, sizeof buf, "... and its foot is level with the wall's (%.3f m apart) "
+                                           "or stacked on it (%.3f)", dy, std::fabs(dy - 2.0f));
+            check(dy < 0.05f || std::fabs(dy - 2.0f) < 0.05f, buf);
+
+            // THE SNAP MODES (Q). The same aim in each: free joins
+            // nothing, edge and corner both join, and for a 1 m PANEL
+            // against a 2 m wall they join differently -- edge brings the
+            // middles together, corner brings the ends flush -- which is
+            // the whole reason for having both.
+            a.mode = engine::build::SnapMode::Free;
+            const engine::build::Ghost gf = g_placement.solve(a);
+            check(!gf.snapped, "free mode joins nothing");
+            const int t_panel = g_pieces.find("wood_panel_1x2");
+            if (t_panel >= 0) {
+                a.type = t_panel;
+                a.mode = engine::build::SnapMode::Edge;
+                const engine::build::Ghost ge = g_placement.solve(a);
+                a.mode = engine::build::SnapMode::Corner;
+                const engine::build::Ghost gc = g_placement.solve(a);
+                float apart = 0.0f;
+                for (int k = 0; k < 3; ++k) apart += (ge.pos[k] - gc.pos[k]) * (ge.pos[k] - gc.pos[k]);
+                apart = std::sqrt(apart);
+                std::snprintf(buf, sizeof buf,
+                              "edge and corner both join and put a 1 m panel %.2f m apart "
+                              "(edge %s, corner %s)", apart,
+                              ge.snapped ? "joined" : "FREE", gc.snapped ? "joined" : "FREE");
+                check(ge.snapped && gc.snapped && apart > 0.4f, buf);
+            }
+            // HYSTERESIS: a nudge of the aim must not change the joint,
+            // and a real move must. Aimed at one of the hut's own walls,
+            // IN ITS OWN FRAME (the hut's four walls face four ways, so a
+            // world offset means a different thing to each), with the ray
+            // pointing at the sky so that the aim is `ground` and moving
+            // it is one number. The hold is state on the solver, so this
+            // is the only thing in the test whose order matters.
+            {
+                const engine::build::Placed* tw = nullptr;
+                for (const engine::build::Placed& p : g_structures.pieces())
+                    if (int(p.type) == t_wall) { tw = &p; break; }
+                if (tw) {
+                    const float wh = g_pieces[t_wall].h;
+                    engine::build::Aim ha;
+                    ha.type = t_wall;
+                    ha.station = "workbench";
+                    ha.mode = engine::build::SnapMode::Auto;
+                    ha.has_ground = true;
+                    for (int k = 0; k < 3; ++k) ha.hand[k] = tw->pos[k];
+                    ha.hand[1] += 1.0f;
+                    for (int k = 0; k < 3; ++k) ha.eye[k] = ha.hand[k];
+                    ha.eye[1] += 10.0f;
+                    ha.dir[0] = 0.0f; ha.dir[1] = 1.0f; ha.dir[2] = 0.0f;
+                    auto look_up_the_wall = [&](float frac) {
+                        const float local[3] = {0.0f, wh * frac, 0.0f};
+                        engine::build::piece_point(tw->pos, tw->rot, local, ha.ground);
+                    };
+                    g_placement.release();
+                    look_up_the_wall(0.95f);          // its top
+                    const engine::build::Ghost h0 = g_placement.solve(ha);
+                    look_up_the_wall(0.90f);          // a breath of camera
+                    const engine::build::Ghost h1 = g_placement.solve(ha);
+                    look_up_the_wall(0.10f);          // a real look at its foot
+                    const engine::build::Ghost h2 = g_placement.solve(ha);
+                    g_placement.release();
+                    const engine::build::Ghost h3 = g_placement.solve(ha);   // the honest answer
+                    std::snprintf(buf, sizeof buf,
+                                  "the joint holds through a nudge (edge %d -> %d) and gives way "
+                                  "to a real move (%d, honestly %d)",
+                                  h0.target_edge, h1.target_edge, h2.target_edge, h3.target_edge);
+                    check(h0.snapped && h0.target_edge == h1.target_edge &&
+                              h3.target_edge != h0.target_edge && h2.target_edge == h3.target_edge,
+                          buf);
+                    g_placement.release();
+                }
+            }
+            // The kinds are what stop a seam mating with a foot.
+            check(engine::build::snap_mates(engine::build::SnapKind::Side, engine::build::SnapKind::Side) &&
+                      !engine::build::snap_mates(engine::build::SnapKind::Side, engine::build::SnapKind::Head) &&
+                      engine::build::snap_mates(engine::build::SnapKind::Foot, engine::build::SnapKind::Deck) &&
+                      engine::build::snap_mates(engine::build::SnapKind::Deck, engine::build::SnapKind::Foot),
+                  "a seam joins a seam, a foot stands on a deck, a seam does not meet a head");
+        }
+
+        // --- 7. through a save -------------------------------------------------
+        std::fprintf(f, "\n7. through a save\n");
+        {
+            std::string err;
+            const bool saved = g_structures.save("build/build_test.bin", wg.field_id(), err);
+            check(saved, "the structures save " + err);
+            engine::build::Structures back;
+            back.init(&g_pieces, nullptr);        // no physics: the poses are the point
+            bool mis = false;
+            const bool loaded = back.load("build/build_test.bin", wg.field_id(), err, mis);
+            check(loaded && !mis, "... and load " + err);
+            bool same = back.pieces().size() == g_structures.pieces().size();
+            float worst = 0.0f;
+            if (same) {
+                for (size_t i = 0; i < back.pieces().size(); ++i) {
+                    const engine::build::Placed& a2 = g_structures.pieces()[i];
+                    const engine::build::Placed& b2 = back.pieces()[i];
+                    if (a2.type != b2.type) { same = false; break; }
+                    for (int k = 0; k < 3; ++k)
+                        worst = (std::max)(worst, std::fabs(a2.pos[k] - b2.pos[k]));
+                }
+            }
+            std::snprintf(buf, sizeof buf, "%zu pieces came back, worst %.4f m out", back.pieces().size(), worst);
+            check(same && worst < 0.001f, buf);
+            // Another world's save is refused.
+            engine::build::Structures other;
+            other.init(&g_pieces, nullptr);
+            bool mis2 = false;
+            const bool bad = other.load("build/build_test.bin", wg.field_id() ^ 0x5eedull, err, mis2);
+            check(!bad && mis2, "another world's structures are refused");
+        }
+
+        // --- 8. the build menu, as the UI sees it --------------------------------
+        // The hammer's menu and the inventory's crafting column are two
+        // halves of one table, and the whole point is that they are
+        // DISJOINT: a piece is placed and never made into the bag.
+        std::fprintf(f, "\n8. the build menu (engine.recipes / engine.build_recipes)\n");
+        {
+            build_frame(0.0f);   // the window's own path: it is what sets the stations
+            const std::vector<engine::ui::RecipeView> craftable = recipe_views(false);
+            const std::vector<engine::ui::RecipeView> buildable = recipe_views(true);
+            bool piece_in_craft = false;
+            for (size_t i = 0; i < craftable.size(); ++i)
+                if (craftable[i].builds) piece_in_craft = true;
+            bool item_in_build = false;
+            for (size_t i = 0; i < buildable.size(); ++i)
+                if (!buildable[i].builds) item_in_build = true;
+            check(!piece_in_craft, "no piece in the crafting column");
+            check(!item_in_build, "no item in the build menu");
+            std::snprintf(buf, sizeof buf, "%zu pieces in the menu, %zu things to craft",
+                          buildable.size(), craftable.size());
+            check(buildable.size() == g_build_menu.size() && !buildable.empty(), buf);
+
+            int sel = 0;
+            for (size_t i = 0; i < buildable.size(); ++i)
+                if (buildable[i].selected) ++sel;
+            check(sel == 1, "exactly one piece is in the hammer's hand");
+
+            // Standing at the bench, a wall may be built; the tile is
+            // greyed by the same evaluator the click runs.
+            const int r_wall = g_recipes.find("wood_wall_2x2");
+            check(r_wall >= 0 && g_surv.can_build(r_wall) == engine::player::CraftResult::Ok,
+                  "beside the bench, a 2x2 wall can be built");
+
+            // A click in the menu: engine.build_select by id, and the
+            // Shift + wheel quick-swap stepping from whatever that left.
+            build_select("wood_wall_2x2");
+            check(build_recipe_in_hand() == r_wall, "the menu put the 2x2 wall in hand");
+            build_step(1);
+            const int after = build_recipe_in_hand();
+            build_step(-1);
+            check(after != r_wall && build_recipe_in_hand() == r_wall,
+                  "the wheel steps off it and back");
+
+            // The selection is a RECIPE, not a place in the list: learning
+            // something new must not silently change what is in hand.
+            const size_t was = g_build_menu.size();
+            build_refresh_menu();
+            check(g_build_menu.size() == was && build_recipe_in_hand() == r_wall,
+                  "... and a rebuilt menu still holds it");
+
+            // ... and the wall actually goes up THROUGH THE WINDOW'S OWN
+            // PATH. Section 1 only ever placed the bench this way, which
+            // needs no station, and sections 2 and 6 go straight to
+            // Structures::place -- so nothing had ever paid for a
+            // station-gated piece, which is the one thing a wall is.
+            {
+                const bool was_cap = g_captured;
+                g_captured = true;
+                // Section 4 ran the character at the hut's wall and left
+                // them there; stand them back by the bench, on the far
+                // side from the hut, so the ray cannot find a hut piece.
+                g_physics.place_character(site[0] - 5.0f, wg.height(site[0] - 5.0f, site[2] - 5.0f) + 1.0f,
+                                          site[2] - 5.0f);
+                for (int i = 0; i < 40; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    frame(0.0f);
+                }
+                const float target[3] = {site[0] - 2.5f, wg.height(site[0] - 2.5f, site[2] - 2.5f),
+                                         site[2] - 2.5f};
+                float head[3];
+                chop_origin(head);
+                float dir[3] = {target[0] - head[0], target[1] + 0.2f - head[1], target[2] - head[2]};
+                const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                g_camera.yaw = std::atan2(dir[0], dir[2]);
+                g_camera.pitch = std::asin(dir[1]);
+                g_camera.x = head[0] - dir[0] * g_cam_dist;
+                g_camera.y = head[1] - dir[1] * g_cam_dist;
+                g_camera.z = head[2] - dir[2] * g_cam_dist;
+                const size_t before = g_structures.pieces().size();
+                const int had = g_surv.inventory().count_of(wood);
+                build_frame(0.0f);
+                // The WHEEL turns the ghost, 22.5 degrees a notch. Solved
+                // directly rather than through build_frame, which reads
+                // Alt off the keyboard for free placement and would
+                // otherwise decide this test's mode for it.
+                {
+                    const int was_turn = g_build_turn;
+                    engine::build::Aim ta;
+                    ta.type = g_pieces.find(g_recipes[r_wall].piece);
+                    ta.station = g_recipes[r_wall].station;
+                    build_aim_from(ta);
+                    ta.mode = engine::build::SnapMode::Free;
+                    check(ta.turn == was_turn, "the wheel's count reaches the ghost's aim");
+                    const engine::build::Ghost g0 = g_placement.solve(ta);
+                    g_build_turn = (was_turn + 1) % 16;
+                    build_aim_from(ta);
+                    ta.mode = engine::build::SnapMode::Free;
+                    const engine::build::Ghost g1 = g_placement.solve(ta);
+                    float dot = 0.0f;
+                    for (int k = 0; k < 4; ++k) dot += g0.rot[k] * g1.rot[k];
+                    // cos(half of 22.5 degrees) is 0.98079: nearer 1 than
+                    // that and it did not turn.
+                    std::snprintf(buf, sizeof buf,
+                                  "a wheel notch turns the ghost 22.5 degrees (q.q %.5f)", std::fabs(dot));
+                    check(std::fabs(dot) < 0.9815f && std::fabs(dot) > 0.9801f, buf);
+                    g_build_turn = was_turn;
+                }
+                std::snprintf(buf, sizeof buf, "the wall's ghost may go there%s%s",
+                              g_ghost.ok ? "" : ": ", g_ghost.ok ? "" : g_ghost.why.c_str());
+                check(g_ghost.ok, buf);
+                build_place();
+                const int now = g_surv.inventory().count_of(wood);
+                std::snprintf(buf, sizeof buf,
+                              "a station-gated wall went up through build_place: %zu -> %zu pieces, "
+                              "4 wood (%d -> %d)",
+                              before, g_structures.pieces().size(), had, now);
+                check(g_structures.pieces().size() == before + 1 && had - now == 4, buf);
+                // And back down again, refunded in full -- the middle
+                // button's job.
+                if (g_structures.pieces().size() == before + 1) {
+                    const uint32_t put = g_build_placed;
+                    build_remove();
+                    const bool gone = g_structures.find(put) == nullptr;
+                    std::snprintf(buf, sizeof buf,
+                                  "... taken back: piece %u %s, %zu pieces, wood %d -> %d",
+                                  put, gone ? "gone" : "STILL THERE", g_structures.pieces().size(),
+                                  now, g_surv.inventory().count_of(wood));
+                    check(gone && g_structures.pieces().size() == before &&
+                              g_surv.inventory().count_of(wood) == had, buf);
+                }
+                g_captured = was_cap;
+            }
+        }
+
+        // --- 9. a RUN of walls: the thing a builder does most -------------------
+        // Aim a little further along a line each time and put a wall
+        // down. What comes out says whether snapping gives straight lines
+        // and flat planes, which is the whole job (ADR-009 decision 9).
+        std::fprintf(f, "\n9. a run of six walls, and the facing that carries over\n");
+        {
+            const bool was_cap = g_captured;
+            g_captured = true;
+            build_select("wood_wall_2x2");
+            g_build_turn = 0;
+            // THE FIRST piece faces the player, and this asserts that, so
+            // it has to start with no previous one -- section 8 put a
+            // wall down and its facing now carries. Finding this is the
+            // feature working: in play only the first piece of a session
+            // has nothing to inherit from.
+            g_placement.forget_facing();
+            const float sx = site[0] - 10.0f, sz = site[2] - 2.0f;
+            std::vector<float> ys, yaws, xs, zs;
+            for (int i = 0; i < 6; ++i) {
+                // ALONG THE WALL'S OWN WIDTH (world x at yaw 0), which
+                // is what "a run of walls" means; stepping across it
+                // instead lays six parallel panels that cannot join.
+                const float tx = sx + float(i) * 2.0f, tz = sz;
+                const float ty = wg.height(tx, tz);
+                g_physics.place_character(tx, ty + 1.0f, tz - 3.0f);
+                for (int k = 0; k < 30; ++k) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    frame(0.0f);
+                }
+                float head[3];
+                chop_origin(head);
+                float dir[3] = {tx - head[0], ty + 0.2f - head[1], tz - head[2]};
+                const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                g_camera.yaw = std::atan2(dir[0], dir[2]);
+                g_camera.pitch = std::asin(dir[1]);
+                g_camera.x = head[0] - dir[0] * g_cam_dist;
+                g_camera.y = head[1] - dir[1] * g_cam_dist;
+                g_camera.z = head[2] - dir[2] * g_cam_dist;
+                const size_t had = g_structures.pieces().size();
+                build_frame(0.0f);
+                const bool snapped = g_ghost.snapped;
+                const std::string why = g_ghost.why;
+                build_place();
+                if (g_structures.pieces().size() == had) {
+                    std::fprintf(f, "   wall %d: REFUSED (%s)\n", i, why.c_str());
+                    continue;
+                }
+                const engine::build::Placed& q = g_structures.pieces().back();
+                if (i == 0) {
+                    // THE FIRST PIECE FACES THE PLAYER. Its own +z, turned
+                    // by its pose, should point back down the view: before
+                    // this the free branch knew only the player's wheel and
+                    // every first wall came out facing world +x however you
+                    // had walked up to the spot.
+                    const float fwd_local[3] = {0.0f, 0.0f, 1.0f};
+                    float face[3];
+                    engine::build::piece_dir(q.rot, fwd_local, face);
+                    const float d2 = -(face[0] * dir[0] + face[1] * dir[1] + face[2] * dir[2]);
+                    std::snprintf(buf, sizeof buf,
+                                  "the first wall faces the player who put it down (%.3f)", d2);
+                    check(d2 > 0.9f, buf);
+                }
+                const float yaw = std::atan2(2.0f * (q.rot[3] * q.rot[1] + q.rot[0] * q.rot[2]),
+                                             1.0f - 2.0f * (q.rot[1] * q.rot[1] + q.rot[0] * q.rot[0]));
+                std::fprintf(f, "   wall %d: (%.3f, %.3f, %.3f) yaw %+7.2f deg  %s\n", i,
+                             q.pos[0], q.pos[1], q.pos[2], yaw * 57.29578f,
+                             snapped ? "snapped" : "free");
+                xs.push_back(q.pos[0]); ys.push_back(q.pos[1]); zs.push_back(q.pos[2]);
+                yaws.push_back(yaw * 57.29578f);
+            }
+            if (ys.size() >= 2) {
+                const engine::build::PieceDef& wd = g_pieces[g_pieces.find("wood_wall_2x2")];
+                float dx = 0.0f, dyaw = 0.0f, off_grid = 0.0f;
+                int level = 0;
+                for (size_t i = 1; i < ys.size(); ++i) {
+                    dx = (std::max)(dx, std::fabs(zs[i] - zs[0]));
+                    float a2 = std::fabs(yaws[i] - yaws[0]);
+                    if (a2 > 180.0f) a2 = 360.0f - a2;
+                    dyaw = (std::max)(dyaw, a2);
+                    // Every wall must sit on the MODULE the run started on
+                    // -- the same level, or a whole wall height above it,
+                    // never at some height of its own.
+                    const float steps = (ys[i] - ys[0]) / wd.h;
+                    off_grid = (std::max)(off_grid, std::fabs(steps - std::floor(steps + 0.5f)) * wd.h);
+                    if (std::fabs(ys[i] - ys[0]) < 0.01f) ++level;
+                }
+                std::snprintf(buf, sizeof buf,
+                              "%zu of 6 stand, collinear to %.3f m, square to %.2f deg, "
+                              "on the module to %.3f m, %d of %zu ON THE LEVEL",
+                              ys.size(), dx, dyaw, off_grid, level + 1, ys.size());
+                // ON THE LEVEL is the whole of decision 9b: a run is
+                // placed in its TARGET'S frame, so the ground under it is
+                // never consulted and a slope cannot walk it upstairs.
+                // Before target-first solving, two of six climbed a module
+                // on this very slope.
+                check(ys.size() == 6 && dx < 0.02f && dyaw < 1.0f && off_grid < 0.02f &&
+                          level + 1 == int(ys.size()), buf);
+                std::fprintf(f, "   (the ground rises %.2f m over the run, and the run does not)\n",
+                             wg.height(sx + 10.0f, sz) - wg.height(sx, sz));
+            } else {
+                check(false, "a run of walls could not be built at all");
+            }
+
+            // THE FACING CARRIES OVER BETWEEN FREE PLACEMENTS. Two walls
+            // far enough apart that neither is in the other's reach, put
+            // down from two different directions: the second must come
+            // out at the first's angle, not at the one the player
+            // happens to be looking along. Every free placement used to
+            // take the aim's own heading, so a run of free-standing
+            // pieces had to be dialled back to true by hand each time --
+            // "it is most common to keep building in a straight line,
+            // and it gets annoying having to rotate constantly".
+            {
+                g_placement.forget_facing();
+                const float spot[2][2] = {{site[0] - 12.0f, site[2] + 8.0f},
+                                          {site[0] - 6.0f, site[2] + 14.0f}};
+                // Walk up to each from a DIFFERENT side, so the heading
+                // the aim would give is nowhere near the same.
+                const float from[2][2] = {{0.0f, -3.2f}, {-3.2f, 0.0f}};
+                float yaws[2] = {0.0f, 0.0f};
+                uint32_t made[2] = {0, 0};
+                for (int c = 0; c < 2; ++c) {
+                    const float tx = spot[c][0], tz = spot[c][1];
+                    const float ty = wg.height(tx, tz);
+                    g_build_turn = c == 0 ? 2 : 0;    // 45 degrees on the first only
+                    g_physics.place_character(tx + from[c][0], ty + 1.0f, tz + from[c][1]);
+                    for (int k = 0; k < 30; ++k) {
+                        g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                        g_physics.character_position(g_feet);
+                        frame(0.0f);
+                    }
+                    float head[3];
+                    chop_origin(head);
+                    float dir[3] = {tx - head[0], ty + 0.2f - head[1], tz - head[2]};
+                    const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                    for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                    g_camera.yaw = std::atan2(dir[0], dir[2]);
+                    g_camera.pitch = std::asin(dir[1]);
+                    g_camera.x = head[0] - dir[0] * g_cam_dist;
+                    g_camera.y = head[1] - dir[1] * g_cam_dist;
+                    g_camera.z = head[2] - dir[2] * g_cam_dist;
+                    const size_t had = g_structures.pieces().size();
+                    build_frame(0.0f);
+                    const bool snapped = g_ghost.snapped;
+                    build_place();
+                    if (g_structures.pieces().size() == had) continue;
+                    const engine::build::Placed& q = g_structures.pieces().back();
+                    made[c] = q.id;
+                    yaws[c] = std::atan2(2.0f * (q.rot[3] * q.rot[1] + q.rot[0] * q.rot[2]),
+                                         1.0f - 2.0f * (q.rot[1] * q.rot[1] + q.rot[0] * q.rot[0])) *
+                              57.29578f;
+                    std::fprintf(f, "   free wall %d at (%.1f, %.1f) approached from %s: yaw %+7.2f%s\n",
+                                 c, tx, tz, c == 0 ? "the south" : "the west", yaws[c],
+                                 snapped ? "  (SNAPPED, not free)" : "");
+                }
+                float d = std::fabs(yaws[1] - yaws[0]);
+                if (d > 180.0f) d = 360.0f - d;
+                std::snprintf(buf, sizeof buf,
+                              "the second free wall kept the first's facing (%.2f deg apart)", d);
+                check(made[0] && made[1] && d < 1.0f, buf);
+                for (int c = 0; c < 2; ++c) if (made[c]) g_structures.remove(made[c]);
+                g_build_turn = 0;
+                g_placement.release();
+                g_placement.forget_facing();
+            }
+            g_captured = was_cap;
+        }
+
+        // --- 10. a wall on EACH of a floor's four edges -------------------------
+        // The one a player found: a wall only mates with a floor's DECK
+        // sockets and all five of those point straight up, so the old
+        // "which normal does the aim agree with" test scored them alike
+        // and the first always won. One edge was reachable and no other,
+        // from anywhere, in any snap mode.
+        std::fprintf(f, "\n10. a wall on each of a floor's four edges\n");
+        {
+            const float fx = site[0] - 4.0f, fz = site[2] + 7.0f;
+            const float fy = wg.height(fx, fz);
+            const float fpos[3] = {fx, fy, fz};
+            const float frot[4] = {0, 0, 0, 1};
+            const uint32_t fid = g_structures.place(t_floor, fpos, frot, g_surv.game_seconds());
+            check(fid != 0, "a floor to stand walls on");
+            if (fid) {
+                const engine::build::PieceDef& fd = g_pieces[t_floor];
+                // Four points on its deck, each well towards one rim.
+                const float spot[4][3] = {{-fd.w * 0.45f, fd.thickness, 0.0f},
+                                          {fd.w * 0.45f, fd.thickness, 0.0f},
+                                          {0.0f, fd.thickness, -fd.h * 0.45f},
+                                          {0.0f, fd.thickness, fd.h * 0.45f}};
+                engine::build::Aim fa;
+                fa.type = t_wall;
+                fa.station = "workbench";
+                fa.mode = engine::build::SnapMode::Auto;
+                fa.has_ground = true;
+                for (int k = 0; k < 3; ++k) fa.hand[k] = fpos[k];
+                fa.hand[1] += 1.5f;
+                for (int k = 0; k < 3; ++k) fa.eye[k] = fa.hand[k];
+                fa.eye[1] += 10.0f;
+                fa.dir[0] = 0.0f; fa.dir[1] = 1.0f; fa.dir[2] = 0.0f;   // at the sky: no ray hit
+                int edges[4] = {-1, -1, -1, -1};
+                float where[4][3] = {};
+                int joined = 0;
+                for (int e = 0; e < 4; ++e) {
+                    g_placement.release();
+                    engine::build::piece_point(fpos, frot, spot[e], fa.ground);
+                    const engine::build::Ghost fg = g_placement.solve(fa);
+                    edges[e] = fg.target_edge;
+                    for (int k = 0; k < 3; ++k) where[e][k] = fg.pos[k];
+                    if (fg.snapped && fg.target == fid) ++joined;
+                    std::fprintf(f, "   aiming at its %s rim: edge %d, wall at (%.2f, %.2f, %.2f) %s\n",
+                                 e == 0 ? "-x" : e == 1 ? "+x" : e == 2 ? "-z" : "+z",
+                                 fg.target_edge, fg.pos[0], fg.pos[1], fg.pos[2],
+                                 fg.snapped ? "joined" : "FREE");
+                }
+                int distinct = 0;
+                for (int e = 0; e < 4; ++e) {
+                    bool seen = false;
+                    for (int o = 0; o < e; ++o) if (edges[o] == edges[e]) seen = true;
+                    if (!seen) ++distinct;
+                }
+                float nearest = 1e30f;
+                for (int e = 0; e < 4; ++e)
+                    for (int o = 0; o < e; ++o) {
+                        float dd = 0.0f;
+                        for (int k = 0; k < 3; ++k)
+                            dd += (where[e][k] - where[o][k]) * (where[e][k] - where[o][k]);
+                        nearest = (std::min)(nearest, std::sqrt(dd));
+                    }
+                std::snprintf(buf, sizeof buf,
+                              "four aims, four different edges (%d joined, %d distinct, nearest "
+                              "two walls %.2f m apart)", joined, distinct, nearest);
+                check(joined == 4 && distinct == 4 && nearest > 0.5f, buf);
+                // ... and the MIDDLE is the fifth: the central deck, which
+                // is the socket a post or a beam will want and which puts
+                // an interior wall across the room.
+                {
+                    g_placement.release();
+                    const float mid[3] = {0.0f, fd.thickness, 0.0f};
+                    engine::build::piece_point(fpos, frot, mid, fa.ground);
+                    const engine::build::Ghost mg = g_placement.solve(fa);
+                    float dd = 0.0f;
+                    for (int k = 0; k < 3; ++k)
+                        dd += (mg.pos[k] - fpos[k]) * (mg.pos[k] - fpos[k]);
+                    bool fresh = true;
+                    for (int e = 0; e < 4; ++e) if (edges[e] == mg.target_edge) fresh = false;
+                    std::snprintf(buf, sizeof buf,
+                                  "aiming at its middle: edge %d, a wall across the room %.2f m "
+                                  "from its centre", mg.target_edge, std::sqrt(dd));
+                    check(mg.snapped && fresh && std::sqrt(dd) < 0.3f, buf);
+                }
+                g_structures.remove(fid);
+                g_placement.release();
+            }
+        }
+
+        // --- 11. a half-size piece lands on a QUADRANT, never astride ----------
+        // The second thing a player found: a 1 m panel on a 2 m wall had
+        // THREE slots -- flush, centred, flush -- and the middle one
+        // straddles both halves of the wall, lines up with nothing, and
+        // is the easiest of the three to point at. The lattice runs from
+        // flush at the low end in whole modules of the GHOST now, so a
+        // half-size piece has exactly the two slots that tile.
+        std::fprintf(f, "\n11. a 1 m piece on a 2 m one: the slots it has\n");
+        {
+            const int t_panel = g_pieces.find("wood_panel_1x1");
+            const int t_fl1 = g_pieces.find("wood_floor_1x1");
+            // (target id, piece in hand, the socket's tangent in the
+            // target's model frame, how far the sweep runs along it)
+            struct Case { const char* what; int target; int hand; float dir[3]; float at[3]; };
+            const engine::build::PieceDef& w2 = g_pieces[t_wall];
+            const engine::build::PieceDef& f2 = g_pieces[t_floor];
+            const float bx = site[0] + 6.0f, bz = site[2] + 7.0f;
+            const float by = wg.height(bx, bz);
+            const float wpos[3] = {bx, by, bz};
+            const float fpos2[3] = {bx + 5.0f, wg.height(bx + 5.0f, bz), bz};
+            const float ident[4] = {0, 0, 0, 1};
+            const uint32_t wid = g_structures.place(t_wall, wpos, ident, g_surv.game_seconds());
+            const uint32_t f2id = g_structures.place(t_floor, fpos2, ident, g_surv.game_seconds());
+            check(wid != 0 && f2id != 0, "a 2x2 wall and a 2x2 floor to halve");
+            const Case cases[2] = {
+                // A panel along the 2 m wall's TOP edge: its foot on the
+                // wall's head, sliding across the wall's own width.
+                {"a 1x1 panel along a 2x2 wall's top", int(wid), t_panel,
+                 {1.0f, 0.0f, 0.0f}, {0.0f, w2.h, 0.0f}},
+                // A 1x1 floor along a 2x2 floor's +x rim, sliding in z.
+                {"a 1x1 floor along a 2x2 floor's rim", int(f2id), t_fl1,
+                 {0.0f, 0.0f, 1.0f}, {0.5f * f2.w, 0.0f, 0.0f}},
+            };
+            for (int c = 0; c < 2 && wid && f2id; ++c) {
+                const Case& cs = cases[c];
+                const engine::build::Placed* tq = g_structures.find(uint32_t(cs.target));
+                engine::build::Aim qa;
+                qa.type = cs.hand;
+                qa.station = "workbench";
+                qa.mode = engine::build::SnapMode::Auto;
+                qa.has_ground = true;
+                for (int k = 0; k < 3; ++k) qa.hand[k] = tq->pos[k];
+                qa.hand[1] += 1.2f;
+                for (int k = 0; k < 3; ++k) qa.eye[k] = qa.hand[k];
+                qa.eye[1] += 10.0f;
+                qa.dir[0] = 0.0f; qa.dir[1] = 1.0f; qa.dir[2] = 0.0f;   // at the sky: no ray hit
+                // Sweep the aim from one end of that edge to the other.
+                std::vector<float> slots;
+                float astride = 0.0f;
+                for (int k = 0; k <= 12; ++k) {
+                    g_placement.release();
+                    const float u = -0.95f + 1.90f * float(k) / 12.0f;
+                    float local[3];
+                    for (int m2 = 0; m2 < 3; ++m2) local[m2] = cs.at[m2] + cs.dir[m2] * u;
+                    engine::build::piece_point(tq->pos, tq->rot, local, qa.ground);
+                    const engine::build::Ghost gg = g_placement.solve(qa);
+                    if (!gg.snapped) continue;
+                    float along = 0.0f;
+                    for (int m2 = 0; m2 < 3; ++m2)
+                        along += (gg.pos[m2] - tq->pos[m2]) * cs.dir[m2];
+                    astride = (std::max)(astride, 1.0f - (std::min)(1.0f, std::fabs(along) / 0.25f));
+                    bool seen = false;
+                    for (float s2 : slots) if (std::fabs(s2 - along) < 0.01f) seen = true;
+                    if (!seen) slots.push_back(along);
+                }
+                std::sort(slots.begin(), slots.end());
+                std::fprintf(f, "   %s: %zu slot(s) at", cs.what, slots.size());
+                for (float s2 : slots) std::fprintf(f, " %+.3f", s2);
+                std::fprintf(f, " m\n");
+                // TWO slots, a whole module apart, and NEITHER astride the
+                // middle. Before this the sweep gave three and the middle
+                // one sat at 0.
+                const bool pair = slots.size() == 2 &&
+                                  std::fabs(std::fabs(slots[0]) - 0.5f) < 0.01f &&
+                                  std::fabs(std::fabs(slots[1]) - 0.5f) < 0.01f &&
+                                  std::fabs((slots[1] - slots[0]) - 1.0f) < 0.01f;
+                std::snprintf(buf, sizeof buf,
+                              "%s: two quadrants, a module apart, none astride the middle",
+                              cs.what);
+                check(pair && astride < 0.01f, buf);
+            }
+            if (wid) g_structures.remove(wid);
+            if (f2id) g_structures.remove(f2id);
+            g_placement.release();
+        }
+
+        // --- 12. a POST stands and a BEAM lies ---------------------------------
+        // "What is the difference between post and beam -- they seem
+        // almost the same, and they both seemed vertical." They WERE both
+        // vertical, for two reasons at once. A beam's ends are the only
+        // sockets it had, they face ALONG it, and `End` mated with a
+        // deck and with a post's head -- and the pose rule puts a ghost's
+        // socket normal onto the target's, so a beam's own LENGTH was
+        // turned onto a face pointing straight up. It has a Foot and a
+        // Deck of its own now, and `End` mates with `End` and a Side.
+        std::fprintf(f, "\n12. a post stands, a beam lies\n");
+        {
+            const int t_post = g_pieces.find("wood_post_2");
+            const int t_beam = g_pieces.find("wood_beam_2");
+            check(t_post >= 0 && t_beam >= 0, "a post and a beam are in the table");
+            if (t_post >= 0 && t_beam >= 0) {
+                const engine::build::PieceDef& pd = g_pieces[t_post];
+                // The shapes themselves, before anything is placed: one is
+                // tall, the other long, and the data no longer lies about
+                // which (both used to ignore one of their three numbers).
+                const engine::build::PieceDef& bd = g_pieces[t_beam];
+                std::snprintf(buf, sizeof buf,
+                              "the post is %.2f x %.2f x %.2f m and the beam %.2f x %.2f x %.2f",
+                              pd.hi[0] - pd.lo[0], pd.hi[1] - pd.lo[1], pd.hi[2] - pd.lo[2],
+                              bd.hi[0] - bd.lo[0], bd.hi[1] - bd.lo[1], bd.hi[2] - bd.lo[2]);
+                check(pd.hi[1] - pd.lo[1] > 1.5f && pd.hi[0] - pd.lo[0] < 0.5f &&
+                          bd.hi[0] - bd.lo[0] > 1.5f && bd.hi[1] - bd.lo[1] < 0.5f, buf);
+
+                const float px = site[0] + 6.0f, pz = site[2] + 12.0f;
+                const float py = wg.height(px, pz);
+                const float ppos[3] = {px, py, pz};
+                const float ident[4] = {0, 0, 0, 1};
+                const uint32_t pid = g_structures.place(t_post, ppos, ident, g_surv.game_seconds());
+                check(pid != 0, "a post standing on the ground");
+                // A beam in hand, aimed at the post's HEAD and then at its
+                // SIDE. Its own long axis is model x, so turning that by
+                // the ghost's pose says which way the beam lies.
+                const char* where[2] = {"on the post's head", "into the post's side"};
+                const float aim_at[2][3] = {{0.0f, 2.0f, 0.0f}, {0.1f, 1.0f, 0.0f}};
+                for (int c = 0; c < 2 && pid; ++c) {
+                    g_placement.release();
+                    engine::build::Aim ba;
+                    ba.type = t_beam;
+                    ba.station = "workbench";
+                    ba.mode = engine::build::SnapMode::Auto;
+                    ba.has_ground = true;
+                    for (int k = 0; k < 3; ++k) ba.hand[k] = ppos[k];
+                    ba.hand[1] += 1.4f;
+                    for (int k = 0; k < 3; ++k) ba.eye[k] = ba.hand[k];
+                    ba.eye[1] += 10.0f;
+                    ba.dir[0] = 0.0f; ba.dir[1] = 1.0f; ba.dir[2] = 0.0f;
+                    engine::build::piece_point(ppos, ident, aim_at[c], ba.ground);
+                    const engine::build::Ghost bg = g_placement.solve(ba);
+                    const float along_x[3] = {1.0f, 0.0f, 0.0f};
+                    float axis[3];
+                    engine::build::piece_dir(bg.rot, along_x, axis);
+                    const float tiltdeg = std::asin((std::min)(1.0f, std::fabs(axis[1]))) * 57.29578f;
+                    std::snprintf(buf, sizeof buf,
+                                  "a beam %s lies flat: its length is %.1f deg off level%s",
+                                  where[c], tiltdeg, bg.snapped ? "" : " (NOT SNAPPED)");
+                    check(bg.snapped && tiltdeg < 5.0f, buf);
+                }
+                // And the post itself STANDS when it is put on a floor.
+                {
+                    g_placement.release();
+                    const float fx = px + 4.0f, fz = pz;
+                    const float fy = wg.height(fx, fz);
+                    const float fp[3] = {fx, fy, fz};
+                    const uint32_t fid2 =
+                        g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
+                    engine::build::Aim pa;
+                    pa.type = t_post;
+                    pa.station = "workbench";
+                    pa.mode = engine::build::SnapMode::Auto;
+                    pa.has_ground = true;
+                    for (int k = 0; k < 3; ++k) pa.hand[k] = fp[k];
+                    pa.hand[1] += 1.4f;
+                    for (int k = 0; k < 3; ++k) pa.eye[k] = pa.hand[k];
+                    pa.eye[1] += 10.0f;
+                    pa.dir[0] = 0.0f; pa.dir[1] = 1.0f; pa.dir[2] = 0.0f;
+                    const float mid[3] = {0.0f, g_pieces[t_floor].thickness, 0.0f};
+                    engine::build::piece_point(fp, ident, mid, pa.ground);
+                    const engine::build::Ghost pg = g_placement.solve(pa);
+                    const float up_local[3] = {0.0f, 1.0f, 0.0f};
+                    float axis[3];
+                    engine::build::piece_dir(pg.rot, up_local, axis);
+                    const float offdeg =
+                        std::acos((std::min)(1.0f, (std::max)(-1.0f, axis[1]))) * 57.29578f;
+                    std::snprintf(buf, sizeof buf,
+                                  "a post on a floor's deck stands up: %.1f deg off vertical%s",
+                                  offdeg, pg.snapped ? "" : " (NOT SNAPPED)");
+                    check(pg.snapped && offdeg < 5.0f, buf);
+                    if (fid2) g_structures.remove(fid2);
+                }
+                if (pid) g_structures.remove(pid);
+                g_placement.release();
+            }
+        }
+
+        // --- 13. the ghost is SOLID, not a screen door -------------------------
+        // What the player reported: "a stand-in that fades in over time
+        // -- the delay is annoying for waiting to see if you got the
+        // placement correct". Nothing faded; the ghost was a flat colour
+        // behind a 4x4 ordered dither fixed in SCREEN space, so as the
+        // aim moved each pixel flipped between the ghost and the ground
+        // behind it and only TAA's accumulation made it look like a
+        // surface -- which takes frames, and never arrives while you are
+        // still moving.
+        //
+        // The property that fixes it is COVERAGE, and it is measurable
+        // in one still: with TAA OFF, is the ghost's own area painted
+        // whole? A 45% screen door leaves no 2x2 block of its silhouette
+        // fully its own -- the kernel keeps exactly two of any four --
+        // so the share of FULL 2x2 blocks separates the two completely,
+        // 0 against nearly all, with no threshold to tune.
+        std::fprintf(f, "\n13. the ghost is solid, not a screen door\n");
+        {
+            const engine::build::Placed* tw = nullptr;
+            for (const engine::build::Placed& p : g_structures.pieces())
+                if (int(p.type) == t_wall) { tw = &p; break; }
+            RECT cr0;
+            GetClientRect(hwnd, &cr0);
+            const float cw = float(cr0.right - cr0.left), ch = float(cr0.bottom - cr0.top);
+            if (tw) {
+                const float wh2 = g_pieces[t_wall].h;
+                const float out_local[3] = {0.0f, wh2 * 0.6f, -2.6f};
+                float stand[3];
+                engine::build::piece_point(tw->pos, tw->rot, out_local, stand);
+                const float look2[3] = {tw->pos[0] - stand[0],
+                                        tw->pos[1] + wh2 * 0.75f - stand[1],
+                                        tw->pos[2] - stand[2]};
+                const float ll2 = std::sqrt(look2[0] * look2[0] + look2[1] * look2[1] +
+                                            look2[2] * look2[2]);
+                engine::build::Aim ga;
+                ga.type = t_wall;
+                ga.station = "workbench";
+                ga.mode = engine::build::SnapMode::Auto;
+                for (int k = 0; k < 3; ++k) {
+                    ga.hand[k] = stand[k];
+                    ga.eye[k] = stand[k] - look2[k] / ll2 * 2.0f;
+                    ga.dir[k] = look2[k] / ll2;
+                }
+                g_placement.release();
+                const engine::build::Ghost gg = g_placement.solve(ga);
+                g_placement.release();
+                // Trees, grass and TAA off: the two captures must differ
+                // ONLY by the ghost, and TAA is the very thing this is
+                // measuring the absence of.
+                const bool had_taa = g_renderer.taa();
+                const bool had_tr = g_renderer.trees_on();
+                const bool had_fo = g_renderer.foliage_on();
+                g_renderer.set_taa(false);
+                g_renderer.set_trees(false);
+                g_renderer.set_foliage(false);
+                engine::Camera gc = g_camera;
+                gc.x = ga.eye[0]; gc.y = ga.eye[1]; gc.z = ga.eye[2];
+                gc.yaw = std::atan2(ga.dir[0], ga.dir[2]);
+                gc.pitch = std::asin((std::min)(1.0f, (std::max)(-1.0f, ga.dir[1])));
+                engine::ViewConstants gv = {};
+                fill_view(gc, cw, ch, 0.0f, gv);
+                std::string ge;
+                g_renderer.set_ghost(&gg);
+                bool shot = g_renderer.capture(gv, "build/build_ghost_on.bmp", ge);
+                g_renderer.set_ghost(nullptr);
+                shot = g_renderer.capture(gv, "build/build_ghost_off.bmp", ge) && shot;
+                g_renderer.set_taa(had_taa);
+                g_renderer.set_trees(had_tr);
+                g_renderer.set_foliage(had_fo);
+
+                auto slurp = [](const char* p, std::vector<unsigned char>& out) {
+                    FILE* b = std::fopen(p, "rb");
+                    if (!b) return false;
+                    std::fseek(b, 0, SEEK_END);
+                    const long n = std::ftell(b);
+                    std::fseek(b, 54, SEEK_SET);
+                    if (n <= 54) { std::fclose(b); return false; }
+                    out.resize(size_t(n - 54));
+                    const size_t got = std::fread(out.data(), 1, out.size(), b);
+                    std::fclose(b);
+                    return got == out.size();
+                };
+                std::vector<unsigned char> ON, OFF;
+                const int W = int(cw), H = int(ch);
+                const bool read = shot && slurp("build/build_ghost_on.bmp", ON) &&
+                                  slurp("build/build_ghost_off.bmp", OFF) &&
+                                  ON.size() == OFF.size() &&
+                                  size_t(W) * size_t(H) * 3 == ON.size();
+                int changed = 0, full = 0, part = 0;
+                if (read) {
+                    std::vector<unsigned char> mask(size_t(W) * size_t(H), 0);
+                    for (int i = 0; i < W * H; ++i) {
+                        const size_t o = size_t(i) * 3;
+                        int d = 0;
+                        for (int k = 0; k < 3; ++k)
+                            d = (std::max)(d, std::abs(int(ON[o + k]) - int(OFF[o + k])));
+                        if (d > 16) { mask[size_t(i)] = 1; ++changed; }
+                    }
+                    for (int y = 0; y + 1 < H; y += 2)
+                        for (int x = 0; x + 1 < W; x += 2) {
+                            const int n = mask[size_t(y) * W + x] + mask[size_t(y) * W + x + 1] +
+                                          mask[size_t(y + 1) * W + x] + mask[size_t(y + 1) * W + x + 1];
+                            if (n == 4) ++full;
+                            else if (n > 0) ++part;
+                        }
+                }
+                const float share = (full + part) > 0 ? float(full) / float(full + part) : 0.0f;
+                std::snprintf(buf, sizeof buf,
+                              "with TAA off the ghost paints its whole area: %d pixels, %d of %d "
+                              "2x2 blocks full (%.0f%%, a 45%% screen door gives 0)",
+                              changed, full, full + part, share * 100.0f);
+                check(read && changed > 20000 && share > 0.6f, buf);
+            } else {
+                check(false, "a wall to aim at");
+            }
+        }
+
+        // --- 14. a doorway, and standing under a roof --------------------------
+        // Both halves of what a player hit: "cannot enter a room with a
+        // roof built -- maybe the roof has cube collision over the
+        // extents of the entire object and not simply the shape of the
+        // geometry -- but also when building a floor with two poles and
+        // then two beams across, the player cannot enter the hole made."
+        // Two causes, and the guess about the roof was right.
+        std::fprintf(f, "\n14. a doorway, and standing under a roof\n");
+        {
+            std::snprintf(buf, sizeof buf,
+                          "the player is %.2f m head to heel, which is the navmesh's own agent "
+                          "(%.2f m)", g_physics.character_height(), engine::nav::Agent().height);
+            check(std::fabs(g_physics.character_height() - engine::nav::Agent().height) < 0.01f, buf);
+
+            const int t_post3 = g_pieces.find("wood_post_2");
+            const int t_beam3 = g_pieces.find("wood_beam_2");
+            const int t_roof3 = g_pieces.find("wood_roof_2x2");
+            const float ident[4] = {0, 0, 0, 1};
+
+            // A FLOOR, TWO POSTS AND A BEAM ACROSS THEM -- the frame the
+            // report describes. The gap is 1.8 m wide and, standing on
+            // the floor, 2.0 m under the beam; a 1.80 m player walks
+            // through it and the 2.30 m one could not.
+            if (t_post3 >= 0 && t_beam3 >= 0) {
+                const float dx = site[0] + 14.0f, dz = site[2] + 4.0f;
+                const float dy = wg.height(dx, dz);
+                const float fp[3] = {dx, dy, dz};
+                const float ft = g_pieces[t_floor].thickness;
+                const uint32_t fid = g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
+                const float pl[3] = {dx - 1.0f, dy + ft, dz};
+                const float pr[3] = {dx + 1.0f, dy + ft, dz};
+                const uint32_t p1 = g_structures.place(t_post3, pl, ident, g_surv.game_seconds());
+                const uint32_t p2 = g_structures.place(t_post3, pr, ident, g_surv.game_seconds());
+                const float bp[3] = {dx, dy + ft + g_pieces[t_post3].h, dz};
+                const uint32_t bm = g_structures.place(t_beam3, bp, ident, g_surv.game_seconds());
+                check(fid && p1 && p2 && bm, "a floor, two posts 2 m apart and a beam across them");
+                // Walk at it from -z, straight through the gap. update()
+                // takes a WORLD velocity, not forward and strafe.
+                g_physics.place_character(dx, dy + 1.0f, dz - 3.2f);
+                for (int i = 0; i < 30; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                const float from = g_feet[2];
+                for (int i = 0; i < 180; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 4.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "three seconds at the doorway took them from z %.2f to %.2f "
+                              "(the beam is at %.2f): %s", from, g_feet[2], dz,
+                              g_feet[2] > dz + 0.6f ? "THROUGH" : "stopped");
+                check(g_feet[2] > dz + 0.6f, buf);
+                if (bm) g_structures.remove(bm);
+                if (p1) g_structures.remove(p1);
+                if (p2) g_structures.remove(p2);
+                if (fid) g_structures.remove(fid);
+            }
+
+            // UNDER A ROOF. Its box is the whole 2 x 2 x 2 m of air it
+            // leans over; its MESH is a plate 17 cm thick. Set so the
+            // high end clears a standing player easily and the box does
+            // not: with the box as the hull they are stopped a capsule's
+            // radius short of the eave, with the mesh they walk in.
+            if (t_roof3 >= 0) {
+                const float rx = site[0] + 14.0f, rz = site[2] + 10.0f;
+                const float ry = wg.height(rx, rz) + 1.4f;
+                const float rp[3] = {rx, ry, rz};
+                const uint32_t rid = g_structures.place(t_roof3, rp, ident, g_surv.game_seconds());
+                check(rid != 0, "a roof, its eave 1.4 m up and its ridge 3.4 m");
+                g_physics.place_character(rx, wg.height(rx, rz + 3.5f) + 1.0f, rz + 3.5f);
+                for (int i = 0; i < 30; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                for (int i = 0; i < 180; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, -4.0f, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "three seconds under the roof left them at z %.2f (its high edge is "
+                              "%.2f, its eave %.2f): %s", g_feet[2], rz + 1.0f, rz - 1.0f,
+                              g_feet[2] < rz + 0.4f ? "UNDER IT" : "stopped outside");
+                check(g_feet[2] < rz + 0.4f, buf);
+                if (rid) g_structures.remove(rid);
+            }
+            g_placement.release();
+            g_placement.forget_facing();
+        }
+
+        // --- 15. four 1 m roofs ARE one 2 m roof -------------------------------
+        // "Need 1 m 45 degree roofs to be snappable in their centre such
+        // that they look identical to the 2 m version when snapped
+        // together... we need all our pieces where possible to be
+        // snappable such that all buildings share a common METRE level."
+        // A 2 x 2 roof is two metres across AND two metres up the slope,
+        // so it takes FOUR of the 1 m pieces, two side by side and two
+        // stacked -- and stacking had no mate at all (`Eave` joined a
+        // wall's head and a floor's rim, never a ridge), so the second
+        // row went wherever the solver could satisfy something.
+        std::fprintf(f, "\n15. four 1 m roofs are one 2 m roof\n");
+        {
+            const int t_r1 = g_pieces.find("wood_roof_1x1");
+            const int t_r2 = g_pieces.find("wood_roof_2x2");
+            const int t_r27 = g_pieces.find("wood_roof_2x2x1");
+            check(t_r1 >= 0 && t_r2 >= 0 && t_r27 >= 0, "the three roofs are in the table");
+            const float ident[4] = {0, 0, 0, 1};
+            // The plate's four corners in the WORLD, for any roof: the
+            // piece's own low and high edges, which is what "identical"
+            // has to mean.
+            auto plate_of = [&](int type, const float pos[3], const float rot[4], float out[4][3]) {
+                const engine::build::PieceDef& pd = g_pieces[type];
+                const float rise = pd.rise > 0.0f ? pd.rise : pd.h;
+                const float c[4][3] = {{-0.5f * pd.w, 0.0f, -0.5f * pd.h},
+                                       {0.5f * pd.w, 0.0f, -0.5f * pd.h},
+                                       {0.5f * pd.w, rise, 0.5f * pd.h},
+                                       {-0.5f * pd.w, rise, 0.5f * pd.h}};
+                for (int i = 0; i < 4; ++i) engine::build::piece_point(pos, rot, c[i], out[i]);
+            };
+
+            if (t_r1 >= 0 && t_r2 >= 0) {
+                const float bx = site[0] - 16.0f, bz = site[2] - 10.0f;
+                const float by = wg.height(bx, bz) + 3.0f;
+                // ONE 2 x 2, as the thing to match -- WORKED OUT, NOT
+                // PLACED. A roof standing in the same space is the
+                // nearest box to every aim point the four are built
+                // from, so the solver targets IT and the test measures
+                // nothing: the first version put the second row two
+                // metres up instead of one, because it was snapping to
+                // the thing it was supposed to be compared against.
+                const float big[3] = {bx, by, bz};
+                float want[4][3];
+                plate_of(t_r2, big, ident, want);
+                // FOUR 1 x 1s, every one of them PLACED BY THE SOLVER
+                // from the one before it -- the first free at the 2 x 2's
+                // low left corner, then along its eave, then up the slope
+                // from each of those. Placing them by arithmetic would
+                // prove the arithmetic and not the snapping.
+                const float first[3] = {want[0][0] + 0.5f, want[0][1], want[0][2] + 0.5f};
+                uint32_t made[4] = {0, 0, 0, 0};
+                made[0] = g_structures.place(t_r1, first, ident, g_surv.game_seconds());
+                engine::build::Aim ra;
+                ra.type = t_r1;
+                ra.station = "workbench";
+                ra.mode = engine::build::SnapMode::Auto;
+                ra.has_ground = true;
+                ra.dir[0] = 0.0f; ra.dir[1] = 1.0f; ra.dir[2] = 0.0f;   // at the sky: no ray hit
+                // (from, the socket to aim at in the target's own frame)
+                const int from_of[3] = {0, 0, 1};
+                const char* what[3] = {"beside the first, along its eave",
+                                       "up the slope from the first",
+                                       "up the slope from the second"};
+                for (int c = 0; c < 3 && made[c < 2 ? 0 : 1]; ++c) {
+                    const engine::build::Placed* tq = g_structures.find(made[from_of[c]]);
+                    if (!tq) break;
+                    const engine::build::PieceDef& td = g_pieces[t_r1];
+                    const float rise = td.rise > 0.0f ? td.rise : td.h;
+                    // c == 0 aims at the target's +x SIDE, the others at
+                    // its RIDGE.
+                    const float spot[3] = {c == 0 ? 0.5f * td.w : 0.0f,
+                                           c == 0 ? 0.5f * rise : rise,
+                                           c == 0 ? 0.0f : 0.5f * td.h};
+                    g_placement.release();
+                    engine::build::piece_point(tq->pos, tq->rot, spot, ra.ground);
+                    for (int k = 0; k < 3; ++k) ra.hand[k] = ra.ground[k];
+                    ra.hand[1] += 0.5f;
+                    for (int k = 0; k < 3; ++k) ra.eye[k] = ra.hand[k];
+                    ra.eye[1] += 10.0f;
+                    const engine::build::Ghost rg = g_placement.solve(ra);
+                    std::fprintf(f, "   roof %d %-34s %s at (%.3f, %.3f, %.3f)\n", c + 1, what[c],
+                                 rg.snapped ? "snapped" : "FREE", rg.pos[0], rg.pos[1], rg.pos[2]);
+                    if (!rg.snapped) continue;
+                    made[c + 1] = g_structures.place(t_r1, rg.pos, rg.rot, g_surv.game_seconds());
+                }
+                int up = 0;
+                for (int c = 0; c < 4; ++c) if (made[c]) ++up;
+                // The four plates' own corners, against the 2 x 2's.
+                float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                for (int c = 0; c < 4; ++c) {
+                    if (!made[c]) continue;
+                    const engine::build::Placed* q = g_structures.find(made[c]);
+                    float pl[4][3];
+                    plate_of(t_r1, q->pos, q->rot, pl);
+                    for (int i = 0; i < 4; ++i)
+                        for (int k = 0; k < 3; ++k) {
+                            lo[k] = (std::min)(lo[k], pl[i][k]);
+                            hi[k] = (std::max)(hi[k], pl[i][k]);
+                        }
+                }
+                float wlo[3] = {1e30f, 1e30f, 1e30f}, whi[3] = {-1e30f, -1e30f, -1e30f};
+                for (int i = 0; i < 4; ++i)
+                    for (int k = 0; k < 3; ++k) {
+                        wlo[k] = (std::min)(wlo[k], want[i][k]);
+                        whi[k] = (std::max)(whi[k], want[i][k]);
+                    }
+                float off = 0.0f;
+                for (int k = 0; k < 3; ++k) {
+                    off = (std::max)(off, std::fabs(lo[k] - wlo[k]));
+                    off = (std::max)(off, std::fabs(hi[k] - whi[k]));
+                }
+                std::fprintf(f, "   the four cover (%.3f %.3f %.3f)..(%.3f %.3f %.3f);"
+                                " the 2x2 covers (%.3f %.3f %.3f)..(%.3f %.3f %.3f)\n",
+                             lo[0], lo[1], lo[2], hi[0], hi[1], hi[2],
+                             wlo[0], wlo[1], wlo[2], whi[0], whi[1], whi[2]);
+                std::snprintf(buf, sizeof buf,
+                              "%d of 4 went up, and their plates cover the 2x2's to %.0f mm",
+                              up, off * 1000.0f);
+                check(up == 4 && off < 0.002f, buf);
+                for (int c = 0; c < 4; ++c) if (made[c]) g_structures.remove(made[c]);
+                g_placement.release();
+            }
+
+            // R REACHES THE GABLE. A ridge offers two joins -- the
+            // plate that carries on up it, and the one turned half
+            // round nose to nose -- and the solver will never choose
+            // the second, because the rule that keeps a run facing one
+            // way prefers the pose that is NOT turned. The aim picks
+            // the first and R steps to the other.
+            if (t_r1 >= 0) {
+                const float cx2 = site[0] - 34.0f, cz2 = site[2] - 10.0f;
+                const float cy2 = wg.height(cx2, cz2) + 3.0f;
+                const float cp[3] = {cx2, cy2, cz2};
+                const uint32_t c1 = g_structures.place(t_r1, cp, ident, g_surv.game_seconds());
+                const engine::build::PieceDef& cd2 = g_pieces[t_r1];
+                const float crise = cd2.rise > 0.0f ? cd2.rise : cd2.h;
+                float base4[4][3];
+                plate_of(t_r1, cp, ident, base4);
+                engine::build::Aim ca;
+                ca.type = t_r1;
+                ca.station = "workbench";
+                ca.mode = engine::build::SnapMode::Auto;
+                ca.has_ground = true;
+                ca.dir[0] = 0.0f; ca.dir[1] = 1.0f; ca.dir[2] = 0.0f;
+                const float spot[3] = {0.0f, crise, 0.5f * cd2.h};
+                engine::build::piece_point(cp, ident, spot, ca.ground);
+                for (int k = 0; k < 3; ++k) { ca.hand[k] = ca.ground[k]; ca.eye[k] = ca.ground[k]; }
+                ca.hand[1] += 0.5f;
+                ca.eye[1] += 10.0f;
+                float carry = 99.0f, gable = 99.0f;
+                int njoins = 0;
+                g_placement.release();
+                for (int step2 = 0; step2 < 2 && c1; ++step2) {
+                    if (step2) g_placement.cycle_joint(1);
+                    const engine::build::Ghost cg = g_placement.solve(ca);
+                    njoins = cg.candidates;
+                    float pl[4][3];
+                    plate_of(t_r1, cg.pos, cg.rot, pl);
+                    // CARRYING ON is the ghost's LOW edge on the
+                    // target's high one; a GABLE is its HIGH edge there,
+                    // with the plate leaning the other way.
+                    float lo = 0.0f, hi = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        lo = (std::max)(lo, std::fabs(pl[0][k] - base4[3][k]));
+                        lo = (std::max)(lo, std::fabs(pl[1][k] - base4[2][k]));
+                        hi = (std::max)(hi, std::fabs(pl[2][k] - base4[3][k]));
+                        hi = (std::max)(hi, std::fabs(pl[3][k] - base4[2][k]));
+                    }
+                    if (step2) gable = hi; else carry = lo;
+                    std::fprintf(f, "   at the ridge, joint %d of %d: %s\n", cg.candidate + 1,
+                                 cg.candidates, step2 ? "the GABLE" : "the slope CARRIES ON");
+                }
+                g_placement.cycle_joint(-1);
+                std::snprintf(buf, sizeof buf,
+                              "a ridge offers %d joins: at rest the slope carries on (%.0f mm), one "
+                              "step on is a gable (%.0f mm)", njoins, carry * 1000.0f,
+                              gable * 1000.0f);
+                check(njoins > 1 && carry < 0.002f && gable < 0.002f, buf);
+                if (c1) g_structures.remove(c1);
+                g_placement.release();
+            }
+
+            // A 1 m ROOF ALONG A 2 m ONE'S SIDE, which is where sliding
+            // a smaller piece along a bigger one meets a SLOPING edge.
+            // Two numbers were wrong and both only show when the sizes
+            // differ (equal pieces have one slot and land on it either
+            // way): the side's tangent ran horizontally, so a step along
+            // it moved the ghost sideways at a constant height and took
+            // it half a metre off the plate; and its span came from the
+            // piece's BOX, whose extent along the slope is the plate's
+            // length plus a share of the thickness -- 6 cm a step, and
+            // it compounds.
+            if (t_r1 >= 0 && t_r2 >= 0) {
+                const float px = site[0] - 30.0f, pz = site[2] - 16.0f;
+                const float py = wg.height(px, pz) + 3.0f;
+                const float pp[3] = {px, py, pz};
+                const uint32_t pid = g_structures.place(t_r2, pp, ident, g_surv.game_seconds());
+                float big4[4][3];
+                plate_of(t_r2, pp, ident, big4);
+                // Its +x edge, as a line: corner 1 (low) to corner 2 (high).
+                float ed[3];
+                for (int k = 0; k < 3; ++k) ed[k] = big4[2][k] - big4[1][k];
+                const float el = std::sqrt(ed[0] * ed[0] + ed[1] * ed[1] + ed[2] * ed[2]);
+                for (int k = 0; k < 3; ++k) ed[k] /= el;
+                auto off_line = [&](const float q[3]) {
+                    float v[3];
+                    for (int k = 0; k < 3; ++k) v[k] = q[k] - big4[1][k];
+                    const float t3 = v[0] * ed[0] + v[1] * ed[1] + v[2] * ed[2];
+                    float d = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        const float e2 = v[k] - ed[k] * t3;
+                        d += e2 * e2;
+                    }
+                    return std::sqrt(d);
+                };
+                engine::build::Aim pa2;
+                pa2.type = t_r1;
+                pa2.station = "workbench";
+                pa2.mode = engine::build::SnapMode::Auto;
+                pa2.has_ground = true;
+                pa2.dir[0] = 0.0f; pa2.dir[1] = 1.0f; pa2.dir[2] = 0.0f;
+                const engine::build::PieceDef& bd2 = g_pieces[t_r2];
+                const float brise = bd2.rise > 0.0f ? bd2.rise : bd2.h;
+                float worst = 0.0f, apart = 0.0f;
+                float seen[2][3] = {};
+                for (int c = 0; c < 2; ++c) {
+                    // Low half of its side, then high half.
+                    const float u = c ? 0.25f : -0.25f;
+                    const float spot[3] = {0.5f * bd2.w, (0.5f + u) * brise, u * bd2.h};
+                    g_placement.release();
+                    engine::build::piece_point(pp, ident, spot, pa2.ground);
+                    for (int k = 0; k < 3; ++k) { pa2.hand[k] = pa2.ground[k]; pa2.eye[k] = pa2.ground[k]; }
+                    pa2.hand[1] += 0.5f;
+                    pa2.eye[1] += 10.0f;
+                    const engine::build::Ghost pg = g_placement.solve(pa2);
+                    float pl[4][3];
+                    plate_of(t_r1, pg.pos, pg.rot, pl);
+                    // Its -x edge is corners 0 (low) and 3 (high): both
+                    // must lie ON the 2 x 2's +x edge.
+                    worst = (std::max)(worst, (std::max)(off_line(pl[0]), off_line(pl[3])));
+                    for (int k = 0; k < 3; ++k) seen[c][k] = pg.pos[k];
+                    std::fprintf(f, "   a 1 m roof on the 2 m one's %s side: %s at (%.3f, %.3f, %.3f), "
+                                    "%.0f mm off its edge\n", c ? "upper" : "lower",
+                                 pg.snapped ? "snapped" : "FREE", pg.pos[0], pg.pos[1], pg.pos[2],
+                                 (std::max)(off_line(pl[0]), off_line(pl[3])) * 1000.0f);
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const float dd = seen[1][k] - seen[0][k];
+                    apart += dd * dd;
+                }
+                apart = std::sqrt(apart);
+                // One module of the GHOST along the slope: sqrt(2) for a
+                // 1 x 1 at 45 degrees, not 1 m and not 1.06.
+                std::snprintf(buf, sizeof buf,
+                              "the two slots are on the plate to %.0f mm and %.3f m apart "
+                              "(one 1 m roof up the slope is %.3f m)",
+                              worst * 1000.0f, apart, std::sqrt(2.0f));
+                check(worst < 0.002f && std::fabs(apart - std::sqrt(2.0f)) < 0.002f, buf);
+                if (pid) g_structures.remove(pid);
+                g_placement.release();
+            }
+
+            // A ROOF ON A WALL, AND THE GABLE THAT MAKES. A roof rests
+            // on things by its FOOT, under the eave -- `Eave` used to do
+            // that job too and could not, because its normal faces along
+            // the slope and bringing that nose to nose with a head, which
+            // faces UP, tipped the whole roof onto its back. Nobody had
+            // ever snapped a roof to a wall, so it had never been seen.
+            //
+            // And two slopes, each on ITS OWN WALL of a two-metre room,
+            // meet at the ridge by construction -- which is how a gable
+            // is built here, since the pair language cannot say "nose to
+            // nose at the ridge" (gaps.md, and piece_table.h's note).
+            const int t_p12 = g_pieces.find("wood_panel_1x2");
+            // A ONE-METRE wall, so the roof is the same width as what it
+            // stands on and centres: a 1 m roof on a 2 m wall picks one
+            // of its two quadrants, correctly, and the first version of
+            // this check read that metre as a failure.
+            if (t_r1 >= 0 && t_p12 >= 0) {
+                const float gx = site[0] - 26.0f, gz = site[2] - 10.0f;
+                const float gy = wg.height(gx, gz);
+                const float half[4] = {0, 1, 0, 0};     // a half turn about y
+                const float wa[3] = {gx, gy, gz - 1.0f};
+                const float wb[3] = {gx, gy, gz + 1.0f};
+                const uint32_t w1 = g_structures.place(t_p12, wa, ident, g_surv.game_seconds());
+                const uint32_t w2 = g_structures.place(t_p12, wb, half, g_surv.game_seconds());
+                const engine::build::PieceDef& wd2 = g_pieces[t_p12];
+                engine::build::Aim ga;
+                ga.type = t_r1;
+                ga.station = "workbench";
+                ga.mode = engine::build::SnapMode::Auto;
+                ga.has_ground = true;
+                ga.dir[0] = 0.0f; ga.dir[1] = 1.0f; ga.dir[2] = 0.0f;
+                uint32_t rr[2] = {0, 0};
+                float tipped = 0.0f;
+                for (int c = 0; c < 2 && w1 && w2; ++c) {
+                    const engine::build::Placed* tq = g_structures.find(c ? w2 : w1);
+                    const float spot[3] = {0.0f, wd2.h, 0.0f};    // the middle of its head
+                    g_placement.release();
+                    engine::build::piece_point(tq->pos, tq->rot, spot, ga.ground);
+                    for (int k = 0; k < 3; ++k) { ga.hand[k] = ga.ground[k]; ga.eye[k] = ga.ground[k]; }
+                    ga.hand[1] += 0.5f;
+                    ga.eye[1] += 10.0f;
+                    const engine::build::Ghost gg2 = g_placement.solve(ga);
+                    const float up_l[3] = {0.0f, 1.0f, 0.0f};
+                    float up_w[3];
+                    engine::build::piece_dir(gg2.rot, up_l, up_w);
+                    tipped = (std::max)(tipped, 1.0f - up_w[1]);
+                    std::fprintf(f, "   a roof on wall %d: %s, its own up is (%.2f, %.2f, %.2f)\n",
+                                 c, gg2.snapped ? "snapped" : "FREE", up_w[0], up_w[1], up_w[2]);
+                    if (gg2.snapped) rr[c] = g_structures.place(t_r1, gg2.pos, gg2.rot,
+                                                                g_surv.game_seconds());
+                }
+                float ridge_gap = 99.0f;
+                if (rr[0] && rr[1]) {
+                    float p0[4][3], p1[4][3];
+                    const engine::build::Placed* q0 = g_structures.find(rr[0]);
+                    const engine::build::Placed* q1 = g_structures.find(rr[1]);
+                    plate_of(t_r1, q0->pos, q0->rot, p0);
+                    plate_of(t_r1, q1->pos, q1->rot, p1);
+                    float a2 = 0.0f, b2 = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        a2 = (std::max)(a2, std::fabs(p0[2][k] - p1[3][k]));
+                        b2 = (std::max)(b2, std::fabs(p0[3][k] - p1[2][k]));
+                    }
+                    ridge_gap = (std::max)(a2, b2);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "a roof stands upright on a wall's head (%.1f deg off) and two of them, "
+                              "one per wall, meet at the ridge to %.0f mm",
+                              std::acos((std::min)(1.0f, 1.0f - tipped)) * 57.29578f,
+                              ridge_gap * 1000.0f);
+                check(tipped < 0.01f && ridge_gap < 0.002f, buf);
+                for (int c = 0; c < 2; ++c) if (rr[c]) g_structures.remove(rr[c]);
+                if (w1) g_structures.remove(w1);
+                if (w2) g_structures.remove(w2);
+                g_placement.release();
+            }
+
+
+            // THE PITCH IS A PARAMETER. Two shallow roofs side by side
+            // meet exactly, and their plate is 26.6 degrees, not 45.
+            if (t_r27 >= 0) {
+                const float sx = site[0] - 16.0f, sz = site[2] - 16.0f;
+                const float sy = wg.height(sx, sz) + 3.0f;
+                const float sp[3] = {sx, sy, sz};
+                const uint32_t s1 = g_structures.place(t_r27, sp, ident, g_surv.game_seconds());
+                const engine::build::PieceDef& sd = g_pieces[t_r27];
+                const float pitch = std::atan2(sd.rise, sd.h) * 57.29578f;
+                engine::build::Aim sa;
+                sa.type = t_r27;
+                sa.station = "workbench";
+                sa.mode = engine::build::SnapMode::Auto;
+                sa.has_ground = true;
+                sa.dir[0] = 0.0f; sa.dir[1] = 1.0f; sa.dir[2] = 0.0f;
+                const float spot[3] = {0.5f * sd.w, 0.5f * sd.rise, 0.0f};
+                g_placement.release();
+                engine::build::piece_point(sp, ident, spot, sa.ground);
+                for (int k = 0; k < 3; ++k) { sa.hand[k] = sa.ground[k]; sa.eye[k] = sa.ground[k]; }
+                sa.hand[1] += 0.5f;
+                sa.eye[1] += 10.0f;
+                const engine::build::Ghost sg = g_placement.solve(sa);
+                uint32_t s2 = 0;
+                float seam = 99.0f;
+                if (sg.snapped) {
+                    s2 = g_structures.place(t_r27, sg.pos, sg.rot, g_surv.game_seconds());
+                    float a4[4][3], b4[4][3];
+                    plate_of(t_r27, sp, ident, a4);
+                    plate_of(t_r27, sg.pos, sg.rot, b4);
+                    // The first's +x edge is corners 1 and 2; the second's
+                    // -x edge is corners 0 and 3. They must be the same line.
+                    float d1 = 0.0f, d2 = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        d1 = (std::max)(d1, std::fabs(a4[1][k] - b4[0][k]));
+                        d2 = (std::max)(d2, std::fabs(a4[2][k] - b4[3][k]));
+                    }
+                    seam = (std::max)(d1, d2);
+                }
+                std::snprintf(buf, sizeof buf,
+                              "a %.1f degree roof: two side by side share their edge to %.0f mm",
+                              pitch, seam * 1000.0f);
+                check(sg.snapped && seam < 0.002f && pitch > 26.0f && pitch < 27.0f, buf);
+                if (s2) g_structures.remove(s2);
+                if (s1) g_structures.remove(s1);
+                g_placement.release();
+            }
+            g_placement.forget_facing();
+        }
+
+        // --- 16. a floor can rest on things ------------------------------------
+        // "I can't attach a floor to the top of a roof piece -- is this
+        // by design or an oversight?" An oversight, and a wider one
+        // than it looks: a floor had NO socket on its underside at all,
+        // so it could rest on nothing -- not a wall's head, not a beam,
+        // not a post -- and the only join it had was rim to rim, which
+        // lays floors side by side on one level. There was no second
+        // storey either; nobody had tried.
+        std::fprintf(f, "\n16. a floor can rest on things\n");
+        {
+            const int t_f1 = g_pieces.find("wood_floor_1x1");
+            const int t_p12b = g_pieces.find("wood_panel_1x2");
+            const int t_beam4 = g_pieces.find("wood_beam_2");
+            const int t_r1b = g_pieces.find("wood_roof_1x1");
+            const float ident[4] = {0, 0, 0, 1};
+            // (what to stand it on, where its own top is, what to call it)
+            struct Case { int type; const char* what; float top_local[3]; bool level_top; };
+            const Case cases[3] = {
+                {t_p12b, "a wall's head", {0.0f, 2.0f, 0.0f}, true},
+                {t_beam4, "a beam's deck", {0.0f, 0.2f, 0.0f}, true},
+                {t_r1b, "a roof's ridge", {0.0f, 1.0f, 0.5f}, false},
+            };
+            for (int c = 0; c < 3; ++c) {
+                if (t_f1 < 0 || cases[c].type < 0) { check(false, "the pieces are in the table"); continue; }
+                const float ox = site[0] - 20.0f + float(c) * 6.0f, oz = site[2] - 22.0f;
+                const float oy = wg.height(ox, oz);
+                const float op[3] = {ox, oy, oz};
+                const uint32_t sid = g_structures.place(cases[c].type, op, ident,
+                                                        g_surv.game_seconds());
+                engine::build::Aim fa2;
+                fa2.type = t_f1;
+                fa2.station = "workbench";
+                fa2.mode = engine::build::SnapMode::Auto;
+                fa2.has_ground = true;
+                fa2.dir[0] = 0.0f; fa2.dir[1] = 1.0f; fa2.dir[2] = 0.0f;
+                engine::build::piece_point(op, ident, cases[c].top_local, fa2.ground);
+                for (int k = 0; k < 3; ++k) { fa2.hand[k] = fa2.ground[k]; fa2.eye[k] = fa2.ground[k]; }
+                fa2.hand[1] += 0.5f;
+                fa2.eye[1] += 10.0f;
+                g_placement.release();
+                const engine::build::Ghost fg2 = g_placement.solve(fa2);
+                // LEVEL, and its underside where the thing's top is.
+                const float up_l[3] = {0.0f, 1.0f, 0.0f};
+                float up_w[3];
+                engine::build::piece_dir(fg2.rot, up_l, up_w);
+                const float tilt = std::acos((std::min)(1.0f, (std::max)(-1.0f, up_w[1]))) * 57.29578f;
+                float want_y = op[1] + cases[c].top_local[1];
+                const float dy = fg2.pos[1] - want_y;
+                std::snprintf(buf, sizeof buf,
+                              "a floor on %s: %s, %.1f deg off level, its underside %.0f mm from "
+                              "the top it rests on", cases[c].what,
+                              fg2.snapped ? "snapped" : "FREE", tilt, dy * 1000.0f);
+                check(fg2.snapped && tilt < 0.5f && std::fabs(dy) < 0.002f, buf);
+                if (sid) g_structures.remove(sid);
+                g_placement.release();
+            }
+            g_placement.forget_facing();
+
+            // THE GRAPH A STRUCTURAL RULE WILL READ, which is recorded
+            // from the first commit so that adding the rule is not a
+            // save migration (ADR-009 decision 11) -- and a third of
+            // which was a constant. `grounded` was hard-coded false
+            // with a comment saying the caller would set it, and no
+            // caller could; the only setter was the save's own loader,
+            // so every structure ever written recorded every piece as
+            // ungrounded. That is worse than missing: the saves would
+            // have been WRONG when the rule finally read them.
+            //
+            // This asserts the graph and nothing about integrity: one
+            // piece on the ground, one on top of it, their contacts,
+            // and both through a save.
+            if (t_p12b >= 0) {
+                const float gx2 = site[0] - 20.0f, gz2 = site[2] - 28.0f;
+                const float gy2 = wg.height(gx2, gz2);
+                const float lo_p[3] = {gx2, gy2, gz2};
+                const float ident2[4] = {0, 0, 0, 1};
+                const uint32_t low = g_structures.place(t_p12b, lo_p, ident2,
+                                                        g_surv.game_seconds(), true);
+                const float hi_p[3] = {gx2, gy2 + g_pieces[t_p12b].h, gz2};
+                const uint32_t high = g_structures.place(t_p12b, hi_p, ident2,
+                                                         g_surv.game_seconds(), false);
+                const engine::build::Placed* a3 = g_structures.find(low);
+                const engine::build::Placed* b3 = g_structures.find(high);
+                bool joined = false;
+                if (b3) for (uint32_t c : b3->contacts) if (c == low) joined = true;
+                std::snprintf(buf, sizeof buf,
+                              "the graph: the lower piece is grounded (%d) and the upper is not "
+                              "(%d), and the upper records the lower as a contact (%d)",
+                              a3 && a3->grounded, b3 && !b3->grounded, int(joined));
+                check(a3 && a3->grounded && b3 && !b3->grounded && joined, buf);
+                std::string ge2;
+                const bool wrote = g_structures.save("build/build_graph.bin", wg.field_id(), ge2);
+                engine::build::Structures back2;
+                back2.init(&g_pieces, nullptr);
+                bool mis2 = false;
+                const bool read2 = wrote && back2.load("build/build_graph.bin", wg.field_id(),
+                                                       ge2, mis2);
+                // Against the LIVE set, not a number: the save holds
+                // every piece the earlier sections left standing, so a
+                // count of its own proves nothing.
+                int kept = 0, want = 0;
+                for (const engine::build::Placed& q : g_structures.pieces()) if (q.grounded) ++want;
+                if (read2) for (const engine::build::Placed& q : back2.pieces()) if (q.grounded) ++kept;
+                std::snprintf(buf, sizeof buf,
+                              "... and it survives a save: %d of %zu come back grounded, against "
+                              "%d of %zu live", kept, read2 ? back2.pieces().size() : size_t(0),
+                              want, g_structures.pieces().size());
+                check(read2 && want > 0 && kept == want &&
+                          back2.pieces().size() == g_structures.pieces().size(), buf);
+                if (high) g_structures.remove(high);
+                if (low) g_structures.remove(low);
+            }
+        }
+
+        // --- 17. no cap truncates a join list ----------------------------------
+        // Every ordered pair of piece types, counted out of the TABLE:
+        // how many (target edge, ghost socket) joins they could make,
+        // and how many of the target's edges mate at all. Both have
+        // caps in the solver and both caps TRUNCATE IN SILENCE -- the
+        // joins at the END of the list become unreachable by R, and if
+        // the aim lands on one of those edges the default is never
+        // found and the ghost does not snap at all.
+        //
+        // It was already over: a floor aimed at a floor makes 66 joins
+        // against a cap of 64, the day the floor got an underside. This
+        // is counted from the data rather than asserted at one site,
+        // because the next row anyone adds to pieces.json is what will
+        // go over it next.
+        std::fprintf(f, "\n17. no cap truncates a join list\n");
+        {
+            int worst_j = 0, worst_e = 0;
+            std::string wj, we;
+            for (int t = 0; t < g_pieces.size(); ++t) {
+                const engine::build::PieceDef& td = g_pieces[t];
+                for (int gg = 0; gg < g_pieces.size(); ++gg) {
+                    const engine::build::PieceDef& gd = g_pieces[gg];
+                    int nj = 0, ne = 0;
+                    for (const engine::build::SnapPoint& ts : td.snaps) {
+                        if (ts.corner) continue;
+                        int here = 0;
+                        for (const engine::build::SnapPoint& gs : gd.snaps) {
+                            if (gs.corner) continue;
+                            if (engine::build::snap_mates(gs.kind, ts.kind)) ++here;
+                        }
+                        nj += here;
+                        if (here) ++ne;
+                    }
+                    if (nj > worst_j) { worst_j = nj; wj = gd.id + " aimed at " + td.id; }
+                    if (ne > worst_e) { worst_e = ne; we = gd.id + " aimed at " + td.id; }
+                }
+            }
+            std::snprintf(buf, sizeof buf,
+                          "the fullest join list is %d (%s), against a cap of %d",
+                          worst_j, wj.c_str(), engine::build::Placement::kMaxJoins);
+            check(worst_j <= engine::build::Placement::kMaxJoins, buf);
+            std::snprintf(buf, sizeof buf,
+                          "the most edges offered at once is %d (%s), against a cap of %d",
+                          worst_e, we.c_str(), engine::build::Ghost::kMaxEdges);
+            check(worst_e <= engine::build::Ghost::kMaxEdges, buf);
+        }
+
+        // --- 18. voxelisation: what the rest of the engine is told -------------
+        // ADR-009 decision 8. `solid_cell` was DECLARED, IMPLEMENTED AND
+        // CALLED BY NOTHING for the whole of phase 2, which in this layer
+        // has meant wrong three times out of three (the roof's sockets,
+        // the floor's underside, the join cap). It is the one thing every
+        // phase 3 consumer rests on, so it is measured before any of them
+        // is wired to it.
+        //
+        // The lattice is the CONSUMERS': the near field's fill and the
+        // sky-access flood both evaluate the field AT integer metres, so
+        // a point stands for the cell CENTRED on it.
+        //
+        // EVERY SUBJECT HERE IS ITS OWN, a few hundred metres from the
+        // hut and ON THE LATTICE. The first version measured the hut that
+        // sections 2-17 had been building against, and its nine interior
+        // points all came out solid -- correctly: by section 18 a dozen
+        // test walls from the snapping sections are standing in it.
+        std::fprintf(f, "\n18. voxelisation for the near field, the flood and the navmesh\n");
+        {
+            const int t_panel = g_pieces.find("wood_panel_1x1");
+            const int t_beam = g_pieces.find("wood_beam_2");
+            check(t_panel >= 0 && t_beam >= 0, "the 1 m panel and the 2 m beam exist");
+            const float ox = std::floor(hx) + 200.0f, oz = std::floor(hz) + 200.0f;
+            const float oy = std::floor(hy);
+            if (t_panel >= 0 && t_beam >= 0) {
+                // (a) THE NAMED TRAP: a 12 cm panel, square on and turned.
+                // A centre-inside-the-hull test marks nothing at all here
+                // -- the panel is thinner than the lattice and the points
+                // fall either side of it.
+                for (int turn = 0; turn < 2; ++turn) {
+                    float q[4];
+                    yaw_q(turn ? 45.0f : 0.0f, q);
+                    const float p[3] = {ox + 0.5f, oy, oz + 0.5f};
+                    const uint32_t id = g_structures.place(t_panel, p, q, 0.0);
+                    int n = 0;
+                    for (int z = -3; z <= 3; ++z)
+                        for (int x = -3; x <= 3; ++x)
+                            if (g_structures.solid_cell(int(ox) + x, int(oy), int(oz) + z)) ++n;
+                    std::snprintf(buf, sizeof buf,
+                                  "a 12 cm panel turned %2d deg voxelises as %d solid cells, not 0",
+                                  turn ? 45 : 0, n);
+                    check(n > 0, buf);
+                    g_structures.remove(id);
+                }
+
+                // (b) THE ORIENTED BOX, not the world bound of it. The
+                // shipped rule bounded the turned box on the WORLD axes
+                // and inflated those, which is the same thing for an
+                // axis-aligned piece and nothing like it for a turned
+                // one. A 2 m beam at 45 degrees bounds a SQUARE in plan,
+                // so the marked region comes out as wide as it is long;
+                // the oriented box marks a BAR. That is the difference,
+                // said as a number: how far the solid cells reach along
+                // the beam against how far across it.
+                {
+                    float q[4];
+                    yaw_q(45.0f, q);
+                    const float p[3] = {ox, oy, oz};
+                    const uint32_t id = g_structures.place(t_beam, p, q, 0.0);
+                    float a[3], b[3];
+                    const float la[3] = {-1.0f, 0.0f, 0.0f}, lb[3] = {1.0f, 0.0f, 0.0f};
+                    engine::build::piece_point(p, q, la, a);
+                    engine::build::piece_point(p, q, lb, b);
+                    float ux = b[0] - a[0], uz = b[2] - a[2];
+                    const float ul = std::sqrt(ux * ux + uz * uz);
+                    ux /= ul; uz /= ul;
+                    float along = 0.0f, across = 0.0f;
+                    int n = 0;
+                    for (int z = -3; z <= 3; ++z)
+                        for (int x = -3; x <= 3; ++x) {
+                            if (!g_structures.solid_cell(int(ox) + x, int(oy), int(oz) + z)) continue;
+                            ++n;
+                            const float dx = float(int(ox) + x) - p[0], dz = float(int(oz) + z) - p[2];
+                            along = (std::max)(along, std::fabs(dx * ux + dz * uz));
+                            across = (std::max)(across, std::fabs(dx * uz - dz * ux));
+                        }
+                    std::snprintf(buf, sizeof buf,
+                                  "a 2 m beam at 45 deg: %d solid cells, reaching %.2f m along it and "
+                                  "%.2f m across -- a bar, not a square",
+                                  n, along, across);
+                    // The beam is +-1 m along and, inflated, +-0.5 m
+                    // across; a lattice point's own cell adds half a metre
+                    // either way. So along reaches ~1.5 and across ~1.0,
+                    // and the world bound would make both ~1.06.
+                    check(n > 0 && along >= 1.4f && across <= 1.05f, buf);
+                    g_structures.remove(id);
+                }
+
+                // (c) A HUT ON THE LATTICE: its walls solid and its inside
+                // AIR. That is the shape every consumer needs -- a wall
+                // the navmesh can stamp and a room the near field can
+                // leave dark -- and it is what the inflation has to not
+                // destroy: a wall inflated to exactly a cell shares its
+                // faces with the cells either side, so the overlap test
+                // is strict or a 4 m hut loses two of its three columns
+                // of interior air.
+                std::vector<uint32_t> hut;
+                if (t_floor >= 0 && t_wall >= 0 && t_roof >= 0) {
+                    float q0[4];
+                    yaw_q(0.0f, q0);
+                    for (int i = 0; i < 4; ++i) {
+                        const float p[3] = {ox + ((i & 1) ? 1.0f : -1.0f), oy,
+                                            oz + ((i & 2) ? 1.0f : -1.0f)};
+                        hut.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                    }
+                    for (int side = 0; side < 4; ++side)
+                        for (int half = 0; half < 2; ++half) {
+                            if (side == 0 && half == 0) continue;     // the doorway
+                            const float al = half ? 1.0f : -1.0f;
+                            float p[3], q[4];
+                            if (side == 0) { p[0] = ox + al; p[2] = oz - 2.0f; yaw_q(0.0f, q); }
+                            else if (side == 1) { p[0] = ox + al; p[2] = oz + 2.0f; yaw_q(0.0f, q); }
+                            else if (side == 2) { p[0] = ox - 2.0f; p[2] = oz + al; yaw_q(90.0f, q); }
+                            else { p[0] = ox + 2.0f; p[2] = oz + al; yaw_q(90.0f, q); }
+                            p[1] = oy + 0.12f;
+                            hut.push_back(g_structures.place(t_wall, p, q, 0.0));
+                        }
+                    for (int r = 0; r < 2; ++r) {
+                        float p[3], q[4];
+                        yaw_q(r ? 180.0f : 0.0f, q);
+                        p[0] = ox;
+                        p[1] = oy + 2.12f;
+                        p[2] = oz + (r ? 1.0f : -1.0f);
+                        hut.push_back(g_structures.place(t_roof, p, q, 0.0));
+                    }
+                }
+                const int fy = int(oy) + 1;      // a metre over the floor
+                {
+                    int wall = 0, inside = 0;
+                    const int wo[4][2] = {{0, -2}, {0, 2}, {-2, 0}, {2, 0}};
+                    for (int d = 0; d < 4; ++d)
+                        if (g_structures.solid_cell(int(ox) + wo[d][0], fy, int(oz) + wo[d][1])) ++wall;
+                    for (int z = -1; z <= 1; ++z)
+                        for (int x = -1; x <= 1; ++x)
+                            if (!g_structures.solid_cell(int(ox) + x, fy, int(oz) + z)) ++inside;
+                    std::snprintf(buf, sizeof buf,
+                                  "a 4 m hut, a metre over its floor: %d of its 4 wall lines solid, %d "
+                                  "of its 9 inside points air",
+                                  wall, inside);
+                    check(wall == 4 && inside == 9, buf);
+                }
+
+                // (d) THE SAME ANSWER IN A BLOCK as one cell at a time.
+                // The near field's fill asks 512 points of every 8 m block
+                // it scrolls in, and a batch that disagreed with the
+                // single would be a bug invisible from either side.
+                {
+                    const int v0[3] = {int(ox) - 4, int(oy) - 1, int(oz) - 4};
+                    const int n[3] = {8, 8, 8};
+                    std::vector<uint8_t> mask(512, 0);
+                    g_structures.solid_block(v0, n, mask.data());
+                    int solid = 0, differ = 0;
+                    for (int z = 0; z < 8; ++z)
+                        for (int y = 0; y < 8; ++y)
+                            for (int x = 0; x < 8; ++x) {
+                                const uint8_t m = mask[size_t((z * 8 + y) * 8 + x)];
+                                if (m) ++solid;
+                                if ((m != 0) !=
+                                    g_structures.solid_cell(v0[0] + x, v0[1] + y, v0[2] + z))
+                                    ++differ;
+                            }
+                    std::snprintf(buf, sizeof buf,
+                                  "an 8 m block of it: %d of 512 points solid, %d disagree with the "
+                                  "single-cell answer",
+                                  solid, differ);
+                    check(differ == 0 && solid > 0, buf);
+                }
+
+                // (e) THE COLUMN TOPS the flood's `open_above` needs: air
+                // over the terrain is open sky BY CONSTRUCTION, and a roof
+                // is what makes that false.
+                {
+                    std::vector<float> tops(64, 0.0f);
+                    const int x0 = int(std::floor(ox / 8.0f)) * 8, z0 = int(std::floor(oz / 8.0f)) * 8;
+                    g_structures.column_tops(x0, z0, 8, tops.data());
+                    float best = -1e30f;
+                    int covered = 0;
+                    for (float v : tops)
+                        if (v > -1e29f) { ++covered; best = (std::max)(best, v); }
+                    // The hut's own middle column: under the ridge, so its
+                    // top is the roof and not the floor. (The block need
+                    // not hold the whole hut -- a 4 m hut straddles the 8 m
+                    // grid as often as not -- so the count is a reading and
+                    // the middle column is the check.)
+                    const float mid = tops[size_t(int(oz) - z0) * 8 + size_t(int(ox) - x0)];
+                    std::snprintf(buf, sizeof buf,
+                                  "%d of that block's 64 columns have something built over them; its "
+                                  "middle column's top is %.2f m, the ridge is at %.2f",
+                                  covered, mid, oy + 4.12f);
+                    check(covered > 0 && mid > oy + 3.5f && best > oy + 3.5f, buf);
+                }
+
+                // (f) THE HULLS the navmesh rasterises: the drawn mesh, in
+                // the world. A box stamped as a solid prism would fill the
+                // air under a roof, so the worker gets triangles.
+                {
+                    const float lo[3] = {ox - 4.0f, oy - 1.0f, oz - 4.0f};
+                    const float hi[3] = {ox + 4.0f, oy + 7.0f, oz + 4.0f};
+                    std::vector<float> hv;
+                    std::vector<int> ht;
+                    g_structures.hull_triangles(lo, hi, hv, ht);
+                    bool near_it = !hv.empty();
+                    for (size_t i = 0; i + 2 < hv.size(); i += 3)
+                        if (hv[i] < lo[0] - 8.0f || hv[i] > hi[0] + 8.0f) near_it = false;
+                    std::snprintf(buf, sizeof buf,
+                                  "it hands the navmesh %zu vertices and %zu triangles, all of them "
+                                  "near it",
+                                  hv.size() / 3, ht.size() / 3);
+                    check(!ht.empty() && ht.size() % 3 == 0 && near_it, buf);
+                }
+
+                // (g) THE CELL GRID IS WHAT MAKES IT AFFORDABLE. The fill
+                // asks for blocks nowhere near a building far more often
+                // than near one, so the empty answer must not walk the
+                // piece list.
+                {
+                    const float nlo[3] = {ox + 400.0f, oy, oz + 400.0f};
+                    const float nhi[3] = {ox + 408.0f, oy + 8.0f, oz + 408.0f};
+                    const float flo[3] = {ox - 4.0f, oy - 1.0f, oz - 4.0f};
+                    const float fhi[3] = {ox + 4.0f, oy + 7.0f, oz + 4.0f};
+                    check(g_structures.any_in_box(flo, fhi), "any_in_box finds the hut");
+                    check(!g_structures.any_in_box(nlo, nhi), "any_in_box says no 400 m away");
+                    const int v0[3] = {int(ox) + 400, int(oy), int(oz) + 400};
+                    const int n[3] = {8, 8, 8};
+                    std::vector<uint8_t> mask(512, 1);
+                    LARGE_INTEGER fq, q0, q1;
+                    QueryPerformanceFrequency(&fq);
+                    QueryPerformanceCounter(&q0);
+                    for (int i = 0; i < 1000; ++i) g_structures.solid_block(v0, n, mask.data());
+                    QueryPerformanceCounter(&q1);
+                    const double us = double(q1.QuadPart - q0.QuadPart) * 1e6 / double(fq.QuadPart) / 1000.0;
+                    int any = 0;
+                    for (uint8_t m : mask) any += m;
+                    std::snprintf(buf, sizeof buf,
+                                  "an empty 8 m block (512 points) costs %.2f us over %zu pieces and "
+                                  "answers 0 solid",
+                                  us, g_structures.pieces().size());
+                    check(any == 0 && us < 20.0, buf);
+                }
+                for (uint32_t id : hut)
+                    if (id) g_structures.remove(id);
+            }
+        }
+
+        // --- 19. no grass through a floor --------------------------------------
+        // The last of phase 3's consumers (ADR-009 decision 8), and the
+        // cheapest: the foliage bake already has a `bare` mask that the
+        // player's edits and the forage plants write into, and a
+        // building is the third thing standing on the ground.
+        //
+        // MEASURED THROUGH THE REAL PATH, not through the helper that
+        // fills the mask: `foliage_counts` reads back what `cs_emit`
+        // actually put in the near blade list this frame, so the bake,
+        // the mask, the emit and the invalidation are all in it. A
+        // camera low over a patch of meadow, with the floor there and
+        // with it taken away.
+        std::fprintf(f, "\n19. no grass grows up through a floor\n");
+        {
+            // Open meadow well clear of the hut and of every test piece.
+            const float gx = site[0] - 40.0f, gz = site[2] - 40.0f;
+            const float gy = wg.height(gx, gz);
+            const bool had_grass = g_renderer.foliage_on();
+            const bool had_trees2 = g_renderer.trees_on();
+            g_renderer.set_foliage(true);
+            g_renderer.set_trees(false);
+            engine::Camera gc = g_camera;
+            gc.x = gx; gc.y = gy + 2.2f; gc.z = gz - 3.0f;
+            gc.yaw = 0.0f; gc.pitch = -0.55f;
+            auto blades = [&]() {
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                const float w = float(cr.right - cr.left), h = float(cr.bottom - cr.top);
+                engine::ViewConstants v = {};
+                fill_view(gc, w, h, 0.0f, v);
+                for (int i = 0; i < 40; ++i) g_renderer.render(v);
+                uint32_t fc[5] = {0, 0, 0, 0, 0};
+                std::string ferr;
+                return g_renderer.foliage_counts(fc, ferr) ? fc[0] : 0u;
+            };
+            const uint32_t bare_ground = blades();
+            // A 4 x 4 deck of floors on the ground there.
+            std::vector<uint32_t> deck;
+            if (t_floor >= 0) {
+                float q0[4];
+                yaw_q(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float px = gx + ((i & 1) ? 1.0f : -1.0f), pz = gz + ((i & 2) ? 1.0f : -1.0f);
+                    const float p[3] = {px, wg.height(px, pz), pz};
+                    deck.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                }
+            }
+            build_world_changed();
+            const uint32_t with_floor = blades();
+            // And a roof FOUR METRES UP over the same ground, which is
+            // not a reason for a meadow to stop: a deck on posts is
+            // ground a player still walks on.
+            for (uint32_t id : deck)
+                if (id) g_structures.remove(id);
+            deck.clear();
+            if (t_floor >= 0) {
+                float q0[4];
+                yaw_q(0.0f, q0);
+                for (int i = 0; i < 4; ++i) {
+                    const float p[3] = {gx + ((i & 1) ? 1.0f : -1.0f), gy + 4.0f,
+                                        gz + ((i & 2) ? 1.0f : -1.0f)};
+                    deck.push_back(g_structures.place(t_floor, p, q0, 0.0));
+                }
+            }
+            build_world_changed();
+            const uint32_t overhead = blades();
+            for (uint32_t id : deck)
+                if (id) g_structures.remove(id);
+            build_world_changed();
+            blades();
+            std::snprintf(buf, sizeof buf,
+                          "a 4 m deck of floors on open meadow at (%.0f, %.0f): %u near blades in view "
+                          "become %u",
+                          gx, gz, bare_ground, with_floor);
+            check(bare_ground > 200 && with_floor < bare_ground, buf);
+            std::snprintf(buf, sizeof buf,
+                          "and the same deck FOUR METRES UP leaves %u -- a roof is not a reason for a "
+                          "meadow to stop",
+                          overhead);
+            check(overhead > with_floor && overhead >= bare_ground * 9 / 10, buf);
+            g_renderer.set_foliage(had_grass);
+            g_renderer.set_trees(had_trees2);
+        }
+
+        // --- 20. stills ----------------------------------------------------------
+        {
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            const float w = float(cr.right - cr.left), h = float(cr.bottom - cr.top);
+            // The spawn is a BIRCH WOOD and the hut is four metres across:
+            // from anywhere far enough back to see it whole, it is behind
+            // three trunks. The trees come off for the stills -- they are
+            // a diagnostic of the structure, not of the view.
+            const bool had_trees = g_renderer.trees_on();
+            g_renderer.set_trees(false);
+            for (int i = 0; i < 4; ++i) frame(0.0f);
+            engine::Camera c = g_camera;
+            c.x = hx + 8.0f; c.y = hy + 5.5f; c.z = hz + 8.0f;
+            c.yaw = std::atan2(hx - c.x, hz - c.z);
+            c.pitch = -0.38f;
+            engine::ViewConstants v = {};
+            fill_view(c, w, h, 0.0f, v);
+            std::string err;
+            g_renderer.capture(v, "build/build_hut.bmp", err);
+            // From inside, looking out of the doorway.
+            c.x = hx + 1.0f; c.y = hy + 1.5f; c.z = hz + 1.2f;
+            c.yaw = std::atan2(0.0f - 1.0f, -2.0f - 1.2f);
+            c.pitch = -0.08f;
+            fill_view(c, w, h, 0.0f, v);
+            g_renderer.capture(v, "build/build_inside.bmp", err);
+
+            // THE TWO FACES OF A WALL, and a post with a beam across two
+            // of them. A wall in a ring has whichever face the ring gave
+            // it, so the hut's own stills cannot answer "which side am I
+            // looking at"; this is one wall at a KNOWN pose, shot from
+            // each side, with the frame beside it so a post and a beam
+            // can be told apart in the same picture.
+            {
+                const float cx = hx - 14.0f, cz = hz + 10.0f;
+                const float cy = wg.height(cx, cz);
+                const float ident[4] = {0, 0, 0, 1};
+                const float wp[3] = {cx, cy, cz};
+                uint32_t sw = g_structures.place(t_wall, wp, ident, g_surv.game_seconds());
+                const int t_post2 = g_pieces.find("wood_post_2");
+                const int t_beam2 = g_pieces.find("wood_beam_2");
+                uint32_t sp[2] = {0, 0}, sb = 0;
+                if (t_post2 >= 0 && t_beam2 >= 0) {
+                    float top = 0.0f;
+                    for (int k = 0; k < 2; ++k) {
+                        const float ox = cx + 3.0f + float(k) * 2.0f;
+                        top = (std::max)(top, wg.height(ox, cz));
+                    }
+                    for (int k = 0; k < 2; ++k) {
+                        const float pp[3] = {cx + 3.0f + float(k) * 2.0f, top, cz};
+                        sp[k] = g_structures.place(t_post2, pp, ident, g_surv.game_seconds());
+                    }
+                    const float bp[3] = {cx + 4.0f, top + g_pieces[t_post2].h, cz};
+                    sb = g_structures.place(t_beam2, bp, ident, g_surv.game_seconds());
+                }
+                const bool had_fol2 = g_renderer.foliage_on();
+                g_renderer.set_foliage(false);
+                for (int fr = 0; fr < 4; ++fr) frame(0.0f);
+                // +z is the wall's OUTSIDE: clapboard, lapped. -z is the
+                // inside: sheathing with the studs standing on it.
+                //
+                // THE WALL TURNS, THE CAMERA DOES NOT. Walking round to
+                // the other side puts that face in its own shade -- a
+                // plate has one face in the sun at any hour, and the
+                // first pair of these came out as a black rectangle,
+                // which says nothing about either pattern. Turned, both
+                // stills have the same light, the same camera and the
+                // same wall, and differ only in the face they show.
+                uint32_t shown = sw;
+                for (int side = 0; side < 2; ++side) {
+                    if (side && shown) {
+                        g_structures.remove(shown);
+                        const float back[4] = {0, 1, 0, 0};     // half a turn about y
+                        shown = g_structures.place(t_wall, wp, back, g_surv.game_seconds());
+                        for (int fr = 0; fr < 2; ++fr) frame(0.0f);
+                    }
+                    engine::Camera fc = g_camera;
+                    fc.x = cx + 2.0f; fc.y = cy + 1.6f; fc.z = cz + 5.0f;
+                    fc.yaw = std::atan2(cx + 2.0f - fc.x, cz - fc.z);
+                    fc.pitch = -0.10f;
+                    engine::ViewConstants fv = {};
+                    fill_view(fc, w, h, 0.0f, fv);
+                    g_renderer.capture(fv, side ? "build/build_face_in.bmp"
+                                                : "build/build_face_out.bmp", err);
+                }
+                sw = shown;
+                g_renderer.set_foliage(had_fol2);
+                if (sw) g_structures.remove(sw);
+                for (int k = 0; k < 2; ++k) if (sp[k]) g_structures.remove(sp[k]);
+                if (sb) g_structures.remove(sb);
+            }
+
+            // THE GHOST AND ITS JOINT. The whole reason for drawing the
+            // joint is that nobody can see what the solver chose, so the
+            // test that proves the solver also has to leave a picture of
+            // it: a wall in hand aimed at the hut's, the chosen edge lit
+            // and the target's other usable edges faint.
+            {
+                const engine::build::Placed* tw = nullptr;
+                for (const engine::build::Placed& p : g_structures.pieces())
+                    if (int(p.type) == t_wall) { tw = &p; break; }
+                if (tw) {
+                    const float wh = g_pieces[t_wall].h;
+                    // Stand outside that wall, level with its upper half.
+                    const float out_local[3] = {0.0f, wh * 0.6f, -1.0f};
+                    float stand[3];
+                    engine::build::piece_point(tw->pos, tw->rot, out_local, stand);
+                    const float look[3] = {tw->pos[0] - stand[0], tw->pos[1] + wh * 0.75f - stand[1],
+                                           tw->pos[2] - stand[2]};
+                    const float ll = std::sqrt(look[0] * look[0] + look[1] * look[1] +
+                                               look[2] * look[2]);
+                    engine::build::Aim ja;
+                    ja.type = t_wall;
+                    ja.station = "workbench";
+                    ja.mode = engine::build::SnapMode::Auto;
+                    for (int k = 0; k < 3; ++k) {
+                        ja.hand[k] = stand[k];
+                        ja.eye[k] = stand[k] - look[k] / ll * 2.2f;
+                        ja.dir[k] = look[k] / ll;
+                    }
+                    g_placement.release();
+                    const engine::build::Ghost jg = g_placement.solve(ja);
+                    g_placement.release();
+                    g_renderer.set_ghost(&jg);
+                    // Framed on the JOINT, not on the aim: the aim stands
+                    // where a player stands and this still is about a
+                    // 4 cm bar. The grass comes off with the trees, or
+                    // the meadow is most of the picture.
+                    const bool had_fol = g_renderer.foliage_on();
+                    g_renderer.set_foliage(false);
+                    for (int fr = 0; fr < 3; ++fr) frame(0.0f);
+                    engine::Camera jc = g_camera;
+                    const float eye2[3] = {jg.joint_p[0] - ja.dir[0] * 3.2f + 0.8f,
+                                           jg.joint_p[1] + 1.1f,
+                                           jg.joint_p[2] - ja.dir[2] * 3.2f + 0.8f};
+                    float la[3] = {jg.joint_p[0] - eye2[0], jg.joint_p[1] - eye2[1],
+                                   jg.joint_p[2] - eye2[2]};
+                    const float lal = std::sqrt(la[0] * la[0] + la[1] * la[1] + la[2] * la[2]);
+                    for (int k = 0; k < 3; ++k) la[k] /= lal;
+                    jc.x = eye2[0]; jc.y = eye2[1]; jc.z = eye2[2];
+                    jc.yaw = std::atan2(la[0], la[2]);
+                    jc.pitch = std::asin((std::max)(-1.0f, (std::min)(1.0f, la[1])));
+                    fill_view(jc, w, h, 0.0f, v);
+                    g_renderer.capture(v, "build/build_joint.bmp", err);
+                    g_renderer.set_ghost(nullptr);
+                    g_renderer.set_foliage(had_fol);
+                    std::snprintf(buf, sizeof buf,
+                                  "the joint is drawn: %d edges offered, the chosen one at "
+                                  "(%.2f, %.2f, %.2f)", jg.edges, jg.joint_p[0], jg.joint_p[1],
+                                  jg.joint_p[2]);
+                    check(jg.snapped && jg.edges >= 2, buf);
+                }
+            }
+            g_renderer.set_trees(had_trees);
+            std::fprintf(f, "\n18. stills\n"
+                            "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
+                            "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
+                            "is behind three trunks from anywhere far enough back to see it.\n"
+                            "build/build_joint.bmp is the ghost and the JOINT -- the edge it\n"
+                            "chose lit, the target's other usable edges faint.\n");
+        }
+
+        std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
+        std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
+        std::fclose(f);
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return fails;
     }
 
     if (dig_tree_mode) {
@@ -9712,6 +13415,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_felling.set_player(g_feet, 2.0f * g_physics.character_half_extent(),
                                      g_physics.character_radius());
                 g_felling.update(g_feet[0], g_feet[2], dt_s);
+                // The wood a billeted log leaves on the ground, and the
+                // bundles' own frame: the window loop's own call, so this
+                // test exercises the caller and not just the layer.
+                drops_frame(dt_s);
                 frame(tsim);
             };
             auto settle = [&](float seconds) {
@@ -9805,11 +13512,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     settle(0.35f);
                     for (float e = 0.0f; e < 1.0f; e += 1.0f / 60.0f) {
                         step(1.0f / 60.0f, dir[0] * gait, dir[2] * gait);
+                        bool got = false;
                         for (const engine::PhysicsWorld::Bump& b : g_physics.bumps()) {
                             ++landed;
                             mass = b.mass;
                             speed = b.speed;
+                            got = true;
                         }
+                        // Stop pushing the moment it connects. Holding
+                        // forward into a log a third of a metre across
+                        // CLIMBS it -- Jolt's step-up is 0.4 m and
+                        // clambering is allowed -- which is a different
+                        // mechanic and was swallowing the jog's knock
+                        // entirely now that the subject is a 3.4 m half
+                        // rather than a short round.
+                        if (got) break;
                     }
                     settle(0.6f);           // let it slide to a stop
                 }
@@ -9894,33 +13611,133 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 settle(0.25f);
             }
             settle(1.5f);
-            billets_made = int(g_felling.pieces()) - 1;   // the other half is still there
-            std::fprintf(f, "6. a half, chopped through: %d swings, %d rounds of firewood worth %d wood: %s\n",
-                         billet_swings, billets_made, wood_made, billet_ok ? "FIREWOOD" : "FAILED");
-            billet_ok = billet_ok && billets_made >= 2 && wood_made >= 1;
+            // The rounds themselves are gone by now: a billeted log leaves
+            // BUNDLES OF WOOD, not rounds (ADR-009 decision 12b), and the
+            // rounds fade out over kBilletFade. So what is counted is what
+            // is lying on the ground, which is also what the player sees.
+            billets_made = int(g_renderer.drops().drops().size());
+            // A bundle is a STATIC prop, not scenery and not a loose body:
+            // a ray straight down onto it must hit a prop, the way the
+            // rocks' probe does in --walk. Without this nothing would
+            // notice if the collider stopped being made.
+            bool bundle_solid = false;
+            float bundle_hit = -1.0f;
+            if (!g_renderer.drops().drops().empty()) {
+                const engine::Drops::Drop& b0 = g_renderer.drops().drops()[0];
+                const float from[3] = {b0.pos[0], b0.pos[1] + 1.0f, b0.pos[2]};
+                const float down[3] = {0.0f, -1.0f, 0.0f};
+                int prop = 0;
+                bundle_hit = g_physics.probe_ray(from, down, 1.6f, prop);
+                bundle_solid = bundle_hit > 0.0f && prop != 0 && bundle_hit < 1.0f;
+            }
+            std::fprintf(f, "6. a half, chopped through: %d swings, %d bundles of wood worth %d wood "
+                            "(%zu trunk pieces left, the other half): %s\n"
+                            "   a ray down onto a bundle hits a static prop %.2f m down "
+                            "(it is %.2f m over the ground): %s\n",
+                         billet_swings, billets_made, wood_made, g_felling.pieces(),
+                         billet_ok ? "FIREWOOD" : "FAILED",
+                         bundle_hit, 1.0f, bundle_solid ? "solid" : "NOT SOLID");
+            billet_ok = billet_ok && billets_made >= 2 && wood_made >= 1 && g_felling.pieces() == 1 &&
+                        bundle_solid;
 
-            // 7. E on a round: it goes, and the wood is in the inventory.
+            // 7. E on a bundle: it goes, and the wood is in the inventory.
+            // Aimed as the player aims it -- the camera stood off the
+            // bundle and Drops::aim run from the eye -- not take() called
+            // behind the aim, which would prove the layer and not the
+            // reach.
+            int bundles_before = 0;
             {
                 const int item = g_items.find(g_felling.tuning().wood_item);
                 const int had = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
-                // Whichever of the pieces lying about is a round: the other
-                // half of the log is still there and E must not take it.
+                bundles_before = int(g_renderer.drops().drops().size());
+                // Through PICK_UP, the window's own E, with the camera
+                // aimed as a player aims it -- not Drops::aim called
+                // behind it. The layer already has a test; what has never
+                // had one is the caller, and that is exactly how the
+                // particles went silent with every check green.
+                std::string prompt_seen;
+                const bool was_captured = g_captured;
+                g_captured = true;                     // update_prompt only runs captured
                 for (int w = 0; w < 8 && wood_taken == 0; ++w) {
-                    if (!look_at(w, eye, dir)) break;
-                    engine::TreeFelling::Pick wp;
-                    if (!g_felling.aim_wood(eye, dir, 2.5f, wp)) continue;
-                    wood_taken = g_felling.take_wood(wp.key);
-                    if (g_surv_ok && item >= 0 && wood_taken > 0) g_surv.give(item, wood_taken);
+                    if (w >= int(g_renderer.drops().drops().size())) break;
+                    const float tgt[3] = {g_renderer.drops().drops()[size_t(w)].pos[0],
+                                          g_renderer.drops().drops()[size_t(w)].pos[1],
+                                          g_renderer.drops().drops()[size_t(w)].pos[2]};
+                    // WALK UP TO IT. The reach is measured from the
+                    // player's head (chop_origin), not from the camera,
+                    // which in third person is four metres further back --
+                    // so moving only the camera proves nothing and was the
+                    // first thing this check caught.
+                    const float stand[3] = {tgt[0] + 0.95f, 0.0f, tgt[2] + 0.95f};
+                    g_physics.place_character(stand[0], wg.height(stand[0], stand[2]) + 0.5f, stand[2]);
+                    settle(0.5f);
+                    float head[3];
+                    chop_origin(head);
+                    for (int k = 0; k < 3; ++k) dir[k] = tgt[k] - head[k];
+                    const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                    for (int k = 0; k < 3; ++k) dir[k] /= dl;
+                    g_camera.yaw = std::atan2(dir[0], dir[2]);
+                    g_camera.pitch = std::asin(dir[1]);
+                    // THIRD PERSON, which is how the game opens: the eye
+                    // is g_cam_dist BEHIND the player, so a bundle at
+                    // their feet is five metres along the camera's ray
+                    // while being one from their hand. Putting the camera
+                    // at the head instead is first person, and a check
+                    // written that way passed while the thing could not
+                    // be picked up in play at all.
+                    g_camera.x = head[0] - dir[0] * g_cam_dist;
+                    g_camera.y = head[1] - dir[1] * g_cam_dist;
+                    g_camera.z = head[2] - dir[2] * g_cam_dist;
+                    const int before_pick = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
+                    update_prompt();
+                    if (prompt_seen.empty()) prompt_seen = g_prompt;
+                    pick_up();
+                    const int after_pick = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
+                    wood_taken = after_pick - before_pick;
                 }
+                g_captured = was_captured;
                 settle(0.5f);
                 const int now = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
-                pick_ok = wood_taken > 0 && (!g_surv_ok || now - had == wood_taken);
-                std::fprintf(f, "7. E on a round: +%d %s in the inventory (%d -> %d), %zu pieces left: %s\n",
+                const int left = int(g_renderer.drops().drops().size());
+                pick_ok = wood_taken > 0 && (!g_surv_ok || now - had == wood_taken) &&
+                          left == bundles_before - 1;
+                // ... and the bundles through a save: they are world state
+                // now, like the edits and the felled trees, and nothing
+                // else would notice if the format drifted.
+                engine::Drops dcheck;
+                std::string derr;
+                bool dmis = false;
+                const bool saved = g_renderer.drops().save("build/fell_drops.bin", wg.field_id(), derr);
+                const bool rt = saved &&
+                                dcheck.load("build/fell_drops.bin", wg.field_id(), derr, dmis) &&
+                                dcheck.drops().size() == g_renderer.drops().drops().size() &&
+                                !dcheck.drops().empty() &&
+                                dcheck.drops()[0].count == g_renderer.drops().drops()[0].count;
+                // The prompt is what a player sees before they press E, so
+                // it is asserted too: a bundle you cannot aim at, with a
+                // silent crosshair, is the failure this phase exists for.
+                const bool prompted = prompt_seen.find("[E]") != std::string::npos &&
+                                      prompt_seen.find("ood") != std::string::npos;
+                // ... and it was a THIRD-PERSON eye. Asserted, because the
+                // bug this phase exists for only happens when the camera
+                // is behind the player, and a check that quietly became
+                // first person would go green with the game broken.
+                const bool third = g_cam_dist > 1.0f;
+                pick_ok = pick_ok && rt && prompted && third;
+                std::fprintf(f, "7. E on a bundle, through the window's own pick_up, from a\n"
+                                "   third-person eye %.1f m behind the player: the crosshair said\n"
+                                "   \"%s\"; +%d %s in the inventory (%d -> %d),\n"
+                                "   %d bundles left of %d, %zu back through a save: %s\n",
+                             g_cam_dist, prompt_seen.c_str(),
                              wood_taken, item >= 0 ? g_items[item].name.c_str() : "wood", had, now,
-                             g_felling.pieces(), pick_ok ? "picked up" : "FAILED");
+                             left, bundles_before, dcheck.drops().size(),
+                             pick_ok ? "picked up" : "FAILED");
             }
 
-            // 8. A round, walked into at each of the three gaits. The
+            // 8. A PIECE of the log, walked into at each of the three
+            // gaits -- the remaining half, since the rounds are wood on
+            // the ground now (ADR-009 decision 12b) and a bundle is not a
+            // body to shove. The
             // distance goes as the SQUARE of the approach speed, because
             // the impulse is linear in it and the slide that follows is
             // v^2 / 2a -- so a walk barely marks it and a sprint sends it.
@@ -9932,7 +13749,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const bool got_round = got_w && got_j && got_s;
             round_bumps = bw + bj + bs;
             round_moved = round_walk + round_jog + round_sprint;
-            std::fprintf(f, "8. a round, %.1f m and %.0f kg, walked into twice at each gait:\n"
+            std::fprintf(f, "8. a piece, %.1f m and %.0f kg, walked into twice at each gait:\n"
                             "   walk %.2f m (%d knocks), jog %.2f m (%d), sprint %.2f m (%d)\n",
                          round_len, round_mass, round_walk, bw, round_jog, bj, round_sprint, bs);
             // What the arithmetic says each knock should be worth: the
@@ -9964,7 +13781,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const float per_j = bj ? round_jog / float(bj) : 0.0f;
             const float per_s = bs ? round_sprint / float(bs) : 0.0f;
             const bool scales = per_s > per_j && per_j > per_w;
-            const bool gradient = round_jog > log_moved;
+            // PER KNOCK, not per attempt. Phase 4 lands six on the bole and
+            // this lands two on a piece, so the totals answer different
+            // questions -- they only agreed while this phase bumped a
+            // 111 kg round, and a half is 191 kg. What is meant is that the
+            // lighter piece shifts where the whole log hardly does.
+            const float per_log = log_bumps ? log_moved / float(log_bumps) : 0.0f;
+            const bool gradient = per_j > per_log * 1.5f;
             // The sustained heave is NOT asserted here: this tree's bole is
             // 0.33 m across, so the player climbs it rather than leaning on
             // it, which is now allowed. It still earns its stamina against
@@ -9972,10 +13795,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // and the line above reports what little it got here.
             push_ok = got_log && got_round && leaned && landed && scales && gradient &&
                       round_moved > 0.3f;
-            std::fprintf(f, "   per knock: walk %.2f m, jog %.2f m, sprint %.2f m\n"
+            std::fprintf(f, "   per knock: walk %.2f m, jog %.2f m, sprint %.2f m "
+                            "(the whole bole: %.2f m)\n"
                             "   every walk-in landed a knock %s, they scale with the gait %s, and\n"
-                            "   the bole takes the same six and goes far less %s: %s\n",
-                         per_w, per_j, per_s,
+                            "   a jog shifts this piece far more than the whole bole %s: %s\n",
+                         per_w, per_j, per_s, per_log,
                          landed ? "yes" : "NO", scales ? "yes" : "NO", gradient ? "yes" : "NO",
                          push_ok ? "yes" : "FAILED");
 
@@ -9991,6 +13815,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 fill_view(c, float(cr.right - cr.left), float(cr.bottom - cr.top), tsim, v);
                 std::string err;
                 g_renderer.capture(v, "build/fell_wood.bmp", err);
+            }
+            // ... and ONE BUNDLE, close enough to judge. The wide shot has
+            // it four pixels across, which is no way to look at the thing
+            // a player walks up to.
+            if (!g_renderer.drops().drops().empty()) {
+                const engine::Drops::Drop& b = g_renderer.drops().drops()[0];
+                engine::Camera c = g_camera;
+                c.x = b.pos[0] + 1.45f; c.y = b.pos[1] + 0.95f; c.z = b.pos[2] + 1.45f;
+                c.yaw = std::atan2(b.pos[0] - c.x, b.pos[2] - c.z);
+                c.pitch = -0.52f;
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                engine::ViewConstants v = {};
+                fill_view(c, float(cr.right - cr.left), float(cr.bottom - cr.top), tsim, v);
+                std::string err;
+                g_renderer.capture(v, "build/fell_bundle.bmp", err);
+                std::fprintf(f, "   build/fell_bundle.bmp is one bundle up close (%d wood)\n", b.count);
             }
         }
         if (!(split_ok && billet_ok && pick_ok && push_ok)) verdict_fail = 1;
@@ -10738,7 +14579,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (fl < flt_min) flt_min = fl;
                 if (fl > flt_max) flt_max = fl;
                 flt_sum += fl;
-                if (g_physics.submersion() >= 2.0f * (kCapsuleHalf + kCapsuleRadius) - 1e-3f)
+                if (g_physics.submersion() >= g_physics.character_height() - 1e-3f)
                     ++fully_under;
             }
 
@@ -11065,7 +14906,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const float gz = (wg.height(g_feet[0], g_feet[2] + e) -
                                   wg.height(g_feet[0], g_feet[2] - e)) / (2.0f * e);
                 const double grad = std::sqrt(double(gx) * gx + double(gz) * gz);
-                const double expected = kCapsuleRadius * (std::sqrt(1.0 + grad * grad) - 1.0);
+                const double expected = g_physics.character_radius() * (std::sqrt(1.0 + grad * grad) - 1.0);
                 const double excess = hover - expected;
                 const double aex = excess < 0.0 ? -excess : excess;
                 excess_sum += aex;
@@ -11572,6 +15413,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // shed and their debris aged out; then any swing, save or load the
         // window asked for this frame.
         g_felling.update(g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z, float(dt));
+        drops_frame(float(dt));
+        build_frame(float(dt));
         for (const engine::TreeFelling::Impact& im : g_felling.impacts())
             if (im.felled) hud_say("Timber! -- it took another down with it");
         g_felling.clear_impacts();
@@ -11587,9 +15430,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         if (g_swing.take_buffered()) g_want_chop = true;
         if (g_want_chop && g_surv_run) {
-            if (g_surv.hand() != engine::player::ToolUse::Axe) {
+            // The axe or a club: a weapon fights but fells nothing (that
+            // part is land_swing's). A torch, a hammer or empty hands do
+            // not swing at all.
+            if (!engine::player::swings(g_surv.hand())) {
                 g_want_chop = false;
-                hud_say("Equip the axe to chop (1-8)");
+                hud_say("Equip the axe or a club to swing (1-8)");
             } else if (g_walk && !g_surv.spend(g_surv.tuning().axe_cost)) {
                 g_want_chop = false;
                 hud_say("Too tired to swing");
@@ -11633,17 +15479,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_want_dig = false;
             hud_say("Too tired to dig");
         }
+        if (g_want_build) {
+            g_want_build = false;
+            build_place();
+        }
+        if (g_want_unbuild) {
+            g_want_unbuild = false;
+            build_remove();
+        }
         if (g_want_dig) {
             g_want_dig = false;
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
             const engine::Renderer::AimedDig d =
-                g_renderer.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size]);
+                g_renderer.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size], g_dig_fill);
             if (d.hit && g_walk) g_ev_dug = true;
             if (d.dug && g_nav_ok) nav_invalidate_around(d.centre, kDigRadii[g_dig_size] + engine::kEditBand + 0.5f);
-            if (!d.hit) std::snprintf(g_tree_msg, sizeof g_tree_msg, "dig: no ground within %.0f m", kDigReach);
-            else std::snprintf(g_tree_msg, sizeof g_tree_msg, "dug r %.2f m at %.1f m, %zu voxels, %.1f ms",
+            if (!d.hit) std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s: no ground within %.0f m",
+                                      g_dig_fill ? "fill" : "dig", kDigReach);
+            else std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s r %.2f m at %.1f m, %zu voxels, %.1f ms",
+                               g_dig_fill ? "filled" : "dug",
                                kDigRadii[g_dig_size], d.dist, d.voxels, d.ms);
         }
         stealth_frame(float(dt));
@@ -11671,6 +15527,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 ok = g_renderer.save_edits("build/edits.bin", err) &&
                      g_felling.save("build/trees.bin", g_renderer.world().field_id(), err) &&
                      g_renderer.forage().save("build/forage.bin", g_renderer.world().field_id(), err) &&
+                     g_renderer.drops().save("build/drops.bin", g_renderer.world().field_id(), err) &&
+                     (!g_build_ok || g_structures.save("build/structures.bin",
+                                                       g_renderer.world().field_id(), err)) &&
                      (!g_surv_ok || g_surv.save("build/player.txt", err)) &&
                      (!g_creatures_ok || g_creatures.save("build/mobs.bin", err));
                 hud_say(ok ? "Saved" : "Save FAILED: " + err);
@@ -11678,12 +15537,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 ok = g_renderer.load_edits("build/edits.bin", err, mismatch);
                 const bool ok2 = g_felling.load("build/trees.bin", g_renderer.world().field_id(), err, mismatch);
                 const bool ok3 = g_renderer.forage().load("build/forage.bin", g_renderer.world().field_id(), err);
+                bool dmis = false;
+                const bool ok3b = g_renderer.drops().load("build/drops.bin", g_renderer.world().field_id(),
+                                                          err, dmis);
+                mismatch = mismatch || dmis;
+                bool bmis = false;
+                const bool ok3c = g_build_ok &&
+                                  g_structures.load("build/structures.bin",
+                                                    g_renderer.world().field_id(), err, bmis);
+                mismatch = mismatch || bmis;
                 const bool ok4 = g_surv_ok && g_surv.load("build/player.txt", err);
                 if (ok4) { g_surv.reset_fall(); g_jump_window = 0.0f; }
                 const bool ok5 = g_creatures_ok && g_creatures.load("build/mobs.bin", err);
                 if (ok5) { g_mob_anim.clear(); g_loco.clear(); g_minds.clear(); g_combat.clear(); }
                 if (g_nav_ok) g_nav.invalidate_all();
-                hud_say((ok || ok2 || ok3 || ok4 || ok5) ? "Loaded" : "Nothing to load");
+                hud_say((ok || ok2 || ok3 || ok3b || ok3c || ok4 || ok5) ? "Loaded" : "Nothing to load");
             }
             g_want_save = g_want_load = false;
         }

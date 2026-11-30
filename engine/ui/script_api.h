@@ -33,6 +33,27 @@
 //   engine.prompt() -> text       what E would do now, "" for nothing
 //   engine.messages() -> { text, ... }  what happened since the last call
 //   engine.captured() -> bool     whether the mouse is captured for looking
+//
+// Crafting and the journal (ADR-009). A recipe is KNOWN once every item in
+// its cost has been held, so `recipes()` lists what the player has learned,
+// each with what it needs, what they have of it, and why it cannot be made
+// right now:
+//   engine.recipes() -> { {id, name, description, category, station, output,
+//                          count, builds, can_make, blocked, selected,
+//                          cost = { {id, name, need, have}, ... }}, ... }
+//                         what is MADE in the inventory: never a piece
+//   engine.craft(id) -> ok, message
+// Building (ADR-009 phase 2) is the other half of the same table, and the
+// hammer is what opens it: a piece is PLACED, never made into the bag, so
+// these never appear in recipes() and the build menu is the only way to
+// reach them. `selected` is the one the hammer currently holds.
+//   engine.build_recipes() -> the same fields, pieces only
+//   engine.build_select(id)       put that piece in the hammer's hand
+//   engine.journal(count) -> { {day, hour, cat, text, subject, toast}, ... }
+//                            newest first; count 0 or absent is all of it
+//   engine.toasts() -> { ... }    the entries that announced themselves
+//                                 since the last call (drained, as
+//                                 messages() is), same fields
 // An item's icon is the image "icon:<id>" (ui_render_d3d12.cpp).
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_UI_SCRIPT_API_H
@@ -81,6 +102,9 @@ struct PlayerView {
     int day = 1;
     float hour = 0.0f;
     int equipped = 0;   // 1-based slot, 0 for empty hands
+    // What the equipped tool does: "", "axe", "torch", "dig", "hammer",
+    // "weapon". The HUD needs it to know whether to offer the dig radius.
+    std::string hand;
     std::vector<FoodView> foods;
     // The player as creatures hear and see them (engine/player/stealth.h).
     bool crouching = false;
@@ -105,6 +129,33 @@ struct ItemView {
     float health = 0.0f, stamina = 0.0f, regen = 0.0f, duration = 0.0f;
 };
 
+// One ingredient of a recipe, with what the player has of it, so the UI can
+// show "Wood 2 / 3" without asking about the inventory itself.
+struct RecipeCostView {
+    std::string id, name;
+    int need = 1, have = 0;
+};
+
+struct RecipeView {
+    std::string id, name, description, category;
+    std::string station;        // "" for the hands
+    std::string output;         // the item or piece id
+    int count = 1;
+    bool builds = false;        // the output is a construction piece
+    bool can_make = false;
+    std::string blocked;        // why not, "" when it can
+    bool selected = false;      // build recipes: the one in the hammer's hand
+    std::vector<RecipeCostView> cost;
+};
+
+struct JournalView {
+    double game_seconds = 0.0;
+    int day = 1;
+    float hour = 0.0f;
+    std::string cat, text, subject;
+    bool toast = false;
+};
+
 // An image the UI asks for by name ("icon:<id>"): RGBA8, premultiplied sRGB.
 using ImageSource = std::function<bool(const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h)>;
 
@@ -127,6 +178,15 @@ struct Host {
     std::function<std::string()> prompt;
     std::function<std::vector<std::string>()> messages;
     std::function<bool()> captured;
+    // Crafting and the journal. `craft` returns a message: "" when it was
+    // made, otherwise why it was not.
+    std::function<std::vector<RecipeView>()> recipes;
+    std::function<std::string(const std::string&)> craft;
+    // The build menu: the piece recipes, and which one the hammer holds.
+    std::function<std::vector<RecipeView>()> build_recipes;
+    std::function<void(const std::string&)> build_select;
+    std::function<std::vector<JournalView>(int)> journal;   // newest first; 0 = all
+    std::function<std::vector<JournalView>()> toasts;       // drained
     ImageSource image;
 
     const Tunable* find(const std::string& id) const {

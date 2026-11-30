@@ -1,0 +1,157 @@
+// ---------------------------------------------------------------------------
+// An item lying on the ground (ADR-009 decision 12b).
+//
+// NOTHING IN THIS ENGINE HAD EVER PUT ONE THERE. Everything the player picks
+// up is picked from its own system by its own path -- a forage plant, a cave
+// mushroom, a round of a felled trunk -- and a creature at zero health drops
+// nothing because there is no code that could make it. This is that code,
+// built once and shared: a felled log billeted into firewood leaves these,
+// and so will a destroyed building piece (its full refund has to go
+// somewhere, and a tree can flatten a roof with nobody near).
+//
+// A DROP IS A BUNDLE, drawn the same whatever made it: wood is wood whether
+// it came off a trunk or out of a wall. One procedural model, instanced on
+// the TERRAIN's root signature after the rocks, as the mushrooms and the
+// forage are, tinted per item.
+//
+// MERGED ON SPAWN, which is the feature and not an optimisation: a wall of
+// forty panels coming down must not leave forty bodies. A new bundle within
+// `merge_m` of one of the same item joins its count. gaps.md already
+// records that every piece of every felled tree keeps a body for ever, and
+// a drop layer that repeated that would be worse, because buildings come
+// down all at once.
+//
+// NOTHING TICKS. A drop is gone `despawn_days` game days after it was made,
+// compared against the clock when it is looked at -- the forage's regrowth
+// rule and the weather's. And its body goes once it has come to rest
+// (`settle_s`, or Jolt putting it to sleep): what is left is a pose, a
+// count and a draw.
+// ---------------------------------------------------------------------------
+#ifndef ENGINE_PROPS_DROPS_H
+#define ENGINE_PROPS_DROPS_H
+
+#include "engine/player/items.h"
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace engine {
+
+class PhysicsWorld;
+
+struct DropGpu {
+    float pos[3];
+    float scale;
+    float rot[4];      // quaternion
+    float tint[3];     // the bundle's colour, linear
+    float fade;        // 1 whole, 0 gone
+};
+static_assert(sizeof(DropGpu) == 48, "DropInst in drops.hlsl");
+
+class Drops {
+public:
+    static const UINT kFrames = 2;
+    static const UINT kMaxDrawn = 4096;
+    static constexpr float kDrawDist = 90.0f;      // metres, flat
+    // The static capsule's radius, as a share of `size`.
+    static constexpr float kBodyRadius = 0.22f;
+    // What the aim ray has to pass within. Generous on purpose and SIZED
+    // WITH THE BUNDLE: a fixed radius means a big drop is no easier to
+    // aim at than a small one, which is the opposite of what the eye
+    // expects.
+    float pick_radius() const { return 0.25f + tune_.size * 0.6f; }
+
+    struct Drop {
+        uint32_t id = 0;
+        std::string item;             // an id in game/data/items.json
+        int   count = 0;
+        float pos[3] = {0, 0, 0};
+        float rot[4] = {0, 0, 0, 1};
+        double spawn_s = 0.0;         // the game clock, for despawn
+        uint32_t body = 0;            // its static collider
+        float fade = 1.0f;
+        bool  going = false;          // despawning: fading out, then gone
+    };
+
+    // The ground under a point, marched down through the EDITED field
+    // (Renderer::ground_below), so a bundle dropped over a dug pit lands on
+    // the pit's floor. Unset: a drop keeps the y it was given.
+    using GroundFn = std::function<float(float x, float z, float from_y)>;
+    void set_ground(const GroundFn& g) { ground_ = g; }
+
+    bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
+              std::string& error);
+    bool ready() const { return ready_; }
+    void set_physics(PhysicsWorld* p) { physics_ = p; }
+    void set_tuning(const player::DropTuning& t) { tune_ = t; }
+    const player::DropTuning& tuning() const { return tune_; }
+    // The colour a bundle of this item is drawn in; anything not named here
+    // takes the default. Set from the item table at startup.
+    void set_tint(const std::string& item, const float srgb[3]);
+
+    // Puts one on the ground. `vel` may be null. Merges into a bundle of
+    // the same item within merge_m; returns the drop's id either way.
+    uint32_t add(const std::string& item, int count, const float pos[3], double game_s);
+    // Physics poses, settling, despawn. `game_s` is Survival's clock.
+    void update(float dt, double game_s);
+    void clear();
+
+    // The bundle nearest along the ray from `eye`, within `reach` of `hand`
+    // and nearer than `occluder` metres of ray (the terrain it meets).
+    struct Pick {
+        uint32_t id = 0;
+        std::string item;
+        int count = 0;
+        float dist = 0.0f;
+    };
+    bool aim(const float eye[3], const float dir[3], const float hand[3], float reach,
+             float occluder, Pick& out) const;
+    // Takes up to `want` from a drop (the rest stays lying there); returns
+    // how many it gave. `want` <= 0 means all of it.
+    int take(uint32_t id, int want);
+
+    void prepare(UINT frame, const float cam[3], const float view_proj[16]);
+    // The terrain's root signature, constants, shadow CBV and table bound.
+    void record(ID3D12GraphicsCommandList* cmd, UINT frame);
+
+    const std::vector<Drop>& drops() const { return d_; }
+    size_t drawn() const { return drawn_; }
+    // Anchored to the field id, like the edits and the felled trees.
+    bool save(const char* path, uint64_t field_id, std::string& error) const;
+    bool load(const char* path, uint64_t field_id, std::string& error, bool& mismatch);
+
+private:
+    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+    struct Vertex { float pos[3]; float nrm[3]; };
+    struct Tint { std::string item; float rgb[3]; };
+
+    void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    const float* tint_of(const std::string& item) const;
+    void add_body(Drop& d);
+
+    bool ready_ = false;
+    PhysicsWorld* physics_ = nullptr;
+    GroundFn ground_;
+    player::DropTuning tune_;
+    std::vector<Drop> d_;
+    std::vector<Tint> tints_;
+    uint32_t next_id_ = 1;
+    size_t drawn_ = 0;
+
+    uint32_t index_count_ = 0;
+    ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
+    DropGpu* inst_cpu_[kFrames] = {};
+    D3D12_VERTEX_BUFFER_VIEW vbv_ = {};
+    D3D12_INDEX_BUFFER_VIEW ibv_ = {};
+    ComPtr<ID3D12PipelineState> pso_;
+    UINT counts_[kFrames] = {0, 0};
+};
+
+}  // namespace engine
+
+#endif  // ENGINE_PROPS_DROPS_H

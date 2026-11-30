@@ -50,9 +50,17 @@
     "debris_rest_s": 2.5,
     "debris_fade_s": 2.5
   },
+  "_note_drops": "An item lying on the ground (engine/props/drops.h, ADR-009 decision 12b): what a log billeted into firewood leaves, and later what a destroyed building piece refunds. A bundle is drawn the same whatever made it, so wood is wood. merge_m: a new bundle within this of one of the same item joins it instead of becoming a body of its own -- a wall coming down must not leave forty of them. despawn_days: game days before it is gone, compared against the clock, never a timer. A bundle is SET DOWN on the ground with a STATIC collider -- it never falls and cannot be shoved.",
+  "drops": {
+    "merge_m": 0.8,
+    "despawn_days": 3.0,
+    "size": 0.85,
+    "fade_s": 1.0
+  },
   "start": [
     {"item": "axe", "slot": 0},
-    {"item": "torch", "slot": 1}
+    {"item": "torch", "slot": 1},
+    {"item": "jackhammer", "slot": 7}
   ],
   "items": [
     {"id": "wood", "name": "Wood", "kind": "resource", "stack": 50,
@@ -102,7 +110,8 @@
      ]},
     {"id": "axe", "name": "Axe", "kind": "tool", "use": "axe",
      "description": "Equip it to fell trees and fight (left click). Each swing costs stamina.",
-     "tool": {"damage": 15, "reach_m": 2.6, "impact_s": 0.47, "recover_s": 0.33,
+     "_note_damage": "60 is FOUR TIMES the reference chop (logs.chop_damage 15), so a tree comes down in a quarter of the swings. Turned up for testing, 2026-11-29; put it back to 15 for a real difficulty pass.",
+     "tool": {"damage": 60, "reach_m": 2.6, "impact_s": 0.47, "recover_s": 0.33,
               "anim": "Sword_Attack", "anim_s": 0.78},
      "icon": [
        {"p": [0.20, 0.86, 0.27, 0.92, 0.74, 0.26, 0.67, 0.20], "c": "#8a5a2b"},
@@ -118,6 +127,42 @@
        {"r": [0.40, 0.40, 0.60, 0.51], "c": "#4e3218"},
        {"p": [0.50, 0.06, 0.66, 0.28, 0.63, 0.41, 0.37, 0.41, 0.34, 0.27, 0.44, 0.16, 0.46, 0.25], "c": "#ff7a1a"},
        {"e": [0.50, 0.33, 0.08, 0.09], "c": "#ffd84a"}
+     ]},
+    {"id": "hammer", "name": "Hammer", "kind": "tool", "use": "hammer",
+     "description": "The builder's tool. Equip it to raise pieces, and to take them down again.",
+     "icon": [
+       {"r": [0.44, 0.28, 0.56, 0.94], "c": "#8a5a2b"},
+       {"r": [0.455, 0.30, 0.515, 0.92], "c": "#a87440"},
+       {"r": [0.20, 0.12, 0.80, 0.33], "c": "#6b7079"},
+       {"r": [0.20, 0.12, 0.80, 0.19], "c": "#9aa2ac"},
+       {"r": [0.20, 0.29, 0.80, 0.33], "c": "#4c5158"},
+       {"r": [0.38, 0.30, 0.62, 0.37], "c": "#5a6068"}
+     ]},
+    {"id": "club", "name": "Club", "kind": "tool", "use": "weapon",
+     "description": "A heavy length of wood. It fights; it will not fell a tree.",
+     "tool": {"damage": 18, "reach_m": 2.4, "impact_s": 0.42, "recover_s": 0.38,
+              "anim": "Sword_Attack", "anim_s": 0.78},
+     "icon": [
+       {"p": [0.445, 0.95, 0.555, 0.95, 0.655, 0.42, 0.705, 0.22, 0.615, 0.07, 0.385, 0.07, 0.295, 0.22, 0.345, 0.42], "c": "#6b4a2b"},
+       {"p": [0.465, 0.93, 0.515, 0.93, 0.595, 0.42, 0.640, 0.23, 0.580, 0.11, 0.430, 0.11, 0.360, 0.23, 0.405, 0.42], "c": "#86613a"},
+       {"e": [0.44, 0.20, 0.035, 0.035], "c": "#4e3620"},
+       {"e": [0.58, 0.26, 0.030, 0.030], "c": "#4e3620"},
+       {"e": [0.50, 0.33, 0.028, 0.028], "c": "#4e3620"},
+       {"r": [0.425, 0.86, 0.575, 0.90], "c": "#4e3620"}
+     ]},
+    {"id": "jackhammer", "name": "Jackhammer", "kind": "tool", "use": "dig",
+     "description": "A testing tool. Equip it to dig (left click) and to fill (right click); , and . size the bite.",
+     "tool": {"damage": 0, "reach_m": 2.0, "impact_s": 0.0, "recover_s": 0.18,
+              "anim": "Sword_Attack", "anim_s": 0.5},
+     "icon": [
+       {"r": [0.34, 0.12, 0.66, 0.58], "c": "#c8a030"},
+       {"r": [0.34, 0.12, 0.66, 0.22], "c": "#e0bc52"},
+       {"r": [0.16, 0.20, 0.84, 0.30], "c": "#4a4e55"},
+       {"e": [0.18, 0.25, 0.055, 0.055], "c": "#2e3237"},
+       {"e": [0.82, 0.25, 0.055, 0.055], "c": "#2e3237"},
+       {"r": [0.44, 0.56, 0.56, 0.82], "c": "#a9aeb5"},
+       {"r": [0.465, 0.56, 0.505, 0.82], "c": "#dfe3e9"},
+       {"p": [0.44, 0.82, 0.56, 0.82, 0.50, 0.96], "c": "#8d939b"}
      ]}
   ]
 }

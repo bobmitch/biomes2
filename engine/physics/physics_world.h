@@ -124,6 +124,14 @@ public:
     // add_prop_mesh returns the shape's index, or -1.
     int      add_prop_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     uint32_t add_static_prop(int mesh, const float pos[3], const float rot[4], float scale);
+    // One static body whose mesh is ITS OWN, in world coordinates: for
+    // geometry that is built once and thrown away, where add_prop_mesh's
+    // shape table -- which only ever grows, because the rocks' twelve
+    // models are made at startup and never freed -- would leak a shape
+    // every time. A construction cell (ADR-009 decision 7) is remeshed
+    // whenever a piece in it changes, so it uses this and `remove_body`
+    // takes the shape with the body.
+    uint32_t add_static_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     const std::string& prop_error() const { return prop_error_; }
     void     remove_body(uint32_t handle);
     // Where a body is: its shape origin and rotation. `active` false once
@@ -320,6 +328,11 @@ public:
     int   character_ground_lod() const;
     float character_half_extent() const { return half_height_ + radius_; }
     float character_radius() const { return radius_; }
+    float character_half_height() const { return half_height_; }
+    // Head to heel. The navmesh is built for an agent of this height
+    // (nav_tile.h), and a mesh that promises headroom the body does not
+    // have is a mesh that lies: --build-test asserts the two agree.
+    float character_height() const { return 2.0f * (half_height_ + radius_); }
 
     // One character's water and motion state between steps.
     struct BodyState {
@@ -363,8 +376,18 @@ private:
     SeaParams sea_;
     std::function<float(float, float)> column_height_;
 
+    // THE PLAYER IS 1.80 M TALL. Jolt's capsule takes the half height of
+    // its CYLINDER, so the body is 2 x (half_height_ + radius_) -- and at
+    // 0.80 that was 2.30 m, half a metre taller than the character drawn
+    // inside it and half a metre taller than the agent the NAVMESH is
+    // built for (nav_tile.h: radius 0.4, height 1.8). Three numbers that
+    // describe one person disagreed, and the mesh was promising headroom
+    // the body did not have: a doorway two metres under a beam, which is
+    // every doorway anyone builds, was simply too low to walk through.
+    // 0.55 + 0.35 is the honest 1.80, and the walk camera's pivot at
+    // 1.55 m over the feet lands where a head does.
     float radius_ = 0.35f;
-    float half_height_ = 0.80f;
+    float half_height_ = 0.55f;
 };
 
 }  // namespace engine

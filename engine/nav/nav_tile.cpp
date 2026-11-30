@@ -132,6 +132,12 @@ bool build_tile(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp, c
     float ylo = 1e30f, yhi = -1e30f;
     for (size_t i = 0; i < lo.size(); ++i) { ylo = (std::min)(ylo, lo[i]); yhi = (std::max)(yhi, hi[i]); }
     for (const Obstacle& o : in.obstacles) yhi = (std::max)(yhi, (std::max)(o.a[1], o.b[1]) + o.r);
+    // A building's ridge is as much a part of the tile's height as a
+    // trunk's: a roof over the band is a span Recast cannot store.
+    for (size_t v = 1; v < in.build_verts.size(); v += 3) {
+        ylo = (std::min)(ylo, in.build_verts[v]);
+        yhi = (std::max)(yhi, in.build_verts[v]);
+    }
     yhi = (std::max)(yhi, in.sea_level + 1.0f);
     bmin[1] = std::floor(ylo) - 2.0f;
     bmax[1] = std::ceil(yhi) + ag.height + 2.0f;
@@ -245,6 +251,36 @@ bool build_tile(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp, c
                     add(x, z, yc - half, yc + half, RC_NULL_AREA);
                 }
             }
+    }
+
+    // --- what the player has built -------------------------------------------
+    // Recast's own rasteriser over the pieces' hulls (ADR-009 decision 8).
+    // Every other stamp here is a COLUMN of solid: the field's spans, a
+    // trunk, a rock, a log. A building is not column-shaped -- a roof is a
+    // plate leaning over a room, and stamping its box as solid would fill
+    // the room -- so it goes in as the surfaces it is.
+    //
+    // `rcMarkWalkableTriangles` by slope is what makes a floor a floor and
+    // a wall a wall with no notion of either here: an up-facing face under
+    // the limit is ground, everything steeper is RC_NULL_AREA and
+    // `rcErodeWalkableArea` then keeps the agent its own radius off it.
+    // NOTHING IS INFLATED, which is the difference between a hut a
+    // creature can walk into and one it cannot: the obstacles above are
+    // widened by a whole cell because a thin trunk can fall between two
+    // cell centres, and a 2 m doorway inflated half a metre either side
+    // and then eroded by the agent's 0.5 m is 0 m of gap. A triangle
+    // rasteriser has no such problem -- it fills every cell the surface
+    // crosses.
+    if (!in.build_tris.empty()) {
+        const int nv = int(in.build_verts.size() / 3), nt = int(in.build_tris.size() / 3);
+        std::vector<unsigned char> areas(size_t(nt), 0);
+        rcMarkWalkableTriangles(&ctx, 45.0f, in.build_verts.data(), nv, in.build_tris.data(), nt,
+                                areas.data());
+        if (!rcRasterizeTriangles(&ctx, in.build_verts.data(), nv, in.build_tris.data(), areas.data(), nt,
+                                  *s.hf, climb)) {
+            error = "rasterize buildings";
+            return false;
+        }
     }
 
     // --- Recast's pipeline ----------------------------------------------------

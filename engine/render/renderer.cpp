@@ -1516,6 +1516,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
         cmd_->ExecuteIndirect(cmd_sig_.Get(), kSlots, mesher_.draw_args(), 0, nullptr, 0);
         // Rocks: the same root and constants, their own casters.
         if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
+        if (build_on_ && builds_.ready() && mode_ != Mode::Wireframe) builds_.record_shadow(cmd_.Get(), UINT(frame_));
         if (mode_ != Mode::Wireframe) character_.record_shadow(cmd_.Get(), UINT(frame_));
         {
             static const char* kLabel[4] = {"shadow c0 terrain + rocks", "shadow c1 terrain + rocks",
@@ -2653,6 +2654,7 @@ void Renderer::record_lights(const ViewConstants& view) {
         light_stats_.chunk_draws += UINT(slots.size());
         // Rocks: the sun's list, culled by the face's own frustum on the GPU.
         if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
+        if (build_on_ && builds_.ready() && mode_ != Mode::Wireframe) builds_.record_shadow(cmd_.Get(), UINT(frame_));
         // The player's body, last on the terrain's root: it overwrites the
         // constants' cam_pos and far_plane, which nothing after it reads.
         // Creatures (ADR-007) go into any face redrawn near one; their own
@@ -3194,6 +3196,10 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         if (!mushrooms_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
             return false;
         mushrooms_.set_world(&world_.world());
+        // Items lying on the ground (ADR-009 decision 12b), on the same
+        // root signature right after the mushrooms. No world of its own:
+        // a drop exists only because something put it there.
+        if (!drops_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), error)) return false;
 
     // Particles (ADR-008 phase 2). A table that will not load is not fatal:
     // the engine runs with no particles and says so, as a missing character
@@ -3244,6 +3250,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     // No grass grows up through a forage plant: the bake bares its foot.
     foliage_.set_bare_fn([this](int sx0, int sz0, float* tops) {
         if (forage_on_) forage_.clear_tops(sx0, sz0, tops);
+        build_clear_tops(sx0, sz0, tops);
     });
     startup_log().push_back(std::make_pair(std::string("phase: foliage pipelines"), startup_now_ms() - t0));
     t0 = startup_now_ms();
@@ -4352,6 +4359,17 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         build_view_proj(view, fvp);
         forage_.prepare(UINT(frame_), view.cam_pos, fvp, game_time_);
     }
+    if (drops_on_ && drops_.ready() && mode_ != Mode::Wireframe) {
+        float dvp[16];
+        build_view_proj(view, dvp);
+        drops_.prepare(UINT(frame_), view.cam_pos, dvp);
+    }
+    if (build_on_ && builds_.ready() && structures_ && mode_ != Mode::Wireframe) {
+        float bvp[16];
+        build_view_proj(view, bvp);
+        builds_.prepare(UINT(frame_), *structures_, view.cam_pos, bvp,
+                        have_ghost_ ? &ghost_copy_ : nullptr);
+    }
     // The character's pose for this frame, before the cascades draw it.
     character_.prepare(UINT(frame_));
     // Local lights (ADR-004 L3): their list, their clusters and their shadow
@@ -4613,6 +4631,8 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         if (rocks_on_ && rocks_.ready() && !wire) rocks_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "rocks");
         if (mushrooms_on_ && mushrooms_.ready() && !wire) mushrooms_.record(cmd_.Get(), UINT(frame_));
+        if (drops_on_ && drops_.ready() && !wire) drops_.record(cmd_.Get(), UINT(frame_));
+        if (build_on_ && builds_.ready() && !wire) builds_.record(cmd_.Get(), UINT(frame_));
         if (particles_on_ && particles_.ready() && !wire) {
             prof_.stat_begin(cmd_.Get(), "particles");
             particles_.record_draw(cmd_.Get());
@@ -4674,6 +4694,24 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         foliage_.record(cmd_.Get(), frame_, fi, foliage_settings_);
         prof_.stat_end(cmd_.Get());
         prof_.mark(cmd_.Get(), "foliage");
+    }
+
+    // The build GHOST and its joint markers, after everything opaque and
+    // before the sparks. The ghost is ALPHA BLENDED, so the scene behind
+    // it has to be finished first -- the same rule the additive pass
+    // below is here for -- and it writes depth, so a spark behind it is
+    // correctly hidden. Like that pass it needs the terrain's root
+    // signature and constants back: the ground cover and the trees have
+    // each left their own set.
+    if (build_on_ && builds_.has_overlay(UINT(frame_)) && mode_ != Mode::Wireframe) {
+        bind_shader_heaps(cmd_.Get());
+        cmd_->SetGraphicsRootSignature(mesh_root_.Get());
+        cmd_->SetGraphicsRootDescriptorTable(7, scan_sampler());
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(MeshConstants) / 4, &mc, 0);
+        cmd_->SetGraphicsRootConstantBufferView(3, shadow_cb_[frame_]->GetGPUVirtualAddress());
+        cmd_->SetGraphicsRootDescriptorTable(4, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+        builds_.record_overlay(cmd_.Get(), UINT(frame_));
+        prof_.mark(cmd_.Get(), "build ghost");
     }
 
     // The particles' ADDITIVE pass, LAST of the scene: blended, no depth
@@ -6225,6 +6263,42 @@ bool Renderer::dig(float x, float y, float z, float radius, float strength,
     return true;
 }
 
+// NO GRASS THROUGH A FLOOR (ADR-009 decision 8, phase 3). The bake's
+// `bare` mask is already how the player's edits and the forage plants
+// keep a column clear; a building is the third thing standing on the
+// ground, and the hook was sitting there.
+//
+// ONLY WHAT STANDS ON THE GROUND BARES IT. The shader's rule is "a top
+// at or above the ground less a metre", so reporting a piece's top
+// unconditionally would stop a meadow under a roof four metres up and
+// under a deck on posts -- which is ground a player can still walk on.
+// So the LOW end of each column decides and the high end is what is
+// reported. The ground is asked only for the columns that hold
+// something, which in a world with no buildings is none of them: the
+// whole function is an `any_in_box` off the build cell grid.
+void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
+    if (!structures_) return;
+    const float x0 = float(sx0) * 0.5f, z0 = float(sz0) * 0.5f;
+    const float lo[3] = {x0, -1.0e5f, z0}, hi[3] = {x0 + 16.0f, 1.0e5f, z0 + 16.0f};
+    if (!structures_->any_in_box(lo, hi)) return;
+    float blo[32 * 32], bhi[32 * 32];
+    structures_->column_span(x0, z0, 0.5f, 32, blo, bhi);
+    for (int i = 0; i < 32 * 32; ++i) {
+        if (blo[i] > 1.0e29f) continue;
+        const float x = x0 + (float(i % 32) + 0.5f) * 0.5f, z = z0 + (float(i / 32) + 0.5f) * 0.5f;
+        if (blo[i] <= world_.height(x, z) + 1.0f) tops[i] = (std::max)(tops[i], bhi[i]);
+    }
+}
+
+void Renderer::build_changed(const float lo[3], const float hi[3]) {
+    // No `streamer_`: a piece is not in the field, so no terrain chunk
+    // changes. `near_.invalidate_box` carries the sky-access flood with
+    // it (it forgets the labels within reach and asks again), which is
+    // why a placement needs no call of its own there.
+    foliage_.invalidate_box(lo, hi);
+    near_.invalidate_box(lo, hi);
+}
+
 namespace {
 // The field at one lattice corner, as the LOD 0 mesher evaluates it there.
 float lattice_density(const BrickStore& e, const WorldGpu& w, int vx, int vy, int vz) {
@@ -6505,7 +6579,8 @@ void Renderer::settle_rocks(float dt, bool settle) {
     rock_field_seen_ = rock_field_.version();
 }
 
-Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], float reach, float radius) {
+Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], float reach, float radius,
+                                       bool fill) {
     AimedDig r;
     const auto start = std::chrono::steady_clock::now();
     if (aim_terrain(from, dir, reach, r.hit_pos, r.dist)) {
@@ -6513,9 +6588,12 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
         // Half a voxel past the surface along the ray, then the nearest of
         // that cell's eight corners which is rock. Centring on the hit itself
         // put the smallest dig's one lattice point in the air above about
-        // half the time, and it removed nothing.
+        // half the time, and it removed nothing. A FILL steps the other way,
+        // half a voxel SHORT of the surface, and wants the nearest air
+        // corner: rock laid on the face rather than inside it.
+        const float step = fill ? -0.5f * kEditVoxel : 0.5f * kEditVoxel;
         float p[3];
-        for (int k = 0; k < 3; ++k) p[k] = r.hit_pos[k] + dir[k] * (0.5f * kEditVoxel);
+        for (int k = 0; k < 3; ++k) p[k] = r.hit_pos[k] + dir[k] * step;
         const int x0 = int(std::floor(p[0] / kEditVoxel));
         const int y0 = int(std::floor(p[1] / kEditVoxel));
         const int z0 = int(std::floor(p[2] / kEditVoxel));
@@ -6527,7 +6605,8 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
                         dz = float(vz) * kEditVoxel - p[2];
             const float q = dx * dx + dy * dy + dz * dz;
             if (q < any_best) { any_best = q; ax = vx; ay = vy; az = vz; }
-            if (q < best && lattice_density(edits_, world_, vx, vy, vz) > 0.0f) {
+            const float d = lattice_density(edits_, world_, vx, vy, vz);
+            if (q < best && (fill ? d <= 0.0f : d > 0.0f)) {
                 best = q; bx = vx; by = vy; bz = vz;
             }
         }
@@ -6536,12 +6615,17 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
         r.centre[1] = float(by) * kEditVoxel;
         r.centre[2] = float(bz) * kEditVoxel;
         const size_t before = edits_.edited_voxels();
-        r.dug = dig(r.centre[0], r.centre[1], r.centre[2], radius, -4.0f, 1);
+        r.dug = dig(r.centre[0], r.centre[1], r.centre[2], radius, fill ? 4.0f : -4.0f, 1);
         // Newly owned points only: a re-dig of the same spot writes none.
         r.voxels = edits_.edited_voxels() - before;
     }
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return r;
+}
+
+bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
+    if (!device_ || !queue_ || !mesh_root_) { error = "renderer not initialised"; return false; }
+    return builds_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), table, error);
 }
 
 void Renderer::slot_report(const char* path) {

@@ -1,0 +1,125 @@
+-- Crafting, inside the inventory document (game/ui/inventory.rml) --
+-- docs/adr-009-materials-recipes-construction.md.
+--
+-- The engine lists only what the player KNOWS: a recipe is learned once
+-- every material in its cost has been held at least once, so an empty list
+-- is not a bug, it is someone who has picked nothing up yet. Each recipe
+-- arrives with what it needs, what the player has of it, and why it cannot
+-- be made right now, so nothing here has to reason about the inventory.
+--
+-- A click on a row makes the thing. A row that cannot be made says why on
+-- itself rather than refusing silently.
+--
+-- Global, because the document's inline handlers run in the global
+-- environment.
+
+craft = {}
+
+local doc
+local shown                -- the list's last content, so RmlUi is not relaid out every frame
+local hover                -- the recipe id under the mouse, for the info panel
+
+local function esc(s)
+	return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
+function craft.init(d)
+	doc = d
+	shown = nil
+	hover = nil
+end
+
+-- What it costs: "Wood x3" when that is in the bag, "Wood x3 (have 1)" when
+-- it is not. Showing both numbers always reads as a fraction and nobody can
+-- tell which way round it goes.
+local function cost_rml(r)
+	local parts = {}
+	for _, c in ipairs(r.cost) do
+		local short = c.have < c.need
+		parts[#parts + 1] = string.format('<span class="%s">%s x%d%s</span>',
+			short and "short" or "ok", esc(c.name), c.need,
+			short and string.format(" (have %d)", c.have) or "")
+	end
+	return table.concat(parts, "&nbsp;&nbsp;")
+end
+
+function craft.click(id)
+	local ok, why = engine.craft(id)
+	if not ok and why ~= "" then engine.log("craft " .. id .. ": " .. why) end
+	-- The engine says what happened on the HUD's message line; refresh so
+	-- the counts and the greying follow at once.
+	if inventory then inventory.refresh() end
+end
+
+function craft.hover(id)
+	hover = id
+end
+
+-- What the info panel shows for the row under the mouse, or nil.
+function craft.info_rml()
+	if not hover then return nil end
+	for _, r in ipairs(engine.recipes()) do
+		if r.id == hover then
+			local out = {"<h2>" .. esc(r.name) .. "</h2>"}
+			if r.description ~= "" then out[#out + 1] = "<p>" .. esc(r.description) .. "</p>" end
+			for _, c in ipairs(r.cost) do
+				out[#out + 1] = string.format('<div class="stat">%s <span>%d</span> &nbsp; in the bag: %d</div>',
+					esc(c.name), c.need, c.have)
+			end
+			if r.station ~= "" then
+				out[#out + 1] = string.format('<div class="stat">At a <span>%s</span></div>', esc(r.station))
+			end
+			if r.builds then
+				out[#out + 1] = "<p>Built with the hammer, not made here.</p>"
+			elseif r.can_make then
+				out[#out + 1] = "<p>Click to make it.</p>"
+			else
+				out[#out + 1] = "<p>" .. esc(r.blocked) .. "</p>"
+			end
+			return table.concat(out)
+		end
+	end
+	return nil
+end
+
+function craft.refresh()
+	if not doc then return end
+	local list = engine.recipes()
+	local rows = {}
+	if #list == 0 then
+		rows[#rows + 1] = '<div class="none">Nothing yet. Pick things up: a recipe is learned ' ..
+			'once you have held everything it needs.</div>'
+	end
+	local last_cat = nil
+	for _, r in ipairs(list) do
+		if r.category ~= last_cat then
+			last_cat = r.category
+			rows[#rows + 1] = string.format('<div class="cat">%s</div>', esc(r.category))
+		end
+		local cls = "crow"
+		if not r.can_make then cls = cls .. " off" end
+		if r.builds then cls = cls .. " builds" end
+		local note = ""
+		if not r.can_make and r.blocked ~= "" then
+			note = string.format('<div class="why">%s</div>', esc(r.blocked))
+		end
+		local count = r.count > 1 and string.format(' <span class="n">x%d</span>', r.count) or ""
+		-- A build recipe's output is a PIECE, which has no item icon (the
+		-- piece table is phase 2), so it borrows its first material's.
+		local icon = r.output
+		if r.builds and r.cost[1] then icon = r.cost[1].id end
+		rows[#rows + 1] = string.format(
+			'<div class="%s" onmousedown="craft.click(\'%s\')" onmouseover="craft.hover(\'%s\')">' ..
+			'<img src="icon:%s"/><div class="body"><div class="nm">%s%s</div>' ..
+			'<div class="cost">%s</div>%s</div></div>',
+			cls, r.id, r.id, icon, esc(r.name), count, cost_rml(r), note)
+	end
+	local rml = table.concat(rows)
+	if rml ~= shown then
+		shown = rml
+		local el = doc:GetElementById("craftlist")
+		if el then el.inner_rml = rml end
+	end
+end
+
+return craft

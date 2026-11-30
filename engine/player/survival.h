@@ -28,8 +28,12 @@
 
 #include "engine/player/inventory.h"
 #include "engine/player/items.h"
+#include "engine/player/journal.h"
+#include "engine/player/recipes.h"
 
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace engine {
@@ -52,6 +56,9 @@ struct Motion {
 };
 
 enum class EatResult { Eaten, Refreshed, Replaced, SameFood, TooFull, NotFood };
+
+// Why a craft did not happen. Ok is the only one that spends anything.
+enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, Missing, NoRoom, NeedsBuilding, Dead };
 
 class Survival {
 public:
@@ -78,8 +85,52 @@ public:
     // Inventory moves that keep the equipped slot with its item.
     bool move_slot(int from, int to);
     bool split_slot(int from, int to);
-    // Into the inventory: what did not fit.
+    // Into the inventory: what did not fit. This is the ONE place a player
+    // comes to have held a thing, so it is where discovery happens
+    // (ADR-009 decision 3) -- anything that hands the player an item must
+    // come through here, or its recipes are never learned.
     int give(int item, int count);
+
+    // --- Crafting (ADR-009 decisions 1-3) -------------------------------
+    // The recipe table; null means no crafting at all (headless modes that
+    // do not load one). Safe to call again: the known set is recomputed.
+    void set_recipes(const RecipeTable* r);
+    const RecipeTable* recipes() const { return recipes_; }
+
+    // The stations within reach, by name and level, as the build layer
+    // finds them each frame. Empty until that layer exists, so today only
+    // station-less recipes can be made -- which is the hands, and is the
+    // whole of phase 1.
+    void set_stations(const std::vector<std::pair<std::string, int> >& s) { stations_ = s; }
+    int station_level(const std::string& name) const;   // 0 for none in reach
+
+    // Has this item ever been held? The discovery set, saved.
+    bool held(const std::string& id) const { return held_.count(id) != 0; }
+    const std::set<std::string>& held_items() const { return held_; }
+    // Every ingredient held: the recipe is known, whatever is in the bag now.
+    bool known(int recipe) const;
+    // Could it be made right now -- known, station in reach, materials in
+    // the bag, room for the result?
+    CraftResult can_craft(int recipe) const;
+    // ... and make it: spends the cost and gives the output, or changes
+    // nothing at all. Never partial.
+    CraftResult craft(int recipe);
+    // A BUILD recipe's cost, taken for a piece about to be placed: the
+    // same gates as craft() minus the output, which goes into the world
+    // rather than the bag. The build layer calls this and `refund` when a
+    // piece comes back down (ADR-009 decision 12: everything refunds in
+    // full).
+    CraftResult take_for_build(int recipe);
+    // ... and the same question asked without taking anything, which is
+    // what the BUILD MENU greys a row by. can_craft() cannot answer it:
+    // it refuses every piece with NeedsBuilding, correctly, because a
+    // piece is not made into a bag.
+    CraftResult can_build(int recipe) const;
+    void refund(int recipe);
+    static const char* craft_message(CraftResult r);
+
+    Journal& journal() { return journal_; }
+    const Journal& journal() const { return journal_; }
 
     int equipped() const { return equipped_; }   // a slot, -1 for empty hands
     ToolUse hand() const;
@@ -125,8 +176,25 @@ public:
 
 private:
     void clamp_to_max();
+    // Mark an item held, and announce whatever that unlocked. `announce`
+    // is false while a new game is being set up and while a save is being
+    // read: the recipes are known either way, but nobody wants a toast for
+    // what they started with or for what they already had.
+    void note_held(int item, bool announce);
+    void refresh_known(bool announce, const std::string& because);
+    // The craft performed on `inv`: on a copy it answers can_craft, on the
+    // real inventory it is the craft.
+    CraftResult resolve_craft(int recipe, Inventory& inv) const;
+    // The same for a BUILD recipe: on a copy it answers can_build, on the
+    // real inventory it is take_for_build.
+    CraftResult resolve_build(int recipe, Inventory& inv) const;
 
     const ItemTable* table_ = nullptr;
+    const RecipeTable* recipes_ = nullptr;
+    std::set<std::string> held_;                 // every item id ever held
+    std::vector<unsigned char> known_;           // parallel to the recipe table
+    std::vector<std::pair<std::string, int> > stations_;
+    Journal journal_;
     Inventory inv_;
     std::vector<ActiveFood> foods_;
     float health_ = 25.0f, stamina_ = 50.0f;

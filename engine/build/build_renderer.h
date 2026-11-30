@@ -1,0 +1,122 @@
+// ---------------------------------------------------------------------------
+// Drawing what the player has built (ADR-009 decision 6b).
+//
+// INSTANCED AND CULLED, ONE DRAW PER PIECE TYPE -- merging meshes is the
+// wrong answer and the arithmetic says why. A wall of four hundred panels
+// is ONE DrawInstanced with four hundred instances; merging them into one
+// mesh would also be one draw call, and would cost a vertex-buffer rebuild
+// on every placement, the per-piece tint and fade, and a destruction path
+// that has to re-split the merge. What does scale with piece count is
+// vertices and overdraw, and the answer to that is the depth prepass and
+// LODs, not a mesh merger.
+//
+// On the TERRAIN's root signature after the drops, where the rocks, the
+// mushrooms and the forage already are: the frame constants, the shadow
+// table, the near field's probes and the scans are bound there and a root
+// signature of its own would have to re-declare all of it.
+//
+// The GHOST -- the piece about to be placed -- is one more instance with a
+// marker tint, drawn by the same pipeline.
+// ---------------------------------------------------------------------------
+#ifndef ENGINE_BUILD_BUILD_RENDERER_H
+#define ENGINE_BUILD_BUILD_RENDERER_H
+
+#include "engine/build/piece_table.h"
+#include "engine/build/placement.h"
+#include "engine/build/structures.h"
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace engine {
+namespace build {
+
+struct BuildGpu {
+    float pos[3];
+    // WHICH GRAIN: the piece's own kind, so the pixel shader can lay
+    // clapboard on a wall's outside, studs on its inside and planks down
+    // a floor's own x. It was padding; a float of padding beside a float3
+    // is exactly the room a one-value lookup needs, and the shader gets
+    // nothing but this struct.
+    float look;
+    float rot[4];      // quaternion
+    // `tint` is the colour of a PIECE and the half-extents of a MARKER.
+    // There is nowhere else to put a scale -- this struct is the whole of
+    // what the shader gets -- and a marker's colour comes from its mode,
+    // so the field is free exactly when the scale is needed. The particle
+    // layer packs its cut and draw mode into spare bits for the same
+    // reason: one root SRV, one struct.
+    float tint[3];
+    // 0 built, 1 the ghost it may go, 2 the ghost it may not,
+    // 3 the chosen joint, 4 one of the target's other edges.
+    float mode;
+};
+static_assert(sizeof(BuildGpu) == 48, "BuildInst in build.hlsl");
+
+class BuildRenderer {
+public:
+    static const UINT kFrames = 2;
+    static const UINT kMaxDrawn = 16384;
+    static constexpr float kDrawDist = 160.0f;    // metres, flat
+
+    bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
+              const PieceTable* table, std::string& error);
+    bool ready() const { return ready_; }
+
+    // This frame's instances: the built pieces in the frustum, then the
+    // ghost if there is one.
+    void prepare(UINT frame, const Structures& s, const float cam[3], const float view_proj[16],
+                 const Ghost* ghost);
+    void record(ID3D12GraphicsCommandList* cmd, UINT frame);
+    // The GHOST and its joint markers, AFTER everything opaque. The ghost
+    // is alpha blended -- the piece as it will be, seen through -- so the
+    // scene behind it has to be finished before it is drawn, which is the
+    // rule the particles' additive pass is recorded last for. It still
+    // writes depth (front faces only, and every piece is convex, so that
+    // is exactly one layer), so TAA reprojects it like any surface and
+    // nothing behind it shows through twice. The markers go on TOP of it,
+    // opaque: they are the thing the player is meant to read, and they
+    // are `scene_flat` debug colours, whose NEGATIVE alpha mark would not
+    // survive being blended over.
+    void record_overlay(ID3D12GraphicsCommandList* cmd, UINT frame);
+    // Whether there is one at all, so the caller does not rebind the
+    // terrain's root signature and constants for nothing: with no hammer
+    // in hand there is no ghost, which is most of the game.
+    bool has_overlay(UINT frame) const {
+        return ready_ && (ghost_group_[frame] >= 0 || marker_group_[frame] >= 0);
+    }
+    // Into a shadow cascade or a light's face: the same instances, no ghost.
+    void record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame);
+    size_t drawn() const { return drawn_; }
+
+private:
+    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+    struct Model { uint32_t first, count, base; };   // index range and base vertex
+    struct Group { uint32_t model, first, count; };
+    // One more model after the piece types: a unit bar, scaled per
+    // instance into the edge markers.
+    uint32_t bar_model() const { return uint32_t(models_.size()) - 1; }
+
+    bool ready_ = false;
+    const PieceTable* table_ = nullptr;
+    std::vector<Model> models_;
+    size_t drawn_ = 0;
+
+    ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
+    BuildGpu* inst_cpu_[kFrames] = {};
+    D3D12_VERTEX_BUFFER_VIEW vbv_ = {};
+    D3D12_INDEX_BUFFER_VIEW ibv_ = {};
+    ComPtr<ID3D12PipelineState> pso_, shadow_pso_, ghost_pso_, marker_pso_;
+    std::vector<Group> groups_[kFrames];
+    int ghost_group_[kFrames] = {-1, -1};
+    int marker_group_[kFrames] = {-1, -1};
+};
+
+}  // namespace build
+}  // namespace engine
+
+#endif

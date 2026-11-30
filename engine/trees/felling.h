@@ -211,6 +211,22 @@ public:
     const DebrisStats& debris_stats() const { return debris_stats_; }
     void clear_debris_stats() { debris_stats_ = DebrisStats(); }
 
+    // Wood to leave on the ground: a log chopped into rounds does not leave
+    // the rounds, it leaves BUNDLES (ADR-009 decision 12b, engine/props/
+    // drops.h) -- the same object a destroyed wooden wall will leave, so
+    // wood looks like wood whatever it came out of. The rounds themselves
+    // fade away over kBilletFade; these are where they were. Drained by the
+    // caller each frame, as impacts() is: felling knows nothing about the
+    // item table or the drop layer.
+    struct Dropped {
+        float pos[3] = {0, 0, 0};
+        int   wood = 0;
+    };
+    const std::vector<Dropped>& dropped() const { return dropped_; }
+    void clear_dropped() { dropped_.clear(); }
+    // How long a round takes to go once it has become wood.
+    static constexpr float kBilletFade = 0.7f;
+
     // Every felled tree as solid shapes, for the navmesh (ADR-007): its
     // stump, a short vertical cylinder, and every piece of its trunk as a
     // capsule where physics has it now, with whether it has come to rest.
@@ -253,6 +269,11 @@ private:
         float    hit_time = -100.0f;
         float    age = 0.0f;
         float    slow_s = 0.0f;    // how long it has been creeping rather than moving
+        // A round that has been turned into wood on the ground (ADR-009
+        // decision 12b): it is no longer a thing to pick up, only the
+        // sight of the log coming apart, and it goes in under a second.
+        bool     fading = false;
+        float    fade = 1.0f;
         // Where this piece has already thrown dust as it came down. A log
         // lands along its LENGTH, over a second or so and at several
         // places, so one puff at one point is not what a falling tree
@@ -325,6 +346,7 @@ private:
     std::unordered_map<uint32_t, Stump>    stumps_;
     std::vector<Debris>                    debris_;
     DebrisStats                            debris_stats_;
+    std::vector<Dropped>                   dropped_;
     std::vector<Impact>                    impacts_;
     std::vector<PlayerHit>                 player_hits_;
     float                                  player_[3] = {0, 0, 0};

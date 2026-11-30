@@ -38,6 +38,8 @@
 #include "engine/particles/particles.h"
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
+#include "engine/props/drops.h"
+#include "engine/build/build_renderer.h"
 #include "engine/props/forage.h"
 #include "engine/character/character_renderer.h"
 
@@ -309,6 +311,50 @@ public:
     // Glowing mushrooms in the caves (engine/props/glow_mushrooms.h;
     // --no-mushrooms): populated near the camera, a light per cluster.
     GlowMushrooms&         mushrooms() { return mushrooms_; }
+    // Items lying on the ground (engine/props/drops.h, ADR-009 decision
+    // 12b; --no-drops): what a billeted log leaves, and later what a
+    // destroyed building piece refunds.
+    Drops&                 drops() { return drops_; }
+    const Drops&           drops() const { return drops_; }
+    void set_drops(bool on) { drops_on_ = on; }
+    // What the player has built (engine/build/, ADR-009 phase 2;
+    // --no-build). The renderer owns the DRAW; the structures map itself
+    // lives in the window loop, as the felling does.
+    build::BuildRenderer&  builds() { return builds_; }
+    // Built once the piece table has loaded: it needs the device and the
+    // terrain's root signature, which only the renderer has.
+    bool init_builds(const build::PieceTable* table, std::string& error);
+    void set_build_draw(bool on) { build_on_ = on; }
+    // This frame's ghost, or null: the piece about to be placed.
+    void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
+    // The piece map, for drawing AND for the near field's fill and the
+    // sky-access flood (ADR-009 decision 8, phase 3).
+    void set_structures(const build::Structures* s) {
+        structures_ = s;
+        near_.set_structures(build_gi_ ? s : nullptr);
+    }
+    // `--no-build-gi`: the pieces are still DRAWN and still collide, and
+    // the near field and the flood are not told they are there. The A/B
+    // for phase 3's lighting half, and the control --leak-test measures
+    // its sealed hut against.
+    void set_build_gi(bool on) {
+        build_gi_ = on;
+        near_.set_structures(on ? structures_ : nullptr);
+        // The volume ALREADY HOLDS what it was told: a block keeps its
+        // density until something asks for it again, so turning the
+        // pointer off changes nothing until the blocks are refilled.
+        // (That is what made the first measurement of this read exactly
+        // the same number with the switch either way.)
+        near_.invalidate_all();
+    }
+    bool build_gi() const { return build_gi_; }
+    // A piece came or went inside this world box (ADR-009 decision 8,
+    // phase 3). The same three things a dig tells, minus the terrain
+    // mesher: a building is not in the field, so no chunk is remeshed.
+    void build_changed(const float lo[3], const float hi[3]);
+    // The foliage bake's `bare` mask for a tile, the build layer's half:
+    // no grass grows up through a floor. (The forage's own is beside it.)
+    void build_clear_tops(int sx0, int sz0, float* tops);
     // Throw a burst of `id` (a kind in game/data/particles.json) from
     // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
     // kind is unknown or the frame's queue is already full.
@@ -695,7 +741,13 @@ public:
         size_t voxels = 0;
         double ms = 0.0;      // the CPU time the aim and the edit took
     };
-    AimedDig dig_aimed(const float from[3], const float dir[3], float reach, float radius);
+    // `fill` is the same aim the other way: the sphere becomes rock rather
+    // than air, centred on the nearest AIR lattice point just short of the
+    // surface, so a hole can be put back. `edit_sphere` has always written
+    // both (min(old, d - r) for a dig, the reverse for a fill); until the
+    // jackhammer (ADR-009 decision 13) nothing called the fill.
+    AimedDig dig_aimed(const float from[3], const float dir[3], float reach, float radius,
+                       bool fill = false);
     // The first ground at or below `from_y` on the vertical through (x, z),
     // edits included; `from_y` itself if there is none within 200 m.
     float ground_below(float x, float z, float from_y, bool with_edits = true) const;
@@ -1043,6 +1095,13 @@ private:
     RockRenderer     rocks_;
     bool             rocks_on_ = true;
     GlowMushrooms    mushrooms_;
+    Drops            drops_;
+    build::BuildRenderer builds_;
+    const build::Structures* structures_ = nullptr;
+    bool build_gi_ = true;      // --no-build-gi
+    const build::Ghost* ghost_ = nullptr;
+    build::Ghost     ghost_copy_;
+    bool             have_ghost_ = false;
     Particles        particles_;
     bool             particles_on_ = true;
     bool             particle_lights_on_ = true;
@@ -1051,6 +1110,8 @@ private:
     std::vector<float> ambient_weight_;   // the camera column's biome blend
     bool             particle_readback_ = false;
     bool             mushrooms_on_ = true;
+    bool             drops_on_ = true;
+    bool             build_on_ = true;
     Forage           forage_;
     bool             forage_on_ = true;
     double           game_time_ = 14.0 * 3600.0;

@@ -207,6 +207,29 @@
 			background-color: #00000070;
 			border-radius: 3dp;
 		}
+		/* ---- toasts: what announced itself (ADR-009) ---- */
+		#toasts {
+			position: absolute;
+			right: 18dp;
+			top: 56dp;
+			width: 380dp;
+			display: flex;
+			flex-direction: column;
+			align-items: flex-end;
+		}
+		.toast {
+			display: flex;
+			flex-direction: row;
+			align-items: center;
+			margin-bottom: 6dp;
+			padding: 7dp 12dp 7dp 8dp;
+			background-color: #15202ce8;
+			border: 1dp #f0c86070;
+			border-left: 3dp #f0c860;
+			border-radius: 4dp;
+		}
+		.toast img { width: 30dp; height: 30dp; margin-right: 8dp; }
+		.toast span { font-size: 16dp; color: #fff4d8; }
 		/* a blow landing: the screen reddens for a moment (hud.lua) */
 		#hurt {
 			position: absolute;
@@ -235,6 +258,7 @@
 	<div id="hotbar"></div>
 	<div id="msgs"></div>
 	<div id="clock"></div>
+	<div id="toasts"></div>
 	<div id="vitals">
 		<div id="foods"></div>
 		<div id="health" class="bar"><div id="health-fill" class="fill"></div><div id="health-text" class="text"></div></div>

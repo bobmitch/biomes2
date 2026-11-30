@@ -188,6 +188,7 @@ int l_player(lua_State* L) {
     set_num(L, "day", p.day);
     set_num(L, "hour", p.hour);
     set_num(L, "equipped", p.equipped);
+    set_str(L, "hand", p.hand);
     set_bool(L, "crouching", p.crouching);
     set_num(L, "noise_db", p.noise_db);
     set_num(L, "visibility", p.visibility);
@@ -289,6 +290,104 @@ int l_captured(lua_State* L) {
     return 1;
 }
 
+// One list of recipes, shared by the inventory's crafting column and the
+// hammer's build menu: the two halves of one table, told apart by which
+// host function filled the vector, never by a field here.
+void push_recipes(lua_State* L, const std::vector<RecipeView>& v) {
+    lua_newtable(L);
+    for (size_t i = 0; i < v.size(); ++i) {
+        const RecipeView& r = v[i];
+        lua_newtable(L);
+        set_str(L, "id", r.id);
+        set_str(L, "name", r.name);
+        set_str(L, "description", r.description);
+        set_str(L, "category", r.category);
+        set_str(L, "station", r.station);
+        set_str(L, "output", r.output);
+        set_num(L, "count", r.count);
+        set_bool(L, "builds", r.builds);
+        set_bool(L, "can_make", r.can_make);
+        set_str(L, "blocked", r.blocked);
+        set_bool(L, "selected", r.selected);
+        lua_newtable(L);
+        for (size_t k = 0; k < r.cost.size(); ++k) {
+            lua_newtable(L);
+            set_str(L, "id", r.cost[k].id);
+            set_str(L, "name", r.cost[k].name);
+            set_num(L, "need", r.cost[k].need);
+            set_num(L, "have", r.cost[k].have);
+            lua_rawseti(L, -2, lua_Integer(k + 1));
+        }
+        lua_setfield(L, -2, "cost");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+}
+
+int l_recipes(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->recipes) { lua_newtable(L); return 1; }
+    push_recipes(L, h->recipes());
+    return 1;
+}
+
+int l_build_recipes(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->build_recipes) { lua_newtable(L); return 1; }
+    push_recipes(L, h->build_recipes());
+    return 1;
+}
+
+int l_build_select(lua_State* L) {
+    Host* h = host_of(L);
+    const char* id = luaL_checkstring(L, 1);
+    if (h && h->build_select) h->build_select(id);
+    return 0;
+}
+
+int l_craft(lua_State* L) {
+    Host* h = host_of(L);
+    const char* id = luaL_checkstring(L, 1);
+    if (!h || !h->craft) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, "no crafting");
+        return 2;
+    }
+    const std::string why = h->craft(id);
+    lua_pushboolean(L, why.empty());
+    lua_pushstring(L, why.c_str());
+    return 2;
+}
+
+void push_entries(lua_State* L, const std::vector<JournalView>& v) {
+    lua_newtable(L);
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_newtable(L);
+        set_num(L, "game_seconds", v[i].game_seconds);
+        set_num(L, "day", v[i].day);
+        set_num(L, "hour", v[i].hour);
+        set_str(L, "cat", v[i].cat);
+        set_str(L, "text", v[i].text);
+        set_str(L, "subject", v[i].subject);
+        set_bool(L, "toast", v[i].toast);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+}
+
+int l_journal(lua_State* L) {
+    Host* h = host_of(L);
+    const int n = lua_isnumber(L, 1) ? int(lua_tointeger(L, 1)) : 0;
+    if (!h || !h->journal) { lua_newtable(L); return 1; }
+    push_entries(L, h->journal(n));
+    return 1;
+}
+
+int l_toasts(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->toasts) { lua_newtable(L); return 1; }
+    push_entries(L, h->toasts());
+    return 1;
+}
+
 }  // namespace
 
 void open_engine_module(lua_State* L, Host* host) {
@@ -316,6 +415,12 @@ void open_engine_module(lua_State* L, Host* host) {
         {"prompt", l_prompt},
         {"messages", l_messages},
         {"captured", l_captured},
+        {"recipes", l_recipes},
+        {"craft", l_craft},
+        {"build_recipes", l_build_recipes},
+        {"build_select", l_build_select},
+        {"journal", l_journal},
+        {"toasts", l_toasts},
         {nullptr, nullptr},
     };
     luaL_newlib(L, fns);

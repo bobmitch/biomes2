@@ -226,7 +226,204 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   seconds, which is why it has not been worth a hull. [Felling]
 - **A felled tree's pieces do not burn, build or stack in the world.** The
   wood goes into the inventory and stops there -- there is no construction
-  yet, and a campfire (V) takes no fuel. [Felling; Survival]
+  yet, and a campfire (V) takes no fuel. Wood now BUYS something (ADR-009
+  phase 1 is built: it makes a hammer and a club, and teaches the
+  workbench), but nothing can be placed in the world.
+  `docs/adr-009-materials-recipes-construction.md` is the plan for the
+  rest: 1 m modules, 8 m build cells, instanced draws, one merged static
+  mesh shape per cell, and the `solid(box)` + generation contract ADR-008
+  decision 11 asks for. [Felling; Survival]
+- **A dead creature still drops nothing** (ADR-007's `kill`), though the
+  layer it would need now exists: `engine/props/drops.h` puts an item on
+  the ground, and a felled log's wood goes through it. Loot is one call.
+  [Creatures and stealth; Items on the ground]
+- **A drop's `merge_m` cannot serve both jobs it has.** It must be under a
+  round's spacing along a log (1.2 m) or a whole log's wood collapses into
+  one pickup, which leaves 0.8 m -- too small to merge a 1 m-module wall
+  coming down, which is what merging was for. A destroyed building should
+  leave one drop per CELL rather than per piece; nothing does that yet.
+  [Items on the ground; ADR-009]
+- **A bundle cannot be shoved about**: it is a STATIC capsule, by choice,
+  so nothing accumulates dynamic bodies. The cost is that the bump
+  mechanic lost its best subject -- a 111 kg round of firewood, which a
+  sprint sent metres -- and what is left to shove is logs and halves,
+  which at 0.34 m across the player climbs as often as moves.
+  [Items on the ground; Felling]
+- **A bundle never falls**: it is set down on the ground under where it
+  was made. A drop from a destroyed wall five metres up will appear at
+  its foot rather than tumbling, which nothing has noticed yet because
+  the only source is a log already lying down. [Items on the ground]
+- **A drop casts no shadow and is not in the cascades, the local lights'
+  faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
+  40 cm object; it has not looked wrong yet. [Items on the ground]
+- **A hut's inside is lit by its own four walls and nothing else.** The
+  near field now knows a building is there, so a room reads as a dim room
+  (`--leak-test`: sealed, 29.4 nits against 469 with the layer not told),
+  but every lever that would make it look right is still missing -- a
+  piece has no window, nothing emits, and the walls bounce at the near
+  field's one hard-coded albedo rather than at the piece's own colour.
+  [Building; ADR-004 L6]
+- **A 4 m hut with ONE course of wall and a roof on it has no navmesh
+  inside it at all**, so nothing can walk in however wide the door --
+  measured in `--nav-report` H, where the same hut with TWO courses and
+  the roof above them works. It is not the wiring: 2 m of wall less the
+  roof plate's own vertical drop and the floor's thickness is 1.83 m of
+  headroom against an agent 1.8 m tall, which Recast quantises up to its
+  0.25 m cell (2.0 m), and what is left of a 4 m room once the agent's
+  radius is eroded off it is at `rcBuildRegions`' minimum region area.
+  Either lever moves it -- a finer `kCh`, a smaller minimum region, or
+  simply a lower roof pitch -- and all three change every tile in the
+  world, so none has been pulled on a hut nobody has built yet.
+  [Building; ADR-007]
+- **Grass is bared by a piece's BOX, not its shape.** The foliage bake's
+  `bare` mask takes a 0.5 m column where anything built stands within a
+  metre of the ground, and the column grid is what the mask is -- so a
+  piece set at an angle clears a staircase-edged patch, and a post 12 cm
+  across clears half a metre round itself. Nobody has seen it: the pieces
+  that touch the ground are a metre or two across and square on.
+  [Building; Ground cover]
+- **A placed piece takes no damage** (phase 4): health is stored and
+  nothing subtracts from it, so a falling tree passes through a roof and
+  `Structures::damage` has no caller. [Building]
+- **`--build-test`'s run of six walls (section 9) fails about one run in
+  five**, and only that section: "collinear to 3.762 m, 4 of 6 ON THE
+  LEVEL", where a good run is 0 mm and 6 of 6. Seen once in roughly a
+  dozen runs while building phase 3 and not chased. The run is aimed a
+  little further along a line each time and the target comes off a ray,
+  so the suspect is what the ray meets on a frame where the terrain or a
+  prop has not finished streaming -- which would make it the same class
+  of fault as `--fell`'s old flakiness, fixed there by starting each
+  phase from the same stand-off rather than from wherever the last one
+  left off. [Building]
+- **A wall run cannot close a loop, and two parts built apart do not
+  share a frame.** Target-first placement makes every piece exact in its
+  PARENT's frame, which is enough for runs and planes; what it cannot do
+  is notice that the fourth wall of a square should meet the first, or
+  line up a hut raised on one side of a clearing with one raised on the
+  other. That is what a per-structure frame is still for (ADR-009
+  decision 9b, B), and it wants a `frame_id` on `Placed` -- a save
+  migration if it is added after people have built. [Building; ADR-009]
+- **The piece's rotation is one axis.** The wheel turns about the world
+  vertical, which is what a wall, a floor, a post and a beam want; a roof
+  cannot be pitched or rolled, and a piece cannot be laid on its side.
+  [Building]
+- **A creature's sight is blocked only by trunks within 40 m of the
+  PLAYER.** Trunk, stump and log colliders are streamed round the player
+  (`TreeFelling::update`), so the far half of a 45 m sight line runs
+  through a wood that has no colliders in it at all and a creature sees
+  through it. The terrain does block at any range (mesh shapes stream
+  further), and a creature only matters when it is near, so this has
+  never been seen in play -- but it is why a creature at the edge of its
+  own view range sees better than it should. [Creatures]
+- **The ghost is one blended layer and does not sort against itself.**
+  Front faces only, which is exact for a convex piece and is all there
+  is today; a future L-shape or arch would show its far side through
+  its near one. It also writes depth, so the post chain's AO and
+  contact shadows treat a thing that is not there yet as an occluder --
+  a faint darkening round its silhouette, which the old opaque ghost
+  had too. [Building]
+- **NOTHING LIMITS HOW TALL OR HOW FAR OUT A STRUCTURE GOES**, and the
+  decision is deliberately NOT taken yet: it depends on materials that
+  do not exist (stone on a wood frame is a different question from
+  stone on stone), and on how much realism the game wants, and both are
+  better answered once building has been played. Support is "touch the
+  ground, or touch a placed piece" and it does not propagate, so a
+  tower of a hundred walls stands on one and a cantilever forty metres
+  out stands on nothing. What is SOLID, so the decision can be taken
+  later without archaeology:
+  - **The graph is recorded and now records the truth.**
+    `Placed::contacts` is every piece a piece was placed against, and
+    `Placed::grounded` whether it touches the real, EDITED ground.
+    `support` is reserved and unused. Contacts are rebuilt
+    geometrically on load (cheap, so they are not in the file);
+    `grounded` is in the file, because only `Placement` can work it
+    out. **`grounded` was a hard-coded false until 2026-11-30** -- the
+    only setter was the loader, so every save ever written recorded
+    every piece as ungrounded, which is worse than not recording it:
+    the saves would have been WRONG when the rule first read them.
+  - **There is exactly ONE place to hook a recompute.** `place`,
+    `remove` and `damage` are the only writers, each already dirties
+    its 8 m cells and bumps a generation.
+  - **A piece has no MATERIAL.** ADR-009 decision 1b's own example JSON
+    shows `"material": "wood"`; the loader has never read it and
+    pieces.json has never carried it. A rule like "stone may not stand
+    on a wood frame" needs that field first, and it is one line in
+    `PieceDef` and one in the loader.
+  - **The graph has no EDGE LENGTH.** Valheim's rule falls with
+    distance along the connection graph, far faster horizontally than
+    vertically, which is what caps a span without a ground contact --
+    the starting point the player named. `contacts` is a bare id list,
+    so the distance and the direction of each join would have to be
+    derived from the two pieces' poses (available) or recorded.
+  - **GROUND CONTACT GOES STALE and nothing notices.** The terrain is
+    editable and a structure is never told about a dig (phase 3), so
+    digging out from under a wall leaves it `grounded`. The trees and
+    rocks already solve this shape of problem (`settle_trees`,
+    `settle_rocks`, driven by the edit store's generation); a
+    structural rule would want the same hook.
+  - **A save written before the rule** is the one genuinely awkward
+    part: an existing tower either stands grandfathered or falls down
+    on load, and that is a design choice, not an implementation one.
+  [Building; ADR-009 decision 11]
+- **The joint markers do not say WHICH join R has reached.** The bars
+  mark the target's EDGES, so the gable and the continuation at a ridge
+  draw the same bar -- only the ghost itself, turned, tells them apart.
+  The HUD's `joint 2/8` is the whole of the feedback, and eight is a
+  lot of steps to count through -- a floor on a floor is 66. Two things
+  would help more than a bigger cap: a key that steps by EDGE rather
+  than by join, and drawing the ghost's own mating socket beside the
+  target's. [Building]
+- **A floor offers 14 markers at once**, five of them the undersides
+  directly below five decks, so the bars double up in the same places.
+  Nothing is dropped any more (the cap is 16) but it reads as clutter.
+  [Building]
+- **Mixed pitches meet at a kink, silently.** `Eave` mates `Ridge`
+  whatever the two plates' `rise`, so a 45 degree roof will happily
+  continue a 26.6 degree one and the join is exact but the slope is
+  not. Nothing refuses it and nothing says so. [Building]
+- **A built piece has ONE wood and no scan.** The grain is procedural
+  from the model-space position (`build.hlsl`, ADR-009 decision 6c), so
+  a wall read from 30 cm is flat colour and a bent normal -- no bark,
+  no weathering, no per-material look, and the boards of two abutting
+  pieces line up only because both sit on the module. A planks scan
+  would mean a new ambientCG set in `scans.json` and the fetch script,
+  and the build pipeline binding the scan arrays; the procedural
+  pattern has to stay as the fallback for a checkout with no packs.
+  [Building]
+- **A socket is chosen by distance alone, with no sense of what the
+  piece in hand is FOR.** Pointing at the inner half of a floor with a
+  wall in hand gives a wall across the middle rather than one on the
+  nearest rim, which is right for an interior wall and wrong if what was
+  wanted was the edge. Cycling the candidate joint would settle it
+  without a rule. [Building]
+- **A corner socket is in the data and nothing reads it.** Since the join
+  is chosen by sliding ALONG an edge, the four corner sockets of every
+  piece are unused by the solver; they are harmless, carry their kinds,
+  and are what a future diagonal or post-at-the-corner rule would use.
+  [Building]
+- **The build menu does not say WHY a tile is grey at a glance.** A tile
+  short of materials shows its cost in red; one short of a workbench
+  shows it in green and is merely dim, and the two read alike until the
+  footer is read. With one station and one material it has not bitten.
+  [Building]
+- **A station recipe's refusal always names a workbench.**
+  `Survival::craft_message` returns a `const char*`, so "You need a
+  workbench for that" is a constant and cannot name the station the
+  recipe actually asked for, nor its radius. [Recipes, crafting and the
+  journal; Building]
+- **A structure is never cleaned up**: cells far from the player drop
+  their bodies but the pieces are kept for ever, and nothing limits how
+  much may be built. [Building]
+- **A placed workbench cannot be interacted with.** Standing within its
+  20 m is all it does: a station recipe is made from the inventory with
+  the bench merely in reach, and there is no bench UI. The plan is that
+  using one opens the crafting half -- tools, clothes, weapons and
+  ammunition (a spear to throw and pick up, a bow, arrows) from materials
+  that do not exist yet (feathers, rocks) -- which needs item rows and no
+  engine work, plus an E prompt on the piece. [Building; Recipes,
+  crafting and the journal]
+- **Crafting is instant and there is no repair**: no progress bar, no
+  partial work, nothing to mend. [Recipes, crafting and the journal]
 - **Debris stamps nothing and shades no grass**: it is left out of the
   trample map and the navmesh on purpose (a rebuild for something that
   lives five seconds), so a crown lies ON the sward rather than in it.

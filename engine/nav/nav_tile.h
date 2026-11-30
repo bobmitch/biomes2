@@ -67,6 +67,16 @@ struct TileInput {
     // The edits in the box: copies of the bricks, so the worker reads them
     // while the main thread digs.
     std::vector<std::pair<BrickKey, std::shared_ptr<Brick> > > bricks;
+    // WHAT THE PLAYER HAS BUILT, as world-space HULL TRIANGLES (ADR-009
+    // decision 8, phase 3). Not an Obstacle: a cylinder and a capsule are
+    // the wrong shape for a wall, and a BOX stamped as a solid prism fills
+    // the air under a roof, which is a hut nothing can walk into. The hull
+    // is already the drawn mesh (ADR-009 decision 7), so Recast's own
+    // rasteriser takes it as it stands -- and marks its UP-FACING faces
+    // walkable by slope, so a creature stands on a floor and not on the
+    // inside of a roof.
+    std::vector<float> build_verts;   // xyz triples
+    std::vector<int> build_tris;      // index triples
 };
 
 struct TileOutput {
