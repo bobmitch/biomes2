@@ -77,7 +77,11 @@ bool snap_mates(SnapKind a, SnapKind b) {
         case SnapKind::Side:  return b == SnapKind::Side || b == SnapKind::End;
         case SnapKind::Foot:  return b == SnapKind::Head || b == SnapKind::Deck;
         case SnapKind::Head:  return false;              // Foot took it above
-        case SnapKind::Rim:   return b == SnapKind::Rim;
+        // A FLOOR CARRIES ON FROM A RIDGE: a flat deck at the top of a
+        // slope, its rim butted to the roof's high edge. Both faces are
+        // vertical and both tangents run across, so it comes out level
+        // with no special case.
+        case SnapKind::Rim:   return b == SnapKind::Rim || b == SnapKind::Ridge;
         case SnapKind::Deck:  return false;              // Foot took it above
         case SnapKind::Slope: return b == SnapKind::Slope;
         // A ROOF CONTINUES UP THE SLOPE: an upper plate's EAVE meets the
@@ -88,12 +92,11 @@ bool snap_mates(SnapKind a, SnapKind b) {
         // out of 1 m pieces got whatever the solver could satisfy --
         // "the offset is real".
         //
-        // Ridge now mates with BOTH (apex and continuation) and the two
-        // candidates differ by a half turn, so THE WHEEL CHOOSES: the
-        // solver prefers the pose nearest the target's, which is the
-        // continuation, and eight notches gives the apex.
+        // A ridge takes three things now -- the plate that carries on
+        // up it, the one turned half round against it (a gable), and a
+        // floor's rim -- and R steps between them.
         case SnapKind::Eave:  return b == SnapKind::Ridge;
-        case SnapKind::Ridge: return b == SnapKind::Apex;    // a gable; Eave took the rest
+        case SnapKind::Ridge: return b == SnapKind::Apex;    // Eave and Rim took the rest
         case SnapKind::End:   return b == SnapKind::End;
         case SnapKind::Apex:  return false;                  // taken above
     }
@@ -152,6 +155,25 @@ void PieceTable::build_geometry(PieceDef& d) {
             snap(d.snaps, 0.0f, t, -hd, 0, 1, 0, 1, 0, 0, hw, false, SnapKind::Deck);
             snap(d.snaps, 0.0f, t, hd, 0, 1, 0, 1, 0, 0, hw, false, SnapKind::Deck);
             snap(d.snaps, 0.0f, t, 0.0f, 0, 1, 0, 1, 0, 0, hw, false, SnapKind::Deck);
+            // AND A FOOT UNDER EACH OF THEM: the same five points, the
+            // other way up. A floor had NO socket on its underside at
+            // all, so it could rest on nothing -- not a wall's head, not
+            // a beam, not a post, not another floor -- and the only join
+            // it had was rim to rim, which lays floors side by side on
+            // one level. There was no second storey, and a player found
+            // it by trying to put one on a roof.
+            //
+            // Five and not one, because a floor's underside is a FACE
+            // and not a line: the rim feet put its EDGE on what it rests
+            // on, which is what a wall's top wants, and the middle one
+            // centres it, which is what a single post wants. They imply
+            // different poses, so the solver picks one and R reaches the
+            // others.
+            snap(d.snaps, -hw, 0.0f, 0.0f, 0, -1, 0, 0, 0, 1, hd, false, SnapKind::Foot);
+            snap(d.snaps, hw, 0.0f, 0.0f, 0, -1, 0, 0, 0, 1, hd, false, SnapKind::Foot);
+            snap(d.snaps, 0.0f, 0.0f, -hd, 0, -1, 0, 1, 0, 0, hw, false, SnapKind::Foot);
+            snap(d.snaps, 0.0f, 0.0f, hd, 0, -1, 0, 1, 0, 0, hw, false, SnapKind::Foot);
+            snap(d.snaps, 0.0f, 0.0f, 0.0f, 0, -1, 0, 1, 0, 0, hw, false, SnapKind::Foot);
             break;
         }
         case PieceKind::Roof45: {

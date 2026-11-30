@@ -669,6 +669,42 @@ under a roof. Mutation-tested both ways: the 2.30 m player stops 0.47 m
 short of the beam, and the box hull stops them 0.37 m short of the
 roof's high edge.
 
+### 7c. A floor had no underside
+
+*"I can't attach a floor to the top of a roof piece -- is this by
+design or an oversight?"* An oversight, and a wider one than the
+question: a floor's only mating kinds were `Rim` (to another rim, which
+lays floors side by side on one level) and `Deck` (what stands ON it).
+It had **no socket on its underside at all**, so it could rest on
+nothing -- not a wall's head, not a beam, not a post, not another
+floor. There was no second storey. Nobody had tried; the hut in
+`--build-test` poses its own floors by hand, which is the same blind
+spot the roof had (decision 6d).
+
+It has five `Foot` sockets now, the Deck's own five points the other
+way up. Five and not one because **a floor's underside is a FACE and
+not a line**: the rim feet put its EDGE on what it rests on, which is
+what a wall's top wants, and the middle one centres it, which is what a
+single post wants. They imply different poses, so the solver picks one
+and R reaches the others (decision 9b's cycling, earning its keep a
+second time).
+
+And `Rim` mates `Ridge`, so a flat deck carries on from the top of a
+slope -- the join the question was actually about. Both faces are
+vertical and both tangents run across the piece, so it comes out level
+with no special case.
+
+Measured (`--build-test` section 16): a floor on a wall's head, on a
+beam's deck and at a roof's ridge, each level to 0.0 degrees with its
+underside on the top it rests on to 0 mm. Without the feet all three
+fall through -- 2.12 m below the wall's top.
+
+**This does not change what holds a building up.** Decision 11's rule
+still stands: touch the ground or touch a placed piece, nothing
+propagates. A second storey is now buildable and nothing says how tall
+is too tall; gaps.md has what a structural rule would need, and the
+connection graph is already recorded for it.
+
 ### 8. Voxelisation: `solid(box)` and a generation, as ADR-008 asked
 
 The build layer offers two things and nothing more:

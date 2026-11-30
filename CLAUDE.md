@@ -2120,6 +2120,20 @@ builder reaches for often enough to want a key.
   `End`) and `snap_mates`, a short symmetric table: a seam joins a seam,
   a foot stands on a head or a deck, a rim meets a rim or an eave.
   **Everything not in the table does not join.**
+- **A FLOOR HAD NO UNDERSIDE, so it could rest on nothing.** Its only
+  mating kinds were `Rim` (to another rim, which lays floors side by
+  side on one level) and `Deck` (what stands ON it) -- so it could not
+  be put on a wall's head, a beam, a post or another floor. **There was
+  no second storey**, and nobody had tried: a player found it by
+  reaching for a floor on top of a ROOF. It has five `Foot` sockets
+  now, the Deck's own five points the other way up -- five and not one
+  because its underside is a FACE and not a line, so the rim feet put
+  its EDGE on what it rests on (a wall's top) and the middle one
+  centres it (a single post). They imply different poses, so the solver
+  picks one and R reaches the others. With it: a floor on a wall's head
+  or a beam's deck, level, its underside on the top it rests on to
+  **0 mm**. And `Rim` mates `Ridge`, so a flat deck carries on from the
+  top of a slope -- which is what the player was actually asking for.
 - **A floor has a DECK**, five sockets on its upper face: one over each
   rim midpoint with its tangent along that edge -- so a wall placed at a
   floor's edge stands ON it running the right way, instead of being
@@ -2234,10 +2248,13 @@ builder reaches for often enough to want a key.
   is the picture, and the reason for it is in the record: every snapping
   fault so far was found by a test rather than by looking.
 - **Support, for now**: the first piece must touch the edited ground and
-  every later one must touch a placed piece. Nothing propagates. The
-  connection graph is RECORDED (`Placed::contacts`, `support`) and read
-  by nobody, because adding the field later is a save migration and
-  retrofitting the graph is worse.
+  every later one must touch a placed piece. Nothing propagates, so a
+  tower of any height stands and a cantilever forty metres out stands.
+  The connection graph is RECORDED (`Placed::contacts`, `support`) and
+  read by nobody, because adding the field later is a save migration
+  and retrofitting the graph is worse -- so **the groundwork for a
+  structural-integrity rule is already in the save**, and what is
+  missing is the propagation and what it costs a piece. See gaps.md.
 - **A station is a PIECE with a `station` block** -- that is all a
   workbench is. A build recipe needs one within its `radius_m` (20 m) of
   the player AND of where the piece would go, or someone at the edge of
@@ -2336,12 +2353,15 @@ builder reaches for often enough to want a key.
   roof standing upright on a wall's head with two of them meeting at a
   ridge, the 26.6
   degree piece, and **R reaching the gable** (joint 2 of 8 carries on,
-  joint 3 is the gable, both 0 mm). Mutation-tested: without Eave to
-  Ridge the four spread sideways in a row 1000 mm out, with a
-  horizontal slope tangent the 1 m roof hangs 354 mm off the plate and
-  its slots fall 1.000 m apart, resting a roof by its eave tips it 90.0
-  degrees onto its back, and with the step ignored R leaves the ghost
-  on the continuation, 1000 mm from a gable.
+  joint 3 is the gable, both 0 mm). Section 16 rests a floor on a
+  wall's head, a beam's deck and a roof's ridge. Mutation-tested:
+  without Eave to Ridge the four roofs spread sideways in a row 1000 mm
+  out, with a horizontal slope tangent the 1 m roof hangs 354 mm off
+  the plate and its slots fall 1.000 m apart, resting a roof by its
+  eave tips it 90.0 degrees onto its back, with the step ignored R
+  leaves the ghost on the continuation 1000 mm from a gable, and
+  without the floor's feet all three of its rests fall through -- 2.12
+  m below the wall's top.
   Section 9 also puts down **two FREE walls from two different
   directions** and asserts the second kept the first's facing (0.00 deg
   apart; without the carry-over, 45), and section 14 **walks the

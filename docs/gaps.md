@@ -295,6 +295,21 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   contact shadows treat a thing that is not there yet as an occluder --
   a faint darkening round its silhouette, which the old opaque ghost
   had too. [Building]
+- **NOTHING LIMITS HOW TALL OR HOW FAR OUT A STRUCTURE GOES.** Support
+  is "touch the ground, or touch a placed piece" and it does not
+  propagate, so a tower of a hundred walls stands on one and a
+  cantilever forty metres out stands on nothing. A player asked for
+  the mechanism several games have, and the groundwork is already in
+  the save: `Placed::contacts` and `support` record the connection
+  graph and nobody reads them, precisely so the rule could be added
+  without a migration. What is missing is the propagation -- a value
+  that falls with distance from the ground along the graph, refusing a
+  piece below a floor (Valheim) or breaking what is already there
+  (Rust, Space Engineers) -- and the per-kind numbers that go with it,
+  which belong in pieces.json beside `health`. It wants a decision
+  before it wants code: which of those two it is, whether it is
+  retroactive, and what it does to a structure that loads from a save
+  written before it. [Building; ADR-009 decision 11]
 - **The joint markers do not say WHICH join R has reached.** The bars
   mark the target's EDGES, so the gable and the continuation at a ridge
   draw the same bar -- only the ghost itself, turned, tells them apart.

@@ -11277,7 +11277,66 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_placement.forget_facing();
         }
 
-        // --- 16. stills ----------------------------------------------------------
+        // --- 16. a floor can rest on things ------------------------------------
+        // "I can't attach a floor to the top of a roof piece -- is this
+        // by design or an oversight?" An oversight, and a wider one
+        // than it looks: a floor had NO socket on its underside at all,
+        // so it could rest on nothing -- not a wall's head, not a beam,
+        // not a post -- and the only join it had was rim to rim, which
+        // lays floors side by side on one level. There was no second
+        // storey either; nobody had tried.
+        std::fprintf(f, "\n16. a floor can rest on things\n");
+        {
+            const int t_f1 = g_pieces.find("wood_floor_1x1");
+            const int t_p12b = g_pieces.find("wood_panel_1x2");
+            const int t_beam4 = g_pieces.find("wood_beam_2");
+            const int t_r1b = g_pieces.find("wood_roof_1x1");
+            const float ident[4] = {0, 0, 0, 1};
+            // (what to stand it on, where its own top is, what to call it)
+            struct Case { int type; const char* what; float top_local[3]; bool level_top; };
+            const Case cases[3] = {
+                {t_p12b, "a wall's head", {0.0f, 2.0f, 0.0f}, true},
+                {t_beam4, "a beam's deck", {0.0f, 0.2f, 0.0f}, true},
+                {t_r1b, "a roof's ridge", {0.0f, 1.0f, 0.5f}, false},
+            };
+            for (int c = 0; c < 3; ++c) {
+                if (t_f1 < 0 || cases[c].type < 0) { check(false, "the pieces are in the table"); continue; }
+                const float ox = site[0] - 20.0f + float(c) * 6.0f, oz = site[2] - 22.0f;
+                const float oy = wg.height(ox, oz);
+                const float op[3] = {ox, oy, oz};
+                const uint32_t sid = g_structures.place(cases[c].type, op, ident,
+                                                        g_surv.game_seconds());
+                engine::build::Aim fa2;
+                fa2.type = t_f1;
+                fa2.station = "workbench";
+                fa2.mode = engine::build::SnapMode::Auto;
+                fa2.has_ground = true;
+                fa2.dir[0] = 0.0f; fa2.dir[1] = 1.0f; fa2.dir[2] = 0.0f;
+                engine::build::piece_point(op, ident, cases[c].top_local, fa2.ground);
+                for (int k = 0; k < 3; ++k) { fa2.hand[k] = fa2.ground[k]; fa2.eye[k] = fa2.ground[k]; }
+                fa2.hand[1] += 0.5f;
+                fa2.eye[1] += 10.0f;
+                g_placement.release();
+                const engine::build::Ghost fg2 = g_placement.solve(fa2);
+                // LEVEL, and its underside where the thing's top is.
+                const float up_l[3] = {0.0f, 1.0f, 0.0f};
+                float up_w[3];
+                engine::build::piece_dir(fg2.rot, up_l, up_w);
+                const float tilt = std::acos((std::min)(1.0f, (std::max)(-1.0f, up_w[1]))) * 57.29578f;
+                float want_y = op[1] + cases[c].top_local[1];
+                const float dy = fg2.pos[1] - want_y;
+                std::snprintf(buf, sizeof buf,
+                              "a floor on %s: %s, %.1f deg off level, its underside %.0f mm from "
+                              "the top it rests on", cases[c].what,
+                              fg2.snapped ? "snapped" : "FREE", tilt, dy * 1000.0f);
+                check(fg2.snapped && tilt < 0.5f && std::fabs(dy) < 0.002f, buf);
+                if (sid) g_structures.remove(sid);
+                g_placement.release();
+            }
+            g_placement.forget_facing();
+        }
+
+        // --- 17. stills ----------------------------------------------------------
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
@@ -11431,7 +11490,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             g_renderer.set_trees(had_trees);
-            std::fprintf(f, "\n16. stills\n"
+            std::fprintf(f, "\n17. stills\n"
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"
