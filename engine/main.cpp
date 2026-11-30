@@ -12443,7 +12443,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             g_renderer.set_trees(had_trees);
-            std::fprintf(f, "\n18. stills\n"
+            std::fprintf(f, "\n20. stills\n"
                             "build/build_hut.bmp from outside and build/build_inside.bmp from\n"
                             "within, both with the trees off: the spawn is a wood and a 4 m hut\n"
                             "is behind three trunks from anywhere far enough back to see it.\n"
