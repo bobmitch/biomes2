@@ -138,6 +138,14 @@ public:
     // the hull is already the drawn mesh (decision 7).
     void hull_triangles(const float lo[3], const float hi[3], std::vector<float>& verts,
                         std::vector<int>& tris) const;
+    // The world boxes of every piece placed or taken away since this was
+    // last drained, six floats each: what the navmesh, the near field,
+    // the flood and the grass have to be told about. Drained once a
+    // frame and handed to all four, the way a dig's box is. Past
+    // kMaxChanged boxes they are merged into one -- a LOAD places ten
+    // thousand pieces and nobody wants ten thousand tile rebuilds.
+    static const size_t kMaxChanged = 64;
+    void take_changed(std::vector<float>& out);
 
     // --- placement's questions --------------------------------------------
     // Does this pose overlap a placed piece by more than `slack`?
@@ -182,12 +190,14 @@ private:
     // cell meets a world box, once each.
     void piece_obb(const Placed& q, Obb& o) const;
     void gather(const float lo[3], const float hi[3], std::vector<uint32_t>& out) const;
+    void note_change(const float lo[3], const float hi[3]);
 
     const PieceTable* table_ = nullptr;
     PhysicsWorld* physics_ = nullptr;
     std::vector<Placed> p_;
     std::unordered_map<uint32_t, size_t> at_;      // id -> index in p_
     std::unordered_map<uint64_t, Cell> cells_;
+    std::vector<float> changed_;                   // 6 floats a box, since the last drain
     uint32_t next_id_ = 1;
     uint64_t gen_ = 1;
 };

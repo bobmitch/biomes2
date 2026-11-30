@@ -6262,6 +6262,15 @@ bool Renderer::dig(float x, float y, float z, float radius, float strength,
     return true;
 }
 
+void Renderer::build_changed(const float lo[3], const float hi[3]) {
+    // No `streamer_`: a piece is not in the field, so no terrain chunk
+    // changes. `near_.invalidate_box` carries the sky-access flood with
+    // it (it forgets the labels within reach and asks again), which is
+    // why a placement needs no call of its own there.
+    foliage_.invalidate_box(lo, hi);
+    near_.invalidate_box(lo, hi);
+}
+
 namespace {
 // The field at one lattice corner, as the LOD 0 mesher evaluates it there.
 float lattice_density(const BrickStore& e, const WorldGpu& w, int vx, int vy, int vz) {

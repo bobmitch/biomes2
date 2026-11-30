@@ -256,12 +256,22 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **A building is invisible to the navmesh, the near field and the
-  sky-access flood** (ADR-009 phase 3, decision 8). A creature paths
-  straight through a wall; the probes light a hut's inside as open
-  ground, which is why an interior reads as flat black rather than as a
-  dim room. `Structures::solid_cell` is written and nothing calls it.
+- **A building is invisible to the near field and the sky-access flood**
+  (ADR-009 phase 3, decision 8). The probes light a hut's inside as open
+  ground. The navmesh is told (`--nav-report` H).
   [Building; ADR-009]
+- **A 4 m hut with ONE course of wall and a roof on it has no navmesh
+  inside it at all**, so nothing can walk in however wide the door --
+  measured in `--nav-report` H, where the same hut with TWO courses and
+  the roof above them works. It is not the wiring: 2 m of wall less the
+  roof plate's own vertical drop and the floor's thickness is 1.83 m of
+  headroom against an agent 1.8 m tall, which Recast quantises up to its
+  0.25 m cell (2.0 m), and what is left of a 4 m room once the agent's
+  radius is eroded off it is at `rcBuildRegions`' minimum region area.
+  Either lever moves it -- a finer `kCh`, a smaller minimum region, or
+  simply a lower roof pitch -- and all three change every tile in the
+  world, so none has been pulled on a hut nobody has built yet.
+  [Building; ADR-007]
 - **Grass grows through a floor.** The foliage bake has a `bare` mask for
   dug ground and the forage plants, and buildings are not in it.
   [Building; Ground cover]

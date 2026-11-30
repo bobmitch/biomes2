@@ -1012,10 +1012,25 @@ void build_aim_from(engine::build::Aim& a) {
     if (a.has_ground) for (int k = 0; k < 3; ++k) a.ground[k] = hit[k];
 }
 
+// A PIECE CAME OR WENT, so four other systems have to hear about it
+// (ADR-009 decision 8, phase 3): the navmesh (or a creature walks through
+// the wall), the near field's fill and the sky-access flood (or the probes
+// light the inside with open sky), and the grass (or it grows through the
+// floor). `Structures` bumps its generation on place / remove / damage and
+// nothing else may touch the map, so there is exactly one place to drain
+// and exactly one place to hang this off.
+//
+// Drained once and handed to all four, the way a dig's box is. It is a
+// free function rather than something inside build_frame because the
+// headless modes place pieces without a ghost. (Defined below, where the
+// navmesh is.)
+void build_world_changed();
+
 // The ghost, once a frame: what would be placed and whether it may be.
 void build_frame(float dt) {
     (void)dt;
     if (!g_build_ok) return;
+    build_world_changed();
     g_build_free = (GetKeyState(VK_MENU) & 0x8000) != 0;   // Alt: free placement
     build_refresh_menu();
     const float at[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] : g_camera.y,
@@ -1346,12 +1361,32 @@ void gather_nav(engine::nav::TileInput& in) {
         in.obstacles.push_back(o);
     }
     for (const engine::nav::Obstacle& o : g_nav_extra) in.obstacles.push_back(o);
+    // What the player has built (ADR-009 decision 8, phase 3): the hulls,
+    // in the world, for the worker to rasterise. The gather is the main
+    // thread's, as the trunks' and the bricks' are, so the worker never
+    // touches the piece map while a placement is changing it.
+    {
+        const float blo[3] = {x0, -1e5f, z0}, bhi[3] = {x1, 1e5f, z1};
+        g_structures.hull_triangles(blo, bhi, in.build_verts, in.build_tris);
+    }
     const float brick_m = float(engine::kBrickSide) * engine::kEditVoxel;
     for (const auto& b : g_renderer.edits().all()) {
         const float bx = float(b.first.x) * brick_m, bz = float(b.first.z) * brick_m;
         if (bx + brick_m < x0 || bx > x1 || bz + brick_m < z0 || bz > z1) continue;
         in.bricks.push_back(std::make_pair(b.first, std::make_shared<engine::Brick>(b.second)));
     }
+}
+
+void build_world_changed() {
+    static std::vector<float> boxes;
+    g_structures.take_changed(boxes);
+    for (size_t i = 0; i + 5 < boxes.size(); i += 6) {
+        const float lo[3] = {boxes[i], boxes[i + 1], boxes[i + 2]};
+        const float hi[3] = {boxes[i + 3], boxes[i + 4], boxes[i + 5]};
+        g_renderer.build_changed(lo, hi);
+        if (g_nav_ok) g_nav.invalidate_box(lo, hi);
+    }
+    boxes.clear();
 }
 
 void nav_invalidate_around(const float c[3], float r) {
@@ -3011,7 +3046,215 @@ int run_nav_report() {
         check(!still || q[1] < pt[1] - 2.0f, buf);
     }
 
-    // H. The map: 256 m round the spawn at 0.5 m a pixel.
+    // H. WHAT THE PLAYER HAS BUILT (ADR-009 decision 8, phase 3).
+    // A hut on open ground: the mesh must go ROUND its walls and IN at its
+    // doorway. Before this a creature walked through a wall, because the
+    // tile's obstacle list held trunks, rocks, stumps and logs and nothing
+    // a player had made.
+    //
+    // The pieces are rasterised as HULL TRIANGLES, not stamped as
+    // obstacles: a wall is not a cylinder, and a box stamped as a solid
+    // prism fills the air under a roof. Rasterising also means NO
+    // INFLATION, which is what makes the doorway passable at all -- the
+    // obstacles above are widened by a whole 0.5 m cell because a thin
+    // trunk can fall between two cell centres, and a 2 m doorway widened
+    // half a metre either side and then eroded by the agent's own 0.5 m
+    // has nothing left of it.
+    std::fprintf(f, "\nH. a hut\n");
+    {
+        // Flattest open ground 12-30 m from the spawn that is on the mesh
+        // and clear of the log and the dig.
+        float site[3] = {g_spawn.x, g_spawn.ground, g_spawn.z};
+        float flattest = 1e30f;
+        for (const auto& o : onmesh) {
+            const float dx = o[0] - g_spawn.x, dz = o[2] - g_spawn.z;
+            const float d = std::sqrt(dx * dx + dz * dz);
+            if (d < 12.0f || d > 30.0f) continue;
+            if (plan_dist(o.data(), log.a, log.b) < 14.0f) continue;
+            float lo = 1e30f, hi = -1e30f;
+            for (int k = 0; k < 9; ++k) {
+                const float ox = float(k % 3 - 1) * 3.0f, oz = float(k / 3 - 1) * 3.0f;
+                const float y = wg.height(o[0] + ox, o[2] + oz);
+                lo = (std::min)(lo, y);
+                hi = (std::max)(hi, y);
+            }
+            if (hi - lo < flattest) { flattest = hi - lo; site[0] = o[0]; site[1] = o[1]; site[2] = o[2]; }
+        }
+        const float hy = wg.height(site[0], site[2]);
+        const int t_floor = g_pieces.find("wood_floor_2x2");
+        const int t_wall = g_pieces.find("wood_wall_2x2");
+        const int t_roof = g_pieces.find("wood_roof_2x2");
+        auto yaw_q = [](float deg, float q[4]) {
+            const float r = deg * 3.14159265f / 180.0f;
+            q[0] = 0.0f; q[1] = std::sin(r * 0.5f); q[2] = 0.0f; q[3] = std::cos(r * 0.5f);
+        };
+        if (t_floor < 0 || t_wall < 0 || t_roof < 0) {
+            check(false, "the hut's piece types exist");
+        } else {
+            const float top = hy + 0.12f;
+            // TWO COURSES OF WALL and the roof above them, which is the
+            // hut someone can stand up in -- and which one course is NOT:
+            // the lower-course variant is measured at the end of this
+            // section, and its inside carries no mesh at all.
+            std::vector<uint32_t> hut, course2;
+            uint32_t door[2] = {0, 0};
+            auto wall_ring = [&](float base, int course) {
+                for (int side = 0; side < 4; ++side)
+                    for (int half = 0; half < 2; ++half) {
+                        const float al = half ? 1.0f : -1.0f;
+                        float p[3], q[4];
+                        if (side == 0) { p[0] = site[0] + al; p[2] = site[2] - 2.0f; yaw_q(0.0f, q); }
+                        else if (side == 1) { p[0] = site[0] + al; p[2] = site[2] + 2.0f; yaw_q(0.0f, q); }
+                        else if (side == 2) { p[0] = site[0] - 2.0f; p[2] = site[2] + al; yaw_q(90.0f, q); }
+                        else { p[0] = site[0] + 2.0f; p[2] = site[2] + al; yaw_q(90.0f, q); }
+                        p[1] = base;
+                        const uint32_t id = g_structures.place(t_wall, p, q, 0.0);
+                        // The north wall's left half is the DOORWAY, in
+                        // both courses: held back so it can be taken away.
+                        if (side == 0 && half == 0) door[course] = id;
+                        else if (course) course2.push_back(id);
+                        else hut.push_back(id);
+                    }
+            };
+            float q0[4];
+            yaw_q(0.0f, q0);
+            for (int i = 0; i < 4; ++i) {
+                const float px = site[0] + ((i & 1) ? 1.0f : -1.0f), pz = site[2] + ((i & 2) ? 1.0f : -1.0f);
+                const float p[3] = {px, wg.height(px, pz), pz};
+                hut.push_back(g_structures.place(t_floor, p, q0, 0.0));
+            }
+            wall_ring(top, 0);
+            wall_ring(top + 2.0f, 1);
+            for (int r = 0; r < 2; ++r) {
+                float p[3], q[4];
+                yaw_q(r ? 180.0f : 0.0f, q);
+                p[0] = site[0];
+                p[1] = top + 4.0f;
+                p[2] = site[2] + (r ? 1.0f : -1.0f);
+                course2.push_back(g_structures.place(t_roof, p, q, 0.0));
+            }
+
+            const float inside[3] = {site[0], hy + 0.3f, site[2]};
+            const float outside[3] = {site[0], hy, site[2] - 7.0f};
+            const float ext[3] = {0.45f, 2.0f, 0.45f};
+            // On the mesh AT this point, not merely the nearest poly:
+            // Detour returns the closest point of any poly overlapping the
+            // search box, which for an enclosed room is one outside it.
+            auto on_mesh_at = [&](const float p[3], float out[3]) {
+                if (!g_nav.nearest(p, ext, kGround, out)) return false;
+                return std::fabs(out[0] - p[0]) < 0.6f && std::fabs(out[2] - p[2]) < 0.6f;
+            };
+
+            // Walled up to start with, so "no way in" is measured first.
+            const size_t built0 = g_nav.stats().built;
+            build_world_changed();
+            const auto re = settle(1, 20000);
+            const size_t rebuilt = g_nav.stats().built - built0;
+            {
+                std::vector<float> pts;
+                float len = 0.0f;
+                bool complete = false;
+                const bool reaches = g_nav.path(outside, inside, kGround, pts, &len, &complete) && complete;
+                float q[3];
+                const bool floor_on_mesh = on_mesh_at(inside, q);
+                std::snprintf(buf, sizeof buf,
+                              "sealed, 4 m across, two courses of wall and a roof, at (%.0f, %.0f): %zu "
+                              "tiles rebuilt in %.0f ms; a path in from 7 m out is %s, and its floor is %s",
+                              site[0], site[2], rebuilt, re.second,
+                              reaches ? "COMPLETE" : "not complete",
+                              floor_on_mesh ? "on the mesh (an island)" : "off the mesh");
+                check(rebuilt > 0 && !reaches, buf);
+            }
+
+            // The doorway, both courses: a 2 m x 4 m opening.
+            {
+                const size_t b1 = g_nav.stats().built;
+                for (int c = 0; c < 2; ++c)
+                    if (door[c]) g_structures.remove(door[c]);
+                build_world_changed();
+                const auto re2 = settle(1, 20000);
+                std::vector<float> dpts;
+                float dlen = 0.0f;
+                bool dcomplete = false;
+                const bool ok = g_nav.path(outside, inside, kGround, dpts, &dlen, &dcomplete);
+                const float straight = 7.0f;
+                float q[3];
+                const bool floor_on_mesh = on_mesh_at(inside, q);
+                const float* endp = dpts.empty() ? outside : &dpts[dpts.size() - 3];
+                const float miss = std::sqrt((endp[0] - inside[0]) * (endp[0] - inside[0]) +
+                                             (endp[2] - inside[2]) * (endp[2] - inside[2]));
+                std::snprintf(buf, sizeof buf,
+                              "the doorway opened (%zu tiles, %.0f ms): the floor is %s and the path in is "
+                              "%s, %.1f m against %.1f m straight, ending %.2f m from the middle",
+                              g_nav.stats().built - b1, re2.second,
+                              floor_on_mesh ? "on the mesh" : "OFF the mesh",
+                              ok && dcomplete ? "complete" : "NOT complete", dlen, straight, miss);
+                check(ok && dcomplete && floor_on_mesh && dlen > straight && miss < 0.6f, buf);
+
+                // ... and it goes THROUGH the doorway and not through a
+                // wall: no sampled point of it stands on the ring of walls
+                // anywhere but the doorway's own half of the north side.
+                int through_wall = 0;
+                for (size_t i = 0; i + 5 < dpts.size(); i += 3) {
+                    const float* a = &dpts[i];
+                    const float* b = &dpts[i + 3];
+                    for (int k = 0; k <= 40; ++k) {
+                        const float u = float(k) / 40.0f;
+                        const float px = a[0] + (b[0] - a[0]) * u, pz = a[2] + (b[2] - a[2]) * u;
+                        const float ex = std::fabs(px - site[0]), ez = std::fabs(pz - site[2]);
+                        const bool on_ring = (ex > 1.7f && ex < 2.3f && ez < 2.3f) ||
+                                             (ez > 1.7f && ez < 2.3f && ex < 2.3f);
+                        const bool in_door = pz < site[2] - 1.5f && px < site[0];
+                        if (on_ring && !in_door) ++through_wall;
+                    }
+                }
+                std::snprintf(buf, sizeof buf,
+                              "and it crosses the ring of walls only at the doorway (%d sampled points of "
+                              "it stand on a wall elsewhere)",
+                              through_wall);
+                check(through_wall == 0, buf);
+            }
+
+            // ONE COURSE AND A ROOF: the --build-test hut, and a hut a
+            // creature cannot get into however wide its door. Reported,
+            // not asserted -- it is a fact about Recast's quantisation
+            // and the eaves, not about this wiring (docs/gaps.md).
+            {
+                const size_t b2 = g_nav.stats().built;
+                for (uint32_t id : course2)
+                    if (id) g_structures.remove(id);
+                course2.clear();
+                for (int r = 0; r < 2; ++r) {
+                    float p[3], q[4];
+                    yaw_q(r ? 180.0f : 0.0f, q);
+                    p[0] = site[0];
+                    p[1] = top + 2.0f;
+                    p[2] = site[2] + (r ? 1.0f : -1.0f);
+                    course2.push_back(g_structures.place(t_roof, p, q, 0.0));
+                }
+                build_world_changed();
+                settle(1, 20000);
+                std::vector<float> pts;
+                float len = 0.0f;
+                bool complete = false;
+                const bool ok = g_nav.path(outside, inside, kGround, pts, &len, &complete);
+                float q[3];
+                std::fprintf(f, "      one course and the roof on top of it (the --build-test hut), "
+                                "doorway still open, %zu tiles: the floor is %s and the path in is %s\n",
+                             g_nav.stats().built - b2, on_mesh_at(inside, q) ? "on the mesh" : "OFF the mesh",
+                             ok && complete ? "complete" : "NOT complete");
+            }
+
+            for (uint32_t id : course2)
+                if (id) g_structures.remove(id);
+            for (uint32_t id : hut)
+                if (id) g_structures.remove(id);
+            build_world_changed();
+            settle(1, 20000);
+        }
+    }
+
+    // I. The map: 256 m round the spawn at 0.5 m a pixel.
     {
         const int N = 512;
         const float m_px = 0.5f, x0 = g_spawn.x - 128.0f, z0 = g_spawn.z - 128.0f;

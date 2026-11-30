@@ -50,6 +50,36 @@ void Structures::box_world(const Placed& q, float lo[3], float hi[3]) const {
     }
 }
 
+// A piece came or went HERE: the box four other systems have to be told
+// about (ADR-009 decision 8, phase 3). Padded by the voxelisation's own
+// inflation so a consumer that works on the 1 m lattice gets every cell
+// the piece can have touched.
+void Structures::note_change(const float lo[3], const float hi[3]) {
+    if (changed_.size() >= kMaxChanged * 6) {
+        // Past the cap, everything since the drain becomes one box: a
+        // LOAD places ten thousand pieces, and nobody wants ten thousand
+        // navmesh tile rebuilds out of it.
+        for (int k = 0; k < 3; ++k) {
+            float a = lo[k], b = hi[k];
+            for (size_t i = 0; i < changed_.size(); i += 6) {
+                a = (std::min)(a, changed_[i + size_t(k)]);
+                b = (std::max)(b, changed_[i + 3 + size_t(k)]);
+            }
+            changed_[size_t(k)] = a;
+            changed_[size_t(k) + 3] = b;
+        }
+        changed_.resize(6);
+        return;
+    }
+    for (int k = 0; k < 3; ++k) changed_.push_back(lo[k] - kVoxelInflate);
+    for (int k = 0; k < 3; ++k) changed_.push_back(hi[k] + kVoxelInflate);
+}
+
+void Structures::take_changed(std::vector<float>& out) {
+    out.swap(changed_);
+    changed_.clear();
+}
+
 void Structures::dirty_at(const float p[3]) {
     int c[3];
     cell_of(p, c);
@@ -94,6 +124,7 @@ uint32_t Structures::place(int type, const float pos[3], const float rot[4], dou
                 cc.ids.push_back(q.id);
                 cc.dirty = true;
             }
+    note_change(lo, hi);
     ++gen_;
     return q.id;
 }
@@ -121,6 +152,7 @@ bool Structures::remove(uint32_t id) {
                 v.erase(std::remove(v.begin(), v.end(), id), v.end());
                 ci->second.dirty = true;
             }
+    note_change(lo, hi);
     // Swap-erase, and the moved piece keeps its index.
     at_.erase(it);
     if (at != p_.size() - 1) {
@@ -143,6 +175,20 @@ bool Structures::damage(uint32_t id, float hp) {
 }
 
 void Structures::clear() {
+    // Everything that was standing is a change: a load clears before it
+    // reads, and the world has to be told the old hut has gone.
+    if (!p_.empty() && table_) {
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (const Placed& q : p_) {
+            float a[3], b[3];
+            box_world(q, a, b);
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = (std::min)(lo[k], a[k]);
+                hi[k] = (std::max)(hi[k], b[k]);
+            }
+        }
+        note_change(lo, hi);
+    }
     if (physics_)
         for (std::unordered_map<uint64_t, Cell>::iterator it = cells_.begin(); it != cells_.end(); ++it)
             if (it->second.body) physics_->remove_body(it->second.body);

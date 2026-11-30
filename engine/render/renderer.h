@@ -328,6 +328,10 @@ public:
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
     void set_structures(const build::Structures* s) { structures_ = s; }
+    // A piece came or went inside this world box (ADR-009 decision 8,
+    // phase 3). The same three things a dig tells, minus the terrain
+    // mesher: a building is not in the field, so no chunk is remeshed.
+    void build_changed(const float lo[3], const float hi[3]);
     // Throw a burst of `id` (a kind in game/data/particles.json) from
     // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
     // kind is unknown or the frame's queue is already full.
