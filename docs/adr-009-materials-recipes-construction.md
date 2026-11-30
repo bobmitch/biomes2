@@ -3,9 +3,12 @@
 Status: **accepted**, 2026-11-29. **Phases 1 and 2 are BUILT** -- recipes,
 discovery, the journal and the jackhammer, then the construction layer
 itself (`engine/build/`): pieces as parameters, the build cell, merged
-collision, snapping and the hammer. Phase 3 (telling the navmesh, the near
-field and the sky-access flood about a building), phase 4 (damage, and the
-drop layer that is already built) and phase 5 (the cost) are not. Everything below is the
+collision, snapping and the hammer. **Phase 3 is built too** -- the
+navmesh, the near field's fill, the sky-access flood and the foliage bake
+are all told a building is there, off one voxelisation (decision 8), with
+the grass thrown in as the fourth consumer because it is the same gap and
+the hook was already there. Phase 4 (damage, and the drop layer that is
+already built) and phase 5 (the cost) are not. Everything below is the
 plan, with what building it changed marked **BUILT** in place, as ADR-008
 does.
 

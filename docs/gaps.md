@@ -285,6 +285,16 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A placed piece takes no damage** (phase 4): health is stored and
   nothing subtracts from it, so a falling tree passes through a roof and
   `Structures::damage` has no caller. [Building]
+- **`--build-test`'s run of six walls (section 9) fails about one run in
+  five**, and only that section: "collinear to 3.762 m, 4 of 6 ON THE
+  LEVEL", where a good run is 0 mm and 6 of 6. Seen once in roughly a
+  dozen runs while building phase 3 and not chased. The run is aimed a
+  little further along a line each time and the target comes off a ray,
+  so the suspect is what the ray meets on a frame where the terrain or a
+  prop has not finished streaming -- which would make it the same class
+  of fault as `--fell`'s old flakiness, fixed there by starting each
+  phase from the same stand-off rather than from wherever the last one
+  left off. [Building]
 - **A wall run cannot close a loop, and two parts built apart do not
   share a frame.** Target-first placement makes every piece exact in its
   PARENT's frame, which is enough for runs and planes; what it cannot do

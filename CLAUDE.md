@@ -130,9 +130,9 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, and a save),
+`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, and the grass a floor bares),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
-`--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, and a map),
+`--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk),
 `--mimic-test` (the mimic's script: heard, unheard, seen, chased, stared, lost, by moonlight and torchlight),
 `--combat-test` (blows both ways: a windup that lands or is stepped out of, the player's axe, a death),
@@ -144,7 +144,8 @@ cameras -- idle, walk, jog, sprint, jump, swim, torch, the axe, crouch -- `build
 pipeline statistics and the trees' overdraw, `<shot>.gpu.txt`; see Trees),
 `--leak-test`
 (ADR-004 L6: a sealed chamber, unlit and torch-lit, the heightfield GI against
-the bare fallback), `--lights-report` (ADR-004 L3: local lights at night, six
+the bare fallback -- and ADR-009 phase 3's sealed HUT on the surface, against
+itself with `--no-build-gi`), `--lights-report` (ADR-004 L3: local lights at night, six
 configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle` and
 `--survival-test` (the player's rules and the forage layer; see Survival).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
@@ -153,7 +154,8 @@ measured in this file is seed 0), `--character male|female` (which pack; male by
 pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
 `--wind-dir <deg>` and `--swell <m>` (automatic weather otherwise), `--torch` (carry one), `--give <item> [count]` (repeatable: put something in the bag as if it had been picked up, so it teaches its recipes and raises its toast -- what a still of the crafting panel needs), `--no-light-shadows`, `--no-fog` and
 `--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
-`--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-particle-lights` (the light a
+`--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-build-gi` (a building's
+own half of the near field and the sky-access flood, leaving it drawn), `--no-particle-lights` (the light a
 particle kind casts, leaving the particles drawn), `--no-ambient` (layer
 C's fields),
 `--no-forest-shell`, `--no-clouds`, `--no-rain`, `--rain <0..1>`, `--wet <0..1>`,
@@ -2422,13 +2424,129 @@ builder reaches for often enough to want a key.
   built separately. Candidate CYCLING became nearly free: the list is
   "this target's edges" in table order, so the stable-ordering problem
   that made it awkward has gone; it is an index and a key.
-- **Not done**: see gaps.md -- the navmesh, the near field and the
-  sky-access flood are NOT told about a building yet (phase 3), so a
-  creature walks through a wall and the inside is lit as open ground;
-  grass grows through a floor; pieces take no damage (phase 4); nothing
-  is destroyed by a falling tree; a station recipe's refusal says
-  "workbench" whatever station it wanted; there is no interaction with a
-  placed workbench.
+- **PHASE 3: THE REST OF THE ENGINE IS TOLD A BUILDING IS THERE.** A
+  creature paths round a wall, a room meters as a room, and no grass
+  grows up through a floor. Four consumers off one primitive, and the
+  primitive was the first thing to measure: **`Structures::solid_cell`
+  was declared, implemented and CALLED BY NOTHING** for the whole of
+  phase 2, which in this layer has meant wrong three times out of three.
+  It was wrong twice.
+  - **It bounded the turned box on the WORLD axes** where decision 8 says
+    the ORIENTED box. The same thing for an axis-aligned piece and
+    nothing like it for a turned one: a 2 m beam at 45 degrees bounds a
+    SQUARE in plan, so the solid cells reached as far across the beam as
+    along it -- **1.41 m and 1.41 m**, where the oriented box gives 1.41
+    and 0.71, and two corners of that square hold no wood and are a metre
+    from the beam. The marked region has to be a BAR; it was a square.
+  - **The cell it answered for was [c, c + 1), and both consumers want
+    [c - 0.5, c + 0.5)**: the near field's fill and the sky-access flood
+    both evaluate the field AT integer metres, so a lattice point stands
+    for the cell CENTRED on it. Half a metre of silent offset, four times
+    the width of the thing being voxelised.
+  - **The inflation came down to HALF a cell** on a measurement of its
+    own (`kVoxelInflate`). The trap decision 8 names is CONTAINMENT, and
+    overlap does not have it -- any box with a volume meets the inside of
+    some cell -- so the inflation is a belt on a test that needs none,
+    and a whole cell takes a 12 cm FLOOR to 0.56 m above itself: all nine
+    of the test hut's interior points came out ROCK, including the one
+    the player stands in and the only place a 4 m room's probe can be.
+  - The test is **six axes of separation, not fifteen** (dropping the
+    cross products can only report an overlap that is not there, which is
+    the safe side and half the arithmetic), and **strict**, or a wall
+    inflated to exactly a cell claims the cells either side of it.
+    `solid_block` answers a block of the lattice in one pass off the
+    BUILD CELL grid -- the near field's fill asks 512 points of every 8 m
+    block it scrolls in, and the first version walked every piece in the
+    world per cell; an empty block is **0.07 us**.
+- **The navmesh takes HULL TRIANGLES, not an obstacle.** Every other
+  stamp in `nav_tile` is a COLUMN of solid -- the field's spans, a trunk,
+  a rock, a log -- and a building is not column-shaped: a roof is a plate
+  leaning over a room, and stamping its box solid fills the room. The
+  pieces go through Recast's own rasteriser (the hull is already the
+  drawn mesh), gathered on the main thread beside the trunks and the
+  bricks. `rcMarkWalkableTriangles` by slope is then what makes a floor a
+  floor and a wall a wall with no notion of either here, and **NOTHING IS
+  INFLATED**, which is the difference between a hut a creature can walk
+  into and one it cannot: the obstacles beside it are widened by a whole
+  0.5 m cell because a thin trunk can fall between two cell centres, and
+  a 2 m doorway widened half a metre either side and then eroded by the
+  agent's own 0.5 m has nothing left. A rasteriser fills every cell the
+  surface crosses and has no such problem.
+- **The near field's fill writes a building SOLID**, in the same scatter
+  the edits use and never through the brick store, at a metre inside rock
+  -- which `cs_nf_occ`'s 1 m ramp takes to full occupancy, so a probe's
+  ray meets a wall as it meets a cliff. AFTER the edits, and the shader
+  takes the last entry for a point: a wall standing in a dug pit is still
+  a wall. `cs_nf_top` runs after that scatter, so the real top surface
+  lands on the ROOF, which is what makes the reader blend a room's points
+  to the probes instead of to the open heightfield.
+- **The sky-access flood needed its SHORTCUT corrected more than it
+  needed the rock.** Air over the terrain is open sky BY CONSTRUCTION
+  (`open_above`) -- it is what keeps the flood from evaluating the whole
+  sky -- and a roof is exactly what makes it false. `column_tops` raises
+  it the way the edit store's own `column_top` already did; `may_seal`
+  and `may_seal_cheap` say yes where something is built, or a hut on open
+  ground is never asked about at all; a cell inside a piece is rock. The
+  worker reads the map under `Structures::read_lock`, as it reads the
+  edits under theirs, and the three writers take it exclusively
+  themselves so no call site has to remember.
+- **Invalidation hangs off the one place it can.** `Structures` bumps its
+  generation on `place` / `remove` / `damage` and nothing else may touch
+  the map, so those three record the world box of what changed and
+  `build_world_changed` drains the list once a frame and hands each box
+  to the navmesh, the near field, the flood and the grass -- the way a
+  dig's box is handed round. Past 64 boxes they merge into one: a LOAD
+  places ten thousand pieces and nobody wants ten thousand tile rebuilds.
+- **No grass through a floor**, through the bake's existing `bare` mask
+  (the player's edits and the forage plants are already in it). **ONLY
+  WHAT STANDS ON THE GROUND BARES IT**: the shader's rule is "a top at or
+  above the ground less a metre", so reporting a piece's top
+  unconditionally would stop a meadow under a roof four metres up and
+  under a deck on posts, which is ground a player still walks on. So
+  `column_span` gives BOTH ends of each column, the low end decides and
+  the high end is reported, and the ground is asked only for the columns
+  that hold something -- in a world with no buildings, none of them.
+- **Measured.** `--nav-report` H: a 4 m hut of two courses and a roof,
+  sealed, has no way in (2 tiles rebuilt in 465 ms); with its doorway
+  opened the path in is complete, 7.3 m against 7.0 m straight, ends
+  0.00 m from the middle and crosses the ring of walls only at the
+  doorway. `--leak-test`'s hut: **30.9 nits sealed against 466 with the
+  layer not told** (15.1x) and 404 with a doorway, and the flood puts the
+  camera **255 m / 0 m / 3 m** from the sky in those three. `--build-test`
+  19: a camera low over meadow sees **15134 near blades**, a 4 m deck of
+  floors on that ground leaves **13871**, and the same deck FOUR METRES UP
+  leaves 15134. Cost at 2560 x 1440 standing in the room **7.18 ms a
+  frame against 6.93** over three runs -- more probes are under cover, so
+  more of them trace, and the flood runs where it otherwise would not;
+  walking the shipping world, where nothing is built, 6.41 / 6.44 ms,
+  unchanged.
+- **`--no-build-gi` is the A/B and the test's own control**: the pieces
+  stay drawn, shadowing and collidable, and the near field and the flood
+  are not told they are there, so `--leak-test` compares one scene with
+  itself. (`--no-build` is a PREFIX of it and `find()` does not care, so
+  the longer name is tested first -- CLAUDE.md's `--ground` trap.)
+- **Three things cost a measurement each on the way, and all three are
+  the same lesson about what a test is really looking at.** The first
+  version of `--build-test` 18 measured the hut sections 2-17 build
+  against and found all nine of its interior points solid -- correctly,
+  because by section 18 a dozen test walls are standing in it; every
+  subject there is its own now, and on the lattice. **A GABLED ROOF DOES
+  NOT SEAL A SQUARE HUT** -- two 2x2 slopes leave the two gable ends
+  open, four square metres of sky each -- and the first leak measurement
+  read 29.6 nits inside a "sealed" room that was open at both ends; it is
+  a flat ceiling of floor pieces now. And the GI toggle **changed nothing
+  until the volume was refilled**: a block keeps its density until
+  something asks for it again, so the control read the same number to
+  four figures with the switch either way.
+- **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
+  roof on it has no navmesh inside it at all (2 m of wall less the roof
+  plate's drop and the floor is 1.83 m of headroom against an agent
+  1.8 m tall, which Recast quantises up to 2.0); a hut's inside is lit by
+  its own four walls and nothing else, since no piece has a window and
+  nothing emits; grass is bared by a piece's BOX and not its shape;
+  pieces take no damage (phase 4); nothing is destroyed by a falling
+  tree; a station recipe's refusal says "workbench" whatever station it
+  wanted; there is no interaction with a placed workbench.
 
 ### Recipes, crafting and the journal (ADR-009 phase 1)
 
@@ -2591,7 +2709,10 @@ behaviour scripts): every phase of the ADR.**
   density crosses zero. Then Recast's pipeline (agent 0.4 m, 1.8 m, climb
   0.5 m: 45 degrees over a cell). The main thread GATHERS the trunks
   (radius widened 40% of the root flare), rocks, stumps, resting logs and
-  a copy of the edited bricks; the worker never touches engine state.
+  a copy of the edited bricks, AND what the player has built, as world
+  hull TRIANGLES (ADR-009 phase 3: a wall is not a cylinder and a box
+  stamped as a prism fills the air under a roof -- see Building); the
+  worker never touches engine state.
   Obstacles are stamped as solid spans inflated by a whole cell. Areas:
   ground; WADE where the floor is within 1 m under sea level; deeper the
   floor is not walkable and a thin span at sea level - 0.5 m is SWIM (half
@@ -4547,6 +4668,10 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   (its visibility volume's SRV and UAV the last two); [122..124] the
   mist's openness volumes (t16 in post). The mist root and
   the heightfield's camera pass declare the range too.
+- **A building is in the volume too** (ADR-009 phase 3): a cell inside a
+  placed piece is scattered solid in the same list the edits use, and the
+  sky-access flood stops calling the air over a hut open by construction.
+  See Building for the measurements and `--no-build-gi` for the A/B.
 - **Not done**: see gaps.md -- the walls' own material, emitters as a
   kind of light, and the volume's reach. How dark a deep tunnel LOOKS is
   not the near field's: it gives the light (none, sealed), and dark vision
