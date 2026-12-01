@@ -4114,6 +4114,29 @@ BRDF as the sun (`direct_light`, `leaf_light` in `lighting.hlsli`).
   it caught in itself: a frozen clock cached the torch's shadow and called
   it free, and 255 campfires in the 64-campfire disc overflowed every
   cluster; the report now runs a clock and keeps density constant.
+- **THE FILL WAS THROWING A SECOND SHADOW, and only a local light can**
+  (found 2026-12-01 by a player: *"some shadows cast inside from outside a
+  structure are not quite right... only for dynamic light shadow casters,
+  not sun/moon light"*). Its visibility is the light's own shadow tested
+  from a point moved TOWARDS the light by up to `kFillReach` (1.5 m),
+  which erodes the fill's shadow inwards from its edges -- right for a
+  bounce, and as ONE TAP AT A FIXED DISTANCE a hard edge 1.5 m inside the
+  direct light's: every campfire threw the real shadow and then a band of
+  20% light inside it with a straight edge of its own. The sun cannot do
+  it, because only a local light has this fill. **The push is jittered per
+  pixel and per frame now**, so the same erosion comes out as a RAMP --
+  the expected value is the share of the push that is clear, which is the
+  soft penumbra a bounce should have -- for one tap still, and TAA
+  resolves it (the shadow filter's own lesson). Grain on a campfire-lit
+  hut at night: rms laplacian 15.80 against the fixed push's 15.65 and
+  16.22 with no fill at all. **It was always there and a building is what
+  made it show**: until ADR-009 phase 3's second attempt a building put
+  `nf_cover` over its own floor and `kFillUnderCover` switched the fill
+  off there, so the one place with flat decks, thin walls and a fire a
+  couple of metres away never ran it. The A/B is the tuning panel's
+  Lighting group, "Light bounce fill" (`--local-fill <k>`, 0 takes it
+  out): it is the only thing in the frame that can put a second edge
+  inside a local light's shadow, so that slider settles it in one move.
 - **Each light's bounce is an instant fill** (`local_fill_irradiance` in
   `local_lights.hlsli`): 20% of what it puts at a distance of at least
   1.5 m, wrapped round the normal, diffuse only, its visibility one tap of

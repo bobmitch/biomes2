@@ -115,12 +115,36 @@ float local_shadow(LocalLightGpu L, float3 world, float3 n, float3 l) {
 // towards the light by up to kFillReach: it wraps round a pillar or a
 // person, never through rock thicker than that. A light with no shadow
 // map lights through everything, fill included.
+//
+// THAT PUSH IS JITTERED, and the step it replaces was a SECOND SHADOW.
+// Moving the tap towards the light erodes the fill's shadow inwards from
+// its edges, which is what a bounce does -- but as one tap at a fixed
+// distance it is a hard edge 1.5 m inside the direct light's, so every
+// campfire threw two shadows of everything: the real one, and a band of
+// 20% light inside it with a straight edge of its own. The sun never
+// showed it because only a local light has this fill. Jittered per pixel
+// and per frame the SAME erosion comes out as a ramp -- the expected
+// value is the share of the push that is clear, which is the soft
+// penumbra a bounce should have -- for one tap still, and TAA resolves
+// it. It is the shadow filter's own lesson (shadow.hlsli): per pixel the
+// neighbourhood spans many draws and the history survives.
+// The DEFAULT; the frame's value is l_cam_fwd.w, so it can be swept in
+// play (the tuning panel's Lighting group, --local-fill). A bounce has no
+// ground truth in this engine and this is the one number it has.
 static const float kLocalFill = 0.2f;
 // Under cover the near field's probes carry a light's bounce (near_field.hlsl
 // nf_hit), and the fill keeps only this share of itself there.
 static const float kFillUnderCover = 0.0f;
 static const float kFillNear = 1.5f;
 static const float kFillReach = 1.5f;
+// [0, 1), per point and per frame.
+float fill_jitter(float3 p) {
+    uint h = asuint(p.x) * 0x9E3779B1u ^ asuint(p.y) * 0x85EBCA77u ^ asuint(p.z) * 0xC2B2AE3Du;
+    h ^= uint(l_shadow_frame.x) * 0x27D4EB2Fu;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+    return float(h & 0xFFFFFFu) * (1.0f / 16777216.0f);
+}
+
 float3 local_fill_irradiance(LocalLightGpu L, float3 world, float3 n) {
     const float3 v = L.pos - world;
     const float d2 = max(dot(v, v), 1e-6f);
@@ -131,11 +155,11 @@ float3 local_fill_irradiance(LocalLightGpu L, float3 world, float3 n) {
     if (w <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
     float3 E = L.intensity * (w * w / max(d2, kFillNear * kFillNear));
     if (L.type > 0.5f) E *= smoothstep(L.cos_outer, L.cos_inner, dot(-l, L.spot_dir));
-    const float3 q = world + l * min(kFillReach, 0.5f * d);
+    const float3 q = world + l * (min(kFillReach, 0.5f * d) * fill_jitter(world));
     // One tap: the fill is soft; the direct light's 2x2 PCF here cost 1.2 ms
     // with 64 campfires.
     const float vis = local_shadow_taps(L, q, l, l, true);
-    return E * (kLocalFill * vis * (0.5f + 0.5f * dot(n, l)));
+    return E * (l_cam_fwd.w * vis * (0.5f + 0.5f * dot(n, l)));
 }
 
 // Radiance from every local light in this pixel's cluster: direct, and its

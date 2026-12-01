@@ -2540,6 +2540,14 @@ void register_tunables() {
         range("nf_sky_falloff", NF, "Daylight's falloff down a cave", 2.0f, 60.0f, 1.0f, "m",
               [] { return S.sky_falloff; }, [](float v) { S.sky_falloff = v; });
     }
+    // A LOCAL LIGHT'S BOUNCE, which has no ground truth in this engine:
+    // 0.2 of what the light puts at 1.5 m, wrapped round the normal. Live,
+    // and 0 is the A/B for anything that reads as a second shadow round a
+    // campfire -- the fill's own visibility is the light's shadow eroded
+    // towards it, so it is the only thing in the frame that can put a
+    // second edge inside a local light's shadow.
+    range("local_fill", "Lighting", "Light bounce fill", 0.0f, 0.5f, 0.02f, "",
+          [&] { return R.local_fill(); }, [&](float v) { R.set_local_fill(v); });
     // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.hlsli's l_build.y).
     // The one number the building's sky visibility has, and a design call
     // rather than a measurement: a timber shell is boards with gaps
@@ -6815,6 +6823,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             const size_t be = c2.find("--build-enclosure ");
             if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
+            const size_t lf = c2.find("--local-fill ");
+            if (lf != std::string::npos) g_renderer.set_local_fill(float(std::atof(c2.c_str() + lf + 13)));
         }
         for (size_t at = c2.find("--no-build"); at != std::string::npos; at = c2.find("--no-build", at + 10))
             if (at + 10 >= c2.size() || c2[at + 10] == ' ') { g_renderer.set_build_draw(false); break; }

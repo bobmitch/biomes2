@@ -346,6 +346,11 @@ public:
     // and a windowless shed metering at the display's black is a hole in
     // the picture rather than a dark room. A design call, so it is a
     // tunable and `--build-enclosure`.
+    // A local light's bounce fill (local_lights.hlsli kLocalFill), live:
+    // 0 takes it out, which is the A/B for anything that looks like a
+    // second shadow round a campfire.
+    void set_local_fill(float k) { local_fill_ = k; }
+    float local_fill() const { return local_fill_; }
     void set_build_floor(float k) { build_floor_ = k; }
     float build_floor() const { return build_floor_; }
     // The same scalar the field holds, evaluated EXACTLY at a point. The
@@ -1113,6 +1118,7 @@ private:
     Drops            drops_;
     build::BuildRenderer builds_;
     const build::Structures* structures_ = nullptr;
+    float local_fill_ = 0.2f;   // kLocalFill (local_lights.hlsli), live
     bool build_gi_ = true;      // --no-build-gi
     float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
     BuildField build_field_;

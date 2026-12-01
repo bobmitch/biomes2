@@ -1457,7 +1457,8 @@ void Renderer::record_shadows(const ViewConstants& view) {
     near_.constants(near_on_ && hfgi_on_ && mode_ != Mode::Wireframe && !gi_dbg_hf_off() && !nf_noread, sc.near_field);
     if (ssgi_dbg && sc.prev_cam[3] > 0.5f) sc.prev_cam[3] = std::atoi(std::getenv("BIOMES_SSGI_DBG")) == 2 ? 3.0f : 2.0f;
     std::memcpy(sc.cluster, cluster_consts_, sizeof sc.cluster);
-    sc.cluster[2][3] = 0.0f;   // l_cam_fwd.w: was "RT shadows on" (shadow.hlsli)
+    // l_cam_fwd.w (was "RT shadows on"): a local light's bounce fill.
+    sc.cluster[2][3] = local_fill_;
     // What the player has built darkens the sky term AND the bounce, through
     // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
     // the near field or the sky-access flood at all: a 1 m lattice cannot
