@@ -356,6 +356,12 @@ public:
     // lights the shadow NEAR the thing casting it, which is backwards.
     void set_local_fill_reach(float m) { local_fill_reach_ = m; }
     float local_fill_reach() const { return local_fill_reach_; }
+    // The cascades' normal offset, in texels: acne on rough ground against
+    // light leaking along the foot of anything vertical.
+    void set_shadow_normal_offset(float t) { shadow_normal_offset_ = t; }
+    float shadow_normal_offset() const { return shadow_normal_offset_; }
+    void set_shadow_bias(float m) { shadow_bias_ = m; }
+    float shadow_bias() const { return shadow_bias_; }
     void set_build_floor(float k) { build_floor_ = k; }
     float build_floor() const { return build_floor_; }
     // The same scalar the field holds, evaluated EXACTLY at a point. The
@@ -1125,6 +1131,8 @@ private:
     const build::Structures* structures_ = nullptr;
     float local_fill_ = 0.2f;        // kLocalFill (local_lights.hlsli), live
     float local_fill_reach_ = 0.0f;  // kFillReach: 0, the direct light's own shadow
+    float shadow_normal_offset_ = 1.5f;   // texels (cascade_pcss)
+    float shadow_bias_ = 0.03f;           // metres of constant depth bias
     bool build_gi_ = true;      // --no-build-gi
     float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
     BuildField build_field_;

@@ -149,8 +149,9 @@ struct ShadowConstants {
     float build[4];        // what is built (build_gi.hlsli): a sealed room's floor (y), on (z)
     float build2[4];       // its field (build_field.h): the volume's min corner xyz, metres a cell
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
+    float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
 };
-static_assert(sizeof(ShadowConstants) == 880, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 896, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -1461,6 +1462,8 @@ void Renderer::record_shadows(const ViewConstants& view) {
     sc.cluster[2][3] = 0.0f;   // l_cam_fwd.w: was "RT shadows on" (shadow.hlsli)
     sc.fill[0] = local_fill_;
     sc.fill[1] = local_fill_reach_;
+    sc.shadow2[0] = shadow_normal_offset_;
+    sc.shadow2[1] = shadow_bias_;
     // What the player has built darkens the sky term AND the bounce, through
     // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
     // the near field or the sky-access flood at all: a 1 m lattice cannot

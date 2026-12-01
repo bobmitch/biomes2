@@ -342,7 +342,12 @@ SceneOut ps_build(VSOut i) {
     const float lam = dot(n, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
     const float3 local = local_lights(s, i.world, i.clip);
+    // 1, 1: a placed piece is an opaque solid surface like terrain or rock,
+    // so it takes the contact shadow AND the ambient occlusion in full. The
+    // ao was 0 from the day the layer was drawn -- the share is for leaves
+    // and grass, which occlude each other everywhere inside the march --
+    // and 0 is what left a room's corners with nothing to seat them.
     return scene_out(sun_light(s, sh),
                      ambient_light(s, i.world) + local + flash_light(s, i.world),
-                     i.world, cam_pos, far_plane, 1.0f, 0.0f);
+                     i.world, cam_pos, far_plane, 1.0f, 1.0f);
 }

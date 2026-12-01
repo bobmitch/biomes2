@@ -2554,6 +2554,15 @@ void register_tunables() {
     // than taken on trust.
     range("fill_reach", "Lighting", "Bounce fill reach", 0.0f, 2.0f, 0.1f, "m",
           [&] { return R.local_fill_reach(); }, [&](float v) { R.set_local_fill_reach(v); });
+    // The cascades' normal offset, in texels. It trades acne on rough
+    // ground against light LEAKING along the foot of anything vertical --
+    // lifting the receiver by it moves the shadow boundary off the wall by
+    // that over tan(sun elevation), which under a low sun is several times
+    // the offset, and a building is nothing but vertical feet.
+    range("shadow_normal_offset", "Lighting", "Shadow normal offset", 0.0f, 3.0f, 0.05f, "texels",
+          [&] { return R.shadow_normal_offset(); }, [&](float v) { R.set_shadow_normal_offset(v); });
+    range("shadow_bias", "Lighting", "Shadow depth bias", 0.0f, 0.2f, 0.005f, "m",
+          [&] { return R.shadow_bias(); }, [&](float v) { R.set_shadow_bias(v); });
     // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.hlsli's l_build.y).
     // The one number the building's sky visibility has, and a design call
     // rather than a measurement: a timber shell is boards with gaps
@@ -6834,6 +6843,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t fr = c2.find("--fill-reach ");
             if (fr != std::string::npos)
                 g_renderer.set_local_fill_reach(float(std::atof(c2.c_str() + fr + 13)));
+            const size_t so = c2.find("--shadow-offset ");
+            if (so != std::string::npos)
+                g_renderer.set_shadow_normal_offset(float(std::atof(c2.c_str() + so + 16)));
+            const size_t sb = c2.find("--shadow-bias ");
+            if (sb != std::string::npos)
+                g_renderer.set_shadow_bias(float(std::atof(c2.c_str() + sb + 14)));
         }
         for (size_t at = c2.find("--no-build"); at != std::string::npos; at = c2.find("--no-build", at + 10))
             if (at + 10 >= c2.size() || c2[at + 10] == ' ') { g_renderer.set_build_draw(false); break; }

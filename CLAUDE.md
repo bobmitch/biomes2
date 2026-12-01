@@ -2368,6 +2368,13 @@ nearest the crosshair and the way to pick another is to point at it.
   bench with `build_place`, and the bench is the one piece that needs no
   station**: the caller was tested, on the only piece that could not
   catch this.
+- **A placed piece took NO ambient occlusion**, from the day the layer was
+  drawn: `scene_out`'s `ao` was 0, which is the share for leaves and grass
+  (they occlude each other everywhere inside the march and go to a dark
+  carpet at full strength). A wooden wall is an opaque solid like terrain
+  or rock and takes 1, which is what seats a room's corners. Found beside
+  the shadow bias above, looking for what else a building was telling the
+  frame that terrain is not.
 - **The boxes are wound CLOCKWISE SEEN FROM OUTSIDE**, which is what D3D
   calls a front face here, as the rocks' meshes are. Wound the other way
   a thin wall still passes -- its two sides look alike and the pixel
@@ -5205,8 +5212,37 @@ the terrain and the trees and received by both through one function,
   20%, 1.36-1.6 km. It used to end at 520 m with a 52 m fade, and shadows
   switched on in front of the player as they walked -- the "sudden
   appearance".
-- Normal offset 1.5 texels, 0.12 m constant bias, as before. The mist's
-  `key_visibility` takes one tap of the same four cascades.
+- **Normal offset 1.5 texels; the constant bias is 3 cm plus a tenth of a
+  TEXEL, and it was 12 cm flat** (fixed 2026-12-01, found by a player
+  inside a hut: a thin bright line along the foot of every wall, *"light
+  leakage from sun shadow"*). A 12 cm panel standing on a floor puts its
+  blocker only about 13 cm in front of the receiver along a low sun, so a
+  12 cm bias cancelled almost all of that and left a band of floor as wide
+  as the bias reading as LIT, hugging every wall. What a constant bias is
+  really for is the depth quantisation across one texel, which is 25x
+  coarser in the last cascade than in the first, so it is `l_shadow2.y`
+  (3 cm) + 0.08 x texel now.
+  **Measured, and the sweep is the point**: the band's ratio over the
+  floor beside it goes 4.65 at 12 cm, 1.26 at 6, **1.03 at 3** and no
+  further; and a far terrain view, a wood of leaf shadows and a grazing
+  sun along the ground each move by **under 35 pixels in 360,000** between
+  12 cm and 3 -- the 1.5 texels of normal offset are what actually cure
+  the acne, and the 12 cm was buying nothing. Frame-to-frame change in the
+  wood is 0.928 mean |dLuma| against 0.932, unchanged.
+  **TWO PLAUSIBLE CULPRITS WERE MEASURED AND CLEARED FIRST**, which is why
+  the dials exist: the normal offset (swept 1.5 -> 0 texels: 4.65 -> 4.52,
+  nothing) and the PCF filter's minimum width (1.5 -> 0.35 texels: 4.65 ->
+  4.91, the wrong way). A shadow-resolution sweep said the shadow map was
+  responsible -- the band is 9.8 px at low, 4.0 at medium, 1.6 at high,
+  gone at ultra -- but said nothing about WHICH term, and the band scaling
+  with resolution is what made the texel-scaled terms look guilty.
+  `--shadow-bias <m>` and `--shadow-offset <texels>`, and both are in the
+  tuning panel's Lighting group.
+  **At "low" the band survives** (3.59) and no bias fixes it: cascade 0's
+  texel is 6.6 cm there and a 12 cm wall is under two texels thick in the
+  map, so its foot is genuinely under-sampled. That is what the setting
+  costs. The mist's `key_visibility` takes one tap of the same four
+  cascades.
 - **Past 1.6 km: the far terrain shadow** (`engine/render/far_shadow.{h,cpp}`,
   `shaders/far_shadow.hlsl`; `--no-far-shadow`). The resident clipmap drawn
   depth-only from above into 1024^2 texels of 8 m, 8 km round the camera
