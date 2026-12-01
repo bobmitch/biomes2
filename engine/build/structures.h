@@ -141,6 +141,18 @@ public:
     // standing here" and "something is four metres overhead" are
     // different answers for a meadow. x fastest.
     void column_span(float x0, float z0, float step, int n, float* lo, float* hi) const;
+    // The pieces nearest a point, as ORIENTED BOXES, for the building's
+    // own sky visibility (build_gi.hlsli, ADR-009 phase 3's second
+    // attempt). Their TRUE half extents: this is geometry, cast against
+    // by rays, and nothing about the consumers' 1 m lattice applies --
+    // which is the whole reason the lighting left that lattice. Nearest
+    // centre first, at most `max`; returns how many were written.
+    struct Box {
+        float c[3];     // centre, world
+        float h[3];     // half extents, in the piece's own frame
+        float cs, sn;   // its yaw: every pose is one (decision 9c)
+    };
+    size_t boxes_near(const float p[3], float radius, size_t max, Box* out) const;
     // The world-space hull triangles of every piece overlapping a box,
     // appended. The navmesh's worker rasterises them (nav_tile.cpp): a
     // box stamped as a solid prism would fill the air under a roof, and

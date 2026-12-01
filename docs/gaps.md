@@ -256,13 +256,33 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **A hut's inside is lit by its own four walls and nothing else.** The
-  near field now knows a building is there, so a room reads as a dim room
-  (`--leak-test`: sealed, 29.4 nits against 469 with the layer not told),
-  but every lever that would make it look right is still missing -- a
-  piece has no window, nothing emits, and the walls bounce at the near
-  field's one hard-coded albedo rather than at the piece's own colour.
+- **THE BUILDING'S SKY VISIBILITY IS CAST PER PIXEL WITH NO CACHE**, and
+  that is the crude version on purpose -- build it, look at it, and only
+  then pay for the machinery. It costs **18.6 ms a frame at 1440p
+  standing in a 24-piece hut against 7.0** with `--no-build-gi` (720p:
+  8.1 against 4.2), and nothing where no piece is near (walking the
+  shipping world 6.53 ms against 6.52). It reads right and it is not
+  shippable at that price. The next step is the one ADR-009 phase 3's
+  second attempt names: a static per-structure field recomputed on the
+  `Structures` generation bump -- a building changes only on place /
+  remove / damage -- a few dozen rays against the ~20 nearby boxes per
+  cache point, read trilinearly. Exact at any wall thickness, no
+  lattice, no per-pixel rays, and no per-frame jitter to average out.
   [Building; ADR-004 L6]
+- **A hut's inside is lit by its own four walls and nothing else.** A
+  room reads as a dim room now (`--leak-test`: sealed, 23 nits against
+  466 with the lighting not told), but every lever that would make it
+  look right is still missing -- a piece has no window, nothing emits,
+  and the walls' bounce is the terrain's, scaled, rather than the
+  piece's own colour. [Building; ADR-004 L6]
+- **The enclosure scalar is NORMAL-INDEPENDENT and samples only the
+  hemisphere above.** It is the canopy map's hook, so one number serves
+  every surface in a room whichever way it faces, and the rays stop at
+  18 degrees of elevation. A doorway is mostly at and below eye level,
+  so a good part of what lights a room is not sampled at all: a 2 x 4 m
+  opening in a 4 m room moves the metered room 1.5x where it ought to
+  be more. The cached version can afford a denser set, directions below
+  the horizon among them. [Building; ADR-004 L6]
 - **A 4 m hut with ONE course of wall and a roof on it has no navmesh
   inside it at all**, so nothing can walk in however wide the door --
   measured in `--nav-report` H, where the same hut with TWO courses and

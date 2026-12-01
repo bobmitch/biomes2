@@ -43,9 +43,6 @@
 namespace engine {
 
 class BrickStore;
-namespace build {
-class Structures;
-}
 class GpuProfiler;
 class WorldGpu;
 
@@ -76,9 +73,6 @@ public:
     static const int kBlocksPerFrame = 48;
     static const int kProbesPerFrame = 2048;   // the round robin: placing and copying
     static const int kMaxEdits = 65536;
-    // A cell inside something built, as a density: a metre inside rock,
-    // which cs_nf_occ's 1 m ramp (saturate(0.5 + d)) takes to full.
-    static constexpr float kNfBuildDensity = 1.0f;
     // The coarse level: a probe a block (its storage index is the block's),
     // 64 octahedral bins of two float4 -- (a R, a G, a B, a vis), (a) with a
     // the share of the bin's rays that got 6 m clear -- after a meta float4
@@ -138,16 +132,16 @@ public:
     // The world whose underground air the sky-access flood labels
     // (sky_access.h). Without it no air is ever marked sealed.
     void set_world(const WorldGpu* world, const BrickStore* edits) { sky_.init(world, edits, sky_reach_); }
-    // WHAT THE PLAYER HAS BUILT (ADR-009 decision 8, phase 3). A cell
-    // inside a piece is scattered into the density volume as SOLID,
-    // exactly as an edit is and WITHOUT entering the brick store -- a
-    // building is its own layer and a wall is thinner than the 0.5 m edit
-    // lattice. It is what stops the probes lighting a hut's inside with
-    // open sky. The flood takes the same pointer, for the same reason.
-    void set_structures(const build::Structures* s) {
-        structures_ = s;
-        sky_.set_structures(s);
-    }
+    // WHAT THE PLAYER HAS BUILT IS NOT HERE, and that is a decision rather
+    // than an omission (ADR-009 phase 3, second attempt). Phase 3
+    // scattered a cell inside a piece into this volume as solid, and the
+    // flood took the same pointer. It cannot work at 1 m: a closed room
+    // with a ONE metre doorway floods as SEALED and its floor is exactly
+    // 0 nits of ambient, while a TWO metre doorway floods open and its
+    // floor is 95% of what it gets with the layer not told at all -- a
+    // 72x step for one metre of door width, with no falloff either side.
+    // A building is ONE SCALAR on the sky term now, cast against the
+    // pieces' own boxes (build_gi.hlsli).
     // archetypes.json's `underground` block: sky_falloff_m, sky_reach_m.
     // Before set_world (the reach is the flood's).
     bool load_config(const char* path, std::string& error);
@@ -268,7 +262,6 @@ private:
     uint32_t vis_plan_ = 0;
 
     std::vector<float> edit_list_;       // 4 floats an entry
-    const build::Structures* structures_ = nullptr;
     std::vector<uint32_t> probe_list_;
     bool occ_dirty_ = false;
     unsigned long long plans_ = 0, fill_frames_ = 0, blocks_filled_ = 0, probes_traced_ = 0, coarse_traced_ = 0;

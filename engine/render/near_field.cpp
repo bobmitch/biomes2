@@ -6,7 +6,6 @@
 #include "engine/render/gpu_profile.h"
 #include "engine/field/world_gpu.h"
 #include "engine/svdag/brick_store.h"
-#include "engine/build/structures.h"
 #include "engine/render/shader_heaps.h"
 #include "worldgen/assign/json_lite.h"
 
@@ -622,30 +621,9 @@ void NearField::plan(const float cam[3], const BrickStore* edits, bool settle, f
                             scatter(vx, vy, vz, d);
                         }
         }
-        // WHAT THE PLAYER HAS BUILT (ADR-009 decision 8, phase 3), written
-        // SOLID into the same scatter and never into the brick store: a
-        // building is its own layer, and a 12 cm wall is thinner than the
-        // 0.5 m edit lattice anyway. kNfBuildDensity is a metre inside
-        // rock, which `cs_nf_occ`'s 1 m ramp takes to full occupancy -- so
-        // a probe's ray meets a wall as it meets a cliff, and `cs_nf_top`
-        // (which runs after this scatter) puts the real top surface on the
-        // ROOF, which is what makes the reader blend a room's points to
-        // the probes instead of to the open heightfield.
-        //
-        // AFTER the edits, and the shader takes the LAST entry for a
-        // point: a wall standing in a dug pit is still a wall, and the
-        // floor of a hut must not be dissolved by a dig under it.
-        if (structures_ && structures_->any_in_box(lo, hi)) {
-            uint8_t mask[size_t(kBlock) * kBlock * kBlock];
-            const int v0[3] = {w[0] * kBlock, w[1] * kBlock, w[2] * kBlock};
-            const int bn[3] = {kBlock, kBlock, kBlock};
-            structures_->solid_block(v0, bn, mask);
-            for (int z = 0; z < kBlock; ++z)
-                for (int y = 0; y < kBlock; ++y)
-                    for (int x = 0; x < kBlock; ++x)
-                        if (mask[size_t((z * kBlock + y) * kBlock + x)])
-                            scatter(v0[0] + x, v0[1] + y, v0[2] + z, kNfBuildDensity);
-        }
+        // WHAT THE PLAYER HAS BUILT IS NOT SCATTERED HERE ANY MORE: a 1 m
+        // lattice cannot represent a doorway (near_field.h), so a building
+        // is one scalar on the sky term instead (build_gi.hlsli).
     }
     // An edit since the last plan: the blocks held within its reach are
     // asked again, and every block still waiting (its question was asked

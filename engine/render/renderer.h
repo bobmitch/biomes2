@@ -29,6 +29,7 @@
 #include "engine/render/canopy.h"
 #include "engine/render/height_gi.h"
 #include "engine/render/near_field.h"
+#include "engine/render/build_gi.h"
 #include "engine/render/far_shadow.h"
 #include "engine/render/scan_library.h"
 #include "engine/render/forest_map.h"
@@ -327,27 +328,31 @@ public:
     void set_build_draw(bool on) { build_on_ = on; }
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
-    // The piece map, for drawing AND for the near field's fill and the
-    // sky-access flood (ADR-009 decision 8, phase 3).
-    void set_structures(const build::Structures* s) {
-        structures_ = s;
-        near_.set_structures(build_gi_ ? s : nullptr);
-    }
+    // The piece map, for drawing AND for the building's own sky visibility
+    // (build_gi.hlsli). NOT for the near field or the sky-access flood any
+    // more: phase 3 voxelised the pieces into their 1 m lattice and a 1 m
+    // lattice cannot represent a doorway -- a 1 m door reads as sealed and
+    // a 2 m one as open ground, a 72x step for one metre of width. The
+    // boxes go to the shader instead, where a ray meets the geometry.
+    void set_structures(const build::Structures* s) { structures_ = s; }
     // `--no-build-gi`: the pieces are still DRAWN and still collide, and
-    // the near field and the flood are not told they are there. The A/B
-    // for phase 3's lighting half, and the control --leak-test measures
-    // its sealed hut against.
-    void set_build_gi(bool on) {
-        build_gi_ = on;
-        near_.set_structures(on ? structures_ : nullptr);
-        // The volume ALREADY HOLDS what it was told: a block keeps its
-        // density until something asks for it again, so turning the
-        // pointer off changes nothing until the blocks are refilled.
-        // (That is what made the first measurement of this read exactly
-        // the same number with the switch either way.)
-        near_.invalidate_all();
-    }
+    // the lighting is not told they are there. The A/B for phase 3's
+    // lighting half, and the control --leak-test measures its sealed hut
+    // against.
+    void set_build_gi(bool on) { build_gi_ = on; }
     bool build_gi() const { return build_gi_; }
+    // How much of the outside a SEALED room keeps (build_gi.hlsli's
+    // l_build.y). Not 0: a timber shell is boards with gaps between them,
+    // and a windowless shed metering at the display's black is a hole in
+    // the picture rather than a dark room. A design call, so it is a
+    // tunable and `--build-enclosure`.
+    void set_build_floor(float k) { build_floor_ = k; }
+    float build_floor() const { return build_floor_; }
+    // The same scalar the shader puts on every surface in a room, for a
+    // point. The renderer evaluates it at the camera every frame, for the
+    // AIR there; --leak-test asks it about a hut it has just built.
+    float build_enclosure_at(const float p[3]) const;
+    size_t build_boxes() const { return build_boxes_; }
     // A piece came or went inside this world box (ADR-009 decision 8,
     // phase 3). The same three things a dig tells, minus the terrain
     // mesher: a building is not in the field, so no chunk is remeshed.
@@ -1107,6 +1112,19 @@ private:
     build::BuildRenderer builds_;
     const build::Structures* structures_ = nullptr;
     bool build_gi_ = true;      // --no-build-gi
+    float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
+    // This frame's pieces nearest the camera, for the shader AND for the
+    // air at the eye. Gathered once in record_shadows: centre xyz, cos(yaw),
+    // half extents xyz, sin(yaw) -- what the constants carry, flat so this
+    // header needs only build_gi.h.
+    float build_box_[BG_BOXES][8];
+    size_t build_boxes_ = 0;
+    float build_cam_enclosure_ = 1.0f;
+    // The share of open sky at the eye that the AIR is lit by: the
+    // heightfield GI's geometric one, less what a building encloses.
+    float camera_sky_lit() const {
+        return (hfgi_on_ ? hfgi_.camera_sky() : 1.0f) * build_cam_enclosure_;
+    }
     const build::Ghost* ghost_ = nullptr;
     build::Ghost     ghost_copy_;
     bool             have_ghost_ = false;

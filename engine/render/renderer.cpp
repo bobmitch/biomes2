@@ -6,6 +6,8 @@
 #include "engine/render/atmosphere.h"
 #include "worldgen/assign/json_lite.h"
 #include "engine/render/clouds.h"
+#include "engine/build/structures.h"
+#include "engine/render/build_gi.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -95,6 +97,19 @@ struct WaterConstants {
 };
 static_assert(sizeof(WaterConstants) == 672, "WaterConstants must match water.hlsl");
 
+// WHAT THE PLAYER HAS BUILT, for its own sky visibility (build_gi.hlsli).
+// The boxes nearest the camera ride in the SHADOW CONSTANTS, which every lit
+// pipeline binds already, so not one root signature changed for this -- the
+// crude version on purpose: if it reads well in play it becomes a cached
+// per-structure field and pays that plumbing then. 48 x 32 B = 1.5 KB.
+// kBuildGiBoxes must equal BG_BOXES in build_gi.h, and the array in
+// shadow.hlsli's cbuffer is twice it.
+const int kBuildGiBoxes = BG_BOXES;
+// How far from the camera a piece is worth carrying. A room is what this
+// measures and the rays reach 14 m (kBuildReach); past that a wall is
+// somebody else's and the terrain's own sky visibility already has it.
+const float kBuildGiRadius = 20.0f;
+
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
 // other.
@@ -142,8 +157,10 @@ struct ShadowConstants {
     float near_field[4];   // the near field (near_field.h): the volume's min world voxel xyz; w ready
     float look3[4];        // ... hex-tiling on, far detail strength, far detail scale; rock hex-tiling on (RockLook)
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
+    float build[4];        // what is built (build_gi.hlsli): boxes filled, a sealed room's floor, on
+    float build_box[2 * kBuildGiBoxes][4];
 };
-static_assert(sizeof(ShadowConstants) == 832, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 2384, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -1259,7 +1276,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
         up.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = 1024;   // ShadowConstants is 576 bytes since L6
+        bd.Width = 4096;   // ShadowConstants is 2384 bytes since the build layer's boxes
         bd.Height = 1;
         bd.DepthOrArraySize = 1;
         bd.MipLevels = 1;
@@ -1270,7 +1287,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
                                               IID_PPV_ARGS(&shadow_cb_[f]));
         if (FAILED(hr)) { error = hr_text("shadow cb", hr); return false; }
         shadow_cb_[f]->Map(0, nullptr, &shadow_cb_cpu_[f]);
-        std::memset(shadow_cb_cpu_[f], 0, 1024);
+        std::memset(shadow_cb_cpu_[f], 0, 4096);
     }
     return true;
 }
@@ -1369,6 +1386,18 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
     }
 }
 
+// The same scalar the shader puts on every surface, evaluated once for the
+// air (build_gi.h holds the arithmetic both languages run).
+float Renderer::build_enclosure_at(const float p[3]) const {
+    unsigned mask = 0u;
+    for (size_t i = 0; i < build_boxes_ && mask != kBgAll; ++i) {
+        const float* b = build_box_[i];
+        mask = bg_box_rays(mask, p[0] - b[0], p[1] - b[1], p[2] - b[2], b[3], b[7],
+                           b[4], b[5], b[6], 1.0f, 0.0f);
+    }
+    return bg_enclosure(mask, build_floor_);
+}
+
 void Renderer::record_shadows(const ViewConstants& view) {
     ShadowConstants sc = {};
     sc.res = float(shadow_atlas_);
@@ -1448,6 +1477,55 @@ void Renderer::record_shadows(const ViewConstants& view) {
     if (ssgi_dbg && sc.prev_cam[3] > 0.5f) sc.prev_cam[3] = std::atoi(std::getenv("BIOMES_SSGI_DBG")) == 2 ? 3.0f : 2.0f;
     std::memcpy(sc.cluster, cluster_consts_, sizeof sc.cluster);
     sc.cluster[2][3] = 0.0f;   // l_cam_fwd.w: was "RT shadows on" (shadow.hlsli)
+    // What the player has built darkens the sky term AND the bounce, through
+    // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
+    // the near field or the sky-access flood at all: a 1 m lattice cannot
+    // represent a doorway, which is measured in that header.
+    sc.build[1] = build_floor_;
+    build_boxes_ = 0;
+    build_cam_enclosure_ = 1.0f;
+    if (structures_ && build_gi_ && mode_ != Mode::Wireframe) {
+        build::Structures::Box bx[kBuildGiBoxes];
+        build_boxes_ = structures_->boxes_near(view.cam_pos, kBuildGiRadius,
+                                               size_t(kBuildGiBoxes), bx);
+        for (size_t i = 0; i < build_boxes_; ++i) {
+            float* d = build_box_[i];
+            d[0] = bx[i].c[0]; d[1] = bx[i].c[1]; d[2] = bx[i].c[2]; d[3] = bx[i].cs;
+            d[4] = bx[i].h[0]; d[5] = bx[i].h[1]; d[6] = bx[i].h[2]; d[7] = bx[i].sn;
+            sc.build_box[2 * i][0] = d[0];
+            sc.build_box[2 * i][1] = d[1];
+            sc.build_box[2 * i][2] = d[2];
+            sc.build_box[2 * i][3] = d[3];
+            sc.build_box[2 * i + 1][0] = d[4];
+            sc.build_box[2 * i + 1][1] = d[5];
+            sc.build_box[2 * i + 1][2] = d[6];
+            sc.build_box[2 * i + 1][3] = d[7];
+        }
+        sc.build[0] = float(build_boxes_);
+        sc.build[2] = 1.0f;
+        // How far a piece can still matter from here: the furthest box the
+        // frame carries, plus a ray's reach. One compare in the shader then
+        // excuses every pixel of ground beyond it from the per-box loop.
+        float far2 = 0.0f;
+        for (size_t i = 0; i < build_boxes_; ++i) {
+            const float* d = build_box_[i];
+            const float dx = d[0] - view.cam_pos[0], dy = d[1] - view.cam_pos[1],
+                        dz = d[2] - view.cam_pos[2];
+            const float r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > far2) far2 = r2;
+        }
+        sc.build[3] = std::sqrt(far2) + kBgReach + 2.0f;
+        // THE AIR IN A ROOM IS NOT A SURFACE, and the shader's scalar cannot
+        // reach it: the mist and the haze are lit by the share of open sky AT
+        // THE EYE (cam_sky, the heightfield GI's geometric one), and a hut
+        // stands in the open where that is 1. Without this a sealed hut
+        // metered 107 nits against 466 not told -- the surfaces were already
+        // at the floor and almost all of what was left was daylit air in the
+        // room, which is the same leak the near field's own `nf_openness`
+        // exists for. One evaluation, at the camera, with no turn: a line of
+        // sight from the air in a room stays in that room.
+        build_cam_enclosure_ = build_enclosure_at(view.cam_pos);
+    }
     // The canopy map darkens the sky term.
     for (int k = 0; k < 3; ++k) sc.canopy[k] = canopy_origin_[k];
     sc.canopy[3] = !canopy_built_ ? 0.0f : (!canopy_on_ || mode_ == Mode::Wireframe ? 1.0f : 2.0f);
@@ -2011,7 +2089,7 @@ void Renderer::record_fog() {
     // The mist is lit through the clouds' shadow (ADR-005 C2), last frame's:
     // the clouds record after the mist. None until the map has been made once.
     if (clouds_on_ && clouds_.ready() && clouds_.shadow_ready()) clouds_.shadow_params(fc.cloud_shadow);
-    fc.cam_sky = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+    fc.cam_sky = camera_sky_lit();
     std::memcpy(fog_cb_cpu_[frame_], &fc, sizeof fc);
 
     // The sun's shadow map and the light atlas are read by pixel shaders
@@ -2756,7 +2834,7 @@ void Renderer::height_fog_constants(float out[3][4], bool on) const {
     out[2][0] = cov * cov * 0.9f;
     out[2][1] = storm_dim();
     out[2][2] = fs.albedo;
-    out[2][3] = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+    out[2][3] = camera_sky_lit();
 }
 
 float Renderer::illuminance_at(const float p[3]) const {
@@ -3951,7 +4029,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     pc.fog_log_ratio = std::log(kFogFar / kFogNear);
     pc.ssgi_radius = ssgi_on_ && !wire ? ssgi_radius_ : 0.0f;
     pc.ssgi_thickness = 0.75f;
-    pc.cam_sky = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+    pc.cam_sky = camera_sky_lit();
     pc.near_plane = kNearPlane;
     pc.far_plane = kFarPlane;
     pc.sharpen = taa_on_ && !wire ? 0.5f : 0.0f;
@@ -4800,7 +4878,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         wc.fog_on = fog_on_ ? 1.0f : 0.0f;
         wc.fog_near = kFogNear;
         wc.fog_log_ratio = std::log(kFogFar / kFogNear);
-        wc.cam_sky = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+        wc.cam_sky = camera_sky_lit();
         wc.ssr_on = ssr_on_ ? 1.0f : 0.0f;
         wc.refraction = water_optics_.refraction;
         wc.storm_turbidity = water_optics_.storm_turbidity;
@@ -6301,11 +6379,11 @@ void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
 
 void Renderer::build_changed(const float lo[3], const float hi[3]) {
     // No `streamer_`: a piece is not in the field, so no terrain chunk
-    // changes. `near_.invalidate_box` carries the sky-access flood with
-    // it (it forgets the labels within reach and asks again), which is
-    // why a placement needs no call of its own there.
+    // changes. And no `near_` either, since the building left the near
+    // field and the sky-access flood (build_gi.hlsli): the volume holds
+    // nothing about a piece to forget, and the shader reads the boxes
+    // fresh every frame. The grass a floor bares is what is left.
     foliage_.invalidate_box(lo, hi);
-    near_.invalidate_box(lo, hi);
 }
 
 namespace {

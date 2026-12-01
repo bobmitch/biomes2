@@ -2540,6 +2540,14 @@ void register_tunables() {
         range("nf_sky_falloff", NF, "Daylight's falloff down a cave", 2.0f, 60.0f, 1.0f, "m",
               [] { return S.sky_falloff; }, [](float v) { S.sky_falloff = v; });
     }
+    // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.hlsli's l_build.y).
+    // The one number the building's sky visibility has, and a design call
+    // rather than a measurement: a timber shell is boards with gaps
+    // between them, so 0 is not the honest answer and a room metering at
+    // the display's black is a hole in the picture. Live, because what a
+    // shed should feel like is found by standing in one.
+    range("build_enclosure", "Build", "Sealed room keeps", 0.0f, 0.25f, 0.01f, "",
+          [&] { return R.build_floor(); }, [&](float v) { R.set_build_floor(v); });
     // THE ONLY TUNING NUMBER SNAPPING HAS (placement.h): how near a join
     // has to be -- to the crosshair, or to one of the ghost's own points,
     // whichever is nearer -- before the ghost takes it. One module is the
@@ -6804,6 +6812,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // not care, so the longer name is tested first and the shorter
         // only matches when it ends the word (CLAUDE.md's --ground trap).
         if (c2.find("--no-build-gi") != std::string::npos) g_renderer.set_build_gi(false);
+        {
+            const size_t be = c2.find("--build-enclosure ");
+            if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
+        }
         for (size_t at = c2.find("--no-build"); at != std::string::npos; at = c2.find("--no-build", at + 10))
             if (at + 10 >= c2.size() || c2[at + 10] == ' ') { g_renderer.set_build_draw(false); break; }
         // --fire x y z (any number): a campfire there -- what a snapshot
@@ -9912,18 +9924,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // --- A HUT ON THE SURFACE (ADR-009 decision 8, phase 3) ------------
         // The chamber above is the failure a GI is judged by; this is the
         // same question asked of the thing a PLAYER makes. A sealed hut
-        // standing in full daylight must read as a dark room, and it did
-        // not: the near field's fill knew only the field and the edits,
-        // so every probe inside a hut traced rays through its walls, and
-        // the sky-access flood's cheapest shortcut -- air over the
-        // terrain is open sky BY CONSTRUCTION -- handed its air the whole
-        // sky without looking at anything.
+        // standing in full daylight must read as a dark room.
+        //
+        // WHAT IT NOW MEASURES IS A SCALAR, not a flood. Phase 3
+        // voxelised the pieces into the near field's 1 m lattice and told
+        // the sky-access flood about them, and the flood's distance to
+        // the sky was half the verdict here. That is gone: a 1 m lattice
+        // cannot represent a doorway (build_gi.hlsli), so a building is
+        // one enclosure scalar on the sky term, cast against the pieces'
+        // own boxes. So the check is the RATIO -- a sealed hut must land
+        // at the floor that scalar is allowed, which says the rays really
+        // were all blocked rather than most of them.
         //
         // THE TEST CARRIES ITS OWN CONTROL: `--no-build-gi` leaves the
-        // hut drawn, shadowing and collidable, and takes it out of the
-        // near field and the flood alone. So the comparison is of one
-        // scene with itself, and the only thing that moves is what the
-        // lighting was told.
+        // hut drawn, shadowing and collidable, and tells the lighting
+        // nothing about it. So the comparison is of one scene with
+        // itself, and the only thing that moves is what it was told.
         {
             const float hx = cx + 24.0f, hz = cz;
             const float hgy = wg.height(hx, hz);
@@ -10005,17 +10021,44 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         }
                         if (w > 0.0) nits = std::exp2(acc / w);
                     }
-                    // The FLOOD's own half of the answer, beside the
-                    // probes': metres to the open sky by path from the
-                    // camera's own cell, 255 where there is none.
-                    std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), the camera %d m from the sky "
-                                    "by path (darkness %.2f) -> %s\n",
-                                 name, nits, ex.ev100, g_renderer.near_field().camera_sky_dist(),
+                    // The flood's distance to the sky is printed for what
+                    // it still means -- the field's and the edits' own
+                    // sealing -- and is no longer part of the verdict: a
+                    // hut is not in the flood any more, so over open
+                    // ground it reads 0 whether or not one is standing
+                    // here.
+                    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+                    std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu boxes, the enclosure at "
+                                    "the eye %.3f, the camera %d m from the sky by path (darkness "
+                                    "%.2f) -> %s\n",
+                                 name, nits, ex.ev100, g_renderer.build_boxes(),
+                                 g_renderer.build_enclosure_at(eye),
+                                 g_renderer.near_field().camera_sky_dist(),
                                  g_renderer.near_field().camera_dark(), path);
                     sky_dist = g_renderer.near_field().camera_sky_dist();
                     return nits;
                 };
                 const double sealed_told = measure("sealed, the GI told", "build/leak_hut.bmp");
+                const float eye0[3] = {hx, hgy + 1.5f, hz};
+                const float sealed_enc = g_renderer.build_enclosure_at(eye0);
+                // WHERE THE SCALAR ACTUALLY LANDS, over the surfaces a room
+                // is made of and not only at the eye: the shader evaluates it
+                // per pixel, and the mean of the picture is what the meter
+                // reads. Printed before anything is measured, so a reading
+                // that disagrees with the nits says which of the two is wrong.
+                {
+                    const char* nm[] = {"floor centre", "floor corner", "wall face",
+                                        "ceiling under", "mid air"};
+                    const float pt[5][3] = {{hx, hgy + 0.14f, hz},
+                                            {hx + 1.8f, hgy + 0.14f, hz + 1.8f},
+                                            {hx, hgy + 2.0f, hz + 1.88f},
+                                            {hx, hgy + 4.0f, hz},
+                                            {hx, hgy + 1.5f, hz}};
+                    std::fprintf(f, "  the enclosure over the room:");
+                    for (int k = 0; k < 5; ++k)
+                        std::fprintf(f, " %s %.3f;", nm[k], g_renderer.build_enclosure_at(pt[k]));
+                    std::fprintf(f, "\n");
+                }
                 const int d_sealed = sky_dist;
                 g_renderer.set_build_gi(false);
                 const double sealed_blind = measure("sealed, the GI NOT told (--no-build-gi)",
@@ -10026,12 +10069,26 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (door[c]) g_structures.remove(door[c]);
                 build_world_changed();
                 const double with_door = measure("a 2 x 4 m doorway opened", "build/leak_hut_door.bmp");
+                const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const int d_door = sky_dist;
-                // The flood's own half, beside the probes': sealed is 255
-                // (no path to the sky at all), a doorway is a few metres,
-                // and NOT TOLD is 0 -- air over the terrain, open sky by
-                // construction, which is the shortcut this fixes.
-                const bool flood_ok = d_sealed == 255 && d_blind == 0 && d_door > 0 && d_door < 20;
+                // A SEALED HUT MUST LAND AT THE FLOOR, which is the thing
+                // a ratio can say and a nit count cannot: it means every
+                // one of the enclosure's rays was blocked, not most of
+                // them. Twice the floor is the bound -- the camera stands
+                // a metre and a half up in a 4 m room, where a ray that
+                // escapes would have to pass through a wall.
+                const double fl = double(g_renderer.build_floor());
+                const double keeps = sealed_blind > 0.0 ? sealed_told / sealed_blind : 1.0;
+                const bool enclosed = keeps < 2.0 * fl + 0.02;
+                // AND A DOORWAY MUST RAISE IT, which is the half the lattice
+                // could never do gently: it went from sealed to open ground
+                // over one metre of door width. The scalar itself is the
+                // strong statement (it is what the shader puts on every
+                // surface); the nits are the picture agreeing with it. A
+                // 2 x 4 m opening is worth about 2.4x at the eye and 1.7x
+                // in the metered room -- a 4 m room's own walls and ceiling
+                // are most of what it can see either way.
+                const bool opened = door_enc > 1.5 * sealed_enc && with_door > sealed_told * 1.25;
                 // WHAT IT COSTS, standing in the hut: the same frame with
                 // the layer told and not told, offscreen (no present, no
                 // vsync), after each has settled. The new work is all on
@@ -10063,13 +10120,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  g_res_w, g_res_h, told, blind);
                 }
                 std::fprintf(f, "\n  verdict: a sealed hut is %.3g nits against %.3g with the lighting not "
-                                "told (%.1fx), and %.3g with a doorway in it (%.1fx the sealed room); the "
-                                "flood puts the camera %d m / %d m / %d m from the sky -- %s\n",
+                                "told (%.1fx), and %.3g with a doorway in it (%.1fx the sealed room); it "
+                                "keeps %.1f%% of the untold room against a floor of %.1f%% and the eye's own "
+                                "enclosure goes %.3f -> %.3f; the flood "
+                                "(the field's and the edits', not the hut's) puts the camera %d m / %d m "
+                                "/ %d m from the sky -- %s\n",
                              sealed_told, sealed_blind,
                              sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0, with_door,
-                             sealed_told > 0.0 ? with_door / sealed_told : 0.0, d_sealed, d_blind, d_door,
-                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 &&
-                              with_door > sealed_told * 2.0 && flood_ok)
+                             sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
+                             sealed_enc, door_enc, d_sealed, d_blind, d_door,
+                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed && opened)
                                  ? "PASS"
                                  : "FAIL");
             }
