@@ -351,6 +351,11 @@ public:
     // second shadow round a campfire.
     void set_local_fill(float k) { local_fill_ = k; }
     float local_fill() const { return local_fill_; }
+    // How far towards the light the fill's visibility is tested from. 0 is
+    // the direct light's own shadow, which is what ships: any reach at all
+    // lights the shadow NEAR the thing casting it, which is backwards.
+    void set_local_fill_reach(float m) { local_fill_reach_ = m; }
+    float local_fill_reach() const { return local_fill_reach_; }
     void set_build_floor(float k) { build_floor_ = k; }
     float build_floor() const { return build_floor_; }
     // The same scalar the field holds, evaluated EXACTLY at a point. The
@@ -1118,7 +1123,8 @@ private:
     Drops            drops_;
     build::BuildRenderer builds_;
     const build::Structures* structures_ = nullptr;
-    float local_fill_ = 0.2f;   // kLocalFill (local_lights.hlsli), live
+    float local_fill_ = 0.2f;        // kLocalFill (local_lights.hlsli), live
+    float local_fill_reach_ = 0.0f;  // kFillReach: 0, the direct light's own shadow
     bool build_gi_ = true;      // --no-build-gi
     float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
     BuildField build_field_;

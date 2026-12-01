@@ -4117,31 +4117,41 @@ BRDF as the sun (`direct_light`, `leaf_light` in `lighting.hlsli`).
 - **THE FILL WAS THROWING A SECOND SHADOW, and only a local light can**
   (found 2026-12-01 by a player: *"some shadows cast inside from outside a
   structure are not quite right... only for dynamic light shadow casters,
-  not sun/moon light"*). Its visibility is the light's own shadow tested
-  from a point moved TOWARDS the light by up to `kFillReach` (1.5 m),
-  which erodes the fill's shadow inwards from its edges -- right for a
-  bounce, and as ONE TAP AT A FIXED DISTANCE a hard edge 1.5 m inside the
-  direct light's: every campfire threw the real shadow and then a band of
-  20% light inside it with a straight edge of its own. The sun cannot do
-  it, because only a local light has this fill. **The push is jittered per
-  pixel and per frame now**, so the same erosion comes out as a RAMP --
-  the expected value is the share of the push that is clear, which is the
-  soft penumbra a bounce should have -- for one tap still, and TAA
-  resolves it (the shadow filter's own lesson). Grain on a campfire-lit
-  hut at night: rms laplacian 15.80 against the fixed push's 15.65 and
-  16.22 with no fill at all. **It was always there and a building is what
-  made it show**: until ADR-009 phase 3's second attempt a building put
-  `nf_cover` over its own floor and `kFillUnderCover` switched the fill
-  off there, so the one place with flat decks, thin walls and a fire a
-  couple of metres away never ran it. The A/B is the tuning panel's
-  Lighting group, "Light bounce fill" (`--local-fill <k>`, 0 takes it
-  out): it is the only thing in the frame that can put a second edge
-  inside a local light's shadow, so that slider settles it in one move.
+  not sun/moon light"*, and then *"it feels backwards where the shadow is
+  lighter closer to the occluding object"*). Its visibility used to be the
+  light's own shadow tested from a point moved TOWARDS the light by up to
+  `kFillReach` (1.5 m), which erodes the fill's shadow inwards from its
+  edges -- right for a bounce, and as ONE TAP AT A FIXED DISTANCE a hard
+  edge 1.5 m inside the direct light's: every campfire threw the real
+  shadow and then a band of 20% light inside it with a straight edge of
+  its own. The sun cannot do it, because only a local light has this fill.
+  **Its visibility is the DIRECT LIGHT'S now** (`kFillReach` 0), so the
+  fill is exactly 0 wherever the direct light is blocked and a second edge
+  inside a shadow is impossible by construction. Jittering the push was
+  tried first and was still backwards: the light was arriving from a
+  direction with nothing in it to bounce off. **The honest bounce into a
+  wall's shadow comes from the LIT GROUND in front of the wall**, which
+  this term does not model at all; what it models well is the fifth of a
+  light that reaches a surface TURNED AWAY from it, and that needs no
+  erosion. Measured on a campfire-lit hut at night, the fill is worth 0.73
+  of a luma level of the frame's mean either way -- the reach only moved
+  WHERE it landed. Sharing the direct light's lookup instead of taking a
+  tap of its own also made it cheaper: `--lights-report` 64 campfires
+  **6.49 ms against 7.15**, 255 campfires 7.33 against 7.98.
+  **It was always there and a BUILDING is what made it show**: until
+  ADR-009 phase 3's second attempt a building put `nf_cover` over its own
+  floor and `kFillUnderCover` switched the fill off there, so the one
+  place with flat decks, thin walls and a fire a couple of metres away
+  never ran it. Both dials are live in the tuning panel's Lighting group
+  -- "Light bounce fill" (`--local-fill <k>`, 0 takes it out entirely) and
+  "Bounce fill reach" (`--fill-reach <m>`, which puts the erosion back,
+  jittered) -- because a bounce has no ground truth here and this term is
+  the only thing in the frame that can light a shadow a local light casts.
 - **Each light's bounce is an instant fill** (`local_fill_irradiance` in
   `local_lights.hlsli`): 20% of what it puts at a distance of at least
-  1.5 m, wrapped round the normal, diffuse only, its visibility one tap of
-  the light's own shadow from a point moved up to 1.5 m towards it -- it
-  wraps round a pillar, never through thicker rock. **Under cover it steps
+  1.5 m, wrapped round the normal, diffuse only, its visibility the DIRECT
+  light's own (above: it was one tap from a point moved towards the light,
+  and that is what threw a second shadow). **Under cover it steps
   aside** (`kFillUnderCover` 0, by `nf_cover`, the near field's own blend
   rule): the near field's probes carry the bounce there. A/B, a torch-lit
   tunnel at 23:00: the fill alone (before) EV100 -0.94, the probes alone

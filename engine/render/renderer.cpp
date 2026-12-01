@@ -148,8 +148,9 @@ struct ShadowConstants {
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
     float build[4];        // what is built (build_gi.hlsli): a sealed room's floor (y), on (z)
     float build2[4];       // its field (build_field.h): the volume's min corner xyz, metres a cell
+    float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
 };
-static_assert(sizeof(ShadowConstants) == 864, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 880, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -1457,8 +1458,9 @@ void Renderer::record_shadows(const ViewConstants& view) {
     near_.constants(near_on_ && hfgi_on_ && mode_ != Mode::Wireframe && !gi_dbg_hf_off() && !nf_noread, sc.near_field);
     if (ssgi_dbg && sc.prev_cam[3] > 0.5f) sc.prev_cam[3] = std::atoi(std::getenv("BIOMES_SSGI_DBG")) == 2 ? 3.0f : 2.0f;
     std::memcpy(sc.cluster, cluster_consts_, sizeof sc.cluster);
-    // l_cam_fwd.w (was "RT shadows on"): a local light's bounce fill.
-    sc.cluster[2][3] = local_fill_;
+    sc.cluster[2][3] = 0.0f;   // l_cam_fwd.w: was "RT shadows on" (shadow.hlsli)
+    sc.fill[0] = local_fill_;
+    sc.fill[1] = local_fill_reach_;
     // What the player has built darkens the sky term AND the bounce, through
     // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
     // the near field or the sky-access flood at all: a 1 m lattice cannot

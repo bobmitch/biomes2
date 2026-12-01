@@ -2548,6 +2548,12 @@ void register_tunables() {
     // second edge inside a local light's shadow.
     range("local_fill", "Lighting", "Light bounce fill", 0.0f, 0.5f, 0.02f, "",
           [&] { return R.local_fill(); }, [&](float v) { R.set_local_fill(v); });
+    // And how far towards the light its visibility is tested from. 0 ships:
+    // any reach lights a shadow NEAR the thing casting it, which is
+    // backwards, and this is here so that can be looked at again rather
+    // than taken on trust.
+    range("fill_reach", "Lighting", "Bounce fill reach", 0.0f, 2.0f, 0.1f, "m",
+          [&] { return R.local_fill_reach(); }, [&](float v) { R.set_local_fill_reach(v); });
     // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.hlsli's l_build.y).
     // The one number the building's sky visibility has, and a design call
     // rather than a measurement: a timber shell is boards with gaps
@@ -6825,6 +6831,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
             const size_t lf = c2.find("--local-fill ");
             if (lf != std::string::npos) g_renderer.set_local_fill(float(std::atof(c2.c_str() + lf + 13)));
+            const size_t fr = c2.find("--fill-reach ");
+            if (fr != std::string::npos)
+                g_renderer.set_local_fill_reach(float(std::atof(c2.c_str() + fr + 13)));
         }
         for (size_t at = c2.find("--no-build"); at != std::string::npos; at = c2.find("--no-build", at + 10))
             if (at + 10 >= c2.size() || c2[at + 10] == ' ') { g_renderer.set_build_draw(false); break; }
