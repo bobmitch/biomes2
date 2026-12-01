@@ -12847,6 +12847,182 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             "snap point in reach as a faint cube, the one taken lit amber.\n");
         }
 
+        // --- 21. tight builds: where no probe can stand ------------------------
+        // A 4 m room with a doorway is the KINDEST thing this system can be
+        // asked, and sections 2-20 build nothing else. The near field's
+        // lattice is 1 m and its probes are 2 m apart, while a piece is
+        // placed on a 1 m module -- so the shapes that can starve a probe
+        // are the ones at the build system's own minimum feature, and none
+        // of them is a room. Four subjects, each on its own patch of open
+        // meadow, each shot with the ground beside it for comparison:
+        //
+        //   corridor  two walls ONE MODULE apart, open to the sky
+        //   crawl     a deck one metre over the ground, three sides closed
+        //   lattice   posts and beams -- thin pieces, air everywhere, no room
+        //   closet    a SEALED 1 m cube, shot from inside and from outside
+        //
+        // Shoot them with --post-debug 7 --ev100 10 to read the ambient
+        // target alone: a dead-black patch there is the reader being told
+        // its ambient is zero, and a bright closet INTERIOR is the opposite
+        // failure -- open-air light inside a sealed box.
+        std::fprintf(f, "\n21. tight builds -- the near field where no probe fits\n");
+        {
+            const bool had_trees3 = g_renderer.trees_on();
+            const bool had_fol3 = g_renderer.foliage_on();
+            g_renderer.set_trees(false);
+            g_renderer.set_foliage(false);
+            RECT cr3;
+            GetClientRect(hwnd, &cr3);
+            const float vw = float(cr3.right - cr3.left), vh = float(cr3.bottom - cr3.top);
+            std::string err3;
+            const int t_panel3 = g_pieces.find("wood_panel_1x1");
+            const int t_post3 = g_pieces.find("wood_post_2");
+            const int t_beam3 = g_pieces.find("wood_beam_2");
+            std::vector<uint32_t> built;
+            auto settle3 = [&]() {
+                build_world_changed();
+                for (int i = 0; i < 24; ++i) frame(0.0f);
+            };
+            auto clear3 = [&]() {
+                for (uint32_t id : built) if (id) g_structures.remove(id);
+                built.clear();
+                settle3();
+            };
+            // Returns what the capture's own readback counted: pixels with
+            // something drawn in them whose AMBIENT target is exactly zero.
+            // In NITS, off the HDR target, so neither the exposure nor the
+            // tonemap can hide it -- and a share of the frame rather than a
+            // picture to squint at.
+            auto shoot3 = [&](float px, float py, float pz, float yaw, float pitch, const char* path) {
+                engine::Camera c3 = g_camera;
+                c3.x = px; c3.y = py; c3.z = pz; c3.yaw = yaw; c3.pitch = pitch;
+                engine::ViewConstants v3 = {};
+                fill_view(c3, vw, vh, 0.0f, v3);
+                g_renderer.capture(v3, path, err3);
+                return g_renderer.last_cracks().dark_ambient;
+            };
+            auto put = [&](int type, float x, float y, float z, float deg) {
+                if (type < 0) return;
+                float q3[4];
+                yaw_q(deg, q3);
+                const float p3[3] = {x, y, z};
+                built.push_back(g_structures.place(type, p3, q3, g_surv.game_seconds()));
+            };
+            // Integer coordinates, so the pieces land on the 1 m module and
+            // the probe lattice meets them in the phase that starves it.
+            const float bx = std::floor(site[0]) - 60.0f, bz = std::floor(site[2]) - 60.0f;
+
+            // 21a. a corridor ONE MODULE wide, open to the sky.
+            {
+                const float cx = bx, cz = bz;
+                const float gy = wg.height(cx, cz);
+                const size_t a0 = shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f,
+                                         "build/nf_corridor_before.bmp");
+                for (int k = -1; k <= 1; ++k) {
+                    put(t_wall, cx - 0.5f, wg.height(cx - 0.5f, cz + 2.0f * float(k)), cz + 2.0f * float(k), 90.0f);
+                    put(t_wall, cx + 0.5f, wg.height(cx + 0.5f, cz + 2.0f * float(k)), cz + 2.0f * float(k), 90.0f);
+                }
+                settle3();
+                const size_t a1 = shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f, "build/nf_corridor.bmp");
+                std::snprintf(buf, sizeof buf,
+                              "21a a corridor ONE MODULE wide at (%.0f, %.0f): pixels with no ambient "
+                              "at all %zu -> %zu (build/nf_corridor.bmp)",
+                              cx, cz, a0, a1);
+                check(a1 == 0, buf);
+                clear3();
+            }
+
+            // 21b. a crawlspace: a deck one metre up, three sides closed.
+            {
+                const float cx = bx + 20.0f, cz = bz;
+                const float gy = wg.height(cx, cz);
+                const size_t b0 = shoot3(cx, gy + 0.45f, cz + 1.5f, 3.14159265f, 0.0f,
+                                         "build/nf_crawl_before.bmp");
+                for (int i = 0; i < 4; ++i)
+                    put(t_floor, cx + ((i & 1) ? 1.0f : -1.0f), gy + 1.0f, cz + ((i & 2) ? 1.0f : -1.0f), 0.0f);
+                for (int k = -1; k <= 1; ++k) {
+                    put(t_panel3, cx - 2.0f, gy, cz + float(k), 90.0f);
+                    put(t_panel3, cx + 2.0f, gy, cz + float(k), 90.0f);
+                    put(t_panel3, cx + float(k), gy, cz - 2.0f, 0.0f);
+                }
+                settle3();
+                const size_t b1 = shoot3(cx, gy + 0.45f, cz + 1.5f, 3.14159265f, 0.0f,
+                                         "build/nf_crawl.bmp");
+                std::snprintf(buf, sizeof buf,
+                              "21b a deck ONE MODULE over the ground at (%.0f, %.0f), three sides "
+                              "closed: pixels with no ambient at all %zu -> %zu (build/nf_crawl.bmp)",
+                              cx, cz, b0, b1);
+                check(b1 == 0, buf);
+                clear3();
+            }
+
+            // 21c. posts and beams: thin pieces, air everywhere, no room.
+            {
+                const float cx = bx + 40.0f, cz = bz;
+                const float gy = wg.height(cx, cz);
+                const size_t c0 = shoot3(cx, gy + 1.6f, cz - 5.0f, 0.0f, -0.05f,
+                                         "build/nf_lattice_before.bmp");
+                const float ph = (t_post3 >= 0) ? g_pieces[t_post3].h : 2.0f;
+                for (int i = -1; i <= 1; ++i)
+                    for (int k = -1; k <= 1; ++k)
+                        put(t_post3, cx + 2.0f * float(i), wg.height(cx + 2.0f * float(i), cz + 2.0f * float(k)),
+                            cz + 2.0f * float(k), 0.0f);
+                for (int k = -1; k <= 1; ++k) {
+                    put(t_beam3, cx, gy + ph, cz + 2.0f * float(k), 0.0f);
+                    put(t_beam3, cx + 2.0f * float(k), gy + ph, cz, 90.0f);
+                }
+                settle3();
+                const size_t c1 = shoot3(cx, gy + 1.6f, cz - 5.0f, 0.0f, -0.05f, "build/nf_lattice.bmp");
+                std::snprintf(buf, sizeof buf,
+                              "21c posts and beams at (%.0f, %.0f), thin pieces and air everywhere: "
+                              "pixels with no ambient at all %zu -> %zu (build/nf_lattice.bmp)",
+                              cx, cz, c0, c1);
+                check(c1 == 0, buf);
+                clear3();
+            }
+
+            // 21d. a SEALED 1 m cube, in the air so the ground is out of it.
+            // Shot from inside and from outside: the same panels under the
+            // same sky, so the two faces are directly comparable and a lit
+            // interior is a leak rather than a lighting choice.
+            {
+                const float cx = bx + 60.0f, cz = bz;
+                const float cy = wg.height(cx, cz) + 3.5f;
+                const float ft = (t_floor >= 0) ? g_pieces[t_floor].thickness : 0.12f;
+                // The cavity is cy .. cy + 1: the panels stand in it, the
+                // lower floor's TOP is its base and the upper floor's foot
+                // is its ceiling. The floors are 2 x 2 and overhang it.
+                put(t_floor, cx, cy - ft, cz, 0.0f);
+                put(t_floor, cx, cy + 1.0f, cz, 0.0f);
+                put(t_panel3, cx - 0.5f, cy, cz, 90.0f);
+                put(t_panel3, cx + 0.5f, cy, cz, 90.0f);
+                put(t_panel3, cx, cy, cz - 0.5f, 0.0f);
+                put(t_panel3, cx, cy, cz + 0.5f, 0.0f);
+                settle3();
+                const size_t d0 = shoot3(cx, cy + 0.5f, cz, 0.0f, 0.0f, "build/nf_closet_in.bmp");
+                shoot3(cx, cy + 0.5f, cz + 4.0f, 3.14159265f, 0.0f, "build/nf_closet_out.bmp");
+                // THE ONE THAT IS NOT FIXED, and it is recorded rather than
+                // asserted because it cannot be fixed at this resolution: a
+                // SEALED one-metre cavity and an OPEN one are the same object
+                // on a 1 m lattice, so the reader falls through to the open
+                // air's rule and the inside of a sealed box is lit as though
+                // the box were not there. Measured identical to --no-build-gi
+                // to two decimals. A player cannot get inside a 1 m cube, so
+                // nothing shows it yet; a 2 m sealed room is where it would.
+                std::snprintf(buf, sizeof buf,
+                              "21d a SEALED 1 m cube at (%.0f, %.1f, %.0f): %zu pixels with no ambient "
+                              "inside it -- it is lit as open air, which needs a finer probe lattice, "
+                              "not a better fallback (build/nf_closet_in.bmp)",
+                              cx, cy, cz, d0);
+                std::fprintf(f, "NOTE  %s\n", buf);
+                clear3();
+            }
+            g_renderer.set_trees(had_trees3);
+            g_renderer.set_foliage(had_fol3);
+            std::fprintf(f, "     Shoot any of them with --post-debug 7 --ev100 10 to see the\n"
+                            "     ambient target alone, which is where a hole reads as a hole.\n");
+        }
+
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
         std::fclose(f);

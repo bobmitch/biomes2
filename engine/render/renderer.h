@@ -703,6 +703,14 @@ public:
     // went with L1: the tonemap is entitled to change the sky's colour.)
     struct CrackCount {
         size_t below_horizon = 0, by_depth = 0, undrawn = 0;
+        // AND, over the WHOLE frame rather than below the horizon: pixels
+        // with something drawn in them whose AMBIENT target is exactly
+        // zero -- the GI telling a surface that no light at all reaches
+        // it. In a sealed room that is the right answer; anywhere a
+        // player can see the sky from it is the artifact a tight build
+        // used to make, and it is counted in nits so no exposure or
+        // tonemap can hide it (--build-test 21).
+        size_t drawn = 0, dark_ambient = 0;
         std::vector<std::pair<int, int> > where;   // the first undrawn pixels, for --pick
     };
     const CrackCount& last_cracks() const { return cracks_; }

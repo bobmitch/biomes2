@@ -72,7 +72,9 @@ bool nf_clear(float3 a, float3 b) {
 // point -- the visibility volume (cs_nf_vis) -- so a tunnel under a metre of
 // roof does not borrow the sunlit probes over it. False where the volume
 // does not reach OR where no probe stands near the point at all; true with
-// zeros where every probe that DOES stand near it is walled off.
+// zeros where every probe that DOES stand near it is walled off. The eight
+// that bracket the point are tried first; where they give nothing, all
+// twenty-seven the mask describes are (see the sweep below).
 //
 // Those last two were one case for as long as the volume has existed, and
 // the difference is the whole of a lit room going black. A probe buried in
@@ -121,6 +123,37 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
         sg  += w * g_nf_probes[i4 + 2u];
         sb  += w * g_nf_probes[i4 + 3u];
         wsum += w;
+    }
+    // THE EIGHT ARE THE TRILINEAR BRACKET; THE MASK DESCRIBES TWENTY-SEVEN.
+    // Nineteen of them were computed and never asked. A reader in a TIGHT
+    // build is the case that needs them: every piece is written a cell
+    // thick or more into a 1 m lattice, so under a deck one module over
+    // the ground the eight that bracket the point are all inside that
+    // fake rock, while probes standing in the real air a metre or two
+    // further out are in the mask and VISIBLE -- the line to them was
+    // marched and found clear. Falling back to those is not a guess: it
+    // is the same line-of-sight test, over a wider neighbourhood, with
+    // inverse-square weight in place of a trilinear one because the point
+    // is no longer bracketed. It runs only where the eight gave nothing,
+    // which in open ground and in a room is no pixel at all.
+    if (wsum <= 1e-6f) {
+        [loop] for (uint b = 0u; b < 27u; ++b) {
+            if (((vmask >> b) & 1u) == 0u) continue;
+            const int3 q2 = pc0 + int3(int(b % 3u), int((b / 3u) % 3u), int(b / 9u)) - 1;
+            const uint j4 = nf_probe_index(q2) * uint(kNfProbeFloat4s);
+            const float4 m2 = g_nf_probes[j4 + 4u];
+            if (m2.x < 0.5f) continue;
+            const float3 pc2 = float3(q2 * 2 + 1) + m2.yzw;
+            const float3 v2 = pc2 - p;
+            const float l2 = max(length(v2), 1e-4f);
+            const float bf2 = 0.5f + 0.5f * dot(v2 / l2, n);
+            const float w2 = (bf2 * bf2 + 0.05f) / max(l2 * l2, 1.0f);
+            vis += w2 * g_nf_probes[j4 + 0u];
+            sr  += w2 * g_nf_probes[j4 + 1u];
+            sg  += w2 * g_nf_probes[j4 + 2u];
+            sb  += w2 * g_nf_probes[j4 + 3u];
+            wsum += w2;
+        }
     }
     if (wsum > 1e-6f) {
         const float inv = 1.0f / wsum;

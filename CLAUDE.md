@@ -130,7 +130,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, and the grass a floor bares),
+`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, and -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
@@ -4815,6 +4815,56 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   (`--post-debug 7`) before calling a dark region a shadow**: a shadow
   has a shape the sun explains, and 87,000 pixels of ambient zero bounded
   by straight axis-aligned edges do not.
+- **AND A ROOM IS THE KINDEST SHAPE THE BUILD SYSTEM CAN MAKE** (found the
+  same day, by asking whether the bit above holds for anything else).
+  Sections 2-20 of `--build-test` build one hut, so the hut was all that
+  had ever been measured. **Section 21** builds four subjects a room does
+  not exercise -- a corridor ONE MODULE wide, a deck ONE MODULE over the
+  ground with three sides closed, posts and beams, and a SEALED 1 m cube
+  -- and two of the four failed, in opposite directions.
+  **The deck put 1,987 dead-black pixels** on the ground where the gap
+  meets a wall (`--post-debug 7 --ev100 10`), gone with `--no-build-gi`,
+  so the building's own fake rock; the corridor and the lattice were
+  clean. The bit above does not catch it, because it only separates "no
+  probe placed" from "probe placed": here probes ARE placed and all eight
+  are walled off by the inflation.
+  **The eight are the TRILINEAR BRACKET; the mask describes TWENTY-SEVEN**,
+  and nineteen of them were computed and never asked. Where the eight give
+  nothing, `nf_sample` now sweeps the other nineteen by inverse-square
+  weight. That is not a guess: it is the same line-of-sight march
+  `cs_nf_vis` already made, over a wider neighbourhood, with the trilinear
+  weight dropped because the point is no longer bracketed. It runs only
+  where the eight gave nothing, which over open ground and in a room is no
+  pixel at all.
+  **The guard is in NITS, not in pixels of a still**: the capture's own
+  readback already maps both HDR targets for the crack count, so it also
+  counts `dark_ambient` -- drawn pixels whose AMBIENT target is exactly
+  zero, over the whole frame rather than below the horizon. No exposure
+  and no tonemap can hide that, and "exactly zero" is a different fact
+  from "honestly dark". Section 21 asserts **0** on the three open
+  subjects; mutation-tested, the widening removed gives 17-23 on the deck
+  and 21b goes red. A first bound of 64 was written before the mutant was
+  run and would have passed it -- **run the mutant before choosing the
+  threshold, not after**.
+  **No leak and no cost**: `--leak-test` sealed 0.00101 nits, a sealed hut
+  30.9 against 465.6 with the layer not told (15.1x); the cave mouth still
+  is identical (0 pixels over 2 levels); walking 6.45 ms.
+- **WHAT IS NOT FIXED, AND CANNOT BE AT THIS LATTICE: a SEALED cavity
+  smaller than the probe pitch.** The 1 m cube's interior measures 20.65
+  against `--no-build-gi`'s 20.66 -- the building layer contributes
+  NOTHING inside it, and it is lit by the open air's rule as though the box
+  were not there. No fallback rule can fix that, because **a sealed 1 m
+  cavity and an open one are the same object on a 1 m lattice**: the
+  enclosure is invisible at the resolution the question is asked. The
+  sky-access flood cannot grade it either -- `nf_sky_access` skips rock
+  voxels and averages the AIR ones, and a building's interior air IS rock
+  in that lattice, so it reads ~1 inside the cube. What it needs is a
+  finer probe lattice inside build cells: at 0.5 m, any air slab thicker
+  than the pitch provably holds a probe (worst case axis-aligned; a turned
+  piece's diagonal slab is better covered, planes spaced p/sqrt(3)), and
+  the smallest module gap is 1 m less two plate thicknesses, about 0.88 m.
+  Nothing shows it yet -- a player cannot get inside a 1 m cube -- and a
+  2 m sealed room is where it would first read.
 - **Not done**: see gaps.md -- the walls' own material, emitters as a
   kind of light, and the volume's reach. How dark a deep tunnel LOOKS is
   not the near field's: it gives the light (none, sealed), and dark vision

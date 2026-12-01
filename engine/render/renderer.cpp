@@ -5713,6 +5713,15 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
                         dir[k] = view.cam_fwd[k] + view.cam_right[k] * nx * view.tan_half_fov * view.aspect +
                                  view.cam_up[k] * ny * view.tan_half_fov;
                     }
+                    const unsigned short* amb = arow_h + x * 4;
+                    if (drow[x] < 1.0f) {
+                        ++cracks_.drawn;
+                        // Exactly zero, not merely dim: the reader was told
+                        // its ambient is nothing, which is a different fact
+                        // from a surface that is honestly dark.
+                        if (half(amb[0]) <= 0.0f && half(amb[1]) <= 0.0f && half(amb[2]) <= 0.0f)
+                            ++cracks_.dark_ambient;
+                    }
                     const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
                     if (dir[1] / dl > -0.0175f) continue;
                     ++cracks_.below_horizon;
