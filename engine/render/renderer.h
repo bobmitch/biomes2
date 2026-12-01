@@ -29,7 +29,7 @@
 #include "engine/render/canopy.h"
 #include "engine/render/height_gi.h"
 #include "engine/render/near_field.h"
-#include "engine/render/build_gi.h"
+#include "engine/render/build_field.h"
 #include "engine/render/far_shadow.h"
 #include "engine/render/scan_library.h"
 #include "engine/render/forest_map.h"
@@ -348,11 +348,13 @@ public:
     // tunable and `--build-enclosure`.
     void set_build_floor(float k) { build_floor_ = k; }
     float build_floor() const { return build_floor_; }
-    // The same scalar the shader puts on every surface in a room, for a
-    // point. The renderer evaluates it at the camera every frame, for the
-    // AIR there; --leak-test asks it about a hut it has just built.
-    float build_enclosure_at(const float p[3]) const;
-    size_t build_boxes() const { return build_boxes_; }
+    // The same scalar the field holds, evaluated EXACTLY at a point. The
+    // renderer takes it at the camera every frame, for the AIR there;
+    // --leak-test asks it about a hut it has just built.
+    float build_enclosure_at(const float p[3]) const {
+        return build_field_.enclosure_at(p, build_floor_);
+    }
+    size_t build_boxes() const { return build_field_.boxes(); }
     // A piece came or went inside this world box (ADR-009 decision 8,
     // phase 3). The same three things a dig tells, minus the terrain
     // mesher: a building is not in the field, so no chunk is remeshed.
@@ -1113,12 +1115,7 @@ private:
     const build::Structures* structures_ = nullptr;
     bool build_gi_ = true;      // --no-build-gi
     float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
-    // This frame's pieces nearest the camera, for the shader AND for the
-    // air at the eye. Gathered once in record_shadows: centre xyz, cos(yaw),
-    // half extents xyz, sin(yaw) -- what the constants carry, flat so this
-    // header needs only build_gi.h.
-    float build_box_[BG_BOXES][8];
-    size_t build_boxes_ = 0;
+    BuildField build_field_;
     float build_cam_enclosure_ = 1.0f;
     // The share of open sky at the eye that the AIR is lit by: the
     // heightfield GI's geometric one, less what a building encloses.

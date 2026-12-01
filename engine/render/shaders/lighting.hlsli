@@ -92,9 +92,9 @@ float gi_canopy(float3 world) {
 // BOUNCE as well as the sky, and that is not an oversight: a crown has the
 // lit ground under it, so the bounce arrives from inside the shade, where
 // the meadow a shed stands on is wholly outside its walls.
-float gi_build(float3 world) {
+float gi_build(float3 world, float3 n) {
 #ifdef ENGINE_BUILD_GI_HLSLI
-    return build_enclosure(world);
+    return build_enclosure(world, n);
 #else
     return 1.0f;
 #endif
@@ -150,7 +150,7 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     // the heightfield's share of the hemispheres, and folding the enclosure
     // into it would have gi_sky_visibility (g_gi_sky * g_gi_all) charge for
     // it twice.
-    const float enc = gi_build(world);
+    const float enc = gi_build(world, n);
     g_gi_enc = enc;
     g_gi_sky = sv * enc;
     return fb * enc;
@@ -171,7 +171,7 @@ float3 gi_specular(float3 world, float3 n, float3 view, float roughness) {
     // crown has the lit ground under it. Measured -- without this a sealed
     // hut kept 11.8% of the open room with its enclosure at 0, and all of it
     // was the reflected ground.
-    const float enc = g_gi_sky >= 0.0f ? g_gi_enc : gi_build(world);
+    const float enc = g_gi_sky >= 0.0f ? g_gi_enc : gi_build(world, n);
     return lerp(sharp, broad, roughness * roughness) * all * enc;
 }
 

@@ -2559,13 +2559,51 @@ nearest the crosshair and the way to pick another is to point at it.
     for rooms that have no windows, nothing emitting and nothing in them.
   - **What replaced it is ONE SCALAR on the sky term**, through the hook
     the canopy map already uses (`lighting.hlsli`'s `gi_diffuse` /
-    `gi_sky_visibility`): 17 rays over the hemisphere, cast against the
-    pieces' **own oriented boxes**, so it is exact at any wall thickness
-    and any angle and **a continuous scalar cannot produce a cliff**.
-    Sealed 0.050 at the eye, a 2 x 4 m doorway 0.120, and everything
-    between is reached by walking. The boxes nearest the camera ride in
-    the SHADOW CONSTANTS, which every lit pipeline binds already, so not
-    one root signature changed for it.
+    `gi_sky_visibility`): 32 rays cast against the pieces' **own oriented
+    boxes**, so it is exact at any wall thickness and any angle and **a
+    continuous scalar cannot produce a cliff**. Sealed 0.050 at the eye, a
+    2 x 4 m doorway 0.169, and everything between is reached by walking.
+  - **It is a FIELD, not a per-pixel cast** (`build_field.{h,cpp}`,
+    `shaders/build_field.hlsl`): 64 x 32 x 64 cells of 1 m round the
+    camera, R16_FLOAT, filled by `cs_build_field` and read with one
+    trilinear fetch (t51, an eighth range of the terrain's, the trees' and
+    the ground cover's tables). The per-pixel version shipped first on
+    purpose -- build it crude, look at it, then pay for the machinery --
+    and cost **11.6 ms a frame at 1440p** standing in a 24-piece hut. The
+    field costs **0.19 ms** (7.079 against 6.891), and walking the
+    shipping world where nothing is built is unchanged (6.47 / 6.49).
+  - **THE FIELD IS ALSO ON A 1 m LATTICE AND THAT IS NOT THE SAME THING
+    as what phase 3 did.** The occupancy lattice quantised the GEOMETRY --
+    a cell is rock or it is air, so a 1 m door is sealed and a 2 m door is
+    open sky. Here the geometry is exact and only the SMOOTH RESULT is
+    sampled on a grid and interpolated. Sampling a continuous function
+    coarsely blurs it; it cannot invent a cliff.
+  - **The whole volume is rebuilt EVERY FRAME a piece is near**, which is
+    not laziness: a cell with no box within reach rejects all 48 in a
+    couple of compares, so there is no toroidal store, no incremental fill
+    and no invalidation rule -- three things that would all have had to be
+    right -- and a piece placed or a wall knocked down needs no call.
+  - **IT IS SAMPLED ONE CELL ALONG THE NORMAL** (DDGI's normal bias, for
+    DDGI's reason). The field's cells are in the AIR and a shaded point is
+    on a wall, so a fetch at the surface brackets the cell just inside the
+    room against the cell just outside it -- 0.05 against 1.0 -- and a
+    sealed hut read **30% open with every cell in it correctly at 0.05**.
+    A whole cell is the distance that guarantees both bracketing cells are
+    on the room's own side of the wall, whatever the grid's phase.
+  - **THE RAYS ARE AN EQUAL-AREA SPIRAL, and rings were wrong in a way
+    worth keeping.** A ring puts several rays at ONE elevation, so a
+    horizontal slot -- the few centimetres between a deck laid on uneven
+    ground and the wall standing on it -- is either missed by all of them
+    or passed by all of them: a ring at 4 degrees down passed under the
+    walls of `--leak-test`'s hut everywhere and made a sealed room read
+    **42% open**. A golden-angle spiral has no two rays at the same
+    elevation, so a 5 cm slot 2 m off (1.4 degrees) costs one ray in
+    thirty-two, or none. (The hut's deck is laid flat now too: the word is
+    sealed or the test says nothing.) It reaches 19 degrees BELOW the
+    horizon because that is where a doorway is, and the weights are solid
+    angle rather than a cosine lobe about +y, because the scalar is
+    applied whatever way the surface faces -- a lobe weighted the zenith
+    so heavily that a doorway was worth almost nothing.
   - **It scales the BOUNCE as well as the sky, which the canopy does
     not** -- a crown has the lit ground under it, where the meadow a shed
     stands on is wholly outside its walls -- **and it scales the
@@ -2573,49 +2611,21 @@ nearest the crosshair and the way to pick another is to point at it.
     term is not in `sky`, so with the enclosure at 0 a sealed hut still
     kept **11.8%** of the open room and every bit of it was reflected
     meadow.
-  - **THE AIR IN A ROOM IS NOT A SURFACE**, and the shader's scalar
-    cannot reach it: the mist and the haze are lit by the share of open
-    sky AT THE EYE (`cam_sky`), and a hut stands in the open where that
-    is 1. So `build_gi.h` is compiled as C++ AND HLSL -- water_wave.h's
-    trick -- and the CPU evaluates the same scalar once a frame at the
-    camera and multiplies `cam_sky` by it. Without it a sealed hut
-    metered 107 nits against 466; with it, 78; with the specular too,
-    **23**.
-  - **The ray set is weighted by SOLID ANGLE, not by a cosine lobe about
-    +y.** The scalar is applied whatever way the surface faces, and a
-    cosine lobe weighted the zenith so heavily that a doorway -- which is
-    mostly at and below eye level -- was worth almost nothing: the 2 x 4
-    m opening moved the metered room 1.4x where it now moves it 1.7x.
-  - **The ray set's turn is jittered PER FRAME, not per pixel**, and the
-    shadow filter's lesson does not carry here. Per pixel it is an
-    unbiased estimate TAA should resolve, and TAA did not: the doorway's
-    still had **19.5** rms laplacian against the untold room's 3.5 --
-    visible grain on every wall. Per frame the field is spatially smooth
-    and TAA averages the sample over time instead: **7.5**, below the
-    sealed room's own 8.2 (which is the scan's grain at a lower
-    exposure). A fixed set was the other option and is what the cached
-    version will not need: the rings are 45 degrees apart in azimuth, so
-    a room's brightness would STEP as the hut is turned.
-  - **Measured** (`--leak-test`): a sealed hut **23 nits against 466**
-    with the lighting not told (**20.3x**, where the lattice gave 15.1x),
-    a doorway **35.4** (1.5x the sealed room, and 2.4x on the scalar at
-    the eye); `--build-test` 0 failures; walking the shipping world,
-    where nothing is built, **6.53 ms against 6.52** with `--no-build-gi`
-    -- free where there is no building.
-  - **WHAT IT COSTS, and why this is not finished**: standing in a
-    24-piece hut, **18.6 ms a frame at 1440p against 7.0** with the
-    layer not told (at 720p, 8.1 against 4.2). The rays are cast PER
-    PIXEL with no cache, which was the point -- build it crude, look at
-    it, and only then pay for the machinery. It reads right and it is
-    not shippable at that price. **The next step is the cache**: a
-    static per-structure field recomputed on the `Structures` generation
-    bump (a building changes only on place / remove / damage), a few
-    dozen rays against the ~20 nearby boxes per cache point, read
-    trilinearly -- exact at any wall thickness, no lattice, no per-pixel
-    rays, and no jitter to average.
-  - **Two things come free with it**: the walls still shadow the sun
-    through the cascades, and `nf_cover` goes to 0 indoors, which gives a
-    room back the local lights' bounce fill (a torch indoors).
+  - **THE AIR IN A ROOM IS NOT A SURFACE**, and no fetch of a field over
+    surfaces reaches it: the mist and the haze are lit by the share of
+    open sky AT THE EYE (`cam_sky`), and a hut stands in the open where
+    that is 1. So `build_gi.h` is compiled as C++ AND HLSL --
+    water_wave.h's trick -- and the CPU evaluates the same scalar
+    EXACTLY (no field, no bias) once a frame at the camera and multiplies
+    `cam_sky` by it. Without it a sealed hut metered 107 nits against 466;
+    with it, 78; with the specular too, 23.
+  - **Measured** (`--leak-test`): a sealed hut **35.7 nits against 464**
+    with the lighting not told (**13.0x**, where the lattice gave 15.1x
+    and a 1 m door 0x), a doorway **60.2** (1.7x the sealed room, 3.4x on
+    the scalar at the eye); it keeps 7.7% of the untold room against a
+    floor of 5.0%, the residue being the field's own blur.
+    `--build-test` and `--craft-test` 0 failures; the natural world's
+    sealed chamber still 0.00101 nits; cracks 0.
   - **How dark a windowless shed is at noon is a DESIGN call, not a
     measurement**, and it is settled as a number rather than discovered
     as a test failure: `build_enclosure` (the tuning panel's Build group,
@@ -2625,6 +2635,9 @@ nearest the crosshair and the way to pick another is to point at it.
     `--leak-test`'s verdict is the RATIO now, not the flood's distance: a
     sealed hut must land at that floor (which says every ray was blocked,
     not most of them) and a doorway must raise it.
+  - **Two things come free with it**: the walls still shadow the sun
+    through the cascades, and `nf_cover` goes to 0 indoors, which gives a
+    room back the local lights' bounce fill (a torch indoors).
 - **The navmesh takes HULL TRIANGLES, not an obstacle.** Every other
   stamp in `nav_tile` is a COLUMN of solid -- the field's spans, a trunk,
   a rock, a log -- and a building is not column-shaped: a roof is a plate

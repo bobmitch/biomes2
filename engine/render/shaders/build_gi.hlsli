@@ -1,51 +1,48 @@
 // ---------------------------------------------------------------------------
-// The shader's half of the building's sky visibility: the loop over the boxes
-// the shadow constants carry. The arithmetic -- the ray set, the slab test,
-// what a blocked ray is worth -- is in engine/render/build_gi.h, which the
-// CPU compiles too (it evaluates the same scalar once a frame at the camera,
-// for the air in a room). Included by shadow.hlsli, after its cbuffer.
+// Reading the building's sky visibility (build_field.h): one trilinear fetch
+// of a volume of 1 m cells round the camera. `cs_build_field` fills it from
+// the pieces' own oriented boxes; the whole argument, and the arithmetic both
+// it and the CPU run, is in build_gi.h.
+//
+// This replaced casting the rays PER PIXEL, which was the crude version on
+// purpose and cost 11.6 ms a frame at 1440p standing in a hut. A fetch also
+// fixes what the rays could not: a shaded point sits ON a surface, so every
+// ray had to ignore its first 6 cm or every wall occluded itself, which
+// brightened a band at the foot of every wall -- a shadow that got LIGHTER
+// the nearer it came to the thing casting it. The field's cells are in the
+// air and need no such exception.
+//
+// Included by shadow.hlsli, after its cbuffer and its linear sampler.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_BUILD_GI_HLSLI
 #define ENGINE_BUILD_GI_HLSLI
 
 #include "engine/render/build_gi.h"
 
-// The ray set's own turn about +y. The rings are kBgTurn apart in azimuth,
-// so with a fixed set a room's brightness would STEP as the hut is turned,
-// and a doorway would be worth one ray or two depending on which way it
-// faced. Jittered per POINT and per frame over the coarsest ring's
-// spacing, and resolved by TAA -- the shadow filter's own lesson (a per-texel
-// rotation gives blocks wider than TAA's neighbourhood and the history is
-// thrown away; a per-pixel one converges).
-float build_turn(float3 p) {
-    uint h = uint(l_shadow_frame.x) * 0x9E3779B1u;
-    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
-    return float(h & 0xFFFFFFu) * (kBgTurn / 16777216.0f);
-}
+Texture3D<float> g_build_field : register(t51);
 
-// 1 under open sky, down to l_build.y inside a sealed room.
-float build_enclosure(float3 p) {
+// 1 under open sky, down to l_build.y inside a sealed room. l_build2 is the
+// volume's min corner and its cell size; l_build.z is off (--no-build-gi, or
+// nothing built near enough to matter).
+//
+// SAMPLED ONE CELL ALONG THE NORMAL, which is not a fudge: the field's cells
+// are in the air and a shaded point is on a wall, so a fetch at the surface
+// brackets the cell just inside the room against the cell just outside it --
+// 0.05 against 1.0 -- and a sealed room read 30% open with every cell in it
+// correctly at 0.05. A whole cell is the distance that guarantees both
+// bracketing cells are on the room's own side of the wall, whatever the
+// grid's phase. It is DDGI's normal bias, for the same reason.
+float build_enclosure(float3 p, float3 n) {
     if (l_build.z < 0.5f) return 1.0f;
-    const int n = int(l_build.x);
-    if (n <= 0) return 1.0f;
-    // One test for the whole frame's worth of ground that no piece can
-    // reach, in place of the per-box reject run n times on every pixel:
-    // l_build.w is the furthest box from the camera plus a ray's reach.
-    const float3 dc = p - shadow_cam;
-    if (dot(dc, dc) > l_build.w * l_build.w) return 1.0f;
-    float ct, st;
-    sincos(build_turn(p), st, ct);
-    uint mask = 0u;
-    // Nearest first, so in a room the walls that enclose it come up before
-    // anything else and the break is early.
-    [loop] for (int i = 0; i < n; ++i) {
-        if (mask == kBgAll) break;
-        const float4 a = l_build_box[2 * i];      // centre xyz, its cos(yaw)
-        const float4 b = l_build_box[2 * i + 1];  // TRUE half extents xyz, its sin(yaw)
-        const float3 dw = p - a.xyz;
-        mask = bg_box_rays(mask, dw.x, dw.y, dw.z, a.w, b.w, b.x, b.y, b.z, ct, st);
-    }
-    return bg_enclosure(mask, l_build.y);
+    const float3 g = (p + n * l_build2.w - l_build2.xyz) / l_build2.w;   // cells
+    const float3 hi = float3(BG_FX, BG_FY, BG_FZ) - 0.5f;
+    // Outside the volume nothing is built: the boxes are gathered within
+    // BuildField::kGather of the camera, well inside the half extent, so the
+    // edge cells are open and the fetch has nothing to fall off.
+    if (any(g < 0.5f) || any(g > hi)) return 1.0f;
+    const float open =
+        g_build_field.SampleLevel(g_gi_linear, g / float3(BG_FX, BG_FY, BG_FZ), 0);
+    return bg_enclosure(open, l_build.y);
 }
 
 #endif

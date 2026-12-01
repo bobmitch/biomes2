@@ -77,17 +77,12 @@ cbuffer ShadowConstants : register(b2) {
     // Rock (RockLook): the far layer's strength at full distance, its scale
     // over the tile, the distances it fades in over (metres).
     float4 l_look4;
-    // What the player has BUILT (build_gi.hlsli): how many of the boxes
-    // below are filled, how much sky a sealed room keeps, z > 0.5 on
-    // (--no-build-gi), and how far from the camera a piece can still reach.
-    // Here rather than in a descriptor table because every lit pipeline
-    // binds this buffer already and none of their root signatures had to
-    // change for it.
+    // What the player has BUILT (build_gi.hlsli): x unused, y how much of
+    // the outside a SEALED room keeps, z > 0.5 on (--no-build-gi, or nothing
+    // built near enough to matter), w unused.
     float4 l_build;
-    // Two float4 a piece, the ones nearest the camera: centre xyz with
-    // cos(yaw), then TRUE half extents xyz -- the geometry, not the 1 m
-    // lattice's inflation -- with sin(yaw). 2 x BUILD_GI_BOXES; keep equal.
-    float4 l_build_box[96];
+    // Its field (build_field.h): the volume's min corner xyz, metres a cell.
+    float4 l_build2;
 };
 
 Texture2DArray<float>  g_shadow     : register(t8);
@@ -220,11 +215,12 @@ float shadow_factor(float3 world, float3 n) {
 }
 
 #include "engine/render/shaders/canopy.hlsli"
-#include "engine/render/shaders/build_gi.hlsli"
 // A static linear clamp sampler at s3 in every lit pipeline's root signature,
 // once DDGI's (ddgi.hlsli, removed with hardware RT); the forest map, the
 // heightfield GI, the screen-space bounce and the wet world sample through it.
 SamplerState g_gi_linear : register(s3);
+// After the sampler: it reads the building's field through it.
+#include "engine/render/shaders/build_gi.hlsli"
 #include "engine/render/shaders/ssgi.hlsli"
 #include "engine/render/shaders/hfgi.hlsli"
 

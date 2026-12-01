@@ -97,19 +97,6 @@ struct WaterConstants {
 };
 static_assert(sizeof(WaterConstants) == 672, "WaterConstants must match water.hlsl");
 
-// WHAT THE PLAYER HAS BUILT, for its own sky visibility (build_gi.hlsli).
-// The boxes nearest the camera ride in the SHADOW CONSTANTS, which every lit
-// pipeline binds already, so not one root signature changed for this -- the
-// crude version on purpose: if it reads well in play it becomes a cached
-// per-structure field and pays that plumbing then. 48 x 32 B = 1.5 KB.
-// kBuildGiBoxes must equal BG_BOXES in build_gi.h, and the array in
-// shadow.hlsli's cbuffer is twice it.
-const int kBuildGiBoxes = BG_BOXES;
-// How far from the camera a piece is worth carrying. A room is what this
-// measures and the rays reach 14 m (kBuildReach); past that a wall is
-// somebody else's and the terrain's own sky visibility already has it.
-const float kBuildGiRadius = 20.0f;
-
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
 // other.
@@ -124,8 +111,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           kHeapSlots = kFogOpenUav + 6;
+           kHeapSlots = kFogOpenUav + 8;   // [.. +6, +7] the building's field (BuildField)
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
+static_assert(BuildField::kSrv == kTrampleUav + 1 && BuildField::kUav == kTrampleUav + 2,
+              "the building's field is the end of the heap");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
 // Matches cbuffer ShadowConstants in shadow.hlsli: 368 bytes, in a 512-byte buffer.
@@ -157,10 +146,10 @@ struct ShadowConstants {
     float near_field[4];   // the near field (near_field.h): the volume's min world voxel xyz; w ready
     float look3[4];        // ... hex-tiling on, far detail strength, far detail scale; rock hex-tiling on (RockLook)
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
-    float build[4];        // what is built (build_gi.hlsli): boxes filled, a sealed room's floor, on
-    float build_box[2 * kBuildGiBoxes][4];
+    float build[4];        // what is built (build_gi.hlsli): a sealed room's floor (y), on (z)
+    float build2[4];       // its field (build_field.h): the volume's min corner xyz, metres a cell
 };
-static_assert(sizeof(ShadowConstants) == 2384, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 864, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -859,7 +848,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[11] = {};
+        D3D12_DESCRIPTOR_RANGE sr[12] = {};
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
@@ -914,9 +903,13 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].NumDescriptors = 1;
         sr[6].BaseShaderRegister = 43;
         sr[6].OffsetInDescriptorsFromTableStart = 65;
+        sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[11].NumDescriptors = 1;
+        sr[11].BaseShaderRegister = 51;   // the building's own sky visibility (build_gi.hlsli)
+        sr[11].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 11;
+        params[4].DescriptorTable.NumDescriptorRanges = 12;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1276,7 +1269,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
         up.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = 4096;   // ShadowConstants is 2384 bytes since the build layer's boxes
+        bd.Width = 1024;   // ShadowConstants is 864 bytes since the build layer's field
         bd.Height = 1;
         bd.DepthOrArraySize = 1;
         bd.MipLevels = 1;
@@ -1287,7 +1280,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
                                               IID_PPV_ARGS(&shadow_cb_[f]));
         if (FAILED(hr)) { error = hr_text("shadow cb", hr); return false; }
         shadow_cb_[f]->Map(0, nullptr, &shadow_cb_cpu_[f]);
-        std::memset(shadow_cb_cpu_[f], 0, 4096);
+        std::memset(shadow_cb_cpu_[f], 0, 1024);
     }
     return true;
 }
@@ -1386,18 +1379,6 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
     }
 }
 
-// The same scalar the shader puts on every surface, evaluated once for the
-// air (build_gi.h holds the arithmetic both languages run).
-float Renderer::build_enclosure_at(const float p[3]) const {
-    unsigned mask = 0u;
-    for (size_t i = 0; i < build_boxes_ && mask != kBgAll; ++i) {
-        const float* b = build_box_[i];
-        mask = bg_box_rays(mask, p[0] - b[0], p[1] - b[1], p[2] - b[2], b[3], b[7],
-                           b[4], b[5], b[6], 1.0f, 0.0f);
-    }
-    return bg_enclosure(mask, build_floor_);
-}
-
 void Renderer::record_shadows(const ViewConstants& view) {
     ShadowConstants sc = {};
     sc.res = float(shadow_atlas_);
@@ -1482,49 +1463,21 @@ void Renderer::record_shadows(const ViewConstants& view) {
     // the near field or the sky-access flood at all: a 1 m lattice cannot
     // represent a doorway, which is measured in that header.
     sc.build[1] = build_floor_;
-    build_boxes_ = 0;
     build_cam_enclosure_ = 1.0f;
-    if (structures_ && build_gi_ && mode_ != Mode::Wireframe) {
-        build::Structures::Box bx[kBuildGiBoxes];
-        build_boxes_ = structures_->boxes_near(view.cam_pos, kBuildGiRadius,
-                                               size_t(kBuildGiBoxes), bx);
-        for (size_t i = 0; i < build_boxes_; ++i) {
-            float* d = build_box_[i];
-            d[0] = bx[i].c[0]; d[1] = bx[i].c[1]; d[2] = bx[i].c[2]; d[3] = bx[i].cs;
-            d[4] = bx[i].h[0]; d[5] = bx[i].h[1]; d[6] = bx[i].h[2]; d[7] = bx[i].sn;
-            sc.build_box[2 * i][0] = d[0];
-            sc.build_box[2 * i][1] = d[1];
-            sc.build_box[2 * i][2] = d[2];
-            sc.build_box[2 * i][3] = d[3];
-            sc.build_box[2 * i + 1][0] = d[4];
-            sc.build_box[2 * i + 1][1] = d[5];
-            sc.build_box[2 * i + 1][2] = d[6];
-            sc.build_box[2 * i + 1][3] = d[7];
-        }
-        sc.build[0] = float(build_boxes_);
+    const bool build_gi_on = structures_ != nullptr && build_gi_ && mode_ != Mode::Wireframe;
+    if (build_field_.gather(build_gi_on ? structures_ : nullptr, view.cam_pos, post_frame_) > 0) {
         sc.build[2] = 1.0f;
-        // How far a piece can still matter from here: the furthest box the
-        // frame carries, plus a ray's reach. One compare in the shader then
-        // excuses every pixel of ground beyond it from the per-box loop.
-        float far2 = 0.0f;
-        for (size_t i = 0; i < build_boxes_; ++i) {
-            const float* d = build_box_[i];
-            const float dx = d[0] - view.cam_pos[0], dy = d[1] - view.cam_pos[1],
-                        dz = d[2] - view.cam_pos[2];
-            const float r2 = dx * dx + dy * dy + dz * dz;
-            if (r2 > far2) far2 = r2;
-        }
-        sc.build[3] = std::sqrt(far2) + kBgReach + 2.0f;
-        // THE AIR IN A ROOM IS NOT A SURFACE, and the shader's scalar cannot
-        // reach it: the mist and the haze are lit by the share of open sky AT
-        // THE EYE (cam_sky, the heightfield GI's geometric one), and a hut
-        // stands in the open where that is 1. Without this a sealed hut
-        // metered 107 nits against 466 not told -- the surfaces were already
-        // at the floor and almost all of what was left was daylit air in the
-        // room, which is the same leak the near field's own `nf_openness`
-        // exists for. One evaluation, at the camera, with no turn: a line of
-        // sight from the air in a room stays in that room.
-        build_cam_enclosure_ = build_enclosure_at(view.cam_pos);
+        build_field_.constants(sc.build2);
+        // THE AIR IN A ROOM IS NOT A SURFACE, and a field over the volume
+        // cannot be fetched for it: the mist and the haze are lit by the
+        // share of open sky AT THE EYE (cam_sky, the heightfield GI's
+        // geometric one), and a hut stands in the open where that is 1.
+        // Without this a sealed hut metered 107 nits against 466 not told --
+        // the surfaces were already at the floor and almost all of what was
+        // left was daylit air in the room, which is the same leak the near
+        // field's own `nf_openness` exists for. One evaluation, exact, at
+        // the camera: a line of sight from the air in a room stays in it.
+        build_cam_enclosure_ = build_field_.enclosure_at(view.cam_pos, build_floor_);
     }
     // The canopy map darkens the sky term.
     for (int k = 0; k < 3; ++k) sc.canopy[k] = canopy_origin_[k];
@@ -3263,6 +3216,8 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         }
         // The key light's shadow past the cascades.
         if (!far_.init(device_.Get(), srv_heap_.Get(), error)) return false;
+        // What a building leaves of the outside (ADR-009 phase 3).
+        if (!build_field_.init(device_.Get(), srv_heap_.Get(), error)) return false;
         canopy_.set_models(trees_.models(), trees_.looks());
         // Three workers: the first fill of a 500 m radius is ~300 tiles, and
         // the frame loop never waits on them.
@@ -4485,6 +4440,11 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     record_shadows(view);
     prof_.mark(cmd_.Get(), "shadows (rest)");
+    // What a building leaves of the outside, over the volume every lit shader
+    // then reads with one fetch. After record_shadows, which gathered its
+    // boxes, and before anything lit.
+    build_field_.record(cmd_.Get(), UINT(frame_));
+    prof_.mark(cmd_.Get(), "build field");
     // The near field (after the shadow constants, which carry the heightfield's
     // corner, and before anything lit, or the camera's sky share, reads it).
     if (near_live) {

@@ -236,6 +236,7 @@ if(BIOMES2_ENGINE)
     engine/render/near_field.cpp
     engine/render/sky_access.cpp
     engine/render/far_shadow.cpp
+    engine/render/build_field.cpp
     engine/render/scan_library.cpp
     engine/render/forest_map.cpp
     engine/render/foam_pattern.cpp

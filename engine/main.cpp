@@ -9958,9 +9958,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 uint32_t door[2] = {0, 0};
                 float q0[4];
                 yq(0.0f, q0);
+                // ALL FOUR TILES AT ONE HEIGHT, and the walls on top of
+                // them. Laid at each tile's own ground the deck steps by a
+                // few centimetres over this site, which leaves a hairline
+                // slot between a tile's top and the wall standing on it --
+                // and a slot is a real opening: once the rays reached below
+                // the horizon (build_gi.h) a "sealed" hut read 30% open
+                // through it. The word is sealed or the test says nothing.
                 for (int i = 0; i < 4; ++i) {
                     const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
-                    const float p[3] = {px, wg.height(px, pz), pz};
+                    const float p[3] = {px, hgy, pz};
                     g_structures.place(t_floor, p, q0, 0.0);
                 }
                 const float top = hgy + 0.12f;

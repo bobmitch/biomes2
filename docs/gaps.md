@@ -256,18 +256,19 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **THE BUILDING'S SKY VISIBILITY IS CAST PER PIXEL WITH NO CACHE**, and
-  that is the crude version on purpose -- build it, look at it, and only
-  then pay for the machinery. It costs **18.6 ms a frame at 1440p
-  standing in a 24-piece hut against 7.0** with `--no-build-gi` (720p:
-  8.1 against 4.2), and nothing where no piece is near (walking the
-  shipping world 6.53 ms against 6.52). It reads right and it is not
-  shippable at that price. The next step is the one ADR-009 phase 3's
-  second attempt names: a static per-structure field recomputed on the
-  `Structures` generation bump -- a building changes only on place /
-  remove / damage -- a few dozen rays against the ~20 nearby boxes per
-  cache point, read trilinearly. Exact at any wall thickness, no
-  lattice, no per-pixel rays, and no per-frame jitter to average out.
+- **THE BUILDING'S FIELD REACHES 32 m FROM THE CAMERA AND STOPS.** It is
+  64 x 32 x 64 cells of 1 m, and `BuildField::kGather` carries only the
+  48 pieces within 20 m, so a base further off than that is lit as though
+  it were not there -- a room seen through its door from 25 m away is as
+  bright as the meadow, and dims as you walk up. Nothing has been seen to
+  pop yet (a room that far off is a few pixels), and the fix when it is
+  is a second, coarser field rather than a bigger one.
+  [Building; ADR-004 L6]
+- **A 1 m field blurs a room's edges by about half a metre.** The normal
+  bias keeps a wall's own face honest, but the sealed hut still keeps
+  7.7% of the open room against the 5% floor it is allowed, and a 2 m
+  closet would keep more. Finer cells are the answer and cost memory
+  rather than time (the fill is ~0.19 ms); nobody has needed them yet.
   [Building; ADR-004 L6]
 - **A hut's inside is lit by its own four walls and nothing else.** A
   room reads as a dim room now (`--leak-test`: sealed, 23 nits against
