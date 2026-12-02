@@ -297,7 +297,13 @@ int Survival::station_level(const std::string& name) const {
 }
 
 bool Survival::known(int recipe) const {
-    return recipes_ && recipes_->valid(recipe) && recipe < int(known_.size()) && known_[size_t(recipe)] != 0;
+    if (!recipes_ || !recipes_->valid(recipe)) return false;
+    // Free materials knows everything: discovery is a property of the
+    // materials held (ADR-009 decision 3), and in this mode every
+    // material is held. An override, not a write -- `known_` keeps the
+    // real set underneath.
+    if (free_materials_) return true;
+    return recipe < int(known_.size()) && known_[size_t(recipe)] != 0;
 }
 
 void Survival::note_held(int item, bool announce) {
@@ -360,6 +366,7 @@ CraftResult Survival::resolve_build(int recipe, Inventory& inv) const {
     const RecipeDef& d = (*recipes_)[recipe];
     if (!d.builds()) return CraftResult::NoRecipe;
     if (!d.station.empty() && station_level(d.station) < d.station_level) return CraftResult::NoStation;
+    if (free_materials_) return CraftResult::Ok;   // nothing wanted, nothing taken
     for (size_t k = 0; k < d.cost.size(); ++k) {
         const int it = table_->find(d.cost[k].item);
         if (it < 0 || inv.count_of(it) < d.cost[k].count) return CraftResult::Missing;
@@ -384,6 +391,10 @@ CraftResult Survival::take_for_build(int recipe) {
 
 void Survival::refund(int recipe) {
     if (!recipes_ || !recipes_->valid(recipe)) return;
+    // Nothing was taken, so nothing comes back -- otherwise taking a
+    // piece down in this mode would fill the bag with wood that was
+    // never spent, which is the slot this exists to keep empty.
+    if (free_materials_) return;
     const RecipeDef& d = (*recipes_)[recipe];
     for (size_t k = 0; k < d.cost.size(); ++k) {
         const int it = table_->find(d.cost[k].item);
@@ -421,12 +432,17 @@ CraftResult Survival::resolve_craft(int recipe, Inventory& inv) const {
     if (!d.station.empty() && station_level(d.station) < d.station_level) return CraftResult::NoStation;
     const int out = table_->find(d.item);
     if (out < 0) return CraftResult::NoRecipe;
-    for (size_t k = 0; k < d.cost.size(); ++k) {
-        const int it = table_->find(d.cost[k].item);
-        if (it < 0 || inv.count_of(it) < d.cost[k].count) return CraftResult::Missing;
+    // Free materials waives the cost; the OUTPUT still has to go
+    // somewhere, so the room check stays exactly as honest as ever --
+    // and with nothing coming out of the bag first, a full bag is full.
+    if (!free_materials_) {
+        for (size_t k = 0; k < d.cost.size(); ++k) {
+            const int it = table_->find(d.cost[k].item);
+            if (it < 0 || inv.count_of(it) < d.cost[k].count) return CraftResult::Missing;
+        }
+        for (size_t k = 0; k < d.cost.size(); ++k)
+            inv.remove(table_->find(d.cost[k].item), d.cost[k].count);
     }
-    for (size_t k = 0; k < d.cost.size(); ++k)
-        inv.remove(table_->find(d.cost[k].item), d.cost[k].count);
     if (inv.add(out, d.count) > 0) return CraftResult::NoRoom;
     return CraftResult::Ok;
 }

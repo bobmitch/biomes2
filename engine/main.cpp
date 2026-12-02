@@ -2579,6 +2579,13 @@ void register_tunables() {
     range("build_snap_radius", "Build", "Snap radius",
           0.25f, 2.0f, 0.05f, "m", [] { return g_placement.snap_radius(); },
           [](float v) { g_placement.set_snap_radius(v); });
+    // INFINITE MATERIALS for build testing (survival.h). In the tuning
+    // panel rather than the options screen because it is a debug dial,
+    // live and never saved: `, the panel, this toggle, and every piece in
+    // the build menu is buildable for nothing with the bag untouched.
+    toggle("build_free", "Build", "Free materials (debug)",
+           [] { return g_surv_ok && g_surv.free_materials(); },
+           [](bool b) { if (g_surv_ok) g_surv.set_free_materials(b); });
     const char* E = "Exposure";
     range("ev_comp", E, "Exposure compensation", -4.0f, 4.0f, 0.25f, "EV", [&] { return R.ev_comp(); },
           [&](float v) { R.set_ev_comp(v); });
@@ -6835,6 +6842,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // not care, so the longer name is tested first and the shorter
         // only matches when it ends the word (CLAUDE.md's --ground trap).
         if (c2.find("--no-build-gi") != std::string::npos) g_renderer.set_build_gi(false);
+        // Infinite materials, for a still of the whole build menu or for
+        // walking in and building without foraging first (survival.h).
+        if (c2.find("--free-build") != std::string::npos) g_surv.set_free_materials(true);
         {
             const size_t be = c2.find("--build-enclosure ");
             if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
