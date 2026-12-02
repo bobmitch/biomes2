@@ -347,6 +347,10 @@ float halton(int i, int b) {
 // Far edges 28, 100, 380 m and 1.6 km. The last used to be 520 m with a
 // 52 m fade: shadows switched on in front of the player as he walked.
 const float kCascadeSplit[5] = {0.2f, 28.0f, 100.0f, 380.0f, 1600.0f};
+// ... except cascade 0's far edge, which is the quality level's (below).
+static float cascade_split(unsigned c, float split0) {
+    return c == 1u ? split0 : kCascadeSplit[c];
+}
 // Each cascade draws into a corner of its slice at its own resolution, and
 // the atlas is the biggest of them. Four levels (Renderer::set_shadow_
 // quality); the near two are what a dappled wood is limited by, the far two
@@ -360,6 +364,23 @@ const float kCascadeSplit[5] = {0.2f, 28.0f, 100.0f, 380.0f, 1600.0f};
 // every fourth frame and mostly as impostors, so once the atlas is paid
 // for they are free -- 6144 everywhere walks the spawn wood in 13.78 ms
 // against 13.73 for 6144 6144 4096 4096, the same memory either way.
+// CASCADE 0'S FAR EDGE IS THE SECOND AXIS, and at the bottom of the range
+// it is far the cheaper one. The cascade is fitted to a sphere round its own
+// slice, so halving the split halves its texel; what that costs is the trees
+// cascade 1 picks up with the ground given back to it, which scales with
+// cascade 1's OWN resolution -- free at low's 1024, +0.10 ms at medium's
+// 2048, +0.42 ms at high's 4096. The gain runs the other way, since a texel
+// already finer than the leaves buys nothing. Per point of agreement with an
+// ultra render of the spawn wood (the share of pixels more than 20 levels
+// off it): 0.001 ms at low, 0.04 at medium, 0.56 at high, against 0.054 and
+// 0.60 for buying the same thing with resolution. So low and medium take
+// 14 m and high and above keep 28, where the two axes cost the same.
+//   low     22.16% off ultra at 28 m ->  9.67% at 14, 5.74 -> 5.75 ms
+//   medium   7.90%                   ->  5.48%,       6.51 -> 6.61 ms
+//   high     3.93%                   ->  3.18%,       8.89 -> 9.31 ms (no)
+// It is also what stops low LEAKING light at the foot of every wall (the
+// shadow bias's own entry): 12 cm of panel is under two texels at 6.6 cm.
+const float kCascadeSplit0ByQuality[5] = {14.0f, 14.0f, 28.0f, 28.0f, 28.0f};
 const UINT kCascadeResByQuality[5][4] = {
     {1024, 1024, 2048, 2048},
     {2048, 2048, 4096, 4096},
@@ -1117,6 +1138,13 @@ void Renderer::apply_shadow_quality(int q) {
     // BIOMES_CASCADE_RES="a,b,c,d" overrides the level, for tuning the mix:
     // what the near cascade costs and what the far ones are worth are very
     // different questions, and the levels are a guess until swept.
+    // BIOMES_C0_SPLIT=<m> overrides cascade 0's far edge, for sweeping it.
+    static const char* split_env = std::getenv("BIOMES_C0_SPLIT");
+    cascade_split0_ = kCascadeSplit0ByQuality[q];
+    if (split_env && *split_env) {
+        const float v = float(std::atof(split_env));
+        if (v >= 4.0f && v <= 90.0f) cascade_split0_ = v;
+    }
     static const char* mix = std::getenv("BIOMES_CASCADE_RES");
     const char* p = mix;
     for (UINT c = 0; c < kCascades; ++c) {
@@ -1319,7 +1347,7 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
     const float diag = view.tan_half_fov * std::sqrt(1.0f + view.aspect * view.aspect);
     for (UINT c = 0; c < kCascades; ++c) {
         if (!due[c]) continue;
-        const float n = kCascadeSplit[c], f = kCascadeSplit[c + 1];
+        const float n = cascade_split(c, cascade_split0_), f = cascade_split(c + 1, cascade_split0_);
         const float rn = n * diag, rf = f * diag;
         float zc = ((f * f + rf * rf) - (n * n + rn * rn)) / (2.0f * (f - n));
         if (zc > f) zc = f;
@@ -1385,7 +1413,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
     ShadowConstants sc = {};
     sc.res = float(shadow_atlas_);
     for (int k = 0; k < 3; ++k) sc.cam[k] = view.cam_pos[k];
-    for (UINT c = 0; c < kCascades; ++c) sc.split[c] = kCascadeSplit[c + 1];
+    for (UINT c = 0; c < kCascades; ++c) sc.split[c] = cascade_split(c + 1, cascade_split0_);
     const bool on = shadows_on_ && mode_ != Mode::Wireframe;
     if (!on) sc.res = -sc.res;
     sc.shadow_frame[0] = float(post_frame_ % 1024u);

@@ -8593,7 +8593,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 for (UINT c = 0; c < engine::Renderer::cascade_count(); ++c)
                     std::fprintf(f, " %u/%.1fcm", g_renderer.cascade_res(c),
                                  100.0 * double(g_renderer.cascade_texel(c)));
-                std::fprintf(f, "\n");
+                // Cascade 0's far edge is the level's too, and the texels
+                // above cannot be read without it.
+                std::fprintf(f, "; cascade 0 to %.0f m\n", double(g_renderer.cascade_split0()));
                 const engine::Renderer::CrackCount& cc = g_renderer.last_cracks();
                 std::fprintf(f, "cracks below the horizon: %zu undrawn (far depth, scene targets clear); "
                                 "far depth alone %zu; of %zu pixels below it\n",

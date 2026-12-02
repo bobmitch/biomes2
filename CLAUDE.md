@@ -5086,13 +5086,13 @@ the terrain and the trees and received by both through one function,
   `--shadow-quality <0..4>`, saved; live -- the atlas is rebuilt and every
   cascade redrawn):
 
-  | | cascades | atlas | VRAM | texels | wood |
-  | --- | --- | --- | --- | --- | --- |
-  | low | 1024 1024 2048 2048 | 2048 | 64 MB | 6.6 / 23.6 / 38.7 / 160 cm | 5.75 |
-  | **medium** | 2048 2048 4096 4096 | 4096 | 256 MB | 3.3 / 11.8 / 19.3 / 80 cm | 6.49 |
-  | high | 4096 4096 4096 4096 | 4096 | 256 MB | 1.7 / 5.9 / 19.3 / 80 cm | 9.18 |
-  | very high | 6144 6144 6144 6144 | 6144 | 576 MB | 1.1 / 3.9 / 12.9 / 53 cm | 13.63 |
-  | ultra | 8192 8192 8192 8192 | 8192 | 1024 MB | 0.8 / 3.0 / 9.7 / 40 cm | 19.48 |
+  | | cascades | c0 to | atlas | VRAM | texels | wood |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | low | 1024 1024 2048 2048 | 14 m | 2048 | 64 MB | 3.3 / 23.6 / 38.7 / 160 cm | 5.75 |
+  | **medium** | 2048 2048 4096 4096 | 14 m | 4096 | 256 MB | 1.7 / 11.8 / 19.3 / 80 cm | 6.61 |
+  | high | 4096 4096 4096 4096 | 28 m | 4096 | 256 MB | 1.7 / 5.9 / 19.3 / 80 cm | 9.18 |
+  | very high | 6144 6144 6144 6144 | 28 m | 6144 | 576 MB | 1.1 / 3.9 / 12.9 / 53 cm | 13.63 |
+  | ultra | 8192 8192 8192 8192 | 28 m | 8192 | 1024 MB | 0.8 / 3.0 / 9.7 / 40 cm | 19.48 |
 
   Texels are what one holds on the ground at the spawn wood; ms are
   `--walk 15 --uncapped` at 2560 x 1440 there (the same still in the open
@@ -5137,12 +5137,39 @@ the terrain and the trees and received by both through one function,
   every layer, with no early-Z to stop it because the test `discard`s. The
   cost therefore follows how much canopy is in cascade 0 -- +2.8 ms in a
   dense wood, +0.9 in the open.
-- **Not done, the next lever if high is wanted for free**: cascade 0's
-  split is 28 m and its map is fitted to a sphere round that whole slice.
-  Pulling the split in would make its texels finer AND its caster draw
-  smaller, both for nothing, at the price of handing 18-28 m to cascade 1's
-  coarser map. Untried; it changes the shadows everywhere, not just where
-  the resolution is short.
+- **CASCADE 0'S FAR EDGE IS THE SECOND AXIS, and at the bottom of the range
+  it is far the cheaper one** (`kCascadeSplit0ByQuality`, beside the
+  resolutions; `BIOMES_C0_SPLIT=<m>` overrides it as `BIOMES_CASCADE_RES`
+  overrides them). The cascade is fitted to a sphere round its OWN slice, so
+  halving the split halves its texel; what that costs is the trees cascade 1
+  picks up with the ground handed back to it, which scales with **cascade
+  1's** own resolution, while the gain runs the other way -- a texel already
+  finer than the leaves buys nothing. Both ends measured at the spawn wood,
+  the quality as the share of pixels more than 20 levels off an ULTRA render
+  of the same frame:
+
+  | 28 m -> 14 m | off ultra | walking (1440p) | per point |
+  | --- | --- | --- | --- |
+  | low (c1 1024) | 22.16% -> **9.67%** | 5.74 -> 5.75 ms | 0.001 ms |
+  | medium (c1 2048) | 7.90% -> **5.48%** | 6.51 -> 6.61 ms | 0.04 ms |
+  | high (c1 4096) | 3.93% -> 3.18% | 8.89 -> 9.31 ms | 0.56 ms |
+
+  Against the RESOLUTION axis, which costs 0.054 ms a point going low ->
+  medium and **0.60 medium -> high**: so the split is fifty times cheaper
+  than texels at the bottom, fifteen at medium, and at high the two cost the
+  same and it buys nothing worth having. Low and medium take 14 m; high and
+  above keep 28. **Medium + 14 m is the best entry in the table**: cascade 0
+  at 1.7 cm, which is HIGH's near texel, on medium's 256 MB atlas for
+  +0.10 ms, where the high level charges +2.38 ms for it.
+  **And what it fixed was not only the wall band it was tried for.** Low's
+  6.6 cm map was leaking light over the WHOLE forest floor -- mean luma
+  145.32 against ultra's 134.99, a fifth of the frame more than 20 levels
+  out -- so a third of that error went for nothing. The 14-28 m band does go
+  to cascade 1's coarser map at every level, and that is what the split
+  spends; the agreement figures already net it out, since they improve at
+  all three. One caveat on all of it: this is one camera in a closed birch
+  wood at 08:00, which is the worst case both for cascade 0's fill and for
+  leaf-shadow fidelity. A bare hillside moves less, in both directions.
 - **Time-sliced** (`cascades_due`): cascade 0 every frame, 1 every second,
   2 and 3 every fourth, interleaved -- two drawn a frame. Each keeps the
   matrix its map was drawn with. **A moving caster past 28 m therefore
@@ -5238,11 +5265,14 @@ the terrain and the trees and received by both through one function,
   with resolution is what made the texel-scaled terms look guilty.
   `--shadow-bias <m>` and `--shadow-offset <texels>`, and both are in the
   tuning panel's Lighting group.
-  **At "low" the band survives** (3.59) and no bias fixes it: cascade 0's
-  texel is 6.6 cm there and a 12 cm wall is under two texels thick in the
-  map, so its foot is genuinely under-sampled. That is what the setting
-  costs. The mist's `key_visibility` takes one tap of the same four
-  cascades.
+  **At "low" the band survived the bias fix** (3.58) and no bias could
+  reach it: a 12 cm wall was under two texels thick in a 6.6 cm map, so its
+  foot was genuinely under-sampled. **What fixed it was cascade 0's SPLIT**
+  (above), not its resolution: 14 m halves the texel to 3.3 cm for nothing,
+  and the band goes 3.58 -> **1.13**, which is ultra's own number. 20 m is
+  not enough (1.91) and 10 m buys nothing more (1.13). Raising the
+  resolution instead reaches the identical 1.13 and costs +0.55 ms.
+  The mist's `key_visibility` takes one tap of the same four cascades.
 - **Past 1.6 km: the far terrain shadow** (`engine/render/far_shadow.{h,cpp}`,
   `shaders/far_shadow.hlsl`; `--no-far-shadow`). The resident clipmap drawn
   depth-only from above into 1024^2 texels of 8 m, 8 km round the camera

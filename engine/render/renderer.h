@@ -675,6 +675,8 @@ public:
     // (its last fit; 0 before the first frame). The shot report prints them.
     UINT shadow_atlas_res() const { return shadow_atlas_; }
     UINT cascade_res(UINT c) const { return cascade_res_[c < kCascades ? c : 0]; }
+    // Cascade 0's far edge in metres: the quality level's second axis.
+    float cascade_split0() const { return cascade_split0_; }
     float cascade_texel(UINT c) const { return cascades_[c < kCascades ? c : 0].texel; }
     static UINT cascade_count() { return kCascades; }
     // The scans' sampler for the current setting, for s5's table.
@@ -901,6 +903,7 @@ private:
     int  shadow_quality_ = 1;
     UINT shadow_atlas_ = 4096;
     UINT cascade_res_[kCascades] = {2048, 2048, 4096, 4096};
+    float cascade_split0_ = 14.0f;   // cascade 0's far edge, m (the quality level's)
     void apply_shadow_quality(int q);
     ComPtr<ID3D12Resource>       shadow_map_;
     ComPtr<ID3D12DescriptorHeap> shadow_dsv_heap_;
