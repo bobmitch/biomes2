@@ -256,7 +256,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         sr[6].OffsetInDescriptorsFromTableStart = 65;
         // What a building leaves of the outside (build_gi.hlsli), t51.
         sr[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        sr[8].NumDescriptors = 1;
+        sr[8].NumDescriptors = 2;   // t51 coarse, t52 fine
         sr[8].BaseShaderRegister = 51;
         sr[8].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         D3D12_ROOT_PARAMETER p[5] = {};

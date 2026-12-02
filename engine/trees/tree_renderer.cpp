@@ -245,7 +245,7 @@ bool TreeRenderer::create_pipelines(std::string& error) {
         srange[7].OffsetInDescriptorsFromTableStart = 67;
         // What a building leaves of the outside (build_gi.hlsli), t51.
         srange[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        srange[9].NumDescriptors = 1;
+        srange[9].NumDescriptors = 2;   // t51 coarse, t52 fine
         srange[9].BaseShaderRegister = 51;
         srange[9].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         D3D12_ROOT_PARAMETER p[12] = {};

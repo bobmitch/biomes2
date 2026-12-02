@@ -2575,6 +2575,174 @@ nearest the crosshair and the way to pick another is to point at it.
     world per cell; an empty block is **0.07 us**.
 - **THE LIGHTING HALF WAS BUILT ON THE 1 m LATTICE AND IS NOW A SCALAR**
   (`engine/render/build_gi.h`, `shaders/build_gi.hlsli`; 2026-11-30).
+  **`docs/adr-010-indoor-light.md` is the plan to replace it, and its
+  PHASES 0 TO 4 ARE BUILT** (2026-12-01).
+  - **IT HAS TWO PITCHES** (ADR-010 decision 5, phase 4): the 1 m volume
+    over 64 x 32 x 64 m, and a SECOND of 32 x 24 x 32 cells at 0.5 m --
+    16 x 12 x 16 m round the camera, the room the player is in and the
+    next one -- faded into the coarse one over its own last 2 m, both
+    being estimates of the same smooth function. The two SRVs are
+    ADJACENT in the heap (t51, t52), so the terrain's, the trees' and the
+    ground cover's tables reach both by changing a count rather than
+    their shape.
+    **THE MEASUREMENT CAME FIRST AND IT CHANGED THE DESIGN.**
+    `--leak-test` compares the field's exact answer at a shaded point
+    against the same sampled on a lattice, 384 points on a room's own
+    surfaces, one ray set, one frame: a **1 m pitch is wrong by 0.0702,
+    FIFTY-FOUR PER CENT** of the 0.130 the enclosure averages there, and
+    0.5 m by 0.0262, twenty. **The obvious cheap fix is dead**: shrinking
+    the NORMAL BIAS alone, a whole cell to half, leaves it at 51.6%, so
+    the bias is two points of the fifty-four and the trilinear sampling
+    is the rest. In the picture (`--no-build-fine` is the A/B): a sealed
+    hut **34.6 -> 26.8 nits**, 13.2x the untold room becoming 17.0x, the
+    residual it keeps above the floor **2.6 -> 0.9 points**; a doorway
+    75.2 -> 61.3, a sharper falloff.
+    **Cost +0.42 ms at 1440p with 80 pieces** (the fill 0.475 -> 0.899),
+    and that cost is **mostly FIXED PER PASS, not per cell**: 3,072 cells
+    cost 0.344 ms and 24,576 cost 0.424, so the box was sized by what a
+    room needs and the hut's numbers are identical at 24 m.
+    **An interleaved update was built and measured to do NOTHING, twice.**
+    Spreading cells over frames is safe now the volume accumulates, so it
+    should have halved the level: alternate CELLS gave 0.850 -> 0.874 ms
+    (a wave with any active lane runs the ray loop anyway), alternate
+    thread GROUPS skip properly and gave 0.899. **The cost is not the ray
+    work.** The mechanism is kept with `stride` 1; the fixed cost is what
+    to attack and nobody has. Its box still cannot express a
+  window or a chair -- that is the rest of the ADR -- but the crawl, the
+  budget and the directionlessness are out of it, and **the day the box
+  stops being the shape, a test says so** (below).
+  - **AND SECTION 23 ASKS THE SAME QUESTION OF THE LIGHT**, which is
+    what ADR-010's phase 5 (hardware ray tracing) exists to answer and
+    needs no DXR to measure: the same 32 rays, from the same points,
+    against the pieces' oriented SHAPES and against their drawn
+    TRIANGLES -- two independent answers to one question. Over 1,121
+    points round one of each piece kind, each at its own yaw: **mean
+    0.0004 of the share open, worst 0.0625, where one ray in thirty-two
+    is 0.0312.** The mean disagreement is an eightieth of a ray and the
+    worst is two rays at the roof's sheared ends. **Tracing the real
+    geometry would answer identically**, so the TLAS is not built: it
+    would buy nothing but its own upkeep, and phase 4 measured that the
+    rays are not what this layer spends anyway. Section 22 going red (a
+    hole, or a shape that is not convex) or section 23 going red is what
+    flips it, and the cost argument flips with furniture -- this traced
+    60 triangles where a furnished room is hundreds a piece.
+  - **IS A PIECE STILL A BOX? `--build-test` SECTION 22 ASSERTS IT**
+    (ADR-010 decision 1, phase 3). The lighting traces the pieces' own
+    oriented shapes, not their meshes, and that is EXACT only while every
+    row in the table is the shape it reports -- which it is: a wall, a
+    floor, a post, a beam and the bench are boxes, and a roof is a plate,
+    which phase 0 gave it. So tracing triangles would cost rays for an
+    identical picture, and the GI deliberately did NOT move to the mesh.
+    What moved instead is the assumption, into an assertion: per row, the
+    mesh's own volume (the divergence theorem over its triangles, every
+    piece's mesh being closed) against the GI box's `8 h0 h1 h2`, and
+    every vertex's distance outside that box. **Worst volume 0.000% off,
+    worst vertex 0.060 m outside** (`wood_roof_2x2`'s shear sliver). The
+    roof's exactness is not luck: **a shear preserves volume**, so the
+    sheared plate the mesh draws and the pitched box the light traces hold
+    the same wood to the digit. **VOLUME is what catches a hole and
+    containment cannot** -- a wall with a window has every vertex where it
+    always was -- so a window, an arch, a door frame or a chair turns
+    section 22 red, which is the signal to build the rest of decision 1.
+  - **The grass bares by the piece's FOOTPRINT, not the box round it.**
+    `column_span` marked every column inside the piece's world-axis box,
+    inflated to `kVoxelInflate` for a lattice it is not feeding, so a 2 m
+    wall at 45 degrees bared a square as wide as the wall is long and a
+    12 cm panel cleared half a metre of meadow either side of itself.
+    Measured (`BIOMES_GRASS_BOX=1` is the A/B): **16 columns bared, the
+    furthest 1.06 m off the wall's line -- now 10, the furthest 0.35 m**,
+    against a geometric bound of 0.41 m (the piece's half thickness plus
+    half a column's diagonal, which is the furthest a square that really
+    overlaps it can have its centre). The deck in section 19 leaves 13926
+    blades where it left 13871. **The guard lied in both directions
+    first**: it wrote the wall's length axis as `(cos, sin)` where a
+    quaternion about +y maps the piece's x to `(cos, 0, -sin)` here, so a
+    column at the far END read as a metre off the SIDE and the check was
+    red whatever the code did. It asks `boxes_near` for the axis now --
+    **a guard should ask the engine for a convention, not restate it.**
+  - **IT IS NOT ONE SCALAR A ROOM ANY MORE** (ADR-010 decision 3, phase
+    2). A cell carries the share of the outside still open AND the mean
+    direction of the rays that got out, less what a wholly open cell
+    would give -- so an unobstructed cell reads exactly zero direction
+    and the world outside a building is bit for bit what it was, and a
+    sealed cell reads zero too because nothing escapes. Only PARTLY open
+    cells are modulated, which is what a doorway makes. A surface reads
+    `saturate(open + k * dot(m, n))`; `build_enclosure` already took the
+    normal. **It is not an L1 harmonic though it is the same
+    information**: the ray set covers a CAP (19 degrees below the horizon
+    to the zenith), so a cosine-weighted SH evaluation is undefined for a
+    normal pointing down and would take every ceiling in the world to
+    black -- the failure this layer has already had once.
+    Measured in `--leak-test`'s hut with `--build-dir 0` as the A/B, one
+    point in the room and four facings, so only the facing changes:
+    towards the doorway **0.216**, across it 0.143 and 0.135, away from
+    it **0.062** -- against **0.139 four times**, identical *by
+    construction*, which was the fault. The room meters 58.8 -> **75.2
+    nits**. **The walls say it better**: the door's own wall went 0.258
+    -> 0.140 and the wall opposite it 0.109 -> 0.164, where before the
+    brightest wall in the room was the one with the door in it, which is
+    backwards -- a wall's inner face cannot be lit by an opening in
+    itself. A sealed hut went 35.3 -> 34.6 nits, which is not noise: the
+    inner face of a wall faces AWAY from the outside. The fill 0.471 ->
+    0.475 ms, the volume 256 KB -> 1 MB. "Lit from its door" in the
+    tuning panel's Build group, `--build-dir <k>`.
+  - **The field ACCUMULATES; it was re-estimated from scratch every
+    frame, and that made it the noisiest thing in the engine
+    indoors.** 32 rays is a Monte Carlo estimate and one ray is 1/32
+    of the sky, about a fifth of a dim room's whole ambient; turned
+    afresh each frame with nothing kept, a room WITH OPENINGS crawled
+    -- a sealed room and open sky both have zero variance, so a
+    doorway is exactly where it is maximal. Reported in play as
+    *"patches crawl, it's random large scale noise"*. Measured on
+    `build/snapshots/20261201-200702` (`--shake 90`, `--ev100 7.29`,
+    still camera, post-TAA): mean |dLuma| a frame **7.19 -> 0.57**
+    worst and 4.97 -> 0.35 mean, pixels moving over 20 levels
+    **12.9% -> 0.016%**, against a floor of 0.09 and 0.005% with
+    `--no-build-gi`. For scale, the PCSS dither that a player called
+    noise was 2.94 and 3.82% before its fix.
+    **The comment that said "a whole-field wobble is what TAA
+    averages best" was backwards**, and this file already held the
+    proof: TAA removes error that is INDEPENDENT per pixel and passes
+    error CORRELATED across its 3x3 neighbourhood, because the clamp
+    box moves with the signal -- the PCSS entry's own finding, read
+    the other way round. This error is correlated over a metre of
+    world. The history is an exact index SHIFT (both origins are
+    snapped to the cell grid, so a cell lands on a cell or outside
+    the old volume), kept in a copy of the volume because the
+    readers' SRV is at a fixed heap slot; the blend is 1/(n+1) until
+    it falls to `kBgBlend`, so a still's sixteen warm-up frames
+    AVERAGE sixteen turns instead of keeping the last of them, and
+    `--leak-test`'s numbers moved by about one ray (a doorway's eye
+    enclosure 0.169 -> 0.139), which is what says the old ones were
+    single draws. The turn is an R1 sequence across frames now, not a
+    hash: an accumulator wants its samples SPREAD, not independent.
+    `Renderer::build_changed` drops the history, so a piece placed is
+    one honest frame of noise rather than a twenty-frame fade.
+  - **A roof reported its AABB, which is thirteen times its plate**
+    (`wood_roof_2x2`: a solid 2 x 2.17 x 2 round 2 x 2.83 x 0.12).
+    The collision hull was moved off the box because a roofed room
+    could not be walked into and the navmesh because a box stamped as
+    a prism fills the air under a roof; the GI was the last lighting
+    consumer still on it. A piece now carries `gi_c/gi_h/gi_cp/gi_sp`
+    beside its AABB -- a roof is the same slab PITCHED about its own
+    x axis, so its local y is the plate normal -- and only a roof is
+    pitched, so the transform is branched round on a uniform test.
+  - **`BG_BOXES` was 48 against 80 pieces placed**, and a piece past
+    the cap is simply not there: light through a wall in front of
+    you, and a set that changes as you walk. 128 now, and the shot
+    report's `build GI:` line prints boxes against the total in reach
+    and says CAPPED. **That is what the layer's cost bought**: the
+    fill is 0.471 ms at 1440p with 80 boxes against 0.183 with 24,
+    and at 24 it is exactly what it always was -- the accumulation,
+    the pitch and the group filter are free. The mean luma of the
+    report's own view went 105 -> 88 because those 32 walls are
+    occluding now. Two optimisations were built and MEASURED TO DO
+    ALMOST NOTHING, which is the thing to know before trying them
+    again: a per-thread-group box mask (0.491 -> 0.491 ms -- a
+    building is COMPACT, so a group sees all 80 pieces or none) and
+    `rcp` for the slab test's six divisions (0.491 -> 0.471). The
+    cost is the ray-box tests themselves, ~100 M a frame; gaps.md has
+    the three levers that would actually move it.
   The navmesh and the grass still read `solid_block` / `hull_triangles` /
   `column_span` and are unchanged. The LIGHT does not: the pieces are out
   of the near field's scatter and out of the sky-access flood entirely.
@@ -4127,13 +4295,53 @@ BRDF as the sun (`direct_light`, `leaf_light` in `lighting.hlsli`).
   `OffsetInDescriptorsFromTableStart = 24`. The cluster parameters ride in
   the shadow constants. The sea is not lit by them (its pipeline has no
   such table) -- yet.
-- **Shadows: a 6144^2 atlas of 512^2 tiles** (144 MB), a cube of six for
-  a point light. The 24 most important shadowed lights (8 until a ninth
-  fire lit through rock) hold slots and keep
-  them while they stay in the eight, so their faces stay cached; at most
-  twelve faces are redrawn a frame -- never drawn or moved first, then a
-  static light's faces every 240 frames so a dug hole or a felled tree
-  reaches its shadow. A face draws only the chunks within the light's range
+- **Shadows: a 6144^2 atlas (144 MB), and the TILE SIZE FOLLOWS THE
+  LIGHT** (ADR-010 decision 8b, phase 1; the atlas is unchanged). A cube
+  of six tiles a light. **The limit was the atlas, exactly, and not the
+  drawing**: 6144 / 512 is 12, so 144 tiles, and the 24 shadowed lights x
+  6 faces is 144 -- there was not one tile spare, which is why the count
+  had stuck at 24 (and at 8 before that, until a ninth fire lit straight
+  through rock). So the first `kBigLights` (8) slots take a 512 tile out
+  of the top of the atlas and every other slot takes a 256 out of the
+  rest: **72 shadowed lights in the same 144 MB**, which is what a house
+  full of lanterns needs. A lantern with a 6 m range across a 4 m room is
+  about 2.3 cm a texel at 256 -- finer than cascade 0's 1.7 cm at the
+  shipping quality -- so a small light costs a quarter of the area a
+  campfire does. The sun's cascades have always done this (each draws
+  into its slice at its own size, so the atlas is the biggest cascade);
+  the face table was already addressed by a uv RECT, so the shader never
+  knew where a tile was and only the CPU's allocation changed. **The
+  shadow bias had to learn it**: `local_lights.hlsli` wrote 512 twice, so
+  a 256 tile would have self-shadowed at half the bias it needs; the
+  tile's own resolution is `rect.z / rect.w` and is read from the rect.
+  Measured, same binary (`BIOMES_LIGHT_SLOTS=24` is the A/B): 64
+  campfires **24 -> 65 shadowed for 6.30 -> 6.81 ms**, 255 campfires
+  24 -> 72 for 7.21 -> 8.64 -- about 0.012 ms a light in a scene that
+  dense, and at 24 slots 41 of those 65 fires were lighting through the
+  terrain.
+- **A cached face is refreshed when the WORLD changed, not on a timer**
+  (ADR-010 decision 8a). The 24 most important shadowed lights hold slots
+  and keep them while they stay in that set, so their faces stay cached;
+  at most twelve faces are redrawn a frame -- never drawn or moved first,
+  then the stale. **Stale used to mean 240 frames old, full stop**, a
+  poll that existed only because nothing told the light a dig or a felled
+  tree had happened. It is told now, two ways. `Renderer::shadows_changed`
+  takes a world box -- from a dig and from `build_changed` -- and marks
+  every slot whose light reaches it, so a wall goes up and its shadow is
+  there THAT FRAME instead of within four seconds. And the timer itself
+  now also asks whether anything drawn has moved at all: `world_gen_`
+  mixes the edit store's generation, what is built, chunks meshed, the
+  resident count and the tree and rock tiles, and a face older than 240
+  frames is only redrawn if that differs from the one it was drawn with.
+  **So a static light in a finished room draws its six faces once and
+  never again**, and a walk is exactly what it was, because chunks are
+  meshing. Measured (`BIOMES_LIGHT_POLL=1` restores the plain timer): 64
+  campfires **2.4 -> 1.2 faces a frame** (43 -> 15 chunk draws), 6.92 ->
+  6.81 ms and the 99th 7.88 -> 7.43; 255 campfires 2.5 -> 1.2. The 1.2
+  that is left is entirely the CARRIED TORCH, which really does move --
+  the static fires redraw nothing at all. Missing a source of change
+  cannot leak light through a wall; it can leave one face a few seconds
+  stale, and the timer catches it the moment anything else moves. A face draws only the chunks within the light's range
   (`Streamer::slots_near`, one ExecuteIndirect a slot), the trees through
   their own cull (`TreeRenderer::record_light_shadow`, the first cascade's
   floor: real leaves), the rocks, and the player's body -- which also

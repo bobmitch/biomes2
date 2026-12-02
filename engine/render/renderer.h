@@ -9,6 +9,8 @@
 #ifndef ENGINE_RENDERER_H
 #define ENGINE_RENDERER_H
 
+#include <cstdlib>
+
 #include "engine/meshing/chunk_mesher.h"
 #include "engine/streaming/streamer.h"
 #include "engine/svdag/brick_store.h"
@@ -364,17 +366,42 @@ public:
     float shadow_bias() const { return shadow_bias_; }
     void set_build_floor(float k) { build_floor_ = k; }
     float build_floor() const { return build_floor_; }
+    // How strongly a surface's own facing modulates the enclosure
+    // (ADR-010 decision 3): 0 is the scalar this layer used to be, one
+    // number for every surface in a room however it faced.
+    // --no-build-fine: the coarse level alone, as it was before phase 4.
+    void set_build_fine(bool on) { build_fine_on_ = on; }
+    bool build_fine_on() const { return build_fine_on_; }
+    void set_build_dir(float k) { build_dir_ = k; }
+    float build_dir() const { return build_dir_; }
     // The same scalar the field holds, evaluated EXACTLY at a point. The
     // renderer takes it at the camera every frame, for the AIR there;
     // --leak-test asks it about a hut it has just built.
-    float build_enclosure_at(const float p[3]) const {
-        return build_field_.enclosure_at(p, build_floor_);
+    // What a cell of the build field would hold at an exact point, before
+    // any floor, normal or gain: the volume is this sampled on a grid, so
+    // comparing the two IS what the lattice costs (ADR-010 phase 4).
+    void build_field_raw(const float p[3], float out[4]) const { build_field_.raw_at(p, out); }
+    float build_enclosure_at(const float p[3], const float n[3] = nullptr) const {
+        return build_field_.enclosure_at(p, build_floor_, n, build_dir_);
     }
     size_t build_boxes() const { return build_field_.boxes(); }
+    // How many pieces were in reach before BG_BOXES cut the list, and
+    // whether that cap bound: a piece past it is silently not in the
+    // field at all (ADR-010 decision 12). The shot report prints both.
+    size_t build_boxes_total() const { return build_field_.boxes_total(); }
+    bool build_capped() const { return build_field_.capped(); }
+    // What a building leaves of the open sky at the EYE, accumulated: the
+    // scalar the haze and the mist in a room are scaled by.
+    float build_cam_enclosure() const { return build_cam_enclosure_; }
     // A piece came or went inside this world box (ADR-009 decision 8,
     // phase 3). The same three things a dig tells, minus the terrain
     // mesher: a building is not in the field, so no chunk is remeshed.
     void build_changed(const float lo[3], const float hi[3]);
+    // Something a local light could be casting changed inside this world
+    // box: a dig, a piece placed or taken, a log come to rest. Every
+    // shadowed light whose range reaches the box redraws its faces AT ONCE
+    // rather than within four seconds (ADR-010 decision 8a).
+    void shadows_changed(const float lo[3], const float hi[3]);
     // The foliage bake's `bare` mask for a tile, the build layer's half:
     // no grass grows up through a floor. (The forage's own is beside it.)
     void build_clear_tops(int sx0, int sz0, float* tops);
@@ -1056,6 +1083,14 @@ private:
         unsigned long long moving_until = 0; // moved (not just placed) within 60 frames: no far hits (near_field.hlsl nf_hit)
         uint32_t body_faces = 0;             // faces last drawn with the player's body in them
         unsigned long long body_serial = 0;  // the pose they were drawn with
+        // WHAT THE WORLD LOOKED LIKE WHEN THESE FACES WERE DRAWN (ADR-010
+        // decision 8a). A static light in a finished room is the cheapest
+        // caster there is -- the light does not move and neither does the
+        // room -- and it was redrawing its six faces every four seconds on
+        // a timer, because nothing told it a dig or a felled tree had
+        // happened. It is told now, and `dirty` is "told, at once".
+        unsigned long long world_gen = 0;
+        bool dirty = false;
     };
     std::vector<LocalLight> lights_;
     uint32_t next_light_id_ = 1;
@@ -1063,6 +1098,26 @@ private:
     bool     torch_anchored_ = false;
     float    torch_anchor_[3] = {0, 0, 0};
     ShadowSlot shadow_slots_[kMaxShadowLights];
+    // A mix of every counter that says the world's DRAWN content moved --
+    // the edits, what is built, chunks meshed, trees and rocks resident.
+    // A cached face is refreshed on the old timer only when this differs
+    // from the slot's, so a settled room costs nothing and a walk is
+    // exactly what it was. Missing a source cannot leak light through a
+    // wall; it can leave one face a few seconds stale, and the timer is
+    // still there to catch it the moment anything else moves.
+    unsigned long long world_gen_ = 0;
+    unsigned long long meshed_total_ = 0;
+    // BIOMES_LIGHT_POLL=1 refreshes a cached face on the timer alone, as it
+    // did before the world was asked whether anything had moved: the A/B.
+    const bool light_poll_ = std::getenv("BIOMES_LIGHT_POLL") != nullptr;
+    // BIOMES_LIGHT_SLOTS=<n> caps how many lights may hold a shadow slot,
+    // for measuring what the atlas's new tile sizes bought: 24 is what the
+    // atlas held when every tile was 512 (ADR-010 decision 8b).
+    const uint32_t shadow_light_cap_ = []() {
+        const char* e = std::getenv("BIOMES_LIGHT_SLOTS");
+        const uint32_t n = e ? uint32_t(std::atoi(e)) : kMaxShadowLights;
+        return n == 0 || n > kMaxShadowLights ? kMaxShadowLights : n;
+    }();
     LightFaceGpu faces_cpu_[kMaxShadowLights * 6] = {};
     float    cluster_consts_[3][4] = {};
     LightStats light_stats_;
@@ -1139,7 +1194,11 @@ private:
     bool build_gi_ = true;      // --no-build-gi
     float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
     BuildField build_field_;
+    // The fine level, 0.5 m over a smaller box (ADR-010 phase 4).
+    BuildField build_fine_;
     float build_cam_enclosure_ = 1.0f;
+    float build_dir_ = kBgDir;
+    bool  build_fine_on_ = true;
     // The share of open sky at the eye that the AIR is lit by: the
     // heightfield GI's geometric one, less what a building encloses.
     float camera_sky_lit() const {

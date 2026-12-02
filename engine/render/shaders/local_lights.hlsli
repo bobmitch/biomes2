@@ -76,16 +76,23 @@ float local_shadow_taps(LocalLightGpu L, float3 world, float3 n, float3 l, bool 
         else                          face = d.z > 0.0f ? 4u : 5u;
     }
     const LightFaceGpu f = g_light_faces[uint(L.shadow) + face];
-    // A texel's world size at this distance (a ~95 degree face over 512
-    // texels), for a normal offset of a texel and a half and a push towards
-    // the light: what stops a surface shadowing itself.
-    const float texel = 2.2f * length(d) / 512.0f;
+    // A texel's world size at this distance (a ~95 degree face over the
+    // tile's own resolution), for a normal offset of a texel and a half and
+    // a push towards the light: what stops a surface shadowing itself.
+    //
+    // THE RESOLUTION IS READ FROM THE RECT, not written as 512: the tile
+    // size follows the light now (ADR-010 decision 8b), and `rect.z` is the
+    // tile across the atlas while `rect.w` is one atlas texel, so their
+    // ratio is the tile's own side in texels. Left at 512 a 256 tile would
+    // self-shadow, because the bias would be half the texel it needs.
+    const float res = f.rect.z / f.rect.w;
+    const float texel = 2.2f * length(d) / res;
     const float3 p = world + n * (1.5f * texel) + l * (0.02f + texel);
     const float4 c = mul(float4(p, 1.0f), f.view_proj);
     if (c.w <= 0.0f) return 1.0f;
     const float3 ndc = c.xyz / c.w;
     const float2 tuv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
-    const float m = 1.5f / 512.0f;
+    const float m = 1.5f / res;
     const float2 uv = f.rect.xy + clamp(tuv, m, 1.0f - m) * f.rect.z;
     const float t = f.rect.w;
     if (one_tap) return g_light_atlas.SampleCmpLevelZero(g_shadow_cmp, uv, ndc.z);

@@ -5,6 +5,7 @@
 #include "engine/physics/physics_world.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -343,7 +344,9 @@ void Structures::piece_obb(const Placed& q, Obb& o) const {
     }
 }
 
-size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* out) const {
+size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* out,
+                              size_t* total) const {
+    if (total) *total = 0;
     if (p_.empty() || max == 0 || !table_) return 0;
     const float lo[3] = {p[0] - radius, p[1] - radius, p[2] - radius};
     const float hi[3] = {p[0] + radius, p[1] + radius, p[2] + radius};
@@ -369,16 +372,20 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         if (d2 > radius * radius) continue;
         cand.push_back({d2, q});
     }
+    if (total) *total = cand.size();
     const size_t n = (std::min)(max, cand.size());
     std::partial_sort(cand.begin(), cand.begin() + ptrdiff_t(n), cand.end(),
                       [](const Near& a, const Near& b) { return a.d2 < b.d2; });
     for (size_t i = 0; i < n; ++i) {
         const Placed& q = *cand[i].q;
         const PieceDef& d = (*table_)[q.type];
-        const float mid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
-                              0.5f * (d.lo[2] + d.hi[2])};
-        piece_point(q.pos, q.rot, mid, out[i].c);
-        for (int k = 0; k < 3; ++k) out[i].h[k] = 0.5f * (d.hi[k] - d.lo[k]);
+        // The shape the LIGHT sees, not the model's AABB: for a roof those
+        // differ by thirteen times the volume (ADR-010 decision 11). The
+        // broad phase above keeps the AABB's middle, which is conservative.
+        piece_point(q.pos, q.rot, d.gi_c, out[i].c);
+        for (int k = 0; k < 3; ++k) out[i].h[k] = d.gi_h[k];
+        out[i].cp = d.gi_cp;
+        out[i].sn_p = d.gi_sp;
         // The piece's own x axis, which for a yaw is (cos, 0, sin).
         const float ex[3] = {1.0f, 0.0f, 0.0f};
         float ax[3];
@@ -479,6 +486,9 @@ void Structures::column_span(float x0, float z0, float step, int n, float* lo, f
     }
     std::sort(seen.begin(), seen.end());
     seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+    // BIOMES_GRASS_BOX=1 restores the world-axis box this used to mark,
+    // for the A/B: see below for what it costs a meadow.
+    static const bool as_box = std::getenv("BIOMES_GRASS_BOX") != nullptr;
     for (uint32_t id : seen) {
         const Placed* q = find(id);
         if (!q) continue;
@@ -488,11 +498,47 @@ void Structures::column_span(float x0, float z0, float step, int n, float* lo, f
         const int a1 = (std::min)(n - 1, int(std::floor((o.hi[0] - x0) / step)));
         const int b0 = (std::max)(0, int(std::floor((o.lo[2] - z0) / step)));
         const int b1 = (std::min)(n - 1, int(std::floor((o.hi[2] - z0) / step)));
+        // THE PIECE'S OWN FOOTPRINT, not the world box round it (ADR-010
+        // decision 1). The box over-covers twice over. It is AXIS-ALIGNED,
+        // so a 2 m wall at 45 degrees claims a square as wide as the wall
+        // is long -- a fault the voxelisation was moved off for the same
+        // reason (a turned beam bounded a square in plan and two corners of
+        // it held no wood). And `piece_obb` INFLATES every half extent to
+        // kVoxelInflate for the lattice's containment, which a mask of
+        // columns neither needs nor wants: a 12 cm panel was baring half a
+        // metre of meadow either side of itself.
+        //
+        // The y span is still the piece's whole range, which only
+        // over-reports for a PITCHED piece whose low end is within a metre
+        // of the ground -- a shed with its eave in the grass.
+        const PieceDef& d = (*table_)[q->type];
+        const float mid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
+                              0.5f * (d.lo[2] + d.hi[2])};
+        float fc[3];
+        piece_point(q->pos, q->rot, mid, fc);
+        const float fh[2] = {0.5f * (d.hi[0] - d.lo[0]), 0.5f * (d.hi[2] - d.lo[2])};
+        const float ex[3] = {1.0f, 0.0f, 0.0f};
+        float ax[3];
+        piece_dir(q->rot, ex, ax);
+        const float cs = ax[0], sn = ax[2];
+        const float ylo = q->pos[1] + d.lo[1], yhi = q->pos[1] + d.hi[1];
+        const float hs = 0.5f * step;
         for (int z = b0; z <= b1; ++z)
             for (int x = a0; x <= a1; ++x) {
+                if (!as_box) {
+                    // A square against a turned rectangle: four axes, and
+                    // the cross products are degenerate in the plane.
+                    const float dx = x0 + (float(x) + 0.5f) * step - fc[0];
+                    const float dz = z0 + (float(z) + 0.5f) * step - fc[2];
+                    const float au = std::fabs(cs), av = std::fabs(sn);
+                    if (std::fabs(dx) > hs + fh[0] * au + fh[1] * av) continue;
+                    if (std::fabs(dz) > hs + fh[0] * av + fh[1] * au) continue;
+                    if (std::fabs(dx * cs + dz * sn) > fh[0] + hs * (au + av)) continue;
+                    if (std::fabs(-dx * sn + dz * cs) > fh[1] + hs * (av + au)) continue;
+                }
                 const size_t i = size_t(z) * size_t(n) + size_t(x);
-                lo[i] = (std::min)(lo[i], o.lo[1]);
-                hi[i] = (std::max)(hi[i], o.hi[1]);
+                lo[i] = (std::min)(lo[i], as_box ? o.lo[1] : ylo);
+                hi[i] = (std::max)(hi[i], as_box ? o.hi[1] : yhi);
             }
     }
 }
