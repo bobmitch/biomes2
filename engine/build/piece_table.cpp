@@ -258,6 +258,29 @@ void PieceTable::build_geometry(PieceDef& d) {
         const float r = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
         if (r > d.radius) d.radius = r;
     }
+    // THE SHAPE THE LIGHT SEES, from the same numbers (ADR-010 decision
+    // 11; the argument is on PieceDef). Every kind but a roof is its own
+    // box; a roof is its PLATE, pitched, because its box is the wedge.
+    for (int k = 0; k < 3; ++k) {
+        d.gi_c[k] = 0.5f * (d.lo[k] + d.hi[k]);
+        d.gi_h[k] = 0.5f * (d.hi[k] - d.lo[k]);
+    }
+    d.gi_cp = 1.0f;
+    d.gi_sp = 0.0f;
+    if (d.kind == PieceKind::Roof45) {
+        const float t = d.thickness;
+        const float rise = d.rise > 0.0f ? d.rise : d.h;
+        const float slen = std::sqrt(rise * rise + d.h * d.h);
+        const float drop = t * slen / d.h;          // the mesh's own vertical drop
+        d.gi_c[0] = 0.0f;
+        d.gi_c[1] = 0.5f * (rise - drop);           // the mid-surface's middle
+        d.gi_c[2] = 0.0f;
+        d.gi_h[0] = 0.5f * d.w;
+        d.gi_h[1] = 0.5f * t;                       // thickness PERPENDICULAR, not vertical
+        d.gi_h[2] = 0.5f * slen;                    // the slope's own length
+        d.gi_cp = d.h / slen;
+        d.gi_sp = rise / slen;
+    }
     // THE SNAP SKELETON, from the box the mesh has just set. One lattice
     // for every kind: see SnapPoint in the header for why a point is all
     // a socket is now.

@@ -128,6 +128,34 @@ struct PieceDef {
     // can lengthen: the bounding sphere the snap search rejects pieces on
     // before it looks at a single point of them.
     float radius = 0.0f;
+    // THE SHAPE THE LIGHT SEES (ADR-010 decision 11). For every kind but a
+    // roof this is `lo`/`hi` said as a centre and half extents, with no
+    // pitch, and nothing is lost: those pieces ARE boxes.
+    //
+    // A ROOF IS NOT, and its AABB is the whole wedge it leans over --
+    // `wood_roof_2x2` is a solid 2 x 2.17 x 2 round a plate of 2 x 2.83 x
+    // 0.12, THIRTEEN TIMES the volume. That is the same mistake the
+    // collision hull was moved off (a roofed room could not be walked
+    // into) and the navmesh was moved off (a box stamped as a prism fills
+    // the air under a roof); the GI was the last consumer still on it, and
+    // a layer whose whole purpose is to say how enclosed a room is cannot
+    // afford to fill the room. So a roof reports its PLATE: the same slab,
+    // PITCHED about the piece's own x axis.
+    //
+    // The pitch is a pair rather than an angle for the same reason the yaw
+    // is: the shader has no trigonometry to spare and `bg_box_rays` wants
+    // the sine and cosine anyway. Local y is (0, cp, -sp) in the piece's
+    // own (yawed) frame and local z is (0, sp, cp), so a roof's local y is
+    // its plate normal and its local z runs up the slope. cp 1, sp 0 is no
+    // pitch at all, which is every other kind.
+    //
+    // The drawn plate is SHEARED (its end caps are vertical, which is what
+    // lets an eave meet a wall's top edge square) and this is a ROTATED
+    // box, so they differ by a sliver about t*sin(pitch) deep at each end
+    // -- 8.5 cm on a 45 degree roof, against a box that was wrong by 8 m3.
+    float gi_c[3] = {0, 0, 0};          // centre, model space
+    float gi_h[3] = {0, 0, 0};          // half extents, in the pitched frame
+    float gi_cp = 1.0f, gi_sp = 0.0f;   // the pitch
     // The drawn mesh, and the hull the merged cell collider is built from
     // (the same box, wound for Jolt). Model space.
     struct Vertex { float pos[3]; float nrm[3]; };

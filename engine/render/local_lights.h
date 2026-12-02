@@ -73,15 +73,58 @@ static const uint32_t kClusterCount     = kClusterX * kClusterY * kClusterZ;
 static const uint32_t kClusterMaxItems  = 128;   // lights.hlsl kMaxItems, local_lights.hlsli
 static const float    kClusterNear      = 0.5f;
 static const float    kClusterFar       = 400.0f;
-// Shadows: a 6144^2 atlas of 512^2 tiles (144 MB). The 24 most important
-// shadowed lights hold six tiles each (a cube); at most twelve faces are
-// redrawn a frame, and a light that has not moved keeps the faces it has.
-// Eight before: a ninth fire lit straight through rock, its fill with it.
-// A light past the 24th still does.
+// Shadows: a 6144^2 atlas (144 MB). A shadowed light holds six tiles, a
+// cube; at most twelve faces are redrawn a frame, and a light that has not
+// moved keeps the faces it has. A light with no slot lights THROUGH ROCK,
+// which is why the count went from 8 to 24 (a ninth fire lit straight
+// through a wall, its bounce fill with it).
+//
+// THE LIMIT WAS THE ATLAS, EXACTLY, AND NOT THE DRAWING (ADR-010 decision
+// 8b). 6144 / 512 is 12, so 144 tiles, and 24 lights x 6 faces is 144:
+// there was not one tile spare. So the tile SIZE follows the light, in one
+// atlas, which is what the sun's cascades have always done -- each draws
+// into a corner of its slice at its own size, so the atlas is the biggest
+// cascade and the rest are free.
+//
+// Two regions rather than an allocator, because the slot order IS the
+// importance order and nothing else needs to be decided: the first
+// kBigLights slots take 512 tiles out of the top of the atlas and every
+// other slot takes a 256 out of the rest. A lantern with a 6 m range
+// across a 4 m room is about 2.3 cm a texel at 256 -- finer than cascade
+// 0's 1.7 cm at the quality level that ships -- so a room full of them
+// costs a quarter of the area a campfire does.
 static const uint32_t kLightAtlas       = 6144;
-static const uint32_t kLightTile        = 512;
-static const uint32_t kMaxShadowLights  = 24;
+static const uint32_t kBigTile          = 512;
+static const uint32_t kSmallTile        = 256;
+static const uint32_t kBigLights        = 8;       // 48 tiles: 12 across, 4 down
+static const uint32_t kSmallLights      = 64;      // 384 tiles: 24 across, 16 down
+static const uint32_t kMaxShadowLights  = kBigLights + kSmallLights;
 static const uint32_t kMaxFacesPerFrame = 12;
+// Where the small region starts, in atlas texels.
+static const uint32_t kSmallY0          = (kBigLights * 6 + kLightAtlas / kBigTile - 1) /
+                                          (kLightAtlas / kBigTile) * kBigTile;
+
+// A face's own tile in the atlas. The FACE TABLE is still indexed by
+// slot * 6 + face -- the shader reads a uv rect out of it and has never
+// known where the tile is -- so only this has to agree with the scissor.
+inline void light_tile_rect(uint32_t slot, int face, uint32_t& x, uint32_t& y, uint32_t& size) {
+    if (slot < kBigLights) {
+        const uint32_t per = kLightAtlas / kBigTile;
+        const uint32_t t = slot * 6u + uint32_t(face);
+        x = (t % per) * kBigTile;
+        y = (t / per) * kBigTile;
+        size = kBigTile;
+    } else {
+        const uint32_t per = kLightAtlas / kSmallTile;
+        const uint32_t t = (slot - kBigLights) * 6u + uint32_t(face);
+        x = (t % per) * kSmallTile;
+        y = kSmallY0 + (t / per) * kSmallTile;
+        size = kSmallTile;
+    }
+}
+static_assert(kSmallY0 + (kSmallLights * 6 + kLightAtlas / kSmallTile - 1) /
+                             (kLightAtlas / kSmallTile) * kSmallTile <= kLightAtlas,
+              "the small region runs off the bottom of the light atlas");
 // The player's body casts into the faces too. They are cached, so a face the
 // body is in -- or was in, to take its old shadow out -- is redrawn when the
 // pose moves: at most this many a frame, on top of the twelve.

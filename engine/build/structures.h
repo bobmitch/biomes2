@@ -151,8 +151,16 @@ public:
         float c[3];     // centre, world
         float h[3];     // half extents, in the piece's own frame
         float cs, sn;   // its yaw: every pose is one (decision 9c)
+        // ITS PITCH, which only a roof has (ADR-010 decision 11): the box
+        // is the piece's `gi_*`, so a roof reports its PLATE rather than
+        // the wedge its AABB bounds. 1, 0 for every other kind.
+        float cp, sn_p;
     };
-    size_t boxes_near(const float p[3], float radius, size_t max, Box* out) const;
+    // `total`, when given, is how many pieces were IN RANGE before `max`
+    // cut the list -- a silent cap in the lighting layer has been wrong
+    // three times out of three, so the caller reports when it binds.
+    size_t boxes_near(const float p[3], float radius, size_t max, Box* out,
+                      size_t* total = nullptr) const;
     // The world-space hull triangles of every piece overlapping a box,
     // appended. The navmesh's worker rasterises them (nav_tile.cpp): a
     // box stamped as a solid prism would fill the air under a roof, and

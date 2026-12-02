@@ -83,6 +83,7 @@ cbuffer ShadowConstants : register(b2) {
     float4 l_build;
     // Its field (build_field.h): the volume's min corner xyz, metres a cell.
     float4 l_build2;
+    float4 l_build3;   // the FINE level's min corner xyz, metres a cell (0 = none)
     // A local light's bounce fill (local_lights.hlsli): how much of the
     // light it is worth, and how far towards the light its visibility is
     // tested from (0, the shipped value: the direct light's own).

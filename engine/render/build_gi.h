@@ -38,8 +38,16 @@
 #define ENGINE_BUILD_GI_H
 
 // Keep equal to BuildField's own constants (build_field.h) and to the array
-// in build_field.hlsl's cbuffer, which is twice BG_BOXES.
-#define BG_BOXES 48
+// in build_field.hlsl's cbuffer, which is THREE TIMES BG_BOXES (a centre and
+// its yaw, the half extents and its yaw again, the pitch).
+//
+// It was 48 against a snapshot with 80 pieces placed, and a piece past the
+// cap is silently not there -- light through a wall standing in front of
+// you, and a set that changes as the camera walks. `BuildField::gather`
+// reports when it binds now (ADR-010 decision 12); the shader rejects a box
+// on its bounding sphere in a couple of compares, so the cost of a cap that
+// is never reached is the reject and nothing else.
+#define BG_BOXES 128
 #define BG_RAYS 32
 // The volume: 1 m cells, 64 x 32 x 64 m round the camera. A piece beyond its
 // half extent contributes nothing, which is why the boxes are gathered within
@@ -47,6 +55,35 @@
 #define BG_FX 64
 #define BG_FY 32
 #define BG_FZ 64
+// AND A FINE LEVEL OVER A SMALLER BOX (ADR-010 decision 5, phase 4):
+// 48 x 24 x 48 cells of 0.5 m, so 24 x 12 x 24 m round the camera, which
+// is the room the player is in and the next one. Past it the coarse level
+// takes over with a fade, both being estimates of the same function.
+//
+// ITS CELLS ARE NEARLY FREE AND ITS PASS IS NOT, which is what chose the
+// box: at 1440p with 80 pieces in reach the second level costs 0.42 ms, of
+// which about 0.34 is FIXED -- 3,072 cells cost 0.344 and 24,576 cost 0.424
+// -- so the size is set by what a room needs rather than by the budget.
+// 16 x 12 x 16 m is the room the player is in and the next one, and the
+// hut's own numbers are identical at 24 m, so the larger box buys nothing.
+//
+// AN INTERLEAVED UPDATE WAS BUILT AND MEASURED TO DO NOTHING, twice, and
+// that is worth more than the time it cost. Alternate CELLS leave every
+// wave with active lanes, so the ray loop runs for the wave anyway (0.850
+// -> 0.874 ms); alternate thread GROUPS skip properly and still bought
+// nothing (0.899), because the cost is not the ray work. `stride` is kept
+// at 1 and the mechanism stays, because the FIXED cost is the thing to
+// attack and nobody has yet.
+//
+// MEASURED, which is what chose the pitch (`--leak-test`'s own rows, 384
+// points on a room's surfaces where the enclosure averages 0.130): a 1 m
+// lattice is wrong by 0.0702, FIFTY-FOUR PER CENT of the answer, and
+// 0.5 m by 0.0262, twenty. The obvious cheaper fix is dead: shrinking the
+// NORMAL BIAS alone, from a whole cell to half, leaves it at 51.6% --
+// the bias is 2 points of the 54 and the trilinear sampling is the rest.
+#define BG_GX 32
+#define BG_GY 24
+#define BG_GZ 32
 
 #ifdef __cplusplus
 #define BG_FN inline
@@ -64,7 +101,22 @@
 #define BG_MAX(a, b) max(a, b)
 #endif
 
+// A RECIPROCAL, and on the GPU the cheap one. The slab test below is six
+// divisions a ray, which at thirty-two rays and a hundred boxes is what this
+// pass actually spends its time on; `rcp` is a quarter-rate instruction
+// against a full divide's, and its one ULP cannot move a ray far enough to
+// change which side of a 12 cm wall it passes. Nothing here feeds a hash, a
+// save or the CPU's own answer -- the CPU evaluates a different point.
+#ifdef __cplusplus
+#define BG_RCP(x) (1.0f / (x))
+#else
+#define BG_RCP(x) rcp(x)
+#endif
+
 static const float kBgCell = 1.0f;
+static const float kBgFine = 0.5f;
+// How far into the fine level's own edge the two are blended, in metres.
+static const float kBgFade = 2.0f;
 // How far a ray looks for a piece. A room is what this measures; past it a
 // wall is somebody else's and the terrain's own sky visibility has it.
 static const float kBgReach = 14.0f;
@@ -120,8 +172,57 @@ static const float kBgRay[BG_RAYS * 3] = {
 
 // The spiral's neighbours are the golden angle apart, so there is no ring to
 // line up with a wall; the turn is kept because the set is still FIXED in
-// the world, and a whole-field wobble is what TAA averages best.
+// the world, and a doorway should not be worth one ray or two depending
+// which way the hut happens to face.
+//
+// IT USED TO BE A FRESH HASH OF THE FRAME INDEX, on the grounds that "a
+// whole-field wobble is what TAA averages best". That is backwards, and it
+// made this the noisiest thing in the engine indoors. TAA removes error
+// that is INDEPENDENT between neighbouring pixels -- its variance clamp
+// then sees a neighbourhood spanning many independent draws -- and passes
+// through error that is CORRELATED across that 3x3 neighbourhood, because
+// the clamp box simply moves with the signal. This error is correlated over
+// a metre of world, which is hundreds of pixels. It is the PCSS entry's own
+// finding, read the other way round.
+//
+// Measured, standing in a hut with openings (`--shake 90`, fixed exposure,
+// still camera, post-TAA): mean |dLuma| up to 7.19 a frame and 12.9% of
+// pixels moving over 20 levels, against 0.09 and 0.005% with the layer off.
+// A sealed room has no variance and open sky has none -- a room WITH
+// OPENINGS is exactly where it is maximal, which is where people live.
+//
+// So the turn is now a low-discrepancy sequence across frames (R1, the
+// golden ratio) and the volume ACCUMULATES. R1 rather than a hash because
+// an accumulator wants its samples spread, not independent: successive
+// turns are as far apart as a sequence can put them, so it converges
+// instead of random walking. (The near field learned the same thing from
+// the other side: its R2 sequence had to step once an UPDATE, or a probe
+// re-traced the same directions sixteen frames running and blended them as
+// new.)
 static const float kBgTurn = 0.7853982f;
+
+// The ray set's turn at a frame: `frac(n * phi)` over the turn's range. The
+// CPU is the only caller -- the shader is handed the cosine and sine -- so
+// it is spelled in double, where a long session cannot lose the sequence,
+// and is not compiled as HLSL at all.
+#ifdef __cplusplus
+BG_FN float bg_turn_at(unsigned frame) {
+    const double u = double(frame) * 0.6180339887498949;
+    const double f = u - double(static_cast<long long>(u));
+    return float(f) * kBgTurn;
+}
+#endif
+
+// How much of each update is the NEW estimate. The field is an exponential
+// average, so the per-frame STEP falls by about this factor: 7.19 -> ~0.7,
+// under the shadow residual of 1.41 and an order below the complaint.
+//
+// It is a floor rather than the whole rule: until the volume has gathered
+// that many samples the blend is 1/(n+1), a true running mean, so a still's
+// sixteen warm-up frames average sixteen turns instead of keeping one, and
+// a room that has just been walked into settles in a few frames rather than
+// fading in over twenty.
+static const float kBgBlend = 0.1f;
 
 // Written as a shift DOWN: at BG_RAYS 32 the obvious (1 << BG_RAYS) - 1
 // shifts a 32-bit word by its own width, which is undefined in both
@@ -138,9 +239,10 @@ BG_FN bool bg_ray_hits(float ox, float oy, float oz, float dx, float dy, float d
     const float ex = dx >= 0.0f ? BG_MAX(dx, 1e-6f) : BG_MIN(dx, -1e-6f);
     const float ey = dy >= 0.0f ? BG_MAX(dy, 1e-6f) : BG_MIN(dy, -1e-6f);
     const float ez = dz >= 0.0f ? BG_MAX(dz, 1e-6f) : BG_MIN(dz, -1e-6f);
-    const float ax = (-hx - ox) / ex, bx2 = (hx - ox) / ex;
-    const float ay = (-hy - oy) / ey, by2 = (hy - oy) / ey;
-    const float az = (-hz - oz) / ez, bz2 = (hz - oz) / ez;
+    const float ix = BG_RCP(ex), iy = BG_RCP(ey), iz = BG_RCP(ez);
+    const float ax = (-hx - ox) * ix, bx2 = (hx - ox) * ix;
+    const float ay = (-hy - oy) * iy, by2 = (hy - oy) * iy;
+    const float az = (-hz - oz) * iz, bz2 = (hz - oz) * iz;
     const float tmin = BG_MAX(BG_MAX(BG_MIN(ax, bx2), BG_MIN(ay, by2)), BG_MIN(az, bz2));
     const float tmax = BG_MIN(BG_MIN(BG_MAX(ax, bx2), BG_MAX(ay, by2)), BG_MAX(az, bz2));
     return tmax >= BG_MAX(tmin, kBgSelf) && tmin < kBgReach;
@@ -165,23 +267,49 @@ BG_FN void bg_box_escape(float ox, float oy, float oz, float hx, float hy, float
     else                      pz = oz >= 0.0f ? gz : -gz;
 }
 
+// A piece's own frame is a YAW and then a PITCH, and the pitch is only ever
+// a roof's (ADR-010 decision 11; cp 1, sp 0 is no pitch and is every other
+// kind). Local y is (0, cp, -sp) in the yawed frame and local z is
+// (0, sp, cp), so a roof's local y is its plate normal and its local z runs
+// up the slope. These two turn a vector into and out of that frame.
+BG_FN void bg_pitch_in(float y, float z, float cp, float sp, BG_OUT_F oy, BG_OUT_F oz) {
+    oy = y * cp - z * sp;
+    oz = y * sp + z * cp;
+}
+BG_FN void bg_pitch_out(float y, float z, float cp, float sp, BG_OUT_F oy, BG_OUT_F oz) {
+    oy = y * cp + z * sp;
+    oz = -y * sp + z * cp;
+}
+
 // One box against every ray not already blocked, into `mask`. `dw` is the
 // point less the box's centre, (cs, sn) the box's own x axis -- every pose is
-// a yaw (ADR-009 decision 9c), so its z axis is (-sn, 0, cs) -- and (ct, st)
-// the turn of the whole ray set.
+// a yaw (ADR-009 decision 9c), so its z axis is (-sn, 0, cs) -- (cp, sp) its
+// pitch about that x axis, and (ct, st) the turn of the whole ray set.
 BG_FN BG_UINT bg_box_rays(BG_UINT mask, float dwx, float dwy, float dwz, float cs, float sn,
-                          float hx, float hy, float hz, float ct, float st) {
+                          float cp, float sp, float hx, float hy, float hz, float ct, float st) {
     const float br = kBgReach + 1.733f * BG_MAX(BG_MAX(hx, hy), hz);
     if (dwx * dwx + dwy * dwy + dwz * dwz > br * br) return mask;
-    // Into the box's own frame.
-    const float ox = dwx * cs + dwz * sn, oy = dwy, oz = -dwx * sn + dwz * cs;
+    // Into the box's own frame: the yaw, then the pitch. ONLY A ROOF HAS A
+    // PITCH, so the transform is branched round rather than multiplied by
+    // the identity: the box index is uniform across a thread group, so the
+    // test is a scalar branch and the other eleven kinds in the table pay
+    // nothing for the one that needed it.
+    const float yx = dwx * cs + dwz * sn, yz = -dwx * sn + dwz * cs;
+    const bool pitched = sp != 0.0f;
+    float ox, oy, oz;
+    ox = yx;
+    if (pitched) bg_pitch_in(dwy, yz, cp, sp, oy, oz);
+    else { oy = dwy; oz = yz; }
     BG_UNROLL for (int j = 0; j < BG_RAYS; ++j) {
         if (mask & (BG_UINT(1) << j)) continue;
         const float rx = kBgRay[3 * j], ry = kBgRay[3 * j + 1], rz = kBgRay[3 * j + 2];
-        // The ray set's own turn first, then the box's.
+        // The ray set's own turn first, then the box's yaw, then its pitch.
         const float wx = rx * ct - rz * st, wz = rx * st + rz * ct;
-        if (bg_ray_hits(ox, oy, oz, wx * cs + wz * sn, ry, -wx * sn + wz * cs, hx, hy, hz))
-            mask |= BG_UINT(1) << j;
+        const float dx = wx * cs + wz * sn, dz0 = -wx * sn + wz * cs;
+        float dy, dz;
+        if (pitched) bg_pitch_in(ry, dz0, cp, sp, dy, dz);
+        else { dy = ry; dz = dz0; }
+        if (bg_ray_hits(ox, oy, oz, dx, dy, dz, hx, hy, hz)) mask |= BG_UINT(1) << j;
     }
     return mask;
 }
@@ -196,10 +324,88 @@ BG_FN float bg_open(BG_UINT mask) {
     return float(open) * (1.0f / float(BG_RAYS));
 }
 
+// WHICH WAY THE OUTSIDE IS (ADR-010 decision 3). `bg_open` throws away the
+// thing the rays already know -- a ray's DIRECTION is in hand the moment it
+// is cast -- and that is why one scalar served every surface in a room
+// whichever way it faced, and why a room read as a uniformly dim box rather
+// than as a room lit from its door. A player said so: the light "lacked any
+// cohesion besides the ambient occlusion".
+//
+// It is the mean escape direction LESS what a wholly open cell would give,
+// so an unobstructed cell returns exactly zero and the world outside a
+// building is bit for bit what it was. A sealed cell returns zero too (no
+// ray escapes), so `--leak-test`'s sealed room cannot move either: the only
+// cells this changes are the ones that are PARTLY open, which is what a
+// doorway makes and what the whole decision is about.
+//
+// It is not an L1 spherical harmonic, though it is the same information.
+// The reconstruction below is a modulation of the scalar rather than an SH
+// evaluation, because the ray set covers a CAP (19 degrees below the
+// horizon to the zenith) and not the sphere, so a cosine-weighted SH
+// evaluation is meaningless for a normal pointing down -- it would take
+// every ceiling in the world to black, which is the failure this layer has
+// already had once.
+BG_FN void bg_escape_dir(BG_UINT mask, float ct, float st, BG_OUT_F ox, BG_OUT_F oy, BG_OUT_F oz) {
+    float ex = 0.0f, ey = 0.0f, ez = 0.0f;   // the rays that got out
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;   // every ray, open or not
+    int open = 0;
+    BG_UNROLL for (int k = 0; k < BG_RAYS; ++k) {
+        const float rx = kBgRay[3 * k], ry = kBgRay[3 * k + 1], rz = kBgRay[3 * k + 2];
+        ax += rx; ay += ry; az += rz;
+        if (mask & (BG_UINT(1) << k)) continue;
+        ex += rx; ey += ry; ez += rz;
+        ++open;
+    }
+    // Everything here is in the UNTURNED frame, so the set's own turn is
+    // applied once at the end instead of to every ray.
+    const float inv = 1.0f / float(BG_RAYS);
+    const float share = float(open) * inv;
+    const float mx = ex * inv - share * ax * inv;
+    const float my = ey * inv - share * ay * inv;
+    const float mz = ez * inv - share * az * inv;
+    ox = mx * ct - mz * st;
+    oy = my;
+    oz = mx * st + mz * ct;
+}
+
+// How strongly the direction modulates the scalar. 1 is the honest weight
+// -- the vector is already scaled by how much gets out and how one-sided it
+// is -- and it is a tunable because how much a room should read as lit from
+// its door is a look decision, not a measurement. `l_build.x`.
+static const float kBgDir = 1.0f;
+
+// What is left of the outside FOR A SURFACE FACING `n`. `floor_` is what a
+// sealed room keeps -- not 0, because a timber shell is boards with gaps
+// between them and a windowless shed metering at the display's black is a
+// hole in the picture rather than a dark room. A design call, so it is a
+// tunable too.
+BG_FN float bg_enclosure_at(float open, float mx, float my, float mz, float nx, float ny, float nz,
+                            float dir, float floor_) {
+    float v = open + dir * (mx * nx + my * ny + mz * nz);
+    v = BG_MAX(0.0f, BG_MIN(1.0f, v));
+    return floor_ + (1.0f - floor_) * v;
+}
+
 // What is left of the outside. `floor_` is what a SEALED room keeps -- not 0,
 // because a timber shell is boards with gaps between them and a windowless
 // shed metering at the display's black is a hole in the picture rather than a
 // dark room. A design call, so it is a tunable.
-BG_FN float bg_enclosure(float open, float floor_) { return floor_ + (1.0f - floor_) * open; }
+
+// Could this box reach anywhere inside a sphere? The fill tests it once per
+// THREAD GROUP rather than once per cell (build_field.hlsl): a box reaches
+// about 16 m, which is a seventh of the volume, so six cells in seven were
+// reading three float4 out of the constant buffer and rejecting them.
+// `pad` is how far a cell's sample point can wander out of the group -- the
+// escape below moves a point inside a piece to that piece's nearest face.
+BG_FN bool bg_box_near(float dwx, float dwy, float dwz, float hx, float hy, float hz, float pad) {
+    const float br = kBgReach + 1.733f * BG_MAX(BG_MAX(hx, hy), hz) + pad;
+    return dwx * dwx + dwy * dwy + dwz * dwz <= br * br;
+}
+
+// The words of the group's own box mask: one bit a box, kept in index order
+// so the escape below always leaves by the SAME piece. A compacted list
+// would be built by atomics, whose order is not promised, and the field
+// would wobble by whichever piece won the race.
+#define BG_MASK_WORDS ((BG_BOXES + 31) / 32)
 
 #endif

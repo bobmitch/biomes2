@@ -111,13 +111,18 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           kHeapSlots = kFogOpenUav + 8;   // [.. +6, +7] the building's field (BuildField)
+           // [.. +6, +7, +8] the building's field (BuildField): its SRV, the
+           // UAV its fill writes, and the history that fill blends into.
+           kHeapSlots = kFogOpenUav + 12;
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
-static_assert(BuildField::kSrv == kTrampleUav + 1 && BuildField::kUav == kTrampleUav + 2,
+static_assert(BuildField::kSrv == kTrampleUav + 1 && BuildField::kSrvFine == kTrampleUav + 2 &&
+                  BuildField::kSrvHistFine == kTrampleUav + 6,
               "the building's field is the end of the heap");
+static_assert(BuildField::kSrvFine == BuildField::kSrv + 1,
+              "the two levels' SRVs must be adjacent: one range of two reaches both");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
-// Matches cbuffer ShadowConstants in shadow.hlsli: 368 bytes, in a 512-byte buffer.
+// Matches cbuffer ShadowConstants in shadow.hlsli: 912 bytes, in a 1024-byte buffer.
 struct ShadowConstants {
     float light_vp[4][16];
     float split[4];        // far edge of each cascade
@@ -148,10 +153,11 @@ struct ShadowConstants {
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
     float build[4];        // what is built (build_gi.hlsli): a sealed room's floor (y), on (z)
     float build2[4];       // its field (build_field.h): the volume's min corner xyz, metres a cell
+    float build3[4];       // the FINE level's, the same way (ADR-010 phase 4)
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
     float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
 };
-static_assert(sizeof(ShadowConstants) == 896, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 912, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -927,7 +933,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].BaseShaderRegister = 43;
         sr[6].OffsetInDescriptorsFromTableStart = 65;
         sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        sr[11].NumDescriptors = 1;
+        sr[11].NumDescriptors = 2;   // t51 coarse, t52 fine: the two levels are adjacent
         sr[11].BaseShaderRegister = 51;   // the building's own sky visibility (build_gi.hlsli)
         sr[11].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -1299,7 +1305,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
         up.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = 1024;   // ShadowConstants is 864 bytes since the build layer's field
+        bd.Width = 1024;   // ShadowConstants is 912 bytes since the field grew a fine level
         bd.Height = 1;
         bd.DepthOrArraySize = 1;
         bd.MipLevels = 1;
@@ -1496,12 +1502,19 @@ void Renderer::record_shadows(const ViewConstants& view) {
     // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
     // the near field or the sky-access flood at all: a 1 m lattice cannot
     // represent a doorway, which is measured in that header.
+    sc.build[0] = build_dir_;
     sc.build[1] = build_floor_;
     build_cam_enclosure_ = 1.0f;
     const bool build_gi_on = structures_ != nullptr && build_gi_ && mode_ != Mode::Wireframe;
+    sc.build3[3] = 0.0f;
+    build_fine_.gather(build_gi_on && build_fine_on_ ? structures_ : nullptr, view.cam_pos,
+                       post_frame_);
     if (build_field_.gather(build_gi_on ? structures_ : nullptr, view.cam_pos, post_frame_) > 0) {
         sc.build[2] = 1.0f;
         build_field_.constants(sc.build2);
+        // The fine level, where it has anything to say. Its own `w` is its
+        // cell size, and 0 means the reader has only the coarse one.
+        if (build_fine_.boxes() > 0) build_fine_.constants(sc.build3);
         // THE AIR IN A ROOM IS NOT A SURFACE, and a field over the volume
         // cannot be fetched for it: the mist and the haze are lit by the
         // share of open sky AT THE EYE (cam_sky, the heightfield GI's
@@ -1511,7 +1524,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
         // left was daylit air in the room, which is the same leak the near
         // field's own `nf_openness` exists for. One evaluation, exact, at
         // the camera: a line of sight from the air in a room stays in it.
-        build_cam_enclosure_ = build_field_.enclosure_at(view.cam_pos, build_floor_);
+        build_cam_enclosure_ = build_field_.camera_enclosure(view.cam_pos, build_floor_);
     }
     // The canopy map darkens the sky term.
     for (int k = 0; k < 3; ++k) sc.canopy[k] = canopy_origin_[k];
@@ -2398,7 +2411,7 @@ void Renderer::record_lights(const ViewConstants& view) {
     std::vector<int> slot_of(act.size(), -1);
     if (light_shadows_on_) {
         std::vector<size_t> pick;
-        for (size_t i = 0; i < act.size() && pick.size() < kMaxShadowLights; ++i)
+        for (size_t i = 0; i < act.size() && pick.size() < shadow_light_cap_; ++i)
             if (act[i].l.shadow) pick.push_back(i);
         // Keep the slots of lights still picked: their faces are cached there.
         for (size_t q = 0; q < pick.size(); ++q)
@@ -2449,6 +2462,26 @@ void Renderer::record_lights(const ViewConstants& view) {
         }
         near_.set_fast_lights(fast);
     }
+    // WHAT THE WORLD'S DRAWN CONTENT LOOKS LIKE THIS FRAME (ADR-010
+    // decision 8a). A cached face only goes stale when something that
+    // would be drawn into it has moved, and in a finished room nothing
+    // has: the counters below stand still and the four-second timer never
+    // fires. While the player walks, chunks mesh and tiles stream, so it
+    // fires exactly as often as it used to. Mixed rather than summed, so
+    // one counter going up as another goes down is not invisible.
+    {
+        unsigned long long g = 1469598103934665603ull;
+        auto mix = [&](unsigned long long v) { g ^= v; g *= 1099511628211ull; };
+        meshed_total_ += stats_.meshed_this_frame;
+        mix(edits_.generation());
+        mix(structures_ ? structures_->generation() : 0ull);
+        mix(meshed_total_);
+        mix(static_cast<unsigned long long>(stats_.resident));
+        mix(static_cast<unsigned long long>(tree_field_.tiles_resident()));
+        mix(static_cast<unsigned long long>(rock_field_.rocks().size()));
+        mix(static_cast<unsigned long long>(rock_field_.tiles_resident()));
+        world_gen_ = g;
+    }
     std::vector<size_t> redraw;
     {
         UINT budget = kMaxFacesPerFrame;
@@ -2459,9 +2492,9 @@ void Renderer::record_lights(const ViewConstants& view) {
             const float dx = act[i].l.pos[0] - sl.pos[0], dy = act[i].l.pos[1] - sl.pos[1], dz = act[i].l.pos[2] - sl.pos[2];
             const bool moved = dx * dx + dy * dy + dz * dz > 1e-4f;
             const int faces = act[i].l.type == 1 ? 1 : 6;
-            if (!sl.ready || moved) {
+            if (!sl.ready || moved || sl.dirty) {
                 if (UINT(faces) <= budget) { redraw.push_back(i); budget -= faces; }
-            } else if (post_frame_ - sl.drawn > 240) {
+            } else if (post_frame_ - sl.drawn > 240 && (sl.world_gen != world_gen_ || light_poll_)) {
                 stale.push_back(i);
             }
         }
@@ -2477,7 +2510,10 @@ void Renderer::record_lights(const ViewConstants& view) {
     // --- the faces' matrices, for what is redrawn
     static const float kAxis[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
     static const float kUp[6][3] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, 1, 0}};
-    struct FaceDraw { UINT tile; float vp[16]; float right[3], up[3]; float pos[3]; float range; bool body; float clear; };
+    // `tile` is the FACE TABLE's index (slot * 6 + face), which is what the
+    // light record points at; where the tile sits in the atlas, and how big
+    // it is, is `light_tile_rect`'s business and differs by slot now.
+    struct FaceDraw { UINT tile; UINT ax, ay, asize; float vp[16]; float right[3], up[3]; float pos[3]; float range; bool body; float clear; };
     std::vector<FaceDraw> draws;
     // The player's body: its bound, and the pose's serial (it moves 3 mm).
     float body_c[3] = {0, 0, 0}, body_r = 0.0f;
@@ -2506,10 +2542,9 @@ void Renderer::record_lights(const ViewConstants& view) {
     auto push_face = [&](FaceDraw& d) {
         LightFaceGpu& g = faces_cpu_[d.tile];
         std::memcpy(g.view_proj, d.vp, sizeof g.view_proj);
-        const float sz = float(kLightTile) / float(kLightAtlas);
-        g.rect[0] = float(d.tile % (kLightAtlas / kLightTile)) * sz;
-        g.rect[1] = float(d.tile / (kLightAtlas / kLightTile)) * sz;
-        g.rect[2] = sz;
+        g.rect[0] = float(d.ax) / float(kLightAtlas);
+        g.rect[1] = float(d.ay) / float(kLightAtlas);
+        g.rect[2] = float(d.asize) / float(kLightAtlas);
         g.rect[3] = 1.0f / float(kLightAtlas);
         draws.push_back(d);
     };
@@ -2522,6 +2557,7 @@ void Renderer::record_lights(const ViewConstants& view) {
         for (int fc = 0; fc < faces; ++fc) {
             FaceDraw d;
             d.tile = UINT(s) * 6 + UINT(fc);
+            light_tile_rect(UINT(s), fc, d.ax, d.ay, d.asize);
             face_of(L, L.pos, fc, d);
             if (d.body) mask |= 1u << fc;
             push_face(d);
@@ -2530,6 +2566,8 @@ void Renderer::record_lights(const ViewConstants& view) {
         sl.ready = true;
         for (int k = 0; k < 3; ++k) sl.pos[k] = L.pos[k];
         sl.drawn = post_frame_;
+        sl.world_gen = world_gen_;
+        sl.dirty = false;
         sl.faces = faces;
         sl.body_faces = mask;
         sl.body_serial = body_serial;
@@ -2569,6 +2607,7 @@ void Renderer::record_lights(const ViewConstants& view) {
                 if (!((want >> fc) & 1u)) continue;
                 if (!((now >> fc) & 1u)) face_of(L, sl.pos, fc, fd[fc]);   // not computed above
                 fd[fc].tile = UINT(slot_of[i]) * 6 + UINT(fc);
+                light_tile_rect(UINT(slot_of[i]), fc, fd[fc].ax, fd[fc].ay, fd[fc].asize);
                 push_face(fd[fc]);
             }
             sl.body_faces = now;
@@ -2685,14 +2724,13 @@ void Renderer::record_lights(const ViewConstants& view) {
     std::vector<UINT> slots;
     for (size_t q = 0; q < draws.size(); ++q) {
         const FaceDraw& d = draws[q];
-        const UINT per_row = kLightAtlas / kLightTile;
-        const LONG x0 = LONG((d.tile % per_row) * kLightTile), y0 = LONG((d.tile / per_row) * kLightTile);
-        D3D12_RECT rc = {x0, y0, x0 + LONG(kLightTile), y0 + LONG(kLightTile)};
+        const LONG x0 = LONG(d.ax), y0 = LONG(d.ay), sz = LONG(d.asize);
+        D3D12_RECT rc = {x0, y0, x0 + sz, y0 + sz};
         D3D12_VIEWPORT vp = {};
         vp.TopLeftX = float(x0);
         vp.TopLeftY = float(y0);
-        vp.Width = float(kLightTile);
-        vp.Height = float(kLightTile);
+        vp.Width = float(d.asize);
+        vp.Height = float(d.asize);
         vp.MaxDepth = 1.0f;
         cmd_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &rc);
         cmd_->RSSetViewports(1, &vp);
@@ -3251,7 +3289,13 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         // The key light's shadow past the cascades.
         if (!far_.init(device_.Get(), srv_heap_.Get(), error)) return false;
         // What a building leaves of the outside (ADR-009 phase 3).
-        if (!build_field_.init(device_.Get(), srv_heap_.Get(), error)) return false;
+        if (!build_field_.init(device_.Get(), srv_heap_.Get(), BuildField::kSrv, BuildField::kUav,
+                               BuildField::kSrvHist, BG_FX, BG_FY, BG_FZ, kBgCell, 1, error))
+            return false;
+        if (!build_fine_.init(device_.Get(), srv_heap_.Get(), BuildField::kSrvFine,
+                              BuildField::kUavFine, BuildField::kSrvHistFine, BG_GX, BG_GY, BG_GZ,
+                              kBgFine, 1, error))
+            return false;
         canopy_.set_models(trees_.models(), trees_.looks());
         // Three workers: the first fill of a 500 m radius is ~300 tiles, and
         // the frame loop never waits on them.
@@ -4478,6 +4522,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // then reads with one fetch. After record_shadows, which gathered its
     // boxes, and before anything lit.
     build_field_.record(cmd_.Get(), UINT(frame_));
+    build_fine_.record(cmd_.Get(), UINT(frame_));
     prof_.mark(cmd_.Get(), "build field");
     // The near field (after the shadow constants, which carry the heightfield's
     // corner, and before anything lit, or the camera's sky share, reads it).
@@ -6340,6 +6385,7 @@ bool Renderer::dig(float x, float y, float z, float radius, float strength,
     streamer_.invalidate_box(lo, hi);
     foliage_.invalidate_box(lo, hi);
     near_.invalidate_box(lo, hi);
+    shadows_changed(lo, hi);
     stats_.chunks_invalidated = streamer_.last_invalidated();
     return true;
 }
@@ -6371,12 +6417,51 @@ void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
     }
 }
 
+void Renderer::shadows_changed(const float lo[3], const float hi[3]) {
+    // The box as a sphere, against each shadowed light's own range. There
+    // are at most kMaxShadowLights of them, so this needs no structure.
+    float c[3];
+    float r = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        c[k] = 0.5f * (lo[k] + hi[k]);
+        const float h = 0.5f * (hi[k] - lo[k]);
+        r += h * h;
+    }
+    r = std::sqrt(r);
+    for (UINT s = 0; s < kMaxShadowLights; ++s) {
+        ShadowSlot& sl = shadow_slots_[s];
+        if (!sl.ready) continue;
+        // The light's own range, which is where its faces reach.
+        float range = 0.0f;
+        for (const LocalLight& L : lights_)
+            if (L.id == sl.light) { range = L.range; break; }
+        if (torch_on_ && sl.light == 0u && range == 0.0f) range = 18.0f;
+        const float dx = c[0] - sl.pos[0], dy = c[1] - sl.pos[1], dz = c[2] - sl.pos[2];
+        const float reach = range + r;
+        if (dx * dx + dy * dy + dz * dz <= reach * reach) sl.dirty = true;
+    }
+}
+
 void Renderer::build_changed(const float lo[3], const float hi[3]) {
+    // A wall put up or knocked down is cast by every light that can reach
+    // it, and waiting up to four seconds for that to show is what the
+    // timer used to mean (ADR-010 decision 8a).
+    shadows_changed(lo, hi);
     // No `streamer_`: a piece is not in the field, so no terrain chunk
     // changes. And no `near_` either, since the building left the near
     // field and the sky-access flood (build_gi.hlsli): the volume holds
     // nothing about a piece to forget, and the shader reads the boxes
-    // fresh every frame. The grass a floor bares is what is left.
+    // fresh every frame.
+    //
+    // The build field does have something to forget, though, now that it
+    // accumulates (ADR-010 decision 4): its history is the old world's.
+    // The whole volume starts again rather than only the changed box's
+    // cells, because a wall shadows a room far wider than itself and the
+    // running mean puts it right within a few frames -- one noisy frame at
+    // the moment of a click, which is a real event. The grass a floor bares
+    // is the last of it.
+    build_field_.invalidate();
+    build_fine_.invalidate();
     foliage_.invalidate_box(lo, hi);
 }
 

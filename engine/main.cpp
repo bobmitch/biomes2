@@ -2571,6 +2571,13 @@ void register_tunables() {
     // shed should feel like is found by standing in one.
     range("build_enclosure", "Build", "Sealed room keeps", 0.0f, 0.25f, 0.01f, "",
           [&] { return R.build_floor(); }, [&](float v) { R.set_build_floor(v); });
+    // Which way the outside is, not just how much of it there is (ADR-010
+    // decision 3). 0 is the one-scalar-per-room the layer used to be; 1 is
+    // the honest weight, the vector already being scaled by how much gets
+    // out. How much a room should read as lit from its door is a look
+    // decision, so it is found by standing in one.
+    range("build_dir", "Build", "Lit from its door", 0.0f, 3.0f, 0.1f, "",
+          [&] { return R.build_dir(); }, [&](float v) { R.set_build_dir(v); });
     // THE ONLY TUNING NUMBER SNAPPING HAS (placement.h): how near a join
     // has to be -- to the crosshair, or to one of the ghost's own points,
     // whichever is nearer -- before the ghost takes it. One module is the
@@ -6848,6 +6855,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             const size_t be = c2.find("--build-enclosure ");
             if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
+            if (c2.find("--no-build-fine") != std::string::npos) g_renderer.set_build_fine(false);
+            const size_t bd = c2.find("--build-dir ");
+            if (bd != std::string::npos) g_renderer.set_build_dir(float(std::atof(c2.c_str() + bd + 12)));
             const size_t lf = c2.find("--local-fill ");
             if (lf != std::string::npos) g_renderer.set_local_fill(float(std::atof(c2.c_str() + lf + 13)));
             const size_t fr = c2.find("--fill-reach ");
@@ -8589,6 +8599,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                      af.states()[i].live);
                 }
             }
+            if (g_renderer.build_boxes_total() > 0) {
+                // The building's own half of the lighting. The TOTAL matters
+                // as much as the count: a piece past BG_BOXES is not in the
+                // field at all, which reads as light through a wall standing
+                // in front of you, and a silent cap in this layer has now
+                // been wrong three times out of three (ADR-010 decision 12).
+                std::fprintf(f, "build GI: %zu boxes of %zu within %.0f m%s; enclosure at the eye %.3f\n",
+                             g_renderer.build_boxes(), g_renderer.build_boxes_total(),
+                             double(engine::BuildField::kGather),
+                             g_renderer.build_capped() ? " (CAPPED)" : "",
+                             double(g_renderer.build_cam_enclosure()));
+            }
             {
                 // The cascades as configured, and what a texel of each
                 // covers: the near one against the sun's own penumbra
@@ -10122,7 +10144,167 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (door[c]) g_structures.remove(door[c]);
                 build_world_changed();
                 const double with_door = measure("a 2 x 4 m doorway opened", "build/leak_hut_door.bmp");
-                const float door_enc = g_renderer.build_enclosure_at(eye0);
+                // WHICH WAY THE OUTSIDE IS (ADR-010 decision 3), which is
+                // the whole of phase 2 and the thing a player could not see:
+                // one scalar served every surface in a room however it
+                // faced, so a room read as a uniformly dim box instead of a
+                // room lit from its door. The doorway is in the -z wall, so
+                // the +z wall FACES it and the two x walls flank it. Each
+                // probe is a hand's breadth off its wall at eye height with
+                // that wall's own inward normal, and all four are evaluated
+                // in one frame off one ray set, so the comparison between
+                // them is exact whatever the single sample's own noise.
+                bool ok_dir = false;
+                {
+                    // WHICH WAY THE OUTSIDE IS (ADR-010 decision 3), which
+                    // is the whole of phase 2 and the thing a player could
+                    // not see: one scalar served every surface in a room
+                    // however it faced, so a room read as a uniformly dim
+                    // box instead of a room lit from its door.
+                    //
+                    // ONE POINT, FOUR NORMALS, which is the only way to
+                    // isolate it. The obvious test -- the wall facing the
+                    // doorway against the walls flanking it -- measures
+                    // something else: this hut's door is in the CORNER of
+                    // its -z wall (side 0, half 0), so how much of the
+                    // outside each wall sees is dominated by how far it is
+                    // from the opening, and the two flanking walls came out
+                    // 0.160 and 0.105 for that reason alone. At one point
+                    // the share that gets out is one number and only the
+                    // facing changes, so what is left is the direction.
+                    const float c[3] = {hx, hgy + 1.5f, hz};
+                    // The middle of the opening, from the room's middle.
+                    float d[3] = {-1.0f, top + 2.0f - (hgy + 1.5f), -2.0f};
+                    const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                    for (int k = 0; k < 3; ++k) d[k] /= dl;
+                    // Across it, and level: the two ways of facing neither
+                    // towards the doorway nor away from it.
+                    float t[3] = {-d[2], 0.0f, d[0]};
+                    const float tl = std::sqrt(t[0] * t[0] + t[2] * t[2]);
+                    for (int k = 0; k < 3; ++k) t[k] /= tl;
+                    const float nr[4][3] = {{d[0], d[1], d[2]}, {t[0], t[1], t[2]},
+                                            {-t[0], -t[1], -t[2]}, {-d[0], -d[1], -d[2]}};
+                    const char* nm[] = {"towards the doorway", "across it", "across it the other way",
+                                        "away from it"};
+                    float e[4];
+                    std::fprintf(f, "  facing, from the middle of the room:");
+                    for (int k = 0; k < 4; ++k) {
+                        e[k] = g_renderer.build_enclosure_at(c, nr[k]);
+                        std::fprintf(f, " %s %.3f;", nm[k], e[k]);
+                    }
+                    const float across = 0.5f * (e[1] + e[2]);
+                    ok_dir = e[0] > across * 1.15f && across > e[3] * 1.05f;
+                    std::fprintf(f, "\n  a surface facing the doorway sees %.2fx what one facing across "
+                                    "it sees and %.2fx one facing away -- %s\n",
+                                 double(e[0] / (across > 0.0f ? across : 1.0f)),
+                                 double(e[0] / (e[3] > 0.0f ? e[3] : 1.0f)),
+                                 ok_dir ? "PASS" : "FAIL");
+                    // And where each WALL lands, which is the falloff from
+                    // the opening rather than the facing: reported, not
+                    // asserted, for the reason above.
+                    const char* wn[] = {"+z (opposite)", "-x", "+x", "-z (the door's own)"};
+                    const float wp[4][3] = {{hx, hgy + 1.5f, hz + 1.85f}, {hx - 1.85f, hgy + 1.5f, hz},
+                                            {hx + 1.85f, hgy + 1.5f, hz}, {hx, hgy + 1.5f, hz - 1.85f}};
+                    const float wnr[4][3] = {{0.0f, 0.0f, -1.0f}, {1.0f, 0.0f, 0.0f},
+                                             {-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+                    std::fprintf(f, "  and per wall:");
+                    for (int k = 0; k < 4; ++k)
+                        std::fprintf(f, " %s %.3f;", wn[k], g_renderer.build_enclosure_at(wp[k], wnr[k]));
+                    std::fprintf(f, "\n");
+                }
+                
+                // WHAT THE 1 m LATTICE COSTS, which is the question phase 4
+                // asks before any sparse volume is built (ADR-010 decision
+                // 5). The field is a SMOOTH function sampled on a grid, so
+                // the error is the blur, and it has two halves: the
+                // trilinear sampling itself, and the NORMAL BIAS -- the
+                // shader fetches one whole cell along the normal, which in
+                // a 4 m room is a quarter of the way across it.
+                //
+                // Both are computed here against the exact answer at the
+                // shaded point, off ONE ray set in one frame, so nothing
+                // but the lattice differs. A pitch is what it would be: the
+                // bias is one cell of that pitch, as the shader's is.
+                {
+                    const float floor_y = top + 0.12f, ceil_y = top + 4.0f;
+                    struct Face { float n[3]; };
+                    double sum[4] = {0, 0, 0, 0}, worst[4] = {0, 0, 0, 0};
+                    int ns = 0;
+                    // The third row holds the PITCH at a metre and shrinks only the
+                    // BIAS, which is what separates the two halves of the error.
+                    const float pitches[3] = {1.0f, 0.5f, 1.0f};
+                    const float biases[3] = {1.0f, 0.5f, 0.5f};
+                    auto raw_lerp = [&](const float at[3], float h, float out[4]) {
+                        // The volume's own convention: cell centres at
+                        // (k + 0.5) h, trilinear between the eight round it.
+                        const float g[3] = {at[0] / h - 0.5f, at[1] / h - 0.5f, at[2] / h - 0.5f};
+                        int b0[3];
+                        float fr[3];
+                        for (int k = 0; k < 3; ++k) {
+                            b0[k] = int(std::floor(g[k]));
+                            fr[k] = g[k] - float(b0[k]);
+                        }
+                        for (int k = 0; k < 4; ++k) out[k] = 0.0f;
+                        for (int c = 0; c < 8; ++c) {
+                            const float w = ((c & 1) ? fr[0] : 1.0f - fr[0]) *
+                                            ((c & 2) ? fr[1] : 1.0f - fr[1]) *
+                                            ((c & 4) ? fr[2] : 1.0f - fr[2]);
+                            if (w <= 0.0f) continue;
+                            const float cp[3] = {(float(b0[0] + ((c & 1) ? 1 : 0)) + 0.5f) * h,
+                                                 (float(b0[1] + ((c & 2) ? 1 : 0)) + 0.5f) * h,
+                                                 (float(b0[2] + ((c & 4) ? 1 : 0)) + 0.5f) * h};
+                            float v[4];
+                            g_renderer.build_field_raw(cp, v);
+                            for (int k = 0; k < 4; ++k) out[k] += w * v[k];
+                        }
+                    };
+                    const float fl2 = g_renderer.build_floor(), dg = g_renderer.build_dir();
+                    auto sample = [&](const float at[3], const float nn[3]) {
+                        float ex[4];
+                        g_renderer.build_field_raw(at, ex);
+                        const double e0 = bg_enclosure_at(ex[0], ex[1], ex[2], ex[3], nn[0], nn[1],
+                                                          nn[2], dg, fl2);
+                        for (int k = 0; k < 3; ++k) {
+                            const float h = pitches[k], bi = biases[k];
+                            const float bp[3] = {at[0] + nn[0] * bi, at[1] + nn[1] * bi, at[2] + nn[2] * bi};
+                            float sv[4];
+                            raw_lerp(bp, h, sv);
+                            const double s0 = bg_enclosure_at(sv[0], sv[1], sv[2], sv[3], nn[0],
+                                                              nn[1], nn[2], dg, fl2);
+                            const double d0 = std::fabs(s0 - e0);
+                            sum[k] += d0;
+                            if (d0 > worst[k]) worst[k] = d0;
+                        }
+                        sum[3] += e0;
+                        ++ns;
+                    };
+                    for (float u = -1.75f; u <= 1.76f; u += 0.5f)
+                        for (float y = floor_y + 0.4f; y <= ceil_y - 0.4f; y += 0.4f) {
+                            const float w0[3] = {hx + u, y, hz + 1.95f}, n0[3] = {0, 0, -1};
+                            const float w1[3] = {hx + u, y, hz - 1.95f}, n1[3] = {0, 0, 1};
+                            const float w2[3] = {hx - 1.95f, y, hz + u}, n2[3] = {1, 0, 0};
+                            const float w3[3] = {hx + 1.95f, y, hz + u}, n3[3] = {-1, 0, 0};
+                            sample(w0, n0); sample(w1, n1); sample(w2, n2); sample(w3, n3);
+                        }
+                    for (float u = -1.75f; u <= 1.76f; u += 0.5f)
+                        for (float w = -1.75f; w <= 1.76f; w += 0.5f) {
+                            const float fp[3] = {hx + u, floor_y + 0.05f, hz + w}, fn[3] = {0, 1, 0};
+                            const float cp2[3] = {hx + u, ceil_y - 0.05f, hz + w}, cn[3] = {0, -1, 0};
+                            sample(fp, fn); sample(cp2, cn);
+                        }
+                    const double mean_e = ns ? sum[3] / double(ns) : 1.0;
+                    const char* rn[3] = {"1.00 m pitch (the coarse level alone)",
+                                         "0.50 m pitch (the fine level, where it reaches)",
+                                         "1.00 m pitch, 0.50 m bias (the bias alone)"};
+                    std::fprintf(f, "  what the lattice costs, over %d points on the room's own "
+                                    "surfaces (the enclosure averages %.3f there):\n", ns, mean_e);
+                    for (int k = 0; k < 3; ++k)
+                        std::fprintf(f, "    %-42s mean error %.4f (%.1f%% of it), worst %.4f\n",
+                                     rn[k], ns ? sum[k] / double(ns) : 0.0,
+                                     mean_e > 0.0 ? 100.0 * (sum[k] / double(ns)) / mean_e : 0.0,
+                                     worst[k]);
+                }
+const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const int d_door = sky_dist;
                 // A SEALED HUT MUST LAND AT THE FLOOR, which is the thing
                 // a ratio can say and a nit count cannot: it means every
@@ -10182,7 +10364,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                              sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0, with_door,
                              sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
                              sealed_enc, door_enc, d_sealed, d_blind, d_door,
-                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed && opened)
+                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed &&
+                              opened && ok_dir)
                                  ? "PASS"
                                  : "FAIL");
             }
@@ -13135,6 +13318,233 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fprintf(f, "     Shoot any of them with --post-debug 7 --ev100 10 to see the\n"
                             "     ambient target alone, which is where a hole reads as a hole.\n");
         }
+
+        // 22. IS A PIECE STILL A BOX? (ADR-010 decision 1.) The lighting
+        // traces the pieces' own oriented shapes and not their meshes, and
+        // that is exact only while every row in the table IS the shape it
+        // reports. It is today -- a wall, a floor, a post, a beam and a
+        // bench are boxes, and a roof is a plate, which phase 0 gave it --
+        // so tracing triangles instead would cost rays for an identical
+        // picture. The day a row has a HOLE in it (a window, an arch, a
+        // door frame) or stops being convex (a chair), that stops being
+        // true and the rest of decision 1 has to be built. This is the
+        // line, asserted rather than assumed, so nobody has to remember.
+        //
+        // VOLUME is what catches a hole, and containment cannot: a wall
+        // with a window has every vertex where it always was. The mesh's
+        // own volume comes from the divergence theorem over its triangles
+        // (every piece's mesh is closed), and the GI box's is 8 h0 h1 h2.
+        // They agree EXACTLY for a roof, which is worth knowing: a shear
+        // preserves volume, so the sheared plate the mesh draws and the
+        // pitched box the light traces enclose the same wood.
+        //
+        // Containment is the other half -- a shape that sticks OUT of its
+        // box -- and its tolerance is one plate thickness, because a
+        // roof's mesh is sheared where its box is rotated and the two
+        // differ by a sliver about t sin(pitch) deep at each end.
+        {
+            std::fprintf(f, "\n22. is a piece still a box? (the line decision 1 waits on)\n");
+            double worst_vol = 0.0, worst_out = 0.0;
+            std::string vn = "-", on = "-";
+            for (int i = 0; i < g_pieces.size(); ++i) {
+                const engine::build::PieceDef& d = g_pieces[i];
+                if (d.verts.empty() || d.idx.size() < 3) continue;
+                double mv = 0.0;
+                for (size_t t = 0; t + 2 < d.idx.size(); t += 3) {
+                    const float* a0 = d.verts[d.idx[t]].pos;
+                    const float* b0 = d.verts[d.idx[t + 1]].pos;
+                    const float* c0 = d.verts[d.idx[t + 2]].pos;
+                    mv += (double(a0[0]) * (double(b0[1]) * c0[2] - double(b0[2]) * c0[1]) -
+                           double(a0[1]) * (double(b0[0]) * c0[2] - double(b0[2]) * c0[0]) +
+                           double(a0[2]) * (double(b0[0]) * c0[1] - double(b0[1]) * c0[0])) / 6.0;
+                }
+                mv = std::fabs(mv);
+                const double bv = 8.0 * double(d.gi_h[0]) * double(d.gi_h[1]) * double(d.gi_h[2]);
+                const double rel = mv > 1e-9 ? std::fabs(bv - mv) / mv : 0.0;
+                if (rel > worst_vol) { worst_vol = rel; vn = d.id; }
+                double out = 0.0;
+                for (const engine::build::PieceDef::Vertex& v : d.verts) {
+                    const float dx = v.pos[0] - d.gi_c[0], dy = v.pos[1] - d.gi_c[1],
+                                dz = v.pos[2] - d.gi_c[2];
+                    float oy = dy, oz = dz;
+                    bg_pitch_in(dy, dz, d.gi_cp, d.gi_sp, oy, oz);
+                    const double ex = (std::max)(0.0, std::fabs(double(dx)) - d.gi_h[0]);
+                    const double ey = (std::max)(0.0, std::fabs(double(oy)) - d.gi_h[1]);
+                    const double ez = (std::max)(0.0, std::fabs(double(oz)) - d.gi_h[2]);
+                    const double e = (std::max)(ex, (std::max)(ey, ez));
+                    if (e > out) out = e;
+                }
+                if (out > worst_out) { worst_out = out; on = d.id; }
+            }
+            std::snprintf(buf, sizeof buf,
+                          "every row's GI shape still encloses the same wood its mesh does: worst "
+                          "volume %.3f%% off (%s), worst vertex %.3f m outside its box (%s)",
+                          100.0 * worst_vol, vn.c_str(), worst_out, on.c_str());
+            check(worst_vol < 0.01 && worst_out < 0.13, buf);
+        }
+
+        // 22b. AND WHAT THE GRASS IS TOLD, which is the other consumer
+        // still reading a box (ADR-010 decision 1). `column_span` marked
+        // every column inside the piece's WORLD-AXIS box, inflated to
+        // kVoxelInflate for a lattice it is not feeding -- so a 2 m wall
+        // at 45 degrees bared a square as wide as the wall is long, with
+        // half a metre of meadow cleared either side of a 12 cm panel.
+        //
+        // The assertion is geometric and needs no before: a wall is thin,
+        // so every column it bares must HUG ITS LINE. The bound is the
+        // piece's own half thickness plus half a column's diagonal, which
+        // is the furthest a square that really overlaps it can have its
+        // centre. BIOMES_GRASS_BOX=1 restores the box and turns it red.
+        {
+            const int tw = g_pieces.find("wood_wall_2x2");
+            const float wx = 753.0f, wz = -340.0f;
+            const float wy = g_renderer.world().height(wx, wz);
+            const float a = 0.25f * 3.14159265f;   // 45 degrees
+            const float q[4] = {0.0f, std::sin(0.5f * a), 0.0f, std::cos(0.5f * a)};
+            const float pw[3] = {wx, wy, wz};
+            const uint32_t wid = tw >= 0 ? g_structures.place(tw, pw, q, 0.0) : 0u;
+            const int N = 24;
+            std::vector<float> clo(size_t(N) * N), chi(size_t(N) * N);
+            const float gx = wx - 6.0f, gz = wz - 6.0f;
+            g_structures.column_span(gx, gz, 0.5f, N, clo.data(), chi.data());
+            int bared = 0;
+            float worst = 0.0f;
+            // THE WALL'S OWN LENGTH AXIS, ASKED FOR rather than re-derived
+            // from the yaw: a quaternion about +y maps the piece's x to
+            // (cos, 0, -sin) in this right-handed frame, and writing
+            // (cos, sin) here read a column at the far END of the wall as
+            // a metre off its SIDE -- the test failing for its own reason,
+            // which is the one way a guard lies in both directions at once.
+            engine::build::Structures::Box wb[1];
+            const size_t wn = g_structures.boxes_near(pw, 2.0f, 1, wb);
+            const float ux = wn ? wb[0].cs : 1.0f, uz = wn ? wb[0].sn : 0.0f;
+            for (int i = 0; i < N * N; ++i) {
+                if (clo[size_t(i)] > 1.0e29f) continue;
+                ++bared;
+                const float px = gx + (float(i % N) + 0.5f) * 0.5f - wx;
+                const float pz = gz + (float(i / N) + 0.5f) * 0.5f - wz;
+                const float perp = std::fabs(-px * uz + pz * ux);
+                if (perp > worst) worst = perp;
+            }
+            const float bound = 0.5f * g_pieces[tw >= 0 ? tw : 0].thickness + 0.5f * 0.5f * 1.4143f;
+            std::snprintf(buf, sizeof buf,
+                          "22b a 2 m wall at 45 degrees bares %d columns, the furthest %.2f m off its "
+                          "line (a column that really overlaps it cannot exceed %.2f)",
+                          bared, double(worst), double(bound));
+            check(tw >= 0 && bared > 0 && worst <= bound + 0.001f, buf);
+            if (wid) g_structures.remove(wid);
+        }
+
+        // 23. WOULD TRACING THE REAL GEOMETRY ANSWER DIFFERENTLY? This is
+        // what ADR-010's phase 5 exists to find out, and it is measurable
+        // without building any of it: the same thirty-two rays, from the
+        // same points, cast against the pieces' own oriented SHAPES and
+        // against their drawn TRIANGLES, two independent answers to one
+        // question (the --particle-test section D pattern).
+        //
+        // Section 22 says every row still encloses the same wood its mesh
+        // does; this says the LIGHT cannot tell them apart either, which is
+        // the thing that actually matters. A roof is the only piece where
+        // the two shapes differ at all -- its mesh is SHEARED where its box
+        // is rotated -- so one of each kind is put down, each at its own
+        // yaw, and a grid of points all round them is traced both ways.
+        //
+        // A point INSIDE a piece is skipped: the box tracer steps it out to
+        // the nearest face and the triangle tracer does not, so comparing
+        // those two is comparing different questions.
+        {
+            std::fprintf(f, "\n23. would tracing the real geometry answer differently?\n");
+            const float sx = 773.0f, sz = -340.0f;
+            const float sy = g_renderer.world().height(sx, sz);
+            const char* kinds[5] = {"wood_wall_2x2", "wood_floor_2x2", "wood_roof_2x2",
+                                    "wood_post_2", "wood_beam_2"};
+            std::vector<uint32_t> put;
+            for (int k = 0; k < 5; ++k) {
+                const int t = g_pieces.find(kinds[k]);
+                if (t < 0) continue;
+                const float ang = 0.3f * float(k);   // a different yaw each
+                const float q[4] = {0.0f, std::sin(0.5f * ang), 0.0f, std::cos(0.5f * ang)};
+                const float pp[3] = {sx + 5.0f * float(k), sy + 1.0f, sz};
+                put.push_back(g_structures.place(t, pp, q, 0.0));
+            }
+            const float mid[3] = {sx + 10.0f, sy + 1.0f, sz};
+            engine::build::Structures::Box bx[BG_BOXES];
+            const size_t nb = g_structures.boxes_near(mid, 40.0f, size_t(BG_BOXES), bx);
+            std::vector<float> hv;
+            std::vector<int> ht;
+            const float glo[3] = {sx - 6.0f, sy - 6.0f, sz - 6.0f};
+            const float ghi[3] = {sx + 26.0f, sy + 8.0f, sz + 6.0f};
+            g_structures.hull_triangles(glo, ghi, hv, ht);
+            // Moller-Trumbore, the nearest hit only being wanted as a yes.
+            auto hits = [&](const float o[3], const float d[3]) {
+                for (size_t t = 0; t + 2 < ht.size(); t += 3) {
+                    const float* a = &hv[size_t(ht[t]) * 3];
+                    const float* b = &hv[size_t(ht[t + 1]) * 3];
+                    const float* c = &hv[size_t(ht[t + 2]) * 3];
+                    const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+                    const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+                    const float pv[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2],
+                                         d[0] * e2[1] - d[1] * e2[0]};
+                    const float det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+                    if (std::fabs(det) < 1e-9f) continue;
+                    const float inv = 1.0f / det;
+                    const float tv[3] = {o[0] - a[0], o[1] - a[1], o[2] - a[2]};
+                    const float u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+                    if (u < 0.0f || u > 1.0f) continue;
+                    const float qv[3] = {tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2],
+                                         tv[0] * e1[1] - tv[1] * e1[0]};
+                    const float v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+                    if (v < 0.0f || u + v > 1.0f) continue;
+                    const float hit = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * inv;
+                    if (hit > kBgSelf && hit < kBgReach) return true;
+                }
+                return false;
+            };
+            double sum = 0.0, worstd = 0.0;
+            int n = 0, inside = 0;
+            for (float gx = sx - 3.0f; gx <= sx + 23.1f; gx += 1.0f)
+                for (float gy = sy - 1.0f; gy <= sy + 4.1f; gy += 1.0f)
+                    for (float gz = sz - 3.0f; gz <= sz + 3.1f; gz += 1.0f) {
+                        const float pt[3] = {gx, gy, gz};
+                        bool in = false;
+                        for (size_t e = 0; e < nb && !in; ++e) {
+                            const float dw[3] = {pt[0] - bx[e].c[0], pt[1] - bx[e].c[1],
+                                                 pt[2] - bx[e].c[2]};
+                            const float yx = dw[0] * bx[e].cs + dw[2] * bx[e].sn;
+                            const float yz = -dw[0] * bx[e].sn + dw[2] * bx[e].cs;
+                            float oy = dw[1], oz = yz;
+                            bg_pitch_in(dw[1], yz, bx[e].cp, bx[e].sn_p, oy, oz);
+                            float ex2 = 0.0f, ey2 = 0.0f, ez2 = 0.0f;
+                            bg_box_escape(yx, oy, oz, bx[e].h[0], bx[e].h[1], bx[e].h[2], ex2, ey2, ez2);
+                            if (ex2 != 0.0f || ey2 != 0.0f || ez2 != 0.0f) in = true;
+                        }
+                        if (in) { ++inside; continue; }
+                        unsigned mask = 0u;
+                        for (size_t e = 0; e < nb && mask != kBgAll; ++e)
+                            mask = bg_box_rays(mask, pt[0] - bx[e].c[0], pt[1] - bx[e].c[1],
+                                               pt[2] - bx[e].c[2], bx[e].cs, bx[e].sn, bx[e].cp,
+                                               bx[e].sn_p, bx[e].h[0], bx[e].h[1], bx[e].h[2],
+                                               1.0f, 0.0f);
+                        unsigned tmask = 0u;
+                        for (int r = 0; r < BG_RAYS; ++r) {
+                            const float dir[3] = {kBgRay[3 * r], kBgRay[3 * r + 1], kBgRay[3 * r + 2]};
+                            if (hits(pt, dir)) tmask |= 1u << r;
+                        }
+                        const double d0 = std::fabs(double(bg_open(mask)) - double(bg_open(tmask)));
+                        sum += d0;
+                        if (d0 > worstd) worstd = d0;
+                        ++n;
+                    }
+            for (uint32_t id : put) g_structures.remove(id);
+            std::snprintf(buf, sizeof buf,
+                          "the pieces' shapes and their %zu drawn triangles agree over %d points "
+                          "(%d inside a piece, skipped): mean %.4f of the share open, worst %.4f "
+                          "-- one ray in thirty-two is %.4f",
+                          ht.size() / 3, n, inside, n ? sum / double(n) : 0.0, worstd,
+                          1.0 / double(BG_RAYS));
+            check(n > 0 && (n ? sum / double(n) : 1.0) < 0.01 && worstd <= 2.01 / double(BG_RAYS), buf);
+        }
+
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
