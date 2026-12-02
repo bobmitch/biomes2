@@ -155,8 +155,9 @@ pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
 `--wind-dir <deg>` and `--swell <m>` (automatic weather otherwise), `--torch` (carry one), `--give <item> [count]` (repeatable: put something in the bag as if it had been picked up, so it teaches its recipes and raises its toast -- what a still of the crafting panel needs), `--no-light-shadows`, `--no-fog` and
 `--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
 `--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-build-gi` (a building's
-own half of the lighting, leaving it drawn) and `--build-enclosure <k>`
-(what a sealed room keeps of the open sky), `--no-particle-lights` (the light a
+own half of the lighting, leaving it drawn), `--build-enclosure <k>`
+(what a sealed room keeps of the open sky) and `--free-build` (infinite
+materials, for build testing: see Building), `--no-particle-lights` (the light a
 particle kind casts, leaving the particles drawn), `--no-ambient` (layer
 C's fields),
 `--no-forest-shell`, `--no-clouds`, `--no-rain`, `--rain <0..1>`, `--wet <0..1>`,
@@ -2351,6 +2352,30 @@ nearest the crosshair and the way to pick another is to point at it.
   cost and the station, no room check, since the output goes into the
   WORLD -- run on a copy to ask and on the real inventory to take, so the
   greying and the click can never disagree.
+- **FREE MATERIALS: a debug dial for build testing** (`Survival::
+  set_free_materials`, the tuning panel's Build group -- the ` key --
+  and `--free-build`). Every recipe reads as known, every cost is waived,
+  and NOTHING is taken or refunded. The last part is the point rather
+  than an optimisation: handing the player a stack of wood instead would
+  spend an inventory slot that should hold a tool, and taking a piece
+  back would hand back wood that was never spent.
+  **It is a pure OVERRIDE, session state, never saved**: `known_` and the
+  held set are untouched, so switching it off restores the real discovery
+  exactly, no toast fires either way, and a save written under it is an
+  ordinary save. One flag in `Survival` reaches everything, because
+  everything already goes through `known` / `resolve_build` /
+  `resolve_craft` / `refund` -- the build menu's greying, the crafting
+  column, the ghost's "not enough materials" and the hammer's click.
+  **The STATION gate still holds, deliberately**: a workbench is free and
+  one click away, so the mode tests the real rules in everything but the
+  cost. Measured at the spawn with nothing ever held: without it a fresh
+  player's build menu is **0 rows** and the crafting column 0; with it,
+  **12 build rows, 1 buildable** (the bench, the only piece needing no
+  station) and the rest correctly greyed, and crafting a hammer leaves
+  the bag's wood at 0 before and after -- the cost is waived, not paid
+  from a hidden pile. The one thing that stays honest is a CRAFT's room
+  check: the output goes into the bag, and with no cost coming out first
+  a full bag is full.
 - **Nothing had ever set the player's stations, and every station recipe
   was unbuildable** (found 2026-11-29 by the menu's own test, one day
   after phase 2 "passed"). `Placement` asks `Structures::station_for`,

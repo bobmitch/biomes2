@@ -129,6 +129,19 @@ public:
     void refund(int recipe);
     static const char* craft_message(CraftResult r);
 
+    // FREE MATERIALS: a debug dial for build testing (the tuning panel's
+    // Build group, `--free-build`). Every recipe reads as known, every
+    // cost is waived and nothing is taken or refunded, so a hundred walls
+    // cost nothing and no wood sits in the bag -- which is the point: a
+    // stack of materials for testing is a slot that cannot hold a tool.
+    // It is a pure OVERRIDE and session state, never saved: `known_` and
+    // the held set are untouched, so switching it off restores the real
+    // discovery exactly and no toast fires either way. The station gate
+    // still holds -- with free materials a workbench is one click, so the
+    // mode tests the real rules in everything but the cost.
+    void set_free_materials(bool b) { free_materials_ = b; }
+    bool free_materials() const { return free_materials_; }
+
     Journal& journal() { return journal_; }
     const Journal& journal() const { return journal_; }
 
@@ -203,6 +216,7 @@ private:
     int   equipped_ = -1;
     bool  dead_ = false;
     bool  airborne_ = false;
+    bool  free_materials_ = false;   // the debug dial above; never saved
     float peak_y_ = 0.0f;
     float last_fall_ = 0.0f, last_fall_damage_ = 0.0f;
     double clock_ = 14.0 * 3600.0;
