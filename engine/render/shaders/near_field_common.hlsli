@@ -18,6 +18,16 @@ static const int3 kNfProbeDims = int3(64, 32, 64);
 static const int  kNfProbeFloat4s = 5;
 static const int  kNfMips = 5;
 
+// cs_nf_vis packs which of the 27 probes round a voxel it can see into bits
+// 0..26. A clear bit says only that the probe is of no use HERE, and two
+// very different facts reach it that way: rock between the two (the honest
+// dark of a tunnel), and no probe placed there at all -- every candidate
+// buried in rock, so there was nothing to ask. Bit 27 separates them: set
+// when at least one of the 27 was PLACED, whether or not it is visible. The
+// reader paints zero light only for the first; for the second it says it
+// does not know, and the caller keeps its own rule for open air.
+static const uint kNfVisPlaced = 1u << 27;
+
 int3 nf_wrap(int3 w, int3 n) {
     return ((w % n) + n) % n;
 }

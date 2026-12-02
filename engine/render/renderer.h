@@ -29,6 +29,7 @@
 #include "engine/render/canopy.h"
 #include "engine/render/height_gi.h"
 #include "engine/render/near_field.h"
+#include "engine/render/build_field.h"
 #include "engine/render/far_shadow.h"
 #include "engine/render/scan_library.h"
 #include "engine/render/forest_map.h"
@@ -327,27 +328,49 @@ public:
     void set_build_draw(bool on) { build_on_ = on; }
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
-    // The piece map, for drawing AND for the near field's fill and the
-    // sky-access flood (ADR-009 decision 8, phase 3).
-    void set_structures(const build::Structures* s) {
-        structures_ = s;
-        near_.set_structures(build_gi_ ? s : nullptr);
-    }
+    // The piece map, for drawing AND for the building's own sky visibility
+    // (build_gi.hlsli). NOT for the near field or the sky-access flood any
+    // more: phase 3 voxelised the pieces into their 1 m lattice and a 1 m
+    // lattice cannot represent a doorway -- a 1 m door reads as sealed and
+    // a 2 m one as open ground, a 72x step for one metre of width. The
+    // boxes go to the shader instead, where a ray meets the geometry.
+    void set_structures(const build::Structures* s) { structures_ = s; }
     // `--no-build-gi`: the pieces are still DRAWN and still collide, and
-    // the near field and the flood are not told they are there. The A/B
-    // for phase 3's lighting half, and the control --leak-test measures
-    // its sealed hut against.
-    void set_build_gi(bool on) {
-        build_gi_ = on;
-        near_.set_structures(on ? structures_ : nullptr);
-        // The volume ALREADY HOLDS what it was told: a block keeps its
-        // density until something asks for it again, so turning the
-        // pointer off changes nothing until the blocks are refilled.
-        // (That is what made the first measurement of this read exactly
-        // the same number with the switch either way.)
-        near_.invalidate_all();
-    }
+    // the lighting is not told they are there. The A/B for phase 3's
+    // lighting half, and the control --leak-test measures its sealed hut
+    // against.
+    void set_build_gi(bool on) { build_gi_ = on; }
     bool build_gi() const { return build_gi_; }
+    // How much of the outside a SEALED room keeps (build_gi.hlsli's
+    // l_build.y). Not 0: a timber shell is boards with gaps between them,
+    // and a windowless shed metering at the display's black is a hole in
+    // the picture rather than a dark room. A design call, so it is a
+    // tunable and `--build-enclosure`.
+    // A local light's bounce fill (local_lights.hlsli kLocalFill), live:
+    // 0 takes it out, which is the A/B for anything that looks like a
+    // second shadow round a campfire.
+    void set_local_fill(float k) { local_fill_ = k; }
+    float local_fill() const { return local_fill_; }
+    // How far towards the light the fill's visibility is tested from. 0 is
+    // the direct light's own shadow, which is what ships: any reach at all
+    // lights the shadow NEAR the thing casting it, which is backwards.
+    void set_local_fill_reach(float m) { local_fill_reach_ = m; }
+    float local_fill_reach() const { return local_fill_reach_; }
+    // The cascades' normal offset, in texels: acne on rough ground against
+    // light leaking along the foot of anything vertical.
+    void set_shadow_normal_offset(float t) { shadow_normal_offset_ = t; }
+    float shadow_normal_offset() const { return shadow_normal_offset_; }
+    void set_shadow_bias(float m) { shadow_bias_ = m; }
+    float shadow_bias() const { return shadow_bias_; }
+    void set_build_floor(float k) { build_floor_ = k; }
+    float build_floor() const { return build_floor_; }
+    // The same scalar the field holds, evaluated EXACTLY at a point. The
+    // renderer takes it at the camera every frame, for the AIR there;
+    // --leak-test asks it about a hut it has just built.
+    float build_enclosure_at(const float p[3]) const {
+        return build_field_.enclosure_at(p, build_floor_);
+    }
+    size_t build_boxes() const { return build_field_.boxes(); }
     // A piece came or went inside this world box (ADR-009 decision 8,
     // phase 3). The same three things a dig tells, minus the terrain
     // mesher: a building is not in the field, so no chunk is remeshed.
@@ -652,6 +675,8 @@ public:
     // (its last fit; 0 before the first frame). The shot report prints them.
     UINT shadow_atlas_res() const { return shadow_atlas_; }
     UINT cascade_res(UINT c) const { return cascade_res_[c < kCascades ? c : 0]; }
+    // Cascade 0's far edge in metres: the quality level's second axis.
+    float cascade_split0() const { return cascade_split0_; }
     float cascade_texel(UINT c) const { return cascades_[c < kCascades ? c : 0].texel; }
     static UINT cascade_count() { return kCascades; }
     // The scans' sampler for the current setting, for s5's table.
@@ -703,6 +728,14 @@ public:
     // went with L1: the tonemap is entitled to change the sky's colour.)
     struct CrackCount {
         size_t below_horizon = 0, by_depth = 0, undrawn = 0;
+        // AND, over the WHOLE frame rather than below the horizon: pixels
+        // with something drawn in them whose AMBIENT target is exactly
+        // zero -- the GI telling a surface that no light at all reaches
+        // it. In a sealed room that is the right answer; anywhere a
+        // player can see the sky from it is the artifact a tight build
+        // used to make, and it is counted in nits so no exposure or
+        // tonemap can hide it (--build-test 21).
+        size_t drawn = 0, dark_ambient = 0;
         std::vector<std::pair<int, int> > where;   // the first undrawn pixels, for --pick
     };
     const CrackCount& last_cracks() const { return cracks_; }
@@ -870,6 +903,7 @@ private:
     int  shadow_quality_ = 1;
     UINT shadow_atlas_ = 4096;
     UINT cascade_res_[kCascades] = {2048, 2048, 4096, 4096};
+    float cascade_split0_ = 14.0f;   // cascade 0's far edge, m (the quality level's)
     void apply_shadow_quality(int q);
     ComPtr<ID3D12Resource>       shadow_map_;
     ComPtr<ID3D12DescriptorHeap> shadow_dsv_heap_;
@@ -1098,7 +1132,19 @@ private:
     Drops            drops_;
     build::BuildRenderer builds_;
     const build::Structures* structures_ = nullptr;
+    float local_fill_ = 0.2f;        // kLocalFill (local_lights.hlsli), live
+    float local_fill_reach_ = 0.0f;  // kFillReach: 0, the direct light's own shadow
+    float shadow_normal_offset_ = 1.5f;   // texels (cascade_pcss)
+    float shadow_bias_ = 0.03f;           // metres of constant depth bias
     bool build_gi_ = true;      // --no-build-gi
+    float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
+    BuildField build_field_;
+    float build_cam_enclosure_ = 1.0f;
+    // The share of open sky at the eye that the AIR is lit by: the
+    // heightfield GI's geometric one, less what a building encloses.
+    float camera_sky_lit() const {
+        return (hfgi_on_ ? hfgi_.camera_sky() : 1.0f) * build_cam_enclosure_;
+    }
     const build::Ghost* ghost_ = nullptr;
     build::Ghost     ghost_copy_;
     bool             have_ghost_ = false;

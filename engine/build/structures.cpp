@@ -343,6 +343,52 @@ void Structures::piece_obb(const Placed& q, Obb& o) const {
     }
 }
 
+size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* out) const {
+    if (p_.empty() || max == 0 || !table_) return 0;
+    const float lo[3] = {p[0] - radius, p[1] - radius, p[2] - radius};
+    const float hi[3] = {p[0] + radius, p[1] + radius, p[2] + radius};
+    std::vector<uint32_t> ids;
+    gather(lo, hi, ids);
+    // `near` is a Windows macro, like `small` and `far`: never a name here.
+    struct Near {
+        float d2;
+        const Placed* q;
+    };
+    std::vector<Near> cand;
+    cand.reserve(ids.size());
+    for (uint32_t id : ids) {
+        const Placed* q = find(id);
+        if (!q) continue;
+        const PieceDef& d = (*table_)[q->type];
+        const float mid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
+                              0.5f * (d.lo[2] + d.hi[2])};
+        float c[3];
+        piece_point(q->pos, q->rot, mid, c);
+        const float dx = c[0] - p[0], dy = c[1] - p[1], dz = c[2] - p[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > radius * radius) continue;
+        cand.push_back({d2, q});
+    }
+    const size_t n = (std::min)(max, cand.size());
+    std::partial_sort(cand.begin(), cand.begin() + ptrdiff_t(n), cand.end(),
+                      [](const Near& a, const Near& b) { return a.d2 < b.d2; });
+    for (size_t i = 0; i < n; ++i) {
+        const Placed& q = *cand[i].q;
+        const PieceDef& d = (*table_)[q.type];
+        const float mid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
+                              0.5f * (d.lo[2] + d.hi[2])};
+        piece_point(q.pos, q.rot, mid, out[i].c);
+        for (int k = 0; k < 3; ++k) out[i].h[k] = 0.5f * (d.hi[k] - d.lo[k]);
+        // The piece's own x axis, which for a yaw is (cos, 0, sin).
+        const float ex[3] = {1.0f, 0.0f, 0.0f};
+        float ax[3];
+        piece_dir(q.rot, ex, ax);
+        out[i].cs = ax[0];
+        out[i].sn = ax[2];
+    }
+    return n;
+}
+
 // Every piece whose BUILD CELL meets the world box, once each.
 void Structures::gather(const float lo[3], const float hi[3], std::vector<uint32_t>& out) const {
     out.clear();

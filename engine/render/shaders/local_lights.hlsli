@@ -100,28 +100,58 @@ float local_shadow(LocalLightGpu L, float3 world, float3 n, float3 l) {
     return local_shadow_taps(L, world, n, l, false);
 }
 
-// A light's bounce, instantly: a soft fill, kLocalFill of what the light
-// puts at a distance of at least kFillNear (the fill is room-scale; the
-// inverse square at the flame is not), wrapped round the normal, diffuse
-// only. Rock bounces a quarter to a third of what lands on it in an
-// enclosure; 0.2 is a little under. UNDER COVER the near field's probes
-// carry a light's bounce (near_field.hlsl nf_hit, fine hits) and the fill
-// steps aside (kFillUnderCover, by nf_cover): with both, a torch-lit tunnel
-// at 23:00 metered EV100 -0.65 against -0.90 for the probes alone and -0.94
-// for the fill alone before them. In the open the probes only copy the
-// heightfield, which no local light reaches, so the fill stays -- and on
-// leaves and grass.
-// Its visibility is the light's own shadow, tested from a point moved
-// towards the light by up to kFillReach: it wraps round a pillar or a
-// person, never through rock thicker than that. A light with no shadow
-// map lights through everything, fill included.
+// A light's bounce, instantly: a soft fill, l_fill.x of what the light puts
+// at a distance of at least kFillNear (the fill is room-scale; the inverse
+// square at the flame is not), wrapped round the normal, diffuse only. Rock
+// bounces a quarter to a third of what lands on it in an enclosure; 0.2 is a
+// little under. UNDER COVER the near field's probes carry a light's bounce
+// (near_field.hlsl nf_hit, fine hits) and the fill steps aside
+// (kFillUnderCover, by nf_cover): with both, a torch-lit tunnel at 23:00
+// metered EV100 -0.65 against -0.90 for the probes alone and -0.94 for the
+// fill alone before them. In the open the probes only copy the heightfield,
+// which no local light reaches, so the fill stays -- and on leaves and
+// grass, and since ADR-009 phase 3's second attempt inside a BUILDING,
+// which left the near field and so has no probes to carry it.
+//
+// ITS VISIBILITY IS THE DIRECT LIGHT'S, and that is a change (2026-12-01).
+// It used to be the light's shadow tested from a point moved TOWARDS the
+// light by up to kFillReach -- eroding the fill's shadow inwards from its
+// edges, which is what a bounce does, and as one tap at a fixed distance a
+// hard edge 1.5 m inside the direct light's. Every campfire threw two
+// shadows of everything: the real one, and a band of 20% light inside it
+// with a straight edge of its own, LIGHTER THE NEARER IT CAME to the thing
+// casting it. The sun never showed it because only a local light has this
+// fill. Jittering the push turned that step into a ramp and the ramp was
+// still backwards -- the light was still arriving from a direction with
+// nothing in it to bounce off. The honest bounce into a wall's shadow comes
+// from the LIT GROUND in front of the wall, which this term does not model
+// at all; what it models well is the quarter of a light that reaches a
+// surface turned away from it, and that needs no erosion.
+//
+// l_fill.y (the tuning panel's Lighting group, --fill-reach) puts the push
+// back, jittered, for anyone who wants to look at it again; 0 is the
+// shipped value and the fill then shares the direct light's own 2x2 PCF
+// rather than taking a tap of its own, which is one lookup fewer.
+// The DEFAULTS; the frame's are l_fill.xy, so they can be swept in play
+// (the tuning panel's Lighting group, --local-fill and --fill-reach). A
+// bounce has no ground truth in this engine, so they are dials.
 static const float kLocalFill = 0.2f;
 // Under cover the near field's probes carry a light's bounce (near_field.hlsl
 // nf_hit), and the fill keeps only this share of itself there.
 static const float kFillUnderCover = 0.0f;
 static const float kFillNear = 1.5f;
-static const float kFillReach = 1.5f;
-float3 local_fill_irradiance(LocalLightGpu L, float3 world, float3 n) {
+static const float kFillReach = 0.0f;
+// [0, 1), per point and per frame.
+float fill_jitter(float3 p) {
+    uint h = asuint(p.x) * 0x9E3779B1u ^ asuint(p.y) * 0x85EBCA77u ^ asuint(p.z) * 0xC2B2AE3Du;
+    h ^= uint(l_shadow_frame.x) * 0x27D4EB2Fu;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+    return float(h & 0xFFFFFFu) * (1.0f / 16777216.0f);
+}
+
+// `vis` is the direct light's own visibility here; the fill takes it
+// unless l_fill.y asks for the erosion back.
+float3 local_fill_irradiance(LocalLightGpu L, float3 world, float3 n, float vis) {
     const float3 v = L.pos - world;
     const float d2 = max(dot(v, v), 1e-6f);
     const float d = sqrt(d2);
@@ -131,11 +161,13 @@ float3 local_fill_irradiance(LocalLightGpu L, float3 world, float3 n) {
     if (w <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
     float3 E = L.intensity * (w * w / max(d2, kFillNear * kFillNear));
     if (L.type > 0.5f) E *= smoothstep(L.cos_outer, L.cos_inner, dot(-l, L.spot_dir));
-    const float3 q = world + l * min(kFillReach, 0.5f * d);
-    // One tap: the fill is soft; the direct light's 2x2 PCF here cost 1.2 ms
-    // with 64 campfires.
-    const float vis = local_shadow_taps(L, q, l, l, true);
-    return E * (kLocalFill * vis * (0.5f + 0.5f * dot(n, l)));
+    if (l_fill.y > 0.0f) {
+        // One tap: the erosion is soft; the direct light's 2x2 PCF here cost
+        // 1.2 ms with 64 campfires.
+        const float3 q = world + l * (min(l_fill.y, 0.5f * d) * fill_jitter(world));
+        vis = local_shadow_taps(L, q, l, l, true);
+    }
+    return E * (l_fill.x * vis * (0.5f + 0.5f * dot(n, l)));
 }
 
 // Radiance from every local light in this pixel's cluster: direct, and its
@@ -153,9 +185,13 @@ float3 local_lights(Surface s, float3 world, float4 clip) {
         float3 l;
         const float3 E = light_illuminance(L, world, l);
         if (max(E.r, max(E.g, E.b)) <= 0.0f) continue;
-        if (fill > 0.0f) acc += s.albedo * (1.0f - s.metal) / kPi * (fill * local_fill_irradiance(L, world, s.n));
+        // One shadow lookup for both: the fill's visibility is the direct
+        // light's, so a surface turned away from the light still costs the
+        // same four taps the lit side does and no more.
+        const float vis = local_shadow(L, world, s.n, l);
+        if (fill > 0.0f) acc += s.albedo * (1.0f - s.metal) / kPi * (fill * local_fill_irradiance(L, world, s.n, vis));
         if (dot(s.n, l) <= 0.0f) continue;
-        acc += direct_light(s, l, E, local_shadow(L, world, s.n, l));
+        acc += direct_light(s, l, E, vis);
     }
     return acc;
 }
@@ -172,8 +208,9 @@ float3 local_lights_leaf(float3 albedo, float3 n, float3 v, float wrap, float th
         float3 l;
         const float3 E = light_illuminance(L, world, l);
         if (max(E.r, max(E.g, E.b)) <= 0.0f) continue;
-        acc += leaf_light(albedo, n, v, l, E, wrap, through, local_shadow(L, world, n, l));
-        acc += albedo / kPi * local_fill_irradiance(L, world, n);
+        const float vis = local_shadow(L, world, n, l);
+        acc += leaf_light(albedo, n, v, l, E, wrap, through, vis);
+        acc += albedo / kPi * local_fill_irradiance(L, world, n, vis);
     }
     return acc;
 }

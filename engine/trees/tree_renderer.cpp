@@ -1,5 +1,6 @@
 #include "engine/trees/tree_renderer.h"
 #include "engine/render/near_field.h"   // NearField::kSrvVis
+#include "engine/render/build_field.h"  // BuildField::kSrv
 #include "engine/render/shader_compile.h"
 #include "engine/render/lighting_units.h"
 #include "engine/render/shader_heaps.h"
@@ -198,7 +199,7 @@ bool TreeRenderer::create_pipelines(std::string& error) {
         range.BaseShaderRegister = 5;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE srange[9] = {};
+        D3D12_DESCRIPTOR_RANGE srange[10] = {};
         // The near field's probe visibility volume (t30).
         srange[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         srange[8].NumDescriptors = 1;
@@ -242,6 +243,11 @@ bool TreeRenderer::create_pipelines(std::string& error) {
         srange[7].NumDescriptors = 2;
         srange[7].BaseShaderRegister = 44;
         srange[7].OffsetInDescriptorsFromTableStart = 67;
+        // What a building leaves of the outside (build_gi.hlsli), t51.
+        srange[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        srange[9].NumDescriptors = 1;
+        srange[9].BaseShaderRegister = 51;
+        srange[9].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         D3D12_ROOT_PARAMETER p[12] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         p[0].Constants.ShaderRegister = 1;
@@ -258,7 +264,7 @@ bool TreeRenderer::create_pipelines(std::string& error) {
         p[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[8].Descriptor.ShaderRegister = 2;
         p[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[9].DescriptorTable.NumDescriptorRanges = 9;
+        p[9].DescriptorTable.NumDescriptorRanges = 10;
         p[9].DescriptorTable.pDescriptorRanges = srange;
         // u0: the overdraw counter (overdraw_begin); bound only while it runs.
         p[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;

@@ -130,7 +130,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, and the grass a floor bares),
+`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, and -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
@@ -155,7 +155,8 @@ pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
 `--wind-dir <deg>` and `--swell <m>` (automatic weather otherwise), `--torch` (carry one), `--give <item> [count]` (repeatable: put something in the bag as if it had been picked up, so it teaches its recipes and raises its toast -- what a still of the crafting panel needs), `--no-light-shadows`, `--no-fog` and
 `--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
 `--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-build-gi` (a building's
-own half of the near field and the sky-access flood, leaving it drawn), `--no-particle-lights` (the light a
+own half of the lighting, leaving it drawn) and `--build-enclosure <k>`
+(what a sealed room keeps of the open sky), `--no-particle-lights` (the light a
 particle kind casts, leaving the particles drawn), `--no-ambient` (layer
 C's fields),
 `--no-forest-shell`, `--no-clouds`, `--no-rain`, `--rain <0..1>`, `--wet <0..1>`,
@@ -621,8 +622,9 @@ last run's.
 
 ### Snapshots: standing exactly where someone was (F8, `--snapshot`)
 
-F8 in the window writes `build/snapshots/<yyyymmdd-hhmmss>/`: `edits.bin`
-and `trees.bin` (F6's saves), `shot.bmp` (the view as a still) and
+F8 in the window writes `build/snapshots/<yyyymmdd-hhmmss>/`: `edits.bin`,
+`trees.bin` and `structures.bin` (F6's saves), `shot.bmp` (the view as a
+still) and
 `snapshot.txt`, whose `args:` line is command-line flags -- `--cam`,
 `--time`, the weather fixed as it was (`--sea-state --wind --wind-dir
 --swell`), `--wet` (the ground's wetness is the weather's HISTORY: fixing
@@ -638,8 +640,14 @@ there (walking again once the ground has streamed in, 90 frames);
 one each; `--fire-ground x z` puts one on the edited ground under a point
 (a pit's floor, for a test). V itself now lands a fire on the EDITED
 ground, found down from eye height: it used the generated height, so a
-fire dropped into a pit floated where the surface had been. Not kept:
-logs' poses beyond trees.bin, the clock's own weather.
+fire dropped into a pit floated where the surface had been. **What the
+player has BUILT travels with a snapshot** (`structures.bin`, the same
+file F6 writes): a snapshot is for standing exactly where someone was,
+and since ADR-009 phase 2 that is as likely to be a hut as a hillside --
+without it a report about a building reproduced as bare ground, which is
+how a day went by with a lighting fault in one nobody could re-open.
+`snapshot.txt` says how many pieces it carries. Not kept: logs' poses
+beyond trees.bin, the clock's own weather.
 
 ### UI and scripting: Lua and RmlUi
 
@@ -2360,6 +2368,13 @@ nearest the crosshair and the way to pick another is to point at it.
   bench with `build_place`, and the bench is the one piece that needs no
   station**: the caller was tested, on the only piece that could not
   catch this.
+- **A placed piece took NO ambient occlusion**, from the day the layer was
+  drawn: `scene_out`'s `ao` was 0, which is the share for leaves and grass
+  (they occlude each other everywhere inside the march and go to a dark
+  carpet at full strength). A wooden wall is an opaque solid like terrain
+  or rock and takes 1, which is what seats a room's corners. Found beside
+  the shadow bias above, looking for what else a building was telling the
+  frame that terrain is not.
 - **The boxes are wound CLOCKWISE SEEN FROM OUTSIDE**, which is what D3D
   calls a front face here, as the rocks' meshes are. Wound the other way
   a thin wall still passes -- its two sides look alike and the pixel
@@ -2533,6 +2548,103 @@ nearest the crosshair and the way to pick another is to point at it.
     BUILD CELL grid -- the near field's fill asks 512 points of every 8 m
     block it scrolls in, and the first version walked every piece in the
     world per cell; an empty block is **0.07 us**.
+- **THE LIGHTING HALF WAS BUILT ON THE 1 m LATTICE AND IS NOW A SCALAR**
+  (`engine/render/build_gi.h`, `shaders/build_gi.hlsli`; 2026-11-30).
+  The navmesh and the grass still read `solid_block` / `hull_triangles` /
+  `column_span` and are unchanged. The LIGHT does not: the pieces are out
+  of the near field's scatter and out of the sky-access flood entirely.
+  - **A 1 m LATTICE CANNOT REPRESENT A DOORWAY, and that is the whole
+    finding.** A closed 4 x 8 x 4 m room with a **one** metre doorway
+    floods as SEALED (255 m to the sky) and its floor is **exactly 0
+    nits** of ambient -- identical to walling the door up -- while the
+    same room with a **two** metre doorway floods open, traces 2-8 m to
+    the sky, and its floor is **~460 nits, flat, 95%** of what it gets
+    with the layer not told at all. **A 72x step for one metre of door
+    width, with no falloff on either side of it.** No tuning reaches
+    that: the lattice is the quantum. A finer probe tier would need 0.5 m
+    probes AND a 0.25 m occupancy volume -- the whole near field again,
+    for rooms that have no windows, nothing emitting and nothing in them.
+  - **What replaced it is ONE SCALAR on the sky term**, through the hook
+    the canopy map already uses (`lighting.hlsli`'s `gi_diffuse` /
+    `gi_sky_visibility`): 32 rays cast against the pieces' **own oriented
+    boxes**, so it is exact at any wall thickness and any angle and **a
+    continuous scalar cannot produce a cliff**. Sealed 0.050 at the eye, a
+    2 x 4 m doorway 0.169, and everything between is reached by walking.
+  - **It is a FIELD, not a per-pixel cast** (`build_field.{h,cpp}`,
+    `shaders/build_field.hlsl`): 64 x 32 x 64 cells of 1 m round the
+    camera, R16_FLOAT, filled by `cs_build_field` and read with one
+    trilinear fetch (t51, an eighth range of the terrain's, the trees' and
+    the ground cover's tables). The per-pixel version shipped first on
+    purpose -- build it crude, look at it, then pay for the machinery --
+    and cost **11.6 ms a frame at 1440p** standing in a 24-piece hut. The
+    field costs **0.19 ms** (7.079 against 6.891), and walking the
+    shipping world where nothing is built is unchanged (6.47 / 6.49).
+  - **THE FIELD IS ALSO ON A 1 m LATTICE AND THAT IS NOT THE SAME THING
+    as what phase 3 did.** The occupancy lattice quantised the GEOMETRY --
+    a cell is rock or it is air, so a 1 m door is sealed and a 2 m door is
+    open sky. Here the geometry is exact and only the SMOOTH RESULT is
+    sampled on a grid and interpolated. Sampling a continuous function
+    coarsely blurs it; it cannot invent a cliff.
+  - **The whole volume is rebuilt EVERY FRAME a piece is near**, which is
+    not laziness: a cell with no box within reach rejects all 48 in a
+    couple of compares, so there is no toroidal store, no incremental fill
+    and no invalidation rule -- three things that would all have had to be
+    right -- and a piece placed or a wall knocked down needs no call.
+  - **IT IS SAMPLED ONE CELL ALONG THE NORMAL** (DDGI's normal bias, for
+    DDGI's reason). The field's cells are in the AIR and a shaded point is
+    on a wall, so a fetch at the surface brackets the cell just inside the
+    room against the cell just outside it -- 0.05 against 1.0 -- and a
+    sealed hut read **30% open with every cell in it correctly at 0.05**.
+    A whole cell is the distance that guarantees both bracketing cells are
+    on the room's own side of the wall, whatever the grid's phase.
+  - **THE RAYS ARE AN EQUAL-AREA SPIRAL, and rings were wrong in a way
+    worth keeping.** A ring puts several rays at ONE elevation, so a
+    horizontal slot -- the few centimetres between a deck laid on uneven
+    ground and the wall standing on it -- is either missed by all of them
+    or passed by all of them: a ring at 4 degrees down passed under the
+    walls of `--leak-test`'s hut everywhere and made a sealed room read
+    **42% open**. A golden-angle spiral has no two rays at the same
+    elevation, so a 5 cm slot 2 m off (1.4 degrees) costs one ray in
+    thirty-two, or none. (The hut's deck is laid flat now too: the word is
+    sealed or the test says nothing.) It reaches 19 degrees BELOW the
+    horizon because that is where a doorway is, and the weights are solid
+    angle rather than a cosine lobe about +y, because the scalar is
+    applied whatever way the surface faces -- a lobe weighted the zenith
+    so heavily that a doorway was worth almost nothing.
+  - **It scales the BOUNCE as well as the sky, which the canopy does
+    not** -- a crown has the lit ground under it, where the meadow a shed
+    stands on is wholly outside its walls -- **and it scales the
+    SPECULAR**, which cost a measurement to find: `gi_specular`'s ground
+    term is not in `sky`, so with the enclosure at 0 a sealed hut still
+    kept **11.8%** of the open room and every bit of it was reflected
+    meadow.
+  - **THE AIR IN A ROOM IS NOT A SURFACE**, and no fetch of a field over
+    surfaces reaches it: the mist and the haze are lit by the share of
+    open sky AT THE EYE (`cam_sky`), and a hut stands in the open where
+    that is 1. So `build_gi.h` is compiled as C++ AND HLSL --
+    water_wave.h's trick -- and the CPU evaluates the same scalar
+    EXACTLY (no field, no bias) once a frame at the camera and multiplies
+    `cam_sky` by it. Without it a sealed hut metered 107 nits against 466;
+    with it, 78; with the specular too, 23.
+  - **Measured** (`--leak-test`): a sealed hut **35.7 nits against 464**
+    with the lighting not told (**13.0x**, where the lattice gave 15.1x
+    and a 1 m door 0x), a doorway **60.2** (1.7x the sealed room, 3.4x on
+    the scalar at the eye); it keeps 7.7% of the untold room against a
+    floor of 5.0%, the residue being the field's own blur.
+    `--build-test` and `--craft-test` 0 failures; the natural world's
+    sealed chamber still 0.00101 nits; cracks 0.
+  - **How dark a windowless shed is at noon is a DESIGN call, not a
+    measurement**, and it is settled as a number rather than discovered
+    as a test failure: `build_enclosure` (the tuning panel's Build group,
+    `--build-enclosure <k>`), **0.05** of the open sky. Not 0 -- a timber
+    shell is boards with gaps between them, and a room metering at the
+    display's black is a hole in the picture rather than a dark room.
+    `--leak-test`'s verdict is the RATIO now, not the flood's distance: a
+    sealed hut must land at that floor (which says every ray was blocked,
+    not most of them) and a doorway must raise it.
+  - **Two things come free with it**: the walls still shadow the sun
+    through the cascades, and `nf_cover` goes to 0 indoors, which gives a
+    room back the local lights' bounce fill (a torch indoors).
 - **The navmesh takes HULL TRIANGLES, not an obstacle.** Every other
   stamp in `nav_tile` is a COLUMN of solid -- the field's spans, a trunk,
   a rock, a log -- and a building is not column-shaped: a roof is a plate
@@ -2547,24 +2659,6 @@ nearest the crosshair and the way to pick another is to point at it.
   a 2 m doorway widened half a metre either side and then eroded by the
   agent's own 0.5 m has nothing left. A rasteriser fills every cell the
   surface crosses and has no such problem.
-- **The near field's fill writes a building SOLID**, in the same scatter
-  the edits use and never through the brick store, at a metre inside rock
-  -- which `cs_nf_occ`'s 1 m ramp takes to full occupancy, so a probe's
-  ray meets a wall as it meets a cliff. AFTER the edits, and the shader
-  takes the last entry for a point: a wall standing in a dug pit is still
-  a wall. `cs_nf_top` runs after that scatter, so the real top surface
-  lands on the ROOF, which is what makes the reader blend a room's points
-  to the probes instead of to the open heightfield.
-- **The sky-access flood needed its SHORTCUT corrected more than it
-  needed the rock.** Air over the terrain is open sky BY CONSTRUCTION
-  (`open_above`) -- it is what keeps the flood from evaluating the whole
-  sky -- and a roof is exactly what makes it false. `column_tops` raises
-  it the way the edit store's own `column_top` already did; `may_seal`
-  and `may_seal_cheap` say yes where something is built, or a hut on open
-  ground is never asked about at all; a cell inside a piece is rock. The
-  worker reads the map under `Structures::read_lock`, as it reads the
-  edits under theirs, and the three writers take it exclusively
-  themselves so no call site has to remember.
 - **Invalidation hangs off the one place it can.** `Structures` bumps its
   generation on `place` / `remove` / `damage` and nothing else may touch
   the map, so those three record the world box of what changed and
@@ -2605,10 +2699,10 @@ nearest the crosshair and the way to pick another is to point at it.
   walking the shipping world, where nothing is built, 6.41 / 6.44 ms,
   unchanged.
 - **`--no-build-gi` is the A/B and the test's own control**: the pieces
-  stay drawn, shadowing and collidable, and the near field and the flood
-  are not told they are there, so `--leak-test` compares one scene with
-  itself. (`--no-build` is a PREFIX of it and `find()` does not care, so
-  the longer name is tested first -- CLAUDE.md's `--ground` trap.)
+  stay drawn, shadowing and collidable, and the LIGHTING is not told they
+  are there, so `--leak-test` compares one scene with itself. (`--no-build`
+  is a PREFIX of it and `find()` does not care, so the longer name is
+  tested first -- CLAUDE.md's `--ground` trap.)
 - **Three things cost a measurement each on the way, and all three are
   the same lesson about what a test is really looking at.** The first
   version of `--build-test` 18 measured the hut sections 2-17 build
@@ -4027,11 +4121,44 @@ BRDF as the sun (`direct_light`, `leaf_light` in `lighting.hlsli`).
   it caught in itself: a frozen clock cached the torch's shadow and called
   it free, and 255 campfires in the 64-campfire disc overflowed every
   cluster; the report now runs a clock and keeps density constant.
+- **THE FILL WAS THROWING A SECOND SHADOW, and only a local light can**
+  (found 2026-12-01 by a player: *"some shadows cast inside from outside a
+  structure are not quite right... only for dynamic light shadow casters,
+  not sun/moon light"*, and then *"it feels backwards where the shadow is
+  lighter closer to the occluding object"*). Its visibility used to be the
+  light's own shadow tested from a point moved TOWARDS the light by up to
+  `kFillReach` (1.5 m), which erodes the fill's shadow inwards from its
+  edges -- right for a bounce, and as ONE TAP AT A FIXED DISTANCE a hard
+  edge 1.5 m inside the direct light's: every campfire threw the real
+  shadow and then a band of 20% light inside it with a straight edge of
+  its own. The sun cannot do it, because only a local light has this fill.
+  **Its visibility is the DIRECT LIGHT'S now** (`kFillReach` 0), so the
+  fill is exactly 0 wherever the direct light is blocked and a second edge
+  inside a shadow is impossible by construction. Jittering the push was
+  tried first and was still backwards: the light was arriving from a
+  direction with nothing in it to bounce off. **The honest bounce into a
+  wall's shadow comes from the LIT GROUND in front of the wall**, which
+  this term does not model at all; what it models well is the fifth of a
+  light that reaches a surface TURNED AWAY from it, and that needs no
+  erosion. Measured on a campfire-lit hut at night, the fill is worth 0.73
+  of a luma level of the frame's mean either way -- the reach only moved
+  WHERE it landed. Sharing the direct light's lookup instead of taking a
+  tap of its own also made it cheaper: `--lights-report` 64 campfires
+  **6.49 ms against 7.15**, 255 campfires 7.33 against 7.98.
+  **It was always there and a BUILDING is what made it show**: until
+  ADR-009 phase 3's second attempt a building put `nf_cover` over its own
+  floor and `kFillUnderCover` switched the fill off there, so the one
+  place with flat decks, thin walls and a fire a couple of metres away
+  never ran it. Both dials are live in the tuning panel's Lighting group
+  -- "Light bounce fill" (`--local-fill <k>`, 0 takes it out entirely) and
+  "Bounce fill reach" (`--fill-reach <m>`, which puts the erosion back,
+  jittered) -- because a bounce has no ground truth here and this term is
+  the only thing in the frame that can light a shadow a local light casts.
 - **Each light's bounce is an instant fill** (`local_fill_irradiance` in
   `local_lights.hlsli`): 20% of what it puts at a distance of at least
-  1.5 m, wrapped round the normal, diffuse only, its visibility one tap of
-  the light's own shadow from a point moved up to 1.5 m towards it -- it
-  wraps round a pillar, never through thicker rock. **Under cover it steps
+  1.5 m, wrapped round the normal, diffuse only, its visibility the DIRECT
+  light's own (above: it was one tap from a point moved towards the light,
+  and that is what threw a second shadow). **Under cover it steps
   aside** (`kFillUnderCover` 0, by `nf_cover`, the near field's own blend
   rule): the near field's probes carry the bounce there. A/B, a torch-lit
   tunnel at 23:00: the fill alone (before) EV100 -0.94, the probes alone
@@ -4756,6 +4883,115 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   placed piece is scattered solid in the same list the edits use, and the
   sky-access flood stops calling the air over a hut open by construction.
   See Building for the measurements and `--no-build-gi` for the A/B.
+- **A BUILDING IS NO LONGER IN THIS VOLUME AT ALL** (2026-11-30): a 1 m
+  lattice cannot represent a doorway, so the construction layer's light
+  is a scalar cast against the pieces' own boxes instead (see Building,
+  phase 3). The two entries below are kept because what they found about
+  `nf_sample`'s CONTRACT is true of natural ground as well -- a probe
+  leaves no bit for two unrelated reasons, and only one of them is
+  darkness -- but a building can no longer be what triggers either.
+- **"NO PROBE TO ASK" IS NOT "NO LIGHT HERE", and for as long as the
+  volume has existed it was the same answer** (found 2026-11-30 by a
+  player, in a hut they had just built: dead-black patches on the floor
+  and the walls that "read as shadows, but are not from any light I think
+  I have in the scene" -- and they were not shadows at all, they were the
+  ambient going to exactly zero, which turns every real sun shadow inside
+  a room into a hole). `cs_nf_vis` packs which of the 27 probes round a
+  voxel it can see into bits 0..26, and a probe leaves no bit for two
+  unrelated reasons: ROCK BETWEEN (a tunnel under a metre of roof must
+  not borrow the sunlit probes over it -- the honest dark the volume
+  exists for) and NO PROBE PLACED (`nf_probe_mode` switched it off, every
+  candidate within 0.9 m buried). `nf_sample` saw one empty mask for both
+  and returned, by its own contract, "true with zeros" -- which
+  `hfgi_sample` takes at `knf >= 1` as the whole answer and paints black,
+  with no fallback.
+  **A BUILDING is where the second one happens**, because its lattice is
+  fake rock and there is a lot of it: `solid_block` marks every 1 m cell
+  the piece's box OVERLAPS, and `piece_obb` inflates a piece to at least
+  `kVoxelInflate` (0.25 m) half-thickness -- so a 12 cm wall claims every
+  lattice point within 0.75 m of its plane, a band a metre and a half
+  wide, and a floor claims the air up to 0.75 m over itself. In a 4 m
+  room the 2 m probe lattice lands in that band, every probe switches
+  off, and a reader standing in real air on a real floor under an open
+  sky was told its ambient was zero.
+  Bit 27 (`kNfVisPlaced`, near_field_common.hlsli) separates them: set
+  when at least one of the 27 was PLACED, visible or not. `nf_sample`
+  returns false where it is clear -- the near field says it does not
+  know, and the caller keeps its own rule for open air -- and true with
+  zeros only where a probe really is walled off.
+  **Measured** on `--build-test`'s hut, the ambient target alone
+  (`--post-debug 7 --ev100 10`): dead-black pixels (luma < 6) **87,715 ->
+  1,269**, mean 104.5 -> 139.9. `kVoxelInflate` 0 gives the same picture
+  to the digit, which is what says the inflation is the proximate cause
+  and the conflated answer the real one -- the bit is kept over the
+  constant because it costs nothing and leaves the flood, the navmesh and
+  the grass exactly as they were. **No leak**: `--leak-test` sealed
+  0.00101 nits, a sealed hut 29.0 against 465.6 with the layer not told
+  (16.1x) and 399.4 with a doorway. The natural world does not move at
+  all -- a cave mouth still is identical (0 pixels over 2 levels), since
+  wherever there is real air there is a probe in it -- and walking is
+  6.42 ms, unchanged.
+  **Two things made it live a long time.** `--no-build-gi` does NOT
+  remove it (it takes the building out of the near field, and the patches
+  that remain are the sun shadows that now have no ambient to sit in), so
+  the obvious A/B exonerated the obvious suspect; `--no-hfgi` is the one
+  that removes it outright, because it switches off the reader. And
+  `--build-test`'s own `build_inside.bmp` had been showing it since the
+  day the hut was first drawn: black wall faces beside sunlit ones read
+  as contrast, not as a fault. **Look at the AMBIENT TARGET
+  (`--post-debug 7`) before calling a dark region a shadow**: a shadow
+  has a shape the sun explains, and 87,000 pixels of ambient zero bounded
+  by straight axis-aligned edges do not.
+- **AND A ROOM IS THE KINDEST SHAPE THE BUILD SYSTEM CAN MAKE** (found the
+  same day, by asking whether the bit above holds for anything else).
+  Sections 2-20 of `--build-test` build one hut, so the hut was all that
+  had ever been measured. **Section 21** builds four subjects a room does
+  not exercise -- a corridor ONE MODULE wide, a deck ONE MODULE over the
+  ground with three sides closed, posts and beams, and a SEALED 1 m cube
+  -- and two of the four failed, in opposite directions.
+  **The deck put 1,987 dead-black pixels** on the ground where the gap
+  meets a wall (`--post-debug 7 --ev100 10`), gone with `--no-build-gi`,
+  so the building's own fake rock; the corridor and the lattice were
+  clean. The bit above does not catch it, because it only separates "no
+  probe placed" from "probe placed": here probes ARE placed and all eight
+  are walled off by the inflation.
+  **The eight are the TRILINEAR BRACKET; the mask describes TWENTY-SEVEN**,
+  and nineteen of them were computed and never asked. Where the eight give
+  nothing, `nf_sample` now sweeps the other nineteen by inverse-square
+  weight. That is not a guess: it is the same line-of-sight march
+  `cs_nf_vis` already made, over a wider neighbourhood, with the trilinear
+  weight dropped because the point is no longer bracketed. It runs only
+  where the eight gave nothing, which over open ground and in a room is no
+  pixel at all.
+  **The guard is in NITS, not in pixels of a still**: the capture's own
+  readback already maps both HDR targets for the crack count, so it also
+  counts `dark_ambient` -- drawn pixels whose AMBIENT target is exactly
+  zero, over the whole frame rather than below the horizon. No exposure
+  and no tonemap can hide that, and "exactly zero" is a different fact
+  from "honestly dark". Section 21 asserts **0** on the three open
+  subjects; mutation-tested, the widening removed gives 17-23 on the deck
+  and 21b goes red. A first bound of 64 was written before the mutant was
+  run and would have passed it -- **run the mutant before choosing the
+  threshold, not after**.
+  **No leak and no cost**: `--leak-test` sealed 0.00101 nits, a sealed hut
+  30.9 against 465.6 with the layer not told (15.1x); the cave mouth still
+  is identical (0 pixels over 2 levels); walking 6.45 ms.
+- **WHAT IS NOT FIXED, AND CANNOT BE AT THIS LATTICE: a SEALED cavity
+  smaller than the probe pitch.** The 1 m cube's interior measures 20.65
+  against `--no-build-gi`'s 20.66 -- the building layer contributes
+  NOTHING inside it, and it is lit by the open air's rule as though the box
+  were not there. No fallback rule can fix that, because **a sealed 1 m
+  cavity and an open one are the same object on a 1 m lattice**: the
+  enclosure is invisible at the resolution the question is asked. The
+  sky-access flood cannot grade it either -- `nf_sky_access` skips rock
+  voxels and averages the AIR ones, and a building's interior air IS rock
+  in that lattice, so it reads ~1 inside the cube. What it needs is a
+  finer probe lattice inside build cells: at 0.5 m, any air slab thicker
+  than the pitch provably holds a probe (worst case axis-aligned; a turned
+  piece's diagonal slab is better covered, planes spaced p/sqrt(3)), and
+  the smallest module gap is 1 m less two plate thicknesses, about 0.88 m.
+  Nothing shows it yet -- a player cannot get inside a 1 m cube -- and a
+  2 m sealed room is where it would first read.
 - **Not done**: see gaps.md -- the walls' own material, emitters as a
   kind of light, and the volume's reach. How dark a deep tunnel LOOKS is
   not the near field's: it gives the light (none, sealed), and dark vision
@@ -4850,13 +5086,13 @@ the terrain and the trees and received by both through one function,
   `--shadow-quality <0..4>`, saved; live -- the atlas is rebuilt and every
   cascade redrawn):
 
-  | | cascades | atlas | VRAM | texels | wood |
-  | --- | --- | --- | --- | --- | --- |
-  | low | 1024 1024 2048 2048 | 2048 | 64 MB | 6.6 / 23.6 / 38.7 / 160 cm | 5.75 |
-  | **medium** | 2048 2048 4096 4096 | 4096 | 256 MB | 3.3 / 11.8 / 19.3 / 80 cm | 6.49 |
-  | high | 4096 4096 4096 4096 | 4096 | 256 MB | 1.7 / 5.9 / 19.3 / 80 cm | 9.18 |
-  | very high | 6144 6144 6144 6144 | 6144 | 576 MB | 1.1 / 3.9 / 12.9 / 53 cm | 13.63 |
-  | ultra | 8192 8192 8192 8192 | 8192 | 1024 MB | 0.8 / 3.0 / 9.7 / 40 cm | 19.48 |
+  | | cascades | c0 to | atlas | VRAM | texels | wood |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | low | 1024 1024 2048 2048 | 14 m | 2048 | 64 MB | 3.3 / 23.6 / 38.7 / 160 cm | 5.75 |
+  | **medium** | 2048 2048 4096 4096 | 14 m | 4096 | 256 MB | 1.7 / 11.8 / 19.3 / 80 cm | 6.61 |
+  | high | 4096 4096 4096 4096 | 28 m | 4096 | 256 MB | 1.7 / 5.9 / 19.3 / 80 cm | 9.18 |
+  | very high | 6144 6144 6144 6144 | 28 m | 6144 | 576 MB | 1.1 / 3.9 / 12.9 / 53 cm | 13.63 |
+  | ultra | 8192 8192 8192 8192 | 28 m | 8192 | 1024 MB | 0.8 / 3.0 / 9.7 / 40 cm | 19.48 |
 
   Texels are what one holds on the ground at the spawn wood; ms are
   `--walk 15 --uncapped` at 2560 x 1440 there (the same still in the open
@@ -4901,12 +5137,39 @@ the terrain and the trees and received by both through one function,
   every layer, with no early-Z to stop it because the test `discard`s. The
   cost therefore follows how much canopy is in cascade 0 -- +2.8 ms in a
   dense wood, +0.9 in the open.
-- **Not done, the next lever if high is wanted for free**: cascade 0's
-  split is 28 m and its map is fitted to a sphere round that whole slice.
-  Pulling the split in would make its texels finer AND its caster draw
-  smaller, both for nothing, at the price of handing 18-28 m to cascade 1's
-  coarser map. Untried; it changes the shadows everywhere, not just where
-  the resolution is short.
+- **CASCADE 0'S FAR EDGE IS THE SECOND AXIS, and at the bottom of the range
+  it is far the cheaper one** (`kCascadeSplit0ByQuality`, beside the
+  resolutions; `BIOMES_C0_SPLIT=<m>` overrides it as `BIOMES_CASCADE_RES`
+  overrides them). The cascade is fitted to a sphere round its OWN slice, so
+  halving the split halves its texel; what that costs is the trees cascade 1
+  picks up with the ground handed back to it, which scales with **cascade
+  1's** own resolution, while the gain runs the other way -- a texel already
+  finer than the leaves buys nothing. Both ends measured at the spawn wood,
+  the quality as the share of pixels more than 20 levels off an ULTRA render
+  of the same frame:
+
+  | 28 m -> 14 m | off ultra | walking (1440p) | per point |
+  | --- | --- | --- | --- |
+  | low (c1 1024) | 22.16% -> **9.67%** | 5.74 -> 5.75 ms | 0.001 ms |
+  | medium (c1 2048) | 7.90% -> **5.48%** | 6.51 -> 6.61 ms | 0.04 ms |
+  | high (c1 4096) | 3.93% -> 3.18% | 8.89 -> 9.31 ms | 0.56 ms |
+
+  Against the RESOLUTION axis, which costs 0.054 ms a point going low ->
+  medium and **0.60 medium -> high**: so the split is fifty times cheaper
+  than texels at the bottom, fifteen at medium, and at high the two cost the
+  same and it buys nothing worth having. Low and medium take 14 m; high and
+  above keep 28. **Medium + 14 m is the best entry in the table**: cascade 0
+  at 1.7 cm, which is HIGH's near texel, on medium's 256 MB atlas for
+  +0.10 ms, where the high level charges +2.38 ms for it.
+  **And what it fixed was not only the wall band it was tried for.** Low's
+  6.6 cm map was leaking light over the WHOLE forest floor -- mean luma
+  145.32 against ultra's 134.99, a fifth of the frame more than 20 levels
+  out -- so a third of that error went for nothing. The 14-28 m band does go
+  to cascade 1's coarser map at every level, and that is what the split
+  spends; the agreement figures already net it out, since they improve at
+  all three. One caveat on all of it: this is one camera in a closed birch
+  wood at 08:00, which is the worst case both for cascade 0's fill and for
+  leaf-shadow fidelity. A bare hillside moves less, in both directions.
 - **Time-sliced** (`cascades_due`): cascade 0 every frame, 1 every second,
   2 and 3 every fourth, interleaved -- two drawn a frame. Each keeps the
   matrix its map was drawn with. **A moving caster past 28 m therefore
@@ -4976,8 +5239,40 @@ the terrain and the trees and received by both through one function,
   20%, 1.36-1.6 km. It used to end at 520 m with a 52 m fade, and shadows
   switched on in front of the player as they walked -- the "sudden
   appearance".
-- Normal offset 1.5 texels, 0.12 m constant bias, as before. The mist's
-  `key_visibility` takes one tap of the same four cascades.
+- **Normal offset 1.5 texels; the constant bias is 3 cm plus a tenth of a
+  TEXEL, and it was 12 cm flat** (fixed 2026-12-01, found by a player
+  inside a hut: a thin bright line along the foot of every wall, *"light
+  leakage from sun shadow"*). A 12 cm panel standing on a floor puts its
+  blocker only about 13 cm in front of the receiver along a low sun, so a
+  12 cm bias cancelled almost all of that and left a band of floor as wide
+  as the bias reading as LIT, hugging every wall. What a constant bias is
+  really for is the depth quantisation across one texel, which is 25x
+  coarser in the last cascade than in the first, so it is `l_shadow2.y`
+  (3 cm) + 0.08 x texel now.
+  **Measured, and the sweep is the point**: the band's ratio over the
+  floor beside it goes 4.65 at 12 cm, 1.26 at 6, **1.03 at 3** and no
+  further; and a far terrain view, a wood of leaf shadows and a grazing
+  sun along the ground each move by **under 35 pixels in 360,000** between
+  12 cm and 3 -- the 1.5 texels of normal offset are what actually cure
+  the acne, and the 12 cm was buying nothing. Frame-to-frame change in the
+  wood is 0.928 mean |dLuma| against 0.932, unchanged.
+  **TWO PLAUSIBLE CULPRITS WERE MEASURED AND CLEARED FIRST**, which is why
+  the dials exist: the normal offset (swept 1.5 -> 0 texels: 4.65 -> 4.52,
+  nothing) and the PCF filter's minimum width (1.5 -> 0.35 texels: 4.65 ->
+  4.91, the wrong way). A shadow-resolution sweep said the shadow map was
+  responsible -- the band is 9.8 px at low, 4.0 at medium, 1.6 at high,
+  gone at ultra -- but said nothing about WHICH term, and the band scaling
+  with resolution is what made the texel-scaled terms look guilty.
+  `--shadow-bias <m>` and `--shadow-offset <texels>`, and both are in the
+  tuning panel's Lighting group.
+  **At "low" the band survived the bias fix** (3.58) and no bias could
+  reach it: a 12 cm wall was under two texels thick in a 6.6 cm map, so its
+  foot was genuinely under-sampled. **What fixed it was cascade 0's SPLIT**
+  (above), not its resolution: 14 m halves the texel to 3.3 cm for nothing,
+  and the band goes 3.58 -> **1.13**, which is ultra's own number. 20 m is
+  not enough (1.91) and 10 m buys nothing more (1.13). Raising the
+  resolution instead reaches the identical 1.13 and costs +0.55 ms.
+  The mist's `key_visibility` takes one tap of the same four cascades.
 - **Past 1.6 km: the far terrain shadow** (`engine/render/far_shadow.{h,cpp}`,
   `shaders/far_shadow.hlsl`; `--no-far-shadow`). The resident clipmap drawn
   depth-only from above into 1024^2 texels of 8 m, 8 km round the camera

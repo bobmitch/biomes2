@@ -256,13 +256,34 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **A hut's inside is lit by its own four walls and nothing else.** The
-  near field now knows a building is there, so a room reads as a dim room
-  (`--leak-test`: sealed, 29.4 nits against 469 with the layer not told),
-  but every lever that would make it look right is still missing -- a
-  piece has no window, nothing emits, and the walls bounce at the near
-  field's one hard-coded albedo rather than at the piece's own colour.
+- **THE BUILDING'S FIELD REACHES 32 m FROM THE CAMERA AND STOPS.** It is
+  64 x 32 x 64 cells of 1 m, and `BuildField::kGather` carries only the
+  48 pieces within 20 m, so a base further off than that is lit as though
+  it were not there -- a room seen through its door from 25 m away is as
+  bright as the meadow, and dims as you walk up. Nothing has been seen to
+  pop yet (a room that far off is a few pixels), and the fix when it is
+  is a second, coarser field rather than a bigger one.
   [Building; ADR-004 L6]
+- **A 1 m field blurs a room's edges by about half a metre.** The normal
+  bias keeps a wall's own face honest, but the sealed hut still keeps
+  7.7% of the open room against the 5% floor it is allowed, and a 2 m
+  closet would keep more. Finer cells are the answer and cost memory
+  rather than time (the fill is ~0.19 ms); nobody has needed them yet.
+  [Building; ADR-004 L6]
+- **A hut's inside is lit by its own four walls and nothing else.** A
+  room reads as a dim room now (`--leak-test`: sealed, 23 nits against
+  466 with the lighting not told), but every lever that would make it
+  look right is still missing -- a piece has no window, nothing emits,
+  and the walls' bounce is the terrain's, scaled, rather than the
+  piece's own colour. [Building; ADR-004 L6]
+- **The enclosure scalar is NORMAL-INDEPENDENT and samples only the
+  hemisphere above.** It is the canopy map's hook, so one number serves
+  every surface in a room whichever way it faces, and the rays stop at
+  18 degrees of elevation. A doorway is mostly at and below eye level,
+  so a good part of what lights a room is not sampled at all: a 2 x 4 m
+  opening in a 4 m room moves the metered room 1.5x where it ought to
+  be more. The cached version can afford a denser set, directions below
+  the horizon among them. [Building; ADR-004 L6]
 - **A 4 m hut with ONE course of wall and a roof on it has no navmesh
   inside it at all**, so nothing can walk in however wide the door --
   measured in `--nav-report` H, where the same hut with TWO courses and

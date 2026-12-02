@@ -267,7 +267,7 @@ void cs_nf_vis(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
         }
         if (buried) { u_vis[nf_wrap(w, kNfDims)] = 0u; return; }
     } else if (float(w.y) > u_top[nf_wrap(int3(w.x, 0, w.z), kNfDims).xz] + 3.0f) {
-        u_vis[nf_wrap(w, kNfDims)] = 0x7FFFFFFu;
+        u_vis[nf_wrap(w, kNfDims)] = 0x7FFFFFFu | kNfVisPlaced;
         return;
     }
     const int3 pc0 = w >> 1;   // arithmetic: floor(w / 2)
@@ -276,6 +276,9 @@ void cs_nf_vis(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
         const int3 d = int3(int(b % 3u), int((b / 3u) % 3u), int(b / 9u)) - 1;
         float3 pc;
         if (!nf_vis_place(pc0 + d, pc)) continue;
+        // It exists, whether or not this voxel can see it: a reader with no
+        // probe at all round it must not be told the answer is darkness.
+        mask |= kNfVisPlaced;
         if (nf_vis_clear(a, pc, a_rock)) mask |= 1u << b;
     }
     u_vis[nf_wrap(w, kNfDims)] = mask;

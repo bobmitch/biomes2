@@ -29,7 +29,8 @@
 //   , .         dig radius, 0.5 m (one voxel) to 8 m; Shift: exposure
 //   - =         tree draw distance, 100 to 2000 m in 50 m steps
 //   F6 / F9     save / load: dig edits and felled trees, under build/
-//   F8          snapshot: camera, time, weather, edits and a still, under
+//   F8          snapshot: camera, time, weather, edits, what is built and
+//               a still, under
 //               build/snapshots/<time>/; --snapshot <that dir> stands you there
 //   L           sun shadows on / off
 //   G           ground cover (grass, flowers, bushes) on / off
@@ -2181,11 +2182,11 @@ void fill_view(const engine::Camera& cam, float w, float h, float t,
 
 // F8: a folder that stands someone else exactly here. snapshot.txt's "args:"
 // line is command-line flags (camera, time, fixed weather, exposure, torch,
-// walking), which --snapshot <dir> appends to the command line; edits.bin
-// and trees.bin are F6's saves; shot.bmp and shot.bmp.txt are this view as
-// a still, its exposure report included (the meter, the histogram), so what
-// the screen showed can be compared with what a rerun shows. Returns the
-// folder, or "" if it could not be written.
+// walking), which --snapshot <dir> appends to the command line; edits.bin,
+// trees.bin and structures.bin are F6's saves; shot.bmp and shot.bmp.txt
+// are this view as a still, its exposure report included (the meter, the
+// histogram), so what the screen showed can be compared with what a rerun
+// shows. Returns the folder, or "" if it could not be written.
 std::string write_snapshot(const engine::ViewConstants& view) {
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -2198,6 +2199,12 @@ std::string write_snapshot(const engine::ViewConstants& view) {
     std::string err;
     g_renderer.save_edits((dir + "/edits.bin").c_str(), err);
     g_felling.save((dir + "/trees.bin").c_str(), g_renderer.world().field_id(), err);
+    // What the player has BUILT. A snapshot is for standing exactly where
+    // someone was, and since ADR-009 phase 2 that is as likely to be a hut
+    // as a hillside -- without it a snapshot reproduces the view with the
+    // building gone, which is what makes a report about one impossible to
+    // follow up. F6 writes build/structures.bin; this is its own copy.
+    if (g_build_ok) g_structures.save((dir + "/structures.bin").c_str(), g_renderer.world().field_id(), err);
     FILE* f = std::fopen((dir + "/snapshot.txt").c_str(), "w");
     if (!f) return "";
     const engine::WeatherState& ws = g_renderer.weather_state();
@@ -2232,8 +2239,9 @@ std::string write_snapshot(const engine::ViewConstants& view) {
                  g_renderer.edits().edited_voxels(), g_renderer.edits().brick_count());
     std::fprintf(f, "# near field: %s, %s; heightfield GI %s\n", g_renderer.near_field_on() ? "on" : "off",
                  g_renderer.near_field().ready() ? "ready" : "not ready", g_renderer.hfgi() ? "on" : "off");
-    std::fprintf(f, "# campfires: %zu; not kept: logs' poses beyond trees.bin, the clock's own weather\n",
-                 g_renderer.lights().size());
+    std::fprintf(f, "# campfires: %zu; pieces built: %zu; not kept: logs' poses beyond trees.bin, "
+                    "the clock's own weather\n",
+                 g_renderer.lights().size(), g_build_ok ? g_structures.pieces().size() : size_t(0));
     std::fclose(f);
     g_renderer.capture(view, (dir + "/shot.bmp").c_str(), err);
     // What the meter made of it: the still adapts instantly, so this is the
@@ -2532,6 +2540,37 @@ void register_tunables() {
         range("nf_sky_falloff", NF, "Daylight's falloff down a cave", 2.0f, 60.0f, 1.0f, "m",
               [] { return S.sky_falloff; }, [](float v) { S.sky_falloff = v; });
     }
+    // A LOCAL LIGHT'S BOUNCE, which has no ground truth in this engine:
+    // 0.2 of what the light puts at 1.5 m, wrapped round the normal. Live,
+    // and 0 is the A/B for anything that reads as a second shadow round a
+    // campfire -- the fill's own visibility is the light's shadow eroded
+    // towards it, so it is the only thing in the frame that can put a
+    // second edge inside a local light's shadow.
+    range("local_fill", "Lighting", "Light bounce fill", 0.0f, 0.5f, 0.02f, "",
+          [&] { return R.local_fill(); }, [&](float v) { R.set_local_fill(v); });
+    // And how far towards the light its visibility is tested from. 0 ships:
+    // any reach lights a shadow NEAR the thing casting it, which is
+    // backwards, and this is here so that can be looked at again rather
+    // than taken on trust.
+    range("fill_reach", "Lighting", "Bounce fill reach", 0.0f, 2.0f, 0.1f, "m",
+          [&] { return R.local_fill_reach(); }, [&](float v) { R.set_local_fill_reach(v); });
+    // The cascades' normal offset, in texels. It trades acne on rough
+    // ground against light LEAKING along the foot of anything vertical --
+    // lifting the receiver by it moves the shadow boundary off the wall by
+    // that over tan(sun elevation), which under a low sun is several times
+    // the offset, and a building is nothing but vertical feet.
+    range("shadow_normal_offset", "Lighting", "Shadow normal offset", 0.0f, 3.0f, 0.05f, "texels",
+          [&] { return R.shadow_normal_offset(); }, [&](float v) { R.set_shadow_normal_offset(v); });
+    range("shadow_bias", "Lighting", "Shadow depth bias", 0.0f, 0.2f, 0.005f, "m",
+          [&] { return R.shadow_bias(); }, [&](float v) { R.set_shadow_bias(v); });
+    // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.hlsli's l_build.y).
+    // The one number the building's sky visibility has, and a design call
+    // rather than a measurement: a timber shell is boards with gaps
+    // between them, so 0 is not the honest answer and a room metering at
+    // the display's black is a hole in the picture. Live, because what a
+    // shed should feel like is found by standing in one.
+    range("build_enclosure", "Build", "Sealed room keeps", 0.0f, 0.25f, 0.01f, "",
+          [&] { return R.build_floor(); }, [&](float v) { R.set_build_floor(v); });
     // THE ONLY TUNING NUMBER SNAPPING HAS (placement.h): how near a join
     // has to be -- to the crosshair, or to one of the ghost's own points,
     // whichever is nearer -- before the ghost takes it. One module is the
@@ -6676,6 +6715,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         bool mismatch = false;
         g_renderer.load_edits((g_snapshot_dir + "/edits.bin").c_str(), err, mismatch);
         g_felling.load((g_snapshot_dir + "/trees.bin").c_str(), g_renderer.world().field_id(), err, mismatch);
+        if (g_build_ok) {
+            bool bmis = false;
+            g_structures.load((g_snapshot_dir + "/structures.bin").c_str(), g_renderer.world().field_id(),
+                              err, bmis);
+            mismatch = mismatch || bmis;
+        }
         const std::string cl = cmdline;
         const size_t sw = cl.find("--snap-walk ");
         if (sw != std::string::npos &&
@@ -6790,6 +6835,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // not care, so the longer name is tested first and the shorter
         // only matches when it ends the word (CLAUDE.md's --ground trap).
         if (c2.find("--no-build-gi") != std::string::npos) g_renderer.set_build_gi(false);
+        {
+            const size_t be = c2.find("--build-enclosure ");
+            if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
+            const size_t lf = c2.find("--local-fill ");
+            if (lf != std::string::npos) g_renderer.set_local_fill(float(std::atof(c2.c_str() + lf + 13)));
+            const size_t fr = c2.find("--fill-reach ");
+            if (fr != std::string::npos)
+                g_renderer.set_local_fill_reach(float(std::atof(c2.c_str() + fr + 13)));
+            const size_t so = c2.find("--shadow-offset ");
+            if (so != std::string::npos)
+                g_renderer.set_shadow_normal_offset(float(std::atof(c2.c_str() + so + 16)));
+            const size_t sb = c2.find("--shadow-bias ");
+            if (sb != std::string::npos)
+                g_renderer.set_shadow_bias(float(std::atof(c2.c_str() + sb + 14)));
+        }
         for (size_t at = c2.find("--no-build"); at != std::string::npos; at = c2.find("--no-build", at + 10))
             if (at + 10 >= c2.size() || c2[at + 10] == ' ') { g_renderer.set_build_draw(false); break; }
         // --fire x y z (any number): a campfire there -- what a snapshot
@@ -8533,7 +8593,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 for (UINT c = 0; c < engine::Renderer::cascade_count(); ++c)
                     std::fprintf(f, " %u/%.1fcm", g_renderer.cascade_res(c),
                                  100.0 * double(g_renderer.cascade_texel(c)));
-                std::fprintf(f, "\n");
+                // Cascade 0's far edge is the level's too, and the texels
+                // above cannot be read without it.
+                std::fprintf(f, "; cascade 0 to %.0f m\n", double(g_renderer.cascade_split0()));
                 const engine::Renderer::CrackCount& cc = g_renderer.last_cracks();
                 std::fprintf(f, "cracks below the horizon: %zu undrawn (far depth, scene targets clear); "
                                 "far depth alone %zu; of %zu pixels below it\n",
@@ -9898,18 +9960,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // --- A HUT ON THE SURFACE (ADR-009 decision 8, phase 3) ------------
         // The chamber above is the failure a GI is judged by; this is the
         // same question asked of the thing a PLAYER makes. A sealed hut
-        // standing in full daylight must read as a dark room, and it did
-        // not: the near field's fill knew only the field and the edits,
-        // so every probe inside a hut traced rays through its walls, and
-        // the sky-access flood's cheapest shortcut -- air over the
-        // terrain is open sky BY CONSTRUCTION -- handed its air the whole
-        // sky without looking at anything.
+        // standing in full daylight must read as a dark room.
+        //
+        // WHAT IT NOW MEASURES IS A SCALAR, not a flood. Phase 3
+        // voxelised the pieces into the near field's 1 m lattice and told
+        // the sky-access flood about them, and the flood's distance to
+        // the sky was half the verdict here. That is gone: a 1 m lattice
+        // cannot represent a doorway (build_gi.hlsli), so a building is
+        // one enclosure scalar on the sky term, cast against the pieces'
+        // own boxes. So the check is the RATIO -- a sealed hut must land
+        // at the floor that scalar is allowed, which says the rays really
+        // were all blocked rather than most of them.
         //
         // THE TEST CARRIES ITS OWN CONTROL: `--no-build-gi` leaves the
-        // hut drawn, shadowing and collidable, and takes it out of the
-        // near field and the flood alone. So the comparison is of one
-        // scene with itself, and the only thing that moves is what the
-        // lighting was told.
+        // hut drawn, shadowing and collidable, and tells the lighting
+        // nothing about it. So the comparison is of one scene with
+        // itself, and the only thing that moves is what it was told.
         {
             const float hx = cx + 24.0f, hz = cz;
             const float hgy = wg.height(hx, hz);
@@ -9928,9 +9994,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 uint32_t door[2] = {0, 0};
                 float q0[4];
                 yq(0.0f, q0);
+                // ALL FOUR TILES AT ONE HEIGHT, and the walls on top of
+                // them. Laid at each tile's own ground the deck steps by a
+                // few centimetres over this site, which leaves a hairline
+                // slot between a tile's top and the wall standing on it --
+                // and a slot is a real opening: once the rays reached below
+                // the horizon (build_gi.h) a "sealed" hut read 30% open
+                // through it. The word is sealed or the test says nothing.
                 for (int i = 0; i < 4; ++i) {
                     const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
-                    const float p[3] = {px, wg.height(px, pz), pz};
+                    const float p[3] = {px, hgy, pz};
                     g_structures.place(t_floor, p, q0, 0.0);
                 }
                 const float top = hgy + 0.12f;
@@ -9991,17 +10064,44 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         }
                         if (w > 0.0) nits = std::exp2(acc / w);
                     }
-                    // The FLOOD's own half of the answer, beside the
-                    // probes': metres to the open sky by path from the
-                    // camera's own cell, 255 where there is none.
-                    std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), the camera %d m from the sky "
-                                    "by path (darkness %.2f) -> %s\n",
-                                 name, nits, ex.ev100, g_renderer.near_field().camera_sky_dist(),
+                    // The flood's distance to the sky is printed for what
+                    // it still means -- the field's and the edits' own
+                    // sealing -- and is no longer part of the verdict: a
+                    // hut is not in the flood any more, so over open
+                    // ground it reads 0 whether or not one is standing
+                    // here.
+                    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+                    std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu boxes, the enclosure at "
+                                    "the eye %.3f, the camera %d m from the sky by path (darkness "
+                                    "%.2f) -> %s\n",
+                                 name, nits, ex.ev100, g_renderer.build_boxes(),
+                                 g_renderer.build_enclosure_at(eye),
+                                 g_renderer.near_field().camera_sky_dist(),
                                  g_renderer.near_field().camera_dark(), path);
                     sky_dist = g_renderer.near_field().camera_sky_dist();
                     return nits;
                 };
                 const double sealed_told = measure("sealed, the GI told", "build/leak_hut.bmp");
+                const float eye0[3] = {hx, hgy + 1.5f, hz};
+                const float sealed_enc = g_renderer.build_enclosure_at(eye0);
+                // WHERE THE SCALAR ACTUALLY LANDS, over the surfaces a room
+                // is made of and not only at the eye: the shader evaluates it
+                // per pixel, and the mean of the picture is what the meter
+                // reads. Printed before anything is measured, so a reading
+                // that disagrees with the nits says which of the two is wrong.
+                {
+                    const char* nm[] = {"floor centre", "floor corner", "wall face",
+                                        "ceiling under", "mid air"};
+                    const float pt[5][3] = {{hx, hgy + 0.14f, hz},
+                                            {hx + 1.8f, hgy + 0.14f, hz + 1.8f},
+                                            {hx, hgy + 2.0f, hz + 1.88f},
+                                            {hx, hgy + 4.0f, hz},
+                                            {hx, hgy + 1.5f, hz}};
+                    std::fprintf(f, "  the enclosure over the room:");
+                    for (int k = 0; k < 5; ++k)
+                        std::fprintf(f, " %s %.3f;", nm[k], g_renderer.build_enclosure_at(pt[k]));
+                    std::fprintf(f, "\n");
+                }
                 const int d_sealed = sky_dist;
                 g_renderer.set_build_gi(false);
                 const double sealed_blind = measure("sealed, the GI NOT told (--no-build-gi)",
@@ -10012,12 +10112,26 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (door[c]) g_structures.remove(door[c]);
                 build_world_changed();
                 const double with_door = measure("a 2 x 4 m doorway opened", "build/leak_hut_door.bmp");
+                const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const int d_door = sky_dist;
-                // The flood's own half, beside the probes': sealed is 255
-                // (no path to the sky at all), a doorway is a few metres,
-                // and NOT TOLD is 0 -- air over the terrain, open sky by
-                // construction, which is the shortcut this fixes.
-                const bool flood_ok = d_sealed == 255 && d_blind == 0 && d_door > 0 && d_door < 20;
+                // A SEALED HUT MUST LAND AT THE FLOOR, which is the thing
+                // a ratio can say and a nit count cannot: it means every
+                // one of the enclosure's rays was blocked, not most of
+                // them. Twice the floor is the bound -- the camera stands
+                // a metre and a half up in a 4 m room, where a ray that
+                // escapes would have to pass through a wall.
+                const double fl = double(g_renderer.build_floor());
+                const double keeps = sealed_blind > 0.0 ? sealed_told / sealed_blind : 1.0;
+                const bool enclosed = keeps < 2.0 * fl + 0.02;
+                // AND A DOORWAY MUST RAISE IT, which is the half the lattice
+                // could never do gently: it went from sealed to open ground
+                // over one metre of door width. The scalar itself is the
+                // strong statement (it is what the shader puts on every
+                // surface); the nits are the picture agreeing with it. A
+                // 2 x 4 m opening is worth about 2.4x at the eye and 1.7x
+                // in the metered room -- a 4 m room's own walls and ceiling
+                // are most of what it can see either way.
+                const bool opened = door_enc > 1.5 * sealed_enc && with_door > sealed_told * 1.25;
                 // WHAT IT COSTS, standing in the hut: the same frame with
                 // the layer told and not told, offscreen (no present, no
                 // vsync), after each has settled. The new work is all on
@@ -10049,13 +10163,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  g_res_w, g_res_h, told, blind);
                 }
                 std::fprintf(f, "\n  verdict: a sealed hut is %.3g nits against %.3g with the lighting not "
-                                "told (%.1fx), and %.3g with a doorway in it (%.1fx the sealed room); the "
-                                "flood puts the camera %d m / %d m / %d m from the sky -- %s\n",
+                                "told (%.1fx), and %.3g with a doorway in it (%.1fx the sealed room); it "
+                                "keeps %.1f%% of the untold room against a floor of %.1f%% and the eye's own "
+                                "enclosure goes %.3f -> %.3f; the flood "
+                                "(the field's and the edits', not the hut's) puts the camera %d m / %d m "
+                                "/ %d m from the sky -- %s\n",
                              sealed_told, sealed_blind,
                              sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0, with_door,
-                             sealed_told > 0.0 ? with_door / sealed_told : 0.0, d_sealed, d_blind, d_door,
-                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 &&
-                              with_door > sealed_told * 2.0 && flood_ok)
+                             sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
+                             sealed_enc, door_enc, d_sealed, d_blind, d_door,
+                             (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed && opened)
                                  ? "PASS"
                                  : "FAIL");
             }
@@ -12831,6 +12948,182 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             "is behind three trunks from anywhere far enough back to see it.\n"
                             "build/build_joint.bmp is the ghost and the LATTICE -- every\n"
                             "snap point in reach as a faint cube, the one taken lit amber.\n");
+        }
+
+        // --- 21. tight builds: where no probe can stand ------------------------
+        // A 4 m room with a doorway is the KINDEST thing this system can be
+        // asked, and sections 2-20 build nothing else. The near field's
+        // lattice is 1 m and its probes are 2 m apart, while a piece is
+        // placed on a 1 m module -- so the shapes that can starve a probe
+        // are the ones at the build system's own minimum feature, and none
+        // of them is a room. Four subjects, each on its own patch of open
+        // meadow, each shot with the ground beside it for comparison:
+        //
+        //   corridor  two walls ONE MODULE apart, open to the sky
+        //   crawl     a deck one metre over the ground, three sides closed
+        //   lattice   posts and beams -- thin pieces, air everywhere, no room
+        //   closet    a SEALED 1 m cube, shot from inside and from outside
+        //
+        // Shoot them with --post-debug 7 --ev100 10 to read the ambient
+        // target alone: a dead-black patch there is the reader being told
+        // its ambient is zero, and a bright closet INTERIOR is the opposite
+        // failure -- open-air light inside a sealed box.
+        std::fprintf(f, "\n21. tight builds -- the near field where no probe fits\n");
+        {
+            const bool had_trees3 = g_renderer.trees_on();
+            const bool had_fol3 = g_renderer.foliage_on();
+            g_renderer.set_trees(false);
+            g_renderer.set_foliage(false);
+            RECT cr3;
+            GetClientRect(hwnd, &cr3);
+            const float vw = float(cr3.right - cr3.left), vh = float(cr3.bottom - cr3.top);
+            std::string err3;
+            const int t_panel3 = g_pieces.find("wood_panel_1x1");
+            const int t_post3 = g_pieces.find("wood_post_2");
+            const int t_beam3 = g_pieces.find("wood_beam_2");
+            std::vector<uint32_t> built;
+            auto settle3 = [&]() {
+                build_world_changed();
+                for (int i = 0; i < 24; ++i) frame(0.0f);
+            };
+            auto clear3 = [&]() {
+                for (uint32_t id : built) if (id) g_structures.remove(id);
+                built.clear();
+                settle3();
+            };
+            // Returns what the capture's own readback counted: pixels with
+            // something drawn in them whose AMBIENT target is exactly zero.
+            // In NITS, off the HDR target, so neither the exposure nor the
+            // tonemap can hide it -- and a share of the frame rather than a
+            // picture to squint at.
+            auto shoot3 = [&](float px, float py, float pz, float yaw, float pitch, const char* path) {
+                engine::Camera c3 = g_camera;
+                c3.x = px; c3.y = py; c3.z = pz; c3.yaw = yaw; c3.pitch = pitch;
+                engine::ViewConstants v3 = {};
+                fill_view(c3, vw, vh, 0.0f, v3);
+                g_renderer.capture(v3, path, err3);
+                return g_renderer.last_cracks().dark_ambient;
+            };
+            auto put = [&](int type, float x, float y, float z, float deg) {
+                if (type < 0) return;
+                float q3[4];
+                yaw_q(deg, q3);
+                const float p3[3] = {x, y, z};
+                built.push_back(g_structures.place(type, p3, q3, g_surv.game_seconds()));
+            };
+            // Integer coordinates, so the pieces land on the 1 m module and
+            // the probe lattice meets them in the phase that starves it.
+            const float bx = std::floor(site[0]) - 60.0f, bz = std::floor(site[2]) - 60.0f;
+
+            // 21a. a corridor ONE MODULE wide, open to the sky.
+            {
+                const float cx = bx, cz = bz;
+                const float gy = wg.height(cx, cz);
+                const size_t a0 = shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f,
+                                         "build/nf_corridor_before.bmp");
+                for (int k = -1; k <= 1; ++k) {
+                    put(t_wall, cx - 0.5f, wg.height(cx - 0.5f, cz + 2.0f * float(k)), cz + 2.0f * float(k), 90.0f);
+                    put(t_wall, cx + 0.5f, wg.height(cx + 0.5f, cz + 2.0f * float(k)), cz + 2.0f * float(k), 90.0f);
+                }
+                settle3();
+                const size_t a1 = shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f, "build/nf_corridor.bmp");
+                std::snprintf(buf, sizeof buf,
+                              "21a a corridor ONE MODULE wide at (%.0f, %.0f): pixels with no ambient "
+                              "at all %zu -> %zu (build/nf_corridor.bmp)",
+                              cx, cz, a0, a1);
+                check(a1 == 0, buf);
+                clear3();
+            }
+
+            // 21b. a crawlspace: a deck one metre up, three sides closed.
+            {
+                const float cx = bx + 20.0f, cz = bz;
+                const float gy = wg.height(cx, cz);
+                const size_t b0 = shoot3(cx, gy + 0.45f, cz + 1.5f, 3.14159265f, 0.0f,
+                                         "build/nf_crawl_before.bmp");
+                for (int i = 0; i < 4; ++i)
+                    put(t_floor, cx + ((i & 1) ? 1.0f : -1.0f), gy + 1.0f, cz + ((i & 2) ? 1.0f : -1.0f), 0.0f);
+                for (int k = -1; k <= 1; ++k) {
+                    put(t_panel3, cx - 2.0f, gy, cz + float(k), 90.0f);
+                    put(t_panel3, cx + 2.0f, gy, cz + float(k), 90.0f);
+                    put(t_panel3, cx + float(k), gy, cz - 2.0f, 0.0f);
+                }
+                settle3();
+                const size_t b1 = shoot3(cx, gy + 0.45f, cz + 1.5f, 3.14159265f, 0.0f,
+                                         "build/nf_crawl.bmp");
+                std::snprintf(buf, sizeof buf,
+                              "21b a deck ONE MODULE over the ground at (%.0f, %.0f), three sides "
+                              "closed: pixels with no ambient at all %zu -> %zu (build/nf_crawl.bmp)",
+                              cx, cz, b0, b1);
+                check(b1 == 0, buf);
+                clear3();
+            }
+
+            // 21c. posts and beams: thin pieces, air everywhere, no room.
+            {
+                const float cx = bx + 40.0f, cz = bz;
+                const float gy = wg.height(cx, cz);
+                const size_t c0 = shoot3(cx, gy + 1.6f, cz - 5.0f, 0.0f, -0.05f,
+                                         "build/nf_lattice_before.bmp");
+                const float ph = (t_post3 >= 0) ? g_pieces[t_post3].h : 2.0f;
+                for (int i = -1; i <= 1; ++i)
+                    for (int k = -1; k <= 1; ++k)
+                        put(t_post3, cx + 2.0f * float(i), wg.height(cx + 2.0f * float(i), cz + 2.0f * float(k)),
+                            cz + 2.0f * float(k), 0.0f);
+                for (int k = -1; k <= 1; ++k) {
+                    put(t_beam3, cx, gy + ph, cz + 2.0f * float(k), 0.0f);
+                    put(t_beam3, cx + 2.0f * float(k), gy + ph, cz, 90.0f);
+                }
+                settle3();
+                const size_t c1 = shoot3(cx, gy + 1.6f, cz - 5.0f, 0.0f, -0.05f, "build/nf_lattice.bmp");
+                std::snprintf(buf, sizeof buf,
+                              "21c posts and beams at (%.0f, %.0f), thin pieces and air everywhere: "
+                              "pixels with no ambient at all %zu -> %zu (build/nf_lattice.bmp)",
+                              cx, cz, c0, c1);
+                check(c1 == 0, buf);
+                clear3();
+            }
+
+            // 21d. a SEALED 1 m cube, in the air so the ground is out of it.
+            // Shot from inside and from outside: the same panels under the
+            // same sky, so the two faces are directly comparable and a lit
+            // interior is a leak rather than a lighting choice.
+            {
+                const float cx = bx + 60.0f, cz = bz;
+                const float cy = wg.height(cx, cz) + 3.5f;
+                const float ft = (t_floor >= 0) ? g_pieces[t_floor].thickness : 0.12f;
+                // The cavity is cy .. cy + 1: the panels stand in it, the
+                // lower floor's TOP is its base and the upper floor's foot
+                // is its ceiling. The floors are 2 x 2 and overhang it.
+                put(t_floor, cx, cy - ft, cz, 0.0f);
+                put(t_floor, cx, cy + 1.0f, cz, 0.0f);
+                put(t_panel3, cx - 0.5f, cy, cz, 90.0f);
+                put(t_panel3, cx + 0.5f, cy, cz, 90.0f);
+                put(t_panel3, cx, cy, cz - 0.5f, 0.0f);
+                put(t_panel3, cx, cy, cz + 0.5f, 0.0f);
+                settle3();
+                const size_t d0 = shoot3(cx, cy + 0.5f, cz, 0.0f, 0.0f, "build/nf_closet_in.bmp");
+                shoot3(cx, cy + 0.5f, cz + 4.0f, 3.14159265f, 0.0f, "build/nf_closet_out.bmp");
+                // THE ONE THAT IS NOT FIXED, and it is recorded rather than
+                // asserted because it cannot be fixed at this resolution: a
+                // SEALED one-metre cavity and an OPEN one are the same object
+                // on a 1 m lattice, so the reader falls through to the open
+                // air's rule and the inside of a sealed box is lit as though
+                // the box were not there. Measured identical to --no-build-gi
+                // to two decimals. A player cannot get inside a 1 m cube, so
+                // nothing shows it yet; a 2 m sealed room is where it would.
+                std::snprintf(buf, sizeof buf,
+                              "21d a SEALED 1 m cube at (%.0f, %.1f, %.0f): %zu pixels with no ambient "
+                              "inside it -- it is lit as open air, which needs a finer probe lattice, "
+                              "not a better fallback (build/nf_closet_in.bmp)",
+                              cx, cy, cz, d0);
+                std::fprintf(f, "NOTE  %s\n", buf);
+                clear3();
+            }
+            g_renderer.set_trees(had_trees3);
+            g_renderer.set_foliage(had_fol3);
+            std::fprintf(f, "     Shoot any of them with --post-debug 7 --ev100 10 to see the\n"
+                            "     ambient target alone, which is where a hole reads as a hole.\n");
         }
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

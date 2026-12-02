@@ -6,6 +6,8 @@
 #include "engine/render/atmosphere.h"
 #include "worldgen/assign/json_lite.h"
 #include "engine/render/clouds.h"
+#include "engine/build/structures.h"
+#include "engine/render/build_gi.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -109,8 +111,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           kHeapSlots = kFogOpenUav + 6;
+           kHeapSlots = kFogOpenUav + 8;   // [.. +6, +7] the building's field (BuildField)
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
+static_assert(BuildField::kSrv == kTrampleUav + 1 && BuildField::kUav == kTrampleUav + 2,
+              "the building's field is the end of the heap");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
 // Matches cbuffer ShadowConstants in shadow.hlsli: 368 bytes, in a 512-byte buffer.
@@ -142,8 +146,12 @@ struct ShadowConstants {
     float near_field[4];   // the near field (near_field.h): the volume's min world voxel xyz; w ready
     float look3[4];        // ... hex-tiling on, far detail strength, far detail scale; rock hex-tiling on (RockLook)
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
+    float build[4];        // what is built (build_gi.hlsli): a sealed room's floor (y), on (z)
+    float build2[4];       // its field (build_field.h): the volume's min corner xyz, metres a cell
+    float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
+    float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
 };
-static_assert(sizeof(ShadowConstants) == 832, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 896, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -339,6 +347,10 @@ float halton(int i, int b) {
 // Far edges 28, 100, 380 m and 1.6 km. The last used to be 520 m with a
 // 52 m fade: shadows switched on in front of the player as he walked.
 const float kCascadeSplit[5] = {0.2f, 28.0f, 100.0f, 380.0f, 1600.0f};
+// ... except cascade 0's far edge, which is the quality level's (below).
+static float cascade_split(unsigned c, float split0) {
+    return c == 1u ? split0 : kCascadeSplit[c];
+}
 // Each cascade draws into a corner of its slice at its own resolution, and
 // the atlas is the biggest of them. Four levels (Renderer::set_shadow_
 // quality); the near two are what a dappled wood is limited by, the far two
@@ -352,6 +364,23 @@ const float kCascadeSplit[5] = {0.2f, 28.0f, 100.0f, 380.0f, 1600.0f};
 // every fourth frame and mostly as impostors, so once the atlas is paid
 // for they are free -- 6144 everywhere walks the spawn wood in 13.78 ms
 // against 13.73 for 6144 6144 4096 4096, the same memory either way.
+// CASCADE 0'S FAR EDGE IS THE SECOND AXIS, and at the bottom of the range
+// it is far the cheaper one. The cascade is fitted to a sphere round its own
+// slice, so halving the split halves its texel; what that costs is the trees
+// cascade 1 picks up with the ground given back to it, which scales with
+// cascade 1's OWN resolution -- free at low's 1024, +0.10 ms at medium's
+// 2048, +0.42 ms at high's 4096. The gain runs the other way, since a texel
+// already finer than the leaves buys nothing. Per point of agreement with an
+// ultra render of the spawn wood (the share of pixels more than 20 levels
+// off it): 0.001 ms at low, 0.04 at medium, 0.56 at high, against 0.054 and
+// 0.60 for buying the same thing with resolution. So low and medium take
+// 14 m and high and above keep 28, where the two axes cost the same.
+//   low     22.16% off ultra at 28 m ->  9.67% at 14, 5.74 -> 5.75 ms
+//   medium   7.90%                   ->  5.48%,       6.51 -> 6.61 ms
+//   high     3.93%                   ->  3.18%,       8.89 -> 9.31 ms (no)
+// It is also what stops low LEAKING light at the foot of every wall (the
+// shadow bias's own entry): 12 cm of panel is under two texels at 6.6 cm.
+const float kCascadeSplit0ByQuality[5] = {14.0f, 14.0f, 28.0f, 28.0f, 28.0f};
 const UINT kCascadeResByQuality[5][4] = {
     {1024, 1024, 2048, 2048},
     {2048, 2048, 4096, 4096},
@@ -842,7 +871,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[11] = {};
+        D3D12_DESCRIPTOR_RANGE sr[12] = {};
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
@@ -897,9 +926,13 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].NumDescriptors = 1;
         sr[6].BaseShaderRegister = 43;
         sr[6].OffsetInDescriptorsFromTableStart = 65;
+        sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[11].NumDescriptors = 1;
+        sr[11].BaseShaderRegister = 51;   // the building's own sky visibility (build_gi.hlsli)
+        sr[11].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 11;
+        params[4].DescriptorTable.NumDescriptorRanges = 12;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1105,6 +1138,13 @@ void Renderer::apply_shadow_quality(int q) {
     // BIOMES_CASCADE_RES="a,b,c,d" overrides the level, for tuning the mix:
     // what the near cascade costs and what the far ones are worth are very
     // different questions, and the levels are a guess until swept.
+    // BIOMES_C0_SPLIT=<m> overrides cascade 0's far edge, for sweeping it.
+    static const char* split_env = std::getenv("BIOMES_C0_SPLIT");
+    cascade_split0_ = kCascadeSplit0ByQuality[q];
+    if (split_env && *split_env) {
+        const float v = float(std::atof(split_env));
+        if (v >= 4.0f && v <= 90.0f) cascade_split0_ = v;
+    }
     static const char* mix = std::getenv("BIOMES_CASCADE_RES");
     const char* p = mix;
     for (UINT c = 0; c < kCascades; ++c) {
@@ -1259,7 +1299,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
         up.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = 1024;   // ShadowConstants is 576 bytes since L6
+        bd.Width = 1024;   // ShadowConstants is 864 bytes since the build layer's field
         bd.Height = 1;
         bd.DepthOrArraySize = 1;
         bd.MipLevels = 1;
@@ -1307,7 +1347,7 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
     const float diag = view.tan_half_fov * std::sqrt(1.0f + view.aspect * view.aspect);
     for (UINT c = 0; c < kCascades; ++c) {
         if (!due[c]) continue;
-        const float n = kCascadeSplit[c], f = kCascadeSplit[c + 1];
+        const float n = cascade_split(c, cascade_split0_), f = cascade_split(c + 1, cascade_split0_);
         const float rn = n * diag, rf = f * diag;
         float zc = ((f * f + rf * rf) - (n * n + rn * rn)) / (2.0f * (f - n));
         if (zc > f) zc = f;
@@ -1373,7 +1413,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
     ShadowConstants sc = {};
     sc.res = float(shadow_atlas_);
     for (int k = 0; k < 3; ++k) sc.cam[k] = view.cam_pos[k];
-    for (UINT c = 0; c < kCascades; ++c) sc.split[c] = kCascadeSplit[c + 1];
+    for (UINT c = 0; c < kCascades; ++c) sc.split[c] = cascade_split(c + 1, cascade_split0_);
     const bool on = shadows_on_ && mode_ != Mode::Wireframe;
     if (!on) sc.res = -sc.res;
     sc.shadow_frame[0] = float(post_frame_ % 1024u);
@@ -1448,6 +1488,31 @@ void Renderer::record_shadows(const ViewConstants& view) {
     if (ssgi_dbg && sc.prev_cam[3] > 0.5f) sc.prev_cam[3] = std::atoi(std::getenv("BIOMES_SSGI_DBG")) == 2 ? 3.0f : 2.0f;
     std::memcpy(sc.cluster, cluster_consts_, sizeof sc.cluster);
     sc.cluster[2][3] = 0.0f;   // l_cam_fwd.w: was "RT shadows on" (shadow.hlsli)
+    sc.fill[0] = local_fill_;
+    sc.fill[1] = local_fill_reach_;
+    sc.shadow2[0] = shadow_normal_offset_;
+    sc.shadow2[1] = shadow_bias_;
+    // What the player has built darkens the sky term AND the bounce, through
+    // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
+    // the near field or the sky-access flood at all: a 1 m lattice cannot
+    // represent a doorway, which is measured in that header.
+    sc.build[1] = build_floor_;
+    build_cam_enclosure_ = 1.0f;
+    const bool build_gi_on = structures_ != nullptr && build_gi_ && mode_ != Mode::Wireframe;
+    if (build_field_.gather(build_gi_on ? structures_ : nullptr, view.cam_pos, post_frame_) > 0) {
+        sc.build[2] = 1.0f;
+        build_field_.constants(sc.build2);
+        // THE AIR IN A ROOM IS NOT A SURFACE, and a field over the volume
+        // cannot be fetched for it: the mist and the haze are lit by the
+        // share of open sky AT THE EYE (cam_sky, the heightfield GI's
+        // geometric one), and a hut stands in the open where that is 1.
+        // Without this a sealed hut metered 107 nits against 466 not told --
+        // the surfaces were already at the floor and almost all of what was
+        // left was daylit air in the room, which is the same leak the near
+        // field's own `nf_openness` exists for. One evaluation, exact, at
+        // the camera: a line of sight from the air in a room stays in it.
+        build_cam_enclosure_ = build_field_.enclosure_at(view.cam_pos, build_floor_);
+    }
     // The canopy map darkens the sky term.
     for (int k = 0; k < 3; ++k) sc.canopy[k] = canopy_origin_[k];
     sc.canopy[3] = !canopy_built_ ? 0.0f : (!canopy_on_ || mode_ == Mode::Wireframe ? 1.0f : 2.0f);
@@ -2011,7 +2076,7 @@ void Renderer::record_fog() {
     // The mist is lit through the clouds' shadow (ADR-005 C2), last frame's:
     // the clouds record after the mist. None until the map has been made once.
     if (clouds_on_ && clouds_.ready() && clouds_.shadow_ready()) clouds_.shadow_params(fc.cloud_shadow);
-    fc.cam_sky = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+    fc.cam_sky = camera_sky_lit();
     std::memcpy(fog_cb_cpu_[frame_], &fc, sizeof fc);
 
     // The sun's shadow map and the light atlas are read by pixel shaders
@@ -2756,7 +2821,7 @@ void Renderer::height_fog_constants(float out[3][4], bool on) const {
     out[2][0] = cov * cov * 0.9f;
     out[2][1] = storm_dim();
     out[2][2] = fs.albedo;
-    out[2][3] = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+    out[2][3] = camera_sky_lit();
 }
 
 float Renderer::illuminance_at(const float p[3]) const {
@@ -3185,6 +3250,8 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         }
         // The key light's shadow past the cascades.
         if (!far_.init(device_.Get(), srv_heap_.Get(), error)) return false;
+        // What a building leaves of the outside (ADR-009 phase 3).
+        if (!build_field_.init(device_.Get(), srv_heap_.Get(), error)) return false;
         canopy_.set_models(trees_.models(), trees_.looks());
         // Three workers: the first fill of a 500 m radius is ~300 tiles, and
         // the frame loop never waits on them.
@@ -3951,7 +4018,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     pc.fog_log_ratio = std::log(kFogFar / kFogNear);
     pc.ssgi_radius = ssgi_on_ && !wire ? ssgi_radius_ : 0.0f;
     pc.ssgi_thickness = 0.75f;
-    pc.cam_sky = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+    pc.cam_sky = camera_sky_lit();
     pc.near_plane = kNearPlane;
     pc.far_plane = kFarPlane;
     pc.sharpen = taa_on_ && !wire ? 0.5f : 0.0f;
@@ -4407,6 +4474,11 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     record_shadows(view);
     prof_.mark(cmd_.Get(), "shadows (rest)");
+    // What a building leaves of the outside, over the volume every lit shader
+    // then reads with one fetch. After record_shadows, which gathered its
+    // boxes, and before anything lit.
+    build_field_.record(cmd_.Get(), UINT(frame_));
+    prof_.mark(cmd_.Get(), "build field");
     // The near field (after the shadow constants, which carry the heightfield's
     // corner, and before anything lit, or the camera's sky share, reads it).
     if (near_live) {
@@ -4800,7 +4872,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         wc.fog_on = fog_on_ ? 1.0f : 0.0f;
         wc.fog_near = kFogNear;
         wc.fog_log_ratio = std::log(kFogFar / kFogNear);
-        wc.cam_sky = hfgi_on_ ? hfgi_.camera_sky() : 1.0f;
+        wc.cam_sky = camera_sky_lit();
         wc.ssr_on = ssr_on_ ? 1.0f : 0.0f;
         wc.refraction = water_optics_.refraction;
         wc.storm_turbidity = water_optics_.storm_turbidity;
@@ -5713,6 +5785,15 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
                         dir[k] = view.cam_fwd[k] + view.cam_right[k] * nx * view.tan_half_fov * view.aspect +
                                  view.cam_up[k] * ny * view.tan_half_fov;
                     }
+                    const unsigned short* amb = arow_h + x * 4;
+                    if (drow[x] < 1.0f) {
+                        ++cracks_.drawn;
+                        // Exactly zero, not merely dim: the reader was told
+                        // its ambient is nothing, which is a different fact
+                        // from a surface that is honestly dark.
+                        if (half(amb[0]) <= 0.0f && half(amb[1]) <= 0.0f && half(amb[2]) <= 0.0f)
+                            ++cracks_.dark_ambient;
+                    }
                     const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
                     if (dir[1] / dl > -0.0175f) continue;
                     ++cracks_.below_horizon;
@@ -6292,11 +6373,11 @@ void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
 
 void Renderer::build_changed(const float lo[3], const float hi[3]) {
     // No `streamer_`: a piece is not in the field, so no terrain chunk
-    // changes. `near_.invalidate_box` carries the sky-access flood with
-    // it (it forgets the labels within reach and asks again), which is
-    // why a placement needs no call of its own there.
+    // changes. And no `near_` either, since the building left the near
+    // field and the sky-access flood (build_gi.hlsli): the volume holds
+    // nothing about a piece to forget, and the shader reads the boxes
+    // fresh every frame. The grass a floor bares is what is left.
     foliage_.invalidate_box(lo, hi);
-    near_.invalidate_box(lo, hi);
 }
 
 namespace {

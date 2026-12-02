@@ -73,10 +73,28 @@ static float g_gi_all = -1.0f;
 static float4 g_gi_vertex = float4(0.0f, 0.0f, 0.0f, -1.0f);
 // How much of gi_diffuse's answer came from the probes: 0 the fallback.
 static float g_gi_cover = 0.0f;
+// What a BUILDING leaves of the outside (build_gi.h), for gi_specular in the
+// same shading call. It needs its own: g_gi_all is the heightfield's share of
+// the two hemispheres and gi_sky_visibility multiplies the two, so folding
+// the enclosure into either would charge for it twice.
+static float g_gi_enc = 1.0f;
 
 float gi_canopy(float3 world) {
 #ifdef ENGINE_CANOPY_HLSLI
     return canopy_visibility(world);
+#else
+    return 1.0f;
+#endif
+}
+
+// How much of the outside a BUILDING leaves a point (build_gi.hlsli): 1
+// everywhere nothing is built. Unlike the canopy it scales the terrain's
+// BOUNCE as well as the sky, and that is not an oversight: a crown has the
+// lit ground under it, so the bounce arrives from inside the shade, where
+// the meadow a shed stands on is wholly outside its walls.
+float gi_build(float3 world, float3 n) {
+#ifdef ENGINE_BUILD_GI_HLSLI
+    return build_enclosure(world, n);
 #else
     return 1.0f;
 #endif
@@ -124,12 +142,18 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     if (l_prev_cam.w > 1.5f) return ssgi_irradiance(world) + 1e-3f;   // BIOMES_SSGI_DBG: the bounce alone
     fb += ssgi_irradiance(world);
 #endif
-    g_gi_sky = sv;
     // The specular follows the diffuse: what the heightfield took from the
     // two hemispheres (a valley floor, a cave called covered) it takes from
     // the reflection too.
     g_gi_all = saturate(gi_luma(fb) / max(gi_luma(fb_hemis), 1e-4f));
-    return fb;
+    // The building's own enclosure, AFTER g_gi_all is taken: that ratio is
+    // the heightfield's share of the hemispheres, and folding the enclosure
+    // into it would have gi_sky_visibility (g_gi_sky * g_gi_all) charge for
+    // it twice.
+    const float enc = gi_build(world, n);
+    g_gi_enc = enc;
+    g_gi_sky = sv * enc;
+    return fb * enc;
 }
 
 // Radiance (nits) arriving along the mirror direction, prefiltered by
@@ -142,7 +166,13 @@ float3 gi_specular(float3 world, float3 n, float3 view, float roughness) {
     const float all = g_gi_all >= 0.0f ? g_gi_all : 1.0f;
     const float3 sharp = lerp(kGroundRadiance, sky_radiance(r) * sky, smoothstep(-0.15f, 0.15f, r.y));
     const float3 broad = lerp(kGroundRadiance, kSkyMean * sky, 0.5f + 0.5f * n.y);
-    return lerp(sharp, broad, roughness * roughness) * all;
+    // The ground's share is NOT in `sky`, and a building has to take it as
+    // well: the lit meadow a shed stands on is outside its walls, where a
+    // crown has the lit ground under it. Measured -- without this a sealed
+    // hut kept 11.8% of the open room with its enclosure at 0, and all of it
+    // was the reflected ground.
+    const float enc = g_gi_sky >= 0.0f ? g_gi_enc : gi_build(world, n);
+    return lerp(sharp, broad, roughness * roughness) * all * enc;
 }
 
 // How much of the sky a point sees: 0 in a sealed cave. What gi_diffuse

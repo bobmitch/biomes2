@@ -77,6 +77,21 @@ cbuffer ShadowConstants : register(b2) {
     // Rock (RockLook): the far layer's strength at full distance, its scale
     // over the tile, the distances it fades in over (metres).
     float4 l_look4;
+    // What the player has BUILT (build_gi.hlsli): x unused, y how much of
+    // the outside a SEALED room keeps, z > 0.5 on (--no-build-gi, or nothing
+    // built near enough to matter), w unused.
+    float4 l_build;
+    // Its field (build_field.h): the volume's min corner xyz, metres a cell.
+    float4 l_build2;
+    // A local light's bounce fill (local_lights.hlsli): how much of the
+    // light it is worth, and how far towards the light its visibility is
+    // tested from (0, the shipped value: the direct light's own).
+    float4 l_fill;
+    // The cascades' bias (cascade_pcss): the normal offset in texels, and
+    // the constant depth bias in metres. Dials because they trade acne on
+    // rough ground against light LEAKING along the foot of anything
+    // vertical, and the second is what a building is made of.
+    float4 l_shadow2;
 };
 
 Texture2DArray<float>  g_shadow     : register(t8);
@@ -123,14 +138,28 @@ static const float kKeyLightDiameter = 0.0093f;
 // finds wholly lit or wholly shadowed stops there, which is most of them.
 float cascade_pcss(float3 world, float3 n, uint c) {
     const float texel = shadow_texel[c];
-    // Offset along the normal by a texel and a half: the cheapest cure for
-    // acne that does not detach shadows from their casters.
-    const float3 p = world + n * (texel * 1.5f);
+    // Offset along the normal: the cheapest cure for acne that does not
+    // detach shadows from their casters. It is also what LEAKS light along
+    // the foot of a wall -- lifting the receiver by `off` moves the shadow
+    // boundary off it by off / tan(sun elevation), which under a low sun is
+    // several times the offset. l_shadow2.x is the dial (texels).
+    const float3 p = world + n * (texel * l_shadow2.x);
     const float4 lp = mul(float4(p, 1.0f), light_vp[c]);
     const float2 uv = float2(lp.x * 0.5f + 0.5f, 0.5f - lp.y * 0.5f) * shadow_scale[c];
     const float range = shadow_depth_range[c];
-    // 0.12 m of constant bias, in this cascade's depth units.
-    const float zr = lp.z - 0.12f / range;
+    // THE CONSTANT BIAS IS WHAT LEAKS LIGHT ALONG THE FOOT OF A WALL. A
+    // 12 cm panel standing on a floor puts its blocker only ~13 cm in front
+    // of the receiver along a low sun, so the 12 cm this used to be
+    // cancelled almost all of that and left a bright band of floor as wide
+    // as the bias hugging every wall -- which is what a player saw inside a
+    // hut. It is l_shadow2.y (3 cm) plus a tenth of a TEXEL, because what a
+    // constant bias is really for is the depth quantisation across one
+    // texel, and that is 25x coarser in the last cascade than in the first.
+    // Measured: the band goes with 6 cm and is gone by 3, and a far terrain
+    // view, a wood of leaf shadows and a grazing sun along the ground each
+    // move by under 35 pixels in 360,000 between 12 cm and 3 -- the 1.5
+    // texels of normal offset above are what actually cures the acne.
+    const float zr = lp.z - (l_shadow2.y + 0.08f * texel) / range;
     const float res = abs(shadow_res);
     const float uv_per_m = 1.0f / (texel * res);
     // The rotation the 16 taps are turned by. Under a canopy the map is
@@ -213,6 +242,8 @@ float shadow_factor(float3 world, float3 n) {
 // once DDGI's (ddgi.hlsli, removed with hardware RT); the forest map, the
 // heightfield GI, the screen-space bounce and the wet world sample through it.
 SamplerState g_gi_linear : register(s3);
+// After the sampler: it reads the building's field through it.
+#include "engine/render/shaders/build_gi.hlsli"
 #include "engine/render/shaders/ssgi.hlsli"
 #include "engine/render/shaders/hfgi.hlsli"
 

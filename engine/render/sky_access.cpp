@@ -113,10 +113,6 @@ void SkyAccess::invalidate_all() {
 bool SkyAccess::may_seal_cheap(int bx, int by, int bz) const {
     if (!world_) return false;
     if (caves_ || placed_) return true;
-    // A hut stands on open ground, where nothing else can seal anything:
-    // without this the flood is never asked about it and every cell in it
-    // reads as open sky.
-    if (has_build(bx, by, bz)) return true;
     if (!edits_ || edits_->brick_count() == 0) return false;
     std::vector<BrickKey> touched;
     const float lo[3] = {float(bx * kBrick) - 0.5f, float(by * kBrick) - 0.5f, float(bz * kBrick) - 0.5f};
@@ -439,21 +435,6 @@ bool SkyAccess::has_edits_locked(int bx, int by, int bz) const {
     return !touched.empty();
 }
 
-bool SkyAccess::has_build(int bx, int by, int bz) const {
-    if (!structures_) return false;
-    const float lo[3] = {float(bx * kBrick) - 0.5f, float(by * kBrick) - 0.5f, float(bz * kBrick) - 0.5f};
-    const float hi[3] = {lo[0] + float(kBrick), lo[1] + float(kBrick), lo[2] + float(kBrick)};
-    auto lk = structures_->read_lock();
-    return structures_->any_in_box(lo, hi);
-}
-
-void SkyAccess::build_tops(int bx, int bz, float* out) const {
-    for (int i = 0; i < kBrick * kBrick; ++i) out[i] = -1e30f;
-    if (!structures_) return;
-    auto lk = structures_->read_lock();
-    structures_->column_tops(bx * kBrick, bz * kBrick, kBrick, out);
-}
-
 const SkyAccess::Column& SkyAccess::column(int bx, int bz) {
     const int64_t k = key(bx, 0, bz);
     auto it = columns_.find(k);
@@ -511,32 +492,21 @@ void SkyAccess::evaluate_batch(const std::vector<int>& bxyz) {
         const Column& c = column(bx, bz);
         const bool has_edits = has_edits_locked(bx, by, bz);
         const float deep = caves_ ? cave_depth_ : 0.0f;
-        // Anything built ANYWHERE IN THIS COLUMN, at any height: the
-        // shortcut below is "air over the terrain is open sky", and a
-        // roof two bricks up is what makes it false for the room under
-        // it. The same shape as the edit store's own `column_top` a few
-        // lines down, and for the same reason.
-        float btop[kBrick * kBrick];
-        build_tops(bx, bz, btop);
         for (int k2 = 0; k2 < kBrick; ++k2)
             for (int i = 0; i < kBrick; ++i) {
                 const int x = bx * kBrick + i, z = bz * kBrick + k2;
                 const float h = c.h[k2 * kBrick + i];
-                // Open by construction above the overhang's reach -- and
-                // above anything the player built in this column.
+                // Open by construction above the overhang's reach.
                 float open_above = h + c.reach;
                 if (has_edits) {
                     float top = 0.0f;
                     if (edits_->column_top(2 * x, 2 * z, top)) open_above = (std::max)(open_above, top + 1.0f);
                 }
-                const float bt = btop[k2 * kBrick + i];
-                const bool built_over = bt > -1e29f;
-                if (built_over) open_above = (std::max)(open_above, bt + 1.0f);
                 for (int j = 0; j < kBrick; ++j) {
                     const int y = by * kBrick + j;
                     const int idx = (k2 * kBrick + j) * kBrick + i;   // x + 8 y + 64 z
                     if (float(y) > open_above) { b.st[idx] = kSkyFixed; continue; }
-                    if (!has_edits && !built_over && float(y) < h - c.reach - deep - 1.0f &&
+                    if (!has_edits && float(y) < h - c.reach - deep - 1.0f &&
                         float(y) < c.cave_lo) {
                         b.st[idx] = kRock;
                         continue;
@@ -546,20 +516,9 @@ void SkyAccess::evaluate_batch(const std::vector<int>& bxyz) {
                 }
             }
     }
-    {
-        // Held for the whole pass, as the edit lock is: the main thread
-        // may be placing a piece while this runs.
-        std::shared_lock<std::shared_mutex> blk;
-        if (structures_) blk = structures_->read_lock();
-        const build::Structures* st = structures_;
-        std::for_each(std::execution::par, jobs.begin(), jobs.end(), [this, st](const Job& j) {
-            if (st && st->solid_cell(j.x, j.y, j.z)) {
-                j.b->st[j.idx] = kRock;
-                return;
-            }
-            j.b->st[j.idx] = density(j.x, j.y, j.z) > 0.0f ? uint8_t(kRock) : uint8_t(kAir);
-        });
-    }
+    std::for_each(std::execution::par, jobs.begin(), jobs.end(), [this](const Job& j) {
+        j.b->st[j.idx] = density(j.x, j.y, j.z) > 0.0f ? uint8_t(kRock) : uint8_t(kAir);
+    });
     cells_evaluated_ += jobs.size();
     for (Brick* b : made) {
         b->has_air = false;
@@ -602,13 +561,6 @@ int SkyAccess::sky_floor(int x, int z) {
         if (edits_ && edits_->brick_count() > 0 && edits_->column_top(2 * x, 2 * z, top))
             open_above = (std::max)(open_above, top + 1.0f);
     }
-    if (structures_) {
-        float bt[kBrick * kBrick];
-        build_tops(floor_div(x, kBrick), floor_div(z, kBrick), bt);
-        const float t = bt[size_t(z - floor_div(z, kBrick) * kBrick) * kBrick +
-                           size_t(x - floor_div(x, kBrick) * kBrick)];
-        if (t > -1e29f) open_above = (std::max)(open_above, t + 1.0f);
-    }
     int y = int(std::floor(open_above)) + 1;
     for (int guard = 0; guard < 2048; ++guard) {
         int idx;
@@ -635,9 +587,8 @@ bool SkyAccess::may_seal(int bx, int by, int bz) {
         std::shared_lock<std::shared_mutex> lk(edits_mutex_);
         has_edits = has_edits_locked(bx, by, bz);
     }
-    const bool built = has_build(bx, by, bz);
-    if (!caves_ && !placed_ && !has_edits && !built) return false;
-    if (!has_edits && !built) {
+    if (!caves_ && !placed_ && !has_edits) return false;
+    if (!has_edits) {
         // Wholly in the open, or wholly below where any cave reaches.
         const Column& c = column(bx, bz);
         if (float(by * kBrick) > c.hmax + c.reach) return false;
