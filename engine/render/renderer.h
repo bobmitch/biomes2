@@ -1207,7 +1207,20 @@ private:
     float shadow_normal_offset_ = 1.5f;   // texels (cascade_pcss)
     float shadow_bias_ = 0.03f;           // metres of constant depth bias
     bool build_gi_ = true;      // --no-build-gi
-    float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
+    // WHAT A SEALED ROOM KEEPS OF THE OPEN SKY, and it is 0 since
+    // 2026-12-03: the near field's own geometry answers 1.9% unaided, so
+    // in the ONE case this constant touches -- a sealed, unlit, windowless
+    // room -- it was the deciding term rather than a guard, and dark
+    // unless lit is the stated goal for enclosed space. Measured: with an
+    // opening the picture is the SAME IMAGE at 0.05 and at 0 (0.072 mean
+    // |dLuma|, 0.01% of pixels over 2 levels), because at 13.7% of the
+    // open hemispheres `max` never picks the floor. The honest cost is
+    // that a timber shell really is boards with gaps, and until a piece
+    // carries its own transmission (ADR-011 decision 2's machinery, the
+    // `occludes_light` bit) a sealed TIMBER shed is darker here than it
+    // physically should be -- where 0.05 charged a stone cellar the same
+    // leak. `--build-enclosure <k>` and the Build group's dial.
+    float build_floor_ = 0.0f;
     // ADR-011 phase 4: the boxes and the CPU's own evaluation of them.
     // Its volumes, its shader and its per-pixel reader are gone -- the
     // near field's probes trace the same pieces.

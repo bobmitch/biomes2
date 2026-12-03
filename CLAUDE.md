@@ -2592,14 +2592,33 @@ nearest the crosshair and the way to pick another is to point at it.
   HIT now**, not a volume: the piece list carries what a box gives off and
   a ray that ends on one brings its radiance back, with the direction
   carried by the SH it lands in.
-  **The picture is within a nose of what it was** -- a sealed hut 29.2
+  **The picture was within a nose of what it was** -- a sealed hut 29.2
   nits against 457 where the volume gave 26.8, a doorway 63 against 61.2
-  -- because ADR-010's 5% FLOOR is kept and is what sets a sealed room's
-  brightness either way. **The geometry can answer it now, though**: the
-  near field's own reading is 2.3%, and `--build-enclosure 0` gives the
-  hut 10.4 nits and a doorway worth 6.4x the sealed room against the
-  volume's 2.3x -- which is the merge's real gain, one flag away, and a
-  design call rather than a measurement. **The cost is PARITY, not a
+  -- because ADR-010's 5% FLOOR was still over it, and **the floor went
+  to 0 the next day** (2026-12-03), which is where the merge's gain
+  actually arrives: a sealed hut **8.68 nits against 457 (52.6x)** where
+  the volume gave 17.0x, and a lamp in it by day worth +22% against +9%.
+  **THE FLOOR TOUCHES EXACTLY ONE CASE**, and the way to see that is to
+  difference the PICTURES rather than read the report's scalar: with a
+  doorway, 0.05 and 0 render the same image (0.072 mean |dLuma|, 0.01% of
+  pixels over 2 levels) because at 13.7% of the open hemispheres
+  `gi_diffuse`'s `max` never picks the floor; sealed, it is everything
+  (24.262 and 94.52%). So "a doorway worth 7.2x the sealed room against
+  2.2x" is the DENOMINATOR moving, not an opening getting brighter. The
+  honest cost is recorded with it: boards do have gaps, so a sealed
+  TIMBER shed is now darker than it physically should be, and that
+  belongs in a piece's own transmission (ADR-011 decision 2's
+  `occludes_light` machinery) rather than in one constant a stone cellar
+  pays too. `--leak-test`'s `enclosed` bound had to be re-based on it --
+  `2 x floor + 0.025`, between the geometry's own 0.0190 residual and the
+  0.031 that one ray of 32 is worth, where the old slack of 0.02 fell a
+  thousandth under the residual and decided nothing; mutation-tested with
+  `BIOMES_NF_NOCAS=1` (77.5% kept, FAIL). **A number still printed in a
+  report is not thereby still the number**: the `facing` and `per wall`
+  lines are `build_enclosure_at`, the CPU's own evaluation, and phase 4
+  disconnected that scalar from every surface -- an argument that the
+  floor was flattening decision 3's directionality (3.5x against 13.5x)
+  was built on it and is void. **The cost is PARITY, not a
   saving** (6.155 ms serialised against 6.084 on the hut snapshot): phase
   1 projected 0.43 ms and the ledger left out that a probe read is eight
   structured fetches where a volume read is one, and that the cascade's
@@ -2921,9 +2940,14 @@ nearest the crosshair and the way to pick another is to point at it.
   - **How dark a windowless shed is at noon is a DESIGN call, not a
     measurement**, and it is settled as a number rather than discovered
     as a test failure: `build_enclosure` (the tuning panel's Build group,
-    `--build-enclosure <k>`), **0.05** of the open sky. Not 0 -- a timber
-    shell is boards with gaps between them, and a room metering at the
-    display's black is a hole in the picture rather than a dark room.
+    `--build-enclosure <k>`). It was **0.05** of the open sky while the
+    lattice could only say "sealed" -- a timber shell is boards with gaps
+    between them, and a room metering at the display's black is a hole in
+    the picture rather than a dark room. **It is 0 since 2026-12-03**, now
+    the near field's own geometry answers 1.9% unaided and the constant
+    was deciding the look rather than guarding it; the boards' gaps move
+    to a piece's own transmission (see the ADR-011 phase 4 entry above for
+    the measurement and the honest cost).
     `--leak-test`'s verdict is the RATIO now, not the flood's distance: a
     sealed hut must land at that floor (which says every ray was blocked,
     not most of them) and a doorway must raise it.
@@ -3066,8 +3090,12 @@ nearest the crosshair and the way to pick another is to point at it.
     and takes it away again before the doorway opens, so nothing
     downstream moves): the room at 23:00 **0.115 nits against 0.00101
     with its light not told, 114x**; by day 29.3 against 26.8, which is
-    the right answer -- a sealed shed is already at its 5% floor of a
+    the right answer -- a sealed shed was already at its 5% floor of a
     daylit world and a lamp that doubled that would be a floodlight.
+    **The floor is 0 since 2026-12-03 and the day figure is now worth
+    something**: 10.6 against 8.68, **+22%** where it was +9%. That is
+    the only gameplay gain the floor change buys, and it is in the same
+    one case the floor touches.
     78.8 and 31.5 lux at 0.5 and 1 m out along the panel's normal, and
     **0 lux exactly** two metres outside the wall it hangs on, which is
     every ray blocked rather than merely few.

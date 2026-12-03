@@ -421,16 +421,16 @@ Together, 6.52 -> 6.155 ms.
 | with a 2 x 4 m doorway | 61.2 (2.3x the sealed room) | **63 (2.2x)** |
 | the natural sealed chamber | 0.00101 | 0.00101 |
 
-**ADR-010's 5% FLOOR is why, and it is now the dominant term rather than a
+**ADR-010's 5% FLOOR is why, and it was the dominant term rather than a
 backstop.** Phase 3 measured the near field's own geometry at **2.3%** of
 the untold room where the build field's lattice could only say "sealed"
 and the floor supplied the rest. So a deletion that changes nothing
 visible is what shipped -- which is what a deletion should do -- and the
-whole of phase 3's gain is one flag away: `--build-enclosure 0` gives the
+whole of phase 3's gain was one flag away: `--build-enclosure 0` gives the
 sealed hut **10.4 nits and a doorway worth 6.4x**. How dark a windowless
 shed should be at noon was a design call in ADR-010 and still is; what has
-changed is that the geometry can now answer it, so the floor is a floor
-again.
+changed is that the geometry can now answer it. **It was taken the next
+day: the floor is 0** (below), and the floor is a floor again.
 
 #### `--shake` went the wrong way, and the reason is not a bug
 
@@ -463,6 +463,97 @@ lesson); and a probe that already holds a converged answer should not
 restart the still's ramp. Neither is a change to make at the end of a
 phase this size, and both are in gaps.md.
 
+### The sealed room's floor is 0 (2026-12-03)
+
+`build_floor_` (the Build group's "Sealed room keeps",
+`--build-enclosure <k>`) was 0.05 and is **0**. ADR-010 chose 5% as a
+design call on a real argument -- a timber shell is boards with gaps
+between them, and a room metering at the display's black is a hole in the
+picture rather than a dark room -- and nothing about that argument turned
+out to be wrong. What changed is that the geometry can answer the question
+now, and that the constant was no longer a guard over the answer but the
+answer itself.
+
+**IT TOUCHES EXACTLY ONE CASE, and that is the whole finding.** The floor
+reaches the picture at one line, `gi_diffuse`'s
+`lerp(fb, max(fb, fb_hemis * l_nf2.z), built)`. `max` picks the floor only
+where the probes' own answer is under it, so the two settings were
+compared as PICTURES -- `leak_hut_door.bmp` and `leak_hut.bmp` captured at
+each and differenced:
+
+| | mean \|dLuma\| | worst | pixels over 2 levels |
+| --- | --- | --- | --- |
+| the hut with a 2 x 4 m doorway | **0.072** | 5 | **0.01%** |
+| the hut sealed | 24.262 | 76 | 94.52% |
+
+**With an opening the two renders are the same image.** At 13.7% of the
+open hemispheres nothing in that frame is pinned -- not the wall facing
+away from the door, which was the surface the question was asked about. So
+every ratio either setting produces is the sealed DENOMINATOR moving: a
+doorway reads 62.95 nits at 0.05 and 62.8 at 0, and "worth 7.2x the sealed
+room against 2.2x" is a consequence to record rather than a reason to
+quote, or it reads later as an opening getting brighter. The floor decides
+one number: **how dark a sealed, unlit, windowless room is.**
+
+**MEASURE THE PICTURE, NOT THE SCALAR THE REPORT PRINTS.** This was nearly
+decided on `--leak-test`'s `facing` and `per wall` lines, which read 3.5x
+between a surface towards the doorway and one away at 0.05 against 13.5x
+at 0 -- a clean argument that the floor was flattening ADR-010 decision
+3's directionality. Those lines are `Renderer::build_enclosure_at`, the
+CPU's own evaluation of `build_gi.h`, and **phase 4 disconnected that
+scalar from every surface in the engine**: it reaches `cam_sky` and the
+test's own assertions and nothing else. The numbers were real and the
+argument was void, and the report had kept printing them in the same place
+as before. Same shape as the stale `flight.txt` trap: a number that is
+still in the report is not thereby still the number.
+
+So the case for 0 is two reasons, not four:
+
+1. **In the one case it touches it is the deciding term, not a guard.**
+   The near field answers **1.9%** of the untold room unaided, and dark
+   unless lit is the stated goal for enclosed space. A sealed hut is
+   **8.68 nits against 457 (52.6x)** where the constant gave 29.2 (15.6x).
+2. **A lamp in a sealed shed by day goes from +9% to +22%** (26.8 -> 29.3
+   against 8.68 -> 10.6). That is inside the same one case, which makes it
+   the only gameplay gain on offer -- and emitters are where this layer is
+   going.
+
+**AND THE HONEST COST, recorded beside the decision rather than argued
+away: a sealed TIMBER shed is now darker than it physically should be.**
+Boards do have gaps. That belongs in the piece's own transmission --
+decision 2's `occludes_light` machinery, a per-row number -- where a
+stone cellar does not pay for a plank wall's leak, which is exactly what
+one global constant made it do. Until that bit exists the error is on the
+dark side for timber and correct for masonry, where before it was correct
+for timber and far too bright for stone.
+
+**The guard had to be re-based, and it is the one thing here that is not
+free.** `--leak-test`'s `enclosed` verdict was `keeps < 2 * floor + 0.02`,
+where the slack was the small part of the bound and never decided
+anything. At floor 0 the slack IS the bound, and the geometry's residual
+is **0.0190** -- a thousandth under, a coin toss rather than a check. What
+the assertion means is "not one ray got out", and the probes cast 32, so
+one ray is 1/32 of the hemisphere: **0.031**. The bound is **0.025**,
+between the residual and one ray -- a third of headroom over a correctly
+sealed room, and a single escaping ray still fails it. `opened` needed an
+absolute term for the same reason (at floor 0 a sealed room's scalar is
+exactly 0, so "1.5x the sealed room" degenerates to "greater than
+nothing"): `door_enc > 1.5 * sealed_enc + 0.02`, against a measured 0.094.
+Mutation-tested with `BIOMES_NF_NOCAS=1`, where the 2 m level carries the
+room alone: 77.5% kept, **FAIL**.
+
+**And `--shake` gets 13% worse, in the same one case.** 2.828 mean |dLuma|
+a frame on the hut snapshot against 2.499, because at 8.68 nits the meter
+opens about 1.7 stops in a sealed room and multiplies the probes' noise.
+The pixels moving more than 20 levels do not move: **0.0081% against
+0.0078%**, still half the pre-merge picture's 0.0142%. It is finer grain
+on a darker room, not a new crawl, and it lands in the one room the floor
+touches -- so the 2 m probes' R2 fix (gaps.md) is worth doing next, and
+was not a prerequisite for this.
+
+Guards: `--build-test` and `--craft-test` 0 failures, every `--leak-test`
+verdict PASS, cracks 0.
+
 ## Phases
 
 | # | what | the guard |
@@ -471,7 +562,7 @@ phase this size, and both are in gaps.md.
 | 1 | **BUILT, and the answer is GO.** The boxes in `nf_march` behind `BIOMES_NF_PIECES`, the gate widened, the cost counted with the build field still shipping. +0.072 ms at the widest gate against ~0.9 ms of fills to delete. | Done; see below. It also found a SECOND gate -- the reader's -- that decision 8 did not name. |
 | 2 | **BUILT, and its own guard has to wait for phase 3.** Piece hits return radiance off an exact face normal; the reader's second gate built behind the same flag. The bounce is worth +8% of a room -- and the 2 m lattice reaches 1.4x of the enclosure where the build field's 0.5 m reaches 17x. | Done; see below. **It reorders the phases**: the fine cascade is a prerequisite for measuring phase 2, not a follow-on. |
 | 3 | **BUILT, and the near field now seals a room BETTER than the build field does.** The 0.5 m analytic cascade -- 32 x 24 x 32 probes, 32 rays, boxes only, the 2 m level's answer for a ray that meets none -- on a live list and a gate of its own. Carrying the building alone it takes the sealed hut to 43.9x where the build field gives 17.0x, and a doorway to 6.4x the sealed room where the build field gives 2.3x. | Done; see below. `--build-test` and `--craft-test` 0 failures with the flag on and off, `--leak-test` every verdict PASS, cracks 0, walking the unbuilt world unchanged. `--shake` is the one guard not met in the letter, and the entry says exactly what is left. |
-| 4 | **DONE. The building's volumes, its shader and its per-pixel reader are deleted and the near field is what lights a building.** One system where there were two; the picture within a nose of what it was, because ADR-010's 5% floor is kept and is what sets a sealed room's brightness either way. | Done; see below. `--build-test` and `--craft-test` 0 failures, every `--leak-test` verdict PASS, cracks 0, walking the unbuilt world unchanged, the frame at parity. `--shake` in a BUILT scene is the one that went the wrong way and the entry says why. |
+| 4 | **DONE. The building's volumes, its shader and its per-pixel reader are deleted and the near field is what lights a building.** One system where there were two; the picture within a nose of what it was ON THE DAY, because ADR-010's 5% floor was kept -- and it went to 0 the day after, which is the decision recorded below. | Done; see below. `--build-test` and `--craft-test` 0 failures, every `--leak-test` verdict PASS, cracks 0, walking the unbuilt world unchanged, the frame at parity. `--shake` in a BUILT scene is the one that went the wrong way and the entry says why. |
 | 5 | `shape.parts`, and section 22 narrowed to occluders and widened to parts. | An arch admits light through its opening; section 22 green per part. |
 | C | Retest SSGI indoors (independent, any time). | One flag, a still in a built room at fixed exposure, with and without. |
 | D | Cones per bin, on A3's transform. | `--leak-test`'s sealed chamber at 0.00101 nits; the noise it removes, measured; its ~0.04 ms named. |

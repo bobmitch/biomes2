@@ -375,11 +375,16 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   to them every ~32 frames, wrong now the live pass traces them every
   frame -- the cascade's own fix was exactly this) and that **a still
   restarts the running mean** even for a probe that already holds a
-  converged answer, which is what `--shake` actually measures. **And the
-  5% FLOOR is now the dominant term rather than a backstop**: the
-  geometry's own answer is 2.3%, so `--build-enclosure 0` is what a sealed
-  hut (10.4 nits) and a doorway (6.4x against 2.2x) really look like, and
-  whether to take it is a design call.
+  converged answer, which is what `--shake` actually measures.
+  **The floor went to 0 on 2026-12-03** (the ADR's own section), which opens the meter
+  ~1.7 stops in a sealed room and takes `--shake` there from 2.499 to
+  2.828 -- the same one case, with the pixels over 20 levels unmoved at
+  0.0081%. **What the floor leaves open is a piece's own TRANSMISSION.**
+  The argument for 5% was never wrong, only misplaced: a timber shell is
+  boards with gaps, so until a row carries its own leak (decision 2's
+  `occludes_light` machinery, a number rather than a bit) a sealed timber
+  shed is darker here than it physically should be -- where one global
+  constant had a stone cellar paying for the planks.
   [Lighting; ADR-011 phases 1 to 4]
 - **The build field has a direction but no DEPTH MOMENTS and its
   escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).

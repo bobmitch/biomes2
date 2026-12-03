@@ -2563,12 +2563,21 @@ void register_tunables() {
           [&] { return R.shadow_normal_offset(); }, [&](float v) { R.set_shadow_normal_offset(v); });
     range("shadow_bias", "Lighting", "Shadow depth bias", 0.0f, 0.2f, 0.005f, "m",
           [&] { return R.shadow_bias(); }, [&](float v) { R.set_shadow_bias(v); });
-    // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.h's l_build.y).
-    // The one number the building's sky visibility has, and a design call
-    // rather than a measurement: a timber shell is boards with gaps
-    // between them, so 0 is not the honest answer and a room metering at
-    // the display's black is a hole in the picture. Live, because what a
-    // shed should feel like is found by standing in one.
+    // HOW DARK A WINDOWLESS SHED IS AT NOON, and since 2026-12-03 it is
+    // 0: the near field answers 1.9% on the geometry alone, so a constant
+    // over it was deciding the look in the one case it touches rather than
+    // guarding anything. **It touches exactly one case.** With an opening
+    // the picture is the same image at 0.05 and at 0 (0.072 mean |dLuma|,
+    // 0.01% of pixels over 2 levels): at 13.7% of the open hemispheres the
+    // `max` in gi_diffuse never picks the floor, so every ratio either way
+    // -- a doorway worth 7.2x the sealed room against 2.2x -- is the
+    // sealed DENOMINATOR moving and not an opening getting brighter.
+    // The argument for 0.05 was never wrong, only misplaced: a timber
+    // shell IS boards with gaps, which belongs in the piece's own
+    // transmission (decision 2's `occludes_light` machinery) where a
+    // stone cellar does not pay it too. Until that bit exists a sealed
+    // timber shed is darker here than it physically should be. Live,
+    // because what a shed should feel like is found by standing in one.
     range("build_enclosure", "Build", "Sealed room keeps", 0.0f, 0.25f, 0.01f, "",
           [&] { return R.build_floor(); }, [&](float v) { R.set_build_floor(v); });
     // HOW MUCH OF A ROOM'S LIGHT COMES FROM A LAMP (ADR-010 decision 7).
@@ -10503,9 +10512,27 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // them. Twice the floor is the bound -- the camera stands
                 // a metre and a half up in a 4 m room, where a ray that
                 // escapes would have to pass through a wall.
+                // THE SLACK SITS BETWEEN THE RESIDUAL AND ONE RAY, and it
+                // had to be said out loud the day the floor went to 0
+                // (2026-12-03). It was 0.02, chosen when the floor
+                // dominated the bound and the slack never decided
+                // anything; at floor 0 the slack IS the bound, and the
+                // geometry's own residual is 0.0190 (repeatable to a ten
+                // thousandth over two runs) -- a thousandth under, so the
+                // test would have been a coin toss rather than a check.
+                // Two numbers bracket the honest value. The residual is
+                // what a correctly sealed room reads, and what the
+                // assertion MEANS is "not one ray got out": the probes
+                // cast 32, so one ray is 1/32 of the hemisphere, 0.031,
+                // and a room's brightness is near enough linear in the
+                // open share for that to carry over to nits. 0.025 is
+                // between them -- a third of headroom over a sealed room,
+                // and a single escaping ray still fails. At the old
+                // shipping floor it would be 0.125 against 0.12, which
+                // decides nothing either way.
                 const double fl = double(g_renderer.build_floor());
                 const double keeps = sealed_blind > 0.0 ? sealed_told / sealed_blind : 1.0;
-                const bool enclosed = keeps < 2.0 * fl + 0.02;
+                const bool enclosed = keeps < 2.0 * fl + 0.025;
                 // AND A DOORWAY MUST RAISE IT, which is the half the lattice
                 // could never do gently: it went from sealed to open ground
                 // over one metre of door width. The scalar itself is the
@@ -10514,7 +10541,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // 2 x 4 m opening is worth about 2.4x at the eye and 1.7x
                 // in the metered room -- a 4 m room's own walls and ceiling
                 // are most of what it can see either way.
-                const bool opened = door_enc > 1.5 * sealed_enc && with_door > sealed_told * 1.25;
+                // AND THE DOORWAY'S OWN BOUND NEEDED AN ABSOLUTE TERM for
+                // the same reason: at floor 0 a sealed room's scalar is
+                // exactly 0, so "1.5x the sealed room" degenerates to
+                // "greater than nothing" and asserts only that the ray set
+                // is not identically blind. 0.02 of the open sky is the
+                // floor under it -- a 2 x 4 m opening reads 0.094 at floor
+                // 0 and 0.139 at 0.05, so it is headroom either way.
+                const bool opened = door_enc > 1.5 * sealed_enc + 0.02 && with_door > sealed_told * 1.25;
                 // WHAT IT COSTS, standing in the hut: the same frame with
                 // the layer told and not told, offscreen (no present, no
                 // vsync), after each has settled. The new work is all on
