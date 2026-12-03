@@ -1,0 +1,419 @@
+# ADR-011: One probe system, and what it is allowed to trace
+
+Status: **proposed**, 2026-12-02. Written after ADR-010's part A, from what
+those measurements said rather than from the plan that asked for them. It
+amends ADR-010 -- retiring three of its decisions and absorbing two -- and
+it does not revert anything ADR-010 built.
+
+Read `docs/adr-010-indoor-light.md` first, including its "Part A, as
+measured" section, which is where every number below that is not re-derived
+here comes from.
+
+## Context
+
+### Five systems answer one question, and one of them is the odd one out
+
+A shaded point asks how much of the world's light reaches it, and today
+five things answer:
+
+| | what it knows | how it answers |
+| --- | --- | --- |
+| heightfield GI | the terrain round a point, 2.5D, 256 m | an L1 harmonic and a visibility harmonic |
+| canopy map | crowns as optical depth | attenuates the sky term |
+| sky access | how far air is from the open sky | gates and scales an escaping ray |
+| near field | the terrain's own geometry, 1 m, 128 m | probes that MARCH and whose hits return RADIANCE |
+| build field | the player's pieces as oriented boxes | cells whose rays return ONE BIT, and a mean direction |
+
+The first four were designed together and hand off to each other: a near
+field ray that leaves the volume takes the heightfield's radiance in its
+own direction, thinned by the canopy and scaled by the sky access. The
+build field is the one that was bolted on, and it shows in three ways. It
+has a volume of its own, an accumulation of its own and a reader of its
+own. Its hits carry no light, so a sunlit floor warms nothing and a wall
+opposite a doorway takes no colour from what is outside. And it duplicates
+the question the near field already answers, at a different pitch, with a
+different payload, for a different kind of geometry.
+
+### What part A measured, and what each measurement changed
+
+**A1** fixed a real bug -- the escape left after the first piece and pieces
+overlap on purpose -- and is already in. It matters here only because it
+shows the shape of the risk: the build field's cells live in a lattice and
+the pieces do not, and every place those two meet has needed a rule.
+
+**A2 overturned the cost story this layer had told three times.** The fills
+are not fixed-cost; they are under-occupied. Holding the box constant and
+shrinking the cell, the fine fill goes 0.326 / 0.405 / 0.865 / 1.681 ms
+over 3,072 / 24,576 / 82,944 / 196,608 cells -- nearly flat to the shipping
+size and then linear at 7.2 ns a cell, with the knee around 1,300 thread
+groups. **That headroom belongs to the pass being deleted, not to the pass
+that would inherit its work**, and the plan that asked for A2 read it the
+other way round. The near field's live trace runs 1,340 thread groups on
+the hut snapshot, which is AT the knee, so box tests moved into it are
+paid for rather than hidden.
+
+**A3 removed part D's speed argument.** A distance transform over the
+occupancy is affordable -- 0.462 ms for the whole volume, on the 3.6% of
+frames that fill blocks, so 0.017 ms amortised -- but sphere tracing the
+march with it is 19% slower for the same picture, because the march
+already strides 2 m through empty 4 m cells. Cones are a quality purchase
+at a named price, not a free consequence of a faster tracer.
+
+### The two systems, side by side, on a built scene
+
+The hut snapshot (80 pieces) at 2560 x 1440, play's schedule, each pass
+timed alone:
+
+| | cost | rays | per ray |
+| --- | --- | --- | --- |
+| build field, coarse (131,072 cells of 1 m, group-filtered) | **0.502 ms** | 32 a cell | -- |
+| build field, fine (24,576 cells of 0.5 m) | **0.403 ms** | 786,432 | 0.51 ns |
+| near field, live trace (1,340 probes under cover) | **0.103 ms** | 85,760 | 1.2 ns |
+| near field, the rest (coarse, classify, lists) | 0.026 ms | | |
+
+**The building's half is 88% of what the two cost together**, and a
+marching ray costs about 2.4x a box-testing one. Both halves of that
+matter below.
+
+### What the owner's requirements rule out
+
+Stated as corrections to ADR-010 and treated here as given:
+
+1. **A window is never a hole cut in a wall.** It is the absence of a wall
+   piece, or a piece of its own with transparency. Pieces are never
+   subtracted from one another, so no CSG framing.
+2. **Glass is EMPTY SPACE to the lighting.** Tint is presentation.
+3. **Pieces intersect on purpose** (ADR-009 asserts a wall through a wall
+   is allowed, and players decorate with it).
+4. **Furniture and props arrive as AUTHORED TEXTURED MESHES**, not as
+   declared shapes.
+5. **A structural piece with a hole is declared with PARTS**, because it is
+   a declared shape rather than authored art.
+
+Requirement 4 is the one that decides the architecture. Any plan that
+needs every placed object in an acceleration structure has to process
+authored art, and the three ways to do that -- convex decomposition, baked
+SDFs, occlusion fields -- are each a pipeline with its own failure modes.
+The alternative is not to put authored art in at all.
+
+## The shape
+
+Three tiers, and only the middle one approximates anything.
+
+| term | source | geometry it sees |
+| --- | --- | --- |
+| direct light | shadow maps: the cascades, the 72-slot light atlas | everything, always exact |
+| indirect / bounce | **one probe system** | **declared occluders only** |
+| contact detail | GTAO, contact shadows, and the blade's own root shade | everything, at pixel scale |
+
+## Decisions
+
+### 1. A piece declares whether it occludes the GI, and the tag is DERIVED
+
+`occludes` per row in `pieces.json`, computed from the piece's largest
+blocking cross-section against the fine cascade's pitch, with a per-row
+override.
+
+**It is not an approximation to leave a vase out.** A prop smaller than the
+cascade pitch is unrepresentable in the field: a 0.3 m vase in a 0.5 m
+lattice contributes less than one probe of information, and no trilinear
+fetch can carry its shadow however exactly the ray was traced. Tracing it
+would be computing something the consumer cannot receive. ADR-010 already
+says this as a disclaimer; this makes it data.
+
+**Derived, not hand-set**, because a silent cap or a missing flag has been
+wrong in this layer three times out of three -- `BG_BOXES` 48 against 80
+pieces placed, `kMaxPerBurst` 64 clamping a row without saying so, and the
+join cap. Forty hand-written bools is forty chances at the same thing.
+Derived, it also self-corrects if the pitch ever changes, and a wardrobe
+cannot be mis-tagged by omission.
+
+**Calibrated below a table**, which is where the real gap is: a table top
+0.75 m up shading a square metre of floor is past the contact shadow's
+0.5 m march and marginal for a half-resolution GTAO radius, so below a
+table only the probes can do it. About 1 m^2 of blocking cross-section
+occludes; a chair's 0.25 m^2 does not, its seat being 0.45 m up and inside
+contact-shadow range; a vase's 0.02 m^2 obviously does not.
+
+**The override is for light paths, not for size.** A small object standing
+in a doorway or a window blocks far more light than its size implies and no
+size rule catches it. Rare, and the override covers it.
+
+**Two things to measure once rather than discover**: the discontinuity at
+the threshold (two similar tables either side of the line will light
+differently -- a softer cliff than the 1 m / 2 m doorway one, because GTAO
+and contact shadows pick up what drops below it, but this layer has
+produced three cliffs), and whether the derivation ever disagrees with what
+a person would have tagged.
+
+### 2. `occludes_light: false` is a separate bit, and it is what a window is
+
+Glass transmits 0.85--0.90 of visible light, so treating a pane as a hole
+is a 10--15% error where phase 4 measured the 0.5 m lattice itself at 20%
+and the 1 m lattice at 54%. It is smaller than the error already
+underneath it, and it costs one bit.
+
+**One bit, not a glass special case**: the same bit serves a railing, a
+lattice, a grate, an open frame and a balustrade, and a shutter is the bit
+flipped at run time. With decision 1 it collapses both kinds of window --
+an absent module, and a glazed piece -- into one case for the lighting, and
+settles ADR-010's open question 7: a window is a hole, not an emissive
+stand-in.
+
+A piece with `occludes_light: false` still collides, still takes damage,
+still draws, and still feeds the navmesh. Only the GI is told to ignore it.
+
+### 3. A structural piece with a hole is declared with PARTS
+
+`shape.parts`: an arch is two jambs and a spandrel, a door frame two jambs
+and a lintel, a window frame four. The analytic loop tests the parts.
+
+This is the one place the convex-parts idea survives, and it is the place
+where declaring parts is natural -- the piece is already a shape and its
+numbers (ADR-009 decision 1b), so parts are more numbers and not a
+pipeline. It also keeps `--build-test` 22 meaningful **per part**: the
+assertion becomes "every part is the box it reports", which stays true of
+an arch where it would have gone red.
+
+### 4. Authored art never enters the GI
+
+Furniture and props get tiers 1 and 3: shadow maps, GTAO, contact shadows,
+and whatever ADR-011 part C buys. They get no probe ray.
+
+**So: no convex decomposition, no V-HACD, no baked SDFs, no occlusion
+fields, no TLAS.** All four were answers to "how do we get furniture into
+the GI", and the answer is that furniture does not go into the GI. Authored
+meshes still reach physics and the navmesh through `hull_triangles`, as
+they already would.
+
+**This retires ADR-010 decision 1** ("A piece is a MESH, everywhere. The
+box retires as a lighting primitive"), which phase 3 did not implement and
+section 23 then measured as unnecessary: the shapes and the drawn triangles
+agree to a mean of 0.0004 of the share open, where one ray in thirty-two is
+0.0312. The box did not retire; the decision does.
+
+### 5. A probe ray that meets a piece returns RADIANCE, not a bit
+
+The box test gives an exact point and an exact normal, which is better
+behaved than a terrain hit -- that gets a bisection and an occupancy
+gradient. So a piece hit is lit exactly as `nf_hit` lights a terrain hit:
+the sun through one cascade tap, the frame's local lights with their own
+shadow taps, and the neighbouring probes, times albedo over pi, one further
+bounce per frame through the accumulation.
+
+Albedo is `build.hlsl`'s `grain_look` mean until ADR-009 decision 11b gives
+pieces materials. That is ADR-010's open question 3 and it stays open; what
+closes is the worse half of it, which is that a lit wall currently reflects
+*nothing* back into its own room.
+
+This is what makes the merge worth doing rather than tidy: a sunlit floor
+warms the ceiling, a wall opposite a doorway takes the colour of what is
+outside, and a lamp's light pools and spreads instead of stopping at the
+first surface.
+
+### 6. The occluders move into `nf_march`, and the build field is deleted
+
+Not "unify four systems" -- the framing matters because it is much smaller
+than that. `near_field.hlsl` already has the cascades, the live list,
+classify / compact / indirect dispatch, the gate, the accumulation,
+per-ray radiance, hit lighting and the escape rule. `build_field.hlsl` is
+one kernel with no gating and has the pieces. **The change is a piece test
+inside a ray loop that already knows how to be cheap.**
+
+It is not per step: a ray is intersected with each occluder once, giving
+the nearest entry distance, and whichever comes first -- that or the
+terrain hit the march finds -- wins. That is exactly what the build field
+does today, moved.
+
+**This does not reintroduce what drove pieces out of the near field on
+2026-11-30.** That was voxelising pieces into the 1 m occupancy lattice,
+where a 1 m doorway read sealed and a 2 m doorway read open sky -- a 72x
+step for one metre of door width. Testing pieces analytically per ray has
+none of that. **Pieces must not go back into the occupancy volume**, and
+nothing in this ADR puts them there.
+
+Deleted with it: `build_field.{h,cpp}`, `shaders/build_field.hlsl`, the
+field path in `build_gi.h`, and the fifth contributor in `gi_diffuse` /
+`gi_sky_visibility`. `build_gi.h`'s arithmetic -- the slab test, the ray
+sets, the direction payload and its reconstruction, the escape -- moves
+rather than goes, and stays dual-compiled, because the CPU still evaluates
+the enclosure at the camera for the air (ADR-010's `cam_sky` finding).
+
+### 7. The fine cascade is ANALYTIC ONLY, and defers the terrain to the level above
+
+**This is the decision the measurements force and the plan did not make.**
+
+A near-field probe marches -- up to 128 steps of occupancy sampling -- and
+a build-field cell does not. The fine cascade is 24,576 probes over
+16 x 12 x 16 m. Giving each of them a terrain march at 64 rays would be
+1.57M marching rays where the build field does 786k analytic ones, and at
+the 2.4x per-ray ratio measured above that is roughly **six times** the
+cost of the thing being replaced.
+
+So the 0.5 m cascade tests **boxes only** and takes the terrain's answer
+from the 2 m level it sits inside. That is honest rather than a dodge: the
+building's geometry is sub-metre and the terrain at 0.5 m is smooth, which
+is the same argument the hardware-tessellation removal made about detail
+below the scan's own scale. **It keeps 32 rays**, the enclosure's own
+count, not the near field's 64, so its ray budget is exactly today's.
+
+What it gains over today's build field, with no new rays: radiance at
+hits, one accumulation instead of two, the sky access and the heightfield
+escape on its rays, and the live list and gate deciding which of its cells
+are worth touching at all -- which today's fill does not have.
+
+### 8. The cover gate must learn about pieces, and that is where the cost will come from
+
+Today the near field does not trace inside a building AT ALL, and nobody
+has had to notice. A probe is live only if it is under cover, and cover is
+the terrain's own top map -- so a probe standing inside a hut on open
+meadow is above the top surface, is not under cover, and copies the
+heightfield. On the hut snapshot, 1,340 probes are live and **none of them
+is in the building**.
+
+The moment pieces are traced, that gate is wrong: those probes are the
+ones the whole change exists for. A probe must become live when its own
+analytic enclosure is below 1, which the gathered boxes already answer
+cheaply.
+
+**So the merge's cost is not the box tests; it is the probes that start
+tracing.** That is the number to measure before anything else is built,
+and it is the one this ADR cannot predict from what is already known,
+because it depends on how much of a volume a player's buildings occupy.
+
+**The projection, stated so it can be wrong.** Today: 0.905 ms of fills
+plus 0.103 of marching. After: the fine cascade carries its 786k analytic
+rays over at about the same 0.40 ms; the coarse fill's 0.50 ms goes, its
+job absorbed by the 2 m probes, which gain box tests at about 0.04 ms for
+their 86k rays; and the newly-live probes inside buildings cost whatever
+they cost. **A saving of about 0.45 ms if those probes are cheap, and a
+loss if they are not.** Phase 1 below exists to find out before the
+deletion is written.
+
+### 9. The 2 m level inherits the building's far field, at half the pitch
+
+The build field's coarse level is 1 m over 64 x 32 x 64 m; the near field's
+fine probes are 2 m over 128 x 64 x 128 m. Absorbing one into the other
+halves the pitch of the building's far field, and phase 4 measured 1 m at
+54% error against the exact answer, so 2 m is worse again.
+
+Taken deliberately: past the fine cascade's 16 m box, what is being
+described is the next rooms over and the ground outside a building, where
+the error is a slowly varying scale on an already-dim term, and where the
+0.5 m cascade takes over as soon as the player walks in. **The guard is
+that `--leak-test`'s doorway case is measured from both inside and
+outside**, since the outside of a doorway is exactly where the far field
+is asked a question with a sharp answer.
+
+### 10. Hardware ray tracing stays cancelled, and now has a number against it
+
+Everything the GI traces is a declared box or plate, so there is nothing
+for hardware traversal to accelerate; section 23 measured shapes against
+triangles at a mean of 0.0004 of the share open; and authored art is out by
+construction (decision 4). `rt-last` was removed for ~1.2 ms and
+300--600 MB of BLAS upkeep, and nothing about that has changed.
+
+**What revives it, now with a threshold rather than a feeling**: section 22
+or 23 going red (a structural piece gains a hole that parts cannot express,
+or stops being convex), or the analytic loop becoming throughput-bound --
+and A2 says where that is, at roughly 1,300 thread groups and 7.2 ns a cell
+beyond it. Below the knee more occluders are nearly free; above it they are
+linear, and that is the regime a hardware tracer would be arguing about.
+
+**This retires ADR-010 decision 6** (a pluggable tracer with hardware ray
+tracing as the end state). The tracer is the analytic loop, and the
+pluggability bought nothing.
+
+## What this changes in ADR-010
+
+| ADR-010 | here |
+| --- | --- |
+| 1, a piece is a mesh everywhere | **retired** -- declared shapes only (decision 4) |
+| 2, a world-space probe volume of its own | **absorbed** into the near field (6) |
+| 3, the direction payload | kept, and required -- more so with radiance |
+| 4, accumulated not re-estimated | kept; the hardest-won part of the layer |
+| 5, two pitches | kept, and the fine one becomes decision 7 |
+| 6, a pluggable tracer, HWRT the end state | **retired** (10) |
+| 7, emissive pieces | kept, built, and natural once hits return radiance |
+| 8, the light cache | untouched and orthogonal |
+| 9, furniture as a placement mode | kept; its lighting work is now *none* (4) |
+| 11, the roof's plate; 12, the box cap | built |
+
+Nothing ADR-010 built is reverted. What changes is **what gets traced**
+(occluders only) and **what a hit returns** (radiance, not a bit) -- both
+changes to the trace, none to the volume, the accumulation, the pitch or
+the light cache.
+
+## Phases
+
+| # | what | the guard |
+| --- | --- | --- |
+| 0 | The occluder tag and `occludes_light`, derived and reported, read by NOTHING. | `--build-test`: every shipping row's tag printed, a table occludes, a chair does not; the picture bit-identical. |
+| 1 | **Measure before building.** Put the piece boxes into `nf_march` behind a flag, widen the gate to pieces, and count what goes live and what it costs -- with the build field still shipping and still the one being read. | The live probe count and the live trace's ms, inside a hut, in a room with a doorway, and on the unbuilt world. A written go / no-go against decision 8's 0.45 ms projection. |
+| 2 | Piece hits return radiance. | `--leak-test`: a sunlit floor warms the ceiling (a new reading, measured both ways); the sealed hut still at its floor; the lamp still 0 lux outside its wall. |
+| 3 | The 0.5 m analytic cascade on the near field's live list and gate; `build_gi.h`'s arithmetic moves. | `--build-test` 18--23 at 0 failures; `--leak-test` all verdicts; `--shake` on the phase 0 snapshot at or under its current worst frame. |
+| 4 | Delete `build_field.{h,cpp}`, the shader, the field path and the fifth contributor. | Walking the unbuilt world unchanged; cracks 0; the frame at or under today's. |
+| 5 | `shape.parts`, and section 22 narrowed to occluders and widened to parts. | An arch admits light through its opening; section 22 green per part. |
+| C | Retest SSGI indoors (independent, any time). | One flag, a still in a built room at fixed exposure, with and without. |
+| D | Cones per bin, on A3's transform. | `--leak-test`'s sealed chamber at 0.00101 nits; the noise it removes, measured; its ~0.04 ms named. |
+
+**Phase 1 is the whole risk and it is deliberately not a build step.** The
+work order that asked for part A assumed the merge was close to free
+because A2 found headroom; A2 found that headroom in the pass being
+deleted. Decision 8 says where the cost actually lands, and phase 1 is
+there to measure it with the old system still working, so that a no-go
+costs a flag and not a deletion.
+
+## Risks
+
+- **The newly-live probes are the cost and nobody has counted them.**
+  Decision 8. Phase 1 exists for exactly this.
+- **Lighting a hit is O(rays x lights).** The near field already does "the
+  frame's first 32 with a shadow, each through one tap". With dozens of
+  lanterns in one room that is the term that does not scale, and the
+  standard fix is a surface cache -- light surfaces once, read cached
+  radiance at hits. Measure it before building it; it is the likely next
+  piece of work after phase 2.
+- **The 2 m far field is coarser than what it replaces** (decision 9), and
+  the place it will show is outside a doorway.
+- **A cliff at the occluder threshold.** Decision 1. Measured once rather
+  than discovered.
+- **The fine cascade not marching means a piece and the terrain are lit by
+  different levels**, so a piece standing in a cave or against a cliff gets
+  its terrain occlusion at 2 m. Expected to be invisible; the cave-mouth
+  still is the check.
+
+## Alternatives considered
+
+- **Keep both systems and only add radiance to the build field's hits.**
+  Cheaper to build and it leaves the duplication, two accumulations, two
+  readers and two pitches in place, and it does not give a piece hit the
+  sky access or the heightfield escape. Rejected on the grounds that the
+  second system is what makes every new rule have to be written twice --
+  A1's escape existed in four copies.
+- **Voxelise pieces into the occupancy after all, at 0.25 m.** This is the
+  2026-11-30 failure with a finer lattice, and the lattice was never the
+  proximate problem -- quantising the GEOMETRY was. Rejected.
+- **One pitch, 0.5 m everywhere.** 196,608 cells at 1.68 ms measured (A2),
+  for a field that is uniform over most of its volume. Rejected on that
+  number.
+- **Screen-space as the indoor GI.** ADR-010 decision 2's reasons stand:
+  view dependence while decorating, smearing across furniture, disocclusion
+  at doorways. Part C keeps it as a small additive colour-bleed term under
+  a world-space field, which is a different proposal.
+
+## Open questions
+
+1. **A piece's albedo at a hit.** `grain_look`'s mean until ADR-009
+   decision 11b gives pieces materials. Inherited from ADR-010 open
+   question 3 and unchanged.
+2. **Does the occluder tag want a third state** -- traced for occlusion but
+   never returning radiance -- for something thin and dark? No case yet.
+3. **Where a surface cache would live** if decision 5's hit lighting
+   becomes the bottleneck: per piece face, or a screen-space cache, or the
+   probes themselves at one bounce's delay.
+4. **Whether the 0.5 m cascade should follow the player or the BUILDING.**
+   It follows the camera today. Anchored to build cells it would be stable
+   while the player walks about a room, which is what the accumulation
+   wants, at the cost of an allocation problem ADR-010's risks already
+   name.

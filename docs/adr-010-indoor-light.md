@@ -5,7 +5,10 @@ Status: **proposed**, 2026-12-01. **PHASES 0 TO 4 AND 6 ARE BUILT**
 grass half and the line the rest of it waits on, then 5's second pitch, the
 same day; decision 7's emitters on 2026-12-02, phase 5 still measured and
 not built); everything else is the plan, with what building it
-changed marked **BUILT** in place, as ADR-008 and ADR-009 do. It replaces an
+changed marked **BUILT** in place, as ADR-008 and ADR-009 do.
+**`docs/adr-011-one-probe-system.md` amends this one**, written after part
+A from what those measurements said: it retires decisions 1 and 6, absorbs
+2 and 5 into the near field, and leaves everything built here in place. It replaces an
 earlier draft that scoped hardware ray tracing to screen tiles and screen
 probes; the parts of that draft that survive are named in place, and the
 parts that do not are in "Alternatives considered", because the reasons they

@@ -325,7 +325,7 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   (0.086 -> 0.102 ms) for the same picture: the march already strides 2 m
   through empty 4 m cells. Nothing reads the field. What would make it
   worth switching on is cones per octahedral bin, which is a quality
-  argument and not a cost one. [Lighting; ADR-010 A3]
+  argument and not a cost one. [Lighting; ADR-010 A3; ADR-011 phase D]
 - **The build field has a direction but no DEPTH MOMENTS and its
   escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
   The moments' job is to stop a reader on one side of a 12 cm wall

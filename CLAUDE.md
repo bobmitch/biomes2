@@ -2579,6 +2579,13 @@ nearest the crosshair and the way to pick another is to point at it.
   (`engine/render/build_gi.h`, `shaders/build_gi.hlsli`; 2026-11-30).
   **`docs/adr-010-indoor-light.md` is the plan to replace it, and its
   PHASES 0 TO 4 ARE BUILT** (2026-12-01).
+  **`docs/adr-011-one-probe-system.md` is where it goes next**: the
+  pieces into the near field's own march, returning RADIANCE rather than
+  a bit, with this volume deleted and authored furniture kept out of the
+  GI altogether. Its phase 1 is a measurement and not a build step --
+  the near field does not trace inside a building at all today, so what
+  the merge costs is however many probes start tracing, which nobody has
+  counted.
   - **IT HAS TWO PITCHES** (ADR-010 decision 5, phase 4): the 1 m volume
     over 64 x 32 x 64 m, and a SECOND of 32 x 24 x 32 cells at 0.5 m --
     16 x 12 x 16 m round the camera, the room the player is in and the
