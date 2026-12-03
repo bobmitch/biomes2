@@ -121,7 +121,11 @@ bool HeightGi::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::strin
     // Root: the update's constants, the frame's shadow constants (the light,
     // the sky, the canopy), the SRVs it reads, the UAVs it writes.
     {
-        D3D12_DESCRIPTOR_RANGE sr[5] = {};
+        D3D12_DESCRIPTOR_RANGE sr[6] = {};
+        // ADR-011 phase 3: the 0.5 m analytic cascade at [43] (t31), which
+        // hfgi_sample reaches through nf_sample.
+        sr[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; sr[5].NumDescriptors = 1; sr[5].BaseShaderRegister = 31;
+        sr[5].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
         // The near field's probe visibility volume (t30).
         sr[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; sr[4].NumDescriptors = 1; sr[4].BaseShaderRegister = 30;
         sr[4].OffsetInDescriptorsFromTableStart = NearField::kSrvVis;
@@ -142,7 +146,7 @@ bool HeightGi::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::strin
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].Descriptor.ShaderRegister = 2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[2].DescriptorTable.NumDescriptorRanges = 5; p[2].DescriptorTable.pDescriptorRanges = sr;
+        p[2].DescriptorTable.NumDescriptorRanges = 6; p[2].DescriptorTable.pDescriptorRanges = sr;
         p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[3].DescriptorTable.NumDescriptorRanges = 1; p[3].DescriptorTable.pDescriptorRanges = &ur;
         p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[4].Descriptor.ShaderRegister = 6;   // the camera's share

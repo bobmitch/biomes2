@@ -66,6 +66,11 @@ cbuffer NfConstants : register(b0) {
     float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m)
     float4 nf_dist;                     // A3: x sphere trace the march, y the distance cap (m), z -, w -
     float4 nf_piece;                    // ADR-011 phase 1: x occluders, y the gate's radius (m)
+    // ADR-011 phase 3: the 0.5 m cascade. xyz its origin (its own min probe
+    // index, in half-metre units); w 0 off, 1 on, 2 on and every probe
+    // fresh (a teleport, a load, a jump of the light). Its gate's radius is
+    // nf_piece.w.
+    int4 nf_cas_org;
 };
 // A dug wall's albedo: soil and rock, a little warm. The terrain's own
 // material per biome would be better (gaps.md); this is its mean.
@@ -174,6 +179,17 @@ RWStructuredBuffer<float4> u_coarse   : register(u8);   // the coarse level (nea
 // counts. And the live passes' dispatch arguments.
 RWStructuredBuffer<uint> u_aux        : register(u9);
 RWStructuredBuffer<uint> u_args       : register(u10);
+// ADR-011 phase 3: the 0.5 m cascade (kNfCasFloat4s a probe) and its own
+// bookkeeping -- the live list, two counts, and the world index each
+// storage slot HOLDS, which is how a probe that scrolled in is noticed
+// without the CPU keeping a second copy of the lattice.
+RWStructuredBuffer<float4> u_cas      : register(u26);
+RWStructuredBuffer<uint>   u_cas_aux  : register(u27);
+static const uint kNfCasList = 0u;                 // [0 .. kNfCasCount)
+static const uint kNfCasBuild = kNfCasCount;       // the count being built
+static const uint kNfCasFrozen = kNfCasCount + 1u; // what the trace reads
+static const uint kNfCasHeld = kNfCasCount + 4u;   // one world id a slot
+static const int kNfCasRays = 32;
 static const uint kNfProbes = 131072u;
 static const uint kAuxFine = kNfProbes, kAuxCoarse = 2u * kNfProbes, kAuxCounts = 2u * kNfProbes + 2048u;
 // The lists' two counts, in one of two slots by the plan's parity: the args
@@ -488,6 +504,54 @@ float nf_key_visibility(float3 p) {
 // openings and every bounce so far -- read from the buffer being written
 // (a probe updated earlier this pass is a frame fresher; DDGI reads last
 // frame's). Rock between the hit and a probe drops it, as in the reader.
+// ADR-011 PHASE 3: THE CASCADE'S OWN PROBES, for a hit's bounce.
+//
+// THIS IS WHERE THE WHOLE OF A SEALED ROOM'S LEAK WAS, and the measurement
+// is worth keeping because it looked like something else entirely. With the
+// near field carrying the building alone, the sealed hut read 273 nits
+// against 457 -- and with a piece hit's albedo set to 0 it read 6.19, which
+// says the geometry, the gate, the reader and the blend were all right and
+// every bit of the leak was in what a piece hit SENDS BACK. A wall's inner
+// face was lit by nf_hit_irradiance, which gathers the 2 m probes round the
+// hit, and in a 4 m room half of that bracket stands OUTSIDE the wall in
+// full daylight. So the finer level feeds itself: a hit inside the cascade's
+// box is lit by the cascade, whose probes are half a metre apart and all in
+// the room, and only a hit beyond it falls back to the 2 m probes.
+bool nf_cas_irradiance(float3 p, float3 n, out float3 res) {
+    res = float3(0.0f, 0.0f, 0.0f);
+    if (nf_cas_org.w == 0) return false;
+    const float3 q = p + n * kNfCasCell;
+    const float3 f = q / kNfCasCell - 0.5f;
+    const int3 p0 = int3(floor(f));
+    const float3 t = f - float3(p0);
+    const int3 org = nf_cas_org.xyz;
+    if (any(p0 < org + 1) || any(p0 + 1 > org + kNfCasDims - 2)) return false;
+    float4 sv = 0.0f, sr = 0.0f, sg = 0.0f, sb = 0.0f;
+    float wsum = 0.0f;
+    [loop] for (int c = 0; c < 8; ++c) {
+        const int3 o = int3(c & 1, (c >> 1) & 1, c >> 2);
+        const int3 pq = p0 + o;
+        const uint i4 = nf_cas_index(pq) * uint(kNfCasFloat4s);
+        const float4 meta = u_cas[i4 + 4u];
+        if (meta.x < 0.5f) continue;
+        const float3 pc = nf_cas_centre(pq) + meta.yzw;
+        const float3 v = pc - q;
+        const float3 tw = lerp(1.0f - t, t, float3(o));
+        const float bf = 0.5f + 0.5f * dot(v * rsqrt(max(dot(v, v), 1e-6f)), n);
+        const float w = tw.x * tw.y * tw.z * (bf * bf + 0.05f);
+        sv += w * u_cas[i4 + 0u];
+        sr += w * u_cas[i4 + 1u];
+        sg += w * u_cas[i4 + 2u];
+        sb += w * u_cas[i4 + 3u];
+        wsum += w;
+    }
+    if (wsum <= 1e-6f) return false;
+    const float inv = 1.0f / wsum;
+    res = kSkyMean * hf_irradiance(sv * inv, n) +
+          float3(hf_irradiance(sr * inv, n), hf_irradiance(sg * inv, n), hf_irradiance(sb * inv, n));
+    return true;
+}
+
 float3 nf_hit_irradiance(float3 p, float3 n) {
     const float3 q = p + n * 0.5f;
     const float3 f = (q - 1.0f) * 0.5f;
@@ -524,6 +588,53 @@ float3 nf_hit_irradiance(float3 p, float3 n) {
 float nf_occ_lin(float3 wp) {
     return g_nf_occ.SampleLevel(g_nf_wrap, (wp + 0.5f) / float3(kNfDims), 0.0f);
 }
+
+// How far along the ray the nearest occluder is, kBgFar if none. ONCE A
+// RAY, not once a step: a box is an analytic intersection, which is the
+// whole reason pieces can go in a march that is already paying for the
+// terrain. Capped at kBgReach (14 m) as the build field's own rays are.
+float nf_piece_t(float3 o, float3 d, out float3 pn) {
+    pn = float3(0.0f, 0.0f, 0.0f);
+    float best = kBgFar;
+    const int n = int(nf_piece.x);
+    [loop] for (int i = 0; i < n; ++i) {
+        const float4 a = g_pieces[3 * i];
+        const float4 b = g_pieces[3 * i + 1];
+        const float4 c = g_pieces[3 * i + 2];
+        const float3 dw = o - a.xyz;
+        if (!bg_box_in_reach(dw.x, dw.y, dw.z, b.x, b.y, b.z)) continue;
+        float ox, oy, oz;
+        bg_box_point(dw.x, dw.y, dw.z, a.w, b.w, c.x, c.y, ox, oy, oz);
+        float dx, dy, dz;
+        bg_dir_in_box(d.x, d.y, d.z, a.w, b.w, c.x, c.y, dx, dy, dz);
+        const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, b.x, b.y, b.z);
+        if (t >= best) continue;
+        best = t;
+        // THE FACE, EXACTLY (ADR-011 decision 5, phase 2). The entry point
+        // lies ON a face, so one of the three |coord| / extent is 1 and the
+        // others are under it -- no bisection and no gradient, which is
+        // what makes a piece hit better behaved than a terrain hit.
+        const float3 l = float3(ox + dx * t, oy + dy * t, oz + dz * t);
+        const float3 r = abs(l) / max(float3(b.x, b.y, b.z), 1e-6f);
+        float3 ln = float3(0.0f, 0.0f, 0.0f);
+        if (r.x >= r.y && r.x >= r.z)      ln.x = l.x >= 0.0f ? 1.0f : -1.0f;
+        else if (r.y >= r.z)               ln.y = l.y >= 0.0f ? 1.0f : -1.0f;
+        else                               ln.z = l.z >= 0.0f ? 1.0f : -1.0f;
+        // Back into the world: the pitch, then the yaw, as the escape does.
+        float qy = ln.y, qz = ln.z;
+        if (c.y != 0.0f) bg_pitch_out(ln.y, ln.z, c.x, c.y, qy, qz);
+        pn = float3(ln.x * a.w - qz * b.w, qy, ln.x * b.w + qz * a.w);
+    }
+    return best;
+}
+
+// IS A PIECE NEAR ENOUGH TO THIS PROBE TO MATTER? The gate's own question,
+// and the cost of the whole change rests on its answer: a probe standing in
+// open air inside a hut is ABOVE the terrain's top map, so today it is not
+// under cover, does not trace, and copies the heightfield -- which is why
+// the near field has never lit the inside of a building. The radius is a
+// dial rather than a constant because how many probes this wakes is what
+// phase 1 is measuring.
 
 // The radiance a wall sends back along -d from hit point p (in air, just
 // short of the rock), its normal from the occupancy's gradient. `sun_w`
@@ -567,7 +678,25 @@ float3 nf_hit(float3 p, float3 d, float3 pn, float sun_w, float near, bool far) 
     // The sun. The volume's wall is a metre-resolution guess at the real
     // mesh, so the shadow is taken half a metre out along the normal.
     const float nl = dot(n, kSunDir);
-    if (nl > 0.0f && sun_w > 0.0f) E += kSunLux * (nl * sun_w * nf_key_visibility(p + n * bias));
+    if (nl > 0.0f && sun_w > 0.0f) {
+        float v = nf_key_visibility(p + n * bias);
+        // AND THE PIECES, ANALYTICALLY, because the cascades cannot see
+        // them. A hit's shadow is taken from the THIRD cascade (above) --
+        // the only one fitted round the camera rather than a slice of the
+        // view -- and its texels are 0.19 m with a normal offset of one and
+        // a half of them. A wall is 0.12 m thick. So the lookup steps
+        // straight through a sealed room's roof and the sun arrives at
+        // 100 klx: the whole of what was left of the leak after the bounce
+        // was fixed (223 nits against the 26.8 the build field gives). One
+        // box sweep from the hit towards the sun settles it exactly, which
+        // is the same tier the rest of this does -- declared occluders,
+        // traced, not sampled.
+        if (v > 0.0f && nf_piece.x > 0.0f) {
+            float3 sn;
+            if (nf_piece_t(p + n * 0.05f, kSunDir, sn) < kBgFar) v = 0.0f;
+        }
+        E += kSunLux * (nl * sun_w * v);
+    }
     // Local lights, only those with a shadow (one past the 24th lights
     // through rock). Before the coarse level and the light timer they came
     // OUT: their bounce faded in through the probes' history, and a ray that
@@ -611,7 +740,11 @@ float3 nf_hit(float3 p, float3 d, float3 pn, float sun_w, float near, bool far) 
     // red whatever the lighting says, which separates "no ray is hitting a
     // piece" from "the hit is lit and the answer is small".
     if (exact && nf_piece.z > 100.0f) return float3(50.0f, 0.0f, 0.0f);
-    E += nf_hit_irradiance(p, n);
+    // The cascade where it reaches, the 2 m probes beyond it. An `if`, not
+    // `||`: HLSL's does not short-circuit.
+    float3 bounce;
+    if (!nf_cas_irradiance(p, n, bounce)) bounce = nf_hit_irradiance(p, n);
+    E += bounce;
     // nf_piece.z scales a PIECE's albedo only: 0 is "it occludes and sends
     // nothing back", 1 ships, and a large value is the probe that tells a
     // small honest answer apart from a broken one.
@@ -744,55 +877,8 @@ bool nf_merge(float3 o, float3 d, uint bin, out float vis, out float3 rad, out f
     return true;
 }
 
-// How far along the ray the nearest occluder is, kBgFar if none. ONCE A
-// RAY, not once a step: a box is an analytic intersection, which is the
-// whole reason pieces can go in a march that is already paying for the
-// terrain. Capped at kBgReach (14 m) as the build field's own rays are.
-float nf_piece_t(float3 o, float3 d, out float3 pn) {
-    pn = float3(0.0f, 0.0f, 0.0f);
-    float best = kBgFar;
+bool nf_piece_near_r(float3 c, float r) {
     const int n = int(nf_piece.x);
-    [loop] for (int i = 0; i < n; ++i) {
-        const float4 a = g_pieces[3 * i];
-        const float4 b = g_pieces[3 * i + 1];
-        const float4 c = g_pieces[3 * i + 2];
-        const float3 dw = o - a.xyz;
-        if (!bg_box_in_reach(dw.x, dw.y, dw.z, b.x, b.y, b.z)) continue;
-        float ox, oy, oz;
-        bg_box_point(dw.x, dw.y, dw.z, a.w, b.w, c.x, c.y, ox, oy, oz);
-        float dx, dy, dz;
-        bg_dir_in_box(d.x, d.y, d.z, a.w, b.w, c.x, c.y, dx, dy, dz);
-        const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, b.x, b.y, b.z);
-        if (t >= best) continue;
-        best = t;
-        // THE FACE, EXACTLY (ADR-011 decision 5, phase 2). The entry point
-        // lies ON a face, so one of the three |coord| / extent is 1 and the
-        // others are under it -- no bisection and no gradient, which is
-        // what makes a piece hit better behaved than a terrain hit.
-        const float3 l = float3(ox + dx * t, oy + dy * t, oz + dz * t);
-        const float3 r = abs(l) / max(float3(b.x, b.y, b.z), 1e-6f);
-        float3 ln = float3(0.0f, 0.0f, 0.0f);
-        if (r.x >= r.y && r.x >= r.z)      ln.x = l.x >= 0.0f ? 1.0f : -1.0f;
-        else if (r.y >= r.z)               ln.y = l.y >= 0.0f ? 1.0f : -1.0f;
-        else                               ln.z = l.z >= 0.0f ? 1.0f : -1.0f;
-        // Back into the world: the pitch, then the yaw, as the escape does.
-        float qy = ln.y, qz = ln.z;
-        if (c.y != 0.0f) bg_pitch_out(ln.y, ln.z, c.x, c.y, qy, qz);
-        pn = float3(ln.x * a.w - qz * b.w, qy, ln.x * b.w + qz * a.w);
-    }
-    return best;
-}
-
-// IS A PIECE NEAR ENOUGH TO THIS PROBE TO MATTER? The gate's own question,
-// and the cost of the whole change rests on its answer: a probe standing in
-// open air inside a hut is ABOVE the terrain's top map, so today it is not
-// under cover, does not trace, and copies the heightfield -- which is why
-// the near field has never lit the inside of a building. The radius is a
-// dial rather than a constant because how many probes this wakes is what
-// phase 1 is measuring.
-bool nf_piece_near(float3 c) {
-    const int n = int(nf_piece.x);
-    const float r = nf_piece.y;
     if (r <= 0.0f) return false;   // boxes tested, the gate left alone
     [loop] for (int i = 0; i < n; ++i) {
         const float4 a = g_pieces[3 * i];
@@ -803,6 +889,7 @@ bool nf_piece_near(float3 c) {
     }
     return false;
 }
+bool nf_piece_near(float3 c) { return nf_piece_near_r(c, nf_piece.y); }
 
 // One ray from o along d, marched through the occupancy at its finest
 // level -- a cone's coarse levels average a 6 m roof into a half-open one,
@@ -1450,4 +1537,287 @@ void cs_nf_live_args() {
 [numthreads(256, 1, 1)]
 void cs_nf_clear(uint3 id : SV_DispatchThreadID) {
     if (id.x < kNfProbes * uint(kNfProbeFloat4s)) u_probes[id.x] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// ADR-011 PHASE 3: THE 0.5 m ANALYTIC CASCADE.
+//
+// Phase 2 measured why this has to exist: with the near field carrying the
+// building's light alone, a sealed hut read 73.6% of the untold room where
+// the build field's 0.5 m lattice reads 5.9% -- 1.4x where 17x is wanted.
+// The 2 m probe lattice cannot hold a 4 m room, because nf_sample brackets
+// eight probes two metres apart and across a 4 m room that bracket straddles
+// the wall. So the merge needs a level at the build field's own pitch, and
+// this is it, on the near field's machinery instead of a volume of its own.
+//
+// THREE THINGS MAKE IT CHEAP ENOUGH TO BE WORTH DOING.
+//  * It is ANALYTIC (decision 7): 32 rays against the boxes, no occupancy
+//    march. A marching ray costs about 2.4x an analytic one, and 24,576
+//    probes x 32 rays marching would be six times the pass it replaces.
+//  * A ray that meets no piece takes THE 2 m LEVEL'S ANSWER in its own
+//    direction, which is the cascade merge the fine and coarse levels
+//    already do, one rung lower. The terrain, the sky, the escape and the
+//    sky access all arrive that way, already paid for.
+//  * It has a GATE. A probe with no piece within nf_piece.w is switched off
+//    and the reader falls straight through to the 2 m level, so an unbuilt
+//    world dispatches nothing at all.
+//
+// WHAT IT DELIBERATELY DOES NOT DO is test the pieces between itself and
+// the 2 m probes it reads. A ray only reaches that fallback by missing
+// every piece -- it is a ray that got OUT -- so the answer it wants is the
+// one from outside, and the 2 m probes outside the room are exactly the
+// ones carrying it. Weighting them by visibility would take the light back
+// out of the doorway it just came through.
+groupshared float4 gs_cas_v[kNfCasRays];
+groupshared float4 gs_cas_r[kNfCasRays];
+groupshared float4 gs_cas_g[kNfCasRays];
+groupshared float4 gs_cas_b[kNfCasRays];
+groupshared float4 gs_cas_src[8][4];
+groupshared float  gs_cas_sw[8];
+groupshared float3 gs_cas_off;
+
+// FOUR TIMES THE 2 m LEVEL'S MEMORY. A blend of k over one frame is a
+// memory of -dt / ln k, so a fourth root is four of them, and this level
+// needs them: it estimates the whole sphere with HALF the rays (32 against
+// 64), each ray's answer is a hard binary -- the sun through a box, not a
+// smooth escape -- and its hits bounce off itself. Reasoning from variance
+// alone says twice (0.976), and twice was MEASURED not to be enough: the
+// hut snapshot with the near field carrying the building alone came out at
+// 0.609 mean |dLuma| a frame against the shipping picture's 0.477, and at
+// four times it is 0.260. The dynamic cases are not slowed by it, because
+// a build change starts a probe over (`fresh`) and a probe near a fast
+// light -- a carried torch -- takes that light's own short memory instead.
+float nf_cas_keep(float k) { return pow(saturate(k), 0.25f); }
+
+// A probe's world index, 10 bits an axis: the box is 32 cells across, so two
+// world indices sharing a storage slot differ by a multiple of 32 in some
+// axis and a 10-bit field tells them apart up to 512 m of travel in one
+// frame -- past which the CPU asks for every probe fresh anyway.
+uint nf_cas_id(int3 p) {
+    return 1u | ((uint(p.x) & 1023u) << 1) | ((uint(p.y) & 1023u) << 11) | ((uint(p.z) & 1023u) << 21);
+}
+int3 nf_cas_world(uint i) {
+    const int3 s = int3(int(i % 32u), int((i / 32u) % 24u), int(i / (32u * 24u)));
+    const int3 o = nf_cas_org.xyz;
+    return o + ((((s - o) % kNfCasDims) + kNfCasDims) % kNfCasDims);
+}
+
+// One of the eight 2 m probes bracketing q: its trilinear weight and its SH,
+// dropped where rock lies between (the terrain's own occupancy, which this
+// level does not trace for itself).
+void nf_cas_src(float3 q, uint c, out float w, out float4 sv, out float4 sr, out float4 sg, out float4 sb) {
+    w = 0.0f;
+    sv = sr = sg = sb = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float3 f = (q - 1.0f) * 0.5f;
+    const int3 p0 = int3(floor(f));
+    const float3 t = f - float3(p0);
+    const int3 op = nf_origin.xyz / 2;
+    const int3 o = int3(int(c & 1u), int((c >> 1) & 1u), int(c >> 2));
+    const int3 pq = p0 + o;
+    if (any(pq < op) || any(pq >= op + kNfProbeDims)) return;
+    const uint i4 = nf_probe_index(pq) * uint(kNfProbeFloat4s);
+    const float4 meta = u_probes[i4 + 4u];
+    if (meta.x < 0.5f) return;
+    const float3 pc = float3(pq * 2 + 1) + meta.yzw;
+    if (!nf_clear_to(q, pc)) return;
+    const float3 tw = lerp(1.0f - t, t, float3(o));
+    w = tw.x * tw.y * tw.z;
+    sv = w * u_probes[i4 + 0u];
+    sr = w * u_probes[i4 + 1u];
+    sg = w * u_probes[i4 + 2u];
+    sb = w * u_probes[i4 + 3u];
+}
+
+// Every cascade probe, a thread each: freshness, the gate, and the list the
+// trace is dispatched over. A gated probe is written INVALID rather than
+// dark -- unlike the 2 m level, whose off probes would send the reader back
+// to the heightfield's covered branch, this one has the 2 m level under it
+// and falling through is exactly right.
+[numthreads(64, 1, 1)]
+void cs_nf_cas_list(uint3 id : SV_DispatchThreadID) {
+    if (nf_cas_org.w == 0 || id.x >= kNfCasCount) return;
+    const uint i = id.x;
+    const int3 P = nf_cas_world(i);
+    const float3 c = nf_cas_centre(P);
+    const uint want = nf_cas_id(P);
+    const bool fresh = nf_cas_org.w > 1 || u_cas_aux[kNfCasHeld + i] != want;
+    u_cas_aux[kNfCasHeld + i] = want;
+    if (!nf_piece_near_r(c, nf_piece.w)) {
+        u_cas[i * uint(kNfCasFloat4s) + 4u] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    uint slot;
+    InterlockedAdd(u_cas_aux[kNfCasBuild], 1u, slot);
+    if (slot < kNfCasCount) u_cas_aux[kNfCasList + slot] = i | (fresh ? 0x80000000u : 0u);
+}
+
+[numthreads(1, 1, 1)]
+void cs_nf_cas_args() {
+    const uint n = min(u_cas_aux[kNfCasBuild], kNfCasCount);
+    u_cas_aux[kNfCasFrozen] = n;
+    u_cas_aux[kNfCasBuild] = 0u;   // for the next frame's list, no clear pass
+    u_args[6] = n;
+    u_args[7] = 1u;
+    u_args[8] = 1u;
+}
+
+// One group a probe, one thread a ray.
+//
+// EVERY BARRIER HERE IS IN STRAIGHT-LINE FLOW, and the list's length is
+// why: FXC cannot prove a buffer load is the same in every lane, so an
+// early `return` past it makes the reduction's syncs illegal (X4026). So a
+// group past the end of the list runs the whole kernel with `live` false
+// and stores nothing -- which is what nf_probe_body does for the same
+// reason.
+[numthreads(kNfCasRays, 1, 1)]
+void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
+    const uint n = u_cas_aux[kNfCasFrozen];
+    const bool live = gid.x < n;
+    const uint entry = live ? u_cas_aux[kNfCasList + gid.x] : 0u;
+    const uint i = entry & 0x7FFFFFFFu;
+    const bool fresh = (entry & 0x80000000u) != 0u;
+    const uint o4 = i * uint(kNfCasFloat4s);
+    const int3 P = nf_cas_world(i);
+    const float3 c = nf_cas_centre(P);
+
+    // PIECES OVERLAP ON PURPOSE (ADR-010 A1), so a probe inside the wood is
+    // stepped out by the nearest face, repeatedly: stopping at the first
+    // piece that holds the point leaves it inside the second at every
+    // deliberate intersection, and a probe that reads sealed drags the
+    // surface above it dark through the trilinear fetch. Worked out once
+    // for the group rather than once a ray.
+    if (k == 0u) {
+        float3 off = float3(0.0f, 0.0f, 0.0f);
+        const int np = live ? int(nf_piece.x) : 0;
+        [loop] for (int ep = 0; ep < BG_ESCAPE_PASSES; ++ep) {
+            bool moved = false;
+            [loop] for (int b = 0; b < np; ++b) {
+                const float4 a = g_pieces[3 * b];
+                const float4 h = g_pieces[3 * b + 1];
+                const float4 q = g_pieces[3 * b + 2];
+                const float3 dw = c + off - a.xyz;
+                float ex, ey, ez;
+                if (bg_escape_box(dw.x, dw.y, dw.z, a.w, h.w, q.x, q.y, h.x, h.y, h.z, ex, ey, ez)) {
+                    off += float3(ex, ey, ez);
+                    moved = true;
+                }
+            }
+            if (!moved) break;
+        }
+        gs_cas_off = off;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const float3 cc = c + gs_cas_off;
+    // In the terrain's own rock: nothing here, and the 2 m level below
+    // already knows what to do about rock.
+    const bool rock = live ? nf_occ_point(cc) > 0.5f : true;
+    if (k < 8u) {
+        float w = 0.0f;
+        float4 s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+        if (live && !rock) nf_cas_src(cc, k, w, s0, s1, s2, s3);
+        gs_cas_sw[k] = w;
+        gs_cas_src[k][0] = s0;
+        gs_cas_src[k][1] = s1;
+        gs_cas_src[k][2] = s2;
+        gs_cas_src[k][3] = s3;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float wsum = 0.0f;
+    float4 av = 0.0f, ar = 0.0f, ag = 0.0f, ab = 0.0f;
+    [unroll] for (uint sp = 0u; sp < 8u; ++sp) {
+        wsum += gs_cas_sw[sp];
+        av += gs_cas_src[sp][0];
+        ar += gs_cas_src[sp][1];
+        ag += gs_cas_src[sp][2];
+        ab += gs_cas_src[sp][3];
+    }
+    // No 2 m probe to stand behind it: say nothing rather than guess, and
+    // the reader uses the level below.
+    const bool ok = live && wsum > 1e-6f;
+    const bool settle_j = nf_settle != 0xFFFFFFFFu;
+    float4 bv = 0.0f, br = 0.0f, bg = 0.0f, bb = 0.0f;
+    if (ok) {
+        const float inv = 1.0f / wsum;
+        av *= inv; ar *= inv; ag *= inv; ab *= inv;
+        // This thread's ray: bin k of an 8 x 4 EQUAL-AREA octahedral map,
+        // which is equal area because nf_oct_dec maps the unit SQUARE
+        // equal-area, so any equal subdivision of the square is one of the
+        // sphere.
+        // JITTERED BY AN R2 SEQUENCE OVER THE PROBE'S UPDATES, from a
+        // hashed start per ray, as the coarse level is -- not fresh random
+        // per update, which is the fine probes' rule and is right only
+        // because their round robin returns every ~32 frames. This level
+        // is traced EVERY frame and accumulates, and an accumulator wants
+        // its samples SPREAD rather than independent (ADR-010's own
+        // finding, in the opposite direction). Measured on the hut
+        // snapshot with the near field carrying the building alone: fresh
+        // random gave 1.968 mean |dLuma| a frame and 0.102% of pixels
+        // moving more than 20 levels, against the shipping picture's
+        // 0.477 and 0.0142%.
+        const uint seq = settle_j ? uint(nf_dist.z) + nf_level : nf_live2.y;
+        const uint h0 = nf_pcg(i * 9781u + k * 6271u + 1u), h1 = nf_pcg(h0 + 0x9E3779B9u);
+        const float2 jit = frac(float2(float(h0 & 0xFFFFu), float(h1 & 0xFFFFu)) / 65536.0f +
+                                float(seq) * float2(0.75487766f, 0.56984029f));
+        const float3 d = nf_oct_dec((float2(float(k & 7u), float(k >> 3)) + jit) / float2(8.0f, 4.0f));
+        const float dw = 4.0f * 3.14159265f / float(kNfCasRays);
+        float3 pn;
+        const float tp = nf_piece_t(cc, d, pn);
+        float vis;
+        float3 rad;
+        if (tp < kBgFar) {
+            vis = 0.0f;
+            rad = nf_hit(cc + d * tp, d, pn, 1.0f, kNfLightNear, false);
+        } else {
+            vis = hf_irradiance(av, d) * (1.0f / 3.14159265f);
+            rad = float3(hf_irradiance(ar, d), hf_irradiance(ag, d), hf_irradiance(ab, d)) * (1.0f / 3.14159265f);
+        }
+        const float4 basis = float4(kHfY00, kHfY1 * d) * dw;
+        bv = vis * basis;
+        br = rad.r * basis;
+        bg = rad.g * basis;
+        bb = rad.b * basis;
+    }
+    gs_cas_v[k] = bv;
+    gs_cas_r[k] = br;
+    gs_cas_g[k] = bg;
+    gs_cas_b[k] = bb;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint hh = uint(kNfCasRays) / 2u; hh > 0u; hh >>= 1u) {
+        if (k < hh) {
+            gs_cas_v[k] += gs_cas_v[k + hh];
+            gs_cas_r[k] += gs_cas_r[k + hh];
+            gs_cas_g[k] += gs_cas_g[k + hh];
+            gs_cas_b[k] += gs_cas_b[k + hh];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (k != 0u || !live) return;
+    if (!ok) {
+        u_cas[o4 + 4u] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    const bool settle = settle_j;
+    float keep;
+    if (fresh || u_cas[o4 + 4u].x < 0.5f) {
+        keep = 0.0f;
+    } else if (settle) {
+        // ITS OWN COUNT, not nf_settle's. A still has no history to blend
+        // into -- it takes the plain mean of its turns so far -- and this
+        // level takes TWO turns an iteration where the 2 m probes take one,
+        // so the count advances twice as fast. Sharing nf_settle, which
+        // strides by kSettleIters a frame, mis-weighted the mean and made
+        // a still NOISIER than one turn did: 1.253 mean |dLuma| against
+        // 1.137, which is how the mistake showed.
+        const float sn = nf_dist.z + float(nf_level);
+        keep = min(nf_cas_keep(nf_keep_box), sn / (sn + 1.0f));
+    } else if (nf_near_fast(c)) {
+        keep = nf_live.y;   // a torch carried in: its bounce must not trail
+    } else {
+        keep = nf_cas_keep(nf_live.x);   // every live cascade probe is traced every frame
+    }
+    u_cas[o4 + 0u] = lerp(gs_cas_v[0], u_cas[o4 + 0u], keep);
+    u_cas[o4 + 1u] = lerp(gs_cas_r[0], u_cas[o4 + 1u], keep);
+    u_cas[o4 + 2u] = lerp(gs_cas_g[0], u_cas[o4 + 2u], keep);
+    u_cas[o4 + 3u] = lerp(gs_cas_b[0], u_cas[o4 + 3u], keep);
+    u_cas[o4 + 4u] = float4(1.0f, gs_cas_off);
 }

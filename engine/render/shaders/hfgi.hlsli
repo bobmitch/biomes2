@@ -33,6 +33,10 @@ Texture2D<float>         g_nf_top    : register(t28);   // per 1 m column, the t
 // Which probes a reader at each 1 m voxel sees (near_field.hlsl cs_nf_vis):
 // heap NearField::kSrvVis, its own range in every table that reads probes.
 Texture3D<uint>          g_nf_vis    : register(t30);
+// ADR-011 phase 3: the 0.5 m analytic cascade (near_field.hlsl
+// cs_nf_cas_trace), at heap NearField::kSrvCas, its own range in every
+// table that reads probes.
+StructuredBuffer<float4> g_nf_cas    : register(t31);
 
 // How far `p` lies under the REAL top surface of its 1 m column (negative
 // under it), where the near field reaches. The heightfield's map holds the
@@ -86,7 +90,7 @@ bool nf_clear(float3 a, float3 b) {
 // under an open sky -- was told its ambient was zero. kNfVisPlaced says
 // which case it is, and `false` hands the point back to the caller's own
 // rule for open air instead of painting it black.
-bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
+bool nf_sample_2m(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
     vis = sr = sg = sb = float4(0.0f, 0.0f, 0.0f, 0.0f);
     if (l_nf.w < 0.5f) return false;
     const float3 p = world + n * 0.4f;
@@ -164,6 +168,75 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
     // to give it; with none placed near the point the near field knows
     // nothing about it and must say so.
     return (vmask & kNfVisPlaced) != 0u;
+}
+
+// ADR-011 PHASE 3: THE 0.5 m CASCADE, read the same way and over the level
+// above. `k` is how far to trust it: 1 inside the box, falling to 0 over its
+// outermost 2 m, because the two are estimates of the same smooth function
+// and a hard edge in the middle of a room would be worse than either.
+// False where the box does not reach the point, or where every cascade
+// probe round it is switched off -- which is what a probe with no piece
+// near it is, so an unbuilt world never gets here at all.
+//
+// THE NORMAL BIAS IS THE LEVEL'S OWN CELL, as DDGI's is and as the build
+// field's was: the cells are in the air and a shaded point is on a surface,
+// so a fetch at the surface brackets the cell just inside the room against
+// the cell just outside the wall.
+bool nf_cas_read(float3 world, float3 n, out float k, out float4 vis, out float4 sr, out float4 sg,
+                 out float4 sb) {
+    k = 0.0f;
+    vis = sr = sg = sb = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (l_cas.w < 0.5f) return false;
+    const float3 p = world + n * kNfCasCell;
+    const float3 f = p / kNfCasCell - 0.5f;   // cascade probe P stands at (P + 0.5) * 0.5
+    const int3 p0 = int3(floor(f));
+    const float3 t = f - float3(p0);
+    const int3 org = int3(l_cas.xyz);
+    const int3 lo = org + 1, hi = org + kNfCasDims - 2;
+    if (any(p0 < lo) || any(p0 + 1 > hi)) return false;
+    // The fade: how many cells from the box's faces, over four of them (2 m).
+    const float3 a = float3(p0 - lo), b = float3(hi - (p0 + 1));
+    k = saturate(min(min(min(a.x, a.y), a.z), min(min(b.x, b.y), b.z)) * 0.25f);
+    float wsum = 0.0f;
+    [loop] for (int c = 0; c < 8; ++c) {
+        const int3 o = int3(c & 1, (c >> 1) & 1, c >> 2);
+        const int3 q = p0 + o;
+        const uint i4 = nf_cas_index(q) * uint(kNfCasFloat4s);
+        const float4 meta = g_nf_cas[i4 + 4u];
+        if (meta.x < 0.5f) continue;
+        const float3 tw = lerp(1.0f - t, t, float3(o));
+        const float3 pc = nf_cas_centre(q) + meta.yzw;
+        const float3 v = pc - p;
+        const float bf = 0.5f + 0.5f * dot(v * rsqrt(max(dot(v, v), 1e-6f)), n);
+        const float w = tw.x * tw.y * tw.z * (bf * bf + 0.05f);
+        vis += w * g_nf_cas[i4 + 0u];
+        sr  += w * g_nf_cas[i4 + 1u];
+        sg  += w * g_nf_cas[i4 + 2u];
+        sb  += w * g_nf_cas[i4 + 3u];
+        wsum += w;
+    }
+    if (wsum <= 1e-6f) return false;
+    const float inv = 1.0f / wsum;
+    vis *= inv; sr *= inv; sg *= inv; sb *= inv;
+    return true;
+}
+
+// The two levels, the finer over the coarser. Where only one answers, it is
+// the answer: the cascade alone is right in a room whose 2 m probes are all
+// switched off, and the 2 m level alone is right everywhere a building is
+// not.
+bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
+    const bool have2 = nf_sample_2m(world, n, vis, sr, sg, sb);
+    if (l_cas.w < 0.5f) return have2;
+    float kc;
+    float4 cv, cr, cg, cb;
+    if (!nf_cas_read(world, n, kc, cv, cr, cg, cb)) return have2;
+    if (!have2) { vis = cv; sr = cr; sg = cg; sb = cb; return true; }
+    vis = lerp(vis, cv, kc);
+    sr = lerp(sr, cr, kc);
+    sg = lerp(sg, cg, kc);
+    sb = lerp(sb, cb, kc);
+    return true;
 }
 
 // How much of open air's ambient light reaches a point OF AIR under the top

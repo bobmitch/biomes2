@@ -35,9 +35,10 @@ struct NfConstants {
     float fast[8][4];                // fast lights: x, y, z, reach^2
     float sky[4];                    // the sky access: 1 / L, the reach (m), -, -
     float dist[4];                   // A3: sphere trace the march, the distance cap (m), -, -
-    float piece[4];                  // ADR-011 phase 1: occluders, the gate's radius (m), -, -
+    float piece[4];                  // ADR-011 phase 1: occluders, the gate's radius (m), -, the hit's albedo gain
+    int32_t cas_org[4];              // ADR-011 phase 3: the cascade's origin (half-metre units); w 0 off, 1 on, 2 on and all fresh
 };
-static_assert(sizeof(NfConstants) == 336, "NfConstants must match near_field.hlsl");
+static_assert(sizeof(NfConstants) == 352, "NfConstants must match near_field.hlsl");
 
 // A uniformly random rotation (Shoemake's quaternion from three uniforms),
 // as matrix rows. Presentation; sin and cos are fine here.
@@ -141,6 +142,15 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         // start tracing because of them.
         piece_cover_ = pieces_env ? float(std::atof(pieces_env)) : 0.0f;
         if (piece_cover_ != 0.0f) piece_box_.assign(size_t(3 * kPieceBoxes) * 4, 0.0f);
+        // ADR-011 PHASE 3: the 0.5 m cascade rides with the pieces -- it has
+        // nothing to do without them -- and BIOMES_NF_CAS sets the radius a
+        // piece has to be within to wake one of its probes. That radius is
+        // the whole of its gate, and the whole of what it costs on a world
+        // where nothing is built: nothing is near, nothing is listed, and
+        // the trace's indirect dispatch is empty.
+        static const char* cas_env = std::getenv("BIOMES_NF_CAS");
+        static const bool no_cas = std::getenv("BIOMES_NF_NOCAS") != nullptr;
+        cas_gate_ = (piece_cover_ != 0.0f && !no_cas) ? (cas_env ? float(std::atof(cas_env)) : 3.0f) : 0.0f;
         if (dist_jump_ > 0) {
             D3D12_RESOURCE_DESC td = {};
             td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
@@ -228,6 +238,15 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         error = "near field coarse probes";
         return false;
     }
+    if (cas_gate_ > 0.0f) {
+        if (!buffer(cas_, UINT64(kCas) * kCasFloat4s * 16, D3D12_HEAP_TYPE_DEFAULT, true,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
+            !buffer(cas_aux_, UINT64(kCasAux) * 4, D3D12_HEAP_TYPE_DEFAULT, true,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
+            error = "near field cascade";
+            return false;
+        }
+    }
     if (!buffer(aux_, UINT64(kAuxUints) * 4, D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
         !buffer(args_, 256, D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
         !buffer(live_rb_[0], 256, D3D12_HEAP_TYPE_READBACK, false, D3D12_RESOURCE_STATE_COPY_DEST) ||
@@ -284,6 +303,12 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         sd.Buffer.NumElements = UINT(kProbes) * kProbeFloat4s;
         sd.Buffer.StructureByteStride = 16;
         device->CreateShaderResourceView(probes_.Get(), &sd, cpu(kSrvProbes));
+        // The cascade, read by every lit table (t31). A descriptor a bound
+        // range holds must be valid whether or not a shader reads it, so
+        // with the cascade off this is the probe buffer's own view at the
+        // cascade's slot -- never sampled (l_cas.w is 0) and never null.
+        sd.Buffer.NumElements = cas_ ? UINT(kCas) * kCasFloat4s : UINT(kProbes) * kProbeFloat4s;
+        device->CreateShaderResourceView(cas_ ? cas_.Get() : probes_.Get(), &sd, cpu(kSrvCas));
     }
     auto srv3d = [&](ID3D12Resource* r, UINT mips, UINT slot) {
         D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
@@ -402,7 +427,7 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         r[2].OffsetInDescriptorsFromTableStart = kSrvProbes;
         r[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[3].NumDescriptors = 5; r[3].BaseShaderRegister = 38;
         r[3].OffsetInDescriptorsFromTableStart = 48;   // the heightfield GI (height_gi.h kSrvScene)
-        D3D12_ROOT_PARAMETER p[26] = {};
+        D3D12_ROOT_PARAMETER p[28] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].Descriptor.ShaderRegister = 1;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[2].Descriptor.ShaderRegister = 2;
@@ -432,7 +457,10 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         p[24].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[24].Descriptor.ShaderRegister = 7;
         // ADR-011 phase 1: the occluder boxes (t9).
         p[25].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[25].Descriptor.ShaderRegister = 9;
-        for (int k = 0; k < 26; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        // ADR-011 phase 3: the 0.5 m cascade (u26) and its bookkeeping (u27).
+        p[26].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[26].Descriptor.ShaderRegister = 26;
+        p[27].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[27].Descriptor.ShaderRegister = 27;
+        for (int k = 0; k < 28; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss[3] = {};
         for (int k = 0; k < 2; ++k) {
             ss[k].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -452,7 +480,7 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         ss[2].ShaderRegister = 1;
         ss[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 26;
+        rsd.NumParameters = 28;
         rsd.pParameters = p;
         rsd.NumStaticSamplers = 3;
         rsd.pStaticSamplers = ss;
@@ -466,16 +494,32 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
             return false;
         }
     }
-    const char* entries[18] = {"cs_nf_fill", "cs_nf_edits", "cs_nf_occ", "cs_nf_mip", "cs_nf_probe", "cs_nf_top",
+    const char* entries[21] = {"cs_nf_fill", "cs_nf_edits", "cs_nf_occ", "cs_nf_mip", "cs_nf_probe", "cs_nf_top",
                                "cs_nf_coarse", "cs_nf_probe_live", "cs_nf_coarse_live", "cs_nf_classify",
                                "cs_nf_live", "cs_nf_live_args", "cs_nf_clear", "cs_nf_mark", "cs_nf_vis",
+                               "cs_nf_cas_list", "cs_nf_cas_args", "cs_nf_cas_trace",
                                "cs_nf_dist_init", "cs_nf_dist_step", "cs_nf_dist_out"};
-    ComPtr<ID3D12PipelineState>* outs[18] = {&fill_pso_, &edits_pso_, &occ_pso_, &mip_pso_, &probe_pso_, &top_pso_,
+    ComPtr<ID3D12PipelineState>* outs[21] = {&fill_pso_, &edits_pso_, &occ_pso_, &mip_pso_, &probe_pso_, &top_pso_,
                                              &coarse_pso_, &probe_live_pso_, &coarse_live_pso_, &classify_pso_,
                                              &live_pso_, &live_args_pso_, &clear_pso_, &mark_pso_, &vis_pso_,
+                                             &cas_list_pso_, &cas_args_pso_, &cas_trace_pso_,
                                              &dist_init_pso_, &dist_step_pso_, &dist_out_pso_};
-    const int npso = dist_jump_ > 0 ? 18 : 15;   // A3's three only when asked
-    for (int k = 0; k < npso; ++k) {
+    // The cascade's three only with the cascade, A3's three only when asked.
+    const int base = cas_gate_ > 0.0f ? 18 : 15;
+    for (int k = 0; k < base; ++k) {
+        if (k >= 15 && cas_gate_ <= 0.0f) continue;
+        ComPtr<ID3DBlob> cs;
+        if (!compile_shader("engine/render/shaders/near_field.hlsl", entries[k], "cs_5_1", cs, error)) return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
+        cd.pRootSignature = root_.Get();
+        cd.CS.pShaderBytecode = cs->GetBufferPointer();
+        cd.CS.BytecodeLength = cs->GetBufferSize();
+        if (FAILED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(outs[k]->GetAddressOf())))) {
+            error = std::string("near field pso ") + entries[k];
+            return false;
+        }
+    }
+    for (int k = 18; k < (dist_jump_ > 0 ? 21 : 18); ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader("engine/render/shaders/near_field.hlsl", entries[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -505,6 +549,7 @@ bool NearField::load_config(const char* path, std::string& error) {
 }
 
 void NearField::invalidate_box(const float lo[3], const float hi[3]) {
+    cas_fresh_ = true;   // ADR-011 phase 3: its probes accumulate, so they start over too
     if (held_.empty()) return;
     sky_.invalidate_box(lo, hi);
     for (int k = 0; k < 3; ++k) sky_boxes_.push_back(lo[k]);
@@ -542,6 +587,7 @@ void NearField::invalidate_all() {
     sky_all_ = true;
     sky_.invalidate_all();
     std::fill(dirty_.begin(), dirty_.end(), uint8_t(1));
+    cas_fresh_ = true;   // a load or a teleport: the cascade starts over too
 }
 
 void NearField::plan(const float cam[3], const BrickStore* edits, bool settle, float dt) {
@@ -566,6 +612,16 @@ void NearField::plan(const float cam[3], const BrickStore* edits, bool settle, f
         origin_[k] = floor_div(int(std::floor(cam[k])), kBlock) * kBlock - half;
     }
     have_origin_ = true;
+    // ADR-011 phase 3: the cascade's own box, its own lattice, centred on
+    // the camera. It moves in whole half-metre steps, so a frame's scroll
+    // refreshes a slab and leaves the rest holding what it held -- the
+    // toroidal rule again, decided per probe by the world index each slot
+    // stores rather than by anything kept here.
+    if (cas_gate_ > 0.0f) {
+        const int dims[3] = {kCasX, kCasY, kCasZ};
+        for (int k = 0; k < 3; ++k)
+            cas_origin_[k] = int(std::floor(cam[k] / kCasCell)) - dims[k] / 2;
+    }
     const int ob[3] = {origin_[0] / kBlock, origin_[1] / kBlock, origin_[2] / kBlock};
     const float cb[3] = {cam[0] / kBlock, cam[1] / kBlock, cam[2] / kBlock};
 
@@ -856,11 +912,12 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     // been waited for before the frame's allocator came back).
     if (live_rb_pending_[f]) {
         void* p = nullptr;
-        D3D12_RANGE rr = {0, 16};
+        D3D12_RANGE rr = {0, 20};
         if (SUCCEEDED(live_rb_[f]->Map(0, &rr, &p))) {
             const uint32_t* u = static_cast<const uint32_t*>(p);
             live_fine_ = u[0] + u[2];
             live_coarse_ = u[1] + u[3];
+            live_cas_ = u[4];
             D3D12_RANGE nr = {0, 0};
             live_rb_[f]->Unmap(0, &nr);
         }
@@ -923,12 +980,20 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     // A3: the march sphere traces only if the field is actually being made.
     c.piece[0] = float(pieces_);
     c.piece[1] = piece_cover_;
+    c.piece[3] = cas_gate_;
+    const bool cas_on = cas_gate_ > 0.0f && cas_ && pieces_ > 0;
+    for (int k = 0; k < 3; ++k) c.cas_org[k] = cas_origin_[k];
+    c.cas_org[3] = cas_on ? (reset_ || cas_fresh_ ? 2 : 1) : 0;
+    if (cas_on) cas_fresh_ = false;
     // BIOMES_NF_PIECES_GAIN: what a piece hit's albedo is multiplied by.
     // 0 occludes and sends nothing back (phase 2's own A/B), 1 ships, and
     // a large value separates "the bounce is honestly small here" from
     // "the bounce is not arriving at all", which no small number can.
     static const char* gain_env = std::getenv("BIOMES_NF_PIECES_GAIN");
     c.piece[2] = gain_env ? float(std::atof(gain_env)) : 1.0f;
+    // ADR-011 phase 3: the cascade's own settle count (two turns an
+    // iteration, where nf_settle strides by one).
+    c.dist[2] = settling_ ? float((settle_frames_ - 1u) * uint32_t(kSettleIters) * uint32_t(kCasTurns)) : 0.0f;
     c.dist[0] = (sphere_ && dist_jump_ > 0) ? 1.0f : 0.0f;
     c.dist[1] = float(dist_jump_ > 0 ? dist_jump_ * 2 : 16);
     std::memcpy(cb_cpu_[f], &c, sizeof c);
@@ -962,6 +1027,11 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     cmd->SetComputeRootUnorderedAccessView(22, args_->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(23, marks_up_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(24, vis_up_[f]->GetGPUVirtualAddress());
+    // ADR-011 phase 3. Always bound, cascade or no: nf_hit reads u_cas for
+    // a hit's bounce and a root descriptor it might reach has to be a real
+    // address, even behind a branch nf_cas_org.w never lets it take.
+    cmd->SetComputeRootUnorderedAccessView(26, (cas_ ? cas_ : probes_)->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(27, (cas_aux_ ? cas_aux_ : aux_)->GetGPUVirtualAddress());
     // Sky access's marks: after the fill and the edits (which write plain
     // density), before anything reads it.
     auto apply_marks = [&]() {
@@ -1068,7 +1138,10 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
             cmd->Dispatch(256u, UINT((probe_list_.size() + 255) / 256), 1);
             uav_barrier(cmd, probes_.Get());
         }
-        if (settling_) continue;
+        if (settling_) {
+            cas_record(cmd, cas_on, it);
+            continue;
+        }
         // Play: the CPU's list is placed and copied a thread a probe; then
         // every probe that traces (fine and coarse) is listed and traced in
         // its turn, by an indirect dispatch.
@@ -1101,16 +1174,64 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
         // all the work in this class.
         mark("near field: live trace");
         transition(cmd, args_.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cas_record(cmd, cas_on, -1);
+        if (cas_on) mark("near field: cascade");
         // The counts, for the stats, now and then (both slots: the other
         // was zeroed for next frame).
         if ((plans_ & 31u) == 0u) {
             transition(cmd, aux_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
             cmd->CopyBufferRegion(live_rb_[f].Get(), 0, aux_.Get(), UINT64(2 * kProbes + kCoarse) * 4, 16);
             transition(cmd, aux_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            if (cas_) {
+                transition(cmd, cas_aux_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                           D3D12_RESOURCE_STATE_COPY_SOURCE);
+                cmd->CopyBufferRegion(live_rb_[f].Get(), 16, cas_aux_.Get(), UINT64(kCas + 1) * 4, 4);
+                transition(cmd, cas_aux_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
             live_rb_pending_[f] = true;
         }
     }
     if (!probes_is_srv_) { transition(cmd, probes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead); probes_is_srv_ = true; }
+}
+
+// ADR-011 PHASE 3: the cascade's three passes. The list runs over every
+// one of its 24,576 probes a thread each -- freshness and the gate -- the
+// args kernel turns the count into an indirect dispatch and zeroes the
+// counter for next frame (no clear pass), and the trace runs a group a live
+// probe, a thread a ray. It goes AFTER the 2 m probes and behind their
+// barrier, because every ray that meets no piece reads them.
+void NearField::cas_record(ID3D12GraphicsCommandList* cmd, bool on, int it) {
+    if (!on || !cas_list_pso_) return;
+    cmd->SetPipelineState(cas_list_pso_.Get());
+    cmd->Dispatch(UINT((kCas + 63) / 64), 1, 1);
+    uav_barrier(cmd, cas_aux_.Get());
+    cmd->SetPipelineState(cas_args_pso_.Get());
+    cmd->Dispatch(1, 1, 1);
+    uav_barrier(cmd, cas_aux_.Get());
+    transition(cmd, args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    // TWO TURNS, because this level estimates the whole sphere with half
+    // the 2 m probes' rays. In play they are two updates of the blend; in
+    // a still they are two more terms of its running mean, counted by
+    // nf_dist.z (the cascade's own settle base -- nf_settle strides by
+    // kSettleIters and would mis-weight them).
+    for (int t = 0; t < kCasTurns; ++t) {
+        // The turn's index within the still, which is what the running
+        // mean counts: the iteration times the turns, plus this one.
+        if (it >= 0) cmd->SetComputeRoot32BitConstant(18, UINT(kCasTurns * it + t), 0);
+        cmd->SetPipelineState(cas_trace_pso_.Get());
+        cmd->ExecuteIndirect(dispatch_sig_.Get(), 1, args_.Get(), 24, nullptr, 0);
+        uav_barrier(cmd, cas_.Get());
+    }
+    transition(cmd, args_.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    uav_barrier(cmd, cas_.Get());
+}
+
+void NearField::cas_constants(float out[4]) const {
+    out[0] = float(cas_origin_[0]);
+    out[1] = float(cas_origin_[1]);
+    out[2] = float(cas_origin_[2]);
+    out[3] = (cas_gate_ > 0.0f && cas_ && pieces_ > 0) ? 1.0f : 0.0f;
 }
 
 // ADR-011 PHASE 1. The boxes come from BuildField's own gather rather than

@@ -351,8 +351,8 @@ the light cache.
 | 0 | The occluder tag and `occludes_light`, derived and reported, read by NOTHING. | `--build-test`: every shipping row's tag printed, a table occludes, a chair does not; the picture bit-identical. |
 | 1 | **BUILT, and the answer is GO.** The boxes in `nf_march` behind `BIOMES_NF_PIECES`, the gate widened, the cost counted with the build field still shipping. +0.072 ms at the widest gate against ~0.9 ms of fills to delete. | Done; see below. It also found a SECOND gate -- the reader's -- that decision 8 did not name. |
 | 2 | **BUILT, and its own guard has to wait for phase 3.** Piece hits return radiance off an exact face normal; the reader's second gate built behind the same flag. The bounce is worth +8% of a room -- and the 2 m lattice reaches 1.4x of the enclosure where the build field's 0.5 m reaches 17x. | Done; see below. **It reorders the phases**: the fine cascade is a prerequisite for measuring phase 2, not a follow-on. |
-| 3 | **Now a prerequisite for phase 2's guard, not a step after it** (phase 2 measured the 2 m lattice at 1.4x against the needed 17x). The 0.5 m analytic cascade on the near field's live list and gate; `build_gi.h`'s arithmetic moves. | `--build-test` 18--23 at 0 failures; `--leak-test` all verdicts, INCLUDING the sealed hut back at its floor with the near field carrying it alone; `--shake` at or under its current worst frame. |
-| 4 | Delete `build_field.{h,cpp}`, the shader, the field path and the fifth contributor. | Walking the unbuilt world unchanged; cracks 0; the frame at or under today's. |
+| 3 | **BUILT, and the near field now seals a room BETTER than the build field does.** The 0.5 m analytic cascade -- 32 x 24 x 32 probes, 32 rays, boxes only, the 2 m level's answer for a ray that meets none -- on a live list and a gate of its own. Carrying the building alone it takes the sealed hut to 43.9x where the build field gives 17.0x, and a doorway to 6.4x the sealed room where the build field gives 2.3x. | Done; see below. `--build-test` and `--craft-test` 0 failures with the flag on and off, `--leak-test` every verdict PASS, cracks 0, walking the unbuilt world unchanged. `--shake` is the one guard not met in the letter, and the entry says exactly what is left. |
+| 4 | Delete `build_field.{h,cpp}`, the shader, the field path and the fifth contributor. **The ledger is measured now**: 1.042 ms of the two systems today against 0.790 after, a saving of 0.25 ms rather than phase 1's projected 0.43 -- the cascade costs 0.555 ms where the fine fill it replaces costs 0.413, because its hits are LIT. | Walking the unbuilt world unchanged; cracks 0; the frame at or under today's. **And the enclosure's 5% FLOOR has to be decided**: the near field has none and reads 2.3% where the design call is 5. |
 | 5 | `shape.parts`, and section 22 narrowed to occluders and widened to parts. | An arch admits light through its opening; section 22 green per part. |
 | C | Retest SSGI indoors (independent, any time). | One flag, a still in a built room at fixed exposure, with and without. |
 | D | Cones per bin, on A3's transform. | `--leak-test`'s sealed chamber at 0.00101 nits; the noise it removes, measured; its ~0.04 ms named. |
@@ -537,6 +537,153 @@ tell those two cases apart.
 Guards with the flag off: `--build-test` and `--craft-test` 0 failures,
 both `--leak-test` verdicts PASS with the hut at 26.9 nits against 458 and
 the sealed chamber at 0.00101, walking the unbuilt world 6.63 / 6.63 ms.
+
+### Phase 3, as measured (2026-12-03)
+
+The 0.5 m cascade is built: **32 x 24 x 32 probes over 16 x 12 x 16 m**
+round the camera, toroidal in index space like everything else here, a
+group a probe and a thread a ray, **32 rays** into an 8 x 4 equal-area
+octahedral map. It tests the player's pieces and NOTHING else; a ray that
+meets none takes the 2 m level's answer in its own direction, which is the
+same cascade merge the fine and coarse levels already do one rung up, so
+the terrain, the sky, the escape and the sky access all arrive through a
+pass that is already paid for. It has a gate of its own (`BIOMES_NF_CAS`,
+3 m by default) and a live list of its own, so a world with nothing built
+dispatches nothing.
+
+`--leak-test`, the near field carrying the building's light ALONE
+(`BIOMES_NF_PIECES=14 BIOMES_NF_PIECES_SOLO=1`), repeatable to the digit:
+
+| | sealed hut | with a doorway |
+| --- | --- | --- |
+| the lighting not told a building is there | 457 nits | -- |
+| the 2 m level alone (phase 2) | 363 (79.4%) | 368 (1.0x the sealed room) |
+| **with the 0.5 m cascade** | **10.4 (2.3%)** | **66.5 (6.4x)** |
+| the build field, as it ships | 26.8 (5.9%) | 61.2 (2.3x) |
+
+**It is not merely as good as the thing it replaces; it is better at both
+ends.** A sealed room is 43.9x darker than the untold one where the build
+field gives 17.0x, and a doorway is worth 6.4x the sealed room where the
+build field gives 2.3x -- which is the whole point of an opening and the
+number a lattice could never give. Phase 2's finding is answered: the
+2 m lattice reached 1.3x, this reaches 43.9x, and the difference is the
+pitch.
+
+**One number wants a decision rather than a measurement** (phase 4): the
+room keeps **2.3%** of the untold one where ADR-010 set the floor at 5%
+deliberately -- a timber shell is boards with gaps between them, and a room
+metering at the display's black is a hole in the picture. The build field
+applies that floor; the near field has none, and simply goes darker.
+
+#### THE WHOLE OF THE LEAK WAS WHAT A PIECE HIT RETURNS
+
+The first working version read **273 nits**, and the measurement that
+turned that from a mystery into two bugs took one run: with a piece hit's
+albedo set to 0 (`BIOMES_NF_PIECES_GAIN=0`) the sealed room read **6.19
+nits and the doorway 50.1**, which says the geometry, the gate, the escape,
+the reader and the two-level blend were all right and every bit of the leak
+came in through `nf_hit`. **Set the thing being measured to zero before
+hunting for where it leaks.** Two causes, and the larger was the surprise:
+
+**The sun, through a shadow map that cannot see a wall.** A hit's key-light
+visibility is one tap of the THIRD cascade -- the only one fitted round the
+camera rather than a slice of the view -- whose texels are 0.19 m and whose
+normal offset is one and a half of them, 0.29 m. A wall is 0.12 m thick. So
+the lookup steps straight through a sealed room's roof and 100 klx arrives
+on the inside of it. **223 -> 10.4 nits** with one analytic box sweep from
+the hit towards the sun, which is the same tier the rest of this works in:
+declared occluders, traced, not sampled. Nothing in the cascades' own bias
+could have fixed it -- the geometry is below their resolution.
+
+**The bounce, gathered through the walls.** `nf_hit_irradiance` lights a
+hit from the 2 m probes round it, and in a 4 m room half of that bracket
+stands OUTSIDE the wall in daylight. The finer level feeds itself now: a
+hit inside the cascade's box is lit by the cascade, whose probes are half a
+metre apart and all in the room, and only a hit beyond the box falls back
+to the 2 m probes. **273 -> 223 nits.** This is also what makes "one
+further bounce a frame through the accumulation" true of a building.
+
+#### AND THE RAY JITTER HAD TO BE A SEQUENCE, WHICH THIS LAYER ALREADY KNEW
+
+The cascade first jittered its rays by a fresh hash each update, which is
+the 2 m probes' rule. On the hut snapshot with the near field carrying the
+building alone, `--shake` read **1.968 mean |dLuma| a frame and 0.1023% of
+pixels moving more than 20 levels**, against the shipping picture's 0.477
+and 0.0142%.
+
+An **R2 sequence over the probe's updates**, from a hashed start per ray --
+the coarse level's own rule -- gives **0.592 and 0.0068%**. ADR-010 wrote
+this down in the opposite direction ("an accumulator wants its samples
+SPREAD, not independent") and the near field's fine probes are the
+exception that proves it: they are random precisely because their round
+robin returns every ~32 frames, which walks a sequence slowly across a bin.
+This level is traced EVERY frame, so it is the coarse level's case, not
+theirs.
+
+Two more things were tried and MEASURED NOT TO WORK, which is worth keeping
+because both look obviously right:
+
+- **A longer memory alone.** Half the rays is twice the variance, so twice
+  the memory (`sqrt`) ought to cover it; four times (`pow 0.25`, which
+  ships) moves the still's number by 0.016. The sequence was the lever.
+- **Two turns a frame.** The same loop runs in PLAY, where two turns at one
+  blend is keep SQUARED -- it halves the memory the level needs lengthened:
+  0.854 against 0.592. In a still it also mis-weights the running mean
+  unless the still's own count strides with the turns, and before that was
+  fixed it read 1.253.
+
+#### THE ONE GUARD NOT MET, AND WHAT BOUNDS IT
+
+`--shake` on the hut snapshot, the near field carrying the building alone:
+**0.592 mean |dLuma| a frame and 1.275 worst, against the shipping
+picture's 0.477 and 0.752.** The guard asked for at or under, and this is
+over by about a quarter of a luma level.
+
+What is left is FINE GRAIN and not crawling: the pixels that move more than
+20 levels are **0.0068% against the shipping picture's 0.0142%**, half as
+many. And the measurement is bounded by a still's convergence rather than
+by play's: a capture takes the plain mean of its own turns (the settle
+path's `n / (n + 1)`), and `--shake` restarts that count, so each raw frame
+is an average of a handful of 32-ray turns where play blends at 0.988.
+Forcing the still's keep to 0.99 gives **0.260 and 0.0064%** -- better than
+the shipping picture on both -- which says the estimator is sound and the
+still's ramp is what the number measures. Letting a probe that already
+holds a converged answer skip that ramp is a change to behaviour the 2 m
+level shares, so it is listed in gaps.md rather than made here.
+
+#### Cost, on the hut snapshot at 2560 x 1440, play's schedule
+
+| | today | after the merge |
+| --- | --- | --- |
+| build field, coarse fill | 0.508 ms | deleted |
+| build field, fine fill | 0.413 | deleted |
+| near field, live trace | 0.103 | 0.187 |
+| near field, the 0.5 m cascade | -- | 0.555 |
+| classify and the lists | 0.018 | 0.048 |
+| | **1.042 ms** | **0.790 ms** |
+
+**A saving of 0.25 ms, where phase 1 projected 0.43.** The difference is
+honest and was predictable from phase 1's own ratio: the cascade costs
+0.555 ms where the fine fill it replaces costs 0.413, because its hits are
+LIT -- a sun box sweep, a shadow tap, the frame's local lights and an
+eight-probe bounce gather -- where a build-field cell returns a bit. It is
+0.97 ns a ray against the build field's 0.51.
+
+The gate is a dial and its cost is linear in what it wakes: 1.0 m is 9,976
+probes and 0.340 ms, 1.5 m 11,884 and 0.388, 2.0 m 13,937 and 0.445, 3.0 m
+(the default) 18,112 and 0.555. **The leak test cannot choose between
+them** -- every surface it meters is within a metre of a piece, so all four
+read 10.4 nits -- and what the gate really decides is the middle of a room
+wider than twice its radius, which nothing measures yet (gaps.md).
+
+**Walking the unbuilt world is free**: 6.69 / 6.69 ms with the flag on
+against 6.64 / 6.68 off. Nothing is near, nothing is listed, and the
+indirect dispatch is empty.
+
+Guards with the flag off: `--build-test` and `--craft-test` 0 failures
+(and `--build-test` 0 with it ON as well), every `--leak-test` verdict
+PASS with the hut at 26.8 nits against 457, the sealed chamber at 0.00101,
+cracks 0.
 
 **Phase 1 is the whole risk and it is deliberately not a build step.** The
 work order that asked for part A assumed the merge was close to free

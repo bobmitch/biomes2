@@ -8253,9 +8253,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  wall_ms);
                     std::fprintf(gf, "frame, every pass serialised by a barrier:                  %.3f ms over %u frames\n\n",
                                  prof.total_ms() / pf, prof.frames());
-                    std::fprintf(gf, "near field: %.0f probes listed by the CPU a frame%s; live, traced every frame: %u fine, %u coarse\n\n",
+                    std::fprintf(gf, "near field: %.0f probes listed by the CPU a frame%s; live, traced every frame: %u fine, %u coarse, %u cascade\n\n",
                                  nf_probes_frame, std::getenv("BIOMES_NF_PLAY") ? " (BIOMES_NF_PLAY: play's schedule)" : "",
-                                 g_renderer.near_field().live_fine(), g_renderer.near_field().live_coarse());
+                                 g_renderer.near_field().live_fine(), g_renderer.near_field().live_coarse(),
+                                 g_renderer.near_field().live_cas());
                     {
                         const engine::SkyAccess& sa = g_renderer.near_field().sky_access();
                         std::fprintf(gf, "sky access: %zu bricks, %llu searches, %llu cells searched (%llu answered "

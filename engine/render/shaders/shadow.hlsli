@@ -97,6 +97,9 @@ cbuffer ShadowConstants : register(b2) {
     // when the near field traces the player's pieces, which is also what
     // widens the READER's gate below -- see hfgi.hlsli.
     float4 l_nf2;
+    // ADR-011 phase 3: the 0.5 m analytic cascade. xyz its origin (its own
+    // min probe index, in half-metre units), w 1 when it is being filled.
+    float4 l_cas;
 };
 
 Texture2DArray<float>  g_shadow     : register(t8);

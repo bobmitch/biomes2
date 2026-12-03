@@ -215,7 +215,13 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         // segment count. 8 DWORDs.
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[9] = {};
+        D3D12_DESCRIPTOR_RANGE sr[10] = {};
+        // ADR-011 phase 3: the 0.5 m analytic cascade at [43] (t31),
+        // which hfgi.hlsli's nf_sample reads over the 2 m probes.
+        sr[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[9].NumDescriptors = 1;
+        sr[9].BaseShaderRegister = 31;
+        sr[9].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
         // The near field's probe visibility volume (t30).
         sr[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[7].NumDescriptors = 1;
@@ -264,7 +270,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].Descriptor.ShaderRegister = 2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[2].Descriptor.ShaderRegister = 4;
         p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[3].DescriptorTable.NumDescriptorRanges = 9;
+        p[3].DescriptorTable.NumDescriptorRanges = 10;
         p[3].DescriptorTable.pDescriptorRanges = sr;
         p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         p[4].Constants.ShaderRegister = 3;

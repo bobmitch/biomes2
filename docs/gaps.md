@@ -344,7 +344,25 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   untold room where the build field's 0.5 m lattice reaches 5.9%, 1.4x
   against 17x -- so the fine cascade is the mechanism rather than an
   optimisation, and phase 2's own guard waits on phase 3.
-  [Lighting; ADR-011 phases 1 and 2]
+  **Phase 3 built the 0.5 m analytic cascade** and with it the near field
+  seals a room BETTER than the build field: 43.9x against 17.0x, and a
+  doorway worth 6.4x the sealed room against 2.3x. Three things are left
+  before phase 4 can delete the build field. **The enclosure's 5% FLOOR is
+  a design call the near field does not apply** -- it reads 2.3% of the
+  untold room where ADR-010 chose 5% on the grounds that a timber shell is
+  boards with gaps. **The cascade's gate (3 m, `BIOMES_NF_CAS`) is
+  unmeasured in the one place it decides anything**: every surface
+  `--leak-test` meters is within a metre of a piece, so 1 m and 3 m read
+  the same 10.4 nits, and what the radius really sets is the middle of a
+  room wider than twice it, where a gated-off probe hands the reader back
+  to the 2 m level. **And a still's running mean is what bounds the
+  cascade's `--shake` number**: a capture restarts the count and averages
+  a handful of 32-ray turns where play blends at 0.988, so the still reads
+  0.592 mean |dLuma| against the shipping picture's 0.477 while forcing
+  that keep to 0.99 reads 0.260. Letting a probe that already holds a
+  converged answer skip the ramp is a change the 2 m level shares and was
+  not made here.
+  [Lighting; ADR-011 phases 1, 2 and 3]
 - **The build field has a direction but no DEPTH MOMENTS and its
   escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
   The moments' job is to stop a reader on one side of a 12 cm wall

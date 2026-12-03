@@ -18,6 +18,30 @@ static const int3 kNfProbeDims = int3(64, 32, 64);
 static const int  kNfProbeFloat4s = 5;
 static const int  kNfMips = 5;
 
+// ADR-011 PHASE 3: THE 0.5 m ANALYTIC CASCADE (near_field.h kCas*). A third
+// level under the 2 m probes, 32 x 24 x 32 cells of half a metre -- 16 x 12
+// x 16 m round the camera, the room the player is in and the next one -- and
+// the same toroidal rule: cascade probe P lives at storage P mod dims and
+// stands at world (P + 0.5) * 0.5.
+//
+// It is ANALYTIC ONLY (ADR-011 decision 7): its 32 rays test the player's
+// pieces and nothing else, and a ray that meets none takes the 2 m level's
+// answer in its own direction. A terrain march at this pitch would be 1.57 M
+// marching rays against the 786 k analytic ones it replaces, which at the
+// measured 2.4x per ray is six times the cost of the thing being merged
+// away. The payload is the 2 m probes': sky visibility and bounce R, G, B as
+// L1 SH, then (valid, the offset its rays left from).
+static const int3 kNfCasDims = int3(32, 24, 32);
+static const int  kNfCasFloat4s = 5;
+static const float kNfCasCell = 0.5f;
+static const uint kNfCasCount = 32u * 24u * 32u;
+
+uint nf_cas_index(int3 p) {
+    const int3 s = ((p % kNfCasDims) + kNfCasDims) % kNfCasDims;
+    return uint((s.z * kNfCasDims.y + s.y) * kNfCasDims.x + s.x);
+}
+float3 nf_cas_centre(int3 p) { return (float3(p) + 0.5f) * kNfCasCell; }
+
 // cs_nf_vis packs which of the 27 probes round a voxel it can see into bits
 // 0..26. A clear bit says only that the probe is of no use HERE, and two
 // very different facts reach it that way: rock between the two (the honest

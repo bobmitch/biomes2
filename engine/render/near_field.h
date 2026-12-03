@@ -62,6 +62,9 @@ public:
     // declares (t26..t28, once DDGI's); then this class's own: the density's
     // SRV and UAV, one UAV a mip, the top surface's UAV.
     static const UINT kSrvProbes = 40, kSrvOcc = 41, kSrvTop = 42;
+    // ADR-011 phase 3: the 0.5 m cascade, read by every lit table (t31).
+    // [43] and [44] have been free since DDGI went; this takes the first.
+    static const UINT kSrvCas = 43;
     static const UINT kFirst = 112;
     static const UINT kSrvDensity = kFirst, kUavDensity = kFirst + 1, kUavOcc = kFirst + 2;
     static const UINT kUavTop = kUavOcc + kMips;
@@ -86,6 +89,34 @@ public:
     // counted with the build field still shipping and still the thing that
     // is read. BIOMES_NF_PIECES=<the gate's radius in metres> turns it on.
     static const int kPieceBoxes = BG_BOXES;
+    // ADR-011 PHASE 3: THE 0.5 m ANALYTIC CASCADE, under the 2 m probes.
+    // 32 x 24 x 32 cells of half a metre -- 16 x 12 x 16 m round the camera
+    // -- toroidal in index space like everything else here, 32 rays a probe,
+    // tested against the player's pieces ONLY: a ray that meets none takes
+    // the 2 m level's answer in its own direction, which is the same cascade
+    // merge the fine and coarse levels already do one rung up. Phase 2
+    // measured why it has to exist: the 2 m lattice gets a sealed hut to
+    // 1.4x of the enclosure where 17x is wanted, because nf_sample's eight
+    // probes are two metres apart and a 4 m room cannot hold that bracket.
+    static const int kCasX = 32, kCasY = 24, kCasZ = 32;
+    static const int kCas = kCasX * kCasY * kCasZ;
+    static const int kCasFloat4s = 5;
+    static const int kCasRays = 32;
+    // TURNS A FRAME, and it is 1 after trying 2 twice. Half the 2 m
+    // level's rays looks like it wants twice its turns, and in a still it
+    // does -- but the same loop runs in PLAY, where two turns at the same
+    // blend is keep SQUARED, which halves the memory this level needs
+    // lengthened. Measured on the hut snapshot with the near field
+    // carrying the building alone: one turn 0.593 mean |dLuma| a frame,
+    // two turns 0.854 (and 1.253 before the still's count was fixed to
+    // stride with them). The memory is the lever here, not the turns.
+    static const int kCasTurns = 1;
+    static constexpr float kCasCell = 0.5f;
+    // Its own bookkeeping: the live list, two counts (one being built, one
+    // frozen for the trace), two spare, then the world index each storage
+    // slot holds -- which is how a probe that scrolled in is noticed with
+    // no second copy of the lattice on the CPU.
+    static const int kCasAux = 2 * kCas + 4;
     static const int kProbesPerFrame = 2048;   // the round robin: placing and copying
     static const int kMaxEdits = 65536;
     // The coarse level: a probe a block (its storage index is the block's),
@@ -222,6 +253,10 @@ public:
     unsigned long long coarse_traced() const { return coarse_traced_; }
     // The live lists' lengths, read back (two frames late); resets so far.
     unsigned live_fine() const { return live_fine_; }
+    // ADR-011 phase 3: cascade probes traced last frame it was read back.
+    unsigned live_cas() const { return live_cas_; }
+    // ShadowConstants' l_cas: the cascade's origin (half-metre units), w on.
+    void cas_constants(float out[4]) const;
     unsigned live_coarse() const { return live_coarse_; }
     unsigned long long resets() const { return resets_; }
 
@@ -242,7 +277,10 @@ private:
     bool reset_ = false;                 // this frame starts over (record clears the probes first)
     unsigned long long resets_ = 0;
     float keep_live_ = 0.95f, keep_live_light_ = 0.85f, keep_live_coarse_ = 0.98f;
-    unsigned live_fine_ = 0, live_coarse_ = 0;
+    unsigned live_fine_ = 0, live_coarse_ = 0, live_cas_ = 0;
+    int cas_origin_[3] = {0, 0, 0};
+    bool cas_fresh_ = true;    // the next list pass marks every probe fresh
+    float cas_gate_ = 0.0f;    // m: a piece this near wakes a cascade probe (0 off)
     std::vector<uint32_t> coarse_list_;
     int origin_[3] = {0, 0, 0};          // min world voxel, a multiple of kBlock
     bool have_origin_ = false;
@@ -297,6 +335,10 @@ private:
     bool live_rb_pending_[2] = {false, false};
     bool top_is_srv_ = false;
     ComPtr<ID3D12Resource> cb_[2], blocks_up_[2], edits_up_[2], probes_up_[2], coarse_up_[2], marks_up_[2], vis_up_[2];
+    // ADR-011 phase 3. `it`: a still's settle iteration, -1 in play.
+    void cas_record(ID3D12GraphicsCommandList* cmd, bool on, int it);
+    ComPtr<ID3D12Resource> cas_, cas_aux_;  // ADR-011 phase 3
+    ComPtr<ID3D12PipelineState> cas_list_pso_, cas_args_pso_, cas_trace_pso_;
     ComPtr<ID3D12Resource> pieces_up_[2];   // ADR-011 phase 1
     void* pieces_cpu_[2] = {};
     void* marks_cpu_[2] = {};

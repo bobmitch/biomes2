@@ -2579,13 +2579,44 @@ nearest the crosshair and the way to pick another is to point at it.
   (`engine/render/build_gi.h`, `shaders/build_gi.hlsli`; 2026-11-30).
   **`docs/adr-010-indoor-light.md` is the plan to replace it, and its
   PHASES 0 TO 4 ARE BUILT** (2026-12-01).
-  **`docs/adr-011-one-probe-system.md` is where it goes next**: the
+  **`docs/adr-011-one-probe-system.md` is where it goes next, and its
+  PHASES 1 TO 3 ARE BUILT** (2026-12-03, all of it behind
+  `BIOMES_NF_PIECES=<the gate's radius in m>` and off by default): the
   pieces into the near field's own march, returning RADIANCE rather than
-  a bit, with this volume deleted and authored furniture kept out of the
-  GI altogether. Its phase 1 is a measurement and not a build step --
-  the near field does not trace inside a building at all today, so what
-  the merge costs is however many probes start tracing, which nobody has
-  counted.
+  a bit, with this volume deleted in phase 4 and authored furniture kept
+  out of the GI altogether. **The near field now seals a room BETTER than
+  this volume does** -- carrying the building alone it takes a sealed hut
+  to 43.9x the untold room where the build field gives 17.0x, and a
+  doorway to 6.4x the sealed room where the build field gives 2.3x -- and
+  the two systems together cost 1.042 ms on the hut snapshot where the
+  merged one costs 0.790. Three things from building it are worth having
+  here, because none of them is about buildings:
+  - **A SHADOW MAP CANNOT SEE A WALL, and the whole of a sealed room's
+    leak was that.** A near-field hit takes the key light from the THIRD
+    cascade -- the only one fitted round the camera rather than a slice
+    of the view -- whose texels are 0.19 m with a normal offset of one and
+    a half of them, 0.29 m. A wall is 0.12 m thick, so the lookup steps
+    through a sealed roof and 100 klx arrives inside it: 223 nits against
+    the 10.4 one analytic box sweep towards the sun gives. No bias could
+    have fixed it; the geometry is below the map's resolution.
+  - **SET THE THING BEING MEASURED TO ZERO BEFORE HUNTING FOR THE LEAK.**
+    That fault and a second one (a hit's bounce gathered from the 2 m
+    probes, half of which stand outside a 4 m room) were separated from
+    everything else in ONE run, by setting a piece hit's albedo to 0: the
+    room read 6.19 nits, which says the geometry, the gate, the reader
+    and the blend were all right and every bit of the leak came in
+    through what a hit returns.
+  - **AN ACCUMULATOR WANTS ITS SAMPLES SPREAD, and which rule applies
+    depends on how often it is traced.** The cascade first jittered its
+    rays by a fresh hash each update, as the 2 m probes do, and `--shake`
+    read 1.968 mean |dLuma| a frame with 0.1023% of pixels moving more
+    than 20 levels; an R2 sequence over its updates, as the COARSE level
+    uses, gives 0.592 and 0.0068%. The fine probes are random precisely
+    because their round robin returns every ~32 frames and would walk a
+    sequence slowly across a bin -- a level traced every frame is the
+    other case. A longer memory alone moved it by 0.016, and two turns a
+    frame made it worse (in play two turns at one blend is keep SQUARED,
+    which halves the memory).
   - **IT HAS TWO PITCHES** (ADR-010 decision 5, phase 4): the 1 m volume
     over 64 x 32 x 64 m, and a SECOND of 32 x 24 x 32 cells at 0.5 m --
     16 x 12 x 16 m round the camera, the room the player is in and the
@@ -5248,10 +5279,27 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   `&&` chain (the compiler already skipped), and a march that jumps empty
   4 m cells (beside a surface they are never empty).
 - Heap: [40..42] (t26..t28, the range every lit table kept from DDGI): the
-  probes, the occupancy, the top map; [112..121] the near field's own
-  (its visibility volume's SRV and UAV the last two); [122..124] the
-  mist's openness volumes (t16 in post). The mist root and
+  probes, the occupancy, the top map; **[43] (t31) the 0.5 m analytic
+  cascade** -- the first of the two slots free since DDGI went -- a range
+  of its own in every table that reads probes; [112..121] the near
+  field's own (its visibility volume's SRV and UAV the last two);
+  [122..124] the mist's openness volumes (t16 in post). The mist root and
   the heightfield's camera pass declare the range too.
+- **A THIRD LEVEL, 0.5 m AND ANALYTIC** (ADR-011 phase 3, 2026-12-03,
+  behind `BIOMES_NF_PIECES`; `BIOMES_NF_NOCAS` and `BIOMES_NF_CAS=<m>`
+  for A/B): 32 x 24 x 32 probes over 16 x 12 x 16 m round the camera,
+  32 rays into an 8 x 4 equal-area octahedral map, tested against the
+  player's PIECES and nothing else. A ray that meets none takes the 2 m
+  level's answer in its own direction -- the same cascade merge the fine
+  and coarse levels do one rung up, so the terrain, the sky, the escape
+  and the sky access all arrive through a pass already paid for; a
+  terrain march at this pitch would be 1.57 M marching rays against the
+  786 k analytic ones it replaces. It has its own gate (a piece within
+  3 m) and its own live list, so an unbuilt world dispatches nothing:
+  walking it is 6.69 / 6.69 ms against 6.64 / 6.68 with the flag off.
+  **A hit's bounce comes from the cascade itself where it reaches**, the
+  2 m probes only beyond it, which is what makes a wall's inner face lit
+  by the room rather than by probes standing outside it.
 - **A building is in the volume too** (ADR-009 phase 3): a cell inside a
   placed piece is scattered solid in the same list the edits use, and the
   sky-access flood stops calling the air over a hut open by construction.

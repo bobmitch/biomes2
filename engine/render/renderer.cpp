@@ -104,7 +104,8 @@ static_assert(sizeof(WaterConstants) == 672, "WaterConstants must match water.hl
 // [109] the puddle mask (ADR-005 C4: the scene's third target, read by the composite).
 // [110..111] the player character's textures (CharacterRenderer, t49..t50).
 // [112..118] the near field's own (NearField); it also writes [40..41], the
-// range every lit table has declared since DDGI.
+// range every lit table has declared since DDGI, and [43] -- the first of
+// the two slots free since DDGI went -- for ADR-011 phase 3's cascade.
 const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapEnd,
            kFogOpenUav = NearField::kHeapEnd, kFogOpenAvgUav = kFogOpenUav + 1, kFogOpenAvgSrv = kFogOpenUav + 2,
            kFoamSrv = kFogOpenUav + 3,   // the foam's bubbles (FoamPattern), t7 in the sea's table
@@ -173,8 +174,11 @@ struct ShadowConstants {
     // when the near field is tracing the player's pieces, which is what
     // lets the READER consult it indoors as well. The rest is spare.
     float nf2[4];
+    // ADR-011 phase 3: the 0.5 m analytic cascade's origin (its own min
+    // probe index, in half-metre units) and whether it is being filled.
+    float cas[4];
 };
-static_assert(sizeof(ShadowConstants) == 928, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 944, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -894,7 +898,13 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[12] = {};
+        D3D12_DESCRIPTOR_RANGE sr[13] = {};
+        // ADR-011 phase 3: the 0.5 m analytic cascade at [43] (t31),
+        // which hfgi.hlsli's nf_sample reads over the 2 m probes.
+        sr[12].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[12].NumDescriptors = 1;
+        sr[12].BaseShaderRegister = 31;
+        sr[12].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
@@ -958,7 +968,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[11].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 12;
+        params[4].DescriptorTable.NumDescriptorRanges = 13;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1540,6 +1550,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
     sc.nf2[0] = near_.pieces_on() ? 1.0f : 0.0f;
     static const bool nf_solo = std::getenv("BIOMES_NF_PIECES_SOLO") != nullptr;
     sc.nf2[1] = (nf_solo && near_.pieces_on()) ? 1.0f : 0.0f;
+    near_.cas_constants(sc.cas);
     if (build_boxes > 0) {
         sc.build[2] = 1.0f;
         // WHAT AN EMISSIVE PIECE PUTS IN (ADR-010 decision 7): the gain,
@@ -1942,7 +1953,13 @@ bool Renderer::create_fog(std::string& error) {
     // and one-descriptor tables for the map, the history, this frame's
     // inject volume read and written, and the integrated volume.
     {
-        D3D12_DESCRIPTOR_RANGE shadow[6] = {};
+        D3D12_DESCRIPTOR_RANGE shadow[7] = {};
+        // ADR-011 phase 3: the 0.5 m analytic cascade at [43] (t31),
+        // which hfgi.hlsli's nf_sample reads over the 2 m probes.
+        shadow[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        shadow[6].NumDescriptors = 1;
+        shadow[6].BaseShaderRegister = 31;
+        shadow[6].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
         // The near field's probe visibility volume (t30).
         shadow[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         shadow[5].NumDescriptors = 1;
@@ -1981,7 +1998,7 @@ bool Renderer::create_fog(std::string& error) {
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].Descriptor.ShaderRegister = 2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[2].DescriptorTable.NumDescriptorRanges = 6;
+        p[2].DescriptorTable.NumDescriptorRanges = 7;
         p[2].DescriptorTable.pDescriptorRanges = shadow;
         for (int k = 0; k < 5; ++k) {
             one[k].RangeType = kinds[k];
