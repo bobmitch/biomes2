@@ -295,6 +295,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
             g.look = float(int(d.kind));
             g.mode = 0.0f;
+            for (int k = 0; k < 3; ++k) g.emit[k] = d.emissive[k];
             out[n++] = g;
         }
         if (n > first) groups_[frame].push_back(Group{m, first, n - first});

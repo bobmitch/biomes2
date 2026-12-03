@@ -19,11 +19,10 @@ const D3D12_RESOURCE_STATES kRead =
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 }  // namespace
 
-bool BuildField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT srv, UINT uav,
-                      UINT hist, int nx, int ny, int nz, float cell, int stride,
-                      std::string& error) {
+bool BuildField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, const Slots& slots,
+                      int nx, int ny, int nz, float cell, int stride, std::string& error) {
     ready_ = false;
-    srv_ = srv; uav_ = uav; hist_slot_ = hist;
+    slot_ = slots;
     nx_ = nx; ny_ = ny; nz_ = nz; cell_ = cell;
     stride_ = stride < 1 ? 1 : stride;
     dev_ = device;
@@ -54,6 +53,38 @@ bool BuildField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT srv
         if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
                                                    IID_PPV_ARGS(&hist_)))) {
             error = "build field history";
+            return false;
+        }
+        // WHAT THE EMITTERS PUT IN (ADR-010 phase 6), and its own history.
+        // R11G11B10 because it is a radiance and radiances are positive:
+        // half the bytes of the open-sky volume for a payload that needs
+        // no alpha, and a format every typed UAV store supports.
+        td.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
+                                                   IID_PPV_ARGS(&emit_)))) {
+            error = "build emissive volume";
+            return false;
+        }
+        td.Flags = D3D12_RESOURCE_FLAG_NONE;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
+                                                   IID_PPV_ARGS(&emit_hist_)))) {
+            error = "build emissive history";
+            return false;
+        }
+        // AND WHICH WAY IT CAME FROM, packed m * 0.5 + 0.5 so an unsigned
+        // radiance format holds a signed vector (build_gi.h). The map is
+        // affine, so a trilinear fetch still interpolates m itself.
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
+                                                   IID_PPV_ARGS(&dir_)))) {
+            error = "build emissive direction";
+            return false;
+        }
+        td.Flags = D3D12_RESOURCE_FLAG_NONE;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
+                                                   IID_PPV_ARGS(&dir_hist_)))) {
+            error = "build emissive direction history";
             return false;
         }
     }
@@ -89,29 +120,56 @@ bool BuildField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT srv
         sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
         sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         sd.Texture3D.MipLevels = 1;
-        device->CreateShaderResourceView(field_.Get(), &sd, cpu(srv_));
-        device->CreateShaderResourceView(hist_.Get(), &sd, cpu(hist_slot_));
+        device->CreateShaderResourceView(field_.Get(), &sd, cpu(slot_.srv));
+        device->CreateShaderResourceView(hist_.Get(), &sd, cpu(slot_.hist));
         D3D12_UNORDERED_ACCESS_VIEW_DESC ud = {};
         ud.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
         ud.Texture3D.WSize = UINT(nz_);
-        device->CreateUnorderedAccessView(field_.Get(), nullptr, &ud, cpu(uav_));
+        device->CreateUnorderedAccessView(field_.Get(), nullptr, &ud, cpu(slot_.uav));
+        sd.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+        device->CreateShaderResourceView(emit_.Get(), &sd, cpu(slot_.srv_emit));
+        device->CreateShaderResourceView(emit_hist_.Get(), &sd, cpu(slot_.hist_emit));
+        ud.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+        device->CreateUnorderedAccessView(emit_.Get(), nullptr, &ud, cpu(slot_.uav_emit));
+        device->CreateShaderResourceView(dir_.Get(), &sd, cpu(slot_.srv_dir));
+        device->CreateShaderResourceView(dir_hist_.Get(), &sd, cpu(slot_.hist_dir));
+        device->CreateUnorderedAccessView(dir_.Get(), nullptr, &ud, cpu(slot_.uav_dir));
     }
     {
-        D3D12_DESCRIPTOR_RANGE ur[2] = {};
+        // u0 the open-sky volume, u1 the emissive one; t0 and t1 their
+        // histories. One table serves both passes, which keeps the two
+        // pipelines on one root signature and one binding.
+        D3D12_DESCRIPTOR_RANGE ur[6] = {};
         ur[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ur[0].NumDescriptors = 1;
         ur[0].BaseShaderRegister = 0;
-        ur[0].OffsetInDescriptorsFromTableStart = uav_;
-        ur[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ur[0].OffsetInDescriptorsFromTableStart = slot_.uav;
+        ur[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ur[1].NumDescriptors = 1;
-        ur[1].BaseShaderRegister = 0;
-        ur[1].OffsetInDescriptorsFromTableStart = hist_slot_;
+        ur[1].BaseShaderRegister = 1;
+        ur[1].OffsetInDescriptorsFromTableStart = slot_.uav_emit;
+        ur[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ur[2].NumDescriptors = 1;
+        ur[2].BaseShaderRegister = 0;
+        ur[2].OffsetInDescriptorsFromTableStart = slot_.hist;
+        ur[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ur[3].NumDescriptors = 1;
+        ur[3].BaseShaderRegister = 1;
+        ur[3].OffsetInDescriptorsFromTableStart = slot_.hist_emit;
+        ur[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur[4].NumDescriptors = 1;
+        ur[4].BaseShaderRegister = 2;
+        ur[4].OffsetInDescriptorsFromTableStart = slot_.uav_dir;
+        ur[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ur[5].NumDescriptors = 1;
+        ur[5].BaseShaderRegister = 2;
+        ur[5].OffsetInDescriptorsFromTableStart = slot_.hist_dir;
         D3D12_ROOT_PARAMETER p[2] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[1].DescriptorTable.NumDescriptorRanges = 2;
+        p[1].DescriptorTable.NumDescriptorRanges = 6;
         p[1].DescriptorTable.pDescriptorRanges = ur;
         for (int k = 0; k < 2; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
@@ -140,6 +198,16 @@ bool BuildField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT srv
         error = "build field pso";
         return false;
     }
+    ComPtr<ID3DBlob> cse;
+    if (!compile_shader("engine/render/shaders/build_field.hlsl", "cs_build_emit", "cs_5_1", cse,
+                        error))
+        return false;
+    cd.CS.pShaderBytecode = cse->GetBufferPointer();
+    cd.CS.BytecodeLength = cse->GetBufferSize();
+    if (FAILED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&emit_pso_)))) {
+        error = "build emissive pso";
+        return false;
+    }
     ready_ = true;
     return true;
 }
@@ -149,6 +217,7 @@ size_t BuildField::gather(const build::Structures* structures, const float cam[3
     const size_t was = boxes_;
     boxes_ = 0;
     boxes_total_ = 0;
+    emits_ = 0;
     filled_ = false;
     if (!ready_ || !structures) {
         // Nothing near: the volume is not read at all (l_build.z is off), and
@@ -212,9 +281,25 @@ size_t BuildField::gather(const build::Structures* structures, const float cam[3
     c_.misc[1] = float(nx_);
     c_.misc[2] = float(ny_);
     c_.misc[3] = float(nz_);
-    c_.step[0] = float(frame % (unsigned long long)(stride_));
+    // WHICH OF THEM GIVE LIGHT OFF (ADR-010 decision 7). Colour and the
+    // box's own index, so its geometry is carried once: an emitter is an
+    // ordinary occluder in the list above and the emissive pass has to
+    // know it is the NEAREST box along a ray before it counts. Past
+    // BG_EMITS the rest are left out, as pieces past BG_BOXES are, and
+    // `capped()` already says when a list binds.
+    std::memset(c_.em, 0, sizeof c_.em);
+    for (size_t i = 0; i < boxes_ && emits_ < size_t(BG_EMITS); ++i) {
+        if (bx[i].em[0] <= 0.0f && bx[i].em[1] <= 0.0f && bx[i].em[2] <= 0.0f) continue;
+        float* e = c_.em[emits_];
+        for (int k = 0; k < 3; ++k) e[k] = bx[i].em[k];
+        e[3] = float(i);
+        ++emits_;
+    }
+    // The raw frame, which both passes take modulo their own stride.
+    c_.step[0] = float(frame & 1023ull);
     c_.step[1] = float(stride_);
-    c_.step[2] = c_.step[3] = 0.0f;
+    c_.step[2] = float(emits_);
+    c_.step[3] = 0.0f;
     return boxes_;
 }
 
@@ -231,13 +316,28 @@ void BuildField::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
         rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         cmd->ResourceBarrier(1, &rb);
     };
+    const bool emit = emits_ > 0 || emit_live_;
     tr(field_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (emit) {
+        tr(emit_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        tr(dir_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
     bind_shader_heaps(cmd);
     cmd->SetComputeRootSignature(root_.Get());
     cmd->SetComputeRootConstantBufferView(0, cb_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootDescriptorTable(1, heap_->GetGPUDescriptorHandleForHeapStart());
     cmd->SetPipelineState(pso_.Get());
     cmd->Dispatch(UINT(nx_) / 4, UINT(ny_) / 4, UINT(nz_) / 4);
+    // THE EMISSIVE PASS, only when something in reach emits -- or when
+    // something did LAST frame, which is the one frame that has to write
+    // the zeros. Without it a lamp taken down leaves its light behind in
+    // a volume nobody clears. The two write different UAVs and read
+    // different histories, so they need no barrier between them.
+    if (emit) {
+        cmd->SetPipelineState(emit_pso_.Get());
+        cmd->Dispatch(UINT(nx_) / 4, UINT(ny_) / 4, UINT(nz_) / 4);
+    }
+    emit_live_ = emits_ > 0;
     // Keep it as next frame's history. The readers' SRV is at a fixed heap
     // slot, so the two volumes cannot simply swap roles.
     tr(field_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -245,6 +345,18 @@ void BuildField::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
     cmd->CopyResource(hist_.Get(), field_.Get());
     tr(hist_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
     tr(field_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
+    if (emit) {
+        tr(emit_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        tr(dir_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        tr(emit_hist_.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+        tr(dir_hist_.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmd->CopyResource(emit_hist_.Get(), emit_.Get());
+        cmd->CopyResource(dir_hist_.Get(), dir_.Get());
+        tr(emit_hist_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+        tr(dir_hist_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+        tr(emit_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
+        tr(dir_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
+    }
     filled_ = true;
     prev_valid_ = true;
     if (settle_ < 1u << 20) ++settle_;
@@ -259,28 +371,24 @@ void BuildField::raw_at(const float p[3], float out[4]) const {
     out[0] = 1.0f;
     out[1] = out[2] = out[3] = 0.0f;
     if (boxes_ == 0) return;
-    // Out of the first piece that holds the point, as the shader does.
+    // Out of any piece that holds the point, as the shader does: the first\n    // one and then again, since pieces overlap on purpose and the escaped\n    // point can land inside the next (BG_ESCAPE_PASSES, build_gi.h).
     float q[3] = {p[0], p[1], p[2]};
-    for (size_t e = 0; e < boxes_; ++e) {
-        const float* a = c_.box[3 * e];
-        const float* b = c_.box[3 * e + 1];
-        const float* c = c_.box[3 * e + 2];
-        const float dw[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
-        if (dw[0] * dw[0] + dw[1] * dw[1] + dw[2] * dw[2] > b[0] * b[0] + b[1] * b[1] + b[2] * b[2] + 0.2f)
-            continue;
-        const float yx = dw[0] * a[3] + dw[2] * b[3], yz = -dw[0] * b[3] + dw[2] * a[3];
-        float oy = 0.0f, oz = 0.0f;
-        bg_pitch_in(dw[1], yz, c[0], c[1], oy, oz);
-        float px = 0.0f, py = 0.0f, pz = 0.0f;
-        bg_box_escape(yx, oy, oz, b[0], b[1], b[2], px, py, pz);
-        if (px != 0.0f || py != 0.0f || pz != 0.0f) {
-            float qy = 0.0f, qz = 0.0f;
-            bg_pitch_out(py, pz, c[0], c[1], qy, qz);
-            q[0] += px * a[3] - qz * b[3];
-            q[1] += qy;
-            q[2] += px * b[3] + qz * a[3];
-            break;
+    for (int pass = 0; pass < BG_ESCAPE_PASSES; ++pass) {
+        bool moved = false;
+        for (size_t e = 0; e < boxes_ && !moved; ++e) {
+            const float* a = c_.box[3 * e];
+            const float* b = c_.box[3 * e + 1];
+            const float* c = c_.box[3 * e + 2];
+            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
+            if (bg_escape_box(q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
+                              b[0], b[1], b[2], ex, ey, ez)) {
+                q[0] += ex;
+                q[1] += ey;
+                q[2] += ez;
+                moved = true;
+            }
         }
+        if (!moved) break;
     }
     unsigned mask = 0u;
     for (size_t i = 0; i < boxes_ && mask != kBgAll; ++i) {
@@ -292,6 +400,101 @@ void BuildField::raw_at(const float p[3], float out[4]) const {
     }
     out[0] = bg_open(mask);
     bg_escape_dir(mask, turn_[0], turn_[1], out[1], out[2], out[3]);
+}
+
+// THE EMISSIVE ANSWER AT AN EXACT POINT (ADR-010 decision 7), in lux.
+// The shader's cs_build_emit is this over a lattice; the MEANING is here
+// and in build_gi.h, and the loop is written per language as the fill's
+// is. With `n` it is the cosine-weighted answer -- the irradiance a
+// surface facing that way really takes -- which is what a directional
+// payload would store and what the volume deliberately does not; without
+// it, the mean radiance times kPi, which is what the volume does store.
+void BuildField::emit_at(const float p[3], float out[3], const float n[3], bool exact) const {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (boxes_ == 0 || emits_ == 0) return;
+    // Out of any piece that holds the point, as the fill does.
+    float q[3] = {p[0], p[1], p[2]};
+    for (int pass = 0; pass < BG_ESCAPE_PASSES; ++pass) {
+        bool moved = false;
+        for (size_t e = 0; e < boxes_ && !moved; ++e) {
+            const float* a = c_.box[3 * e];
+            const float* b = c_.box[3 * e + 1];
+            const float* c = c_.box[3 * e + 2];
+            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
+            if (bg_escape_box(q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
+                              b[0], b[1], b[2], ex, ey, ez)) {
+                q[0] += ex;
+                q[1] += ey;
+                q[2] += ez;
+                moved = true;
+            }
+        }
+        if (!moved) break;
+    }
+    // The NEAREST emitter along each ray, then everything else in front
+    // of it. A lamp behind a wall lights nothing and a lamp in front of
+    // one lights everything, and only the distance tells the two apart.
+    float te[BG_RAYS];
+    int ei[BG_RAYS];
+    for (int j = 0; j < BG_RAYS; ++j) { te[j] = kBgFar; ei[j] = -1; }
+    for (size_t k = 0; k < emits_; ++k) {
+        const size_t i = size_t(c_.em[k][3]);
+        const float* a = c_.box[3 * i];
+        const float* b = c_.box[3 * i + 1];
+        const float* c = c_.box[3 * i + 2];
+        const float dw[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
+        if (!bg_box_in_reach(dw[0], dw[1], dw[2], b[0], b[1], b[2])) continue;
+        float ox, oy, oz;
+        bg_box_point(dw[0], dw[1], dw[2], a[3], b[3], c[0], c[1], ox, oy, oz);
+        for (int j = 0; j < BG_RAYS; ++j) {
+            float dx, dy, dz;
+            bg_box_sray(j, turn_[0], turn_[1], a[3], b[3], c[0], c[1], dx, dy, dz);
+            const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, b[0], b[1], b[2]);
+            if (t < te[j]) { te[j] = t; ei[j] = int(k); }
+        }
+    }
+    for (size_t i = 0; i < boxes_; ++i) {
+        const float* a = c_.box[3 * i];
+        const float* b = c_.box[3 * i + 1];
+        const float* c = c_.box[3 * i + 2];
+        const float dw[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
+        if (!bg_box_in_reach(dw[0], dw[1], dw[2], b[0], b[1], b[2])) continue;
+        float ox, oy, oz;
+        bg_box_point(dw[0], dw[1], dw[2], a[3], b[3], c[0], c[1], ox, oy, oz);
+        for (int j = 0; j < BG_RAYS; ++j) {
+            if (ei[j] < 0) continue;
+            float dx, dy, dz;
+            bg_box_sray(j, turn_[0], turn_[1], a[3], b[3], c[0], c[1], dx, dy, dz);
+            if (bg_ray_t(ox, oy, oz, dx, dy, dz, b[0], b[1], b[2]) < te[j] - kBgAhead) ei[j] = -1;
+        }
+    }
+    // What the cell would hold: the mean radiance, and the mean
+    // direction the light came from, weighted by its luminance.
+    float mean[3] = {0.0f, 0.0f, 0.0f}, dir[3] = {0.0f, 0.0f, 0.0f}, lum = 0.0f;
+    for (int j = 0; j < BG_RAYS; ++j) {
+        if (ei[j] < 0) continue;
+        const float* e = c_.em[size_t(ei[j])];
+        // The ray in the WORLD, which is the set's own turn and nothing
+        // else: the frames above are each box's own.
+        float wx, wy, wz;
+        bg_sphere_world(j, turn_[0], turn_[1], wx, wy, wz);
+        if (exact) {
+            const float c0 = n ? n[0] * wx + n[1] * wy + n[2] * wz : 1.0f;
+            if (c0 > 0.0f)
+                for (int k = 0; k < 3; ++k) out[k] += c0 * kBgRaySr * e[k];
+            continue;
+        }
+        const float l = 0.2126f * e[0] + 0.7152f * e[1] + 0.0722f * e[2];
+        lum += l;
+        dir[0] += l * wx; dir[1] += l * wy; dir[2] += l * wz;
+        for (int k = 0; k < 3; ++k) mean[k] += kBgEmitMean * e[k];
+    }
+    if (exact) return;
+    if (lum > 0.0f)
+        for (int k = 0; k < 3; ++k) dir[k] /= lum;
+    const float w = n ? bg_emit_weight(dir[0], dir[1], dir[2], n[0], n[1], n[2])
+                      : bg_emit_scale(1.0f);
+    for (int k = 0; k < 3; ++k) out[k] = mean[k] * w;
 }
 
 float BuildField::enclosure_at(const float p[3], float floor_, const float n[3], float dir) const {

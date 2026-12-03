@@ -100,6 +100,17 @@ float gi_build(float3 world, float3 n) {
 #endif
 }
 
+// And what an emissive piece puts ON it (ADR-010 decision 7): irradiance
+// in lux, ADDED rather than multiplied. A lamp is light arriving, where
+// the enclosure above is sky being let through.
+float3 gi_build_emit(float3 world, float3 n) {
+#ifdef ENGINE_BUILD_GI_HLSLI
+    return build_emissive(world, n);
+#else
+    return float3(0.0f, 0.0f, 0.0f);
+#endif
+}
+
 float gi_luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
 
 // Trees and grass carried a 1.3x fill on their ambient: a stand-in for the
@@ -153,7 +164,13 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     const float enc = gi_build(world, n);
     g_gi_enc = enc;
     g_gi_sky = sv * enc;
-    return fb * enc;
+    // The lamp's own light goes on AFTER the enclosure, for the reason it
+    // is a separate term at all: the enclosure says how much of the
+    // OUTSIDE reaches this point, and a lamp is inside. Multiplying it by
+    // the enclosure would have a room's own light put out by its own
+    // walls. It is diffuse only -- a lamp does not show in gi_specular's
+    // reflection, which is the local lights' own standing compromise.
+    return fb * enc + gi_build_emit(world, n);
 }
 
 // Radiance (nits) arriving along the mirror direction, prefiltered by

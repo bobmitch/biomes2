@@ -155,6 +155,12 @@ public:
         // is the piece's `gi_*`, so a roof reports its PLATE rather than
         // the wedge its AABB bounds. 1, 0 for every other kind.
         float cp, sn_p;
+        // WHAT IT GIVES OFF, linear nits (ADR-010 decision 7, phase 6):
+        // the piece's own `emissive`, zero for everything that does not
+        // emit. An emitter is an ordinary box here -- it occludes like
+        // any other -- and the field's rays simply come back carrying
+        // this when it is the nearest box along them.
+        float em[3];
     };
     // `total`, when given, is how many pieces were IN RANGE before `max`
     // cut the list -- a silent cap in the lighting layer has been wrong

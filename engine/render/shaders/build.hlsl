@@ -36,6 +36,7 @@ struct BuildInst {
     float3 pos;  float look;     // `look` is the piece's KIND: which grain
     float4 rot;
     float3 tint; float mode;
+    float3 emit; float pad;      // linear nits (ADR-010 decision 7)
 };
 StructuredBuffer<BuildInst> g_build : register(t0);
 
@@ -50,6 +51,7 @@ struct VSOut {
     float3 nrm   : TEXCOORD1;
     nointerpolation float3 tint : TEXCOORD2;
     nointerpolation float  mode : TEXCOORD3;
+    nointerpolation float3 emit : TEXCOORD8;
     // The grain lives in MODEL space, so the pixel shader needs the model
     // position (per pixel), the face it is on and the kind (both constant
     // over a face), and the pose to put a bent normal back in the world.
@@ -74,6 +76,7 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.nrm = qrot_build(b.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.tint = b.tint;
+    o.emit = b.emit;
     o.mode = b.mode;
     o.local = p;
     o.lnrm = v.nrm;
@@ -259,6 +262,54 @@ float grain_look(float look, float3 p, float3 n, float3 dl, out float3 bend) {
 // the pixels is three or four of them. Dimmer is how a hint is said at
 // this size.
 
+// WHAT AN EMISSIVE FACE LOOKS LIKE (ADR-010 decision 7). A piece that
+// gives light off is drawn glowing, or it would light its room and be as
+// dark as the wall beside it -- and at a square metre of even radiance
+// that came out as a featureless white slab, because an emitting surface
+// is always hundreds of times brighter than anything it lights and the
+// meter keys to the room. The clipping is right and unavoidable; a
+// SHAPE inside it is what makes the thing read as a lamp.
+//
+// So the glow is a lattice of caps: 0.25 m apart anchored at the model's
+// own origin, as the studs are anchored at x = 0, so it tiles across any
+// size and two lamps side by side read as one array. It costs no art and
+// no data -- the same argument decision 1b makes for the mesh.
+//
+// THE TOTAL IS CONSERVED, which is what keeps the picture honest against
+// the light: the probe volume's rays take the whole box at the row's own
+// nits, so the drawn face spreads that SAME mean over the pattern and
+// the caps come out 1 / coverage brighter than the mean rather than the
+// mean being thrown away between them.
+//
+// It fades to its own average as a cell goes under a few pixels, for the
+// reason every other scale in this engine does: a smoothstep whose width
+// outgrows the feature settles at a half, not at the mean, and the lamp
+// would brighten as you walked away from it.
+static const float kLampCell = 0.11f;
+static const float kLampR = 0.05f;
+// The mean the pattern settles at, so the caps can be normalised by it:
+// pi r^2 / cell^2 times the mean square of the radius's own 0.6 to 1.0
+// spread, 0.6533. Analytic rather than measured, so a cap that overlaps
+// its neighbour costs a percent or two of brightness -- which is a look
+// constant's worth of error in a look constant.
+static const float kLampMean = 3.14159265f * kLampR * kLampR * 0.6533f /
+                               (kLampCell * kLampCell);
+
+float lamp_face(float3 local, float3 dl) {
+    const float2 c = floor(local.xy / kLampCell);
+    const float h0 = grain_hash(c), h1 = grain_hash(c + 17.3f);
+    // Jittered a fifth of a cell and sized 0.6 to 1 of the radius: a
+    // mass of caps rather than polka dots, which is what four even
+    // discs across a panel came out as.
+    const float2 j = (float2(h0, h1) - 0.5f) * (0.4f * kLampCell);
+    const float2 q = (frac(local.xy / kLampCell) - 0.5f) * kLampCell - j;
+    const float r = kLampR * (0.6f + 0.4f * frac(h0 + h1));
+    const float d = length(q);
+    const float w = max(max(dl.x, dl.y), 1.0e-4f);
+    const float disc = 1.0f - smoothstep(r - w, r + w, d);
+    return lerp(kLampMean, disc, saturate(kLampCell / (4.0f * w))) / kLampMean;
+}
+
 SceneOut ps_build(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
     // UNCONDITIONALLY, before any branch: a derivative in non-uniform
@@ -347,7 +398,14 @@ SceneOut ps_build(VSOut i) {
     // ao was 0 from the day the layer was drawn -- the share is for leaves
     // and grass, which occlude each other everywhere inside the march --
     // and 0 is what left a room's corners with nothing to seat them.
+    // WHAT IT GIVES OFF (ADR-010 decision 7), into the AMBIENT target as
+    // the cave mushrooms' glow is: it is radiance leaving the surface,
+    // not light arriving on it, so no BRDF and no shadow touch it. The
+    // grain modulates it, so the boards of a lamp panel still read.
+    // Without this an emitter would light its room and be as dark as the
+    // wall beside it, which is light from nowhere.
     return scene_out(sun_light(s, sh),
-                     ambient_light(s, i.world) + local + flash_light(s, i.world),
+                     ambient_light(s, i.world) + local + flash_light(s, i.world) +
+                         i.emit * lamp_face(i.local, dl),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
 }

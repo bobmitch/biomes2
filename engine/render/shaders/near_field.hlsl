@@ -64,6 +64,7 @@ cbuffer NfConstants : register(b0) {
     uint4  nf_live2;                    // fast lights, plans so far, the fine and coarse strides (frames)
     float4 nf_fast[8];
     float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m)
+    float4 nf_dist;                     // A3: x sphere trace the march, y the distance cap (m), z -, w -
 };
 // A dug wall's albedo: soil and rock, a little warm. The terrain's own
 // material per biome would be better (gaps.md); this is its mean.
@@ -121,6 +122,33 @@ RWTexture3D<uint>        u_sky        : register(u22);
 // And the blocks to compute it for (8 m units).
 RWTexture3D<uint>        u_vis        : register(u21);
 StructuredBuffer<int4>   g_vis_blocks : register(t7);
+// ---------------------------------------------------------------------------
+// A DISTANCE TRANSFORM OVER THE OCCUPANCY (the lighting work order's A3).
+// OFF BY DEFAULT and not shipped: it exists to cost what sphere tracing the
+// march would need, and the volumes are not even allocated unless
+// BIOMES_NF_DIST asks for them.
+//
+// THE VOLUME IS TOROIDAL IN INDEX SPACE AND NOT IN THE WORLD. Index i holds
+// world voxel i + k N, so two index-adjacent voxels at the seam are 128 m
+// apart on the ground, and a flood that wrapped would carry a distance
+// straight across the world. So the flood works in coordinates RELATIVE TO
+// THE ORIGIN, where the seam is simply the box's own face, and `nf_wrap`
+// turns one back into an index only to touch memory.
+//
+// Jump flood (Rong and Tan 2006): each voxel keeps the nearest SURFACE
+// voxel found so far and offers it to neighbours at 2^k, halving k. Seven
+// steps from 64 reach the whole volume; starting lower caps the distance
+// and costs fewer passes, which is what a march actually wants.
+RWTexture3D<uint>        u_seed_a     : register(u23);
+RWTexture3D<uint>        u_seed_b     : register(u24);
+RWTexture3D<float>       u_dist       : register(u25);
+static const uint kNfNoSeed = 0xffffffffu;
+// A relative coordinate in 20 bits: 7 for x and z (0..127), 6 for y (0..63).
+uint nf_seed_pack(int3 r) { return uint(r.x) | (uint(r.y) << 7) | (uint(r.z) << 13); }
+int3 nf_seed_unpack(uint s) {
+    return int3(int(s & 127u), int((s >> 7) & 63u), int((s >> 13) & 127u));
+}
+
 RWTexture3D<float>       u_density    : register(u0);
 RWTexture3D<float>       u_occ[5]     : register(u1);   // mips 0..4 (u1..u5)
 RWStructuredBuffer<float4> u_probes   : register(u6);
@@ -355,6 +383,57 @@ float nf_sky_access(float3 p) {
 }
 // Below this a probe is in the dark (nf_gated) and a ray brings back nothing.
 static const float kNfGateAccess = 0.01f;
+
+// A surface voxel seeds the flood. The march tests occupancy > 0.5, which
+// is density > 0, so a rock voxel is a seed and the distance that comes out
+// is to the nearest rock voxel's CENTRE -- up to half a voxel further than
+// the surface the trilinear occupancy actually crosses, which is why the
+// march subtracts a voxel before stepping.
+[numthreads(4, 4, 4)]
+void cs_nf_dist_init(uint3 id : SV_DispatchThreadID) {
+    const int3 r = int3(id);
+    if (any(r >= kNfDims)) return;
+    const int3 s = nf_wrap(nf_origin.xyz + r, kNfDims);
+    u_seed_a[s] = u_occ[0][s] > 0.5f ? nf_seed_pack(r) : kNfNoSeed;
+}
+
+// One step. nf_level carries the jump in its low 16 bits and the direction
+// in bit 16: clear is a -> b.
+[numthreads(4, 4, 4)]
+void cs_nf_dist_step(uint3 id : SV_DispatchThreadID) {
+    const int3 r = int3(id);
+    if (any(r >= kNfDims)) return;
+    const int k = int(nf_level & 0xffffu);
+    const bool a_to_b = (nf_level & 0x10000u) == 0u;
+    const int3 s = nf_wrap(nf_origin.xyz + r, kNfDims);
+    uint best = a_to_b ? u_seed_a[s] : u_seed_b[s];
+    float bd = best == kNfNoSeed ? 1e30f : distance(float3(r), float3(nf_seed_unpack(best)));
+    [unroll] for (int dz = -1; dz <= 1; ++dz)
+        [unroll] for (int dy = -1; dy <= 1; ++dy)
+            [unroll] for (int dx = -1; dx <= 1; ++dx) {
+                const int3 q = r + int3(dx, dy, dz) * k;
+                if (any(q < 0) || any(q >= kNfDims)) continue;
+                const int3 qs = nf_wrap(nf_origin.xyz + q, kNfDims);
+                const uint c = a_to_b ? u_seed_a[qs] : u_seed_b[qs];
+                if (c == kNfNoSeed) continue;
+                const float d = distance(float3(r), float3(nf_seed_unpack(c)));
+                if (d < bd) { bd = d; best = c; }
+            }
+    if (a_to_b) u_seed_b[s] = best; else u_seed_a[s] = best;
+}
+
+// The distance in metres -- a voxel is 1 m -- capped, since past the cap a
+// march has nothing more to gain from a longer step. nf_level's bit 0 says
+// which seed volume the last step wrote.
+[numthreads(4, 4, 4)]
+void cs_nf_dist_out(uint3 id : SV_DispatchThreadID) {
+    const int3 r = int3(id);
+    if (any(r >= kNfDims)) return;
+    const int3 s = nf_wrap(nf_origin.xyz + r, kNfDims);
+    const uint c = (nf_level & 1u) == 0u ? u_seed_a[s] : u_seed_b[s];
+    u_dist[s] = c == kNfNoSeed ? nf_dist.y
+                               : min(nf_dist.y, distance(float3(r), float3(nf_seed_unpack(c))));
+}
 
 float nf_occ_point(float3 wp) {
     return g_nf_occ.Load(int4(nf_wrap(int3(floor(wp + 0.5f)), kNfDims), 0));
@@ -662,6 +741,22 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
             break;
         }
         const float3 uvw = (q + 0.5f) / float3(kNfDims);
+        // A3/D2: with a distance field the field IS the occupancy test --
+        // a voxel at distance zero is rock -- so sphere tracing replaces
+        // the mip 0 sample rather than adding a fetch to it. The first
+        // version kept both and was slower for that reason alone, which
+        // would have been the wrong thing to conclude.
+        const bool sphere = nf_dist.x > 0.0f;   // uniform: a scalar branch
+        float sd = 0.0f;
+        if (sphere) sd = u_dist[nf_wrap(int3(floor(q + 0.5f)), kNfDims)];
+        // THE ROCK TEST STAYS THE TRILINEAR OCCUPANCY even when sphere
+        // tracing, and that was measured rather than assumed. Letting the
+        // distance field be the test as well -- rock is a voxel at distance
+        // zero -- saves a fetch and LEAKS: the trilinear occupancy crosses
+        // 0.5 half a voxel before the rock voxel's centre, so a ray grazing
+        // a wall never enters a rock voxel and escapes where it should have
+        // hit. The tunnel came out 48% brighter (mean luma 4.69 -> 6.95,
+        // 37% of pixels moved) and it was STILL slower than the fixed step.
         if (g_nf_occ.SampleLevel(g_nf_wrap, uvw, 0.0f) > 0.5f) {
             // Rock: close in on the surface from the last point in air.
             float ta = t_air, tb = t;
@@ -687,12 +782,22 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
             }
             if (nf_dbg == 1u) { rad = float3(0.0f, 50.0f, 0.0f); return; }
         }
+        if (sphere) {
+            // The field is the distance to the nearest rock voxel's CENTRE,
+            // and the surface the trilinear occupancy crosses can be half a
+            // voxel nearer, so a whole voxel comes off before stepping --
+            // and the step never falls below the fixed march's own 0.5 m,
+            // or a ray creeping along a wall would spend its 128 iterations
+            // going nowhere.
+            t += max(0.5f, sd - 1.0f);
+        } else {
         // Empty 4 m cell (mip 2 is its mean; zero is no rock at all): stride.
         // (Stepping to the exit of empty 2 m and 4 m cells instead, as a DDA,
         // was tried: down a 4 m tunnel hardly a 2 m cell is all air, and the
         // extra mip reads made the coarse pass slower, 0.038 -> 0.046 ms.)
         const float coarse = g_nf_occ.SampleLevel(g_nf_wrap, uvw, 2.0f);
         t += coarse <= 0.0f ? 2.0f : 0.5f;
+        }
         if (t > (fine || nf_live.w <= 0.0f ? 48.0f : nf_live.w)) break;
     }
     if (outcome == 1u) {

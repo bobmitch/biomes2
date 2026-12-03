@@ -118,6 +118,19 @@ struct PieceDef {
     float thickness = 0.12f;
     float health = 200.0f;
     float colour[3] = {0.45f, 0.31f, 0.18f};   // sRGB as typed
+    // WHAT THE PIECE GIVES OFF (ADR-010 decision 7): linear nits, the
+    // colour as typed times `emissive.nits`, zero for everything that
+    // does not emit. The probe volume's rays return it (build_gi.h) and
+    // the draw adds it to the ambient target, so one number in the data
+    // both lights the room and makes the piece look lit.
+    //
+    // AN AREA EMITTER, NOT A LAMP FILAMENT. A few rays a probe make a
+    // small bright thing noise, so a candle, a torch or a carried lantern
+    // stays a local light with its own shadow; this is for a face of real
+    // size -- a lamp panel, a hearth, later a window with daylight behind
+    // it -- whose radiance is what a cell's rays genuinely sample.
+    float emissive[3] = {0, 0, 0};
+    bool emits() const { return emissive[0] > 0.0f || emissive[1] > 0.0f || emissive[2] > 0.0f; }
     StationDef station;
     std::vector<SnapPoint> snaps;
 

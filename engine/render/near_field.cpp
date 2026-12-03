@@ -34,8 +34,9 @@ struct NfConstants {
     uint32_t live2[4];               // fast lights, plans so far, fine and coarse strides
     float fast[8][4];                // fast lights: x, y, z, reach^2
     float sky[4];                    // the sky access: 1 / L, the reach (m), -, -
+    float dist[4];                   // A3: sphere trace the march, the distance cap (m), -, -
 };
-static_assert(sizeof(NfConstants) == 304, "NfConstants must match near_field.hlsl");
+static_assert(sizeof(NfConstants) == 320, "NfConstants must match near_field.hlsl");
 
 // A uniformly random rotation (Shoemake's quaternion from three uniforms),
 // as matrix rows. Presentation; sin and cos are fine here.
@@ -118,6 +119,44 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
                                                          IID_PPV_ARGS(&out)));
     };
     if (!vol(density_, 1) || !vol(occ_, UINT16(kMips))) { error = "near field volumes"; return false; }
+    // A3: the distance transform, off unless asked. 10 MB of volumes and
+    // nine dispatches a fill, so it is not allocated for a run that will
+    // not use it -- the descriptors below are null then, which is what a
+    // table range nothing references wants.
+    {
+        static const char* dist_env = std::getenv("BIOMES_NF_DIST");
+        static const char* slab_env = std::getenv("BIOMES_NF_DIST_SLAB");
+        dist_jump_ = dist_env ? std::atoi(dist_env) : 0;
+        dist_slab_ = slab_env ? std::atoi(slab_env) : 0;
+        sphere_ = std::getenv("BIOMES_NF_SPHERE") != nullptr;
+        dist_always_ = std::getenv("BIOMES_NF_DIST_ALWAYS") != nullptr;
+        if (dist_jump_ > 0) {
+            D3D12_RESOURCE_DESC td = {};
+            td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+            td.Width = kNx;
+            td.Height = kNy;
+            td.DepthOrArraySize = kNz;
+            td.MipLevels = 1;
+            td.SampleDesc.Count = 1;
+            td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            for (int k = 0; k < 2; ++k) {
+                td.Format = DXGI_FORMAT_R32_UINT;
+                if (FAILED(device->CreateCommittedResource(&dh, D3D12_HEAP_FLAG_NONE, &td,
+                                                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                           IID_PPV_ARGS(&seed_[k])))) {
+                    error = "near field seed volume";
+                    return false;
+                }
+            }
+            td.Format = DXGI_FORMAT_R32_FLOAT;
+            if (FAILED(device->CreateCommittedResource(&dh, D3D12_HEAP_FLAG_NONE, &td,
+                                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                       IID_PPV_ARGS(&dist_)))) {
+                error = "near field distance volume";
+                return false;
+            }
+        }
+    }
     {
         D3D12_RESOURCE_DESC td = {};
         td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
@@ -302,13 +341,31 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         ud.Texture3D.WSize = UINT(kNz);
         device->CreateUnorderedAccessView(sky_vol_.Get(), nullptr, &ud, cpu(kUavSky));
     }
+    {
+        // A3. Null where the volumes were not made: a descriptor a bound
+        // table range holds must be valid even when no shader reads it.
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+        ud.Texture3D.WSize = kNz;
+        ud.Format = DXGI_FORMAT_R32_UINT;
+        for (int k = 0; k < 2; ++k)
+            device->CreateUnorderedAccessView(seed_[k].Get(), nullptr, &ud,
+                                              cpu(k == 0 ? kUavSeedA : kUavSeedB));
+        ud.Format = DXGI_FORMAT_R32_FLOAT;
+        device->CreateUnorderedAccessView(dist_.Get(), nullptr, &ud, cpu(kUavDist));
+    }
 
     // Root: the update's constants, the world (the field's), the frame's
     // shadow constants (the heightfield's corner), the world's ten buffers,
     // one table (the density and occupancy UAVs, the occupancy and probes'
     // SRVs, the heightfield's maps), the three lists, the probes, the mip.
     {
-        D3D12_DESCRIPTOR_RANGE r[10] = {};
+        D3D12_DESCRIPTOR_RANGE r[12] = {};
+        // A3: the two seed volumes (u23, u24) and the distance (u25).
+        r[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[10].NumDescriptors = 2;
+        r[10].BaseShaderRegister = 23; r[10].OffsetInDescriptorsFromTableStart = kUavSeedA;
+        r[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[11].NumDescriptors = 1;
+        r[11].BaseShaderRegister = 25; r[11].OffsetInDescriptorsFromTableStart = kUavDist;
         r[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[9].NumDescriptors = 1; r[9].BaseShaderRegister = 22;
         r[9].OffsetInDescriptorsFromTableStart = kUavSky;   // the sky access's distances
         r[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[8].NumDescriptors = 1; r[8].BaseShaderRegister = 21;
@@ -341,7 +398,7 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
             p[3 + k].Descriptor.ShaderRegister = UINT(11 + k);
         }
         p[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[13].DescriptorTable.NumDescriptorRanges = 10;
+        p[13].DescriptorTable.NumDescriptorRanges = 12;
         p[13].DescriptorTable.pDescriptorRanges = r;
         p[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[14].Descriptor.ShaderRegister = 2;
         p[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[15].Descriptor.ShaderRegister = 3;
@@ -394,13 +451,16 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
             return false;
         }
     }
-    const char* entries[15] = {"cs_nf_fill", "cs_nf_edits", "cs_nf_occ", "cs_nf_mip", "cs_nf_probe", "cs_nf_top",
+    const char* entries[18] = {"cs_nf_fill", "cs_nf_edits", "cs_nf_occ", "cs_nf_mip", "cs_nf_probe", "cs_nf_top",
                                "cs_nf_coarse", "cs_nf_probe_live", "cs_nf_coarse_live", "cs_nf_classify",
-                               "cs_nf_live", "cs_nf_live_args", "cs_nf_clear", "cs_nf_mark", "cs_nf_vis"};
-    ComPtr<ID3D12PipelineState>* outs[15] = {&fill_pso_, &edits_pso_, &occ_pso_, &mip_pso_, &probe_pso_, &top_pso_,
+                               "cs_nf_live", "cs_nf_live_args", "cs_nf_clear", "cs_nf_mark", "cs_nf_vis",
+                               "cs_nf_dist_init", "cs_nf_dist_step", "cs_nf_dist_out"};
+    ComPtr<ID3D12PipelineState>* outs[18] = {&fill_pso_, &edits_pso_, &occ_pso_, &mip_pso_, &probe_pso_, &top_pso_,
                                              &coarse_pso_, &probe_live_pso_, &coarse_live_pso_, &classify_pso_,
-                                             &live_pso_, &live_args_pso_, &clear_pso_, &mark_pso_, &vis_pso_};
-    for (int k = 0; k < 15; ++k) {
+                                             &live_pso_, &live_args_pso_, &clear_pso_, &mark_pso_, &vis_pso_,
+                                             &dist_init_pso_, &dist_step_pso_, &dist_out_pso_};
+    const int npso = dist_jump_ > 0 ? 18 : 15;   // A3's three only when asked
+    for (int k = 0; k < npso; ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader("engine/render/shaders/near_field.hlsl", entries[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -845,6 +905,9 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     c.gate = no_gate ? 0u : 1u;
     c.sky[0] = 1.0f / (std::max)(sched_.sky_falloff, 0.1f);
     c.sky[1] = sky_.reach();
+    // A3: the march sphere traces only if the field is actually being made.
+    c.dist[0] = (sphere_ && dist_jump_ > 0) ? 1.0f : 0.0f;
+    c.dist[1] = float(dist_jump_ > 0 ? dist_jump_ * 2 : 16);
     std::memcpy(cb_cpu_[f], &c, sizeof c);
     if (!blocks_.empty()) std::memcpy(blocks_cpu_[f], blocks_.data(), blocks_.size() * 4);
     if (!edit_list_.empty()) std::memcpy(edits_cpu_[f], edit_list_.data(), edit_list_.size() * 4);
@@ -919,11 +982,40 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     } else {
         apply_marks();   // re-marks alone change neither occupancy nor the top
     }
+    // A3: THE DISTANCE TRANSFORM, when asked, and ONLY ON A FRAME THAT
+    // FILLED BLOCKS -- the occupancy changed then and on no other frame,
+    // so there is nothing else to re-flood. That `if` is the whole of the
+    // incremental question's cheap half: a still camera pays nothing, and
+    // what it costs when it does run is below. BIOMES_NF_DIST_ALWAYS runs
+    // it every frame, which is the only way to measure the pass at all
+    // from a still (--gpu-profile times the steady state, where no block
+    // is filled).
+    if (dist_jump_ > 0 && (!blocks_.empty() || dist_always_)) {
+        if (occ_is_srv_) { transition(cmd, occ_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); occ_is_srv_ = false; }
+        const UINT gz = dist_slab_ > 0 ? UINT((dist_slab_ + 3) / 4) : UINT(kNz / 4);
+        const UINT gx = UINT(kNx / 4), gy = UINT(kNy / 4);
+        cmd->SetPipelineState(dist_init_pso_.Get());
+        cmd->Dispatch(gx, gy, gz);
+        uav_barrier(cmd, seed_[0].Get());
+        int parity = 0;
+        for (int k = dist_jump_; k >= 1; k >>= 1) {
+            cmd->SetComputeRoot32BitConstant(18, UINT(k) | (parity ? 0x10000u : 0u), 0);
+            cmd->SetPipelineState(dist_step_pso_.Get());
+            cmd->Dispatch(gx, gy, gz);
+            uav_barrier(cmd, seed_[parity ? 0 : 1].Get());
+            parity ^= 1;
+        }
+        // parity now names the volume the last step WROTE: 1 is b.
+        cmd->SetComputeRoot32BitConstant(18, UINT(parity), 0);
+        cmd->SetPipelineState(dist_out_pso_.Get());
+        cmd->Dispatch(gx, gy, gz);
+        uav_barrier(cmd, dist_.Get());
+    }
     if (!occ_is_srv_) { transition(cmd, occ_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead); occ_is_srv_ = true; }
     if (!top_is_srv_) { transition(cmd, top_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead); top_is_srv_ = true; }
     if (!vis_is_srv_) { transition(cmd, vis_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead); vis_is_srv_ = true; }
     if (probes_is_srv_) { transition(cmd, probes_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); probes_is_srv_ = false; }
-    mark("near field: fill, occupancy");
+    mark(dist_jump_ > 0 ? "near field: fill, occupancy, distance" : "near field: fill, occupancy");
     if (reset_) {
         cmd->SetPipelineState(clear_pso_.Get());
         cmd->Dispatch(UINT((kProbes * kProbeFloat4s + 255) / 256), 1, 1);
@@ -978,6 +1070,11 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
         cmd->ExecuteIndirect(dispatch_sig_.Get(), 1, args_.Get(), 0, nullptr, 0);
         uav_barrier(cmd, probes_.Get());
         uav_barrier(cmd, coarse_.Get());
+        // The two passes that actually march. They had no mark of their own,
+        // so --gpu-profile charged them to whatever ran next -- which is how
+        // the live trace came to be reported at 0.001 ms while it was doing
+        // all the work in this class.
+        mark("near field: live trace");
         transition(cmd, args_.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         // The counts, for the stats, now and then (both slots: the other
         // was zeroed for next frame).

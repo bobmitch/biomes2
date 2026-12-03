@@ -69,6 +69,14 @@ public:
     static const UINT kSrvVis = kUavTop + 1, kUavVis = kUavTop + 2;
     static const UINT kUavSky = kUavTop + 3;   // the sky access's distances (u22)
     static const UINT kHeapEnd = kUavTop + 4;
+    // A3: the distance transform's two seed volumes and its answer (u23..u25).
+    // Allocated only when BIOMES_NF_DIST asks; null descriptors otherwise.
+    // They live PAST every other user of the heap rather than after this
+    // class's own slots, so turning the experiment on shifts nothing --
+    // every slot from the mist's onward is relative to kHeapEnd, and the
+    // building's field is at a fixed number. renderer.cpp asserts where
+    // they land and makes room for them.
+    static const UINT kUavSeedA = 147, kUavSeedB = 148, kUavDist = 149;
     // Per-frame budgets: blocks filled from the field, probes listed.
     static const int kBlocksPerFrame = 48;
     static const int kProbesPerFrame = 2048;   // the round robin: placing and copying
@@ -269,6 +277,7 @@ private:
     ComPtr<ID3D12Device> dev_;
     ComPtr<ID3D12DescriptorHeap> heap_;
     ComPtr<ID3D12Resource> density_, occ_, probes_, top_, coarse_, aux_, args_, live_rb_[2], vis_, sky_vol_;
+    ComPtr<ID3D12Resource> seed_[2], dist_;   // A3, when BIOMES_NF_DIST is set
     bool vis_is_srv_ = false;
     ComPtr<ID3D12CommandSignature> dispatch_sig_;
     bool live_rb_pending_[2] = {false, false};
@@ -283,6 +292,13 @@ private:
     void* coarse_cpu_[2] = {};
     bool occ_is_srv_ = false, probes_is_srv_ = false;
     ComPtr<ID3D12RootSignature> root_;
+    ComPtr<ID3D12PipelineState> dist_init_pso_, dist_step_pso_, dist_out_pso_;   // A3
+    // A3 (BIOMES_NF_DIST=<first jump, 0 off>, BIOMES_NF_DIST_SLAB=<voxels of
+    // z>, BIOMES_NF_SPHERE=1): the distance transform and the march that
+    // would use it. Read once; see record().
+    int dist_jump_ = 0, dist_slab_ = 0;
+    bool dist_always_ = false;
+    bool sphere_ = false;
     ComPtr<ID3D12PipelineState> fill_pso_, edits_pso_, occ_pso_, mip_pso_, probe_pso_, top_pso_, coarse_pso_,
         probe_live_pso_, coarse_live_pso_, classify_pso_, live_pso_, live_args_pso_, clear_pso_, mark_pso_, vis_pso_;
 };

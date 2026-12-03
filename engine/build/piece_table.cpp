@@ -18,6 +18,10 @@ void parse_colour(const std::string& s, float out[3]) {
     }
 }
 
+float srgb_to_linear(float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
 // A box from lo to hi, into `v`/`idx`: six quads, flat normals, wound
 // counter-clockwise seen from outside (what D3D front faces want here, as
 // the other prop meshes are).
@@ -318,6 +322,16 @@ bool PieceTable::load(const char* path, std::string& error) {
             if (d.w <= 0.0f || d.h <= 0.0f || d.thickness <= 0.0f)
                 throw std::runtime_error(d.id + ": shape w, h and thickness must be positive");
             if (d.health <= 0.0f) throw std::runtime_error(d.id + ": health must be positive");
+            if (e.has("emissive")) {
+                const jsonlite::Value& em = e.at("emissive");
+                float c[3] = {1.0f, 1.0f, 1.0f};
+                if (em.has("colour")) parse_colour(em.string("colour"), c);
+                const float nits = em.has("nits") ? float(em.number("nits")) : 0.0f;
+                if (nits < 0.0f) throw std::runtime_error(d.id + ": emissive.nits must be positive");
+                // Linear nits, which is what both consumers want: the
+                // probe rays return a radiance and the draw adds one.
+                for (int k = 0; k < 3; ++k) d.emissive[k] = srgb_to_linear(c[k]) * nits;
+            }
             if (e.has("station")) {
                 const jsonlite::Value& st = e.at("station");
                 d.station.is = true;

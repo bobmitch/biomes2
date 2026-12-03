@@ -270,12 +270,62 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   closet would keep more. Finer cells are the answer and cost memory
   rather than time (the fill is ~0.19 ms); nobody has needed them yet.
   [Building; ADR-004 L6]
-- **A hut's inside is lit by its own four walls and nothing else.** A
-  room reads as a dim room now (`--leak-test`: sealed, 23 nits against
-  466 with the lighting not told), but every lever that would make it
-  look right is still missing -- a piece has no window, nothing emits,
-  and the walls' bounce is the terrain's, scaled, rather than the
-  piece's own colour. [Building; ADR-004 L6; ADR-010]
+- **A hut's inside is lit by its own four walls, a lamp if one is in
+  it, and nothing else.** A room reads as a dim room (`--leak-test`:
+  sealed, 27 nits against 458 with the lighting not told) and one
+  `mushroom_lamp` takes it from the display's floor to 0.115 nits at
+  night, 114x (ADR-010 phase 6). Two levers are still missing: **a piece
+  has no window**, so the only way light gets in is a doorway or a gap;
+  and **the walls' own bounce is the terrain's, scaled**, rather than
+  the piece's colour -- a ray that ends on a lamp comes back carrying
+  its radiance, and a ray that ends on a lit wall comes back carrying
+  nothing at all, so a lamp's light is never passed on round the room.
+  That is ADR-010 open question 3 and it wants a piece MATERIAL
+  (ADR-009 decision 11b), which does not exist. [Building; ADR-004 L6;
+  ADR-010]
+- **An emissive piece wears the shape it was given.** Its glow is a
+  lattice of caps laid on the model's own x/y, which is right for a
+  WALL -- the only kind `mushroom_lamp` could be and land on the build
+  lattice -- and would be laid across the wrong two axes on a floor or
+  a beam. A lamp of its own shape is furniture's business (ADR-010
+  phase 7). The emission is also the whole BOX's, so a lamp lights
+  equally out of its back; with a 12 cm panel against a wall nothing
+  can see that, and a free-standing lamp would show it.
+  [Building; ADR-010 decision 7]
+- **The build layer's passes are UNDER-OCCUPIED, and three
+  optimisations were judged against the wrong reason for it.** Both
+  fills and the emissive pass cost about the same however few cells they
+  are given, which was written down three times as a FIXED per-pass
+  charge -- the dispatch, the box filter, the writes. It is not: A2
+  measured the fine fill at a constant box with the cell shrunk, so
+  every cell added does the same work, and it goes 0.326 ms at 3,072
+  cells, 0.405 at 24,576, 0.865 at 82,944 and 1.681 at 196,608 -- nearly
+  flat to the shipping size and then linear at 7.2 ns a cell. 3,072
+  cells is 48 thread groups and each thread walks up to 128 boxes out of
+  a constant buffer serially; there are not enough waves to hide that
+  loop, so the pass spends most of its time waiting. With nothing built
+  there is no dispatch at all (0.001 ms), so it is not dispatch
+  overhead. **What that costs today**: about 0.27 ms of the fine fill
+  and a similar share of the emissive pass is the machine idling, and
+  the three interleaves that "bought nothing" (alternate cells,
+  alternate thread groups twice) each halved the groups of a pass that
+  was already starved -- correct observations, wrong explanation, and
+  none of them a reason the work is free. What to attack is the
+  occupancy: fewer, fatter passes, or the occluders folded into a pass
+  that already fills the machine. [Building; ADR-010 A2]
+- **A distance transform over the near field's occupancy is BUILT AND OFF**
+  (`BIOMES_NF_DIST=<first jump>`, `BIOMES_NF_DIST_SLAB`,
+  `BIOMES_NF_DIST_ALWAYS`, `BIOMES_NF_SPHERE`; ADR-010 A3). A jump flood
+  over the toroidal volume, 10 MB and nine dispatches, allocated only when
+  asked: 0.462 ms for the whole volume at 7 steps, and it only has to run
+  on a frame that FILLED BLOCKS -- 3.6% of frames at a walk -- so 0.017 ms
+  a frame amortised. It is kept because it is what cone tracing (ADR-010
+  part D) would need and because the measurement has to be reproducible,
+  and it is off because **sphere tracing the march with it is 19% SLOWER**
+  (0.086 -> 0.102 ms) for the same picture: the march already strides 2 m
+  through empty 4 m cells. Nothing reads the field. What would make it
+  worth switching on is cones per octahedral bin, which is a quality
+  argument and not a cost one. [Lighting; ADR-010 A3]
 - **The build field has a direction but no DEPTH MOMENTS and its
   escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
   The moments' job is to stop a reader on one side of a 12 cm wall
@@ -318,9 +368,10 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   `hull_triangles`, the bubble TLAS, the DXC path and the hardware gate.
   [Building; ADR-010 decision 6]
 - **The build field's second level costs 0.42 ms and almost none of it is
-  the rays** (ADR-010 phase 4). 3,072 cells cost 0.344 ms and 24,576 cost
-  0.424, so the fine level's cost is a FIXED per-pass charge -- barriers,
-  the history copy, the dispatch -- and not the work. Two interleaved
+  the rays** (ADR-010 phase 4; A2 says WHY, and it is not what this
+  entry first said -- see the occupancy entry above). 3,072 cells cost
+  0.344 ms and 24,576 cost 0.424, because at that size the pass cannot
+  fill the machine, not because the cost is fixed. Two interleaved
   updates were built to attack the wrong half and bought nothing (alternate
   cells 0.850 -> 0.874 ms, alternate thread groups 0.899); the mechanism is
   still there with `stride` at 1. What has not been tried: folding the two

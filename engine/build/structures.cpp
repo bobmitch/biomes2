@@ -386,6 +386,7 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         for (int k = 0; k < 3; ++k) out[i].h[k] = d.gi_h[k];
         out[i].cp = d.gi_cp;
         out[i].sn_p = d.gi_sp;
+        for (int k = 0; k < 3; ++k) out[i].em[k] = d.emissive[k];
         // The piece's own x axis, which for a yaw is (cos, 0, sin).
         const float ex[3] = {1.0f, 0.0f, 0.0f};
         float ax[3];

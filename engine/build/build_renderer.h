@@ -54,8 +54,19 @@ struct BuildGpu {
     // 0 built, 1 the ghost it may go, 2 the ghost it may not,
     // 3 the chosen joint, 4 one of the target's other edges.
     float mode;
+    // WHAT IT GIVES OFF, linear nits (ADR-010 decision 7, phase 6). The
+    // probe volume lights the ROOM from this; the draw adds it here, so
+    // one number in pieces.json both lights the room and makes the piece
+    // itself look lit. Nothing else would -- an emitter whose own face is
+    // as dark as the wall beside it reads as light from nowhere.
+    //
+    // It costs this struct sixteen bytes rather than a spare bit, and
+    // the bit was not there: `look` is the kind, `tint` is a colour or a
+    // marker's half extents, `mode` is an enum. A megabyte at kMaxDrawn.
+    float emit[3];
+    float pad;
 };
-static_assert(sizeof(BuildGpu) == 48, "BuildInst in build.hlsl");
+static_assert(sizeof(BuildGpu) == 64, "BuildInst in build.hlsl");
 
 class BuildRenderer {
 public:

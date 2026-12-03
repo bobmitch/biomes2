@@ -111,15 +111,28 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           // [.. +6, +7, +8] the building's field (BuildField): its SRV, the
-           // UAV its fill writes, and the history that fill blends into.
-           kHeapSlots = kFogOpenUav + 12;
+           // [.. +6 ..] the building's field (BuildField), two levels and
+           // three payloads: the six SRVs the lit shaders read (how much
+           // of the open sky is left, what the emitters put in, and which
+           // way that came from, each coarse then fine), then the six
+           // UAVs the fills write and the six histories they blend into.
+           // [.. +24 ..] A3's distance transform (NearField, off by default):
+           // two seed volumes and its answer, past everything else so that
+           // turning it on moves no other slot.
+           kHeapSlots = kFogOpenUav + 27;
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
+static_assert(NearField::kUavSeedA == kFogOpenUav + 24 && NearField::kUavDist == kFogOpenUav + 26,
+              "A3's distance volumes sit past the heap's other users");
 static_assert(BuildField::kSrv == kTrampleUav + 1 && BuildField::kSrvFine == kTrampleUav + 2 &&
-                  BuildField::kSrvHistFine == kTrampleUav + 6,
+                  BuildField::kSrvHistEmitDirFine == kTrampleUav + 18,
               "the building's field is the end of the heap");
-static_assert(BuildField::kSrvFine == BuildField::kSrv + 1,
-              "the two levels' SRVs must be adjacent: one range of two reaches both");
+static_assert(BuildField::kSrvFine == BuildField::kSrv + 1 &&
+                  BuildField::kSrvEmit == BuildField::kSrv + 2 &&
+                  BuildField::kSrvEmitFine == BuildField::kSrv + 3 &&
+                  BuildField::kSrvEmitDir == BuildField::kSrv + 4 &&
+                  BuildField::kSrvEmitDirFine == BuildField::kSrv + 5,
+              "the six read volumes must be adjacent: one range of six reaches them all");
+static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
 // Matches cbuffer ShadowConstants in shadow.hlsli: 912 bytes, in a 1024-byte buffer.
@@ -933,7 +946,10 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].BaseShaderRegister = 43;
         sr[6].OffsetInDescriptorsFromTableStart = 65;
         sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        sr[11].NumDescriptors = 2;   // t51 coarse, t52 fine: the two levels are adjacent
+        // t51 coarse, t52 fine, then the same pair for what the emitters
+        // put in and the pair for which way it came: six adjacent slots,
+        // one range.
+        sr[11].NumDescriptors = 6;
         sr[11].BaseShaderRegister = 51;   // the building's own sky visibility (build_gi.hlsli)
         sr[11].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -1511,6 +1527,12 @@ void Renderer::record_shadows(const ViewConstants& view) {
                        post_frame_);
     if (build_field_.gather(build_gi_on ? structures_ : nullptr, view.cam_pos, post_frame_) > 0) {
         sc.build[2] = 1.0f;
+        // WHAT AN EMISSIVE PIECE PUTS IN (ADR-010 decision 7): the gain,
+        // and 0 when nothing in reach emits -- which is the whole of
+        // "the emissive volume is not read". A gain of 0 costs the
+        // reader one compare and saves clearing a volume nobody looks
+        // at; `--no-build-emit` is the same switch by hand.
+        sc.build[3] = build_field_.emitters() > 0 ? build_emit_ : 0.0f;
         build_field_.constants(sc.build2);
         // The fine level, where it has anything to say. Its own `w` is its
         // cell size, and 0 means the reader has only the coarse one.
@@ -3289,13 +3311,24 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         // The key light's shadow past the cascades.
         if (!far_.init(device_.Get(), srv_heap_.Get(), error)) return false;
         // What a building leaves of the outside (ADR-009 phase 3).
-        if (!build_field_.init(device_.Get(), srv_heap_.Get(), BuildField::kSrv, BuildField::kUav,
-                               BuildField::kSrvHist, BG_FX, BG_FY, BG_FZ, kBgCell, 1, error))
-            return false;
-        if (!build_fine_.init(device_.Get(), srv_heap_.Get(), BuildField::kSrvFine,
-                              BuildField::kUavFine, BuildField::kSrvHistFine, BG_GX, BG_GY, BG_GZ,
-                              kBgFine, 1, error))
-            return false;
+        {
+            const BuildField::Slots coarse = {
+                BuildField::kSrv,       BuildField::kUav,         BuildField::kSrvHist,
+                BuildField::kSrvEmit,   BuildField::kUavEmit,     BuildField::kSrvHistEmit,
+                BuildField::kSrvEmitDir, BuildField::kUavEmitDir, BuildField::kSrvHistEmitDir};
+            const BuildField::Slots fine = {
+                BuildField::kSrvFine,     BuildField::kUavFine,
+                BuildField::kSrvHistFine, BuildField::kSrvEmitFine,
+                BuildField::kUavEmitFine, BuildField::kSrvHistEmitFine,
+                BuildField::kSrvEmitDirFine, BuildField::kUavEmitDirFine,
+                BuildField::kSrvHistEmitDirFine};
+            if (!build_field_.init(device_.Get(), srv_heap_.Get(), coarse, BG_FX, BG_FY, BG_FZ,
+                                   kBgCell, 1, error))
+                return false;
+            if (!build_fine_.init(device_.Get(), srv_heap_.Get(), fine, BG_GX, BG_GY, BG_GZ,
+                                  kBgFine, 1, error))
+                return false;
+        }
         canopy_.set_models(trees_.models(), trees_.looks());
         // Three workers: the first fill of a 500 m radius is ~300 tiles, and
         // the frame loop never waits on them.
@@ -4522,8 +4555,14 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // then reads with one fetch. After record_shadows, which gathered its
     // boxes, and before anything lit.
     build_field_.record(cmd_.Get(), UINT(frame_));
+    // TIMED APART, because the two levels answer different questions about
+    // the cost: the coarse one is 131,072 cells of 1 m and never changes
+    // size, the fine one 24,576 of 0.5 m and is the only dial there is. A
+    // single mark could not say whether a pass that costs the same at 3,072
+    // cells and at 24,576 is fixed-cost or merely unable to fill the GPU.
+    prof_.mark(cmd_.Get(), "build field (coarse)");
     build_fine_.record(cmd_.Get(), UINT(frame_));
-    prof_.mark(cmd_.Get(), "build field");
+    prof_.mark(cmd_.Get(), "build field (fine)");
     // The near field (after the shadow constants, which carry the heightfield's
     // corner, and before anything lit, or the camera's sky share, reads it).
     if (near_live) {

@@ -374,6 +374,21 @@ public:
     bool build_fine_on() const { return build_fine_on_; }
     void set_build_dir(float k) { build_dir_ = k; }
     float build_dir() const { return build_dir_; }
+    // HOW MUCH OF A ROOM'S LIGHT COMES FROM A LAMP (ADR-010 decision 7):
+    // the gain on what an emissive piece puts in. 0 is `--no-build-emit`
+    // -- the piece still glows, and the room it is in does not light up --
+    // which is the A/B for anything that looks like light from nowhere.
+    void set_build_emit(float k) { build_emit_ = k; }
+    float build_emit() const { return build_emit_; }
+    // How many pieces in reach give light off, and what one of them puts
+    // on a surface at an exact point (lux). With a normal it is the
+    // COSINE-WEIGHTED answer, which the volume deliberately does not
+    // store; --build-test section 24 measures the two against each other.
+    size_t build_emitters() const { return build_field_.emitters(); }
+    void build_emit_at(const float p[3], float out[3], const float n[3] = nullptr,
+                       bool exact = false) const {
+        build_field_.emit_at(p, out, n, exact);
+    }
     // The same scalar the field holds, evaluated EXACTLY at a point. The
     // renderer takes it at the camera every frame, for the AIR there;
     // --leak-test asks it about a hut it has just built.
@@ -1198,6 +1213,7 @@ private:
     BuildField build_fine_;
     float build_cam_enclosure_ = 1.0f;
     float build_dir_ = kBgDir;
+    float build_emit_ = kBgEmit;   // --no-build-emit, and a tunable
     bool  build_fine_on_ = true;
     // The share of open sky at the eye that the AIR is lit by: the
     // heightfield GI's geometric one, less what a building encloses.

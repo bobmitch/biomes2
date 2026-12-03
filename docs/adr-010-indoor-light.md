@@ -1,8 +1,10 @@
 # ADR-010: Indoor light -- probe volume, piece meshes and the light cache
 
-Status: **proposed**, 2026-12-01. **PHASES 0 TO 4 ARE BUILT** (decisions 4,
-11 and 12, then 8a and 8b, then 3's directionality, then 1's grass half and
-the line the rest of it waits on, then 5's second pitch, the same day); everything else is the plan, with what building it
+Status: **proposed**, 2026-12-01. **PHASES 0 TO 4 AND 6 ARE BUILT**
+(decisions 4, 11 and 12, then 8a and 8b, then 3's directionality, then 1's
+grass half and the line the rest of it waits on, then 5's second pitch, the
+same day; decision 7's emitters on 2026-12-02, phase 5 still measured and
+not built); everything else is the plan, with what building it
 changed marked **BUILT** in place, as ADR-008 and ADR-009 do. It replaces an
 earlier draft that scoped hardware ray tracing to screen tiles and screen
 probes; the parts of that draft that survive are named in place, and the
@@ -314,12 +316,71 @@ is the inner loop that casts rays at boxes -- about forty lines in
 
 ### 7. Emissive pieces light their room through the probes
 
-A probe ray that hits an emissive piece returns its emission. A lamp, a
-brazier, a hearth, later a window with daylight behind it, lights its room
-with no entry in the light list. Small bright emitters stay **local lights**
--- a candle, a torch, a lantern -- because a few rays a probe make them
-noise; the probes carry their BOUNCE, which is the half that is missing. This
-closes `gaps.md`'s "emitters as a kind of light", for buildings.
+**BUILT (phase 6, 2026-12-02).** A probe ray that hits an emissive piece
+returns its emission. A lamp, a brazier, a hearth, later a window with
+daylight behind it, lights its room with no entry in the light list. Small
+bright emitters stay **local lights** -- a candle, a torch, a lantern --
+because a few rays a probe make them noise; the probes carry their BOUNCE,
+which is the half that is missing. This closes `gaps.md`'s "emitters as a
+kind of light", for buildings.
+
+What building it changed, each found by a measurement rather than by
+argument:
+
+**7a. A ray needs a DISTANCE, not a bit.** `bg_ray_hits` threw the slab
+test's entry distance away, which was free while every box was an occluder
+and nothing more. An emitter has to be the NEAREST box along the ray to be
+seen -- a lamp behind a wall lights nothing and a lamp in front of one
+lights everything -- and a mask cannot tell those apart, because both say
+"this ray met two boxes". So `bg_ray_t` returns the distance it was
+already computing, the emissive pass takes the nearest emitter per ray and
+then clears any ray a box enters in front of it.
+
+**7b. The direction is NOT optional, and the first version shipped without
+it.** The argument against was real: decision 3 had to give the SKY a
+direction because the sky is equally bright in every open direction, so
+only occlusion can tell one wall from another, where an emitter breaks a
+room's symmetry by POSITION and the field's own falloff carries most of
+that for free. `--leak-test` measures it over 384 points on the test
+room's surfaces against the cosine-weighted answer: **a mean radiance
+alone is out by 59%, with the direction by 7%**. So a cell carries the
+radiance-weighted mean direction as well, packed `m * 0.5 + 0.5` into a
+second R11G11B10 volume, and a surface takes
+`kPi (1 - |m|) + |m| * 4 pi * max(0, m-hat . n)` -- exact at both ends
+(a point source in direction m, and light arriving evenly) and
+energy-conserving in between.
+
+**7c. The emitters need a ray set of their own, over the WHOLE SPHERE.**
+The enclosure's spiral reaches 19 degrees below the horizon because it is
+measuring the sky and the sky is never underfoot. A LAMP IS. Sharing it
+painted **every ceiling in a lit room black** -- a cell under the roof
+needs rays pointing steeply down to see a lamp at waist height and the cap
+has none -- and a lamp on a wall lighting the floor misses by the same
+arithmetic. `kBgSphere` is a 32-point Fibonacci sphere, equal solid angle
+each as the cap's spiral is, so the same mean is still a mean.
+
+**7d. It is a PASS of its own, dispatched only when something in reach
+emits**, because it keeps the nearest emitter and its distance for each of
+the thirty-two rays -- sixty-four values a cell where the fill keeps one
+mask -- and a shader's register allocation is its worst case whatever
+branch runs. Folding it into `cs_build_field` would have charged every
+frame near a building for a feature almost no scene uses.
+
+**7e. The piece is drawn glowing, with a shape inside the glow.** An
+emitter whose own face is as dark as the wall beside it is light from
+nowhere. At a square metre of even radiance it came out as a featureless
+white slab, and the clipping is not the fault -- an emitting surface is
+always hundreds of times brighter than anything it lights, and the meter
+keys to the room, so a photograph does the same. What was missing was a
+shape: the glow is a lattice of caps at 0.25 m, anchored at the model's
+own origin as the studs are, conserving the row's own mean so the drawn
+face and the traced light agree.
+
+**7f. `mushroom_lamp` is the first emissive row**, built from wood and
+three glowing mushrooms -- which until now had no use at all. It is a
+`wall` so it lands on the build lattice like any panel; a lamp of its own
+shape is furniture's business (phase 7). A hearth and a brazier want
+flicker and are local lights by decision 7's own rule.
 
 ### 8. The light cache: invalidate by event, size the tile by importance, and never light through a wall
 
@@ -427,7 +488,7 @@ times out of three.
 | 3 | **BUILT, as far as it is wanted.** The grass moves off the box; the GI does not, and section 22 is now the line that says when it must. | The roof measurement from phase 0 repeated against the real plate. `--build-test` 18 and 21 at 0 dead-ambient pixels. Grass under a table bared by its shape, not its box. |
 | 4 | **BUILT, dense rather than sparse.** Decision 5's second pitch, over a box round the camera; open question 2 is answered below. | Every air slab thicker than the pitch provably holds a probe, asserted over the test hut and a 1 m corridor. A furnished room: the floor under a table darker than the floor beside it. Cost indoors at 1440p. |
 | 5 | **NOT BUILT, and measured rather than judged.** Its guard was built and run, and says the tracer would answer identically; see below for the two tests that will say when it must. | Rays from a grid of points agree with the analytic box trace over `Structures` -- two independent answers to one question, the `--particle-test` section D pattern. TLAS build ms and memory in the report. |
-| 6 | Decision 7: emissive pieces. | A sealed hut with one emissive piece: the interior lit, nothing outside it changed. |
+| 6 | **BUILT.** Decision 7: emissive pieces, with a direction, a sphere of rays and a pass of their own. | A sealed hut with one emissive piece: the interior lit, nothing outside it changed. |
 | 7 | Decisions 1c and 9: windows, arches and furniture. | A window admits light measurably and is not walkable; a chair occludes the floor under it; `--build-test` for the placement mode. |
 | 8 | Decision 10: prefabs, after their own ADR. | A streamed prefab interior through every test above, and one changed box per tile. |
 
@@ -690,20 +751,23 @@ tracking the 54% -> 20% exactly. A doorway 75.2 -> 61.3 nits: a sharper
 falloff, less of the door's light smeared across the room.
 
 **Cost: +0.42 ms at 1440p with 80 pieces in reach** (the fill 0.475 ->
-0.899), and the shape of that cost is the surprise: **it is mostly FIXED per
-pass, not per cell.** 3,072 cells cost 0.344 ms and 24,576 cost 0.424, so
-the size was chosen by what a room needs rather than by a budget -- and the
-hut's numbers are identical with the box at 24 m, so the larger one buys
-nothing.
+0.899), and the shape of that cost is the surprise: 3,072 cells cost
+0.344 ms and 24,576 cost 0.424, so the size was chosen by what a room needs
+rather than by a budget -- and the hut's numbers are identical with the box
+at 24 m, so the larger one buys nothing.
+
+**This section first read that as a FIXED per-pass charge. It is not, and
+A2 below has the measurement that says so**: the pass is under-occupied at
+this size. The conclusion about the box stands; the reason does not, and
+the reason is what three optimisations were judged against.
 
 **An interleaved update was built and measured to do nothing, twice**, which
 is worth more than the time it cost. Spreading the cells over frames is safe
 now that the volume accumulates, so it should have halved the fine level:
 alternate CELLS bought 0.850 -> 0.874 ms, because a wave with any active
 lane runs the ray loop anyway; alternate thread GROUPS skip properly and
-bought 0.899. Neither works because **the cost is not the ray work**. The
-mechanism is kept with `stride` at 1; the fixed cost is the thing to attack
-and nobody has yet.
+bought 0.899. Both halve the groups of a pass that is already starved of
+them, which is why neither moved -- see A2.
 
 ### Phase 5 is not built, and the number says so
 
@@ -729,9 +793,12 @@ are the whole case:
 
 1. **Accuracy**: the mesh and the box give the same answer (section 23,
    0.0004).
-2. **Cost**: the rays are not what the layer spends. Phase 4 measured 3,072
-   cells at 0.344 ms and 24,576 at 0.424 -- the cost is a fixed per-pass
-   charge, so a faster tracer attacks a cost that is not there.
+2. **Cost**: the rays are not what the layer spends AT THIS SIZE. Phase 4
+   measured 3,072 cells at 0.344 ms and 24,576 at 0.424, and A2 shows why
+   -- the pass cannot fill the machine until about 1,300 thread groups, so
+   a faster tracer attacks a cost that is currently hidden by idling.
+   Note the shape of that argument: it weakens as the traced set grows,
+   and A2's linear region is where phase 5's revival condition lives.
 3. **Risk**: `rt-last` was removed for ~1.2 ms, 300-600 MB and per-frame
    BLAS upkeep, and nothing about that has changed.
 
@@ -746,6 +813,258 @@ place. Everything else in decision 6 -- a BLAS per piece type from
 `hull_triangles`, the bubble TLAS, the hybrid with the near field's terrain
 march, the DXC path and the fallback -- is written and waiting; none of it
 is built, because none of it would change a pixel.
+
+### Phase 6, as built (2026-12-02)
+
+`--leak-test` builds the sealed hut it has always built, puts one
+`mushroom_lamp` on the inside of its +z wall and takes it away again
+before the doorway is opened, so nothing downstream of it moves. **The
+control is the lamp itself**: `--no-build-emit` leaves the panel placed,
+drawn and glowing and tells the room nothing, so the only thing that
+differs between the two readings is the light it sheds.
+
+| | |
+| --- | --- |
+| the sealed room at 23:00, lamp lit | **0.115 nits** |
+| the same, its light not told | 0.00101 nits -- the display's own floor |
+| the same by day | 29.3 nits, against 26.8 with no lamp in it |
+| out along the panel's normal | 78.8 / 31.5 lux at 0.5 and 1 m |
+| two metres outside the wall it hangs on | **0 lux, exactly** |
+
+**A hundred and fourteen times**, and the outside reading is the half
+that matters: not "small" but every one of the thirty-two rays blocked,
+which is a statement a nit count cannot make. The daylight row is printed
+because it is the right answer and should be seen to be true -- a sealed
+shed is already at its floor of 5% of a daylit world, which is a dim but
+usable room, and a lamp that doubled THAT would be a floodlight.
+
+**What the direction buys, over 384 points on the room's own surfaces,
+against the cosine-weighted answer (15.8 lux mean): a mean radiance alone
+is out by 9.4 lux (59%), with the direction by 1.1 (7%).** Both are read
+at the same point off one ray set, so the only thing that differs is the
+payload. That measurement is what built 7b; the paragraph that argued for
+leaving it out is kept in `build_gi.h`, because the argument is true as
+far as it goes and it is not worth what it leaves out.
+
+**Cost at 2560 x 1440, standing in the lit room**, which is the worst case
+by construction: **7.76 ms a frame with the lamp, 7.68 with the pass
+running and nothing reading it, 7.38 with the lamp taken away** -- so
+0.30 ms is the pass and 0.08 the four extra volume fetches a pixel. With
+nothing in reach that emits, the gain is 0, no pass is dispatched and the
+reader returns on one compare: the unbuilt world walks in 6.57 / 6.59 ms
+against 6.58 / 6.62 before, and the sealed hut's own `told` row is 7.36
+against 7.38.
+
+**An interleaved update was measured to do nothing, for the third time in
+this layer.** Letting cells with no emitter on any ray out of the
+occlusion loop early is real and took one lamp from +0.88 ms to +0.56;
+skipping three thread groups in four on top of that bought 0.30 against
+0.30. The fill learned the same twice. **The cost of this layer is not the
+ray work** -- which was then written down as a fixed per-pass charge three
+times over, and is really an occupancy problem. A2 below.
+
+### Part A, as measured (2026-12-02)
+
+Two prerequisites from the lighting work order that amends this ADR. They
+are written here rather than there because both are measurements OF THIS
+LAYER; what they are prerequisites FOR belongs to ADR-011.
+
+#### A1. The escape left after the first piece, and pieces overlap on purpose
+
+`cs_build_field` steps a cell centre out of a piece that holds it, so the
+cell does not read as sealed and drag the surface above it dark through the
+trilinear fetch. It stopped at the first such piece -- and ADR-009 asserts
+that a wall driven THROUGH a wall is ALLOWED (a zero-thickness skeleton
+makes every ordinary join interpenetrate), while players intersect pieces
+decoratively besides. Where two pieces overlap, the escaped point can land
+inside the second, every ray hits it, and the point reads sealed: exactly
+the failure the escape exists to prevent, at every deliberate intersection.
+
+**`--build-test` 21e is the test, and it was written first and watched go
+red.** Two 2 m walls crossed at their centres on open meadow, and the
+reading is the CPU's own exact answer at three heights up the crossing
+column:
+
+| | share of the outside open |
+| --- | --- |
+| a point inside BOTH walls, one escape pass | **0.050** -- the floor a sealed room keeps |
+| the same, three passes | **0.317** |
+| the same point with only one of the two walls there | 0.555 |
+
+**The assertion the work order asked for cannot fire, and that is worth
+recording rather than quietly substituting.** It asked for 0 dead-ambient
+pixels, as sections 21a--c assert. The enclosure has a FLOOR -- a sealed
+room keeps 5% of the open sky, deliberately -- so a point that reads sealed
+is dark and is never EXACTLY zero, and the pixel counter reads 0 however
+broken the escape is. 21e counts it anyway, because a worse variant would
+reach zero, but the measurement is the scalar.
+
+The fix is `BG_ESCAPE_PASSES` (3) and one shared `bg_escape_box` in
+`build_gi.h`, where there had been four copies of the loop -- two in the
+shader (the fill and the emissive pass) and two in the CPU mirror. The
+outer loop stops the moment nothing moves, so a point inside nothing pays
+one sweep as before. Two passes are enough for the crossing that prompted
+it, because the two escapes are along the two walls' own normals and those
+are square to each other; three clears a wall, a floor and a post meeting
+at one lattice point.
+
+**It changes nothing else**, which is the other half of the result:
+`--leak-test` sealed 0.00101 nits and the hut 26.9 against 458 (17.0x), the
+lamp 0.115 nits and 0 lux outside its wall, `--build-test` and
+`--craft-test` 0 failures, cracks 0, the hut snapshot's `--shake` worst
+frame 0.752 against 0.751 with `BG_ESCAPE_PASSES` put back to 1, and
+walking the unbuilt world 6.56 / 6.60 ms against 6.57 / 6.59. The hut's own
+pieces meet at joins; a lattice point inside two of them at once is what a
+player makes and what no test had built.
+
+#### A2. The fill is UNDER-OCCUPIED, not fixed-cost
+
+Phase 4 measured 3,072 cells at 0.344 ms and 24,576 at 0.424 -- eight times
+the work for 23% more time -- and concluded that the cost was fixed per
+pass. Three optimisations were then judged against that reading and all
+three "bought nothing": alternate cells, alternate thread groups, and the
+same again in phase 6's emissive pass.
+
+**The reading was wrong, and the experiment that says so holds the BOX
+constant and shrinks the cell**, so every cell added does the same work as
+the ones already there. Phase 4 varied the dimensions at a fixed 0.5 m,
+which grows the box as well, and the cells it added were mostly empty --
+the confound that produced the conclusion. `--gpu-profile` now times the
+two levels apart (`build field (coarse)` / `build field (fine)`), and each
+configuration was built as its own binary and the five run ROUND ROBIN,
+four passes each, because a sequential sweep measured the shipping
+configuration at 0.687 ms and then at 1.285 in the same run -- building
+heats this machine enough to double a pass, and interleaved runs repeat to
+within 0.01 ms.
+
+The hut snapshot (`build/snapshots/20261201-200702`, 80 pieces) at
+2560 x 1440, the fine fill alone, median of four:
+
+| cells | thread groups | box | fine fill | frame |
+| --- | --- | --- | --- | --- |
+| 3,072 (1.00 m) | 48 | 16 x 12 x 16 m | **0.326 ms** | 5.84 ms |
+| 24,576 (0.50 m, ships) | 384 | 16 x 12 x 16 m | **0.405** | 5.93 |
+| 82,944 (0.33 m) | 1,296 | 16 x 12 x 16 m | **0.865** | 6.44 |
+| 196,608 (0.25 m) | 3,072 | 16 x 12 x 16 m | **1.681** | 7.31 |
+| 196,608 (0.50 m) | 3,072 | 32 x 24 x 32 m | 1.273 | 6.86 |
+
+**The hypothesis holds, with a knee.** Eight times the cells costs 24% more
+time; sixty-four times costs 5.2x. Over the top two points the pass is
+linear at 7.2 ns a cell with a 0.27 ms intercept, and the step from 3,072
+to 24,576 runs at half that marginal rate -- so about half the work added
+there was hidden, and above roughly 1,300 thread groups none of it is.
+
+**It is not dispatch overhead**, which is the alternative reading and is
+ruled out: with nothing built there is no dispatch at all (0.001 ms), and
+0.326 ms is far too much for a dispatch besides. It is 48 thread groups,
+each thread walking up to 128 boxes out of a constant buffer in series,
+with nothing else resident to hide the loop. The last row is the control
+for "are empty cells free": the same 196,608 cells over eight times the
+volume cost 1.273 rather than 1.681, so emptier cells ARE cheaper -- but
+only somewhat, because `kBgReach` is 14 m and a 32 m box round an 80-piece
+hut leaves few groups with nothing in range.
+
+**What this changes.** The three interleaves were correct observations with
+the wrong explanation, and none of them is evidence that the work is free:
+they halved the groups of a pass that was already starved of them. What to
+attack is occupancy -- fewer, fatter passes, or the occluder test folded
+into a pass that already fills the machine. For the merge the work order
+proposes, the ~0.9 ms the two fills cost today is largely idle time rather
+than work that has to be redone somewhere else, and the near field's live
+pass traces 1,340 probes a frame on this snapshot for ~0.10 ms, so it is
+the pass with waves to spare.
+
+**Not tested: the per-thread-group box mask with more pieces.** The work
+order predicts it would start to pay once structural pieces are spread over
+more rooms, where phase 4 measured it at 0.491 -> 0.491 ms on a building
+compact enough that a group sees all 80 pieces or none. That needs a
+structure several rooms across, which nothing builds yet.
+
+#### A3. A distance transform over the occupancy: affordable, and it does not do what it was wanted for
+
+Built as a jump flood (Rong and Tan 2006) over the near field's existing
+128 x 64 x 128 occupancy, behind `BIOMES_NF_DIST=<first jump>` and not
+shipped: nine dispatches, two R32_UINT seed volumes and an R32_FLOAT
+answer, 10 MB, allocated only when asked. `BIOMES_NF_SPHERE` then makes
+`nf_march` step by it instead of by its fixed 0.5 / 2.0 m.
+
+**The volume is toroidal in INDEX space and not in the world** -- index i
+holds world voxel i + kN, so two index-adjacent voxels at the seam are
+128 m apart on the ground -- so the flood works in coordinates relative to
+the origin, where the seam is the box's own face, and wraps only to touch
+memory. A seed is a relative coordinate in 20 bits.
+
+**What it costs**, the hut snapshot at 2560 x 1440, the pass timed alone:
+
+| first jump | steps | whole volume | a 40-voxel slab | a 16-voxel slab |
+| --- | --- | --- | --- | --- |
+| 64 | 7 | **0.462 ms** | | |
+| 16 | 5 | **0.388** | 0.140 | 0.061 |
+| 4 | 3 | **0.263** | | 0.043 |
+
+About 0.049 ms a jump step and 0.12 ms for the seeding and the resolve.
+Unlike the build field's fills (A2) this pass is well occupied -- 16,384
+thread groups -- so it scales with the dispatch, which is why the slabs
+cost what their share says they should.
+
+**The incremental question answers itself, and the answer is better than
+the question assumed.** The occupancy only changes on a frame that FILLED
+BLOCKS, and the engine already knows which frames those are, so a re-flood
+belongs in the same `if` and a still camera pays nothing at all. Measured
+(`--walk 20`): **106 of 2,962 frames filled blocks**, 4,736 blocks over
+117 m -- **3.6%**. That is 0.462 x 0.036 = **0.017 ms a frame amortised**,
+with a 0.46 ms spike on the frames that run it, 7% of a 6.5 ms frame. The
+arithmetic for faster travel: the budget is 48 blocks a frame and a face of
+the volume is 128 blocks, so crossing one 8 m boundary costs 2.7 fill
+frames -- 3.4% at a walk (measured 3.6%), ~17% at 30 m/s, ~34% at 60 m/s,
+so 0.08 and 0.16 ms amortised. **No incremental transform is needed at
+those numbers**, and if one ever is, the slab row prices it: the 8-voxel
+scroll plus a 16-voxel halo either side for a 16 m cap is the 40-voxel
+slab, 0.140 ms.
+
+**So D1 is affordable. But the reason A3 gave for wanting it is not
+there.** The work order's premise was that `nf_march` takes up to 128
+fixed 1 m steps where sphere tracing would take 10-20. Measured in a dug
+ramp tunnel at the spawn, play's schedule, the live trace alone:
+
+| | live trace | the picture |
+| --- | --- | --- |
+| the fixed step, as it ships | **0.086 ms** | -- |
+| sphere tracing the same rays | **0.102 ms** | mean luma 4.709 -> 4.777, 0.068% of pixels over 2 levels |
+
+**Sphere tracing is 19% SLOWER and draws the same picture.** Two reasons,
+and both were already in the engine: the march does not take fixed 1 m
+steps -- it strides 2.0 m through any empty 4 m cell off mip 2 and only
+falls to 0.5 m near geometry -- so the saving is confined to semi-open
+space; and the distance read swaps a mip-2 sample that is already hot for
+a cold 4 MB volume of its own.
+
+**A trap worth keeping.** Letting the distance field be the occupancy test
+as well -- rock is a voxel at distance zero -- saves the other fetch and
+LEAKS: the trilinear occupancy crosses 0.5 half a voxel before the rock
+voxel's centre, so a ray grazing a wall never enters a rock voxel and
+escapes where it should have hit. The tunnel came out **48% brighter**
+(mean luma 4.69 -> 6.95, 37% of pixels moved) -- and it was still slower
+than the fixed step, which is what says the cost is not the fetch count.
+
+**What that leaves for part D.** D2's case was never really speed -- it is
+that one ray returns a bit worth a thirty-second of the sky, and a cone
+returns a soft value -- and that case is untouched. What changes is the
+bill: the cone has to be PAID for rather than recovered, at roughly the
++0.016 ms the sphere step cost plus the transform's 0.017 ms amortised, so
+about 0.04 ms a frame for the pair. Against a 6.5 ms frame that is still
+small, and it should be argued on the noise it removes, with the figure
+named rather than assumed to be free.
+
+**The instrument had a hole in it, found on the way.** The two passes that
+actually march (`cs_nf_probe_live`, `cs_nf_coarse_live`) had no profile
+mark after them, so `--gpu-profile` charged their time to whatever ran
+next and the near field's own cost read as 0.001 ms. `near field: live
+trace` is that mark; every number above is from it.
+
+Guards with the experiment off: `--build-test` and `--craft-test` 0
+failures, both `--leak-test` verdicts PASS at 0.00101 and 26.9 nits
+unmoved, walking 6.60 / 6.57 ms.
 
 **Phase 0 is the noise, phase 1 is the feature, and neither needs a decision
 about ray tracing.** Phases 2--4 are where the room starts to read as a room.
@@ -797,7 +1116,10 @@ the picture least on its own.
    house.
 3. **A piece's albedo at a hit**: the grain's own mean (`build.hlsl`'s
    `grain_look`), or a per-piece material once ADR-009 decision 11b gives
-   pieces materials? The second is better and does not exist.
+   pieces materials? The second is better and does not exist. (Still open:
+   phase 6 gives a ray what an EMITTER radiates and still nothing for what
+   an ordinary piece bounces -- a wall in a lit room reflects none of that
+   light back into it.)
 4. **Does the coarse 1 m level survive at all** once the fine one exists, or
    does a point outside a build cell simply take the heightfield and the near
    field as it did before buildings?
