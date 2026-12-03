@@ -996,6 +996,11 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     // anyone moving the jitter. BIOMES_NF_FINE_HASH is the A/B.
     static const bool fine_hash = std::getenv("BIOMES_NF_FINE_HASH") != nullptr;
     c.sky[2] = fine_hash ? 0.0f : 1.0f;
+    // The cascade's memory, in multiples of the 2 m level's, as the
+    // exponent its keep is raised to. BIOMES_NF_CAS_MEM sweeps it.
+    static const char* cas_mem_env = std::getenv("BIOMES_NF_CAS_MEM");
+    static const float cas_mem = cas_mem_env ? (std::max)(1.0f, float(std::atof(cas_mem_env))) : kCasMemory;
+    c.sky[3] = 1.0f / cas_mem;
     // A3: the march sphere traces only if the field is actually being made.
     c.piece[0] = float(pieces_);
     c.piece[1] = piece_cover_;

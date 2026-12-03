@@ -141,6 +141,10 @@ void BuildField::bound(float out[4], float pad) const {
 }
 
 void BuildField::raw_at(const float p[3], float out[4]) const {
+    raw_at_turn(p, out, turn_[0], turn_[1]);
+}
+
+void BuildField::raw_at_turn(const float p[3], float out[4], float tc, float ts) const {
     out[0] = 1.0f;
     out[1] = out[2] = out[3] = 0.0f;
     if (boxes_ == 0) return;
@@ -169,10 +173,10 @@ void BuildField::raw_at(const float p[3], float out[4]) const {
         const float* b = c_.box[3 * i + 1];
         const float* c = c_.box[3 * i + 2];
         mask = bg_box_rays(mask, q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
-                           b[0], b[1], b[2], turn_[0], turn_[1]);
+                           b[0], b[1], b[2], tc, ts);
     }
     out[0] = bg_open(mask);
-    bg_escape_dir(mask, turn_[0], turn_[1], out[1], out[2], out[3]);
+    bg_escape_dir(mask, tc, ts, out[1], out[2], out[3]);
 }
 
 // THE EMISSIVE ANSWER AT AN EXACT POINT (ADR-010 decision 7), in lux.
@@ -281,7 +285,48 @@ float BuildField::enclosure_at(const float p[3], float floor_, const float n[3],
 }
 
 float BuildField::camera_enclosure(const float p[3], float floor_) {
-    const float now = enclosure_at(p, floor_);
+    // THE AIR IS ONE POINT, AND ONE POINT AT 32 RAYS IS QUANTISED TO 1/32
+    // (2026-12-03). Every surface in a room gets its answer from a lattice
+    // of probes and averages over them; the air gets this, a single
+    // evaluation that multiplies the haze and the mist over the WHOLE
+    // FRAME, so its quantisation is a whole-frame step and the running
+    // mean below only spreads each step over ten frames instead of
+    // removing it. Measured on the hut snapshot with the camera still and
+    // the probes frozen: the frame's mean luma walked a four-level
+    // staircase 1.9 apart over a 5.7 luma range, and with `--no-fog
+    // --no-height-fog` the SAME run spans 0.35 -- sixteen times less, and
+    // all of it the air. It is the ray set's ROTATION that is re-rolled
+    // each frame, so the cure is to average over rotations rather than to
+    // lengthen the memory: eight evenly spread turns of the same 32 rays
+    // cost eight box sweeps at one point on the CPU once a frame, and
+    // unlike a longer blend they add no lag when someone walks through a
+    // doorway. The autocorrelation's Fibonacci lags (5, 8, 13, 21) are
+    // what named it -- the signature of a turn stepped by a golden
+    // sequence, which nothing else in the frame was doing.
+    float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (int t = 0; t < kCamTurns; ++t) {
+        // EVENLY SPACED, AND THE COUNT IS SWEPT RATHER THAN REASONED.
+        // The frame's mean |dLuma| over the turn count is NOT monotonic --
+        // 1.357 (one turn), 0.961 (4), 1.053 (8), 0.204 (12), 0.285 (16),
+        // 0.198 (24), 0.173 (32) -- so something resonates, and the
+        // obvious suspect was the ray spiral's own golden-angle azimuths
+        // lining up with an even rotation. **A golden step was tried and
+        // is WORSE**: 0.883 (4), 1.070 (8), 0.527 (12), 0.253 (16),
+        // against even spacing's 0.961 / 1.053 / 0.204 / 0.285. So the
+        // resonance is real and that is not its cause; 24 is taken
+        // because it is measured, twice (0.198 at 300 warm-up frames and
+        // 0.193 at 1200), and is not next to a bad count on both sides as
+        // 12 is.
+        const float ang = float(t) * (6.28318531f / float(kCamTurns));
+        const float ca = std::cos(ang), sa = std::sin(ang);
+        // The frame's own turn, stepped round the circle: still decorrelated
+        // frame to frame, and stratified within the frame.
+        float g[4];
+        raw_at_turn(p, g, turn_[0] * ca - turn_[1] * sa, turn_[0] * sa + turn_[1] * ca);
+        for (int k = 0; k < 4; ++k) f[k] += g[k];
+    }
+    for (int k = 0; k < 4; ++k) f[k] *= 1.0f / float(kCamTurns);
+    const float now = bg_enclosure_at(f[0], f[1], f[2], f[3], 0.0f, 0.0f, 0.0f, 0.0f, floor_);
     if (!cam_valid_) {
         cam_enc_ = now;
         cam_valid_ = true;

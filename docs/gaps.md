@@ -362,6 +362,18 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   that keep to 0.99 reads 0.260. Letting a probe that already holds a
   converged answer skip the ramp is a change the 2 m level shares and was
   not made here.
+  **The noise regression is FIXED and the cause was not the probes**
+  (2026-12-03): it was `camera_enclosure`, 32 rays at ONE point on the
+  CPU, whose 1/32 quantisation multiplies the haze and the mist over the
+  whole frame. Averaged over 24 rotations of its ray set, the hut
+  snapshot reads **0.198** mean |dLuma| a frame against phase 4's 1.357
+  and the build field's own 0.477, with the `--no-build-gi` control at
+  0.085 -- so a built scene is quieter than it ever was. The entries
+  below are kept for what they ruled out. What is still open is small
+  and named in the ADR: the count is SWEPT and not reasoned (the series
+  is not monotonic in it and a golden step is worse, so something
+  resonates and nobody knows what), and the remaining 0.198 against the
+  control's 0.085 is the probes themselves, where it always was.
   **Phase 4 deleted the build field** -- both volumes, all six payloads,
   the fill and emissive passes, the per-pixel reader and eighteen heap
   slots -- and the near field lights a building on its own. Three things
@@ -378,8 +390,25 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   reads **1.356** on the same camera against the still's 2.826 (the
   `--no-build-gi` control 0.085 either way). So the regression a player
   meets is about half of what phase 4 recorded, and 16x the control
-  rather than 33x. **The second lever is the cascade's own estimate**,
-  which has not been looked at. The floor, the emission, AO and both
+  rather than 33x. **The cascade's own estimate was the second lever and it is not
+  one either.** It is two thirds of the change (1.357 lit, 0.519 with the
+  cascade off, 0.085 not lit), and sixteen times its memory
+  (`BIOMES_NF_CAS_MEM`, a dial now, default unchanged) buys 2% and
+  asymptotes at 1.316 -- so it is not a blend chasing a noisy sample. Also
+  ruled out: the fine rays' jitter, the cloud shadow, the wind, and the
+  bounce through the pieces (albedo 0 is WORSE, 2.891 against 1.747, so
+  the bounce damps it). **What it actually is remains open, and the shape
+  of it is the clue**: two consecutive frames differ over the whole face
+  of every piece, tracing the planks and studs rather than speckling at
+  the 0.5 m probe pitch; the frame's mean luma oscillates instead of
+  drifting; the waveform keeps its shape at every albedo and only scales,
+  so it is DETERMINISTIC; TAA halves it (3.422 to 1.778); and it grows
+  with the run (1.357 at 300 warm-up frames, 2.198 at 3000). That points
+  at a per-frame CADENCE -- the live list's stride, the heightfield GI's
+  60-frame rebuild, the round robin -- rather than at an estimator, and
+  it wants its own look. And **the still's ramp** is now a measurement
+  problem as much as a rendering one: a figure that doubles with the
+  capture's schedule should be quoted in both. The floor, the emission, AO and both
   gate radii were ruled out by measurement earlier.
   **The floor went to 0 on 2026-12-03** (the ADR's own section), which opens the meter
   ~1.7 stops in a sealed room and takes `--shake` there from 2.499 to

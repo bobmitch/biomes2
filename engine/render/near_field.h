@@ -116,6 +116,9 @@ public:
     // two turns 0.854 (and 1.253 before the still's count was fixed to
     // stride with them). The memory is the lever here, not the turns.
     static const int kCasTurns = 1;
+    // THE CASCADE'S MEMORY, in multiples of the 2 m level's (its keep is
+    // that root of the fine keep). BIOMES_NF_CAS_MEM sweeps it.
+    static constexpr float kCasMemory = 4.0f;
     static constexpr float kCasCell = 0.5f;
     // Its own bookkeeping: the live list, two counts (one being built, one
     // frozen for the trace), two spare, then the world index each storage

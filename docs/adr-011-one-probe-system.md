@@ -623,6 +623,137 @@ Guards: `--leak-test` every verdict PASS and unmoved (sealed hut 8.68 nits
 against 457, the natural chamber 0.00101), cracks 0, walking 6.53 ms
 against 6.54.
 
+### Chasing the cascade's estimate (2026-12-03): it is not an estimate problem
+
+gaps.md's second lever was the cascade's own 32-ray estimate. It is not
+that either, and the measurements are worth keeping because every one of
+them rules something out.
+
+**Attribution first, under play's schedule** (`BIOMES_NF_PLAY=60 --shake
+300`, the hut snapshot, repeatable to the thousandth over two runs):
+
+| | mean \|dLuma\| a frame |
+| --- | --- |
+| the building lit | 1.357 |
+| the cascade off (`BIOMES_NF_NOCAS`), the 2 m level carrying the room | 0.519 |
+| the building not lit (`--no-build-gi`) | 0.085 |
+
+So the cascade is two thirds of it and the 2 m level most of the rest.
+That is the only part of this that went as expected.
+
+**IT IS NOT ACCUMULATOR VARIANCE.** The cascade's memory is four times the
+2 m level's; it is a dial now (`BIOMES_NF_CAS_MEM`, the exponent its keep
+is raised to, `kCasMemory` 4 unchanged). Swept at x4 / x8 / x16 / x32 /
+x64: **1.356 / 1.342 / 1.323 / 1.317 / 1.316.** Sixteen times the memory
+is a 4x cut in a Monte Carlo accumulator's step and it bought 2%, with a
+hard asymptote at 1.316. Whatever moves frame to frame is not the blend
+chasing a noisy sample.
+
+Ruled out on the way, each by its own A/B: the fine rays' jitter (R2 and
+the hash, 1.356 against 1.358), the drifting cloud shadow (`--no-clouds`,
+1.359), the wind (`--wind 0`, 1.441 -- slightly WORSE), and the bounce
+feedback through the pieces themselves (`BIOMES_NF_PIECES_GAIN` 1 / 0.5 /
+0 gives 1.747 / 2.246 / 2.891, so the bounce DAMPS it).
+
+**WHAT IT LOOKS LIKE, which is what the diff image was for.** Amplified
+10x, two consecutive frames differ over the *whole face* of every piece,
+tracing the planks, the studs and the deck boards -- a smooth
+multiplicative breathing of each surface, not speckle at the 0.5 m probe
+pitch, which is what a ray-count problem would draw. The per-frame mean
+luma oscillates rather than drifts (106.2, 103.9, 104.8, 103.8, 104.7,
+104.9, 102.2, 106.0 over eight frames; first to last -0.19, worst step
+3.8), and **the waveform keeps its exact shape at every piece albedo and
+only scales** -- so it is deterministic, not random.
+
+**And TAA is halving it, not causing it**: `--no-taa` reads 3.422 told
+against 0.245 for the control, where with TAA it is 1.778 against 0.085.
+
+**It also grows with the run**: 1.357 at 300 warm-up frames, 1.779 at
+1200, 2.198 at 3000, with the memory dial making no difference at any of
+them. A settling transient would fall.
+
+So the next suspect is not the estimator but **the per-frame CADENCES** --
+the live list's stride, the heightfield GI's 60-frame rebuild, the round
+robin -- a deterministic cycle in what the built surfaces are told, which
+is a different kind of bug from noise and wants its own look. Nothing
+about the cascade's rays or memory was changed on this evidence; the dial
+ships at its old value as an instrument.
+
+Guards: `--build-test` 0 failures, every `--leak-test` verdict PASS and
+unmoved, cracks 0.
+
+### The cadence was THE AIR, and the regression is gone (2026-12-03)
+
+The built scene's per-frame change was never the probes. It is
+`BuildField::camera_enclosure` -- **32 rays at ONE point**, evaluated once
+a frame on the CPU, whose answer multiplies the haze and the mist over the
+whole frame. Every surface in a room takes its light from a lattice of
+probes and averages over them; the air takes this, so the single point's
+quantisation to 1/32 lands on every pixel at once.
+
+**How it was named, since no amount of staring at the probes would have
+done it.** `--shake` could only save eight frames, which cannot show a
+period, so it takes a second number now (`--shake <warmup> [raw]`, up to
+256). Sixty frames with TAA off gave a series that sits on **four discrete
+levels 1.9 luma apart** with autocorrelation peaks at lags 5, 8, 13, 21
+and 34. A staircase is not Monte Carlo noise, and those are Fibonacci
+lags -- the fingerprint of a quantity re-rolled by a golden-angle turn.
+Then `--no-fog --no-height-fog` on the same run took the series' range
+from **5.7 luma to 0.35**: sixteen times less, and all of it the air.
+
+Everything else had already been eliminated, each by its own A/B, and it
+is worth listing because every one of them looked right: the cascade's
+memory (x4 to x64, asymptotic at 1.316), the cascade's blend FROZEN (the
+waveform survives identically), the fine rays' jitter in both schemes, the
+clouds, the wind, the bounce through the pieces, and TAA (which halves it:
+3.422 against 1.778).
+
+**The cure is to average the one point over several ROTATIONS of its ray
+set** -- eight box sweeps at one point on the CPU once a frame -- rather
+than to lengthen its running mean, which would buy the same smoothing and
+charge lag for it every time someone walks through a doorway.
+
+| turns at the camera | mean \|dLuma\| a frame |
+| --- | --- |
+| 1 (before) | 1.357 |
+| 4 | 0.961 |
+| 8 | 1.053 |
+| 12 | 0.204 |
+| 16 | 0.285 |
+| **24 (shipping)** | **0.198** |
+| 32 | 0.173 |
+
+**It is not monotonic, so the count is swept and not reasoned.** The
+obvious explanation -- the 32 rays being a spiral whose own azimuths step
+by the golden angle, resonating with an evenly spaced rotation -- was
+tested by stepping the turn by the golden angle instead, and **it is
+worse**: 0.883 / 1.070 / 0.527 / 0.253 at 4 / 8 / 12 / 16 against even
+spacing's 0.961 / 1.053 / 0.204 / 0.285. The resonance is real and that is
+not its cause. 24 is taken because it is measured twice (0.198 at 300
+warm-up frames, 0.193 at 1200) and, unlike 12, is not next to a bad count
+on both sides.
+
+**Phase 4's regression is gone, and then some:**
+
+| the hut snapshot, play's schedule | mean \|dLuma\| a frame |
+| --- | --- |
+| the build field, before the merge | 0.477 |
+| the near field, as phase 4 shipped | 1.357 |
+| **now** | **0.198** |
+| the building not lit (`--no-build-gi`) | 0.085 |
+
+So a built scene is now **quieter than it ever was under the build
+field**, and within a factor of two of a scene with no building lighting
+at all -- where the entry in gaps.md said the probes' noise reached the
+picture undiluted and was structural. It was one CPU point scaling the
+mist. Cost: +0.12 ms at 1280 x 720 standing in the room, nothing at all
+where nothing is built (`boxes_ == 0` returns at once); walking the
+shipping world 6.51 / 6.54 ms.
+
+Guards: `--build-test` and `--craft-test` 0 failures, every `--leak-test`
+verdict PASS and the numbers unmoved (sealed hut 8.68 nits against 457,
+the natural chamber 0.00101), cracks 0.
+
 ## Phases
 
 | # | what | the guard |

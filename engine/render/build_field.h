@@ -76,6 +76,13 @@ public:
     // The volume is this sampled on a grid, so the two compared is exactly
     // what the lattice costs -- which is the question phase 4 asks.
     void raw_at(const float p[3], float out[4]) const;
+    // The same with the ray set turned by a given angle, so one point can
+    // be averaged over several rotations (camera_enclosure).
+    void raw_at_turn(const float p[3], float out[4], float tc, float ts) const;
+    // ROTATIONS AVERAGED AT THE CAMERA. 32 rays quantise the open share to
+    // 1/32, and at the camera that lands on the WHOLE FRAME through the
+    // haze and the mist -- see camera_enclosure.
+    static const int kCamTurns = 24;
     // `n` is the surface's own normal and `dir` the gain on it (ADR-010
     // decision 3); a null normal is the DIRECTIONLESS answer, which is what
     // the AIR at the camera wants -- a point in the middle of a room faces

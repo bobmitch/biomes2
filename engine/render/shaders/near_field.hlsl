@@ -63,7 +63,7 @@ cbuffer NfConstants : register(b0) {
     float4 nf_live;                     // keep fine, keep by a fast light, keep coarse, the coarse rays' reach (m; 0: 48)
     uint4  nf_live2;                    // fast lights, plans so far, the fine and coarse strides (frames)
     float4 nf_fast[8];
-    float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m); z 1: the FINE rays on an R2 sequence over updates (BIOMES_NF_FINE_HASH: 0, a fresh hash)
+    float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m); z 1: the FINE rays on an R2 sequence over updates (BIOMES_NF_FINE_HASH: 0, a fresh hash); w 1 / the cascade's memory in 2 m-level memories (BIOMES_NF_CAS_MEM)
     float4 nf_dist;                     // A3: x sphere trace the march, y the distance cap (m), z -, w -
     float4 nf_piece;                    // ADR-011 phase 1: x occluders, y the gate's radius (m)
     // ADR-011 phase 3: the 0.5 m cascade. xyz its origin (its own min probe
@@ -1622,7 +1622,8 @@ groupshared float3 gs_cas_off;
 // four times it is 0.260. The dynamic cases are not slowed by it, because
 // a build change starts a probe over (`fresh`) and a probe near a fast
 // light -- a carried torch -- takes that light's own short memory instead.
-float nf_cas_keep(float k) { return pow(saturate(k), 0.25f); }
+// nf_sky.w is 1 / that multiple, so it is a DIAL (BIOMES_NF_CAS_MEM).
+float nf_cas_keep(float k) { return pow(saturate(k), nf_sky.w); }
 
 // A probe's world index, 10 bits an axis: the box is 32 cells across, so two
 // world indices sharing a storage slot differ by a multiple of 32 in some

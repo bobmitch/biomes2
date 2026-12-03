@@ -2654,6 +2654,51 @@ nearest the crosshair and the way to pick another is to point at it.
     is therefore a still's convergence: the regression in play is about
     half of it, 16x the control rather than 33x. **Quote the schedule
     with the number.**
+  - **IT WAS THE AIR: `camera_enclosure`, 32 RAYS AT ONE POINT**
+    (fixed 2026-12-03). Every surface in a room takes its light from a
+    lattice of probes and averages over them; the air takes a SINGLE
+    evaluation on the CPU, and its quantisation to 1/32 multiplies the
+    haze and the mist over the whole frame at once. It is averaged over
+    `kCamTurns` (24) ROTATIONS of the same ray set now -- 24 box sweeps
+    at one point once a frame -- rather than by lengthening its running
+    mean, which would smooth it equally and charge lag every time
+    someone walks through a doorway. **The hut snapshot goes 1.357 ->
+    0.198 mean |dLuma| a frame, against 0.477 for the build field it
+    replaced and 0.085 with the lighting not told**: a built scene is
+    quieter than it ever was. +0.12 ms standing in the room, nothing
+    where nothing is built. **The count is SWEPT, not reasoned** -- 1 /
+    4 / 8 / 12 / 16 / 24 / 32 turns give 1.357 / 0.961 / 1.053 / 0.204 /
+    0.285 / 0.198 / 0.173, which is not monotonic -- and the obvious
+    explanation (the ray spiral's golden-angle azimuths resonating with
+    an even rotation) was tested by stepping the turn by the golden
+    angle instead and is WORSE (0.527 at 12 against 0.204).
+  - **EIGHT FRAMES CANNOT SEE A PERIOD**, which is how this was named
+    after an estimator hunt had ruled out everything else. `--shake`
+    takes a second number now (`--shake <warmup> [raw]`, up to 256): 60
+    raw frames with TAA off showed the series sitting on FOUR DISCRETE
+    LEVELS 1.9 luma apart with autocorrelation peaking at lags 5, 8, 13,
+    21 and 34 -- a staircase is not Monte Carlo noise, and Fibonacci lags
+    are the fingerprint of something re-rolled by a golden-angle turn.
+    `--no-fog --no-height-fog` on the same run then took the series'
+    range from 5.7 luma to 0.35 and named the air outright.
+  - **THE BUILT SCENE'S PER-FRAME CHANGE IS NOT AN ESTIMATOR PROBLEM**
+    (2026-12-03). The cascade is two thirds of it (1.357 lit, 0.519 with
+    `BIOMES_NF_NOCAS`, 0.085 with `--no-build-gi`, under play's
+    schedule), and **sixteen times its memory buys 2%** --
+    `BIOMES_NF_CAS_MEM` sweeps the exponent its keep is raised to
+    (`kCasMemory` 4): x4 / x8 / x16 / x32 / x64 gives 1.356 / 1.342 /
+    1.323 / 1.317 / 1.316, a hard asymptote. Also ruled out by their own
+    A/Bs: the fine rays' jitter, `--no-clouds`, `--wind 0` (worse), and
+    the bounce through the pieces (`BIOMES_NF_PIECES_GAIN` 0 is 2.891
+    against 1.747, so the bounce DAMPS it). **Look at the diff image**:
+    two consecutive frames differ over the whole FACE of every piece,
+    tracing the planks and studs, not speckling at the 0.5 m probe pitch
+    -- the frame's mean luma oscillates rather than drifts, the waveform
+    keeps its shape at every albedo and only scales (so it is
+    deterministic), TAA halves it (3.422 against 1.778) and it grows with
+    the run (1.357 at 300 warm-up frames, 2.198 at 3000). That is a
+    per-frame CADENCE -- the live list's stride, the heightfield GI's
+    60-frame rebuild, the round robin -- and not a noisy estimate.
   - **A SHADOW MAP CANNOT SEE A WALL, and the whole of a sealed room's
     leak was that.** A near-field hit takes the key light from the THIRD
     cascade -- the only one fitted round the camera rather than a slice
