@@ -169,8 +169,12 @@ struct ShadowConstants {
     float build3[4];       // the FINE level's, the same way (ADR-010 phase 4)
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
     float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
+    // ADR-011 phases 1 and 2, off by default (BIOMES_NF_PIECES): x > 0.5
+    // when the near field is tracing the player's pieces, which is what
+    // lets the READER consult it indoors as well. The rest is spare.
+    float nf2[4];
 };
-static_assert(sizeof(ShadowConstants) == 912, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 928, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -1533,6 +1537,9 @@ void Renderer::record_shadows(const ViewConstants& view) {
     const size_t build_boxes = build_field_.gather(build_gi_on ? structures_ : nullptr,
                                                    view.cam_pos, post_frame_);
     near_.set_pieces(build_field_.box_data(), build_boxes);
+    sc.nf2[0] = near_.pieces_on() ? 1.0f : 0.0f;
+    static const bool nf_solo = std::getenv("BIOMES_NF_PIECES_SOLO") != nullptr;
+    sc.nf2[1] = (nf_solo && near_.pieces_on()) ? 1.0f : 0.0f;
     if (build_boxes > 0) {
         sc.build[2] = 1.0f;
         // WHAT AN EMISSIVE PIECE PUTS IN (ADR-010 decision 7): the gain,

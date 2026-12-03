@@ -93,6 +93,10 @@ cbuffer ShadowConstants : register(b2) {
     // rough ground against light LEAKING along the foot of anything
     // vertical, and the second is what a building is made of.
     float4 l_shadow2;
+    // ADR-011 phases 1 and 2 (BIOMES_NF_PIECES, off by default): x > 0.5
+    // when the near field traces the player's pieces, which is also what
+    // widens the READER's gate below -- see hfgi.hlsli.
+    float4 l_nf2;
 };
 
 Texture2DArray<float>  g_shadow     : register(t8);

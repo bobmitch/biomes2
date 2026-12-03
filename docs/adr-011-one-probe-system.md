@@ -350,8 +350,8 @@ the light cache.
 | --- | --- | --- |
 | 0 | The occluder tag and `occludes_light`, derived and reported, read by NOTHING. | `--build-test`: every shipping row's tag printed, a table occludes, a chair does not; the picture bit-identical. |
 | 1 | **BUILT, and the answer is GO.** The boxes in `nf_march` behind `BIOMES_NF_PIECES`, the gate widened, the cost counted with the build field still shipping. +0.072 ms at the widest gate against ~0.9 ms of fills to delete. | Done; see below. It also found a SECOND gate -- the reader's -- that decision 8 did not name. |
-| 2 | Piece hits return radiance. | `--leak-test`: a sunlit floor warms the ceiling (a new reading, measured both ways); the sealed hut still at its floor; the lamp still 0 lux outside its wall. |
-| 3 | The 0.5 m analytic cascade on the near field's live list and gate; `build_gi.h`'s arithmetic moves. | `--build-test` 18--23 at 0 failures; `--leak-test` all verdicts; `--shake` on the phase 0 snapshot at or under its current worst frame. |
+| 2 | **BUILT, and its own guard has to wait for phase 3.** Piece hits return radiance off an exact face normal; the reader's second gate built behind the same flag. The bounce is worth +8% of a room -- and the 2 m lattice reaches 1.4x of the enclosure where the build field's 0.5 m reaches 17x. | Done; see below. **It reorders the phases**: the fine cascade is a prerequisite for measuring phase 2, not a follow-on. |
+| 3 | **Now a prerequisite for phase 2's guard, not a step after it** (phase 2 measured the 2 m lattice at 1.4x against the needed 17x). The 0.5 m analytic cascade on the near field's live list and gate; `build_gi.h`'s arithmetic moves. | `--build-test` 18--23 at 0 failures; `--leak-test` all verdicts, INCLUDING the sealed hut back at its floor with the near field carrying it alone; `--shake` at or under its current worst frame. |
 | 4 | Delete `build_field.{h,cpp}`, the shader, the field path and the fifth contributor. | Walking the unbuilt world unchanged; cracks 0; the frame at or under today's. |
 | 5 | `shape.parts`, and section 22 narrowed to occluders and widened to parts. | An arch admits light through its opening; section 22 green per part. |
 | C | Retest SSGI indoors (independent, any time). | One flag, a still in a built room at fixed exposure, with and without. |
@@ -447,6 +447,96 @@ Guards with the flag off: `--build-test` and `--craft-test` 0 failures,
 both `--leak-test` verdicts PASS with the hut at 26.9 nits against 458 and
 the sealed chamber at 0.00101, cracks 0, walking the unbuilt world 6.55 /
 6.57 ms against the recorded 6.57 / 6.59.
+
+### Phase 2, as measured (2026-12-02)
+
+A probe ray that meets a piece now comes back carrying radiance. The face
+normal is **exact** -- the entry point lies on a face, so one of the three
+`|coord| / extent` is 1 and the others are under it, which is the decision
+5 claim made good: no bisection and no gradient, where a terrain hit gets
+both. Without it the gradient is ZERO, because pieces are deliberately not
+in the occupancy volume, and `nf_hit`'s fallback makes every piece a disc
+facing the ray. The shadow bias comes down with it, 0.5 m to 0.1: half a
+metre is there because the occupancy is a metre-resolution guess at the
+mesh, and a piece is not a guess -- half a metre would take the lookup
+clean past an eave. The albedo is `build.hlsl`'s grain mean
+(`kNfPieceAlbedo`), which is open question 1 and unchanged.
+
+**The reader's second gate is built too, behind the same flag**, because
+phase 1 found that without it the probes trace and their answers are
+thrown away. It is the enclosure, as predicted: `knf` takes the larger of
+the terrain's own depth test and `smoothstep(0.95, 0.5, enclosure)`, so a
+materially enclosed point reads the probes and the open world is untouched.
+
+`--leak-test`, the near field carrying the building's light ALONE
+(`BIOMES_NF_PIECES_SOLO`: the volume is still filled and still the gate,
+but its scalar is not applied to the sky), repeatable to the digit:
+
+| | sealed hut | with a doorway |
+| --- | --- | --- |
+| the lighting not told a building is there | 458 nits | -- |
+| the near field alone, hits sending NOTHING | **337** | 342 |
+| the near field alone, hits returning RADIANCE | **364** | 369 |
+| the build field, as it ships | 26.9 | 61.4 |
+
+**Two readings, and the second is the one that matters.**
+
+**The bounce off piece faces is worth +8% of the room** (337 -> 364), which
+is the phase working: the same rays, the same shadowing, only what a hit
+RETURNS different.
+
+**And the 2 m probe lattice cannot light a 4 m room.** The near field
+alone gets the sealed hut to 73.6% of the untold room where the build
+field's 0.5 m lattice gets to 5.9% -- 1.4x against 17x. This is ADR-010
+phase 4's own measurement arriving in a new place: 1 m was 54% wrong
+against the exact answer and 0.5 m was 20%, so 2 m was never going to hold
+a room. `nf_sample` brackets eight probes 2 m apart, and across a 4 m room
+that bracket straddles the wall, so every point inside is part-lit by a
+probe standing outside.
+
+**That reorders the phases.** Decision 7's fine cascade is not an
+optimisation on top of a working merge; it is the mechanism, and phase 2's
+own guard -- the sealed hut at its floor -- cannot pass until it exists.
+Phase 3 is therefore a prerequisite for validating phase 2 rather than a
+step after it, and the phase table says so. Nothing about phase 2 is
+suspected to be wrong; it is unmeasurable at this pitch, which is a
+different statement and is why the +8% was worth getting.
+
+#### Three faults on the way, all the same shape
+
+Each was a value FETCHED where it should have been PASSED IN, and each was
+found by a measurement rather than by reading the code.
+
+**A reference from the wrong call graph.** The gate first called
+`build_enclosure` inside `hfgi_sample`. That function is on
+`height_gi.hlsl`'s call graph as well, and that pass's root signature does
+not have the building's volumes -- the shader compiled and the PSO was
+refused ("heightfield gi pso"). FXC strips what a kernel cannot reach, so
+`gi_build`'s existing call had never pulled t51 in; mine did. The
+enclosure is an argument now.
+
+**A gate that switched itself off in the configuration it was built to
+test.** It then read `gi_build`, which solo mode forces to 1 on purpose --
+so with the near field carrying the light alone, the gate never fired and
+the sealed hut read **429 nits against 458** instead of going dark. The
+raw `build_enclosure` and the applied `gi_build` are two different numbers
+and the gate wants the first.
+
+**And the probe that separated "small" from "absent".** With the gate
+working, the hut snapshot read **identically at albedo gain 0, 1 and 20**
+-- 186.246 to three decimals every time -- which reads exactly like
+radiance that never arrives. It arrives: a marked flat-red return above
+gain 100 painted **95.7% of the frame**, so rays were hitting pieces and
+being lit, and the answer really was nothing. That snapshot's hut is
+sealed, nothing lights its inner faces, and the bounce off them is
+correctly zero. **A bounce measurement needs a room the sun reaches**,
+which is why the reading above is `--leak-test`'s doorway hut and not the
+snapshot. The gain dial stays, debug branch and all: no small number can
+tell those two cases apart.
+
+Guards with the flag off: `--build-test` and `--craft-test` 0 failures,
+both `--leak-test` verdicts PASS with the hut at 26.9 nits against 458 and
+the sealed chamber at 0.00101, walking the unbuilt world 6.63 / 6.63 ms.
 
 **Phase 1 is the whole risk and it is deliberately not a build step.** The
 work order that asked for part A assumed the merge was close to free

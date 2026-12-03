@@ -176,6 +176,10 @@ public:
     // ADR-011 phase 1: this frame's occluder boxes, as BuildField gathered
     // them (3 float4 each). Ignored unless BIOMES_NF_PIECES is set.
     void set_pieces(const float* boxes, size_t count);
+    // ADR-011 phases 1 and 2: is the experiment on at all? The reader's own
+    // gate (hfgi.hlsli) asks, because consulting the probes indoors is only
+    // right when something has traced the pieces.
+    bool pieces_on() const { return piece_cover_ != 0.0f && pieces_ > 0; }
     // The player's edits changed inside a world box: its blocks are filled
     // again (field + edits) and the probes whose cones can reach it re-traced.
     void invalidate_box(const float lo[3], const float hi[3]);

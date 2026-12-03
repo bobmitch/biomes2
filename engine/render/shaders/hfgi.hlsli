@@ -238,7 +238,13 @@ float nf_cover(float3 world) {
 // sees a whole open hemisphere about n, as kSkyMean * vis_e is the sky's
 // irradiance. `bounce`: the terrain's bounce irradiance, lux. `cover` how
 // much to trust it (0 off the map), for the caller to blend its fallback.
-void hfgi_sample(float3 world, float3 n, out float vis_e, out float3 bounce, out float cover) {
+// `build_enc` is how much of the outside a BUILDING leaves this point, or
+// 1 where nothing is built. It is passed IN rather than fetched here: this
+// function is on height_gi.hlsl's call graph too, and that pass's root
+// signature does not have the building's volumes, so a reference to them
+// from inside here compiles and then fails to make a pipeline.
+void hfgi_sample(float3 world, float3 n, float build_enc, out float vis_e, out float3 bounce,
+                 out float cover) {
     vis_e = 0.0f;
     bounce = float3(0.0f, 0.0f, 0.0f);
     cover = 0.0f;
@@ -263,6 +269,16 @@ void hfgi_sample(float3 world, float3 n, out float vis_e, out float3 bounce, out
     float dnf;
     float knf = 0.0f;
     if (nf_depth(world, dnf)) knf = max(smoothstep(-0.5f, -1.5f, dnf), dh < -1.5f ? 1.0f : 0.0f);
+    // THE SECOND GATE (ADR-011 phase 1's finding, phase 2's use of it; off
+    // unless BIOMES_NF_PIECES). The test above asks how far UNDER THE
+    // TERRAIN a point is, and a wall inside a hut on open meadow is under
+    // nothing -- so the near field is never consulted indoors, and in
+    // phase 1 the probes that had just started tracing had their answers
+    // thrown away. A building has no analogue of nf_depth. What it has is
+    // the ENCLOSURE, which is the same question asked of the pieces, so
+    // that is the blend: materially enclosed reads the probes, the open
+    // world is untouched, and the two gates take whichever is the larger.
+    if (l_nf2.x > 0.5f) knf = max(knf, smoothstep(0.95f, 0.5f, build_enc));
     float4 nv = 0.0f, nr = 0.0f, ng = 0.0f, nb = 0.0f;
     // An if, not `knf > 0 && nf_sample(...)`: HLSL's && does NOT short-circuit,
     // and that one line ran the eight probes on every terrain pixel and threw

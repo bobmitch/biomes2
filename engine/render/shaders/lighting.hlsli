@@ -94,6 +94,14 @@ float gi_canopy(float3 world) {
 // the meadow a shed stands on is wholly outside its walls.
 float gi_build(float3 world, float3 n) {
 #ifdef ENGINE_BUILD_GI_HLSLI
+    // BIOMES_NF_PIECES_SOLO (ADR-011 phase 2's A/B): the volume is still
+    // filled and still the READER'S GATE -- which is what the fine
+    // analytic cascade would be once this ships -- but its scalar is not
+    // applied to the sky, so the building's light is the near field's
+    // alone. `--no-build-gi` cannot do this: it stops the volume being
+    // filled at all, so the gate has nothing to read and the probes are
+    // never consulted.
+    if (l_nf2.y > 0.5f) return 1.0f;
     return build_enclosure(world, n);
 #else
     return 1.0f;
@@ -144,7 +152,18 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     {
         float vis_e, hcov;
         float3 hb;
-        hfgi_sample(world, n, vis_e, hb, hcov);
+        // THE RAW ENCLOSURE, not gi_build's. The gate inside asks "is
+        // this point inside a building", and in solo mode gi_build answers
+        // 1 on purpose -- so passing it would switch the gate off exactly
+        // in the configuration the gate exists to test. Measured the hard
+        // way: a sealed hut read 429 nits against 458 instead of going
+        // dark, because nothing replaced the enclosure that solo removed.
+#ifdef ENGINE_BUILD_GI_HLSLI
+        const float enc_raw = build_enclosure(world, n);
+#else
+        const float enc_raw = 1.0f;
+#endif
+        hfgi_sample(world, n, enc_raw, vis_e, hb, hcov);
         if (hcov > 0.0f) fb = lerp(fb, kSkyMean * (vis_e * sv) + hb, hcov);
     }
 #endif

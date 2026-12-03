@@ -923,6 +923,12 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     // A3: the march sphere traces only if the field is actually being made.
     c.piece[0] = float(pieces_);
     c.piece[1] = piece_cover_;
+    // BIOMES_NF_PIECES_GAIN: what a piece hit's albedo is multiplied by.
+    // 0 occludes and sends nothing back (phase 2's own A/B), 1 ships, and
+    // a large value separates "the bounce is honestly small here" from
+    // "the bounce is not arriving at all", which no small number can.
+    static const char* gain_env = std::getenv("BIOMES_NF_PIECES_GAIN");
+    c.piece[2] = gain_env ? float(std::atof(gain_env)) : 1.0f;
     c.dist[0] = (sphere_ && dist_jump_ > 0) ? 1.0f : 0.0f;
     c.dist[1] = float(dist_jump_ > 0 ? dist_jump_ * 2 : 16);
     std::memcpy(cb_cpu_[f], &c, sizeof c);

@@ -531,18 +531,43 @@ float nf_occ_lin(float3 wp) {
 // `near`: how near a local light may count (kNfLightNear, or the ray's
 // footprint past kNfSplit); 0 lights none. `far`: a FAR hit, which skips the
 // fast lights (below).
-float3 nf_hit(float3 p, float3 d, float sun_w, float near, bool far) {
-    const float e = 0.5f;
-    const float3 g = float3(nf_occ_lin(p + float3(e, 0, 0)) - nf_occ_lin(p - float3(e, 0, 0)),
-                            nf_occ_lin(p + float3(0, e, 0)) - nf_occ_lin(p - float3(0, e, 0)),
-                            nf_occ_lin(p + float3(0, 0, e)) - nf_occ_lin(p - float3(0, 0, e)));
-    float3 n = dot(g, g) > 1e-8f ? -normalize(g) : -d;
+// What a PIECE sends back, where kNfWallAlbedo is what dug rock sends:
+// `build.hlsl`'s grain is a function of model-space position and has no
+// single colour of its own, so this is its mean, and it is a constant only
+// until ADR-009 decision 11b gives pieces materials (ADR-011 open
+// question 1).
+static const float3 kNfPieceAlbedo = float3(0.36f, 0.26f, 0.16f);
+
+float3 nf_hit(float3 p, float3 d, float3 pn, float sun_w, float near, bool far) {
+    // A PIECE HANDS ITS OWN FACE NORMAL IN, and that is the whole reason a
+    // piece hit is better behaved than a terrain one: the box test gives an
+    // exact point and an exact normal where the terrain gets a bisection
+    // and an occupancy gradient. Without it the gradient here is ZERO --
+    // pieces are deliberately not in the occupancy volume (ADR-011
+    // decision 6) -- and the fallback makes every piece a disc facing the
+    // ray, so the sun's N.L is whatever the ray happened to be doing.
+    const bool exact = dot(pn, pn) > 0.5f;
+    float3 n;
+    if (exact) {
+        n = pn;
+    } else {
+        const float e = 0.5f;
+        const float3 g = float3(nf_occ_lin(p + float3(e, 0, 0)) - nf_occ_lin(p - float3(e, 0, 0)),
+                                nf_occ_lin(p + float3(0, e, 0)) - nf_occ_lin(p - float3(0, e, 0)),
+                                nf_occ_lin(p + float3(0, 0, e)) - nf_occ_lin(p - float3(0, 0, e)));
+        n = dot(g, g) > 1e-8f ? -normalize(g) : -d;
+    }
     if (dot(n, d) > 0.0f) n = -n;   // it faces the ray that found it
+    // Half a metre out is the terrain's bias, and it is there because the
+    // occupancy is a metre-resolution guess at the mesh. A piece is exact,
+    // so it wants the cascade's own bias and no more -- half a metre would
+    // take the shadow lookup clean past an eave.
+    const float bias = exact ? 0.1f : 0.5f;
     float3 E = float3(0.0f, 0.0f, 0.0f);
     // The sun. The volume's wall is a metre-resolution guess at the real
     // mesh, so the shadow is taken half a metre out along the normal.
     const float nl = dot(n, kSunDir);
-    if (nl > 0.0f && sun_w > 0.0f) E += kSunLux * (nl * sun_w * nf_key_visibility(p + n * 0.5f));
+    if (nl > 0.0f && sun_w > 0.0f) E += kSunLux * (nl * sun_w * nf_key_visibility(p + n * bias));
     // Local lights, only those with a shadow (one past the 24th lights
     // through rock). Before the coarse level and the light timer they came
     // OUT: their bounce faded in through the probes' history, and a ray that
@@ -576,11 +601,21 @@ float3 nf_hit(float3 p, float3 d, float sun_w, float near, bool far) {
             const float w = saturate(1.0f - x * x);
             float3 El = Lg.intensity * (w * w / max(d2, near * near));
             if (Lg.type > 0.5f) El *= smoothstep(Lg.cos_outer, Lg.cos_inner, dot(-l, Lg.spot_dir));
-            E += El * (ndl * local_shadow_taps(Lg, p + n * 0.5f, n, l, true));
+            E += El * (ndl * local_shadow_taps(Lg, p + n * bias, n, l, true));
         }
     }
+    // BIOMES_NF_PIECES_DARK: a piece OCCLUDES and sends nothing back,
+    // which is the A/B for phase 2 by itself -- the same rays, the same
+    // shadowing, and only what a hit RETURNS different.
+    // A gain over 100 is the DEBUG probe: a piece hit returns a flat bright
+    // red whatever the lighting says, which separates "no ray is hitting a
+    // piece" from "the hit is lit and the answer is small".
+    if (exact && nf_piece.z > 100.0f) return float3(50.0f, 0.0f, 0.0f);
     E += nf_hit_irradiance(p, n);
-    const float3 L = kNfWallAlbedo * (E * (1.0f / kPi));
+    // nf_piece.z scales a PIECE's albedo only: 0 is "it occludes and sends
+    // nothing back", 1 ships, and a large value is the probe that tells a
+    // small honest answer apart from a broken one.
+    const float3 L = (exact ? kNfPieceAlbedo * nf_piece.z : kNfWallAlbedo) * (E * (1.0f / kPi));
     return (any(isnan(L)) || any(isinf(L))) ? float3(0.0f, 0.0f, 0.0f) : L;
 }
 
@@ -713,7 +748,8 @@ bool nf_merge(float3 o, float3 d, uint bin, out float vis, out float3 rad, out f
 // RAY, not once a step: a box is an analytic intersection, which is the
 // whole reason pieces can go in a march that is already paying for the
 // terrain. Capped at kBgReach (14 m) as the build field's own rays are.
-float nf_piece_t(float3 o, float3 d) {
+float nf_piece_t(float3 o, float3 d, out float3 pn) {
+    pn = float3(0.0f, 0.0f, 0.0f);
     float best = kBgFar;
     const int n = int(nf_piece.x);
     [loop] for (int i = 0; i < n; ++i) {
@@ -726,7 +762,23 @@ float nf_piece_t(float3 o, float3 d) {
         bg_box_point(dw.x, dw.y, dw.z, a.w, b.w, c.x, c.y, ox, oy, oz);
         float dx, dy, dz;
         bg_dir_in_box(d.x, d.y, d.z, a.w, b.w, c.x, c.y, dx, dy, dz);
-        best = min(best, bg_ray_t(ox, oy, oz, dx, dy, dz, b.x, b.y, b.z));
+        const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, b.x, b.y, b.z);
+        if (t >= best) continue;
+        best = t;
+        // THE FACE, EXACTLY (ADR-011 decision 5, phase 2). The entry point
+        // lies ON a face, so one of the three |coord| / extent is 1 and the
+        // others are under it -- no bisection and no gradient, which is
+        // what makes a piece hit better behaved than a terrain hit.
+        const float3 l = float3(ox + dx * t, oy + dy * t, oz + dz * t);
+        const float3 r = abs(l) / max(float3(b.x, b.y, b.z), 1e-6f);
+        float3 ln = float3(0.0f, 0.0f, 0.0f);
+        if (r.x >= r.y && r.x >= r.z)      ln.x = l.x >= 0.0f ? 1.0f : -1.0f;
+        else if (r.y >= r.z)               ln.y = l.y >= 0.0f ? 1.0f : -1.0f;
+        else                               ln.z = l.z >= 0.0f ? 1.0f : -1.0f;
+        // Back into the world: the pitch, then the yaw, as the escape does.
+        float qy = ln.y, qz = ln.z;
+        if (c.y != 0.0f) bg_pitch_out(ln.y, ln.z, c.x, c.y, qy, qz);
+        pn = float3(ln.x * a.w - qz * b.w, qy, ln.x * b.w + qz * a.w);
     }
     return best;
 }
@@ -778,12 +830,14 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
     // A hit on one is treated as rock for now -- it stops the ray and takes
     // the wall albedo -- because what a piece hit RETURNS is phase 2 and
     // this phase is only allowed to measure.
-    const float t_piece = nf_piece.x > 0.0f ? nf_piece_t(o, d) : kBgFar;
+    float3 piece_n = float3(0.0f, 0.0f, 0.0f);
+    const float t_piece = nf_piece.x > 0.0f ? nf_piece_t(o, d, piece_n) : kBgFar;
+    bool on_piece = false;
     float esc = 1.0f;    // the sky access of the air a ray left the volume by
     float2 uv_out = 0.0f;
     bool on_out = false;
     [loop] for (int i = 0; i < 128; ++i) {
-        if (t >= t_piece) { t_air = min(t_air, t_piece); outcome = 2u; break; }
+        if (t >= t_piece) { t_air = t_piece; outcome = 2u; on_piece = true; break; }
         const float3 q = o + d * t;
         float2 uv;
         float top;
@@ -877,7 +931,8 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
         const float near = near_hit ? kNfLightNear
                          : nf_far_lights < 0.5f ? 0.0f
                          : max(kNfLightNear, t_air * (fine ? kNfFootFine : kNfFootCoarse));
-        rad = nf_hit(o + d * t_air, d, sun_w, near, !near_hit);
+        rad = nf_hit(o + d * t_air, d, on_piece ? piece_n : float3(0.0f, 0.0f, 0.0f), sun_w, near,
+                     !near_hit);
     }
 }
 

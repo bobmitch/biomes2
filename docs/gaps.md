@@ -337,7 +337,14 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   is under the terrain's top surface, so a wall inside a hut never asks
   it and the picture is bit-identical today. A building has no analogue
   of `nf_depth`, and deciding the blend is ADR-011 phases 3 and 4.
-  [Lighting; ADR-011 phase 1]
+  **Phase 2 built that gate** (the enclosure, as predicted) and piece hits
+  that return radiance off an exact face normal: the bounce is worth +8%
+  of a room (337 -> 364 nits). **It also showed the 2 m probe lattice
+  cannot light a 4 m room** -- the near field alone reaches 73.6% of the
+  untold room where the build field's 0.5 m lattice reaches 5.9%, 1.4x
+  against 17x -- so the fine cascade is the mechanism rather than an
+  optimisation, and phase 2's own guard waits on phase 3.
+  [Lighting; ADR-011 phases 1 and 2]
 - **The build field has a direction but no DEPTH MOMENTS and its
   escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
   The moments' job is to stop a reader on one side of a 12 cm wall
