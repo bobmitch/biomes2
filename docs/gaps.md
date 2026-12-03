@@ -362,7 +362,25 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   that keep to 0.99 reads 0.260. Letting a probe that already holds a
   converged answer skip the ramp is a change the 2 m level shares and was
   not made here.
-  [Lighting; ADR-011 phases 1, 2 and 3]
+  **Phase 4 deleted the build field** -- both volumes, all six payloads,
+  the fill and emissive passes, the per-pixel reader and eighteen heap
+  slots -- and the near field lights a building on its own. Three things
+  are open after it. **The probes' noise now reaches the picture
+  undiluted**, where ADR-010's scalar multiplied it by 0.05: the hut
+  snapshot's `--shake` is 2.499 mean |dLuma| a frame against the old
+  0.477, though the pixels moving more than 20 levels went 0.0142% to
+  0.0078%. The floor, the emission, AO and both gate radii are all ruled
+  out by measurement; the two levers left are that **the 2 m probes still
+  jitter by a fresh hash each update** (right when a round robin returned
+  to them every ~32 frames, wrong now the live pass traces them every
+  frame -- the cascade's own fix was exactly this) and that **a still
+  restarts the running mean** even for a probe that already holds a
+  converged answer, which is what `--shake` actually measures. **And the
+  5% FLOOR is now the dominant term rather than a backstop**: the
+  geometry's own answer is 2.3%, so `--build-enclosure 0` is what a sealed
+  hut (10.4 nits) and a doorway (6.4x against 2.2x) really look like, and
+  whether to take it is a design call.
+  [Lighting; ADR-011 phases 1 to 4]
 - **The build field has a direction but no DEPTH MOMENTS and its
   escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
   The moments' job is to stop a reader on one side of a 12 cm wall

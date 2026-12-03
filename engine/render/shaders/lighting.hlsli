@@ -87,37 +87,16 @@ float gi_canopy(float3 world) {
 #endif
 }
 
-// How much of the outside a BUILDING leaves a point (build_gi.hlsli): 1
-// everywhere nothing is built. Unlike the canopy it scales the terrain's
-// BOUNCE as well as the sky, and that is not an oversight: a crown has the
-// lit ground under it, so the bounce arrives from inside the shade, where
-// the meadow a shed stands on is wholly outside its walls.
-float gi_build(float3 world, float3 n) {
-#ifdef ENGINE_BUILD_GI_HLSLI
-    // BIOMES_NF_PIECES_SOLO (ADR-011 phase 2's A/B): the volume is still
-    // filled and still the READER'S GATE -- which is what the fine
-    // analytic cascade would be once this ships -- but its scalar is not
-    // applied to the sky, so the building's light is the near field's
-    // alone. `--no-build-gi` cannot do this: it stops the volume being
-    // filled at all, so the gate has nothing to read and the probes are
-    // never consulted.
-    if (l_nf2.y > 0.5f) return 1.0f;
-    return build_enclosure(world, n);
-#else
-    return 1.0f;
-#endif
-}
-
-// And what an emissive piece puts ON it (ADR-010 decision 7): irradiance
-// in lux, ADDED rather than multiplied. A lamp is light arriving, where
-// the enclosure above is sky being let through.
-float3 gi_build_emit(float3 world, float3 n) {
-#ifdef ENGINE_BUILD_GI_HLSLI
-    return build_emissive(world, n);
-#else
-    return float3(0.0f, 0.0f, 0.0f);
-#endif
-}
+// ADR-011 PHASE 4: `gi_build` AND `gi_build_emit` ARE GONE WITH THE VOLUME
+// THEY READ. A building no longer scales the sky with a scalar and no
+// longer adds a lamp's irradiance on top: the near field's probes see the
+// pieces themselves, so the enclosure falls out of the answer they give
+// and a lamp is a hit that comes back carrying its own radiance. What is
+// left of ADR-010's decision here is the FLOOR (l_nf2.z, the tuning
+// panel's "Sealed room floor"), because how dark a windowless shed is at
+// noon stays a design call and not a measurement -- a timber shell is
+// boards with gaps between them, and a room metering at the display's
+// black is a hole in the picture rather than a dark room.
 
 float gi_luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
 
@@ -152,19 +131,16 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     {
         float vis_e, hcov;
         float3 hb;
-        // THE RAW ENCLOSURE, not gi_build's. The gate inside asks "is
-        // this point inside a building", and in solo mode gi_build answers
-        // 1 on purpose -- so passing it would switch the gate off exactly
-        // in the configuration the gate exists to test. Measured the hard
-        // way: a sealed hut read 429 nits against 458 instead of going
-        // dark, because nothing replaced the enclosure that solo removed.
-#ifdef ENGINE_BUILD_GI_HLSLI
-        const float enc_raw = build_enclosure(world, n);
-#else
-        const float enc_raw = 1.0f;
-#endif
-        hfgi_sample(world, n, enc_raw, vis_e, hb, hcov);
+        float built;
+        hfgi_sample(world, n, vis_e, hb, hcov, built);
         if (hcov > 0.0f) fb = lerp(fb, kSkyMean * (vis_e * sv) + hb, hcov);
+        // THE SEALED ROOM'S FLOOR, where the probes say a building is what
+        // they answered about. ADR-010 chose 5% of the open sky
+        // deliberately and the merge does not change that call -- only
+        // where it is applied. It is weighted by the share so it cannot
+        // touch a sealed CAVE, which is honestly 0.001 nits and must stay
+        // there.
+        if (built > 0.0f) fb = lerp(fb, max(fb, fb_hemis * l_nf2.z), built);
     }
 #endif
 #ifdef ENGINE_SSGI_HLSLI
@@ -180,16 +156,15 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     // the heightfield's share of the hemispheres, and folding the enclosure
     // into it would have gi_sky_visibility (g_gi_sky * g_gi_all) charge for
     // it twice.
-    const float enc = gi_build(world, n);
-    g_gi_enc = enc;
-    g_gi_sky = sv * enc;
-    // The lamp's own light goes on AFTER the enclosure, for the reason it
-    // is a separate term at all: the enclosure says how much of the
-    // OUTSIDE reaches this point, and a lamp is inside. Multiplying it by
-    // the enclosure would have a room's own light put out by its own
-    // walls. It is diffuse only -- a lamp does not show in gi_specular's
-    // reflection, which is the local lights' own standing compromise.
-    return fb * enc + gi_build_emit(world, n);
+    // THE SPECULAR AND THE SKY SHARE NEED NO ENCLOSURE OF THEIR OWN NOW.
+    // g_gi_all is the ratio of what the point really gets to the two open
+    // hemispheres, and with the probes carrying the building that ratio
+    // already collapses indoors -- where ADR-010 measured a sealed hut
+    // keeping 11.8% through the reflected GROUND, which is not in `sky`,
+    // because the heightfield was never told about the walls.
+    g_gi_enc = 1.0f;
+    g_gi_sky = sv;
+    return fb;
 }
 
 // Radiance (nits) arriving along the mirror direction, prefiltered by
@@ -204,11 +179,10 @@ float3 gi_specular(float3 world, float3 n, float3 view, float roughness) {
     const float3 broad = lerp(kGroundRadiance, kSkyMean * sky, 0.5f + 0.5f * n.y);
     // The ground's share is NOT in `sky`, and a building has to take it as
     // well: the lit meadow a shed stands on is outside its walls, where a
-    // crown has the lit ground under it. Measured -- without this a sealed
-    // hut kept 11.8% of the open room with its enclosure at 0, and all of it
-    // was the reflected ground.
-    const float enc = g_gi_sky >= 0.0f ? g_gi_enc : gi_build(world, n);
-    return lerp(sharp, broad, roughness * roughness) * all * enc;
+    // crown has the lit ground under it. `all` is what carries that since
+    // ADR-011 phase 4 -- it is the ratio of the whole diffuse answer to the
+    // open hemispheres, and the probes put the walls into that answer.
+    return lerp(sharp, broad, roughness * roughness) * all;
 }
 
 // How much of the sky a point sees: 0 in a sealed cave. What gi_diffuse

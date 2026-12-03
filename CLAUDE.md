@@ -2579,18 +2579,37 @@ nearest the crosshair and the way to pick another is to point at it.
   (`engine/render/build_gi.h`, `shaders/build_gi.hlsli`; 2026-11-30).
   **`docs/adr-010-indoor-light.md` is the plan to replace it, and its
   PHASES 0 TO 4 ARE BUILT** (2026-12-01).
-  **`docs/adr-011-one-probe-system.md` is where it goes next, and its
-  PHASES 1 TO 3 ARE BUILT** (2026-12-03, all of it behind
-  `BIOMES_NF_PIECES=<the gate's radius in m>` and off by default): the
-  pieces into the near field's own march, returning RADIANCE rather than
-  a bit, with this volume deleted in phase 4 and authored furniture kept
-  out of the GI altogether. **The near field now seals a room BETTER than
-  this volume does** -- carrying the building alone it takes a sealed hut
-  to 43.9x the untold room where the build field gives 17.0x, and a
-  doorway to 6.4x the sealed room where the build field gives 2.3x -- and
-  the two systems together cost 1.042 ms on the hut snapshot where the
-  merged one costs 0.790. Three things from building it are worth having
-  here, because none of them is about buildings:
+  **AND IT IS GONE. `docs/adr-011-one-probe-system.md` PHASES 1 TO 4 ARE
+  BUILT AND SHIPPING** (2026-12-03): both volumes, all six payloads, the
+  fill and the emissive pass, the per-pixel reader and eighteen heap slots
+  are deleted, and **the NEAR FIELD's probes light a building** -- they
+  were already marching the terrain through the same space, so a second
+  volume, a second accumulation and a second reader were describing the
+  same geometry twice. `build_field.{h,cpp}` survives GUTTED: the gather
+  (which pieces are near, their boxes, their emission, whether the cap
+  bound) and the CPU's own evaluation of build_gi.h at a point, which the
+  air at the camera needs and which `--build-test` asserts. **A lamp is a
+  HIT now**, not a volume: the piece list carries what a box gives off and
+  a ray that ends on one brings its radiance back, with the direction
+  carried by the SH it lands in.
+  **The picture is within a nose of what it was** -- a sealed hut 29.2
+  nits against 457 where the volume gave 26.8, a doorway 63 against 61.2
+  -- because ADR-010's 5% FLOOR is kept and is what sets a sealed room's
+  brightness either way. **The geometry can answer it now, though**: the
+  near field's own reading is 2.3%, and `--build-enclosure 0` gives the
+  hut 10.4 nits and a doorway worth 6.4x the sealed room against the
+  volume's 2.3x -- which is the merge's real gain, one flag away, and a
+  design call rather than a measurement. **The cost is PARITY, not a
+  saving** (6.155 ms serialised against 6.084 on the hut snapshot): phase
+  1 projected 0.43 ms and the ledger left out that a probe read is eight
+  structured fetches where a volume read is one, and that the cascade's
+  hits are LIT where a cell returns a bit. **And a built scene is noisier**
+  -- `--shake` 2.499 mean |dLuma| a frame against 0.477, with the pixels
+  moving over 20 levels going the other way, 0.0142% to 0.0078% -- because
+  the probes' Monte Carlo noise reaches the picture undiluted where the
+  volume's scalar multiplied it by 0.05 (gaps.md has the two levers).
+  Four things from building it are worth having here, because none of
+  them is about buildings:
   - **A SHADOW MAP CANNOT SEE A WALL, and the whole of a sealed room's
     leak was that.** A near-field hit takes the key light from the THIRD
     cascade -- the only one fitted round the camera rather than a slice
@@ -2617,6 +2636,16 @@ nearest the crosshair and the way to pick another is to point at it.
     other case. A longer memory alone moved it by 0.016, and two turns a
     frame made it worse (in play two turns at one blend is keep SQUARED,
     which halves the memory).
+  - **A GATE AND THE ANSWER IT GATES SHOULD BE THE SAME MEASUREMENT.**
+    Phase 2's reader consulted the probes where a SECOND system's scalar
+    said a building was near, and that pair could disagree -- and did, in
+    the one configuration built to test it. The probes say it themselves
+    now (a meta word of 1 for valid and 2 for valid and piece-aware), so
+    there is nothing to keep in step. The cost of asking them is real,
+    though -- eight structured reads against a volume's one trilinear
+    fetch -- so one BOUNDING SPHERE round everything gathered is tested
+    first, in three operations, which is worth 0.17 ms of the terrain pass
+    on a built scene and all of it landscape nowhere near the building.
   - **IT HAS TWO PITCHES** (ADR-010 decision 5, phase 4): the 1 m volume
     over 64 x 32 x 64 m, and a SECOND of 32 x 24 x 32 cells at 0.5 m --
     16 x 12 x 16 m round the camera, the room the player is in and the
@@ -2633,7 +2662,8 @@ nearest the crosshair and the way to pick another is to point at it.
     0.5 m by 0.0262, twenty. **The obvious cheap fix is dead**: shrinking
     the NORMAL BIAS alone, a whole cell to half, leaves it at 51.6%, so
     the bias is two points of the fifty-four and the trilinear sampling
-    is the rest. In the picture (`--no-build-fine` is the A/B): a sealed
+    is the rest. In the picture (`--no-build-fine` was the A/B, and the
+    flag went with the volume in ADR-011 phase 4): a sealed
     hut **34.6 -> 26.8 nits**, 13.2x the untold room becoming 17.0x, the
     residual it keeps above the floor **2.6 -> 0.9 points**; a doorway
     75.2 -> 61.3, a sharper falloff.
@@ -2744,7 +2774,10 @@ nearest the crosshair and the way to pick another is to point at it.
     itself. A sealed hut went 35.3 -> 34.6 nits, which is not noise: the
     inner face of a wall faces AWAY from the outside. The fill 0.471 ->
     0.475 ms, the volume 256 KB -> 1 MB. "Lit from its door" in the
-    tuning panel's Build group, `--build-dir <k>`.
+    tuning panel's Build group, `--build-dir <k>`. (Since ADR-011 phase 4
+    the payload is gone with the volume -- a probe ray's own SH carries the
+    direction -- and the flag reaches only the CPU's evaluation, which is
+    what --build-test and --leak-test assert about the arithmetic.)
   - **The field ACCUMULATES; it was re-estimated from scratch every
     frame, and that made it the noisiest thing in the engine
     indoors.** 32 rays is a Monte Carlo estimate and one ray is 1/32

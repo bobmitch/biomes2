@@ -89,6 +89,11 @@ public:
     // counted with the build field still shipping and still the thing that
     // is read. BIOMES_NF_PIECES=<the gate's radius in metres> turns it on.
     static const int kPieceBoxes = BG_BOXES;
+    // Four float4 a box: centre and cos(yaw), half extents and sin(yaw),
+    // the pitch a roof has, and what it GIVES OFF (ADR-011 phase 4 --
+    // the emissive volume went with the rest, so a lamp is a ray's own
+    // hit and its radiance travels with its geometry).
+    static const int kPieceF4 = 4;
     // ADR-011 PHASE 3: THE 0.5 m ANALYTIC CASCADE, under the 2 m probes.
     // 32 x 24 x 32 cells of half a metre -- 16 x 12 x 16 m round the camera
     // -- toroidal in index space like everything else here, 32 rays a probe,
@@ -187,7 +192,7 @@ public:
     // floor is 95% of what it gets with the layer not told at all -- a
     // 72x step for one metre of door width, with no falloff either side.
     // A building is ONE SCALAR on the sky term now, cast against the
-    // pieces' own boxes (build_gi.hlsli).
+    // pieces' own boxes (build_gi.h).
     // archetypes.json's `underground` block: sky_falloff_m, sky_reach_m.
     // Before set_world (the reach is the flood's).
     bool load_config(const char* path, std::string& error);
@@ -207,6 +212,14 @@ public:
     // ADR-011 phase 1: this frame's occluder boxes, as BuildField gathered
     // them (3 float4 each). Ignored unless BIOMES_NF_PIECES is set.
     void set_pieces(const float* boxes, size_t count);
+    // The gain on what an emissive piece sends back; 0 is --no-build-emit.
+    void set_emit_gain(float k) { emit_gain_ = k; }
+    // How far from a piece a probe can still be piece-aware, which is what
+    // the reader's own bound has to allow for: the 2 m level's gate.
+    float piece_reach() const { return piece_gi_ ? (piece_cover_ > 0.0f ? piece_cover_ : 0.0f) : 0.0f; }
+    // --no-build-gi: the near field is not told the pieces are there,
+    // which is --leak-test's own control.
+    void set_piece_gi(bool on) { piece_gi_ = on; }
     // ADR-011 phases 1 and 2: is the experiment on at all? The reader's own
     // gate (hfgi.hlsli) asks, because consulting the probes indoors is only
     // right when something has traced the pieces.
@@ -356,6 +369,8 @@ private:
     // would use it. Read once; see record().
     // ADR-011 phase 1: the gate's radius in metres, 0 off.
     float piece_cover_ = 0.0f;
+    float emit_gain_ = 1.0f;
+    bool piece_gi_ = true;
     size_t pieces_ = 0;
     std::vector<float> piece_box_;
     int dist_jump_ = 0, dist_slab_ = 0;

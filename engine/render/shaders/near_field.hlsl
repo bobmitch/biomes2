@@ -132,6 +132,12 @@ StructuredBuffer<uint>   g_marks      : register(t6);
 // takes -- before any of it is deleted. BIOMES_NF_PIECES=<metres> switches
 // it on and sets the gate's radius.
 StructuredBuffer<float4> g_pieces     : register(t9);
+// FOUR float4 a box: (centre, cos yaw), (half extents, sin yaw), (cos, sin
+// of the pitch a roof has), and -- since ADR-011 phase 4 took the
+// building's own volume away -- (what it GIVES OFF, linear nits). An
+// emitter is an ordinary occluder; a ray that ends on one simply comes
+// back carrying this as well as what it reflects.
+static const int kNfPieceF4 = 4;
 static const uint kNfMarkWords = 132u;
 // Those distances, per voxel (0 where a fill left no answer: open).
 RWTexture3D<uint>        u_sky        : register(u22);
@@ -593,14 +599,15 @@ float nf_occ_lin(float3 wp) {
 // RAY, not once a step: a box is an analytic intersection, which is the
 // whole reason pieces can go in a march that is already paying for the
 // terrain. Capped at kBgReach (14 m) as the build field's own rays are.
-float nf_piece_t(float3 o, float3 d, out float3 pn) {
+float nf_piece_t(float3 o, float3 d, out float3 pn, out float3 pe) {
     pn = float3(0.0f, 0.0f, 0.0f);
+    pe = float3(0.0f, 0.0f, 0.0f);
     float best = kBgFar;
     const int n = int(nf_piece.x);
     [loop] for (int i = 0; i < n; ++i) {
-        const float4 a = g_pieces[3 * i];
-        const float4 b = g_pieces[3 * i + 1];
-        const float4 c = g_pieces[3 * i + 2];
+        const float4 a = g_pieces[kNfPieceF4 * i];
+        const float4 b = g_pieces[kNfPieceF4 * i + 1];
+        const float4 c = g_pieces[kNfPieceF4 * i + 2];
         const float3 dw = o - a.xyz;
         if (!bg_box_in_reach(dw.x, dw.y, dw.z, b.x, b.y, b.z)) continue;
         float ox, oy, oz;
@@ -610,6 +617,7 @@ float nf_piece_t(float3 o, float3 d, out float3 pn) {
         const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, b.x, b.y, b.z);
         if (t >= best) continue;
         best = t;
+        pe = g_pieces[kNfPieceF4 * i + 3].rgb * nf_dist.w;   // the emission gain (--build-emit)
         // THE FACE, EXACTLY (ADR-011 decision 5, phase 2). The entry point
         // lies ON a face, so one of the three |coord| / extent is 1 and the
         // others are under it -- no bisection and no gradient, which is
@@ -649,7 +657,7 @@ float nf_piece_t(float3 o, float3 d, out float3 pn) {
 // question 1).
 static const float3 kNfPieceAlbedo = float3(0.36f, 0.26f, 0.16f);
 
-float3 nf_hit(float3 p, float3 d, float3 pn, float sun_w, float near, bool far) {
+float3 nf_hit(float3 p, float3 d, float3 pn, float3 pe, float sun_w, float near, bool far) {
     // A PIECE HANDS ITS OWN FACE NORMAL IN, and that is the whole reason a
     // piece hit is better behaved than a terrain one: the box test gives an
     // exact point and an exact normal where the terrain gets a bisection
@@ -692,8 +700,8 @@ float3 nf_hit(float3 p, float3 d, float3 pn, float sun_w, float near, bool far) 
         // is the same tier the rest of this does -- declared occluders,
         // traced, not sampled.
         if (v > 0.0f && nf_piece.x > 0.0f) {
-            float3 sn;
-            if (nf_piece_t(p + n * 0.05f, kSunDir, sn) < kBgFar) v = 0.0f;
+            float3 sn, se;
+            if (nf_piece_t(p + n * 0.05f, kSunDir, sn, se) < kBgFar) v = 0.0f;
         }
         E += kSunLux * (nl * sun_w * v);
     }
@@ -740,15 +748,22 @@ float3 nf_hit(float3 p, float3 d, float3 pn, float sun_w, float near, bool far) 
     // red whatever the lighting says, which separates "no ray is hitting a
     // piece" from "the hit is lit and the answer is small".
     if (exact && nf_piece.z > 100.0f) return float3(50.0f, 0.0f, 0.0f);
+    const float3 emit = pe;
     // The cascade where it reaches, the 2 m probes beyond it. An `if`, not
     // `||`: HLSL's does not short-circuit.
     float3 bounce;
     if (!nf_cas_irradiance(p, n, bounce)) bounce = nf_hit_irradiance(p, n);
     E += bounce;
+    // WHAT IT GIVES OFF (ADR-010 decision 7, ADR-011 phase 4): ADDED, after
+    // the albedo, because a lamp is light leaving the surface rather than
+    // light arriving at it. The emissive VOLUME and its direction payload
+    // are gone with the build field: a probe ray that ends on a lamp simply
+    // brings its radiance back, and the SH it lands in carries the
+    // direction the volume used to store on its own.
     // nf_piece.z scales a PIECE's albedo only: 0 is "it occludes and sends
     // nothing back", 1 ships, and a large value is the probe that tells a
     // small honest answer apart from a broken one.
-    const float3 L = (exact ? kNfPieceAlbedo * nf_piece.z : kNfWallAlbedo) * (E * (1.0f / kPi));
+    const float3 L = (exact ? kNfPieceAlbedo * nf_piece.z : kNfWallAlbedo) * (E * (1.0f / kPi)) + emit;
     return (any(isnan(L)) || any(isinf(L))) ? float3(0.0f, 0.0f, 0.0f) : L;
 }
 
@@ -881,8 +896,8 @@ bool nf_piece_near_r(float3 c, float r) {
     const int n = int(nf_piece.x);
     if (r <= 0.0f) return false;   // boxes tested, the gate left alone
     [loop] for (int i = 0; i < n; ++i) {
-        const float4 a = g_pieces[3 * i];
-        const float4 b = g_pieces[3 * i + 1];
+        const float4 a = g_pieces[kNfPieceF4 * i];
+        const float4 b = g_pieces[kNfPieceF4 * i + 1];
         const float3 dw = c - a.xyz;
         const float br = r + 1.733f * max(max(b.x, b.y), b.z);
         if (dot(dw, dw) <= br * br) return true;
@@ -917,8 +932,8 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
     // A hit on one is treated as rock for now -- it stops the ray and takes
     // the wall albedo -- because what a piece hit RETURNS is phase 2 and
     // this phase is only allowed to measure.
-    float3 piece_n = float3(0.0f, 0.0f, 0.0f);
-    const float t_piece = nf_piece.x > 0.0f ? nf_piece_t(o, d, piece_n) : kBgFar;
+    float3 piece_n = float3(0.0f, 0.0f, 0.0f), piece_e = float3(0.0f, 0.0f, 0.0f);
+    const float t_piece = nf_piece.x > 0.0f ? nf_piece_t(o, d, piece_n, piece_e) : kBgFar;
     bool on_piece = false;
     float esc = 1.0f;    // the sky access of the air a ray left the volume by
     float2 uv_out = 0.0f;
@@ -1018,8 +1033,8 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
         const float near = near_hit ? kNfLightNear
                          : nf_far_lights < 0.5f ? 0.0f
                          : max(kNfLightNear, t_air * (fine ? kNfFootFine : kNfFootCoarse));
-        rad = nf_hit(o + d * t_air, d, on_piece ? piece_n : float3(0.0f, 0.0f, 0.0f), sun_w, near,
-                     !near_hit);
+        rad = nf_hit(o + d * t_air, d, on_piece ? piece_n : float3(0.0f, 0.0f, 0.0f),
+                     on_piece ? piece_e : float3(0.0f, 0.0f, 0.0f), sun_w, near, !near_hit);
     }
 }
 
@@ -1239,7 +1254,12 @@ void nf_probe_body(uint li, uint k, bool from_live) {
     u_probes[o4 + 1] = lerp(gs_nf_r[0], u_probes[o4 + 1], keep);
     u_probes[o4 + 2] = lerp(gs_nf_g[0], u_probes[o4 + 2], keep);
     u_probes[o4 + 3] = lerp(gs_nf_b[0], u_probes[o4 + 3], keep);
-    u_probes[o4 + 4] = float4(1.0f, off);
+    // 1 VALID, 2 VALID AND PIECE-AWARE. That second value is the reader's
+    // gate since ADR-011 phase 4 took the building's own volume away: the
+    // near field says where it knows about a building, and nothing else
+    // has to. Every existing test is `meta.x < 0.5f`, so 2 reads as valid
+    // everywhere that only asked whether a probe was there.
+    u_probes[o4 + 4] = float4(nf_piece_near(c) ? 2.0f : 1.0f, off);
 }
 
 [numthreads(kNfRays, 1, 1)]
@@ -1692,9 +1712,9 @@ void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
         [loop] for (int ep = 0; ep < BG_ESCAPE_PASSES; ++ep) {
             bool moved = false;
             [loop] for (int b = 0; b < np; ++b) {
-                const float4 a = g_pieces[3 * b];
-                const float4 h = g_pieces[3 * b + 1];
-                const float4 q = g_pieces[3 * b + 2];
+                const float4 a = g_pieces[kNfPieceF4 * b];
+                const float4 h = g_pieces[kNfPieceF4 * b + 1];
+                const float4 q = g_pieces[kNfPieceF4 * b + 2];
                 const float3 dw = c + off - a.xyz;
                 float ex, ey, ez;
                 if (bg_escape_box(dw.x, dw.y, dw.z, a.w, h.w, q.x, q.y, h.x, h.y, h.z, ex, ey, ez)) {
@@ -1760,13 +1780,13 @@ void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
                                 float(seq) * float2(0.75487766f, 0.56984029f));
         const float3 d = nf_oct_dec((float2(float(k & 7u), float(k >> 3)) + jit) / float2(8.0f, 4.0f));
         const float dw = 4.0f * 3.14159265f / float(kNfCasRays);
-        float3 pn;
-        const float tp = nf_piece_t(cc, d, pn);
+        float3 pn, pe;
+        const float tp = nf_piece_t(cc, d, pn, pe);
         float vis;
         float3 rad;
         if (tp < kBgFar) {
             vis = 0.0f;
-            rad = nf_hit(cc + d * tp, d, pn, 1.0f, kNfLightNear, false);
+            rad = nf_hit(cc + d * tp, d, pn, pe, 1.0f, kNfLightNear, false);
         } else {
             vis = hf_irradiance(av, d) * (1.0f / 3.14159265f);
             rad = float3(hf_irradiance(ar, d), hf_irradiance(ag, d), hf_irradiance(ab, d)) * (1.0f / 3.14159265f);

@@ -112,11 +112,11 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           // [.. +6 ..] the building's field (BuildField), two levels and
-           // three payloads: the six SRVs the lit shaders read (how much
-           // of the open sky is left, what the emitters put in, and which
-           // way that came from, each coarse then fine), then the six
-           // UAVs the fills write and the six histories they blend into.
+           // [.. +6 ..] was the building's field (BuildField): eighteen
+           // slots of volumes, deleted in ADR-011 phase 4 -- the near
+           // field's probes trace the pieces instead. Left as a hole
+           // rather than closed up, so A3's slots and the asserts under
+           // them do not all move for a deletion.
            // [.. +24 ..] A3's distance transform (NearField, off by default):
            // two seed volumes and its answer, past everything else so that
            // turning it on moves no other slot.
@@ -124,15 +124,6 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
 static_assert(NearField::kUavSeedA == kFogOpenUav + 24 && NearField::kUavDist == kFogOpenUav + 26,
               "A3's distance volumes sit past the heap's other users");
-static_assert(BuildField::kSrv == kTrampleUav + 1 && BuildField::kSrvFine == kTrampleUav + 2 &&
-                  BuildField::kSrvHistEmitDirFine == kTrampleUav + 18,
-              "the building's field is the end of the heap");
-static_assert(BuildField::kSrvFine == BuildField::kSrv + 1 &&
-                  BuildField::kSrvEmit == BuildField::kSrv + 2 &&
-                  BuildField::kSrvEmitFine == BuildField::kSrv + 3 &&
-                  BuildField::kSrvEmitDir == BuildField::kSrv + 4 &&
-                  BuildField::kSrvEmitDirFine == BuildField::kSrv + 5,
-              "the six read volumes must be adjacent: one range of six reaches them all");
 static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
@@ -165,9 +156,12 @@ struct ShadowConstants {
     float near_field[4];   // the near field (near_field.h): the volume's min world voxel xyz; w ready
     float look3[4];        // ... hex-tiling on, far detail strength, far detail scale; rock hex-tiling on (RockLook)
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
-    float build[4];        // what is built (build_gi.hlsli): a sealed room's floor (y), on (z)
-    float build2[4];       // its field (build_field.h): the volume's min corner xyz, metres a cell
-    float build3[4];       // the FINE level's, the same way (ADR-010 phase 4)
+    // WHERE THE BUILDING IS, as one sphere: its centre and the radius
+    // within which a near-field probe can be piece-aware (0: nothing
+    // built). ADR-011 phase 4: the reader's gate is the probes themselves,
+    // and asking them costs eight structured reads, so this is what keeps
+    // a meadow a hundred metres from a shed from paying for it.
+    float build[4];
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
     float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
     // ADR-011 phases 1 and 2, off by default (BIOMES_NF_PIECES): x > 0.5
@@ -178,7 +172,7 @@ struct ShadowConstants {
     // probe index, in half-metre units) and whether it is being filled.
     float cas[4];
 };
-static_assert(sizeof(ShadowConstants) == 944, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 912, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -898,13 +892,13 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[13] = {};
+        D3D12_DESCRIPTOR_RANGE sr[12] = {};
         // ADR-011 phase 3: the 0.5 m analytic cascade at [43] (t31),
         // which hfgi.hlsli's nf_sample reads over the 2 m probes.
-        sr[12].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        sr[12].NumDescriptors = 1;
-        sr[12].BaseShaderRegister = 31;
-        sr[12].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
+        sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[11].NumDescriptors = 1;
+        sr[11].BaseShaderRegister = 31;
+        sr[11].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
@@ -959,16 +953,9 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].NumDescriptors = 1;
         sr[6].BaseShaderRegister = 43;
         sr[6].OffsetInDescriptorsFromTableStart = 65;
-        sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        // t51 coarse, t52 fine, then the same pair for what the emitters
-        // put in and the pair for which way it came: six adjacent slots,
-        // one range.
-        sr[11].NumDescriptors = 6;
-        sr[11].BaseShaderRegister = 51;   // the building's own sky visibility (build_gi.hlsli)
-        sr[11].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 13;
+        params[4].DescriptorTable.NumDescriptorRanges = 12;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1529,40 +1516,33 @@ void Renderer::record_shadows(const ViewConstants& view) {
     sc.shadow2[0] = shadow_normal_offset_;
     sc.shadow2[1] = shadow_bias_;
     // What the player has built darkens the sky term AND the bounce, through
-    // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
+    // the same hook (build_gi.h). The pieces are no longer voxelised into
     // the near field or the sky-access flood at all: a 1 m lattice cannot
     // represent a doorway, which is measured in that header.
-    sc.build[0] = build_dir_;
-    sc.build[1] = build_floor_;
+    sc.build[3] = 0.0f;
     build_cam_enclosure_ = 1.0f;
     const bool build_gi_on = structures_ != nullptr && build_gi_ && mode_ != Mode::Wireframe;
-    sc.build3[3] = 0.0f;
-    build_fine_.gather(build_gi_on && build_fine_on_ ? structures_ : nullptr, view.cam_pos,
-                       post_frame_);
-    // ADR-011 phase 1: the near field is handed the SAME gathered list,
-    // so what it tests and what the build field tests cannot drift apart
-    // while the two are being compared. It ignores them unless
-    // BIOMES_NF_PIECES is set, and nothing downstream reads its answer
-    // for the building -- the build field is still the one that does.
+    // ADR-011 PHASE 4: ONE GATHER, AND THE NEAR FIELD IS WHAT READS IT.
+    // The boxes still come from build_field_, which is no longer a field at
+    // all -- it keeps the gather, the cap reporting and the CPU's own
+    // evaluation of the same arithmetic (the camera's enclosure for the
+    // AIR, and what --build-test asserts), and its volumes, its shader and
+    // its per-pixel reader are gone.
     const size_t build_boxes = build_field_.gather(build_gi_on ? structures_ : nullptr,
                                                    view.cam_pos, post_frame_);
-    near_.set_pieces(build_field_.box_data(), build_boxes);
+    near_.set_pieces(build_field_.piece_data(), build_boxes);
     sc.nf2[0] = near_.pieces_on() ? 1.0f : 0.0f;
-    static const bool nf_solo = std::getenv("BIOMES_NF_PIECES_SOLO") != nullptr;
-    sc.nf2[1] = (nf_solo && near_.pieces_on()) ? 1.0f : 0.0f;
+    sc.nf2[1] = 0.0f;
+    // The sealed room's floor, all that is left of ADR-010's enclosure
+    // scalar: a share of the open sky a room keeps however well it is
+    // sealed, because a timber shell is boards with gaps between them.
+    sc.nf2[2] = build_floor_;
     near_.cas_constants(sc.cas);
+    near_.set_emit_gain(build_boxes > 0 && build_field_.emitters() > 0 ? build_emit_ : 0.0f);
     if (build_boxes > 0) {
-        sc.build[2] = 1.0f;
-        // WHAT AN EMISSIVE PIECE PUTS IN (ADR-010 decision 7): the gain,
-        // and 0 when nothing in reach emits -- which is the whole of
-        // "the emissive volume is not read". A gain of 0 costs the
-        // reader one compare and saves clearing a volume nobody looks
-        // at; `--no-build-emit` is the same switch by hand.
-        sc.build[3] = build_field_.emitters() > 0 ? build_emit_ : 0.0f;
-        build_field_.constants(sc.build2);
-        // The fine level, where it has anything to say. Its own `w` is its
-        // cell size, and 0 means the reader has only the coarse one.
-        if (build_fine_.boxes() > 0) build_fine_.constants(sc.build3);
+        // One sphere round every gathered box, widened by how far from a
+        // piece a probe can still be piece-aware.
+        build_field_.bound(sc.build, near_.piece_reach());
         // THE AIR IN A ROOM IS NOT A SURFACE, and a field over the volume
         // cannot be fetched for it: the mist and the haze are lit by the
         // share of open sky AT THE EYE (cam_sky, the heightfield GI's
@@ -3342,25 +3322,6 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         }
         // The key light's shadow past the cascades.
         if (!far_.init(device_.Get(), srv_heap_.Get(), error)) return false;
-        // What a building leaves of the outside (ADR-009 phase 3).
-        {
-            const BuildField::Slots coarse = {
-                BuildField::kSrv,       BuildField::kUav,         BuildField::kSrvHist,
-                BuildField::kSrvEmit,   BuildField::kUavEmit,     BuildField::kSrvHistEmit,
-                BuildField::kSrvEmitDir, BuildField::kUavEmitDir, BuildField::kSrvHistEmitDir};
-            const BuildField::Slots fine = {
-                BuildField::kSrvFine,     BuildField::kUavFine,
-                BuildField::kSrvHistFine, BuildField::kSrvEmitFine,
-                BuildField::kUavEmitFine, BuildField::kSrvHistEmitFine,
-                BuildField::kSrvEmitDirFine, BuildField::kUavEmitDirFine,
-                BuildField::kSrvHistEmitDirFine};
-            if (!build_field_.init(device_.Get(), srv_heap_.Get(), coarse, BG_FX, BG_FY, BG_FZ,
-                                   kBgCell, 1, error))
-                return false;
-            if (!build_fine_.init(device_.Get(), srv_heap_.Get(), fine, BG_GX, BG_GY, BG_GZ,
-                                  kBgFine, 1, error))
-                return false;
-        }
         canopy_.set_models(trees_.models(), trees_.looks());
         // Three workers: the first fill of a 500 m radius is ~300 tiles, and
         // the frame loop never waits on them.
@@ -4583,18 +4544,6 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     record_shadows(view);
     prof_.mark(cmd_.Get(), "shadows (rest)");
-    // What a building leaves of the outside, over the volume every lit shader
-    // then reads with one fetch. After record_shadows, which gathered its
-    // boxes, and before anything lit.
-    build_field_.record(cmd_.Get(), UINT(frame_));
-    // TIMED APART, because the two levels answer different questions about
-    // the cost: the coarse one is 131,072 cells of 1 m and never changes
-    // size, the fine one 24,576 of 0.5 m and is the only dial there is. A
-    // single mark could not say whether a pass that costs the same at 3,072
-    // cells and at 24,576 is fixed-cost or merely unable to fill the GPU.
-    prof_.mark(cmd_.Get(), "build field (coarse)");
-    build_fine_.record(cmd_.Get(), UINT(frame_));
-    prof_.mark(cmd_.Get(), "build field (fine)");
     // The near field (after the shadow constants, which carry the heightfield's
     // corner, and before anything lit, or the camera's sky share, reads it).
     if (near_live) {
@@ -6520,7 +6469,7 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     shadows_changed(lo, hi);
     // No `streamer_`: a piece is not in the field, so no terrain chunk
     // changes. And no `near_` either, since the building left the near
-    // field and the sky-access flood (build_gi.hlsli): the volume holds
+    // field and the sky-access flood (build_gi.h): the volume holds
     // nothing about a piece to forget, and the shader reads the boxes
     // fresh every frame.
     //
@@ -6532,7 +6481,6 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     // the moment of a click, which is a real event. The grass a floor bares
     // is the last of it.
     build_field_.invalidate();
-    build_fine_.invalidate();
     foliage_.invalidate_box(lo, hi);
 }
 

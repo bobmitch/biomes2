@@ -3,8 +3,6 @@
 #endif
 #include "engine/render/build_field.h"
 #include "engine/build/structures.h"
-#include "engine/render/shader_compile.h"
-#include "engine/render/shader_heaps.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,203 +12,6 @@ namespace engine {
 
 constexpr float BuildField::kGather;
 
-namespace {
-const D3D12_RESOURCE_STATES kRead =
-    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-}  // namespace
-
-bool BuildField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, const Slots& slots,
-                      int nx, int ny, int nz, float cell, int stride, std::string& error) {
-    ready_ = false;
-    slot_ = slots;
-    nx_ = nx; ny_ = ny; nz_ = nz; cell_ = cell;
-    stride_ = stride < 1 ? 1 : stride;
-    dev_ = device;
-    heap_ = heap;
-    {
-        D3D12_HEAP_PROPERTIES hp = {};
-        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_RESOURCE_DESC td = {};
-        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-        td.Width = UINT64(nx_);
-        td.Height = UINT(ny_);
-        td.DepthOrArraySize = UINT16(nz_);
-        td.MipLevels = 1;
-        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        td.SampleDesc.Count = 1;
-        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
-                                                   IID_PPV_ARGS(&field_)))) {
-            error = "build field volume";
-            return false;
-        }
-        // The history. A COPY of the field rather than a ping-pong, because
-        // the readers' SRV is at a fixed heap slot that every lit table has
-        // baked into its ranges, and rewriting a descriptor an in-flight
-        // frame may still reference is a race. 256 KB a frame on a copy
-        // queue's worth of bandwidth is nothing; a descriptor race is not.
-        td.Flags = D3D12_RESOURCE_FLAG_NONE;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
-                                                   IID_PPV_ARGS(&hist_)))) {
-            error = "build field history";
-            return false;
-        }
-        // WHAT THE EMITTERS PUT IN (ADR-010 phase 6), and its own history.
-        // R11G11B10 because it is a radiance and radiances are positive:
-        // half the bytes of the open-sky volume for a payload that needs
-        // no alpha, and a format every typed UAV store supports.
-        td.Format = DXGI_FORMAT_R11G11B10_FLOAT;
-        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
-                                                   IID_PPV_ARGS(&emit_)))) {
-            error = "build emissive volume";
-            return false;
-        }
-        td.Flags = D3D12_RESOURCE_FLAG_NONE;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
-                                                   IID_PPV_ARGS(&emit_hist_)))) {
-            error = "build emissive history";
-            return false;
-        }
-        // AND WHICH WAY IT CAME FROM, packed m * 0.5 + 0.5 so an unsigned
-        // radiance format holds a signed vector (build_gi.h). The map is
-        // affine, so a trilinear fetch still interpolates m itself.
-        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
-                                                   IID_PPV_ARGS(&dir_)))) {
-            error = "build emissive direction";
-            return false;
-        }
-        td.Flags = D3D12_RESOURCE_FLAG_NONE;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr,
-                                                   IID_PPV_ARGS(&dir_hist_)))) {
-            error = "build emissive direction history";
-            return false;
-        }
-    }
-    for (int f = 0; f < 2; ++f) {
-        D3D12_HEAP_PROPERTIES hp = {};
-        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-        D3D12_RESOURCE_DESC bd = {};
-        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = sizeof(Constants);
-        bd.Height = 1;
-        bd.DepthOrArraySize = 1;
-        bd.MipLevels = 1;
-        bd.SampleDesc.Count = 1;
-        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
-                                                   D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                                                   IID_PPV_ARGS(&cb_[f])))) {
-            error = "build field constants";
-            return false;
-        }
-        cb_[f]->Map(0, nullptr, &cb_cpu_[f]);
-        std::memset(cb_cpu_[f], 0, sizeof(Constants));
-    }
-    const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    auto cpu = [&](UINT s) {
-        D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
-        h.ptr += SIZE_T(s) * inc;
-        return h;
-    };
-    {
-        D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
-        sd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        sd.Texture3D.MipLevels = 1;
-        device->CreateShaderResourceView(field_.Get(), &sd, cpu(slot_.srv));
-        device->CreateShaderResourceView(hist_.Get(), &sd, cpu(slot_.hist));
-        D3D12_UNORDERED_ACCESS_VIEW_DESC ud = {};
-        ud.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
-        ud.Texture3D.WSize = UINT(nz_);
-        device->CreateUnorderedAccessView(field_.Get(), nullptr, &ud, cpu(slot_.uav));
-        sd.Format = DXGI_FORMAT_R11G11B10_FLOAT;
-        device->CreateShaderResourceView(emit_.Get(), &sd, cpu(slot_.srv_emit));
-        device->CreateShaderResourceView(emit_hist_.Get(), &sd, cpu(slot_.hist_emit));
-        ud.Format = DXGI_FORMAT_R11G11B10_FLOAT;
-        device->CreateUnorderedAccessView(emit_.Get(), nullptr, &ud, cpu(slot_.uav_emit));
-        device->CreateShaderResourceView(dir_.Get(), &sd, cpu(slot_.srv_dir));
-        device->CreateShaderResourceView(dir_hist_.Get(), &sd, cpu(slot_.hist_dir));
-        device->CreateUnorderedAccessView(dir_.Get(), nullptr, &ud, cpu(slot_.uav_dir));
-    }
-    {
-        // u0 the open-sky volume, u1 the emissive one; t0 and t1 their
-        // histories. One table serves both passes, which keeps the two
-        // pipelines on one root signature and one binding.
-        D3D12_DESCRIPTOR_RANGE ur[6] = {};
-        ur[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ur[0].NumDescriptors = 1;
-        ur[0].BaseShaderRegister = 0;
-        ur[0].OffsetInDescriptorsFromTableStart = slot_.uav;
-        ur[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ur[1].NumDescriptors = 1;
-        ur[1].BaseShaderRegister = 1;
-        ur[1].OffsetInDescriptorsFromTableStart = slot_.uav_emit;
-        ur[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        ur[2].NumDescriptors = 1;
-        ur[2].BaseShaderRegister = 0;
-        ur[2].OffsetInDescriptorsFromTableStart = slot_.hist;
-        ur[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        ur[3].NumDescriptors = 1;
-        ur[3].BaseShaderRegister = 1;
-        ur[3].OffsetInDescriptorsFromTableStart = slot_.hist_emit;
-        ur[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ur[4].NumDescriptors = 1;
-        ur[4].BaseShaderRegister = 2;
-        ur[4].OffsetInDescriptorsFromTableStart = slot_.uav_dir;
-        ur[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        ur[5].NumDescriptors = 1;
-        ur[5].BaseShaderRegister = 2;
-        ur[5].OffsetInDescriptorsFromTableStart = slot_.hist_dir;
-        D3D12_ROOT_PARAMETER p[2] = {};
-        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-        p[0].Descriptor.ShaderRegister = 0;
-        p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[1].DescriptorTable.NumDescriptorRanges = 6;
-        p[1].DescriptorTable.pDescriptorRanges = ur;
-        for (int k = 0; k < 2; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 2;
-        rsd.pParameters = p;
-        ComPtr<ID3DBlob> sig, err;
-        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
-            error = std::string("build field root: ") +
-                    (err ? static_cast<const char*>(err->GetBufferPointer()) : "");
-            return false;
-        }
-        if (FAILED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
-                                               IID_PPV_ARGS(&root_)))) {
-            error = "build field CreateRootSignature";
-            return false;
-        }
-    }
-    ComPtr<ID3DBlob> cs;
-    if (!compile_shader("engine/render/shaders/build_field.hlsl", "cs_build_field", "cs_5_1", cs, error))
-        return false;
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
-    cd.pRootSignature = root_.Get();
-    cd.CS.pShaderBytecode = cs->GetBufferPointer();
-    cd.CS.BytecodeLength = cs->GetBufferSize();
-    if (FAILED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&pso_)))) {
-        error = "build field pso";
-        return false;
-    }
-    ComPtr<ID3DBlob> cse;
-    if (!compile_shader("engine/render/shaders/build_field.hlsl", "cs_build_emit", "cs_5_1", cse,
-                        error))
-        return false;
-    cd.CS.pShaderBytecode = cse->GetBufferPointer();
-    cd.CS.BytecodeLength = cse->GetBufferSize();
-    if (FAILED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&emit_pso_)))) {
-        error = "build emissive pso";
-        return false;
-    }
-    ready_ = true;
-    return true;
-}
 
 size_t BuildField::gather(const build::Structures* structures, const float cam[3],
                           unsigned long long frame) {
@@ -218,8 +19,7 @@ size_t BuildField::gather(const build::Structures* structures, const float cam[3
     boxes_ = 0;
     boxes_total_ = 0;
     emits_ = 0;
-    filled_ = false;
-    if (!ready_ || !structures) {
+    if (!structures) {
         // Nothing near: the volume is not read at all (l_build.z is off), and
         // whatever it still holds is another place's. Do not blend into it.
         prev_valid_ = false;
@@ -295,7 +95,19 @@ size_t BuildField::gather(const build::Structures* structures, const float cam[3
         e[3] = float(i);
         ++emits_;
     }
-    // The raw frame, which both passes take modulo their own stride.
+    // ADR-011 PHASE 4: THE LIST THE NEAR FIELD TRACES, four float4 a box
+    // -- the three this class has always packed, and what the box GIVES
+    // OFF. The emissive volume and its direction payload are gone with the
+    // rest, so a lamp reaches the lighting as a ray's own hit rather than
+    // as a field of its own, and the emission has to travel with the
+    // geometry instead of in a list beside it.
+    piece_.assign(size_t(4 * BG_BOXES) * 4, 0.0f);
+    for (size_t i = 0; i < boxes_; ++i) {
+        float* d = &piece_[i * 16];
+        for (int k = 0; k < 12; ++k) d[k] = c_.box[3 * i + k / 4][k % 4];
+        for (int k = 0; k < 3; ++k) d[12 + k] = bx[i].em[k];
+        d[15] = 0.0f;
+    }
     c_.step[0] = float(frame & 1023ull);
     c_.step[1] = float(stride_);
     c_.step[2] = float(emits_);
@@ -303,68 +115,29 @@ size_t BuildField::gather(const build::Structures* structures, const float cam[3
     return boxes_;
 }
 
-void BuildField::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
-    if (!ready_ || boxes_ == 0) return;
-    const UINT f = frame & 1u;
-    std::memcpy(cb_cpu_[f], &c_, sizeof c_);
-    auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-        D3D12_RESOURCE_BARRIER rb = {};
-        rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        rb.Transition.pResource = r;
-        rb.Transition.StateBefore = a;
-        rb.Transition.StateAfter = b;
-        rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        cmd->ResourceBarrier(1, &rb);
-    };
-    const bool emit = emits_ > 0 || emit_live_;
-    tr(field_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    if (emit) {
-        tr(emit_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        tr(dir_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    }
-    bind_shader_heaps(cmd);
-    cmd->SetComputeRootSignature(root_.Get());
-    cmd->SetComputeRootConstantBufferView(0, cb_[f]->GetGPUVirtualAddress());
-    cmd->SetComputeRootDescriptorTable(1, heap_->GetGPUDescriptorHandleForHeapStart());
-    cmd->SetPipelineState(pso_.Get());
-    cmd->Dispatch(UINT(nx_) / 4, UINT(ny_) / 4, UINT(nz_) / 4);
-    // THE EMISSIVE PASS, only when something in reach emits -- or when
-    // something did LAST frame, which is the one frame that has to write
-    // the zeros. Without it a lamp taken down leaves its light behind in
-    // a volume nobody clears. The two write different UAVs and read
-    // different histories, so they need no barrier between them.
-    if (emit) {
-        cmd->SetPipelineState(emit_pso_.Get());
-        cmd->Dispatch(UINT(nx_) / 4, UINT(ny_) / 4, UINT(nz_) / 4);
-    }
-    emit_live_ = emits_ > 0;
-    // Keep it as next frame's history. The readers' SRV is at a fixed heap
-    // slot, so the two volumes cannot simply swap roles.
-    tr(field_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    tr(hist_.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
-    cmd->CopyResource(hist_.Get(), field_.Get());
-    tr(hist_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
-    tr(field_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
-    if (emit) {
-        tr(emit_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        tr(dir_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        tr(emit_hist_.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
-        tr(dir_hist_.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
-        cmd->CopyResource(emit_hist_.Get(), emit_.Get());
-        cmd->CopyResource(dir_hist_.Get(), dir_.Get());
-        tr(emit_hist_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
-        tr(dir_hist_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
-        tr(emit_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
-        tr(dir_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
-    }
-    filled_ = true;
-    prev_valid_ = true;
-    if (settle_ < 1u << 20) ++settle_;
-}
 
-void BuildField::constants(float out[4]) const {
-    for (int k = 0; k < 3; ++k) out[k] = origin_[k];
-    out[3] = cell_;
+void BuildField::bound(float out[4], float pad) const {
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    if (boxes_ == 0) return;
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (size_t i = 0; i < boxes_; ++i) {
+        const float* c = c_.box[3 * i];
+        const float* h = c_.box[3 * i + 1];
+        // The oriented box's own world bound is at most its diagonal from
+        // the centre, whichever way it is turned.
+        const float d = std::sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = (std::min)(lo[k], c[k] - d);
+            hi[k] = (std::max)(hi[k], c[k] + d);
+        }
+    }
+    float r2 = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        out[k] = 0.5f * (lo[k] + hi[k]);
+        const float e = 0.5f * (hi[k] - lo[k]);
+        r2 += e * e;
+    }
+    out[3] = std::sqrt(r2) + pad + 2.0f;   // a couple of metres of margin
 }
 
 void BuildField::raw_at(const float p[3], float out[4]) const {

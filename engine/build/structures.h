@@ -142,7 +142,7 @@ public:
     // different answers for a meadow. x fastest.
     void column_span(float x0, float z0, float step, int n, float* lo, float* hi) const;
     // The pieces nearest a point, as ORIENTED BOXES, for the building's
-    // own sky visibility (build_gi.hlsli, ADR-009 phase 3's second
+    // own sky visibility (build_gi.h, ADR-009 phase 3's second
     // attempt). Their TRUE half extents: this is geometry, cast against
     // by rays, and nothing about the consumers' 1 m lattice applies --
     // which is the whole reason the lighting left that lattice. Nearest

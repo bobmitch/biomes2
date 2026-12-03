@@ -132,16 +132,22 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         dist_slab_ = slab_env ? std::atoi(slab_env) : 0;
         sphere_ = std::getenv("BIOMES_NF_SPHERE") != nullptr;
         dist_always_ = std::getenv("BIOMES_NF_DIST_ALWAYS") != nullptr;
-        // ADR-011 phase 1. A RADIUS rather than a bool, because what the
-        // merge costs is however many probes start tracing, and that is a
-        // curve in this number rather than one figure.
+        // ADR-011 PHASE 4: THIS IS HOW A BUILDING IS LIT NOW, and it is on.
+        // The radius is how near a piece has to be for a 2 m probe to start
+        // tracing; it was a dial because phase 1's whole question was how
+        // many probes that wakes, and it stays one. BIOMES_NF_PIECES
+        // overrides it; a NEGATIVE value tests the boxes and leaves the
+        // gate alone, which is what separated the two halves of the cost.
         static const char* pieces_env = std::getenv("BIOMES_NF_PIECES");
-        // A NEGATIVE radius tests the boxes and leaves the gate alone,
-        // which is what separates the two halves of the cost: the box
-        // tests on the probes that already trace, against the probes that
-        // start tracing because of them.
-        piece_cover_ = pieces_env ? float(std::atof(pieces_env)) : 0.0f;
-        if (piece_cover_ != 0.0f) piece_box_.assign(size_t(3 * kPieceBoxes) * 4, 0.0f);
+        // SIX METRES, not the 14 phase 1 swept to. That sweep was taken
+        // with the 2 m level carrying the building ALONE; the cascade
+        // carries the sixteen metres round the camera now, so all this
+        // gate has to reach is the FAR field -- the next rooms over and
+        // the ground outside -- where a probe more than a few metres from
+        // any piece has nothing a wall changes. 14 m woke 5,138 probes
+        // where 6 wakes about 2,400, and the picture does not move.
+        piece_cover_ = pieces_env ? float(std::atof(pieces_env)) : 6.0f;
+        if (piece_cover_ != 0.0f) piece_box_.assign(size_t(kPieceF4 * kPieceBoxes) * 4, 0.0f);
         // ADR-011 PHASE 3: the 0.5 m cascade rides with the pieces -- it has
         // nothing to do without them -- and BIOMES_NF_CAS sets the radius a
         // piece has to be within to wake one of its probes. That radius is
@@ -150,7 +156,12 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         // the trace's indirect dispatch is empty.
         static const char* cas_env = std::getenv("BIOMES_NF_CAS");
         static const bool no_cas = std::getenv("BIOMES_NF_NOCAS") != nullptr;
-        cas_gate_ = (piece_cover_ != 0.0f && !no_cas) ? (cas_env ? float(std::atof(cas_env)) : 3.0f) : 0.0f;
+        // 2.5 m. The sweep is in the ADR: 2 m costs 0.19 ms less than 3 and
+        // the leak test cannot tell any of them apart, because every
+        // surface it meters is within a metre of a piece. What the radius
+        // really sets is the middle of a room wider than twice it, and a
+        // roofed room is within a couple of metres of a piece everywhere.
+        cas_gate_ = no_cas ? 0.0f : (cas_env ? float(std::atof(cas_env)) : 2.5f);
         if (dist_jump_ > 0) {
             D3D12_RESOURCE_DESC td = {};
             td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
@@ -275,7 +286,7 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
             !buffer(coarse_up_[f], UINT64(kCoarse) * 4, up, false, gr) ||
             !buffer(marks_up_[f], UINT64(kBlocks) * kMarkWords * 4, up, false, gr) ||
             !buffer(vis_up_[f], UINT64(kBlocks) * 16, up, false, gr) ||
-            !buffer(pieces_up_[f], UINT64(3 * kPieceBoxes) * 16, up, false, gr)) {
+            !buffer(pieces_up_[f], UINT64(kPieceF4 * kPieceBoxes) * 16, up, false, gr)) {
             error = "near field uploads";
             return false;
         }
@@ -993,11 +1004,12 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     c.piece[2] = gain_env ? float(std::atof(gain_env)) : 1.0f;
     // ADR-011 phase 3: the cascade's own settle count (two turns an
     // iteration, where nf_settle strides by one).
+    c.dist[3] = emit_gain_;
     c.dist[2] = settling_ ? float((settle_frames_ - 1u) * uint32_t(kSettleIters) * uint32_t(kCasTurns)) : 0.0f;
     c.dist[0] = (sphere_ && dist_jump_ > 0) ? 1.0f : 0.0f;
     c.dist[1] = float(dist_jump_ > 0 ? dist_jump_ * 2 : 16);
     std::memcpy(cb_cpu_[f], &c, sizeof c);
-    if (pieces_ > 0) std::memcpy(pieces_cpu_[f], piece_box_.data(), 3 * pieces_ * 16);
+    if (pieces_ > 0) std::memcpy(pieces_cpu_[f], piece_box_.data(), size_t(kPieceF4) * pieces_ * 16);
     if (!blocks_.empty()) std::memcpy(blocks_cpu_[f], blocks_.data(), blocks_.size() * 4);
     if (!edit_list_.empty()) std::memcpy(edits_cpu_[f], edit_list_.data(), edit_list_.size() * 4);
     if (!probe_list_.empty()) std::memcpy(probes_cpu_[f], probe_list_.data(), probe_list_.size() * 4);
@@ -1240,9 +1252,9 @@ void NearField::cas_constants(float out[4]) const {
 // call that has to grow a gather of its own.
 void NearField::set_pieces(const float* boxes, size_t count) {
     pieces_ = 0;
-    if (piece_cover_ == 0.0f || boxes == nullptr) return;
+    if (piece_cover_ == 0.0f || !piece_gi_ || boxes == nullptr) return;
     pieces_ = count < size_t(kPieceBoxes) ? count : size_t(kPieceBoxes);
-    if (pieces_ > 0) std::memcpy(piece_box_.data(), boxes, 3 * pieces_ * 16);
+    if (pieces_ > 0) std::memcpy(piece_box_.data(), boxes, size_t(kPieceF4) * pieces_ * 16);
 }
 
 void NearField::constants(bool on, float out[4]) const {

@@ -2563,7 +2563,7 @@ void register_tunables() {
           [&] { return R.shadow_normal_offset(); }, [&](float v) { R.set_shadow_normal_offset(v); });
     range("shadow_bias", "Lighting", "Shadow depth bias", 0.0f, 0.2f, 0.005f, "m",
           [&] { return R.shadow_bias(); }, [&](float v) { R.set_shadow_bias(v); });
-    // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.hlsli's l_build.y).
+    // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.h's l_build.y).
     // The one number the building's sky visibility has, and a design call
     // rather than a measurement: a timber shell is boards with gaps
     // between them, so 0 is not the honest answer and a room metering at
@@ -2571,13 +2571,6 @@ void register_tunables() {
     // shed should feel like is found by standing in one.
     range("build_enclosure", "Build", "Sealed room keeps", 0.0f, 0.25f, 0.01f, "",
           [&] { return R.build_floor(); }, [&](float v) { R.set_build_floor(v); });
-    // Which way the outside is, not just how much of it there is (ADR-010
-    // decision 3). 0 is the one-scalar-per-room the layer used to be; 1 is
-    // the honest weight, the vector already being scaled by how much gets
-    // out. How much a room should read as lit from its door is a look
-    // decision, so it is found by standing in one.
-    range("build_dir", "Build", "Lit from its door", 0.0f, 3.0f, 0.1f, "",
-          [&] { return R.build_dir(); }, [&](float v) { R.set_build_dir(v); });
     // HOW MUCH OF A ROOM'S LIGHT COMES FROM A LAMP (ADR-010 decision 7).
     // 0 is `--no-build-emit`: the panel still glows and the room it is in
     // goes dark, which is the A/B for anything that looks like light from
@@ -6862,7 +6855,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             const size_t be = c2.find("--build-enclosure ");
             if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
-            if (c2.find("--no-build-fine") != std::string::npos) g_renderer.set_build_fine(false);
             // The light an emissive piece puts into its room, leaving the
             // piece itself glowing: the A/B for ADR-010 phase 6.
             if (c2.find("--no-build-emit") != std::string::npos) g_renderer.set_build_emit(0.0f);
@@ -10017,7 +10009,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // voxelised the pieces into the near field's 1 m lattice and told
         // the sky-access flood about them, and the flood's distance to
         // the sky was half the verdict here. That is gone: a 1 m lattice
-        // cannot represent a doorway (build_gi.hlsli), so a building is
+        // cannot represent a doorway (build_gi.h), so a building is
         // one enclosure scalar on the sky term, cast against the pieces'
         // own boxes. So the check is the RATIO -- a sealed hut must land
         // at the floor that scalar is allowed, which says the rays really

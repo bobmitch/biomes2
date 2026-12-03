@@ -1,6 +1,18 @@
 # ADR-010: Indoor light -- probe volume, piece meshes and the light cache
 
-Status: **proposed**, 2026-12-01. **PHASES 0 TO 4 AND 6 ARE BUILT**
+Status: **SUPERSEDED IN PART by `docs/adr-011-one-probe-system.md`,
+whose phase 4 (2026-12-03) deleted the volume this ADR is about.** What
+it measured stands and most of it is now carried by the near field's
+probes: decision 3's direction is the SH a probe ray lands in,
+decision 5's two pitches are the 2 m probes and the 0.5 m cascade,
+decision 7's emitters are hits that come back carrying radiance, and
+decision 4's accumulation is the probes' own. Decisions 1 and 6 are
+retired outright (ADR-011 decisions 4 and 10). The 5% floor is kept and
+is still what sets how dark a sealed room is. Every flag and every
+number below that names the VOLUME is a record of what it did, not of
+what the engine does now.
+
+Status: **proposed**, 2026-12-01. **PHASES 0 TO 4 AND 6 WERE BUILT**
 (decisions 4, 11 and 12, then 8a and 8b, then 3's directionality, then 1's
 grass half and the line the rest of it waits on, then 5's second pitch, the
 same day; decision 7's emitters on 2026-12-02, phase 5 still measured and

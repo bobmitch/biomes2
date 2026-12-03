@@ -331,7 +331,7 @@ public:
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
     // The piece map, for drawing AND for the building's own sky visibility
-    // (build_gi.hlsli). NOT for the near field or the sky-access flood any
+    // (build_gi.h). NOT for the near field or the sky-access flood any
     // more: phase 3 voxelised the pieces into their 1 m lattice and a 1 m
     // lattice cannot represent a doorway -- a 1 m door reads as sealed and
     // a 2 m one as open ground, a 72x step for one metre of width. The
@@ -343,7 +343,7 @@ public:
     // against.
     void set_build_gi(bool on) { build_gi_ = on; }
     bool build_gi() const { return build_gi_; }
-    // How much of the outside a SEALED room keeps (build_gi.hlsli's
+    // How much of the outside a SEALED room keeps (build_gi.h's
     // l_build.y). Not 0: a timber shell is boards with gaps between them,
     // and a windowless shed metering at the display's black is a hole in
     // the picture rather than a dark room. A design call, so it is a
@@ -368,10 +368,10 @@ public:
     float build_floor() const { return build_floor_; }
     // How strongly a surface's own facing modulates the enclosure
     // (ADR-010 decision 3): 0 is the scalar this layer used to be, one
-    // number for every surface in a room however it faced.
-    // --no-build-fine: the coarse level alone, as it was before phase 4.
-    void set_build_fine(bool on) { build_fine_on_ = on; }
-    bool build_fine_on() const { return build_fine_on_; }
+    // number for every surface in a room however it faced. Since ADR-011
+    // phase 4 it reaches only the CPU's own evaluation -- what
+    // --build-test and --leak-test assert about the arithmetic -- because
+    // a probe's rays carry the direction in their SH and need no payload.
     void set_build_dir(float k) { build_dir_ = k; }
     float build_dir() const { return build_dir_; }
     // HOW MUCH OF A ROOM'S LIGHT COMES FROM A LAMP (ADR-010 decision 7):
@@ -1208,13 +1208,13 @@ private:
     float shadow_bias_ = 0.03f;           // metres of constant depth bias
     bool build_gi_ = true;      // --no-build-gi
     float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
+    // ADR-011 phase 4: the boxes and the CPU's own evaluation of them.
+    // Its volumes, its shader and its per-pixel reader are gone -- the
+    // near field's probes trace the same pieces.
     BuildField build_field_;
-    // The fine level, 0.5 m over a smaller box (ADR-010 phase 4).
-    BuildField build_fine_;
     float build_cam_enclosure_ = 1.0f;
     float build_dir_ = kBgDir;
     float build_emit_ = kBgEmit;   // --no-build-emit, and a tunable
-    bool  build_fine_on_ = true;
     // The share of open sky at the eye that the AIR is lit by: the
     // heightfield GI's geometric one, less what a building encloses.
     float camera_sky_lit() const {

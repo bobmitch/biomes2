@@ -1,6 +1,7 @@
 # ADR-011: One probe system, and what it is allowed to trace
 
-Status: **proposed**, 2026-12-02. Written after ADR-010's part A, from what
+Status: **phases 1 to 4 BUILT and shipping**, 2026-12-03 (written
+2026-12-02). Written after ADR-010's part A, from what
 those measurements said rather than from the plan that asked for them. It
 amends ADR-010 -- retiring three of its decisions and absorbing two -- and
 it does not revert anything ADR-010 built.
@@ -344,6 +345,124 @@ Nothing ADR-010 built is reverted. What changes is **what gets traced**
 changes to the trace, none to the volume, the accumulation, the pitch or
 the light cache.
 
+### Phase 4, as measured (2026-12-03)
+
+Deleted: `shaders/build_field.hlsl`, `shaders/build_gi.hlsli`, both volume
+levels and all six payload volumes with their histories and eighteen heap
+slots, the fill and emissive passes, `gi_build` and `gi_build_emit`, and
+the t51..t56 range from every lit table. `build_field.{h,cpp}` is no
+longer a field: it keeps the GATHER -- which pieces are near, their
+oriented boxes, their emission, whether the BG_BOXES cap bound -- and the
+CPU's own evaluation of build_gi.h's arithmetic at a point, which the air
+at the camera needs (`cam_sky`) and which `--build-test` and `--leak-test`
+assert. That is the one amendment to decision 6: the file survives, gutted,
+rather than going.
+
+**Three things had to be built before anything could be deleted.**
+
+**A lamp is a HIT now, not a field.** The piece list grew a fourth float4
+-- what the box gives off -- and a probe ray that ends on an emitter brings
+that radiance back with what it reflects. The emissive volume, its
+direction payload and its separate pass are gone with it, and the
+direction they stored is carried by the SH the ray lands in. Measured:
+the lamp still puts 78.75 / 31.5 / 0 / 0 lux out along its normal at
+0.5 / 1 / 2 / 3 m and **0 lux two metres outside its wall**, and its room
+at 23:00 reads 0.115 nits against 0.00168 with its light not told.
+
+**The reader's gate is the probes themselves.** Phase 1 found that
+`hfgi_sample` asks how far under the TERRAIN a point is, so a wall inside
+a hut is under nothing and the near field is never consulted; phase 2
+used ADR-010's scalar as the second gate, and phase 4 has deleted it. What
+replaces it costs nothing: a probe's meta word says 1 for valid and **2
+for valid and piece-aware**, `nf_sample` returns the weighted share, and
+the reader takes that as its gate. The gate cannot now disagree with the
+answer it gates, which the two-scalar version could and did.
+
+**And a bounding sphere, because asking the probes is not free.** The gate
+above means every terrain pixel in a scene with anything built would pay
+eight structured reads. One sphere round the gathered boxes, widened by
+the 2 m level's own gate radius, rides in `l_build` (whose old meaning
+went with the volume) and is tested in three operations first. Worth
+**0.17 ms** of the terrain pass on the hut snapshot, all of it landscape
+that is nowhere near the hut.
+
+#### What it costs, round robin, every pass serialised
+
+The hut snapshot at 2560 x 1440 on play's schedule, the whole frame with
+the building lit against the same frame with `--no-build-gi`:
+
+| | before (the build field) | after (the near field) |
+| --- | --- | --- |
+| the building's own passes | coarse fill 0.508, fine fill 0.413 | cascade 0.561, live trace +0.09, classify +0.04 |
+| the terrain pass pays | ~0.10 (six trilinear fetches) | ~0.13 (the probes, inside the sphere) |
+| **the frame, serialised** | **6.084 ms** | **6.155 ms** |
+
+**Parity, and that is the honest answer** -- not phase 1's projected
+0.43 ms saving, and not phase 3's 0.25. Two things the ledger left out
+ate it: a probe READ is eight structured fetches where a volume read is
+one trilinear fetch, and the cascade's hits are LIT where a build-field
+cell returns a bit. What the merge buys is one system instead of two, a
+room that seals on its own geometry, and a doorway worth 6.4x rather than
+2.3x -- not frame time.
+
+Two cuts were taken along the way and both are measured: the 2 m level's
+gate came down from phase 1's 14 m to **6 m** (5,138 live probes to 2,306,
+and the picture does not move -- the cascade carries the sixteen metres
+round the camera now, so all that gate has to reach is the far field), and
+the reader tries the FINER level first and skips the 2 m gather entirely
+where the cascade answers in full, which inside a room is most pixels.
+Together, 6.52 -> 6.155 ms.
+
+#### The picture: unchanged, and the dial that decides it
+
+| | before | after |
+| --- | --- | --- |
+| a sealed hut | 26.8 nits against 457 (17.0x) | **29.2 (15.6x)** |
+| with a 2 x 4 m doorway | 61.2 (2.3x the sealed room) | **63 (2.2x)** |
+| the natural sealed chamber | 0.00101 | 0.00101 |
+
+**ADR-010's 5% FLOOR is why, and it is now the dominant term rather than a
+backstop.** Phase 3 measured the near field's own geometry at **2.3%** of
+the untold room where the build field's lattice could only say "sealed"
+and the floor supplied the rest. So a deletion that changes nothing
+visible is what shipped -- which is what a deletion should do -- and the
+whole of phase 3's gain is one flag away: `--build-enclosure 0` gives the
+sealed hut **10.4 nits and a doorway worth 6.4x**. How dark a windowless
+shed should be at noon was a design call in ADR-010 and still is; what has
+changed is that the geometry can now answer it, so the floor is a floor
+again.
+
+#### `--shake` went the wrong way, and the reason is not a bug
+
+The hut snapshot, mean |dLuma| a frame over eight raw frames:
+
+| | mean | worst | pixels over 20 levels |
+| --- | --- | --- | --- |
+| before (the build field) | 0.477 | 0.752 | 0.0142% |
+| after (the near field) | **2.499** | **3.553** | **0.0078%** |
+| the building not lit at all (`--no-build-gi`) | 0.085 | 0.099 | 0.0051% |
+
+**The fine grain is five times worse and the visible steps are nearly
+half.** The cause is structural rather than a fault: the probes' Monte
+Carlo noise now reaches the picture at full strength, where ADR-010's
+scalar multiplied it by 0.05 on its way in. Ruled out by measurement, so
+nobody looks again: the floor (0 gives 2.82, worse), the emission
+(`--no-build-emit`, 2.499), AO and contact shadows (2.526), and both gate
+radii (phase 3's 14 m and 3 m give 2.500 -- identical).
+
+What is left is the two levels' own estimators, and `--shake` measures a
+STILL's convergence rather than play's: a capture takes the plain mean of
+its own turns and `--shake` restarts that count, where play blends at
+0.988. Phase 3 measured the same thing and bounded it -- forcing the
+still's keep to 0.99 took the cascade alone from 0.592 to 0.260. The two
+levers, in order: the 2 m probes still jitter their rays by a FRESH HASH
+each update, which was right when a round robin returned to them every
+~32 frames and is the coarse level's case now that the live pass traces
+them every frame (the cascade's own +0.1023% -> +0.0067% was exactly this
+lesson); and a probe that already holds a converged answer should not
+restart the still's ramp. Neither is a change to make at the end of a
+phase this size, and both are in gaps.md.
+
 ## Phases
 
 | # | what | the guard |
@@ -352,7 +471,7 @@ the light cache.
 | 1 | **BUILT, and the answer is GO.** The boxes in `nf_march` behind `BIOMES_NF_PIECES`, the gate widened, the cost counted with the build field still shipping. +0.072 ms at the widest gate against ~0.9 ms of fills to delete. | Done; see below. It also found a SECOND gate -- the reader's -- that decision 8 did not name. |
 | 2 | **BUILT, and its own guard has to wait for phase 3.** Piece hits return radiance off an exact face normal; the reader's second gate built behind the same flag. The bounce is worth +8% of a room -- and the 2 m lattice reaches 1.4x of the enclosure where the build field's 0.5 m reaches 17x. | Done; see below. **It reorders the phases**: the fine cascade is a prerequisite for measuring phase 2, not a follow-on. |
 | 3 | **BUILT, and the near field now seals a room BETTER than the build field does.** The 0.5 m analytic cascade -- 32 x 24 x 32 probes, 32 rays, boxes only, the 2 m level's answer for a ray that meets none -- on a live list and a gate of its own. Carrying the building alone it takes the sealed hut to 43.9x where the build field gives 17.0x, and a doorway to 6.4x the sealed room where the build field gives 2.3x. | Done; see below. `--build-test` and `--craft-test` 0 failures with the flag on and off, `--leak-test` every verdict PASS, cracks 0, walking the unbuilt world unchanged. `--shake` is the one guard not met in the letter, and the entry says exactly what is left. |
-| 4 | Delete `build_field.{h,cpp}`, the shader, the field path and the fifth contributor. **The ledger is measured now**: 1.042 ms of the two systems today against 0.790 after, a saving of 0.25 ms rather than phase 1's projected 0.43 -- the cascade costs 0.555 ms where the fine fill it replaces costs 0.413, because its hits are LIT. | Walking the unbuilt world unchanged; cracks 0; the frame at or under today's. **And the enclosure's 5% FLOOR has to be decided**: the near field has none and reads 2.3% where the design call is 5. |
+| 4 | **DONE. The building's volumes, its shader and its per-pixel reader are deleted and the near field is what lights a building.** One system where there were two; the picture within a nose of what it was, because ADR-010's 5% floor is kept and is what sets a sealed room's brightness either way. | Done; see below. `--build-test` and `--craft-test` 0 failures, every `--leak-test` verdict PASS, cracks 0, walking the unbuilt world unchanged, the frame at parity. `--shake` in a BUILT scene is the one that went the wrong way and the entry says why. |
 | 5 | `shape.parts`, and section 22 narrowed to occluders and widened to parts. | An arch admits light through its opening; section 22 green per part. |
 | C | Retest SSGI indoors (independent, any time). | One flag, a still in a built room at fixed exposure, with and without. |
 | D | Cones per bin, on A3's transform. | `--leak-test`'s sealed chamber at 0.00101 nits; the noise it removes, measured; its ~0.04 ms named. |

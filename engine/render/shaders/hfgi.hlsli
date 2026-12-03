@@ -90,8 +90,10 @@ bool nf_clear(float3 a, float3 b) {
 // under an open sky -- was told its ambient was zero. kNfVisPlaced says
 // which case it is, and `false` hands the point back to the caller's own
 // rule for open air instead of painting it black.
-bool nf_sample_2m(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
+bool nf_sample_2m(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb,
+                  out float built) {
     vis = sr = sg = sb = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    built = 0.0f;
     if (l_nf.w < 0.5f) return false;
     const float3 p = world + n * 0.4f;
     const float3 f = (p - 1.0f) * 0.5f;   // probe P stands at 2P + 1
@@ -126,6 +128,7 @@ bool nf_sample_2m(float3 world, float3 n, out float4 vis, out float4 sr, out flo
         sr  += w * g_nf_probes[i4 + 1u];
         sg  += w * g_nf_probes[i4 + 2u];
         sb  += w * g_nf_probes[i4 + 3u];
+        if (meta.x > 1.5f) built += w;   // this probe traced the player's pieces
         wsum += w;
     }
     // THE EIGHT ARE THE TRILINEAR BRACKET; THE MASK DESCRIBES TWENTY-SEVEN.
@@ -156,12 +159,14 @@ bool nf_sample_2m(float3 world, float3 n, out float4 vis, out float4 sr, out flo
             sr  += w2 * g_nf_probes[j4 + 1u];
             sg  += w2 * g_nf_probes[j4 + 2u];
             sb  += w2 * g_nf_probes[j4 + 3u];
+            if (m2.x > 1.5f) built += w2;
             wsum += w2;
         }
     }
     if (wsum > 1e-6f) {
         const float inv = 1.0f / wsum;
         vis *= inv; sr *= inv; sg *= inv; sb *= inv;
+        built *= inv;
         return true;
     }
     // Nothing contributed. Darkness is the answer only if there was a probe
@@ -225,18 +230,35 @@ bool nf_cas_read(float3 world, float3 n, out float k, out float4 vis, out float4
 // the answer: the cascade alone is right in a room whose 2 m probes are all
 // switched off, and the 2 m level alone is right everywhere a building is
 // not.
-bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
-    const bool have2 = nf_sample_2m(world, n, vis, sr, sg, sb);
-    if (l_cas.w < 0.5f) return have2;
-    float kc;
+bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb,
+               out float built) {
+    // THE FINER LEVEL IS TRIED FIRST, and where it answers in full the
+    // coarser one is not read at all. That is not only an optimisation:
+    // inside a room the cascade's weight is 1 and the 2 m gather -- eight
+    // probes, five float4 each, through a visibility mask -- is forty
+    // loads whose result is multiplied by zero. It is also the common
+    // case, since the cascade's box is the room the player is in.
+    float kc = 0.0f;
     float4 cv, cr, cg, cb;
-    if (!nf_cas_read(world, n, kc, cv, cr, cg, cb)) return have2;
+    const bool have_cas = l_cas.w >= 0.5f && nf_cas_read(world, n, kc, cv, cr, cg, cb);
+    if (have_cas && kc >= 1.0f) {
+        vis = cv; sr = cr; sg = cg; sb = cb;
+        built = 1.0f;   // a cascade probe exists only where a piece is near it
+        return true;
+    }
+    const bool have2 = nf_sample_2m(world, n, vis, sr, sg, sb, built);
+    if (!have_cas) return have2;
+    built = max(built, kc);
     if (!have2) { vis = cv; sr = cr; sg = cg; sb = cb; return true; }
     vis = lerp(vis, cv, kc);
     sr = lerp(sr, cr, kc);
     sg = lerp(sg, cg, kc);
     sb = lerp(sb, cb, kc);
     return true;
+}
+bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
+    float built;
+    return nf_sample(world, n, vis, sr, sg, sb, built);
 }
 
 // How much of open air's ambient light reaches a point OF AIR under the top
@@ -311,13 +333,14 @@ float nf_cover(float3 world) {
 // sees a whole open hemisphere about n, as kSkyMean * vis_e is the sky's
 // irradiance. `bounce`: the terrain's bounce irradiance, lux. `cover` how
 // much to trust it (0 off the map), for the caller to blend its fallback.
-// `build_enc` is how much of the outside a BUILDING leaves this point, or
-// 1 where nothing is built. It is passed IN rather than fetched here: this
-// function is on height_gi.hlsl's call graph too, and that pass's root
-// signature does not have the building's volumes, so a reference to them
-// from inside here compiles and then fails to make a pipeline.
-void hfgi_sample(float3 world, float3 n, float build_enc, out float vis_e, out float3 bounce,
-                 out float cover) {
+// `built` comes back as how much of the answer the player's PIECES are
+// in -- the share of the probes consulted that traced them. ADR-011 phase
+// 4: the building's own volume is gone, so the near field is what says a
+// building is here, and the caller uses this both to know that and to
+// apply the floor a timber shell keeps (ADR-010's 5%).
+void hfgi_sample(float3 world, float3 n, out float vis_e, out float3 bounce,
+                 out float cover, out float built) {
+    built = 0.0f;
     vis_e = 0.0f;
     bounce = float3(0.0f, 0.0f, 0.0f);
     cover = 0.0f;
@@ -342,22 +365,27 @@ void hfgi_sample(float3 world, float3 n, float build_enc, out float vis_e, out f
     float dnf;
     float knf = 0.0f;
     if (nf_depth(world, dnf)) knf = max(smoothstep(-0.5f, -1.5f, dnf), dh < -1.5f ? 1.0f : 0.0f);
-    // THE SECOND GATE (ADR-011 phase 1's finding, phase 2's use of it; off
-    // unless BIOMES_NF_PIECES). The test above asks how far UNDER THE
-    // TERRAIN a point is, and a wall inside a hut on open meadow is under
-    // nothing -- so the near field is never consulted indoors, and in
-    // phase 1 the probes that had just started tracing had their answers
-    // thrown away. A building has no analogue of nf_depth. What it has is
-    // the ENCLOSURE, which is the same question asked of the pieces, so
-    // that is the blend: materially enclosed reads the probes, the open
-    // world is untouched, and the two gates take whichever is the larger.
-    if (l_nf2.x > 0.5f) knf = max(knf, smoothstep(0.95f, 0.5f, build_enc));
+    // THE SECOND GATE (ADR-011 phase 1's finding; phase 4's answer to it).
+    // The test above asks how far UNDER THE TERRAIN a point is, and a wall
+    // inside a hut on open meadow is under nothing -- so without a second
+    // rule the near field is never consulted indoors and the probes that
+    // trace a building have their answers thrown away. ADR-010's scalar
+    // volume was that rule and is gone; what replaces it is the probes
+    // THEMSELVES saying they traced pieces, which costs nothing to carry
+    // and cannot disagree with the answer it gates.
+    //
+    // So the probes are read wherever the terrain asks for them OR
+    // anything is built within the near field's volume (l_nf2.x, a
+    // uniform: an unbuilt world pays one compare and reads nothing).
     float4 nv = 0.0f, nr = 0.0f, ng = 0.0f, nb = 0.0f;
     // An if, not `knf > 0 && nf_sample(...)`: HLSL's && does NOT short-circuit,
     // and that one line ran the eight probes on every terrain pixel and threw
     // the answer away -- +0.33 ms at 1440p with no pixel using it.
     bool have_nf = false;
-    if (knf > 0.0f) have_nf = nf_sample(world, n, nv, nr, ng, nb);
+    const float3 bd = world - l_build.xyz;
+    const bool near_build = l_build.w > 0.0f && dot(bd, bd) < l_build.w * l_build.w;
+    if (knf > 0.0f || near_build) have_nf = nf_sample(world, n, nv, nr, ng, nb, built);
+    if (have_nf) knf = max(knf, built);
     if (have_nf && knf >= 1.0f) {
         vis_e = hf_irradiance(nv, n);
         bounce = float3(hf_irradiance(nr, n), hf_irradiance(ng, n), hf_irradiance(nb, n));
