@@ -164,9 +164,10 @@ struct ShadowConstants {
     float build[4];
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
     float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
-    // ADR-011 phases 1 and 2, off by default (BIOMES_NF_PIECES): x > 0.5
-    // when the near field is tracing the player's pieces, which is what
-    // lets the READER consult it indoors as well. The rest is spare.
+    // ADR-011 phases 1 and 2, on since phase 4 (BIOMES_NF_PIECES sets the
+    // gate's radius): x > 0.5 when the near field is tracing the player's
+    // pieces, which is what lets the READER consult it indoors as well.
+    // The rest is spare.
     float nf2[4];
     // ADR-011 phase 3: the 0.5 m analytic cascade's origin (its own min
     // probe index, in half-metre units) and whether it is being filled.

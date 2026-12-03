@@ -420,38 +420,38 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   shed is darker here than it physically should be -- where one global
   constant had a stone cellar paying for the planks.
   [Lighting; ADR-011 phases 1 to 4]
-- **The build field has a direction but no DEPTH MOMENTS and its
-  escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
-  The moments' job is to stop a reader on one side of a 12 cm wall
-  interpolating a cell on the other, and at 1 m with the one-cell normal
-  bias that is not happening -- `--build-test` 21 measures 0 pixels of
-  dead ambient on a corridor one module wide, a deck one module up and a
-  post-and-beam lattice -- so they are the FINE lattice's problem (phase
-  4), where a cell sits inside furniture and a 0.25 m bias cannot bracket
-  a chair. And an escaping ray still carries the heightfield's own
-  radiance for the shaded point rather than what the ray met through the
-  door (decision 3a); most of that arrived anyway, since the enclosure
-  scales the bounce as well as the sky and both are already directional,
-  so a door-facing wall does get the warm outdoor bounce in proportion.
-  What is missing would show through a window onto something unusual, and
-  it needs the heightfield's and the near field's buffers bound to the
-  fill pass. [Building; ADR-010 decision 3]
+- **An escaping probe ray carries GENERIC SKY, not what it met through
+  the door** (ADR-010 decision 3a, inherited by ADR-011). The other half
+  of that decision -- depth moments, to stop a reader on one side of a
+  12 cm wall interpolating a cell on the other -- **is answered and wants
+  no moments**: the volume it was proposed for is deleted, and the near
+  field marches line of sight per voxel instead (`cs_nf_vis`, 27 bits a
+  voxel), so a probe a wall away contributes nothing rather than being
+  interpolated down. What is left is the escape: a ray that leaves the
+  volume takes the heightfield's sky and bounce FOR ITS OWN DIRECTION,
+  which is most of what was wanted, but not what lies along that
+  direction through the opening. It would show through a window onto
+  something unusual. [Building; ADR-010 decision 3a]
 - **A local light past the 72nd still lights through a wall**, its
   bounce fill with it, and nothing attenuates it (ADR-010 decision 8c,
   deferred). The budget went 24 -> 72 with the atlas's new tile sizes, so
   in any house a player builds every lamp holds a slot and is correctly
   shadowed; this is a stress case now, not a gameplay one. It is deferred
-  rather than done because **the only attenuation available today cannot
-  do the job**: scaling the light by the build field's scalar at the light
-  against the receiver's fixes indoor against outdoor exactly and does
-  nothing for two rooms of one house, which both read the same 0.05. That
-  needs a direction, which is decision 3's spherical harmonic. Raising the
+  rather than done because nothing in the frame attenuates a light by
+  geometry it is not shadowed against. The attenuation this entry used to
+  propose -- scaling by the build field's scalar at the light against the
+  receiver's -- went with that field, and it could not have done the job
+  anyway: it fixes indoor against outdoor exactly and does nothing for two
+  rooms of one house, which both read the same. The probes carry direction
+  now and would have to be asked, which is a reader a light does not have.
+  Raising the
   budget further is not the answer either -- a shadowed light costs about
   0.012 ms in a dense scene, measured, so the budget is a scene's worth and
   not the light list's. [Lighting; ADR-010 decision 8c]
 - **Hardware ray tracing for the build layer is written and not built**
-  (ADR-010 decision 6, phase 5), and three measurements say it should not
-  be yet: the mesh and the box give the SAME answer (`--build-test` 23,
+  (ADR-010 decision 6 phase 5; ADR-011 decision 10 keeps it cancelled and
+  puts a number against it), and three measurements say it should not be
+  yet: the mesh and the box give the SAME answer (`--build-test` 23,
   mean 0.0004 of the share open against one ray's 0.0312), the layer's
   cost is a fixed per-pass charge rather than ray work (phase 4), and
   `rt-last` was removed for ~1.2 ms and 300-600 MB of BLAS upkeep. What
@@ -461,42 +461,17 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   is hundreds a piece. Not started: the BLAS per piece type from
   `hull_triangles`, the bubble TLAS, the DXC path and the hardware gate.
   [Building; ADR-010 decision 6]
-- **The build field's second level costs 0.42 ms and almost none of it is
-  the rays** (ADR-010 phase 4; A2 says WHY, and it is not what this
-  entry first said -- see the occupancy entry above). 3,072 cells cost
-  0.344 ms and 24,576 cost 0.424, because at that size the pass cannot
-  fill the machine, not because the cost is fixed. Two interleaved
-  updates were built to attack the wrong half and bought nothing (alternate
-  cells 0.850 -> 0.874 ms, alternate thread groups 0.899); the mechanism is
-  still there with `stride` at 1. What has not been tried: folding the two
-  levels into ONE dispatch and one history copy, which is where the fixed
-  cost lives. [Building; ADR-010 phase 4]
-- **The build field's fill costs 0.47 ms at 1440p with 80 pieces in
-  reach, and it scales with how much is BUILT.** Measured on
-  `build/snapshots/20261201-200702` (`--gpu-profile 120`, the pass's own
-  `build field` mark): 0.471 ms, where the same pass with 24 pieces is
-  0.183 (`--leak-test`'s hut, told against not told). None of that is the
-  accumulation, the roof's plate or the group filter -- at 24 boxes the
-  cost is what it always was -- it is the 32 pieces the old cap of 48 was
-  silently dropping, now correctly tested. The work is (cells within
-  `kBgReach` of anything built) x (boxes in reach) x 32 rays, and three
-  levers would move it, none pulled: **a shorter reach** (14 m tests every
-  piece of a house two rooms away, where a room is 4 m, and the cell count
-  goes as its cube); **an interleaved update** (a quarter of the volume a
-  frame, which the accumulation now makes safe and which the near field
-  already does with a live list); and **a spatial filter that bites** --
-  the thread-group box mask that is in there rejects 83% of groups per box
-  in principle and nothing in practice, because a building is COMPACT, so
-  a group either sees all 80 of its pieces or none. Furniture will make
-  this worse by making boxes small and numerous. [Building; ADR-010]
-- **The enclosure scalar is NORMAL-INDEPENDENT and samples only the
-  hemisphere above.** It is the canopy map's hook, so one number serves
-  every surface in a room whichever way it faces, and the rays stop at
-  18 degrees of elevation. A doorway is mostly at and below eye level,
-  so a good part of what lights a room is not sampled at all: a 2 x 4 m
-  opening in a 4 m room moves the metered room 1.5x where it ought to
-  be more. The cached version can afford a denser set, directions below
-  the horizon among them. [Building; ADR-004 L6; ADR-010 decision 3]
+- **The AIR's enclosure samples a CAP, not a sphere.** Phase 4 took the
+  per-surface scalar away -- every surface in a room reads the probes'
+  own spherical harmonic now, which has a direction -- and what survives
+  is `camera_enclosure`, the CPU's single evaluation at the eye that
+  scales the haze and the mist. Normal-independence is right for air,
+  which has no normal; the RAY SET is the gap. It is an equal-area spiral
+  from 19 degrees below the horizon to the zenith, chosen when a doorway
+  was the only opening anyone could build, so a room lit from BELOW --
+  a hatch, a stair well, a lit floor one storey down -- is not sampled at
+  all. A full sphere costs the same 32 rays. [Building; ADR-010
+  decision 3]
 - **A 4 m hut with ONE course of wall and a roof on it has no navmesh
   inside it at all**, so nothing can walk in however wide the door --
   measured in `--nav-report` H, where the same hut with TWO courses and

@@ -83,11 +83,12 @@ public:
     static const UINT kUavSeedA = 147, kUavSeedB = 148, kUavDist = 149;
     // Per-frame budgets: blocks filled from the field, probes listed.
     static const int kBlocksPerFrame = 48;
-    // ADR-011 PHASE 1, A MEASUREMENT AND NOT A STEP TOWARDS ANYTHING YET:
-    // the player's pieces tested analytically inside nf_march, and the
-    // cover gate widened to them, so that what the merge would COST can be
-    // counted with the build field still shipping and still the thing that
-    // is read. BIOMES_NF_PIECES=<the gate's radius in metres> turns it on.
+    // THE PLAYER'S PIECES, tested analytically inside nf_march, with the
+    // cover gate widened to them. It arrived as phase 1's MEASUREMENT --
+    // what the merge would cost, counted while the build field was still
+    // shipping and still the thing that was read -- and phase 4 deleted
+    // that field, so this is how a building is lit now and it is ON.
+    // BIOMES_NF_PIECES=<the gate's radius in metres> overrides the gate.
     static const int kPieceBoxes = BG_BOXES;
     // Four float4 a box: centre and cos(yaw), half extents and sin(yaw),
     // the pitch a roof has, and what it GIVES OFF (ADR-011 phase 4 --
