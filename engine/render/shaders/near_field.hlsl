@@ -63,7 +63,7 @@ cbuffer NfConstants : register(b0) {
     float4 nf_live;                     // keep fine, keep by a fast light, keep coarse, the coarse rays' reach (m; 0: 48)
     uint4  nf_live2;                    // fast lights, plans so far, the fine and coarse strides (frames)
     float4 nf_fast[8];
-    float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m)
+    float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m); z 1: the FINE rays on an R2 sequence over updates (BIOMES_NF_FINE_HASH: 0, a fresh hash)
     float4 nf_dist;                     // A3: x sphere trace the march, y the distance cap (m), z -, w -
     float4 nf_piece;                    // ADR-011 phase 1: x occluders, y the gate's radius (m)
     // ADR-011 phase 3: the 0.5 m cascade. xyz its origin (its own min probe
@@ -1184,13 +1184,28 @@ void nf_probe_body(uint li, uint k, bool from_live) {
     GroupMemoryBarrierWithGroupSync();
     float4 sv = 0.0f, sr = 0.0f, sg = 0.0f, sb = 0.0f;
     if (mode == 3u) {
-        // Fresh random points each update, not a low-discrepancy sequence as
-        // the coarse rays have: the round robin comes back to a probe every
-        // ~32 frames, and that stride walked the sequence slowly across a
-        // bin -- updates in a row all missed a sunlit patch, then all caught
-        // it, and the stairwell's mouth jumped on 8,467 pixels.
-        const uint h0 = nf_pcg(nf_seed ^ (pi * 7919u + k * 104729u)), h1 = nf_pcg(h0 + 0x68E31DA4u);
-        const float2 jit = float2(float(h0 & 0xFFFFu), float(h1 & 0xFFFFu)) / 65536.0f;
+        // JITTERED BY AN R2 SEQUENCE OVER THE PROBE'S UPDATES, from a
+        // hashed start per ray -- the coarse level's rule, and the
+        // cascade's. It was a fresh hash each update, and that was RIGHT
+        // for as long as the CPU's round robin was the only thing that
+        // traced: it came back to a probe every ~32 frames, a stride that
+        // walks a sequence slowly across a bin, so updates in a row all
+        // missed a sunlit patch and then all caught it -- the stairwell's
+        // mouth jumped on 8,467 pixels. THE LIVE PASS CHANGED THAT and the
+        // jitter did not follow: every covered probe is traced every other
+        // frame now, which is the coarse level's case and not the round
+        // robin's, and an accumulator wants its samples SPREAD rather than
+        // independent. The stride between a probe's own updates is not
+        // exactly two (the list is compacted afresh each frame, so which
+        // half it falls in moves), and that costs nothing: any integer
+        // stride of an irrational rotation is still equidistributed.
+        // BIOMES_NF_FINE_HASH restores the hash.
+        const uint seq = settle ? nf_settle + nf_level : nf_live2.y;
+        const bool r2 = nf_sky.z > 0.0f;   // uniform: a scalar branch
+        const uint hb = pi * 7919u + k * 104729u;
+        const uint h0 = nf_pcg(r2 ? hb + 1u : (nf_seed ^ hb)), h1 = nf_pcg(h0 + 0x68E31DA4u);
+        float2 jit = float2(float(h0 & 0xFFFFu), float(h1 & 0xFFFFu)) / 65536.0f;
+        if (r2) jit = frac(jit + float(seq) * float2(0.75487766f, 0.56984029f));
         const float3 d = nf_oct_dec((float2(float(k & 7u), float(k >> 3)) + jit) / 8.0f);
         const float dw = 4.0f * 3.14159265f / float(kNfRays);
         float a, vis;

@@ -366,16 +366,21 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   the fill and emissive passes, the per-pixel reader and eighteen heap
   slots -- and the near field lights a building on its own. Three things
   are open after it. **The probes' noise now reaches the picture
-  undiluted**, where ADR-010's scalar multiplied it by 0.05: the hut
-  snapshot's `--shake` is 2.499 mean |dLuma| a frame against the old
-  0.477, though the pixels moving more than 20 levels went 0.0142% to
-  0.0078%. The floor, the emission, AO and both gate radii are all ruled
-  out by measurement; the two levers left are that **the 2 m probes still
-  jitter by a fresh hash each update** (right when a round robin returned
-  to them every ~32 frames, wrong now the live pass traces them every
-  frame -- the cascade's own fix was exactly this) and that **a still
-  restarts the running mean** even for a probe that already holds a
-  converged answer, which is what `--shake` actually measures.
+  undiluted**, where ADR-010's scalar multiplied it by 0.05. **The first
+  of the two levers is spent and it was not one**: the 2 m probes' rays
+  are an R2 sequence over updates since 2026-12-03 (the ADR's section),
+  and three runs of each, round robin, put it at 2.810 against the hash's
+  2.826 on the hut, 0.830 against 0.846 in a torch-lit tunnel and a dead
+  heat on a sunlit shaft -- correct, free, never worse, and nowhere near
+  what this needs. **And the number itself was half an artefact**:
+  `--shake` renders a STILL, which takes the plain mean of its own turns
+  where play blends at a fixed keep, so `BIOMES_NF_PLAY=60 --shake 300`
+  reads **1.356** on the same camera against the still's 2.826 (the
+  `--no-build-gi` control 0.085 either way). So the regression a player
+  meets is about half of what phase 4 recorded, and 16x the control
+  rather than 33x. **The second lever is the cascade's own estimate**,
+  which has not been looked at. The floor, the emission, AO and both
+  gate radii were ruled out by measurement earlier.
   **The floor went to 0 on 2026-12-03** (the ADR's own section), which opens the meter
   ~1.7 stops in a sealed room and takes `--shake` there from 2.499 to
   2.828 -- the same one case, with the pixels over 20 levels unmoved at

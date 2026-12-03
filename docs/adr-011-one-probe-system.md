@@ -554,6 +554,75 @@ was not a prerequisite for this.
 Guards: `--build-test` and `--craft-test` 0 failures, every `--leak-test`
 verdict PASS, cracks 0.
 
+### The 2 m probes' rays are an R2 sequence (2026-12-03), and it is not the lever
+
+gaps.md named two levers for the built scene's noise and this was the
+first of them: the fine probes still jittered their rays by a **fresh hash
+each update**, which was right while the CPU's round robin was the only
+thing that traced one -- it came back every ~32 frames, a stride that
+walks a low-discrepancy sequence slowly across a bin, so updates in a row
+all missed a sunlit patch and then all caught it (the stairwell's mouth
+jumped on 8,467 pixels). The live pass traces every covered probe every
+other frame, so that is the coarse level's case and not the round robin's,
+and the jitter never followed. It is an R2 sequence over updates now, from
+a hashed start per ray, exactly as the coarse level and the cascade do.
+`BIOMES_NF_FINE_HASH` restores the hash.
+
+**It is correct, it is free, it is never worse -- and it buys almost
+nothing.** Three subjects, three runs of each, round robin, mean |dLuma| a
+frame over eight raw frames:
+
+| | R2 | the hash |
+| --- | --- | --- |
+| the hut snapshot (a built scene) | 2.810 | 2.826 |
+| a torch-lit dug tunnel 20 m in | **0.830** | **0.846** |
+| a sunlit shaft seen from the tunnel under it | 0.245 | 0.246 |
+| walking the shipping world | 6.53 / 6.54 ms | 6.54 / 6.54 ms |
+
+Only the torch-lit tunnel moves, by 1.9%, and there the three runs of each
+do not overlap (R2's worst 0.835 against the hash's best 0.845), so it is
+real and it is small. **The case the hash was chosen for does not
+regress**: the sunlit shaft -- a dark interior with a bright opening,
+which is where a ray's share of a bright patch was a lottery -- is
+identical on the mean and slightly better on the worst frame (0.454
+against 0.466). It is kept on those grounds plus the one that matters
+more: the reasoning in the comment was obsolete, and a stale justification
+in the code is how the next person re-derives the wrong rule.
+
+**MEASURE ROUND ROBIN, AND THIS IS WHY.** A single pair of runs read 2.826
+against 2.679 and said R2 was 5% WORSE. Three of each put the hash at
+2.826 / 2.827 / 2.826 and R2 at 2.825 / 2.780 / 2.824: the 2.679 was one
+outlier in six, bigger than the effect being looked for, and a sequential
+A/B would have shipped the opposite conclusion.
+
+#### `--shake` ON A STILL OVERSTATES PLAY BY ABOUT TWO TIMES
+
+The useful finding came out of asking why the first lever did nothing.
+`--shake` renders a still, and a still takes the plain mean of its own
+turns where play blends at a fixed keep -- phase 3 bounded that and nobody
+carried it over to phase 4's headline. `BIOMES_NF_PLAY=60` runs the same
+camera on **play's** schedule after settling, and the hut snapshot reads:
+
+| | still (`--shake 90`) | play (`BIOMES_NF_PLAY=60 --shake 300`) |
+| --- | --- | --- |
+| the building lit | 2.826 | **1.356** |
+| `--no-build-gi` (the control) | 0.085 | 0.085 |
+
+**So phase 4's recorded 2.499 -> 2.828 are still-convergence numbers and
+the regression a player meets is about half of them.** It is still 16x the
+control, so there is a real thing to fix; it is not 33x. R2 and the hash
+are 1.356 and 1.358 under play too, which closes the question for good:
+the fine probes are not what a BUILT scene's noise is made of.
+
+What is left is the cascade's own estimate -- 32 rays at 0.5 m, already on
+a sequence -- and the still's ramp. Both are in gaps.md, and the second
+one is now a measurement problem as much as a rendering one: a number that
+doubles depending on which schedule the capture used wants saying in both.
+
+Guards: `--leak-test` every verdict PASS and unmoved (sealed hut 8.68 nits
+against 457, the natural chamber 0.00101), cracks 0, walking 6.53 ms
+against 6.54.
+
 ## Phases
 
 | # | what | the guard |

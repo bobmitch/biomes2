@@ -988,6 +988,14 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     c.gate = no_gate ? 0u : 1u;
     c.sky[0] = 1.0f / (std::max)(sched_.sky_falloff, 0.1f);
     c.sky[1] = sky_.reach();
+    // THE FINE RAYS ON AN R2 SEQUENCE OVER UPDATES (2026-12-03). A fresh
+    // hash each update was right while the CPU's round robin was the only
+    // thing that traced a probe -- every ~32 frames, a stride that walks a
+    // sequence across a bin -- and the live pass, which traces every
+    // covered probe every other frame, left that reasoning behind without
+    // anyone moving the jitter. BIOMES_NF_FINE_HASH is the A/B.
+    static const bool fine_hash = std::getenv("BIOMES_NF_FINE_HASH") != nullptr;
+    c.sky[2] = fine_hash ? 0.0f : 1.0f;
     // A3: the march sphere traces only if the field is actually being made.
     c.piece[0] = float(pieces_);
     c.piece[1] = piece_cover_;

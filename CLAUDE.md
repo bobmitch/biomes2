@@ -2629,6 +2629,29 @@ nearest the crosshair and the way to pick another is to point at it.
   volume's scalar multiplied it by 0.05 (gaps.md has the two levers).
   Four things from building it are worth having here, because none of
   them is about buildings:
+  - **THE 2 m PROBES' RAYS ARE AN R2 SEQUENCE over updates** (2026-12-03,
+    `BIOMES_NF_FINE_HASH` for the old fresh hash), and the entry is here
+    for what it did NOT do. The hash was right while the CPU's round
+    robin was the only thing that traced a probe -- every ~32 frames, a
+    stride that walks a sequence across a bin -- and the live pass, which
+    traces every covered probe every other frame, left that reasoning
+    behind without anyone moving the jitter. Three subjects, three runs
+    of each, round robin: the hut 2.810 against 2.826, a torch-lit tunnel
+    **0.830 against 0.846** (the only one that moves, and its runs do not
+    overlap), a sunlit shaft a dead heat, walking 6.53 against 6.54 ms.
+    Correct, free, never worse, and **not the lever** the built scene's
+    noise needs. **A single pair of runs said the opposite** (2.826
+    against 2.679, "5% worse"): one outlier in six, bigger than the
+    effect -- measure round robin.
+  - **`--shake` ON A STILL OVERSTATES PLAY BY ABOUT TWICE**, which came
+    out of asking why that lever did nothing. A capture takes the plain
+    mean of its own turns where play blends at a fixed keep, so
+    `BIOMES_NF_PLAY=60 --shake 300` reads **1.356** on the hut snapshot
+    where `--shake 90` reads 2.826, with the `--no-build-gi` control at
+    0.085 either way. Every `--shake` figure recorded for ADR-011 phase 4
+    is therefore a still's convergence: the regression in play is about
+    half of it, 16x the control rather than 33x. **Quote the schedule
+    with the number.**
   - **A SHADOW MAP CANNOT SEE A WALL, and the whole of a sealed room's
     leak was that.** A near-field hit takes the key light from the THIRD
     cascade -- the only one fitted round the camera rather than a slice
