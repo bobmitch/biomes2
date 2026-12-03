@@ -170,9 +170,11 @@ takes `--lights <n>` (campfires round the camera), `--lightning <dist m>
 the bearing from the camera's forward; 1 in the cloud) and `--ground` (the
 `--cam` x and z at eye height on the ground). `--flight` also takes `--settle`, `--holes` and
 `--flight-speed <m/s>` and `--flight-from x y z`; `--shot` takes
-`--slot-report` and `--shake <frames>` (a still camera through that many
-frames with the clock running, then eight consecutive raw frames,
-`build/shake_0..7.bmp`, to measure whether the image moves); every mode takes `--mesh-debug 1|2` (curtain, creases) and
+`--slot-report` and `--shake <frames> [raw]` (a still camera through that
+many frames with the clock running, then `raw` consecutive raw frames, 8
+by default and up to 256, `build/shake_000.bmp` onward, to measure whether
+the image moves -- and EIGHT CANNOT SEE A PERIOD, which is what the second
+number is for); every mode takes `--mesh-debug 1|2` (curtain, creases) and
 the streaming A/B switches `--no-lod-align`,
 `--no-lod-hold`, `--no-prioritise`, `--adaptive-budget` and
 `--lod-fade <frames>`, and the tree switches `--tree-distance <m>`,

@@ -8156,14 +8156,34 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
         {
-            // --shake <frames>: a still camera through a session's worth of
-            // frames with the clock running, then eight consecutive raw
-            // frames, build/shake_0..7.bmp, to measure whether the image
-            // moves while the camera does not.
+            // --shake <frames> [raw]: a still camera through a session's
+            // worth of frames with the clock running, then `raw`
+            // consecutive raw frames (8 by default), build/shake_000.bmp
+            // onward, to measure whether the image moves while the camera
+            // does not.
+            // EIGHT CANNOT SEE A PERIOD, which is why the second number
+            // exists (2026-12-03). A built scene's per-frame change turned
+            // out to be a deterministic waveform rather than noise -- the
+            // same shape at every loop gain, untouched by sixteen times
+            // the probes' memory -- and eight samples cannot say what its
+            // period is, which is the one thing that names the cadence
+            // driving it.
             const std::string cl = cmdline ? cmdline : "";
             const size_t sk = cl.find("--shake ");
             if (ok && sk != std::string::npos) {
                 const int n = std::atoi(cl.c_str() + sk + 8);
+                int raw_n = 8;
+                {
+                    // The optional second number, on --shake's own argument
+                    // and nothing else's: step past the first integer and
+                    // read one more if it is there.
+                    const char* q = cl.c_str() + sk + 8;
+                    while (*q == ' ') ++q;
+                    while (*q >= '0' && *q <= '9') ++q;
+                    while (*q == ' ') ++q;
+                    if (*q >= '0' && *q <= '9') raw_n = std::atoi(q);
+                }
+                raw_n = raw_n < 1 ? 1 : (raw_n > 256 ? 256 : raw_n);
                 float t = 0.0f;
                 // Per frame: what the streamer did with the camera still.
                 FILE* sl = std::fopen("build/shake.txt", "w");
@@ -8182,11 +8202,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     log_frame(i);
                 }
                 g_renderer.set_capture_raw(true);
-                for (int i = 0; i < 8 && ok; ++i) {
+                for (int i = 0; i < raw_n && ok; ++i) {
                     t += 1.0f / 60.0f;
                     fill_view(g_camera, g_res_w, g_res_h, t, v);
                     char p[64];
-                    std::snprintf(p, sizeof p, "build/shake_%d.bmp", i);
+                    std::snprintf(p, sizeof p, "build/shake_%03d.bmp", i);
                     ok = g_renderer.capture(v, p, error);
                     log_frame(n + i);
                 }
