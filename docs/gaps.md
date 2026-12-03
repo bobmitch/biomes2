@@ -472,6 +472,20 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   a hatch, a stair well, a lit floor one storey down -- is not sampled at
   all. A full sphere costs the same 32 rays. [Building; ADR-010
   decision 3]
+- **SCREEN-SPACE BOUNCE INDOORS IS MEASURED AND NOT ADOPTED** (ADR-011
+  part C, 2026-12-03). With nothing emissive it buys nothing: a sealed hut
+  8.682 -> 8.694 nits and a doorway 62.36 -> 62.42, three pairs round
+  robin and the runs do not overlap. Beside an emissive piece it looks
+  right -- a cool bleed that falls off smoothly, +17 luma and 3 units less
+  warm 5 px from the lamp panel, half of it by 30 px, gone by ~160 -- but
+  it is **the same path twice**: the probes already model a lamp exactly
+  (decision 5), and at 23:00 the room goes 0.112 -> 0.195 nits, +74% on
+  top of a bounce already there. It also lights a room whose lamp is NOT
+  told from 0.00159 to 0.00897 nits, which breaks `--leak-test`'s own
+  control. +0.22 ms at 1280 x 720 standing in the room. ADR-010 decision
+  2's rejection stands; the "small additive colour-bleed term" ADR-011's
+  alternatives keep alive would first need an energy split that nothing
+  proposes. [Lighting; ADR-011 part C]
 - **A 4 m hut with ONE course of wall and a roof on it has no navmesh
   inside it at all**, so nothing can walk in however wide the door --
   measured in `--nav-report` H, where the same hut with TWO courses and

@@ -754,6 +754,44 @@ Guards: `--build-test` and `--craft-test` 0 failures, every `--leak-test`
 verdict PASS and the numbers unmoved (sealed hut 8.68 nits against 457,
 the natural chamber 0.00101), cracks 0.
 
+### Part C, as measured (2026-12-03): screen-space bounce indoors
+
+`--leak-test` with and without `--ssgi`, three pairs round robin, fixed
+exposure. The nits are scene-referred, so the exposure cannot confound
+them; the runs do not overlap.
+
+| | off | on | |
+| --- | --- | --- | --- |
+| sealed hut, by day | 8.682 | 8.694 | +0.14% |
+| a 2 x 4 m doorway | 62.36 | 62.42 | +0.09% |
+| sealed, one lamp, by day | 10.55 | 10.86 | +2.9% |
+| sealed, one lamp, 23:00 | 0.112 | 0.195 | **+74%** |
+| the same, its light not told | 0.00159 | 0.00897 | **5.6x** |
+| cost, 1280 x 720, in the room | 4.216 ms | 4.433 ms | +0.22 ms |
+
+**Where nothing emits it buys nothing**, which is the answer for the room
+anyone will actually build.
+
+**Beside an emitter it looks right**, and that is worth recording because
+the still is persuasive: a cool bleed on the wood either side of the lamp
+panel, +17 luma and 3 units less warm 5 px out, half of it by 30 px, gone
+by about 160 -- a smooth falloff, not a screen-space square.
+
+**And it is the same path twice.** The probes already model a lamp
+exactly (decision 5: a ray that ends on an emissive piece returns its
+radiance, and a wall between them blocks it by the same trace). At 23:00
+SSGI adds +0.083 nits on top of the 0.112 the probes deliver. The tell is
+the last row: with the lamp's light NOT told to the GI, SSGI lights the
+room anyway, off the drawn panel's pixels, 5.6x -- so `--leak-test`'s own
+control stops being a control. It is a feedback on the lit image, not an
+independent estimate of a bounce the probes are missing.
+
+**Not adopted.** ADR-010 decision 2's rejection stands. The "small
+additive colour-bleed term under a world-space field" this ADR's
+alternatives keep alive is still a different proposal from turning SSGI
+on, and it would need an energy split -- what the probes already carry,
+subtracted -- that nothing here proposes.
+
 ## Phases
 
 | # | what | the guard |
@@ -764,7 +802,7 @@ the natural chamber 0.00101), cracks 0.
 | 3 | **BUILT, and the near field now seals a room BETTER than the build field does.** The 0.5 m analytic cascade -- 32 x 24 x 32 probes, 32 rays, boxes only, the 2 m level's answer for a ray that meets none -- on a live list and a gate of its own. Carrying the building alone it takes the sealed hut to 43.9x where the build field gives 17.0x, and a doorway to 6.4x the sealed room where the build field gives 2.3x. | Done; see below. `--build-test` and `--craft-test` 0 failures with the flag on and off, `--leak-test` every verdict PASS, cracks 0, walking the unbuilt world unchanged. `--shake` is the one guard not met in the letter, and the entry says exactly what is left. |
 | 4 | **DONE. The building's volumes, its shader and its per-pixel reader are deleted and the near field is what lights a building.** One system where there were two; the picture within a nose of what it was ON THE DAY, because ADR-010's 5% floor was kept -- and it went to 0 the day after, which is the decision recorded below. | Done; see below. `--build-test` and `--craft-test` 0 failures, every `--leak-test` verdict PASS, cracks 0, walking the unbuilt world unchanged, the frame at parity. `--shake` in a BUILT scene is the one that went the wrong way and the entry says why. |
 | 5 | `shape.parts`, and section 22 narrowed to occluders and widened to parts. | An arch admits light through its opening; section 22 green per part. |
-| C | Retest SSGI indoors (independent, any time). | One flag, a still in a built room at fixed exposure, with and without. |
+| C | **MEASURED, NOT ADOPTED.** Nothing where nothing emits (+0.1%); beside a lamp a bleed that looks right and is the same path twice (+74% on a bounce the probes already carry), for +0.22 ms at 720p. | Done; see below. Three pairs round robin at fixed exposure, the runs not overlapping. |
 | D | Cones per bin, on A3's transform. | `--leak-test`'s sealed chamber at 0.00101 nits; the noise it removes, measured; its ~0.04 ms named. |
 
 ### Phase 1, as measured (2026-12-02)

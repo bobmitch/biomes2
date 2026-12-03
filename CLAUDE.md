@@ -2822,6 +2822,22 @@ nearest the crosshair and the way to pick another is to point at it.
     containment cannot** -- a wall with a window has every vertex where it
     always was -- so a window, an arch, a door frame or a chair turns
     section 22 red, which is the signal to build the rest of decision 1.
+  - **ADR-011 PART C: SCREEN-SPACE BOUNCE INDOORS IS MEASURED AND NOT
+    ADOPTED** (2026-12-03). `--leak-test` with and without `--ssgi`, three
+    pairs round robin, the runs not overlapping. **Where nothing emits it
+    buys nothing** -- a sealed hut 8.682 -> 8.694 nits, a doorway 62.36 ->
+    62.42 -- which is the room anyone will build. **Beside a lamp it looks
+    right**: a cool bleed on the wood either side of the panel, +17 luma
+    and 3 units less warm 5 px out, half by 30 px, gone by ~160, a smooth
+    falloff and not a screen-space square. **And it is the same path
+    twice.** The probes already model a lamp exactly (ADR-011 decision 5),
+    and at 23:00 SSGI adds +0.083 nits on the 0.112 they deliver, +74%.
+    The tell: with the lamp's light NOT told to the GI, SSGI lights the
+    room anyway off the drawn panel's own pixels, 0.00159 -> 0.00897, so
+    `--leak-test`'s control stops being a control -- it is feedback on the
+    lit image, not an estimate of a bounce the probes are missing.
+    +0.22 ms at 1280 x 720 standing in the room. ADR-010 decision 2's
+    rejection stands.
   - **The grass bares by the piece's FOOTPRINT, not the box round it.**
     `column_span` marked every column inside the piece's world-axis box,
     inflated to `kVoxelInflate` for a lattice it is not feeding, so a 2 m
