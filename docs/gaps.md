@@ -326,6 +326,18 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   through empty 4 m cells. Nothing reads the field. What would make it
   worth switching on is cones per octahedral bin, which is a quality
   argument and not a cost one. [Lighting; ADR-010 A3; ADR-011 phase D]
+- **The near field can trace the player's pieces and nothing reads the
+  answer** (`BIOMES_NF_PIECES=<gate radius m>`; ADR-011 phase 1, measured
+  and off). The boxes go into `nf_march` analytically and the cover gate
+  widens to them: at the widest sensible gate 1,340 live probes become
+  5,138 and the live trace goes 0.103 -> 0.175 ms, of which the box tests
+  are 0.005 and the new probes 0.067. Against ~0.9 ms of build-field
+  fills to delete that is a GO. **It is off because a second gate has not
+  been built**: `hfgi_sample` only consults the near field where a point
+  is under the terrain's top surface, so a wall inside a hut never asks
+  it and the picture is bit-identical today. A building has no analogue
+  of `nf_depth`, and deciding the blend is ADR-011 phases 3 and 4.
+  [Lighting; ADR-011 phase 1]
 - **The build field has a direction but no DEPTH MOMENTS and its
   escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
   The moments' job is to stop a reader on one side of a 12 cm wall

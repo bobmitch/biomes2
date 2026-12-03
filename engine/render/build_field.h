@@ -96,6 +96,11 @@ public:
     void constants(float out[4]) const;
     bool filled() const { return filled_; }
     size_t boxes() const { return boxes_; }
+    // The gathered boxes themselves, 3 float4 each (centre and cos(yaw),
+    // half extents and sin(yaw), the pitch), for ADR-011 phase 1: the near
+    // field tests the SAME list this frame rather than gathering its own,
+    // so the measurement cannot be of two different sets of pieces.
+    const float* box_data() const { return &c_.box[0][0]; }
     // How many of those boxes give light off (ADR-010 decision 7). 0 means
     // the emissive volume is not read at all: the renderer hands the
     // shaders a gain of 0 rather than clearing a volume nobody looks at.

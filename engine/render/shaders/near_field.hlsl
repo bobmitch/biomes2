@@ -65,6 +65,7 @@ cbuffer NfConstants : register(b0) {
     float4 nf_fast[8];
     float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m)
     float4 nf_dist;                     // A3: x sphere trace the march, y the distance cap (m), z -, w -
+    float4 nf_piece;                    // ADR-011 phase 1: x occluders, y the gate's radius (m)
 };
 // A dug wall's albedo: soil and rock, a little warm. The terrain's own
 // material per biome would be better (gaps.md); this is its mean.
@@ -112,6 +113,20 @@ StructuredBuffer<uint>   g_coarse_list : register(t5);  // coarse probe (block) 
 // the top surface counts as having none until its answer comes -- dark,
 // never a leak.
 StructuredBuffer<uint>   g_marks      : register(t6);
+// ---------------------------------------------------------------------------
+// ADR-011 PHASE 1: THE PLAYER'S PIECES, TESTED ANALYTICALLY, AS A
+// MEASUREMENT. Three float4 a box, exactly as BuildField gathered them this
+// frame (centre and cos(yaw), the half extents and sin(yaw), the pitch) --
+// the same list, so the two systems cannot be compared over different
+// pieces. The arithmetic is build_gi.h's, which shadow.hlsli has already
+// brought in.
+//
+// NOTHING DOWNSTREAM READS THE ANSWER. The build field is still the thing
+// the lit shaders ask about a building; this exists to count what the merge
+// would cost -- how many probes start tracing, and what the trace then
+// takes -- before any of it is deleted. BIOMES_NF_PIECES=<metres> switches
+// it on and sets the gate's radius.
+StructuredBuffer<float4> g_pieces     : register(t9);
 static const uint kNfMarkWords = 132u;
 // Those distances, per voxel (0 where a fill left no answer: open).
 RWTexture3D<uint>        u_sky        : register(u22);
@@ -694,6 +709,49 @@ bool nf_merge(float3 o, float3 d, uint bin, out float vis, out float3 rad, out f
     return true;
 }
 
+// How far along the ray the nearest occluder is, kBgFar if none. ONCE A
+// RAY, not once a step: a box is an analytic intersection, which is the
+// whole reason pieces can go in a march that is already paying for the
+// terrain. Capped at kBgReach (14 m) as the build field's own rays are.
+float nf_piece_t(float3 o, float3 d) {
+    float best = kBgFar;
+    const int n = int(nf_piece.x);
+    [loop] for (int i = 0; i < n; ++i) {
+        const float4 a = g_pieces[3 * i];
+        const float4 b = g_pieces[3 * i + 1];
+        const float4 c = g_pieces[3 * i + 2];
+        const float3 dw = o - a.xyz;
+        if (!bg_box_in_reach(dw.x, dw.y, dw.z, b.x, b.y, b.z)) continue;
+        float ox, oy, oz;
+        bg_box_point(dw.x, dw.y, dw.z, a.w, b.w, c.x, c.y, ox, oy, oz);
+        float dx, dy, dz;
+        bg_dir_in_box(d.x, d.y, d.z, a.w, b.w, c.x, c.y, dx, dy, dz);
+        best = min(best, bg_ray_t(ox, oy, oz, dx, dy, dz, b.x, b.y, b.z));
+    }
+    return best;
+}
+
+// IS A PIECE NEAR ENOUGH TO THIS PROBE TO MATTER? The gate's own question,
+// and the cost of the whole change rests on its answer: a probe standing in
+// open air inside a hut is ABOVE the terrain's top map, so today it is not
+// under cover, does not trace, and copies the heightfield -- which is why
+// the near field has never lit the inside of a building. The radius is a
+// dial rather than a constant because how many probes this wakes is what
+// phase 1 is measuring.
+bool nf_piece_near(float3 c) {
+    const int n = int(nf_piece.x);
+    const float r = nf_piece.y;
+    if (r <= 0.0f) return false;   // boxes tested, the gate left alone
+    [loop] for (int i = 0; i < n; ++i) {
+        const float4 a = g_pieces[3 * i];
+        const float4 b = g_pieces[3 * i + 1];
+        const float3 dw = c - a.xyz;
+        const float br = r + 1.733f * max(max(b.x, b.y), b.z);
+        if (dot(dw, dw) <= br * br) return true;
+    }
+    return false;
+}
+
 // One ray from o along d, marched through the occupancy at its finest
 // level -- a cone's coarse levels average a 6 m roof into a half-open one,
 // and the sealed chamber of --leak-test lit to 18 nits through it. The
@@ -716,10 +774,16 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
     float t = 0.3f, t_air = 0.0f;
     bool tried = !fine || !merge;
     uint outcome = 0u;   // 0 ran out (dark), 1 got out, 2 met rock
+    // ADR-011 phase 1: the nearest occluder along this ray, worked out once.
+    // A hit on one is treated as rock for now -- it stops the ray and takes
+    // the wall albedo -- because what a piece hit RETURNS is phase 2 and
+    // this phase is only allowed to measure.
+    const float t_piece = nf_piece.x > 0.0f ? nf_piece_t(o, d) : kBgFar;
     float esc = 1.0f;    // the sky access of the air a ray left the volume by
     float2 uv_out = 0.0f;
     bool on_out = false;
     [loop] for (int i = 0; i < 128; ++i) {
+        if (t >= t_piece) { t_air = min(t_air, t_piece); outcome = 2u; break; }
         const float3 q = o + d * t;
         float2 uv;
         float top;
@@ -894,7 +958,8 @@ uint nf_probe_mode(float3 c, out float2 uv, out float3 off) {
     off = float3(0.0f, 0.0f, 0.0f);
     float top;
     const float ttop = g_nf_top.Load(int3(nf_wrap(int3(int(floor(c.x + 0.5f)), 0, int(floor(c.z + 0.5f))), kNfDims).xz, 0));
-    if (nf_hf_uv(c.xz, uv, top) && c.y > top - 1.5f && c.y > ttop - 0.5f) return 1u;
+    if (nf_hf_uv(c.xz, uv, top) && c.y > top - 1.5f && c.y > ttop - 0.5f)
+        return nf_piece_near(c) ? 3u : 1u;   // ADR-011 phase 1: a building is cover too
     // In rock: move it out into the nearest air along an axis, or switch it
     // off. A probe in rock would see nothing and darken the air beside it.
     if (nf_occ_point(c) <= 0.5f) return 3u;

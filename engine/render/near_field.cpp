@@ -35,8 +35,9 @@ struct NfConstants {
     float fast[8][4];                // fast lights: x, y, z, reach^2
     float sky[4];                    // the sky access: 1 / L, the reach (m), -, -
     float dist[4];                   // A3: sphere trace the march, the distance cap (m), -, -
+    float piece[4];                  // ADR-011 phase 1: occluders, the gate's radius (m), -, -
 };
-static_assert(sizeof(NfConstants) == 320, "NfConstants must match near_field.hlsl");
+static_assert(sizeof(NfConstants) == 336, "NfConstants must match near_field.hlsl");
 
 // A uniformly random rotation (Shoemake's quaternion from three uniforms),
 // as matrix rows. Presentation; sin and cos are fine here.
@@ -130,6 +131,16 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         dist_slab_ = slab_env ? std::atoi(slab_env) : 0;
         sphere_ = std::getenv("BIOMES_NF_SPHERE") != nullptr;
         dist_always_ = std::getenv("BIOMES_NF_DIST_ALWAYS") != nullptr;
+        // ADR-011 phase 1. A RADIUS rather than a bool, because what the
+        // merge costs is however many probes start tracing, and that is a
+        // curve in this number rather than one figure.
+        static const char* pieces_env = std::getenv("BIOMES_NF_PIECES");
+        // A NEGATIVE radius tests the boxes and leaves the gate alone,
+        // which is what separates the two halves of the cost: the box
+        // tests on the probes that already trace, against the probes that
+        // start tracing because of them.
+        piece_cover_ = pieces_env ? float(std::atof(pieces_env)) : 0.0f;
+        if (piece_cover_ != 0.0f) piece_box_.assign(size_t(3 * kPieceBoxes) * 4, 0.0f);
         if (dist_jump_ > 0) {
             D3D12_RESOURCE_DESC td = {};
             td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
@@ -244,7 +255,8 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
             !buffer(probes_up_[f], UINT64(kProbes) * 4, up, false, gr) ||
             !buffer(coarse_up_[f], UINT64(kCoarse) * 4, up, false, gr) ||
             !buffer(marks_up_[f], UINT64(kBlocks) * kMarkWords * 4, up, false, gr) ||
-            !buffer(vis_up_[f], UINT64(kBlocks) * 16, up, false, gr)) {
+            !buffer(vis_up_[f], UINT64(kBlocks) * 16, up, false, gr) ||
+            !buffer(pieces_up_[f], UINT64(3 * kPieceBoxes) * 16, up, false, gr)) {
             error = "near field uploads";
             return false;
         }
@@ -255,6 +267,7 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         coarse_up_[f]->Map(0, nullptr, &coarse_cpu_[f]);
         marks_up_[f]->Map(0, nullptr, &marks_cpu_[f]);
         vis_up_[f]->Map(0, nullptr, &vis_cpu_[f]);
+        pieces_up_[f]->Map(0, nullptr, &pieces_cpu_[f]);
     }
 
     const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -389,7 +402,7 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         r[2].OffsetInDescriptorsFromTableStart = kSrvProbes;
         r[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[3].NumDescriptors = 5; r[3].BaseShaderRegister = 38;
         r[3].OffsetInDescriptorsFromTableStart = 48;   // the heightfield GI (height_gi.h kSrvScene)
-        D3D12_ROOT_PARAMETER p[25] = {};
+        D3D12_ROOT_PARAMETER p[26] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].Descriptor.ShaderRegister = 1;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[2].Descriptor.ShaderRegister = 2;
@@ -417,7 +430,9 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         p[23].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[23].Descriptor.ShaderRegister = 6;
         // The visibility volume's block list (t7).
         p[24].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[24].Descriptor.ShaderRegister = 7;
-        for (int k = 0; k < 25; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        // ADR-011 phase 1: the occluder boxes (t9).
+        p[25].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[25].Descriptor.ShaderRegister = 9;
+        for (int k = 0; k < 26; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss[3] = {};
         for (int k = 0; k < 2; ++k) {
             ss[k].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -437,7 +452,7 @@ bool NearField::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT clou
         ss[2].ShaderRegister = 1;
         ss[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 25;
+        rsd.NumParameters = 26;
         rsd.pParameters = p;
         rsd.NumStaticSamplers = 3;
         rsd.pStaticSamplers = ss;
@@ -906,9 +921,12 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     c.sky[0] = 1.0f / (std::max)(sched_.sky_falloff, 0.1f);
     c.sky[1] = sky_.reach();
     // A3: the march sphere traces only if the field is actually being made.
+    c.piece[0] = float(pieces_);
+    c.piece[1] = piece_cover_;
     c.dist[0] = (sphere_ && dist_jump_ > 0) ? 1.0f : 0.0f;
     c.dist[1] = float(dist_jump_ > 0 ? dist_jump_ * 2 : 16);
     std::memcpy(cb_cpu_[f], &c, sizeof c);
+    if (pieces_ > 0) std::memcpy(pieces_cpu_[f], piece_box_.data(), 3 * pieces_ * 16);
     if (!blocks_.empty()) std::memcpy(blocks_cpu_[f], blocks_.data(), blocks_.size() * 4);
     if (!edit_list_.empty()) std::memcpy(edits_cpu_[f], edit_list_.data(), edit_list_.size() * 4);
     if (!probe_list_.empty()) std::memcpy(probes_cpu_[f], probe_list_.data(), probe_list_.size() * 4);
@@ -927,6 +945,7 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
     for (int k = 0; k < 10; ++k) cmd->SetComputeRootUnorderedAccessView(3 + UINT(k), wb[k]->GetGPUVirtualAddress());
     cmd->SetComputeRootDescriptorTable(13, heap_->GetGPUDescriptorHandleForHeapStart());
     cmd->SetComputeRootShaderResourceView(14, blocks_up_[f]->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(25, pieces_up_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(15, edits_up_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(16, probes_up_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootUnorderedAccessView(17, probes_->GetGPUVirtualAddress());
@@ -1086,6 +1105,17 @@ void NearField::record(ID3D12GraphicsCommandList* cmd, UINT frame, const WorldGp
         }
     }
     if (!probes_is_srv_) { transition(cmd, probes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead); probes_is_srv_ = true; }
+}
+
+// ADR-011 PHASE 1. The boxes come from BuildField's own gather rather than
+// from a second one, so the measurement cannot be of two different sets of
+// pieces -- and when the build field is eventually deleted this is the
+// call that has to grow a gather of its own.
+void NearField::set_pieces(const float* boxes, size_t count) {
+    pieces_ = 0;
+    if (piece_cover_ == 0.0f || boxes == nullptr) return;
+    pieces_ = count < size_t(kPieceBoxes) ? count : size_t(kPieceBoxes);
+    if (pieces_ > 0) std::memcpy(piece_box_.data(), boxes, 3 * pieces_ * 16);
 }
 
 void NearField::constants(bool on, float out[4]) const {

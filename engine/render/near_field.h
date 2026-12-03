@@ -33,6 +33,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include "engine/render/build_gi.h"
 #include "engine/render/sky_access.h"
 
 #include <cstdint>
@@ -79,6 +80,12 @@ public:
     static const UINT kUavSeedA = 147, kUavSeedB = 148, kUavDist = 149;
     // Per-frame budgets: blocks filled from the field, probes listed.
     static const int kBlocksPerFrame = 48;
+    // ADR-011 PHASE 1, A MEASUREMENT AND NOT A STEP TOWARDS ANYTHING YET:
+    // the player's pieces tested analytically inside nf_march, and the
+    // cover gate widened to them, so that what the merge would COST can be
+    // counted with the build field still shipping and still the thing that
+    // is read. BIOMES_NF_PIECES=<the gate's radius in metres> turns it on.
+    static const int kPieceBoxes = BG_BOXES;
     static const int kProbesPerFrame = 2048;   // the round robin: placing and copying
     static const int kMaxEdits = 65536;
     // The coarse level: a probe a block (its storage index is the block's),
@@ -166,6 +173,9 @@ public:
     // Held blocks still marked "not answered" (waiting on the flood).
     int sky_unlabelled() const { int n = 0; for (uint8_t u : held_unknown_) n += u; return n; }
 
+    // ADR-011 phase 1: this frame's occluder boxes, as BuildField gathered
+    // them (3 float4 each). Ignored unless BIOMES_NF_PIECES is set.
+    void set_pieces(const float* boxes, size_t count);
     // The player's edits changed inside a world box: its blocks are filled
     // again (field + edits) and the probes whose cones can reach it re-traced.
     void invalidate_box(const float lo[3], const float hi[3]);
@@ -283,6 +293,8 @@ private:
     bool live_rb_pending_[2] = {false, false};
     bool top_is_srv_ = false;
     ComPtr<ID3D12Resource> cb_[2], blocks_up_[2], edits_up_[2], probes_up_[2], coarse_up_[2], marks_up_[2], vis_up_[2];
+    ComPtr<ID3D12Resource> pieces_up_[2];   // ADR-011 phase 1
+    void* pieces_cpu_[2] = {};
     void* marks_cpu_[2] = {};
     void* vis_cpu_[2] = {};
     void* cb_cpu_[2] = {};
@@ -296,6 +308,10 @@ private:
     // A3 (BIOMES_NF_DIST=<first jump, 0 off>, BIOMES_NF_DIST_SLAB=<voxels of
     // z>, BIOMES_NF_SPHERE=1): the distance transform and the march that
     // would use it. Read once; see record().
+    // ADR-011 phase 1: the gate's radius in metres, 0 off.
+    float piece_cover_ = 0.0f;
+    size_t pieces_ = 0;
+    std::vector<float> piece_box_;
     int dist_jump_ = 0, dist_slab_ = 0;
     bool dist_always_ = false;
     bool sphere_ = false;

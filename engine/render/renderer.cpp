@@ -1525,7 +1525,15 @@ void Renderer::record_shadows(const ViewConstants& view) {
     sc.build3[3] = 0.0f;
     build_fine_.gather(build_gi_on && build_fine_on_ ? structures_ : nullptr, view.cam_pos,
                        post_frame_);
-    if (build_field_.gather(build_gi_on ? structures_ : nullptr, view.cam_pos, post_frame_) > 0) {
+    // ADR-011 phase 1: the near field is handed the SAME gathered list,
+    // so what it tests and what the build field tests cannot drift apart
+    // while the two are being compared. It ignores them unless
+    // BIOMES_NF_PIECES is set, and nothing downstream reads its answer
+    // for the building -- the build field is still the one that does.
+    const size_t build_boxes = build_field_.gather(build_gi_on ? structures_ : nullptr,
+                                                   view.cam_pos, post_frame_);
+    near_.set_pieces(build_field_.box_data(), build_boxes);
+    if (build_boxes > 0) {
         sc.build[2] = 1.0f;
         // WHAT AN EMISSIVE PIECE PUTS IN (ADR-010 decision 7): the gain,
         // and 0 when nothing in reach emits -- which is the whole of

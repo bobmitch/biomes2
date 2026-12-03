@@ -349,13 +349,104 @@ the light cache.
 | # | what | the guard |
 | --- | --- | --- |
 | 0 | The occluder tag and `occludes_light`, derived and reported, read by NOTHING. | `--build-test`: every shipping row's tag printed, a table occludes, a chair does not; the picture bit-identical. |
-| 1 | **Measure before building.** Put the piece boxes into `nf_march` behind a flag, widen the gate to pieces, and count what goes live and what it costs -- with the build field still shipping and still the one being read. | The live probe count and the live trace's ms, inside a hut, in a room with a doorway, and on the unbuilt world. A written go / no-go against decision 8's 0.45 ms projection. |
+| 1 | **BUILT, and the answer is GO.** The boxes in `nf_march` behind `BIOMES_NF_PIECES`, the gate widened, the cost counted with the build field still shipping. +0.072 ms at the widest gate against ~0.9 ms of fills to delete. | Done; see below. It also found a SECOND gate -- the reader's -- that decision 8 did not name. |
 | 2 | Piece hits return radiance. | `--leak-test`: a sunlit floor warms the ceiling (a new reading, measured both ways); the sealed hut still at its floor; the lamp still 0 lux outside its wall. |
 | 3 | The 0.5 m analytic cascade on the near field's live list and gate; `build_gi.h`'s arithmetic moves. | `--build-test` 18--23 at 0 failures; `--leak-test` all verdicts; `--shake` on the phase 0 snapshot at or under its current worst frame. |
 | 4 | Delete `build_field.{h,cpp}`, the shader, the field path and the fifth contributor. | Walking the unbuilt world unchanged; cracks 0; the frame at or under today's. |
 | 5 | `shape.parts`, and section 22 narrowed to occluders and widened to parts. | An arch admits light through its opening; section 22 green per part. |
 | C | Retest SSGI indoors (independent, any time). | One flag, a still in a built room at fixed exposure, with and without. |
 | D | Cones per bin, on A3's transform. | `--leak-test`'s sealed chamber at 0.00101 nits; the noise it removes, measured; its ~0.04 ms named. |
+
+### Phase 1, as measured (2026-12-02)
+
+The occluder boxes go into `nf_march` as an analytic term and the cover
+gate is widened to them, behind `BIOMES_NF_PIECES=<the gate's radius in
+metres>` and off by default. The near field is handed **BuildField's own
+gathered list**, so the two systems cannot be compared over different
+pieces, and the build field is still shipping and still the thing every
+lit shader reads. A negative radius tests the boxes and leaves the gate
+alone, which is what takes the two halves of the cost apart.
+
+The subject is the hut snapshot (`build/snapshots/20261201-200702`, 80
+pieces) at 2560 x 1440 on play's schedule, and the camera is **inside**:
+the shot report puts its enclosure at 0.095 of the open sky.
+
+| the gate's radius | live fine probes | live trace | frame |
+| --- | --- | --- | --- |
+| off (today) | 1,340 | **0.103 ms** | 5.95 ms |
+| boxes, gate unchanged | 1,340 | **0.108** | -- |
+| 2 m | 1,644 | 0.108 | 5.96 |
+| 4 m | 1,921 | 0.110 | 5.97 |
+| 8 m | 2,813 | 0.135 | 5.97 |
+| 14 m (`kBgReach`) | **5,138** | **0.175** | 6.08 |
+
+**The verdict is GO, and decision 8 was right about which term dominates
+and wrong about the size of it.** At the widest gate the live trace goes
+0.103 to 0.175 ms, and of that +0.072 the box tests are **+0.005** and the
+probes that start tracing are **+0.067** -- thirteen to one, as decision 8
+said, but both small.
+
+**The ledger**, against decision 8's projection of 0.45 ms:
+
+| | today | after |
+| --- | --- | --- |
+| build field, coarse fill | 0.502 ms | deleted |
+| build field, fine fill | 0.403 | ~0.40, carried over as the analytic cascade |
+| near field, live trace | 0.103 | 0.175 |
+| | **1.008 ms** | **~0.58 ms** |
+
+**A saving of about 0.43 ms**, which is the projection to within the noise.
+It is also the first thing in this layer whose cost came in where it was
+said it would, which is worth noting precisely because the three
+statements before it did not.
+
+**One caveat on the 0.067, stated rather than buried.** Those probes are
+cheap per ray -- 0.28 ns against the 1.2 ns the average live probe pays --
+because a building in the open has air above it, so their rays escape the
+volume after a few steps. A building cut into a hillside or standing in a
+cave would march like any other probe. The worst case is bounded by the
+existing per-ray cost: 3,798 probes x 64 rays x 1.2 ns is **0.29 ms**, and
+even that leaves the merge roughly even rather than losing.
+
+#### THERE ARE TWO GATES, AND DECISION 8 NAMED ONLY ONE
+
+The picture came out **bit-identical** with the pieces in -- mean luma
+90.112 both ways, 0 pixels of 3.7 M differing by even one level -- and
+that is not because the probes did nothing. They traced; their answers
+were thrown away.
+
+`nf_probe_mode` decides which probes TRACE. A second test decides where
+the near field's answer is USED: `hfgi_sample` blends to the probes only
+where a point is under the real top surface by 0.5--1.5 m, or more than
+1.5 m under the heightfield's map. A wall inside a hut on open meadow is
+under neither, so the reader never consults the near field there and takes
+the heightfield plus the build field's scalar, exactly as before.
+
+**That is correct for phase 1** -- it is what "the build field is still the
+one being read" means, and it is why the measurement above is clean. But
+it is a second piece of design that phases 3 and 4 have to do, and it is
+where a regression would live, because **a building has no analogue of
+`nf_depth`**: there is no "how far under the surface" for a point in a
+room. The likely answer is the enclosure itself -- read the probes in
+proportion to how far below 1 the analytic enclosure at that point is,
+which is a number the fine cascade already has -- but it is a blend rule
+that has to be got right once and measured, not assumed. It is added to
+the risks below.
+
+#### What was not separately profiled, and why
+
+The phase table asked for a room with a doorway as a third subject. It was
+not profiled on its own: the probe count is driven by the piece set and
+the gate's radius, which the sweep above measures directly, and not by
+whether the room has an opening -- an opening changes what the probes
+SEE, which is phase 2's business, not how many of them trace. The enclosed
+camera (0.095) and the unbuilt world cover the two ends that matter for
+cost.
+
+Guards with the flag off: `--build-test` and `--craft-test` 0 failures,
+both `--leak-test` verdicts PASS with the hut at 26.9 nits against 458 and
+the sealed chamber at 0.00101, cracks 0, walking the unbuilt world 6.55 /
+6.57 ms against the recorded 6.57 / 6.59.
 
 **Phase 1 is the whole risk and it is deliberately not a build step.** The
 work order that asked for part A assumed the merge was close to free
@@ -368,6 +459,10 @@ costs a flag and not a deletion.
 
 - **The newly-live probes are the cost and nobody has counted them.**
   Decision 8. Phase 1 exists for exactly this.
+- **The reader's gate has no `nf_depth` for a building** (phase 1, below).
+  Deciding WHERE the near field's answer is used indoors is a second blend
+  rule, it has to be got right once, and it is the place a regression
+  would show. The likely answer is the enclosure itself.
 - **Lighting a hit is O(rays x lights).** The near field already does "the
   frame's first 32 with a shadow, each through one tap". With dozens of
   lanterns in one room that is the term that does not scale, and the
