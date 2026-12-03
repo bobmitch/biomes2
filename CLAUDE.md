@@ -130,7 +130,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, and -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits),
+`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, and -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
@@ -2822,6 +2822,35 @@ nearest the crosshair and the way to pick another is to point at it.
     containment cannot** -- a wall with a window has every vertex where it
     always was -- so a window, an arch, a door frame or a chair turns
     section 22 red, which is the signal to build the rest of decision 1.
+  - **ADR-011 PHASE 0: A PIECE DECLARES WHETHER THE LIGHT TRACES IT, AND
+    THE TAG IS DERIVED** (decisions 1 and 2, built 2026-12-03). `occludes`
+    is computed in `build_geometry` from the LARGEST of the piece's three
+    GI box faces -- the widest shadow it can cast whichever way it is
+    turned -- against **two cells of the fine cascade's pitch, 0.50 m2**.
+    Two cells and not one because one cell is a single probe's worth of
+    information: the trilinear fetch blends a blocked probe with seven
+    unblocked ones and washes it out to an eighth. **Derived, not
+    hand-set**, because a missing flag has been wrong in this layer three
+    times out of three (`BG_BOXES` 48 against 80 placed, `kMaxPerBurst`
+    clamping a row in silence, the join cap) -- and because, said in
+    CELLS, it self-corrects if the pitch ever moves. The pitch is written
+    twice (`build::kGiPitch`, `NearField::kCasCell`) and `renderer.cpp`
+    static_asserts them equal, since the build layer cannot see the
+    renderer. `"occludes"` on the row is the override and is for LIGHT
+    PATHS, not for size; `"occludes_light": false` is the separate bit and
+    is what a WINDOW is -- a pane passes 0.85-0.90, so calling it a hole
+    is a 10-15% error where the 0.5 m lattice itself measured 20%.
+    **READ BY NOTHING**, so the picture cannot move; the point of deriving
+    it a phase early is to find the disagreements while that is true.
+    **AND THERE IS ONE: `wood_post_2` and `wood_beam_2` measure 0.400 m2
+    against a 0.500 m2 line** and fall out of the field, where every piece
+    is traced today -- so a portal frame would stop casting indirect
+    shadow the day a consumer reads the tag. The rule's own argument is on
+    its side (a 0.2 m post is under the pitch in two dimensions, so the
+    field cannot carry its shadow however exactly the ray was traced, and
+    the cascades, GTAO and the contact shadow all still see it), but 80%
+    of the line is exactly the discontinuity decision 1 said to measure
+    once rather than discover. Unresolved; gaps.md carries it.
   - **ADR-011 PART C: SCREEN-SPACE BOUNCE INDOORS IS MEASURED AND NOT
     ADOPTED** (2026-12-03). `--leak-test` with and without `--ssgi`, three
     pairs round robin, the runs not overlapping. **Where nothing emits it
@@ -3230,9 +3259,11 @@ nearest the crosshair and the way to pick another is to point at it.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
-  1.8 m tall, which Recast quantises up to 2.0); a hut's inside is lit by
-  its own four walls and nothing else, since no piece has a window and
-  nothing emits; grass is bared by a piece's BOX and not its shape;
+  1.8 m tall, which Recast quantises up to 2.0); NO PIECE HAS A WINDOW,
+  so a sealed shed is the darkest thing a player can build and
+  `occludes_light` has no row that sets it (ADR-011 phase 5); the
+  occluder tag drops the post and the beam and nobody has decided
+  whether it should (ADR-011 phase 0);
   pieces take no damage (phase 4); nothing is destroyed by a falling
   tree; a station recipe's refusal says "workbench" whatever station it
   wanted; there is no interaction with a placed workbench.

@@ -472,6 +472,30 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   a hatch, a stair well, a lit floor one storey down -- is not sampled at
   all. A full sphere costs the same 32 rays. [Building; ADR-010
   decision 3]
+- **THE OCCLUDER TAG DISAGREES WITH TODAY'S BEHAVIOUR ON THE POST AND THE
+  BEAM, and nothing has decided which is right** (ADR-011 phase 0,
+  decision 1). The tag is derived -- the largest of a piece's GI box faces
+  against two cells of the fine cascade's 0.5 m pitch, 0.50 m2 -- and
+  `wood_post_2` and `wood_beam_2` measure **0.400 m2**, so the rule leaves
+  them out of the field where every piece is traced today. It is 80% of
+  the line, which is exactly the discontinuity decision 1 says to measure
+  once rather than discover: a portal frame of two posts and a beam
+  currently casts indirect shadow and would stop when a consumer first
+  reads the tag. The rule's own argument is on its side -- a 0.2 m post is
+  smaller than the pitch in two dimensions, so the field cannot carry its
+  shadow however exactly the ray was traced, and the cascades, GTAO and
+  the contact shadow all still see it. Nothing reads the tag, so nothing
+  has broken; what is owed is the DECISION, and a measurement of a room
+  with a post-and-beam frame in it taken both ways. [Building; ADR-011
+  decision 1]
+- **`occludes_light` has no row that sets it**, so the bit that makes a
+  window a hole is built, loaded, reported and unexercised in the shipping
+  table -- there is no window, no railing, no grate and no open frame to
+  put it on. That is phase 5's `shape.parts` and the piece rows beside it.
+  Until then a sealed timber shed is the darkest thing a player can build
+  (8.68 nits by day against 457 outside) with no opening but a missing
+  module, which is also the honest cost the enclosure floor's removal
+  recorded. [Building; ADR-011 decisions 2 and 3]
 - **SCREEN-SPACE BOUNCE INDOORS IS MEASURED AND NOT ADOPTED** (ADR-011
   part C, 2026-12-03). With nothing emissive it buys nothing: a sealed hut
   8.682 -> 8.694 nits and a doorway 62.36 -> 62.42, three pairs round

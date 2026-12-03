@@ -13879,6 +13879,112 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             check(n > 0 && (n ? sum / double(n) : 1.0) < 0.01 && worstd <= 2.01 / double(BG_RAYS), buf);
         }
 
+        // 24. THE OCCLUDER TAG (ADR-011 phase 0, decisions 1 and 2). It is
+        // DERIVED -- the largest of the GI box's three faces against the
+        // fine cascade's pitch -- and READ BY NOTHING, so nothing here can
+        // move a pixel. The point of deriving it a phase early is to find
+        // the disagreements while that is still true, and there is one.
+        //
+        // The calibration cases are not in pieces.json and should not be
+        // (a chair is authored art, ADR-011 decision 4), so they are a
+        // table the test writes itself, which is also what keeps retuning
+        // the shipping rows from moving anything here.
+        {
+            std::fprintf(f, "\n24. the occluder tag, derived and read by nothing\n");
+            const char* tp = "build/build_test_pieces.json";
+            if (FILE* tf = std::fopen(tp, "w")) {
+                std::fprintf(tf,
+                    "{\"pieces\": [\n"
+                    // A table top: 1 m^2 of blocking cross-section, and the
+                    // one case decision 1 is calibrated below -- 0.75 m up,
+                    // past the contact shadow's 0.5 m march and marginal for
+                    // a half-resolution GTAO radius, so below a table only
+                    // the probes can do it.
+                    "  {\"id\": \"t_table\", \"shape\": {\"kind\": \"floor\", \"w\": 1.0, \"h\": 1.0, \"thickness\": 0.05}},\n"
+                    // A chair: 0.25 m^2, its seat 0.45 m up and inside
+                    // contact-shadow range.
+                    "  {\"id\": \"t_chair\", \"shape\": {\"kind\": \"floor\", \"w\": 0.5, \"h\": 0.5, \"thickness\": 0.05}},\n"
+                    "  {\"id\": \"t_vase\",  \"shape\": {\"kind\": \"post\", \"w\": 0.15, \"h\": 0.3, \"thickness\": 0.15}},\n"
+                    // A glazed window: big enough to occlude, and declared
+                    // not to.
+                    "  {\"id\": \"t_window\", \"shape\": {\"kind\": \"wall\", \"w\": 1.0, \"h\": 1.0, \"thickness\": 0.12},\n"
+                    "   \"occludes_light\": false},\n"
+                    // The override, both ways: a chair in a doorway, and a
+                    // wall-sized thing told to stay out of the field.
+                    "  {\"id\": \"t_forced\", \"shape\": {\"kind\": \"floor\", \"w\": 0.5, \"h\": 0.5, \"thickness\": 0.05},\n"
+                    "   \"occludes\": true},\n"
+                    "  {\"id\": \"t_denied\", \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12},\n"
+                    "   \"occludes\": false}\n"
+                    "]}\n");
+                std::fclose(tf);
+            }
+            engine::build::PieceTable tt;
+            std::string terr;
+            const bool tok = tt.load(tp, terr);
+            check(tok, tok ? "24 the calibration table loads" : "24 " + terr);
+            if (tok) {
+                auto row = [&](const char* id) -> const engine::build::PieceDef& {
+                    return tt[tt.find(id) >= 0 ? tt.find(id) : 0];
+                };
+                const engine::build::PieceDef& tb = row("t_table");
+                const engine::build::PieceDef& ch = row("t_chair");
+                const engine::build::PieceDef& va = row("t_vase");
+                const engine::build::PieceDef& wi = row("t_window");
+                const engine::build::PieceDef& fo = row("t_forced");
+                const engine::build::PieceDef& de = row("t_denied");
+                std::snprintf(buf, sizeof buf,
+                              "24a a table occludes (%.2f m2) and a chair does not (%.2f), nor a "
+                              "vase (%.3f); the line is %.2f m2, %d cells of the %.2f m pitch",
+                              double(tb.gi_section), double(ch.gi_section), double(va.gi_section),
+                              double(engine::build::kGiOccludeArea), engine::build::kGiOccludeCells,
+                              double(engine::build::kGiPitch));
+                check(tb.occludes && !ch.occludes && !va.occludes, buf);
+                std::snprintf(buf, sizeof buf,
+                              "24b a glazed window is big enough to occlude (%.2f m2, occludes %d) "
+                              "and is declared not to: occludes_light %d, so the GI skips it",
+                              double(wi.gi_section), wi.occludes ? 1 : 0, wi.occludes_light ? 1 : 0);
+                check(wi.occludes && !wi.occludes_light && !wi.gi_occluder(), buf);
+                std::snprintf(buf, sizeof buf,
+                              "24c the override both ways: a chair-sized piece forced in (%.2f m2, "
+                              "occludes %d) and a wall-sized one kept out (%.2f, %d), both marked set",
+                              double(fo.gi_section), fo.occludes ? 1 : 0,
+                              double(de.gi_section), de.occludes ? 1 : 0);
+                check(fo.occludes && fo.occludes_set && !de.occludes && de.occludes_set &&
+                      tb.occludes_light && !tb.occludes_set, buf);
+            }
+
+            // EVERY SHIPPING ROW, PRINTED. The assertion is on the kinds
+            // that make a room: if the rule ever stopped tagging a wall, a
+            // floor or a roof, a sealed hut would quietly open.
+            std::fprintf(f, "  the shipping table:\n");
+            int enclosing = 0, enclosing_out = 0, out = 0;
+            std::string outs;
+            for (int i = 0; i < g_pieces.size(); ++i) {
+                const engine::build::PieceDef& d = g_pieces[i];
+                const bool room = d.kind == engine::build::PieceKind::Wall ||
+                                  d.kind == engine::build::PieceKind::Floor ||
+                                  d.kind == engine::build::PieceKind::Roof45;
+                if (room) ++enclosing;
+                if (!d.occludes) {
+                    ++out;
+                    if (room) ++enclosing_out;
+                    if (!outs.empty()) outs += ", ";
+                    outs += d.id;
+                }
+                std::fprintf(f, "    %-20s %7.3f m2  %s%s%s\n", d.id.c_str(), double(d.gi_section),
+                             d.occludes ? "occludes" : "NOT an occluder",
+                             d.occludes_set ? " (the row says so)" : "",
+                             d.occludes_light ? "" : ", and passes light");
+            }
+            std::snprintf(buf, sizeof buf,
+                          "24d every wall, floor and roof occludes (%d of %d rows; %d row%s left out "
+                          "of the field: %s)",
+                          enclosing - enclosing_out, enclosing, out, out == 1 ? "" : "s",
+                          out ? outs.c_str() : "none");
+            check(enclosing_out == 0, buf);
+        }
+
+
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");

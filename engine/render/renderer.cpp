@@ -125,6 +125,11 @@ static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field
 static_assert(NearField::kUavSeedA == kFogOpenUav + 24 && NearField::kUavDist == kFogOpenUav + 26,
               "A3's distance volumes sit past the heap's other users");
 static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");
+// ADR-011 phase 0: the occluder rule is calibrated against the fine
+// cascade's pitch and the build layer cannot see the renderer, so the
+// number is written twice and checked here, where both headers are.
+static_assert(engine::build::kGiPitch == NearField::kCasCell,
+              "the occluder rule's pitch must be the fine cascade's");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
 // Matches cbuffer ShadowConstants in shadow.hlsli: 912 bytes, in a 1024-byte buffer.

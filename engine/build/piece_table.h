@@ -103,6 +103,22 @@ struct StationDef {
     float radius_m = 50.0f;
 };
 
+// THE FINE CASCADE'S PITCH, as the occluder rule above measures against.
+// It must equal NearField::kCasCell, and renderer.cpp static_asserts that
+// where both headers are visible -- worldgen and the build layer do not
+// include the renderer, and a number copied without a check is the gotcha
+// this file's own history is made of.
+static constexpr float kGiPitch = 0.5f;
+// TWO CELLS OF AREA. One cell is a single probe's worth of information:
+// the trilinear fetch blends a blocked probe with seven unblocked ones and
+// washes it out to an eighth. Two is the least that can survive that, and
+// saying it in cells rather than in metres is what makes the rule follow
+// the pitch. It lands at 0.5 m^2, which puts a table's 1 m^2 comfortably
+// in and a chair's 0.25 comfortably out -- the calibration decision 1
+// asks for, with the line between the two rather than on either.
+static constexpr int   kGiOccludeCells = 2;
+static constexpr float kGiOccludeArea = float(kGiOccludeCells) * kGiPitch * kGiPitch;
+
 struct PieceDef {
     std::string id;
     std::string name;
@@ -169,6 +185,43 @@ struct PieceDef {
     float gi_c[3] = {0, 0, 0};          // centre, model space
     float gi_h[3] = {0, 0, 0};          // half extents, in the pitched frame
     float gi_cp = 1.0f, gi_sp = 0.0f;   // the pitch
+    // DOES THE LIGHT TRACE IT AT ALL (ADR-011 phase 0, decisions 1 and
+    // 2)? Two bits, and only one of them is data.
+    //
+    // `gi_section` is the largest of the GI box's three faces: the widest
+    // shadow the piece can cast, whichever way it is turned, in m^2.
+    //
+    // `occludes` is DERIVED from it against the fine cascade's own pitch,
+    // because a prop smaller than the pitch is unrepresentable in the
+    // field however exactly its ray was traced -- a 0.3 m vase in a 0.5 m
+    // lattice contributes less than one probe of information, and no
+    // trilinear fetch can carry its shadow. Tracing it would be computing
+    // something the consumer cannot receive. Derived rather than hand-set
+    // because a missing flag has been wrong in this layer three times out
+    // of three (BG_BOXES 48 against 80 placed, kMaxPerBurst clamping a row
+    // in silence, the join cap), and forty hand-written bools are forty
+    // chances at the same thing; derived, it also self-corrects if the
+    // pitch ever changes. `"occludes": true|false` on the row is the
+    // override, and it is for LIGHT PATHS, not for size -- something small
+    // standing in a doorway blocks far more than its area implies, and no
+    // size rule catches that.
+    //
+    // `occludes_light` is the separate bit, and it is what a WINDOW is: a
+    // pane transmits 0.85-0.90, so calling it a hole is a 10-15% error
+    // where the 0.5 m lattice itself measured 20%, and it costs one bit.
+    // The same bit serves a railing, a grate, a lattice and an open frame,
+    // and a shutter is the bit flipped at run time. A piece with it false
+    // still collides, still takes damage, still draws and still feeds the
+    // navmesh: only the GI is told to ignore it.
+    //
+    // READ BY NOTHING YET. Phase 0 derives and reports them so that the
+    // disagreements are found while the picture cannot move; `gi_occluder`
+    // is the one question a consumer will ask.
+    float gi_section = 0.0f;
+    bool  occludes = true;
+    bool  occludes_set = false;      // the row overrode it: for the report
+    bool  occludes_light = true;
+    bool  gi_occluder() const { return occludes && occludes_light; }
     // The drawn mesh, and the hull the merged cell collider is built from
     // (the same box, wound for Jolt). Model space.
     struct Vertex { float pos[3]; float nrm[3]; };

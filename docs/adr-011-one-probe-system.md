@@ -754,6 +754,59 @@ Guards: `--build-test` and `--craft-test` 0 failures, every `--leak-test`
 verdict PASS and the numbers unmoved (sealed hut 8.68 nits against 457,
 the natural chamber 0.00101), cracks 0.
 
+### Phase 0, as measured (2026-12-03): the tag, and the two rows it drops
+
+`occludes` is derived in `build_geometry` from the largest of the piece's
+three GI box faces -- the widest shadow it can cast whichever way it is
+turned -- against **two cells of the fine cascade's pitch**, which is
+0.50 m2. Two cells rather than one because one cell is a single probe's
+worth of information: the trilinear fetch blends a blocked probe with
+seven unblocked ones and washes it out to an eighth. Saying it in CELLS is
+what makes the rule follow the pitch, which decision 1 asks for; the pitch
+is written twice (`build::kGiPitch` and `NearField::kCasCell`) and
+`renderer.cpp` static_asserts them equal, because the build layer cannot
+see the renderer and a number copied without a check is this file's own
+history.
+
+`occludes_light` is read from the row and defaults true. `gi_occluder()`
+is the single question a consumer will ask. **Nothing asks it yet**, which
+is the point: the disagreements are found while the picture cannot move.
+
+**And there is one.** The shipping table, from `--build-test` 24:
+
+| | cross-section | |
+| --- | --- | --- |
+| `wood_wall_2x2`, `wood_floor_2x2` | 4.000 m2 | occludes |
+| `wood_roof_2x2` | 5.657 m2 | occludes |
+| `wood_roof_2x2x1` | 4.472 m2 | occludes |
+| `wood_panel_1x2`, `wood_wall_2x1` | 2.000 m2 | occludes |
+| `workbench` | 1.440 m2 | occludes |
+| `wood_roof_1x1` | 1.414 m2 | occludes |
+| `wood_panel_1x1`, `wood_floor_1x1`, `mushroom_lamp` | 1.000 m2 | occludes |
+| **`wood_beam_2`, `wood_post_2`** | **0.400 m2** | **NOT an occluder** |
+
+Every piece that makes a room is in, which is what section 24d asserts --
+if the rule ever stopped tagging a wall, a floor or a roof, a sealed hut
+would quietly open. The post and the beam are out, at 80% of the line.
+
+**That is a real disagreement and it is not resolved here.** Today every
+piece is traced, so a portal frame of two posts and a beam casts indirect
+shadow and would stop the day a consumer reads the tag. The rule's own
+argument is on its side -- a 0.2 m post is smaller than the pitch in two
+of its three dimensions, so the field cannot carry its shadow however
+exactly the ray was traced, and the cascades, GTAO and the contact shadow
+all still see it. But 0.400 against 0.500 is exactly the discontinuity
+decision 1 said to measure once rather than discover, and the measurement
+owed is a room with a post-and-beam frame in it, lit both ways. gaps.md
+carries it.
+
+**The calibration cases are a table the test writes itself**, as
+`--craft-test` does, because a chair is authored art (decision 4) and has
+no business in `pieces.json`: a 1 m2 table top occludes, a 0.25 m2 chair
+does not, a 0.045 m2 vase does not, a glazed 1 m2 window occludes and is
+declared not to, and the override is honoured both ways and marked as
+having been used. Retuning the shipping rows cannot move any of that.
+
 ### Part C, as measured (2026-12-03): screen-space bounce indoors
 
 `--leak-test` with and without `--ssgi`, three pairs round robin, fixed
@@ -796,7 +849,7 @@ subtracted -- that nothing here proposes.
 
 | # | what | the guard |
 | --- | --- | --- |
-| 0 | The occluder tag and `occludes_light`, derived and reported, read by NOTHING. | `--build-test`: every shipping row's tag printed, a table occludes, a chair does not; the picture bit-identical. |
+| 0 | **BUILT, and the derivation disagrees with today's behaviour on two rows.** `occludes` derived from the largest GI box face against two cells of the cascade's pitch (0.50 m2), `occludes_light` read from the row, both read by NOTHING. A post and a beam measure 0.400 m2 and fall out. | Done; see below. `--build-test` 24: every shipping row's tag printed, a table occludes and a chair does not, the override honoured both ways, every wall, floor and roof still in. Picture bit-identical, because nothing reads it. |
 | 1 | **BUILT, and the answer is GO.** The boxes in `nf_march` behind `BIOMES_NF_PIECES`, the gate widened, the cost counted with the build field still shipping. +0.072 ms at the widest gate against ~0.9 ms of fills to delete. | Done; see below. It also found a SECOND gate -- the reader's -- that decision 8 did not name. |
 | 2 | **BUILT, and its own guard has to wait for phase 3.** Piece hits return radiance off an exact face normal; the reader's second gate built behind the same flag. The bounce is worth +8% of a room -- and the 2 m lattice reaches 1.4x of the enclosure where the build field's 0.5 m reaches 17x. | Done; see below. **It reorders the phases**: the fine cascade is a prerequisite for measuring phase 2, not a follow-on. |
 | 3 | **BUILT, and the near field now seals a room BETTER than the build field does.** The 0.5 m analytic cascade -- 32 x 24 x 32 probes, 32 rays, boxes only, the 2 m level's answer for a ray that meets none -- on a live list and a gate of its own. Carrying the building alone it takes the sealed hut to 43.9x where the build field gives 17.0x, and a doorway to 6.4x the sealed room where the build field gives 2.3x. | Done; see below. `--build-test` and `--craft-test` 0 failures with the flag on and off, `--leak-test` every verdict PASS, cracks 0, walking the unbuilt world unchanged. `--shake` is the one guard not met in the letter, and the entry says exactly what is left. |

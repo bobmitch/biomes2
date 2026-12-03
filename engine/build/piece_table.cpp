@@ -1,6 +1,7 @@
 #include "engine/build/piece_table.h"
 #include "worldgen/assign/json_lite.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
@@ -285,6 +286,17 @@ void PieceTable::build_geometry(PieceDef& d) {
         d.gi_cp = d.h / slen;
         d.gi_sp = rise / slen;
     }
+    // DOES THE LIGHT TRACE IT (ADR-011 phase 0)? The widest shadow the
+    // piece can cast is the largest of its GI box's three faces, and the
+    // rule is that against the fine cascade's pitch: see PieceDef. A row
+    // that said so itself is left alone -- `occludes_set`.
+    {
+        const float f01 = 4.0f * d.gi_h[0] * d.gi_h[1];
+        const float f12 = 4.0f * d.gi_h[1] * d.gi_h[2];
+        const float f02 = 4.0f * d.gi_h[0] * d.gi_h[2];
+        d.gi_section = (std::max)(f01, (std::max)(f12, f02));
+        if (!d.occludes_set) d.occludes = d.gi_section >= kGiOccludeArea;
+    }
     // THE SNAP SKELETON, from the box the mesh has just set. One lattice
     // for every kind: see SnapPoint in the header for why a point is all
     // a socket is now.
@@ -332,6 +344,11 @@ bool PieceTable::load(const char* path, std::string& error) {
                 // probe rays return a radiance and the draw adds one.
                 for (int k = 0; k < 3; ++k) d.emissive[k] = srgb_to_linear(c[k]) * nits;
             }
+            // ADR-011 phase 0: the override and the window bit. Both
+            // are read by nothing yet, so a row that sets one changes no
+            // pixel -- which is the point of deriving them a phase early.
+            if (e.has("occludes")) { d.occludes = e.boolean("occludes"); d.occludes_set = true; }
+            if (e.has("occludes_light")) d.occludes_light = e.boolean("occludes_light");
             if (e.has("station")) {
                 const jsonlite::Value& st = e.at("station");
                 d.station.is = true;
