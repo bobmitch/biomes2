@@ -1,6 +1,45 @@
 # ADR-010: Indoor light -- probe volume, piece meshes and the light cache
 
-Status: **SUPERSEDED IN PART by `docs/adr-011-one-probe-system.md`,
+Status: **SUPERSEDED by `docs/adr-012-building-surface-cache.md`**,
+2026-12-03. The volume this ADR is about was deleted by ADR-011 phase 4;
+the probes that replaced it are deleted too, and nothing here is in the
+engine. Tag `indoor-probe-last` has the code.
+
+**WHAT IT TAUGHT, which is why it is kept.** Every one of these cost a
+measurement and none of them depends on the approach:
+
+- **Quantising the GEOMETRY and quantising the RESULT are different
+  mistakes.** A 1 m occupancy lattice makes a 1 m doorway sealed and a 2 m
+  doorway open sky -- a 72x step with no falloff either side, which no
+  tuning reaches. A 1 m lattice sampling a SMOOTH scalar only blurs it.
+  Decision 5's own measurement -- a 1 m pitch wrong by 54%, 0.5 m by 20%,
+  and the normal bias only two points of the fifty-four -- is the number
+  that killed the cheap fix.
+- **A shadow map cannot see a wall.** The third cascade's texels are
+  0.19 m with a 0.29 m normal offset; a wall is 0.12 m, so the lookup
+  steps through a sealed roof and 100 klx arrives inside it. No bias
+  fixes a geometry below the map's resolution.
+- **Set the thing being measured to ZERO before hunting a leak.** One run
+  with a piece hit's albedo at 0 separated the geometry, the gate, the
+  reader and the blend from what a hit returns.
+- **A2: the fill was under-occupied, not fixed-cost.** Three interleaves
+  each measured "free" because the pass could not fill the machine;
+  written down as a fixed charge three times before a constant-box sweep
+  showed it linear at 7.2 ns a cell past ~1,300 groups.
+- **`--shake` on a still overstates play by about twice**, because a
+  capture takes the plain mean of its turns where play blends at a fixed
+  keep. Quote the schedule with the number.
+- Decision 3's measurement stands as the reason a single scalar a room is
+  not enough: one number served every surface however it faced, and the
+  brightest wall in the room was the one with the door in it.
+
+**WHAT IT COULD NOT DO**, and the reason the whole line was abandoned: a
+wall is 0.12 m and every lattice here was 0.5 m or coarser. ADR-012's
+context table has the five attempts side by side.
+
+The original status follows.
+
+Status (historical): **SUPERSEDED IN PART by `docs/adr-011-one-probe-system.md`,
 whose phase 4 (2026-12-03) deleted the volume this ADR is about.** What
 it measured stands and most of it is now carried by the near field's
 probes: decision 3's direction is the SH a probe ray lands in,

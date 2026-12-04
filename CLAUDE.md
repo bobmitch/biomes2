@@ -146,7 +146,9 @@ pipeline statistics and the trees' overdraw, `<shot>.gpu.txt`; see Trees),
 (ADR-004 L6: a sealed chamber, unlit and torch-lit, the heightfield GI against
 the bare fallback -- and ADR-009 phase 3's sealed HUT on the surface, a 12 m
 sealed HALL metered from its middle and from one end, and that same hall with
-a storey built on top of it, each against itself with `--no-build-gi`),
+a storey built on top of it, each against itself with `--no-build-gi` -- the
+three BUILDING verdicts are RED by design and are docs/adr-012's acceptance
+test, since nothing lights an interior today),
 `--lights-report` (ADR-004 L3: local lights at night, six
 configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle` and
 `--survival-test` (the player's rules and the forage layer; see Survival).
@@ -2579,471 +2581,32 @@ nearest the crosshair and the way to pick another is to point at it.
     BUILD CELL grid -- the near field's fill asks 512 points of every 8 m
     block it scrolls in, and the first version walked every piece in the
     world per cell; an empty block is **0.07 us**.
-- **THE LIGHTING HALF WAS BUILT ON THE 1 m LATTICE AND IS NOW A SCALAR**
-  (`engine/render/build_gi.h`, `shaders/build_gi.hlsli`; 2026-11-30).
-  **`docs/adr-010-indoor-light.md` is the plan to replace it, and its
-  PHASES 0 TO 4 ARE BUILT** (2026-12-01).
-  **AND IT IS GONE. `docs/adr-011-one-probe-system.md` PHASES 1 TO 4 ARE
-  BUILT AND SHIPPING** (2026-12-03): both volumes, all six payloads, the
-  fill and the emissive pass, the per-pixel reader and eighteen heap slots
-  are deleted, and **the NEAR FIELD's probes light a building** -- they
-  were already marching the terrain through the same space, so a second
-  volume, a second accumulation and a second reader were describing the
-  same geometry twice. `build_field.{h,cpp}` survives GUTTED: the gather
-  (which pieces are near, their boxes, their emission, whether the cap
-  bound) and the CPU's own evaluation of build_gi.h at a point, which the
-  air at the camera needs and which `--build-test` asserts. **A lamp is a
-  HIT now**, not a volume: the piece list carries what a box gives off and
-  a ray that ends on one brings its radiance back, with the direction
-  carried by the SH it lands in.
-  **The picture was within a nose of what it was** -- a sealed hut 29.2
-  nits against 457 where the volume gave 26.8, a doorway 63 against 61.2
-  -- because ADR-010's 5% FLOOR was still over it, and **the floor went
-  to 0 the next day** (2026-12-03), which is where the merge's gain
-  actually arrives: a sealed hut **8.68 nits against 457 (52.6x)** where
-  the volume gave 17.0x, and a lamp in it by day worth +22% against +9%.
-  **THE FLOOR TOUCHES EXACTLY ONE CASE**, and the way to see that is to
-  difference the PICTURES rather than read the report's scalar: with a
-  doorway, 0.05 and 0 render the same image (0.072 mean |dLuma|, 0.01% of
-  pixels over 2 levels) because at 13.7% of the open hemispheres
-  `gi_diffuse`'s `max` never picks the floor; sealed, it is everything
-  (24.262 and 94.52%). So "a doorway worth 7.2x the sealed room against
-  2.2x" is the DENOMINATOR moving, not an opening getting brighter. The
-  honest cost is recorded with it: boards do have gaps, so a sealed
-  TIMBER shed is now darker than it physically should be, and that
-  belongs in a piece's own transmission (ADR-011 decision 2's
-  `occludes_light` machinery) rather than in one constant a stone cellar
-  pays too. `--leak-test`'s `enclosed` bound had to be re-based on it --
-  `2 x floor + 0.025`, between the geometry's own 0.0190 residual and the
-  0.031 that one ray of 32 is worth, where the old slack of 0.02 fell a
-  thousandth under the residual and decided nothing; mutation-tested with
-  `BIOMES_NF_NOCAS=1` (77.5% kept, FAIL). **A number still printed in a
-  report is not thereby still the number**: the `facing` and `per wall`
-  lines are `build_enclosure_at`, the CPU's own evaluation, and phase 4
-  disconnected that scalar from every surface -- an argument that the
-  floor was flattening decision 3's directionality (3.5x against 13.5x)
-  was built on it and is void. **The cost is PARITY, not a
-  saving** (6.155 ms serialised against 6.084 on the hut snapshot): phase
-  1 projected 0.43 ms and the ledger left out that a probe read is eight
-  structured fetches where a volume read is one, and that the cascade's
-  hits are LIT where a cell returns a bit. **And a built scene is noisier**
-  -- `--shake` 2.499 mean |dLuma| a frame against 0.477, with the pixels
-  moving over 20 levels going the other way, 0.0142% to 0.0078% -- because
-  the probes' Monte Carlo noise reaches the picture undiluted where the
-  volume's scalar multiplied it by 0.05 (gaps.md has the two levers).
-  Four things from building it are worth having here, because none of
-  them is about buildings:
-  - **THE 2 m PROBES' RAYS ARE AN R2 SEQUENCE over updates** (2026-12-03,
-    `BIOMES_NF_FINE_HASH` for the old fresh hash), and the entry is here
-    for what it did NOT do. The hash was right while the CPU's round
-    robin was the only thing that traced a probe -- every ~32 frames, a
-    stride that walks a sequence across a bin -- and the live pass, which
-    traces every covered probe every other frame, left that reasoning
-    behind without anyone moving the jitter. Three subjects, three runs
-    of each, round robin: the hut 2.810 against 2.826, a torch-lit tunnel
-    **0.830 against 0.846** (the only one that moves, and its runs do not
-    overlap), a sunlit shaft a dead heat, walking 6.53 against 6.54 ms.
-    Correct, free, never worse, and **not the lever** the built scene's
-    noise needs. **A single pair of runs said the opposite** (2.826
-    against 2.679, "5% worse"): one outlier in six, bigger than the
-    effect -- measure round robin.
-  - **`--shake` ON A STILL OVERSTATES PLAY BY ABOUT TWICE**, which came
-    out of asking why that lever did nothing. A capture takes the plain
-    mean of its own turns where play blends at a fixed keep, so
-    `BIOMES_NF_PLAY=60 --shake 300` reads **1.356** on the hut snapshot
-    where `--shake 90` reads 2.826, with the `--no-build-gi` control at
-    0.085 either way. Every `--shake` figure recorded for ADR-011 phase 4
-    is therefore a still's convergence: the regression in play is about
-    half of it, 16x the control rather than 33x. **Quote the schedule
-    with the number.**
-  - **IT WAS THE AIR: `camera_enclosure`, 32 RAYS AT ONE POINT**
-    (fixed 2026-12-03). Every surface in a room takes its light from a
-    lattice of probes and averages over them; the air takes a SINGLE
-    evaluation on the CPU, and its quantisation to 1/32 multiplies the
-    haze and the mist over the whole frame at once. It is averaged over
-    `kCamTurns` (24) ROTATIONS of the same ray set now -- 24 box sweeps
-    at one point once a frame -- rather than by lengthening its running
-    mean, which would smooth it equally and charge lag every time
-    someone walks through a doorway. **The hut snapshot goes 1.357 ->
-    0.198 mean |dLuma| a frame, against 0.477 for the build field it
-    replaced and 0.085 with the lighting not told**: a built scene is
-    quieter than it ever was. +0.12 ms standing in the room, nothing
-    where nothing is built. **The count is SWEPT, not reasoned** -- 1 /
-    4 / 8 / 12 / 16 / 24 / 32 turns give 1.357 / 0.961 / 1.053 / 0.204 /
-    0.285 / 0.198 / 0.173, which is not monotonic -- and the obvious
-    explanation (the ray spiral's golden-angle azimuths resonating with
-    an even rotation) was tested by stepping the turn by the golden
-    angle instead and is WORSE (0.527 at 12 against 0.204).
-  - **EIGHT FRAMES CANNOT SEE A PERIOD**, which is how this was named
-    after an estimator hunt had ruled out everything else. `--shake`
-    takes a second number now (`--shake <warmup> [raw]`, up to 256): 60
-    raw frames with TAA off showed the series sitting on FOUR DISCRETE
-    LEVELS 1.9 luma apart with autocorrelation peaking at lags 5, 8, 13,
-    21 and 34 -- a staircase is not Monte Carlo noise, and Fibonacci lags
-    are the fingerprint of something re-rolled by a golden-angle turn.
-    `--no-fog --no-height-fog` on the same run then took the series'
-    range from 5.7 luma to 0.35 and named the air outright.
-  - **THE BUILT SCENE'S PER-FRAME CHANGE IS NOT AN ESTIMATOR PROBLEM**
-    (2026-12-03). The cascade is two thirds of it (1.357 lit, 0.519 with
-    `BIOMES_NF_NOCAS`, 0.085 with `--no-build-gi`, under play's
-    schedule), and **sixteen times its memory buys 2%** --
-    `BIOMES_NF_CAS_MEM` sweeps the exponent its keep is raised to
-    (`kCasMemory` 4): x4 / x8 / x16 / x32 / x64 gives 1.356 / 1.342 /
-    1.323 / 1.317 / 1.316, a hard asymptote. Also ruled out by their own
-    A/Bs: the fine rays' jitter, `--no-clouds`, `--wind 0` (worse), and
-    the bounce through the pieces (`BIOMES_NF_PIECES_GAIN` 0 is 2.891
-    against 1.747, so the bounce DAMPS it). **Look at the diff image**:
-    two consecutive frames differ over the whole FACE of every piece,
-    tracing the planks and studs, not speckling at the 0.5 m probe pitch
-    -- the frame's mean luma oscillates rather than drifts, the waveform
-    keeps its shape at every albedo and only scales (so it is
-    deterministic), TAA halves it (3.422 against 1.778) and it grows with
-    the run (1.357 at 300 warm-up frames, 2.198 at 3000). That is a
-    per-frame CADENCE -- the live list's stride, the heightfield GI's
-    60-frame rebuild, the round robin -- and not a noisy estimate.
-  - **A SHADOW MAP CANNOT SEE A WALL, and the whole of a sealed room's
-    leak was that.** A near-field hit takes the key light from the THIRD
-    cascade -- the only one fitted round the camera rather than a slice
-    of the view -- whose texels are 0.19 m with a normal offset of one and
-    a half of them, 0.29 m. A wall is 0.12 m thick, so the lookup steps
-    through a sealed roof and 100 klx arrives inside it: 223 nits against
-    the 10.4 one analytic box sweep towards the sun gives. No bias could
-    have fixed it; the geometry is below the map's resolution.
-  - **SET THE THING BEING MEASURED TO ZERO BEFORE HUNTING FOR THE LEAK.**
-    That fault and a second one (a hit's bounce gathered from the 2 m
-    probes, half of which stand outside a 4 m room) were separated from
-    everything else in ONE run, by setting a piece hit's albedo to 0: the
-    room read 6.19 nits, which says the geometry, the gate, the reader
-    and the blend were all right and every bit of the leak came in
-    through what a hit returns.
-  - **AN ACCUMULATOR WANTS ITS SAMPLES SPREAD, and which rule applies
-    depends on how often it is traced.** The cascade first jittered its
-    rays by a fresh hash each update, as the 2 m probes do, and `--shake`
-    read 1.968 mean |dLuma| a frame with 0.1023% of pixels moving more
-    than 20 levels; an R2 sequence over its updates, as the COARSE level
-    uses, gives 0.592 and 0.0068%. The fine probes are random precisely
-    because their round robin returns every ~32 frames and would walk a
-    sequence slowly across a bin -- a level traced every frame is the
-    other case. A longer memory alone moved it by 0.016, and two turns a
-    frame made it worse (in play two turns at one blend is keep SQUARED,
-    which halves the memory).
-  - **A GATE AND THE ANSWER IT GATES SHOULD BE THE SAME MEASUREMENT.**
-    Phase 2's reader consulted the probes where a SECOND system's scalar
-    said a building was near, and that pair could disagree -- and did, in
-    the one configuration built to test it. The probes say it themselves
-    now (a meta word of 1 for valid and 2 for valid and piece-aware), so
-    there is nothing to keep in step. The cost of asking them is real,
-    though -- eight structured reads against a volume's one trilinear
-    fetch -- so one BOUNDING SPHERE round everything gathered is tested
-    first, in three operations, which is worth 0.17 ms of the terrain pass
-    on a built scene and all of it landscape nowhere near the building.
-  - **IT HAS TWO PITCHES** (ADR-010 decision 5, phase 4): the 1 m volume
-    over 64 x 32 x 64 m, and a SECOND of 32 x 24 x 32 cells at 0.5 m --
-    16 x 12 x 16 m round the camera, the room the player is in and the
-    next one -- faded into the coarse one over its own last 2 m, both
-    being estimates of the same smooth function. The two SRVs are
-    ADJACENT in the heap (t51, t52), so the terrain's, the trees' and the
-    ground cover's tables reach both by changing a count rather than
-    their shape.
-    **THE MEASUREMENT CAME FIRST AND IT CHANGED THE DESIGN.**
-    `--leak-test` compares the field's exact answer at a shaded point
-    against the same sampled on a lattice, 384 points on a room's own
-    surfaces, one ray set, one frame: a **1 m pitch is wrong by 0.0702,
-    FIFTY-FOUR PER CENT** of the 0.130 the enclosure averages there, and
-    0.5 m by 0.0262, twenty. **The obvious cheap fix is dead**: shrinking
-    the NORMAL BIAS alone, a whole cell to half, leaves it at 51.6%, so
-    the bias is two points of the fifty-four and the trilinear sampling
-    is the rest. In the picture (`--no-build-fine` was the A/B, and the
-    flag went with the volume in ADR-011 phase 4): a sealed
-    hut **34.6 -> 26.8 nits**, 13.2x the untold room becoming 17.0x, the
-    residual it keeps above the floor **2.6 -> 0.9 points**; a doorway
-    75.2 -> 61.3, a sharper falloff.
-    **Cost +0.42 ms at 1440p with 80 pieces** (the fill 0.475 -> 0.899):
-    3,072 cells cost 0.344 ms and 24,576 cost 0.424, so the box was sized
-    by what a room needs and the hut's numbers are identical at 24 m.
-    **An interleaved update was built and measured to do NOTHING, twice.**
-    Spreading cells over frames is safe now the volume accumulates, so it
-    should have halved the level: alternate CELLS gave 0.850 -> 0.874 ms
-    (a wave with any active lane runs the ray loop anyway), alternate
-    thread GROUPS skip properly and gave 0.899.
-    **THAT WAS WRITTEN DOWN AS A FIXED PER-PASS CHARGE THREE TIMES AND IT
-    IS NOT ONE: the pass is UNDER-OCCUPIED** (ADR-010 A2, measured
-    2026-12-02). 3,072 cells is 48 thread groups and each thread walks up
-    to 128 boxes out of a constant buffer in series, so there are not
-    enough waves to hide the loop; with nothing built there is no
-    dispatch at all (0.001 ms), which rules out overhead. Measured at a
-    CONSTANT BOX with the cell shrunk instead, so every cell added does
-    the same work as the ones already there -- 3,072 cells **0.326 ms**,
-    24,576 **0.405**, 82,944 **0.865**, 196,608 **1.681**, the frame 5.84
-    to 7.31 -- it is nearly flat to the shipping size and then LINEAR at
-    7.2 ns a cell with a 0.27 ms intercept, the knee at about 1,300
-    groups. Phase 4's own sweep grew the BOX as well as the cell count,
-    so the cells it added were mostly empty: that is the confound that
-    produced the wrong reason. The three interleaves were correct
-    observations of it -- each halves the groups of a pass already
-    starved of them -- and none of them says the work is free. **What to
-    attack is occupancy**, which is also why `--gpu-profile` now times
-    the two levels apart (`build field (coarse)` / `build field (fine)`).
-    **Measure this kind of thing ROUND ROBIN**: a sequential sweep read
-    the shipping configuration at 0.687 ms and then at 1.285 in the same
-    run, because building between runs heats the machine enough to double
-    a pass; five binaries run interleaved repeat to within 0.01 ms. Its box still cannot express a
-  window or a chair -- that is the rest of the ADR -- but the crawl, the
-  budget and the directionlessness are out of it, and **the day the box
-  stops being the shape, a test says so** (below).
-  - **AND SECTION 23 ASKS THE SAME QUESTION OF THE LIGHT**, which is
-    what ADR-010's phase 5 (hardware ray tracing) exists to answer and
-    needs no DXR to measure: the same 32 rays, from the same points,
-    against the pieces' oriented SHAPES and against their drawn
-    TRIANGLES -- two independent answers to one question. Over 1,121
-    points round one of each piece kind, each at its own yaw: **mean
-    0.0004 of the share open, worst 0.0625, where one ray in thirty-two
-    is 0.0312.** The mean disagreement is an eightieth of a ray and the
-    worst is two rays at the roof's sheared ends. **Tracing the real
-    geometry would answer identically**, so the TLAS is not built: it
-    would buy nothing but its own upkeep, and phase 4 measured that the
-    rays are not what this layer spends anyway. Section 22 going red (a
-    hole, or a shape that is not convex) or section 23 going red is what
-    flips it, and the cost argument flips with furniture -- this traced
-    60 triangles where a furnished room is hundreds a piece.
-  - **IS A PIECE STILL A BOX? `--build-test` SECTION 22 ASSERTS IT**
-    (ADR-010 decision 1, phase 3). The lighting traces the pieces' own
-    oriented shapes, not their meshes, and that is EXACT only while every
-    row in the table is the shape it reports -- which it is: a wall, a
-    floor, a post, a beam and the bench are boxes, and a roof is a plate,
-    which phase 0 gave it. So tracing triangles would cost rays for an
-    identical picture, and the GI deliberately did NOT move to the mesh.
-    What moved instead is the assumption, into an assertion: per row, the
-    mesh's own volume (the divergence theorem over its triangles, every
-    piece's mesh being closed) against the GI box's `8 h0 h1 h2`, and
-    every vertex's distance outside that box. **Worst volume 0.000% off,
-    worst vertex 0.060 m outside** (`wood_roof_2x2`'s shear sliver). The
-    roof's exactness is not luck: **a shear preserves volume**, so the
-    sheared plate the mesh draws and the pitched box the light traces hold
-    the same wood to the digit. **VOLUME is what catches a hole and
-    containment cannot** -- a wall with a window has every vertex where it
-    always was -- so a window, an arch, a door frame or a chair turns
-    section 22 red, which is the signal to build the rest of decision 1.
-  - **ADR-011 PHASE 0: A PIECE DECLARES WHETHER THE LIGHT TRACES IT, AND
-    THE TAG IS DERIVED** (decisions 1 and 2, built 2026-12-03). `occludes`
-    is computed in `build_geometry` from the LARGEST of the piece's three
-    GI box faces -- the widest shadow it can cast whichever way it is
-    turned -- against **two cells of the fine cascade's pitch, 0.50 m2**.
-    Two cells and not one because one cell is a single probe's worth of
-    information: the trilinear fetch blends a blocked probe with seven
-    unblocked ones and washes it out to an eighth. **Derived, not
-    hand-set**, because a missing flag has been wrong in this layer three
-    times out of three (`BG_BOXES` 48 against 80 placed, `kMaxPerBurst`
-    clamping a row in silence, the join cap) -- and because, said in
-    CELLS, it self-corrects if the pitch ever moves. The pitch is written
-    twice (`build::kGiPitch`, `NearField::kCasCell`) and `renderer.cpp`
-    static_asserts them equal, since the build layer cannot see the
-    renderer. `"occludes"` on the row is the override and is for LIGHT
-    PATHS, not for size; `"occludes_light": false` is the separate bit and
-    is what a WINDOW is -- a pane passes 0.85-0.90, so calling it a hole
-    is a 10-15% error where the 0.5 m lattice itself measured 20%.
-    **READ BY NOTHING**, so the picture cannot move; the point of deriving
-    it a phase early is to find the disagreements while that is true.
-    **AND THERE IS ONE: `wood_post_2` and `wood_beam_2` measure 0.400 m2
-    against a 0.500 m2 line** and fall out of the field, where every piece
-    is traced today -- so a portal frame would stop casting indirect
-    shadow the day a consumer reads the tag. The rule's own argument is on
-    its side (a 0.2 m post is under the pitch in two dimensions, so the
-    field cannot carry its shadow however exactly the ray was traced, and
-    the cascades, GTAO and the contact shadow all still see it), but 80%
-    of the line is exactly the discontinuity decision 1 said to measure
-    once rather than discover. Unresolved; gaps.md carries it.
-  - **ADR-011 PART C: SCREEN-SPACE BOUNCE INDOORS IS MEASURED AND NOT
-    ADOPTED** (2026-12-03). `--leak-test` with and without `--ssgi`, three
-    pairs round robin, the runs not overlapping. **Where nothing emits it
-    buys nothing** -- a sealed hut 8.682 -> 8.694 nits, a doorway 62.36 ->
-    62.42 -- which is the room anyone will build. **Beside a lamp it looks
-    right**: a cool bleed on the wood either side of the panel, +17 luma
-    and 3 units less warm 5 px out, half by 30 px, gone by ~160, a smooth
-    falloff and not a screen-space square. **And it is the same path
-    twice.** The probes already model a lamp exactly (ADR-011 decision 5),
-    and at 23:00 SSGI adds +0.083 nits on the 0.112 they deliver, +74%.
-    The tell: with the lamp's light NOT told to the GI, SSGI lights the
-    room anyway off the drawn panel's own pixels, 0.00159 -> 0.00897, so
-    `--leak-test`'s control stops being a control -- it is feedback on the
-    lit image, not an estimate of a bounce the probes are missing.
-    +0.22 ms at 1280 x 720 standing in the room. ADR-010 decision 2's
-    rejection stands.
-  - **A SEALED ROOM AT A ROOM'S SCALE: four faults, found from play**
-    (2026-12-03; ADR-011's section of that name has the full table).
-    Reported twice with a screenshot -- *"fully sealed room at midday -
-    this seems wrong?"* -- and the reason every phase above had passed is
-    one sentence: **`--leak-test`'s only building was a 4 m hut metered
-    from its own MIDDLE**, so every surface this layer had ever measured
-    sat inside the 0.5 m cascade's 16 m box. The cascade was carrying all
-    of it alone and nothing asked what happened past six metres.
-    `--leak-test` now builds a **12 m hall** (120 pieces, under BG_BOXES
-    on purpose so it isolates the cascade from the cap), meters it from
-    its middle and from one end, then **builds a storey on top** and
-    meters the identical ground floor again.
-    - **The 2 m level's piece occlusion was dead above ground.** A ray
-      more than a metre above the TERRAIN's top surface counts as having
-      got out and takes the heightfield's daylight -- which inside a
-      building on open meadow is true of nearly every probe at `t = 0.3`,
-      before the march goes near the wall three metres off. The nearest
-      box was already worked out once a ray and thrown away. Hut 52.6x ->
-      70.0x; with the cascade off it had been keeping **77% of the untold
-      room**, which is not a leak but no occlusion at all.
-    - **BOTH LINE-OF-SIGHT TESTS MARCH THE OCCUPANCY, WHICH HOLDS NO
-      PIECES** (ADR-011 decision 6). `nf_hit_irradiance`'s gather and
-      `cs_nf_vis`'s mask saw every probe outside a room as clear of every
-      point inside it, and **the facing weight cannot stand in**: a probe
-      outside the wall is BEHIND a wall's plane and BESIDE a floor's or a
-      ceiling's, so it arrives at a third of full weight on exactly the
-      surfaces a room is mostly made of. `cs_nf_vis` also handed all 27
-      probes unmarched to any voxel 3 m over the terrain -- a room's
-      ceiling and the upper half of every wall. **The reject is the cost,
-      not the test**: written with `nf_piece_t`, whose sphere is kBgReach
-      (14 m), it rejected almost nothing on a 3 m segment and cost
-      +1.4 ms; written against the segment's own midpoint
-      (`nf_piece_blocks`) it is +0.64.
-    - **BG_BOXES 128 IS ONE ROOM, and a second storey falls off it.** The
-      gather is the nearest 128 within 20 m OF THE CAMERA, so a room's own
-      far walls are the first thing dropped when anything else is built
-      near it. The identical ground floor from the identical camera went
-      **18.2x -> 3.8x** at `128 of 204 boxes CAPPED`; 512 now, and
-      build_gi.h has what it costs.
-    - **AND THEN THE VISIBILITY TERM, which is what a probe lattice cannot
-      do without** (DDGI, Majercik et al. 2019 section 4). What was left
-      was a bright seam along every concave junction -- 6.96% of the frame
-      at daylight exposure -- because at a wall/floor join part of the
-      bracket is simply on the other side of the wall. A cascade probe now
-      stores per ray bin the mean distance it saw and the mean of its
-      square (**no new rays**: the box test returns that distance already),
-      and the readers weight each probe by a cubed Chebyshev test of that
-      against how far off it is. `kNfCasFloat4s` 5 -> 21, 2.0 -> 8.3 MB.
-      **The nearest bin alone is not enough and the picture said so**: a
-      bin is 45 degrees across, so along a junction the direction to a
-      probe crosses a bin boundary every half metre -- one side "a wall at
-      0.1 m", the other "open, 4 m" -- and the seam came back as a
-      SAWTOOTH at the probe pitch. Four loads and a lerp over the 2x2
-      bins is DDGI's own bordered-and-bilinear depth map on a structured
-      buffer; it needed `nf_oct_enc`, the inverse of `nf_oct_dec`, which
-      nothing had ever wanted.
-    - **Measured**: the hut 52.6x -> **87.8x**, the hall from one end
-      2.3x -> **20.8x** and from its middle 6.2x -> 9.3x, the same hall
-      with a storey on it 4.1x -> **70.1x**; the seam 6.96% -> 4.12% of
-      the frame over luma 20, and its brightest pixels 1.51% -> **0.60%**.
-      Cost at 720p: the hut 4.265 -> 4.396 ms told, the two-storey hall
-      4.036 -> 5.915, of which ~1.1 ms is simply testing 204 boxes where
-      it used to test 128 -- **the piece loop is O(n) PER RAY**, so it
-      grows with what is built nearby (gaps.md). Unbuilt: walking 6.58 ms
-      at 1440p, cracks 0, `--build-test` / `--craft-test` /
-      `--survival-test` 0 failures, the natural sealed chamber 0.00101
-      nits, the mushroom lamp 66.9x.
-    - **And what was left after all of it was NOT the GI.** The player's
-      own room metered **1.0 nits against 315 untold** -- 157x, better
-      than the hut -- and at a fixed daylight exposure it is black but for
-      the seam. The meter was opening eight stops and keying it to middle
-      grey; see `DarkVision::indoor_stops` under "Light in physical
-      units".
-  - **The grass bares by the piece's FOOTPRINT, not the box round it.**
-    `column_span` marked every column inside the piece's world-axis box,
-    inflated to `kVoxelInflate` for a lattice it is not feeding, so a 2 m
-    wall at 45 degrees bared a square as wide as the wall is long and a
-    12 cm panel cleared half a metre of meadow either side of itself.
-    Measured (`BIOMES_GRASS_BOX=1` is the A/B): **16 columns bared, the
-    furthest 1.06 m off the wall's line -- now 10, the furthest 0.35 m**,
-    against a geometric bound of 0.41 m (the piece's half thickness plus
-    half a column's diagonal, which is the furthest a square that really
-    overlaps it can have its centre). The deck in section 19 leaves 13926
-    blades where it left 13871. **The guard lied in both directions
-    first**: it wrote the wall's length axis as `(cos, sin)` where a
-    quaternion about +y maps the piece's x to `(cos, 0, -sin)` here, so a
-    column at the far END read as a metre off the SIDE and the check was
-    red whatever the code did. It asks `boxes_near` for the axis now --
-    **a guard should ask the engine for a convention, not restate it.**
-  - **IT IS NOT ONE SCALAR A ROOM ANY MORE** (ADR-010 decision 3, phase
-    2). A cell carries the share of the outside still open AND the mean
-    direction of the rays that got out, less what a wholly open cell
-    would give -- so an unobstructed cell reads exactly zero direction
-    and the world outside a building is bit for bit what it was, and a
-    sealed cell reads zero too because nothing escapes. Only PARTLY open
-    cells are modulated, which is what a doorway makes. A surface reads
-    `saturate(open + k * dot(m, n))`; `build_enclosure` already took the
-    normal. **It is not an L1 harmonic though it is the same
-    information**: the ray set covers a CAP (19 degrees below the horizon
-    to the zenith), so a cosine-weighted SH evaluation is undefined for a
-    normal pointing down and would take every ceiling in the world to
-    black -- the failure this layer has already had once.
-    Measured in `--leak-test`'s hut with `--build-dir 0` as the A/B, one
-    point in the room and four facings, so only the facing changes:
-    towards the doorway **0.216**, across it 0.143 and 0.135, away from
-    it **0.062** -- against **0.139 four times**, identical *by
-    construction*, which was the fault. The room meters 58.8 -> **75.2
-    nits**. **The walls say it better**: the door's own wall went 0.258
-    -> 0.140 and the wall opposite it 0.109 -> 0.164, where before the
-    brightest wall in the room was the one with the door in it, which is
-    backwards -- a wall's inner face cannot be lit by an opening in
-    itself. A sealed hut went 35.3 -> 34.6 nits, which is not noise: the
-    inner face of a wall faces AWAY from the outside. The fill 0.471 ->
-    0.475 ms, the volume 256 KB -> 1 MB. "Lit from its door" in the
-    tuning panel's Build group, `--build-dir <k>`. (Since ADR-011 phase 4
-    the payload is gone with the volume -- a probe ray's own SH carries the
-    direction -- and the flag reaches only the CPU's evaluation, which is
-    what --build-test and --leak-test assert about the arithmetic.)
-  - **The field ACCUMULATES; it was re-estimated from scratch every
-    frame, and that made it the noisiest thing in the engine
-    indoors.** 32 rays is a Monte Carlo estimate and one ray is 1/32
-    of the sky, about a fifth of a dim room's whole ambient; turned
-    afresh each frame with nothing kept, a room WITH OPENINGS crawled
-    -- a sealed room and open sky both have zero variance, so a
-    doorway is exactly where it is maximal. Reported in play as
-    *"patches crawl, it's random large scale noise"*. Measured on
-    `build/snapshots/20261201-200702` (`--shake 90`, `--ev100 7.29`,
-    still camera, post-TAA): mean |dLuma| a frame **7.19 -> 0.57**
-    worst and 4.97 -> 0.35 mean, pixels moving over 20 levels
-    **12.9% -> 0.016%**, against a floor of 0.09 and 0.005% with
-    `--no-build-gi`. For scale, the PCSS dither that a player called
-    noise was 2.94 and 3.82% before its fix.
-    **The comment that said "a whole-field wobble is what TAA
-    averages best" was backwards**, and this file already held the
-    proof: TAA removes error that is INDEPENDENT per pixel and passes
-    error CORRELATED across its 3x3 neighbourhood, because the clamp
-    box moves with the signal -- the PCSS entry's own finding, read
-    the other way round. This error is correlated over a metre of
-    world. The history is an exact index SHIFT (both origins are
-    snapped to the cell grid, so a cell lands on a cell or outside
-    the old volume), kept in a copy of the volume because the
-    readers' SRV is at a fixed heap slot; the blend is 1/(n+1) until
-    it falls to `kBgBlend`, so a still's sixteen warm-up frames
-    AVERAGE sixteen turns instead of keeping the last of them, and
-    `--leak-test`'s numbers moved by about one ray (a doorway's eye
-    enclosure 0.169 -> 0.139), which is what says the old ones were
-    single draws. The turn is an R1 sequence across frames now, not a
-    hash: an accumulator wants its samples SPREAD, not independent.
-    `Renderer::build_changed` drops the history, so a piece placed is
-    one honest frame of noise rather than a twenty-frame fade.
-  - **A roof reported its AABB, which is thirteen times its plate**
-    (`wood_roof_2x2`: a solid 2 x 2.17 x 2 round 2 x 2.83 x 0.12).
-    The collision hull was moved off the box because a roofed room
-    could not be walked into and the navmesh because a box stamped as
-    a prism fills the air under a roof; the GI was the last lighting
-    consumer still on it. A piece now carries `gi_c/gi_h/gi_cp/gi_sp`
-    beside its AABB -- a roof is the same slab PITCHED about its own
-    x axis, so its local y is the plate normal -- and only a roof is
-    pitched, so the transform is branched round on a uniform test.
-  - **`BG_BOXES` was 48 against 80 pieces placed**, and a piece past
-    the cap is simply not there: light through a wall in front of
-    you, and a set that changes as you walk. 128 now, and the shot
-    report's `build GI:` line prints boxes against the total in reach
-    and says CAPPED. **That is what the layer's cost bought**: the
-    fill is 0.471 ms at 1440p with 80 boxes against 0.183 with 24,
-    and at 24 it is exactly what it always was -- the accumulation,
-    the pitch and the group filter are free. The mean luma of the
-    report's own view went 105 -> 88 because those 32 walls are
-    occluding now. Two optimisations were built and MEASURED TO DO
-    ALMOST NOTHING, which is the thing to know before trying them
-    again: a per-thread-group box mask (0.491 -> 0.491 ms -- a
-    building is COMPACT, so a group sees all 80 pieces or none) and
-    `rcp` for the slab test's six divisions (0.491 -> 0.471). The
-    cost is the ray-box tests themselves, ~100 M a frame; gaps.md has
-    the three levers that would actually move it.
+- **THE LIGHTING HALF WAS BUILT THREE TIMES AND IS REMOVED** (docs/adr-012;
+  tag `indoor-probe-last` has the last and best of it). ADR-009 phase 3
+  voxelised the pieces into a 1 m lattice, then replaced that with a 1 m
+  scalar volume; ADR-010 gave the volume a direction, a 0.5 m level and
+  emitters; ADR-011 deleted the volume and had the near field's probes
+  trace the pieces, with a 0.5 m cascade and DDGI visibility on top. The
+  numbers got good -- a sealed hut 145x darker than the same scene with
+  the lighting not told -- and **the picture did not**: a bright seam at
+  every junction, patterns at the probe pitch, and a large area whose
+  brightness changed as the player walked, because the finest level's box
+  was centred on the camera.
+  **ONE FAULT, FIVE TIMES: a wall is 0.12 m and every lattice tried was
+  0.5 m or coarser.** docs/adr-010 and docs/adr-011 keep what each
+  attempt taught, which is worth more than what any of them did -- that
+  quantising the GEOMETRY and quantising the RESULT are different
+  mistakes, that a shadow map cannot see a wall, that a guard is a
+  SUBJECT and not a case (a 4 m hut metered from its own middle could
+  never see any of this), and that ratios are not the picture.
+  **Today an interior is lit as open ground**, which is wrong and is
+  meant to be obviously wrong: `--leak-test`'s three building verdicts
+  are RED and are the acceptance test for ADR-012's surface cache.
+  What is KEPT from all of it: the gather (`Structures::boxes_near`),
+  `BuildField`'s CPU-side enclosure at the camera for the AIR and for the
+  exposure hold, the occluder tag, and every non-lighting consumer of the
+  pieces -- the navmesh's hull triangles, the grass's `column_span`,
+  `solid_block`.
   The navmesh and the grass still read `solid_block` / `hull_triangles` /
   `column_span` and are unchanged. The LIGHT does not: the pieces are out
   of the near field's scatter and out of the sky-access flood entirely.
@@ -5573,73 +5136,19 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   field's own (its visibility volume's SRV and UAV the last two);
   [122..124] the mist's openness volumes (t16 in post). The mist root and
   the heightfield's camera pass declare the range too.
-- **A THIRD LEVEL, 0.5 m AND ANALYTIC** (ADR-011 phase 3, 2026-12-03,
-  behind `BIOMES_NF_PIECES`; `BIOMES_NF_NOCAS` and `BIOMES_NF_CAS=<m>`
-  for A/B): 32 x 24 x 32 probes over 16 x 12 x 16 m round the camera,
-  32 rays into an 8 x 4 equal-area octahedral map, tested against the
-  player's PIECES and nothing else. A ray that meets none takes the 2 m
-  level's answer in its own direction -- the same cascade merge the fine
-  and coarse levels do one rung up, so the terrain, the sky, the escape
-  and the sky access all arrive through a pass already paid for; a
-  terrain march at this pitch would be 1.57 M marching rays against the
-  786 k analytic ones it replaces. It has its own gate (a piece within
-  3 m) and its own live list, so an unbuilt world dispatches nothing:
-  walking it is 6.69 / 6.69 ms against 6.64 / 6.68 with the flag off.
-  **A hit's bounce comes from the cascade itself where it reaches**, the
-  2 m probes only beyond it, which is what makes a wall's inner face lit
-  by the room rather than by probes standing outside it.
-  **AND IT CARRIES DDGI's VISIBILITY TERM** (2026-12-03): per ray bin, the
-  mean distance the probe saw and the mean of its square, which cost no
-  rays because the box test returns that distance already, read back
-  through a cubed Chebyshev test against how far the shaded point actually
-  is. Without it a probe on the far side of a wall is kept at a third of
-  full weight on any surface the wall is not parallel to -- a floor, a
-  ceiling -- and a sealed room drew a bright seam along every junction.
-  The lookup is BILINEAR over the 2x2 bins, not the nearest: a bin is 45
-  degrees across and the nearest alone brought the seam back as a sawtooth
-  at the probe pitch. `kNfCasFloat4s` 5 -> 21 (2.0 -> 8.3 MB), +0.12 ms;
-  see Building for the numbers.
-  **THE 2 m LEVEL CARRIES IT TOO** (2026-12-03): 64 bins a probe, one per
-  ray, as an f16 pair in a uint and four to a float4 -- sixteen float4, the
-  same payload the cascade spends on 32 bins at full float
-  (`kNfProbeFloat4s` 5 -> 21, 10.5 -> 44 MB). `nf_march` reports how far
-  each ray got, which it had and was throwing away. **Every mode writes
-  them, including the ones that cast no rays**: a slot scrolling in from a
-  probe that stood inside a wall would leave its near distances behind, and
-  the open-air copy that next holds that slot would be rejected by every
-  reader round it. **A PLAYER FOUND WHY IT MATTERS BY WALKING**, which is
-  the one instrument nothing headless here has: the cascade's box is
-  CAMERA-CENTRED, so a room bigger than 16 m brightened as they backed away
-  from a wall and darkened as they walked at it. The hall's far end 25.2x ->
-  **72.5x**, the two-storey hall 88.4x -> **158.0x**, the hut unchanged at
-  145.5x (it is all cascade), +0.12 ms, caves and the unbuilt world unmoved
-  (a dug tunnel 20 m in EV100 7.01 either way, walking 6.65 ms). The
-  nearest bin alone patterned a ceiling with STARS AND DIAMONDS -- the
-  sawtooth in two dimensions, a ceiling being where the direction to the
-  eight probes sweeps most of the map -- so it is filtered over four bins,
-  which is free and costs some darkening (84.9x unfiltered, 72.5x).
-  **AND A BIN LIES ABOUT ITS MEAN WHERE IT STRADDLES A DEPTH
-  DISCONTINUITY**, which at a junction every bin does: half its rays hit
-  the wall at 0.1 m and half carry on to 4, so the MEAN reads about 2, a
-  point 0.4 m away passes `dist <= mean` in full, and a daylight probe on
-  the far side of the wall arrives at full weight. The spread is the tell,
-  so the comparison is against a mean pulled `kCasDepthSigma` (2) standard
-  deviations DOWN -- a bin that agrees with itself is untouched. Swept:
-  sigma 1 takes the seam from 4.04% of the frame to 1.40%, sigma 2 to
-  **1.27%**, against a floor of 0.60% with every cascade probe rejected.
-  **The doorway is the control and it goes the right way** (4.9x -> 7.4x
-  the sealed room), which is what says this occludes rather than merely
-  darkens. Hut 87.8x -> **145.2x**, the two-storey hall 70.2x -> **88.4x**,
-  +0.04 ms.
-  **Two changes that measured as NO-OPS were not** (both reverted; ADR-011
-  has them). Returning "true with zeros" when every cascade probe is
-  rejected is kNfVisPlaced's lesson applied one level too high -- under the
-  2 m level is the heightfield's open sky, under the CASCADE is the 2 m
-  level, so falling through is right and asserting darkness paints black.
-  And `built = 1` wherever the cascade answered is wrong at the box's EDGE,
-  where kc is 0 and the answer returned is entirely the 2 m level's.
-  Identical to the digit on a room; together **2,340 pixels of exactly-zero
-  ambient** in `--build-test` 21c's open lattice of posts and beams.
+- **A 0.5 m ANALYTIC CASCADE WAS BUILT AND REMOVED** (ADR-011 phase 3;
+  tag `indoor-probe-last`, docs/adr-012 for why). A third level under the
+  2 m probes -- 32 x 24 x 32 probes over 16 x 12 x 16 m round the camera,
+  32 analytic rays against the player's PIECES only, the 2 m level's
+  answer for a ray that met none -- with DDGI depth moments and a
+  Chebyshev visibility term on both levels. It worked: a sealed hut read
+  145x darker than the same scene with the lighting not told. **It was
+  removed because a wall is 0.12 m and the cascade was 0.5 m**, so every
+  artefact was the lattice: a bracket straddling a wall, a depth bin
+  straddling a discontinuity, and a box CENTRED ON THE CAMERA whose edge
+  walked through a room -- the same hall reading 9.8x from its middle and
+  72.5x from one end. The near field is a TERRAIN system again and the
+  pieces are out of it entirely.
 - **A building is in the volume too** (ADR-009 phase 3): a cell inside a
   placed piece is scattered solid in the same list the edits use, and the
   sky-access flood stops calling the air over a hut open by construction.

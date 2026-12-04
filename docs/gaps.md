@@ -87,52 +87,19 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   Grass is the bigger share for its overdraw. [Local lights]
 
 ## The near field's two levels (built; what is left)
-- **The 2 m level's visibility term is BUILT** (2026-12-03): 64 depth bins
-  a probe, one per ray, as f16 pairs in sixteen float4 (`kNfProbeFloat4s`
-  5 -> 21, 10.5 -> 44 MB), read back through the same conservative
-  Chebyshev test the cascade uses and filtered over the four bins round
-  the direction. A player found why it mattered by walking: the cascade's
-  box is CAMERA-CENTRED, so a room bigger than it brightened as they
-  backed away from a wall and darkened as they approached. The hall's far
-  end went 25.2x -> **72.5x**, the two-storey hall 88.4x -> **158.0x**,
-  for +0.12 ms. What is left of it: the nearest bin alone patterned a
-  ceiling with stars and diamonds, so it is filtered -- and filtering
-  costs some of the darkening (84.9x unfiltered against 72.5x), which a
-  finer map would get back. [Near field; Building]
-- **A bright seam survives at concave junctions**, and with a room now
-  correctly dark it is the most visible thing in one: a thin line where a
-  wall meets a floor or a ceiling. 6.96% of the frame over luma 20 at
-  daylight exposure before the visibility term, 4.04% with it, **1.27%
-  once a contaminated bin stopped lying about its mean** (ADR-011, "The
-  seam was a BIN LYING ABOUT ITS MEAN") -- against a floor of **0.60%**
-  with every cascade probe rejected outright. So about two thirds of what
-  is left is the 2 m level and a third is the cascade still passing
-  something. The DDGI levers not yet tried on the cascade's third are a
-  VIEW bias on top of the normal bias, a low-weight crush, and more depth
-  bins than the 32 the rays give (DDGI fills a finer map temporally,
-  which would need each thread to write the bin its JITTERED direction
-  landed in rather than its own). [Near field; Building]
-- **The 2 m level's share of the seam is one hot corner and it does not
-  move**: max luma 116 of 255 at a vertical wall/wall junction, unchanged
-  by everything the cascade has learned. Two causes, both structural at
-  that pitch: no visibility term (above), and `cs_nf_vis`'s mask is
-  computed per 1 m VOXEL from the voxel's own centre, so at a 0.12 m wall
-  the voxel a reader rounds into can be centred on the far side of it and
-  describe the wrong room. [Near field; Building]
-- **The piece loop is O(n) PER RAY and there is no spatial structure.**
-  `nf_piece_t` walks every gathered box with a sphere reject; the gather
-  is the nearest BG_BOXES (512) within 20 m of the CAMERA. Measured: a
-  204-piece two-storey hall costs 1.1 ms a frame at 720p more than the
-  128 it used to cap at, which is what raising the cap bought. A house of
-  a thousand pieces wants a per-build-cell list -- the 8 m build cell
-  already exists and five other consumers use it -- or the TLAS ADR-011
-  decision 10 keeps on the table, whose own revival threshold ("the
-  analytic loop becoming throughput-bound") this measurement meets.
-  [Building; Near field]
-- **The gather's 20 m radius is the next cliff after the cap.** It is
-  measured from the camera, so a room more than 20 m across loses its own
-  far walls however large BG_BOXES is. Nothing exercises it: the hall is
-  12 m. [Building]
+- **NOTHING LIGHTS THE INSIDE OF A BUILDING** (docs/adr-012). The probe
+  approach -- a 1 m lattice, then a scalar volume, then a directional one,
+  then the near field's own probes with a 0.5 m cascade and DDGI
+  visibility -- is removed; tag `indoor-probe-last`. An interior is lit as
+  open ground today, which is wrong and is meant to be obviously wrong:
+  `--leak-test`'s hut, hall and two-storey hall verdicts are RED at a 40x
+  bar and are the acceptance test for the surface cache. [Building; Near
+  field]
+- **Three dead float4 in the shadow cbuffer** (`l_build`, `l_nf2`,
+  `l_cas`), marked as such. Closing them up shifts every offset after them
+  in a layout that is written twice -- shadow.hlsli and renderer.cpp's
+  ShadowConstants -- and a silent mismatch there is worse than 48 unused
+  bytes. Tidy when something else touches that struct. [Rendering]
 - **Far sunlit walls still arrive second-hand.** The coarse level's direct
   sun at a hit fades from 6 to 24 m of ray (`kNfCoarseSunFar`): unfaded,
   its 4 rays a bin found a sunlit patch 20-40 m down a tunnel by chance,

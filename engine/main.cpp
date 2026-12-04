@@ -10763,8 +10763,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // that exists.
                     const bool ok_hall = r_end > 40.0 && r_end > r_mid * 0.25;
                     std::fprintf(f, "  verdict: the hall darkens %.1fx from its middle (every wall 6 m "
-                                    "off, inside the 0.5 m cascade's 16 m box) and %.1fx from one end "
-                                    "(the far wall 11 m off, outside it), where the 4 m hut gives "
+                                    "off) and %.1fx from one end (the far wall 11 m off), where the "
+                                    "4 m hut gives "
                                     "%.1fx -- %s\n",
                                  r_mid, r_end,
                                  sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0,

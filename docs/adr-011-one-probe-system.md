@@ -1,6 +1,51 @@
 # ADR-011: One probe system, and what it is allowed to trace
 
-Status: **phases 1 to 4 BUILT and shipping**, 2026-12-03 (written
+Status: **SUPERSEDED by `docs/adr-012-building-surface-cache.md`**,
+2026-12-03. Phases 1 to 4 were built, shipped, measured for a day and
+then deleted; tag `indoor-probe-last` has them at their best. Nothing
+below is in the engine except what the near field does for TERRAIN, which
+was never part of this ADR's change and is untouched.
+
+**WHAT IT TAUGHT.** The sections dated 2026-12-03 below are the record and
+are worth reading in full; the short version:
+
+- **A probe lattice coarser than its occluders cannot be rescued by better
+  estimators, only masked.** Four rounds of textbook DDGI mitigation in one
+  day -- a visibility term, conservative depth moments, filtered depth maps
+  -- each bought a factor and surfaced the next artefact. The hut went
+  52.6x to 145.5x and the picture stayed wrong.
+- **The guard is a SUBJECT, not a case.** `--leak-test`'s only building was
+  a 4 m hut metered from its own middle, so every surface this ADR ever
+  measured sat inside the fine cascade's box. Decision 9's "already-dim
+  term" was wrong because of that and nothing else.
+- **A camera-centred structure makes a world-space artefact look like a
+  screen-space one.** A player found the cascade's box by walking at a
+  wall and watching it darken; three headless instruments had ruled out
+  everything except it, and could not see it, because the test room was
+  smaller than the box.
+- **Ratios are not the picture.** 145x darker than untold, and still
+  "far far far from what we need". The complaint was a seam, a pattern and
+  a moving boundary -- artefacts of a lattice, not errors of energy.
+- **Two changes that measured as no-ops were not** (the cascade's "true
+  with zeros", and `built = 1` wherever it answered): identical to the
+  digit on a room, 2,340 pixels of exactly-zero ambient in an open
+  lattice of posts and beams. A room is the kindest shape this layer can
+  be given.
+- **A bin lying about its mean**, and the general lesson under it: any
+  filtered depth statistic over a discontinuity reports the middle of two
+  truths. The conservative mean that fixed it is reusable anywhere a
+  variance-based visibility test is used.
+- Decision 10's threshold for reviving hardware RT WAS met -- the analytic
+  loop became throughput-bound -- and ADR-012 takes it up, for the ray
+  budget and not for the picture.
+
+**WHAT IT COULD NOT DO:** express a 0.12 m wall in a 0.5 m cascade or a
+2 m probe lattice, and the box that carried the 0.5 m level walked with
+the camera.
+
+The original status follows.
+
+Status (historical): **phases 1 to 4 BUILT and shipping**, 2026-12-03 (written
 2026-12-02). Written after ADR-010's part A, from what
 those measurements said rather than from the plan that asked for them. It
 amends ADR-010 -- retiring three of its decisions and absorbing two -- and
