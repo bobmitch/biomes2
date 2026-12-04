@@ -46,6 +46,9 @@ struct LmBox {
 };
 static_assert(sizeof(LmJob) == 32 && sizeof(LmFace) == 80 && sizeof(LmBox) == 64,
               "the trace's buffers must match build_lightmap.hlsl");
+static_assert(BuildLightmap::kMaxMeans == 32768,
+              "kLmMeans in build_lightmap.hlsl is this");
+static_assert(kMaxFaces == 6, "the bounce packs one mesh face per slab of the box, three bits each");
 static_assert(BG_FACES == kMaxFaces, "BG_FACES is kMaxFaces where the shader can see it");
 
 }  // namespace
@@ -65,6 +68,29 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         Type& t = types_[size_t(i)];
         t.tile_w = UINT((std::max)(1, d.lm_w));
         t.tile_h = UINT((std::max)(1, d.lm_h));
+        // THE BOX'S SIX FACES AGAINST THE MESH'S (phase 5). The gi box's
+        // own axes in the piece's frame are x, then y and z turned by the
+        // pitch a roof has (bg_pitch_out; 1, 0 for every other kind), so
+        // each face's outward normal is one of those with a sign. The
+        // mesh face whose normal matches is the one whose texels a ray
+        // entering that slab actually lands on. No match (nothing is
+        // within 25 degrees) leaves -1, which bounces nothing.
+        for (int bf = 0; bf < 6; ++bf) {
+            const int ax = bf >> 1;
+            const float sg = (bf & 1) ? 1.0f : -1.0f;
+            float n[3] = {0.0f, 0.0f, 0.0f};
+            if (ax == 0) n[0] = sg;
+            else if (ax == 1) { n[1] = sg * d.gi_cp; n[2] = -sg * d.gi_sp; }
+            else { n[1] = sg * d.gi_sp; n[2] = sg * d.gi_cp; }
+            float best = 0.9f;
+            for (size_t f = 0; f < d.faces.size() && f * 4 < d.verts.size(); ++f) {
+                const float* m = d.verts[f * 4].nrm;
+                const float dp = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
+                if (dp > best) { best = dp; t.box_face[bf] = int(f); }
+            }
+        }
+        for (int bf = 0; bf < 6; ++bf)
+            t.packed |= uint32_t(t.box_face[bf] < 0 ? 7 : t.box_face[bf]) << (bf * 3);
         // A tile WIDER THAN THE ATLAS could never be placed, and a loader
         // that let one through would leave every piece of that type
         // uncached with nothing said. The face cap makes this unreachable
@@ -128,6 +154,39 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         device->CreateUnorderedAccessView(tex_.Get(), nullptr, &ud, h);
     }
+    // THE BOUNCE BUFFER (ADR-012 phase 5): one float per piece, the mean of
+    // its own texels' share, read by every OTHER piece's rays. It is written
+    // by the trace and read by the trace, so it never comes back to the CPU
+    // and the loop has no frame of latency in it. Its UAV sits NEXT to the
+    // atlas's, so the one descriptor table the pass already binds covers
+    // both and no root parameter is spent.
+    {
+        D3D12_HEAP_PROPERTIES hp = {};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = UINT64(kMaxMeans) * 6ull * sizeof(float);   // SIX per piece, one a face
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+                                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                   nullptr, IID_PPV_ARGS(&mean_)))) {
+            error = "build lightmap bounce buffer";
+            return false;
+        }
+        D3D12_CPU_DESCRIPTOR_HANDLE hb = heap->GetCPUDescriptorHandleForHeapStart();
+        hb.ptr += SIZE_T(uav_slot + 1) * inc_;
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ub = {};
+        ub.Format = DXGI_FORMAT_UNKNOWN;
+        ub.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        ub.Buffer.NumElements = kMaxMeans * 6;
+        ub.Buffer.StructureByteStride = sizeof(float);
+        device->CreateUnorderedAccessView(mean_.Get(), nullptr, &ub, hb);
+    }
     {
         D3D12_HEAP_PROPERTIES hp = {};
         hp.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -185,7 +244,7 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
     {
         D3D12_DESCRIPTOR_RANGE ru = {};
         ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ru.NumDescriptors = 1;
+        ru.NumDescriptors = 2;   // the atlas, then the bounce buffer
         ru.BaseShaderRegister = 0;
         D3D12_ROOT_PARAMETER p[2] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -226,7 +285,7 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
     {
         D3D12_DESCRIPTOR_RANGE ru = {};
         ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ru.NumDescriptors = 1;
+        ru.NumDescriptors = 2;   // the atlas, then the bounce buffer
         ru.BaseShaderRegister = 0;
         D3D12_ROOT_PARAMETER p[5] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -311,6 +370,17 @@ void BuildLightmap::sync(const Structures& s) {
         sl.origin = float(o);
         sl.stamp = stamp_;
         sl.type = p.type;
+        // ITS SLOT IN THE BOUNCE BUFFER, dense and re-used, so the shader
+        // indexes an array rather than hunting for a piece id. Past the cap
+        // a piece bounces nothing, which is the open-ground answer and the
+        // safe side; `overflow()` already counts a piece with no tile.
+        if (!mean_free_.empty()) {
+            sl.mean = mean_free_.back();
+            mean_free_.pop_back();
+        } else {
+            sl.mean = mean_next_ < kMaxMeans ? mean_next_++ : ~0u;
+        }
+        sl.pass = 0;
         slot_.emplace(p.id, sl);
         // A fresh tile holds the flat fill, which is the open-ground
         // answer; it is queued here so that it gets its own.
@@ -323,6 +393,7 @@ void BuildLightmap::sync(const Structures& s) {
         if (it->second.stamp == stamp_) { ++it; continue; }
         if (it->second.type < types_.size())
             types_[it->second.type].free.push_back(uint32_t(it->second.origin));
+        if (it->second.mean != ~0u) mean_free_.push_back(it->second.mean);
         it = slot_.erase(it);
     }
 }
@@ -356,6 +427,15 @@ void BuildLightmap::mark(uint32_t id) {
 // that would avoid them hands back boxes rather than ids. If a paste ever
 // places thousands of pieces in one frame this is the first thing to
 // change, and nothing else has to move with it.
+// A PIECE THAT IS DIRTIED STARTS ITS ITERATION OVER, because what it
+// bounced off may have moved. Marking alone would leave its pass count
+// where it was and it would converge against stale neighbours.
+void BuildLightmap::restart(uint32_t id) {
+    const auto it = slot_.find(id);
+    if (it != slot_.end()) it->second.pass = 0;
+    mark(id);
+}
+
 void BuildLightmap::invalidate_box(const Structures& s, const float lo[3], const float hi[3]) {
     if (!ready_ || !table_) return;
     const float r = kBgReach;
@@ -367,7 +447,7 @@ void BuildLightmap::invalidate_box(const Structures& s, const float lo[3], const
         if (q.pos[0] + pr < blo[0] || q.pos[0] - pr > bhi[0]) continue;
         if (q.pos[1] + pr < blo[1] || q.pos[1] - pr > bhi[1]) continue;
         if (q.pos[2] + pr < blo[2] || q.pos[2] - pr > bhi[2]) continue;
-        mark(q.id);
+        restart(q.id);
     }
 }
 
@@ -455,7 +535,8 @@ UINT BuildLightmap::build_batch(const Structures& s) {
         // the trace's inner loop keeps phase 1's early-out on the first hit,
         // so a wall with no lamp near it costs what it cost before phase 3.
         j.range[2] = 0;
-        j.range[3] = 0;
+        // WHERE THIS PIECE WRITES ITS OWN MEAN, for everyone else's rays.
+        j.range[3] = sl->second.mean == ~0u ? 0xFFFFFFFFu : sl->second.mean * 6u;
         for (size_t f = 0; f < size_t(BG_FACES); ++f) {
             LmFace& fo = faces[size_t(n) * BG_FACES + f];
             std::memset(&fo, 0, sizeof fo);
@@ -487,16 +568,42 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             bo.h_sn[3] = bx[b].sn;
             bo.pitch[0] = bx[b].cp;
             bo.pitch[1] = bx[b].sn_p;
-            bo.pitch[2] = 0.0f;
-            bo.pitch[3] = 0.0f;
+            // THE BOUNCE, from the sender's side: which slot holds this
+            // piece's own mean share, and the ALBEDO it would send on. The
+            // albedo is the SENDER's -- the pixel shader already applies
+            // the receiver's -- and it is the piece's drawn colour, since
+            // a piece has no MATERIAL of its own yet (ADR-009 11b).
+            // -1 where the sender has no slot of its own (the atlas had
+            // no room for it), which bounces nothing: the open-ground
+            // answer and the safe side.
+            const auto ms = slot_.find(bx[b].id);
+            const bool has = ms != slot_.end() && ms->second.mean != ~0u &&
+                             ms->second.type < types_.size();
+            bo.pitch[2] = has ? float(ms->second.mean * 6u) : -1.0f;
+            bo.pitch[3] = bx[b].albedo;
+            // WHICH MESH FACE EACH SLAB OF THIS BOX IS, three bits each:
+            // the ray knows which slab it entered through and has to read
+            // THAT face's mean, not the piece's average of a daylit
+            // outside and a dark inside.
             for (int k = 0; k < 3; ++k) bo.em[k] = bx[b].em[k] * emit_;
-            bo.em[3] = 0.0f;
+            bo.em[3] = has ? float(types_[ms->second.type].packed) : 0.0f;
             if (bo.em[0] > 0.0f || bo.em[1] > 0.0f || bo.em[2] > 0.0f) j.range[2] = 1;
         }
         at += nb;
         last_boxes_ += nb;
         ++n;
         ++traced_;
+        // THE BOUNCE IS AN ITERATION, so the piece goes back on the queue
+        // until it has been round kBouncePasses times. Pass 0 is the sky a
+        // face sees directly -- which a floor under a ceiling gets none of,
+        // the whole reason this phase exists -- and each pass after it adds
+        // one bounce off whatever the rays hit. The series is geometric in
+        // the wood's albedo, so four is inside a per cent of the limit, and
+        // every pass is amortised at kJobsPerFrame like the first.
+        if (sl->second.pass + 1 < kBouncePasses) {
+            ++sl->second.pass;
+            mark(id);
+        }
     }
     return n;
 }

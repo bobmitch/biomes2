@@ -12,6 +12,11 @@
 
 namespace engine {
 namespace build {
+namespace {
+float lm_srgb_to_linear(float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+}  // namespace
 
 void piece_dir(const float q[4], const float v[3], float out[3]) {
     const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
@@ -387,6 +392,13 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         out[i].cp = d.gi_cp;
         out[i].sn_p = d.gi_sp;
         for (int k = 0; k < 3; ++k) out[i].em[k] = d.emissive[k];
+        // Rec. 709 over the linearised colour: one number, because what a
+        // bounce needs from the SENDER is how much it passes on, and the
+        // colour of it belongs to a material this layer does not have.
+        out[i].albedo = 0.2126f * lm_srgb_to_linear(d.colour[0]) +
+                        0.7152f * lm_srgb_to_linear(d.colour[1]) +
+                        0.0722f * lm_srgb_to_linear(d.colour[2]);
+        out[i].id = q.id;
         // The piece's own x axis, which for a yaw is (cos, 0, sin).
         const float ex[3] = {1.0f, 0.0f, 0.0f};
         float ax[3];

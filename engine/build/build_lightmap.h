@@ -133,6 +133,15 @@ public:
     // nothing. Baked into the texel, so a change re-traces what is standing.
     void set_emit(float v);
     float emit() const { return emit_; }
+    // HOW MANY TIMES A PIECE IS TRACED after it is dirtied (ADR-012 phase
+    // 5). One pass is the sky a face can see directly, which is what a
+    // floor under a ceiling gets none of; each pass after it adds a bounce
+    // off what the rays hit. The series is geometric in the wood's own
+    // albedo, so four passes are inside a per cent of the limit.
+    static constexpr int kBouncePasses = 4;
+    // The most pieces the bounce buffer holds one scalar for. Past it a
+    // piece bounces nothing and is COUNTED, never clamped in silence.
+    static constexpr uint32_t kMaxMeans = 1u << 15;
 
     // PHASE 1 OFF: every texel keeps `fill`, so the atlas is still read and
     // still sampled and holds the open-ground answer. The A/B for what the
@@ -188,8 +197,22 @@ private:
         UINT tile_w = 0, tile_h = 0;
         UINT per_band = 0;
         std::vector<uint32_t> free;      // packed origins, ready to re-use
+        // WHICH MESH FACE EACH FACE OF THE GI BOX IS (ADR-012 phase 5),
+        // indexed axis * 2 + (positive ? 1 : 0) in the box's own frame.
+        // A ray that enters a piece knows which SLAB it came through, and
+        // a bounce has to read THAT face's own mean: a wall's outside is
+        // in daylight and its inside is not, and one number for the two
+        // is the very failure this ADR exists to end. Matched NUMERICALLY
+        // at init, normal against normal, so nothing here assumes the
+        // order add_box emits quads in -- a roof's mesh does not use it.
+        int box_face[6] = {-1, -1, -1, -1, -1, -1};
+        uint32_t packed = 0;   // the six of them, three bits each
     };
-    struct Slot { float origin; uint32_t stamp; uint16_t type; };
+    // `mean` is this piece's slot in the BOUNCE buffer (below) and `pass`
+    // how many times it has been traced since it was last dirtied: the
+    // bounce is an iteration, so a piece goes round kBouncePasses times
+    // before it is left alone.
+    struct Slot { float origin; uint32_t stamp; uint16_t type; uint32_t mean; uint8_t pass; };
 
     bool ready_ = false;
     const PieceTable* table_ = nullptr;
@@ -211,6 +234,14 @@ private:
     size_t traced_ = 0, last_boxes_ = 0, box_capped_ = 0;
     bool requeue_all_ = true;
 
+    // THE BOUNCE: one scalar per piece, the mean of its own texels' share,
+    // read by every OTHER piece's rays. It lives on the GPU and never comes
+    // back -- the trace writes it and the trace reads it, so there is no
+    // readback and no frame of latency in the loop.
+    std::vector<uint32_t> mean_free_;
+    uint32_t mean_next_ = 0;
+    bool mean_clear_ = true;
+    ComPtr<ID3D12Resource> mean_;
     ComPtr<ID3D12Resource> jobs_[2], faces_[2], boxes_[2];
     void* jobs_cpu_[2] = {};
     void* faces_cpu_[2] = {};
@@ -231,6 +262,7 @@ private:
     uint32_t take(int type);
     // Queue a piece for tracing, once however often it is asked.
     void mark(uint32_t id);
+    void restart(uint32_t id);   // mark it AND start its bounce iteration over
     // This frame's batch: fills the three upload buffers from the dirty
     // queue and returns how many jobs it made.
     UINT build_batch(const Structures& s);

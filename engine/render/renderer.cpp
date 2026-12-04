@@ -120,8 +120,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +6, +7] the building's SURFACE CACHE (docs/adr-012 phase 0):
            // one atlas, read by the terrain table's t31 (the register
            // ADR-011's cascade had) and written by its own fill pass.
+           // [+8] its BOUNCE buffer's UAV (phase 5), which must follow the
+           // atlas's: the pass binds one two-descriptor table for both.
            kBuildLmSrv = kFogOpenUav + 6, kBuildLmUav = kFogOpenUav + 7,
-           kHeapSlots = kFogOpenUav + 8;
+           kHeapSlots = kFogOpenUav + 9;
 static_assert(build::BuildLightmap::kW == 2048 && build::BuildLightmap::kH == 2048,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");

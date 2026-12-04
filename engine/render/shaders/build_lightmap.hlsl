@@ -26,6 +26,9 @@
 // ---------------------------------------------------------------------------
 #include "engine/render/build_gi.h"
 
+// KEEP IN STEP WITH BuildLightmap::kMaxMeans -- SIX a piece, one a face.
+#define kLmMeans (32768 * 6)
+
 cbuffer LmConstants : register(b0) {
     uint  lm_w, lm_h;
     float lm_fill;
@@ -33,6 +36,14 @@ cbuffer LmConstants : register(b0) {
 };
 
 RWTexture2D<float4> u_lm : register(u0);
+// THE BOUNCE (ADR-012 phase 5): one float per piece, the mean of its own
+// texels' share. A ray that hits a piece brings back that piece's share
+// times its albedo, instead of nothing -- which is the light a wall passes
+// to the floor, and the whole of what a room has that a sky-visibility
+// cache does not. It stays PURELY GEOMETRIC: every term is a share of the
+// same sky, so the texel is still one scalar the pixel shader multiplies
+// by the hour's own sky, and nothing here knows what time it is.
+RWStructuredBuffer<float> u_lm_mean : register(u1);
 
 // One piece to trace: where its tile is, how many faces it has, and the
 // slice of the box list its rays are tested against.
@@ -57,7 +68,11 @@ struct LmFace {
 struct LmBox {
     float4 c_cs;
     float4 h_sn;
-    float4 pitch;    // cp, sp
+    float4 pitch;    // cp, sp; z the sender's bounce base (-1 none), w its albedo
+    // em.xyz: linear nits it gives off. em.w: WHICH MESH FACE each slab of
+    // this box is, three bits each -- a bounce reads the face the ray came
+    // in through, not the piece's average of a daylit outside and a dark
+    // inside, which is the whole distinction this ADR was built for.
     // WHAT IT GIVES OFF, linear nits x the gain (ADR-012 phase 3): the
     // piece's own `emissive`, zero for everything that does not emit. An
     // emitter is an ordinary box here and occludes like any other; it is
@@ -77,6 +92,10 @@ void cs_lm_fill(uint3 id : SV_DispatchThreadID) {
     // what a piece gets where nothing has been traced, and a room full of
     // light it has not measured is the one answer it must not give.
     u_lm[id.xy] = float4(0.0f, 0.0f, 0.0f, lm_fill);
+    // And the bounce buffer with it: a refill means every share is about to
+    // be traced again from nothing, so the iteration starts from nothing.
+    const uint flat = id.y * lm_w + id.x;
+    if (flat < kLmMeans) u_lm_mean[flat] = 0.0f;
 }
 
 // HOW FAR OFF ITS OWN FACE A TEXEL'S RAYS START. A piece's box IS its drawn
@@ -139,6 +158,12 @@ float3 lm_ray(int j, float3 n, float3 t, float3 b) {
     return t * (r * cos(phi)) + b * (r * sin(phi)) + n * y;
 }
 
+// This piece's own texels, summed PER FACE across the group, so one thread
+// can write the six means the other pieces' rays read. A wall's outside is
+// in daylight and its inside is not; one number for the two is what every
+// attempt before the cache got wrong.
+groupshared float g_lm_sum[6][64];
+
 [numthreads(64, 1, 1)]
 void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     if (float(gid.x) >= lm_jobs) return;
@@ -153,6 +178,8 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         total += int(r.z) * int(r.w);
     }
 
+    for (int z = 0; z < 6; ++z) g_lm_sum[z][tid.x] = 0.0f;
+    GroupMemoryBarrierWithGroupSync();
     for (int k = int(tid.x); k < total; k += 64) {
         // Which face, and where in it. The tile is a handful of rects, so
         // the walk is cheaper than any index that would have to be built.
@@ -200,6 +227,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         lm_frame(n, tg, bt);
         int open = 0;
         float3 lit = float3(0.0f, 0.0f, 0.0f);
+        float bounced = 0.0f;
         for (int j = 0; j < kLmRays; ++j) {
             const float3 d = lm_ray(j, n, tg, bt);
             // THE NEAREST BOX ALONG THE RAY, not merely whether there is
@@ -210,6 +238,8 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             // slab test returning the entry distance it computes anyway.
             float best = kBgFar;
             float3 bem = float3(0.0f, 0.0f, 0.0f);
+            float bslot = -1.0f, balb = 0.0f, bmap = 0.0f;
+            int bface = -1;
             for (uint bj = 0; bj < bn; ++bj) {
                 const LmBox bx = g_lm_boxes[b0 + bj];
                 const float dwx = p.x - bx.c_cs.x, dwy = p.y - bx.c_cs.y, dwz = p.z - bx.c_cs.z;
@@ -220,9 +250,13 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                 float dx, dy, dz;
                 bg_dir_in_box(d.x, d.y, d.z, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
                               dx, dy, dz);
-                const float t = bg_ray_t(ox, oy, oz, dx, dy, dz,
-                                         bx.h_sn.x, bx.h_sn.y, bx.h_sn.z);
-                if (t < best) { best = t; bem = bx.em.xyz; }
+                int hf;
+                const float t = bg_ray_t_face(ox, oy, oz, dx, dy, dz,
+                                              bx.h_sn.x, bx.h_sn.y, bx.h_sn.z, hf);
+                if (t < best) {
+                    best = t; bem = bx.em.xyz;
+                    bslot = bx.pitch.z; balb = bx.pitch.w; bmap = bx.em.w; bface = hf;
+                }
                 // NOTHING WITHIN REACH EMITS -- which is every room anyone
                 // has built so far -- and then the FIRST hit is the whole
                 // answer, so the loop stops where phase 1's did and costs
@@ -230,9 +264,24 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                 // across the group and the branch is free.
                 if (t < kBgFar && job.range.z == 0u) break;
             }
-            if (best >= kBgFar) ++open; else lit += bem;
+            if (best >= kBgFar) {
+                ++open;
+            } else {
+                lit += bem;
+                // WHAT THE THING IT HIT PASSES ON. In a SEALED room every
+                // piece's mean is 0 and 0 is the fixed point, so a sealed
+                // room stays sealed BY CONSTRUCTION -- which a constant
+                // stand-in cannot do: 0.2 a blocked ray reads as a room,
+                // and takes --leak-test's sealed hut from 10,480x to 1.4x,
+                // because a constant cannot tell a wall with a lit room
+                // behind it from a wall with nothing behind it.
+                if (bslot >= 0.0f && bface >= 0) {
+                    const uint mf = (uint(bmap) >> (uint(bface) * 3u)) & 7u;
+                    if (mf < 6u) bounced += balb * u_lm_mean[uint(bslot) + mf];
+                }
+            }
         }
-        const float share = float(open) * (1.0f / float(kLmRays));
+        const float share = (float(open) + bounced) * (1.0f / float(kLmRays));
         // THE MEAN RADIANCE OVER THE RAY SET, which the pixel shader turns
         // into an irradiance with the same kPi the sky term already gets.
         // `lm_ray` is COSINE-weighted about this face's own normal, so the
@@ -245,5 +294,24 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         const uint2 at2 = uint2(uint(job.tile.x) + uint(fa.rect.x) + uint(iu),
                                 uint(job.tile.y) + uint(fa.rect.y) + uint(iv));
         u_lm[at2] = float4(emit, share);
+        // Groupshared is what dynamic indexing is FOR; a local array here
+        // would land in scratch (CLAUDE.md's dcl_indexableTemp trap).
+        g_lm_sum[fi][tid.x] += share;
+    }
+    // THE PIECE'S OWN MEAN, for everyone else's rays. One scalar a piece
+    // rather than a reading at the hit point: a texel's rays want to know
+    // how bright the WALL they hit is, and a whole wall averaged is the
+    // classic form factor to a patch. Per-texel would mean finding which
+    // face of the box the ray entered and then its rect, for a second
+    // order of detail in a term that is already second order.
+    GroupMemoryBarrierWithGroupSync();
+    if (tid.x == 0u && job.range.w != 0xFFFFFFFFu) {
+        for (int g = 0; g < nf; ++g) {
+            const float4 rg = g_lm_faces[gid.x * BG_FACES + uint(g)].rect;
+            const int ng = int(rg.z) * int(rg.w);
+            float sum = 0.0f;
+            for (int q = 0; q < 64; ++q) sum += g_lm_sum[g][q];
+            u_lm_mean[job.range.w + uint(g)] = ng > 0 ? sum / float(ng) : 0.0f;
+        }
     }
 }

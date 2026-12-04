@@ -313,15 +313,19 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   the honest seam between the two systems rather than a bug -- but it is
   where a room built straight onto a hillside will read wrong.
   [Building; ADR-012]
-- **A LAMP LIGHTS ONLY WHAT IT CAN SEE DIRECTLY** (ADR-012 phase 3, built
-  2026-12-04). The trace is one bounce: a texel takes the lamp's radiance
-  where a ray ends on it, and nothing takes the light a lit wall passes to
-  the wall beside it. In a room with one lamp that is most of the light,
-  which is why the night reading is **19.6x** where ADR-011's probe volume
-  -- which bounced through the near field's own probes and lit the AIR as
-  well -- reported 114x. Both are honest about what they model. The bounce
-  wants a piece MATERIAL (ADR-009 decision 11b), which is the same thing
-  the sky-only texel wants. [Building; ADR-012 phase 3]
+- **A LAMP'S LIGHT DOES NOT BOUNCE, though the SKY's now does** (ADR-012
+  phase 5 carries the sky round a room; the emitter term is still the one
+  direct hit it was in phase 3). A room lit only by a lamp therefore reads
+  darker than it should, and the wall opposite the lamp passes nothing on
+  to the floor. It is the same machinery -- a second channel on the
+  per-face mean, carrying radiance rather than a share of the sky -- and
+  it was left out because the sky's bounce is what a daylit room needed
+  and because an emitter's own mean is a radiance, not a share, so it
+  cannot share the one scalar. [Building; ADR-012 phase 5]
+- **THE BOUNCE'S ALBEDO IS THE PIECE'S DRAWN COLOUR, as a luminance.** A
+  bounce is colourless, so a red wall does not throw red light, and the
+  albedo is whatever the piece is painted rather than what it is made of.
+  That wants a piece MATERIAL (ADR-009 decision 11b). [Building; ADR-012]
 - **THE LAMP'S OWN PANEL IS BLACK BETWEEN ITS CAPS.** A texel on an
   emitter's own face cannot see that face -- they are coplanar -- so in a
   sealed room at night the wood between the glowing caps has no light at

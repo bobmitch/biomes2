@@ -133,6 +133,7 @@ user asked for. `occludes_light` stays what a window will be.
 | 2 | Swap the tracer for a DXR TLAS. | The same verdicts unmoved, and a 10,000-piece build at frame cost. |
 | 3 | **BUILT.** Emissive pieces back: a lamp is a surface that adds radiance. | `--leak-test`'s lamp rows: 0 lux two metres outside its wall, and the room at 23:00 **19.6x** the same with its light not told. All four building verdicts PASS. |
 | 4 | Windows: `occludes_light` on a row, a pane that passes most of the light. | A room with a window is between a sealed one and a doorway. |
+| 5 | **BUILT.** The bounce: a ray that hits a piece brings back what that piece passes on. | The sealed hut UNMOVED at 10,480x (the fixed point is 0), and a player's own room with no texel left unlit. |
 
 ## What phase 0 built, and what it measured
 
@@ -466,6 +467,93 @@ beside it, so the wood between them is black (gaps.md).
 error was in `build/startup.txt` under `pieces NOT loaded (no building)`.
 `g_build_ok` is the table AND `init_builds`, and the message names only the
 first.
+
+## What phase 5 built: the bounce, and why a room needed it
+
+A player built a room, stood in it and said it read as "a 1 m bilinear
+interpolated lightmap - at best". Their snapshot named the fault in one
+reading: **11% of that floor's pixels had EXACTLY ZERO ambient**. Not dark
+-- zero. A floor texel's rays are a cosine hemisphere about UP, and in a
+room with a ceiling every one of them is blocked, so a cache that stores
+the share of the SKY a face can see stores nothing at all for it. There
+was no gradient to interpolate, and the only structure left was where the
+share crossed zero, which is a hard edge. **It was never the density**:
+12.5 cm texels and 128 rays had both been tried first and neither touches
+a zero.
+
+**A ray that hits a piece now brings back what that piece passes on**:
+the mean share of the FACE it entered through, times the sender's albedo.
+The receiver's albedo is applied in the pixel shader as it always was.
+
+**IT IS STILL PURELY GEOMETRIC, which is the property worth protecting.**
+Every term is a share of the same sky, so a texel is still ONE SCALAR that
+the pixel shader multiplies by the hour's own sky; the cache still knows
+nothing about the time of day, and the schedule is still a dirty queue
+with nothing temporal in it. `--build-test` 26c captures one camera twice
+and gets 0 of 2,764,800 channels different, as it did before.
+
+**A SEALED ROOM STAYS SEALED BY CONSTRUCTION, and that is the whole reason
+it is the piece's own share and not a constant.** In a sealed room every
+face's mean is 0, and 0 is the fixed point of the iteration. Measured:
+`--leak-test`'s sealed hut is 0.00291 nits and 10,480x, unchanged to the
+digit from before the bounce. The flat stand-in that was measured first --
+every blocked ray worth 0.2 -- makes the room read correctly and takes
+that same hut to **1.4x**, keeping 74% of the untold room, because a
+constant cannot tell a wall with a lit room behind it from a wall with
+nothing behind it.
+
+### PER FACE, NOT PER PIECE
+
+The first version stored one mean per piece and the sealed hut collapsed
+to 6.8x. A wall's OUTSIDE is in daylight and its inside is not; one number
+for the two is the very failure this ADR was written to end ("a 0.5 m cell
+holds both faces of a 0.12 m wall and has to pick one"). So a piece keeps
+six means, one per mesh face, and the slab test says which one: the entry
+axis is whichever near plane is crossed LAST, which the test already takes
+a max over, and the sign of it says which of that axis's two faces. That
+is `bg_ray_t_face`, beside the `bg_ray_t` ADR-010 added for emitters.
+
+**The box's faces are matched to the mesh's NUMERICALLY at init**, normal
+against normal, rather than by assuming an order: `add_box` emits -x, +x,
+-y, +y, -z, +z and a roof's own mesh does not use that order at all, and a
+roof's gi box is its pitched PLATE. Six dot products per face per type,
+once, and no match leaves -1, which bounces nothing.
+
+### The numbers
+
+| | phase 3 | phase 5 |
+| --- | --- | --- |
+| sealed hut | 10,480x | **10,480x** (the fixed point is 0) |
+| hall, from its middle | 1,891x | 1,799x |
+| hall, from one end | 7,027x | 5,067x |
+| hall, a storey on top | 19,212x | 9,418x |
+| the lamp at 23:00 | 88.8x | 88.8x |
+| the player's floor, pixels with NO ambient | 27,548 | **0** |
+
+The hall's own verdicts come down by about the geometric series, which is
+right: a room with a small leak in it has that leak bounced round, and
+1 / (1 - albedo) is about 1.4. Everything is still two to four orders past
+the 40x bar.
+
+**Cost.** A batch -- a full atlas refill AND a retrace of everything
+standing, which is the upper bound on one frame -- is 1.48 ms against
+phase 3's 1.28. Walking the shipping world, where nothing is built and the
+queue is empty, 6.58 / 6.63 ms against 6.55; standing in the test hut
+4.398 ms told against 4.151 not told, which is phase 3's 4.364 / 4.166.
+Cracks 0, `--build-test` and `--craft-test` 0 failures.
+
+**The iteration is the schedule.** A piece is traced `kBouncePasses` (4)
+times after it is dirtied: pass 0 is the sky it sees directly and each
+pass after it adds a bounce. The series is geometric in the wood's albedo,
+so four is inside a per cent of the limit, and every pass is amortised at
+`kJobsPerFrame` like the first. A piece that is dirtied RESTARTS its count
+(`restart`), because what it bounced off may have moved.
+
+**One bug cost an hour and is worth the line.** Phase 3 wrote `em.w = 0`
+and phase 5 wrote the face map into the same spare word -- three lines
+earlier. The later line won, every face mapped to face 0, and a sealed hut
+read 7.4x. Two phases writing one spare word is exactly where to look when
+a new term behaves as though it were constant.
 
 ## Risks
 

@@ -3285,6 +3285,70 @@ nearest the crosshair and the way to pick another is to point at it.
     points at the JSON; the real error was in `build/startup.txt` under
     `pieces NOT loaded (no building)`. `g_build_ok` is the table AND
     `init_builds`, and the message names only the first.
+- **ADR-012 PHASE 5: THE BOUNCE, AND WHY A ROOM NEEDED IT** (2026-12-04,
+  from a player standing in their own build: it read as *"a 1 m bilinear
+  interpolated lightmap - at best"*). Their F8 snapshot named it in one
+  reading: **11% of that floor's pixels had EXACTLY ZERO ambient** -- not
+  dark, zero. A floor texel's rays are a cosine hemisphere about UP, and
+  under a ceiling every one of them is blocked, so a cache that stores
+  the share of the SKY a face can see stores NOTHING AT ALL for it.
+  There was no gradient to interpolate and the only structure left was
+  where the share crossed zero, which is a hard edge. **It was never the
+  density**: 12.5 cm texels and 128 rays had both been tried first and
+  neither touches a zero.
+  - **A ray that hits a piece brings back what that piece passes on**:
+    the mean share of the FACE it entered through, times the SENDER's
+    albedo (the receiver's is applied in the pixel shader as it always
+    was; a piece has no MATERIAL yet, so the albedo is its drawn colour
+    as a linear luminance). `--leak-test`'s own numbers: the player's
+    floor went from **27,548 pixels with no ambient to 0**.
+  - **IT IS STILL PURELY GEOMETRIC, which is the property worth
+    protecting.** Every term is a share of the SAME sky, so a texel is
+    still one scalar the pixel shader multiplies by the hour's sky; the
+    cache still knows nothing about the time of day, and the schedule is
+    still a dirty queue with nothing temporal in it. 26c captures one
+    camera twice and gets 0 of 2,764,800 channels different, as before.
+  - **A SEALED ROOM STAYS SEALED BY CONSTRUCTION**, and that is the whole
+    reason it is the piece's own share and not a constant: in a sealed
+    room every face's mean is 0, and 0 is the fixed point. The sealed hut
+    is **0.00291 nits and 10,480x, unchanged to the digit**. The flat
+    stand-in measured first -- every blocked ray worth 0.2 -- makes the
+    room read correctly and takes that same hut to **1.4x**, keeping 74%
+    of the untold room, because a constant cannot tell a wall with a lit
+    room behind it from a wall with nothing behind it.
+  - **PER FACE, NOT PER PIECE, and the first version was per piece.** It
+    took the sealed hut to **6.8x**: a wall's OUTSIDE is in daylight and
+    its inside is not, and one number for the two is the very failure
+    this ADR was written to end. A piece keeps SIX means now, and the
+    slab test says which to read -- the entry axis is whichever near
+    plane is crossed LAST, which the test already takes a max over, and
+    its sign says which of that axis's two faces (`bg_ray_t_face`, beside
+    the `bg_ray_t` ADR-010 added for emitters). **The box's faces are
+    matched to the mesh's NUMERICALLY at init**, normal against normal,
+    because `add_box` emits -x, +x, -y, +y, -z, +z and a roof's own mesh
+    does not use that order at all -- and a roof's gi box is its pitched
+    PLATE. No match leaves -1, which bounces nothing.
+  - **The iteration IS the schedule**: a piece is traced `kBouncePasses`
+    (4) times after it is dirtied -- pass 0 the sky it sees directly,
+    each one after it a bounce -- and the series is geometric in the
+    wood's albedo, so four is inside a per cent of the limit. Every pass
+    is amortised at `kJobsPerFrame` like the first, and a piece dirtied
+    again RESTARTS its count, since what it bounced off may have moved.
+  - **The hall's verdicts come DOWN by about the series** (from one end
+    7,027x -> 5,067x, with a storey 19,212x -> 9,418x) and that is
+    right: a room with a small leak has that leak bounced round, and
+    1 / (1 - albedo) is about 1.4. Still two to four orders past the bar.
+  - **Cost**: a batch -- a full atlas refill AND a retrace of everything
+    standing, the upper bound on one frame -- 1.48 ms against phase 3's
+    1.28. Walking the shipping world, where the queue is empty, 6.58 /
+    6.63 ms against 6.55; standing in the test hut 4.398 told against
+    4.151 not told, which is phase 3's 4.364 / 4.166. Cracks 0.
+  - **ONE BUG COST AN HOUR AND IS WORTH THE LINE.** Phase 3 wrote
+    `em.w = 0` and phase 5 wrote the face map into that same spare word
+    THREE LINES EARLIER. The later line won, every face mapped to face
+    0, and the sealed hut read 7.4x. **Two phases writing one spare word
+    is exactly where to look when a new term behaves as though it were
+    constant.**
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
