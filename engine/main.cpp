@@ -10444,18 +10444,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     std::fprintf(f, "\n");
                 }
                 
-                // WHAT THE 1 m LATTICE COSTS, which is the question phase 4
-                // asks before any sparse volume is built (ADR-010 decision
-                // 5). The field is a SMOOTH function sampled on a grid, so
-                // the error is the blur, and it has two halves: the
-                // trilinear sampling itself, and the NORMAL BIAS -- the
-                // shader fetches one whole cell along the normal, which in
-                // a 4 m room is a quarter of the way across it.
+                // WHAT A LATTICE WOULD COST. NOTHING IN THE ENGINE SAMPLES
+                // ONE TODAY -- ADR-010's volume and ADR-011's probes are both
+                // deleted -- and this is kept because it is the EVIDENCE
+                // docs/adr-012 rests on: a wall is 0.12 m, so any lattice
+                // coarse enough to afford blurs the one thing it is meant to
+                // resolve. Measuring it costs nothing and nobody can argue
+                // with it later.
                 //
-                // Both are computed here against the exact answer at the
-                // shaded point, off ONE ray set in one frame, so nothing
-                // but the lattice differs. A pitch is what it would be: the
-                // bias is one cell of that pitch, as the shader's is.
+                // The enclosure is a SMOOTH function, so the error of
+                // sampling it on a grid is the blur, and it has two halves:
+                // the trilinear sampling itself, and the NORMAL BIAS -- a
+                // reader of such a volume must fetch a whole cell along the
+                // normal to stay on its own side of a wall, which in a 4 m
+                // room is a quarter of the way across it.
+                //
+                // Both are computed against the exact answer at the shaded
+                // point, off ONE ray set in one frame, so nothing but the
+                // lattice differs. The bias is one cell of the pitch, as
+                // such a reader's would be.
                 {
                     const float floor_y = top + 0.12f, ceil_y = top + 4.0f;
                     struct Face { float n[3]; };
@@ -10524,10 +10531,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             sample(fp, fn); sample(cp2, cn);
                         }
                     const double mean_e = ns ? sum[3] / double(ns) : 1.0;
-                    const char* rn[3] = {"1.00 m pitch (the coarse level alone)",
-                                         "0.50 m pitch (the fine level, where it reaches)",
+                    const char* rn[3] = {"1.00 m pitch, 1.00 m bias",
+                                         "0.50 m pitch, 0.50 m bias",
                                          "1.00 m pitch, 0.50 m bias (the bias alone)"};
-                    std::fprintf(f, "  what the lattice costs, over %d points on the room's own "
+                    std::fprintf(f, "  what a LATTICE WOULD COST (nothing samples one today), over "
+                                    "%d points on the room's own "
                                     "surfaces (the enclosure averages %.3f there):\n", ns, mean_e);
                     for (int k = 0; k < 3; ++k)
                         std::fprintf(f, "    %-42s mean error %.4f (%.1f%% of it), worst %.4f\n",
@@ -10629,16 +10637,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 //
                 // THE HUT IS 4 m ACROSS AND METERED FROM ITS OWN MIDDLE, so
                 // every surface it has ever measured is within three metres
-                // of the camera -- and the 0.5 m cascade's box is
-                // 16 x 12 x 16 m ROUND THE CAMERA, at full weight from two
-                // metres inside that. So the hut can only ever have measured
-                // the cascade, and ADR-011 decision 9's "past the fine
-                // cascade's box, what is being described is the next rooms
-                // over and the ground outside" assumed the box always holds
-                // the room the player is standing in. A hall does not fit in
-                // it, and the far wall of the room you are in is NOT "an
-                // already-dim term": the 2 m level keeps 77% of the untold
-                // room (BIOMES_NF_NOCAS on the hut above).
+                // of the camera. THAT IS WHY A GUARD MUST BE A SUBJECT AND
+                // NOT A CASE: for three attempts the hut was the only room
+                // anyone metered, and a 4 m box fits inside anything -- so
+                // it could not see a camera-centred box's edge, a far wall,
+                // or a gather cap, which were the three things that actually
+                // broke. ADR-011 died of exactly this (it read 9.8x from
+                // this hall's middle and 72.5x from one end, with the hut
+                // reporting 145x), and the subject outlives the system that
+                // needed it: whatever docs/adr-012 builds must answer for a
+                // room a player would actually stand in.
                 //
                 // 12 x 12 m, two courses and a flat ceiling: 120 pieces,
                 // which is UNDER BG_BOXES (128) ON PURPOSE. The gather's cap
