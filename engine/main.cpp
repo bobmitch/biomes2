@@ -2621,6 +2621,8 @@ void register_tunables() {
               [&dv] { return dv.floor_under; }, [&dv](float v) { dv.floor_under = v; });
         range("ev_floor_lit", E, "Darkest the eye adapts to, a light in view", -4.0f, 4.0f, 0.25f, "EV100",
               [&dv] { return dv.floor_lit; }, [&dv](float v) { dv.floor_lit = v; });
+        range("indoor_stops", E, "Indoors: stops under the open sky's own", 0.0f, 14.0f, 0.25f, "stops",
+              [&dv] { return dv.indoor_stops; }, [&dv](float v) { dv.indoor_stops = v; });
         range("lit_key", E, "A light in the dark: its lit part over grey", 0.0f, 4.0f, 0.25f, "stops",
               [&dv] { return dv.lit_key; }, [&dv](float v) { dv.lit_key = v; });
         range("adapt_dark", E, "Into the dark", 0.1f, 10.0f, 0.1f, "s",
@@ -6864,6 +6866,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             const size_t be = c2.find("--build-enclosure ");
             if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
+            // How many stops under the open sky's own exposure the eye is
+            // held indoors (DarkVision::indoor_stops); 0 is the A/B.
+            const size_t is = c2.find("--indoor-stops ");
+            if (is != std::string::npos)
+                g_renderer.dark_vision().indoor_stops = float(std::atof(c2.c_str() + is + 15));
             // The light an emissive piece puts into its room, leaving the
             // piece itself glowing: the A/B for ADR-010 phase 6.
             if (c2.find("--no-build-emit") != std::string::npos) g_renderer.set_build_emit(0.0f);
@@ -8789,8 +8796,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  er.ev100, std::exp2(er.adapted_log2), std::exp2(er.target_log2), er.exposure,
                                  g_renderer.ev_comp(),
                                  g_renderer.tonemap() == 1u ? "AgX" : g_renderer.tonemap() == 2u ? "ACES" : "raw");
-                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux at the eye from visible local lights)\n",
-                                 g_renderer.light_presence(), g_renderer.light_lux_at_eye());
+                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux at the eye from visible local lights); "
+                                    "the open sky's own exposure EV100 %.2f, the eye enclosed %.3f, so indoors it is "
+                                    "held at EV100 %.2f (%.2g stops under)\n",
+                                 g_renderer.light_presence(), g_renderer.light_lux_at_eye(),
+                                 g_renderer.outdoor_ev100(), g_renderer.build_cam_enclosure(),
+                                 g_renderer.outdoor_ev100() - g_renderer.dark_vision().indoor_stops,
+                                 g_renderer.dark_vision().indoor_stops);
                     std::fprintf(f, "exposure: %.0f pixels metered; 10th percentile %.3g nits, 90th %.3g nits "
                                     "(%.1f stops apart)\n",
                                  er.metered, er.lo_nits, er.hi_nits,
@@ -10613,6 +10625,225 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               opened && ok_dir && ok_emit)
                                  ? "PASS"
                                  : "FAIL");
+
+                // --- A HALL: THE SAME QUESTION AT A ROOM'S SCALE ----------
+                //
+                // THE HUT IS 4 m ACROSS AND METERED FROM ITS OWN MIDDLE, so
+                // every surface it has ever measured is within three metres
+                // of the camera -- and the 0.5 m cascade's box is
+                // 16 x 12 x 16 m ROUND THE CAMERA, at full weight from two
+                // metres inside that. So the hut can only ever have measured
+                // the cascade, and ADR-011 decision 9's "past the fine
+                // cascade's box, what is being described is the next rooms
+                // over and the ground outside" assumed the box always holds
+                // the room the player is standing in. A hall does not fit in
+                // it, and the far wall of the room you are in is NOT "an
+                // already-dim term": the 2 m level keeps 77% of the untold
+                // room (BIOMES_NF_NOCAS on the hut above).
+                //
+                // 12 x 12 m, two courses and a flat ceiling: 120 pieces,
+                // which is UNDER BG_BOXES (128) ON PURPOSE. The gather's cap
+                // is a SECOND way a far wall stops occluding anything, and
+                // this subject has to isolate the first.
+                {
+                    const float Lx = cx, Lz = cz + 48.0f;
+                    // The deck at the HIGHEST ground under its footprint, so
+                    // no terrain stands through the floor and the room is
+                    // sealed by its own pieces whatever the site does.
+                    float lgy = wg.height(Lx, Lz);
+                    for (int i = -6; i <= 6; i += 2)
+                        for (int j = -6; j <= 6; j += 2)
+                            lgy = (std::max)(lgy, wg.height(Lx + float(i), Lz + float(j)));
+                    float q0h[4], q90h[4];
+                    yq(0.0f, q0h);
+                    yq(90.0f, q90h);
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 6; ++j) {
+                            const float p[3] = {Lx + 2.0f * float(i) - 5.0f, lgy,
+                                                Lz + 2.0f * float(j) - 5.0f};
+                            g_structures.place(t_floor, p, q0h, 0.0);
+                        }
+                    const float ltop = lgy + 0.12f;
+                    for (int course = 0; course < 2; ++course)
+                        for (int k = 0; k < 6; ++k) {
+                            const float u = 2.0f * float(k) - 5.0f;
+                            const float y = ltop + 2.0f * float(course);
+                            const float a[3] = {Lx + u, y, Lz - 6.0f};
+                            const float b[3] = {Lx + u, y, Lz + 6.0f};
+                            const float c2[3] = {Lx - 6.0f, y, Lz + u};
+                            const float d2[3] = {Lx + 6.0f, y, Lz + u};
+                            g_structures.place(t_wall, a, q0h, 0.0);
+                            g_structures.place(t_wall, b, q0h, 0.0);
+                            g_structures.place(t_wall, c2, q90h, 0.0);
+                            g_structures.place(t_wall, d2, q90h, 0.0);
+                        }
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 6; ++j) {
+                            const float p[3] = {Lx + 2.0f * float(i) - 5.0f, ltop + 4.0f,
+                                                Lz + 2.0f * float(j) - 5.0f};
+                            g_structures.place(t_floor, p, q0h, 0.0);
+                        }
+                    g_renderer.set_structures(&g_structures);
+                    build_world_changed();
+                    // TREES AND GROUND COVER OFF, as --build-test's stills
+                    // have them: this site is a wood, and two trunks through
+                    // the room fill the frame with bark. They are in both
+                    // halves of every ratio and so cannot bend one, but a
+                    // guard's picture is evidence and bark is not the
+                    // subject.
+                    g_renderer.set_trees(false);
+                    g_renderer.set_foliage(false);
+                    std::fprintf(f, "\na sealed HALL on the surface at (%.0f, %.1f, %.0f), 12 m "
+                                    "across, two courses of wall and a flat ceiling\n",
+                                 Lx, lgy, Lz);
+                    // From the MIDDLE and from one END, which is the whole
+                    // measurement: the middle's walls are 6 m off and inside
+                    // the cascade's box, the end's far wall is 11 m off and
+                    // is not. Nothing else differs -- one room, one hour,
+                    // one ray set.
+                    auto look = [&](float z, const char* name, const char* path) {
+                        g_camera.x = Lx; g_camera.y = ltop + 1.5f; g_camera.z = z;
+                        g_camera.yaw = 0.0f; g_camera.pitch = -0.05f;   // yaw 0 faces +z
+                        engine::ViewConstants v = {};
+                        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                        std::string err;
+                        g_renderer.capture(v, path, err);
+                        for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                        g_renderer.capture(v, path, err);
+                        const engine::Renderer::ExposureReport& ex = g_renderer.last_exposure();
+                        double nits = -1.0;
+                        if (ex.valid && !ex.bins.empty()) {
+                            double total = 0.0;
+                            for (unsigned b : ex.bins) total += b;
+                            const double step = (ex.log_max - ex.log_min) / double(ex.bins.size());
+                            double seen = 0.0, acc = 0.0, w = 0.0;
+                            for (size_t b = 0; b < ex.bins.size(); ++b) {
+                                const double lo2 = seen / total, hi2 = (seen + ex.bins[b]) / total;
+                                seen += ex.bins[b];
+                                const double in = (std::min)(hi2, 0.9) - (std::max)(lo2, 0.1);
+                                if (in <= 0.0) continue;
+                                acc += in * (ex.log_min + (double(b) + 0.5) * step);
+                                w += in;
+                            }
+                            if (w > 0.0) nits = std::exp2(acc / w);
+                        }
+                        std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu of %zu boxes%s -> %s\n",
+                                     name, nits, ex.ev100, g_renderer.build_boxes(),
+                                     g_renderer.build_boxes_total(),
+                                     g_renderer.build_capped() ? " CAPPED" : "", path);
+                        return nits;
+                    };
+                    // EACH SPOT AGAINST ITS OWN CONTROL. The two cameras see
+                    // different shares of floor, wall and ceiling and stand
+                    // at different distances from the far one, so their nits
+                    // are not comparable to each other -- only each to the
+                    // same frame with the lighting not told. What IS
+                    // comparable is the two RATIOS, and they are the finding.
+                    const double mid_told = look(Lz, "from the middle, the GI told",
+                                                 "build/leak_hall_mid.bmp");
+                    const double end_told = look(Lz - 5.0f, "from one end, the GI told",
+                                                 "build/leak_hall.bmp");
+                    g_renderer.set_build_gi(false);
+                    const double mid_blind = look(Lz, "from the middle, the GI NOT told",
+                                                  "build/leak_hall_mid_blind.bmp");
+                    const double end_blind = look(Lz - 5.0f, "from one end, the GI NOT told",
+                                                  "build/leak_hall_blind.bmp");
+                    g_renderer.set_build_gi(true);
+                    const double r_mid = mid_told > 0.0 ? mid_blind / mid_told : 0.0;
+                    const double r_end = end_told > 0.0 ? end_blind / end_told : 0.0;
+                    // ONE ROOM MUST BE ONE ROOM. Walking to the end of it may
+                    // not stop its far wall being a wall, so the two ratios
+                    // have to be of a kind -- a quarter is generous and the
+                    // measurement that opened this is 20x.
+                    const bool ok_hall = r_end > 8.0 && r_end > r_mid * 0.25;
+                    std::fprintf(f, "  verdict: the hall darkens %.1fx from its middle (every wall 6 m "
+                                    "off, inside the 0.5 m cascade's 16 m box) and %.1fx from one end "
+                                    "(the far wall 11 m off, outside it), where the 4 m hut gives "
+                                    "%.1fx -- %s\n",
+                                 r_mid, r_end,
+                                 sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0,
+                                 ok_hall ? "PASS" : "FAIL");
+
+                    // --- AND A SECOND STOREY ON IT: PAST THE CAP ----------
+                    //
+                    // The gather is the NEAREST BG_BOXES (128) pieces within
+                    // kGather (20 m) OF THE CAMERA, and a piece past either
+                    // is simply not there -- light straight through a wall
+                    // that is still drawn and still collidable. The hall
+                    // above is 120 pieces ON PURPOSE, so that it isolates
+                    // the cascade; this is the other half. Two more courses
+                    // and another ceiling is 84 pieces, which is what a
+                    // SECOND STOREY costs, and nobody who builds a house
+                    // stops at one. The room measured is the same ground
+                    // floor from the same spot: the only thing that changes
+                    // is how many pieces are standing near it.
+                    for (int course = 2; course < 4; ++course)
+                        for (int k = 0; k < 6; ++k) {
+                            const float u = 2.0f * float(k) - 5.0f;
+                            const float y = ltop + 2.0f * float(course);
+                            const float a[3] = {Lx + u, y, Lz - 6.0f};
+                            const float b[3] = {Lx + u, y, Lz + 6.0f};
+                            const float c2[3] = {Lx - 6.0f, y, Lz + u};
+                            const float d2[3] = {Lx + 6.0f, y, Lz + u};
+                            g_structures.place(t_wall, a, q0h, 0.0);
+                            g_structures.place(t_wall, b, q0h, 0.0);
+                            g_structures.place(t_wall, c2, q90h, 0.0);
+                            g_structures.place(t_wall, d2, q90h, 0.0);
+                        }
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 6; ++j) {
+                            const float p[3] = {Lx + 2.0f * float(i) - 5.0f, ltop + 8.0f,
+                                                Lz + 2.0f * float(j) - 5.0f};
+                            g_structures.place(t_floor, p, q0h, 0.0);
+                        }
+                    g_renderer.set_structures(&g_structures);
+                    build_world_changed();
+                    const double two_told = look(Lz - 5.0f, "the same room, a storey added above it",
+                                                 "build/leak_hall_two.bmp");
+                    g_renderer.set_build_gi(false);
+                    const double two_blind = look(Lz - 5.0f, "the same, the GI NOT told",
+                                                  "build/leak_hall_two_blind.bmp");
+                    g_renderer.set_build_gi(true);
+                    const double r_two = two_told > 0.0 ? two_blind / two_told : 0.0;
+                    // A ROOM MAY NOT GET BRIGHTER BECAUSE SOMETHING WAS
+                    // BUILT ON TOP OF IT. Nothing about the ground floor
+                    // changed; if its ratio falls, the gather dropped its
+                    // own walls.
+                    const bool ok_two = r_two > r_end * 0.6;
+                    std::fprintf(f, "  verdict: with a storey on top the same room darkens %.1fx "
+                                    "against %.1fx before it -- %s\n",
+                                 r_two, r_end, ok_two ? "PASS" : "FAIL");
+                    // WHAT A BUILDING OF THIS SIZE COSTS, which is the other
+                    // half of any argument about the cap: every piece in the
+                    // list is tested by every ray that looks for one.
+                    {
+                        g_camera.x = Lx; g_camera.y = ltop + 1.5f; g_camera.z = Lz - 5.0f;
+                        g_camera.yaw = 0.0f; g_camera.pitch = -0.05f;
+                        engine::ViewConstants v = {};
+                        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                        LARGE_INTEGER fq3;
+                        QueryPerformanceFrequency(&fq3);
+                        auto run3 = [&](int nf) {
+                            for (int i = 0; i < 120; ++i) g_renderer.step_offscreen(v);
+                            LARGE_INTEGER a3, b3;
+                            QueryPerformanceCounter(&a3);
+                            for (int i = 0; i < nf; ++i) g_renderer.step_offscreen(v);
+                            QueryPerformanceCounter(&b3);
+                            return double(b3.QuadPart - a3.QuadPart) * 1000.0 / double(fq3.QuadPart) /
+                                   double(nf);
+                        };
+                        const double t_told = run3(240);
+                        g_renderer.set_build_gi(false);
+                        const double t_blind = run3(240);
+                        g_renderer.set_build_gi(true);
+                        std::fprintf(f, "  cost at %.0f x %.0f in the two-storey hall (%zu of %zu "
+                                        "boxes): %.3f ms a frame told, %.3f not told\n",
+                                     g_res_w, g_res_h, g_renderer.build_boxes(),
+                                     g_renderer.build_boxes_total(), t_told, t_blind);
+                    }
+                    g_renderer.set_trees(true);
+                    g_renderer.set_foliage(true);
+                }
             }
         }
 

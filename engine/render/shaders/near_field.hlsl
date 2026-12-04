@@ -299,6 +299,58 @@ bool nf_vis_place(int3 P, out float3 pc) {
     return false;
 }
 
+float nf_piece_t(float3 o, float3 d, out float3 pn, out float3 pe);   // below
+bool nf_piece_near_r(float3 c, float r);                              // below
+
+// A PIECE ACROSS THE LINE BLOCKS IT TOO (2026-12-03). Everything below
+// marches `u_occ`, and by ADR-011 decision 6 the player's pieces are not in
+// it -- so a probe standing OUTSIDE a room was visible to every reader
+// inside it, through the wall, and a room took its ambient from the daylight
+// on the other side of its own boards. The facing weight cannot stand in for
+// this: a probe outside the wall is behind a WALL's plane and beside a
+// FLOOR's or a CEILING's, so it arrives at a third of full weight on exactly
+// the surfaces a room is mostly made of. One box sweep says it exactly, and
+// it is paid here -- once per voxel and probe, on the blocks filled -- rather
+// than per pixel, which is the whole reason this volume exists.
+// A TEST OF ITS OWN, not nf_piece_t with the answer thrown away, and the
+// reason is the REJECT. nf_piece_t's is a sphere of kBgReach (14 m) about
+// the ray's origin, because its ray really does run that far; the segments
+// here are two or three metres, so that sphere rejects almost nothing in a
+// building and almost every box is intersected in full. Written against the
+// SEGMENT's own midpoint and half length it is one dot product for nearly
+// all of them: a 204-piece two-storey hall went from +1.4 ms a frame at
+// 720p to within noise of not testing pieces at all.
+bool nf_piece_blocks(float3 a, float3 b) {
+    const int n = int(nf_piece.x);
+    if (n <= 0) return false;
+    const float3 v = b - a;
+    const float len = length(v);
+    if (len <= 1e-4f) return false;
+    const float3 d = v * rcp(len);
+    const float3 mid = a + v * 0.5f;
+    const float half_len = len * 0.5f;
+    [loop] for (int i = 0; i < n; ++i) {
+        const float4 bc = g_pieces[kNfPieceF4 * i];
+        const float4 bh = g_pieces[kNfPieceF4 * i + 1];
+        const float4 br = g_pieces[kNfPieceF4 * i + 2];
+        const float3 dm = bc.xyz - mid;
+        // sqrt(3) x the largest half extent bounds the box's own radius
+        // whatever way it is turned, as bg_box_in_reach's does.
+        const float rr = half_len + 1.733f * max(max(bh.x, bh.y), bh.z);
+        if (dot(dm, dm) > rr * rr) continue;
+        const float3 dw = a - bc.xyz;
+        float ox, oy, oz;
+        bg_box_point(dw.x, dw.y, dw.z, bc.w, bh.w, br.x, br.y, ox, oy, oz);
+        float dx, dy, dz;
+        bg_dir_in_box(d.x, d.y, d.z, bc.w, bh.w, br.x, br.y, dx, dy, dz);
+        const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, bh.x, bh.y, bh.z);
+        if (t < len - 0.04f) return true;
+    }
+    return false;
+}
+
+bool nf_piece_clear(float3 a, float3 b) { return !nf_piece_blocks(a, b); }
+
 bool nf_vis_clear(float3 a, float3 b, bool a_rock) {
     const float3 v = b - a;
     const float len = length(v);
@@ -311,7 +363,8 @@ bool nf_vis_clear(float3 a, float3 b, bool a_rock) {
         if (climbing && len * s <= 1.0f) continue;
         return false;
     }
-    return !climbing || len <= 1.0f;
+    if (!(!climbing || len <= 1.0f)) return false;
+    return nf_piece_clear(a, b);
 }
 
 [numthreads(8, 8, 8)]
@@ -331,7 +384,18 @@ void cs_nf_vis(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
             if (u_occ[0][nf_wrap(w + d, kNfDims)] <= 0.5f) buried = false;
         }
         if (buried) { u_vis[nf_wrap(w, kNfDims)] = 0u; return; }
-    } else if (float(w.y) > u_top[nf_wrap(int3(w.x, 0, w.z), kNfDims).xz] + 3.0f) {
+    } else if (float(w.y) > u_top[nf_wrap(int3(w.x, 0, w.z), kNfDims).xz] + 3.0f &&
+               !nf_piece_near_r(a, 4.0f)) {
+        // "Air 3 m over its column's top surface: readers there take the
+        // heightfield" stopped being true the day a BUILDING became a reason
+        // to read the probes (ADR-011 phase 4). Granting all 27 unmarched is
+        // right over a meadow and wrong under a roof -- the ceiling of any
+        // room whose floor is a storey up, and the upper half of every wall,
+        // took every probe above the roof with no line of sight tested at
+        // all, which is why a sealed hall's ceiling was the brightest thing
+        // in it. Four metres is the probe neighbourhood this mask describes
+        // (a probe up to 2 m away, placed up to 0.9 m off its lattice point,
+        // read from up to a metre inside the voxel).
         u_vis[nf_wrap(w, kNfDims)] = 0x7FFFFFFu | kNfVisPlaced;
         return;
     }
@@ -543,8 +607,20 @@ bool nf_cas_irradiance(float3 p, float3 n, out float3 res) {
         const float3 pc = nf_cas_centre(pq) + meta.yzw;
         const float3 v = pc - q;
         const float3 tw = lerp(1.0f - t, t, float3(o));
-        const float bf = 0.5f + 0.5f * dot(v * rsqrt(max(dot(v, v), 1e-6f)), n);
-        const float w = tw.x * tw.y * tw.z * (bf * bf + 0.05f);
+        const float dist = max(length(v), 1e-4f);
+        const float3 dir = v / dist;
+        const float bf = 0.5f + 0.5f * dot(dir, n);
+        // The same visibility term the per-pixel reader uses, for the same
+        // reason: a hit on a wall's inner face must not be lit by a probe
+        // standing on the other side of it.
+        uint4 bins;
+        float4 bw;
+        nf_cas_bins(-dir, bins, bw);
+        const float2 mo = bw.x * nf_cas_moments(u_cas[i4 + uint(kNfCasDepth) + (bins.x >> 1u)], bins.x) +
+                          bw.y * nf_cas_moments(u_cas[i4 + uint(kNfCasDepth) + (bins.y >> 1u)], bins.y) +
+                          bw.z * nf_cas_moments(u_cas[i4 + uint(kNfCasDepth) + (bins.z >> 1u)], bins.z) +
+                          bw.w * nf_cas_moments(u_cas[i4 + uint(kNfCasDepth) + (bins.w >> 1u)], bins.w);
+        const float w = tw.x * tw.y * tw.z * (bf * bf + 0.05f) * nf_cas_visibility(mo, dist);
         sv += w * u_cas[i4 + 0u];
         sr += w * u_cas[i4 + 1u];
         sg += w * u_cas[i4 + 2u];
@@ -558,7 +634,19 @@ bool nf_cas_irradiance(float3 p, float3 n, out float3 res) {
     return true;
 }
 
-float3 nf_hit_irradiance(float3 p, float3 n) {
+// `strict`: the hit is on a PIECE, so the facing weight carries no floor.
+// The floor (0.05) is there so a probe lying roughly in a TERRAIN surface's
+// own plane still says something, and the occupancy's metre-resolution
+// guess at that plane makes it worth having. A piece is 0.12 m of wall in a
+// 2 m probe lattice: "roughly in its plane" is the probe STANDING OUTSIDE
+// THE ROOM, and a twentieth of full daylight returned off every square
+// metre of a sealed room's inner faces is most of what is left of its
+// light. The cascade answers this inside its 16 m box, which is why a 4 m
+// hut never showed it and a 12 m hall does.
+float nf_piece_t(float3 o, float3 d, out float3 pn, out float3 pe);   // below
+
+float3 nf_hit_irradiance(float3 p, float3 n, bool strict) {
+    const float floor_w = strict ? 0.0f : 0.05f;
     const float3 q = p + n * 0.5f;
     const float3 f = (q - 1.0f) * 0.5f;
     const int3 p0 = int3(floor(f));
@@ -576,9 +664,19 @@ float3 nf_hit_irradiance(float3 p, float3 n) {
         const float3 pc = float3(pq * 2 + 1) + meta.yzw;
         const float3 v = pc - q;
         if (!nf_clear(q, pc)) continue;
+        // AND THE PIECES. nf_clear marches the OCCUPANCY volume, which by
+        // ADR-011 decision 6 has no pieces in it, so every probe standing
+        // outside a room was "clear" of a hit on its inner wall -- and the
+        // facing weight cannot reject them: a probe outside the wall is
+        // BEHIND a wall's plane but beside a FLOOR's, so a floor hit a
+        // metre from the wall gathered full daylight at a third of the
+        // weight. That is the ~5,000 lux a sealed hall's hits were
+        // returning. One box sweep settles it, the same tier the sun's own
+        // test at a hit uses.
+        if (strict && nf_piece_blocks(q, pc)) continue;
         const float3 tw = lerp(1.0f - t, t, float3(o));
         const float bf = 0.5f + 0.5f * dot(v * rsqrt(max(dot(v, v), 1e-6f)), n);
-        const float w = tw.x * tw.y * tw.z * (bf * bf + 0.05f);
+        const float w = tw.x * tw.y * tw.z * (bf * bf + floor_w);
         sv += w * u_probes[i4 + 0u];
         sr += w * u_probes[i4 + 1u];
         sg += w * u_probes[i4 + 2u];
@@ -752,7 +850,7 @@ float3 nf_hit(float3 p, float3 d, float3 pn, float3 pe, float sun_w, float near,
     // The cascade where it reaches, the 2 m probes beyond it. An `if`, not
     // `||`: HLSL's does not short-circuit.
     float3 bounce;
-    if (!nf_cas_irradiance(p, n, bounce)) bounce = nf_hit_irradiance(p, n);
+    if (!nf_cas_irradiance(p, n, bounce)) bounce = nf_hit_irradiance(p, n, exact);
     E += bounce;
     // WHAT IT GIVES OFF (ADR-010 decision 7, ADR-011 phase 4): ADDED, after
     // the albedo, because a lamp is light leaving the surface rather than
@@ -946,11 +1044,23 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
         const bool on_map = nf_hf_uv(q.xz, uv, top);
         const bool above = on_map && q.y > top + 1.0f;
         if (!nf_inside(q) || above) {
-            // Out of the volume under the top surface: what lies beyond is
-            // not here to march, and taking the heightfield's sky for it lit
-            // a sealed cave longer than the volume with daylight -- and an
-            // open one 1.2 km from its mouth. The air it left by says how
-            // much of the sky comes that way (sky_access.h).
+            // A PIECE STILL AHEAD IS NOT AN ESCAPE, and for the whole of
+            // ADR-011 phase 4 it was (fixed 2026-12-03). `above` means
+            // higher than the TERRAIN's top surface -- which inside a
+            // building standing on open ground is true of nearly every
+            // probe in it. So every ray of every 2 m probe in a room left
+            // at t = 0.3 carrying the heightfield's full daylight, before
+            // the march had gone anywhere near the wall three metres off:
+            // the piece occlusion of the 2 m level was dead above ground,
+            // and the only thing darkening a room was the 0.5 m cascade,
+            // whose box is 16 x 12 x 16 m round the camera. Hence a sealed
+            // hall lit like an open field past about six metres.
+            // The nearest box is already worked out once a ray (t_piece)
+            // and the loop's own first line has just established that it
+            // lies AHEAD of t, so this throws nothing away and costs
+            // nothing: above the top surface the terrain has nothing more
+            // to say, and the ray goes straight to the piece.
+            if (t_piece < kBgFar) { t_air = t_piece; outcome = 2u; on_piece = true; break; }
             if (!above) {
                 esc = nf_sky_access(o + d * t_air);
                 if (esc <= kNfGateAccess * 0.1f) break;   // outcome 0: dark
@@ -1607,6 +1717,10 @@ groupshared float4 gs_cas_v[kNfCasRays];
 groupshared float4 gs_cas_r[kNfCasRays];
 groupshared float4 gs_cas_g[kNfCasRays];
 groupshared float4 gs_cas_b[kNfCasRays];
+// How far each ray got, for the visibility term. Not reduced with the rest:
+// the SH is one answer a probe and this is one PER BIN, which is the whole
+// point of it.
+groupshared float  gs_cas_d[kNfCasRays];
 groupshared float4 gs_cas_src[8][4];
 groupshared float  gs_cas_sw[8];
 groupshared float3 gs_cas_off;
@@ -1771,6 +1885,12 @@ void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
     // the reader uses the level below.
     const bool ok = live && wsum > 1e-6f;
     const bool settle_j = nf_settle != 0xFFFFFFFFu;
+    // THE PROBE'S HISTORY, READ BEFORE ANYTHING IS WRITTEN. Thread 0
+    // overwrites the meta at the end, and every thread needs the blend it
+    // implies for its OWN bin's moments, so it is taken here while it is
+    // still last frame's.
+    const float was_valid = live ? u_cas[o4 + 4u].x : 0.0f;
+    float ray_dist = kNfCasDepthMax;
     float4 bv = 0.0f, br = 0.0f, bg = 0.0f, bb = 0.0f;
     if (ok) {
         const float inv = 1.0f / wsum;
@@ -1798,6 +1918,7 @@ void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
         const float dw = 4.0f * 3.14159265f / float(kNfCasRays);
         float3 pn, pe;
         const float tp = nf_piece_t(cc, d, pn, pe);
+        ray_dist = min(tp, kNfCasDepthMax);   // a miss is "far enough"
         float vis;
         float3 rad;
         if (tp < kBgFar) {
@@ -1817,6 +1938,7 @@ void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
     gs_cas_r[k] = br;
     gs_cas_g[k] = bg;
     gs_cas_b[k] = bb;
+    gs_cas_d[k] = ray_dist;
     GroupMemoryBarrierWithGroupSync();
     [unroll] for (uint hh = uint(kNfCasRays) / 2u; hh > 0u; hh >>= 1u) {
         if (k < hh) {
@@ -1827,14 +1949,12 @@ void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    if (k != 0u || !live) return;
-    if (!ok) {
-        u_cas[o4 + 4u] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return;
-    }
+    // THE BLEND, WORKED OUT BY EVERY THREAD, because the moments are stored
+    // per bin and only the SH sums belong to thread 0. It reads was_valid
+    // rather than the meta, which thread 0 is about to overwrite.
     const bool settle = settle_j;
     float keep;
-    if (fresh || u_cas[o4 + 4u].x < 0.5f) {
+    if (fresh || was_valid < 0.5f) {
         keep = 0.0f;
     } else if (settle) {
         // ITS OWN COUNT, not nf_settle's. A still has no history to blend
@@ -1850,6 +1970,19 @@ void cs_nf_cas_trace(uint3 gid : SV_GroupID, uint k : SV_GroupIndex) {
         keep = nf_live.y;   // a torch carried in: its bounce must not trail
     } else {
         keep = nf_cas_keep(nf_live.x);   // every live cascade probe is traced every frame
+    }
+    // TWO BINS TO A FLOAT4, so sixteen threads write them and not
+    // thirty-two: two stores into the same structured element clobber each
+    // other whole, whichever halves they meant to touch.
+    if (ok && k < 16u) {
+        const float d0 = gs_cas_d[2u * k], d1 = gs_cas_d[2u * k + 1u];
+        const uint di = o4 + uint(kNfCasDepth) + k;
+        u_cas[di] = lerp(float4(d0, d0 * d0, d1, d1 * d1), u_cas[di], keep);
+    }
+    if (k != 0u || !live) return;
+    if (!ok) {
+        u_cas[o4 + 4u] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
     }
     u_cas[o4 + 0u] = lerp(gs_cas_v[0], u_cas[o4 + 0u], keep);
     u_cas[o4 + 1u] = lerp(gs_cas_r[0], u_cas[o4 + 1u], keep);

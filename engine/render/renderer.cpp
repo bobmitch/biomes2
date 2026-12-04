@@ -2902,6 +2902,21 @@ void Renderer::height_fog_constants(float out[3][4], bool on) const {
     out[2][3] = camera_sky_lit();
 }
 
+float Renderer::outdoor_ev100() const {
+    auto lum = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    const float kPi = 3.14159265f;
+    // Level ground in the open: the key light's beam by its own cosine, and
+    // the upper hemisphere's irradiance (pi x its mean radiance). The clouds
+    // are left out deliberately -- this is what the eye walked in WITH, and
+    // a cloud passing over must not make an unlit room brighter.
+    const float key = lum(sky_frame_.key_lux) * (std::max)(sky_frame_.key_dir[1], 0.0f);
+    const float e = key + kPi * lum(sky_frame_.sky_mean);
+    // A grey card there, and the reflected-light meter's own calibration
+    // (post.hlsl: EV100 = log2(nits) + 3).
+    const float grey = 0.18f * e / kPi;
+    return std::log2((std::max)(grey, 1.0e-6f)) + 3.0f;
+}
+
 float Renderer::illuminance_at(const float p[3]) const {
     auto lum = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
     const SkyFrame& f = sky_frame_;
@@ -4128,7 +4143,17 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // The floor, blended by the eye's open sky (geometry, not light).
     {
         const float open = hfgi_on_ ? hfgi_.camera_open() : 1.0f;
-        const float unlit = dark_.floor_under + (dark_.floor_open - dark_.floor_under) * open;
+        float unlit = dark_.floor_under + (dark_.floor_open - dark_.floor_under) * open;
+        // ENCLOSED BY A BUILDING: hold the daylight back
+        // (DarkVision::indoor_stops). Raised only -- `max` -- so this can
+        // never make a room MORE sensitive than the terrain's own floor
+        // allows, which is what it would do at night where the open sky's
+        // exposure is below floor_under.
+        const float enc = build_gi_ ? build_cam_enclosure_ : 1.0f;
+        if (dark_.indoor_stops > 0.0f && enc < 0.999f) {
+            const float indoor = outdoor_ev100() - dark_.indoor_stops;
+            unlit += (std::max)(indoor - unlit, 0.0f) * (1.0f - enc);
+        }
         // A light in view lowers it (DarkVision::floor_lit): the floors make
         // the unlit dark and must not hold down a lit view.
         pc.ev_floor = unlit + ((std::min)(dark_.floor_lit, unlit) - unlit) * light_presence_;

@@ -106,7 +106,10 @@ public:
     // probes are two metres apart and a 4 m room cannot hold that bracket.
     static const int kCasX = 32, kCasY = 24, kCasZ = 32;
     static const int kCas = kCasX * kCasY * kCasZ;
-    static const int kCasFloat4s = 5;
+    // 4 SH + meta + 16 of DDGI depth moments (near_field_common.hlsli's
+    // kNfCasDepth; the two must agree, and the shader's count is the one
+    // the kernels index with). 8.3 MB where five float4 was 2.0.
+    static const int kCasFloat4s = 21;
     static const int kCasRays = 32;
     // TURNS A FRAME, and it is 1 after trying 2 twice. Half the 2 m
     // level's rays looks like it wants twice its turns, and in a still it

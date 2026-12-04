@@ -306,6 +306,20 @@ that `--leak-test`'s doorway case is measured from both inside and
 outside**, since the outside of a doorway is exactly where the far field
 is asked a question with a sharp answer.
 
+**AND THAT PARAGRAPH IS WRONG, measured 2026-12-03.** It assumes the 16 m
+box always holds the room the player is in. A 12 x 12 m hall does not fit
+in it, and the far wall of the room you are standing in is not "the next
+rooms over": it is the thing you are looking at. Nor was the error "a
+slowly varying scale" -- with the cascade off, a sealed hut kept **77% of
+the untold room**, which is not a scale on a dim term but no occlusion at
+all. Three separate faults were behind that number and all three are
+fixed; "A sealed room at a ROOM's scale" below has them. What survives of
+the decision is its shape -- the 2 m level does carry the far field -- and
+what replaces its guard is a SUBJECT rather than a case: the hut was 4 m
+across and metered from its own middle, so every surface it had ever
+measured was inside the cascade. `--leak-test` builds a hall now, and
+measures it from one end.
+
 ### 10. Hardware ray tracing stays cancelled, and now has a number against it
 
 Everything the GI traces is a declared box or plate, so there is nothing
@@ -844,6 +858,136 @@ additive colour-bleed term under a world-space field" this ADR's
 alternatives keep alive is still a different proposal from turning SSGI
 on, and it would need an energy split -- what the probes already carry,
 subtracted -- that nothing here proposes.
+
+### A sealed room at a ROOM's scale (2026-12-03)
+
+Reported from play, twice, with a screenshot each time: *"fully sealed room
+at midday - this seems wrong?"* It was, and the reason every phase above
+had passed is one sentence. **`--leak-test`'s only building was a 4 m hut
+metered from its own middle**, so every surface this ADR has ever measured
+sat inside the 0.5 m cascade's 16 x 12 x 16 m box with the blend at full
+weight. The cascade was carrying all of it, alone, and nothing asked what
+happened past about six metres.
+
+`--leak-test` now builds a **12 x 12 x 4 m hall** (120 pieces, under
+BG_BOXES on purpose, so it isolates the cascade from the cap) and meters it
+from its middle AND from one end, each against the same frame with
+`--no-build-gi`; then it **builds a second storey on top** and meters the
+identical ground floor again.
+
+**Three faults, each its own.**
+
+1. **The 2 m level's piece occlusion was dead above ground.** In
+   `nf_march` a ray more than a metre above the TERRAIN's top surface
+   counts as having got out and takes the heightfield's daylight. Inside a
+   building standing on open meadow that is true of nearly every probe, at
+   `t = 0.3`, before the march goes anywhere near the wall three metres
+   off. The nearest box was already worked out once a ray and thrown away;
+   it is taken now. Hut 52.6x -> 70.0x.
+2. **Both line-of-sight tests march the occupancy, which by decision 6
+   holds no pieces.** `nf_hit_irradiance`'s gather and `cs_nf_vis`'s mask
+   therefore saw every probe outside a room as clear of every point inside
+   it. The facing weight cannot stand in: a probe outside the wall is
+   BEHIND a wall's plane and BESIDE a floor's or a ceiling's, so it
+   arrives at a third of full weight on exactly the surfaces a room is
+   mostly made of. `cs_nf_vis` also handed all 27 probes unmarched to any
+   voxel 3 m over the terrain -- a room's ceiling, and the upper half of
+   every wall.
+   **The reject is the cost, not the test**: written with `nf_piece_t`,
+   whose sphere is kBgReach (14 m), it rejected almost nothing on a 3 m
+   segment and cost +1.4 ms in the two-storey hall; written against the
+   segment's own midpoint (`nf_piece_blocks`) it is +0.64.
+3. **BG_BOXES 128 is one room, and a second storey falls off it.** The
+   gather is the nearest 128 within 20 m OF THE CAMERA, so a room's own
+   far walls are the first thing dropped when anything else is built near
+   it. The identical ground floor, from the identical camera, went
+   **18.2x -> 3.8x** at `128 of 204 boxes CAPPED`. 512 now; see build_gi.h
+   for what it costs.
+
+**And then the visibility term, which is the thing a probe lattice cannot
+do without** (Majercik et al. 2019 §4). What was left after the three
+fixes was a bright seam along every concave junction -- 6.96% of the frame
+at daylight exposure -- because at a wall/floor join part of the bracket is
+simply on the other side of the wall. A cascade probe now stores, per ray
+bin, the mean distance it saw and the mean of its square: **no new rays**,
+since the box test returns that distance already. The readers weight each
+probe by a cubed Chebyshev test of that against how far away it actually
+is. `kNfCasFloat4s` 5 -> 21, 2.0 -> 8.3 MB.
+
+**The nearest bin alone is not enough and the picture says so.** A bin is
+45 degrees across, so along a junction the direction to a probe crosses a
+bin boundary every half metre, one side saying "a wall at 0.1 m" and the
+other "open, 4 m" -- and the seam came back as a SAWTOOTH at the probe
+pitch. DDGI stores its depth map with a border and samples it bilinearly
+for this reason; four loads and a lerp is the same thing on a structured
+buffer. It needed `nf_oct_enc`, the inverse of `nf_oct_dec`, which nothing
+had ever wanted.
+
+| | before | after |
+| --- | --- | --- |
+| 4 m hut | 52.6x | **87.8x** |
+| 12 m hall, from its middle | 6.2x | **9.3x** |
+| 12 m hall, from one end | **2.3x** | **20.8x** |
+| the same hall, a storey on top | 4.1x | **70.1x** |
+| the seam, at daylight exposure | 6.96% of the frame over luma 20 | **4.12%**, and over 60: 1.51% -> **0.60%** |
+
+Cost, 720p: the hut 4.265 -> 4.396 ms told (the visibility term is +0.12 of
+that); the two-storey hall 4.036 -> 5.915, of which ~1.1 ms is simply
+testing 204 boxes where it used to test 128. **The piece loop is O(n) PER
+RAY**, so this grows with what is built nearby and a thousand-piece house
+wants a per-build-cell list rather than a bigger cap. Unbuilt: walking
+6.58 ms at 1440p, cracks 0, `--build-test` / `--craft-test` /
+`--survival-test` 0 failures, the natural sealed chamber 0.00101 nits, the
+mushroom lamp 66.9x.
+
+**What the split says about doing the same for the 2 m level.** Its seam
+is narrower and three times hotter (1.85% of the frame over luma 60
+against the cascade's 0.60%), and the clean statement is the hut's 87.8x
+against the hall end's 20.8x -- about 4x, and only on surfaces past the
+cascade's box. 131k probes of moments is 33 MB at 32 bins, ~8 at a coarser
+map. Worth it when big interiors matter; it would do nothing for the seam
+a player standing in a room is looking at.
+
+### Indoors the eye does not adapt all the way (2026-12-03)
+
+With the light right, the picture still read as a comfortably lit room,
+and **none of what was left was the GI**. The player's own room metered
+**1.0 nits against 315 with `--no-build-gi`** -- 157x, better than the hut
+-- and at a fixed daylight exposure it is black but for the seam. The
+meter was opening eight stops and keying it to middle grey.
+
+The terrain's floors could not catch it, and the reason is worth keeping:
+they are ABSOLUTE because what they describe is absolute. A sealed cave
+reads 0.001 nits, so `floor_under` at EV100 +1.5 makes it black and
+nothing more needs saying. **A sealed timber room is a thousand times
+brighter than a cave**, so +1.5 never comes near binding.
+
+`DarkVision::indoor_stops` (8; `--indoor-stops`, the Exposure group) is
+the floor for a building, and it is RELATIVE: the open sky's own grey-card
+exposure less that many stops, applied by `BuildField::camera_enclosure`
+and **raised only**. Relative because that is the thing being modelled --
+you walk in from a field and keep most of your daylight adaptation -- and
+because it then costs nothing at night, where the sky's own exposure is
+below `floor_under` and the max keeps the terrain's answer. A carried
+torch still overrides it entirely, since light presence takes the floor to
+`floor_lit` after this is applied.
+
+**Calibrate it, do not reason about it.** The grey-card reference
+(`Renderer::outdoor_ev100`, from the atmosphere rather than the picture,
+so it is the same number inside a room) reads EV100 **15.44** where the
+spawn wood's own meter reads **9.58** -- 5.9 stops apart, because one is a
+card in an open field and the other is a closed birch wood at ground
+level. It is a reference, not a prediction. Swept on the player's room at
+15:47, reference EV100 14.90: 0 stops gives EV100 2.74 (the old
+behaviour), 6 gives 8.90, **8 gives 6.90** (4.2 stops under middle grey),
+10 gives 4.90, and 12 is a no-op. 8 is kept: it makes a built room want a
+light, which is what the lamp and the torch are for.
+
+**Nothing else moves, checked rather than assumed**: outdoors EV100 9.58
+with the hold on and off to the digit; a dug tunnel 20 m in 7.01 both ways
+(a cave is not a building and reads enclosure 1); the lamp at 23:00 still
+66.9x; and every nits figure in this file is unchanged, so the exposure
+meter's histogram is absolute and no ratio here was measured through it.
 
 ## Phases
 

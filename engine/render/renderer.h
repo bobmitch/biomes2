@@ -542,6 +542,28 @@ public:
         // they must not hold down a lit one (floor_lit, below).
         float floor_open = -0.5f;
         float floor_under = 1.5f;
+        // INDOORS THE EYE KEEPS ITS DAYLIGHT, LESS THIS MANY STOPS.
+        //
+        // The two floors above are the TERRAIN's, and they are absolute
+        // because what they describe is: a sealed cave reads 0.001 nits, so
+        // +1.5 makes it black and nothing else has to be said. A sealed
+        // TIMBER ROOM is a thousand times brighter than that -- about 1 nit
+        // against a cave's 0.001 -- so +1.5 never comes near binding, the
+        // meter keys a windowless shed at noon to middle grey, and a room
+        // that is physically 150x darker than the field outside renders as
+        // a comfortably lit room. That is the whole of what made a sealed
+        // room "look wrong" once its light was right.
+        //
+        // So where the eye is enclosed BY A BUILDING (BuildField::
+        // camera_enclosure: 1 in the open, 0 sealed, and a doorway in
+        // between) the floor becomes THE OPEN SKY'S OWN EXPOSURE less this
+        // many stops: walk in from a field and your eye does not adapt all
+        // the way. It is relative rather than absolute because that is the
+        // thing being modelled -- at night the sky's own exposure is low,
+        // this never binds, and a lamp-lit room is the lamp's; and a cave
+        // is not a building, reads 1, and nothing underground moves.
+        // 0 switches it off (--indoor-stops 0).
+        float indoor_stops = 8.0f;
         // A light in the view sets the exposure. The CPU sums the illuminance
         // the torch and every fire in clear view (a physics ray) put on the
         // ground under the eye -- where the player looks; at the eye itself, a
@@ -585,6 +607,13 @@ public:
     // illuminance behind it (lux at the eye from visible local lights).
     float light_presence() const { return light_presence_; }
     float light_lux_at_eye() const { return light_lux_eye_; }
+    // The exposure a grey card would be metered at standing in the OPEN
+    // under this hour's sun and sky (EV100), from the atmosphere rather
+    // than from the picture -- so it is the same number inside a room,
+    // where the picture cannot say. DarkVision::indoor_stops is measured
+    // down from it. The key light at a level ground's cosine plus the
+    // hemisphere's own irradiance, at 18% albedo.
+    float outdoor_ev100() const;
     // The illuminance on a body at `p` (lux, luminance): the key light's beam
     // if the physics ray towards it is clear, thinned by the cloud cover's
     // mean (not the shadow map at p -- that is on the GPU); the sky's light

@@ -87,6 +87,38 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   Grass is the bigger share for its overdraw. [Local lights]
 
 ## The near field's two levels (built; what is left)
+- **The 2 m level has no visibility term.** The 0.5 m cascade stores DDGI
+  depth moments per ray bin and the readers weight it by a Chebyshev test
+  (ADR-011, "A sealed room at a ROOM's scale"); the 2 m probes have only
+  `cs_nf_vis`'s 1 m voxel mask, and their bracket is two metres across.
+  Measured: its seam is narrower and THREE TIMES HOTTER than the
+  cascade's (1.85% of the frame over luma 60 against 0.60%), and the clean
+  statement is the 4 m hut's 87.8x against the 12 m hall's 20.8x from one
+  end -- about 4x, and only past the cascade's 16 m box. 131k probes of
+  moments is 33 MB at 32 bins and ~8 at a coarser map. It would do
+  nothing for a player standing IN a room, whose surfaces are the
+  cascade's. [Near field; Building]
+- **A bright seam survives at concave junctions**, and with a room now
+  correctly dark it is the most visible thing in one: a thin line where a
+  wall meets a floor or a ceiling, 4.12% of the frame over luma 20 at
+  daylight exposure (6.96% before the visibility term, and the brightest
+  pixels 1.51% -> 0.60%). The two DDGI levers not yet tried are a VIEW
+  bias on top of the normal bias, and a low-weight crush. [Near field;
+  Building]
+- **The piece loop is O(n) PER RAY and there is no spatial structure.**
+  `nf_piece_t` walks every gathered box with a sphere reject; the gather
+  is the nearest BG_BOXES (512) within 20 m of the CAMERA. Measured: a
+  204-piece two-storey hall costs 1.1 ms a frame at 720p more than the
+  128 it used to cap at, which is what raising the cap bought. A house of
+  a thousand pieces wants a per-build-cell list -- the 8 m build cell
+  already exists and five other consumers use it -- or the TLAS ADR-011
+  decision 10 keeps on the table, whose own revival threshold ("the
+  analytic loop becoming throughput-bound") this measurement meets.
+  [Building; Near field]
+- **The gather's 20 m radius is the next cliff after the cap.** It is
+  measured from the camera, so a room more than 20 m across loses its own
+  far walls however large BG_BOXES is. Nothing exercises it: the hall is
+  12 m. [Building]
 - **Far sunlit walls still arrive second-hand.** The coarse level's direct
   sun at a hit fades from 6 to 24 m of ray (`kNfCoarseSunFar`): unfaded,
   its 4 rays a bin found a sunlit patch 20-40 m down a tunnel by chance,

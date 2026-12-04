@@ -212,8 +212,25 @@ bool nf_cas_read(float3 world, float3 n, out float k, out float4 vis, out float4
         const float3 tw = lerp(1.0f - t, t, float3(o));
         const float3 pc = nf_cas_centre(q) + meta.yzw;
         const float3 v = pc - p;
-        const float bf = 0.5f + 0.5f * dot(v * rsqrt(max(dot(v, v), 1e-6f)), n);
-        const float w = tw.x * tw.y * tw.z * (bf * bf + 0.05f);
+        const float dist = max(length(v), 1e-4f);
+        const float3 dir = v / dist;
+        const float bf = 0.5f + 0.5f * dot(dir, n);
+        // THE VISIBILITY TERM: how far this probe can see BACK TOWARDS the
+        // shaded point against how far away it actually is. A probe on the
+        // far side of a wall stops at that wall and is dropped; one in the
+        // same room sees past the point and is kept. This is the whole of
+        // what stopped a sealed room drawing a bright seam along every
+        // junction, and the facing weight could never do it -- a probe
+        // outside the wall is behind a WALL's plane and beside a FLOOR's.
+        uint4 bins;
+        float4 bw;
+        nf_cas_bins(-dir, bins, bw);
+        const float2 mo =
+            bw.x * nf_cas_moments(g_nf_cas[i4 + uint(kNfCasDepth) + (bins.x >> 1u)], bins.x) +
+            bw.y * nf_cas_moments(g_nf_cas[i4 + uint(kNfCasDepth) + (bins.y >> 1u)], bins.y) +
+            bw.z * nf_cas_moments(g_nf_cas[i4 + uint(kNfCasDepth) + (bins.z >> 1u)], bins.z) +
+            bw.w * nf_cas_moments(g_nf_cas[i4 + uint(kNfCasDepth) + (bins.w >> 1u)], bins.w);
+        const float w = tw.x * tw.y * tw.z * (bf * bf + 0.05f) * nf_cas_visibility(mo, dist);
         vis += w * g_nf_cas[i4 + 0u];
         sr  += w * g_nf_cas[i4 + 1u];
         sg  += w * g_nf_cas[i4 + 2u];

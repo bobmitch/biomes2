@@ -47,7 +47,19 @@
 // reports when it binds now (ADR-010 decision 12); the shader rejects a box
 // on its bounding sphere in a couple of compares, so the cost of a cap that
 // is never reached is the reject and nothing else.
-#define BG_BOXES 128
+//
+// 128 WAS STILL A CLIFF, and A SECOND STOREY IS ENOUGH TO FALL OFF IT
+// (2026-12-03). 128 pieces is one 12 x 12 m room; the gather is the NEAREST
+// 128 within kGather of the CAMERA, so a room's own far walls are the first
+// thing dropped when anything else is built nearby. --leak-test's hall:
+// building a storey ON TOP of it took the identical ground floor, from the
+// identical camera, from 18.2x down to 3.8x at `128 of 204 boxes CAPPED`.
+// At 512 the same room reads 58.1x. What it costs is real and linear -- the
+// piece loop is O(n) PER RAY -- so the two-storey hall went 4.67 -> 5.80 ms
+// a frame at 720p for the 76 boxes it had been dropping, and a house of a
+// thousand pieces wants a per-block list rather than a bigger number here
+// (gaps.md).
+#define BG_BOXES 512
 #define BG_RAYS 32
 // HOW MANY TIMES THE ESCAPE IS TRIED, and it was once. PIECES OVERLAP ON
 // PURPOSE -- ADR-009 asserts that a wall driven through a wall is ALLOWED,
@@ -157,6 +169,12 @@ static const float kBgFine = 0.5f;
 static const float kBgFade = 2.0f;
 // How far a ray looks for a piece. A room is what this measures; past it a
 // wall is somebody else's and the terrain's own sky visibility has it.
+// 14 m was chosen when "a room" meant --leak-test's 4 m hut, and a
+// 12 x 12 x 4 m hall has a 17.4 m diagonal -- so this was the obvious
+// suspect for a hall that would not go dark. MEASURED AT 40 m IT IS WORTH
+// NOTHING (the hall 30.5 nits against 30.7), because a fine ray merges to
+// the coarse level at kNfSplit anyway. The leak is the LINE-OF-SIGHT tests,
+// which march the occupancy volume and so cannot see a piece at all.
 static const float kBgReach = 14.0f;
 // A sample point can sit ON a piece's surface -- the CPU's is wherever the
 // camera is, and a cell centre can land a hair off a wall -- so the box it
