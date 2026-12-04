@@ -152,7 +152,7 @@ static constexpr float kGiOccludeArea = float(kGiOccludeCells) * kGiPitch * kGiP
 // texels belonging to this face, at any size, with no dilation pass and no
 // dependence on what is in the gutter. A one-texel face is constant over
 // its whole face, which is what one texel means.
-static constexpr float kLightmapTexel = 0.25f;
+static constexpr float kLightmapTexel = 0.125f;
 // The most texels a single face may be asked for along one axis -- 64 m at
 // the density above, which is far past anything a piece is. The loader
 // refuses a row over it; it is not a clamp.

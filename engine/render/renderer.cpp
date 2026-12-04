@@ -124,7 +124,7 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // atlas's: the pass binds one two-descriptor table for both.
            kBuildLmSrv = kFogOpenUav + 6, kBuildLmUav = kFogOpenUav + 7,
            kHeapSlots = kFogOpenUav + 9;
-static_assert(build::BuildLightmap::kW == 2048 && build::BuildLightmap::kH == 2048,
+static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
 static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");

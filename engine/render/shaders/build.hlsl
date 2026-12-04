@@ -58,8 +58,8 @@ StructuredBuffer<BuildInst> g_build : register(t0);
 Texture2D<float4> g_build_lm : register(t31);
 // KEEP IN STEP WITH BuildLightmap::kW / kH (build_lightmap.h), which
 // static_asserts against these numbers.
-static const float kLmW = 2048.0f;
-static const float kLmH = 2048.0f;
+static const float kLmW = 4096.0f;
+static const float kLmH = 4096.0f;
 
 struct VSIn {
     float3 pos : POSITION;
@@ -443,7 +443,19 @@ SceneOut ps_build(VSOut i) {
     float lm = 1.0f;
     float3 lm_emit = 0.0f;
     if (i.lm.x >= 0.0f) {
-        const float4 t = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f);
+        // SMOOTH BILINEAR. A bilinear fetch is C0: the VALUE is continuous
+        // across a texel boundary and the GRADIENT is not, so a smooth
+        // falloff reads as flat facets with a crease at every boundary --
+        // the "stepping" a player saw. Easing the fraction between texel
+        // centres with smoothstep makes the derivative zero AT the centres
+        // and the reconstruction C1, for four ALU and no memory. It cannot
+        // reach past the texels a plain fetch would: the ease fixes 0 and
+        // 1, so a rim still lands exactly on the first and last centres,
+        // which is what keeps a wall's two sides from bleeding together.
+        float2 lc = floor(i.lm - 0.5f) + 0.5f;
+        float2 lf = i.lm - lc;
+        lf = lf * lf * (3.0f - 2.0f * lf);
+        const float4 t = g_build_lm.SampleLevel(g_gi_linear, (lc + lf) / float2(kLmW, kLmH), 0.0f);
         lm = t.a;
         lm_emit = t.rgb;
     }

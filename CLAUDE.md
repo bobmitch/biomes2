@@ -3251,14 +3251,13 @@ nearest the crosshair and the way to pick another is to point at it.
   worst, where the share is small and the relative error is largest. And
   every texel casts the SAME 32 directions, so the error is correlated
   between them and arrives as BLOCKS rather than as noise.
-  - **HALVING THE TEXEL WAS MEASURED FIRST AND IS NOT THE ANSWER.** At
-    12.5 cm the same ray count gives the same banding at half the size,
-    which reads as mottling instead of tenting and is arguably worse --
-    and it costs FOUR TIMES the atlas: `--build-test` 25d went from
-    12,091 tiles of the worst type to **3,720**, under the 10,000 pieces
-    the whole design is shaped by. The ADR had left "is 12.5 cm worth
-    four times the memory" as the open question; the answer is no, and
-    for a reason better than the memory.
+  - **HALVING THE TEXEL WAS MEASURED FIRST AND DID NOT HELP -- AT 32
+    RAYS.** The same ray count gave the same banding at half the size,
+    read as mottling instead of tenting, for four times the atlas. That
+    was the right answer in the WRONG REGIME and phase 5b reverses it
+    (below): a finer grid over a noisy signal only resolves the noise,
+    and once the rays are up and the bounce is in, the grid is what
+    limits the picture again. **More rays first, finer texels second.**
   - **128 rays at 25 cm is clean and costs NO memory.** The trace is
     one-shot -- purely geometric, so nothing pays per frame -- and the
     whole charge is a batch: a full atlas refill AND a retrace of
@@ -3349,6 +3348,59 @@ nearest the crosshair and the way to pick another is to point at it.
     0, and the sealed hut read 7.4x. **Two phases writing one spare word
     is exactly where to look when a new term behaves as though it were
     constant.**
+- **PHASE 5b: THE RECONSTRUCTION, AND THE DENSITY REVISITED** (2026-12-04,
+  from the same player standing in the same room: *"that is a lot of
+  'stepping' in our lighting. I think we have lots of opportunity to
+  trade memory for pre-computing this -- it only has to be rebuilt on
+  piece addition or removal"*). Two changes, one free and one paid for
+  in memory exactly as they asked.
+  - **SMOOTH BILINEAR, which costs four ALU and nothing else.** A
+    bilinear fetch is C0: the VALUE is continuous across a texel
+    boundary and the GRADIENT is not, so a smooth falloff reads as flat
+    facets with a crease at every boundary -- which is what "stepping"
+    is. Easing the fraction between texel centres with smoothstep makes
+    the derivative zero AT the centres and the reconstruction C1
+    (`build.hlsl`). It cannot reach past the texels a plain fetch would,
+    because the ease fixes 0 and 1, so a rim still lands exactly on the
+    first and last centres and a wall's two sides still cannot bleed
+    together -- the one property the clamped-centre mapping exists for.
+  - **12.5 cm TEXELS on a 4096 atlas, 128 MB**, where 25 cm on 2048 was
+    32. `--build-test` 25d: the worst type holds **14,880** tiles, past
+    the 10,000 the design is shaped by.
+  - **AND THAT REVERSES WHAT THE RAY-COUNT ENTRY SAYS, which is the
+    lesson.** 12.5 cm was measured first, AT 32 RAYS, and did not help:
+    the same banding at half the size, read as mottling rather than
+    tenting. That was the right answer in the wrong regime -- a finer
+    grid over a noisy signal only resolves the noise. With the rays at
+    128 and the bounce in, the signal is smooth and the GRID is what
+    limits the picture again. **More rays first, finer texels second,
+    and in that order.**
+  - **THE PER-FRAME BUDGET IS TEXELS NOW, not pieces** (`kTexelsPerFrame`
+    7000, beside `kJobsPerFrame`). What a batch costs is the texels it
+    traces -- a 1 m panel is a few dozen and a 2 x 2 roof a thousand --
+    so a piece count made the frame cost depend on the DENSITY, and
+    halving the texel quadrupled a batch. Counted in texels a frame
+    costs what it costs whatever `kLightmapTexel` is, and the density
+    becomes a memory decision alone.
+  - **AND THE BOUNCE WAS NOT ITERATING, which this found.** The queue is
+    a STACK, so a piece re-marked for its next pass was popped
+    immediately: it did all four passes in a row against neighbours
+    whose means were still zero, and the answer depended on the order
+    pieces happened to be in. A pass goes on a second queue now and the
+    two swap when the first drains, so every piece gets pass 0 before
+    any gets pass 1 -- breadth first, which is what an iteration means.
+    It also makes a LOAD look right sooner: one sweep and every piece
+    has the sky it sees directly. `--build-test` 26a reads 80 traced
+    against 20 placed, which is the four passes.
+  - **Measured**: every verdict holds -- the sealed hut 0.00291 nits and
+    **10,480x**, the hall 1,660x from its middle and 4,988x from one
+    end, with a storey 9,763x, the lamp 65.3x, `--build-test` and
+    `--craft-test` 0 failures, 26c still 0 of 2,764,800 channels, cracks
+    0. Nothing STEADY moved: standing in the test hut 4.400 ms told
+    against 4.167 not told (phase 5's 4.398 / 4.151) and walking the
+    shipping world 6.58 ms. What the density costs is the REBUILD -- a
+    batch is four times the texels -- and that is the trade the player
+    asked for and the budget above bounds.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

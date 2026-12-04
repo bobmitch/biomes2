@@ -142,14 +142,16 @@ void lm_frame(float3 n, out float3 t, out float3 b) {
 // directions, so that error is correlated between them and arrives as
 // blocks rather than as noise.
 //
-// HALVING THE TEXEL WAS MEASURED FIRST AND IS NOT THE ANSWER: at 12.5 cm
-// the same ray count gives the same banding at half the size, which reads
-// as mottling rather than tenting, and it costs FOUR TIMES the atlas (the
-// worst type falls from 12,091 tiles to 3,720, under the 10,000 pieces the
-// design is shaped by). 128 rays at 25 cm is clean, costs no memory at all,
-// and the trace is one-shot -- purely geometric, so nothing pays per frame.
-// A full atlas refill AND a retrace of everything standing is 1.28 ms
-// against phase 1's 0.39, which is the upper bound on one batch.
+// HALVING THE TEXEL WAS MEASURED FIRST AND DID NOT HELP -- AT 32 RAYS.
+// At 12.5 cm the same ray count gave the same banding at half the size,
+// which read as mottling rather than tenting, and it cost four times the
+// atlas. That was the right answer in the wrong regime, and it was
+// REVISITED once the rays were up and the bounce was in (phase 5): with
+// the noise down four times and the signal smooth, the grid is what
+// limits the picture again, and 12.5 cm is now what ships. More rays
+// FIRST, finer texels SECOND, and in that order -- a finer grid over a
+// noisy signal only resolves the noise.
+// The trace is one-shot -- purely geometric, so nothing pays per frame.
 #define kLmRays 128
 float3 lm_ray(int j, float3 n, float3 t, float3 b) {
     const float r = sqrt((float(j) + 0.5f) / float(kLmRays));

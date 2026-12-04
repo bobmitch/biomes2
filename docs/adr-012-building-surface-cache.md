@@ -573,10 +573,13 @@ a new term behaves as though it were constant.
   tile and darker ones either side". It is the 32-RAY QUANTISATION: a
   texel holds k / 32, so where two or three rays escape a room at all,
   one ray more is a half-stop, and every texel casts the same 32
-  directions so the error arrives as blocks. 12.5 cm was measured first
-  and gives the same banding at half the size for four times the atlas
-  (the worst type 12,091 tiles -> 3,720); 128 rays at 25 cm is clean for
-  no memory, since the trace is one-shot. `kLmRays`.
+  directions so the error arrives as blocks. `kLmRays` is 128.
+  **Then the density, and in that order**: 12.5 cm measured FIRST, at 32
+  rays, did not help -- a finer grid over a noisy signal only resolves
+  the noise -- and measured again with the rays up and the bounce in, it
+  is what the picture wanted. 12.5 cm on a 4096 atlas, 128 MB, and the
+  reconstruction eased to C1 (smoothstep between texel centres), which
+  is what took the last of the stepping out for four ALU.
 - **Weeks, not days.** Said here so it is not discovered at week three.
 
 ## Alternatives considered

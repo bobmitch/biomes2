@@ -496,7 +496,12 @@ UINT BuildLightmap::build_batch(const Structures& s) {
     UINT n = 0;
     size_t at = 0;
     last_boxes_ = 0;
-    while (n < kJobsPerFrame && !queue_.empty()) {
+    UINT texels = 0;
+    while (n < kJobsPerFrame && (n == 0 || texels < kTexelsPerFrame)) {
+        // This sweep is drained: the pieces waiting on their next bounce
+        // pass become the sweep after it.
+        if (queue_.empty() && !next_.empty()) queue_.swap(next_);
+        if (queue_.empty()) break;
         const uint32_t id = queue_.back();
         queue_.pop_back();
         queued_.erase(id);
@@ -591,6 +596,7 @@ UINT BuildLightmap::build_batch(const Structures& s) {
         }
         at += nb;
         last_boxes_ += nb;
+        texels += UINT((std::max)(0, d.lm_texels));
         ++n;
         ++traced_;
         // THE BOUNCE IS AN ITERATION, so the piece goes back on the queue
@@ -602,7 +608,8 @@ UINT BuildLightmap::build_batch(const Structures& s) {
         // every pass is amortised at kJobsPerFrame like the first.
         if (sl->second.pass + 1 < kBouncePasses) {
             ++sl->second.pass;
-            mark(id);
+            queued_.emplace(id, char(1));
+            next_.push_back(id);
         }
     }
     return n;
@@ -613,9 +620,11 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) 
     if (requeue_all_) {
         requeue_all_ = false;
         traced_ = 0;
-        for (const Placed& q : s.pieces()) mark(q.id);
+        // RESTART, not mark: a requeue-all is "start over", so the bounce's
+        // iteration starts over with it.
+        for (const Placed& q : s.pieces()) restart(q.id);
     }
-    const UINT jobs = (trace_ && !queue_.empty()) ? build_batch(s) : 0;
+    const UINT jobs = (trace_ && (!queue_.empty() || !next_.empty())) ? build_batch(s) : 0;
     if (!fill_due_ && jobs == 0) return;
 
     LmConstants c = {};

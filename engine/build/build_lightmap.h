@@ -93,7 +93,7 @@ public:
     // does -- a quarter of nothing is nothing. The format is now checked at
     // init and REFUSED rather than drawn black, and the required-support
     // list is what it is checked against.
-    static const UINT kW = 2048, kH = 2048;
+    static const UINT kW = 4096, kH = 4096;
     static const DXGI_FORMAT kFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
     // `srv_slot` and `uav_slot` are the renderer's heap; see its slot map.
@@ -170,7 +170,7 @@ public:
     // How many pieces are waiting to be traced, and how many have been
     // since the last load: the shot report's progress line, and what
     // --build-test waits on.
-    size_t dirty() const { return queue_.size(); }
+    size_t dirty() const { return queue_.size() + next_.size(); }
     size_t traced() const { return traced_; }
     // The boxes the last batch gathered, and how many pieces wanted more
     // than kMaxBoxes of them -- a silent cap in this layer has been wrong
@@ -185,6 +185,15 @@ public:
     // 64 a 10,000-piece base is traced in 157 frames, under three seconds,
     // and a wall the player has just put up is traced on the next frame.
     static const UINT kJobsPerFrame = 64;
+    // AND THE REAL BUDGET IS TEXELS, not pieces. What a batch costs is the
+    // texels it traces -- a 1 m panel is a few dozen and a 2 x 2 roof is a
+    // thousand -- so a piece count makes the frame cost depend on the
+    // DENSITY, and halving the texel quadrupled a batch from 1.5 ms to
+    // 5.6. Counted in texels, a frame costs what it costs whatever
+    // `kLightmapTexel` is, and the density becomes a memory decision
+    // alone. One job always goes through, so a single huge piece still
+    // makes progress rather than deadlocking the queue.
+    static const UINT kTexelsPerFrame = 7000;
     // The most pieces one trace may see. A ray reaches kBgReach (14 m), so
     // this is "everything within a room and a bit" -- 12 x 12 m of two-course
     // hall is 204 pieces and --leak-test's worst case. Past it the FURTHEST
@@ -229,7 +238,16 @@ private:
     bool trace_ = true;
     // The pieces waiting to be traced, and the set of them, so a piece
     // dirtied twice before its turn comes is queued once.
-    std::vector<uint32_t> queue_;
+    // TWO QUEUES, AND THE SECOND IS WHAT MAKES THE BOUNCE CONVERGE. The
+    // queue is a stack, so a piece re-marked for its next bounce pass used
+    // to be popped IMMEDIATELY -- it did all four of its passes in a row,
+    // reading neighbours whose means were still zero, and the answer
+    // depended on the order pieces happened to be in. A pass goes on
+    // `next_` instead and the two swap when the queue empties, so every
+    // piece gets pass 0 before any gets pass 1: breadth first, which is
+    // what an iteration means. It also makes a LOAD look right sooner --
+    // one sweep and every piece has the sky it sees directly.
+    std::vector<uint32_t> queue_, next_;
     std::unordered_map<uint32_t, char> queued_;
     size_t traced_ = 0, last_boxes_ = 0, box_capped_ = 0;
     bool requeue_all_ = true;
