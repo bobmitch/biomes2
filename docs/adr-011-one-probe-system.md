@@ -948,6 +948,127 @@ cascade's box. 131k probes of moments is 33 MB at 32 bins, ~8 at a coarser
 map. Worth it when big interiors matter; it would do nothing for the seam
 a player standing in a room is looking at.
 
+### The seam was a BIN LYING ABOUT ITS MEAN (2026-12-03)
+
+With the room dark the seam was the only thing in it, so it got its own
+hunt. **Diagnosed before anything was changed**, which is what kept it
+short:
+
+| instrument | reading | what it rules out |
+| --- | --- | --- |
+| `--post-debug 6` (direct alone) | max 15, mean 0.00 | the sun, the shadow bias, the cascades |
+| `--post-debug 7` (ambient alone) | max 255, mean 21.16 | it is all ambient |
+| `--time 23` | max 3 | it scales with the sky |
+| `BIOMES_NF_PIECES_GAIN=0` | over-20 4.04% -> 2.60% | half of it is not bounce |
+| the visibility term forced to 0 | over-20 4.04% -> **0.60%**, max 116 -> 113 | the broad seam is the cascade reader passing probes; one hot corner is not |
+
+So the cascade was keeping probes it should have rejected, and **a
+45-degree bin straddling a depth discontinuity is why**. At a junction half
+a bin's rays hit the wall at 0.1 m and half carry on to 4, so the MEAN
+reads about 2, the shaded point is 0.4 m away, `dist <= mean` passes it in
+full, and a daylight probe on the far side of the wall arrives at full
+weight. The spread is the tell -- such a bin has an enormous variance --
+so the comparison is now against a mean pulled `kCasDepthSigma` standard
+deviations DOWN. A bin that agrees with itself is untouched; one that does
+not is treated as the near thing it partly saw.
+
+Swept: sigma 1 takes the seam to 1.40% of the frame and sigma 2 to
+**1.27%**, against a floor of 0.60% with every cascade probe rejected
+outright. **The doorway is the control and it goes the right way** -- 4.9x
+-> 6.7x -> **7.4x** the sealed room -- which is what says this is
+occluding rather than merely darkening. 2 is kept.
+
+| | before | after |
+| --- | --- | --- |
+| 4 m hut | 87.8x | **145.2x** |
+| hall, from one end | 20.8x | **25.1x** |
+| hall + a storey | 70.2x | **88.4x** |
+| the doorway, against the sealed room | 4.9x | **7.4x** |
+| the seam (over luma 20 at EV100 11) | 4.04% | **1.27%** (floor 0.60%) |
+
++0.04 ms (the hut 4.396 -> 4.434 ms at 720p, the two-storey hall 5.915 ->
+5.965). The lamp at 23:00 is 46.4x where it was 66.9x, which is the
+denominator moving: the room it lights is darker.
+
+**TWO CHANGES THAT MEASURED AS NO-OPS WERE NOT, and section 21 is why
+anyone found out.** Both looked obviously right and both were reverted:
+
+- **`nf_cas_read` returning "true with zeros" when every probe is
+  rejected.** That is kNfVisPlaced's lesson -- "no probe to ask" is not
+  "no light here" -- applied one level too high. What sits under the 2 m
+  level is the heightfield's open sky, so there the distinction matters;
+  what sits under the CASCADE is the 2 m level, a real answer with
+  occlusion of its own, so falling through is right and asserting
+  darkness paints black.
+- **`built = 1` wherever the cascade answered**, on the argument that a
+  cascade probe exists only near a piece. At the box's EDGE kc is 0, the
+  answer returned is entirely the 2 m level's, and a confidence of 1 over
+  that level's "walled off, dark" asserts exact-zero ambient where the
+  heightfield should be lighting open air.
+
+Each was identical to the digit on the player's room, and together they
+put **2,340 pixels of exactly-zero ambient** into `--build-test` 21c's
+open lattice of posts and beams. A room really is the kindest shape this
+layer can be given, and section 21's four subjects are the standing
+answer to that.
+
+**What is left is the 2 m level.** The hot corner the diagnosis found
+(max 116, one vertical wall/wall junction) does not move with any of this:
+the 2 m probes have no visibility term and their bracket is two metres,
+and `cs_nf_vis`'s mask is computed per 1 m VOXEL, so at a wall the voxel a
+reader rounds into can be centred on the other side of it. gaps.md has it.
+
+### The 2 m level gets the visibility term, because the box WALKS (2026-12-03)
+
+**Found by walking, which is the one instrument nothing here has.** A
+player reported a large bright area that moved with the camera and asked
+whether it was screen-space. It was not, and the test that settled it cost
+nothing: walk towards it. It darkened on approach and brightened on
+retreat, which is the signature of the fine cascade's box -- 16 x 12 x 16 m
+**centred on the camera**. Inside it a surface got the visibility-tested
+cascade; outside it fell to the 2 m level, which had no such term at all.
+Decision 9's "already-dim term" again, now with a moving edge through the
+middle of the player's room.
+
+Three things were ruled out by measurement first, on the snapshot: the
+specular (forced to zero: 3.72 -> 3.53 mean luma), the sun (the direct
+target alone reads max 15 of 255), and the box itself IN THAT ROOM -- two
+interior cameras 3 m apart read 10.63 and 9.97. That last is why the
+snapshot could not show it: 41 pieces is smaller than the box.
+
+So the 2 m probes carry moments too: **64 bins, one per ray**, as an f16
+pair in a uint, four to a float4 -- sixteen float4, the same payload the
+cascade spends on 32 bins at full float. `kNfProbeFloat4s` 5 -> 21, 10.5
+-> 44 MB. `nf_march` reports how far each ray got (it had the number and
+threw it away); a ray that got out, ran out, or handed over to the coarse
+level reports FAR. **Every mode writes them, including the ones that cast
+no rays**: a slot that scrolls in from a probe which stood inside a wall
+would otherwise leave its near distances behind, and the next probe to
+hold it -- open air, a heightfield copy -- would be rejected by every
+reader round it.
+
+| | before | after |
+| --- | --- | --- |
+| hall, from one end | 25.2x | **72.5x** |
+| hall + a storey | 88.4x | **158.0x** |
+| 4 m hut (cascade only) | 145.4x | 145.5x |
+| the doorway, against the sealed room | 7.4x | 7.4x |
+
++0.12 ms (the hut 4.434 -> 4.567 ms at 720p, the two-storey hall 5.965 ->
+6.065). Walking the unbuilt world 6.65 ms at 1440p and a dug tunnel 20 m
+in at EV100 7.01, both unchanged -- the term encodes the TERRAIN's
+occlusion as well, and caves do not move.
+
+**The nearest bin was tried first and the ceiling said no.** The argument
+was that a 2 m bracket is too coarse for a 28-degree bin boundary to be
+the dominant frequency; a sealed hall's ceiling came out patterned with
+STARS AND DIAMONDS, which is the cascade's sawtooth in two dimensions -- a
+ceiling is where the direction from a point to the eight probes round it
+sweeps most of the map. Filtered over four bins it is gone, and the filter
+is free (6.089 -> 6.065 ms, noise). It costs some of the darkening, which
+is the honest trade: 84.9x unfiltered against 72.5x, and a finer map
+rather than a blurrier lookup is what would get it back.
+
 ### Indoors the eye does not adapt all the way (2026-12-03)
 
 With the light right, the picture still read as a comfortably lit room,
@@ -979,9 +1100,12 @@ spawn wood's own meter reads **9.58** -- 5.9 stops apart, because one is a
 card in an open field and the other is a closed birch wood at ground
 level. It is a reference, not a prediction. Swept on the player's room at
 15:47, reference EV100 14.90: 0 stops gives EV100 2.74 (the old
-behaviour), 6 gives 8.90, **8 gives 6.90** (4.2 stops under middle grey),
-10 gives 4.90, and 12 is a no-op. 8 is kept: it makes a built room want a
-light, which is what the lamp and the torch are for.
+behaviour), 5 gives 9.90, 6 gives 8.90, **7 gives 7.90** (5.2 stops under
+middle grey), 8 gives 6.90, 10 gives 4.90, and 12 is a no-op. 8 shipped
+first and a player called it still too light, so it is **7**. Below that
+the curve flattens in a SMALL room -- 6 and 7 are hard to tell apart
+there, because a room metering 1 nit is already near black and the only
+thing left to see is the seam.
 
 **Nothing else moves, checked rather than assumed**: outdoors EV100 9.58
 with the hold on and off to the digit; a dug tunnel 20 m in 7.01 both ways

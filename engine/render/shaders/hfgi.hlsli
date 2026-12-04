@@ -121,9 +121,23 @@ bool nf_sample_2m(float3 world, float3 n, out float4 vis, out float4 sr, out flo
         if (meta.x < 0.5f) continue;
         const float3 pc = float3(q * 2 + 1) + meta.yzw;
         const float3 v = pc - p;
-        const float len = length(v);
-        const float bf = 0.5f + 0.5f * dot(v / max(len, 1e-4f), n);
-        w *= bf * bf + 0.05f;
+        const float len = max(length(v), 1e-4f);
+        const float3 dir = v / len;
+        const float bf = 0.5f + 0.5f * dot(dir, n);
+        // THE VISIBILITY TERM AT THIS LEVEL TOO. The cascade has had it
+        // since the seam work; without it here, everything past the
+        // cascade's 16 m box -- which is a camera-centred window, so the
+        // boundary walks with the player -- was read with no occlusion at
+        // all, and a room bigger than the box brightened as you backed away
+        // from a wall. A player found it exactly that way.
+        uint4 bn;
+        float4 bw;
+        nf_probe_bins(-dir, bn, bw);
+        const uint db = i4 + uint(kNfProbeDepth);
+        const float2 mo = nf_probe_moments(g_nf_probes[db + (bn.x >> 2u)], g_nf_probes[db + (bn.y >> 2u)],
+                                           g_nf_probes[db + (bn.z >> 2u)], g_nf_probes[db + (bn.w >> 2u)],
+                                           bn, bw);
+        w *= (bf * bf + 0.05f) * nf_cas_visibility(mo, len);
         vis += w * g_nf_probes[i4 + 0u];
         sr  += w * g_nf_probes[i4 + 1u];
         sg  += w * g_nf_probes[i4 + 2u];
@@ -153,8 +167,16 @@ bool nf_sample_2m(float3 world, float3 n, out float4 vis, out float4 sr, out flo
             const float3 pc2 = float3(q2 * 2 + 1) + m2.yzw;
             const float3 v2 = pc2 - p;
             const float l2 = max(length(v2), 1e-4f);
-            const float bf2 = 0.5f + 0.5f * dot(v2 / l2, n);
-            const float w2 = (bf2 * bf2 + 0.05f) / max(l2 * l2, 1.0f);
+            const float3 d2 = v2 / l2;
+            const float bf2 = 0.5f + 0.5f * dot(d2, n);
+            uint4 bn2;
+            float4 bw2;
+            nf_probe_bins(-d2, bn2, bw2);
+            const uint db2 = j4 + uint(kNfProbeDepth);
+            const float2 mo2 = nf_probe_moments(g_nf_probes[db2 + (bn2.x >> 2u)], g_nf_probes[db2 + (bn2.y >> 2u)],
+                                                g_nf_probes[db2 + (bn2.z >> 2u)], g_nf_probes[db2 + (bn2.w >> 2u)],
+                                                bn2, bw2);
+            const float w2 = (bf2 * bf2 + 0.05f) * nf_cas_visibility(mo2, l2) / max(l2 * l2, 1.0f);
             vis += w2 * g_nf_probes[j4 + 0u];
             sr  += w2 * g_nf_probes[j4 + 1u];
             sg  += w2 * g_nf_probes[j4 + 2u];
@@ -237,6 +259,17 @@ bool nf_cas_read(float3 world, float3 n, out float k, out float4 vis, out float4
         sb  += w * g_nf_cas[i4 + 3u];
         wsum += w;
     }
+    // EVERY PROBE WALLED OFF MEANS ASK THE LEVEL BELOW, not darkness, and
+    // the difference from nf_sample_2m's kNfVisPlaced is what sits
+    // underneath. Under the 2 m level is the heightfield's open sky, so
+    // there "nobody to ask" had to be told apart from "nothing reaches
+    // here". Under THIS level is the 2 m level, which is a real answer with
+    // occlusion of its own -- so falling through is right, and asserting
+    // darkness paints black. Measured: `return placed` here is a no-op on a
+    // room (the player's snapshot, identical to the digit) and puts 2,340
+    // pixels of exactly-zero ambient into `--build-test` 21c's open lattice
+    // of posts and beams, where the cascade rejects everything and the sky
+    // is the honest answer.
     if (wsum <= 1e-6f) return false;
     const float inv = 1.0f / wsum;
     vis *= inv; sr *= inv; sg *= inv; sb *= inv;
@@ -265,6 +298,13 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
     }
     const bool have2 = nf_sample_2m(world, n, vis, sr, sg, sb, built);
     if (!have_cas) return have2;
+    // THE FADE IS THE CONFIDENCE, and forcing it to 1 "because a cascade
+    // probe only exists near a piece" is wrong at the box's edge: there
+    // kc is 0, the answer returned is entirely the 2 m level's, and where
+    // that level says "walled off, dark" a confidence of 1 asserts EXACT
+    // ZERO ambient instead of letting the heightfield light open air.
+    // Measured: a no-op on a room, and 2,337 black pixels in
+    // `--build-test` 21c's open lattice of posts and beams.
     built = max(built, kc);
     if (!have2) { vis = cv; sr = cr; sg = cg; sb = cb; return true; }
     vis = lerp(vis, cv, kc);

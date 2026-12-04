@@ -55,7 +55,10 @@ public:
     static const int kBlocks = kBx * kBy * kBz;
     static const int kPx = kNx / 2, kPy = kNy / 2, kPz = kNz / 2;   // probes of 2 m
     static const int kProbes = kPx * kPy * kPz;
-    static const int kProbeFloat4s = 5;
+    // 4 SH + meta + 16 of depth moments (near_field_common.hlsli's
+    // kNfProbeDepth; the shader's count is the one the kernels index
+    // with and the two must agree). 10.5 -> 44 MB.
+    static const int kProbeFloat4s = 21;
     static const int kMips = 5;
     // Heap: [40] the probes, [41] the occupancy (all mips) and [42] the top
     // surface per column, the range every lit pipeline's table already

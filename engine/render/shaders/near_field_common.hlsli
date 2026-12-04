@@ -15,8 +15,45 @@
 
 static const int3 kNfDims = int3(128, 64, 128);
 static const int3 kNfProbeDims = int3(64, 32, 64);
-static const int  kNfProbeFloat4s = 5;
+// 4 SH + meta + SIXTEEN of depth moments: the cascade's visibility term
+// (below) at this level too, which is what a room bigger than the cascade's
+// 16 m box rests on. 64 bins -- one per ray, the 8 x 8 map they are cast
+// into -- as an f16 PAIR in a uint, four bins to a float4, so the payload
+// is the same sixteen float4 the cascade spends on 32 bins at full float.
+// 10.5 -> 44 MB.
+static const int  kNfProbeFloat4s = 21;
+static const int  kNfProbeDepth = 5;
+// A ray that got out, and the clamp. The furthest a reader is from a probe
+// it consults is the 27-neighbourhood's corner, under 3 m.
+static const float kNfProbeDepthMax = 8.0f;
 static const int  kNfMips = 5;
+
+uint nf_pack_moments(float2 m) { return f32tof16(m.x) | (f32tof16(m.y) << 16); }
+float2 nf_unpack_moments(uint u) { return float2(f16tof32(u & 0xFFFFu), f16tof32(u >> 16)); }
+// Component `c` of a float4, by compares rather than by index: a vector
+// indexed dynamically is the same trap as a local array indexed dynamically
+// (CLAUDE.md), and three selects are cheaper than finding out.
+float nf_comp(float4 v, uint c) {
+    return c == 0u ? v.x : (c == 1u ? v.y : (c == 2u ? v.z : v.w));
+}
+// A bin's moments blended into what the slot held. The `keep <= 0` branch is
+// not an optimisation: a slot that has never been written holds whatever was
+// in the buffer, and lerp(new, NaN, 0) is NaN.
+// A probe's moments towards `d`, filtered over the four bins round it. The
+// buffer differs between the readers (SRV) and the trace (UAV), so the four
+// float4 come in rather than the buffer.
+float2 nf_probe_moments(float4 a, float4 b, float4 c, float4 e, uint4 bins, float4 w) {
+    return w.x * nf_unpack_moments(asuint(nf_comp(a, bins.x & 3u))) +
+           w.y * nf_unpack_moments(asuint(nf_comp(b, bins.y & 3u))) +
+           w.z * nf_unpack_moments(asuint(nf_comp(c, bins.z & 3u))) +
+           w.w * nf_unpack_moments(asuint(nf_comp(e, bins.w & 3u)));
+}
+
+float2 nf_blend_moment(float d, float old_bits, float keep) {
+    const float2 nw = float2(d, d * d);
+    if (keep <= 0.0f) return nw;
+    return lerp(nw, nf_unpack_moments(asuint(old_bits)), keep);
+}
 
 // ADR-011 PHASE 3: THE 0.5 m ANALYTIC CASCADE (near_field.h kCas*). A third
 // level under the 2 m probes, 32 x 24 x 32 cells of half a metre -- 16 x 12
@@ -81,6 +118,33 @@ float2 nf_oct_enc(float3 d) {
     return saturate(p * 0.5f + 0.5f);
 }
 
+// The 2 m level's own map is 8 x 8 -- one bin per ray, 64 of them, about a
+// 28 degree cone each where the cascade's 32 are 45. Nearest bin, not the
+// cascade's bilinear four: the sawtooth that forced filtering there is a
+// half-metre lattice drawing a half-metre pattern, and at 2 m the bracket
+// is coarse enough that a bin boundary is nowhere near the dominant
+// frequency. Measured both ways below.
+uint nf_probe_bin(float3 d) {
+    const float2 uv = nf_oct_enc(d);
+    return min(uint(uv.y * 8.0f), 7u) * 8u + min(uint(uv.x * 8.0f), 7u);
+}
+
+// ...AND IT NEEDS FILTERING AFTER ALL. The nearest bin was tried on the
+// argument that a 2 m bracket is too coarse for a 28-degree bin boundary to
+// be the dominant frequency. It is not: a sealed hall's CEILING came out
+// patterned with stars and diamonds, which is the cascade's sawtooth in two
+// dimensions -- a ceiling is where the direction from a point to the eight
+// probes round it sweeps most of the map. Four bins and a lerp, as the
+// cascade does it.
+void nf_probe_bins(float3 d, out uint4 bins, out float4 w) {
+    const float2 uv = nf_oct_enc(d) * 8.0f - 0.5f;
+    const float2 f = floor(uv), t = uv - f;
+    const int2 x = clamp(int2(int(f.x), int(f.x) + 1), 0, 7);
+    const int2 y = clamp(int2(int(f.y), int(f.y) + 1), 0, 7);
+    bins = uint4(uint(y.x * 8 + x.x), uint(y.x * 8 + x.y), uint(y.y * 8 + x.x), uint(y.y * 8 + x.y));
+    w = float4((1.0f - t.x) * (1.0f - t.y), t.x * (1.0f - t.y), (1.0f - t.x) * t.y, t.x * t.y);
+}
+
 // Which of the 32 bins a direction falls in, laid out as the trace lays its
 // rays out: 8 across, 4 down, bin = y * 8 + x.
 uint nf_cas_bin(float3 d) {
@@ -115,10 +179,23 @@ void nf_cas_bins(float3 d, out uint4 bins, out float4 w) {
 // CUBED, as DDGI does, to pull the shoulder in -- without it a probe just
 // behind a wall keeps a tenth of its weight, which on daylight against a
 // dark room is the whole seam again.
+// A BIN THAT STRADDLES A DEPTH DISCONTINUITY LIES ABOUT ITS MEAN, and at
+// 45 degrees across every bin at a junction does. Half its rays hit the
+// wall at 0.1 m and half carry on to 4, so the MEAN reads 2 m, the shaded
+// point is 0.4 m away, `dist <= m.x` passes it in full, and a daylight
+// probe on the far side of the wall is kept at full weight. That is what
+// drew the broad part of the seam. The spread is the tell -- such a bin has
+// an enormous variance -- so the comparison is against a mean pulled
+// `kCasDepthSigma` standard deviations DOWN: a bin that agrees with itself
+// is unchanged, and one that does not is treated as the near thing it
+// partly saw.
+static const float kCasDepthSigma = 2.0f;
+
 float nf_cas_visibility(float2 m, float dist) {
-    if (dist <= m.x) return 1.0f;
     const float var = max(m.y - m.x * m.x, 0.0f);
-    const float dd = dist - m.x;
+    const float mu = m.x - kCasDepthSigma * sqrt(var);
+    if (dist <= mu) return 1.0f;
+    const float dd = dist - mu;
     const float c = var / (var + dd * dd);
     return saturate(c * c * c);
 }

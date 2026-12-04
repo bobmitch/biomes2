@@ -87,24 +87,38 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   Grass is the bigger share for its overdraw. [Local lights]
 
 ## The near field's two levels (built; what is left)
-- **The 2 m level has no visibility term.** The 0.5 m cascade stores DDGI
-  depth moments per ray bin and the readers weight it by a Chebyshev test
-  (ADR-011, "A sealed room at a ROOM's scale"); the 2 m probes have only
-  `cs_nf_vis`'s 1 m voxel mask, and their bracket is two metres across.
-  Measured: its seam is narrower and THREE TIMES HOTTER than the
-  cascade's (1.85% of the frame over luma 60 against 0.60%), and the clean
-  statement is the 4 m hut's 87.8x against the 12 m hall's 20.8x from one
-  end -- about 4x, and only past the cascade's 16 m box. 131k probes of
-  moments is 33 MB at 32 bins and ~8 at a coarser map. It would do
-  nothing for a player standing IN a room, whose surfaces are the
-  cascade's. [Near field; Building]
+- **The 2 m level's visibility term is BUILT** (2026-12-03): 64 depth bins
+  a probe, one per ray, as f16 pairs in sixteen float4 (`kNfProbeFloat4s`
+  5 -> 21, 10.5 -> 44 MB), read back through the same conservative
+  Chebyshev test the cascade uses and filtered over the four bins round
+  the direction. A player found why it mattered by walking: the cascade's
+  box is CAMERA-CENTRED, so a room bigger than it brightened as they
+  backed away from a wall and darkened as they approached. The hall's far
+  end went 25.2x -> **72.5x**, the two-storey hall 88.4x -> **158.0x**,
+  for +0.12 ms. What is left of it: the nearest bin alone patterned a
+  ceiling with stars and diamonds, so it is filtered -- and filtering
+  costs some of the darkening (84.9x unfiltered against 72.5x), which a
+  finer map would get back. [Near field; Building]
 - **A bright seam survives at concave junctions**, and with a room now
   correctly dark it is the most visible thing in one: a thin line where a
-  wall meets a floor or a ceiling, 4.12% of the frame over luma 20 at
-  daylight exposure (6.96% before the visibility term, and the brightest
-  pixels 1.51% -> 0.60%). The two DDGI levers not yet tried are a VIEW
-  bias on top of the normal bias, and a low-weight crush. [Near field;
-  Building]
+  wall meets a floor or a ceiling. 6.96% of the frame over luma 20 at
+  daylight exposure before the visibility term, 4.04% with it, **1.27%
+  once a contaminated bin stopped lying about its mean** (ADR-011, "The
+  seam was a BIN LYING ABOUT ITS MEAN") -- against a floor of **0.60%**
+  with every cascade probe rejected outright. So about two thirds of what
+  is left is the 2 m level and a third is the cascade still passing
+  something. The DDGI levers not yet tried on the cascade's third are a
+  VIEW bias on top of the normal bias, a low-weight crush, and more depth
+  bins than the 32 the rays give (DDGI fills a finer map temporally,
+  which would need each thread to write the bin its JITTERED direction
+  landed in rather than its own). [Near field; Building]
+- **The 2 m level's share of the seam is one hot corner and it does not
+  move**: max luma 116 of 255 at a vertical wall/wall junction, unchanged
+  by everything the cascade has learned. Two causes, both structural at
+  that pitch: no visibility term (above), and `cs_nf_vis`'s mask is
+  computed per 1 m VOXEL from the voxel's own centre, so at a 0.12 m wall
+  the voxel a reader rounds into can be centred on the far side of it and
+  describe the wrong room. [Near field; Building]
 - **The piece loop is O(n) PER RAY and there is no spatial structure.**
   `nf_piece_t` walks every gathered box with a sphere reject; the gather
   is the nearest BG_BOXES (512) within 20 m of the CAMERA. Measured: a

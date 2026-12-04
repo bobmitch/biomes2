@@ -627,6 +627,7 @@ bool nf_cas_irradiance(float3 p, float3 n, out float3 res) {
         sb += w * u_cas[i4 + 3u];
         wsum += w;
     }
+    // Ask the level below, as the per-pixel reader does: see hfgi.hlsli.
     if (wsum <= 1e-6f) return false;
     const float inv = 1.0f / wsum;
     res = kSkyMean * hf_irradiance(sv * inv, n) +
@@ -675,8 +676,18 @@ float3 nf_hit_irradiance(float3 p, float3 n, bool strict) {
         // test at a hit uses.
         if (strict && nf_piece_blocks(q, pc)) continue;
         const float3 tw = lerp(1.0f - t, t, float3(o));
-        const float bf = 0.5f + 0.5f * dot(v * rsqrt(max(dot(v, v), 1e-6f)), n);
-        const float w = tw.x * tw.y * tw.z * (bf * bf + floor_w);
+        const float lenv = max(length(v), 1e-4f);
+        const float3 dirv = v / lenv;
+        const float bf = 0.5f + 0.5f * dot(dirv, n);
+        // The same visibility term the per-pixel reader uses.
+        uint4 bnv;
+        float4 bwv;
+        nf_probe_bins(-dirv, bnv, bwv);
+        const uint dbv = i4 + uint(kNfProbeDepth);
+        const float2 mov = nf_probe_moments(u_probes[dbv + (bnv.x >> 2u)], u_probes[dbv + (bnv.y >> 2u)],
+                                            u_probes[dbv + (bnv.z >> 2u)], u_probes[dbv + (bnv.w >> 2u)],
+                                            bnv, bwv);
+        const float w = tw.x * tw.y * tw.z * (bf * bf + floor_w) * nf_cas_visibility(mov, lenv);
         sv += w * u_probes[i4 + 0u];
         sr += w * u_probes[i4 + 1u];
         sg += w * u_probes[i4 + 2u];
@@ -1019,10 +1030,16 @@ bool nf_piece_near(float3 c) { return nf_piece_near_r(c, nf_piece.y); }
 // meets rock before kNfSplit -- its interval starts in rock, and it has
 // nothing to say -- and its hits are lit by the sun (faded, kNfCoarseSunFar)
 // and the static local lights (nf_hit).
-void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, out float vis, out float3 rad) {
+void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, out float vis, out float3 rad,
+              out float hit_t) {
     a = 1.0f;
     vis = 0.0f;
     rad = float3(0.0f, 0.0f, 0.0f);
+    // HOW FAR THIS RAY GOT, for the visibility term. A ray that met something
+    // reports where; one that got out, ran out, or handed over to the coarse
+    // level reports FAR, which is the honest answer for a reader two metres
+    // away either way.
+    hit_t = kNfProbeDepthMax;
     float t = 0.3f, t_air = 0.0f;
     bool tried = !fine || !merge;
     uint outcome = 0u;   // 0 ran out (dark), 1 got out, 2 met rock
@@ -1135,6 +1152,7 @@ void nf_march(float3 o, float3 d, uint bin, bool fine, bool merge, out float a, 
         vis *= esc;
         rad *= esc;
     } else if (outcome == 2u) {
+        hit_t = min(t_air, kNfProbeDepthMax);
         if (!fine && t_air < kNfSplit) { a = 0.0f; return; }
         const bool near_hit = t_air < kNfSplit;
         const float sun_w = (fine && near_hit) ? 1.0f
@@ -1167,6 +1185,8 @@ groupshared float4 gs_nf_v[kNfRays];
 groupshared float4 gs_nf_r[kNfRays];
 groupshared float4 gs_nf_g[kNfRays];
 groupshared float4 gs_nf_b[kNfRays];
+// How far each ray got: one value per BIN, not reduced with the SH.
+groupshared float  gs_nf_d[kNfRays];
 
 // Within a fast light's reach (the carried torch, a campfire just placed):
 // the probe's blend is the light's, short, so the bounce follows it.
@@ -1293,6 +1313,14 @@ void nf_probe_body(uint li, uint k, bool from_live) {
     if (mode == 3u && merge && k < 8u && nf_coarse_seen(c + off, k)) InterlockedOr(gs_nf_cvis, 1u << k);
     GroupMemoryBarrierWithGroupSync();
     float4 sv = 0.0f, sr = 0.0f, sg = 0.0f, sb = 0.0f;
+    // The probe's history, read before thread 0 overwrites the meta: every
+    // thread needs the blend it implies for its OWN bin's moments.
+    const float was_valid = live ? u_probes[o4 + 4u].x : 0.0f;
+    // FAR unless a ray says otherwise, which is what the modes that cast no
+    // rays want: a heightfield copy (mode 1) is open air and must be fully
+    // visible to every reader, and one held dark (4) is already dark by its
+    // SH rather than by being rejected.
+    float ray_dist = kNfProbeDepthMax;
     if (mode == 3u) {
         // JITTERED BY AN R2 SEQUENCE OVER THE PROBE'S UPDATES, from a
         // hashed start per ray -- the coarse level's rule, and the
@@ -1320,7 +1348,7 @@ void nf_probe_body(uint li, uint k, bool from_live) {
         const float dw = 4.0f * 3.14159265f / float(kNfRays);
         float a, vis;
         float3 rad;
-        nf_march(c + off, d, k, true, merge, a, vis, rad);
+        nf_march(c + off, d, k, true, merge, a, vis, rad, ray_dist);
         const float4 basis = float4(kHfY00, kHfY1 * d) * dw;
         sv = vis * basis;
         sr = rad.r * basis;
@@ -1331,6 +1359,7 @@ void nf_probe_body(uint li, uint k, bool from_live) {
     gs_nf_r[k] = sr;
     gs_nf_g[k] = sg;
     gs_nf_b[k] = sb;
+    gs_nf_d[k] = ray_dist;
     GroupMemoryBarrierWithGroupSync();
     [unroll] for (uint h = kNfRays / 2u; h > 0u; h >>= 1u) {
         if (k < h) {
@@ -1340,6 +1369,37 @@ void nf_probe_body(uint li, uint k, bool from_live) {
             gs_nf_b[k] += gs_nf_b[k + h];
         }
         GroupMemoryBarrierWithGroupSync();
+    }
+    // THE DEPTH MOMENTS, BEFORE THE MODES THAT RETURN EARLY. Every mode
+    // writes them: a slot that scrolled in from a probe standing inside a
+    // wall would otherwise leave its near distances behind, and the next
+    // probe to hold that slot -- open air, a heightfield copy -- would be
+    // rejected by every reader round it. The blend is worked out per thread
+    // from `was_valid` rather than from the meta thread 0 is about to
+    // overwrite, and is 0 for any mode that cast no rays.
+    float keep_d = 0.0f;
+    if (mode == 3u && !fresh && was_valid >= 0.5f) {
+        if (settle) {
+            const float n = float(nf_settle + nf_level);
+            keep_d = min(nf_keep_box, n / (n + 1.0f));
+        } else if (from_live) {
+            keep_d = pow(nf_near_fast(c) ? nf_live.y : nf_live.x, float(interval));
+        } else {
+            keep_d = nf_keep_box;
+        }
+    }
+    // FOUR BINS TO A FLOAT4, so sixteen threads write them and not
+    // sixty-four: two stores into the same structured element clobber each
+    // other whole, whichever quarters they meant to touch.
+    if (live && mode != 0u && k < 16u) {
+        const uint di = o4 + uint(kNfProbeDepth) + k;
+        const float4 old4 = u_probes[di];
+        const float2 m0 = nf_blend_moment(gs_nf_d[4u * k + 0u], old4.x, keep_d);
+        const float2 m1 = nf_blend_moment(gs_nf_d[4u * k + 1u], old4.y, keep_d);
+        const float2 m2 = nf_blend_moment(gs_nf_d[4u * k + 2u], old4.z, keep_d);
+        const float2 m3 = nf_blend_moment(gs_nf_d[4u * k + 3u], old4.w, keep_d);
+        u_probes[di] = asfloat(uint4(nf_pack_moments(m0), nf_pack_moments(m1), nf_pack_moments(m2),
+                                     nf_pack_moments(m3)));
     }
     if (k != 0u || mode == 0u) return;
     if (mode == 4u) {
@@ -1566,7 +1626,8 @@ void nf_coarse_body(uint gi_in, uint k, bool from_live) {
     float a = 1.0f, vis = 0.0f;
     float3 rad = float3(0.0f, 0.0f, 0.0f);
     if (mode == 2u) {
-        nf_march(pc, d, bin, false, false, a, vis, rad);
+        float coarse_t;
+        nf_march(pc, d, bin, false, false, a, vis, rad, coarse_t);
     } else {
         float2 uv;
         float top;

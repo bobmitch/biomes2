@@ -4316,10 +4316,13 @@ the display floor), `--ev-floor <open> <under>`, `--indoor-stops <n>`,
   reads **9.58**, 5.9 stops apart, because one is an open field and the
   other a closed birch wood at ground level. It is a reference, not a
   prediction. Swept on a player's sealed room at 15:47 (reference 14.90):
-  0 stops gives EV100 2.74 (the old behaviour), 6 gives 8.90, **8 gives
-  6.90** -- 4.2 stops under middle grey -- 10 gives 4.90, and 12 is a
-  no-op. 8 makes a built room want a light, which is what the lamp and the
-  torch are for. Measured unmoved: outdoors 9.58 with the hold on and off
+  0 stops gives EV100 2.74 (the old behaviour), 5 gives 9.90, 6 gives
+  8.90, **7 gives 7.90** -- 5.2 stops under middle grey -- 8 gives 6.90,
+  10 gives 4.90, and 12 is a no-op. 8 was the first default and a player
+  called it still too light; 7 is where it sits. Under that the curve
+  flattens in a small room (6 and 7 are hard to tell apart there) because
+  the room meters 1 nit and is already near black. It makes a built room
+  want a light, which is what the lamp and the torch are for. Measured unmoved: outdoors 9.58 with the hold on and off
   to the digit, a dug tunnel 20 m in 7.01 both ways, the mushroom lamp at
   23:00 still 66.9x, and every nits figure in `--leak-test` unchanged (the
   meter's histogram is absolute, so no ratio in this file was measured
@@ -5595,9 +5598,48 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   The lookup is BILINEAR over the 2x2 bins, not the nearest: a bin is 45
   degrees across and the nearest alone brought the seam back as a sawtooth
   at the probe pitch. `kNfCasFloat4s` 5 -> 21 (2.0 -> 8.3 MB), +0.12 ms;
-  see Building for the numbers. **The 2 m level has no such term** -- only
-  `cs_nf_vis`'s 1 m voxel mask, which does now test pieces -- and that is
-  most of why a hall reads 20.8x where a hut reads 87.8x (gaps.md).
+  see Building for the numbers.
+  **THE 2 m LEVEL CARRIES IT TOO** (2026-12-03): 64 bins a probe, one per
+  ray, as an f16 pair in a uint and four to a float4 -- sixteen float4, the
+  same payload the cascade spends on 32 bins at full float
+  (`kNfProbeFloat4s` 5 -> 21, 10.5 -> 44 MB). `nf_march` reports how far
+  each ray got, which it had and was throwing away. **Every mode writes
+  them, including the ones that cast no rays**: a slot scrolling in from a
+  probe that stood inside a wall would leave its near distances behind, and
+  the open-air copy that next holds that slot would be rejected by every
+  reader round it. **A PLAYER FOUND WHY IT MATTERS BY WALKING**, which is
+  the one instrument nothing headless here has: the cascade's box is
+  CAMERA-CENTRED, so a room bigger than 16 m brightened as they backed away
+  from a wall and darkened as they walked at it. The hall's far end 25.2x ->
+  **72.5x**, the two-storey hall 88.4x -> **158.0x**, the hut unchanged at
+  145.5x (it is all cascade), +0.12 ms, caves and the unbuilt world unmoved
+  (a dug tunnel 20 m in EV100 7.01 either way, walking 6.65 ms). The
+  nearest bin alone patterned a ceiling with STARS AND DIAMONDS -- the
+  sawtooth in two dimensions, a ceiling being where the direction to the
+  eight probes sweeps most of the map -- so it is filtered over four bins,
+  which is free and costs some darkening (84.9x unfiltered, 72.5x).
+  **AND A BIN LIES ABOUT ITS MEAN WHERE IT STRADDLES A DEPTH
+  DISCONTINUITY**, which at a junction every bin does: half its rays hit
+  the wall at 0.1 m and half carry on to 4, so the MEAN reads about 2, a
+  point 0.4 m away passes `dist <= mean` in full, and a daylight probe on
+  the far side of the wall arrives at full weight. The spread is the tell,
+  so the comparison is against a mean pulled `kCasDepthSigma` (2) standard
+  deviations DOWN -- a bin that agrees with itself is untouched. Swept:
+  sigma 1 takes the seam from 4.04% of the frame to 1.40%, sigma 2 to
+  **1.27%**, against a floor of 0.60% with every cascade probe rejected.
+  **The doorway is the control and it goes the right way** (4.9x -> 7.4x
+  the sealed room), which is what says this occludes rather than merely
+  darkens. Hut 87.8x -> **145.2x**, the two-storey hall 70.2x -> **88.4x**,
+  +0.04 ms.
+  **Two changes that measured as NO-OPS were not** (both reverted; ADR-011
+  has them). Returning "true with zeros" when every cascade probe is
+  rejected is kNfVisPlaced's lesson applied one level too high -- under the
+  2 m level is the heightfield's open sky, under the CASCADE is the 2 m
+  level, so falling through is right and asserting darkness paints black.
+  And `built = 1` wherever the cascade answered is wrong at the box's EDGE,
+  where kc is 0 and the answer returned is entirely the 2 m level's.
+  Identical to the digit on a room; together **2,340 pixels of exactly-zero
+  ambient** in `--build-test` 21c's open lattice of posts and beams.
 - **A building is in the volume too** (ADR-009 phase 3): a cell inside a
   placed piece is scattered solid in the same list the edits use, and the
   sky-access flood stops calling the air over a hut open by construction.
