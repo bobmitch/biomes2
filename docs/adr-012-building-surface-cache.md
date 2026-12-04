@@ -131,7 +131,7 @@ user asked for. `occludes_light` stays what a window will be.
 | 0 | **BUILT.** A cache allocated per piece face, filled with a constant, sampled in the draw. Proves the plumbing and the atlas. | `--build-test` section 25, below. |
 | 1 | **BUILT.** Filled from the analytic box tracing, amortised over frames. **The decision point, and the answer is yes.** | `--leak-test`: all four building verdicts PASS the 40x bar by three to four orders of magnitude, once the pieces were made to cast shadows out of the camera's frustum. `--build-test` 26. |
 | 2 | Swap the tracer for a DXR TLAS. | The same verdicts unmoved, and a 10,000-piece build at frame cost. |
-| 3 | Emissive pieces back: a lamp is a surface that adds radiance. | `--leak-test`'s lamp rows -- 0 lux two metres outside its wall, and the room at 23:00 against the same with its light not told. |
+| 3 | **BUILT.** Emissive pieces back: a lamp is a surface that adds radiance. | `--leak-test`'s lamp rows: 0 lux two metres outside its wall, and the room at 23:00 **19.6x** the same with its light not told. All four building verdicts PASS. |
 | 4 | Windows: `occludes_light` on a row, a pane that passes most of the light. | A room with a window is between a sealed one and a doorway. |
 
 ## What phase 0 built, and what it measured
@@ -392,6 +392,80 @@ look at again before deciding whether 12.5 cm is worth four times the
 memory.
 
 **The verdict on the decision point: a surface cache looks right.**
+
+## What phase 3 built: a lamp lights its room again
+
+`cs_lm_trace` keeps the nearest box along each ray instead of stopping at
+the first, and where that box emits, the texel takes its radiance.
+`--no-build-emit` is the A/B and the gain is a tunable, as it was.
+
+**A TEXEL NEEDS NO DIRECTION, and that is the win again.** ADR-010 decision
+3 had to store a mean DIRECTION beside the mean radiance -- a directionless
+payload was out by 81% of the mean -- because a CELL OF AIR faces no way at
+all and the same number had to serve every surface round it. A texel has one
+normal, so the cosine is applied where the rays are cast and what comes back
+is already the directional answer: `lm_ray` is a cosine-weighted hemisphere
+about that face, and the mean over it times kPi is the irradiance, by the
+same convention `lighting.hlsli` multiplies kSkyMean by. `bg_emit_weight`
+and the second volume it needed are not wanted here at all.
+
+**THE CHANNELS SPLIT.** Alpha is the share of the outside the face can see,
+a multiplier on the sky and the bounce; RGB is what the room's own lamps put
+there, coloured. A multiplier could never carry a lamp: at 23:00 the sky is
+nothing, and anything times nothing is nothing. The atlas was already
+R16G16B16A16 with its fourth channel called waste, so phase 3 costs no
+memory and no format change.
+
+**AND A LAMP HAS TO BE THE NEAREST BOX TO BE SEEN**, which is why the ray
+returns a distance. A mask cannot tell "the lamp" from "the wall in front of
+the lamp": both say the ray met a box. `bg_ray_t` has returned that distance
+since ADR-010 phase 6 and survived the removal; so did `Structures::Box::em`.
+Phase 3 is mostly those two being used again.
+
+### The numbers
+
+`--leak-test`'s lamp rows, which are the ADR's own guard for this phase:
+
+| | phase 1 | phase 3 |
+| --- | --- | --- |
+| the sealed room at 23:00 | 0.00101 nits (the histogram floor) | **0.0198** |
+| ... with its light not told | 0.00101 | 0.00101 |
+| the ratio | 1.0x -- FAIL | **19.6x -- PASS** |
+| by day | 0.00291 | 0.0384 |
+| lux 2 m outside its wall | 0 | **0** |
+
+**ALL FOUR BUILDING VERDICTS NOW PASS.** The hut's was held RED by this one
+row (`ok_emit`) after the casters were fixed, and it is green.
+
+**19.6x where ADR-011's probe volume reported 114x, and both are honest.**
+That volume bounced through the near field's own probes and lit the AIR of
+the room as well; this is ONE bounce onto surfaces. A room with a single
+lamp is mostly indirect light, so the difference is the missing bounce and
+not a fault in either. It wants a piece MATERIAL, which is the same thing
+the sky-only texel has wanted since phase 1 (gaps.md).
+
+**Cost: 0.02 ms, against the volume's 0.30.** Standing in the lit room at
+1280 x 720, 4.375 ms with the lamp against 4.354 with it taken away. The
+piece-level `any_emit` flag is what buys that: where nothing within reach
+emits -- every room anyone has built so far -- the inner loop keeps phase
+1's early-out on the first hit, so a wall with no lamp near it costs what it
+cost before. Standing in the unlit hut 4.364 ms told against phase 1's
+4.382; walking the shipping world 6.54 ms. `--build-test` and `--craft-test`
+0 failures, cracks 0, 26c still 0 of 2,764,800 channels.
+
+**What it looks like**, which is the half a ratio cannot report: the wall
+the lamp hangs on is lit round it and falls off smoothly, the plank grain
+reads through, and the side walls go dark because a flat panel seen
+edge-on subtends almost nothing -- which is what a panel does. The one
+wrong thing is the lamp's OWN face: a texel on it cannot see the caps
+beside it, so the wood between them is black (gaps.md).
+
+**A shader that will not compile reads as "the piece table did not load".**
+`build.hlsl` failed to build for one run here and `--leak-test` reported
+`VOID: the piece table did not load`, which points at the JSON; the real
+error was in `build/startup.txt` under `pieces NOT loaded (no building)`.
+`g_build_ok` is the table AND `init_builds`, and the message names only the
+first.
 
 ## Risks
 

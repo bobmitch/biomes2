@@ -313,10 +313,23 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   the honest seam between the two systems rather than a bug -- but it is
   where a room built straight onto a hillside will read wrong.
   [Building; ADR-012]
-- **Emissive pieces are out of the cache** (ADR-012 phase 3) and
-  `occludes_light` still has no row (phase 4), so a lamp lights nothing
-  and no piece has a window. `mushroom_lamp` still glows and still lights
-  nothing: ADR-010 phase 6's own light was removed with the probe volume.
+- **A LAMP LIGHTS ONLY WHAT IT CAN SEE DIRECTLY** (ADR-012 phase 3, built
+  2026-12-04). The trace is one bounce: a texel takes the lamp's radiance
+  where a ray ends on it, and nothing takes the light a lit wall passes to
+  the wall beside it. In a room with one lamp that is most of the light,
+  which is why the night reading is **19.6x** where ADR-011's probe volume
+  -- which bounced through the near field's own probes and lit the AIR as
+  well -- reported 114x. Both are honest about what they model. The bounce
+  wants a piece MATERIAL (ADR-009 decision 11b), which is the same thing
+  the sky-only texel wants. [Building; ADR-012 phase 3]
+- **THE LAMP'S OWN PANEL IS BLACK BETWEEN ITS CAPS.** A texel on an
+  emitter's own face cannot see that face -- they are coplanar -- so in a
+  sealed room at night the wood between the glowing caps has no light at
+  all and reads as hard dots on black. It is the one surface a
+  single-bounce trace can never reach, and it is the same missing bounce
+  as above. [Building; ADR-012 phase 3]
+- **`occludes_light` still has no row** (ADR-012 phase 4), so no piece has
+  a window and a sealed shed is the darkest thing a player can build.
   [Building; ADR-012]
 - **The trace is the O(n) box loop, not a TLAS** (ADR-012 phase 2). 512
   boxes per piece, 32 rays per texel, and the piece loop is linear per ray

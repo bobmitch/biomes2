@@ -58,6 +58,11 @@ struct LmBox {
     float4 c_cs;
     float4 h_sn;
     float4 pitch;    // cp, sp
+    // WHAT IT GIVES OFF, linear nits x the gain (ADR-012 phase 3): the
+    // piece's own `emissive`, zero for everything that does not emit. An
+    // emitter is an ordinary box here and occludes like any other; it is
+    // only that a ray ending on it comes back carrying this.
+    float4 em;
 };
 
 StructuredBuffer<LmJob>  g_lm_jobs  : register(t0);
@@ -67,7 +72,11 @@ StructuredBuffer<LmBox>  g_lm_boxes : register(t2);
 [numthreads(16, 16, 1)]
 void cs_lm_fill(uint3 id : SV_DispatchThreadID) {
     if (id.x >= lm_w || id.y >= lm_h) return;
-    u_lm[id.xy] = float4(lm_fill, lm_fill, lm_fill, 1.0f);
+    // THE SHARE IS THE ALPHA and the emitters are the rgb (phase 3). An
+    // untraced texel has no lamp on it, whatever the fill says: the fill is
+    // what a piece gets where nothing has been traced, and a room full of
+    // light it has not measured is the one answer it must not give.
+    u_lm[id.xy] = float4(0.0f, 0.0f, 0.0f, lm_fill);
 }
 
 // HOW FAR OFF ITS OWN FACE A TEXEL'S RAYS START. A piece's box IS its drawn
@@ -170,10 +179,18 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         float3 tg, bt;
         lm_frame(n, tg, bt);
         int open = 0;
+        float3 lit = float3(0.0f, 0.0f, 0.0f);
         for (int j = 0; j < BG_RAYS; ++j) {
             const float3 d = lm_ray(j, n, tg, bt);
-            bool blocked = false;
-            for (uint bj = 0; bj < bn && !blocked; ++bj) {
+            // THE NEAREST BOX ALONG THE RAY, not merely whether there is
+            // one. An emitter has to be the nearest thing to be seen -- a
+            // lamp behind a wall lights nothing and a lamp in front of one
+            // lights everything -- and a bit cannot tell those two apart,
+            // since both say "this ray met a box". `bg_ray_t` is the same
+            // slab test returning the entry distance it computes anyway.
+            float best = kBgFar;
+            float3 bem = float3(0.0f, 0.0f, 0.0f);
+            for (uint bj = 0; bj < bn; ++bj) {
                 const LmBox bx = g_lm_boxes[b0 + bj];
                 const float dwx = p.x - bx.c_cs.x, dwy = p.y - bx.c_cs.y, dwz = p.z - bx.c_cs.z;
                 if (!bg_box_in_reach(dwx, dwy, dwz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z)) continue;
@@ -183,13 +200,30 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                 float dx, dy, dz;
                 bg_dir_in_box(d.x, d.y, d.z, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
                               dx, dy, dz);
-                blocked = bg_ray_hits(ox, oy, oz, dx, dy, dz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z);
+                const float t = bg_ray_t(ox, oy, oz, dx, dy, dz,
+                                         bx.h_sn.x, bx.h_sn.y, bx.h_sn.z);
+                if (t < best) { best = t; bem = bx.em.xyz; }
+                // NOTHING WITHIN REACH EMITS -- which is every room anyone
+                // has built so far -- and then the FIRST hit is the whole
+                // answer, so the loop stops where phase 1's did and costs
+                // what phase 1 cost. The flag is per JOB, so it is uniform
+                // across the group and the branch is free.
+                if (t < kBgFar && job.range.z == 0u) break;
             }
-            if (!blocked) ++open;
+            if (best >= kBgFar) ++open; else lit += bem;
         }
         const float share = float(open) * (1.0f / float(BG_RAYS));
+        // THE MEAN RADIANCE OVER THE RAY SET, which the pixel shader turns
+        // into an irradiance with the same kPi the sky term already gets.
+        // `lm_ray` is COSINE-weighted about this face's own normal, so the
+        // cosine is applied where the rays are cast and the mean is the
+        // directional answer already -- the same structural win the share
+        // has. ADR-010's `bg_emit_weight` and its mean DIRECTION exist for
+        // a cell of air, which faces no way at all; a texel has a normal
+        // and needs none of it.
+        const float3 emit = lit * kBgEmitMean;
         const uint2 at2 = uint2(uint(job.tile.x) + uint(fa.rect.x) + uint(iu),
                                 uint(job.tile.y) + uint(fa.rect.y) + uint(iv));
-        u_lm[at2] = float4(share, share, share, 1.0f);
+        u_lm[at2] = float4(emit, share);
     }
 }

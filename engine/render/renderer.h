@@ -401,7 +401,10 @@ public:
     // the gain on what an emissive piece puts in. 0 is `--no-build-emit`
     // -- the piece still glows, and the room it is in does not light up --
     // which is the A/B for anything that looks like light from nowhere.
-    void set_build_emit(float k) { build_emit_ = k; }
+    // SINCE ADR-012 PHASE 3 IT IS THE SURFACE CACHE that carries it, so the
+    // dial goes there too: the gain is baked into a texel, and the cache
+    // re-traces what is standing when it moves.
+    void set_build_emit(float k) { build_emit_ = k; build_lm_.set_emit(k); }
     float build_emit() const { return build_emit_; }
     // How many pieces in reach give light off, and what one of them puts
     // on a surface at an exact point (lux). With a normal it is the

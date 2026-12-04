@@ -60,6 +60,7 @@
 // ---------------------------------------------------------------------------
 
 #include "engine/build/piece_table.h"
+#include "engine/render/build_gi.h"   // BG_FACES, kBgReach, kBgEmit
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -127,6 +128,11 @@ public:
     // the sample is really in the shading path.
     void set_fill(float v);
     float fill() const { return fill_; }
+    // What a lamp is worth in the room it stands in (ADR-012 phase 3); 0 is
+    // --no-build-emit, which leaves the panel glowing and tells the room
+    // nothing. Baked into the texel, so a change re-traces what is standing.
+    void set_emit(float v);
+    float emit() const { return emit_; }
 
     // PHASE 1 OFF: every texel keeps `fill`, so the atlas is still read and
     // still sampled and holds the open-ground answer. The A/B for what the
@@ -195,6 +201,7 @@ private:
     UINT next_y_ = 0;
     size_t bands_ = 0, overflow_ = 0;
     float fill_ = 1.0f;
+    float emit_ = kBgEmit;
     bool fill_due_ = true;       // the whole atlas wants the flat fill again
     bool trace_ = true;
     // The pieces waiting to be traced, and the set of them, so a piece

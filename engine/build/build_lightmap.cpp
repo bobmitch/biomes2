@@ -42,8 +42,9 @@ struct LmBox {
     float c_cs[4];
     float h_sn[4];
     float pitch[4];
+    float em[4];     // phase 3: linear nits x the gain, 0 for a piece that does not emit
 };
-static_assert(sizeof(LmJob) == 32 && sizeof(LmFace) == 80 && sizeof(LmBox) == 48,
+static_assert(sizeof(LmJob) == 32 && sizeof(LmFace) == 80 && sizeof(LmBox) == 64,
               "the trace's buffers must match build_lightmap.hlsl");
 static_assert(BG_FACES == kMaxFaces, "BG_FACES is kMaxFaces where the shader can see it");
 
@@ -380,6 +381,16 @@ void BuildLightmap::set_trace(bool on) {
     requeue_all_ = true;
 }
 
+// THE GAIN ON WHAT A LAMP PUTS INTO ITS ROOM (ADR-012 phase 3), which is a
+// look decision and so a dial. It is baked into the texel, so moving it
+// rewrites nothing but has to re-trace everything standing -- the same rule
+// the fill follows, for the same reason.
+void BuildLightmap::set_emit(float v) {
+    if (v == emit_) return;
+    emit_ = v;
+    requeue_all_ = true;
+}
+
 void BuildLightmap::set_fill(float v) {
     if (v == fill_) return;
     fill_ = v;
@@ -439,6 +450,10 @@ UINT BuildLightmap::build_batch(const Structures& s) {
         j.tile[3] = 0.0f;
         j.range[0] = UINT(at);
         j.range[1] = UINT(nb);
+        // DOES ANYTHING WITHIN REACH EMIT? Filled below, once the boxes are
+        // read. Where nothing does -- every room anyone has built so far --
+        // the trace's inner loop keeps phase 1's early-out on the first hit,
+        // so a wall with no lamp near it costs what it cost before phase 3.
         j.range[2] = 0;
         j.range[3] = 0;
         for (size_t f = 0; f < size_t(BG_FACES); ++f) {
@@ -474,6 +489,9 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             bo.pitch[1] = bx[b].sn_p;
             bo.pitch[2] = 0.0f;
             bo.pitch[3] = 0.0f;
+            for (int k = 0; k < 3; ++k) bo.em[k] = bx[b].em[k] * emit_;
+            bo.em[3] = 0.0f;
+            if (bo.em[0] > 0.0f || bo.em[1] > 0.0f || bo.em[2] > 0.0f) j.range[2] = 1;
         }
         at += nb;
         last_boxes_ += nb;

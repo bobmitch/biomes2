@@ -434,9 +434,19 @@ SceneOut ps_build(VSOut i) {
     // clamped-centre uv mapping wants: at a face's rim the fetch mixes
     // only that face's own texels, so a wall's two sides can never bleed
     // into each other -- the artefact class ADR-012 exists to remove.
-    float3 lm = 1.0f;
-    if (i.lm.x >= 0.0f)
-        lm = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f).rgb;
+    // PHASE 3 SPLIT THE TEXEL IN TWO, and the channels say which is which:
+    // ALPHA is the share of the outside this face can see, a multiplier on
+    // the sky and the bounce; RGB is what the room's own LAMPS put here --
+    // their mean radiance over the same rays, coloured, which no multiplier
+    // on the sky could ever express, since at 23:00 the sky is nothing and
+    // anything times nothing is nothing.
+    float lm = 1.0f;
+    float3 lm_emit = 0.0f;
+    if (i.lm.x >= 0.0f) {
+        const float4 t = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f);
+        lm = t.a;
+        lm_emit = t.rgb;
+    }
     // 1, 1: a placed piece is an opaque solid surface like terrain or rock,
     // so it takes the contact shadow AND the ambient occlusion in full. The
     // ao was 0 from the day the layer was drawn -- the share is for leaves
@@ -448,8 +458,15 @@ SceneOut ps_build(VSOut i) {
     // grain modulates it, so the boards of a lamp panel still read.
     // Without this an emitter would light its room and be as dark as the
     // wall beside it, which is light from nowhere.
+    // A LAMP'S LIGHT TAKES THE DIFFUSE BRDF AND NOTHING ELSE. The cached
+    // value is a mean radiance, so kPi turns it into the irradiance a
+    // surface takes (lighting.hlsli's own convention, the same kPi it
+    // multiplies kSkyMean by) and albedo / kPi turns that back into
+    // radiance leaving -- the two cancel, which is why there is no pi
+    // here. No shadow and no occlusion: the trace WAS the shadow.
+    const float3 from_lamps = s.albedo * (1.0f - s.metal) * lm_emit;
     return scene_out(sun_light(s, sh),
-                     ambient_light(s, i.world) * lm + local + flash_light(s, i.world) +
-                         i.emit * lamp_face(i.local, dl),
+                     ambient_light(s, i.world) * lm + from_lamps + local +
+                         flash_light(s, i.world) + i.emit * lamp_face(i.local, dl),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
 }
