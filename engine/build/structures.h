@@ -142,7 +142,7 @@ public:
     // different answers for a meadow. x fastest.
     void column_span(float x0, float z0, float step, int n, float* lo, float* hi) const;
     // The pieces nearest a point, as ORIENTED BOXES, for the building's
-    // own sky visibility (build_gi.hlsli, ADR-009 phase 3's second
+    // own sky visibility (build_gi.h, ADR-009 phase 3's second
     // attempt). Their TRUE half extents: this is geometry, cast against
     // by rays, and nothing about the consumers' 1 m lattice applies --
     // which is the whole reason the lighting left that lattice. Nearest
@@ -155,6 +155,12 @@ public:
         // is the piece's `gi_*`, so a roof reports its PLATE rather than
         // the wedge its AABB bounds. 1, 0 for every other kind.
         float cp, sn_p;
+        // WHAT IT GIVES OFF, linear nits (ADR-010 decision 7, phase 6):
+        // the piece's own `emissive`, zero for everything that does not
+        // emit. An emitter is an ordinary box here -- it occludes like
+        // any other -- and the field's rays simply come back carrying
+        // this when it is the nearest box along them.
+        float em[3];
     };
     // `total`, when given, is how many pieces were IN RANGE before `max`
     // cut the list -- a silent cap in the lighting layer has been wrong

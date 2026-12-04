@@ -1,6 +1,7 @@
 #include "engine/build/piece_table.h"
 #include "worldgen/assign/json_lite.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
@@ -16,6 +17,10 @@ void parse_colour(const std::string& s, float out[3]) {
         const std::string h = s.substr(size_t(1 + 2 * k), 2);
         out[k] = float(std::strtol(h.c_str(), nullptr, 16)) / 255.0f;
     }
+}
+
+float srgb_to_linear(float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
 // A box from lo to hi, into `v`/`idx`: six quads, flat normals, wound
@@ -281,6 +286,17 @@ void PieceTable::build_geometry(PieceDef& d) {
         d.gi_cp = d.h / slen;
         d.gi_sp = rise / slen;
     }
+    // DOES THE LIGHT TRACE IT (ADR-011 phase 0)? The widest shadow the
+    // piece can cast is the largest of its GI box's three faces, and the
+    // rule is that against the fine cascade's pitch: see PieceDef. A row
+    // that said so itself is left alone -- `occludes_set`.
+    {
+        const float f01 = 4.0f * d.gi_h[0] * d.gi_h[1];
+        const float f12 = 4.0f * d.gi_h[1] * d.gi_h[2];
+        const float f02 = 4.0f * d.gi_h[0] * d.gi_h[2];
+        d.gi_section = (std::max)(f01, (std::max)(f12, f02));
+        if (!d.occludes_set) d.occludes = d.gi_section >= kGiOccludeArea;
+    }
     // THE SNAP SKELETON, from the box the mesh has just set. One lattice
     // for every kind: see SnapPoint in the header for why a point is all
     // a socket is now.
@@ -318,6 +334,21 @@ bool PieceTable::load(const char* path, std::string& error) {
             if (d.w <= 0.0f || d.h <= 0.0f || d.thickness <= 0.0f)
                 throw std::runtime_error(d.id + ": shape w, h and thickness must be positive");
             if (d.health <= 0.0f) throw std::runtime_error(d.id + ": health must be positive");
+            if (e.has("emissive")) {
+                const jsonlite::Value& em = e.at("emissive");
+                float c[3] = {1.0f, 1.0f, 1.0f};
+                if (em.has("colour")) parse_colour(em.string("colour"), c);
+                const float nits = em.has("nits") ? float(em.number("nits")) : 0.0f;
+                if (nits < 0.0f) throw std::runtime_error(d.id + ": emissive.nits must be positive");
+                // Linear nits, which is what both consumers want: the
+                // probe rays return a radiance and the draw adds one.
+                for (int k = 0; k < 3; ++k) d.emissive[k] = srgb_to_linear(c[k]) * nits;
+            }
+            // ADR-011 phase 0: the override and the window bit. Both
+            // are read by nothing yet, so a row that sets one changes no
+            // pixel -- which is the point of deriving them a phase early.
+            if (e.has("occludes")) { d.occludes = e.boolean("occludes"); d.occludes_set = true; }
+            if (e.has("occludes_light")) d.occludes_light = e.boolean("occludes_light");
             if (e.has("station")) {
                 const jsonlite::Value& st = e.at("station");
                 d.station.is = true;

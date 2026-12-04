@@ -2563,21 +2563,30 @@ void register_tunables() {
           [&] { return R.shadow_normal_offset(); }, [&](float v) { R.set_shadow_normal_offset(v); });
     range("shadow_bias", "Lighting", "Shadow depth bias", 0.0f, 0.2f, 0.005f, "m",
           [&] { return R.shadow_bias(); }, [&](float v) { R.set_shadow_bias(v); });
-    // HOW DARK A WINDOWLESS SHED IS AT NOON (build_gi.hlsli's l_build.y).
-    // The one number the building's sky visibility has, and a design call
-    // rather than a measurement: a timber shell is boards with gaps
-    // between them, so 0 is not the honest answer and a room metering at
-    // the display's black is a hole in the picture. Live, because what a
-    // shed should feel like is found by standing in one.
+    // HOW DARK A WINDOWLESS SHED IS AT NOON, and since 2026-12-03 it is
+    // 0: the near field answers 1.9% on the geometry alone, so a constant
+    // over it was deciding the look in the one case it touches rather than
+    // guarding anything. **It touches exactly one case.** With an opening
+    // the picture is the same image at 0.05 and at 0 (0.072 mean |dLuma|,
+    // 0.01% of pixels over 2 levels): at 13.7% of the open hemispheres the
+    // `max` in gi_diffuse never picks the floor, so every ratio either way
+    // -- a doorway worth 7.2x the sealed room against 2.2x -- is the
+    // sealed DENOMINATOR moving and not an opening getting brighter.
+    // The argument for 0.05 was never wrong, only misplaced: a timber
+    // shell IS boards with gaps, which belongs in the piece's own
+    // transmission (decision 2's `occludes_light` machinery) where a
+    // stone cellar does not pay it too. Until that bit exists a sealed
+    // timber shed is darker here than it physically should be. Live,
+    // because what a shed should feel like is found by standing in one.
     range("build_enclosure", "Build", "Sealed room keeps", 0.0f, 0.25f, 0.01f, "",
           [&] { return R.build_floor(); }, [&](float v) { R.set_build_floor(v); });
-    // Which way the outside is, not just how much of it there is (ADR-010
-    // decision 3). 0 is the one-scalar-per-room the layer used to be; 1 is
-    // the honest weight, the vector already being scaled by how much gets
-    // out. How much a room should read as lit from its door is a look
-    // decision, so it is found by standing in one.
-    range("build_dir", "Build", "Lit from its door", 0.0f, 3.0f, 0.1f, "",
-          [&] { return R.build_dir(); }, [&](float v) { R.set_build_dir(v); });
+    // HOW MUCH OF A ROOM'S LIGHT COMES FROM A LAMP (ADR-010 decision 7).
+    // 0 is `--no-build-emit`: the panel still glows and the room it is in
+    // goes dark, which is the A/B for anything that looks like light from
+    // nowhere. Live, because what a lit room should feel like is found by
+    // standing in one and not by arithmetic.
+    range("build_emit", "Build", "Lamps light the room", 0.0f, 4.0f, 0.1f, "",
+          [&] { return R.build_emit(); }, [&](float v) { R.set_build_emit(v); });
     // THE ONLY TUNING NUMBER SNAPPING HAS (placement.h): how near a join
     // has to be -- to the crosshair, or to one of the ghost's own points,
     // whichever is nearer -- before the ghost takes it. One module is the
@@ -2612,6 +2621,8 @@ void register_tunables() {
               [&dv] { return dv.floor_under; }, [&dv](float v) { dv.floor_under = v; });
         range("ev_floor_lit", E, "Darkest the eye adapts to, a light in view", -4.0f, 4.0f, 0.25f, "EV100",
               [&dv] { return dv.floor_lit; }, [&dv](float v) { dv.floor_lit = v; });
+        range("indoor_stops", E, "Indoors: stops under the open sky's own", 0.0f, 14.0f, 0.25f, "stops",
+              [&dv] { return dv.indoor_stops; }, [&dv](float v) { dv.indoor_stops = v; });
         range("lit_key", E, "A light in the dark: its lit part over grey", 0.0f, 4.0f, 0.25f, "stops",
               [&dv] { return dv.lit_key; }, [&dv](float v) { dv.lit_key = v; });
         range("adapt_dark", E, "Into the dark", 0.1f, 10.0f, 0.1f, "s",
@@ -6855,7 +6866,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             const size_t be = c2.find("--build-enclosure ");
             if (be != std::string::npos) g_renderer.set_build_floor(float(std::atof(c2.c_str() + be + 18)));
-            if (c2.find("--no-build-fine") != std::string::npos) g_renderer.set_build_fine(false);
+            // How many stops under the open sky's own exposure the eye is
+            // held indoors (DarkVision::indoor_stops); 0 is the A/B.
+            const size_t is = c2.find("--indoor-stops ");
+            if (is != std::string::npos)
+                g_renderer.dark_vision().indoor_stops = float(std::atof(c2.c_str() + is + 15));
+            // The light an emissive piece puts into its room, leaving the
+            // piece itself glowing: the A/B for ADR-010 phase 6.
+            if (c2.find("--no-build-emit") != std::string::npos) g_renderer.set_build_emit(0.0f);
+            const size_t bm = c2.find("--build-emit ");
+            if (bm != std::string::npos)
+                g_renderer.set_build_emit(float(std::atof(c2.c_str() + bm + 13)));
             const size_t bd = c2.find("--build-dir ");
             if (bd != std::string::npos) g_renderer.set_build_dir(float(std::atof(c2.c_str() + bd + 12)));
             const size_t lf = c2.find("--local-fill ");
@@ -8142,14 +8163,34 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
         {
-            // --shake <frames>: a still camera through a session's worth of
-            // frames with the clock running, then eight consecutive raw
-            // frames, build/shake_0..7.bmp, to measure whether the image
-            // moves while the camera does not.
+            // --shake <frames> [raw]: a still camera through a session's
+            // worth of frames with the clock running, then `raw`
+            // consecutive raw frames (8 by default), build/shake_000.bmp
+            // onward, to measure whether the image moves while the camera
+            // does not.
+            // EIGHT CANNOT SEE A PERIOD, which is why the second number
+            // exists (2026-12-03). A built scene's per-frame change turned
+            // out to be a deterministic waveform rather than noise -- the
+            // same shape at every loop gain, untouched by sixteen times
+            // the probes' memory -- and eight samples cannot say what its
+            // period is, which is the one thing that names the cadence
+            // driving it.
             const std::string cl = cmdline ? cmdline : "";
             const size_t sk = cl.find("--shake ");
             if (ok && sk != std::string::npos) {
                 const int n = std::atoi(cl.c_str() + sk + 8);
+                int raw_n = 8;
+                {
+                    // The optional second number, on --shake's own argument
+                    // and nothing else's: step past the first integer and
+                    // read one more if it is there.
+                    const char* q = cl.c_str() + sk + 8;
+                    while (*q == ' ') ++q;
+                    while (*q >= '0' && *q <= '9') ++q;
+                    while (*q == ' ') ++q;
+                    if (*q >= '0' && *q <= '9') raw_n = std::atoi(q);
+                }
+                raw_n = raw_n < 1 ? 1 : (raw_n > 256 ? 256 : raw_n);
                 float t = 0.0f;
                 // Per frame: what the streamer did with the camera still.
                 FILE* sl = std::fopen("build/shake.txt", "w");
@@ -8168,11 +8209,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     log_frame(i);
                 }
                 g_renderer.set_capture_raw(true);
-                for (int i = 0; i < 8 && ok; ++i) {
+                for (int i = 0; i < raw_n && ok; ++i) {
                     t += 1.0f / 60.0f;
                     fill_view(g_camera, g_res_w, g_res_h, t, v);
                     char p[64];
-                    std::snprintf(p, sizeof p, "build/shake_%d.bmp", i);
+                    std::snprintf(p, sizeof p, "build/shake_%03d.bmp", i);
                     ok = g_renderer.capture(v, p, error);
                     log_frame(n + i);
                 }
@@ -8605,11 +8646,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // field at all, which reads as light through a wall standing
                 // in front of you, and a silent cap in this layer has now
                 // been wrong three times out of three (ADR-010 decision 12).
-                std::fprintf(f, "build GI: %zu boxes of %zu within %.0f m%s; enclosure at the eye %.3f\n",
+                const float ep[3] = {g_camera.x, g_camera.y, g_camera.z};
+                float elux[3] = {0, 0, 0};
+                g_renderer.build_emit_at(ep, elux);
+                std::fprintf(f, "build GI: %zu boxes of %zu within %.0f m%s; enclosure at the eye "
+                                "%.3f; %zu emitters, putting %.3g lux at the eye\n",
                              g_renderer.build_boxes(), g_renderer.build_boxes_total(),
                              double(engine::BuildField::kGather),
                              g_renderer.build_capped() ? " (CAPPED)" : "",
-                             double(g_renderer.build_cam_enclosure()));
+                             double(g_renderer.build_cam_enclosure()), g_renderer.build_emitters(),
+                             double(elux[0] + elux[1] + elux[2]) / 3.0);
             }
             {
                 // The cascades as configured, and what a texel of each
@@ -8749,8 +8795,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  er.ev100, std::exp2(er.adapted_log2), std::exp2(er.target_log2), er.exposure,
                                  g_renderer.ev_comp(),
                                  g_renderer.tonemap() == 1u ? "AgX" : g_renderer.tonemap() == 2u ? "ACES" : "raw");
-                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux at the eye from visible local lights)\n",
-                                 g_renderer.light_presence(), g_renderer.light_lux_at_eye());
+                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux at the eye from visible local lights); "
+                                    "the open sky's own exposure EV100 %.2f, the eye enclosed %.3f, so indoors it is "
+                                    "held at EV100 %.2f (%.2g stops under)\n",
+                                 g_renderer.light_presence(), g_renderer.light_lux_at_eye(),
+                                 g_renderer.outdoor_ev100(), g_renderer.build_cam_enclosure(),
+                                 g_renderer.outdoor_ev100() - g_renderer.dark_vision().indoor_stops,
+                                 g_renderer.dark_vision().indoor_stops);
                     std::fprintf(f, "exposure: %.0f pixels metered; 10th percentile %.3g nits, 90th %.3g nits "
                                     "(%.1f stops apart)\n",
                                  er.metered, er.lo_nits, er.hi_nits,
@@ -9998,7 +10049,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // voxelised the pieces into the near field's 1 m lattice and told
         // the sky-access flood about them, and the flood's distance to
         // the sky was half the verdict here. That is gone: a 1 m lattice
-        // cannot represent a doorway (build_gi.hlsli), so a building is
+        // cannot represent a doorway (build_gi.h), so a building is
         // one enclosure scalar on the sky term, cast against the pieces'
         // own boxes. So the check is the RATIO -- a sealed hut must land
         // at the floor that scalar is allowed, which says the rays really
@@ -10140,6 +10191,186 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                                     "build/leak_hut_blind.bmp");
                 const int d_blind = sky_dist;
                 g_renderer.set_build_gi(true);
+
+                // --- A LAMP IN THE SEALED ROOM (ADR-010 decision 7, phase 6) ---
+                //
+                // The room above is as dark as a timber shell is allowed to
+                // be. Put one emissive piece in it and it must light up --
+                // through the probe volume, with no entry in the light list
+                // and no shadow map -- and NOTHING OUTSIDE IT MAY CHANGE,
+                // which is the half that says the rays are occluded properly
+                // rather than the lamp simply being added everywhere. The hut
+                // is still sealed here, and the lamp is taken away again
+                // before the doorway is opened, so every measurement after
+                // this one is what it always was.
+                bool ok_emit = false;
+                {
+                    const int t_lamp = g_pieces.find("mushroom_lamp");
+                    if (t_lamp < 0) {
+                        std::fprintf(f, "  VOID: no emissive piece in the table\n");
+                    } else {
+                        // Against the inside of the +z wall, a metre up.
+                        const float lp[3] = {hx, top + 0.5f, hz + 1.8f};
+                        const uint32_t lamp = g_structures.place(t_lamp, lp, q0, 0.0);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        const double lit_day = measure("sealed, with one mushroom lamp in it",
+                                                       "build/leak_hut_lamp.bmp");
+                        // AND AT NIGHT, WHICH IS WHAT A LAMP IS FOR. By day
+                        // a sealed shed is already at its floor of the open
+                        // sky -- 5% of a daylit world is a dim but usable
+                        // room -- and a lamp that doubled THAT would be a
+                        // floodlight. The night reading is the one the
+                        // verdict rests on; the daylight one is printed
+                        // because "it is worth little at noon" is the right
+                        // answer and should be seen to be true.
+                        const float hour = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const double lit = measure("the same, at 23:00",
+                                                   "build/leak_hut_lamp_night.bmp");
+                        // THE CONTROL IS THE LAMP ITSELF: --no-build-emit
+                        // leaves the panel placed, drawn and GLOWING and
+                        // tells the room nothing, so the only thing that
+                        // moves between these two is the light it sheds.
+                        const float gain = g_renderer.build_emit();
+                        g_renderer.set_build_emit(0.0f);
+                        const double lamp_dark =
+                            measure("at 23:00, its light not told (--no-build-emit)",
+                                    "build/leak_hut_lamp_off.bmp");
+                        g_renderer.set_build_emit(gain);
+                        g_renderer.set_time_of_day(hour);
+                        // WHERE ITS LIGHT LANDS, exactly rather than through
+                        // the lattice: out along the panel's own normal, and
+                        // the same height two metres outside the wall it
+                        // hangs on. Outside must be ZERO and not merely
+                        // small -- every one of the thirty-two rays blocked,
+                        // which is a statement a nit count cannot make.
+                        //
+                        // THE NEAR POINT IS WHAT IS ASSERTED, and the reason
+                        // is that this is ONE estimate and not the volume's
+                        // accumulated one: a square metre seen from two
+                        // metres is a third of a ray in thirty-two, so a
+                        // single turn finding none of it is the honest
+                        // answer and not a fault. Half a metre out it is
+                        // most of the cap and no turn can miss it.
+                        const float lz[4] = {0.5f, 1.0f, 2.0f, 3.0f};
+                        double lux[4] = {0, 0, 0, 0};
+                        for (int k = 0; k < 4; ++k) {
+                            const float at[3] = {hx, top + 1.0f, hz + 1.74f - lz[k]};
+                            float v[3] = {0, 0, 0};
+                            g_renderer.build_emit_at(at, v);
+                            lux[k] = (v[0] + v[1] + v[2]) / 3.0;
+                        }
+                        const float c_out[3] = {hx, top + 1.0f, hz + 4.0f};
+                        float lux_out[3] = {0, 0, 0};
+                        g_renderer.build_emit_at(c_out, lux_out);
+                        const double lo = (lux_out[0] + lux_out[1] + lux_out[2]) / 3.0;
+                        ok_emit = g_renderer.build_emitters() == 1 && lux[0] > 20.0 && lo == 0.0 &&
+                                  lit > lamp_dark * 1.5;
+                        std::fprintf(f, "  the lamp: %zu emitter(s); out along its normal %.4g / "
+                                        "%.4g / %.4g / %.4g lux at 0.5 / 1 / 2 / 3 m, and %.4g two "
+                                        "metres outside its wall; the room at 23:00 %.3g nits "
+                                        "against %.3g with its light not told (%.1fx), by day "
+                                        "%.3g -- %s\n",
+                                     g_renderer.build_emitters(), lux[0], lux[1], lux[2], lux[3],
+                                     lo, lit, lamp_dark, lamp_dark > 0.0 ? lit / lamp_dark : 0.0,
+                                     lit_day, ok_emit ? "PASS" : "FAIL");
+                        // WHAT THE DIRECTION BUYS (ADR-010 decision 7).
+                        // The payload is a mean radiance AND the mean
+                        // direction the light came from, and the first
+                        // version of it had only the radiance, on the
+                        // argument that an emitter breaks a room's
+                        // symmetry by POSITION where the sky can only be
+                        // told apart by occlusion. This is what that
+                        // argument was worth: both readings against the
+                        // cosine-weighted answer -- the honest irradiance
+                        // on a surface facing that way -- at the SAME
+                        // point and off one ray set, so the only thing
+                        // that differs is the payload.
+                        {
+                            const float fy = top + 0.12f, cy2 = top + 4.0f;
+                            double sum_i = 0.0, sum_m = 0.0, sum_e = 0.0;
+                            int np = 0;
+                            auto one = [&](const float at[3], const float nn[3]) {
+                                float iso[3], dirv[3], ex[3];
+                                g_renderer.build_emit_at(at, iso);              // no direction
+                                g_renderer.build_emit_at(at, dirv, nn);         // what ships
+                                g_renderer.build_emit_at(at, ex, nn, true);     // cosine-weighted
+                                const double a = (iso[0] + iso[1] + iso[2]) / 3.0;
+                                const double b = (dirv[0] + dirv[1] + dirv[2]) / 3.0;
+                                const double c = (ex[0] + ex[1] + ex[2]) / 3.0;
+                                sum_i += std::fabs(a - c);
+                                sum_m += std::fabs(b - c);
+                                sum_e += c;
+                                ++np;
+                            };
+                            for (float u = -1.75f; u <= 1.76f; u += 0.5f)
+                                for (float y = fy + 0.4f; y <= cy2 - 0.4f; y += 0.4f) {
+                                    const float w0[3] = {hx + u, y, hz + 1.95f}, n0[3] = {0, 0, -1};
+                                    const float w1[3] = {hx + u, y, hz - 1.95f}, n1[3] = {0, 0, 1};
+                                    const float w2[3] = {hx - 1.95f, y, hz + u}, n2[3] = {1, 0, 0};
+                                    const float w3[3] = {hx + 1.95f, y, hz + u}, n3[3] = {-1, 0, 0};
+                                    one(w0, n0); one(w1, n1); one(w2, n2); one(w3, n3);
+                                }
+                            for (float u = -1.75f; u <= 1.76f; u += 0.5f)
+                                for (float w = -1.75f; w <= 1.76f; w += 0.5f) {
+                                    const float fp[3] = {hx + u, fy + 0.05f, hz + w}, fn[3] = {0, 1, 0};
+                                    const float cp3[3] = {hx + u, cy2 - 0.05f, hz + w}, cn[3] = {0, -1, 0};
+                                    one(fp, fn); one(cp3, cn);
+                                }
+                            std::fprintf(f, "  what the DIRECTION buys, over %d points on the "
+                                            "room's surfaces against the cosine-weighted answer "
+                                            "(%.3g lux mean): a mean radiance alone is out by "
+                                            "%.3g lux (%.0f%%), with the direction %.3g (%.0f%%)\n",
+                                         np, np ? sum_e / double(np) : 0.0,
+                                         np ? sum_i / double(np) : 0.0,
+                                         sum_e > 0.0 ? 100.0 * sum_i / sum_e : 0.0,
+                                         np ? sum_m / double(np) : 0.0,
+                                         sum_e > 0.0 ? 100.0 * sum_m / sum_e : 0.0);
+                        }
+                        // WHAT THE EMISSIVE PASS COSTS, in the one room
+                        // that has an emitter in it: the same frame with
+                        // the lamp standing and with it taken away, both
+                        // settled, offscreen. The pass is dispatched on
+                        // there BEING an emitter and not on the gain, so
+                        // --no-build-emit is not the control here -- the
+                        // lamp going away is.
+                        {
+                            g_camera.x = hx; g_camera.y = hgy + 1.5f; g_camera.z = hz;
+                            g_camera.yaw = 0.0f; g_camera.pitch = -0.1f;
+                            engine::ViewConstants v = {};
+                            fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                            LARGE_INTEGER fq2;
+                            QueryPerformanceFrequency(&fq2);
+                            auto run2 = [&](int nf) {
+                                for (int i = 0; i < 120; ++i) g_renderer.step_offscreen(v);
+                                LARGE_INTEGER a2, b2;
+                                QueryPerformanceCounter(&a2);
+                                for (int i = 0; i < nf; ++i) g_renderer.step_offscreen(v);
+                                QueryPerformanceCounter(&b2);
+                                return double(b2.QuadPart - a2.QuadPart) * 1000.0 /
+                                       double(fq2.QuadPart) / double(nf);
+                            };
+                            const double with_lamp = run2(240);
+                            // The READ apart from the PASS: a gain of 0
+                            // stops every lit shader fetching the two
+                            // volumes and leaves the pass dispatched, so
+                            // the three rows say which half costs what.
+                            g_renderer.set_build_emit(0.0f);
+                            const double pass_only = run2(240);
+                            g_renderer.set_build_emit(gain);
+                            g_structures.remove(lamp);
+                            build_world_changed();
+                            const double no_lamp = run2(240);
+                            std::fprintf(f, "  what it costs at %.0f x %.0f, standing in the room: "
+                                            "%.3f ms a frame with the lamp, %.3f with the pass "
+                                            "running but nothing reading it, %.3f with the lamp "
+                                            "taken away\n",
+                                         g_res_w, g_res_h, with_lamp, pass_only, no_lamp);
+                        }
+                    }
+                }
+
                 for (int c = 0; c < 2; ++c)
                     if (door[c]) g_structures.remove(door[c]);
                 build_world_changed();
@@ -10213,18 +10444,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     std::fprintf(f, "\n");
                 }
                 
-                // WHAT THE 1 m LATTICE COSTS, which is the question phase 4
-                // asks before any sparse volume is built (ADR-010 decision
-                // 5). The field is a SMOOTH function sampled on a grid, so
-                // the error is the blur, and it has two halves: the
-                // trilinear sampling itself, and the NORMAL BIAS -- the
-                // shader fetches one whole cell along the normal, which in
-                // a 4 m room is a quarter of the way across it.
+                // WHAT A LATTICE WOULD COST. NOTHING IN THE ENGINE SAMPLES
+                // ONE TODAY -- ADR-010's volume and ADR-011's probes are both
+                // deleted -- and this is kept because it is the EVIDENCE
+                // docs/adr-012 rests on: a wall is 0.12 m, so any lattice
+                // coarse enough to afford blurs the one thing it is meant to
+                // resolve. Measuring it costs nothing and nobody can argue
+                // with it later.
                 //
-                // Both are computed here against the exact answer at the
-                // shaded point, off ONE ray set in one frame, so nothing
-                // but the lattice differs. A pitch is what it would be: the
-                // bias is one cell of that pitch, as the shader's is.
+                // The enclosure is a SMOOTH function, so the error of
+                // sampling it on a grid is the blur, and it has two halves:
+                // the trilinear sampling itself, and the NORMAL BIAS -- a
+                // reader of such a volume must fetch a whole cell along the
+                // normal to stay on its own side of a wall, which in a 4 m
+                // room is a quarter of the way across it.
+                //
+                // Both are computed against the exact answer at the shaded
+                // point, off ONE ray set in one frame, so nothing but the
+                // lattice differs. The bias is one cell of the pitch, as
+                // such a reader's would be.
                 {
                     const float floor_y = top + 0.12f, ceil_y = top + 4.0f;
                     struct Face { float n[3]; };
@@ -10293,10 +10531,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             sample(fp, fn); sample(cp2, cn);
                         }
                     const double mean_e = ns ? sum[3] / double(ns) : 1.0;
-                    const char* rn[3] = {"1.00 m pitch (the coarse level alone)",
-                                         "0.50 m pitch (the fine level, where it reaches)",
+                    const char* rn[3] = {"1.00 m pitch, 1.00 m bias",
+                                         "0.50 m pitch, 0.50 m bias",
                                          "1.00 m pitch, 0.50 m bias (the bias alone)"};
-                    std::fprintf(f, "  what the lattice costs, over %d points on the room's own "
+                    std::fprintf(f, "  what a LATTICE WOULD COST (nothing samples one today), over "
+                                    "%d points on the room's own "
                                     "surfaces (the enclosure averages %.3f there):\n", ns, mean_e);
                     for (int k = 0; k < 3; ++k)
                         std::fprintf(f, "    %-42s mean error %.4f (%.1f%% of it), worst %.4f\n",
@@ -10312,9 +10551,27 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // them. Twice the floor is the bound -- the camera stands
                 // a metre and a half up in a 4 m room, where a ray that
                 // escapes would have to pass through a wall.
+                // THE SLACK SITS BETWEEN THE RESIDUAL AND ONE RAY, and it
+                // had to be said out loud the day the floor went to 0
+                // (2026-12-03). It was 0.02, chosen when the floor
+                // dominated the bound and the slack never decided
+                // anything; at floor 0 the slack IS the bound, and the
+                // geometry's own residual is 0.0190 (repeatable to a ten
+                // thousandth over two runs) -- a thousandth under, so the
+                // test would have been a coin toss rather than a check.
+                // Two numbers bracket the honest value. The residual is
+                // what a correctly sealed room reads, and what the
+                // assertion MEANS is "not one ray got out": the probes
+                // cast 32, so one ray is 1/32 of the hemisphere, 0.031,
+                // and a room's brightness is near enough linear in the
+                // open share for that to carry over to nits. 0.025 is
+                // between them -- a third of headroom over a sealed room,
+                // and a single escaping ray still fails. At the old
+                // shipping floor it would be 0.125 against 0.12, which
+                // decides nothing either way.
                 const double fl = double(g_renderer.build_floor());
                 const double keeps = sealed_blind > 0.0 ? sealed_told / sealed_blind : 1.0;
-                const bool enclosed = keeps < 2.0 * fl + 0.02;
+                const bool enclosed = keeps < 2.0 * fl + 0.025;
                 // AND A DOORWAY MUST RAISE IT, which is the half the lattice
                 // could never do gently: it went from sealed to open ground
                 // over one metre of door width. The scalar itself is the
@@ -10323,7 +10580,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // 2 x 4 m opening is worth about 2.4x at the eye and 1.7x
                 // in the metered room -- a 4 m room's own walls and ceiling
                 // are most of what it can see either way.
-                const bool opened = door_enc > 1.5 * sealed_enc && with_door > sealed_told * 1.25;
+                // AND THE DOORWAY'S OWN BOUND NEEDED AN ABSOLUTE TERM for
+                // the same reason: at floor 0 a sealed room's scalar is
+                // exactly 0, so "1.5x the sealed room" degenerates to
+                // "greater than nothing" and asserts only that the ray set
+                // is not identically blind. 0.02 of the open sky is the
+                // floor under it -- a 2 x 4 m opening reads 0.094 at floor
+                // 0 and 0.139 at 0.05, so it is headroom either way.
+                const bool opened = door_enc > 1.5 * sealed_enc + 0.02 && with_door > sealed_told * 1.25;
                 // WHAT IT COSTS, standing in the hut: the same frame with
                 // the layer told and not told, offscreen (no present, no
                 // vsync), after each has settled. The new work is all on
@@ -10365,9 +10629,235 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
                              sealed_enc, door_enc, d_sealed, d_blind, d_door,
                              (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed &&
-                              opened && ok_dir)
+                              opened && ok_dir && ok_emit)
                                  ? "PASS"
                                  : "FAIL");
+
+                // --- A HALL: THE SAME QUESTION AT A ROOM'S SCALE ----------
+                //
+                // THE HUT IS 4 m ACROSS AND METERED FROM ITS OWN MIDDLE, so
+                // every surface it has ever measured is within three metres
+                // of the camera. THAT IS WHY A GUARD MUST BE A SUBJECT AND
+                // NOT A CASE: for three attempts the hut was the only room
+                // anyone metered, and a 4 m box fits inside anything -- so
+                // it could not see a camera-centred box's edge, a far wall,
+                // or a gather cap, which were the three things that actually
+                // broke. ADR-011 died of exactly this (it read 9.8x from
+                // this hall's middle and 72.5x from one end, with the hut
+                // reporting 145x), and the subject outlives the system that
+                // needed it: whatever docs/adr-012 builds must answer for a
+                // room a player would actually stand in.
+                //
+                // 12 x 12 m, two courses and a flat ceiling: 120 pieces,
+                // which is UNDER BG_BOXES (128) ON PURPOSE. The gather's cap
+                // is a SECOND way a far wall stops occluding anything, and
+                // this subject has to isolate the first.
+                {
+                    const float Lx = cx, Lz = cz + 48.0f;
+                    // The deck at the HIGHEST ground under its footprint, so
+                    // no terrain stands through the floor and the room is
+                    // sealed by its own pieces whatever the site does.
+                    float lgy = wg.height(Lx, Lz);
+                    for (int i = -6; i <= 6; i += 2)
+                        for (int j = -6; j <= 6; j += 2)
+                            lgy = (std::max)(lgy, wg.height(Lx + float(i), Lz + float(j)));
+                    float q0h[4], q90h[4];
+                    yq(0.0f, q0h);
+                    yq(90.0f, q90h);
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 6; ++j) {
+                            const float p[3] = {Lx + 2.0f * float(i) - 5.0f, lgy,
+                                                Lz + 2.0f * float(j) - 5.0f};
+                            g_structures.place(t_floor, p, q0h, 0.0);
+                        }
+                    const float ltop = lgy + 0.12f;
+                    for (int course = 0; course < 2; ++course)
+                        for (int k = 0; k < 6; ++k) {
+                            const float u = 2.0f * float(k) - 5.0f;
+                            const float y = ltop + 2.0f * float(course);
+                            const float a[3] = {Lx + u, y, Lz - 6.0f};
+                            const float b[3] = {Lx + u, y, Lz + 6.0f};
+                            const float c2[3] = {Lx - 6.0f, y, Lz + u};
+                            const float d2[3] = {Lx + 6.0f, y, Lz + u};
+                            g_structures.place(t_wall, a, q0h, 0.0);
+                            g_structures.place(t_wall, b, q0h, 0.0);
+                            g_structures.place(t_wall, c2, q90h, 0.0);
+                            g_structures.place(t_wall, d2, q90h, 0.0);
+                        }
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 6; ++j) {
+                            const float p[3] = {Lx + 2.0f * float(i) - 5.0f, ltop + 4.0f,
+                                                Lz + 2.0f * float(j) - 5.0f};
+                            g_structures.place(t_floor, p, q0h, 0.0);
+                        }
+                    g_renderer.set_structures(&g_structures);
+                    build_world_changed();
+                    // TREES AND GROUND COVER OFF, as --build-test's stills
+                    // have them: this site is a wood, and two trunks through
+                    // the room fill the frame with bark. They are in both
+                    // halves of every ratio and so cannot bend one, but a
+                    // guard's picture is evidence and bark is not the
+                    // subject.
+                    g_renderer.set_trees(false);
+                    g_renderer.set_foliage(false);
+                    std::fprintf(f, "\na sealed HALL on the surface at (%.0f, %.1f, %.0f), 12 m "
+                                    "across, two courses of wall and a flat ceiling\n",
+                                 Lx, lgy, Lz);
+                    // From the MIDDLE and from one END, which is the whole
+                    // measurement: the middle's walls are 6 m off and inside
+                    // the cascade's box, the end's far wall is 11 m off and
+                    // is not. Nothing else differs -- one room, one hour,
+                    // one ray set.
+                    auto look = [&](float z, const char* name, const char* path) {
+                        g_camera.x = Lx; g_camera.y = ltop + 1.5f; g_camera.z = z;
+                        g_camera.yaw = 0.0f; g_camera.pitch = -0.05f;   // yaw 0 faces +z
+                        engine::ViewConstants v = {};
+                        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                        std::string err;
+                        g_renderer.capture(v, path, err);
+                        for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                        g_renderer.capture(v, path, err);
+                        const engine::Renderer::ExposureReport& ex = g_renderer.last_exposure();
+                        double nits = -1.0;
+                        if (ex.valid && !ex.bins.empty()) {
+                            double total = 0.0;
+                            for (unsigned b : ex.bins) total += b;
+                            const double step = (ex.log_max - ex.log_min) / double(ex.bins.size());
+                            double seen = 0.0, acc = 0.0, w = 0.0;
+                            for (size_t b = 0; b < ex.bins.size(); ++b) {
+                                const double lo2 = seen / total, hi2 = (seen + ex.bins[b]) / total;
+                                seen += ex.bins[b];
+                                const double in = (std::min)(hi2, 0.9) - (std::max)(lo2, 0.1);
+                                if (in <= 0.0) continue;
+                                acc += in * (ex.log_min + (double(b) + 0.5) * step);
+                                w += in;
+                            }
+                            if (w > 0.0) nits = std::exp2(acc / w);
+                        }
+                        std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu of %zu boxes%s -> %s\n",
+                                     name, nits, ex.ev100, g_renderer.build_boxes(),
+                                     g_renderer.build_boxes_total(),
+                                     g_renderer.build_capped() ? " CAPPED" : "", path);
+                        return nits;
+                    };
+                    // EACH SPOT AGAINST ITS OWN CONTROL. The two cameras see
+                    // different shares of floor, wall and ceiling and stand
+                    // at different distances from the far one, so their nits
+                    // are not comparable to each other -- only each to the
+                    // same frame with the lighting not told. What IS
+                    // comparable is the two RATIOS, and they are the finding.
+                    const double mid_told = look(Lz, "from the middle, the GI told",
+                                                 "build/leak_hall_mid.bmp");
+                    const double end_told = look(Lz - 5.0f, "from one end, the GI told",
+                                                 "build/leak_hall.bmp");
+                    g_renderer.set_build_gi(false);
+                    const double mid_blind = look(Lz, "from the middle, the GI NOT told",
+                                                  "build/leak_hall_mid_blind.bmp");
+                    const double end_blind = look(Lz - 5.0f, "from one end, the GI NOT told",
+                                                  "build/leak_hall_blind.bmp");
+                    g_renderer.set_build_gi(true);
+                    const double r_mid = mid_told > 0.0 ? mid_blind / mid_told : 0.0;
+                    const double r_end = end_told > 0.0 ? end_blind / end_told : 0.0;
+                    // ONE ROOM MUST BE ONE ROOM. Walking to the end of it may
+                    // not stop its far wall being a wall, so the two ratios
+                    // have to be of a kind -- a quarter is generous and the
+                    // measurement that opened this is 20x.
+                    // THE BAR IS WHAT A ROOM NEEDS, not what the shadow
+                    // cascades give for free. With no indoor GI at all this
+                    // reads about 12x from the sun being blocked, which is
+                    // why 8 was too low to mean anything: it passed on a
+                    // building the lighting had never heard of. 40x is the
+                    // acceptance test for docs/adr-012, and it is RED until
+                    // that exists.
+                    const bool ok_hall = r_end > 40.0 && r_end > r_mid * 0.25;
+                    std::fprintf(f, "  verdict: the hall darkens %.1fx from its middle (every wall 6 m "
+                                    "off) and %.1fx from one end (the far wall 11 m off), where the "
+                                    "4 m hut gives "
+                                    "%.1fx -- %s\n",
+                                 r_mid, r_end,
+                                 sealed_told > 0.0 ? sealed_blind / sealed_told : 0.0,
+                                 ok_hall ? "PASS" : "FAIL");
+
+                    // --- AND A SECOND STOREY ON IT: PAST THE CAP ----------
+                    //
+                    // The gather is the NEAREST BG_BOXES (128) pieces within
+                    // kGather (20 m) OF THE CAMERA, and a piece past either
+                    // is simply not there -- light straight through a wall
+                    // that is still drawn and still collidable. The hall
+                    // above is 120 pieces ON PURPOSE, so that it isolates
+                    // the cascade; this is the other half. Two more courses
+                    // and another ceiling is 84 pieces, which is what a
+                    // SECOND STOREY costs, and nobody who builds a house
+                    // stops at one. The room measured is the same ground
+                    // floor from the same spot: the only thing that changes
+                    // is how many pieces are standing near it.
+                    for (int course = 2; course < 4; ++course)
+                        for (int k = 0; k < 6; ++k) {
+                            const float u = 2.0f * float(k) - 5.0f;
+                            const float y = ltop + 2.0f * float(course);
+                            const float a[3] = {Lx + u, y, Lz - 6.0f};
+                            const float b[3] = {Lx + u, y, Lz + 6.0f};
+                            const float c2[3] = {Lx - 6.0f, y, Lz + u};
+                            const float d2[3] = {Lx + 6.0f, y, Lz + u};
+                            g_structures.place(t_wall, a, q0h, 0.0);
+                            g_structures.place(t_wall, b, q0h, 0.0);
+                            g_structures.place(t_wall, c2, q90h, 0.0);
+                            g_structures.place(t_wall, d2, q90h, 0.0);
+                        }
+                    for (int i = 0; i < 6; ++i)
+                        for (int j = 0; j < 6; ++j) {
+                            const float p[3] = {Lx + 2.0f * float(i) - 5.0f, ltop + 8.0f,
+                                                Lz + 2.0f * float(j) - 5.0f};
+                            g_structures.place(t_floor, p, q0h, 0.0);
+                        }
+                    g_renderer.set_structures(&g_structures);
+                    build_world_changed();
+                    const double two_told = look(Lz - 5.0f, "the same room, a storey added above it",
+                                                 "build/leak_hall_two.bmp");
+                    g_renderer.set_build_gi(false);
+                    const double two_blind = look(Lz - 5.0f, "the same, the GI NOT told",
+                                                  "build/leak_hall_two_blind.bmp");
+                    g_renderer.set_build_gi(true);
+                    const double r_two = two_told > 0.0 ? two_blind / two_told : 0.0;
+                    // A ROOM MAY NOT GET BRIGHTER BECAUSE SOMETHING WAS
+                    // BUILT ON TOP OF IT. Nothing about the ground floor
+                    // changed; if its ratio falls, the gather dropped its
+                    // own walls.
+                    const bool ok_two = r_two > 40.0 && r_two > r_end * 0.6;
+                    std::fprintf(f, "  verdict: with a storey on top the same room darkens %.1fx "
+                                    "against %.1fx before it -- %s\n",
+                                 r_two, r_end, ok_two ? "PASS" : "FAIL");
+                    // WHAT A BUILDING OF THIS SIZE COSTS, which is the other
+                    // half of any argument about the cap: every piece in the
+                    // list is tested by every ray that looks for one.
+                    {
+                        g_camera.x = Lx; g_camera.y = ltop + 1.5f; g_camera.z = Lz - 5.0f;
+                        g_camera.yaw = 0.0f; g_camera.pitch = -0.05f;
+                        engine::ViewConstants v = {};
+                        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                        LARGE_INTEGER fq3;
+                        QueryPerformanceFrequency(&fq3);
+                        auto run3 = [&](int nf) {
+                            for (int i = 0; i < 120; ++i) g_renderer.step_offscreen(v);
+                            LARGE_INTEGER a3, b3;
+                            QueryPerformanceCounter(&a3);
+                            for (int i = 0; i < nf; ++i) g_renderer.step_offscreen(v);
+                            QueryPerformanceCounter(&b3);
+                            return double(b3.QuadPart - a3.QuadPart) * 1000.0 / double(fq3.QuadPart) /
+                                   double(nf);
+                        };
+                        const double t_told = run3(240);
+                        g_renderer.set_build_gi(false);
+                        const double t_blind = run3(240);
+                        g_renderer.set_build_gi(true);
+                        std::fprintf(f, "  cost at %.0f x %.0f in the two-storey hall (%zu of %zu "
+                                        "boxes): %.3f ms a frame told, %.3f not told\n",
+                                     g_res_w, g_res_h, g_renderer.build_boxes(),
+                                     g_renderer.build_boxes_total(), t_told, t_blind);
+                    }
+                    g_renderer.set_trees(true);
+                    g_renderer.set_foliage(true);
+                }
             }
         }
 
@@ -11260,6 +11750,31 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             for (size_t i = 0; i < buildable.size(); ++i)
                 if (buildable[i].selected) ++sel;
             check(sel == 1, "exactly one piece is in the hammer's hand");
+
+            // THE LAMP IS BEHIND A MATERIAL, which is discovery doing its
+            // job and is worth asserting because it looks like a missing
+            // row until you know: `mushroom_lamp` costs three glowing
+            // mushrooms, so it is not in the menu until one has been
+            // held, and nothing in this test had been in a cave. One
+            // mushroom in the bag and the row appears -- the chain from
+            // ADR-010 phase 6's emissive piece back to the only thing in
+            // the world that gives that material.
+            {
+                const int gm = g_items.find("glow_mushroom");
+                bool had = false;
+                for (size_t i = 0; i < buildable.size(); ++i)
+                    if (buildable[i].id == "mushroom_lamp") had = true;
+                if (gm >= 0) g_surv.give(gm, 1);
+                const std::vector<engine::ui::RecipeView> after = recipe_views(true);
+                bool now = false;
+                for (size_t i = 0; i < after.size(); ++i)
+                    if (after[i].id == "mushroom_lamp") now = true;
+                std::snprintf(buf, sizeof buf,
+                              "the mushroom lamp is unknown until a mushroom is held (%zu rows, "
+                              "then %zu)",
+                              buildable.size(), after.size());
+                check(gm >= 0 && !had && now, buf);
+            }
 
             // Standing at the bench, a wall may be built; the tile is
             // greyed by the same evaluator the click runs.
@@ -13313,6 +13828,70 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fprintf(f, "NOTE  %s\n", buf);
                 clear3();
             }
+
+            // 21e. TWO WALLS CROSSED ON PURPOSE. ADR-009 allows it -- "a
+            // wall driven THROUGH a wall is asserted to be ALLOWED", since
+            // a zero-thickness skeleton makes every ordinary join
+            // interpenetrate -- and players decorate with it, so a sample
+            // point inside TWO pieces is a thing that happens rather than a
+            // corner case. The escape that steps a point out of a piece
+            // holding it left after the FIRST one, so the escaped point
+            // could land inside the second: every ray then hits, the point
+            // reads SEALED, and a cell that reads sealed drags the surface
+            // above it dark through the trilinear fetch -- the exact
+            // failure the escape exists to prevent, at every deliberate
+            // intersection.
+            //
+            // ASSERTED ON THE SCALAR, NOT ON dark_ambient, and the reason
+            // is worth keeping: the enclosure has a FLOOR (a sealed room
+            // keeps 5% of the open sky, deliberately -- a timber shell is
+            // boards with gaps between them), so a point that reads sealed
+            // is dark and is never EXACTLY zero. The pixel counter that
+            // caught 21a-c cannot fire here however broken the escape is.
+            // It is shot and counted anyway, because a worse variant would
+            // reach zero, but the measurement is the CPU's own exact
+            // answer at the crossing: the same arithmetic, no lattice and
+            // no camera, so nothing about the grid's phase can hide it.
+            {
+                const float cx = bx + 80.0f, cz = bz;
+                const float gy = wg.height(cx, cz);
+                // Three heights up the crossing column, which is the
+                // 0.12 x 0.12 m of plan where both walls hold the point.
+                auto worst_at = [&]() {
+                    float w = 2.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        const float pp[3] = {cx, gy + 0.6f + 0.4f * float(k), cz};
+                        w = (std::min)(w, g_renderer.build_enclosure_at(pp));
+                    }
+                    return w;
+                };
+                // ONE WALL ALONE FIRST, for scale: the same points and the
+                // same rays with one fewer thing in the way, so the crossed
+                // reading is read against a wall rather than against 1.
+                put(t_wall, cx, gy, cz, 0.0f);
+                settle3();
+                shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f, "build/nf_cross_one.bmp");
+                const float one_wall = worst_at();
+                const size_t boxes_one = g_renderer.build_boxes();
+                // ... and the second straight through it.
+                put(t_wall, cx, gy, cz, 90.0f);
+                settle3();
+                const size_t e1 = shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f, "build/nf_cross.bmp");
+                const float crossed = worst_at();
+                const size_t boxes_two = g_renderer.build_boxes();
+                std::snprintf(buf, sizeof buf,
+                              "21e two walls CROSSED at (%.0f, %.0f): a point inside BOTH reads %.3f "
+                              "of the outside open, against %.3f with one wall there and %.3f for a "
+                              "sealed room -- %zu boxes gathered (build/nf_cross.bmp)",
+                              cx, cz, crossed, one_wall, g_renderer.build_floor(), boxes_two);
+                check(boxes_one >= 1 && boxes_two >= 2 && crossed > 0.15f, buf);
+                std::snprintf(buf, sizeof buf,
+                              "21e ... and pixels with no ambient at all %zu (the enclosure's floor "
+                              "means this cannot fire on the escape alone; see the comment)",
+                              e1);
+                check(e1 == 0, buf);
+                clear3();
+            }
             g_renderer.set_trees(had_trees3);
             g_renderer.set_foliage(had_fol3);
             std::fprintf(f, "     Shoot any of them with --post-debug 7 --ev100 10 to see the\n"
@@ -13544,6 +14123,112 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                           1.0 / double(BG_RAYS));
             check(n > 0 && (n ? sum / double(n) : 1.0) < 0.01 && worstd <= 2.01 / double(BG_RAYS), buf);
         }
+
+        // 24. THE OCCLUDER TAG (ADR-011 phase 0, decisions 1 and 2). It is
+        // DERIVED -- the largest of the GI box's three faces against the
+        // fine cascade's pitch -- and READ BY NOTHING, so nothing here can
+        // move a pixel. The point of deriving it a phase early is to find
+        // the disagreements while that is still true, and there is one.
+        //
+        // The calibration cases are not in pieces.json and should not be
+        // (a chair is authored art, ADR-011 decision 4), so they are a
+        // table the test writes itself, which is also what keeps retuning
+        // the shipping rows from moving anything here.
+        {
+            std::fprintf(f, "\n24. the occluder tag, derived and read by nothing\n");
+            const char* tp = "build/build_test_pieces.json";
+            if (FILE* tf = std::fopen(tp, "w")) {
+                std::fprintf(tf,
+                    "{\"pieces\": [\n"
+                    // A table top: 1 m^2 of blocking cross-section, and the
+                    // one case decision 1 is calibrated below -- 0.75 m up,
+                    // past the contact shadow's 0.5 m march and marginal for
+                    // a half-resolution GTAO radius, so below a table only
+                    // the probes can do it.
+                    "  {\"id\": \"t_table\", \"shape\": {\"kind\": \"floor\", \"w\": 1.0, \"h\": 1.0, \"thickness\": 0.05}},\n"
+                    // A chair: 0.25 m^2, its seat 0.45 m up and inside
+                    // contact-shadow range.
+                    "  {\"id\": \"t_chair\", \"shape\": {\"kind\": \"floor\", \"w\": 0.5, \"h\": 0.5, \"thickness\": 0.05}},\n"
+                    "  {\"id\": \"t_vase\",  \"shape\": {\"kind\": \"post\", \"w\": 0.15, \"h\": 0.3, \"thickness\": 0.15}},\n"
+                    // A glazed window: big enough to occlude, and declared
+                    // not to.
+                    "  {\"id\": \"t_window\", \"shape\": {\"kind\": \"wall\", \"w\": 1.0, \"h\": 1.0, \"thickness\": 0.12},\n"
+                    "   \"occludes_light\": false},\n"
+                    // The override, both ways: a chair in a doorway, and a
+                    // wall-sized thing told to stay out of the field.
+                    "  {\"id\": \"t_forced\", \"shape\": {\"kind\": \"floor\", \"w\": 0.5, \"h\": 0.5, \"thickness\": 0.05},\n"
+                    "   \"occludes\": true},\n"
+                    "  {\"id\": \"t_denied\", \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12},\n"
+                    "   \"occludes\": false}\n"
+                    "]}\n");
+                std::fclose(tf);
+            }
+            engine::build::PieceTable tt;
+            std::string terr;
+            const bool tok = tt.load(tp, terr);
+            check(tok, tok ? "24 the calibration table loads" : "24 " + terr);
+            if (tok) {
+                auto row = [&](const char* id) -> const engine::build::PieceDef& {
+                    return tt[tt.find(id) >= 0 ? tt.find(id) : 0];
+                };
+                const engine::build::PieceDef& tb = row("t_table");
+                const engine::build::PieceDef& ch = row("t_chair");
+                const engine::build::PieceDef& va = row("t_vase");
+                const engine::build::PieceDef& wi = row("t_window");
+                const engine::build::PieceDef& fo = row("t_forced");
+                const engine::build::PieceDef& de = row("t_denied");
+                std::snprintf(buf, sizeof buf,
+                              "24a a table occludes (%.2f m2) and a chair does not (%.2f), nor a "
+                              "vase (%.3f); the line is %.2f m2, %d cells of the %.2f m pitch",
+                              double(tb.gi_section), double(ch.gi_section), double(va.gi_section),
+                              double(engine::build::kGiOccludeArea), engine::build::kGiOccludeCells,
+                              double(engine::build::kGiPitch));
+                check(tb.occludes && !ch.occludes && !va.occludes, buf);
+                std::snprintf(buf, sizeof buf,
+                              "24b a glazed window is big enough to occlude (%.2f m2, occludes %d) "
+                              "and is declared not to: occludes_light %d, so the GI skips it",
+                              double(wi.gi_section), wi.occludes ? 1 : 0, wi.occludes_light ? 1 : 0);
+                check(wi.occludes && !wi.occludes_light && !wi.gi_occluder(), buf);
+                std::snprintf(buf, sizeof buf,
+                              "24c the override both ways: a chair-sized piece forced in (%.2f m2, "
+                              "occludes %d) and a wall-sized one kept out (%.2f, %d), both marked set",
+                              double(fo.gi_section), fo.occludes ? 1 : 0,
+                              double(de.gi_section), de.occludes ? 1 : 0);
+                check(fo.occludes && fo.occludes_set && !de.occludes && de.occludes_set &&
+                      tb.occludes_light && !tb.occludes_set, buf);
+            }
+
+            // EVERY SHIPPING ROW, PRINTED. The assertion is on the kinds
+            // that make a room: if the rule ever stopped tagging a wall, a
+            // floor or a roof, a sealed hut would quietly open.
+            std::fprintf(f, "  the shipping table:\n");
+            int enclosing = 0, enclosing_out = 0, out = 0;
+            std::string outs;
+            for (int i = 0; i < g_pieces.size(); ++i) {
+                const engine::build::PieceDef& d = g_pieces[i];
+                const bool room = d.kind == engine::build::PieceKind::Wall ||
+                                  d.kind == engine::build::PieceKind::Floor ||
+                                  d.kind == engine::build::PieceKind::Roof45;
+                if (room) ++enclosing;
+                if (!d.occludes) {
+                    ++out;
+                    if (room) ++enclosing_out;
+                    if (!outs.empty()) outs += ", ";
+                    outs += d.id;
+                }
+                std::fprintf(f, "    %-20s %7.3f m2  %s%s%s\n", d.id.c_str(), double(d.gi_section),
+                             d.occludes ? "occludes" : "NOT an occluder",
+                             d.occludes_set ? " (the row says so)" : "",
+                             d.occludes_light ? "" : ", and passes light");
+            }
+            std::snprintf(buf, sizeof buf,
+                          "24d every wall, floor and roof occludes (%d of %d rows; %d row%s left out "
+                          "of the field: %s)",
+                          enclosing - enclosing_out, enclosing, out, out == 1 ? "" : "s",
+                          out ? outs.c_str() : "none");
+            check(enclosing_out == 0, buf);
+        }
+
 
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

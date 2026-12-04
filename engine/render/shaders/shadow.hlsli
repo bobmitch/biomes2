@@ -77,13 +77,15 @@ cbuffer ShadowConstants : register(b2) {
     // Rock (RockLook): the far layer's strength at full distance, its scale
     // over the tile, the distances it fades in over (metres).
     float4 l_look4;
-    // What the player has BUILT (build_gi.hlsli): x unused, y how much of
-    // the outside a SEALED room keeps, z > 0.5 on (--no-build-gi, or nothing
-    // built near enough to matter), w unused.
-    float4 l_build;
-    // Its field (build_field.h): the volume's min corner xyz, metres a cell.
-    float4 l_build2;
-    float4 l_build3;   // the FINE level's min corner xyz, metres a cell (0 = none)
+    // WHERE THE BUILDING IS: one sphere round everything gathered, centre
+    // and radius, 0 when nothing is built or --no-build-gi. ADR-011 phase
+    // 4 made the near field's own probes the reader's gate, and asking
+    // them is eight structured reads -- this is what keeps a meadow a
+    // hundred metres from a shed from paying for it.
+    float4 l_build;   // DEAD since docs/adr-012: the building's own lighting is gone.
+                 // Kept as a hole rather than closed up, because this layout is
+                 // written twice (renderer.cpp's ShadowConstants) and a silent
+                 // mismatch is worse than 16 unused bytes.
     // A local light's bounce fill (local_lights.hlsli): how much of the
     // light it is worth, and how far towards the light its visibility is
     // tested from (0, the shipped value: the direct light's own).
@@ -93,6 +95,19 @@ cbuffer ShadowConstants : register(b2) {
     // rough ground against light LEAKING along the foot of anything
     // vertical, and the second is what a building is made of.
     float4 l_shadow2;
+    // ADR-011 phases 1 and 2 (BIOMES_NF_PIECES, off by default): x > 0.5
+    // when the near field traces the player's pieces, which is also what
+    // widens the READER's gate below -- see hfgi.hlsli.
+    float4 l_nf2;   // DEAD since docs/adr-012: the building's own lighting is gone.
+                 // Kept as a hole rather than closed up, because this layout is
+                 // written twice (renderer.cpp's ShadowConstants) and a silent
+                 // mismatch is worse than 16 unused bytes.
+    // ADR-011 phase 3: the 0.5 m analytic cascade. xyz its origin (its own
+    // min probe index, in half-metre units), w 1 when it is being filled.
+    float4 l_cas;   // DEAD since docs/adr-012: the building's own lighting is gone.
+                 // Kept as a hole rather than closed up, because this layout is
+                 // written twice (renderer.cpp's ShadowConstants) and a silent
+                 // mismatch is worse than 16 unused bytes.
 };
 
 Texture2DArray<float>  g_shadow     : register(t8);
@@ -244,7 +259,10 @@ float shadow_factor(float3 world, float3 n) {
 // heightfield GI, the screen-space bounce and the wet world sample through it.
 SamplerState g_gi_linear : register(s3);
 // After the sampler: it reads the building's field through it.
-#include "engine/render/shaders/build_gi.hlsli"
+// ADR-011 phase 4: the building's own volume and its reader are gone.
+// The ARITHMETIC stays, dual-compiled, because the near field traces the
+// same boxes in near_field.hlsl and the CPU evaluates it at the camera.
+#include "engine/render/build_gi.h"
 #include "engine/render/shaders/ssgi.hlsli"
 #include "engine/render/shaders/hfgi.hlsli"
 

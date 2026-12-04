@@ -25,7 +25,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/particles/` | Particles, ambient fields and smoke (ADR-008; phases 1, 2 and most of 3): `environment.h`, the substrate -- the wind at a point, whether it is under cover, whether a point is solid, the way out -- compiled as C++ AND HLSL, sampling per language (three of the four read the near field's textures), the MEANING shared; `--env-probe` checks the two agree. `particle_table.h` reads `game/data/particles.json`, where **a kind is a ROW, not a C++ type** -- a closed vocabulary of modules (emit shapes, forces, collision responses, draw modes) that a row composes, with `on_hit` naming another kind so they chain. `particles.h` is the ballistic layer: the pool is **per-kind RING slices**, so "a kind over its cap drops the oldest" falls out with no free list, no compaction and no atomics; the CPU owns the cursors and rolls each burst, the GPU spawns and integrates (`particles.hlsl`), colliding against the near field's occupancy. `--particle-test` covers the table's rules and the simulation on a synthetic world. The draw (`particles_draw.hlsl`) is on the TERRAIN's root signature after the rocks and mushrooms, as they are -- no vertex buffer, `DrawInstanced(6, pool)` with the quad from `SV_VertexID`. **Three draw modes, two passes**: `cutout` (alpha-tested, depth-writing, lit like any other surface) and `cloud` share one pass and branch in the pixel shader; `additive` has its own, blended and depth-testing only, recorded LAST of the scene (below). Both passes walk the whole pool and drop what is not theirs -- the mode is the top two bits of the particle's packed colour, since the draw has one root SRV and the pool takes it; `Renderer::emit_particles(id, pos, dir)` throws a burst, and `land_swing` throws wood chips where the axe bites -- **played and confirmed** (2026-11-28): chopping throws chips that fall, bounce and fade as the table asks. Cracks 0 with an empty pool. `--shot ... --particle-burst` is the guard: it throws a burst 2.5 m ahead, lets the still's own sixteen warm-up frames fly it (`--post-dt` held at 1/20, since nothing moves during a capture -- `--trample`'s problem with the other answer), reads the pool back, then shoots the scene again and counts the pixels that move. It takes FOUR captures in two adjacent pairs: the shot against the layer off (the chips), and -- AT 23:00 -- the scene against itself with the additive pass off (the sparks). The night pair is forced by what a spark is: it reads as an ember only while its luminance is within a stop or two of where the exposure clips, which beside a campfire is tens of nits, and tens of nits against a daylit scene of thousands is nothing AT ANY EXPOSURE -- the ratio is what matters and exposure cannot change it. **Both of those things matter.** Comparing both against the first shot put the additive measurement against a drift floor bigger than its own signal (the two captures of a windy wood differ by 226 pixels over 96 levels on their own, two apart, against 6 adjacent), and the check passed with the additive draw deleted. And the SIMULATION IS FROZEN for the two comparison captures (`--post-dt` 0): each capture flies the burst another 0.8 s, so without it the second shot holds the same chips somewhere else and the count was the chips' own movement -- 204 pixels, exactly the chips' number, with no spark among them. Current: sparks 2330 against a floor of 37, chips 734 against 6. `<shot>.particles.txt`, exit code = failures. **It throws its own subject for each draw mode**, because a guard can only see what is in shot: chips at 2.5 m, sparks at 1.1 m (at the chips' distance a one-centimetre spark is a two-pixel dot and seventy of them are under the drift), and chip bursts from 0.9 m over REAL GROUND found by marching the view ray from low in the frame upward -- which is how `on_hit` is observed at all. Each subject is a tuning problem in BOTH directions: with the additive pair shot in DAYLIGHT, the dust burst that used to stand in for the cloud mode resolved differently enough under TAA between captures to take the sparks' floor from 67 pixels to 758, which was more than the sparks were worth -- moving that pair to night removed the problem rather than tuning round it. And `on_hit` is counted only within 4 m OF THE LANDING SITE, because another burst of the same kind was in shot and a bare count said "yes" with the collision never recorded. **Phase 3 in part**: seven ballistic kinds (`wood_chip`, `leaf`, `blood`, `spark`, `grit`, `dirt`, `grass_blade`) and pollen, with leaves shaken from a struck tree, blood at the blow (`swing_at_creature`'s own hit point) and on the player when a tree lands on them, and sparks off every campfire within 45 m on a 0.11 s clock. **The additive pass was DRAWN IN THE WRONG PLACE, and nothing was wrong with the PSO, the blend or the shaders** (fixed 2026-11-28). It is blended and writes no depth -- a glow must not occlude what is behind it -- so it leaves the depth buffer holding what was there before it, which near the camera is the distant ground. Recorded among the opaque geometry with the cutout pass, every pass that followed -- forage, the character, the trees and their prepass, the ground cover -- passed its own depth test against that untouched depth and painted straight over the sparks; in the spawn wood that is most of the frame. `record_draw_additive` is now recorded after the ground cover, last of the scene, and sparks read as sparks in daylight. Blended last is the ordinary rule; additive is commutative, so they still sort among themselves not at all. **Six measurements had each concluded something false about the pipeline**, and the reason is worth keeping: a pixel count over the WHOLE layer cannot tell the two passes apart, so "the spark kind set to cutout draws" and "the additive PSO draws nothing at 100x brightness" were both read off a number the cutout chips dominated. What settled it was `--gpu-profile`'s pipeline statistics -- the additive draw rasterising 100 primitives and running 1,171 pixel-shader invocations a frame while nothing reached the screen, which rules out every state and every shader in one reading -- and then a marked debug colour (`scene_flat`) with `--no-trees --no-foliage --no-forage`, where the sparks appeared. **Reach for the pipeline statistics before bisecting a PSO.** **What a spark is WORTH went round twice, and the second trip is the lesson.** 40 nits is five stops under middle grey in daylight, so a spark was correctly invisible even once it was drawn; raised to 3000 it was visible by day and came out WHITE at night, which a player reported. That is not the tonemap: beside a campfire the meter settles near 2.7 nits of middle grey, so anything over ~250 clips every channel and AgX takes it to white, while an orange ember wants its RED clipped and its green near the clip -- 40 to 110 nits. **One constant cannot serve both ends of the day, and night is what sparks are for**, so it is now 8 to 200 nits PER PARTICLE (skewed low, from the seed) and cooling as it ages, dimmer and redder: a shower holds dim embers, bright orange ones and a few white-hot, which is the variety a flat constant cannot give however it is set. In daylight they are faint, as real sparks at noon are. It is still a shader constant pair, which decision 3 says it should not be -- the draw has one root SRV and the pool takes it, so there is nowhere a per-kind table could be read from (gaps.md). **`on_hit` fires, once per landing, and is guarded**: the ring cursors moved to the GPU (an atomic per spawn, so `cs_integrate` can allocate too -- two allocators on one ring is a race), a collision records a `HitEvent`, and `cs_hit_spawn` spawns from it in a pass of its OWN after a barrier, since writing a particle into a slot another thread is integrating would tear a store nothing makes atomic. **It works in play** (seen 2026-11-28: chopping a felled trunk throws chips, the chips land, and `dust_puff` appears -- nothing else can spawn that kind). **`--particle-burst` saw none of it, and the test was the thing that was wrong**: its chips were thrown from 2.5 m ahead of a camera 22 m up, so they were still 16 m in the air when the still was taken. The window is 0.8 s by construction (the burst has to stay in frame), so a landing is arranged in SPACE rather than waited for in time -- the guard now finds real ground along the view ray and throws from 0.9 m over it. It counts the puffs BY KIND (nothing else spawns a dust puff during a capture) and asserts them, where `live - emitted` also moves when a life runs out. That immediately found a second fault: **a hit fired every frame, not once**. A chip at rest is in contact every frame -- cs_integrate holds it at its last good position and the next step still wants to enter the rock -- and the roll is a fixed function of the seed, so one chip threw a fresh puff per frame for as long as it lay there: 42 live puffs under 18 chips where the chance is a quarter. A spent bit in the particle (the kind word's top bit) fixed it; 7 puffs now. **The dust is a CLOUD, not a disc** (2026-11-28; the dust is REMOVED -- see the end of this entry -- and this and the paragraph on motes below are kept for what they taught): it read as a flat grey lozenge, which is decision 13's foreclosed soft alpha arriving exactly where the ADR said it would. Of the three escapes the ADR names, the medium layer is ruled out by its own decision 9 (froxels are view-aligned and log-spaced, so the first metre is blobby -- that bit belongs in Layer B), and weighted-blended OIT costs two more targets and a resolve on every scene PSO plus the translucent overdraw the trees' prepass exists to kill. What is done instead is a fourth escape the engine had already invented for the trees: **`draw: "cloud"`**, a third draw mode that stays alpha-TESTED -- order-independent, depth-writing, no new target, nothing else in the frame changed -- and cuts the card into a lattice of SPECKS whose coverage thins with age, so a puff tears apart and goes instead of a disc switching off. It also GROWS to 2.6x over its life (in the card alone; the simulation is untouched) and is lit by `leaf_sun_light`'s wrap and transmission, because dust catches light from every side and a plate's N.L turns a puff black the moment the sun is behind it. **The lattice follows the card's size on screen**, one cell up to fourteen -- the trees' `leaf_cluster` lesson: a fixed five cells on a four-pixel puff is a lottery per pixel, and it came out as nothing at all. Two traps on the way: the mode needed two bits, which is why on_hit's spent flag moved to the kind word; and **a screen-space derivative inside the cloud branch is undefined** (non-uniform control flow) -- `fwidth` there returned NaN, every comparison went false and the whole kind drew nothing, so the card's pixel width is measured in the caller. **What a first play session changed** (2026-11-28, all of it from watching rather than measuring). **Sparks**: white at night (above); half as many as wanted; and thrown from ONE POINT, where a fire is half a metre across. A burst now carries its own emitter RADIUS -- scattered over a disc at the origin -- and it belongs to the emitter and not to the kind, since the same spark row serves a campfire and a torch; it rides in the spawn request's dead words (`begin`, `ring`, `base` have meant nothing since the ring cursors moved to the GPU), and a row's `emit.radius_m` is the fallback. `spark_frame` takes the rate AND the radius from the LIGHT'S OWN LUMENS -- a campfire's 1500 gives two bursts a tick over half a metre -- so there is one rule and nothing to keep in step by hand. The RATE has a floor of one burst a tick, though, which straight lumens does not give: a torch's 200 came out at one burst in four ticks and read as the odd stray ember rather than as a flame, where what is wanted is a small campfire. Only the radius really falls away with the flame (18 cm for a torch). It also gates on `flicker`, the engine's own word for a flame, which stops the cave mushrooms (local lights too, 4 lumens of steady blue) throwing orange sparks at anyone who walks into a cave. **Leaves fell without turning, and the spin was not the problem: the SHAPE was.** A cutout speck was cut as a disc, and a disc cannot show that it is rotating however carefully it is spun. Cutout specks have a SHAPE of their own now -- the row's `cut`, disc or triangle -- elongated up to 2.4x from the particle's own seed, and the card rolls on the particle's own age at a rate that goes with its speed, so a chip flips as it flies and a leaf turns over as it falls, for no new force. `wood_chip` is a TRIANGLE: a splinter, narrowed across rather than squashed along, so a high aspect is a long thin one and not a squat wedge. The cut rides in the KIND word's spare bits (the kind itself is the low sixteen) for the same reason the draw mode rides in the colour: the draw has one root SRV and the pool takes it, so there is no kind table to look anything up in. **Sizes are the ones they started with**: chips 1.5-4.5 cm and blood 1.2-3.5 cm were doubled when they seemed too faint to see, and put straight back -- what was missing was the SHAPE, not the area. Leaves also gained **`flutter`**, a force module of their own: drag can only ever pull a particle towards the air's own motion, so it cannot make a leaf sheer from side to side, which is the thing that makes one read as a leaf. **Dust is DOZENS OF MOTES, not one clever card** (removed since; see the end), and that took two goes. The first cut a single card into a lattice of specks across its face, and the verdict on it was exact: "a disc texture of dots instead of voluminous dust puffs". It is right and it is structural -- every dot on one card lies in one plane at one depth, so no pattern however good gives the thing volume. **Volume comes from the motes being in different places.** `dust_puff` throws 40-56 of 4-13 cm over a 16 cm radius now, and each one is TRANSLUCENT, by spending COVERAGE instead of alpha. Decision 13 forecloses soft alpha and dust is the effect that really wants it; what the layer can do instead is keep a SHARE of a mote's pixels at random and let TAA resolve them -- the trees' dither used as translucency rather than as a fade. Two things make that work rather than crawl: the pattern is fixed in the CARD, so it travels with the mote (a screen-fixed one stands still while the thing slides under it -- the willow's lesson), and a cell is ONE PIXEL, because at a pixel and a half the kept pixels read as flecks: at this coverage a cell is only kept now and then, so anything bigger shows up as a speck of its own. **The per-mote share is not the cloud's opacity and is nowhere near it** -- the motes overlap about nine deep in the middle, so they compound: half a mote measured 97% opaque in the core, which is what "too opaque" looked like, and a sixteenth (`kCloudOpacity` 0.06) is roughly half. MEASURED, not judged: `--particle-burst`'s two shots compared over the puff give the share of pixels the dust took. A mote no longer shrinks as it ages either -- that was fighting the growth, and sqrt(0.3) x 2.4 is hardly any expansion at all. It keeps its disc, grows over the WHOLE life rather than at the end of it, and thins away instead, which is what a puff of dust does. Getting there was a balance, and both ends of it look wrong in a way worth remembering: motes bigger than the spread are a heap of pale pebbles, and motes smaller than it are a scatter of separate lumps -- a cloud wants them OVERLAPPING at the core and frayed at the silhouette. **Then it was a flat white cut-out anyway**, and the reason is not the silhouette: at a 0.29 albedo in full sun a mote is thousands of nits against a shaded wood, every one of them clips, and the billows cannot show until the near side is lit and the far side is not. Two things fixed that. A mote's normal is its own direction of TRAVEL -- a sphere emit hands each one an outward velocity already, which is exactly a lump's normal -- and a mote returns only `kCloudLit` (a third) of what reaches it, direct AND ambient, because a puff of dust is not an opaque Lambertian plate and most of the light goes through it. Scaling the sun alone was not enough: the sky term held it over the clip by itself. And it came only from an axe on a log, because `on_hit` was the only thing throwing it -- a falling TREE now raises it where it lands, at up to six places along its length (`felling.h`'s `kDustApart`, 1.2 m apart, over `kDustSpeed`), which is what a trunk coming down actually does. Remembering the places is what stops a body at rest -- in contact every frame from then on -- pouring dust out forever, and they are FORGOTTEN once it has lain still for `kDustForget`, so a log knocked about later is a new landing rather than silent for having landed once. **What else comes up is the ENERGY's business**, half m v squared on the piece's own mass at the contact: dust is what any landing raises, `grass_blade` over `kTurfJoules` (2 kJ) and `dirt` over `kDirtJoules` (8 kJ), so a round of firewood dropped puffs and a bole coming down throws turf. Energy and not speed, because a three-tonne oak and a billet arriving at the same speed are not the same event. It applies to every piece with a body of its own, which today is all the felled wood there is -- creatures and the player are not watched for contacts, so nothing else in the engine can raise dust yet (gaps.md). **The guard proved the layer and nothing that USES it** (2026-11-28, found by a player, not by a test): every check was green while chips, blood and dust had stopped reaching the screen, because `--particle-burst` calls `emit_particles` ITSELF. It exercises the pool, the simulation, both passes and the draw, and says nothing about whether chopping throws chips -- the game's own emitters had no test at all. `--fell` drives a real tree from the first blow to firewood and renders every frame, so it is where that belongs, and it was chopping by calling `TreeFelling::chop` DIRECTLY -- past `land_swing`, which is the only place the axe's chips and blood are thrown. It now swings the way the player does (`land_swing` returns the chop result for it) and ASSERTS that the axe threw chips and the falling tree raised dust: 108 and 134 on the shipping seed, 0 and FAIL with the one emit line removed. **A test that stands in for the caller tests everything except the caller.** **Phase 4: a kind can cast LIGHT** (decision 7), and the `spark` row does -- 1.5 lm a particle, 7 m, capped at 140. **Emissive and illuminating are different things**, and the plan's grouping was wrong in a way worth keeping: "one light at the live particles' centroid" reads as one light per KIND, which is wrong the moment two campfires throw the same row -- the centroid of every spark in the world hangs in the air between them, lighting neither. **A group is an EMITTER**: `light.max_lights` is how many groups a kind may hold, the CPU picks a burst's group where it queues it (within `kGroupMerge` 2 m of a group's last origin joins it, else a free slot, else the DIMMEST -- the trample map's budget rule), and the index rides in three spare bits of the particle's kind word as the cut and the draw mode ride in theirs. **The reduction is on the GPU and the light is a frame late**: the centroid and the live count are facts about the simulation and the simulation is on the GPU, where the alternative was the CPU modelling its own bursts from their emit times and the row's life range -- a second copy of the simulation, free to drift, which is the bug `environment.h` exists to prevent. `cs_group_light` is one thread group per slot striding the kind's ring, copied back and read when that frame index comes round (`record_lights`'s own contract, beside the light stats). A group light is an ORDINARY `LocalLight`: no reserved budget, so it joins the one importance sort and a nearer fire outranks it by arithmetic (the shot report's `particle lights:` line prints that comparison); unshadowed unless the row asks; and **flicker 0, which is not cosmetic** -- `spark_frame` throws sparks off every light that calls itself a flame, so a spark group claiming to be one would feed itself for ever. **A lighting kind may not be an `on_hit` target**, and the loader refuses it: a hit burst is spawned on the GPU from a collision the CPU never saw, so it has no group and would light nothing silently. `--particle-test` section D is the arithmetic -- the GPU's centroid against the CPU's own mean over the same pool, two independent sums of the same particles -- and `--particle-burst` is the picture: a shower thrown over REAL GROUND (a guard can only see what is in shot) and a third night capture with the light suppressed, where the sparks are drawn identically in both so every pixel that moves is ground the shower lit. 4,052 pixels over 96 levels, 0.4% of the frame and 97% of them in the two screen cells holding the shower, against 106 with `--no-particle-lights`; the frame 4.008 ms against 4.021. **The upper bound is asserted as well as the lower**: a light bright enough to shift auto-exposure would move the WHOLE frame, which reads as an enormous count and proves nothing about where the light went. `"each"` (one light per particle, a few at most) is built and nothing uses it. **LAYER D, THE MEDIUM (smoke), WAS BUILT AND REMOVED** -- git tag `smoke-last`, and ADR-008's "Layer D: built and removed" for what it taught. Both phases worked; the picture did not earn the machinery (a campfire's plume read as a soft grey drift, under a 4 MB toroidal grid, five compute passes, a block list with an indirect dispatch, a probe with its own readback and a fourth root parameter on the mist). The two findings to carry forward: **a cell under a ceiling could never be filled**, because a BACKWARD advection PULLS and "blocked above, so it spreads sideways instead" leaves that cell pulling only from its empty neighbours; and **"it dilutes before it reaches the roof" was an INFERENCE** from probes with a two-metre gap in them, which reached three documents before anyone probed the gap. **Phase 5: LAYER C, the ambient fields** (`ambient.{h,cpp}`, `shaders/ambient.hlsl`) -- pollen, and snow, ash and fireflies by the same code. **Nothing is stored**: these have no spawn moment and no lifetime, so there is no pool, no queue and no free list -- a mote is a hash of its index and the clock, wrapped into a box round the camera, which is `rain.h`'s pattern made general. The whole of the class's bookkeeping is DECIDING HOW MANY there are: the row's `where` is a field evaluated at the camera, and zero density is zero instances and no cost. **Which biomes is NOT in particles.json**: invariant 7 forbids naming a biome in engine code and a table the engine owns is the same thing, so a biome's own row in archetypes.json carries `"ambient": {"pollen": 1.0}` as it carries `fog` and `forage`, read there by `AmbientField` the way `FogMap` reads `fog` -- worldgen's loader untouched, nothing upstream of the hash. The blend is `worldgen::biome_mix`'s own weights, so a field fades at a boundary as the ground does. **Transport is the MEAN wind and the GUST drives the sway**, because a closed form in time is what lets it store nothing and a gust that varies with position cannot be integrated without state -- so a gust is seen to stir the field without being the thing that carries it. `pt_cover` is the substrate's first outside caller (the sampling per caller, the meaning shared), so a mote thins out across a cave mouth instead of vanishing at a line. **Two measurements decided what a mote IS.** A shaded mote came out (45, 59, 59) against air at (100, 125, 125) and read as dirt on the lens; doubling its ambient on the honest grounds that a mote intercepts light from every direction where a plate gets a hemisphere took it to (50, 68, 58) and no further -- **a mote's light is not the ambient, it is the SUN it scatters**. Hard alpha spends whole pixels and cannot draw "slightly darker than the background", so coverage now goes with how sunlit a mote is and pollen appears in the beams and in the open and is gone under a crown (sunlit motes were right all along at (232, 224, 186)). Sub-pixel is the rain's rule: never thinner than about a pixel, the coverage it did not earn taken back stochastically IN THE CARD. **Cost 0.037 ms at 1440p for 18,000 motes**, the frame within noise. `--shot ... --ambient-test` is the guard, and its shape is the lesson: four captures (here and a metre right, with the field and without) differenced into two MOTE MASKS, compared not by HOW MUCH they overlap but by WHERE -- comparing at zero shift separates nothing (0.025 against the mutant's 0.113), because a mote's coverage is stochastic and even a field riding the camera does not repaint the same pixels, while a field that travels with the camera lines up BEST AT ZERO SHIFT by construction and one standing in the world lines up nowhere (0.020 at zero against 0.050 sixteen pixels across; the mutant, `BIOMES_AMBIENT_FOLLOW=1`, 0.113 against 0.070, and the check goes red). `--particle-burst` holds the field OFF throughout: layer C moves on the weather's clock, which that mode's frozen simulation does not stop, so its motes landed on every pair's drift floor (the chips' count 155 -> 500 the day pollen arrived). **A FIRST POLISH PASS, and the DUST CAME OUT AGAIN** (2026-11-28). Every kind's `emit.count` is doubled bar the spark's, and a wood chip is 3-9 cm where it was 1.5-4.5 -- the size that was tried and reverted when the fault was the SHAPE, and which stands now that a chip is a triangle. **The dust is gone**, both kinds: a landing raises turf and soil (the energy rule, unchanged) and nothing below `kTurfJoules`, and a chip landing throws `grit` instead of a puff. It was removed on the picture, not on the cost -- 'visible now, but not sure how to make it look convincing' -- and the reason it cannot be made convincing is structural, which is why it waits rather than gets tuned: **hard alpha spends whole pixels**, so a `cloud` mote buys its softness by throwing pixels away, and it only reads where dozens overlap several deep. That makes a cloud a DENSITY of motes, not a count of them -- and a cloud wide enough to be a tree coming down needs motes so big it stops looking like dust. ADR-008 decision 13's foreclosed soft alpha, arriving exactly where the ADR said it would. The machinery stays in the engine with nothing using it: the `cloud` draw mode, and the per-kind `opacity` the attempt forced (gaps.md). **Three real faults were found getting there, and all three are fixed and worth keeping.** **`kMaxPerBurst` was 64 and a row asking for more was CLAMPED IN SILENCE**, so the table lied about its own numbers -- doubling a cloud's 56 motes to 112 bought nothing. It is 256 now and the loader REFUSES a bigger count rather than clamping it (`particles::kMaxBurstCount`, static_asserted equal). **A mote's thickness is the ROW's**, six bits of the kind word beside the cut and the group (`PT_OPACITY_SHIFT`, 1/63): one constant could not serve a puff at arm's length and a cloud ten metres off, which is decision 3's rule arriving where the spark's nits still have not. **And the last one was the TEST: a capture renders sixteen warm-up frames for TAA, and those frames advance the particles like any others.** A still of a landing therefore photographed a cloud that had aged most of a life while the shutter was open -- and a cloud mote thins to nothing as it ages -- so dust read as nothing in every `--fell` still with 852 motes alive, in frame and in front of the camera. `--fell` freezes the simulation for its two shutters (`--particle-burst` sets the same dial the other way, because it WANTS its burst flown) and shoots one camera 0.4 s apart: `fell_crown.bmp` is the contact, `fell_land.bmp` what it threw. Every other still of something that lives a second or two has the same problem and nobody has looked. **`grit` is the emitter you can walk out and see**: three to five specks of the ground, cutout and bouncing, off the boot as it plants AND where a chip lands -- the same effect, so the `on_hit` chain keeps a user now the dust has none. The boot's is on the ANIMATOR'S OWN gait phase (advanced by distance over the blended stride, so it cannot drift out of step with the leg that threw it), with a stride of travel standing in where there is no animator; crouching has a phase of its own, so a sneaking player throws none. `--walk` asserts it and nothing else does, because that mode goes through `update_character` and `publish_character`, which is the window's own path: a mode that called the emitter itself would prove the layer and not the caller. Doubling pollen to 36,000 motes is within run-to-run noise (an uncapped walk 3.86 ms against 4.05 with the fields off). Lua `emit` is not there. |
 | `engine/mobs/` | Creatures (ADR-007, being built): `perception.h`, the arithmetic of hearing (dB) and sight (cone, range, light); `creature_table.h` (`game/data/creatures.json`); `creatures.h`, the zones that spawn, freeze, save and thaw them; `locomotion.h`, how they move; `minds.h`, what they notice (perception on a think tick) and the Lua host for their behaviours (`game/scripts/creatures/*.lua`); `combat.h`, blows both ways. No GPU. |
 | `engine/build/` | What the player builds (ADR-009 phase 2): `piece_table.h` (`game/data/pieces.json`, where a piece is a SHAPE and its numbers and the mesh, the hull and the snap points are all derived from them), `structures.h` (the placed pieces, the 8 m BUILD CELL and one merged static mesh per cell), `placement.h` (the ghost, snapping, what may go where) and `build_renderer.h` (one instanced draw per piece type). |
-| `game/data/` | `items.json`: every item, the player's numbers, the clock, the start inventory, and the `logs` block (what a felled tree is worth and what it takes to break up). `recipes.json`: what can be made, from what, and where. `pieces.json`: what a construction piece is. Gameplay data, outside the hash. |
+| `game/data/` | `items.json`: every item, the player's numbers, the clock, the start inventory, and the `logs` block (what a felled tree is worth and what it takes to break up). `recipes.json`: what can be made, from what, and where. `pieces.json`: what a construction piece is, including whether it gives light off. Gameplay data, outside the hash. |
 | `tools/validate/` | Headless N-seed harness. CI entry point. |
 | `tools/view/` | Native world viewer (Win32), Windows only: seeds as maps plus their gameplay numbers. See "The world viewer". |
 | `tools/shared/` | Presentation (`render.h`) and gameplay measures of a seed (`seed_metrics.h`), shared by the harness and the viewer. |
@@ -130,7 +130,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, and -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits),
+`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, and -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
@@ -144,8 +144,12 @@ cameras -- idle, walk, jog, sprint, jump, swim, torch, the axe, crouch -- `build
 pipeline statistics and the trees' overdraw, `<shot>.gpu.txt`; see Trees),
 `--leak-test`
 (ADR-004 L6: a sealed chamber, unlit and torch-lit, the heightfield GI against
-the bare fallback -- and ADR-009 phase 3's sealed HUT on the surface, against
-itself with `--no-build-gi`), `--lights-report` (ADR-004 L3: local lights at night, six
+the bare fallback -- and ADR-009 phase 3's sealed HUT on the surface, a 12 m
+sealed HALL metered from its middle and from one end, and that same hall with
+a storey built on top of it, each against itself with `--no-build-gi` -- the
+three BUILDING verdicts are RED by design and are docs/adr-012's acceptance
+test, since nothing lights an interior today),
+`--lights-report` (ADR-004 L3: local lights at night, six
 configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle` and
 `--survival-test` (the player's rules and the forage layer; see Survival).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
@@ -156,7 +160,9 @@ pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
 `--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
 `--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-build-gi` (a building's
 own half of the lighting, leaving it drawn), `--build-enclosure <k>`
-(what a sealed room keeps of the open sky) and `--free-build` (infinite
+(what a sealed room keeps of the open sky), `--no-build-emit` and
+`--build-emit <k>` (the light an emissive piece puts into its room,
+leaving the piece glowing) and `--free-build` (infinite
 materials, for build testing: see Building), `--no-particle-lights` (the light a
 particle kind casts, leaving the particles drawn), `--no-ambient` (layer
 C's fields),
@@ -168,9 +174,11 @@ takes `--lights <n>` (campfires round the camera), `--lightning <dist m>
 the bearing from the camera's forward; 1 in the cloud) and `--ground` (the
 `--cam` x and z at eye height on the ground). `--flight` also takes `--settle`, `--holes` and
 `--flight-speed <m/s>` and `--flight-from x y z`; `--shot` takes
-`--slot-report` and `--shake <frames>` (a still camera through that many
-frames with the clock running, then eight consecutive raw frames,
-`build/shake_0..7.bmp`, to measure whether the image moves); every mode takes `--mesh-debug 1|2` (curtain, creases) and
+`--slot-report` and `--shake <frames> [raw]` (a still camera through that
+many frames with the clock running, then `raw` consecutive raw frames, 8
+by default and up to 256, `build/shake_000.bmp` onward, to measure whether
+the image moves -- and EIGHT CANNOT SEE A PERIOD, which is what the second
+number is for); every mode takes `--mesh-debug 1|2` (curtain, creases) and
 the streaming A/B switches `--no-lod-align`,
 `--no-lod-hold`, `--no-prioritise`, `--adaptive-budget` and
 `--lod-fade <frames>`, and the tree switches `--tree-distance <m>`,
@@ -2573,176 +2581,32 @@ nearest the crosshair and the way to pick another is to point at it.
     BUILD CELL grid -- the near field's fill asks 512 points of every 8 m
     block it scrolls in, and the first version walked every piece in the
     world per cell; an empty block is **0.07 us**.
-- **THE LIGHTING HALF WAS BUILT ON THE 1 m LATTICE AND IS NOW A SCALAR**
-  (`engine/render/build_gi.h`, `shaders/build_gi.hlsli`; 2026-11-30).
-  **`docs/adr-010-indoor-light.md` is the plan to replace it, and its
-  PHASES 0 TO 4 ARE BUILT** (2026-12-01).
-  - **IT HAS TWO PITCHES** (ADR-010 decision 5, phase 4): the 1 m volume
-    over 64 x 32 x 64 m, and a SECOND of 32 x 24 x 32 cells at 0.5 m --
-    16 x 12 x 16 m round the camera, the room the player is in and the
-    next one -- faded into the coarse one over its own last 2 m, both
-    being estimates of the same smooth function. The two SRVs are
-    ADJACENT in the heap (t51, t52), so the terrain's, the trees' and the
-    ground cover's tables reach both by changing a count rather than
-    their shape.
-    **THE MEASUREMENT CAME FIRST AND IT CHANGED THE DESIGN.**
-    `--leak-test` compares the field's exact answer at a shaded point
-    against the same sampled on a lattice, 384 points on a room's own
-    surfaces, one ray set, one frame: a **1 m pitch is wrong by 0.0702,
-    FIFTY-FOUR PER CENT** of the 0.130 the enclosure averages there, and
-    0.5 m by 0.0262, twenty. **The obvious cheap fix is dead**: shrinking
-    the NORMAL BIAS alone, a whole cell to half, leaves it at 51.6%, so
-    the bias is two points of the fifty-four and the trilinear sampling
-    is the rest. In the picture (`--no-build-fine` is the A/B): a sealed
-    hut **34.6 -> 26.8 nits**, 13.2x the untold room becoming 17.0x, the
-    residual it keeps above the floor **2.6 -> 0.9 points**; a doorway
-    75.2 -> 61.3, a sharper falloff.
-    **Cost +0.42 ms at 1440p with 80 pieces** (the fill 0.475 -> 0.899),
-    and that cost is **mostly FIXED PER PASS, not per cell**: 3,072 cells
-    cost 0.344 ms and 24,576 cost 0.424, so the box was sized by what a
-    room needs and the hut's numbers are identical at 24 m.
-    **An interleaved update was built and measured to do NOTHING, twice.**
-    Spreading cells over frames is safe now the volume accumulates, so it
-    should have halved the level: alternate CELLS gave 0.850 -> 0.874 ms
-    (a wave with any active lane runs the ray loop anyway), alternate
-    thread GROUPS skip properly and gave 0.899. **The cost is not the ray
-    work.** The mechanism is kept with `stride` 1; the fixed cost is what
-    to attack and nobody has. Its box still cannot express a
-  window or a chair -- that is the rest of the ADR -- but the crawl, the
-  budget and the directionlessness are out of it, and **the day the box
-  stops being the shape, a test says so** (below).
-  - **AND SECTION 23 ASKS THE SAME QUESTION OF THE LIGHT**, which is
-    what ADR-010's phase 5 (hardware ray tracing) exists to answer and
-    needs no DXR to measure: the same 32 rays, from the same points,
-    against the pieces' oriented SHAPES and against their drawn
-    TRIANGLES -- two independent answers to one question. Over 1,121
-    points round one of each piece kind, each at its own yaw: **mean
-    0.0004 of the share open, worst 0.0625, where one ray in thirty-two
-    is 0.0312.** The mean disagreement is an eightieth of a ray and the
-    worst is two rays at the roof's sheared ends. **Tracing the real
-    geometry would answer identically**, so the TLAS is not built: it
-    would buy nothing but its own upkeep, and phase 4 measured that the
-    rays are not what this layer spends anyway. Section 22 going red (a
-    hole, or a shape that is not convex) or section 23 going red is what
-    flips it, and the cost argument flips with furniture -- this traced
-    60 triangles where a furnished room is hundreds a piece.
-  - **IS A PIECE STILL A BOX? `--build-test` SECTION 22 ASSERTS IT**
-    (ADR-010 decision 1, phase 3). The lighting traces the pieces' own
-    oriented shapes, not their meshes, and that is EXACT only while every
-    row in the table is the shape it reports -- which it is: a wall, a
-    floor, a post, a beam and the bench are boxes, and a roof is a plate,
-    which phase 0 gave it. So tracing triangles would cost rays for an
-    identical picture, and the GI deliberately did NOT move to the mesh.
-    What moved instead is the assumption, into an assertion: per row, the
-    mesh's own volume (the divergence theorem over its triangles, every
-    piece's mesh being closed) against the GI box's `8 h0 h1 h2`, and
-    every vertex's distance outside that box. **Worst volume 0.000% off,
-    worst vertex 0.060 m outside** (`wood_roof_2x2`'s shear sliver). The
-    roof's exactness is not luck: **a shear preserves volume**, so the
-    sheared plate the mesh draws and the pitched box the light traces hold
-    the same wood to the digit. **VOLUME is what catches a hole and
-    containment cannot** -- a wall with a window has every vertex where it
-    always was -- so a window, an arch, a door frame or a chair turns
-    section 22 red, which is the signal to build the rest of decision 1.
-  - **The grass bares by the piece's FOOTPRINT, not the box round it.**
-    `column_span` marked every column inside the piece's world-axis box,
-    inflated to `kVoxelInflate` for a lattice it is not feeding, so a 2 m
-    wall at 45 degrees bared a square as wide as the wall is long and a
-    12 cm panel cleared half a metre of meadow either side of itself.
-    Measured (`BIOMES_GRASS_BOX=1` is the A/B): **16 columns bared, the
-    furthest 1.06 m off the wall's line -- now 10, the furthest 0.35 m**,
-    against a geometric bound of 0.41 m (the piece's half thickness plus
-    half a column's diagonal, which is the furthest a square that really
-    overlaps it can have its centre). The deck in section 19 leaves 13926
-    blades where it left 13871. **The guard lied in both directions
-    first**: it wrote the wall's length axis as `(cos, sin)` where a
-    quaternion about +y maps the piece's x to `(cos, 0, -sin)` here, so a
-    column at the far END read as a metre off the SIDE and the check was
-    red whatever the code did. It asks `boxes_near` for the axis now --
-    **a guard should ask the engine for a convention, not restate it.**
-  - **IT IS NOT ONE SCALAR A ROOM ANY MORE** (ADR-010 decision 3, phase
-    2). A cell carries the share of the outside still open AND the mean
-    direction of the rays that got out, less what a wholly open cell
-    would give -- so an unobstructed cell reads exactly zero direction
-    and the world outside a building is bit for bit what it was, and a
-    sealed cell reads zero too because nothing escapes. Only PARTLY open
-    cells are modulated, which is what a doorway makes. A surface reads
-    `saturate(open + k * dot(m, n))`; `build_enclosure` already took the
-    normal. **It is not an L1 harmonic though it is the same
-    information**: the ray set covers a CAP (19 degrees below the horizon
-    to the zenith), so a cosine-weighted SH evaluation is undefined for a
-    normal pointing down and would take every ceiling in the world to
-    black -- the failure this layer has already had once.
-    Measured in `--leak-test`'s hut with `--build-dir 0` as the A/B, one
-    point in the room and four facings, so only the facing changes:
-    towards the doorway **0.216**, across it 0.143 and 0.135, away from
-    it **0.062** -- against **0.139 four times**, identical *by
-    construction*, which was the fault. The room meters 58.8 -> **75.2
-    nits**. **The walls say it better**: the door's own wall went 0.258
-    -> 0.140 and the wall opposite it 0.109 -> 0.164, where before the
-    brightest wall in the room was the one with the door in it, which is
-    backwards -- a wall's inner face cannot be lit by an opening in
-    itself. A sealed hut went 35.3 -> 34.6 nits, which is not noise: the
-    inner face of a wall faces AWAY from the outside. The fill 0.471 ->
-    0.475 ms, the volume 256 KB -> 1 MB. "Lit from its door" in the
-    tuning panel's Build group, `--build-dir <k>`.
-  - **The field ACCUMULATES; it was re-estimated from scratch every
-    frame, and that made it the noisiest thing in the engine
-    indoors.** 32 rays is a Monte Carlo estimate and one ray is 1/32
-    of the sky, about a fifth of a dim room's whole ambient; turned
-    afresh each frame with nothing kept, a room WITH OPENINGS crawled
-    -- a sealed room and open sky both have zero variance, so a
-    doorway is exactly where it is maximal. Reported in play as
-    *"patches crawl, it's random large scale noise"*. Measured on
-    `build/snapshots/20261201-200702` (`--shake 90`, `--ev100 7.29`,
-    still camera, post-TAA): mean |dLuma| a frame **7.19 -> 0.57**
-    worst and 4.97 -> 0.35 mean, pixels moving over 20 levels
-    **12.9% -> 0.016%**, against a floor of 0.09 and 0.005% with
-    `--no-build-gi`. For scale, the PCSS dither that a player called
-    noise was 2.94 and 3.82% before its fix.
-    **The comment that said "a whole-field wobble is what TAA
-    averages best" was backwards**, and this file already held the
-    proof: TAA removes error that is INDEPENDENT per pixel and passes
-    error CORRELATED across its 3x3 neighbourhood, because the clamp
-    box moves with the signal -- the PCSS entry's own finding, read
-    the other way round. This error is correlated over a metre of
-    world. The history is an exact index SHIFT (both origins are
-    snapped to the cell grid, so a cell lands on a cell or outside
-    the old volume), kept in a copy of the volume because the
-    readers' SRV is at a fixed heap slot; the blend is 1/(n+1) until
-    it falls to `kBgBlend`, so a still's sixteen warm-up frames
-    AVERAGE sixteen turns instead of keeping the last of them, and
-    `--leak-test`'s numbers moved by about one ray (a doorway's eye
-    enclosure 0.169 -> 0.139), which is what says the old ones were
-    single draws. The turn is an R1 sequence across frames now, not a
-    hash: an accumulator wants its samples SPREAD, not independent.
-    `Renderer::build_changed` drops the history, so a piece placed is
-    one honest frame of noise rather than a twenty-frame fade.
-  - **A roof reported its AABB, which is thirteen times its plate**
-    (`wood_roof_2x2`: a solid 2 x 2.17 x 2 round 2 x 2.83 x 0.12).
-    The collision hull was moved off the box because a roofed room
-    could not be walked into and the navmesh because a box stamped as
-    a prism fills the air under a roof; the GI was the last lighting
-    consumer still on it. A piece now carries `gi_c/gi_h/gi_cp/gi_sp`
-    beside its AABB -- a roof is the same slab PITCHED about its own
-    x axis, so its local y is the plate normal -- and only a roof is
-    pitched, so the transform is branched round on a uniform test.
-  - **`BG_BOXES` was 48 against 80 pieces placed**, and a piece past
-    the cap is simply not there: light through a wall in front of
-    you, and a set that changes as you walk. 128 now, and the shot
-    report's `build GI:` line prints boxes against the total in reach
-    and says CAPPED. **That is what the layer's cost bought**: the
-    fill is 0.471 ms at 1440p with 80 boxes against 0.183 with 24,
-    and at 24 it is exactly what it always was -- the accumulation,
-    the pitch and the group filter are free. The mean luma of the
-    report's own view went 105 -> 88 because those 32 walls are
-    occluding now. Two optimisations were built and MEASURED TO DO
-    ALMOST NOTHING, which is the thing to know before trying them
-    again: a per-thread-group box mask (0.491 -> 0.491 ms -- a
-    building is COMPACT, so a group sees all 80 pieces or none) and
-    `rcp` for the slab test's six divisions (0.491 -> 0.471). The
-    cost is the ray-box tests themselves, ~100 M a frame; gaps.md has
-    the three levers that would actually move it.
+- **THE LIGHTING HALF WAS BUILT THREE TIMES AND IS REMOVED** (docs/adr-012;
+  tag `indoor-probe-last` has the last and best of it). ADR-009 phase 3
+  voxelised the pieces into a 1 m lattice, then replaced that with a 1 m
+  scalar volume; ADR-010 gave the volume a direction, a 0.5 m level and
+  emitters; ADR-011 deleted the volume and had the near field's probes
+  trace the pieces, with a 0.5 m cascade and DDGI visibility on top. The
+  numbers got good -- a sealed hut 145x darker than the same scene with
+  the lighting not told -- and **the picture did not**: a bright seam at
+  every junction, patterns at the probe pitch, and a large area whose
+  brightness changed as the player walked, because the finest level's box
+  was centred on the camera.
+  **ONE FAULT, FIVE TIMES: a wall is 0.12 m and every lattice tried was
+  0.5 m or coarser.** docs/adr-010 and docs/adr-011 keep what each
+  attempt taught, which is worth more than what any of them did -- that
+  quantising the GEOMETRY and quantising the RESULT are different
+  mistakes, that a shadow map cannot see a wall, that a guard is a
+  SUBJECT and not a case (a 4 m hut metered from its own middle could
+  never see any of this), and that ratios are not the picture.
+  **Today an interior is lit as open ground**, which is wrong and is
+  meant to be obviously wrong: `--leak-test`'s three building verdicts
+  are RED and are the acceptance test for ADR-012's surface cache.
+  What is KEPT from all of it: the gather (`Structures::boxes_near`),
+  `BuildField`'s CPU-side enclosure at the camera for the AIR and for the
+  exposure hold, the occluder tag, and every non-lighting consumer of the
+  pieces -- the navmesh's hull triangles, the grass's `column_span`,
+  `solid_block`.
   The navmesh and the grass still read `solid_block` / `hull_triangles` /
   `column_span` and are unchanged. The LIGHT does not: the pieces are out
   of the near field's scatter and out of the sky-access flood entirely.
@@ -2829,9 +2693,14 @@ nearest the crosshair and the way to pick another is to point at it.
   - **How dark a windowless shed is at noon is a DESIGN call, not a
     measurement**, and it is settled as a number rather than discovered
     as a test failure: `build_enclosure` (the tuning panel's Build group,
-    `--build-enclosure <k>`), **0.05** of the open sky. Not 0 -- a timber
-    shell is boards with gaps between them, and a room metering at the
-    display's black is a hole in the picture rather than a dark room.
+    `--build-enclosure <k>`). It was **0.05** of the open sky while the
+    lattice could only say "sealed" -- a timber shell is boards with gaps
+    between them, and a room metering at the display's black is a hole in
+    the picture rather than a dark room. **It is 0 since 2026-12-03**, now
+    the near field's own geometry answers 1.9% unaided and the constant
+    was deciding the look rather than guarding it; the boards' gaps move
+    to a piece's own transmission (see the ADR-011 phase 4 entry above for
+    the measurement and the honest cost).
     `--leak-test`'s verdict is the RATIO now, not the flood's distance: a
     sealed hut must land at that floor (which says every ray was blocked,
     not most of them) and a doorway must raise it.
@@ -2909,12 +2778,130 @@ nearest the crosshair and the way to pick another is to point at it.
   until the volume was refilled**: a block keeps its density until
   something asks for it again, so the control read the same number to
   four figures with the switch either way.
+- **PHASE 6: A PIECE CAN GIVE LIGHT OFF** (ADR-010 decision 7, built
+  2026-12-02). A probe ray that ends on an emissive piece comes back
+  carrying its radiance, so a lamp lights the room it stands in with no
+  entry in the light list and no shadow map, and a wall between the two
+  blocks it exactly -- the occlusion is the same trace. A piece's
+  `emissive` block in pieces.json is a colour and its nits, and the same
+  number both lights the room and makes the panel look lit.
+  `--no-build-emit` is the A/B: the piece stays placed, drawn and
+  glowing, and the room is told nothing.
+  - **`mushroom_lamp` is the first one**: a 1 m panel of glowing caps
+    from wood and three glow mushrooms, which until now had no use at
+    all. It is a `wall`, so it lands on the build lattice like any
+    panel; a lamp of its own shape waits for furniture. **It is behind
+    its material**, which is discovery doing its job and reads as a
+    missing row until you know: the lamp is not in the build menu until
+    a glowing mushroom has been held, so the chain runs cave ->
+    mushroom -> lamp. `--build-test` 8 asserts it (12 rows, then 13).
+  - **A RAY NEEDED A DISTANCE, NOT A BIT.** `bg_ray_hits` threw the slab
+    test's entry distance away, which was free while every box was an
+    occluder and nothing more. An emitter has to be the NEAREST box
+    along the ray to be seen -- a lamp behind a wall lights nothing, a
+    lamp in front of one lights everything -- and a mask cannot tell
+    those apart, since both say "this ray met two boxes".
+  - **IT IS NOT ONE MEAN RADIANCE A CELL, and the first version was.**
+    The argument for leaving the direction out was real: decision 3 had
+    to give the SKY one because the sky is equally bright in every open
+    direction, where an emitter breaks a room's symmetry by POSITION and
+    the field's own falloff carries most of that free. Measured over 384
+    points on the test room's surfaces against the cosine-weighted
+    answer: **a mean radiance alone is out by 59%, with the direction by
+    7%.** So a cell also holds the radiance-weighted mean direction,
+    packed `m * 0.5 + 0.5` into a second R11G11B10 volume -- the map is
+    affine, so a trilinear fetch still interpolates m -- and a surface
+    takes `kPi (1 - |m|) + |m| * 4 pi * max(0, m-hat . n)`, exact at
+    both ends and energy-conserving between them.
+  - **AND THE EMITTERS NEEDED A RAY SET OF THEIR OWN.** The enclosure's
+    spiral reaches 19 degrees below the horizon because it is measuring
+    the SKY, and the sky is never underfoot. A LAMP IS. Sharing it
+    painted **every ceiling in a lit room black** -- a cell under the
+    roof needs rays pointing steeply down to see a lamp at waist height
+    -- and a lamp on a wall lighting the floor misses by the same
+    arithmetic (0.5 m down and 1 m along is 27 degrees). `kBgSphere` is
+    a 32-point Fibonacci sphere, equal solid angle each as the cap's
+    spiral is.
+  - **A PASS OF ITS OWN, dispatched only when something in reach
+    emits.** It keeps the nearest emitter and its distance for each of
+    the thirty-two rays -- sixty-four values a cell where the fill keeps
+    one mask -- and a shader's register allocation is its worst case
+    whatever branch runs, so folding it into `cs_build_field` would have
+    charged every frame near a building for a feature almost no scene
+    uses.
+  - **THE PANEL IS DRAWN GLOWING, with a shape inside the glow.** An
+    emitter as dark as the wall beside it is light from nowhere; at a
+    square metre of even radiance it came out as a featureless white
+    slab. The clipping is not the fault -- an emitting surface is always
+    hundreds of times brighter than anything it lights and the meter
+    keys to the room, which is what a photograph does -- so what it
+    needed was a SHAPE: a lattice of caps at 0.11 m, jittered and sized
+    from the cell's own hash, anchored at the model's origin as the
+    studs are, and normalised by its own mean coverage so the drawn face
+    and the traced light agree.
+  - **Measured** (`--leak-test`, which puts one lamp in the sealed hut
+    and takes it away again before the doorway opens, so nothing
+    downstream moves): the room at 23:00 **0.115 nits against 0.00101
+    with its light not told, 114x**; by day 29.3 against 26.8, which is
+    the right answer -- a sealed shed was already at its 5% floor of a
+    daylit world and a lamp that doubled that would be a floodlight.
+    **The floor is 0 since 2026-12-03 and the day figure is now worth
+    something**: 10.6 against 8.68, **+22%** where it was +9%. That is
+    the only gameplay gain the floor change buys, and it is in the same
+    one case the floor touches.
+    78.8 and 31.5 lux at 0.5 and 1 m out along the panel's normal, and
+    **0 lux exactly** two metres outside the wall it hangs on, which is
+    every ray blocked rather than merely few.
+  - **Cost at 1440p, standing in the lit room** (the worst case by
+    construction): **7.76 ms with the lamp, 7.68 with the pass running
+    and nothing reading it, 7.38 with the lamp taken away** -- 0.30 ms
+    the pass, 0.08 the extra volume fetches. Nothing in reach that
+    emits: no dispatch, the gain is 0 and the reader returns on one
+    compare, so walking the unbuilt world is 6.57 / 6.59 ms against
+    6.58 / 6.62 before.
+  - **An interleave was measured to do nothing for the THIRD time in
+    this layer.** Letting cells with no emitter on any ray out of the
+    occlusion loop is real and took one lamp from +0.88 ms to +0.56;
+    skipping three thread groups in four on top of that bought 0.30
+    against 0.30. The fill learned the same twice -- and all three have
+    ONE cause, which is not the fixed charge they were each written down
+    as: the pass cannot fill the machine, so halving its thread groups
+    changes nothing (ADR-010 A2, above).
+- **PIECES OVERLAP ON PURPOSE, AND THE ESCAPE LEFT AFTER THE FIRST ONE**
+  (fixed 2026-12-02; ADR-010 A1). A cell centre inside a piece has every
+  ray hit it, so the fill steps it out by the nearest face, or the cell
+  reads SEALED and drags the surface above it dark through the trilinear
+  fetch. It stopped at the first piece that held the point -- and this
+  layer ALLOWS a wall driven through a wall (a zero-thickness skeleton
+  makes every ordinary join interpenetrate, so a rule against it would
+  forbid them all), while players intersect pieces decoratively besides.
+  Where two overlap, the escaped point lands inside the second and the
+  cell reads sealed anyway: the exact failure the escape exists to
+  prevent, at every deliberate intersection. `BG_ESCAPE_PASSES` (3) and
+  one shared `bg_escape_box`, where there had been four copies of the
+  loop -- two in the shader, two in the CPU mirror -- and the outer loop
+  stops the moment nothing moves, so a point inside nothing pays one
+  sweep as before.
+  **`--build-test` 21e is the guard, written first and watched go red**:
+  two 2 m walls crossed at their centres, and a point inside BOTH read
+  **0.050 of the outside open -- the floor a sealed room keeps -- where
+  it now reads 0.317**, against 0.555 with only one of the walls there.
+  **The obvious assertion cannot fire, which is the lesson**: 21a-c count
+  pixels whose ambient is EXACTLY zero, and the enclosure has a FLOOR (a
+  sealed room keeps 5% of the open sky, deliberately), so a point reading
+  sealed is dark and never zero. 21e counts them anyway, since a worse
+  variant would reach zero, but it asserts the scalar. Everything else
+  is unmoved: the hut 26.9 nits against 458, the lamp 0.115 and 0 lux
+  outside its wall, cracks 0, the snapshot's `--shake` worst frame 0.752
+  against 0.751 with the fix put back, walking 6.56 / 6.60 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
-  1.8 m tall, which Recast quantises up to 2.0); a hut's inside is lit by
-  its own four walls and nothing else, since no piece has a window and
-  nothing emits; grass is bared by a piece's BOX and not its shape;
+  1.8 m tall, which Recast quantises up to 2.0); NO PIECE HAS A WINDOW,
+  so a sealed shed is the darkest thing a player can build and
+  `occludes_light` has no row that sets it (ADR-011 phase 5); the
+  occluder tag drops the post and the beam and nobody has decided
+  whether it should (ADR-011 phase 0);
   pieces take no damage (phase 4); nothing is destroyed by a falling
   tree; a station recipe's refusal says "workbench" whatever station it
   wanted; there is no interaction with a placed workbench.
@@ -3865,9 +3852,44 @@ would relight sealed spaces, flatten a torch's contrast and make emitters
 worth less. `Renderer::DarkVision` (renderer.h; defaults there, as there
 is no exposure block in archetypes.json), the tuning panel's Exposure
 group (floors open / underground / lit, the lit key, both time constants,
-the display floor), `--ev-floor <open> <under>`, `--no-dark-display`,
-`--brightness`.
+the display floor), `--ev-floor <open> <under>`, `--indoor-stops <n>`,
+`--no-dark-display`, `--brightness`.
 
+- **INDOORS THE EYE DOES NOT ADAPT ALL THE WAY** (`DarkVision::
+  indoor_stops`, 8). The two floors below are the TERRAIN's and they are
+  ABSOLUTE because what they describe is: a sealed cave reads 0.001 nits,
+  so +1.5 makes it black and nothing more need be said. **A sealed timber
+  room is a thousand times brighter than a cave** -- about 1 nit -- so
+  +1.5 never came near binding, and a windowless shed at noon was keyed to
+  middle grey and read as a comfortably lit room even once its light was
+  157x down on the field outside. So where the eye is enclosed by a
+  BUILDING (`BuildField::camera_enclosure`: 1 open, 0 sealed, a doorway
+  between) the floor becomes **the open sky's own grey-card exposure less
+  `indoor_stops`**, RAISED ONLY. Relative rather than absolute because
+  that is the thing modelled -- you walk in from a field and keep most of
+  your daylight adaptation -- and because it then costs nothing at night,
+  where the sky's own exposure is under `floor_under` and the max keeps
+  the terrain's answer. A carried torch still overrides it entirely (light
+  presence takes the floor to `floor_lit` after this is applied), and a
+  cave is not a building, so nothing underground moves.
+  **CALIBRATE IT, DO NOT REASON ABOUT IT.** `Renderer::outdoor_ev100` is
+  a grey card in an open field under this hour's sun and sky, from the
+  ATMOSPHERE rather than from the picture (so it is the same number inside
+  a room) -- and it reads EV100 **15.44** where the spawn wood's own meter
+  reads **9.58**, 5.9 stops apart, because one is an open field and the
+  other a closed birch wood at ground level. It is a reference, not a
+  prediction. Swept on a player's sealed room at 15:47 (reference 14.90):
+  0 stops gives EV100 2.74 (the old behaviour), 5 gives 9.90, 6 gives
+  8.90, **7 gives 7.90** -- 5.2 stops under middle grey -- 8 gives 6.90,
+  10 gives 4.90, and 12 is a no-op. 8 was the first default and a player
+  called it still too light; 7 is where it sits. Under that the curve
+  flattens in a small room (6 and 7 are hard to tell apart there) because
+  the room meters 1 nit and is already near black. It makes a built room
+  want a light, which is what the lamp and the torch are for. Measured unmoved: outdoors 9.58 with the hold on and off
+  to the digit, a dug tunnel 20 m in 7.01 both ways, the mushroom lamp at
+  23:00 still 66.9x, and every nits figure in `--leak-test` unchanged (the
+  meter's histogram is absolute, so no ratio in this file was measured
+  through the exposure).
 - **The floor, by context**: how far down the eye adapts, EV100 -0.5 under
   the open sky (night) and +1.5 with none over it (underground), blended on
   the CPU by the eye's open sky BY GEOMETRY -- `HeightGi::camera_open`, the
@@ -5108,10 +5130,25 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   `&&` chain (the compiler already skipped), and a march that jumps empty
   4 m cells (beside a surface they are never empty).
 - Heap: [40..42] (t26..t28, the range every lit table kept from DDGI): the
-  probes, the occupancy, the top map; [112..121] the near field's own
-  (its visibility volume's SRV and UAV the last two); [122..124] the
-  mist's openness volumes (t16 in post). The mist root and
+  probes, the occupancy, the top map; **[43] (t31) the 0.5 m analytic
+  cascade** -- the first of the two slots free since DDGI went -- a range
+  of its own in every table that reads probes; [112..121] the near
+  field's own (its visibility volume's SRV and UAV the last two);
+  [122..124] the mist's openness volumes (t16 in post). The mist root and
   the heightfield's camera pass declare the range too.
+- **A 0.5 m ANALYTIC CASCADE WAS BUILT AND REMOVED** (ADR-011 phase 3;
+  tag `indoor-probe-last`, docs/adr-012 for why). A third level under the
+  2 m probes -- 32 x 24 x 32 probes over 16 x 12 x 16 m round the camera,
+  32 analytic rays against the player's PIECES only, the 2 m level's
+  answer for a ray that met none -- with DDGI depth moments and a
+  Chebyshev visibility term on both levels. It worked: a sealed hut read
+  145x darker than the same scene with the lighting not told. **It was
+  removed because a wall is 0.12 m and the cascade was 0.5 m**, so every
+  artefact was the lattice: a bracket straddling a wall, a depth bin
+  straddling a discontinuity, and a box CENTRED ON THE CAMERA whose edge
+  walked through a room -- the same hall reading 9.8x from its middle and
+  72.5x from one end. The near field is a TERRAIN system again and the
+  pieces are out of it entirely.
 - **A building is in the volume too** (ADR-009 phase 3): a cell inside a
   placed piece is scattered solid in the same list the edits use, and the
   sky-access flood stops calling the air over a hut open by construction.
@@ -5225,6 +5262,38 @@ A/B). The goal set for it: deep is DARK unless something down there emits.
   the smallest module gap is 1 m less two plate thicknesses, about 0.88 m.
   Nothing shows it yet -- a player cannot get inside a 1 m cube -- and a
   2 m sealed room is where it would first read.
+- **A DISTANCE TRANSFORM OVER THE OCCUPANCY IS BUILT AND OFF**
+  (`BIOMES_NF_DIST=<first jump>`, `BIOMES_NF_DIST_SLAB=<voxels of z>`,
+  `BIOMES_NF_DIST_ALWAYS`, `BIOMES_NF_SPHERE`; ADR-010 A3, 2026-12-02). A
+  jump flood over the toroidal volume -- in coordinates RELATIVE TO THE
+  ORIGIN, because index i holds world voxel i + kN and a flood that
+  wrapped would carry a distance 128 m across the world -- nine
+  dispatches and 10 MB, allocated only when asked. **0.462 ms for the
+  whole volume at 7 steps**, 0.388 at 5, 0.263 at 3; and it only has to
+  run on a frame that FILLED BLOCKS, which is where the occupancy
+  changed: **106 of 2,962 frames at a walk**, so 0.017 ms a frame
+  amortised with a 0.46 ms spike on those frames. Unlike the build
+  field's fills it is well occupied (16,384 groups) and scales with the
+  dispatch, so a slab costs its share -- 0.140 ms for the 40 voxels an
+  incremental update would need (an 8-voxel scroll and a 16-voxel halo
+  either side).
+  **It is OFF because the thing it was wanted for does not work**:
+  sphere tracing `nf_march` with it is **0.086 -> 0.102 ms, 19%
+  SLOWER**, for the same picture (mean luma 4.709 -> 4.777, 0.068% of
+  pixels over 2 levels). The march does not take fixed steps -- it
+  strides 2.0 m through any empty 4 m cell off mip 2 and only falls to
+  0.5 m near geometry -- so the saving is confined to semi-open space,
+  and the distance read swaps a hot mip-2 sample for a cold 4 MB volume.
+  **And the obvious saving LEAKS**: letting the field be the occupancy
+  test too (rock is a voxel at distance 0) means a ray grazing a wall
+  never enters a rock voxel, because the trilinear occupancy crosses 0.5
+  half a voxel earlier -- the tunnel came out 48% brighter (4.69 -> 6.95
+  mean luma, 37% of pixels) and was still slower.
+  **The instrument had a hole in it**: `cs_nf_probe_live` and
+  `cs_nf_coarse_live`, the two passes that actually march, had no
+  profile mark after them, so `--gpu-profile` charged their time to
+  whatever ran next and this class's cost read as 0.001 ms. `near field:
+  live trace` is that mark.
 - **Not done**: see gaps.md -- the walls' own material, emitters as a
   kind of light, and the volume's reach. How dark a deep tunnel LOOKS is
   not the near field's: it gives the light (none, sealed), and dark vision

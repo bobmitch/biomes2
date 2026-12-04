@@ -104,22 +104,22 @@ static_assert(sizeof(WaterConstants) == 672, "WaterConstants must match water.hl
 // [109] the puddle mask (ADR-005 C4: the scene's third target, read by the composite).
 // [110..111] the player character's textures (CharacterRenderer, t49..t50).
 // [112..118] the near field's own (NearField); it also writes [40..41], the
-// range every lit table has declared since DDGI.
+// range every lit table has declared since DDGI, and [43] -- the first of
+// the two slots free since DDGI went -- for ADR-011 phase 3's cascade.
 const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapEnd,
            kFogOpenUav = NearField::kHeapEnd, kFogOpenAvgUav = kFogOpenUav + 1, kFogOpenAvgSrv = kFogOpenUav + 2,
            kFoamSrv = kFogOpenUav + 3,   // the foam's bubbles (FoamPattern), t7 in the sea's table
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           // [.. +6, +7, +8] the building's field (BuildField): its SRV, the
-           // UAV its fill writes, and the history that fill blends into.
-           kHeapSlots = kFogOpenUav + 12;
+           // [.. +6 ..] was the building's own field: a scalar volume
+           // (ADR-009 phase 3), then ADR-010's directional and emissive
+           // volumes, then ADR-011's probe cascade. All of it is gone --
+           // see docs/adr-012 and the tag indoor-probe-last -- and the
+           // slots are closed up with it.
+           kHeapSlots = kFogOpenUav + 6;
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
-static_assert(BuildField::kSrv == kTrampleUav + 1 && BuildField::kSrvFine == kTrampleUav + 2 &&
-                  BuildField::kSrvHistFine == kTrampleUav + 6,
-              "the building's field is the end of the heap");
-static_assert(BuildField::kSrvFine == BuildField::kSrv + 1,
-              "the two levels' SRVs must be adjacent: one range of two reaches both");
+static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
 // Matches cbuffer ShadowConstants in shadow.hlsli: 912 bytes, in a 1024-byte buffer.
@@ -151,11 +151,22 @@ struct ShadowConstants {
     float near_field[4];   // the near field (near_field.h): the volume's min world voxel xyz; w ready
     float look3[4];        // ... hex-tiling on, far detail strength, far detail scale; rock hex-tiling on (RockLook)
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
-    float build[4];        // what is built (build_gi.hlsli): a sealed room's floor (y), on (z)
-    float build2[4];       // its field (build_field.h): the volume's min corner xyz, metres a cell
-    float build3[4];       // the FINE level's, the same way (ADR-010 phase 4)
+    // WHERE THE BUILDING IS, as one sphere: its centre and the radius
+    // within which a near-field probe can be piece-aware (0: nothing
+    // built). ADR-011 phase 4: the reader's gate is the probes themselves,
+    // and asking them costs eight structured reads, so this is what keeps
+    // a meadow a hundred metres from a shed from paying for it.
+    float build[4];
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
     float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
+    // ADR-011 phases 1 and 2, on since phase 4 (BIOMES_NF_PIECES sets the
+    // gate's radius): x > 0.5 when the near field is tracing the player's
+    // pieces, which is what lets the READER consult it indoors as well.
+    // The rest is spare.
+    float nf2[4];
+    // ADR-011 phase 3: the 0.5 m analytic cascade's origin (its own min
+    // probe index, in half-metre units) and whether it is being filled.
+    float cas[4];
 };
 static_assert(sizeof(ShadowConstants) == 912, "ShadowConstants must match shadow.hlsli");
 
@@ -877,7 +888,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[12] = {};
+        D3D12_DESCRIPTOR_RANGE sr[11] = {};
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
@@ -932,13 +943,9 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].NumDescriptors = 1;
         sr[6].BaseShaderRegister = 43;
         sr[6].OffsetInDescriptorsFromTableStart = 65;
-        sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        sr[11].NumDescriptors = 2;   // t51 coarse, t52 fine: the two levels are adjacent
-        sr[11].BaseShaderRegister = 51;   // the building's own sky visibility (build_gi.hlsli)
-        sr[11].OffsetInDescriptorsFromTableStart = BuildField::kSrv;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 12;
+        params[4].DescriptorTable.NumDescriptorRanges = 11;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1499,22 +1506,21 @@ void Renderer::record_shadows(const ViewConstants& view) {
     sc.shadow2[0] = shadow_normal_offset_;
     sc.shadow2[1] = shadow_bias_;
     // What the player has built darkens the sky term AND the bounce, through
-    // the same hook (build_gi.hlsli). The pieces are no longer voxelised into
+    // the same hook (build_gi.h). The pieces are no longer voxelised into
     // the near field or the sky-access flood at all: a 1 m lattice cannot
     // represent a doorway, which is measured in that header.
-    sc.build[0] = build_dir_;
-    sc.build[1] = build_floor_;
+    sc.build[3] = 0.0f;
     build_cam_enclosure_ = 1.0f;
     const bool build_gi_on = structures_ != nullptr && build_gi_ && mode_ != Mode::Wireframe;
-    sc.build3[3] = 0.0f;
-    build_fine_.gather(build_gi_on && build_fine_on_ ? structures_ : nullptr, view.cam_pos,
-                       post_frame_);
-    if (build_field_.gather(build_gi_on ? structures_ : nullptr, view.cam_pos, post_frame_) > 0) {
-        sc.build[2] = 1.0f;
-        build_field_.constants(sc.build2);
-        // The fine level, where it has anything to say. Its own `w` is its
-        // cell size, and 0 means the reader has only the coarse one.
-        if (build_fine_.boxes() > 0) build_fine_.constants(sc.build3);
+    // ADR-011 PHASE 4: ONE GATHER, AND THE NEAR FIELD IS WHAT READS IT.
+    // The boxes still come from build_field_, which is no longer a field at
+    // all -- it keeps the gather, the cap reporting and the CPU's own
+    // evaluation of the same arithmetic (the camera's enclosure for the
+    // AIR, and what --build-test asserts), and its volumes, its shader and
+    // its per-pixel reader are gone.
+    const size_t build_boxes = build_field_.gather(build_gi_on ? structures_ : nullptr,
+                                                   view.cam_pos, post_frame_);
+    if (build_boxes > 0) {
         // THE AIR IN A ROOM IS NOT A SURFACE, and a field over the volume
         // cannot be fetched for it: the mist and the haze are lit by the
         // share of open sky AT THE EYE (cam_sky, the heightfield GI's
@@ -2862,6 +2868,21 @@ void Renderer::height_fog_constants(float out[3][4], bool on) const {
     out[2][3] = camera_sky_lit();
 }
 
+float Renderer::outdoor_ev100() const {
+    auto lum = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    const float kPi = 3.14159265f;
+    // Level ground in the open: the key light's beam by its own cosine, and
+    // the upper hemisphere's irradiance (pi x its mean radiance). The clouds
+    // are left out deliberately -- this is what the eye walked in WITH, and
+    // a cloud passing over must not make an unlit room brighter.
+    const float key = lum(sky_frame_.key_lux) * (std::max)(sky_frame_.key_dir[1], 0.0f);
+    const float e = key + kPi * lum(sky_frame_.sky_mean);
+    // A grey card there, and the reflected-light meter's own calibration
+    // (post.hlsl: EV100 = log2(nits) + 3).
+    const float grey = 0.18f * e / kPi;
+    return std::log2((std::max)(grey, 1.0e-6f)) + 3.0f;
+}
+
 float Renderer::illuminance_at(const float p[3]) const {
     auto lum = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
     const SkyFrame& f = sky_frame_;
@@ -3288,14 +3309,6 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         }
         // The key light's shadow past the cascades.
         if (!far_.init(device_.Get(), srv_heap_.Get(), error)) return false;
-        // What a building leaves of the outside (ADR-009 phase 3).
-        if (!build_field_.init(device_.Get(), srv_heap_.Get(), BuildField::kSrv, BuildField::kUav,
-                               BuildField::kSrvHist, BG_FX, BG_FY, BG_FZ, kBgCell, 1, error))
-            return false;
-        if (!build_fine_.init(device_.Get(), srv_heap_.Get(), BuildField::kSrvFine,
-                              BuildField::kUavFine, BuildField::kSrvHistFine, BG_GX, BG_GY, BG_GZ,
-                              kBgFine, 1, error))
-            return false;
         canopy_.set_models(trees_.models(), trees_.looks());
         // Three workers: the first fill of a 500 m radius is ~300 tiles, and
         // the frame loop never waits on them.
@@ -4096,7 +4109,17 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // The floor, blended by the eye's open sky (geometry, not light).
     {
         const float open = hfgi_on_ ? hfgi_.camera_open() : 1.0f;
-        const float unlit = dark_.floor_under + (dark_.floor_open - dark_.floor_under) * open;
+        float unlit = dark_.floor_under + (dark_.floor_open - dark_.floor_under) * open;
+        // ENCLOSED BY A BUILDING: hold the daylight back
+        // (DarkVision::indoor_stops). Raised only -- `max` -- so this can
+        // never make a room MORE sensitive than the terrain's own floor
+        // allows, which is what it would do at night where the open sky's
+        // exposure is below floor_under.
+        const float enc = build_gi_ ? build_cam_enclosure_ : 1.0f;
+        if (dark_.indoor_stops > 0.0f && enc < 0.999f) {
+            const float indoor = outdoor_ev100() - dark_.indoor_stops;
+            unlit += (std::max)(indoor - unlit, 0.0f) * (1.0f - enc);
+        }
         // A light in view lowers it (DarkVision::floor_lit): the floors make
         // the unlit dark and must not hold down a lit view.
         pc.ev_floor = unlit + ((std::min)(dark_.floor_lit, unlit) - unlit) * light_presence_;
@@ -4518,12 +4541,6 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     record_shadows(view);
     prof_.mark(cmd_.Get(), "shadows (rest)");
-    // What a building leaves of the outside, over the volume every lit shader
-    // then reads with one fetch. After record_shadows, which gathered its
-    // boxes, and before anything lit.
-    build_field_.record(cmd_.Get(), UINT(frame_));
-    build_fine_.record(cmd_.Get(), UINT(frame_));
-    prof_.mark(cmd_.Get(), "build field");
     // The near field (after the shadow constants, which carry the heightfield's
     // corner, and before anything lit, or the camera's sky share, reads it).
     if (near_live) {
@@ -6449,7 +6466,7 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     shadows_changed(lo, hi);
     // No `streamer_`: a piece is not in the field, so no terrain chunk
     // changes. And no `near_` either, since the building left the near
-    // field and the sky-access flood (build_gi.hlsli): the volume holds
+    // field and the sky-access flood (build_gi.h): the volume holds
     // nothing about a piece to forget, and the shader reads the boxes
     // fresh every frame.
     //
@@ -6461,7 +6478,6 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     // the moment of a click, which is a real event. The grass a floor bares
     // is the last of it.
     build_field_.invalidate();
-    build_fine_.invalidate();
     foliage_.invalidate_box(lo, hi);
 }
 

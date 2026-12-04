@@ -87,6 +87,19 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   Grass is the bigger share for its overdraw. [Local lights]
 
 ## The near field's two levels (built; what is left)
+- **NOTHING LIGHTS THE INSIDE OF A BUILDING** (docs/adr-012). The probe
+  approach -- a 1 m lattice, then a scalar volume, then a directional one,
+  then the near field's own probes with a 0.5 m cascade and DDGI
+  visibility -- is removed; tag `indoor-probe-last`. An interior is lit as
+  open ground today, which is wrong and is meant to be obviously wrong:
+  `--leak-test`'s hut, hall and two-storey hall verdicts are RED at a 40x
+  bar and are the acceptance test for the surface cache. [Building; Near
+  field]
+- **Three dead float4 in the shadow cbuffer** (`l_build`, `l_nf2`,
+  `l_cas`), marked as such. Closing them up shifts every offset after them
+  in a layout that is written twice -- shadow.hlsli and renderer.cpp's
+  ShadowConstants -- and a silent mismatch there is worse than 48 unused
+  bytes. Tidy when something else touches that struct. [Rendering]
 - **Far sunlit walls still arrive second-hand.** The coarse level's direct
   sun at a hit fades from 6 to 24 m of ray (`kNfCoarseSunFar`): unfaded,
   its 4 rays a bin found a sunlit patch 20-40 m down a tunnel by chance,
@@ -270,44 +283,188 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   closet would keep more. Finer cells are the answer and cost memory
   rather than time (the fill is ~0.19 ms); nobody has needed them yet.
   [Building; ADR-004 L6]
-- **A hut's inside is lit by its own four walls and nothing else.** A
-  room reads as a dim room now (`--leak-test`: sealed, 23 nits against
-  466 with the lighting not told), but every lever that would make it
-  look right is still missing -- a piece has no window, nothing emits,
-  and the walls' bounce is the terrain's, scaled, rather than the
-  piece's own colour. [Building; ADR-004 L6; ADR-010]
-- **The build field has a direction but no DEPTH MOMENTS and its
-  escaping rays carry generic sky** (ADR-010 decision 3, the rest of it).
-  The moments' job is to stop a reader on one side of a 12 cm wall
-  interpolating a cell on the other, and at 1 m with the one-cell normal
-  bias that is not happening -- `--build-test` 21 measures 0 pixels of
-  dead ambient on a corridor one module wide, a deck one module up and a
-  post-and-beam lattice -- so they are the FINE lattice's problem (phase
-  4), where a cell sits inside furniture and a 0.25 m bias cannot bracket
-  a chair. And an escaping ray still carries the heightfield's own
-  radiance for the shaded point rather than what the ray met through the
-  door (decision 3a); most of that arrived anyway, since the enclosure
-  scales the bounce as well as the sky and both are already directional,
-  so a door-facing wall does get the warm outdoor bounce in proportion.
-  What is missing would show through a window onto something unusual, and
-  it needs the heightfield's and the near field's buffers bound to the
-  fill pass. [Building; ADR-010 decision 3]
+- **A hut's inside is lit by its own four walls, a lamp if one is in
+  it, and nothing else.** A room reads as a dim room (`--leak-test`:
+  sealed, 27 nits against 458 with the lighting not told) and one
+  `mushroom_lamp` takes it from the display's floor to 0.115 nits at
+  night, 114x (ADR-010 phase 6). Two levers are still missing: **a piece
+  has no window**, so the only way light gets in is a doorway or a gap;
+  and **the walls' own bounce is the terrain's, scaled**, rather than
+  the piece's colour -- a ray that ends on a lamp comes back carrying
+  its radiance, and a ray that ends on a lit wall comes back carrying
+  nothing at all, so a lamp's light is never passed on round the room.
+  That is ADR-010 open question 3 and it wants a piece MATERIAL
+  (ADR-009 decision 11b), which does not exist. [Building; ADR-004 L6;
+  ADR-010]
+- **An emissive piece wears the shape it was given.** Its glow is a
+  lattice of caps laid on the model's own x/y, which is right for a
+  WALL -- the only kind `mushroom_lamp` could be and land on the build
+  lattice -- and would be laid across the wrong two axes on a floor or
+  a beam. A lamp of its own shape is furniture's business (ADR-010
+  phase 7). The emission is also the whole BOX's, so a lamp lights
+  equally out of its back; with a 12 cm panel against a wall nothing
+  can see that, and a free-standing lamp would show it.
+  [Building; ADR-010 decision 7]
+- **The build layer's passes are UNDER-OCCUPIED, and three
+  optimisations were judged against the wrong reason for it.** Both
+  fills and the emissive pass cost about the same however few cells they
+  are given, which was written down three times as a FIXED per-pass
+  charge -- the dispatch, the box filter, the writes. It is not: A2
+  measured the fine fill at a constant box with the cell shrunk, so
+  every cell added does the same work, and it goes 0.326 ms at 3,072
+  cells, 0.405 at 24,576, 0.865 at 82,944 and 1.681 at 196,608 -- nearly
+  flat to the shipping size and then linear at 7.2 ns a cell. 3,072
+  cells is 48 thread groups and each thread walks up to 128 boxes out of
+  a constant buffer serially; there are not enough waves to hide that
+  loop, so the pass spends most of its time waiting. With nothing built
+  there is no dispatch at all (0.001 ms), so it is not dispatch
+  overhead. **What that costs today**: about 0.27 ms of the fine fill
+  and a similar share of the emissive pass is the machine idling, and
+  the three interleaves that "bought nothing" (alternate cells,
+  alternate thread groups twice) each halved the groups of a pass that
+  was already starved -- correct observations, wrong explanation, and
+  none of them a reason the work is free. What to attack is the
+  occupancy: fewer, fatter passes, or the occluders folded into a pass
+  that already fills the machine. [Building; ADR-010 A2]
+- **A distance transform over the near field's occupancy is BUILT AND OFF**
+  (`BIOMES_NF_DIST=<first jump>`, `BIOMES_NF_DIST_SLAB`,
+  `BIOMES_NF_DIST_ALWAYS`, `BIOMES_NF_SPHERE`; ADR-010 A3). A jump flood
+  over the toroidal volume, 10 MB and nine dispatches, allocated only when
+  asked: 0.462 ms for the whole volume at 7 steps, and it only has to run
+  on a frame that FILLED BLOCKS -- 3.6% of frames at a walk -- so 0.017 ms
+  a frame amortised. It is kept because it is what cone tracing (ADR-010
+  part D) would need and because the measurement has to be reproducible,
+  and it is off because **sphere tracing the march with it is 19% SLOWER**
+  (0.086 -> 0.102 ms) for the same picture: the march already strides 2 m
+  through empty 4 m cells. Nothing reads the field. What would make it
+  worth switching on is cones per octahedral bin, which is a quality
+  argument and not a cost one. [Lighting; ADR-010 A3; ADR-011 phase D]
+- **The near field can trace the player's pieces and nothing reads the
+  answer** (`BIOMES_NF_PIECES=<gate radius m>`; ADR-011 phase 1, measured
+  and off). The boxes go into `nf_march` analytically and the cover gate
+  widens to them: at the widest sensible gate 1,340 live probes become
+  5,138 and the live trace goes 0.103 -> 0.175 ms, of which the box tests
+  are 0.005 and the new probes 0.067. Against ~0.9 ms of build-field
+  fills to delete that is a GO. **It is off because a second gate has not
+  been built**: `hfgi_sample` only consults the near field where a point
+  is under the terrain's top surface, so a wall inside a hut never asks
+  it and the picture is bit-identical today. A building has no analogue
+  of `nf_depth`, and deciding the blend is ADR-011 phases 3 and 4.
+  **Phase 2 built that gate** (the enclosure, as predicted) and piece hits
+  that return radiance off an exact face normal: the bounce is worth +8%
+  of a room (337 -> 364 nits). **It also showed the 2 m probe lattice
+  cannot light a 4 m room** -- the near field alone reaches 73.6% of the
+  untold room where the build field's 0.5 m lattice reaches 5.9%, 1.4x
+  against 17x -- so the fine cascade is the mechanism rather than an
+  optimisation, and phase 2's own guard waits on phase 3.
+  **Phase 3 built the 0.5 m analytic cascade** and with it the near field
+  seals a room BETTER than the build field: 43.9x against 17.0x, and a
+  doorway worth 6.4x the sealed room against 2.3x. Three things are left
+  before phase 4 can delete the build field. **The enclosure's 5% FLOOR is
+  a design call the near field does not apply** -- it reads 2.3% of the
+  untold room where ADR-010 chose 5% on the grounds that a timber shell is
+  boards with gaps. **The cascade's gate (3 m, `BIOMES_NF_CAS`) is
+  unmeasured in the one place it decides anything**: every surface
+  `--leak-test` meters is within a metre of a piece, so 1 m and 3 m read
+  the same 10.4 nits, and what the radius really sets is the middle of a
+  room wider than twice it, where a gated-off probe hands the reader back
+  to the 2 m level. **And a still's running mean is what bounds the
+  cascade's `--shake` number**: a capture restarts the count and averages
+  a handful of 32-ray turns where play blends at 0.988, so the still reads
+  0.592 mean |dLuma| against the shipping picture's 0.477 while forcing
+  that keep to 0.99 reads 0.260. Letting a probe that already holds a
+  converged answer skip the ramp is a change the 2 m level shares and was
+  not made here.
+  **The noise regression is FIXED and the cause was not the probes**
+  (2026-12-03): it was `camera_enclosure`, 32 rays at ONE point on the
+  CPU, whose 1/32 quantisation multiplies the haze and the mist over the
+  whole frame. Averaged over 24 rotations of its ray set, the hut
+  snapshot reads **0.198** mean |dLuma| a frame against phase 4's 1.357
+  and the build field's own 0.477, with the `--no-build-gi` control at
+  0.085 -- so a built scene is quieter than it ever was. The entries
+  below are kept for what they ruled out. What is still open is small
+  and named in the ADR: the count is SWEPT and not reasoned (the series
+  is not monotonic in it and a golden step is worse, so something
+  resonates and nobody knows what), and the remaining 0.198 against the
+  control's 0.085 is the probes themselves, where it always was.
+  **Phase 4 deleted the build field** -- both volumes, all six payloads,
+  the fill and emissive passes, the per-pixel reader and eighteen heap
+  slots -- and the near field lights a building on its own. Three things
+  are open after it. **The probes' noise now reaches the picture
+  undiluted**, where ADR-010's scalar multiplied it by 0.05. **The first
+  of the two levers is spent and it was not one**: the 2 m probes' rays
+  are an R2 sequence over updates since 2026-12-03 (the ADR's section),
+  and three runs of each, round robin, put it at 2.810 against the hash's
+  2.826 on the hut, 0.830 against 0.846 in a torch-lit tunnel and a dead
+  heat on a sunlit shaft -- correct, free, never worse, and nowhere near
+  what this needs. **And the number itself was half an artefact**:
+  `--shake` renders a STILL, which takes the plain mean of its own turns
+  where play blends at a fixed keep, so `BIOMES_NF_PLAY=60 --shake 300`
+  reads **1.356** on the same camera against the still's 2.826 (the
+  `--no-build-gi` control 0.085 either way). So the regression a player
+  meets is about half of what phase 4 recorded, and 16x the control
+  rather than 33x. **The cascade's own estimate was the second lever and it is not
+  one either.** It is two thirds of the change (1.357 lit, 0.519 with the
+  cascade off, 0.085 not lit), and sixteen times its memory
+  (`BIOMES_NF_CAS_MEM`, a dial now, default unchanged) buys 2% and
+  asymptotes at 1.316 -- so it is not a blend chasing a noisy sample. Also
+  ruled out: the fine rays' jitter, the cloud shadow, the wind, and the
+  bounce through the pieces (albedo 0 is WORSE, 2.891 against 1.747, so
+  the bounce damps it). **What it actually is remains open, and the shape
+  of it is the clue**: two consecutive frames differ over the whole face
+  of every piece, tracing the planks and studs rather than speckling at
+  the 0.5 m probe pitch; the frame's mean luma oscillates instead of
+  drifting; the waveform keeps its shape at every albedo and only scales,
+  so it is DETERMINISTIC; TAA halves it (3.422 to 1.778); and it grows
+  with the run (1.357 at 300 warm-up frames, 2.198 at 3000). That points
+  at a per-frame CADENCE -- the live list's stride, the heightfield GI's
+  60-frame rebuild, the round robin -- rather than at an estimator, and
+  it wants its own look. And **the still's ramp** is now a measurement
+  problem as much as a rendering one: a figure that doubles with the
+  capture's schedule should be quoted in both. The floor, the emission, AO and both
+  gate radii were ruled out by measurement earlier.
+  **The floor went to 0 on 2026-12-03** (the ADR's own section), which opens the meter
+  ~1.7 stops in a sealed room and takes `--shake` there from 2.499 to
+  2.828 -- the same one case, with the pixels over 20 levels unmoved at
+  0.0081%. **What the floor leaves open is a piece's own TRANSMISSION.**
+  The argument for 5% was never wrong, only misplaced: a timber shell is
+  boards with gaps, so until a row carries its own leak (decision 2's
+  `occludes_light` machinery, a number rather than a bit) a sealed timber
+  shed is darker here than it physically should be -- where one global
+  constant had a stone cellar paying for the planks.
+  [Lighting; ADR-011 phases 1 to 4]
+- **An escaping probe ray carries GENERIC SKY, not what it met through
+  the door** (ADR-010 decision 3a, inherited by ADR-011). The other half
+  of that decision -- depth moments, to stop a reader on one side of a
+  12 cm wall interpolating a cell on the other -- **is answered and wants
+  no moments**: the volume it was proposed for is deleted, and the near
+  field marches line of sight per voxel instead (`cs_nf_vis`, 27 bits a
+  voxel), so a probe a wall away contributes nothing rather than being
+  interpolated down. What is left is the escape: a ray that leaves the
+  volume takes the heightfield's sky and bounce FOR ITS OWN DIRECTION,
+  which is most of what was wanted, but not what lies along that
+  direction through the opening. It would show through a window onto
+  something unusual. [Building; ADR-010 decision 3a]
 - **A local light past the 72nd still lights through a wall**, its
   bounce fill with it, and nothing attenuates it (ADR-010 decision 8c,
   deferred). The budget went 24 -> 72 with the atlas's new tile sizes, so
   in any house a player builds every lamp holds a slot and is correctly
   shadowed; this is a stress case now, not a gameplay one. It is deferred
-  rather than done because **the only attenuation available today cannot
-  do the job**: scaling the light by the build field's scalar at the light
-  against the receiver's fixes indoor against outdoor exactly and does
-  nothing for two rooms of one house, which both read the same 0.05. That
-  needs a direction, which is decision 3's spherical harmonic. Raising the
+  rather than done because nothing in the frame attenuates a light by
+  geometry it is not shadowed against. The attenuation this entry used to
+  propose -- scaling by the build field's scalar at the light against the
+  receiver's -- went with that field, and it could not have done the job
+  anyway: it fixes indoor against outdoor exactly and does nothing for two
+  rooms of one house, which both read the same. The probes carry direction
+  now and would have to be asked, which is a reader a light does not have.
+  Raising the
   budget further is not the answer either -- a shadowed light costs about
   0.012 ms in a dense scene, measured, so the budget is a scene's worth and
   not the light list's. [Lighting; ADR-010 decision 8c]
 - **Hardware ray tracing for the build layer is written and not built**
-  (ADR-010 decision 6, phase 5), and three measurements say it should not
-  be yet: the mesh and the box give the SAME answer (`--build-test` 23,
+  (ADR-010 decision 6 phase 5; ADR-011 decision 10 keeps it cancelled and
+  puts a number against it), and three measurements say it should not be
+  yet: the mesh and the box give the SAME answer (`--build-test` 23,
   mean 0.0004 of the share open against one ray's 0.0312), the layer's
   cost is a fixed per-pass charge rather than ray work (phase 4), and
   `rt-last` was removed for ~1.2 ms and 300-600 MB of BLAS upkeep. What
@@ -317,41 +474,55 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   is hundreds a piece. Not started: the BLAS per piece type from
   `hull_triangles`, the bubble TLAS, the DXC path and the hardware gate.
   [Building; ADR-010 decision 6]
-- **The build field's second level costs 0.42 ms and almost none of it is
-  the rays** (ADR-010 phase 4). 3,072 cells cost 0.344 ms and 24,576 cost
-  0.424, so the fine level's cost is a FIXED per-pass charge -- barriers,
-  the history copy, the dispatch -- and not the work. Two interleaved
-  updates were built to attack the wrong half and bought nothing (alternate
-  cells 0.850 -> 0.874 ms, alternate thread groups 0.899); the mechanism is
-  still there with `stride` at 1. What has not been tried: folding the two
-  levels into ONE dispatch and one history copy, which is where the fixed
-  cost lives. [Building; ADR-010 phase 4]
-- **The build field's fill costs 0.47 ms at 1440p with 80 pieces in
-  reach, and it scales with how much is BUILT.** Measured on
-  `build/snapshots/20261201-200702` (`--gpu-profile 120`, the pass's own
-  `build field` mark): 0.471 ms, where the same pass with 24 pieces is
-  0.183 (`--leak-test`'s hut, told against not told). None of that is the
-  accumulation, the roof's plate or the group filter -- at 24 boxes the
-  cost is what it always was -- it is the 32 pieces the old cap of 48 was
-  silently dropping, now correctly tested. The work is (cells within
-  `kBgReach` of anything built) x (boxes in reach) x 32 rays, and three
-  levers would move it, none pulled: **a shorter reach** (14 m tests every
-  piece of a house two rooms away, where a room is 4 m, and the cell count
-  goes as its cube); **an interleaved update** (a quarter of the volume a
-  frame, which the accumulation now makes safe and which the near field
-  already does with a live list); and **a spatial filter that bites** --
-  the thread-group box mask that is in there rejects 83% of groups per box
-  in principle and nothing in practice, because a building is COMPACT, so
-  a group either sees all 80 of its pieces or none. Furniture will make
-  this worse by making boxes small and numerous. [Building; ADR-010]
-- **The enclosure scalar is NORMAL-INDEPENDENT and samples only the
-  hemisphere above.** It is the canopy map's hook, so one number serves
-  every surface in a room whichever way it faces, and the rays stop at
-  18 degrees of elevation. A doorway is mostly at and below eye level,
-  so a good part of what lights a room is not sampled at all: a 2 x 4 m
-  opening in a 4 m room moves the metered room 1.5x where it ought to
-  be more. The cached version can afford a denser set, directions below
-  the horizon among them. [Building; ADR-004 L6; ADR-010 decision 3]
+- **The AIR's enclosure samples a CAP, not a sphere.** Phase 4 took the
+  per-surface scalar away -- every surface in a room reads the probes'
+  own spherical harmonic now, which has a direction -- and what survives
+  is `camera_enclosure`, the CPU's single evaluation at the eye that
+  scales the haze and the mist. Normal-independence is right for air,
+  which has no normal; the RAY SET is the gap. It is an equal-area spiral
+  from 19 degrees below the horizon to the zenith, chosen when a doorway
+  was the only opening anyone could build, so a room lit from BELOW --
+  a hatch, a stair well, a lit floor one storey down -- is not sampled at
+  all. A full sphere costs the same 32 rays. [Building; ADR-010
+  decision 3]
+- **THE OCCLUDER TAG DISAGREES WITH TODAY'S BEHAVIOUR ON THE POST AND THE
+  BEAM, and nothing has decided which is right** (ADR-011 phase 0,
+  decision 1). The tag is derived -- the largest of a piece's GI box faces
+  against two cells of the fine cascade's 0.5 m pitch, 0.50 m2 -- and
+  `wood_post_2` and `wood_beam_2` measure **0.400 m2**, so the rule leaves
+  them out of the field where every piece is traced today. It is 80% of
+  the line, which is exactly the discontinuity decision 1 says to measure
+  once rather than discover: a portal frame of two posts and a beam
+  currently casts indirect shadow and would stop when a consumer first
+  reads the tag. The rule's own argument is on its side -- a 0.2 m post is
+  smaller than the pitch in two dimensions, so the field cannot carry its
+  shadow however exactly the ray was traced, and the cascades, GTAO and
+  the contact shadow all still see it. Nothing reads the tag, so nothing
+  has broken; what is owed is the DECISION, and a measurement of a room
+  with a post-and-beam frame in it taken both ways. [Building; ADR-011
+  decision 1]
+- **`occludes_light` has no row that sets it**, so the bit that makes a
+  window a hole is built, loaded, reported and unexercised in the shipping
+  table -- there is no window, no railing, no grate and no open frame to
+  put it on. That is phase 5's `shape.parts` and the piece rows beside it.
+  Until then a sealed timber shed is the darkest thing a player can build
+  (8.68 nits by day against 457 outside) with no opening but a missing
+  module, which is also the honest cost the enclosure floor's removal
+  recorded. [Building; ADR-011 decisions 2 and 3]
+- **SCREEN-SPACE BOUNCE INDOORS IS MEASURED AND NOT ADOPTED** (ADR-011
+  part C, 2026-12-03). With nothing emissive it buys nothing: a sealed hut
+  8.682 -> 8.694 nits and a doorway 62.36 -> 62.42, three pairs round
+  robin and the runs do not overlap. Beside an emissive piece it looks
+  right -- a cool bleed that falls off smoothly, +17 luma and 3 units less
+  warm 5 px from the lamp panel, half of it by 30 px, gone by ~160 -- but
+  it is **the same path twice**: the probes already model a lamp exactly
+  (decision 5), and at 23:00 the room goes 0.112 -> 0.195 nits, +74% on
+  top of a bounce already there. It also lights a room whose lamp is NOT
+  told from 0.00159 to 0.00897 nits, which breaks `--leak-test`'s own
+  control. +0.22 ms at 1280 x 720 standing in the room. ADR-010 decision
+  2's rejection stands; the "small additive colour-bleed term" ADR-011's
+  alternatives keep alive would first need an energy split that nothing
+  proposes. [Lighting; ADR-011 part C]
 - **A 4 m hut with ONE course of wall and a roof on it has no navmesh
   inside it at all**, so nothing can walk in however wide the door --
   measured in `--nav-report` H, where the same hut with TWO courses and

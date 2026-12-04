@@ -331,7 +331,7 @@ public:
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
     // The piece map, for drawing AND for the building's own sky visibility
-    // (build_gi.hlsli). NOT for the near field or the sky-access flood any
+    // (build_gi.h). NOT for the near field or the sky-access flood any
     // more: phase 3 voxelised the pieces into their 1 m lattice and a 1 m
     // lattice cannot represent a doorway -- a 1 m door reads as sealed and
     // a 2 m one as open ground, a 72x step for one metre of width. The
@@ -343,11 +343,6 @@ public:
     // against.
     void set_build_gi(bool on) { build_gi_ = on; }
     bool build_gi() const { return build_gi_; }
-    // How much of the outside a SEALED room keeps (build_gi.hlsli's
-    // l_build.y). Not 0: a timber shell is boards with gaps between them,
-    // and a windowless shed metering at the display's black is a hole in
-    // the picture rather than a dark room. A design call, so it is a
-    // tunable and `--build-enclosure`.
     // A local light's bounce fill (local_lights.hlsli kLocalFill), live:
     // 0 takes it out, which is the A/B for anything that looks like a
     // second shadow round a campfire.
@@ -364,16 +359,39 @@ public:
     float shadow_normal_offset() const { return shadow_normal_offset_; }
     void set_shadow_bias(float m) { shadow_bias_ = m; }
     float shadow_bias() const { return shadow_bias_; }
+    // How much of the outside a SEALED room keeps. It is 0, and has been
+    // since 2026-12-03: it was 0.05 while a 1 m lattice could only say
+    // "sealed", as a guard against a room metering at the display's black,
+    // and once the geometry answered unaided the constant was deciding the
+    // look rather than guarding it. The boards' gaps belong to a piece's
+    // own transmission (ADR-012 phase 4). Reaches only the CPU evaluation
+    // now -- what --leak-test and --build-test meter -- since nothing in
+    // the shading knows about a building. `--build-enclosure`.
     void set_build_floor(float k) { build_floor_ = k; }
     float build_floor() const { return build_floor_; }
     // How strongly a surface's own facing modulates the enclosure
     // (ADR-010 decision 3): 0 is the scalar this layer used to be, one
-    // number for every surface in a room however it faced.
-    // --no-build-fine: the coarse level alone, as it was before phase 4.
-    void set_build_fine(bool on) { build_fine_on_ = on; }
-    bool build_fine_on() const { return build_fine_on_; }
+    // number for every surface in a room however it faced. Since ADR-011
+    // phase 4 it reaches only the CPU's own evaluation -- what
+    // --build-test and --leak-test assert about the arithmetic -- because
+    // a probe's rays carry the direction in their SH and need no payload.
     void set_build_dir(float k) { build_dir_ = k; }
     float build_dir() const { return build_dir_; }
+    // HOW MUCH OF A ROOM'S LIGHT COMES FROM A LAMP (ADR-010 decision 7):
+    // the gain on what an emissive piece puts in. 0 is `--no-build-emit`
+    // -- the piece still glows, and the room it is in does not light up --
+    // which is the A/B for anything that looks like light from nowhere.
+    void set_build_emit(float k) { build_emit_ = k; }
+    float build_emit() const { return build_emit_; }
+    // How many pieces in reach give light off, and what one of them puts
+    // on a surface at an exact point (lux). With a normal it is the
+    // COSINE-WEIGHTED answer, which the volume deliberately does not
+    // store; --build-test section 24 measures the two against each other.
+    size_t build_emitters() const { return build_field_.emitters(); }
+    void build_emit_at(const float p[3], float out[3], const float n[3] = nullptr,
+                       bool exact = false) const {
+        build_field_.emit_at(p, out, n, exact);
+    }
     // The same scalar the field holds, evaluated EXACTLY at a point. The
     // renderer takes it at the camera every frame, for the AIR there;
     // --leak-test asks it about a hut it has just built.
@@ -527,6 +545,28 @@ public:
         // they must not hold down a lit one (floor_lit, below).
         float floor_open = -0.5f;
         float floor_under = 1.5f;
+        // INDOORS THE EYE KEEPS ITS DAYLIGHT, LESS THIS MANY STOPS.
+        //
+        // The two floors above are the TERRAIN's, and they are absolute
+        // because what they describe is: a sealed cave reads 0.001 nits, so
+        // +1.5 makes it black and nothing else has to be said. A sealed
+        // TIMBER ROOM is a thousand times brighter than that -- about 1 nit
+        // against a cave's 0.001 -- so +1.5 never comes near binding, the
+        // meter keys a windowless shed at noon to middle grey, and a room
+        // that is physically 150x darker than the field outside renders as
+        // a comfortably lit room. That is the whole of what made a sealed
+        // room "look wrong" once its light was right.
+        //
+        // So where the eye is enclosed BY A BUILDING (BuildField::
+        // camera_enclosure: 1 in the open, 0 sealed, and a doorway in
+        // between) the floor becomes THE OPEN SKY'S OWN EXPOSURE less this
+        // many stops: walk in from a field and your eye does not adapt all
+        // the way. It is relative rather than absolute because that is the
+        // thing being modelled -- at night the sky's own exposure is low,
+        // this never binds, and a lamp-lit room is the lamp's; and a cave
+        // is not a building, reads 1, and nothing underground moves.
+        // 0 switches it off (--indoor-stops 0).
+        float indoor_stops = 8.0f;
         // A light in the view sets the exposure. The CPU sums the illuminance
         // the torch and every fire in clear view (a physics ray) put on the
         // ground under the eye -- where the player looks; at the eye itself, a
@@ -570,6 +610,13 @@ public:
     // illuminance behind it (lux at the eye from visible local lights).
     float light_presence() const { return light_presence_; }
     float light_lux_at_eye() const { return light_lux_eye_; }
+    // The exposure a grey card would be metered at standing in the OPEN
+    // under this hour's sun and sky (EV100), from the atmosphere rather
+    // than from the picture -- so it is the same number inside a room,
+    // where the picture cannot say. DarkVision::indoor_stops is measured
+    // down from it. The key light at a level ground's cosine plus the
+    // hemisphere's own irradiance, at 18% albedo.
+    float outdoor_ev100() const;
     // The illuminance on a body at `p` (lux, luminance): the key light's beam
     // if the physics ray towards it is clear, thinned by the cloud cover's
     // mean (not the shadow map at p -- that is on the GPU); the sky's light
@@ -1192,13 +1239,27 @@ private:
     float shadow_normal_offset_ = 1.5f;   // texels (cascade_pcss)
     float shadow_bias_ = 0.03f;           // metres of constant depth bias
     bool build_gi_ = true;      // --no-build-gi
-    float build_floor_ = 0.05f; // what a sealed room keeps of the open sky
+    // WHAT A SEALED ROOM KEEPS OF THE OPEN SKY, and it is 0 since
+    // 2026-12-03: the near field's own geometry answers 1.9% unaided, so
+    // in the ONE case this constant touches -- a sealed, unlit, windowless
+    // room -- it was the deciding term rather than a guard, and dark
+    // unless lit is the stated goal for enclosed space. Measured: with an
+    // opening the picture is the SAME IMAGE at 0.05 and at 0 (0.072 mean
+    // |dLuma|, 0.01% of pixels over 2 levels), because at 13.7% of the
+    // open hemispheres `max` never picks the floor. The honest cost is
+    // that a timber shell really is boards with gaps, and until a piece
+    // carries its own transmission (ADR-011 decision 2's machinery, the
+    // `occludes_light` bit) a sealed TIMBER shed is darker here than it
+    // physically should be -- where 0.05 charged a stone cellar the same
+    // leak. `--build-enclosure <k>` and the Build group's dial.
+    float build_floor_ = 0.0f;
+    // ADR-011 phase 4: the boxes and the CPU's own evaluation of them.
+    // Its volumes, its shader and its per-pixel reader are gone -- the
+    // near field's probes trace the same pieces.
     BuildField build_field_;
-    // The fine level, 0.5 m over a smaller box (ADR-010 phase 4).
-    BuildField build_fine_;
     float build_cam_enclosure_ = 1.0f;
     float build_dir_ = kBgDir;
-    bool  build_fine_on_ = true;
+    float build_emit_ = kBgEmit;   // --no-build-emit, and a tunable
     // The share of open sky at the eye that the AIR is lit by: the
     // heightfield GI's geometric one, less what a building encloses.
     float camera_sky_lit() const {

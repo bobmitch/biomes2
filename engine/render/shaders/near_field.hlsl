@@ -63,7 +63,7 @@ cbuffer NfConstants : register(b0) {
     float4 nf_live;                     // keep fine, keep by a fast light, keep coarse, the coarse rays' reach (m; 0: 48)
     uint4  nf_live2;                    // fast lights, plans so far, the fine and coarse strides (frames)
     float4 nf_fast[8];
-    float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m)
+    float4 nf_sky;                      // the sky access (sky_access.h): x 1 / L (sky_falloff, m), y the reach (m); z 1: the FINE rays on an R2 sequence over updates (BIOMES_NF_FINE_HASH: 0, a fresh hash)
 };
 // A dug wall's albedo: soil and rock, a little warm. The terrain's own
 // material per biome would be better (gaps.md); this is its mean.
@@ -857,13 +857,23 @@ void nf_probe_body(uint li, uint k, bool from_live) {
     GroupMemoryBarrierWithGroupSync();
     float4 sv = 0.0f, sr = 0.0f, sg = 0.0f, sb = 0.0f;
     if (mode == 3u) {
-        // Fresh random points each update, not a low-discrepancy sequence as
-        // the coarse rays have: the round robin comes back to a probe every
-        // ~32 frames, and that stride walked the sequence slowly across a
-        // bin -- updates in a row all missed a sunlit patch, then all caught
-        // it, and the stairwell's mouth jumped on 8,467 pixels.
-        const uint h0 = nf_pcg(nf_seed ^ (pi * 7919u + k * 104729u)), h1 = nf_pcg(h0 + 0x68E31DA4u);
-        const float2 jit = float2(float(h0 & 0xFFFFu), float(h1 & 0xFFFFu)) / 65536.0f;
+        // JITTERED BY AN R2 SEQUENCE OVER THE PROBE'S UPDATES, from a hashed
+        // start per ray, as the coarse level's rays are. A fresh hash each
+        // update was RIGHT while the CPU's round robin was the only thing
+        // that traced a probe -- it came back every ~32 frames, a stride that
+        // walks a sequence slowly across a bin, so updates in a row all
+        // missed a sunlit patch and then all caught it, and the stairwell's
+        // mouth jumped on 8,467 pixels. The live pass traces every covered
+        // probe every other frame, which is the coarse level's case and not
+        // the round robin's, and the jitter never followed it. An accumulator
+        // wants its samples SPREAD rather than independent.
+        // BIOMES_NF_FINE_HASH (nf_sky.z 0) restores the hash.
+        const bool r2 = nf_sky.z > 0.5f;
+        const uint seq = nf_settle != 0xFFFFFFFFu ? nf_settle + nf_level : nf_live2.y;
+        const uint hb = pi * 7919u + k * 104729u;
+        const uint h0 = nf_pcg(r2 ? hb + 1u : (nf_seed ^ hb)), h1 = nf_pcg(h0 + 0x68E31DA4u);
+        float2 jit = float2(float(h0 & 0xFFFFu), float(h1 & 0xFFFFu)) / 65536.0f;
+        if (r2) jit = frac(jit + float(seq) * float2(0.75487766f, 0.56984029f));
         const float3 d = nf_oct_dec((float2(float(k & 7u), float(k >> 3)) + jit) / 8.0f);
         const float dw = 4.0f * 3.14159265f / float(kNfRays);
         float a, vis;

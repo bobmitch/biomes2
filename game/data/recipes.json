@@ -70,6 +70,9 @@
      "description": "Twenty-seven degrees: two metres across for one of rise.",
      "cost": [{"item": "wood", "count": 4}]},
 
+    {"id": "mushroom_lamp", "name": "Mushroom lamp", "piece": "mushroom_lamp", "station": "workbench", "category": "building/light",
+     "description": "Glowing caps behind a wooden frame. No flame, so it will not burn the house down.",
+     "cost": [{"item": "wood", "count": 1}, {"item": "glow_mushroom", "count": 3}]},
     {"id": "wood_beam_2", "name": "Wood beam", "piece": "wood_beam_2",
      "station": "workbench", "category": "building/frame",
      "cost": [{"item": "wood", "count": 2}]},

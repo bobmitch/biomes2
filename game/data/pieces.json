@@ -90,6 +90,16 @@
       "health": 240
     },
     {
+      "id": "mushroom_lamp",
+      "name": "Mushroom lamp",
+      "category": "light",
+      "_note": "The first emissive piece (ADR-010 decision 7). A 1 m panel of glowing caps behind a wooden frame: an AREA emitter, which is what the probe volume is for -- a candle or a torch is a few rays a probe and stays a local light with its own shadow map. It is a `wall` so it lands on the build lattice like any panel; a lamp of its own shape waits for furniture. `emissive` is a colour as typed and its radiance in nits, and the same number both lights the room and makes the panel look lit.",
+      "shape": {"kind": "wall", "w": 1.0, "h": 1.0, "thickness": 0.12},
+      "colour": "#6a5a44",
+      "emissive": {"colour": "#86d8ff", "nits": 250},
+      "health": 160
+    },
+    {
       "id": "workbench",
       "name": "Workbench",
       "category": "stations",
