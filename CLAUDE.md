@@ -3166,7 +3166,9 @@ nearest the crosshair and the way to pick another is to point at it.
     camera moves -- the three artefacts that killed ADR-009 phase 3,
     ADR-010 and ADR-011. What IS visible is texel tenting where the
     gradient is steepest, near a ceiling: soft rectangles about 25 cm
-    across, which is the density doing what it was sized to do.
+    across, read at the time as the density doing what it was sized to
+    do. **It was the 32-ray quantisation**, and phase 3's entry below
+    has the measurement that says so.
   - **`--build-test` 26 is the guard.** 26a: every piece traced, the
     queue drained, nothing over the box cap, and what a batch costs. 26b:
     the INSIDE of the test hut darkens on its ambient target while **the
@@ -3239,6 +3241,44 @@ nearest the crosshair and the way to pick another is to point at it.
     nothing -- which is what a panel does. The one wrong thing is the
     lamp's OWN face: a texel on it cannot see the caps beside it, since
     they are coplanar, so the wood between them is black (gaps.md).
+- **THE BLOCKINESS WAS THE RAY COUNT, NOT THE TEXEL SIZE** (found by a
+  player in their own build, 2026-12-04: *"lots of blockiness in the
+  result... also see very lit wall tile on far end, but darker ones
+  either side"*). At 32 rays a texel can only hold k / 32 -- steps of 3%
+  -- and deep in a room where two or three rays escape at all, ONE RAY
+  MORE IS A HALF-STOP: the neighbouring texel reads twice as bright.
+  That is both complaints at once, and the second is the first at its
+  worst, where the share is small and the relative error is largest. And
+  every texel casts the SAME 32 directions, so the error is correlated
+  between them and arrives as BLOCKS rather than as noise.
+  - **HALVING THE TEXEL WAS MEASURED FIRST AND IS NOT THE ANSWER.** At
+    12.5 cm the same ray count gives the same banding at half the size,
+    which reads as mottling instead of tenting and is arguably worse --
+    and it costs FOUR TIMES the atlas: `--build-test` 25d went from
+    12,091 tiles of the worst type to **3,720**, under the 10,000 pieces
+    the whole design is shaped by. The ADR had left "is 12.5 cm worth
+    four times the memory" as the open question; the answer is no, and
+    for a reason better than the memory.
+  - **128 rays at 25 cm is clean and costs NO memory.** The trace is
+    one-shot -- purely geometric, so nothing pays per frame -- and the
+    whole charge is a batch: a full atlas refill AND a retrace of
+    everything standing is **1.28 ms** against phase 1's 0.39, which is
+    the upper bound on one frame. Walking the shipping world 6.55 ms,
+    cracks 0, `--build-test` 0 failures, 26c still 0 of 2,764,800
+    channels. 64 rays is close and still bands faintly; `kLmRays` is the
+    cache's own number, where BG_RAYS (32) stays the enclosure's.
+  - **THE EMITTER WAS WORSE OFF THAN THE SKY, and the lamp's own number
+    says how much**: a square metre of panel seen across a 4 m room is
+    under one ray in thirty-two, so most texels got NOTHING and a few
+    got a spike. The room at 23:00 reads **19.6x at 32 rays, 58.4x at
+    64 and 88.8x at 128** -- still climbing, which is what an estimate
+    that has not converged looks like. At 32 the side walls of a lit
+    room were black; at 128 they are lit, and the falloff round the
+    panel is smooth.
+  - The hall's own verdicts come DOWN slightly (2,571x -> 1,891x from
+    its middle, 9,790x -> 7,027x from one end) and that is the right
+    direction: a better-sampled room is a little less dark than a
+    zero-biased one. Three orders past the 40x bar either way.
   - **A SHADER THAT WILL NOT COMPILE READS AS "the piece table did not
     load".** `build.hlsl` failed to build for one run here and
     `--leak-test` reported `VOID: the piece table did not load`, which

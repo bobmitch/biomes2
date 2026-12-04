@@ -112,8 +112,28 @@ void lm_frame(float3 n, out float3 t, out float3 b) {
 // the wall standing on it are either missed by all of them or passed by all
 // of them, and a sealed room read 42% open. The azimuth steps by the golden
 // angle for the same reason.
+// HOW MANY RAYS A TEXEL CASTS, and it is the cache's OWN number rather than
+// BG_RAYS (32), which the enclosure's CPU-side evaluation keeps.
+//
+// THE BLOCKINESS A PLAYER REPORTED WAS THIS AND NOT THE TEXEL SIZE. At 32
+// rays a texel can only hold k / 32 -- steps of 3% -- and deep in a room
+// where two or three rays escape at all, one ray more is a HALF-STOP: the
+// neighbouring texel reads twice as bright, which is "a very lit wall tile
+// with darker ones either side". And every texel casts the SAME 32
+// directions, so that error is correlated between them and arrives as
+// blocks rather than as noise.
+//
+// HALVING THE TEXEL WAS MEASURED FIRST AND IS NOT THE ANSWER: at 12.5 cm
+// the same ray count gives the same banding at half the size, which reads
+// as mottling rather than tenting, and it costs FOUR TIMES the atlas (the
+// worst type falls from 12,091 tiles to 3,720, under the 10,000 pieces the
+// design is shaped by). 128 rays at 25 cm is clean, costs no memory at all,
+// and the trace is one-shot -- purely geometric, so nothing pays per frame.
+// A full atlas refill AND a retrace of everything standing is 1.28 ms
+// against phase 1's 0.39, which is the upper bound on one batch.
+#define kLmRays 128
 float3 lm_ray(int j, float3 n, float3 t, float3 b) {
-    const float r = sqrt((float(j) + 0.5f) / float(BG_RAYS));
+    const float r = sqrt((float(j) + 0.5f) / float(kLmRays));
     const float y = sqrt(max(0.0f, 1.0f - r * r));
     const float phi = float(j) * 2.39996323f;
     return t * (r * cos(phi)) + b * (r * sin(phi)) + n * y;
@@ -180,7 +200,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         lm_frame(n, tg, bt);
         int open = 0;
         float3 lit = float3(0.0f, 0.0f, 0.0f);
-        for (int j = 0; j < BG_RAYS; ++j) {
+        for (int j = 0; j < kLmRays; ++j) {
             const float3 d = lm_ray(j, n, tg, bt);
             // THE NEAREST BOX ALONG THE RAY, not merely whether there is
             // one. An emitter has to be the nearest thing to be seen -- a
@@ -212,7 +232,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             }
             if (best >= kBgFar) ++open; else lit += bem;
         }
-        const float share = float(open) * (1.0f / float(BG_RAYS));
+        const float share = float(open) * (1.0f / float(kLmRays));
         // THE MEAN RADIANCE OVER THE RAY SET, which the pixel shader turns
         // into an irradiance with the same kPi the sky term already gets.
         // `lm_ray` is COSINE-weighted about this face's own normal, so the
@@ -221,7 +241,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         // has. ADR-010's `bg_emit_weight` and its mean DIRECTION exist for
         // a cell of air, which faces no way at all; a texel has a normal
         // and needs none of it.
-        const float3 emit = lit * kBgEmitMean;
+        const float3 emit = lit * (1.0f / float(kLmRays));   // kBgEmitMean, at this set's count
         const uint2 at2 = uint2(uint(job.tile.x) + uint(fa.rect.x) + uint(iu),
                                 uint(job.tile.y) + uint(fa.rect.y) + uint(iv));
         u_lm[at2] = float4(emit, share);

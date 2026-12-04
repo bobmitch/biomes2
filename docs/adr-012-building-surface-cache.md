@@ -479,11 +479,16 @@ first.
   is the model.
 - **Atlas allocation** for 10,000 pieces of varying size. Routine, fiddly,
   and a source of bugs that look like lighting bugs.
-- **Texel blockiness** at face edges and on small pieces. SEEN in phase 1
-  and mild: soft 25 cm tenting where the gradient is steepest, near a
-  ceiling. Face edges are handled (the trace is half a texel in from the
-  rim); the open question is whether 12.5 cm is worth four times the
-  memory.
+- ~~**Texel blockiness** at face edges and on small pieces.~~ **SETTLED,
+  and it was not the density.** Seen in phase 1 as soft 25 cm tenting and
+  reported by a player after phase 3 as blockiness with "a very lit wall
+  tile and darker ones either side". It is the 32-RAY QUANTISATION: a
+  texel holds k / 32, so where two or three rays escape a room at all,
+  one ray more is a half-stop, and every texel casts the same 32
+  directions so the error arrives as blocks. 12.5 cm was measured first
+  and gives the same banding at half the size for four times the atlas
+  (the worst type 12,091 tiles -> 3,720); 128 rays at 25 cm is clean for
+  no memory, since the trace is one-shot. `kLmRays`.
 - **Weeks, not days.** Said here so it is not discovered at week three.
 
 ## Alternatives considered
