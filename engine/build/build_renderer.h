@@ -21,6 +21,7 @@
 #ifndef ENGINE_BUILD_BUILD_RENDERER_H
 #define ENGINE_BUILD_BUILD_RENDERER_H
 
+#include "engine/build/build_lightmap.h"
 #include "engine/build/piece_table.h"
 #include "engine/build/placement.h"
 #include "engine/build/structures.h"
@@ -64,7 +65,14 @@ struct BuildGpu {
     // the bit was not there: `look` is the kind, `tint` is a colour or a
     // marker's half extents, `mode` is an enum. A megabyte at kMaxDrawn.
     float emit[3];
-    float pad;
+    // WHERE THIS PIECE'S LIGHT IS KEPT (docs/adr-012 phase 0): its tile
+    // origin in the surface cache, packed oy * kW + ox, or negative for no
+    // cache -- the ghost, the markers, and a piece the atlas had no room
+    // for. It was `pad`, which is this struct's own precedent: the grain
+    // went into a float of padding and a marker's half extents into
+    // `tint`, because there is one root SRV and one struct and nowhere
+    // else to put a value.
+    float lm;
 };
 static_assert(sizeof(BuildGpu) == 64, "BuildInst in build.hlsl");
 
@@ -81,7 +89,7 @@ public:
     // This frame's instances: the built pieces in the frustum, then the
     // ghost if there is one.
     void prepare(UINT frame, const Structures& s, const float cam[3], const float view_proj[16],
-                 const Ghost* ghost);
+                 const Ghost* ghost, const BuildLightmap* lm);
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
     // The GHOST and its joint markers, AFTER everything opaque. The ghost
     // is alpha blended -- the piece as it will be, seen through -- so the

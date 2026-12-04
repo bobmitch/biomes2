@@ -1,6 +1,6 @@
 # ADR-012: The light on a building lives ON the building
 
-Status: **DECIDED, nothing built**, 2026-12-03. Supersedes ADR-010 and
+Status: **PHASE 0 BUILT**, 2026-12-04 (decided 2026-12-03). Supersedes ADR-010 and
 ADR-011 for buildings; both are marked superseded and keep their findings,
 which are the reason this document can be short.
 
@@ -128,11 +128,93 @@ user asked for. `occludes_light` stays what a window will be.
 
 | # | what | the guard |
 | --- | --- | --- |
-| 0 | Room-free: a cache allocated per piece face, filled with a constant, drawn. Proves the plumbing and the atlas. | `--build-test`: every piece drawn with its cache, no change to the picture at a flat value. |
+| 0 | **BUILT.** A cache allocated per piece face, filled with a constant, sampled in the draw. Proves the plumbing and the atlas. | `--build-test` section 25, below. |
 | 1 | Fill it from the existing analytic box tracing, amortised over frames. **The decision point.** | `--leak-test`'s three building verdicts, which are RED today: the hut, the hall from one end, the hall with a storey on it, at the 40x bar. And `--shake` on a built scene, for the update schedule's noise. |
 | 2 | Swap the tracer for a DXR TLAS. | The same verdicts unmoved, and a 10,000-piece build at frame cost. |
 | 3 | Emissive pieces back: a lamp is a surface that adds radiance. | `--leak-test`'s lamp rows -- 0 lux two metres outside its wall, and the room at 23:00 against the same with its light not told. |
 | 4 | Windows: `occludes_light` on a row, a pane that passes most of the light. | A room with a window is between a sealed one and a doorway. |
+
+## What phase 0 built, and what it measured
+
+`engine/build/build_lightmap.{h,cpp}`, `shaders/build_lightmap.hlsl`, the
+face derivation in `piece_table.cpp`, one texel coordinate on the piece
+vertex and one float in `BuildGpu`. `--no-build-lightmap` is the A/B and
+`--build-lightmap <k>` sets the flat fill; both are in the tuning panel's
+Build group. CLAUDE.md's "Building" section has the engineering.
+
+**A FACE IS A QUAD OF THE MESH**, and that is the whole of the derivation
+(decision 1b, which is not negotiable here). Every kind in the table is six
+quads, each a ring v0 v1 v2 v3 with u along v0 -> v1 and v along v0 -> v3,
+so the faces, their metric extents and their UV space all come out of the
+numbers the mesh came out of. A new row in pieces.json gets a lightmap with
+nothing typed twice. Rotation never enters it: a texel is in piece space.
+
+**Open question 1 is settled at 25 cm**, on the measurement it was waiting
+for. Per face `ceil(extent / 0.25)` texels, never under one; the six rects
+shelf-packed into one tile per piece TYPE, so every instance of a type has
+the same internal layout and the allocator hands out a tile ORIGIN. The
+costliest tile in the shipping table is a 2 x 2 roof at 18 x 19 texels and
+the cheapest a 1 m panel at 5 x 19; a 2048 x 2048 atlas therefore holds
+**12,091 roofs or 43,763 panels in 32 MB**, which clears the 10,000 pieces
+constraint 2 is written round with room over. The density can go to 12.5 cm
+for 4x the memory if phase 1 says the blockiness needs it; it cannot go
+coarser without a 2 m wall's own face dropping under 8 texels.
+
+**The packer wastes 44%** over the shipping table, and most of that is the
+one-texel separation paid by faces thinner than a texel -- a 2 x 2 wall's
+four edges are 8 x 1 each. Surrounding each rect by a gutter rather than
+sharing one between neighbours cost another 20 points, which is why the
+separation is shared. The mapping is CLAMPED-CENTRE (u 0 on the first
+texel's centre, u 1 on the last's), so a bilinear fetch mixes only one
+face's own texels at any size, with no dilation pass and no dependence on
+what is in the gutter -- the separation is there for a wider filter and for
+phase 1, not for bilinear.
+
+**Allocation is BANDS.** A band is a strip the full width of the atlas and
+exactly one type's tile tall, holding `kW / tile_w` slots; it is claimed
+when a type runs out and never given back, and a removed piece's slot goes
+on its type's free list. No fragmentation within a type, waste bounded by
+one part-used band per type, O(1) either way. A piece that finds no room
+gets no tile and draws at the open-ground answer; `overflow()` counts it
+for the shot report and for the test, because a silent cap in this layer
+has been wrong three times out of three.
+
+**Three things cost a measurement each, and the last is the one to keep.**
+
+- **A TYPED UAV STORE TO R11G11B10_FLOAT IS NOT GUARANTEED**, and on this
+  machine it silently writes nothing. The atlas was 16 MB of it, the fill
+  pass wrote nothing, every piece multiplied its sky and bounce by a
+  cleared zero, and a hut rendered as a black cut-out -- which with no
+  debug layer here looks exactly like a shading bug. It is
+  R16G16B16A16_FLOAT (32 MB, and the fourth channel is waste) and the
+  format's `UAV_TYPED_STORE` support is now asked for at init and REFUSED
+  rather than drawn black.
+- **A still of a building compares two captures, so it needs the exposure
+  PINNED** -- a quarter of the ambient moves the meter, and then the
+  comparison measures the meter.
+- **AND IT NEEDS THE AMBIENT TARGET, NOT THE FRAME.** The cache scales the
+  sky and the bounce and nothing else. Against the finished frame, a
+  SHADED wall of the test hut is almost all haze -- its own light is a
+  couple of per cent of the pixel -- and a SUNLIT one is almost all sun;
+  a quarter of the ambient moved 1,307 pixels over 8 levels against a
+  drift floor of 1,881, a measurement that would have passed with the
+  sample deleted. On `--post-debug 7` at a fixed exposure the same
+  mutation is a factor of four: **85,247 pixels, 9.2% of the frame,
+  against a drift floor of 0.** CLAUDE.md's own rule, learned again the
+  same way: look at the ambient target before concluding anything about
+  what a surface is or is not getting.
+
+**At the flat 1.0 the picture does not move**: 899,911 of 921,600 pixels
+bit-identical to the same scene with the cache not read, no pixel over 2
+levels (the multiply by one, rounded -- FXC does not emit the same
+instructions either side of it). Every nits figure in `--leak-test` is
+identical with `--no-build-lightmap`. Cracks 0. Walking the shipping world,
+where nothing is built, 6.50 / 6.51 ms against 6.51 / 6.51; standing in
+`--leak-test`'s hut, 4.391 ms against 4.389.
+
+**The three building verdicts in `--leak-test` are still RED**, unchanged
+to the digit. That is the point: phase 0 traces nothing, and phase 1 is
+where they are meant to move.
 
 ## Risks
 
@@ -171,8 +253,11 @@ user asked for. `occludes_light` stays what a window will be.
 
 ## Open questions
 
-1. **Texel density**, and whether it is per piece kind or derived from the
-   face's area. 25 cm is a guess made to size the memory, not a decision.
+1. ~~**Texel density**, and whether it is per piece kind or derived from
+   the face's area.~~ **SETTLED at 25 cm in phase 0**, derived per face
+   from its own extent: see above for what it holds and what it costs.
+   Whether 25 cm is fine enough to look right is phase 1's question, not
+   an allocation one.
 2. **What a piece's albedo is.** Inherited unanswered from ADR-010 and
    ADR-011: `grain_look`'s mean until pieces have materials (ADR-009
    decision 11b).

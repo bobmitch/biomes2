@@ -119,6 +119,56 @@ static constexpr float kGiPitch = 0.5f;
 static constexpr int   kGiOccludeCells = 2;
 static constexpr float kGiOccludeArea = float(kGiOccludeCells) * kGiPitch * kGiPitch;
 
+// ---------------------------------------------------------------------------
+// THE LIGHTMAP (docs/adr-012, phase 0): a texel grid per piece FACE, in the
+// piece's own UV space.
+//
+// A FACE IS A QUAD OF THE MESH, and that is the whole of the derivation.
+// Every kind in the table is built from six quads -- `add_box` emits six,
+// and the roof's own `quad()` is called six times -- each a ring of four
+// vertices v0 v1 v2 v3 with u running v0 -> v1 and v along v0 -> v3. So the
+// faces, their metric extents and their UV space all come out of the SAME
+// numbers the mesh does, and a new row in pieces.json gets a lightmap with
+// no art and nothing typed twice. That is ADR-009 decision 1b, and it is
+// what the snap lattice and the collision hull already obey.
+//
+// A face's texel counts are ceil(extent / kLightmapTexel), never under one:
+// a 12 cm wall edge is one texel across, which is right -- it is 12 cm of
+// wood -- and a face too big to tile at this density is REFUSED by the
+// loader rather than clamped. A silent cap in this layer has been wrong
+// three times out of three (ADR-010 decision 12).
+//
+// The six rects are shelf-packed into ONE TILE per piece TYPE, so every
+// instance of a type has the same internal layout and the atlas allocator
+// only ever hands out a tile ORIGIN. They are separated by one texel, not
+// surrounded by one: a shared gutter halves what the thin faces cost (a
+// 2 x 2 wall's four edges are 8 x 1 each, so a border all round them is
+// three quarters gutter), and the mapping below never samples outside a
+// face's own texels anyway -- the separation is there for a wider filter
+// and for phase 1's dilation, not for bilinear.
+//
+// THE MAPPING IS CLAMPED-CENTRE: u = 0 lands on the centre of the first
+// texel and u = 1 on the centre of the last, so a bilinear fetch mixes only
+// texels belonging to this face, at any size, with no dilation pass and no
+// dependence on what is in the gutter. A one-texel face is constant over
+// its whole face, which is what one texel means.
+static constexpr float kLightmapTexel = 0.25f;
+// The most texels a single face may be asked for along one axis -- 64 m at
+// the density above, which is far past anything a piece is. The loader
+// refuses a row over it; it is not a clamp.
+static constexpr int kMaxFaceTexels = 256;
+// The most quads a piece's mesh may have. Six is what every kind emits, and
+// the point of the number is that a kind which grew a seventh would be
+// caught here rather than losing a face in silence.
+static constexpr int kMaxFaces = 6;
+
+// One face's rect inside its type's tile: the origin in texels, and how
+// many texels it is. Derived; nothing in the data names a face.
+struct Face {
+    float o[2] = {0, 0};
+    int   n[2] = {1, 1};
+};
+
 struct PieceDef {
     std::string id;
     std::string name;
@@ -224,11 +274,24 @@ struct PieceDef {
     bool  gi_occluder() const { return occludes && occludes_light; }
     // The drawn mesh, and the hull the merged cell collider is built from
     // (the same box, wound for Jolt). Model space.
-    struct Vertex { float pos[3]; float nrm[3]; };
+    // `lm` is the vertex's texel coordinate IN ITS TYPE'S TILE (see Face
+    // above): the atlas fetch is this plus the instance's tile origin. It
+    // is on the vertex rather than worked out in the shader because the
+    // face a vertex belongs to is known here and nowhere else -- the pixel
+    // shader has the instance struct and the interpolants, and no way to
+    // ask which quad it is on.
+    struct Vertex { float pos[3]; float nrm[3]; float lm[2]; };
     std::vector<Vertex> verts;
     std::vector<uint32_t> idx;
     std::vector<float> hull;        // xyz triples
     std::vector<uint32_t> hull_idx;
+    // THE LIGHTMAP'S TILE, derived from the mesh (see Face): one rect per
+    // quad, and the tile's size in texels. `lm_texels` is what a face
+    // actually uses, against lm_w x lm_h which is what it costs -- the
+    // packer's efficiency, which --build-test prints.
+    std::vector<Face> faces;
+    int lm_w = 0, lm_h = 0;
+    int lm_texels = 0;
 };
 
 class PieceTable {
@@ -243,6 +306,11 @@ public:
 
 private:
     void build_geometry(PieceDef& d);
+    // The faces and the tile, from the mesh build_geometry just made.
+    // Throws if a face wants more than kMaxFaceTexels or the mesh is not
+    // quads: a lightmap that silently lost a face is a lighting bug that
+    // looks like a shading bug.
+    static void build_lightmap(PieceDef& d);
     std::vector<PieceDef> p_;
 };
 

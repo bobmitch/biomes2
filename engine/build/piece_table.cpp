@@ -134,6 +134,109 @@ void build_snaps(PieceDef& d) {
 
 }  // namespace
 
+// --- THE LIGHTMAP'S TILE (docs/adr-012 phase 0) ------------------------
+// One rect per quad of the mesh, shelf-packed into a tile the atlas hands
+// out whole. See Face in the header for why a face IS a quad and why the
+// mapping is clamped-centre.
+void PieceTable::build_lightmap(PieceDef& d) {
+    d.faces.clear();
+    d.lm_w = d.lm_h = 0;
+    d.lm_texels = 0;
+    if (d.verts.size() % 4 != 0)
+        throw std::runtime_error(d.id + ": the mesh is not quads, so its faces cannot be derived");
+    const int nf = int(d.verts.size() / 4);
+    if (nf > kMaxFaces)
+        throw std::runtime_error(d.id + ": " + std::to_string(nf) + " quads, over kMaxFaces " +
+                                 std::to_string(kMaxFaces));
+    // Each face's own two extents, in metres, off the quad's ring: u runs
+    // v0 -> v1 and v runs v0 -> v3. Both are affine over the quad (every
+    // one in this table is a parallelogram, the roof's sheared plate
+    // included), so a bilinear uv is exact.
+    struct Rect { int n[2]; int w, h; int x, y; };
+    std::vector<Rect> r;
+    r.resize(size_t(nf));
+    for (int fi = 0; fi < nf; ++fi) {
+        const PieceDef::Vertex* q = &d.verts[size_t(fi) * 4];
+        float e[2] = {0, 0};
+        for (int k = 0; k < 3; ++k) {
+            const float du = q[1].pos[k] - q[0].pos[k], dv = q[3].pos[k] - q[0].pos[k];
+            e[0] += du * du;
+            e[1] += dv * dv;
+        }
+        for (int a = 0; a < 2; ++a) {
+            const float len = std::sqrt(e[a]);
+            int n = int(std::ceil(len / kLightmapTexel - 1e-4f));
+            if (n < 1) n = 1;
+            if (n > kMaxFaceTexels)
+                throw std::runtime_error(d.id + ": a face is " + std::to_string(len) +
+                                         " m, which wants " + std::to_string(n) +
+                                         " lightmap texels against kMaxFaceTexels " +
+                                         std::to_string(kMaxFaceTexels));
+            r[size_t(fi)].n[a] = n;
+        }
+        // ONE TEXEL OF SEPARATION, shared between neighbours: see Face.
+        r[size_t(fi)].w = r[size_t(fi)].n[0] + 1;
+        r[size_t(fi)].h = r[size_t(fi)].n[1] + 1;
+        d.lm_texels += r[size_t(fi)].n[0] * r[size_t(fi)].n[1];
+    }
+    // Shelf-packed, tallest first, over every tile width worth trying --
+    // six rects and a hundred widths is nothing, and the alternative is a
+    // constant aspect that is wrong for a post and for a floor alike.
+    std::vector<int> order;
+    order.resize(size_t(nf));
+    for (int i = 0; i < nf; ++i) order[size_t(i)] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](int a, int b) { return r[size_t(a)].h > r[size_t(b)].h; });
+    int widest = 0, total = 0;
+    for (const Rect& q : r) { widest = (std::max)(widest, q.w); total += q.w; }
+    int best_w = 0, best_h = 0;
+    for (int W = widest; W <= total; ++W) {
+        int x = 0, y = 0, rowh = 0, used = 0;
+        for (int i : order) {
+            if (x + r[size_t(i)].w > W) { x = 0; y += rowh; rowh = 0; }
+            x += r[size_t(i)].w;
+            used = (std::max)(used, x);
+            rowh = (std::max)(rowh, r[size_t(i)].h);
+        }
+        const int h = y + rowh;
+        if (best_w == 0 || used * h < best_w * best_h ||
+            (used * h == best_w * best_h && std::abs(used - h) < std::abs(best_w - best_h))) {
+            best_w = used;
+            best_h = h;
+        }
+    }
+    {
+        int x = 0, y = 0, rowh = 0;
+        for (int i : order) {
+            if (x + r[size_t(i)].w > best_w) { x = 0; y += rowh; rowh = 0; }
+            r[size_t(i)].x = x;
+            r[size_t(i)].y = y;
+            x += r[size_t(i)].w;
+            rowh = (std::max)(rowh, r[size_t(i)].h);
+        }
+    }
+    d.lm_w = best_w;
+    d.lm_h = best_h;
+    d.faces.resize(size_t(nf));
+    for (int fi = 0; fi < nf; ++fi) {
+        Face& fa = d.faces[size_t(fi)];
+        fa.o[0] = float(r[size_t(fi)].x);
+        fa.o[1] = float(r[size_t(fi)].y);
+        fa.n[0] = r[size_t(fi)].n[0];
+        fa.n[1] = r[size_t(fi)].n[1];
+        // CLAMPED-CENTRE: u 0 -> the first texel's centre, u 1 -> the
+        // last's, so a bilinear fetch stays inside this face whatever the
+        // size and a one-texel face is simply constant.
+        PieceDef::Vertex* q = &d.verts[size_t(fi) * 4];
+        for (int c = 0; c < 4; ++c) {
+            const float u = (c == 1 || c == 2) ? 1.0f : 0.0f;
+            const float v = (c >= 2) ? 1.0f : 0.0f;
+            q[c].lm[0] = fa.o[0] + 0.5f + u * float(fa.n[0] - 1);
+            q[c].lm[1] = fa.o[1] + 0.5f + v * float(fa.n[1] - 1);
+        }
+    }
+}
+
 // The whole of a piece's geometry, from its kind and its numbers. Model
 // space: x across the width, y up, z across the thickness or the depth,
 // and the origin at the middle of the FOOT so a wall stands on y 0 and a
@@ -297,6 +400,8 @@ void PieceTable::build_geometry(PieceDef& d) {
         d.gi_section = (std::max)(f01, (std::max)(f12, f02));
         if (!d.occludes_set) d.occludes = d.gi_section >= kGiOccludeArea;
     }
+    // THE LIGHTMAP'S TILE, from the quads the mesh has just emitted.
+    build_lightmap(d);
     // THE SNAP SKELETON, from the box the mesh has just set. One lattice
     // for every kind: see SnapPoint in the header for why a point is all
     // a socket is now.

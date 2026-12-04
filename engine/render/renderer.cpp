@@ -116,8 +116,14 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // (ADR-009 phase 3), then ADR-010's directional and emissive
            // volumes, then ADR-011's probe cascade. All of it is gone --
            // see docs/adr-012 and the tag indoor-probe-last -- and the
-           // slots are closed up with it.
-           kHeapSlots = kFogOpenUav + 6;
+           // slots were closed up with it.
+           // [.. +6, +7] the building's SURFACE CACHE (docs/adr-012 phase 0):
+           // one atlas, read by the terrain table's t31 (the register
+           // ADR-011's cascade had) and written by its own fill pass.
+           kBuildLmSrv = kFogOpenUav + 6, kBuildLmUav = kFogOpenUav + 7,
+           kHeapSlots = kFogOpenUav + 8;
+static_assert(build::BuildLightmap::kW == 2048 && build::BuildLightmap::kH == 2048,
+              "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
 static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
@@ -888,12 +894,21 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[11] = {};
+        D3D12_DESCRIPTOR_RANGE sr[12] = {};
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
         sr[10].BaseShaderRegister = 30;
         sr[10].OffsetInDescriptorsFromTableStart = NearField::kSrvVis;
+        // The building's surface cache (docs/adr-012 phase 0) at t31, the
+        // register ADR-011 phase 3's cascade had. A RANGE in the table the
+        // terrain root already binds, so it costs no root DWORD -- which
+        // matters because a root signature that does not fit fails at init
+        // and this one is shared by everything opaque.
+        sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[11].NumDescriptors = 1;
+        sr[11].BaseShaderRegister = 31;
+        sr[11].OffsetInDescriptorsFromTableStart = kBuildLmSrv;
         // The player character's two texture arrays at [110..111] (t49..t50).
         sr[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[9].NumDescriptors = 2;
@@ -945,7 +960,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].OffsetInDescriptorsFromTableStart = 65;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 11;
+        params[4].DescriptorTable.NumDescriptorRanges = 12;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -3370,6 +3385,22 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     if (!foliage_.init(device_.Get(), &world_, "worldgen/data/archetypes.json", error)) return false;
     foliage_.set_edits(&edits_);
     if (!trample_.init(device_.Get(), srv_heap_.Get(), kTrampleSrv, kTrampleUav, error)) return false;
+    // The building's surface cache is built in init_builds, with the piece
+    // table the host loads -- so its slot gets a NULL descriptor here. The
+    // terrain's root declares the range whatever happens, and an unwritten
+    // descriptor in a bound table is the sort of thing that comes back as
+    // DEVICE_HUNG with no debug layer to say otherwise.
+    {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += SIZE_T(kBuildLmSrv) *
+                 device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        D3D12_SHADER_RESOURCE_VIEW_DESC nd = {};
+        nd.Format = build::BuildLightmap::kFormat;
+        nd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        nd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        nd.Texture2D.MipLevels = 1;
+        device_->CreateShaderResourceView(nullptr, &nd, h);
+    }
     foliage_settings_.trample_m = TrampleMap::kMapMetres;
     // No grass grows up through a forage plant: the bake bares its foot.
     foliage_.set_bare_fn([this](int sx0, int sz0, float* tops) {
@@ -4476,6 +4507,15 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         canopy_built_ = true;
     }
     prof_.mark(cmd_.Get(), "ocean detail + canopy map");
+    // THE BUILDING'S SURFACE CACHE (docs/adr-012 phase 0), before anything
+    // that samples it. It does nothing on a frame where the fill has not
+    // changed, which is every frame but the first -- phase 1 is where this
+    // pass starts costing something.
+    if (build_lm_.ready()) {
+        bind_shader_heaps(cmd_.Get());
+        build_lm_.record(cmd_.Get());
+        prof_.mark(cmd_.Get(), "build lightmap");
+    }
     // The rocks' lists for this frame: the sun's list is drawn by the light
     // faces, the heightfield's top-down pass and the cascades, all below.
     if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) {
@@ -4501,8 +4541,13 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     if (build_on_ && builds_.ready() && structures_ && mode_ != Mode::Wireframe) {
         float bvp[16];
         build_view_proj(view, bvp);
+        // The allocation before the instances that read it: a piece
+        // placed this frame has to be drawn with its own tile and not
+        // with the one the piece before it had.
+        build_lm_.sync(*structures_);
         builds_.prepare(UINT(frame_), *structures_, view.cam_pos, bvp,
-                        have_ghost_ ? &ghost_copy_ : nullptr);
+                        have_ghost_ ? &ghost_copy_ : nullptr,
+                        build_lm_on_ ? &build_lm_ : nullptr);
     }
     // The character's pose for this frame, before the cascades draw it.
     character_.prepare(UINT(frame_));
@@ -6807,7 +6852,10 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
 
 bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     if (!device_ || !queue_ || !mesh_root_) { error = "renderer not initialised"; return false; }
-    return builds_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), table, error);
+    if (!builds_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), table, error)) return false;
+    // The surface cache (docs/adr-012 phase 0): the atlas and the tile
+    // allocator, both derived from the same table the meshes came from.
+    return build_lm_.init(device_.Get(), srv_heap_.Get(), kBuildLmSrv, kBuildLmUav, table, error);
 }
 
 void Renderer::slot_report(const char* path) {

@@ -173,12 +173,14 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     if (!compile_shader(kShader, "vs_build", "vs_5_1", vs, error)) return false;
     if (!compile_shader(kShader, "ps_build", "ps_5_1", ps, error)) return false;
     if (!compile_shader(kShader, "vs_build_shadow", "vs_5_1", vss, error)) return false;
-    const D3D12_INPUT_ELEMENT_DESC layout[2] = {
+    const D3D12_INPUT_ELEMENT_DESC layout[3] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        // The surface cache's uv, in its TYPE's tile (piece_table.h).
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = mesh_root;
-    pd.InputLayout = {layout, 2};
+    pd.InputLayout = {layout, 3};
     pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
     pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -260,7 +262,8 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
 }
 
 void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
-                            const float view_proj[16], const Ghost* ghost) {
+                            const float view_proj[16], const Ghost* ghost,
+                            const BuildLightmap* lm) {
     groups_[frame].clear();
     ghost_group_[frame] = -1;
     marker_group_[frame] = -1;
@@ -296,6 +299,10 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             g.look = float(int(d.kind));
             g.mode = 0.0f;
             for (int k = 0; k < 3; ++k) g.emit[k] = d.emissive[k];
+            // Its own tile in the surface cache, or -1 if the atlas had no
+            // room: the draw then falls back to the open-ground answer
+            // rather than reading a stranger's texels.
+            g.lm = lm ? lm->origin_of(q.id) : -1.0f;
             out[n++] = g;
         }
         if (n > first) groups_[frame].push_back(Group{m, first, n - first});
@@ -312,6 +319,9 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         // flat green slab says nothing about it.
         g.look = float(int((*table_)[ghost->type].kind));
         g.mode = ghost->ok ? 1.0f : 2.0f;
+        // NO CACHE, and it has to be said: a zeroed struct means the tile
+        // at the atlas's own origin, which belongs to some real piece.
+        g.lm = -1.0f;
         const UINT first = n;
         out[n++] = g;
         ghost_group_[frame] = int(groups_[frame].size());
@@ -336,6 +346,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             g.tint[1] = r;
             g.tint[2] = r;
             g.mode = ghost->mark_chosen[e] ? 3.0f : 4.0f;
+            g.lm = -1.0f;
             out[n++] = g;
         }
         if (n > first) {

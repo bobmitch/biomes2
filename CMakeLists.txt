@@ -250,6 +250,7 @@ if(BIOMES2_ENGINE)
     engine/build/structures.cpp
     engine/build/placement.cpp
     engine/build/build_renderer.cpp
+    engine/build/build_lightmap.cpp
     engine/player/items.cpp
     engine/player/inventory.cpp
     engine/player/recipes.cpp

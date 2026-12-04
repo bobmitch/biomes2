@@ -269,6 +269,29 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
+- **THE SURFACE CACHE IS ALLOCATED AND HOLDS A CONSTANT** (ADR-012 phase
+  0). Every placed piece has its own tile in a 2048 x 2048 atlas, every
+  face its own rect, and the draw samples it -- and nothing fills it but
+  `cs_lm_fill`, so no texel means anything. There is no dirty-box update,
+  no refresh schedule, no dilation of the one-texel gutter between rects
+  and no mips; a piece placed or a wall knocked down costs the allocator a
+  slot and the picture nothing. All of that is phase 1, which is the
+  decision point -- whether a surface cache LOOKS right -- and until it
+  runs an interior is still lit as open ground. [Building; ADR-012]
+- **The atlas is a fixed 32 MB whether one shed or ten thousand pieces are
+  built**, allocated at startup beside the piece table. It holds 12,091 of
+  the costliest tile in the table, which clears the 10,000 pieces the
+  design is written round, and a piece past that is counted rather than
+  given a stranger's texels -- but nothing GROWS it, so a build bigger
+  than the atlas simply has pieces with no cache. Growing it means
+  reallocating and re-filling, which phase 1's update schedule has to own
+  anyway. [Building; ADR-012 phase 0]
+- **The packer wastes 44% of the atlas on the shipping table**, almost all
+  of it the one-texel separation paid by faces thinner than a texel -- a
+  2 x 2 wall's four edges are 8 x 1 each, and a beam's tile is 29% used.
+  A thin face could share a strip with its three siblings instead of
+  getting a rect of its own; it is worth doing if the density ever has to
+  go finer than 25 cm. [Building; ADR-012 phase 0]
 - **THE BUILDING'S FIELD REACHES 32 m FROM THE CAMERA AND STOPS.** It is
   64 x 32 x 64 cells of 1 m, and `BuildField::kGather` carries only the
   48 pieces within 20 m, so a base further off than that is lit as though
