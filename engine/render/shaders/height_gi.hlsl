@@ -139,8 +139,7 @@ void cs_hf_camera() {
         const float3 open = kPi * (kSkyMean * up + kGroundRadiance * (1.0f - up));
         float vis_e, cover;
         float3 b;
-        float built;
-        hfgi_sample(shadow_cam, d, vis_e, b, cover, built);
+        hfgi_sample(shadow_cam, d, vis_e, b, cover);
         lit += gi_luma(lerp(open, kSkyMean * vis_e + b, cover));
         open_sum += gi_luma(open);
         // The sky alone, by geometry: no bounce, no light. What the eye's

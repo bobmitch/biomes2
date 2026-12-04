@@ -33,7 +33,6 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-#include "engine/render/build_gi.h"
 #include "engine/render/sky_access.h"
 
 #include <cstdint>
@@ -55,19 +54,13 @@ public:
     static const int kBlocks = kBx * kBy * kBz;
     static const int kPx = kNx / 2, kPy = kNy / 2, kPz = kNz / 2;   // probes of 2 m
     static const int kProbes = kPx * kPy * kPz;
-    // 4 SH + meta + 16 of depth moments (near_field_common.hlsli's
-    // kNfProbeDepth; the shader's count is the one the kernels index
-    // with and the two must agree). 10.5 -> 44 MB.
-    static const int kProbeFloat4s = 21;
+    static const int kProbeFloat4s = 5;
     static const int kMips = 5;
     // Heap: [40] the probes, [41] the occupancy (all mips) and [42] the top
     // surface per column, the range every lit pipeline's table already
     // declares (t26..t28, once DDGI's); then this class's own: the density's
     // SRV and UAV, one UAV a mip, the top surface's UAV.
     static const UINT kSrvProbes = 40, kSrvOcc = 41, kSrvTop = 42;
-    // ADR-011 phase 3: the 0.5 m cascade, read by every lit table (t31).
-    // [43] and [44] have been free since DDGI went; this takes the first.
-    static const UINT kSrvCas = 43;
     static const UINT kFirst = 112;
     static const UINT kSrvDensity = kFirst, kUavDensity = kFirst + 1, kUavOcc = kFirst + 2;
     static const UINT kUavTop = kUavOcc + kMips;
@@ -76,62 +69,8 @@ public:
     static const UINT kSrvVis = kUavTop + 1, kUavVis = kUavTop + 2;
     static const UINT kUavSky = kUavTop + 3;   // the sky access's distances (u22)
     static const UINT kHeapEnd = kUavTop + 4;
-    // A3: the distance transform's two seed volumes and its answer (u23..u25).
-    // Allocated only when BIOMES_NF_DIST asks; null descriptors otherwise.
-    // They live PAST every other user of the heap rather than after this
-    // class's own slots, so turning the experiment on shifts nothing --
-    // every slot from the mist's onward is relative to kHeapEnd, and the
-    // building's field is at a fixed number. renderer.cpp asserts where
-    // they land and makes room for them.
-    static const UINT kUavSeedA = 147, kUavSeedB = 148, kUavDist = 149;
     // Per-frame budgets: blocks filled from the field, probes listed.
     static const int kBlocksPerFrame = 48;
-    // THE PLAYER'S PIECES, tested analytically inside nf_march, with the
-    // cover gate widened to them. It arrived as phase 1's MEASUREMENT --
-    // what the merge would cost, counted while the build field was still
-    // shipping and still the thing that was read -- and phase 4 deleted
-    // that field, so this is how a building is lit now and it is ON.
-    // BIOMES_NF_PIECES=<the gate's radius in metres> overrides the gate.
-    static const int kPieceBoxes = BG_BOXES;
-    // Four float4 a box: centre and cos(yaw), half extents and sin(yaw),
-    // the pitch a roof has, and what it GIVES OFF (ADR-011 phase 4 --
-    // the emissive volume went with the rest, so a lamp is a ray's own
-    // hit and its radiance travels with its geometry).
-    static const int kPieceF4 = 4;
-    // ADR-011 PHASE 3: THE 0.5 m ANALYTIC CASCADE, under the 2 m probes.
-    // 32 x 24 x 32 cells of half a metre -- 16 x 12 x 16 m round the camera
-    // -- toroidal in index space like everything else here, 32 rays a probe,
-    // tested against the player's pieces ONLY: a ray that meets none takes
-    // the 2 m level's answer in its own direction, which is the same cascade
-    // merge the fine and coarse levels already do one rung up. Phase 2
-    // measured why it has to exist: the 2 m lattice gets a sealed hut to
-    // 1.4x of the enclosure where 17x is wanted, because nf_sample's eight
-    // probes are two metres apart and a 4 m room cannot hold that bracket.
-    static const int kCasX = 32, kCasY = 24, kCasZ = 32;
-    static const int kCas = kCasX * kCasY * kCasZ;
-    // 4 SH + meta + 16 of DDGI depth moments (near_field_common.hlsli's
-    // kNfCasDepth; the two must agree, and the shader's count is the one
-    // the kernels index with). 8.3 MB where five float4 was 2.0.
-    static const int kCasFloat4s = 21;
-    static const int kCasRays = 32;
-    // TURNS A FRAME, and it is 1 after trying 2 twice. Half the 2 m
-    // level's rays looks like it wants twice its turns, and in a still it
-    // does -- but the same loop runs in PLAY, where two turns at the same
-    // blend is keep SQUARED, which halves the memory this level needs
-    // lengthened. Measured on the hut snapshot with the near field
-    // carrying the building alone: one turn 0.593 mean |dLuma| a frame,
-    // two turns 0.854 (and 1.253 before the still's count was fixed to
-    // stride with them). The memory is the lever here, not the turns.
-    static const int kCasTurns = 1;
-    // THE CASCADE'S MEMORY, in multiples of the 2 m level's (its keep is
-    // that root of the fine keep). BIOMES_NF_CAS_MEM sweeps it.
-    static constexpr float kCasMemory = 4.0f;
-    static constexpr float kCasCell = 0.5f;
-    // Its own bookkeeping: the live list, two counts (one being built, one
-    // frozen for the trace), two spare, then the world index each storage
-    // slot holds -- which is how a probe that scrolled in is noticed with
-    // no second copy of the lattice on the CPU.
-    static const int kCasAux = 2 * kCas + 4;
     static const int kProbesPerFrame = 2048;   // the round robin: placing and copying
     static const int kMaxEdits = 65536;
     // The coarse level: a probe a block (its storage index is the block's),
@@ -202,7 +141,7 @@ public:
     // floor is 95% of what it gets with the layer not told at all -- a
     // 72x step for one metre of door width, with no falloff either side.
     // A building is ONE SCALAR on the sky term now, cast against the
-    // pieces' own boxes (build_gi.h).
+    // pieces' own boxes (build_gi.hlsli).
     // archetypes.json's `underground` block: sky_falloff_m, sky_reach_m.
     // Before set_world (the reach is the flood's).
     bool load_config(const char* path, std::string& error);
@@ -219,21 +158,6 @@ public:
     // Held blocks still marked "not answered" (waiting on the flood).
     int sky_unlabelled() const { int n = 0; for (uint8_t u : held_unknown_) n += u; return n; }
 
-    // ADR-011 phase 1: this frame's occluder boxes, as BuildField gathered
-    // them (3 float4 each). Ignored unless BIOMES_NF_PIECES is set.
-    void set_pieces(const float* boxes, size_t count);
-    // The gain on what an emissive piece sends back; 0 is --no-build-emit.
-    void set_emit_gain(float k) { emit_gain_ = k; }
-    // How far from a piece a probe can still be piece-aware, which is what
-    // the reader's own bound has to allow for: the 2 m level's gate.
-    float piece_reach() const { return piece_gi_ ? (piece_cover_ > 0.0f ? piece_cover_ : 0.0f) : 0.0f; }
-    // --no-build-gi: the near field is not told the pieces are there,
-    // which is --leak-test's own control.
-    void set_piece_gi(bool on) { piece_gi_ = on; }
-    // ADR-011 phases 1 and 2: is the experiment on at all? The reader's own
-    // gate (hfgi.hlsli) asks, because consulting the probes indoors is only
-    // right when something has traced the pieces.
-    bool pieces_on() const { return piece_cover_ != 0.0f && pieces_ > 0; }
     // The player's edits changed inside a world box: its blocks are filled
     // again (field + edits) and the probes whose cones can reach it re-traced.
     void invalidate_box(const float lo[3], const float hi[3]);
@@ -276,10 +200,6 @@ public:
     unsigned long long coarse_traced() const { return coarse_traced_; }
     // The live lists' lengths, read back (two frames late); resets so far.
     unsigned live_fine() const { return live_fine_; }
-    // ADR-011 phase 3: cascade probes traced last frame it was read back.
-    unsigned live_cas() const { return live_cas_; }
-    // ShadowConstants' l_cas: the cascade's origin (half-metre units), w on.
-    void cas_constants(float out[4]) const;
     unsigned live_coarse() const { return live_coarse_; }
     unsigned long long resets() const { return resets_; }
 
@@ -300,10 +220,7 @@ private:
     bool reset_ = false;                 // this frame starts over (record clears the probes first)
     unsigned long long resets_ = 0;
     float keep_live_ = 0.95f, keep_live_light_ = 0.85f, keep_live_coarse_ = 0.98f;
-    unsigned live_fine_ = 0, live_coarse_ = 0, live_cas_ = 0;
-    int cas_origin_[3] = {0, 0, 0};
-    bool cas_fresh_ = true;    // the next list pass marks every probe fresh
-    float cas_gate_ = 0.0f;    // m: a piece this near wakes a cascade probe (0 off)
+    unsigned live_fine_ = 0, live_coarse_ = 0;
     std::vector<uint32_t> coarse_list_;
     int origin_[3] = {0, 0, 0};          // min world voxel, a multiple of kBlock
     bool have_origin_ = false;
@@ -352,18 +269,11 @@ private:
     ComPtr<ID3D12Device> dev_;
     ComPtr<ID3D12DescriptorHeap> heap_;
     ComPtr<ID3D12Resource> density_, occ_, probes_, top_, coarse_, aux_, args_, live_rb_[2], vis_, sky_vol_;
-    ComPtr<ID3D12Resource> seed_[2], dist_;   // A3, when BIOMES_NF_DIST is set
     bool vis_is_srv_ = false;
     ComPtr<ID3D12CommandSignature> dispatch_sig_;
     bool live_rb_pending_[2] = {false, false};
     bool top_is_srv_ = false;
     ComPtr<ID3D12Resource> cb_[2], blocks_up_[2], edits_up_[2], probes_up_[2], coarse_up_[2], marks_up_[2], vis_up_[2];
-    // ADR-011 phase 3. `it`: a still's settle iteration, -1 in play.
-    void cas_record(ID3D12GraphicsCommandList* cmd, bool on, int it);
-    ComPtr<ID3D12Resource> cas_, cas_aux_;  // ADR-011 phase 3
-    ComPtr<ID3D12PipelineState> cas_list_pso_, cas_args_pso_, cas_trace_pso_;
-    ComPtr<ID3D12Resource> pieces_up_[2];   // ADR-011 phase 1
-    void* pieces_cpu_[2] = {};
     void* marks_cpu_[2] = {};
     void* vis_cpu_[2] = {};
     void* cb_cpu_[2] = {};
@@ -373,19 +283,6 @@ private:
     void* coarse_cpu_[2] = {};
     bool occ_is_srv_ = false, probes_is_srv_ = false;
     ComPtr<ID3D12RootSignature> root_;
-    ComPtr<ID3D12PipelineState> dist_init_pso_, dist_step_pso_, dist_out_pso_;   // A3
-    // A3 (BIOMES_NF_DIST=<first jump, 0 off>, BIOMES_NF_DIST_SLAB=<voxels of
-    // z>, BIOMES_NF_SPHERE=1): the distance transform and the march that
-    // would use it. Read once; see record().
-    // ADR-011 phase 1: the gate's radius in metres, 0 off.
-    float piece_cover_ = 0.0f;
-    float emit_gain_ = 1.0f;
-    bool piece_gi_ = true;
-    size_t pieces_ = 0;
-    std::vector<float> piece_box_;
-    int dist_jump_ = 0, dist_slab_ = 0;
-    bool dist_always_ = false;
-    bool sphere_ = false;
     ComPtr<ID3D12PipelineState> fill_pso_, edits_pso_, occ_pso_, mip_pso_, probe_pso_, top_pso_, coarse_pso_,
         probe_live_pso_, coarse_live_pso_, classify_pso_, live_pso_, live_args_pso_, clear_pso_, mark_pso_, vis_pso_;
 };

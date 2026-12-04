@@ -82,7 +82,10 @@ cbuffer ShadowConstants : register(b2) {
     // 4 made the near field's own probes the reader's gate, and asking
     // them is eight structured reads -- this is what keeps a meadow a
     // hundred metres from a shed from paying for it.
-    float4 l_build;
+    float4 l_build;   // DEAD since docs/adr-012: the building's own lighting is gone.
+                 // Kept as a hole rather than closed up, because this layout is
+                 // written twice (renderer.cpp's ShadowConstants) and a silent
+                 // mismatch is worse than 16 unused bytes.
     // A local light's bounce fill (local_lights.hlsli): how much of the
     // light it is worth, and how far towards the light its visibility is
     // tested from (0, the shipped value: the direct light's own).
@@ -95,10 +98,16 @@ cbuffer ShadowConstants : register(b2) {
     // ADR-011 phases 1 and 2 (BIOMES_NF_PIECES, off by default): x > 0.5
     // when the near field traces the player's pieces, which is also what
     // widens the READER's gate below -- see hfgi.hlsli.
-    float4 l_nf2;
+    float4 l_nf2;   // DEAD since docs/adr-012: the building's own lighting is gone.
+                 // Kept as a hole rather than closed up, because this layout is
+                 // written twice (renderer.cpp's ShadowConstants) and a silent
+                 // mismatch is worse than 16 unused bytes.
     // ADR-011 phase 3: the 0.5 m analytic cascade. xyz its origin (its own
     // min probe index, in half-metre units), w 1 when it is being filled.
-    float4 l_cas;
+    float4 l_cas;   // DEAD since docs/adr-012: the building's own lighting is gone.
+                 // Kept as a hole rather than closed up, because this layout is
+                 // written twice (renderer.cpp's ShadowConstants) and a silent
+                 // mismatch is worse than 16 unused bytes.
 };
 
 Texture2DArray<float>  g_shadow     : register(t8);

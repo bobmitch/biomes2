@@ -8281,10 +8281,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  wall_ms);
                     std::fprintf(gf, "frame, every pass serialised by a barrier:                  %.3f ms over %u frames\n\n",
                                  prof.total_ms() / pf, prof.frames());
-                    std::fprintf(gf, "near field: %.0f probes listed by the CPU a frame%s; live, traced every frame: %u fine, %u coarse, %u cascade\n\n",
+                    std::fprintf(gf, "near field: %.0f probes listed by the CPU a frame%s; live, traced every frame: %u fine, %u coarse\n\n",
                                  nf_probes_frame, std::getenv("BIOMES_NF_PLAY") ? " (BIOMES_NF_PLAY: play's schedule)" : "",
-                                 g_renderer.near_field().live_fine(), g_renderer.near_field().live_coarse(),
-                                 g_renderer.near_field().live_cas());
+                                 g_renderer.near_field().live_fine(), g_renderer.near_field().live_coarse());
                     {
                         const engine::SkyAccess& sa = g_renderer.near_field().sky_access();
                         std::fprintf(gf, "sky access: %zu bricks, %llu searches, %llu cells searched (%llu answered "
@@ -10755,7 +10754,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // not stop its far wall being a wall, so the two ratios
                     // have to be of a kind -- a quarter is generous and the
                     // measurement that opened this is 20x.
-                    const bool ok_hall = r_end > 8.0 && r_end > r_mid * 0.25;
+                    // THE BAR IS WHAT A ROOM NEEDS, not what the shadow
+                    // cascades give for free. With no indoor GI at all this
+                    // reads about 12x from the sun being blocked, which is
+                    // why 8 was too low to mean anything: it passed on a
+                    // building the lighting had never heard of. 40x is the
+                    // acceptance test for docs/adr-012, and it is RED until
+                    // that exists.
+                    const bool ok_hall = r_end > 40.0 && r_end > r_mid * 0.25;
                     std::fprintf(f, "  verdict: the hall darkens %.1fx from its middle (every wall 6 m "
                                     "off, inside the 0.5 m cascade's 16 m box) and %.1fx from one end "
                                     "(the far wall 11 m off, outside it), where the 4 m hut gives "
@@ -10809,7 +10815,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // BUILT ON TOP OF IT. Nothing about the ground floor
                     // changed; if its ratio falls, the gather dropped its
                     // own walls.
-                    const bool ok_two = r_two > r_end * 0.6;
+                    const bool ok_two = r_two > 40.0 && r_two > r_end * 0.6;
                     std::fprintf(f, "  verdict: with a storey on top the same room darkens %.1fx "
                                     "against %.1fx before it -- %s\n",
                                  r_two, r_end, ok_two ? "PASS" : "FAIL");

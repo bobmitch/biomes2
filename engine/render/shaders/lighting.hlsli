@@ -131,16 +131,15 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     {
         float vis_e, hcov;
         float3 hb;
-        float built;
-        hfgi_sample(world, n, vis_e, hb, hcov, built);
+        hfgi_sample(world, n, vis_e, hb, hcov);
         if (hcov > 0.0f) fb = lerp(fb, kSkyMean * (vis_e * sv) + hb, hcov);
-        // THE SEALED ROOM'S FLOOR, where the probes say a building is what
-        // they answered about. ADR-010 chose 5% of the open sky
-        // deliberately and the merge does not change that call -- only
-        // where it is applied. It is weighted by the share so it cannot
-        // touch a sealed CAVE, which is honestly 0.001 nits and must stay
-        // there.
-        if (built > 0.0f) fb = lerp(fb, max(fb, fb_hemis * l_nf2.z), built);
+        // NOTHING HERE KNOWS ABOUT A BUILDING ANY MORE. It was a scalar
+        // enclosure read off a volume (ADR-009 phase 3), then the probes'
+        // own answer with a floor on it (ADR-010/011), and all of it is
+        // gone: the near field is a TERRAIN system again. What lights the
+        // inside of something the player built is docs/adr-012, and until
+        // it exists an interior is lit as open ground -- which is wrong,
+        // and is meant to be obviously wrong rather than quietly masked.
     }
 #endif
 #ifdef ENGINE_SSGI_HLSLI

@@ -112,24 +112,14 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [.. +1, +2] the trample map (TrampleMap), read by the foliage
            // bake's t4 and written by its own passes.
            kTrampleSrv = kFogOpenUav + 4, kTrampleUav = kFogOpenUav + 5,
-           // [.. +6 ..] was the building's field (BuildField): eighteen
-           // slots of volumes, deleted in ADR-011 phase 4 -- the near
-           // field's probes trace the pieces instead. Left as a hole
-           // rather than closed up, so A3's slots and the asserts under
-           // them do not all move for a deletion.
-           // [.. +24 ..] A3's distance transform (NearField, off by default):
-           // two seed volumes and its answer, past everything else so that
-           // turning it on moves no other slot.
-           kHeapSlots = kFogOpenUav + 27;
+           // [.. +6 ..] was the building's own field: a scalar volume
+           // (ADR-009 phase 3), then ADR-010's directional and emissive
+           // volumes, then ADR-011's probe cascade. All of it is gone --
+           // see docs/adr-012 and the tag indoor-probe-last -- and the
+           // slots are closed up with it.
+           kHeapSlots = kFogOpenUav + 6;
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
-static_assert(NearField::kUavSeedA == kFogOpenUav + 24 && NearField::kUavDist == kFogOpenUav + 26,
-              "A3's distance volumes sit past the heap's other users");
 static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");
-// ADR-011 phase 0: the occluder rule is calibrated against the fine
-// cascade's pitch and the build layer cannot see the renderer, so the
-// number is written twice and checked here, where both headers are.
-static_assert(engine::build::kGiPitch == NearField::kCasCell,
-              "the occluder rule's pitch must be the fine cascade's");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
 // Matches cbuffer ShadowConstants in shadow.hlsli: 912 bytes, in a 1024-byte buffer.
@@ -898,13 +888,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[12] = {};
-        // ADR-011 phase 3: the 0.5 m analytic cascade at [43] (t31),
-        // which hfgi.hlsli's nf_sample reads over the 2 m probes.
-        sr[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        sr[11].NumDescriptors = 1;
-        sr[11].BaseShaderRegister = 31;
-        sr[11].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
+        D3D12_DESCRIPTOR_RANGE sr[11] = {};
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
@@ -961,7 +945,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].OffsetInDescriptorsFromTableStart = 65;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 12;
+        params[4].DescriptorTable.NumDescriptorRanges = 11;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1536,19 +1520,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
     // its per-pixel reader are gone.
     const size_t build_boxes = build_field_.gather(build_gi_on ? structures_ : nullptr,
                                                    view.cam_pos, post_frame_);
-    near_.set_pieces(build_field_.piece_data(), build_boxes);
-    sc.nf2[0] = near_.pieces_on() ? 1.0f : 0.0f;
-    sc.nf2[1] = 0.0f;
-    // The sealed room's floor, all that is left of ADR-010's enclosure
-    // scalar: a share of the open sky a room keeps however well it is
-    // sealed, because a timber shell is boards with gaps between them.
-    sc.nf2[2] = build_floor_;
-    near_.cas_constants(sc.cas);
-    near_.set_emit_gain(build_boxes > 0 && build_field_.emitters() > 0 ? build_emit_ : 0.0f);
     if (build_boxes > 0) {
-        // One sphere round every gathered box, widened by how far from a
-        // piece a probe can still be piece-aware.
-        build_field_.bound(sc.build, near_.piece_reach());
         // THE AIR IN A ROOM IS NOT A SURFACE, and a field over the volume
         // cannot be fetched for it: the mist and the haze are lit by the
         // share of open sky AT THE EYE (cam_sky, the heightfield GI's
@@ -1939,13 +1911,7 @@ bool Renderer::create_fog(std::string& error) {
     // and one-descriptor tables for the map, the history, this frame's
     // inject volume read and written, and the integrated volume.
     {
-        D3D12_DESCRIPTOR_RANGE shadow[7] = {};
-        // ADR-011 phase 3: the 0.5 m analytic cascade at [43] (t31),
-        // which hfgi.hlsli's nf_sample reads over the 2 m probes.
-        shadow[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        shadow[6].NumDescriptors = 1;
-        shadow[6].BaseShaderRegister = 31;
-        shadow[6].OffsetInDescriptorsFromTableStart = NearField::kSrvCas;
+        D3D12_DESCRIPTOR_RANGE shadow[6] = {};
         // The near field's probe visibility volume (t30).
         shadow[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         shadow[5].NumDescriptors = 1;
@@ -1984,7 +1950,7 @@ bool Renderer::create_fog(std::string& error) {
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].Descriptor.ShaderRegister = 2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[2].DescriptorTable.NumDescriptorRanges = 7;
+        p[2].DescriptorTable.NumDescriptorRanges = 6;
         p[2].DescriptorTable.pDescriptorRanges = shadow;
         for (int k = 0; k < 5; ++k) {
             one[k].RangeType = kinds[k];
