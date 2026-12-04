@@ -129,7 +129,7 @@ user asked for. `occludes_light` stays what a window will be.
 | # | what | the guard |
 | --- | --- | --- |
 | 0 | **BUILT.** A cache allocated per piece face, filled with a constant, sampled in the draw. Proves the plumbing and the atlas. | `--build-test` section 25, below. |
-| 1 | **BUILT.** Filled from the analytic box tracing, amortised over frames. **The decision point, and the answer is yes.** | `--leak-test`: the hall from one end and with a storey PASS by three orders of magnitude; the hut is at the floor its own surfaces can reach. `--build-test` 26. |
+| 1 | **BUILT.** Filled from the analytic box tracing, amortised over frames. **The decision point, and the answer is yes.** | `--leak-test`: all four building verdicts PASS the 40x bar by three to four orders of magnitude, once the pieces were made to cast shadows out of the camera's frustum. `--build-test` 26. |
 | 2 | Swap the tracer for a DXR TLAS. | The same verdicts unmoved, and a 10,000-piece build at frame cost. |
 | 3 | Emissive pieces back: a lamp is a surface that adds radiance. | `--leak-test`'s lamp rows -- 0 lux two metres outside its wall, and the room at 23:00 against the same with its light not told. |
 | 4 | Windows: `occludes_light` on a row, a pane that passes most of the light. | A room with a window is between a sealed one and a doorway. |
@@ -266,7 +266,8 @@ radius plus a ray's reach, capped at 512 and counted when it binds.
 
 A doorway is worth 25.7x the sealed room. The three building verdicts were
 RED by design at the end of phase 0 and two of them are now green by three
-orders of magnitude.
+orders of magnitude. (That table is phase 1 as it stood; the hut's FAIL was
+not the cache, and the section below has the numbers since.)
 
 **THE HUT'S RESIDUE IS NOT THE CACHE, and the measurement that says so is
 the one to keep.** Run with every piece's sky and bounce forced to ZERO
@@ -274,11 +275,79 @@ the one to keep.** Run with every piece's sky and bounce forced to ZERO
 the same number the trace gets**, so the cache is already at the floor its
 own surfaces can reach and no amount of tracing will move it. At 23:00 the
 same hut reads the histogram floor both ways. What is left by day is
-therefore the SUN, on surfaces inside a room the cascades think are lit, and
-it is now the limiting term for a small room. Whoever takes this further
-should start there and not at the cache. (The hall from one end has almost
-none of it -- 4,544x against a floor of 5,929x -- which fits: looking along
-a hall the camera sees the far wall and not the near corners.)
+therefore the SUN, on surfaces inside a room the cascades think are lit.
+
+### The residue was the sun, and the sun was not in the shadow map
+
+Phase 1 said to start at the sun and not at the cache. That was right, and
+the sun turned out not to be on a surface at all: it was in the MIST, and
+it was there because **`BuildRenderer::prepare` culled the pieces against
+the CAMERA's frustum and the cascades drew that same list**. Standing in a
+sealed hut, the roof over the eye and the wall behind it are not in the
+camera's frustum, so they were in no shadow map -- every cascade, and every
+face of every shadowed local light. The sun poured through them into the
+froxels, and `cs_fog_inject` scattered 100,000 lux of it at the eye.
+
+Four measurements got from "1.89 nits" to the line, and the shape of them
+is the part worth keeping:
+
+- **Zero the mist's SUN term and the room reads 0.00101 nits, the
+  histogram floor.** Not the sky, not the bounce, not the terrain: one
+  term, all of it. Taking a term out wholesale is what localises a leak;
+  gating it is what hides one.
+- **The sky/ground share was gated by the building's own enclosure first,
+  and it moved NOTHING to four figures** -- in the hut, in the 12 m hall,
+  and at twelve times the mist's density. A room is a couple of metres of
+  path and the sun was a thousand times the sky over it. That gate was
+  written, measured and deleted; what it would have fixed is real and is
+  in gaps.md.
+- **A bias of ONE METRE towards shadow changed nothing.** That is what
+  says the map is empty rather than mis-sampled, and it is the measurement
+  that turned this from a bias hunt into a culling bug. No constant can
+  shadow a point against an occluder that was never drawn.
+- **The still showed a SHAFT.** A soft diagonal boundary across the room's
+  air, which is a shadow edge -- so something was casting, and something
+  else was not.
+
+**A guard that reads a surface could not have seen any of this.** Every
+interior surface of a sealed room faces away from the sun, so its direct
+target is zero whether the roof is in the shadow map or not; it was read as
+"the cascades shadow the room" for a day. The air is the only receiver in
+there with no normal to hide behind.
+
+**And the mist kept its own copy of the shadow bias**, a flat 0.12 m, long
+after that was fixed everywhere else (shadow.hlsli, 2026-12-01: 3 cm plus a
+tenth of a texel). A build piece is 0.12 m thick, so the constant cancelled
+a wall or a roof EXACTLY -- the same number against the same geometry that
+put a bright line along every wall foot three days earlier. With the
+casters fixed it is still worth 2.5x on its own (the hut 4,202x -> 10,480x,
+the hall from one end 4,545x -> 9,790x), and outdoors it moves only the
+shafts' edges: a misty wood at dawn differs on 5% of pixels with its mean
+luma unchanged (110.41 against 110.46).
+
+| | phase 1 | the casters fixed | the bar |
+| --- | --- | --- | --- |
+| sealed hut | 17.5x | **10,480x** | 40x -- PASS |
+| hall, from its middle | 12.7x | **2,571x** | 40x -- PASS |
+| hall, from one end | 4,544x | **9,790x** | 40x -- PASS |
+| hall, a storey on top | 9,845x | **27,323x** | 40x -- PASS |
+| natural sealed chamber | 0.00101 nits | 0.00101 nits | unchanged |
+
+The sealed hut is **0.00291 nits** against the histogram floor's 0.00101,
+so there is almost nothing left in it to find. `--leak-test`'s hut verdict
+still says FAIL, on the LAMP alone (`ok_emit`): the emitter's light went
+with ADR-011's probe volume and phase 3 is what puts it back.
+
+**It costs nothing measurable.** Standing in the hut 4.382 ms told against
+4.125 not told, which is phase 1's 4.393 / 4.125; the two-storey hall 3.085
+against 2.340, which is phase 1's 3.058 / 2.292; walking the shipping
+world, where nothing is built and no group is ever filled, 6.48 ms.
+`--build-test` and `--craft-test` 0 failures, cracks 0.
+
+(The hall from one end had almost none of the leak before the fix --
+4,544x against a floor of 5,929x -- which fits: looking along a hall the
+camera's frustum holds the far wall, and it was the near ones, behind and
+above the eye, that were missing from the map.)
 
 **Cost.** Walking the shipping world, where nothing is built, 6.49 / 6.52 ms
 against 6.51 / 6.51 before. Standing in `--leak-test`'s hut 4.393 ms told

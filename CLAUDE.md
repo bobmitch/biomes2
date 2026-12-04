@@ -146,9 +146,19 @@ pipeline statistics and the trees' overdraw, `<shot>.gpu.txt`; see Trees),
 (ADR-004 L6: a sealed chamber, unlit and torch-lit, the heightfield GI against
 the bare fallback -- and ADR-009 phase 3's sealed HUT on the surface, a 12 m
 sealed HALL metered from its middle and from one end, and that same hall with
-a storey built on top of it, each against itself with `--no-build-gi` -- the
-three BUILDING verdicts are RED by design and are docs/adr-012's acceptance
-test, since nothing lights an interior today),
+a storey built on top of it, each against itself with `--no-build-gi`;
+docs/adr-012's acceptance test, and since 2026-12-04 the darkness passes
+in all four -- the hut's verdict is held RED by the LAMP alone, whose
+light phase 3 puts back. `BIOMES_LEAK_DECK=<m>` lifts the whole hut clear
+of the ground, eye and all: the deck is laid at ONE height and the ground
+under a 4 m footprint is not flat, so terrain stands through it and is lit
+as open meadow (ADR-012 decision 4), which is worth ~11% of what the room
+reads. **It had been FORCING the mist back on** after its cave
+configurations, so `--no-fog` was silently ignored for the whole hut and
+hall section -- three A/Bs in a row read identical to four figures and
+nearly cleared the term that turned out to be the leak. A mode that
+configures the renderer must put back what the COMMAND LINE asked for, not
+a constant),
 `--lights-report` (ADR-004 L3: local lights at night, six
 configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle` and
 `--survival-test` (the player's rules and the forage layer; see Survival).
@@ -2049,6 +2059,38 @@ nearest the crosshair and the way to pick another is to point at it.
   per-piece tint, and a destruction path that has to re-split the merge.
   On the terrain's root signature after the drops, and into the cascades,
   so a hut shades its own floor.
+- **A PIECE OUT OF THE CAMERA'S FRUSTUM STILL CASTS A SHADOW, and for the
+  whole of phase 2 it did not** (fixed 2026-12-04). `prepare` culled
+  against the CAMERA and `record_shadow` drew that same list, so standing
+  in a sealed hut the ROOF over the eye and the WALL behind it were in no
+  shadow map at all -- not a cascade, not a face of any shadowed local
+  light -- and the sun poured straight through them. The mist in the room
+  scattered 100,000 lux of it at the eye and a sealed hut read **1.89
+  nits against 0.0029 now, 17.5x -> 10,480x**. The trees cull per cascade
+  and the rocks keep a sun list of their own; here one list is enough,
+  PARTITIONED -- the instances in the frustum written first, `count` of
+  them for the camera, `shadow` for all of them -- so a caster costs one
+  extra instance in a draw that was happening anyway. Cost: standing in
+  the test hut 4.382 ms told against phase 1's 4.393, the two-storey hall
+  3.085 against 3.058, and walking the shipping world, where no group is
+  ever filled, 6.48 ms.
+  - **A GUARD THAT READS A SURFACE COULD NOT SEE IT.** Every interior
+    surface of a sealed room faces away from the sun, so its direct
+    target is zero whether the roof is in the map or not -- which is
+    exactly what was measured, and read as "the cascades shadow the
+    room". The AIR is the only receiver in a room with no normal to hide
+    behind, and the mist is what showed it.
+  - **A BIAS OF ONE METRE TOWARDS SHADOW CHANGED NOTHING**, which is what
+    turned a bias hunt into a culling bug: no constant can shadow a point
+    against an occluder that was never drawn. Before that, zeroing the
+    mist's SUN term wholesale took the room to the histogram floor and
+    named the term; the still showed the leak as a SHAFT, with a soft
+    diagonal edge, which is a shadow boundary and so says something was
+    casting and something else was not. **Take a term out before gating
+    it**: a gate hides a leak, deleting it locates one.
+  - `kMaxDrawn` (16384) and `kDrawDist` (160 m) are the only culls left on
+    the caster list, so a large base pays for every piece in every cascade
+    and in all six faces of every light (gaps.md).
 - **A SNAP MOVES THE GHOST AND NEVER TURNS IT** (ADR-009 decision 9c,
   which is Valheim's rule). The ghost goes where the player is pointing
   -- the nearer of what the terrain ray met and what the pieces did, or
@@ -2603,9 +2645,10 @@ nearest the crosshair and the way to pick another is to point at it.
   mistakes, that a shadow map cannot see a wall, that a guard is a
   SUBJECT and not a case (a 4 m hut metered from its own middle could
   never see any of this), and that ratios are not the picture.
-  **Today an interior is lit as open ground**, which is wrong and is
-  meant to be obviously wrong: `--leak-test`'s three building verdicts
-  are RED and are the acceptance test for ADR-012's surface cache.
+  **At the time of the removal an interior was lit as open ground**, which
+  was wrong and meant to be obviously wrong: `--leak-test`'s three
+  building verdicts were RED and were the acceptance test for ADR-012's
+  surface cache, which phase 1 then passed (see ADR-012 phase 1 below).
   What is KEPT from all of it: the gather (`Structures::boxes_near`),
   `BuildField`'s CPU-side enclosure at the camera for the AIR and for the
   exposure hold, the occluder tag, and every non-lighting consumer of the
@@ -3058,12 +3101,40 @@ nearest the crosshair and the way to pick another is to point at it.
     **1.89 nits -- the same number the trace gets** -- so the cache is
     already at the floor its own surfaces can reach and no amount of
     tracing moves it. At 23:00 the same hut reads the histogram floor
-    both ways. What is left by day is the SUN, on surfaces inside a room
-    the cascades think are lit, and it is now the limiting term for a
-    small room: start there, not at the cache. The hall from one end has
-    almost none of it (4,544x against a floor of 5,929x), which fits --
-    looking along a hall the camera sees the far wall and not the near
-    corners.
+    both ways. What was left by day was the SUN: start there, not at the
+    cache.
+  - **AND THE SUN WAS NOT IN THE SHADOW MAP** (2026-12-04). It was in the
+    MIST, not on a surface, and it was there because the pieces were
+    culled against the CAMERA'S FRUSTUM before being drawn as casters --
+    see "A PIECE OUT OF THE CAMERA'S FRUSTUM STILL CASTS A SHADOW" in
+    Building above for the fault and the four measurements that found it.
+    **The sealed hut is 0.00291 nits now, 10,480x**, against a histogram
+    floor of 0.00101; the hall 2,571x from its middle and 9,790x from one
+    end; with a storey, 27,323x. ADR-012's 40x bar, PASS by three and
+    four orders of magnitude. The hut's own `--leak-test` verdict still
+    says FAIL on the LAMP alone (`ok_emit`), whose light went with
+    ADR-011's probe volume and which phase 3 puts back.
+  - **The mist kept its OWN copy of the shadow bias**, a flat 0.12 m, long
+    after that was fixed everywhere else (`shadow.hlsli`, 2026-12-01): the
+    same number against the same 0.12 m plate that put a bright line along
+    every wall foot three days earlier, cancelling a roof exactly. It is
+    the scene's rule now (`l_shadow2.y` + 0.08 x the texel), worth **2.5x
+    on its own** even with the casters fixed (the hut 4,202x -> 10,480x),
+    and outdoors it moves only the shafts' edges -- a misty wood at dawn
+    differs on 5% of pixels with its mean luma unchanged (110.41 against
+    110.46). A froxel is AIR and has no normal, so the scene's 1.5 texels
+    of normal offset -- the term that actually cures acne -- has no
+    counterpart there; the constant only keeps a froxel just above a lit
+    surface from being shadowed by that surface's own quantisation.
+  - **The mist's SKY share in a room is still lit as open sky**, because
+    `nf_openness` has known nothing about pieces since 2026-11-30 and
+    `k_here` calls a room's air KNOWN, overriding `cam_sky` -- the one
+    term carrying the building's enclosure. A gate for it was written and
+    **deleted on the measurement**: it moved nothing to four figures in
+    the hut, in the 12 m hall, or at twelve times the mist's density, and
+    the only thing it did move was to dim a room with a DOORWAY by 7%. A
+    room is a couple of metres of path and the sun was a thousand times
+    the sky over it (gaps.md).
   - **Cost.** Walking the shipping world, where nothing is built, 6.49 /
     6.52 ms against 6.51 / 6.51; standing in `--leak-test`'s hut 4.393 ms
     told against 4.125 not told, which is phase 0's 4.391 / 4.140 -- the

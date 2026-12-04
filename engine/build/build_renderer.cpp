@@ -272,7 +272,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
     float planes[6][4];
     frustum_planes(view_proj, planes);
     BuildGpu* out = inst_cpu_[frame];
-    UINT n = 0;
+    UINT n = 0, cam_total = 0;
     const std::vector<Placed>& placed = s.pieces();
     // Grouped by model, so each type is one draw. The LAST model is the
     // marker bar, which belongs to no piece type and is filled below.
@@ -283,6 +283,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         for (int k = 0; k < 3; ++k) radius = (std::max)(radius, (std::max)(std::fabs(d.lo[k]),
                                                                            std::fabs(d.hi[k])));
         radius *= 1.74f;
+        defer_.clear();
         for (const Placed& q : placed) {
             if (q.type != m || n >= kMaxDrawn) continue;
             const float dx = q.pos[0] - cam[0], dz = q.pos[2] - cam[2];
@@ -291,7 +292,6 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             for (int p = 0; p < 6 && in; ++p)
                 if (planes[p][0] * q.pos[0] + planes[p][1] * q.pos[1] + planes[p][2] * q.pos[2] +
                     planes[p][3] < -radius) in = false;
-            if (!in) continue;
             BuildGpu g = {};
             for (int k = 0; k < 3; ++k) g.pos[k] = q.pos[k];
             for (int k = 0; k < 4; ++k) g.rot[k] = q.rot[k];
@@ -303,11 +303,28 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             // room: the draw then falls back to the open-ground answer
             // rather than reading a stranger's texels.
             g.lm = lm ? lm->origin_of(q.id) : -1.0f;
-            out[n++] = g;
+            // A PIECE OUT OF THE FRUSTUM IS A CASTER AND NOT A DRAW. One
+            // list used to serve both, culled against the CAMERA -- so
+            // standing in a sealed hut, the roof over the eye and the wall
+            // behind it were in no cascade at all and the sun shone
+            // straight through them: the room's mist was lit as open
+            // daylight: --leak-test's sealed hut read 1.89 nits and
+            // 0.00291 now, 17.5x darker than the untold scene against
+            // 10,480x. No shadow bias could reach it -- a metre of bias
+            // towards shadow changed nothing -- because the occluder was
+            // never drawn, and no guard that reads a SURFACE could see it
+            // either: every interior surface of a sealed room faces away
+            // from the sun, so its direct target is zero regardless. The
+            // trees and the rocks have always had a list of their own for
+            // the sun. Here the partition is enough: in frustum first.
+            if (in) out[n++] = g; else defer_.push_back(g);
         }
-        if (n > first) groups_[frame].push_back(Group{m, first, n - first});
+        const UINT cam_n = n - first;
+        for (const BuildGpu& g : defer_) { if (n >= kMaxDrawn) break; out[n++] = g; }
+        cam_total += cam_n;
+        if (n > first) groups_[frame].push_back(Group{m, first, cam_n, n - first});
     }
-    drawn_ = n;
+    drawn_ = cam_total;
     // The ghost last, as its own group: it is one instance of one model
     // and the pixel shader tells it apart by `mode`.
     if (ghost && ghost->type >= 0 && n < kMaxDrawn) {
@@ -325,7 +342,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         const UINT first = n;
         out[n++] = g;
         ghost_group_[frame] = int(groups_[frame].size());
-        groups_[frame].push_back(Group{uint32_t(ghost->type), first, 1});
+        groups_[frame].push_back(Group{uint32_t(ghost->type), first, 1, 1});
     }
     // THE SNAP POINTS IN REACH, after the ghost: every one near enough to
     // be joined to, as a small cube, with the one actually taken lit and
@@ -351,7 +368,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         }
         if (n > first) {
             marker_group_[frame] = int(groups_[frame].size());
-            groups_[frame].push_back(Group{bar_model(), first, n - first});
+            groups_[frame].push_back(Group{bar_model(), first, n - first, n - first});
         }
     }
 }
@@ -368,6 +385,7 @@ void BuildRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
         // scene: see record_overlay.
         if (int(i) == ghost_group_[frame] || int(i) == marker_group_[frame]) continue;
         const Group& g = groups_[frame][i];
+        if (g.count == 0) continue;   // every piece of this type is a caster only
         const Model& m = models_[g.model];
         cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
         cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
@@ -405,9 +423,10 @@ void BuildRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame) {
         // markers, which are not in the world at all.
         if (int(i) == ghost_group_[frame] || int(i) == marker_group_[frame]) continue;
         const Group& g = groups_[frame][i];
+        if (g.shadow == 0) continue;
         const Model& m = models_[g.model];
         cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
-        cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
+        cmd->DrawIndexedInstanced(m.count, g.shadow, m.first, 0, 0);
     }
 }
 

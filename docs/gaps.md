@@ -275,15 +275,36 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   between pieces, no colour from the wood. That wants a piece MATERIAL
   (ADR-009 decision 11b), which does not exist, and it is ADR-010's open
   question 3 arriving in the new layer. [Building; ADR-012]
-- **THE SUN IS NOW THE LIMITING TERM IN A SMALL ROOM, not the cache.** Run
-  with every piece's sky and bounce forced to zero (`--no-build-trace
-  --build-lightmap 0`) `--leak-test`'s sealed hut reads 1.89 nits, which is
-  exactly what the trace gets -- so the surface cache is at the floor its
-  own surfaces can reach and the 40x bar is not reachable by tracing more.
-  At 23:00 the same room is at the histogram floor both ways, so what is
-  left by day is direct sunlight on surfaces inside a sealed room. The
-  cascades' bias is the obvious suspect and nobody has looked. [Building;
-  ADR-012 phase 1]
+- ~~**THE SUN IS NOW THE LIMITING TERM IN A SMALL ROOM.**~~ **FOUND AND
+  FIXED, 2026-12-04, and it was not the cache, the bias or the terrain**:
+  `BuildRenderer::prepare` culled the pieces against the CAMERA's frustum
+  and the cascades drew that same list, so the roof over the eye and the
+  wall behind it were in no shadow map at all. The mist in a sealed hut was
+  lit as open daylight (1.89 -> 0.0029 nits, 17.5x -> 10,480x). The list is
+  partitioned now: in frustum first for the camera, all of it for the
+  casters. [Building; ADR-012 phase 1]
+- **THE MIST'S SKY SHARE IN A ROOM IS LIT AS OPEN SKY.** `cs_fog_inject`
+  weights the sky and ground term by `nf_openness`, which has known nothing
+  about pieces since 2026-11-30, and `k_here` calls a room's air KNOWN --
+  so it overrides `cam_sky`, the one term carrying the building's
+  enclosure. A gate for it (the building's own factor, on the same ramp
+  back to open air that `cam_sky` takes) was written and DELETED on the
+  measurement: it moved nothing to four figures in `--leak-test`'s hut, in
+  the 12 m hall, or at twelve times the mist's density, and the only thing
+  it did move was to dim a room with a DOORWAY by 7%. A room is a couple
+  of metres of path, and the sun -- which WAS the leak -- was a thousand
+  times the sky over it. It is wrong and it is under the histogram floor;
+  a thicker mist, a much bigger room or an emissive-heavy scene is where
+  it would first read. [Building; mist]
+- **THE CASTER LIST IS DISTANCE-CULLED AND NOTHING MORE.** Every piece
+  within `kDrawDist` (160 m) is drawn into every cascade AND into every
+  face of every shadowed local light, where the trees cull per cascade and
+  the rocks keep a sun list of their own (boulders 200 m, outcrops 600 m).
+  A hut is 24 instances and it does not show; a thousand-piece base pays
+  for all of it six times over per light. A per-cascade cull, and a
+  per-light one, is the lever if it ever bites. `kMaxDrawn` (16384) still
+  truncates in silence, and now a caster can be what falls off the end.
+  [Building; ADR-012]
 - **THE GROUND A ROOM STANDS ON IS TERRAIN**, and the near field lights it
   as open meadow. A floor of pieces covers it, but over uneven ground the
   terrain pokes through, and a room built without a floor has no indoor

@@ -115,7 +115,12 @@ public:
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     struct Model { uint32_t first, count, base; };   // index range and base vertex
-    struct Group { uint32_t model, first, count; };
+    // A PIECE OUT OF THE CAMERA'S FRUSTUM STILL CASTS A SHADOW, so one
+    // range serves two passes: the instances in the frustum are written
+    // FIRST, `count` of them for the camera, and `shadow` is all of them
+    // (the deferred ones follow), for the cascades and the local lights'
+    // faces. shadow >= count, always.
+    struct Group { uint32_t model, first, count, shadow; };
     // One more model after the piece types: a unit bar, scaled per
     // instance into the edge markers.
     uint32_t bar_model() const { return uint32_t(models_.size()) - 1; }
@@ -131,6 +136,7 @@ private:
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
     ComPtr<ID3D12PipelineState> pso_, shadow_pso_, ghost_pso_, marker_pso_;
     std::vector<Group> groups_[kFrames];
+    std::vector<BuildGpu> defer_;   // this model's pieces outside the frustum, appended after the rest
     int ghost_group_[kFrames] = {-1, -1};
     int marker_group_[kFrames] = {-1, -1};
 };

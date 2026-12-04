@@ -10025,6 +10025,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             {"outside, standing on the ground above", false, false, true, true},
         };
         double dark = -1.0, dark_clear = -1.0, fallback = -1.0, torch = -1.0;
+        // The configurations below drive the mist themselves; put back what
+        // the COMMAND LINE asked for afterwards, not an unconditional true.
+        // Forced on, --no-fog was silently ignored by everything after this
+        // point -- which is the whole hut section, where the mist in the
+        // room turned out to be the entire residue.
+        const bool fog_cmd = g_renderer.fog();
         // Settle inside first: the chamber is re-meshed over the first frames.
         {
             g_camera.x = cx; g_camera.y = cy; g_camera.z = cz;
@@ -10082,7 +10088,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (c.inside && c.torch) torch = nits;
         }
         g_renderer.set_carried_torch(false);
-        g_renderer.set_fog(true);
+        g_renderer.set_fog(fog_cmd);
         g_renderer.set_hfgi(true);
         // A full moon puts ~0.01 nits on a meadow; sealed and unlit must be
         // well under that.
@@ -10110,7 +10116,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // itself, and the only thing that moves is what it was told.
         {
             const float hx = cx + 24.0f, hz = cz;
-            const float hgy = wg.height(hx, hz);
+            // BIOMES_LEAK_DECK lifts the WHOLE hut clear of the ground, deck,
+            // walls, ceiling and eye together. A diagnostic control, not a
+            // setting: the deck is laid at ONE height and the ground under a
+            // 4 m footprint is not flat, so terrain can stand through it -- and
+            // terrain inside a sealed room is lit as open meadow, because the
+            // building layer tells the terrain nothing (ADR-012 decision 4).
+            // Lifted, the room holds pieces only and the reading is the cache's.
+            float leak_deck = 0.0f;
+            if (const char* ld = std::getenv("BIOMES_LEAK_DECK")) leak_deck = float(std::atof(ld));
+            const float hgy = wg.height(hx, hz) + leak_deck;
             std::fprintf(f, "\na hut on the surface at (%.0f, %.1f, %.0f), 4 m across, two courses of "
                             "wall and a roof\n", hx, hgy, hz);
             const int t_floor = g_pieces.find("wood_floor_2x2");
@@ -10204,10 +10219,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     // here.
                     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
                     std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu boxes, the enclosure at "
-                                    "the eye %.3f, the camera %d m from the sky by path (darkness "
+                                    "the eye %.3f (the AIR's own, accumulated %.3f), the camera %d m "
+                                    "from the sky by path (darkness "
                                     "%.2f) -> %s\n",
                                  name, nits, ex.ev100, g_renderer.build_boxes(),
                                  g_renderer.build_enclosure_at(eye),
+                                 g_renderer.build_cam_enclosure(),
                                  g_renderer.near_field().camera_sky_dist(),
                                  g_renderer.near_field().camera_dark(), path);
                     sky_dist = g_renderer.near_field().camera_sky_dist();
