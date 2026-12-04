@@ -1,22 +1,195 @@
 // ---------------------------------------------------------------------------
-// The building's surface cache (docs/adr-012). PHASE 0 FILLS IT WITH A
-// CONSTANT and nothing more: at 1.0 the sample in build.hlsl is the identity,
-// so the picture is what it is with the cache off, and any other value is the
-// MUTANT --build-test uses to prove the sample is really in the shading path.
+// The building's surface cache (docs/adr-012).
 //
-// Phase 1 replaces this pass with the one that traces. It is a pass of its
-// own now so that there is one to replace.
+// `cs_lm_fill` writes the flat value an UNTRACED texel holds -- 1.0, which is
+// the open-ground answer, so a piece the trace has not reached yet looks like
+// it did before this layer existed rather than going black. `--build-test`
+// 25f moves it off 1.0 to prove the sample is in the shading path at all.
+//
+// `cs_lm_trace` is phase 1. ONE THREAD GROUP PER PIECE, one thread per texel
+// (round-robin, since a tile is a few hundred texels and a group is 64), and
+// what a texel ends up holding is THE COSINE-WEIGHTED SHARE OF THE OUTSIDE
+// ITS OWN FACE CAN SEE.
+//
+// WHY A SCALAR IS ENOUGH, where the volume this replaces needed a direction:
+// a cell of air faces no way at all, so ADR-010 decision 3 had to store a
+// mean escape direction and modulate by it (a mean radiance alone was out by
+// 59%). A TEXEL belongs to one face with one normal, so the cosine weight is
+// applied where the rays are cast. The answer that comes back is already the
+// directional one, with no payload, no reconstruction, and no lobe that takes
+// a ceiling to black.
+//
+// AND IT IS PURELY GEOMETRIC. The sky's colour, the sun and the hour stay in
+// the pixel shader; this moves only when the geometry does, so a texel is
+// traced once and the schedule is a dirty queue rather than an accumulator.
+// Nothing here is temporal, so there is nothing for `--shake` to find.
 // ---------------------------------------------------------------------------
+#include "engine/render/build_gi.h"
+
 cbuffer LmConstants : register(b0) {
     uint  lm_w, lm_h;
     float lm_fill;
-    float lm_pad;
+    float lm_jobs;
 };
 
 RWTexture2D<float4> u_lm : register(u0);
+
+// One piece to trace: where its tile is, how many faces it has, and the
+// slice of the box list its rays are tested against.
+struct LmJob {
+    float4 tile;     // tile origin x, y; face count; unused
+    uint4  range;    // the first box and how many
+};
+// One face of it, in the WORLD: the rect in the tile, and the quad's own
+// frame. `o` is the corner the uv runs from, `du` spans the u axis and `dv`
+// the v axis, both in metres, and `n` is the outward normal. All of it is
+// derived from the mesh on the CPU (piece_table.h: a face IS a quad), so the
+// shader never has to know which kind of piece it is on.
+struct LmFace {
+    float4 rect;     // ox, oy, nu, nv
+    float4 o;
+    float4 du;
+    float4 dv;
+    float4 n;
+};
+// The same box every other consumer of this layer sees: centre and the
+// piece's own x axis, half extents, and the pitch only a roof has.
+struct LmBox {
+    float4 c_cs;
+    float4 h_sn;
+    float4 pitch;    // cp, sp
+};
+
+StructuredBuffer<LmJob>  g_lm_jobs  : register(t0);
+StructuredBuffer<LmFace> g_lm_faces : register(t1);
+StructuredBuffer<LmBox>  g_lm_boxes : register(t2);
 
 [numthreads(16, 16, 1)]
 void cs_lm_fill(uint3 id : SV_DispatchThreadID) {
     if (id.x >= lm_w || id.y >= lm_h) return;
     u_lm[id.xy] = float4(lm_fill, lm_fill, lm_fill, 1.0f);
+}
+
+// HOW FAR OFF ITS OWN FACE A TEXEL'S RAYS START. A piece's box IS its drawn
+// mesh for every kind but a roof, so a point exactly on the face is a point
+// exactly on the box, and the slab test enters it at t ~ 0. A centimetre is
+// a twelfth of the thinnest wall in the table and an order over the float
+// error on a world position a kilometre out, and the hemisphere is about the
+// face's own outward normal -- so from a convex box, no ray can come back.
+static const float kLmBias = 0.01f;
+
+// A frame about the normal, Duff et al.'s branchless build. Any frame will
+// do: the ray set is a spiral in azimuth and nothing downstream knows which
+// way u points.
+void lm_frame(float3 n, out float3 t, out float3 b) {
+    const float s = n.z >= 0.0f ? 1.0f : -1.0f;
+    const float a = -1.0f / (s + n.z);
+    const float c = n.x * n.y * a;
+    t = float3(1.0f + s * n.x * n.x * a, s * c, -s * n.x);
+    b = float3(c, s + n.y * n.y * a, -n.y);
+}
+
+// RAY j OF A COSINE-WEIGHTED HEMISPHERE about the normal, equal weight each,
+// so the answer is a bit count exactly as `bg_open` is.
+//
+// Cosine-weighted because that is what an irradiance integral wants and
+// because it puts the rays where the face can actually receive: a doorway at
+// a floor's horizon contributes little to that floor, and weighting it as
+// though it did is the error a uniform set would make.
+//
+// sin(theta) = sqrt((j + 0.5) / N) stratifies the ELEVATION -- no two rays
+// share one, which is the property ADR-011 paid for the hard way: a ring puts
+// several rays at one elevation, so the few centimetres between a deck and
+// the wall standing on it are either missed by all of them or passed by all
+// of them, and a sealed room read 42% open. The azimuth steps by the golden
+// angle for the same reason.
+float3 lm_ray(int j, float3 n, float3 t, float3 b) {
+    const float r = sqrt((float(j) + 0.5f) / float(BG_RAYS));
+    const float y = sqrt(max(0.0f, 1.0f - r * r));
+    const float phi = float(j) * 2.39996323f;
+    return t * (r * cos(phi)) + b * (r * sin(phi)) + n * y;
+}
+
+[numthreads(64, 1, 1)]
+void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
+    if (float(gid.x) >= lm_jobs) return;
+    const LmJob job = g_lm_jobs[gid.x];
+    const int nf = int(job.tile.z);
+    const uint b0 = job.range.x, bn = job.range.y;
+
+    // How many texels the whole tile is, so the threads can share them out.
+    int total = 0;
+    for (int f = 0; f < nf; ++f) {
+        const float4 r = g_lm_faces[gid.x * BG_FACES + uint(f)].rect;
+        total += int(r.z) * int(r.w);
+    }
+
+    for (int k = int(tid.x); k < total; k += 64) {
+        // Which face, and where in it. The tile is a handful of rects, so
+        // the walk is cheaper than any index that would have to be built.
+        int at = k, fi = 0, iu = 0, iv = 0;
+        for (int f2 = 0; f2 < nf; ++f2) {
+            const float4 r2 = g_lm_faces[gid.x * BG_FACES + uint(f2)].rect;
+            const int n2 = int(r2.z) * int(r2.w);
+            if (at < n2) { fi = f2; iu = at % int(r2.z); iv = at / int(r2.z); break; }
+            at -= n2;
+        }
+        const LmFace fa = g_lm_faces[gid.x * BG_FACES + uint(fi)];
+        const int nu = int(fa.rect.z), nv = int(fa.rect.w);
+        // THE POINT THE SHADER WILL INTERPOLATE TO, and not a texel centre
+        // half a texel inside it. The uv mapping is CLAMPED-CENTRE
+        // (piece_table.h): texel i's centre is parameter i / (nu - 1), so
+        // the first and last texels sit ON the face's own rim. Tracing
+        // anywhere else would make the cache disagree with the fetch that
+        // reads it, and consistency is what keeps a face smooth.
+        const float u = (float(iu) + 0.5f) / float(nu);
+        const float v = (float(iv) + 0.5f) / float(nv);
+        const float3 n = fa.n.xyz;
+        float3 p = fa.o.xyz + fa.du.xyz * u + fa.dv.xyz * v + n * kLmBias;
+
+        // PIECES OVERLAP ON PURPOSE -- a wall driven through a wall is
+        // allowed, because a zero-thickness skeleton makes every ordinary
+        // join interpenetrate -- so a point a centimetre off its own face
+        // can still be inside its NEIGHBOUR, where every ray hits and the
+        // texel reads sealed. The same escape the volume needed, over the
+        // same boxes, and it stops the moment nothing moves.
+        for (int e = 0; e < BG_ESCAPE_PASSES; ++e) {
+            float3 mv = 0.0f;
+            for (uint bi = 0; bi < bn; ++bi) {
+                const LmBox bx = g_lm_boxes[b0 + bi];
+                float ex, ey, ez;
+                if (bg_escape_box(p.x - bx.c_cs.x, p.y - bx.c_cs.y, p.z - bx.c_cs.z,
+                                  bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
+                                  bx.h_sn.x, bx.h_sn.y, bx.h_sn.z, ex, ey, ez))
+                    mv += float3(ex, ey, ez);
+            }
+            if (dot(mv, mv) == 0.0f) break;
+            p += mv;
+        }
+
+        float3 tg, bt;
+        lm_frame(n, tg, bt);
+        int open = 0;
+        for (int j = 0; j < BG_RAYS; ++j) {
+            const float3 d = lm_ray(j, n, tg, bt);
+            bool blocked = false;
+            for (uint bj = 0; bj < bn && !blocked; ++bj) {
+                const LmBox bx = g_lm_boxes[b0 + bj];
+                const float dwx = p.x - bx.c_cs.x, dwy = p.y - bx.c_cs.y, dwz = p.z - bx.c_cs.z;
+                if (!bg_box_in_reach(dwx, dwy, dwz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z)) continue;
+                float ox, oy, oz;
+                bg_box_point(dwx, dwy, dwz, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
+                             ox, oy, oz);
+                float dx, dy, dz;
+                bg_dir_in_box(d.x, d.y, d.z, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
+                              dx, dy, dz);
+                blocked = bg_ray_hits(ox, oy, oz, dx, dy, dz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z);
+            }
+            if (!blocked) ++open;
+        }
+        const float share = float(open) * (1.0f / float(BG_RAYS));
+        const uint2 at2 = uint2(uint(job.tile.x) + uint(fa.rect.x) + uint(iu),
+                                uint(job.tile.y) + uint(fa.rect.y) + uint(iv));
+        u_lm[at2] = float4(share, share, share, 1.0f);
+    }
 }

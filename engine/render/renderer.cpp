@@ -4511,9 +4511,10 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // that samples it. It does nothing on a frame where the fill has not
     // changed, which is every frame but the first -- phase 1 is where this
     // pass starts costing something.
-    if (build_lm_.ready()) {
+    if (build_lm_.ready() && structures_) {
         bind_shader_heaps(cmd_.Get());
-        build_lm_.record(cmd_.Get());
+        build_lm_.sync(*structures_);
+        build_lm_.record(cmd_.Get(), *structures_);
         prof_.mark(cmd_.Get(), "build lightmap");
     }
     // The rocks' lists for this frame: the sun's list is drawn by the light
@@ -4541,10 +4542,9 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     if (build_on_ && builds_.ready() && structures_ && mode_ != Mode::Wireframe) {
         float bvp[16];
         build_view_proj(view, bvp);
-        // The allocation before the instances that read it: a piece
-        // placed this frame has to be drawn with its own tile and not
-        // with the one the piece before it had.
-        build_lm_.sync(*structures_);
+        // The allocation is done above, with the trace that reads it: a
+        // piece placed this frame has to be drawn with its own tile and
+        // not with the one the piece before it had.
         builds_.prepare(UINT(frame_), *structures_, view.cam_pos, bvp,
                         have_ghost_ ? &ghost_copy_ : nullptr,
                         build_lm_on_ ? &build_lm_ : nullptr);
@@ -6523,6 +6523,12 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     // the moment of a click, which is a real event. The grass a floor bares
     // is the last of it.
     build_field_.invalidate();
+    // AND THE SURFACE CACHE (docs/adr-012 phase 1). Its texels are a pure
+    // function of the geometry, so this is the ONLY thing that can make one
+    // stale -- there is no per-frame refresh to fall back on, which is what
+    // makes the schedule a queue rather than an accumulator, and what makes
+    // this call load-bearing rather than an optimisation.
+    if (build_lm_.ready() && structures_) build_lm_.invalidate_box(*structures_, lo, hi);
     foliage_.invalidate_box(lo, hi);
 }
 

@@ -3,9 +3,11 @@
 #endif
 #include "engine/build/build_lightmap.h"
 #include "engine/build/structures.h"
+#include "engine/render/build_gi.h"
 #include "engine/render/shader_compile.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -19,9 +21,31 @@ const char* kShader = "engine/render/shaders/build_lightmap.hlsl";
 struct LmConstants {
     UINT w, h;
     float fill;
-    float pad;
+    float jobs;
 };
 static_assert(sizeof(LmConstants) == 16, "LmConstants must match build_lightmap.hlsl");
+
+// What one piece's trace needs, and all of it derived: see the structs of
+// the same names in build_lightmap.hlsl.
+struct LmJob {
+    float tile[4];
+    UINT  range[4];
+};
+struct LmFace {
+    float rect[4];
+    float o[4];
+    float du[4];
+    float dv[4];
+    float n[4];
+};
+struct LmBox {
+    float c_cs[4];
+    float h_sn[4];
+    float pitch[4];
+};
+static_assert(sizeof(LmJob) == 32 && sizeof(LmFace) == 80 && sizeof(LmBox) == 48,
+              "the trace's buffers must match build_lightmap.hlsl");
+static_assert(BG_FACES == kMaxFaces, "BG_FACES is kMaxFaces where the shader can see it");
 
 }  // namespace
 
@@ -122,6 +146,41 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
             return false;
         }
     }
+    // THE TRACE'S THREE LISTS, double-buffered: the GPU reads them while
+    // the frame runs, so one copy with two frames in flight is the upload
+    // heap trap the mesher's brick staging already paid for.
+    {
+        D3D12_HEAP_PROPERTIES hp = {};
+        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        const UINT64 want[3] = {UINT64(kJobsPerFrame) * sizeof(LmJob),
+                                UINT64(kJobsPerFrame) * BG_FACES * sizeof(LmFace),
+                                UINT64(kJobsPerFrame) * kMaxBoxes * sizeof(LmBox)};
+        ComPtr<ID3D12Resource>* res[3][2] = {{&jobs_[0], &jobs_[1]},
+                                             {&faces_[0], &faces_[1]},
+                                             {&boxes_[0], &boxes_[1]}};
+        void** cpu[3][2] = {{&jobs_cpu_[0], &jobs_cpu_[1]},
+                            {&faces_cpu_[0], &faces_cpu_[1]},
+                            {&boxes_cpu_[0], &boxes_cpu_[1]}};
+        for (int k = 0; k < 3; ++k)
+            for (int r = 0; r < 2; ++r) {
+                bd.Width = want[k];
+                ComPtr<ID3D12Resource>& out = *res[k][r];
+                if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+                                                           D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                           nullptr, IID_PPV_ARGS(&out))) ||
+                    FAILED(out->Map(0, nullptr, cpu[k][r]))) {
+                    error = "build lightmap trace buffers";
+                    return false;
+                }
+            }
+    }
     {
         D3D12_DESCRIPTOR_RANGE ru = {};
         ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
@@ -160,8 +219,51 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
             return false;
         }
     }
+    // The trace's own root: the same constants and the same UAV, plus the
+    // three lists as ROOT SRVs -- they change every frame and a descriptor
+    // table would mean a heap slot and a rewrite per frame for nothing.
+    {
+        D3D12_DESCRIPTOR_RANGE ru = {};
+        ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ru.NumDescriptors = 1;
+        ru.BaseShaderRegister = 0;
+        D3D12_ROOT_PARAMETER p[5] = {};
+        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        p[0].Descriptor.ShaderRegister = 0;
+        for (int k = 0; k < 3; ++k) {
+            p[1 + k].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            p[1 + k].Descriptor.ShaderRegister = UINT(k);
+        }
+        p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[4].DescriptorTable.NumDescriptorRanges = 1;
+        p[4].DescriptorTable.pDescriptorRanges = &ru;
+        D3D12_ROOT_SIGNATURE_DESC rsd = {};
+        rsd.NumParameters = 5;
+        rsd.pParameters = p;
+        ComPtr<ID3DBlob> sig, err;
+        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
+            error = std::string("build lightmap trace root: ") +
+                    (err ? static_cast<const char*>(err->GetBufferPointer()) : "");
+            return false;
+        }
+        if (FAILED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
+                                               IID_PPV_ARGS(&trace_root_)))) {
+            error = "build lightmap trace CreateRootSignature";
+            return false;
+        }
+        ComPtr<ID3DBlob> cs;
+        if (!compile_shader(kShader, "cs_lm_trace", "cs_5_1", cs, error)) return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
+        cd.pRootSignature = trace_root_.Get();
+        cd.CS.pShaderBytecode = cs->GetBufferPointer();
+        cd.CS.BytecodeLength = cs->GetBufferSize();
+        if (FAILED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&trace_pso_)))) {
+            error = "build lightmap trace pso";
+            return false;
+        }
+    }
     ready_ = true;
-    dirty_ = true;
+    fill_due_ = true;
     return true;
 }
 
@@ -209,6 +311,9 @@ void BuildLightmap::sync(const Structures& s) {
         sl.stamp = stamp_;
         sl.type = p.type;
         slot_.emplace(p.id, sl);
+        // A fresh tile holds the flat fill, which is the open-ground
+        // answer; it is queued here so that it gets its own.
+        mark(p.id);
     }
     // SWEEP: anything not seen this pass is gone, and its tile goes back on
     // its own type's free list. A removal is a generation bump like any
@@ -234,19 +339,165 @@ size_t BuildLightmap::capacity_for(int type) const {
     return size_t((kH - next_y_) / t.tile_h) * size_t(t.per_band) + t.free.size();
 }
 
+void BuildLightmap::mark(uint32_t id) {
+    if (queued_.find(id) != queued_.end()) return;
+    queued_.emplace(id, char(1));
+    queue_.push_back(id);
+}
+
+// EVERY PIECE THE BOX COULD HAVE CHANGED, which is every piece within a
+// ray's reach of it: a wall going up darkens the room it closes, not just
+// its own texels.
+//
+// It walks the whole piece list rather than asking the cell grid, and that
+// is a deliberate trade: a placement is rare (a click, or a load), ten
+// thousand distance tests are a fifth of a millisecond, and the grid query
+// that would avoid them hands back boxes rather than ids. If a paste ever
+// places thousands of pieces in one frame this is the first thing to
+// change, and nothing else has to move with it.
+void BuildLightmap::invalidate_box(const Structures& s, const float lo[3], const float hi[3]) {
+    if (!ready_ || !table_) return;
+    const float r = kBgReach;
+    const float blo[3] = {lo[0] - r, lo[1] - r, lo[2] - r};
+    const float bhi[3] = {hi[0] + r, hi[1] + r, hi[2] + r};
+    for (const Placed& q : s.pieces()) {
+        if (int(q.type) >= int(types_.size())) continue;
+        const float pr = (*table_)[q.type].radius;
+        if (q.pos[0] + pr < blo[0] || q.pos[0] - pr > bhi[0]) continue;
+        if (q.pos[1] + pr < blo[1] || q.pos[1] - pr > bhi[1]) continue;
+        if (q.pos[2] + pr < blo[2] || q.pos[2] - pr > bhi[2]) continue;
+        mark(q.id);
+    }
+}
+
+void BuildLightmap::set_trace(bool on) {
+    if (on == trace_) return;
+    trace_ = on;
+    // Off, every texel goes back to the flat fill; on, everything standing
+    // is traced again. Either way the atlas is rewritten whole, so the A/B
+    // is a switch and not a reload.
+    fill_due_ = true;
+    requeue_all_ = true;
+}
+
 void BuildLightmap::set_fill(float v) {
     if (v == fill_) return;
     fill_ = v;
-    dirty_ = true;
+    // The fill is what an UNTRACED texel holds, so changing it rewrites the
+    // atlas and everything standing is traced over it again.
+    fill_due_ = true;
+    requeue_all_ = true;
 }
 
-void BuildLightmap::record(ID3D12GraphicsCommandList* cmd) {
-    if (!ready_ || !dirty_) return;
-    dirty_ = false;
+// THIS FRAME'S BATCH. Everything one piece's trace needs is derived here
+// and uploaded: its tile, its six faces IN THE WORLD, and the boxes within
+// a ray's reach of it.
+//
+// The boxes are gathered round the PIECE and not round the camera, which is
+// the difference between a cache and the volume it replaces: a texel's rays
+// want the walls near that texel, and BuildField's camera-centred 20 m would
+// have made what a wall reads depend on where the player is standing --
+// which is the player's actual complaint about every attempt so far.
+UINT BuildLightmap::build_batch(const Structures& s) {
+    LmJob* jobs = static_cast<LmJob*>(jobs_cpu_[ring_]);
+    LmFace* faces = static_cast<LmFace*>(faces_cpu_[ring_]);
+    LmBox* boxes = static_cast<LmBox*>(boxes_cpu_[ring_]);
+    UINT n = 0;
+    size_t at = 0;
+    last_boxes_ = 0;
+    while (n < kJobsPerFrame && !queue_.empty()) {
+        const uint32_t id = queue_.back();
+        queue_.pop_back();
+        queued_.erase(id);
+        const auto sl = slot_.find(id);
+        const Placed* q = s.find(id);
+        if (sl == slot_.end() || !q || int(q->type) >= int(types_.size())) continue;
+        const PieceDef& d = (*table_)[q->type];
+        if (d.faces.empty()) continue;
+        // Its own middle, which is what the gather measures from.
+        float mid[3];
+        {
+            const float lmid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
+                                   0.5f * (d.lo[2] + d.hi[2])};
+            piece_point(q->pos, q->rot, lmid, mid);
+        }
+        Structures::Box bx[kMaxBoxes];
+        size_t total = 0;
+        const size_t nb = s.boxes_near(mid, d.radius + kBgReach, kMaxBoxes, bx, &total);
+        if (total > nb) ++box_capped_;
+        if (at + nb > size_t(kJobsPerFrame) * kMaxBoxes) {
+            // No room left in this frame's box list: the piece goes back on
+            // the queue rather than being traced against half a room.
+            mark(id);
+            break;
+        }
+        LmJob& j = jobs[n];
+        const uint32_t o = uint32_t(sl->second.origin);
+        j.tile[0] = float(o % kW);
+        j.tile[1] = float(o / kW);
+        j.tile[2] = float(d.faces.size());
+        j.tile[3] = 0.0f;
+        j.range[0] = UINT(at);
+        j.range[1] = UINT(nb);
+        j.range[2] = 0;
+        j.range[3] = 0;
+        for (size_t f = 0; f < size_t(BG_FACES); ++f) {
+            LmFace& fo = faces[size_t(n) * BG_FACES + f];
+            std::memset(&fo, 0, sizeof fo);
+            if (f >= d.faces.size()) continue;
+            const Face& fa = d.faces[f];
+            fo.rect[0] = fa.o[0];
+            fo.rect[1] = fa.o[1];
+            fo.rect[2] = float(fa.n[0]);
+            fo.rect[3] = float(fa.n[1]);
+            // THE QUAD'S OWN FRAME, from the mesh: v0 is the corner the uv
+            // runs from, v0 -> v1 the u axis and v0 -> v3 the v axis, both
+            // in metres (piece_table.h). The normal is the face's, flat.
+            const PieceDef::Vertex* v = &d.verts[f * 4];
+            float du[3], dv[3];
+            for (int k = 0; k < 3; ++k) {
+                du[k] = v[1].pos[k] - v[0].pos[k];
+                dv[k] = v[3].pos[k] - v[0].pos[k];
+            }
+            piece_point(q->pos, q->rot, v[0].pos, fo.o);
+            piece_dir(q->rot, du, fo.du);
+            piece_dir(q->rot, dv, fo.dv);
+            piece_dir(q->rot, v[0].nrm, fo.n);
+        }
+        for (size_t b = 0; b < nb; ++b) {
+            LmBox& bo = boxes[at + b];
+            for (int k = 0; k < 3; ++k) bo.c_cs[k] = bx[b].c[k];
+            bo.c_cs[3] = bx[b].cs;
+            for (int k = 0; k < 3; ++k) bo.h_sn[k] = bx[b].h[k];
+            bo.h_sn[3] = bx[b].sn;
+            bo.pitch[0] = bx[b].cp;
+            bo.pitch[1] = bx[b].sn_p;
+            bo.pitch[2] = 0.0f;
+            bo.pitch[3] = 0.0f;
+        }
+        at += nb;
+        last_boxes_ += nb;
+        ++n;
+        ++traced_;
+    }
+    return n;
+}
+
+void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) {
+    if (!ready_) return;
+    if (requeue_all_) {
+        requeue_all_ = false;
+        traced_ = 0;
+        for (const Placed& q : s.pieces()) mark(q.id);
+    }
+    const UINT jobs = (trace_ && !queue_.empty()) ? build_batch(s) : 0;
+    if (!fill_due_ && jobs == 0) return;
+
     LmConstants c = {};
     c.w = kW;
     c.h = kH;
     c.fill = fill_;
+    c.jobs = float(jobs);
     std::memcpy(cb_cpu_, &c, sizeof c);
     D3D12_RESOURCE_BARRIER b = {};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -255,13 +506,32 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd) {
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     cmd->ResourceBarrier(1, &b);
-    cmd->SetComputeRootSignature(root_.Get());
-    cmd->SetPipelineState(clear_pso_.Get());
-    cmd->SetComputeRootConstantBufferView(0, cb_->GetGPUVirtualAddress());
     D3D12_GPU_DESCRIPTOR_HANDLE h = heap_->GetGPUDescriptorHandleForHeapStart();
     h.ptr += UINT64(uav_slot_) * inc_;
-    cmd->SetComputeRootDescriptorTable(1, h);
-    cmd->Dispatch(kW / 16, kH / 16, 1);
+    if (fill_due_) {
+        fill_due_ = false;
+        cmd->SetComputeRootSignature(root_.Get());
+        cmd->SetPipelineState(clear_pso_.Get());
+        cmd->SetComputeRootConstantBufferView(0, cb_->GetGPUVirtualAddress());
+        cmd->SetComputeRootDescriptorTable(1, h);
+        cmd->Dispatch(kW / 16, kH / 16, 1);
+        // The trace writes texels the fill has just written, so it waits.
+        D3D12_RESOURCE_BARRIER uav = {};
+        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uav.UAV.pResource = tex_.Get();
+        cmd->ResourceBarrier(1, &uav);
+    }
+    if (jobs > 0) {
+        cmd->SetComputeRootSignature(trace_root_.Get());
+        cmd->SetPipelineState(trace_pso_.Get());
+        cmd->SetComputeRootConstantBufferView(0, cb_->GetGPUVirtualAddress());
+        cmd->SetComputeRootShaderResourceView(1, jobs_[ring_]->GetGPUVirtualAddress());
+        cmd->SetComputeRootShaderResourceView(2, faces_[ring_]->GetGPUVirtualAddress());
+        cmd->SetComputeRootShaderResourceView(3, boxes_[ring_]->GetGPUVirtualAddress());
+        cmd->SetComputeRootDescriptorTable(4, h);
+        cmd->Dispatch(jobs, 1, 1);
+        ring_ ^= 1;
+    }
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     cmd->ResourceBarrier(1, &b);
 }

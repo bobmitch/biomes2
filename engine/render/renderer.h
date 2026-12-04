@@ -338,6 +338,11 @@ public:
     // The allocation run by hand, for a test that drives the allocator
     // over a piece map of its own rather than through a frame.
     void build_lightmap_sync(const build::Structures& s) { build_lm_.sync(s); }
+    // ADR-012 phase 1: the trace, leaving the atlas read and holding the
+    // flat open-ground answer. The A/B for what TRACING is worth, beside
+    // --no-build-lightmap's for what the whole layer is worth.
+    void set_build_trace(bool on) { build_lm_.set_trace(on); }
+    bool build_trace_on() const { return build_lm_.tracing(); }
     bool build_lightmap_on() const { return build_lm_on_; }
     // Built once the piece table has loaded: it needs the device and the
     // terrain's root signature, which only the renderer has.

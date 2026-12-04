@@ -130,7 +130,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself, and -- section 25 -- the SURFACE CACHE's allocation, its caps counted out of pieces.json, and the picture it does not move),
+`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself, -- section 25 -- the SURFACE CACHE's allocation, its caps counted out of pieces.json, and the picture it does not move, and -- section 26 -- its TRACE: the queue drains, a room's inside darkens while the outside of the same wall does not, and nothing shimmers),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
@@ -160,8 +160,10 @@ pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
 `--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
 `--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-build-gi` (a building's
 own half of the lighting, leaving it drawn), `--no-build-lightmap` (the
-SURFACE CACHE, leaving the pieces drawn) and `--build-lightmap <k>` (the
-flat value phase 0 fills it with; 1 is the identity), `--build-enclosure <k>`
+SURFACE CACHE, leaving the pieces drawn), `--no-build-trace` (its phase 1
+TRACE, leaving the atlas read and holding the flat value) and
+`--build-lightmap <k>` (what an untraced texel holds; 1 is open ground),
+`--build-enclosure <k>`
 (what a sealed room keeps of the open sky), `--no-build-emit` and
 `--build-emit <k>` (the light an emissive piece puts into its room,
 leaving the piece glowing) and `--free-build` (infinite
@@ -2999,10 +3001,116 @@ nearest the crosshair and the way to pick another is to point at it.
     the meter. CLAUDE.md's own rule, arrived at from the other
     direction: look at the ambient target before concluding anything
     about what a surface is or is not getting.
-  - **Not done, and deliberately**: nothing fills it but a constant, so
-    no texel means anything yet; there is no dirty-box update, no
-    schedule, no dilation of the shared gutter, and no mips. All of that
-    is phase 1, which is where the cache starts costing something.
+  - **Phase 0 left the atlas holding a constant and nothing else; PHASE
+    1 FILLS IT** (below). What phase 0 settled -- the faces, the tile,
+    the allocator and the caps -- is unchanged by it.
+- **ADR-012 PHASE 1: THE TRACE, AND A ROOM LIGHTS ITSELF** (`cs_lm_trace`
+  in `shaders/build_lightmap.hlsl`, the queue and the batch in
+  `build_lightmap.cpp`; `--no-build-trace` is the A/B, and with
+  `--build-lightmap 0` beside it every piece's sky and bounce goes to
+  zero, which is how to ask what is NOT the cache). **The pixel shader
+  did not change**: phase 0's `ambient_light(...) * lm` was already the
+  right multiply and all this does is put the right number in `lm`.
+  - **A TEXEL HOLDS THE COSINE-WEIGHTED SHARE OF THE OUTSIDE ITS OWN
+    FACE CAN SEE**: BG_RAYS rays over a hemisphere about that face's
+    normal, against the pieces' own oriented boxes -- the same slab
+    test, escape and reach `build_gi.h` has had since ADR-011 phase 4.
+    One scalar.
+  - **A SCALAR IS ENOUGH HERE AND WAS NOT IN THE VOLUME, and that is
+    the whole structural win.** ADR-010 decision 3 had to give a cell a
+    mean DIRECTION because a cell of air faces no way at all, and a mean
+    radiance alone was out by 59%; a TEXEL belongs to one face with one
+    normal, so the cosine weight is applied where the rays are cast and
+    what comes back is already the directional answer. No payload, no
+    reconstruction, and no lobe that takes a ceiling to black.
+  - **AND IT IS PURELY GEOMETRIC, which is what the update schedule
+    turned out to be.** The sky's colour, the sun and the hour stay in
+    the pixel shader; this moves only when the geometry does. A texel is
+    traced ONCE and re-traced when a piece near it is placed or taken
+    away -- a dirty queue, `kJobsPerFrame` (64) pieces a frame, no
+    accumulator, no history, no ray-set turn, no temporal blend.
+    ADR-012's first risk was "the update schedule is the real unknown";
+    the answer is that there is nothing to schedule but the dirt, and
+    `--shake` -- which was going to be pointed at this -- has nothing to
+    find: `--build-test` 26c captures one camera twice and gets **0 of
+    2,764,800 channels** different.
+  - **THE BOXES ARE GATHERED ROUND THE PIECE, NOT ROUND THE CAMERA.**
+    That is the difference between a cache and the volume it replaces: a
+    texel's rays want the walls near that texel, and `BuildField::
+    gather`'s camera-centred 20 m would have made what a wall reads
+    depend on where the player stands -- which is the player's actual
+    complaint about every attempt so far. `Structures::boxes_near` round
+    the piece's own middle, within its radius plus a ray's reach, capped
+    at `kMaxBoxes` (512) and COUNTED when it binds.
+  - **Invalidation hangs off `build_changed`**, beside the navmesh's and
+    the near field's. It is load-bearing rather than an optimisation,
+    because there is no per-frame refresh to fall back on: a texel the
+    queue forgets is wrong until the next placement near it.
+  - **Measured** (`--leak-test`): a sealed hut **17.5x** darker than the
+    same scene with the lighting not told (it was 1.1x), a doorway worth
+    25.7x the sealed room; the 12 m hall from one end **4,544x** (12.2x)
+    and with a storey on it **9,845x** (12.3x) -- the two verdicts
+    ADR-012 set as phase 1's bar, PASS by three orders of magnitude. The
+    natural world's sealed chamber is 0.00101 nits, unchanged; cracks 0.
+  - **THE HUT'S RESIDUE IS NOT THE CACHE, and the measurement that says
+    so is the one to keep.** With every piece's sky and bounce forced to
+    ZERO (`--no-build-trace --build-lightmap 0`) the sealed hut reads
+    **1.89 nits -- the same number the trace gets** -- so the cache is
+    already at the floor its own surfaces can reach and no amount of
+    tracing moves it. At 23:00 the same hut reads the histogram floor
+    both ways. What is left by day is the SUN, on surfaces inside a room
+    the cascades think are lit, and it is now the limiting term for a
+    small room: start there, not at the cache. The hall from one end has
+    almost none of it (4,544x against a floor of 5,929x), which fits --
+    looking along a hall the camera sees the far wall and not the near
+    corners.
+  - **Cost.** Walking the shipping world, where nothing is built, 6.49 /
+    6.52 ms against 6.51 / 6.51; standing in `--leak-test`'s hut 4.393 ms
+    told against 4.125 not told, which is phase 0's 4.391 / 4.140 -- the
+    steady cost is ZERO BY CONSTRUCTION, since an empty queue dispatches
+    nothing. A frame that refills the whole atlas AND retraces everything
+    standing is +0.39 ms, an upper bound on a batch.
+  - **TRACING AT THE FACE'S RIM COST THE HUT A THIRD OF ITS DARKNESS.**
+    The uv mapping is clamped-centre, so texel 0's centre IS the face's
+    edge -- and tracing there put the corner texel of every wall where it
+    could see round the corner. A texel is traced at its own centre in
+    the HALF-OPEN sense and read with the clamped-centre uv; the two
+    differ by half a texel at the rim, which is the price of not sampling
+    the corner. 12.4x -> 17.5x on that line alone.
+  - **A COST MEASUREMENT UNDER VSYNC MEASURES VSYNC**, and then two more
+    ways of getting it wrong. `--build-test` runs with vsync on, so the
+    first batch timing read 16.69 ms busy against 16.99 idle -- 60 Hz,
+    both, and it could not have seen anything. With vsync off, forty idle
+    frames followed by forty busy ones had the BUSY half come out FASTER,
+    because the scene was still settling from the captures before it; and
+    alternating frame by frame had it come out faster again, because with
+    two frames in flight a frame's wall time alternates with the
+    swapchain's own back-pressure and the parity of the interleave landed
+    exactly on it. A B A B in blocks of 150, after sixty warm-up frames,
+    is what gave the same answer twice.
+  - **What it LOOKS like, which is what phase 1 existed to answer.** A
+    wall with a doorway opened, shot from inside: the light falls off
+    smoothly across it, the plank grain reads through, and there is no
+    seam, no pattern at a probe pitch, and nothing that changes as the
+    camera moves -- the three artefacts that killed ADR-009 phase 3,
+    ADR-010 and ADR-011. What IS visible is texel tenting where the
+    gradient is steepest, near a ceiling: soft rectangles about 25 cm
+    across, which is the density doing what it was sized to do.
+  - **`--build-test` 26 is the guard.** 26a: every piece traced, the
+    queue drained, nothing over the box cap, and what a batch costs. 26b:
+    the INSIDE of the test hut darkens on its ambient target while **the
+    OUTSIDE of the same wall moves 0.1%** -- the assertion no volume
+    could ever pass, since a 0.5 m cell holds both faces of a 0.12 m wall
+    and has to pick one. 26c: nothing shimmers. Section 25f keeps phase
+    0's property and now runs with the TRACE OFF, because "at the flat
+    value nothing moves" is a statement about the plumbing.
+  - **Not done**: a texel holds a share of the sky and nothing else, so a
+    wall never passes light on to the wall beside it (that wants a piece
+    MATERIAL, ADR-009 decision 11b); emissive pieces are out of the cache
+    (phase 3) and `occludes_light` has no row (phase 4); the trace is the
+    O(n) box loop rather than a TLAS (phase 2); and the ground a room
+    stands on is TERRAIN, which the near field still lights as open
+    meadow.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

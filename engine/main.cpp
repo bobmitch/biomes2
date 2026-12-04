@@ -2605,6 +2605,8 @@ void register_tunables() {
           [&](float v) { R.set_build_lightmap_fill(v); });
     toggle("build_lightmap", "Build", "Surface cache read",
            [&] { return R.build_lightmap_on(); }, [&](bool b) { R.set_build_lightmap(b); });
+    toggle("build_trace", "Build", "Surface cache traced",
+           [&] { return R.build_trace_on(); }, [&](bool b) { R.set_build_trace(b); });
     // INFINITE MATERIALS for build testing (survival.h). In the tuning
     // panel rather than the options screen because it is a debug dial,
     // live and never saved: `, the panel, this toggle, and every piece in
@@ -6877,6 +6879,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // proves the sample is really in the shading path.
         if (c2.find("--no-build-lightmap") != std::string::npos)
             g_renderer.set_build_lightmap(false);
+        // ADR-012 phase 1: the TRACE, leaving the atlas read and holding
+        // the flat open-ground answer. Paired with --build-lightmap <k>
+        // this is also how to ask what is NOT the cache: fill 0 and no
+        // trace puts every piece's sky and bounce at zero, so whatever
+        // light is left in a sealed room is the terrain, the air or the
+        // sun and never a texel.
+        if (c2.find("--no-build-trace") != std::string::npos)
+            g_renderer.set_build_trace(false);
         // Infinite materials, for a still of the whole build menu or for
         // walking in and building without foraging first (survival.h).
         if (c2.find("--free-build") != std::string::npos) g_surv.set_free_materials(true);
@@ -8670,11 +8680,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const engine::build::BuildLightmap& lm = g_renderer.build_lightmap();
                 if (lm.allocated() > 0 || lm.overflow() > 0)
                     std::fprintf(f, "build lightmap: %zu tiles, %zu bands, %u of %u rows, "
-                                    "%.1f MB, %zu with no room; fill %.3f%s\n",
+                                    "%.1f MB, %zu with no room; %zu traced, %zu waiting, "
+                                    "%zu over the box cap; fill %.3f%s\n",
                                  lm.allocated(), lm.bands(), lm.rows_used(),
                                  engine::build::BuildLightmap::kH,
-                                 double(lm.bytes()) / 1048576.0, lm.overflow(), double(lm.fill()),
-                                 g_renderer.build_lightmap_on() ? "" : " (NOT READ)");
+                                 double(lm.bytes()) / 1048576.0, lm.overflow(),
+                                 lm.traced(), lm.dirty(), lm.box_capped(), double(lm.fill()),
+                                 !g_renderer.build_lightmap_on() ? " (NOT READ)"
+                                     : (lm.tracing() ? "" : " (NOT TRACED)"));
             }
             if (g_renderer.build_boxes_total() > 0) {
                 // The building's own half of the lighting. The TOTAL matters
@@ -14558,6 +14571,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_renderer.set_taa(false);
                 g_renderer.set_trees(false);
                 g_renderer.set_foliage(false);
+                // THE TRACE OFF: this is phase 0's property, which is about
+                // the PLUMBING -- a texel the trace has not reached holds
+                // the flat fill, and at 1.0 that must be the identity. With
+                // the trace on every texel holds its own answer and the
+                // question is a different one (section 26).
+                g_renderer.set_build_trace(false);
                 RECT cr5;
                 GetClientRect(hwnd, &cr5);
                 const float vw5 = float(cr5.right - cr5.left), vh5 = float(cr5.bottom - cr5.top);
@@ -14601,6 +14620,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_renderer.set_build_lightmap_fill(0.25f);
                 shot5 = g_renderer.capture(lv, "build/build_lm_quarter.bmp", le) && shot5;
                 g_renderer.set_build_lightmap_fill(1.0f);
+                g_renderer.set_build_trace(true);
                 g_renderer.set_post_debug(0.0f);
                 g_renderer.set_taa(had_taa);
                 g_renderer.set_trees(had_tr);
@@ -14666,6 +14686,205 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
 
 
+        // --- 26. the trace: a room lights itself (adr-012 phase 1) -------------
+        // Phase 0 proved the plumbing; this is the thing the plumbing was
+        // for. A texel holds THE COSINE-WEIGHTED SHARE OF THE OUTSIDE ITS
+        // OWN FACE CAN SEE, traced against the pieces' own oriented boxes --
+        // so the inside of a room goes dark and the outside of the same
+        // wall does not, which is the one sentence three attempts at a
+        // volume could never say (a 0.5 m cell holds both faces of a 0.12 m
+        // wall and has to pick one).
+        //
+        // It is measured on the AMBIENT TARGET, for 25f's reason: the cache
+        // scales the sky and the bounce and nothing else, and against the
+        // finished frame a shaded wall is mostly haze and a sunlit one
+        // mostly sun.
+        std::fprintf(f, "\n26. the trace -- a room lights itself (adr-012 phase 1)\n");
+        {
+            const engine::build::BuildLightmap& LM = g_renderer.build_lightmap();
+            // --- 26a THE QUEUE DRAINS ---------------------------------------
+            // The scalar is purely geometric, so a texel is traced once and
+            // only a placement can make it stale: there is no per-frame
+            // refresh to hide a queue that never empties.
+            for (int i = 0; i < 400 && LM.dirty() > 0; ++i) frame(0.0f);
+            // AND WHAT A DRAIN COSTS, from a standing start: every piece
+            // requeued and the frames counted. The settle is bounded by
+            // kJobsPerFrame rather than by the work -- 10,000 pieces is 157
+            // frames whatever they are -- so what this says is what one
+            // batch costs, which is the number that scales.
+            {
+                // WHAT A TRACE COSTS, as a frame that does one against a
+                // frame that does not. The settle is bounded by
+                // kJobsPerFrame rather than by the work -- 10,000 pieces is
+                // 157 frames whatever they hold -- so the number that
+                // scales is what ONE BATCH costs, and the steady cost is
+                // zero by construction: an empty queue dispatches nothing.
+                //
+                // VSYNC OFF FOR IT: --build-test runs with it on, and at
+                // 60 Hz a frame is 16.7 ms whatever it does, so the first
+                // version of this measurement read 16.69 ms busy against
+                // 16.99 idle and could not have seen anything.
+                //
+                // IN BLOCKS, A B A B, and long ones. Two earlier versions
+                // of this measurement were wrong in two different ways and
+                // both are worth keeping: forty idle frames followed by
+                // forty busy ones had the BUSY half come out faster,
+                // because the scene was still settling from the captures
+                // above; and alternating frame by frame had it come out
+                // faster again, because with vsync off and two frames in
+                // flight the wall time of a frame alternates with the
+                // swapchain's own back-pressure and the parity of the
+                // interleave lands exactly on it.
+                g_renderer.set_vsync(false);
+                LARGE_INTEGER qf, q0, q1;
+                QueryPerformanceFrequency(&qf);
+                const int kN6 = 150;
+                for (int i = 0; i < 60; ++i) frame(0.0f);
+                double idle = 0.0, busy = 0.0;
+                for (int block = 0; block < 4; ++block) {
+                    const bool trace_this = (block & 1) != 0;
+                    QueryPerformanceCounter(&q0);
+                    for (int i = 0; i < kN6; ++i) {
+                        if (trace_this) {
+                            g_renderer.set_build_trace(false);
+                            g_renderer.set_build_trace(true);
+                        }
+                        frame(0.0f);
+                    }
+                    QueryPerformanceCounter(&q1);
+                    const double ms = 1000.0 * double(q1.QuadPart - q0.QuadPart) /
+                                      double(qf.QuadPart) / double(kN6);
+                    if (trace_this) busy += ms; else idle += ms;
+                }
+                idle *= 0.5;
+                busy *= 0.5;
+                for (int i = 0; i < 400 && LM.dirty() > 0; ++i) frame(0.0f);
+                g_renderer.set_vsync(true);
+                std::fprintf(f, "  what a batch costs: %.2f ms a frame against %.2f idle, "
+                                "refilling the whole atlas AND retracing all %zu pieces -- an "
+                                "upper bound, since a real retrace refills nothing (%zu boxes in "
+                                "the last batch, %u pieces a frame, and no dispatch at all when "
+                                "the queue is empty)\n",
+                             busy, idle, g_structures.pieces().size(), LM.last_boxes(),
+                             engine::build::BuildLightmap::kJobsPerFrame);
+            }
+            std::snprintf(buf, sizeof buf,
+                          "26a every piece is traced and the queue drains: %zu traced against "
+                          "%zu placed, %zu still waiting, %zu over the %zu box cap",
+                          LM.traced(), g_structures.pieces().size(), LM.dirty(), LM.box_capped(),
+                          engine::build::BuildLightmap::kMaxBoxes);
+            check(LM.dirty() == 0 && LM.traced() >= g_structures.pieces().size() &&
+                  LM.box_capped() == 0, buf);
+
+            // --- 26b INSIDE GOES DARK, OUTSIDE DOES NOT ---------------------
+            const bool had_taa6 = g_renderer.taa();
+            const bool had_tr6 = g_renderer.trees_on();
+            const bool had_fo6 = g_renderer.foliage_on();
+            const float had_ev6 = g_renderer.ev100_fixed();
+            g_renderer.set_taa(false);
+            g_renderer.set_trees(false);
+            g_renderer.set_foliage(false);
+            g_renderer.set_post_debug(7.0f);
+            g_renderer.set_ev100_fixed(10.0f);
+            RECT cr6;
+            GetClientRect(hwnd, &cr6);
+            const float vw6 = float(cr6.right - cr6.left), vh6 = float(cr6.bottom - cr6.top);
+            auto shoot6 = [&](const engine::Camera& c, const char* path) {
+                engine::ViewConstants v6 = {};
+                fill_view(c, vw6, vh6, 0.0f, v6);
+                std::string e6;
+                return g_renderer.capture(v6, path, e6);
+            };
+            auto slurp6 = [](const char* pth, std::vector<unsigned char>& out) {
+                FILE* b = std::fopen(pth, "rb");
+                if (!b) return false;
+                std::fseek(b, 0, SEEK_END);
+                const long n = std::ftell(b);
+                std::fseek(b, 54, SEEK_SET);
+                if (n <= 54) { std::fclose(b); return false; }
+                out.resize(size_t(n - 54));
+                const size_t got = std::fread(out.data(), 1, out.size(), b);
+                std::fclose(b);
+                return got == out.size();
+            };
+            auto mean6 = [](const std::vector<unsigned char>& v) {
+                double a = 0.0;
+                for (size_t i = 0; i < v.size(); ++i) a += double(v[i]);
+                return v.empty() ? 0.0 : a / double(v.size());
+            };
+            // INSIDE the hut, looking at the wall opposite its doorway, and
+            // then the OUTSIDE of that same wall from the meadow. One trace
+            // has to move the first and leave the second where it was.
+            engine::Camera in6 = g_camera;
+            in6.x = hx; in6.y = hy + 1.0f; in6.z = hz;
+            in6.yaw = std::atan2(1.0f, 0.0f);
+            in6.pitch = 0.0f;
+            engine::Camera out6 = g_camera;
+            out6.x = hx + 9.0f; out6.y = hy + 1.6f; out6.z = hz;
+            out6.yaw = std::atan2(-1.0f, 0.0f);
+            out6.pitch = -0.05f;
+            bool shot6 = shoot6(in6, "build/build_lm_room_warm.bmp");
+            shot6 = shoot6(in6, "build/build_lm_room.bmp") && shot6;
+            shot6 = shoot6(in6, "build/build_lm_room2.bmp") && shot6;
+            shot6 = shoot6(out6, "build/build_lm_out.bmp") && shot6;
+            g_renderer.set_build_trace(false);
+            for (int i = 0; i < 60 && LM.dirty() > 0; ++i) frame(0.0f);
+            shot6 = shoot6(in6, "build/build_lm_room_flat.bmp") && shot6;
+            shot6 = shoot6(out6, "build/build_lm_out_flat.bmp") && shot6;
+            g_renderer.set_build_trace(true);
+            for (int i = 0; i < 400 && LM.dirty() > 0; ++i) frame(0.0f);
+            g_renderer.set_post_debug(0.0f);
+            g_renderer.set_taa(had_taa6);
+            g_renderer.set_trees(had_tr6);
+            g_renderer.set_foliage(had_fo6);
+            g_renderer.set_ev100_fixed(had_ev6);
+
+            std::vector<unsigned char> RW, R1, R2, RF, O1, OF;
+            const bool read6 = shot6 && slurp6("build/build_lm_room_warm.bmp", RW) &&
+                               slurp6("build/build_lm_room.bmp", R1) &&
+                               slurp6("build/build_lm_room2.bmp", R2) &&
+                               slurp6("build/build_lm_room_flat.bmp", RF) &&
+                               slurp6("build/build_lm_out.bmp", O1) &&
+                               slurp6("build/build_lm_out_flat.bmp", OF) &&
+                               R1.size() == RF.size() && O1.size() == OF.size() &&
+                               R1.size() == R2.size();
+            const double in_on = read6 ? mean6(R1) : 0.0, in_off = read6 ? mean6(RF) : 0.0;
+            const double out_on = read6 ? mean6(O1) : 0.0, out_off = read6 ? mean6(OF) : 0.0;
+            std::snprintf(buf, sizeof buf,
+                          "26b the inside of the room darkens: its ambient target means %.1f with "
+                          "the trace against %.1f without it (%.1fx)",
+                          in_on, in_off, in_off > 0.0 ? in_off / (std::max)(in_on, 0.01) : 0.0);
+            check(read6 && in_off > 8.0 && in_on < in_off * 0.5, buf);
+            // THE SAME WALL FROM OUTSIDE. This is the assertion a volume
+            // could not pass at any pitch: the far face of a 12 cm wall is
+            // in the same cell as the near one, so darkening a room darkened
+            // its outside with it.
+            std::snprintf(buf, sizeof buf,
+                          "26b and the OUTSIDE of the same wall does not: %.1f against %.1f "
+                          "(%.1f%% apart), which no 0.5 m lattice can say",
+                          out_on, out_off,
+                          out_off > 0.0 ? 100.0 * std::fabs(out_on - out_off) / out_off : 0.0);
+            check(read6 && out_off > 8.0 && std::fabs(out_on - out_off) < 0.1 * out_off, buf);
+
+            // --- 26c NOTHING IS TEMPORAL ------------------------------------
+            // The scalar is geometric, so once the queue is empty the atlas
+            // is a constant and two captures of one camera are the same
+            // image. There is no accumulator, no history and no ray-set turn
+            // -- which is what the volume this replaces had to have, and
+            // what --shake was going to be pointed at.
+            int moved6 = 0, worst6 = 0;
+            if (read6)
+                for (size_t i = 0; i < R1.size(); ++i) {
+                    const int d = std::abs(int(R1[i]) - int(R2[i]));
+                    if (d > 0) { ++moved6; worst6 = (std::max)(worst6, d); }
+                }
+            std::snprintf(buf, sizeof buf,
+                          "26c the settled cache does not shimmer: two captures of one camera "
+                          "differ on %d of %zu channels (worst %d levels)",
+                          moved6, R1.size(), worst6);
+            check(read6 && moved6 == 0, buf);
+            (void)RW;
+        }
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
         std::fclose(f);

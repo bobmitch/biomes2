@@ -269,15 +269,46 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **THE SURFACE CACHE IS ALLOCATED AND HOLDS A CONSTANT** (ADR-012 phase
-  0). Every placed piece has its own tile in a 2048 x 2048 atlas, every
-  face its own rect, and the draw samples it -- and nothing fills it but
-  `cs_lm_fill`, so no texel means anything. There is no dirty-box update,
-  no refresh schedule, no dilation of the one-texel gutter between rects
-  and no mips; a piece placed or a wall knocked down costs the allocator a
-  slot and the picture nothing. All of that is phase 1, which is the
-  decision point -- whether a surface cache LOOKS right -- and until it
-  runs an interior is still lit as open ground. [Building; ADR-012]
+- **A TEXEL HOLDS A SHARE OF THE SKY AND NOTHING ELSE** (ADR-012 phase 1).
+  It is a geometric visibility scalar, so a wall never passes light on to
+  the wall beside it and a room is lit by its openings alone -- no bounce
+  between pieces, no colour from the wood. That wants a piece MATERIAL
+  (ADR-009 decision 11b), which does not exist, and it is ADR-010's open
+  question 3 arriving in the new layer. [Building; ADR-012]
+- **THE SUN IS NOW THE LIMITING TERM IN A SMALL ROOM, not the cache.** Run
+  with every piece's sky and bounce forced to zero (`--no-build-trace
+  --build-lightmap 0`) `--leak-test`'s sealed hut reads 1.89 nits, which is
+  exactly what the trace gets -- so the surface cache is at the floor its
+  own surfaces can reach and the 40x bar is not reachable by tracing more.
+  At 23:00 the same room is at the histogram floor both ways, so what is
+  left by day is direct sunlight on surfaces inside a sealed room. The
+  cascades' bias is the obvious suspect and nobody has looked. [Building;
+  ADR-012 phase 1]
+- **THE GROUND A ROOM STANDS ON IS TERRAIN**, and the near field lights it
+  as open meadow. A floor of pieces covers it, but over uneven ground the
+  terrain pokes through, and a room built without a floor has no indoor
+  lighting on the thing the player is standing on at all. ADR-012 decision
+  4 says the near field keeps the terrain and is not touched, so this is
+  the honest seam between the two systems rather than a bug -- but it is
+  where a room built straight onto a hillside will read wrong.
+  [Building; ADR-012]
+- **Emissive pieces are out of the cache** (ADR-012 phase 3) and
+  `occludes_light` still has no row (phase 4), so a lamp lights nothing
+  and no piece has a window. `mushroom_lamp` still glows and still lights
+  nothing: ADR-010 phase 6's own light was removed with the probe volume.
+  [Building; ADR-012]
+- **The trace is the O(n) box loop, not a TLAS** (ADR-012 phase 2). 512
+  boxes per piece, 32 rays per texel, and the piece loop is linear per ray
+  -- fine for a room and untested for a thousand-piece castle, where a
+  per-block list or a real acceleration structure is what the ADR has
+  planned. `box_capped` counts a piece that wanted more than 512.
+  [Building; ADR-012 phase 2]
+- **A texel is traced once and never refreshed**, so the queue is the only
+  thing keeping the cache true. `build_changed` feeds it, as it feeds the
+  navmesh and the grass -- but a piece that moved without going through
+  place/remove/damage would be invisible to it, and so would a piece whose
+  neighbour changed more than kBgReach away. Neither can happen today.
+  [Building; ADR-012 phase 1]
 - **The atlas is a fixed 32 MB whether one shed or ten thousand pieces are
   built**, allocated at startup beside the piece table. It holds 12,091 of
   the costliest tile in the table, which clears the 10,000 pieces the

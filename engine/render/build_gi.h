@@ -61,6 +61,13 @@
 // (gaps.md).
 #define BG_BOXES 512
 #define BG_RAYS 32
+// HOW MANY FACES A PIECE'S SURFACE CACHE CARRIES (docs/adr-012 phase 1).
+// A face is a quad of the mesh and every kind in the table is six quads,
+// so this is `kMaxFaces` in piece_table.h said where the shader can see
+// it -- build_lightmap.cpp static_asserts the two equal, because the two
+// headers do not include each other and a stride copied without a check
+// is the gotcha this layer's history is made of.
+#define BG_FACES 6
 // HOW MANY TIMES THE ESCAPE IS TRIED, and it was once. PIECES OVERLAP ON
 // PURPOSE -- ADR-009 asserts that a wall driven through a wall is ALLOWED,
 // because a zero-thickness skeleton makes every ordinary join

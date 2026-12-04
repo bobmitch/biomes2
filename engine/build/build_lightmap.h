@@ -13,12 +13,28 @@
 // There is then no interpolation across a wall, nothing centred on the
 // camera, and no volumetric lattice to alias.
 //
-// PHASE 0 IS THE PLUMBING AND NOTHING ELSE. Nothing traces anything: the
-// atlas is filled with a CONSTANT, and at 1.0 the picture is unchanged
-// because the sample multiplies the GI's sky-and-bounce term, which phase 1
-// will replace outright. That is deliberate. Phase 1 is the decision point --
-// does a surface cache LOOK right -- and the way to ruin that measurement is
-// to let phase 0 drift into tracing something while the atlas is here.
+// PHASE 1 FILLS IT. A texel holds THE COSINE-WEIGHTED SHARE OF THE OUTSIDE
+// ITS OWN FACE CAN SEE: BG_RAYS rays over a hemisphere about that face's
+// normal, against the pieces' own oriented boxes (build_gi.h, the same slab
+// test ADR-011 phase 4 left behind). One scalar, and the pixel shader is
+// phase 0's line unchanged -- `ambient_light(...) * lm` was already the
+// right multiply.
+//
+// A SCALAR IS ENOUGH HERE AND WAS NOT IN THE VOLUME, which is the whole
+// structural win. ADR-010 decision 3 had to give a cell a mean DIRECTION
+// because a cell of air faces no way at all, and a mean radiance alone was
+// out by 59%; a TEXEL belongs to one face with one normal, so the cosine
+// weight is applied where the rays are cast and the answer that comes back
+// is already the directional one. No payload, no reconstruction, no lobe
+// that takes a ceiling to black.
+//
+// AND IT IS PURELY GEOMETRIC, which is what makes the schedule simple. The
+// sky's colour, the sun and the hour stay in the shader; this scalar moves
+// only when the GEOMETRY does. So a texel is traced ONCE and re-traced when
+// a piece near it is placed or taken away -- there is no per-frame refresh,
+// no accumulation, no temporal blend and so no noise for `--shake` to find.
+// "The update schedule is the real unknown" (ADR-012's own first risk)
+// comes out as a dirty queue and a budget.
 //
 // WHAT IS ALLOCATED, AND HOW. A piece TYPE has a tile (piece_table.h: six
 // rects, one per quad of its mesh, shelf-packed, with the uv baked into the
@@ -103,16 +119,29 @@ public:
     // nowhere else to put a value.
     float origin_of(uint32_t id) const;
 
-    // The flat value phase 0 fills with. 1.0 is the identity: the picture is
-    // then bit-for-bit what it is with the cache off, which is what
-    // --build-test asserts. Any other value is the MUTANT, and the same test
-    // uses it to prove the sample is really in the shading path.
+    // What an UNTRACED texel holds, and what `--build-lightmap <k>` sets.
+    // 1.0 is the identity -- a piece the trace has not reached yet is lit
+    // as open ground, which is exactly what the engine did before this
+    // layer existed, so the cache degrades to today's look rather than to
+    // black. Any other value is the MUTANT --build-test 25f uses to prove
+    // the sample is really in the shading path.
     void set_fill(float v);
     float fill() const { return fill_; }
 
-    // The fill, when it is due. Costs nothing on a frame that does not need
-    // it, which is every frame but the first and the ones after set_fill.
-    void record(ID3D12GraphicsCommandList* cmd);
+    // PHASE 1 OFF: every texel keeps `fill`, so the atlas is still read and
+    // still sampled and holds the open-ground answer. The A/B for what the
+    // TRACE is worth, against `--no-build-lightmap`'s A/B for what the
+    // whole layer is worth.
+    void set_trace(bool on);
+    bool tracing() const { return trace_; }
+
+    // Everything whose texels this box could have changed is traced again:
+    // a piece placed or taken away, or a load. Called from
+    // `build_world_changed`, beside the navmesh's and the near field's own.
+    void invalidate_box(const Structures& s, const float lo[3], const float hi[3]);
+
+    // The fill when it is due, then this frame's share of the dirty queue.
+    void record(ID3D12GraphicsCommandList* cmd, const Structures& s);
 
     // --- what --build-test and the shot report read ---------------------
     size_t allocated() const { return slot_.size(); }
@@ -123,6 +152,29 @@ public:
     // remaining row went to it: the capacity statement, per type.
     size_t capacity_for(int type) const;
     size_t bytes() const { return size_t(kW) * size_t(kH) * 8; }
+    // How many pieces are waiting to be traced, and how many have been
+    // since the last load: the shot report's progress line, and what
+    // --build-test waits on.
+    size_t dirty() const { return queue_.size(); }
+    size_t traced() const { return traced_; }
+    // The boxes the last batch gathered, and how many pieces wanted more
+    // than kMaxBoxes of them -- a silent cap in this layer has been wrong
+    // three times out of three, and a wall dropped from a trace is a room
+    // that will not go dark.
+    size_t last_boxes() const { return last_boxes_; }
+    size_t box_capped() const { return box_capped_; }
+
+    // HOW MANY PIECES A FRAME. The queue is only ever long after a load or
+    // a big paste, and a trace is a one-off per piece, so this is about how
+    // long a fresh build takes to settle rather than about a steady cost: at
+    // 64 a 10,000-piece base is traced in 157 frames, under three seconds,
+    // and a wall the player has just put up is traced on the next frame.
+    static const UINT kJobsPerFrame = 64;
+    // The most pieces one trace may see. A ray reaches kBgReach (14 m), so
+    // this is "everything within a room and a bit" -- 12 x 12 m of two-course
+    // hall is 204 pieces and --leak-test's worst case. Past it the FURTHEST
+    // are dropped (boxes_near sorts by distance) and `box_capped` counts it.
+    static const size_t kMaxBoxes = 512;
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -143,7 +195,22 @@ private:
     UINT next_y_ = 0;
     size_t bands_ = 0, overflow_ = 0;
     float fill_ = 1.0f;
-    bool dirty_ = true;
+    bool fill_due_ = true;       // the whole atlas wants the flat fill again
+    bool trace_ = true;
+    // The pieces waiting to be traced, and the set of them, so a piece
+    // dirtied twice before its turn comes is queued once.
+    std::vector<uint32_t> queue_;
+    std::unordered_map<uint32_t, char> queued_;
+    size_t traced_ = 0, last_boxes_ = 0, box_capped_ = 0;
+    bool requeue_all_ = true;
+
+    ComPtr<ID3D12Resource> jobs_[2], faces_[2], boxes_[2];
+    void* jobs_cpu_[2] = {};
+    void* faces_cpu_[2] = {};
+    void* boxes_cpu_[2] = {};
+    UINT ring_ = 0;
+    ComPtr<ID3D12RootSignature> trace_root_;
+    ComPtr<ID3D12PipelineState> trace_pso_;
 
     ComPtr<ID3D12Resource> tex_;
     ComPtr<ID3D12RootSignature> root_;
@@ -155,6 +222,11 @@ private:
 
     // A fresh tile of this type, or ~0u when the atlas is full.
     uint32_t take(int type);
+    // Queue a piece for tracing, once however often it is asked.
+    void mark(uint32_t id);
+    // This frame's batch: fills the three upload buffers from the dirty
+    // queue and returns how many jobs it made.
+    UINT build_batch(const Structures& s);
 };
 
 }  // namespace build

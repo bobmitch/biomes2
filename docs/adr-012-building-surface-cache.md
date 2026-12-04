@@ -1,6 +1,6 @@
 # ADR-012: The light on a building lives ON the building
 
-Status: **PHASE 0 BUILT**, 2026-12-04 (decided 2026-12-03). Supersedes ADR-010 and
+Status: **PHASES 0 AND 1 BUILT**, 2026-12-04 (decided 2026-12-03). Supersedes ADR-010 and
 ADR-011 for buildings; both are marked superseded and keep their findings,
 which are the reason this document can be short.
 
@@ -129,7 +129,7 @@ user asked for. `occludes_light` stays what a window will be.
 | # | what | the guard |
 | --- | --- | --- |
 | 0 | **BUILT.** A cache allocated per piece face, filled with a constant, sampled in the draw. Proves the plumbing and the atlas. | `--build-test` section 25, below. |
-| 1 | Fill it from the existing analytic box tracing, amortised over frames. **The decision point.** | `--leak-test`'s three building verdicts, which are RED today: the hut, the hall from one end, the hall with a storey on it, at the 40x bar. And `--shake` on a built scene, for the update schedule's noise. |
+| 1 | **BUILT.** Filled from the analytic box tracing, amortised over frames. **The decision point, and the answer is yes.** | `--leak-test`: the hall from one end and with a storey PASS by three orders of magnitude; the hut is at the floor its own surfaces can reach. `--build-test` 26. |
 | 2 | Swap the tracer for a DXR TLAS. | The same verdicts unmoved, and a 10,000-piece build at frame cost. |
 | 3 | Emissive pieces back: a lamp is a surface that adds radiance. | `--leak-test`'s lamp rows -- 0 lux two metres outside its wall, and the room at 23:00 against the same with its light not told. |
 | 4 | Windows: `occludes_light` on a row, a pane that passes most of the light. | A room with a window is between a sealed one and a doorway. |
@@ -216,18 +216,131 @@ where nothing is built, 6.50 / 6.51 ms against 6.51 / 6.51; standing in
 to the digit. That is the point: phase 0 traces nothing, and phase 1 is
 where they are meant to move.
 
+## What phase 1 built, and what it decided
+
+`cs_lm_trace` in `shaders/build_lightmap.hlsl`, the batch and the queue in
+`build_lightmap.cpp`. `--no-build-trace` is the A/B. **The pixel shader did
+not change**: phase 0's `ambient_light(...) * lm` was already the right
+multiply, and all phase 1 does is put the right number in `lm`.
+
+**A texel holds the COSINE-WEIGHTED SHARE OF THE OUTSIDE ITS OWN FACE CAN
+SEE** -- BG_RAYS rays over a hemisphere about that face's normal, against
+the pieces' own oriented boxes, with the same slab test, the same escape
+and the same reach ADR-011 phase 4 left behind. One scalar.
+
+**A scalar is enough here and was not in the volume, and that is the whole
+structural win.** Decision 3 of ADR-010 had to give a cell a mean DIRECTION
+because a cell of air faces no way at all, and a mean radiance alone was out
+by 59%; a TEXEL belongs to one face with one normal, so the cosine weight is
+applied where the rays are cast and what comes back is already the
+directional answer. No payload, no reconstruction, and no cosine lobe that
+takes every ceiling to black.
+
+**And it is purely geometric, which is what the update schedule turned out
+to be.** The sky's colour, the sun and the hour stay in the pixel shader;
+this scalar moves only when the geometry does. So a texel is traced ONCE and
+re-traced when a piece near it is placed or taken away: a dirty queue, 64
+pieces a frame, and no accumulator, no history, no ray-set turn and no
+temporal blend. ADR-012's first risk was "the update schedule is the real
+unknown"; the answer is that there is nothing to schedule but the dirt.
+`--shake` was going to be pointed at this and has nothing to find --
+`--build-test` 26c captures one camera twice and gets **0 of 2,764,800
+channels** different.
+
+**The boxes are gathered round the PIECE, not round the camera.** That is
+the difference between a cache and the volume it replaces: a texel's rays
+want the walls near that texel, and `BuildField::gather`'s camera-centred
+20 m would have made what a wall reads depend on where the player is
+standing -- which was the player's actual complaint about every attempt so
+far. `Structures::boxes_near` round the piece's own middle, within its
+radius plus a ray's reach, capped at 512 and counted when it binds.
+
+### The numbers
+
+| | before | phase 1 | the bar |
+| --- | --- | --- | --- |
+| sealed hut | 1.1x | **17.5x** | 40x -- FAIL |
+| hall, from one end | 12.2x | **4,544x** | 40x -- PASS |
+| hall, a storey on top | 12.3x | **9,845x** | 40x -- PASS |
+| natural sealed chamber | 0.00101 nits | 0.00101 nits | unchanged |
+
+A doorway is worth 25.7x the sealed room. The three building verdicts were
+RED by design at the end of phase 0 and two of them are now green by three
+orders of magnitude.
+
+**THE HUT'S RESIDUE IS NOT THE CACHE, and the measurement that says so is
+the one to keep.** Run with every piece's sky and bounce forced to ZERO
+(`--no-build-trace --build-lightmap 0`) the sealed hut reads **1.89 nits --
+the same number the trace gets**, so the cache is already at the floor its
+own surfaces can reach and no amount of tracing will move it. At 23:00 the
+same hut reads the histogram floor both ways. What is left by day is
+therefore the SUN, on surfaces inside a room the cascades think are lit, and
+it is now the limiting term for a small room. Whoever takes this further
+should start there and not at the cache. (The hall from one end has almost
+none of it -- 4,544x against a floor of 5,929x -- which fits: looking along
+a hall the camera sees the far wall and not the near corners.)
+
+**Cost.** Walking the shipping world, where nothing is built, 6.49 / 6.52 ms
+against 6.51 / 6.51 before. Standing in `--leak-test`'s hut 4.393 ms told
+against 4.125 not told, which is phase 0's 4.391 / 4.140 -- the steady cost
+is zero by construction, since an empty queue dispatches nothing. A frame
+that refills the whole atlas AND retraces everything standing is +0.39 ms,
+an upper bound on a batch (a real retrace refills nothing).
+
+### Three things that cost a measurement
+
+- **TRACING AT THE FACE'S RIM.** The uv mapping is clamped-centre, so texel
+  0's centre IS the face's edge, and tracing there put the corner texel of
+  every wall where it could see round the corner. The texel is traced at its
+  own centre in the HALF-OPEN sense instead and read with the clamped-centre
+  uv; the two differ by half a texel at the rim, which is the price of not
+  sampling the corner. The sealed hut went 12.4x -> 17.5x on that line
+  alone.
+- **A COST MEASUREMENT UNDER VSYNC MEASURES VSYNC.** `--build-test` runs
+  with it on, and the first version of the batch timing read 16.69 ms busy
+  against 16.99 idle -- 60 Hz, both of them, and it could not have seen
+  anything.
+- **AND THEN IT WAS MEASURED TWICE MORE, WRONG BOTH TIMES.** Forty idle
+  frames followed by forty busy ones had the BUSY half come out faster,
+  because the scene was still settling from the captures before it;
+  alternating frame by frame had it come out faster again, because with
+  vsync off and two frames in flight a frame's wall time alternates with the
+  swapchain's own back-pressure and the parity of the interleave landed
+  exactly on it. A B A B in blocks of 150, after sixty warm-up frames, is
+  what finally gave the same answer twice.
+
+### What it looks like
+
+The thing phase 1 exists to answer. A wall with a doorway opened, shot from
+inside: the light falls off smoothly across it, the plank grain reads
+through, and there is **no seam, no pattern at a probe pitch, and nothing
+that changes as the camera moves** -- the three artefacts that killed
+ADR-009 phase 3, ADR-010 and ADR-011. What IS visible is texel tenting where
+the gradient is steepest, near the ceiling: soft rectangles about 25 cm
+across, which is the density doing exactly what it was sized to do. It is
+the blockiness the ADR listed as a risk, it is mild, and it is the thing to
+look at again before deciding whether 12.5 cm is worth four times the
+memory.
+
+**The verdict on the decision point: a surface cache looks right.**
+
 ## Risks
 
-- **The update schedule is the real unknown.** How fresh a texel has to be,
-  and what it costs to keep it there, is not predictable from here. It is
-  the first thing phase 1 measures, before anything else is tuned.
+- ~~**The update schedule is the real unknown.**~~ **SETTLED in phase 1,
+  and smaller than it looked**: the scalar is purely geometric, so a texel
+  is traced once and only a placement can make it stale. A dirty queue, 64
+  pieces a frame, nothing temporal.
 - **Lag when the world changes.** A wall going up, a lamp lit, a door
   opened: the cache has to notice. The near field's dirty-box machinery
   (`build_world_changed`) already does this for four other consumers and
   is the model.
 - **Atlas allocation** for 10,000 pieces of varying size. Routine, fiddly,
   and a source of bugs that look like lighting bugs.
-- **Texel blockiness** at face edges and on small pieces.
+- **Texel blockiness** at face edges and on small pieces. SEEN in phase 1
+  and mild: soft 25 cm tenting where the gradient is steepest, near a
+  ceiling. Face edges are handled (the trace is half a texel in from the
+  rim); the open question is whether 12.5 cm is worth four times the
+  memory.
 - **Weeks, not days.** Said here so it is not discovered at week three.
 
 ## Alternatives considered
