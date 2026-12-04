@@ -20,8 +20,11 @@ size_t BuildField::gather(const build::Structures* structures, const float cam[3
     boxes_total_ = 0;
     emits_ = 0;
     if (!structures) {
-        // Nothing near: the volume is not read at all (l_build.z is off), and
-        // whatever it still holds is another place's. Do not blend into it.
+        // Nothing near. There is no volume any more (docs/adr-012): what
+        // is left of this class is the CPU evaluators -- the enclosure at
+        // the CAMERA, for the air and the exposure hold, and the points
+        // --leak-test and --build-test meter. Whatever the gather still
+        // holds is another place's, so do not blend into it.
         prev_valid_ = false;
         settle_ = 0;
         cam_valid_ = false;

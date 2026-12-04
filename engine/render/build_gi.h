@@ -560,7 +560,8 @@ BG_FN void bg_escape_dir(BG_UINT mask, float ct, float st, BG_OUT_F ox, BG_OUT_F
 // How strongly the direction modulates the scalar. 1 is the honest weight
 // -- the vector is already scaled by how much gets out and how one-sided it
 // is -- and it is a tunable because how much a room should read as lit from
-// its door is a look decision, not a measurement. `l_build.x`.
+// its door is a look decision, not a measurement. CPU-side only since
+// docs/adr-012: no shader reads this header.
 static const float kBgDir = 1.0f;
 
 // What is left of the outside FOR A SURFACE FACING `n`. `floor_` is what a
@@ -641,7 +642,8 @@ static const float kBgCapSr = 12.56637f;
 static const float kBgRaySr = kBgCapSr / float(BG_RAYS);
 
 // A gain on it, for the same reason `kBgDir` is one: how much of a room's
-// light should come from a lamp is a look decision. `l_build.w`.
+// light should come from a lamp is a look decision. CPU-side only since
+// docs/adr-012; ADR-012 phase 3 is where a lamp lights a room again.
 static const float kBgEmit = 1.0f;
 
 // Mean radiance to the irradiance a surface takes from it, with no

@@ -87,16 +87,14 @@ float gi_canopy(float3 world) {
 #endif
 }
 
-// ADR-011 PHASE 4: `gi_build` AND `gi_build_emit` ARE GONE WITH THE VOLUME
-// THEY READ. A building no longer scales the sky with a scalar and no
-// longer adds a lamp's irradiance on top: the near field's probes see the
-// pieces themselves, so the enclosure falls out of the answer they give
-// and a lamp is a hit that comes back carrying its own radiance. What is
-// left of ADR-010's decision here is the FLOOR (l_nf2.z, the tuning
-// panel's "Sealed room floor"), because how dark a windowless shed is at
-// noon stays a design call and not a measurement -- a timber shell is
-// boards with gaps between them, and a room metering at the display's
-// black is a hole in the picture rather than a dark room.
+// `gi_build` AND `gi_build_emit` ARE GONE, AND SO IS WHAT REPLACED THEM.
+// A building scaled the sky with a scalar read off a volume (ADR-009
+// phase 3, ADR-010), then the near field's probes traced the pieces
+// themselves and the enclosure fell out of their answer (ADR-011). All of
+// it is deleted (docs/adr-012, tag `indoor-probe-last`): one fault five
+// times over, a wall 0.12 m thick inside a lattice four to sixteen times
+// coarser. Nothing in this file knows about a building, and an interior
+// is lit as open ground until ADR-012's surface cache exists.
 
 float gi_luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
 

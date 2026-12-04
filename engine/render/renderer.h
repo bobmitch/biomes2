@@ -343,11 +343,6 @@ public:
     // against.
     void set_build_gi(bool on) { build_gi_ = on; }
     bool build_gi() const { return build_gi_; }
-    // How much of the outside a SEALED room keeps (build_gi.h's
-    // l_build.y). Not 0: a timber shell is boards with gaps between them,
-    // and a windowless shed metering at the display's black is a hole in
-    // the picture rather than a dark room. A design call, so it is a
-    // tunable and `--build-enclosure`.
     // A local light's bounce fill (local_lights.hlsli kLocalFill), live:
     // 0 takes it out, which is the A/B for anything that looks like a
     // second shadow round a campfire.
@@ -364,6 +359,14 @@ public:
     float shadow_normal_offset() const { return shadow_normal_offset_; }
     void set_shadow_bias(float m) { shadow_bias_ = m; }
     float shadow_bias() const { return shadow_bias_; }
+    // How much of the outside a SEALED room keeps. It is 0, and has been
+    // since 2026-12-03: it was 0.05 while a 1 m lattice could only say
+    // "sealed", as a guard against a room metering at the display's black,
+    // and once the geometry answered unaided the constant was deciding the
+    // look rather than guarding it. The boards' gaps belong to a piece's
+    // own transmission (ADR-012 phase 4). Reaches only the CPU evaluation
+    // now -- what --leak-test and --build-test meter -- since nothing in
+    // the shading knows about a building. `--build-enclosure`.
     void set_build_floor(float k) { build_floor_ = k; }
     float build_floor() const { return build_floor_; }
     // How strongly a surface's own facing modulates the enclosure
