@@ -87,13 +87,14 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   Grass is the bigger share for its overdraw. [Local lights]
 
 ## The near field's two levels (built; what is left)
-- **NOTHING LIGHTS THE INSIDE OF A BUILDING** (docs/adr-012). The probe
-  approach -- a 1 m lattice, then a scalar volume, then a directional one,
-  then the near field's own probes with a 0.5 m cascade and DDGI
-  visibility -- is removed; tag `indoor-probe-last`. An interior is lit as
-  open ground today, which is wrong and is meant to be obviously wrong:
-  `--leak-test`'s hut, hall and two-storey hall verdicts are RED at a 40x
-  bar and are the acceptance test for the surface cache. [Building; Near
+- ~~**NOTHING LIGHTS THE INSIDE OF A BUILDING**~~ **DONE** (docs/adr-012,
+  phases 0-5f). The probe approach -- a 1 m lattice, then a scalar volume,
+  then a directional one, then the near field's own probes with a 0.5 m
+  cascade and DDGI visibility -- is removed; tag `indoor-probe-last`. A
+  per-face lightmap on the pieces themselves replaced it, and all four of
+  `--leak-test`'s building verdicts PASS at two to four orders past the
+  40x bar: a sealed hut 10,480x, the hall 1,387x from its middle and
+  4,321x from one end, with a storey 7,994x, a lamp 157x. [Building; Near
   field]
 - **Three dead float4 in the shadow cbuffer** (`l_build`, `l_nf2`,
   `l_cas`), marked as such. Closing them up shifts every offset after them
@@ -269,12 +270,15 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
-- **A TEXEL HOLDS A SHARE OF THE SKY AND NOTHING ELSE** (ADR-012 phase 1).
-  It is a geometric visibility scalar, so a wall never passes light on to
-  the wall beside it and a room is lit by its openings alone -- no bounce
-  between pieces, no colour from the wood. That wants a piece MATERIAL
-  (ADR-009 decision 11b), which does not exist, and it is ADR-010's open
-  question 3 arriving in the new layer. [Building; ADR-012]
+- ~~**A TEXEL HOLDS A SHARE OF THE SKY AND NOTHING ELSE**~~ **MOSTLY DONE**
+  (ADR-012 phase 5, 5d). A wall passes the sky AND a lamp on to the wall
+  beside it now, four passes of radiosity on the piece's own six per-face
+  means, and a floor under a ceiling went from 11% of its pixels at
+  EXACTLY zero ambient to none. What is still missing is the COLOUR: the
+  sender's albedo is its drawn colour as a luminance, one scalar, so no
+  wood tints what it bounces. That wants a piece MATERIAL (ADR-009
+  decision 11b), which does not exist, and it is ADR-010's open question 3
+  arriving in the new layer. [Building; ADR-012]
 - ~~**THE SUN IS NOW THE LIMITING TERM IN A SMALL ROOM.**~~ **FOUND AND
   FIXED, 2026-12-04, and it was not the cache, the bias or the terrain**:
   `BuildRenderer::prepare` culled the pieces against the CAMERA's frustum
@@ -351,8 +355,10 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   of it the one-texel separation paid by faces thinner than a texel -- a
   2 x 2 wall's four edges are 8 x 1 each, and a beam's tile is 29% used.
   A thin face could share a strip with its three siblings instead of
-  getting a rect of its own; it is worth doing if the density ever has to
-  go finer than 25 cm. [Building; ADR-012 phase 0]
+  getting a rect of its own. The density HAS gone finer -- 12.5 cm on a
+  4096 atlas since phase 5b, 128 MB -- so the waste is now 96 MB rather
+  than 24, and this is the first thing to do if the atlas ever has to
+  hold more. [Building; ADR-012 phase 0]
 - **THE BUILDING'S FIELD REACHES 32 m FROM THE CAMERA AND STOPS.** It is
   64 x 32 x 64 cells of 1 m, and `BuildField::kGather` carries only the
   48 pieces within 20 m, so a base further off than that is lit as though
