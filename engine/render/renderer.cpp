@@ -4566,6 +4566,31 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // pass starts costing something.
     if (build_lm_.ready() && structures_) {
         bind_shader_heaps(cmd_.Get());
+        // THE STATIC LIGHTS WHOSE BOUNCE THE CACHE CARRIES. A light is in
+        // only if it asks (`bounce`, off for anything decorative) and
+        // only if it STANDS STILL -- the cache is keyed on geometry, so
+        // a carried torch would dirty every piece in reach every frame.
+        // The carried torch is never in the list at all; it is drawn
+        // from `torch_on_`, which is the clearest statement of the rule.
+        {
+            static std::vector<float> lb;
+            lb.clear();
+            for (size_t i = 0; i < lights_.size() && lb.size() < 8 * 32; ++i) {
+                const LocalLight& l = lights_[i];
+                if (!l.bounce || l.lumens <= 0.0f || l.range <= 0.0f) continue;
+                // Candela per channel, the way the light list itself
+                // carries it: lumens over 4 pi, times a hue of
+                // luminance 1.
+                const float cd = l.lumens * (1.0f / 12.566371f);
+                lb.push_back(l.pos[0]); lb.push_back(l.pos[1]); lb.push_back(l.pos[2]);
+                lb.push_back(l.range);
+                lb.push_back(l.color[0] * cd);
+                lb.push_back(l.color[1] * cd);
+                lb.push_back(l.color[2] * cd);
+                lb.push_back(0.0f);
+            }
+            build_lm_.set_lights(lb.data(), UINT(lb.size() / 8));
+        }
         build_lm_.sync(*structures_);
         build_lm_.record(cmd_.Get(), *structures_);
         prof_.mark(cmd_.Get(), "build lightmap");

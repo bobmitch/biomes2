@@ -22,8 +22,11 @@ struct LmConstants {
     UINT w, h;
     float fill;
     float jobs;
+    float lights;
+    float light_gain;
+    float pad[2];
 };
-static_assert(sizeof(LmConstants) == 16, "LmConstants must match build_lightmap.hlsl");
+static_assert(sizeof(LmConstants) == 32, "LmConstants must match build_lightmap.hlsl");
 
 // What one piece's trace needs, and all of it derived: see the structs of
 // the same names in build_lightmap.hlsl.
@@ -44,6 +47,17 @@ struct LmBox {
     float pitch[4];
     float em[4];     // phase 3: linear nits x the gain, 0 for a piece that does not emit
 };
+// A STATIC LIGHT WHOSE BOUNCE THE CACHE CARRIES (local_lights.h's
+// `bounce`). Its DIRECT light is the shadow cube's and stays there: this
+// is only what the walls round it pass on, which the fill's wrapped 20%
+// cannot put round a corner.
+struct LmLight {
+    float pos[3];
+    float range;
+    float intensity[3];   // candela per channel, as the light list carries it
+    float pad;
+};
+static_assert(sizeof(LmLight) == 32, "LmLight is mirrored in build_lightmap.hlsl");
 static_assert(sizeof(LmJob) == 32 && sizeof(LmFace) == 80 && sizeof(LmBox) == 64,
               "the trace's buffers must match build_lightmap.hlsl");
 static_assert(BuildLightmap::kMaxMeans == 32768,
@@ -230,16 +244,19 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         bd.MipLevels = 1;
         bd.SampleDesc.Count = 1;
         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        const UINT64 want[3] = {UINT64(kJobsPerFrame) * sizeof(LmJob),
+        const UINT64 want[4] = {UINT64(kJobsPerFrame) * sizeof(LmJob),
                                 UINT64(kJobsPerFrame) * BG_FACES * sizeof(LmFace),
-                                UINT64(kJobsPerFrame) * kMaxBoxes * sizeof(LmBox)};
-        ComPtr<ID3D12Resource>* res[3][2] = {{&jobs_[0], &jobs_[1]},
+                                UINT64(kJobsPerFrame) * kMaxBoxes * sizeof(LmBox),
+                                UINT64(kMaxLights) * sizeof(LmLight)};
+        ComPtr<ID3D12Resource>* res[4][2] = {{&jobs_[0], &jobs_[1]},
                                              {&faces_[0], &faces_[1]},
-                                             {&boxes_[0], &boxes_[1]}};
-        void** cpu[3][2] = {{&jobs_cpu_[0], &jobs_cpu_[1]},
+                                             {&boxes_[0], &boxes_[1]},
+                                             {&lights_[0], &lights_[1]}};
+        void** cpu[4][2] = {{&jobs_cpu_[0], &jobs_cpu_[1]},
                             {&faces_cpu_[0], &faces_cpu_[1]},
-                            {&boxes_cpu_[0], &boxes_cpu_[1]}};
-        for (int k = 0; k < 3; ++k)
+                            {&boxes_cpu_[0], &boxes_cpu_[1]},
+                            {&lights_cpu_[0], &lights_cpu_[1]}};
+        for (int k = 0; k < 4; ++k)
             for (int r = 0; r < 2; ++r) {
                 bd.Width = want[k];
                 ComPtr<ID3D12Resource>& out = *res[k][r];
@@ -298,18 +315,18 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ru.NumDescriptors = 2;   // the atlas, then the bounce buffer
         ru.BaseShaderRegister = 0;
-        D3D12_ROOT_PARAMETER p[5] = {};
+        D3D12_ROOT_PARAMETER p[6] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].Descriptor.ShaderRegister = 0;
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 4; ++k) {
             p[1 + k].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
             p[1 + k].Descriptor.ShaderRegister = UINT(k);
         }
-        p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[4].DescriptorTable.NumDescriptorRanges = 1;
-        p[4].DescriptorTable.pDescriptorRanges = &ru;
+        p[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[5].DescriptorTable.NumDescriptorRanges = 1;
+        p[5].DescriptorTable.pDescriptorRanges = &ru;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 5;
+        rsd.NumParameters = 6;
         rsd.pParameters = p;
         ComPtr<ID3DBlob> sig, err;
         if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
@@ -517,6 +534,25 @@ void BuildLightmap::set_trace(bool on) {
 // look decision and so a dial. It is baked into the texel, so moving it
 // rewrites nothing but has to re-trace everything standing -- the same rule
 // the fill follows, for the same reason.
+// THE STATIC LIGHTS, every frame. Cheap to hand over and cheap to
+// compare: a change requeues everything standing, because a light is a
+// term in every texel's mean and there is no cell to dirty.
+void BuildLightmap::set_lights(const float* v, UINT n) {
+    if (n > kMaxLights) n = kMaxLights;
+    if (n == last_lights_ && (n == 0 || std::memcmp(lights_seen_.data(), v,
+                                                    size_t(n) * 8 * sizeof(float)) == 0))
+        return;
+    lights_seen_.assign(v, v + size_t(n) * 8);
+    last_lights_ = n;
+    requeue_all_ = true;
+}
+
+void BuildLightmap::set_light_bounce(float v) {
+    if (v == light_bounce_) return;
+    light_bounce_ = v;
+    requeue_all_ = true;
+}
+
 void BuildLightmap::set_emit(float v) {
     if (v == emit_) return;
     emit_ = v;
@@ -727,6 +763,12 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) 
     c.h = kH;
     c.fill = fill_;
     c.jobs = float(jobs);
+    // The lights ride in their own buffer, refreshed with the batch.
+    if (last_lights_ && lights_cpu_[ring_])
+        std::memcpy(lights_cpu_[ring_], lights_seen_.data(),
+                    size_t(last_lights_) * 8 * sizeof(float));
+    c.lights = float(last_lights_);
+    c.light_gain = light_bounce_;
     std::memcpy(cb_cpu_, &c, sizeof c);
     D3D12_RESOURCE_BARRIER b = {};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -757,7 +799,8 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) 
         cmd->SetComputeRootShaderResourceView(1, jobs_[ring_]->GetGPUVirtualAddress());
         cmd->SetComputeRootShaderResourceView(2, faces_[ring_]->GetGPUVirtualAddress());
         cmd->SetComputeRootShaderResourceView(3, boxes_[ring_]->GetGPUVirtualAddress());
-        cmd->SetComputeRootDescriptorTable(4, h);
+        cmd->SetComputeRootShaderResourceView(4, lights_[ring_]->GetGPUVirtualAddress());
+        cmd->SetComputeRootDescriptorTable(5, h);
         // A GROUP PER TEXEL. One per PIECE left the card idle: sixty-four
         // lanes grinding a million ray-box tests end to end, 28 ms for a
         // batch of one, and eighteen pieces at once cost 1.4x what one did.

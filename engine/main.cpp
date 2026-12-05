@@ -1912,6 +1912,54 @@ void combat_frame(float dt) {
 // took it down, exactly what it takes to rebuild comes back) -- onto the
 // GROUND, through the drop layer decision 12b built for this, because a
 // tree can flatten a roof with the player two hundred metres away.
+// WHAT THE PLAYER HAS BUILT THAT BURNS (ADR-010 decision 7). A piece with
+// a `light` block owns a LocalLight for as long as it stands: a real
+// point source with a shadow cube and a flicker, which is what a flame
+// is and what the surface cache deliberately is not -- "a few rays a
+// probe make a small bright thing noise, so a candle, a torch or a
+// carried lantern stays a local light with its own shadow".
+//
+// Synced on the structures' own generation, like everything else that
+// has to notice a placement: place, remove and damage are the only
+// writers and each bumps it.
+std::unordered_map<uint32_t, uint32_t> g_piece_light;   // piece id -> light id
+uint64_t g_piece_light_gen = ~0ull;
+
+void build_lights_frame() {
+    if (!g_build_ok) return;
+    if (g_structures.generation() == g_piece_light_gen) return;
+    g_piece_light_gen = g_structures.generation();
+    std::unordered_map<uint32_t, uint32_t> keep;
+    const std::vector<engine::build::Placed>& ps = g_structures.pieces();
+    for (size_t i = 0; i < ps.size(); ++i) {
+        const engine::build::Placed& q = ps[i];
+        if (int(q.type) >= g_pieces.size()) continue;
+        const engine::build::PieceDef& d = g_pieces[int(q.type)];
+        if (!d.burns()) continue;
+        std::unordered_map<uint32_t, uint32_t>::iterator it = g_piece_light.find(q.id);
+        if (it != g_piece_light.end()) {
+            keep[q.id] = it->second;
+            g_piece_light.erase(it);
+            continue;
+        }
+        engine::LocalLight l;
+        const float up[3] = {0.0f, d.light_height, 0.0f};
+        engine::build::piece_point(q.pos, q.rot, up, l.pos);
+        l.lumens = d.light_lumens;
+        l.range = d.light_range;
+        for (int k = 0; k < 3; ++k) l.color[k] = d.light_colour[k];
+        l.flicker = d.light_flicker;
+        l.shadow = d.light_shadow;
+        l.bounce = d.light_bounce;
+        keep[q.id] = g_renderer.add_light(l);
+    }
+    // Whatever is left in the old map belongs to a piece that has gone.
+    for (std::unordered_map<uint32_t, uint32_t>::iterator it = g_piece_light.begin();
+         it != g_piece_light.end(); ++it)
+        g_renderer.remove_light(it->second);
+    g_piece_light.swap(keep);
+}
+
 void build_damage_frame() {
     if (!g_build_ok) return;
     static std::vector<engine::TreeFelling::BuildTarget> targets;
@@ -2044,6 +2092,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     }
     felling_hits_frame(dt);
     build_damage_frame();
+    build_lights_frame();
     spark_frame(dt);
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
@@ -7195,6 +7244,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t bm = c2.find("--build-emit ");
             if (bm != std::string::npos)
                 g_renderer.set_build_emit(float(std::atof(c2.c_str() + bm + 13)));
+            // What a STATIC local light's bounce is worth in the cache.
+            // 0 leaves every light lit and shadowing and tells the cache
+            // nothing -- the A/B, and what a decorative light does by
+            // its own `light.bounce` flag.
+            if (c2.find("--no-build-light-bounce") != std::string::npos)
+                g_renderer.set_build_light_bounce(0.0f);
+            const size_t blb = c2.find("--build-light-bounce ");
+            if (blb != std::string::npos)
+                g_renderer.set_build_light_bounce(float(std::atof(c2.c_str() + blb + 21)));
             const size_t bl = c2.find("--build-lightmap ");
             if (bl != std::string::npos)
                 g_renderer.set_build_lightmap_fill(float(std::atof(c2.c_str() + bl + 17)));
@@ -10945,6 +11003,112 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     }
                 }
 
+                // A CANDLE, which is the other kind of light a building
+                // can hold (ADR-010 decision 7). The mushroom lamp above
+                // is a square metre of panel, all emissive and no light;
+                // a candle is a centimetre of wick, all light and almost
+                // no emissive -- a real point source with a shadow cube,
+                // because no ray budget will ever find a flame and a
+                // flame wants hard shadows anyway.
+                //
+                // So this measures what the OTHER path is worth in the
+                // same sealed room, at the same hour, against the same
+                // floor.
+                bool ok_candle = false;
+                {
+                    const int t_can = g_pieces.find("candle");
+                    if (t_can < 0) {
+                        std::fprintf(f, "  VOID: no candle in the table\n");
+                    } else {
+                        const engine::build::PieceDef& cd = g_pieces[t_can];
+                        // ITS OWN REFERENCE: the same sealed room at the
+                        // same hour with nothing in it, so the ratio is
+                        // the candle's and not the lamp's leftovers.
+                        const float hour0 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const double dark_c = measure("sealed and unlit, at 23:00",
+                                                      "build/leak_hut_night.bmp");
+                        g_renderer.set_time_of_day(hour0);
+                        const float cp[3] = {hx, top + 0.12f, hz};
+                        const uint32_t can = g_structures.place(t_can, cp, q0, 0.0);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
+                        const float hour2 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const double lit_c = measure("sealed, with one candle in it",
+                                                     "build/leak_hut_candle.bmp");
+                        const float lux_c = g_renderer.light_lux_at_eye();
+                        const float seen_c = g_renderer.light_presence();
+                        g_renderer.set_time_of_day(hour2);
+                        // ITS LIGHT IS NOT IN THE CACHE, and that is the
+                        // decision rather than a gap: what IS in the cache
+                        // is the room's own geometry, so the candle lights
+                        // what it can see and the walls do the rest.
+                        ok_candle = can != 0 && lit_c > dark_c * 5.0 && lux_c > 0.5f;
+                        std::fprintf(f, "  a candle (%.0f lm, %.1f m, flicker %.2f, shadow %d): the room at "
+                                        "23:00 %.4g nits against %.4g unlit (%.0fx); %.3g lux on "
+                                        "the ground under the eye, presence %.2f -- %s\n",
+                                     double(cd.light_lumens), double(cd.light_range),
+                                     double(cd.light_flicker), cd.light_shadow ? 1 : 0,
+                                     lit_c, dark_c,
+                                     dark_c > 0.0 ? lit_c / dark_c : 0.0, double(lux_c),
+                                     double(seen_c), ok_candle ? "PASS" : "FAIL");
+                        if (can) g_structures.remove(can);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
+                        // AND THE ROOM GOES BACK. Found by ordering: with
+                        // this block before the window's, the window read
+                        // 0.679 nits where it reads 0.614 on its own --
+                        // a candle placed and taken away left the room
+                        // 10% brighter. It is the class of fault a player
+                        // reported twice, and it is cheap to assert where
+                        // the subject is already standing.
+                        const float hour3 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const double back_c = measure("sealed and unlit again, at 23:00",
+                                                      "build/leak_hut_night2.bmp");
+                        g_renderer.set_time_of_day(hour3);
+                        const bool ok_back = back_c < dark_c * 1.5;
+                        std::fprintf(f, "  the candle taken away: %.4g nits against %.4g before "
+                                        "it was ever placed -- %s\n",
+                                     back_c, dark_c, ok_back ? "PASS" : "FAIL");
+                        ok_candle = ok_candle && ok_back;
+                        // AND ITS BOUNCE, which is the half the cache
+                        // carries: the same candle with the cache told
+                        // nothing about it, so what moves is only what
+                        // the walls pass on. `local_fill_irradiance`
+                        // keeps working either way -- this is what it
+                        // cannot do, which is reach round a corner.
+                        const uint32_t can2 = g_structures.place(t_can, cp, q0, 0.0);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
+                        const float hour4 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const float gain4 = g_renderer.build_light_bounce();
+                        g_renderer.set_build_light_bounce(0.0f);
+                        const double no_b = measure("a candle, its bounce not told",
+                                                    "build/leak_hut_candle_nb.bmp");
+                        g_renderer.set_build_light_bounce(gain4);
+                        const double with_b = measure("a candle, its bounce told",
+                                                      "build/leak_hut_candle_b.bmp");
+                        g_renderer.set_time_of_day(hour4);
+                        const bool ok_bounce = with_b > no_b;
+                        std::fprintf(f, "  the candle's BOUNCE through the cache: %.4g nits "
+                                        "against %.4g with it not told (%+.0f%%) -- %s\n",
+                                     with_b, no_b,
+                                     no_b > 0.0 ? 100.0 * (with_b - no_b) / no_b : 0.0,
+                                     ok_bounce ? "PASS" : "FAIL");
+                        ok_candle = ok_candle && ok_bounce;
+                        if (can2) g_structures.remove(can2);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
+                    }
+                }
+
                 for (int c = 0; c < 2; ++c)
                     if (door[c]) g_structures.remove(door[c]);
                 build_world_changed();
@@ -11217,7 +11381,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
                              sealed_enc, door_enc, d_sealed, d_blind, d_door,
                              (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed &&
-                              opened && ok_dir && ok_emit && ok_gone && ok_window)
+                              opened && ok_dir && ok_emit && ok_gone && ok_window && ok_candle)
                                  ? "PASS"
                                  : "FAIL");
 
@@ -14785,6 +14949,94 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(fo.occludes && fo.occludes_set && !de.occludes && de.occludes_set &&
                       tb.occludes_light && !tb.occludes_set, buf);
             }
+
+        // 28. A THING THAT MERELY STANDS ON SOMETHING. A candle has no
+        // business on a lattice meant for walls: it goes where you
+        // point, on TOP of what is there, and snaps to nothing. The
+        // piece says which it is, so the furniture after it needs no
+        // code -- which is the same argument decision 1b makes for the
+        // mesh and decision 11b for the material.
+        {
+            std::fprintf(f, "\n28. a piece that stands on a surface\n");
+            const int t_can = g_pieces.find("candle");
+            const int t_flo = g_pieces.find("wood_floor_2x2");
+            if (t_can < 0 || t_flo < 0) {
+                check(false, "28 the candle and the floor are in the table");
+            } else {
+                const engine::build::PieceDef& cdd = g_pieces[t_can];
+                std::snprintf(buf, sizeof buf,
+                              "28a the candle is placed on a SURFACE and the floor on the LATTICE");
+                check(cdd.place == engine::build::PieceDef::PlaceMode::Surface &&
+                      g_pieces[t_flo].place == engine::build::PieceDef::PlaceMode::Lattice, buf);
+
+                // A deck to stand it on, well away from anything else --
+                // and NOT by clearing the world: sections 25 and 26 run
+                // after this one and their hut has to still be standing.
+                const float fx = 700.0f, fz = -420.0f;
+                const float fy = g_renderer.world().height(fx, fz);
+                const float q0f[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                const float fp[3] = {fx, fy + 1.0f, fz};
+                const uint32_t deck = g_structures.place(t_flo, fp, q0f, 0.0);
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+                const float top = fp[1] + g_pieces[t_flo].hi[1];
+
+                // AIMED A LITTLE OFF THE DECK'S CENTRE, from above: a
+                // lattice piece would be dragged onto a whole metre, and
+                // this one must not be.
+                engine::build::Aim am;
+                am.type = t_can;
+                am.eye[0] = fx + 0.37f; am.eye[1] = top + 2.0f; am.eye[2] = fz + 0.21f;
+                am.dir[0] = 0.0f; am.dir[1] = -1.0f; am.dir[2] = 0.0f;
+                for (int k = 0; k < 3; ++k) am.hand[k] = am.eye[k];
+                am.reach = 6.0f;
+                am.has_ground = false;
+                const engine::build::Ghost gh = g_placement.solve(am);
+                std::snprintf(buf, sizeof buf,
+                              "28b it lands ON TOP of the deck (%.4f m against the deck's %.4f) "
+                              "and where it was aimed (%.3f, %.3f against %.3f, %.3f), snapped %d",
+                              double(gh.pos[1]), double(top), double(gh.pos[0]), double(gh.pos[2]),
+                              double(am.eye[0]), double(am.eye[2]), gh.snapped ? 1 : 0);
+                check(!gh.snapped && std::fabs(gh.pos[1] - top) < 0.001f &&
+                      std::fabs(gh.pos[0] - am.eye[0]) < 0.001f &&
+                      std::fabs(gh.pos[2] - am.eye[2]) < 0.001f, buf);
+
+                // AND ON THE LANDSCAPE, with the deck taken away again.
+                if (deck) g_structures.remove(deck);
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+                engine::build::Aim am2 = am;
+                am2.eye[1] = fy + 3.0f;
+                am2.has_ground = true;
+                am2.ground[0] = am.eye[0];
+                am2.ground[1] = g_renderer.world().height(am.eye[0], am.eye[2]);
+                am2.ground[2] = am.eye[2];
+                const engine::build::Ghost g2 = g_placement.solve(am2);
+                std::snprintf(buf, sizeof buf,
+                              "28c and on the landscape with nothing built: %.3f against the "
+                              "ground's %.3f, snapped %d",
+                              double(g2.pos[1]), double(am2.ground[1]), g2.snapped ? 1 : 0);
+                check(!g2.snapped && std::fabs(g2.pos[1] - am2.ground[1]) < 0.05f, buf);
+
+                // 28d. AND IT IS FILED AS A LIGHT. The build menu's tabs
+                // are the last part of a recipe's own category, so where
+                // a thing lives is data and not a script -- and a candle
+                // belongs beside the lamp rather than among the walls.
+                std::string c_cat, l_cat;
+                for (size_t i = 0; i < g_recipes.size(); ++i) {
+                    if (g_recipes[i].piece == "candle") c_cat = g_recipes[i].category;
+                    if (g_recipes[i].piece == "mushroom_lamp") l_cat = g_recipes[i].category;
+                }
+                const size_t sl = c_cat.rfind('/');
+                const std::string tab = sl == std::string::npos ? c_cat : c_cat.substr(sl + 1);
+                std::snprintf(buf, sizeof buf,
+                              "28d the candle is filed under '%s' and the lamp under '%s', so the "
+                              "menu's tab is '%s'",
+                              c_cat.c_str(), l_cat.c_str(), tab.c_str());
+                check(!c_cat.empty() && c_cat == l_cat && tab == "lights", buf);
+                build_world_changed();
+            }
+        }
 
         // 27. WHAT A PIECE IS MADE OF (ADR-009 decision 11b). Three
         // unrelated things wanted this axis and none of them could be
