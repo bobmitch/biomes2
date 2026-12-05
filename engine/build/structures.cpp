@@ -368,6 +368,25 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         const Placed* q = find(id);
         if (!q) continue;
         const PieceDef& d = (*table_)[q->type];
+        // A PIECE THE LIGHTING IS TOLD TO IGNORE IS NOT IN THE LIST AT ALL
+        // (ADR-011 decision 2, read at last by ADR-012 phase 4). That is
+        // what a WINDOW is: the piece still collides, still draws, still
+        // takes damage and still feeds the navmesh -- only the GI never
+        // sees it, so a window module is a hole in the room's shell and a
+        // room with one sits between a sealed room and a doorway.
+        //
+        // The same bit serves a railing, a lattice, a grate and an open
+        // frame, and a shutter is it flipped. It is a BIT and not a
+        // transmission: glass passes 0.85-0.90 of visible light, which is
+        // smaller than the error already underneath it.
+        // `occludes_light` ALONE, and not `gi_occluder()`. That is
+        // `occludes && occludes_light`, and `occludes` is the SIZE tag --
+        // a post and a beam measure 0.400 m2 and fall out of it -- so
+        // filtering on the pair quietly took every post and beam out of
+        // the GI as well. Section 23 caught it: the boxes stopped
+        // agreeing with the drawn triangles, worst 0.97 of the share
+        // open, because two of its five subjects were no longer there.
+        if (!d.occludes_light) continue;
         const float mid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
                               0.5f * (d.lo[2] + d.hi[2])};
         float c[3];
@@ -381,23 +400,75 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
     const size_t n = (std::min)(max, cand.size());
     std::partial_sort(cand.begin(), cand.begin() + ptrdiff_t(n), cand.end(),
                       [](const Near& a, const Near& b) { return a.d2 < b.d2; });
-    for (size_t i = 0; i < n; ++i) {
+    size_t o = 0;
+    for (size_t i = 0; i < n && o < max; ++i) {
         const Placed& q = *cand[i].q;
         const PieceDef& d = (*table_)[q.type];
+        // A WINDOW IS ITS FRAME, NOT ITS MODULE. `occludes_light` is one
+        // bit over the WHOLE piece, so taking the piece out of the list
+        // let the frame pass light too -- 65% of this window's face, where
+        // ADR-011 decision 2 took that trade knowingly for a GLASS PANE
+        // (0.85-0.90 transmission, smaller than the error underneath it)
+        // and not for a stile of solid timber.
+        //
+        // So a piece with an opening contributes FOUR boxes: two jambs
+        // full height, a sill and a lintel across the opening. That is
+        // ADR-011 decision 3's `shape.parts` where it is cheapest and
+        // where it is the whole of the benefit -- the GI alone. The mesh
+        // stays one box (BG_FACES is 6), physics and the navmesh stay one
+        // hull, and the lightmap stays one tile; only the rays see the
+        // ring. They overlap at the corners, which costs nothing: a ray
+        // blocked by either is blocked, and both carry the same piece's
+        // albedo and the same bounce slot.
+        const size_t parts = d.has_opening() ? 4u : 1u;
+        if (o + parts > max) break;
+        float lc[4][3], lh[4][3];
+        if (parts == 1) {
+            for (int k = 0; k < 3; ++k) { lc[0][k] = d.gi_c[k]; lh[0][k] = d.gi_h[k]; }
+        } else {
+            const float jx = 0.5f * (d.gi_h[0] - 0.5f * d.opening[0]);   // a jamb's half width
+            const float ox = 0.5f * d.opening[0] + jx;                   // and its centre
+            const float sy = 0.5f * (d.gi_h[1] - 0.5f * d.opening[1]);   // the sill's half height
+            const float oy = 0.5f * d.opening[1] + sy;
+            const float sx[4] = {-ox, ox, 0.0f, 0.0f};
+            const float sy2[4] = {0.0f, 0.0f, -oy, oy};
+            const float hx[4] = {jx, jx, 0.5f * d.opening[0], 0.5f * d.opening[0]};
+            const float hy[4] = {d.gi_h[1], d.gi_h[1], sy, sy};
+            for (int k = 0; k < 4; ++k) {
+                lc[k][0] = d.gi_c[0] + sx[k];
+                lc[k][1] = d.gi_c[1] + sy2[k];
+                lc[k][2] = d.gi_c[2];
+                lh[k][0] = hx[k];
+                lh[k][1] = hy[k];
+                lh[k][2] = d.gi_h[2];
+            }
+        }
+        for (size_t pt = 0; pt < parts; ++pt) {
+            const size_t i2 = o++;
+            fill_box(q, d, lc[pt], lh[pt], out[i2]);
+        }
+    }
+    return o;
+}
+
+void Structures::fill_box(const Placed& q, const PieceDef& d, const float lc[3],
+                          const float lh[3], Box& b) const {
+    {
+        const size_t i = 0;
+        Box* out = &b;
         // The shape the LIGHT sees, not the model's AABB: for a roof those
         // differ by thirteen times the volume (ADR-010 decision 11). The
         // broad phase above keeps the AABB's middle, which is conservative.
-        piece_point(q.pos, q.rot, d.gi_c, out[i].c);
-        for (int k = 0; k < 3; ++k) out[i].h[k] = d.gi_h[k];
+        piece_point(q.pos, q.rot, lc, out[i].c);
+        for (int k = 0; k < 3; ++k) out[i].h[k] = lh[k];
         out[i].cp = d.gi_cp;
         out[i].sn_p = d.gi_sp;
         for (int k = 0; k < 3; ++k) out[i].em[k] = d.emissive[k];
-        // Rec. 709 over the linearised colour: one number, because what a
-        // bounce needs from the SENDER is how much it passes on, and the
-        // colour of it belongs to a material this layer does not have.
-        out[i].albedo = 0.2126f * lm_srgb_to_linear(d.colour[0]) +
-                        0.7152f * lm_srgb_to_linear(d.colour[1]) +
-                        0.0722f * lm_srgb_to_linear(d.colour[2]);
+        // THE MATERIAL'S, already linear (piece_table.cpp linearises it
+        // once, where it is read). It was Rec. 709 over the piece's drawn
+        // colour, which made the paint decide what the timber passes on.
+        const MaterialDef& mat = table_->material(d.material);
+        for (int k = 0; k < 3; ++k) out[i].albedo[k] = mat.albedo[k];
         out[i].id = q.id;
         // The piece's own x axis, which for a yaw is (cos, 0, sin).
         const float ex[3] = {1.0f, 0.0f, 0.0f};
@@ -406,7 +477,6 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         out[i].cs = ax[0];
         out[i].sn = ax[2];
     }
-    return n;
 }
 
 // Every piece whose BUILD CELL meets the world box, once each.

@@ -665,7 +665,19 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             const bool has = ms != slot_.end() && ms->second.mean != ~0u &&
                              ms->second.seen && ms->second.type < types_.size();
             bo.pitch[2] = has ? float(ms->second.mean * 6u) : -1.0f;
-            bo.pitch[3] = bx[b].albedo;
+            // THE ALBEDO, RGB, PACKED INTO ONE FLOAT. There is nowhere
+            // else for it -- the box is four float4 and every word is
+            // spoken for -- and 8 bits a channel is plenty for a
+            // reflectance that multiplies an estimate made from a few
+            // hundred rays. Exact in a float either way: the largest
+            // value is 16,777,215 and 2^24 is where exactness ends, which
+            // is the same bound the tile origin is packed against.
+            {
+                const float r = (std::min)(255.0f, bx[b].albedo[0] * 255.0f + 0.5f);
+                const float g = (std::min)(255.0f, bx[b].albedo[1] * 255.0f + 0.5f);
+                const float bl = (std::min)(255.0f, bx[b].albedo[2] * 255.0f + 0.5f);
+                bo.pitch[3] = float(int(r)) + float(int(g)) * 256.0f + float(int(bl)) * 65536.0f;
+            }
             // WHICH MESH FACE EACH SLAB OF THIS BOX IS, three bits each:
             // the ray knows which slab it entered through and has to read
             // THAT face's mean, not the piece's average of a daylit

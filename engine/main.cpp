@@ -8973,7 +8973,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  er.ev100, std::exp2(er.adapted_log2), std::exp2(er.target_log2), er.exposure,
                                  g_renderer.ev_comp(),
                                  g_renderer.tonemap() == 1u ? "AgX" : g_renderer.tonemap() == 2u ? "ACES" : "raw");
-                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux at the eye from visible local lights); "
+                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux on the ground under the eye, from the lights and the emissive pieces in clear view); "
                                     "the open sky's own exposure EV100 %.2f, the eye enclosed %.3f, so indoors it is "
                                     "held at EV100 %.2f (%.2g stops under)\n",
                                  g_renderer.light_presence(), g_renderer.light_lux_at_eye(),
@@ -10268,6 +10268,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     q[0] = 0.0f; q[1] = std::sin(r * 0.5f); q[2] = 0.0f; q[3] = std::cos(r * 0.5f);
                 };
                 uint32_t door[2] = {0, 0};
+                // The wall the window goes in: the lower course of the +z
+                // side, its +x half, captured the way the doorway's two
+                // are so nothing has to search for it later.
+                uint32_t win_wall = 0;
                 float q0[4];
                 yq(0.0f, q0);
                 // ALL FOUR TILES AT ONE HEIGHT, and the walls on top of
@@ -10295,6 +10299,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             p[1] = top + 2.0f * float(course);
                             const uint32_t id = g_structures.place(t_wall, p, q, 0.0);
                             if (side == 0 && half == 0) door[course] = id;
+                            if (side == 1 && half == 1 && course == 0) win_wall = id;
                         }
                 // A FLAT CEILING OF FLOOR PIECES, not a gabled roof. Two
                 // 2x2 roof slopes over a square hut leave the two GABLE
@@ -10428,6 +10433,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // leaves the panel placed, drawn and GLOWING and
                         // tells the room nothing, so the only thing that
                         // moves between these two is the light it sheds.
+                        // AND THE EYE KNOWS IT IS THERE. An emissive
+                        // piece is a light in view by every meaning the
+                        // player has -- it is the thing making the room
+                        // visible -- but it is not in the light list, so
+                        // dark vision metered a room lit by a lamp panel
+                        // as UNLIT and held the eye at the open-sky floor.
+                        // Measured here because this is the one room in
+                        // the engine lit by an emitter and nothing else.
+                        const float lamp_lux = g_renderer.light_lux_at_eye();
+                        const float lamp_seen = g_renderer.light_presence();
                         const float gain = g_renderer.build_emit();
                         g_renderer.set_build_emit(0.0f);
                         const double lamp_dark =
@@ -10449,6 +10464,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // single turn finding none of it is the honest
                         // answer and not a fault. Half a metre out it is
                         // most of the cap and no turn can miss it.
+                        const bool ok_seen = lamp_lux > 0.0f && lamp_seen > 0.5f;
+                        std::fprintf(f, "  the lamp is a LIGHT IN VIEW: %.3g lux on the ground "
+                                        "under the eye, light presence %.2f -- %s\n",
+                                     double(lamp_lux), double(lamp_seen),
+                                     ok_seen ? "PASS" : "FAIL");
                         const float lz[4] = {0.5f, 1.0f, 2.0f, 3.0f};
                         double lux[4] = {0, 0, 0, 0};
                         for (int k = 0; k < 4; ++k) {
@@ -10603,10 +10623,67 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     }
                 }
 
+                // A WINDOW (ADR-012 phase 4), and the whole of its claim:
+                // a room with one is BETWEEN a sealed room and a room with
+                // a doorway. One 2 x 2 wall of the +z side comes out and
+                // two 1 m modules go back in its place -- a panel and a
+                // window -- so what is opened is a window and not a
+                // missing wall. It is put back before the doorway is
+                // opened, the way the lamp is, so nothing downstream moves.
+                bool ok_window = false;
+                double with_window = 0.0;
+                {
+                    const int t_panel = g_pieces.find("wood_panel_1x2");
+                    const int t_win = g_pieces.find("wood_window_1x2");
+                    if (t_panel < 0 || t_win < 0 || !win_wall) {
+                        std::fprintf(f, "  VOID: no window piece in the table\n");
+                    } else {
+                        float wq[4];
+                        yq(0.0f, wq);
+                        float wp[3] = {hx + 1.0f, top, hz + 2.0f};
+                        float pp[3] = {hx + 0.5f, top, hz + 2.0f};
+                        float wpp[3] = {hx + 1.5f, top, hz + 2.0f};
+                        g_structures.remove(win_wall);
+                        const uint32_t pa = g_structures.place(t_panel, pp, wq, 0.0);
+                        const uint32_t pb = g_structures.place(t_win, wpp, wq, 0.0);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        with_window = measure("one wall module made a window",
+                                              "build/leak_hut_window.bmp");
+                        // AND BACK, so the doorway reading below is the one
+                        // every earlier run took.
+                        if (pa) g_structures.remove(pa);
+                        if (pb) g_structures.remove(pb);
+                        g_structures.place(t_wall, wp, wq, 0.0);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        ok_window = pa != 0 && pb != 0 && with_window > sealed_told * 1.5;
+                        std::fprintf(f, "  a window: the room is %.4g nits against %.4g sealed "
+                                        "(%.1fx) -- %s\n",
+                                     with_window, sealed_told,
+                                     sealed_told > 0.0 ? with_window / sealed_told : 0.0,
+                                     ok_window ? "PASS" : "FAIL");
+                    }
+                }
+
                 for (int c = 0; c < 2; ++c)
                     if (door[c]) g_structures.remove(door[c]);
                 build_world_changed();
                 const double with_door = measure("a 2 x 4 m doorway opened", "build/leak_hut_door.bmp");
+                // AND THE UPPER BOUND, which is the half of phase 4's claim
+                // that a bigger hole would also pass: a window is BETWEEN a
+                // sealed room and a doorway, so it has to be under one too.
+                // A window that read as a doorway would mean the frame had
+                // stopped occluding, which is what `occludes_light` being a
+                // whole-piece bit risks.
+                if (ok_window) {
+                    ok_window = with_window < with_door;
+                    std::fprintf(f, "  a window: ... and %.4g nits is under a 2 x 4 m doorway's "
+                                    "%.4g (%.0f%% of it) -- %s\n",
+                                 with_window, with_door,
+                                 with_door > 0.0 ? 100.0 * with_window / with_door : 0.0,
+                                 ok_window ? "PASS" : "FAIL");
+                }
                 // WHICH WAY THE OUTSIDE IS (ADR-010 decision 3), which is
                 // the whole of phase 2 and the thing a player could not see:
                 // one scalar served every surface in a room however it
@@ -10861,7 +10938,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
                              sealed_enc, door_enc, d_sealed, d_blind, d_door,
                              (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed &&
-                              opened && ok_dir && ok_emit && ok_gone)
+                              opened && ok_dir && ok_emit && ok_gone && ok_window)
                                  ? "PASS"
                                  : "FAIL");
 
@@ -14429,6 +14506,207 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(fo.occludes && fo.occludes_set && !de.occludes && de.occludes_set &&
                       tb.occludes_light && !tb.occludes_set, buf);
             }
+
+        // 27. WHAT A PIECE IS MADE OF (ADR-009 decision 11b). Three
+        // unrelated things wanted this axis and none of them could be
+        // asked without it: what a wall passes on, whether it is a
+        // window, and one day whether stone may stand on a wood frame. On
+        // a table the test writes itself, so retuning the shipping rows
+        // moves nothing here -- and then on the shipping table, which is
+        // the only thing that catches a typo in the data everybody plays.
+        {
+            std::fprintf(f, "\n27. what a piece is made of\n");
+            const char* mp = "build/build_test_materials.json";
+            if (FILE* mf = std::fopen(mp, "w")) {
+                std::fprintf(mf, "%s",
+                    "{\"materials\": [\n"
+                    "  {\"id\": \"m_wood\", \"albedo\": \"#73502f\"},\n"
+                    "  {\"id\": \"m_glass\", \"albedo\": \"#1a1a1a\", \"occludes_light\": false}\n"
+                    "],\n \"pieces\": [\n"
+                    "  {\"id\": \"m_a\", \"material\": \"m_wood\", \"colour\": \"#ffffff\",\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}},\n"
+                    "  {\"id\": \"m_pane\", \"material\": \"m_glass\",\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}},\n"
+                    "  {\"id\": \"m_shut\", \"material\": \"m_glass\", \"occludes_light\": true,\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}},\n"
+                    "  {\"id\": \"m_none\",\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}}\n"
+                    "]}\n");
+                std::fclose(mf);
+            }
+            engine::build::PieceTable mt;
+            std::string merr;
+            const bool mok = mt.load(mp, merr);
+            check(mok, mok ? "27 the material table loads" : "27 " + merr);
+            if (mok) {
+                auto mrow = [&](const char* id) -> const engine::build::PieceDef& {
+                    return mt[mt.find(id) >= 0 ? mt.find(id) : 0];
+                };
+                const engine::build::PieceDef& ma = mrow("m_a");
+                const engine::build::PieceDef& mpane = mrow("m_pane");
+                const engine::build::PieceDef& mshut = mrow("m_shut");
+                const engine::build::PieceDef& mnone = mrow("m_none");
+                const engine::build::MaterialDef& mw = mt.material(ma.material);
+                // THE BOUNCE IS THE TIMBER'S, NOT THE PAINT'S. m_a is
+                // painted white and made of wood: its albedo has to be
+                // the wood's, or a coat of limewash would light the room.
+                std::snprintf(buf, sizeof buf,
+                              "27a the bounce is the material's, not the paint's: m_a is painted "
+                              "#ffffff and made of %s, albedo %.3f %.3f %.3f (linear)",
+                              mw.id.c_str(), double(mw.albedo[0]), double(mw.albedo[1]),
+                              double(mw.albedo[2]));
+                check(mw.id == "m_wood" && mw.albedo[0] > 0.1f && mw.albedo[0] < 0.25f &&
+                      mw.albedo[1] < mw.albedo[0] && mw.albedo[2] < mw.albedo[1], buf);
+                std::snprintf(buf, sizeof buf,
+                              "27b a pane is a window by being GLASS: occludes_light %d where its "
+                              "shape is a 2 x 2 wall; a shutter of the same glass overrides it to %d",
+                              mpane.occludes_light ? 1 : 0, mshut.occludes_light ? 1 : 0);
+                check(!mpane.occludes_light && !mpane.gi_occluder() && mshut.occludes_light, buf);
+                std::snprintf(buf, sizeof buf,
+                              "27c a row that names no material takes the first (%s), so a "
+                              "pieces.json written before this means what it always meant",
+                              mt.material(mnone.material).id.c_str());
+                check(mnone.material == 0 && mt.material(mnone.material).id == "m_wood", buf);
+                // A TYPO IS REFUSED, NOT DEFAULTED. Falling back to wood
+                // would put a stone wall's bounce, its window bit and its
+                // structural rule on the wrong axis, and all three are
+                // invisible in a still.
+                const char* bp = "build/build_test_badmat.json";
+                if (FILE* bf = std::fopen(bp, "w")) {
+                    std::fprintf(bf, "%s",
+                        "{\"materials\": [{\"id\": \"m_wood\"}],\n"
+                        " \"pieces\": [{\"id\": \"m_x\", \"material\": \"m_stone\",\n"
+                        "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}}]}\n");
+                    std::fclose(bf);
+                }
+                engine::build::PieceTable bt;
+                std::string berr;
+                const bool bad = bt.load(bp, berr);
+                std::snprintf(buf, sizeof buf,
+                              "27d a material the table has not got is REFUSED, not defaulted: %s",
+                              bad ? "it loaded" : berr.c_str());
+                check(!bad && berr.find("m_stone") != std::string::npos, buf);
+            }
+            // AND THE SHIPPING TABLE, which is the only thing that catches
+            // a typo in the data everybody plays.
+            int no_mat = 0;
+            for (int i = 0; i < g_pieces.size(); ++i)
+                if (g_pieces[i].material < 0 || g_pieces[i].material >= g_pieces.materials())
+                    ++no_mat;
+            std::snprintf(buf, sizeof buf,
+                          "27e every shipping row names a material the table has: %d of %d out of "
+                          "range, over %d materials",
+                          no_mat, g_pieces.size(), g_pieces.materials());
+            check(no_mat == 0 && g_pieces.materials() >= 1, buf);
+            // AND THE OPENING (ADR-012 phase 4). A window is a wall with a
+            // hole declared as numbers -- the mesh stays one box, because
+            // the surface cache allots a tile per piece and BG_FACES is 6,
+            // so a frame built of four boxes would have twenty-four faces
+            // and no lightmap. The draw and the shadow pass cut it.
+            {
+                const char* op = "build/build_test_opening.json";
+                if (FILE* of = std::fopen(op, "w")) {
+                    std::fprintf(of, "%s",
+                        "{\"pieces\": [{\"id\": \"o_x\",\n"
+                        "   \"shape\": {\"kind\": \"wall\", \"w\": 1.0, \"h\": 2.0, "
+                        "\"thickness\": 0.12,\n"
+                        "              \"opening\": {\"w\": 1.0, \"h\": 1.0}}}]}\n");
+                    std::fclose(of);
+                }
+                engine::build::PieceTable ot;
+                std::string oerr;
+                const bool oloaded = ot.load(op, oerr);
+                std::snprintf(buf, sizeof buf,
+                              "27f an opening as wide as its wall leaves no frame and is REFUSED: "
+                              "%s", oloaded ? "it loaded" : oerr.c_str());
+                check(!oloaded && oerr.find("frame") != std::string::npos, buf);
+
+                const int wi = g_pieces.find("wood_window_1x2");
+                if (wi < 0) {
+                    check(false, "27g the shipping table has no window");
+                } else {
+                    const engine::build::PieceDef& wd = g_pieces[wi];
+                    // IT OCCLUDES, and that is the point: the frame is
+                    // timber. `occludes_light` false would take the WHOLE
+                    // module out of the GI, frame and all, which is what
+                    // a glazed pane wants and a hole in a wall does not --
+                    // 27i is where the frame's four boxes are measured.
+                    std::snprintf(buf, sizeof buf,
+                                  "27g the shipping window: a %.1f x %.1f m wall with a %.2f x "
+                                  "%.2f m hole (%.0f%% of the face), and it OCCLUDES "
+                                  "(occludes_light %d) because its frame is timber",
+                                  double(wd.w), double(wd.h), double(wd.opening[0]),
+                                  double(wd.opening[1]),
+                                  100.0 * double(wd.opening[0] * wd.opening[1] / (wd.w * wd.h)),
+                                  wd.occludes_light ? 1 : 0);
+                    check(wd.has_opening() && wd.occludes_light &&
+                          wd.opening[0] < wd.w && wd.opening[1] < wd.h, buf);
+                }
+                // AND NOTHING ELSE HAS ONE. An opening is a discard in two
+                // pixel shaders, so a row that grew one by accident would
+                // put a hole through a wall and nothing would say so.
+                int holed = 0;
+                for (int i = 0; i < g_pieces.size(); ++i)
+                    if (g_pieces[i].has_opening() && g_pieces[i].id != "wood_window_1x2") ++holed;
+                std::snprintf(buf, sizeof buf,
+                              "27h no other shipping row has an opening: %d of %d", holed,
+                              g_pieces.size());
+                check(holed == 0, buf);
+            }
+            // AND THE FRAME OCCLUDES WHILE THE HOLE DOES NOT. A window
+            // contributes FOUR boxes to the GI -- two jambs, a sill and a
+            // lintel -- where every other piece contributes one, so the
+            // timber blocks light and only the opening is open. Asserted
+            // geometrically rather than on a nits reading: a point on the
+            // piece's own plane at the middle of the hole must be inside
+            // NO box, and one in the middle of a jamb must be inside one.
+            {
+                const int tw2 = g_pieces.find("wood_window_1x2");
+                if (tw2 >= 0) {
+                    const engine::build::PieceDef& wd = g_pieces[tw2];
+                    const float wy = g_renderer.world().height(820.0f, -300.0f);
+                    const float wq2[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                    const float wp2[3] = {820.0f, wy + 1.5f, -300.0f};
+                    const uint32_t wid2 = g_structures.place(tw2, wp2, wq2, 0.0);
+                    engine::build::Structures::Box wb[32];
+                    const size_t wn = g_structures.boxes_near(wp2, 1.5f, 32, wb);
+                    size_t mine = 0;
+                    for (size_t i = 0; i < wn; ++i)
+                        if (wb[i].id == wid2) ++mine;
+                    // FROM THE GI BOX'S OWN CENTRE, not the piece's
+                    // position: a wall's model origin is at its FOOT, so
+                    // `gi_c` is a metre up and a probe measured from the
+                    // placement lands in the sill.
+                    auto inside = [&](float dx, float dy) {
+                        for (size_t i = 0; i < wn; ++i) {
+                            if (wb[i].id != wid2) continue;
+                            const float px = wp2[0] + wd.gi_c[0] + dx;
+                            const float py = wp2[1] + wd.gi_c[1] + dy;
+                            const float pz = wp2[2] + wd.gi_c[2];
+                            if (std::fabs(px - wb[i].c[0]) <= wb[i].h[0] &&
+                                std::fabs(py - wb[i].c[1]) <= wb[i].h[1] &&
+                                std::fabs(pz - wb[i].c[2]) <= wb[i].h[2])
+                                return true;
+                        }
+                        return false;
+                    };
+                    const bool hole = !inside(0.0f, 0.0f);
+                    const float jx2 = 0.5f * (0.5f * wd.w + 0.5f * wd.opening[0]);
+                    const bool jamb = inside(jx2, 0.0f);
+                    const float sy2 = 0.5f * (0.5f * wd.h + 0.5f * wd.opening[1]);
+                    const bool sill = inside(0.0f, -sy2);
+                    std::snprintf(buf, sizeof buf,
+                                  "27i a window is its FRAME: %zu boxes where every other piece "
+                                  "is 1; the middle of the hole is in none of them (%d), a jamb "
+                                  "is (%d) and so is the sill (%d)",
+                                  mine, hole ? 1 : 0, jamb ? 1 : 0, sill ? 1 : 0);
+                    check(mine == 4 && hole && jamb && sill, buf);
+                    if (wid2) g_structures.remove(wid2);
+                    build_world_changed();
+                }
+            }
+
+        }
 
             // EVERY SHIPPING ROW, PRINTED. The assertion is on the kinds
             // that make a room: if the rule ever stopped tagging a wall, a

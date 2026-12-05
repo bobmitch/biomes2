@@ -1,112 +1,235 @@
 {
   "_note": "What a construction piece IS (engine/build/piece_table.h, docs/adr-009-materials-recipes-construction.md decision 1b). Gameplay data, never in the golden hash. SIZES ARE PARAMETERS: `shape` is a closed-vocabulary kind (wall, floor, roof_45, post, beam) and its numbers, and the mesh, the collision hull and the SNAP POINTS are all derived from them -- a 3x1 wall is one more row here and no code, and a snap point can never be out of step with the geometry it sits on because nobody typed it twice. EVERY KIND READS ITS NUMBERS THE SAME WAY -- w across, h up, thickness deep -- except a floor and a roof, whose h is DEPTH because they lie down. A post STANDS (2 m of h) and a beam LIES (2 m of w), and that, with their sockets, is the whole difference between them. A ROOF'S PITCH IS A PARAMETER TOO: `shape.rise` is how far it climbs over its depth and defaults to the depth, which is the 45 degrees the kind is named for; 2 x 2 rising 1 is 26.6 degrees. The module is 1 m. The 1 m pieces are PANELS and the 2 m ones WALLS: the same kind, a different name and a different place in the build menu, because they are used for different work -- one is trim and detail, the other is a room. A piece with a `station` block lets things be built within radius_m of it; that is all a workbench is.",
+  "materials": [
+    {
+      "id": "wood",
+      "albedo": "#73502f",
+      "_note": "Dry sawn softwood. Its luminance, 0.096, is the MEAN of the thirteen per-row colours it replaces (0.075 to 0.141), so moving the bounce off the paint and onto the timber changes how the light is spread without changing how much there is."
+    },
+    {
+      "id": "thatch",
+      "albedo": "#9a8450",
+      "_note": "Straw and reed: paler and warmer than timber, and it is what a roof will be made of."
+    },
+    {
+      "id": "glass",
+      "albedo": "#1a1a1a",
+      "occludes_light": false,
+      "_note": "A pane. ADR-011 decision 2: the lighting is told to ignore it, where it still collides, draws and takes damage. Nothing is made of it yet; a window piece is ADR-012 phase 4."
+    }
+  ],
   "pieces": [
     {
       "id": "wood_panel_1x1",
+      "material": "wood",
       "name": "Wood panel 1x1",
       "category": "walls",
-      "shape": {"kind": "wall", "w": 1.0, "h": 1.0, "thickness": 0.12},
+      "shape": {
+        "kind": "wall",
+        "w": 1.0,
+        "h": 1.0,
+        "thickness": 0.12
+      },
       "colour": "#7a5230",
       "health": 200
     },
     {
       "id": "wood_panel_1x2",
+      "material": "wood",
       "name": "Wood panel 1x2",
       "category": "walls",
-      "shape": {"kind": "wall", "w": 1.0, "h": 2.0, "thickness": 0.12},
+      "shape": {
+        "kind": "wall",
+        "w": 1.0,
+        "h": 2.0,
+        "thickness": 0.12
+      },
       "colour": "#7a5230",
       "health": 260
     },
     {
+      "id": "wood_window_1x2",
+      "material": "wood",
+      "name": "Wood window 1x2",
+      "category": "walls",
+      "colour": "#754d2d",
+      "health": 180,
+      "_note": "ADR-012 phase 4. An unglazed opening in a wall module: the draw and the shadow pass both cut the hole, and the GI sees the FRAME as four boxes (two jambs, a sill and a lintel) so the timber occludes and only the hole is open. It still collides, so nobody climbs through it.",
+      "shape": {
+        "kind": "wall",
+        "w": 1.0,
+        "h": 2.0,
+        "thickness": 0.12,
+        "opening": {
+          "w": 0.7,
+          "h": 1.0
+        }
+      }
+    },
+    {
       "id": "wood_wall_2x1",
+      "material": "wood",
       "name": "Wood wall 2x1",
       "category": "walls",
-      "shape": {"kind": "wall", "w": 2.0, "h": 1.0, "thickness": 0.12},
+      "shape": {
+        "kind": "wall",
+        "w": 2.0,
+        "h": 1.0,
+        "thickness": 0.12
+      },
       "colour": "#754d2d",
       "health": 260
     },
     {
       "id": "wood_wall_2x2",
+      "material": "wood",
       "name": "Wood wall 2x2",
       "category": "walls",
-      "shape": {"kind": "wall", "w": 2.0, "h": 2.0, "thickness": 0.12},
+      "shape": {
+        "kind": "wall",
+        "w": 2.0,
+        "h": 2.0,
+        "thickness": 0.12
+      },
       "colour": "#754d2d",
       "health": 320
     },
     {
       "id": "wood_floor_1x1",
+      "material": "wood",
       "name": "Wood floor 1x1",
       "category": "floors",
-      "shape": {"kind": "floor", "w": 1.0, "h": 1.0, "thickness": 0.12},
+      "shape": {
+        "kind": "floor",
+        "w": 1.0,
+        "h": 1.0,
+        "thickness": 0.12
+      },
       "colour": "#80573a",
       "health": 200
     },
     {
       "id": "wood_floor_2x2",
+      "material": "wood",
       "name": "Wood floor 2x2",
       "category": "floors",
-      "shape": {"kind": "floor", "w": 2.0, "h": 2.0, "thickness": 0.12},
+      "shape": {
+        "kind": "floor",
+        "w": 2.0,
+        "h": 2.0,
+        "thickness": 0.12
+      },
       "colour": "#80573a",
       "health": 320
     },
     {
       "id": "wood_roof_1x1",
+      "material": "wood",
       "name": "Wood roof 1x1",
       "category": "roofs",
-      "shape": {"kind": "roof_45", "w": 1.0, "h": 1.0, "thickness": 0.12},
+      "shape": {
+        "kind": "roof_45",
+        "w": 1.0,
+        "h": 1.0,
+        "thickness": 0.12
+      },
       "colour": "#6b4527",
       "health": 200
     },
     {
       "id": "wood_roof_2x2",
+      "material": "wood",
       "name": "Wood roof 2x2",
       "category": "roofs",
-      "shape": {"kind": "roof_45", "w": 2.0, "h": 2.0, "thickness": 0.12},
+      "shape": {
+        "kind": "roof_45",
+        "w": 2.0,
+        "h": 2.0,
+        "thickness": 0.12
+      },
       "colour": "#6b4527",
       "health": 320
     },
     {
       "id": "wood_roof_2x2x1",
+      "material": "wood",
       "name": "Wood roof 2x2 shallow",
       "category": "roofs",
-      "shape": {"kind": "roof_45", "w": 2.0, "h": 2.0, "rise": 1.0, "thickness": 0.12},
+      "shape": {
+        "kind": "roof_45",
+        "w": 2.0,
+        "h": 2.0,
+        "rise": 1.0,
+        "thickness": 0.12
+      },
       "colour": "#6b4527",
       "health": 320
     },
     {
       "id": "wood_beam_2",
+      "material": "wood",
       "name": "Wood beam (across)",
       "category": "frame",
-      "shape": {"kind": "beam", "w": 2.0, "h": 0.2, "thickness": 0.2},
+      "shape": {
+        "kind": "beam",
+        "w": 2.0,
+        "h": 0.2,
+        "thickness": 0.2
+      },
       "colour": "#6b4527",
       "health": 240
     },
     {
       "id": "wood_post_2",
+      "material": "wood",
       "name": "Wood post (upright)",
       "category": "frame",
-      "shape": {"kind": "post", "w": 0.2, "h": 2.0, "thickness": 0.2},
+      "shape": {
+        "kind": "post",
+        "w": 0.2,
+        "h": 2.0,
+        "thickness": 0.2
+      },
       "colour": "#6b4527",
       "health": 240
     },
     {
       "id": "mushroom_lamp",
+      "material": "wood",
       "name": "Mushroom lamp",
       "category": "light",
       "_note": "The first emissive piece (ADR-010 decision 7). A 1 m panel of glowing caps behind a wooden frame: an AREA emitter, which is what the probe volume is for -- a candle or a torch is a few rays a probe and stays a local light with its own shadow map. It is a `wall` so it lands on the build lattice like any panel; a lamp of its own shape waits for furniture. `emissive` is a colour as typed and its radiance in nits, and the same number both lights the room and makes the panel look lit.",
-      "shape": {"kind": "wall", "w": 1.0, "h": 1.0, "thickness": 0.12},
+      "shape": {
+        "kind": "wall",
+        "w": 1.0,
+        "h": 1.0,
+        "thickness": 0.12
+      },
       "colour": "#6a5a44",
-      "emissive": {"colour": "#86d8ff", "nits": 250},
+      "emissive": {
+        "colour": "#86d8ff",
+        "nits": 250
+      },
       "health": 160
     },
     {
       "id": "workbench",
+      "material": "wood",
       "name": "Workbench",
       "category": "stations",
-      "shape": {"kind": "floor", "w": 1.6, "h": 0.9, "thickness": 0.9},
+      "shape": {
+        "kind": "floor",
+        "w": 1.6,
+        "h": 0.9,
+        "thickness": 0.9
+      },
       "colour": "#8a6038",
       "health": 400,
-      "station": {"name": "workbench", "level": 1, "radius_m": 20}
+      "station": {
+        "name": "workbench",
+        "level": 1,
+        "radius_m": 20
+      }
     }
   ]
 }

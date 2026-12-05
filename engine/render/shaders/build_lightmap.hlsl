@@ -312,7 +312,8 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             // slab test returning the entry distance it computes anyway.
             float best = kBgFar;
             float3 bem = float3(0.0f, 0.0f, 0.0f);
-            float bslot = -1.0f, balb = 0.0f, bmap = 0.0f;
+            float bslot = -1.0f, bmap = 0.0f;
+            float3 balb = float3(0.0f, 0.0f, 0.0f);
             int bface = -1;
             for (uint bj = 0; bj < bn; ++bj) {
                 const LmBox bx = g_lm_boxes[b0 + bj];
@@ -329,7 +330,14 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                                               bx.h_sn.x, bx.h_sn.y, bx.h_sn.z, hf);
                 if (t < best) {
                     best = t; bem = bx.em.xyz;
-                    bslot = bx.pitch.z; balb = bx.pitch.w; bmap = bx.em.w; bface = hf;
+                    // The sender's albedo, 8 bits a channel in one float
+                    // (build_lightmap.cpp packs it; the box has no spare
+                    // word for three).
+                    const float pk = bx.pitch.w;
+                    balb = float3(fmod(pk, 256.0f),
+                                  fmod(floor(pk / 256.0f), 256.0f),
+                                  floor(pk / 65536.0f)) * (1.0f / 255.0f);
+                    bslot = bx.pitch.z; bmap = bx.em.w; bface = hf;
                 }
                 // NO EARLY-OUT. Phase 1 could stop at the first box a ray
                 // met, because all it asked was whether the ray got out;
@@ -359,8 +367,21 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                     const uint mf = (uint(bmap) >> (uint(bface) * 3u)) & 7u;
                     if (mf < 6u) {
                         const float4 mn = u_lm_mean[uint(bslot) + mf];
-                        bounced += balb * mn.a;      // the sky it passes on
-                        lit += balb * mn.rgb;        // and the LAMPS it passes on
+                        // THE SKY IT PASSES ON, and this one stays a
+                        // LUMINANCE. The texel's `.a` is a share of the
+                        // hour's sky and the pixel shader multiplies the
+                        // sky's own colour by it, so a coloured share
+                        // would need three channels where the atlas has
+                        // one -- the lamps have the other three. A tinted
+                        // sky bounce is a second atlas, and it is the one
+                        // piece of this a material cannot buy for free
+                        // (gaps.md).
+                        bounced += dot(balb, float3(0.2126f, 0.7152f, 0.0722f)) * mn.a;
+                        // AND THE LAMPS, IN COLOUR, which is what the
+                        // material was wanted for: these are absolute
+                        // radiances in the texel's own rgb, so an oak wall
+                        // passing a blue lamp's light on warms it.
+                        lit += balb * mn.rgb;
                     }
                 }
             }

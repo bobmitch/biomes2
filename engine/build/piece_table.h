@@ -182,8 +182,42 @@ struct PieceDef {
     // here, so a shallower roof is one more row and no code.
     float rise = 0.0f;
     float thickness = 0.12f;
+    // A HOLE THROUGH IT, in metres, centred on the face: `shape.opening`.
+    // Zero for everything that is solid, which is every row but a window.
+    //
+    // IT IS A PIXEL, NOT A MESH. The mesh stays ONE box -- the surface
+    // cache allots a tile per piece and BG_FACES is 6, so a frame built
+    // of four boxes would have twenty-four faces and no lightmap -- and
+    // the two big faces discard the opening instead, in the draw AND in
+    // the shadow pass. Physics and the navmesh keep the solid box, which
+    // is what stops anyone climbing through a window, and the frame has
+    // no reveal: at 0.12 m there is nothing to see edge-on.
+    //
+    // THE LIGHT THROUGH IT IS `occludes_light`, not this. ADR-011
+    // decision 2 made that one bit on purpose -- the same bit serves a
+    // railing, a lattice and an open frame -- so the GI ignores the WHOLE
+    // piece, frame included. The frame's share of the face is the error
+    // that buys, and `shape.parts` is the exact fix (gaps.md).
+    float opening[2] = {0.0f, 0.0f};
+    bool  has_opening() const { return opening[0] > 0.0f && opening[1] > 0.0f; }
     float health = 200.0f;
     float colour[3] = {0.45f, 0.31f, 0.18f};   // sRGB as typed
+    // WHAT IT IS MADE OF, as against what it is painted (ADR-009 decision
+    // 11b, whose own example JSON wrote `"material": "wood"` and whose
+    // loader never read it). An index into the table's `materials`, never
+    // a name here: three unrelated things want this axis and none of them
+    // wants a string compare per piece per frame.
+    //
+    //   the BOUNCE's albedo   -- what a wall passes on is a property of
+    //     the timber, not of the paint. It was `colour`'s own luminance,
+    //     so a wall painted dark threw less light than the same wall
+    //     painted pale, which is backwards for anything but a thin wash.
+    //   `occludes_light`      -- a pane is a material, not a shape, so
+    //     glass defaults the bit that ADR-011 decision 2 made a window.
+    //   the STRUCTURAL rule   -- "stone on a wood frame is a different
+    //     question from stone on stone" is the player's own reason for
+    //     deferring it, and it cannot be asked at all without this.
+    int material = 0;
     // WHAT THE PIECE GIVES OFF (ADR-010 decision 7): linear nits, the
     // colour as typed times `emissive.nits`, zero for everything that
     // does not emit. The probe volume's rays return it (build_gi.h) and
@@ -294,9 +328,32 @@ struct PieceDef {
     int lm_texels = 0;
 };
 
+// WHAT A PIECE IS MADE OF. A named row, because the three things that
+// want it want to compare materials with each other -- a rule about
+// stone on wood is a statement about two of these, and a per-piece field
+// could never express it.
+//
+// It carries what has a CONSUMER and nothing else. Health stays on the
+// piece (a 1 m panel and a 3 m wall of the same timber are not equally
+// strong) and so does the drawn grain, which is a function of the kind.
+struct MaterialDef {
+    std::string id;
+    // LINEAR, and the bounce's own albedo. Authored sRGB like every other
+    // colour in the engine and linearised once, here, so nothing
+    // downstream has to remember which space it is in.
+    float albedo[3] = {0.12f, 0.06f, 0.025f};
+    // ADR-011 decision 2: one bit, not a glass special case -- the same
+    // one serves a railing, a lattice, a grate and an open frame. A row
+    // may still override it; this is what the material says by default.
+    bool occludes_light = true;
+};
+
 class PieceTable {
 public:
     bool load(const char* path, std::string& error);
+    const MaterialDef& material(int i) const { return m_[size_t(i < 0 || i >= int(m_.size()) ? 0 : i)]; }
+    int materials() const { return int(m_.size()); }
+    int find_material(const std::string& id) const;   // -1 if none
     int find(const std::string& id) const;     // -1 if none
     const PieceDef& operator[](int i) const { return p_[size_t(i)]; }
     int size() const { return int(p_.size()); }
@@ -312,6 +369,7 @@ private:
     // looks like a shading bug.
     static void build_lightmap(PieceDef& d);
     std::vector<PieceDef> p_;
+    std::vector<MaterialDef> m_;
 };
 
 }  // namespace build

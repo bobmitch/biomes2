@@ -114,9 +114,51 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     return o;
 }
 
-float4 vs_build_shadow(VSIn v, uint iid : SV_InstanceID) : SV_Position {
+// THE SHADOW PASS CARRIES THE OPENING TOO, and it has to: a window whose
+// hole is a discard in the colour pass alone would let the eye see
+// through it and still cast the shadow of a solid wall, which is the
+// whole of what a window is for.
+struct ShadowOut {
+    float4 clip  : SV_Position;
+    float3 local : TEXCOORD0;
+    nointerpolation float3 lnrm : TEXCOORD1;
+    nointerpolation float  look : TEXCOORD2;
+};
+
+ShadowOut vs_build_shadow(VSIn v, uint iid : SV_InstanceID) {
     const BuildInst b = g_build[iid];
-    return mul(float4(b.pos + qrot_build(b.rot, v.pos), 1.0f), view_proj);
+    ShadowOut o;
+    o.clip = mul(float4(b.pos + qrot_build(b.rot, v.pos), 1.0f), view_proj);
+    o.local = v.pos;
+    o.lnrm = v.nrm;
+    o.look = b.look;
+    return o;
+}
+
+// WHAT THE DRAW IS TOLD ABOUT A PIECE'S SHAPE, unpacked (build_renderer.cpp
+// packs it): the KIND in the low three bits, then the opening in
+// centimetres, width and height. Everything solid is just its kind, so
+// this returns a zero opening and costs two instructions.
+float piece_kind(float look, out float2 opening) {
+    const float k = fmod(look, 8.0f);
+    const float packed = floor(look / 8.0f);
+    opening = float2(fmod(packed, 512.0f), floor(packed / 512.0f)) * 0.01f;
+    return k;
+}
+
+// IS THIS PIXEL IN THE HOLE? Only on the two big faces -- a wall is w
+// across, h up and thickness deep, so the opening is cut in the faces
+// whose normal is the thickness axis. The four edge quads are the wall's
+// own 12 cm rim and stay solid, which is what makes the frame a frame.
+bool in_opening(float2 opening, float3 local, float3 lnrm) {
+    if (opening.x <= 0.0f || abs(lnrm.z) < 0.5f) return false;
+    return abs(local.x) < opening.x * 0.5f && abs(local.y) < opening.y * 0.5f;
+}
+
+void ps_build_shadow(ShadowOut i) {
+    float2 opening;
+    piece_kind(i.look, opening);
+    if (in_opening(opening, i.local, i.lnrm)) discard;
 }
 
 // ---------------------------------------------------------------------------
@@ -346,6 +388,11 @@ SceneOut ps_build(VSOut i) {
     // The particle layer lost a whole draw mode to exactly this -- fwidth
     // inside the branch returned NaN and every comparison went false.
     const float3 dl = abs(fwidth(i.local)) + 1e-6f;
+    // THE HOLE. Before anything is shaded, and on both big faces, so a
+    // window is seen through rather than painted to look like glass.
+    float2 opening;
+    const float kind = piece_kind(i.look, opening);
+    if (in_opening(opening, i.local, i.lnrm)) discard;
     float3 n = normalize(i.nrm);
     if (dot(n, v) < 0.0f) n = -n;
     if (i.mode > 2.5f) {
@@ -368,7 +415,7 @@ SceneOut ps_build(VSOut i) {
         const float3 c = i.mode < 1.5f ? float3(0.35f, 1.0f, 0.45f) : float3(1.0f, 0.3f, 0.25f);
         float3 gbend;
         const float3 gl = normalize(i.lnrm);
-        const float gs = grain_look(i.look, i.local, gl, dl, gbend);
+        const float gs = grain_look(kind, i.local, gl, dl, gbend);
         float3 gn = normalize(qrot_build(i.qrot, normalize(gl + gbend * 0.30f)));
         if (dot(gn, v) < 0.0f) gn = -gn;
         // THE WASH IS ON THE ALBEDO, not on the lit result. A reflectance
@@ -411,7 +458,7 @@ SceneOut ps_build(VSOut i) {
     // two boards has to catch the sun, or it is a drawing of a groove.
     float3 bend;
     const float3 lg = normalize(i.lnrm);
-    const float grain = grain_look(i.look, i.local, lg, dl, bend);
+    const float grain = grain_look(kind, i.local, lg, dl, bend);
     n = normalize(qrot_build(i.qrot, normalize(lg + bend * 0.30f)));
     if (dot(n, v) < 0.0f) n = -n;
     float3 albedo = i.tint * grain;

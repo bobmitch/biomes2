@@ -3699,6 +3699,160 @@ nearest the crosshair and the way to pick another is to point at it.
     the lamp 157.3x, the hut's removal re-queueing 24 of 24 and draining
     in 4 frames; `--build-test` and `--craft-test` 0 failures; walking
     6.56 ms.
+- **A PIECE IS MADE OF SOMETHING** (ADR-009 decision 11b, built
+  2026-12-05). `pieces.json` grew a `materials` block and a row names
+  one; the loader REFUSES a name the table has not got rather than
+  falling back to wood, because a typo would put a piece's bounce, its
+  window bit and one day its structural rule on the wrong axis and all
+  three are invisible in a still. A row that names none takes the first,
+  so a table written before this means what it always meant.
+  - **It is a NAMED ROW and not a per-piece field**, because the three
+    things that want it want to compare materials with each other: "you
+    cannot put stone on a regular wood frame" is a statement about two
+    of these, and no per-piece number can express it. That is the
+    player's own reason for deferring the structural rule, and the axis
+    it was waiting on.
+  - **THE BOUNCE IS THE TIMBER'S, NOT THE PAINT'S.** It was Rec. 709
+    over the piece's drawn `colour`, so a wall painted dark threw less
+    light than the same wall painted pale -- backwards for anything but
+    a thin wash, and the one thing `colour` should never have decided.
+    Wood's albedo is `#73502f`, whose luminance (0.096) is the MEAN of
+    the thirteen per-row colours it replaces (0.075 to 0.141), so the
+    change moves how the light is spread without changing how much there
+    is: the sealed hut is unmoved at **10,480x**, the hall 1,377x from
+    its middle and 4,371x from one end, with a storey 8,080x, the lamp
+    **154.6x** against 157.3.
+  - **A LAMP'S BOUNCE IS IN COLOUR NOW; THE SKY'S IS NOT.** The texel's
+    `.rgb` is an absolute radiance, so an albedo can tint it and a warm
+    wall passing a cold lamp's light on warms it. The `.a` is a SHARE of
+    the hour's sky, which the pixel shader multiplies the sky's own
+    colour by -- a tinted share would need three channels where the
+    atlas has one and the lamps have the other three. **A coloured sky
+    bounce is a second atlas**, and it is the one piece of this that a
+    material cannot buy for free (gaps.md).
+  - **The albedo rides in ONE FLOAT**, 8 bits a channel: the GI box is
+    four float4 and every word is spoken for. Exact either way -- the
+    largest packed value is 16,777,215 against 2^24 -- which is the
+    bound the tile origin is already packed against.
+  - **`occludes_light` is the material's by default** and a row may still
+    override it, so a pane is a window by being GLASS rather than by
+    being a shape, and a shutter is the same glass with the bit flipped
+    (ADR-011 decision 2: one bit, not a glass special case). `glass` and
+    `thatch` are in the table with nothing made of them yet -- a window
+    piece is ADR-012 phase 4 and a thatch roof is a recipe.
+  - `--build-test` 27 is the guard, on a table it writes itself and then
+    on the shipping one: a piece painted white and made of wood bounces
+    wood, a glass pane is not an occluder and a glass shutter is, a row
+    with no material takes the first, and `m_stone` in a table with no
+    stone is refused by name. 0 failures; `--craft-test` 0; walking
+    6.81 ms.
+- **ADR-012 PHASE 4: A WINDOW** (2026-12-05). `wood_window_1x2` is a wall
+  module with a 0.7 x 1.0 m hole in it, and a room with one sits where
+  the ADR said it should: **sealed 0.0029 nits, a window 1.83, a 2 x 4 m
+  doorway 48.5** -- 629x the sealed room and 4% of the doorway, asserted
+  at BOTH ends, because a window that read as a doorway would mean the
+  frame had stopped occluding.
+  - **THE HOLE IS A PIXEL, NOT A MESH.** A frame of four boxes would have
+    twenty-four faces and the surface cache allots a tile per piece with
+    `BG_FACES` of 6, so the mesh stays ONE box and the two big faces
+    DISCARD the opening -- in the colour pass and in the shadow pass,
+    which is the one reason the caster pass has a pixel shader at all. A
+    hole the eye saw through that still cast a solid wall's shadow would
+    be no window.
+  - **`shape.opening` is numbers on a wall**, like every other dimension
+    here (ADR-009 decision 1b): w and h in metres, centred, cut in the
+    faces whose normal is the thickness axis, and the loader REFUSES one
+    that leaves less than a centimetre of frame or goes past 5.1 m --
+    which is what the draw's packed word holds.
+  - **It rides in `look`**, the instance word that has always carried the
+    piece's KIND: three bits of kind, then the opening in centimetres, 9
+    bits each. The struct is four float4 with every word spoken for, and
+    this is the file's own precedent (the grain in a float of padding, a
+    marker's half extents in `tint`, the cache's tile origin in `lm`).
+  - **The light through it is `occludes_light`, which NOTHING HAD EVER
+    READ.** ADR-011 phase 0 derived the tag and said so; `boxes_near`
+    skips a piece that has it clear now, so the GI never sees the piece
+    at all while it still collides, draws, takes damage and feeds the
+    navmesh. The frame's share of the face -- 65% of this one -- is the
+    error that one bit buys, and `shape.parts` is the exact fix
+    (gaps.md).
+  - **FILTER ON `occludes_light` ALONE, NOT `gi_occluder()`.** That is
+    `occludes && occludes_light`, and `occludes` is the SIZE tag: a post
+    and a beam measure 0.400 m2 and fall out of it, so the pair quietly
+    took every post and beam out of the GI. **Section 23 caught it** --
+    the boxes stopped agreeing with the drawn triangles, worst 0.97 of
+    the share open, because two of its five subjects were no longer
+    there.
+  - `--build-test` 27f-h: an opening as wide as its wall is refused by
+    name, the shipping window is a 35% hole that the GI never sees, and
+    no other row has one -- an opening is a discard in two pixel shaders,
+    so a row that grew one by accident would put a hole through a wall
+    and nothing would say so. 0 failures; `--craft-test` 0; walking
+    6.73 ms.
+- **AN EMISSIVE PIECE IS A LIGHT IN VIEW, AND THE EYE DID NOT KNOW**
+  (2026-12-05, a player: *"they work in isolation but maybe aren't
+  integrated well with other cached lighting"* -- the windows and the lamp
+  each worked and the room still read black). Dark vision's light presence
+  sums the LIGHT LIST, and a `mushroom_lamp` is not in it: it lights its
+  room off the surface cache, with no entry, no shadow cube and no lumens.
+  So a room lit by a lamp panel metered as UNLIT, the eye was held at the
+  open-sky floor instead of `floor_lit`, and the room read **1.5 stops**
+  darker than it is -- the player's own frame sat at EV100 -0.50 where the
+  same save rendered cold reads -2.00.
+  - **ANALYTIC, NOT `emit_at`.** The obvious wiring is the function that
+    is already there, and it is a 32-ray estimate: a 1 m panel across a
+    room is under one ray in thirty-two, so it reads 0 lux from most
+    places and something from a few. As a LOOK-UP that is noise the cache
+    can afford to beat down with 1024 rays; as an EXPOSURE input it would
+    pump the whole picture as the player walked. A flat emitter of
+    radiance L and area A puts about `L A / d2` on a point facing it,
+    which is the same shape as the lumens over `4 pi d2` beside it, with
+    the same visibility ray and the same reason -- a lamp behind a wall
+    lights nothing.
+  - Measured in the one room in the engine lit by an emitter and nothing
+    else, `--leak-test`'s sealed hut with its lamp: **44.3 lux on the
+    ground under the eye and light presence 1.00**, where a sealed hut
+    with no light list at all had 0 and 0. Every verdict unmoved (sealed
+    hut 10,480x, the window 628.7x, hall 1,460x / 4,388x, storey 8,111x,
+    lamp 154.6x); `--build-test` and `--craft-test` 0 failures; walking
+    6.60 ms.
+  - **WHAT THE PLAYER SAW WAS NOT ONE FAULT.** The hard-edged orange was
+    a CAMPFIRE outside the room, correctly shadowed; the pale floor was
+    the moon through the window, correctly shafted; and the room was dark
+    because of this. Rendering their save cold is what separated them --
+    a still has no terrain colliders, so the campfire's visibility ray
+    hit nothing, presence read 1 and the room came out 1.5 stops brighter
+    than they ever saw it. **The still and the session disagreed about
+    which lights could be seen, not about the cache.**
+- **A WINDOW IS ITS FRAME, NOT ITS MODULE** (2026-12-05, closing the one
+  weakness the window shipped with). `occludes_light` is one bit over the
+  WHOLE piece, so taking a window out of the list let its FRAME pass light
+  too -- 65% of that face -- where ADR-011 decision 2 took the one-bit
+  trade knowingly for a GLASS PANE (0.85-0.90 transmission, smaller than
+  the error underneath it) and not for a stile of solid timber.
+  - **A piece with an opening contributes FOUR boxes**: two jambs full
+    height, a sill and a lintel across the opening. That is ADR-011
+    decision 3's `shape.parts` where it is cheapest and where it is the
+    whole of the benefit -- the GI alone. The mesh stays one box
+    (`BG_FACES` is 6), physics and the navmesh stay one hull, the lightmap
+    stays one tile; only the rays see the ring. The parts OVERLAP at the
+    corners and it costs nothing: a ray blocked by either is blocked, and
+    both carry the same piece's albedo and the same bounce slot.
+  - **Measured, and it is the geometry almost exactly**: the room goes
+    **1.83 -> 0.614 nits**, where the hole is 35% of the face and
+    0.35 x 1.83 is 0.64. Still between its bounds -- 211x the sealed room
+    and 1% of a 2 x 4 m doorway -- and the window row no longer needs
+    `occludes_light` at all, which goes back to being what a GLAZED pane
+    and a railing use.
+  - `--build-test` 27i asserts it GEOMETRICALLY rather than on a nits
+    reading: four boxes where every other piece gives one, the middle of
+    the hole inside none of them, a jamb and the sill inside one. **It
+    went red first on the test, not the code** -- a wall's model origin is
+    at its FOOT, so `gi_c` is a metre up and a probe measured from the
+    placement landed in the sill.
+  - 0 failures in `--build-test` and `--craft-test`, cracks 0, every other
+    verdict unmoved (sealed hut 10,480x, hall 1,460x / 4,388x, storey
+    8,111x, lamp 154.6x); walking 6.60 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
