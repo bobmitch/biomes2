@@ -4184,6 +4184,47 @@ nearest the crosshair and the way to pick another is to point at it.
     scale one live. That is the cache being keyed on geometry, which
     is the property the whole schedule rests on, and giving a
     flickering light its own channel means a second atlas (gaps.md).
+- **WHAT FALLS OFF THE END OF THE DRAW LIST IS AN OCCLUDER** (2026-12-05).
+  `kMaxDrawn` (16384) truncated with a bare `continue` and said nothing --
+  and since the shadow-culling fix made a piece out of the camera's
+  frustum a CASTER rather than nothing, an instance that does not fit is a
+  wall in no cascade and no light face: **sun through it**, which is the
+  one failure no guard that reads a SURFACE can see (every interior
+  surface of a sealed room faces away from the sun anyway) and which hid
+  for the whole of phase 2. The shot report has a `build draw:` line now
+  -- pieces placed, instances, the frustum's share, the casters out of it,
+  and how many were IN RANGE WITH NO ROOM. It still drops them; it can no
+  longer do it quietly. `--build-test` 29 is the guard, and it needed the
+  cap to be a RUNTIME value: placing 16,384 pieces to prove a counter
+  fires is not a test anybody runs, so `set_max_drawn` cuts it to four
+  over eight real walls and the overflow is asserted to add back up.
+- **THE SURFACE CACHE COUNTED THE GROUND AS SKY** (2026-12-05). A room with
+  no deck in it read **108 nits against 139 with the lighting not told,
+  1.3x -- 78% of the daylight outside**, where the same room with a plank
+  floor reads 0.00291 and 10,480x. The obvious reading is "terrain inside a
+  room is lit as open meadow", which is true and **was not the cause**:
+  forcing the terrain's whole ambient to zero in the pixel shader moved
+  that 108 nits by NOTHING. The trace tests oriented boxes and terrain is
+  not one, so every ray pointing down escaped and counted as open -- and
+  `lm_ray` is cosine-weighted about the face's OWN normal, so an interior
+  wall's hemisphere is half downward. Harmless under a deck, which blocks
+  those rays itself; ruinous without one. `LmJob` carries ONE HORIZONTAL
+  PLANE now, at the world height under the piece (`set_ground_fn`, so this
+  layer still knows nothing about worldgen), and a descending ray that
+  reaches it first is blocked. **The floorless room goes 108 -> 0.719 nits,
+  1.3x -> 43.8x**, past the ADR's own 40x bar; **the floored hut is UNMOVED
+  at 10,480x**, which is what says the plane only acts where there is no
+  deck. A window's room 0.614 -> 0.438 nits and a doorway's 51.2 -> 40.9,
+  both still inside their own bounds and both correct: a room whose floor
+  is not a hole to the sky is darker. Walking 6.50 ms; `--leak-test`,
+  `--build-test` and `--craft-test` 0 failures.
+  **A PROBE BEAT A THEORY, and the theory had a whole feature built on
+  it.** The way to tell "the floor is lit wrong" from "the walls are lit
+  wrong" was to force the terrain's contribution to zero and look at the
+  number -- one line, one run. Doing it first would have saved building a
+  ground-level enclosure map for terrain that was never what the camera was
+  measuring. gaps.md has what is left, including that the floorless room
+  has NO STANDING GUARD: `BIOMES_LEAK_NOFLOOR=1` measures it by hand.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

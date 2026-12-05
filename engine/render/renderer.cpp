@@ -7079,6 +7079,8 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     if (!builds_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), table, error)) return false;
     // The surface cache (docs/adr-012 phase 0): the atlas and the tile
     // allocator, both derived from the same table the meshes came from.
+    // The ground under a piece, so a downward ray is not counted as sky.
+    build_lm_.set_ground_fn([this](float x, float z) { return world_.height(x, z); });
     return build_lm_.init(device_.Get(), srv_heap_.Get(), kBuildLmSrv, kBuildLmUav, table, error);
 }
 

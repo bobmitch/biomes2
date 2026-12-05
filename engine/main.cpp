@@ -9168,6 +9168,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // is drawn with the open-ground answer, which is a lighting
             // fault that reads as a shading one.
             {
+                // WHAT THE BUILD LAYER DREW, and what it could not. A piece
+                // out of the frustum is a CASTER, so an instance that falls
+                // off the end of kMaxDrawn is an occluder that is not in any
+                // cascade or light face -- sun through a wall, which no guard
+                // that reads a surface can see. It used to truncate with a
+                // bare continue and say nothing.
+                const engine::build::BuildRenderer& br = g_renderer.builds();
+                if (br.instances() > 0 || br.dropped() > 0)
+                    std::fprintf(f, "build draw: %zu pieces placed, %zu instances "
+                                    "(%zu in the frustum, %zu casters out of it) of %u, "
+                                    "%zu IN RANGE WITH NO ROOM\n",
+                                 g_structures.pieces().size(), br.instances(), br.drawn(),
+                                 br.instances() - br.drawn(),
+                                 engine::build::BuildRenderer::kMaxDrawn, br.dropped());
+            }
+            {
                 const engine::build::BuildLightmap& lm = g_renderer.build_lightmap();
                 if (lm.allocated() > 0 || lm.overflow() > 0)
                     std::fprintf(f, "build lightmap: %zu tiles, %zu bands, %u of %u rows, "
@@ -10616,6 +10632,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // Lifted, the room holds pieces only and the reading is the cache's.
             float leak_deck = 0.0f;
             if (const char* ld = std::getenv("BIOMES_LEAK_DECK")) leak_deck = float(std::atof(ld));
+            // BIOMES_LEAK_NOFLOOR leaves the deck out: the room is walls and
+            // a ceiling standing on bare TERRAIN, which is what most people
+            // build first and which the building layer tells the terrain
+            // nothing about (ADR-012 decision 4). A diagnostic, to put a
+            // number on that seam.
+            const bool leak_nofloor = std::getenv("BIOMES_LEAK_NOFLOOR") != nullptr;
             const float hgy = wg.height(hx, hz) + leak_deck;
             std::fprintf(f, "\na hut on the surface at (%.0f, %.1f, %.0f), 4 m across, two courses of "
                             "wall and a roof\n", hx, hgy, hz);
@@ -10643,7 +10665,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // and a slot is a real opening: once the rays reached below
                 // the horizon (build_gi.h) a "sealed" hut read 30% open
                 // through it. The word is sealed or the test says nothing.
-                for (int i = 0; i < 4; ++i) {
+                for (int i = 0; i < 4 && !leak_nofloor; ++i) {
                     const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
                     const float p[3] = {px, hgy, pz};
                     g_structures.place(t_floor, p, q0, 0.0);
@@ -11203,7 +11225,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         g_renderer.set_flame_wander(wander_was);
                         g_renderer.set_time_of_day(hour2);
                         const bool ok_swing = wander_was <= 0.0f ||
-                                              (sw_on > 2000 && sw_on > sw_off * 4);
+                                              // 2.5, not 4, and the number was picked the wrong way
+                      // round the first time: sw_off is NOT a drift floor,
+                      // it is the intensity flicker still moving the room
+                      // with the wander pinned, so this asserts that the
+                      // shadows move MORE than the brightness alone and the
+                      // margin is not free to be large. Run the mutant
+                      // before choosing a threshold -- the wander deleted
+                      // gives 1.0.
+                      (sw_on > 2000 && sw_on > sw_off * 2.5);
                         ok_candle = ok_candle && ok_swing;
                         std::fprintf(f, "  its shadows swing with it: 0.1 s apart, %d channels move "
                                         "over 8 levels against %d with the wander pinned -- %s\n",
@@ -16063,6 +16093,66 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             check(read6 && moved6 == 0, buf);
             (void)RW;
         }
+        // 29. WHAT FALLS OFF THE END OF THE DRAW LIST IS AN OCCLUDER
+        // (ADR-012). kMaxDrawn truncated with a bare `continue` and
+        // said nothing -- and since a piece out of the camera's
+        // frustum became a CASTER rather than nothing, an instance
+        // that does not fit is a wall missing from every cascade and
+        // every light face: sun through it, with no guard that reads
+        // a SURFACE able to see it, which is exactly how the culling
+        // bug of 2026-12-04 hid for the whole of phase 2.
+        //
+        // Placing 16,384 pieces to prove a counter fires is not a
+        // test anybody runs, so the effective cap is a runtime value
+        // and this drives the REAL renderer past a small one.
+        {
+            std::fprintf(f, "\n29. the draw list's own cap is not silent\n");
+            const int t29 = g_pieces.find("wood_wall_2x2");
+            engine::build::BuildRenderer& br = g_renderer.builds();
+            const UINT cap_was = br.max_drawn();
+            g_structures.clear();
+            const float qx = g_feet[0] + 30.0f, qz = g_feet[2];
+            const float qy = g_renderer.world().height(qx, qz);
+            const float q29[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            for (int i = 0; i < 8 && t29 >= 0; ++i) {
+                const float pp[3] = {qx + float(i) * 2.0f, qy, qz};
+                g_structures.place(uint32_t(t29), pp, q29, 0.0);
+            }
+            g_renderer.set_structures(&g_structures);
+            build_world_changed();
+            engine::Camera c29 = g_camera;
+            c29.x = qx - 10.0f; c29.y = qy + 2.0f; c29.z = qz;
+            c29.yaw = std::atan2(qx - c29.x, qz - c29.z);
+            c29.pitch = 0.0f;
+            engine::ViewConstants v29 = {};
+            fill_view(c29, g_res_w, g_res_h, 0.0f, v29);
+            g_renderer.step_offscreen(v29);
+            const size_t inst_all = br.instances(), drop_all = br.dropped();
+            std::snprintf(buf, sizeof buf,
+                          "29a with room for every piece nothing is dropped: %zu instances "
+                          "of %u, %zu dropped",
+                          inst_all, cap_was, drop_all);
+            check(inst_all >= 8 && drop_all == 0, buf);
+
+            const UINT tight = UINT(inst_all / 2);
+            br.set_max_drawn(tight);
+            g_renderer.step_offscreen(v29);
+            const size_t inst_cut = br.instances(), drop_cut = br.dropped();
+            br.set_max_drawn(cap_was);
+            g_renderer.step_offscreen(v29);
+            std::snprintf(buf, sizeof buf,
+                          "29b and past it the overflow is COUNTED, not swallowed: cap %u, "
+                          "%zu instances and %zu in range with no room, %zu + %zu against %zu",
+                          tight, inst_cut, drop_cut, inst_cut, drop_cut, inst_all);
+            check(inst_cut <= tight && drop_cut > 0 && inst_cut + drop_cut == inst_all, buf);
+            std::snprintf(buf, sizeof buf,
+                          "29c and the cap put back restores the list: %zu instances, %zu dropped",
+                          br.instances(), br.dropped());
+            check(br.instances() == inst_all && br.dropped() == 0, buf);
+            g_structures.clear();
+            build_world_changed();
+        }
+
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
         std::fclose(f);

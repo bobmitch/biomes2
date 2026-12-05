@@ -306,16 +306,57 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   the rocks keep a sun list of their own (boulders 200 m, outcrops 600 m).
   A hut is 24 instances and it does not show; a thousand-piece base pays
   for all of it six times over per light. A per-cascade cull, and a
-  per-light one, is the lever if it ever bites. `kMaxDrawn` (16384) still
-  truncates in silence, and now a caster can be what falls off the end.
+  per-light one, is the lever if it ever bites. ~~`kMaxDrawn` (16384)
+  still truncates in silence~~ **IT IS COUNTED NOW** (2026-12-05): the
+  shot report's `build draw:` line gives the instances, the frustum's
+  share, the casters out of it and how many were IN RANGE WITH NO ROOM,
+  and `--build-test` 29 drives the real renderer past a small cap to
+  prove the counter fires. It still DROPS them -- what falls off is an
+  occluder, so the symptom is sun through a wall -- but it can no longer
+  do it without saying so. [Building; ADR-012]
+- ~~**THE GROUND A ROOM STANDS ON**~~ **MOSTLY DONE, and the diagnosis
+  that got there was wrong twice.** A room with no deck in it read **108
+  nits against 139 with the lighting not told, 1.3x -- 78% of the daylight
+  outside**, where the same room with a plank floor reads 0.00291 and
+  10,480x. The obvious reading is "terrain inside a room is lit as open
+  meadow", which is TRUE and was not the cause: forcing the terrain's whole
+  ambient to zero in the pixel shader changed that 108 nits by nothing at
+  all. **It was the SURFACE CACHE counting the ground as sky.** The trace
+  tests oriented boxes and terrain is not one, so every ray pointing down
+  escaped and counted as open -- and `lm_ray` is cosine-weighted about the
+  face's own normal, so an interior wall's hemisphere is half downward.
+  Harmless under a deck, which blocks those rays itself; ruinous without
+  one, which is what most people build first. The trace now carries ONE
+  HORIZONTAL PLANE at the world height under the piece (`LmJob::ground`,
+  from the renderer's own field through `set_ground_fn`, so this layer
+  still knows nothing about worldgen) and a descending ray that reaches it
+  first is blocked. **The floorless room goes 108 -> 0.719 nits, 1.3x ->
+  43.8x**, past ADR-012's own 40x bar; the floored hut is UNMOVED at
+  10,480x, which is what says the plane only does something where there is
+  no deck. A window's room 0.614 -> 0.438 nits and a doorway's 51.2 ->
+  40.9, both correct and both still inside their own bounds: a room whose
+  floor is not a hole to the sky is darker.
+  **Not done**: the residue is 2.3%, which is real light under the walls
+  over ground the flat plane does not follow; the ground BOUNCES onto a
+  piece and the cache has nowhere to put that, so an outdoor wall's foot
+  is now a little too dark (the same missing channel a coloured sky bounce
+  wants); and **the floorless room has no standing guard** --
+  `BIOMES_LEAK_NOFLOOR=1` measures it by hand and nothing in CI does.
   [Building; ADR-012]
-- **THE GROUND A ROOM STANDS ON IS TERRAIN**, and the near field lights it
-  as open meadow. A floor of pieces covers it, but over uneven ground the
-  terrain pokes through, and a room built without a floor has no indoor
-  lighting on the thing the player is standing on at all. ADR-012 decision
-  4 says the near field keeps the terrain and is not touched, so this is
-  the honest seam between the two systems rather than a bug -- but it is
-  where a room built straight onto a hillside will read wrong.
+- **AND THE TERRAIN INSIDE A ROOM IS STILL LIT AS OPEN MEADOW**, which the
+  above does not touch: the near field owns terrain and knows nothing about
+  pieces (decision 4). `--leak-test`'s camera sits at 1.5 m looking nearly
+  level, so it sees walls and air and almost no floor, which is why zeroing
+  the terrain's ambient moved its reading by nothing -- **the measurement
+  that exists cannot see this, and any attempt at it needs a camera pitched
+  at the floor first.** A 2D ground-level enclosure map was built for it
+  (the same 32 rays, sampled a metre apart round the camera, CPU-filled
+  only where pieces are, one buffer and one bilinear fetch in the terrain's
+  ambient) and REMOVED: it drove half the frame's ambient to exactly zero
+  in `--build-test` 21a-c and made two captures of one camera differ, and
+  the cause was not found -- the field order, the descriptor, the upload
+  and the barrier all check out. The approach is still the right one; it
+  wants a fresh attempt with a probe on the buffer's own contents.
   [Building; ADR-012]
 - ~~**A LAMP'S LIGHT DOES NOT BOUNCE**~~ **DONE** (ADR-012 phase 5d). The
   per-face mean carries a RADIANCE beside the share, so a wall passes a
