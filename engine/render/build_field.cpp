@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/render/build_field.h"
+#include "engine/build/build_bvh.h"
 #include "engine/build/structures.h"
 
 #include <algorithm>
@@ -12,135 +13,92 @@ namespace engine {
 
 constexpr float BuildField::kGather;
 
-
 size_t BuildField::gather(const build::Structures* structures, const float cam[3],
                           unsigned long long frame) {
     const size_t was = boxes_;
     boxes_ = 0;
     boxes_total_ = 0;
     emits_ = 0;
+    overflow_ = 0;
+    em_.clear();
+    bvh_ = nullptr;
     if (!structures) {
         // Nothing near. There is no volume any more (docs/adr-012): what
         // is left of this class is the CPU evaluators -- the enclosure at
         // the CAMERA, for the air and the exposure hold, and the points
         // --leak-test and --build-test meter. Whatever the gather still
         // holds is another place's, so do not blend into it.
-        prev_valid_ = false;
         settle_ = 0;
         cam_valid_ = false;
         return 0;
     }
-    build::Structures::Box bx[BG_BOXES];
-    boxes_ = structures->boxes_near(cam, kGather, size_t(BG_BOXES), bx, &boxes_total_);
+    const build::BuildBvh& bvh = structures->gi_bvh();
+    overflow_ = bvh.overflow();
+    hits_.clear();
+    bvh.in_sphere(cam, kGather, hits_);
+    boxes_ = hits_.size();
+    boxes_total_ = boxes_;
     if (boxes_ == 0) {
-        prev_valid_ = false;
         settle_ = 0;
         cam_valid_ = false;
         return 0;
     }
+    bvh_ = &bvh;
     if (was == 0) invalidate();   // the first frame near a building
-    // Snapped to the cell grid, so the field does not crawl under a walking
-    // camera: a sample's cell is the same cell from one frame to the next,
-    // and the history is an exact index shift rather than a resampling.
-    for (int k = 0; k < 3; ++k) {
-        prev_origin_[k] = origin_[k];
-        const float half = 0.5f * cell_ * float(k == 1 ? ny_ : (k == 0 ? nx_ : nz_));
-        origin_[k] = std::floor((cam[k] - half) / cell_) * cell_;
-    }
     // The ray set's turn, a low-discrepancy sequence across frames: with a
     // FIXED set a room's brightness would step as the hut is turned and a
     // doorway would be worth one ray or two depending which way it faced,
-    // and with a fresh RANDOM one the volume crawls (build_gi.h has the
+    // and with a fresh RANDOM one the answer crawls (build_gi.h has the
     // measurement). R1 spreads successive turns as far apart as a sequence
     // can, which is what an accumulator wants.
     const float t = bg_turn_at(unsigned(frame));
     turn_[0] = std::cos(t);
     turn_[1] = std::sin(t);
-    for (int k = 0; k < 3; ++k) c_.origin[k] = origin_[k];
-    c_.origin[3] = cell_;
-    for (int k = 0; k < 3; ++k) c_.prev[k] = prev_origin_[k];
-    c_.prev[3] = prev_valid_ ? 1.0f : 0.0f;
-    c_.turn[0] = turn_[0];
-    c_.turn[1] = turn_[1];
-    c_.turn[2] = float(boxes_);
-    // A true running mean while the volume is young -- so a still's sixteen
-    // warm-up frames average sixteen turns -- and an exponential one after.
-    c_.turn[3] = (std::max)(kBgBlend, 1.0f / float(settle_ + 1));
-    std::memset(c_.box, 0, sizeof c_.box);
-    float maxh = 0.0f;
-    for (size_t i = 0; i < boxes_; ++i) {
-        float* a = c_.box[3 * i];
-        float* b = c_.box[3 * i + 1];
-        float* c = c_.box[3 * i + 2];
-        a[0] = bx[i].c[0]; a[1] = bx[i].c[1]; a[2] = bx[i].c[2]; a[3] = bx[i].cs;
-        b[0] = bx[i].h[0]; b[1] = bx[i].h[1]; b[2] = bx[i].h[2]; b[3] = bx[i].sn;
-        c[0] = bx[i].cp;   c[1] = bx[i].sn_p; c[2] = 0.0f;       c[3] = 0.0f;
-        for (int k = 0; k < 3; ++k) maxh = (std::max)(maxh, bx[i].h[k]);
+    // WHICH OF THEM GIVE LIGHT OFF (ADR-010 decision 7), copied out: the
+    // tree is rebuilt whenever a piece moves, so an index into its box
+    // list would mean a different box the moment anything is placed.
+    // Past BG_EMITS the rest are left out, as before.
+    const std::vector<build::Structures::Box>& bx = bvh.boxes();
+    for (size_t k = 0; k < hits_.size() && em_.size() < size_t(BG_EMITS); ++k) {
+        const build::Structures::Box& b = bx[hits_[k]];
+        if (b.em[0] <= 0.0f && b.em[1] <= 0.0f && b.em[2] <= 0.0f) continue;
+        Em e;
+        for (int m = 0; m < 3; ++m) { e.c[m] = b.c[m]; e.h[m] = b.h[m]; e.em[m] = b.em[m]; }
+        e.cs = b.cs;
+        e.sn = b.sn;
+        e.cp = b.cp;
+        e.sp = b.sn_p;
+        em_.push_back(e);
     }
-    // How far the fill's escape can push a cell's sample point out of its
-    // own thread group, which is what the group's box filter must allow for.
-    c_.misc[0] = maxh;
-    // The volume's own shape, so one shader serves both levels.
-    c_.misc[1] = float(nx_);
-    c_.misc[2] = float(ny_);
-    c_.misc[3] = float(nz_);
-    // WHICH OF THEM GIVE LIGHT OFF (ADR-010 decision 7). Colour and the
-    // box's own index, so its geometry is carried once: an emitter is an
-    // ordinary occluder in the list above and the emissive pass has to
-    // know it is the NEAREST box along a ray before it counts. Past
-    // BG_EMITS the rest are left out, as pieces past BG_BOXES are, and
-    // `capped()` already says when a list binds.
-    std::memset(c_.em, 0, sizeof c_.em);
-    for (size_t i = 0; i < boxes_ && emits_ < size_t(BG_EMITS); ++i) {
-        if (bx[i].em[0] <= 0.0f && bx[i].em[1] <= 0.0f && bx[i].em[2] <= 0.0f) continue;
-        float* e = c_.em[emits_];
-        for (int k = 0; k < 3; ++k) e[k] = bx[i].em[k];
-        e[3] = float(i);
-        ++emits_;
-    }
-    // ADR-011 PHASE 4: THE LIST THE NEAR FIELD TRACES, four float4 a box
-    // -- the three this class has always packed, and what the box GIVES
-    // OFF. The emissive volume and its direction payload are gone with the
-    // rest, so a lamp reaches the lighting as a ray's own hit rather than
-    // as a field of its own, and the emission has to travel with the
-    // geometry instead of in a list beside it.
-    piece_.assign(size_t(4 * BG_BOXES) * 4, 0.0f);
-    for (size_t i = 0; i < boxes_; ++i) {
-        float* d = &piece_[i * 16];
-        for (int k = 0; k < 12; ++k) d[k] = c_.box[3 * i + k / 4][k % 4];
-        for (int k = 0; k < 3; ++k) d[12 + k] = bx[i].em[k];
-        d[15] = 0.0f;
-    }
-    c_.step[0] = float(frame & 1023ull);
-    c_.step[1] = float(stride_);
-    c_.step[2] = float(emits_);
-    c_.step[3] = 0.0f;
+    emits_ = em_.size();
     return boxes_;
 }
 
-
-void BuildField::bound(float out[4], float pad) const {
-    out[0] = out[1] = out[2] = out[3] = 0.0f;
-    if (boxes_ == 0) return;
-    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
-    for (size_t i = 0; i < boxes_; ++i) {
-        const float* c = c_.box[3 * i];
-        const float* h = c_.box[3 * i + 1];
-        // The oriented box's own world bound is at most its diagonal from
-        // the centre, whichever way it is turned.
-        const float d = std::sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
-        for (int k = 0; k < 3; ++k) {
-            lo[k] = (std::min)(lo[k], c[k] - d);
-            hi[k] = (std::max)(hi[k], c[k] + d);
+// OUT OF ANY PIECE THAT HOLDS THE POINT: the first one, and then again,
+// since pieces overlap on purpose and the escaped point can land inside the
+// next (BG_ESCAPE_PASSES, build_gi.h). A POINT QUERY over the tree, where
+// it used to be a sweep over the gathered list.
+void BuildField::escape(float q[3]) const {
+    if (!bvh_) return;
+    for (int pass = 0; pass < BG_ESCAPE_PASSES; ++pass) {
+        hits_.clear();
+        bvh_->at_point(q, hits_);
+        if (hits_.empty()) break;
+        const std::vector<build::Structures::Box>& bx = bvh_->boxes();
+        bool moved = false;
+        for (size_t k = 0; k < hits_.size() && !moved; ++k) {
+            const build::Structures::Box& b = bx[hits_[k]];
+            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
+            if (bg_escape_box(q[0] - b.c[0], q[1] - b.c[1], q[2] - b.c[2], b.cs, b.sn, b.cp,
+                              b.sn_p, b.h[0], b.h[1], b.h[2], ex, ey, ez)) {
+                q[0] += ex;
+                q[1] += ey;
+                q[2] += ez;
+                moved = true;
+            }
         }
+        if (!moved) break;
     }
-    float r2 = 0.0f;
-    for (int k = 0; k < 3; ++k) {
-        out[k] = 0.5f * (lo[k] + hi[k]);
-        const float e = 0.5f * (hi[k] - lo[k]);
-        r2 += e * e;
-    }
-    out[3] = std::sqrt(r2) + pad + 2.0f;   // a couple of metres of margin
 }
 
 void BuildField::raw_at(const float p[3], float out[4]) const {
@@ -150,45 +108,28 @@ void BuildField::raw_at(const float p[3], float out[4]) const {
 void BuildField::raw_at_turn(const float p[3], float out[4], float tc, float ts) const {
     out[0] = 1.0f;
     out[1] = out[2] = out[3] = 0.0f;
-    if (boxes_ == 0) return;
-    // Out of any piece that holds the point, as the shader does: the first\n    // one and then again, since pieces overlap on purpose and the escaped\n    // point can land inside the next (BG_ESCAPE_PASSES, build_gi.h).
+    if (!bvh_ || boxes_ == 0) return;
     float q[3] = {p[0], p[1], p[2]};
-    for (int pass = 0; pass < BG_ESCAPE_PASSES; ++pass) {
-        bool moved = false;
-        for (size_t e = 0; e < boxes_ && !moved; ++e) {
-            const float* a = c_.box[3 * e];
-            const float* b = c_.box[3 * e + 1];
-            const float* c = c_.box[3 * e + 2];
-            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
-            if (bg_escape_box(q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
-                              b[0], b[1], b[2], ex, ey, ez)) {
-                q[0] += ex;
-                q[1] += ey;
-                q[2] += ez;
-                moved = true;
-            }
-        }
-        if (!moved) break;
-    }
+    escape(q);
+    // A RAY AT A TIME THROUGH THE TREE, where it was every gathered box
+    // against every ray not already blocked. The per-box test is the same
+    // one (`bg_ray_t` inside BuildBvh::occluded), so the mask is the same
+    // mask: only the search for which boxes to test has changed.
     unsigned mask = 0u;
-    for (size_t i = 0; i < boxes_ && mask != kBgAll; ++i) {
-        const float* a = c_.box[3 * i];
-        const float* b = c_.box[3 * i + 1];
-        const float* c = c_.box[3 * i + 2];
-        mask = bg_box_rays(mask, q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
-                           b[0], b[1], b[2], tc, ts);
+    for (int j = 0; j < BG_RAYS; ++j) {
+        float w[3];
+        bg_ray_world(j, tc, ts, w[0], w[1], w[2]);
+        if (bvh_->occluded(q, w, kBgReach)) mask |= 1u << j;
     }
     out[0] = bg_open(mask);
     bg_escape_dir(mask, tc, ts, out[1], out[2], out[3]);
 }
 
 // THE EMISSIVE ANSWER AT AN EXACT POINT (ADR-010 decision 7), in lux.
-// The shader's cs_build_emit is this over a lattice; the MEANING is here
-// and in build_gi.h, and the loop is written per language as the fill's
-// is. With `n` it is the cosine-weighted answer -- the irradiance a
-// surface facing that way really takes -- which is what a directional
-// payload would store and what the volume deliberately does not; without
-// it, the mean radiance times kPi, which is what the volume does store.
+// With `n` it is the cosine-weighted answer -- the irradiance a surface
+// facing that way really takes -- which is what a directional payload would
+// store and what the volume deliberately did not; without it, the mean
+// radiance times kPi, which is what the volume did store.
 void BuildField::emit_at(const float p[3], float out[3], const float n[3], bool exact) const {
     emit_at_turn(p, out, n, exact, turn_[0], turn_[1]);
 }
@@ -198,7 +139,7 @@ void BuildField::body_light(const float p[3], int turns, float floor_, float& op
     open = 1.0f;
     for (int k = 0; k < 3; ++k) emit[k] = dir[k] = 0.0f;
     dir[1] = 1.0f;
-    if (boxes_ == 0) return;
+    if (!bvh_ || boxes_ == 0) return;
     // THE SAME RAY SET EVERY FRAME, NOT THE FRAME'S TURN. The camera's
     // enclosure turns the set each frame and averages the noise away over
     // frames; a body would show that noise as a flicker, and with `turns`
@@ -226,35 +167,17 @@ void BuildField::body_light(const float p[3], int turns, float floor_, float& op
     // estimate read 0.7 / 2.1 / 3.1 lux at eight turns, 0.7 / 1.0 / 1.2 at
     // twenty-four and 0 on another frame -- a body popping as it walks. A
     // flat emitter of radiance L and area A puts L A cos / d2 on a point
-    // facing it, and the one visibility ray is the boxes' own nearest-hit
+    // facing it, and the one visibility ray is the tree's own nearest-hit
     // test, so a wall between the two blocks it exactly and nothing needs
     // physics. Returned as the irradiance FACING the lamps and the
     // direction they are in, so the side of a body turned to a lamp is lit
     // and the side turned away is not.
     float q[3] = {p[0], p[1], p[2]};
-    for (int pass = 0; pass < BG_ESCAPE_PASSES; ++pass) {
-        bool moved = false;
-        for (size_t e = 0; e < boxes_ && !moved; ++e) {
-            const float* a = c_.box[3 * e];
-            const float* b = c_.box[3 * e + 1];
-            const float* c = c_.box[3 * e + 2];
-            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
-            if (bg_escape_box(q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
-                              b[0], b[1], b[2], ex, ey, ez)) {
-                q[0] += ex;
-                q[1] += ey;
-                q[2] += ez;
-                moved = true;
-            }
-        }
-        if (!moved) break;
-    }
+    escape(q);
     float wdir[3] = {0.0f, 0.0f, 0.0f};
-    for (size_t k = 0; k < emits_; ++k) {
-        const size_t i = size_t(c_.em[k][3]);
-        const float* a = c_.box[3 * i];
-        const float* h = c_.box[3 * i + 1];
-        float w[3] = {a[0] - q[0], a[1] - q[1], a[2] - q[2]};
+    for (size_t k = 0; k < em_.size(); ++k) {
+        const Em& e = em_[k];
+        float w[3] = {e.c[0] - q[0], e.c[1] - q[1], e.c[2] - q[2]};
         const float d2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
         if (d2 > kBgReach * kBgReach || d2 < 1e-6f) continue;
         const float d = std::sqrt(d2);
@@ -262,34 +185,28 @@ void BuildField::body_light(const float p[3], int turns, float floor_, float& op
         // The face it gives light off is its biggest, whose normal is the
         // box's thinnest axis: x is (cs, 0, sn), z is (-sn, 0, cs), y is up
         // (only a roof pitches, and nothing pitched emits).
-        const float cs = a[3], sn = h[3];
+        const float cs = e.cs, sn = e.sn;
         float nrm[3], area;
-        if (h[0] <= h[1] && h[0] <= h[2]) { nrm[0] = cs; nrm[1] = 0.0f; nrm[2] = sn; area = 4.0f * h[1] * h[2]; }
-        else if (h[1] <= h[2]) { nrm[0] = 0.0f; nrm[1] = 1.0f; nrm[2] = 0.0f; area = 4.0f * h[0] * h[2]; }
-        else { nrm[0] = -sn; nrm[1] = 0.0f; nrm[2] = cs; area = 4.0f * h[0] * h[1]; }
+        if (e.h[0] <= e.h[1] && e.h[0] <= e.h[2]) { nrm[0] = cs; nrm[1] = 0.0f; nrm[2] = sn; area = 4.0f * e.h[1] * e.h[2]; }
+        else if (e.h[1] <= e.h[2]) { nrm[0] = 0.0f; nrm[1] = 1.0f; nrm[2] = 0.0f; area = 4.0f * e.h[0] * e.h[2]; }
+        else { nrm[0] = -sn; nrm[1] = 0.0f; nrm[2] = cs; area = 4.0f * e.h[0] * e.h[1]; }
         const float ce = std::fabs(nrm[0] * w[0] + nrm[1] * w[1] + nrm[2] * w[2]);
         if (ce <= 0.0f) continue;
-        // Visible: no other box entered before this one is.
-        auto entry = [&](size_t j) {
-            const float* aj = c_.box[3 * j];
-            const float* bj = c_.box[3 * j + 1];
-            const float* cj = c_.box[3 * j + 2];
-            float ox, oy, oz, dx, dy, dz;
-            bg_box_point(q[0] - aj[0], q[1] - aj[1], q[2] - aj[2], aj[3], bj[3], cj[0], cj[1], ox, oy, oz);
-            bg_dir_in_box(w[0], w[1], w[2], aj[3], bj[3], cj[0], cj[1], dx, dy, dz);
-            return bg_ray_t(ox, oy, oz, dx, dy, dz, bj[0], bj[1], bj[2]);
-        };
-        const float te = entry(i);
+        // Visible: the emitter's own box is entered at `te`, so anything
+        // entered strictly before it is in the way. Its own box is not,
+        // which is why nothing has to be skipped by index.
+        float ox, oy, oz, dx, dy, dz;
+        bg_box_point(q[0] - e.c[0], q[1] - e.c[1], q[2] - e.c[2], e.cs, e.sn, e.cp, e.sp,
+                     ox, oy, oz);
+        bg_dir_in_box(w[0], w[1], w[2], e.cs, e.sn, e.cp, e.sp, dx, dy, dz);
+        const float te = bg_ray_t(ox, oy, oz, dx, dy, dz, e.h[0], e.h[1], e.h[2]);
         if (te >= kBgFar) continue;
-        bool seen = true;
-        for (size_t j = 0; j < boxes_ && seen; ++j)
-            if (j != i && entry(j) < te - kBgAhead) seen = false;
-        if (!seen) continue;
+        if (bvh_->occluded(q, w, te - kBgAhead)) continue;
         const float g = area * ce / (std::max)(d2, 0.25f);
         float lum = 0.0f;
         for (int m = 0; m < 3; ++m) {
-            emit[m] += c_.em[k][m] * g;
-            lum += c_.em[k][m] * g * (m == 0 ? 0.2126f : m == 1 ? 0.7152f : 0.0722f);
+            emit[m] += e.em[m] * g;
+            lum += e.em[m] * g * (m == 0 ? 0.2126f : m == 1 ? 0.7152f : 0.0722f);
         }
         for (int m = 0; m < 3; ++m) wdir[m] += lum * w[m];
     }
@@ -298,72 +215,45 @@ void BuildField::body_light(const float p[3], int turns, float floor_, float& op
         for (int m = 0; m < 3; ++m) dir[m] = wdir[m] / wl;
 }
 
-void BuildField::emit_at_turn(const float p[3], float out[3], const float n[3], bool exact, float tc,
-                              float ts) const {
+void BuildField::emit_at_turn(const float p[3], float out[3], const float n[3], bool exact,
+                              float tc, float ts) const {
     out[0] = out[1] = out[2] = 0.0f;
-    if (boxes_ == 0 || emits_ == 0) return;
-    // Out of any piece that holds the point, as the fill does.
+    if (!bvh_ || boxes_ == 0 || emits_ == 0) return;
     float q[3] = {p[0], p[1], p[2]};
-    for (int pass = 0; pass < BG_ESCAPE_PASSES; ++pass) {
-        bool moved = false;
-        for (size_t e = 0; e < boxes_ && !moved; ++e) {
-            const float* a = c_.box[3 * e];
-            const float* b = c_.box[3 * e + 1];
-            const float* c = c_.box[3 * e + 2];
-            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
-            if (bg_escape_box(q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
-                              b[0], b[1], b[2], ex, ey, ez)) {
-                q[0] += ex;
-                q[1] += ey;
-                q[2] += ez;
-                moved = true;
-            }
-        }
-        if (!moved) break;
-    }
+    escape(q);
     // The NEAREST emitter along each ray, then everything else in front
     // of it. A lamp behind a wall lights nothing and a lamp in front of
     // one lights everything, and only the distance tells the two apart.
     float te[BG_RAYS];
     int ei[BG_RAYS];
     for (int j = 0; j < BG_RAYS; ++j) { te[j] = kBgFar; ei[j] = -1; }
-    for (size_t k = 0; k < emits_; ++k) {
-        const size_t i = size_t(c_.em[k][3]);
-        const float* a = c_.box[3 * i];
-        const float* b = c_.box[3 * i + 1];
-        const float* c = c_.box[3 * i + 2];
-        const float dw[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
-        if (!bg_box_in_reach(dw[0], dw[1], dw[2], b[0], b[1], b[2])) continue;
+    for (size_t k = 0; k < em_.size(); ++k) {
+        const Em& e = em_[k];
+        const float dw[3] = {q[0] - e.c[0], q[1] - e.c[1], q[2] - e.c[2]};
+        if (!bg_box_in_reach(dw[0], dw[1], dw[2], e.h[0], e.h[1], e.h[2])) continue;
         float ox, oy, oz;
-        bg_box_point(dw[0], dw[1], dw[2], a[3], b[3], c[0], c[1], ox, oy, oz);
+        bg_box_point(dw[0], dw[1], dw[2], e.cs, e.sn, e.cp, e.sp, ox, oy, oz);
         for (int j = 0; j < BG_RAYS; ++j) {
             float dx, dy, dz;
-            bg_box_sray(j, tc, ts, a[3], b[3], c[0], c[1], dx, dy, dz);
-            const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, b[0], b[1], b[2]);
+            bg_box_sray(j, tc, ts, e.cs, e.sn, e.cp, e.sp, dx, dy, dz);
+            const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, e.h[0], e.h[1], e.h[2]);
             if (t < te[j]) { te[j] = t; ei[j] = int(k); }
         }
     }
-    for (size_t i = 0; i < boxes_; ++i) {
-        const float* a = c_.box[3 * i];
-        const float* b = c_.box[3 * i + 1];
-        const float* c = c_.box[3 * i + 2];
-        const float dw[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
-        if (!bg_box_in_reach(dw[0], dw[1], dw[2], b[0], b[1], b[2])) continue;
-        float ox, oy, oz;
-        bg_box_point(dw[0], dw[1], dw[2], a[3], b[3], c[0], c[1], ox, oy, oz);
-        for (int j = 0; j < BG_RAYS; ++j) {
-            if (ei[j] < 0) continue;
-            float dx, dy, dz;
-            bg_box_sray(j, tc, ts, a[3], b[3], c[0], c[1], dx, dy, dz);
-            if (bg_ray_t(ox, oy, oz, dx, dy, dz, b[0], b[1], b[2]) < te[j] - kBgAhead) ei[j] = -1;
-        }
+    // ANYTHING IN FRONT OF IT, through the tree: one occlusion query a ray
+    // where this used to be every gathered box against every ray.
+    for (int j = 0; j < BG_RAYS; ++j) {
+        if (ei[j] < 0) continue;
+        float w[3];
+        bg_sphere_world(j, tc, ts, w[0], w[1], w[2]);
+        if (bvh_->occluded(q, w, te[j] - kBgAhead)) ei[j] = -1;
     }
     // What the cell would hold: the mean radiance, and the mean
     // direction the light came from, weighted by its luminance.
     float mean[3] = {0.0f, 0.0f, 0.0f}, dir[3] = {0.0f, 0.0f, 0.0f}, lum = 0.0f;
     for (int j = 0; j < BG_RAYS; ++j) {
         if (ei[j] < 0) continue;
-        const float* e = c_.em[size_t(ei[j])];
+        const float* e = em_[size_t(ei[j])].em;
         // The ray in the WORLD, which is the set's own turn and nothing
         // else: the frames above are each box's own.
         float wx, wy, wz;
@@ -399,23 +289,22 @@ float BuildField::enclosure_at(const float p[3], float floor_, const float n[3],
 
 float BuildField::camera_enclosure(const float p[3], float floor_) {
     // THE AIR IS ONE POINT, AND ONE POINT AT 32 RAYS IS QUANTISED TO 1/32
-    // (2026-12-03). Every surface in a room gets its answer from a lattice
-    // of probes and averages over them; the air gets this, a single
-    // evaluation that multiplies the haze and the mist over the WHOLE
-    // FRAME, so its quantisation is a whole-frame step and the running
-    // mean below only spreads each step over ten frames instead of
-    // removing it. Measured on the hut snapshot with the camera still and
-    // the probes frozen: the frame's mean luma walked a four-level
-    // staircase 1.9 apart over a 5.7 luma range, and with `--no-fog
-    // --no-height-fog` the SAME run spans 0.35 -- sixteen times less, and
-    // all of it the air. It is the ray set's ROTATION that is re-rolled
-    // each frame, so the cure is to average over rotations rather than to
-    // lengthen the memory: eight evenly spread turns of the same 32 rays
-    // cost eight box sweeps at one point on the CPU once a frame, and
-    // unlike a longer blend they add no lag when someone walks through a
-    // doorway. The autocorrelation's Fibonacci lags (5, 8, 13, 21) are
-    // what named it -- the signature of a turn stepped by a golden
-    // sequence, which nothing else in the frame was doing.
+    // (2026-12-03). Every surface in a room gets its answer from its own
+    // lightmap; the air gets this, a single evaluation that multiplies the
+    // haze and the mist over the WHOLE FRAME, so its quantisation is a
+    // whole-frame step and a running mean only spreads each step over ten
+    // frames instead of removing it. Measured on the hut snapshot with the
+    // camera still: the frame's mean luma walked a four-level staircase 1.9
+    // apart over a 5.7 luma range, and with `--no-fog --no-height-fog` the
+    // SAME run spans 0.35 -- sixteen times less, and all of it the air. It
+    // is the ray set's ROTATION that is re-rolled each frame, so the cure
+    // is to average over rotations rather than to lengthen the memory:
+    // twenty-four evenly spread turns of the same 32 rays cost twenty-four
+    // sweeps at one point on the CPU once a frame, and unlike a longer
+    // blend they add no lag when someone walks through a doorway. The
+    // autocorrelation's Fibonacci lags (5, 8, 13, 21) are what named it --
+    // the signature of a turn stepped by a golden sequence, which nothing
+    // else in the frame was doing.
     float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     for (int t = 0; t < kCamTurns; ++t) {
         // EVENLY SPACED, AND THE COUNT IS SWEPT RATHER THAN REASONED.

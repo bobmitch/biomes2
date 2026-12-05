@@ -418,12 +418,58 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   already had an edge. At 0.12 m there is little to see, and a glazed
   pane -- a second piece of `glass`, drawn and still ignored by the GI --
   is a row rather than a feature. [Building; ADR-012 phase 4]
-- **The trace is the O(n) box loop, not a TLAS** (ADR-012 phase 2). 512
-  boxes per piece, 32 rays per texel, and the piece loop is linear per ray
-  -- fine for a room and untested for a thousand-piece castle, where a
-  per-block list or a real acceleration structure is what the ADR has
-  planned. `box_capped` counts a piece that wanted more than 512.
-  [Building; ADR-012 phase 2]
+- ~~**The trace is the O(n) box loop, not a TLAS**~~ **DONE: a software
+  BVH** (ADR-012 phase 2, 2026-12-05; `engine/build/build_bvh.{h,cpp}`).
+  Every GI box in the world is in one binned-SAH tree, rebuilt whole when
+  the piece map's generation moves, traversed by the bake (`cs_lm_trace`)
+  and by the CPU's own casts alike. The 512-box per-piece gather is gone:
+  on a 4,000-piece build it had been capping **15,984 traces out of
+  16,000**, so most of a real build was lit against a truncated room.
+  Measured in CLAUDE.md's Building section. [Building; ADR-012 phase 2]
+- **THE BVH IS NOT ORDERED, AND THE ORDERED VARIANT WAS NOT MEASURED**
+  (2026-12-05). A textbook traversal keeps a small stack and visits the
+  nearer child first, so its `t` bound shrinks sooner; this one is
+  STACKLESS, threaded with escape indices, because CLAUDE.md forbids the
+  stack -- "never index a shader's local array by a value known only at
+  run time", and FXC puts such an array in `dcl_indexableTemp`, which on
+  this GPU is scratch memory. The alternative is a stack in groupshared,
+  64 lanes deep, in a kernel that already holds three groupshared arrays.
+  The stackless tree was built, measured and shipped; **the stacked one
+  was never built**, so what the ordering would be worth here is a
+  guess, not a number. The published figure for incoherent rays is
+  1.2-1.5x. [Building; ADR-012 phase 2]
+- **A FULL REBUILD IS 2.5 ms AT 10,240 BOXES** (2026-12-05). There is no
+  refit: a piece placed or taken away rebuilds the whole tree, once on the
+  frame `build_world_changed` drains. 4,000 boxes is 0.90 ms and 10,240 is
+  2.54 ms (worst 2.72), so on a base that size a single placement is a
+  2.5 ms hitch -- under a 60 Hz frame beside the scene's own 4.6, and far
+  under the 2.2 s the ten thousand placements themselves cost. Past that a
+  refit of the changed subtree, or two trees (a static one and a small
+  recent one), is the next lever; neither is worth building until a base
+  is big enough to feel this. [Building; ADR-012 phase 2]
+- **THE CPU'S ESCAPE TAKES THE FIRST BOX THAT MOVES; THE SHADER SUMS THEM
+  ALL.** `BuildField::escape` applies the escape of the first box holding
+  the point and starts the pass again (up to BG_ESCAPE_PASSES), where
+  `lm_escape` in the shader adds every box's escape at once. They were
+  already different before the BVH and the BVH did not change either, so
+  this is a note and not a regression: it only shows where a point is
+  inside two pieces at once, and the CPU's points are the camera, a body
+  and the test's own probes, which are in air. [Building; ADR-012]
+- **`BuildField::settle_` IS NEVER INCREMENTED**, so the camera
+  enclosure's "running mean while it is young, exponential after" is
+  always `a = 1` -- the accumulation does nothing and `camera_enclosure`
+  returns that frame's own twenty-four-turn average. Left exactly as it
+  was through the BVH change, because every nits figure in `--leak-test`
+  is measured through it. Whether the blend is wanted at all is a
+  decision, not a bug report: the 24 turns may already be smooth enough.
+  [Building; ADR-012]
+- **`--build-test` 21e's "one wall there" READING JITTERS BY 1/32.** It is
+  a single point at 32 rays and the ray set's rotation comes from the
+  frame counter, so a run that renders one more frame before the probe
+  reads 0.500 where another reads 0.531. The assertion is on the ordering
+  (crossed < one wall) and does not depend on it, but the printed number
+  is not reproducible and should not be quoted as if it were.
+  [Building; ADR-012]
 - ~~**THE BOUNCE READS THE FIRST BOX A RAY HITS, NOT THE NEAREST**~~
   **FIXED** (ADR-012, 2026-12-04). Phase 1 could stop at the first box a
   ray met, because all it asked was whether the ray got out, and phase 3

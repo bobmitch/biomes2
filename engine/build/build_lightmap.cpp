@@ -67,6 +67,10 @@ struct LmLight {
     float pad;
 };
 static_assert(sizeof(LmLight) == 32, "LmLight is mirrored in build_lightmap.hlsl");
+// THE BVH'S NODE, as the shader reads it: two float4, `first` and `meta`
+// bit-copied into the w components. BvhNode is already that layout, so this
+// is a memcpy and the static_assert is what keeps it one.
+static_assert(sizeof(BvhNode) == 32, "the BVH node is two float4 in build_lightmap.hlsl");
 static_assert(sizeof(LmJob) == 48 && sizeof(LmFace) == 80 && sizeof(LmBox) == 64,
               "the trace's buffers must match build_lightmap.hlsl");
 static_assert(BuildLightmap::kMaxMeans == 32768,
@@ -253,19 +257,25 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         bd.MipLevels = 1;
         bd.SampleDesc.Count = 1;
         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        const UINT64 want[4] = {UINT64(kJobsPerFrame) * sizeof(LmJob),
+        // THE BOXES ARE THE WHOLE WORLD'S NOW, not a slice per job: the
+        // trace traverses a BVH over every one of them (build_bvh.h), so
+        // the list is the tree's and the nodes ride beside it.
+        const UINT64 want[5] = {UINT64(kJobsPerFrame) * sizeof(LmJob),
                                 UINT64(kJobsPerFrame) * BG_FACES * sizeof(LmFace),
-                                UINT64(kJobsPerFrame) * kMaxBoxes * sizeof(LmBox),
-                                UINT64(kMaxLights) * sizeof(LmLight)};
-        ComPtr<ID3D12Resource>* res[4][2] = {{&jobs_[0], &jobs_[1]},
+                                UINT64(BuildBvh::kMaxBoxes) * sizeof(LmBox),
+                                UINT64(kMaxLights) * sizeof(LmLight),
+                                UINT64(kMaxNodes) * sizeof(BvhNode)};
+        ComPtr<ID3D12Resource>* res[5][2] = {{&jobs_[0], &jobs_[1]},
                                              {&faces_[0], &faces_[1]},
                                              {&boxes_[0], &boxes_[1]},
-                                             {&lights_[0], &lights_[1]}};
-        void** cpu[4][2] = {{&jobs_cpu_[0], &jobs_cpu_[1]},
+                                             {&lights_[0], &lights_[1]},
+                                             {&nodes_[0], &nodes_[1]}};
+        void** cpu[5][2] = {{&jobs_cpu_[0], &jobs_cpu_[1]},
                             {&faces_cpu_[0], &faces_cpu_[1]},
                             {&boxes_cpu_[0], &boxes_cpu_[1]},
-                            {&lights_cpu_[0], &lights_cpu_[1]}};
-        for (int k = 0; k < 4; ++k)
+                            {&lights_cpu_[0], &lights_cpu_[1]},
+                            {&nodes_cpu_[0], &nodes_cpu_[1]}};
+        for (int k = 0; k < 5; ++k)
             for (int r = 0; r < 2; ++r) {
                 bd.Width = want[k];
                 ComPtr<ID3D12Resource>& out = *res[k][r];
@@ -324,18 +334,18 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ru.NumDescriptors = 2;   // the atlas, then the bounce buffer
         ru.BaseShaderRegister = 0;
-        D3D12_ROOT_PARAMETER p[6] = {};
+        D3D12_ROOT_PARAMETER p[7] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].Descriptor.ShaderRegister = 0;
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < 5; ++k) {
             p[1 + k].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
             p[1 + k].Descriptor.ShaderRegister = UINT(k);
         }
-        p[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[5].DescriptorTable.NumDescriptorRanges = 1;
-        p[5].DescriptorTable.pDescriptorRanges = &ru;
+        p[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[6].DescriptorTable.NumDescriptorRanges = 1;
+        p[6].DescriptorTable.pDescriptorRanges = &ru;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 6;
+        rsd.NumParameters = 7;
         rsd.pParameters = p;
         ComPtr<ID3DBlob> sig, err;
         if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
@@ -406,6 +416,9 @@ void BuildLightmap::sync(const Structures& s) {
     gen_ = s.generation();
     ++stamp_;
     overflow_ = 0;
+    // A PIECE'S BOUNCE SLOT RIDES IN THE BOX LIST, so an allocation that
+    // moves has to be written to the GPU again.
+    bvh_dirty_ = true;
     const std::vector<Placed>& placed = s.pieces();
     for (const Placed& p : placed) {
         if (int(p.type) >= int(types_.size())) continue;
@@ -566,6 +579,7 @@ void BuildLightmap::set_emit(float v) {
     if (v == emit_) return;
     emit_ = v;
     requeue_all_ = true;
+    bvh_dirty_ = true;   // the emission is scaled into the box list
 }
 
 void BuildLightmap::set_fill(float v) {
@@ -577,22 +591,84 @@ void BuildLightmap::set_fill(float v) {
     requeue_all_ = true;
 }
 
-// THIS FRAME'S BATCH. Everything one piece's trace needs is derived here
-// and uploaded: its tile, its six faces IN THE WORLD, and the boxes within
-// a ray's reach of it.
+// THE GPU'S COPY OF THE TREE: every GI box in the world with this layer's
+// own per-piece fields written into it, and the nodes beside them.
 //
-// The boxes are gathered round the PIECE and not round the camera, which is
-// the difference between a cache and the volume it replaces: a texel's rays
-// want the walls near that texel, and BuildField's camera-centred 20 m would
-// have made what a wall reads depend on where the player is standing --
-// which is the player's actual complaint about every attempt so far.
+// IT IS THE WHOLE LIST AND NOT A SLICE PER JOB. Until the BVH a job carried
+// the 512 nearest boxes, gathered round the piece being traced and walked in
+// full by every ray -- which on 4,000 pieces capped 15,984 traces out of
+// 16,000, so most of a real build was lit against a truncated room.
+//
+// WRITTEN ONLY WHEN IT MOVES: the tree's own generation, this layer's
+// allocation (a piece's bounce slot is in the box), the emit dial, and the
+// first trace of each piece (`seen`). On a settled build that is never.
+void BuildLightmap::upload_bvh(const Structures& s) {
+    const BuildBvh& bvh = s.gi_bvh();
+    bvh_gen_ = bvh.generation();
+    bvh_dirty_ = false;
+    bvh_ring_ ^= 1;
+    ++uploads_;
+    const std::vector<Structures::Box>& bx = bvh.boxes();
+    const std::vector<BvhNode>& nd = bvh.nodes();
+    last_boxes_ = bx.size();
+    last_nodes_ = nd.size();
+    box_capped_ = bvh.overflow();
+    LmBox* boxes = static_cast<LmBox*>(boxes_cpu_[bvh_ring_]);
+    for (size_t b = 0; b < bx.size() && b < BuildBvh::kMaxBoxes; ++b) {
+        LmBox& bo = boxes[b];
+        for (int k = 0; k < 3; ++k) bo.c_cs[k] = bx[b].c[k];
+        bo.c_cs[3] = bx[b].cs;
+        for (int k = 0; k < 3; ++k) bo.h_sn[k] = bx[b].h[k];
+        bo.h_sn[3] = bx[b].sn;
+        bo.pitch[0] = bx[b].cp;
+        bo.pitch[1] = bx[b].sn_p;
+        // THE BOUNCE, from the sender's side: which slot holds this
+        // piece's own mean share, and the ALBEDO it would send on. The
+        // albedo is the SENDER's -- the pixel shader already applies the
+        // receiver's -- and it is the MATERIAL's (ADR-009 decision 11b).
+        // -1 where the sender has no slot of its own (the atlas had no
+        // room, or it has never been traced), which bounces nothing: the
+        // open-ground answer and the safe side.
+        const auto ms = slot_.find(bx[b].id);
+        const bool has = ms != slot_.end() && ms->second.mean != ~0u &&
+                         ms->second.seen && ms->second.type < types_.size();
+        bo.pitch[2] = has ? float(ms->second.mean * 6u) : -1.0f;
+        // THE ALBEDO, RGB, PACKED INTO ONE FLOAT. There is nowhere else
+        // for it -- the box is four float4 and every word is spoken for
+        // -- and 8 bits a channel is plenty for a reflectance that
+        // multiplies an estimate made from a few hundred rays. Exact in a
+        // float either way: the largest value is 16,777,215 and 2^24 is
+        // where exactness ends, the same bound the tile origin is packed
+        // against.
+        {
+            const float r = (std::min)(255.0f, bx[b].albedo[0] * 255.0f + 0.5f);
+            const float g = (std::min)(255.0f, bx[b].albedo[1] * 255.0f + 0.5f);
+            const float bl = (std::min)(255.0f, bx[b].albedo[2] * 255.0f + 0.5f);
+            bo.pitch[3] = float(int(r)) + float(int(g)) * 256.0f + float(int(bl)) * 65536.0f;
+        }
+        // WHICH MESH FACE EACH SLAB OF THIS BOX IS, three bits each: the
+        // ray knows which slab it entered through and has to read THAT
+        // face's mean, not the piece's average of a daylit outside and a
+        // dark inside.
+        for (int k = 0; k < 3; ++k) bo.em[k] = bx[b].em[k] * emit_;
+        bo.em[3] = has ? float(types_[ms->second.type].packed) : 0.0f;
+    }
+    // The node count is bounded by 2n - 1 and the buffer by 2 * kMaxBoxes,
+    // so this cannot bind; it is clamped because a truncated tree is a wall
+    // a ray goes through and a silent cap in this layer has been wrong
+    // three times out of three.
+    if (nd.size() > size_t(kMaxNodes)) box_capped_ += nd.size() - size_t(kMaxNodes);
+    std::memcpy(nodes_cpu_[bvh_ring_], nd.data(),
+                (std::min)(nd.size(), size_t(kMaxNodes)) * sizeof(BvhNode));
+}
+
+// THIS FRAME'S BATCH: its tile, its six faces IN THE WORLD, and which pass
+// of the bounce it is on. The boxes are no longer here at all -- the trace
+// traverses one tree over every box in the world (upload_bvh above).
 UINT BuildLightmap::build_batch(const Structures& s) {
     LmJob* jobs = static_cast<LmJob*>(jobs_cpu_[ring_]);
     LmFace* faces = static_cast<LmFace*>(faces_cpu_[ring_]);
-    LmBox* boxes = static_cast<LmBox*>(boxes_cpu_[ring_]);
     UINT n = 0;
-    size_t at = 0;
-    last_boxes_ = 0;
     UINT texels = 0;
     UINT texel_first = 0;
     while (n < kJobsPerFrame && (n == 0 || texels < kTexelsPerFrame)) {
@@ -624,32 +700,22 @@ UINT BuildLightmap::build_batch(const Structures& s) {
                                    0.5f * (d.lo[2] + d.hi[2])};
             piece_point(q->pos, q->rot, lmid, mid);
         }
-        Structures::Box bx[kMaxBoxes];
-        size_t total = 0;
-        const size_t nb = s.boxes_near(mid, d.radius + kBgReach, kMaxBoxes, bx, &total);
-        if (total > nb) ++box_capped_;
-        if (at + nb > size_t(kJobsPerFrame) * kMaxBoxes) {
-            // No room left in this frame's box list: the piece goes back on
-            // the queue rather than being traced against half a room.
-            mark(id);
-            break;
-        }
         LmJob& j = jobs[n];
         const uint32_t o = uint32_t(sl->second.origin);
         j.tile[0] = float(o % kW);
         j.tile[1] = float(o / kW);
         j.tile[2] = float(d.faces.size());
         j.tile[3] = float(texel_first);   // where this job's texels start in the dispatch
-        j.range[0] = UINT(at);
-        j.range[1] = UINT(nb);
-        // DOES ANYTHING WITHIN REACH EMIT? Filled below, once the boxes are
-        // read. Where nothing does -- every room anyone has built so far --
-        // the trace's inner loop keeps phase 1's early-out on the first hit,
-        // so a wall with no lamp near it costs what it cost before phase 3.
-        // bit 0: anything in reach emits. bit 1: this is a BOUNCE pass and
-        // not the first one. bits 8 and up: how many texels this tile
-        // holds, which the TRACE needs because a group is now a texel
-        // rather than a piece.
+        // THE BOX RANGE IS GONE. Until the BVH a job carried the slice of
+        // the box list its rays were tested against -- the 512 nearest
+        // pieces, gathered per piece, and every ray walked all of them.
+        // The trace traverses one tree over every box in the world now,
+        // so there is no slice and nothing to cap.
+        j.range[0] = 0;
+        j.range[1] = 0;
+        // bit 1: this is a BOUNCE pass and not the first one. bits 8 and
+        // up: how many texels this tile holds, which the TRACE needs
+        // because a group is a texel rather than a piece.
         //
         // PASS 0 MUST NOT READ THE MEANS, and for phases 5 to 5f it did.
         // The design says pass 0 is the sky a face sees directly and each
@@ -692,50 +758,11 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             piece_dir(q->rot, dv, fo.dv);
             piece_dir(q->rot, v[0].nrm, fo.n);
         }
-        for (size_t b = 0; b < nb; ++b) {
-            LmBox& bo = boxes[at + b];
-            for (int k = 0; k < 3; ++k) bo.c_cs[k] = bx[b].c[k];
-            bo.c_cs[3] = bx[b].cs;
-            for (int k = 0; k < 3; ++k) bo.h_sn[k] = bx[b].h[k];
-            bo.h_sn[3] = bx[b].sn;
-            bo.pitch[0] = bx[b].cp;
-            bo.pitch[1] = bx[b].sn_p;
-            // THE BOUNCE, from the sender's side: which slot holds this
-            // piece's own mean share, and the ALBEDO it would send on. The
-            // albedo is the SENDER's -- the pixel shader already applies
-            // the receiver's -- and it is the piece's drawn colour, since
-            // a piece has no MATERIAL of its own yet (ADR-009 11b).
-            // -1 where the sender has no slot of its own (the atlas had
-            // no room for it), which bounces nothing: the open-ground
-            // answer and the safe side.
-            const auto ms = slot_.find(bx[b].id);
-            const bool has = ms != slot_.end() && ms->second.mean != ~0u &&
-                             ms->second.seen && ms->second.type < types_.size();
-            bo.pitch[2] = has ? float(ms->second.mean * 6u) : -1.0f;
-            // THE ALBEDO, RGB, PACKED INTO ONE FLOAT. There is nowhere
-            // else for it -- the box is four float4 and every word is
-            // spoken for -- and 8 bits a channel is plenty for a
-            // reflectance that multiplies an estimate made from a few
-            // hundred rays. Exact in a float either way: the largest
-            // value is 16,777,215 and 2^24 is where exactness ends, which
-            // is the same bound the tile origin is packed against.
-            {
-                const float r = (std::min)(255.0f, bx[b].albedo[0] * 255.0f + 0.5f);
-                const float g = (std::min)(255.0f, bx[b].albedo[1] * 255.0f + 0.5f);
-                const float bl = (std::min)(255.0f, bx[b].albedo[2] * 255.0f + 0.5f);
-                bo.pitch[3] = float(int(r)) + float(int(g)) * 256.0f + float(int(bl)) * 65536.0f;
-            }
-            // WHICH MESH FACE EACH SLAB OF THIS BOX IS, three bits each:
-            // the ray knows which slab it entered through and has to read
-            // THAT face's mean, not the piece's average of a daylit
-            // outside and a dark inside.
-            for (int k = 0; k < 3; ++k) bo.em[k] = bx[b].em[k] * emit_;
-            bo.em[3] = has ? float(types_[ms->second.type].packed) : 0.0f;
-            if (bo.em[0] > 0.0f || bo.em[1] > 0.0f || bo.em[2] > 0.0f) j.range[2] |= 1u;
-        }
-        sl->second.seen = true;
-        at += nb;
-        last_boxes_ += nb;
+        // A PIECE'S OWN FIELDS IN THE BOX LIST -- its bounce slot, its
+        // face map -- change the first time it is traced, so the GPU's
+        // copy of the tree's boxes has to be written again. It is one
+        // flip per piece over a settle and nothing at all after.
+        if (!sl->second.seen) { sl->second.seen = true; bvh_dirty_ = true; }
         texels += UINT((std::max)(0, d.lm_texels));
         texel_first += UINT((std::max)(0, d.lm_texels));
         ++n;
@@ -766,8 +793,15 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) 
         // iteration starts over with it.
         for (const Placed& q : s.pieces()) restart(q.id);
     }
+    // THE TREE, FIRST: its own generation is what says the geometry moved,
+    // and the batch below only reads the queue.
+    if (s.gi_bvh().generation() != bvh_gen_) bvh_dirty_ = true;
     const UINT jobs = (trace_ && (!queue_.empty() || !next_.empty())) ? build_batch(s) : 0;
     if (!fill_due_ && jobs == 0) return;
+    // WRITTEN TO THE RING THE DISPATCH WILL BIND, and only when something
+    // in it moved. Two consecutive writes land in different copies, which
+    // is what an upload heap the GPU reads while a frame runs needs.
+    if (jobs > 0 && bvh_dirty_) upload_bvh(s);
 
     LmConstants c = {};
     c.w = kW;
@@ -809,9 +843,10 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) 
         cmd->SetComputeRootConstantBufferView(0, cb_->GetGPUVirtualAddress());
         cmd->SetComputeRootShaderResourceView(1, jobs_[ring_]->GetGPUVirtualAddress());
         cmd->SetComputeRootShaderResourceView(2, faces_[ring_]->GetGPUVirtualAddress());
-        cmd->SetComputeRootShaderResourceView(3, boxes_[ring_]->GetGPUVirtualAddress());
+        cmd->SetComputeRootShaderResourceView(3, boxes_[bvh_ring_]->GetGPUVirtualAddress());
         cmd->SetComputeRootShaderResourceView(4, lights_[ring_]->GetGPUVirtualAddress());
-        cmd->SetComputeRootDescriptorTable(5, h);
+        cmd->SetComputeRootShaderResourceView(5, nodes_[bvh_ring_]->GetGPUVirtualAddress());
+        cmd->SetComputeRootDescriptorTable(6, h);
         // A GROUP PER TEXEL. One per PIECE left the card idle: sixty-four
         // lanes grinding a million ray-box tests end to end, 28 ms for a
         // batch of one, and eighteen pieces at once cost 1.4x what one did.

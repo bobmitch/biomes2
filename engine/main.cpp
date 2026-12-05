@@ -53,6 +53,7 @@
 #include "engine/build/piece_table.h"
 #include "engine/build/placement.h"
 #include "engine/build/structures.h"
+#include "engine/build/build_bvh.h"
 #include "engine/player/survival.h"
 #include "engine/player/swing.h"
 #include "engine/mobs/combat.h"
@@ -1453,6 +1454,13 @@ size_t build_world_changed() {
         if (g_nav_ok) g_nav.invalidate_box(lo, hi);
     }
     boxes.clear();
+    // AND THE GI TREE, ONCE. Every box the lighting casts against lives in
+    // one BVH (engine/build/build_bvh.h) and a placement rebuilds the whole
+    // of it -- so the rebuild belongs HERE, where the change list is
+    // drained, rather than at the first query that happens to notice: a
+    // load places ten thousand pieces and wants one rebuild, not ten
+    // thousand, and the cost should land somewhere a profile can see it.
+    if (n > 0) g_structures.rebuild_gi_bvh();
     return n;
 }
 
@@ -6873,6 +6881,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
     const bool craft_mode = hl.find("--craft-test") != std::string::npos;
     const bool build_mode = hl.find("--build-test") != std::string::npos;
+    // --build-stress [n]: a BIG build -- rooms by the hundred -- for what
+    // the surface cache's bake costs when a player has built something
+    // nobody designed a test around. The cost that matters is ONE BATCH
+    // and the BVH rebuild beside it, so the mode places the pieces, lets
+    // the queue drain, then times a full retrace against an idle frame.
+    const bool stress_mode = hl.find("--build-stress") != std::string::npos;
+    int stress_n = 4000;
+    {
+        const std::string cl = cmdline ? cmdline : "";
+        const size_t sp = cl.find("--build-stress ");
+        if (sp != std::string::npos) {
+            const int v = std::atoi(cl.c_str() + sp + 15);
+            if (v > 0) stress_n = v;
+        }
+    }
     const bool mob_mode = hl.find("--mob-test") != std::string::npos;
     const bool nav_mode = hl.find("--nav-report") != std::string::npos;
     const bool move_mode = hl.find("--move-test") != std::string::npos;
@@ -6887,7 +6910,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           dig_seconds > 0.0 || mode_dig_save || mode_dig_verify ||
                           mode_dig_stress || sea_shot ||
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
-                          craft_mode || build_mode ||
+                          craft_mode || build_mode || stress_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos;
 
     // --craft-test wants no device, no physics and no world: it is the item
@@ -9314,16 +9337,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             {
                 const engine::build::BuildLightmap& lm = g_renderer.build_lightmap();
-                if (lm.allocated() > 0 || lm.overflow() > 0)
+                if (lm.allocated() > 0 || lm.overflow() > 0) {
                     std::fprintf(f, "build lightmap: %zu tiles, %zu bands, %u of %u rows, "
-                                    "%.1f MB, %zu with no room; %zu traced, %zu waiting, "
-                                    "%zu over the box cap; fill %.3f%s\n",
+                                    "%.1f MB, %zu with no room; %zu traced, %zu waiting; "
+                                    "fill %.3f%s\n",
                                  lm.allocated(), lm.bands(), lm.rows_used(),
                                  engine::build::BuildLightmap::kH,
                                  double(lm.bytes()) / 1048576.0, lm.overflow(),
-                                 lm.traced(), lm.dirty(), lm.box_capped(), double(lm.fill()),
+                                 lm.traced(), lm.dirty(), double(lm.fill()),
                                  !g_renderer.build_lightmap_on() ? " (NOT READ)"
                                      : (lm.tracing() ? "" : " (NOT TRACED)"));
+                    // THE TREE EVERY RAY GOES THROUGH. It was a per-piece
+                    // gather of the 512 nearest boxes, and on a 4,000-piece
+                    // build that capped 15,984 traces out of 16,000 -- so
+                    // what this line says now is the whole box list and
+                    // whether anything at all was left out of it.
+                    const engine::build::BuildBvh& bvh = g_structures.gi_bvh();
+                    if (!bvh.boxes().empty())
+                        std::fprintf(f, "build GI tree: %zu boxes, %zu nodes (%zu leaves, depth "
+                                        "%d), %.2f ms to build, %.2f MB, %zu with no room%s; "
+                                        "%zu GPU uploads\n",
+                                     bvh.boxes().size(), bvh.nodes().size(), bvh.leaves(),
+                                     bvh.depth(), bvh.last_build_ms(),
+                                     double(bvh.bytes()) / 1048576.0, bvh.overflow(),
+                                     bvh.overflow() ? " (CAPPED)" : "", lm.uploads());
+                }
             }
             if (g_renderer.build_boxes_total() > 0) {
                 // The building's own half of the lighting. The TOTAL matters
@@ -9334,10 +9372,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const float ep[3] = {g_camera.x, g_camera.y, g_camera.z};
                 float elux[3] = {0, 0, 0};
                 g_renderer.build_emit_at(ep, elux);
-                std::fprintf(f, "build GI: %zu boxes of %zu within %.0f m%s; enclosure at the eye "
+                std::fprintf(f, "build GI: %zu boxes within %.0f m of the eye, of %zu in the "
+                                "tree%s; enclosure at the eye "
                                 "%.3f; %zu emitters, putting %.3g lux at the eye\n",
-                             g_renderer.build_boxes(), g_renderer.build_boxes_total(),
+                             g_renderer.build_boxes(),
                              double(engine::BuildField::kGather),
+                             g_structures.gi_bvh().boxes().size(),
                              g_renderer.build_capped() ? " (CAPPED)" : "",
                              double(g_renderer.build_cam_enclosure()), g_renderer.build_emitters(),
                              double(elux[0] + elux[1] + elux[2]) / 3.0);
@@ -12092,6 +12132,225 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
+    }
+
+    // --build-stress [n] (default 4000): A BIG BUILD, for what the surface
+    // cache costs on one. Every number this layer has is measured on a
+    // 24-piece hut or a 204-piece hall, and players build towers and
+    // sprawl -- so this stands up rooms by the hundred, drains the queue,
+    // and times a FULL RETRACE against an idle frame. What scales is one
+    // batch (the settle is bounded by the texel budget, not by the work)
+    // and, since the BVH, its rebuild.
+    if (stress_mode) {
+        const engine::WorldGpu& wg = g_renderer.world();
+        g_renderer.set_vsync(true);
+        g_walk = false;
+        auto frame = [&](float tt) -> bool {
+            MSG m = {};
+            while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            const float w = float(cr.right - cr.left), h = float(cr.bottom - cr.top);
+            if (w < 1.0f || h < 1.0f) return false;
+            engine::ViewConstants v = {};
+            fill_view(g_camera, w, h, tt, v);
+            g_renderer.render(v);
+            return true;
+        };
+        g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
+        g_camera.y = wg.height(g_camera.x, g_camera.z) + 24.0f;
+        g_camera.pitch = -0.6f;
+        for (int i = 0; i < 400 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(2); }
+        FILE* f = std::fopen("build/build_stress.txt", "w");
+        if (!f) return 1;
+        if (!g_build_ok) { std::fprintf(f, "VOID RUN: the piece table did not load\n"); std::fclose(f); return 1; }
+        const int t_floor = g_pieces.find("wood_floor_2x2");
+        const int t_wall = g_pieces.find("wood_wall_2x2");
+        if (t_floor < 0 || t_wall < 0) { std::fprintf(f, "VOID RUN: no wall or floor type\n"); std::fclose(f); return 1; }
+        auto yq = [](float deg, float out[4]) {
+            const float r = deg * 3.14159265f / 180.0f;
+            out[0] = 0.0f; out[1] = std::sin(r * 0.5f); out[2] = 0.0f; out[3] = std::cos(r * 0.5f);
+        };
+        // A GRID OF 4 m ROOMS, --leak-test's hut repeated, two storeys
+        // each: four floor tiles, sixteen walls (two courses), four more
+        // floors as the ceiling, and the same again above -- so the thing
+        // is a BUILDING, with rays that really do meet other rooms,
+        // rather than a scatter of pieces nothing occludes.
+        const int rooms = (stress_n + 47) / 48;
+        int side = 1;
+        while (side * side < rooms) ++side;
+        const float y0 = wg.height(g_spawn.x, g_spawn.z);
+        LARGE_INTEGER qf, q0, q1;
+        QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&q0);
+        size_t placed = 0;
+        for (int rz = 0; rz < side && int(placed) < stress_n; ++rz)
+            for (int rx = 0; rx < side && int(placed) < stress_n; ++rx) {
+                const float cx = g_spawn.x + float(rx - side / 2) * 4.0f;
+                const float cz = g_spawn.z + float(rz - side / 2) * 4.0f;
+                float qa[4], qb[4];
+                yq(0.0f, qa);
+                yq(90.0f, qb);
+                for (int lv = 0; lv < 2; ++lv) {
+                    const float fy = y0 + 4.0f * float(lv);
+                    for (int i = 0; i < 4; ++i) {
+                        const float p[3] = {cx + ((i & 1) ? 1.0f : -1.0f), fy,
+                                            cz + ((i & 2) ? 1.0f : -1.0f)};
+                        g_structures.place(t_floor, p, qa, 0.0);
+                        ++placed;
+                    }
+                    for (int course = 0; course < 2; ++course)
+                        for (int sd = 0; sd < 4; ++sd)
+                            for (int half = 0; half < 2; ++half) {
+                                const float al = half ? 1.0f : -1.0f;
+                                float p[3];
+                                const float* rq = qa;
+                                if (sd == 0) { p[0] = cx + al; p[2] = cz - 2.0f; }
+                                else if (sd == 1) { p[0] = cx + al; p[2] = cz + 2.0f; }
+                                else if (sd == 2) { p[0] = cx - 2.0f; p[2] = cz + al; rq = qb; }
+                                else { p[0] = cx + 2.0f; p[2] = cz + al; rq = qb; }
+                                p[1] = fy + 0.12f + 2.0f * float(course);
+                                g_structures.place(t_wall, p, rq, 0.0);
+                                ++placed;
+                            }
+                }
+            }
+        QueryPerformanceCounter(&q1);
+        const double place_ms = 1000.0 * double(q1.QuadPart - q0.QuadPart) / double(qf.QuadPart);
+        // ONE invalidation for the lot, which is what a LOAD does: the
+        // change list merges past 64 boxes for exactly this reason.
+        QueryPerformanceCounter(&q0);
+        const size_t nboxes = build_world_changed();
+        QueryPerformanceCounter(&q1);
+        const double inval_ms = 1000.0 * double(q1.QuadPart - q0.QuadPart) / double(qf.QuadPart);
+        const engine::build::BuildLightmap& LM = g_renderer.build_lightmap();
+        std::fprintf(f, "build stress: %zu pieces in %d rooms (%d x %d, two storeys), placed in "
+                        "%.1f ms; %zu change boxes drained in %.2f ms; %zu cells\n",
+                     placed, rooms, side, side, place_ms, nboxes, inval_ms, g_structures.cells());
+        // Drain the queue, timing the settle.
+        QueryPerformanceCounter(&q0);
+        int settle = 0;
+        for (; settle < 20000 && LM.dirty() > 0; ++settle) frame(0.0f);
+        QueryPerformanceCounter(&q1);
+        const double settle_ms = 1000.0 * double(q1.QuadPart - q0.QuadPart) / double(qf.QuadPart);
+        std::fprintf(f, "the cache settled in %d frames, %.0f ms: %zu tiles, %zu with no room, "
+                        "%zu traced, %zu waiting\n",
+                     settle, settle_ms, LM.allocated(), LM.overflow(), LM.traced(), LM.dirty());
+        std::fprintf(f, "the box list: %zu in the last batch, %zu over the cap\n",
+                     LM.last_boxes(), LM.box_capped());
+        {
+            const engine::build::BuildBvh& bvh = g_structures.gi_bvh();
+            std::fprintf(f, "the BVH: %zu boxes, %zu nodes (%zu leaves, depth %d), built in "
+                            "%.2f ms, %zu with no room; %.2f MB, %zu GPU uploads\n",
+                         bvh.boxes().size(), bvh.nodes().size(), bvh.leaves(), bvh.depth(),
+                         bvh.last_build_ms(), bvh.overflow(),
+                         double(bvh.bytes()) / 1048576.0, LM.uploads());
+            // WHAT A RAY COSTS, as the tests it does: the tree against the
+            // brute force scan it replaced, over the same boxes and the
+            // same rays, and the hits asserted equal so the number is not
+            // bought by getting a different answer.
+            const float y1 = wg.height(g_spawn.x, g_spawn.z) + 1.2f;
+            const float org[3] = {g_spawn.x, y1, g_spawn.z};
+            size_t tree_tests = 0, brute_tests = 0, same = 0, rays = 0;
+            double tree_ms = 0.0, brute_ms = 0.0;
+            LARGE_INTEGER r0, r1;
+            QueryPerformanceCounter(&r0);
+            for (int i = 0; i < 2000; ++i) {
+                const float a = float(i) * 2.39996323f, c = -1.0f + 2.0f * (float(i) + 0.5f) / 2000.0f;
+                const float sr = std::sqrt((std::max)(0.0f, 1.0f - c * c));
+                const float d[3] = {sr * std::cos(a), c, sr * std::sin(a)};
+                float t = kBgReach;
+                int face = -1;
+                bvh.reset_tests();
+                const int h = bvh.nearest(org, d, t, face);
+                tree_tests += bvh.last_tests();
+                (void)h;
+                ++rays;
+            }
+            QueryPerformanceCounter(&r1);
+            tree_ms = 1000.0 * double(r1.QuadPart - r0.QuadPart) / double(qf.QuadPart);
+            QueryPerformanceCounter(&r0);
+            for (int i = 0; i < 2000; ++i) {
+                const float a = float(i) * 2.39996323f, c = -1.0f + 2.0f * (float(i) + 0.5f) / 2000.0f;
+                const float sr = std::sqrt((std::max)(0.0f, 1.0f - c * c));
+                const float d[3] = {sr * std::cos(a), c, sr * std::sin(a)};
+                float t1b = kBgReach, t2b = kBgReach;
+                int f1 = -1, f2 = -1;
+                bvh.reset_tests();
+                const int h1 = bvh.nearest(org, d, t1b, f1);
+                const int h2 = bvh.nearest_brute(org, d, t2b, f2);
+                brute_tests += bvh.last_tests();
+                if (h1 == h2 && f1 == f2 && t1b == t2b) ++same;
+            }
+            QueryPerformanceCounter(&r1);
+            brute_ms = 1000.0 * double(r1.QuadPart - r0.QuadPart) / double(qf.QuadPart);
+            std::fprintf(f, "a ray from inside it: %.1f box tests through the tree against %.1f "
+                            "brute force (%.0fx), %zu of %zu hits identical; %.1f us a ray\n",
+                         double(tree_tests) / double(rays),
+                         double(brute_tests - tree_tests) / double(rays),
+                         double(brute_tests - tree_tests) / (std::max)(1.0, double(tree_tests)),
+                         same, rays, 1000.0 * tree_ms / double(rays));
+            (void)brute_ms;
+        }
+        // WHAT ONE BATCH COSTS, in blocks, A B A B, with vsync off: the
+        // same shape --build-test 26a uses, and for the same three
+        // reasons written down there.
+        {
+            g_renderer.set_vsync(false);
+            const int kN = 120;
+            for (int i = 0; i < 60; ++i) frame(0.0f);
+            double idle = 0.0, busy = 0.0;
+            for (int block = 0; block < 4; ++block) {
+                const bool trace_this = (block & 1) != 0;
+                // THE IDLE BLOCK HAS TO START IDLE, and the first version
+                // of this did not: a busy block leaves thousands of pieces
+                // queued, so the "idle" block that follows it spends its
+                // whole length draining them and the difference measures
+                // nothing. Drain first, every time.
+                for (int i = 0; i < 20000 && LM.dirty() > 0; ++i) frame(0.0f);
+                for (int i = 0; i < 20; ++i) frame(0.0f);
+                QueryPerformanceCounter(&q0);
+                for (int i = 0; i < kN; ++i) {
+                    if (trace_this) {
+                        g_renderer.set_build_trace(false);
+                        g_renderer.set_build_trace(true);
+                    }
+                    frame(0.0f);
+                }
+                QueryPerformanceCounter(&q1);
+                const double ms = 1000.0 * double(q1.QuadPart - q0.QuadPart) / double(qf.QuadPart) / double(kN);
+                if (trace_this) busy += ms; else idle += ms;
+            }
+            std::fprintf(f, "a batch: %.2f ms a frame against %.2f idle (+%.2f), %zu boxes in it\n",
+                         busy * 0.5, idle * 0.5, busy * 0.5 - idle * 0.5, LM.last_boxes());
+            for (int i = 0; i < 20000 && LM.dirty() > 0; ++i) frame(0.0f);
+            g_renderer.set_vsync(true);
+        }
+        // AND WHAT A REBUILD COSTS, on its own: one piece placed is one
+        // full rebuild of the tree, which is the design (no refit).
+        {
+            double worst = 0.0, total = 0.0;
+            const int kR = 20;
+            float qa[4];
+            yq(0.0f, qa);
+            for (int i = 0; i < kR; ++i) {
+                const float p2[3] = {g_spawn.x + 60.0f + float(i) * 0.5f, y0, g_spawn.z + 60.0f};
+                const uint32_t id = g_structures.place(t_floor, p2, qa, 0.0);
+                QueryPerformanceCounter(&q0);
+                g_structures.rebuild_gi_bvh();
+                QueryPerformanceCounter(&q1);
+                const double ms = 1000.0 * double(q1.QuadPart - q0.QuadPart) / double(qf.QuadPart);
+                worst = (std::max)(worst, ms);
+                total += ms;
+                g_structures.remove(id);
+                g_structures.rebuild_gi_bvh();
+            }
+            std::fprintf(f, "a rebuild after one placement: %.2f ms mean, %.2f worst, over %zu "
+                            "boxes\n",
+                         total / double(kR), worst, g_structures.gi_bvh().boxes().size());
+        }
+        std::fclose(f);
+        return 0;
     }
 
     if (build_mode) {
@@ -14959,8 +15218,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::snprintf(buf, sizeof buf,
                               "21e two walls CROSSED at (%.0f, %.0f): a point inside BOTH reads %.3f "
                               "of the outside open, against %.3f with one wall there and %.3f for a "
-                              "sealed room -- %zu boxes gathered (build/nf_cross.bmp)",
-                              cx, cz, crossed, one_wall, g_renderer.build_floor(), boxes_two);
+                              "sealed room -- %zu near the camera with one and %zu with two, of "
+                              "%zu in the tree (build/nf_cross.bmp)",
+                              cx, cz, crossed, one_wall, g_renderer.build_floor(), boxes_one,
+                              boxes_two, g_structures.gi_bvh().boxes().size());
                 check(boxes_one >= 1 && boxes_two >= 2 && crossed > 0.15f, buf);
                 std::snprintf(buf, sizeof buf,
                               "21e ... and pixels with no ambient at all %zu (the enclosure's floor "
@@ -16165,9 +16426,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
             std::snprintf(buf, sizeof buf,
                           "26a every piece is traced and the queue drains: %zu traced against "
-                          "%zu placed, %zu still waiting, %zu over the %zu box cap",
-                          LM.traced(), g_structures.pieces().size(), LM.dirty(), LM.box_capped(),
-                          engine::build::BuildLightmap::kMaxBoxes);
+                          "%zu placed, %zu still waiting, %zu boxes in the tree with %zu over "
+                          "its %zu cap",
+                          LM.traced(), g_structures.pieces().size(), LM.dirty(), LM.last_boxes(),
+                          LM.box_capped(), engine::build::BuildBvh::kMaxBoxes);
             check(LM.dirty() == 0 && LM.traced() >= g_structures.pieces().size() &&
                   LM.box_capped() == 0, buf);
 
@@ -16336,6 +16598,274 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                           "29c and the cap put back restores the list: %zu instances, %zu dropped",
                           br.instances(), br.dropped());
             check(br.instances() == inst_all && br.dropped() == 0, buf);
+            g_structures.clear();
+            build_world_changed();
+        }
+
+        // 30. THE BVH (engine/build/build_bvh.h). Every ray the surface
+        // cache casts, and every one the CPU casts for the air and for a
+        // body, goes through one tree over every GI box in the world. A
+        // tree is only worth anything if it finds what a brute force scan
+        // finds, so that is what this asserts -- over a REAL build, with
+        // rays from inside it and from outside, and with the hit, the slab
+        // it came in through and the distance all compared.
+        {
+            std::fprintf(f, "\n30. the BVH over every GI box\n");
+            const int t30 = g_pieces.find("wood_wall_2x2");
+            const int f30 = g_pieces.find("wood_floor_2x2");
+            const int w30 = g_pieces.find("wood_window_1x2");
+            const float bx30 = site[0] + 140.0f, bz30 = site[2];
+            std::vector<uint32_t> made30;
+            if (t30 < 0 || f30 < 0) {
+                check(false, "30 the piece types exist");
+            } else {
+                // A LITTLE TOWN: four rooms, a window in one of them (four
+                // boxes from one piece) and pieces at 22.5 degrees, so the
+                // tree holds turned boxes, overlapping boxes and a piece
+                // whose parts are not its module.
+                auto yq30 = [](float deg, float out[4]) {
+                    const float r = deg * 3.14159265f / 180.0f;
+                    out[0] = 0.0f; out[1] = std::sin(r * 0.5f); out[2] = 0.0f; out[3] = std::cos(r * 0.5f);
+                };
+                for (int rm = 0; rm < 4; ++rm) {
+                    const float cx = bx30 + float(rm % 2) * 6.0f, cz = bz30 + float(rm / 2) * 6.0f;
+                    const float gy = wg.height(cx, cz);
+                    float qa[4], qb[4];
+                    yq30(rm == 3 ? 22.5f : 0.0f, qa);
+                    yq30(rm == 3 ? 112.5f : 90.0f, qb);
+                    for (int i = 0; i < 4; ++i) {
+                        const float pp[3] = {cx + ((i & 1) ? 1.0f : -1.0f), gy,
+                                             cz + ((i & 2) ? 1.0f : -1.0f)};
+                        made30.push_back(g_structures.place(f30, pp, qa, 0.0));
+                    }
+                    for (int course = 0; course < 2; ++course)
+                        for (int sd = 0; sd < 4; ++sd)
+                            for (int half = 0; half < 2; ++half) {
+                                const float al = half ? 1.0f : -1.0f;
+                                float pp[3];
+                                const float* rq = qa;
+                                if (sd == 0) { pp[0] = cx + al; pp[2] = cz - 2.0f; }
+                                else if (sd == 1) { pp[0] = cx + al; pp[2] = cz + 2.0f; }
+                                else if (sd == 2) { pp[0] = cx - 2.0f; pp[2] = cz + al; rq = qb; }
+                                else { pp[0] = cx + 2.0f; pp[2] = cz + al; rq = qb; }
+                                pp[1] = gy + 0.12f + 2.0f * float(course);
+                                const int ty = (rm == 1 && course == 0 && sd == 0 && half == 0 &&
+                                                w30 >= 0) ? w30 : t30;
+                                made30.push_back(g_structures.place(ty, pp, rq, 0.0));
+                            }
+                }
+                build_world_changed();
+                const engine::build::BuildBvh& bvh = g_structures.gi_bvh();
+                // 30a THE SET: the tree holds exactly the boxes the gather
+                // does. One function makes them (Structures::piece_boxes),
+                // which is the point -- the tree and anything still
+                // gathering cannot disagree about what a box IS.
+                std::vector<engine::build::Structures::Box> ref30(4096);
+                size_t tot30 = 0;
+                const float mid30[3] = {bx30 + 3.0f, wg.height(bx30, bz30) + 2.0f, bz30 + 3.0f};
+                const size_t ng = g_structures.boxes_near(mid30, 400.0f, ref30.size(),
+                                                          ref30.data(), &tot30);
+                std::snprintf(buf, sizeof buf,
+                              "30a the tree holds every GI box the gather does: %zu in the tree "
+                              "against %zu gathered over 400 m (%zu pieces placed, %zu nodes, "
+                              "%zu leaves, depth %d, %.2f ms to build)",
+                              bvh.boxes().size(), ng, made30.size(), bvh.nodes().size(),
+                              bvh.leaves(), bvh.depth(), bvh.last_build_ms());
+                check(bvh.boxes().size() == ng && ng > made30.size(), buf);
+                // 30b THE ESCAPE INDICES TERMINATE and every leaf is
+                // reached exactly once. A threaded tree with one bad escape
+                // either loops for ever or skips a subtree in silence, and
+                // a skipped subtree is a wall a ray goes through.
+                {
+                    size_t seen = 0, visited = 0;
+                    std::vector<char> hit30(bvh.boxes().size(), 0);
+                    uint32_t at = 0;
+                    bool loop_ok = true;
+                    while (at != engine::build::kBvhEnd && visited <= bvh.nodes().size() + 2) {
+                        ++visited;
+                        if (at >= bvh.nodes().size()) { loop_ok = false; break; }
+                        const engine::build::BvhNode& nd = bvh.nodes()[at];
+                        const uint32_t cnt = nd.meta & 0xFFu;
+                        if (cnt != 0u) {
+                            for (uint32_t q = 0; q < cnt; ++q)
+                                if (nd.first + q < hit30.size()) { hit30[nd.first + q] = 1; ++seen; }
+                            at = nd.meta >> 8;
+                        } else {
+                            at = at + 1u;   // the near child, always the next node
+                        }
+                    }
+                    size_t missed = 0;
+                    for (size_t i = 0; i < hit30.size(); ++i) if (!hit30[i]) ++missed;
+                    std::snprintf(buf, sizeof buf,
+                                  "30b the escape indices terminate and cover the tree: %zu of %zu "
+                                  "nodes walked, %zu boxes reached, %zu missed, each once",
+                                  visited, bvh.nodes().size(), seen, missed);
+                    check(loop_ok && missed == 0 && seen == bvh.boxes().size() &&
+                          visited <= bvh.nodes().size(), buf);
+                }
+                // 30c THE HITS. Four thousand rays from inside the build and
+                // from above it, each traced through the tree and by brute
+                // force over the same boxes: the box, the slab and the
+                // distance all have to agree, bit for bit.
+                {
+                    size_t rays = 0, same = 0, hits = 0, tree_tests = 0, brute_tests = 0;
+                    for (int i = 0; i < 4000; ++i) {
+                        // Origins spread through the rooms and over them, so
+                        // the set is not all one kind of ray.
+                        const float u = float(i) * 0.6180339887f;
+                        const float fu = u - std::floor(u);
+                        const float v = float(i) * 0.7548776662f;
+                        const float fv = v - std::floor(v);
+                        const float ox = bx30 - 3.0f + fu * 14.0f;
+                        const float oz = bz30 - 3.0f + fv * 14.0f;
+                        const float oy = wg.height(ox, oz) + 0.4f + 4.2f * float(i % 3);
+                        const float org[3] = {ox, oy, oz};
+                        const float a = float(i) * 2.39996323f;
+                        const float c = -1.0f + 2.0f * (float(i) + 0.5f) / 4000.0f;
+                        const float sr = std::sqrt((std::max)(0.0f, 1.0f - c * c));
+                        const float d[3] = {sr * std::cos(a), c, sr * std::sin(a)};
+                        float t1 = kBgReach, t2 = kBgReach;
+                        int fa1 = -1, fa2 = -1;
+                        bvh.reset_tests();
+                        const int h1 = bvh.nearest(org, d, t1, fa1);
+                        tree_tests += bvh.last_tests();
+                        bvh.reset_tests();
+                        const int h2 = bvh.nearest_brute(org, d, t2, fa2);
+                        brute_tests += bvh.last_tests();
+                        ++rays;
+                        if (h1 >= 0) ++hits;
+                        if (h1 == h2 && fa1 == fa2 && t1 == t2) ++same;
+                    }
+                    std::snprintf(buf, sizeof buf,
+                                  "30c %zu of %zu rays find the same box, the same slab and the "
+                                  "same distance as a brute force scan (%zu of them hit "
+                                  "something); %.1f box tests a ray through the tree against "
+                                  "%.1f, %.0fx",
+                                  same, rays, hits, double(tree_tests) / double(rays),
+                                  double(brute_tests) / double(rays),
+                                  double(brute_tests) / (std::max)(1.0, double(tree_tests)));
+                    check(same == rays && hits > rays / 4, buf);
+                }
+                // 30d AND THE OCCLUSION QUERY, which is a different walk:
+                // "is anything entered before t" against the brute force
+                // answer, at distances that cut through the build.
+                {
+                    size_t rays = 0, same = 0, blocked = 0;
+                    for (int i = 0; i < 2000; ++i) {
+                        const float u = float(i) * 0.6180339887f;
+                        const float fu = u - std::floor(u);
+                        const float ox = bx30 - 2.0f + fu * 12.0f;
+                        const float oz = bz30 + 3.0f;
+                        const float oy = wg.height(ox, oz) + 1.0f;
+                        const float org[3] = {ox, oy, oz};
+                        const float a = float(i) * 2.39996323f;
+                        const float c = -1.0f + 2.0f * (float(i) + 0.5f) / 2000.0f;
+                        const float sr = std::sqrt((std::max)(0.0f, 1.0f - c * c));
+                        const float d[3] = {sr * std::cos(a), c, sr * std::sin(a)};
+                        const float lim = 1.0f + 12.0f * fu;
+                        float tb = lim;
+                        int fb = -1;
+                        const bool bru = bvh.nearest_brute(org, d, tb, fb) >= 0;
+                        const bool tre = bvh.occluded(org, d, lim);
+                        ++rays;
+                        if (bru) ++blocked;
+                        if (bru == tre) ++same;
+                    }
+                    std::snprintf(buf, sizeof buf,
+                                  "30d %zu of %zu visibility rays agree with the scan (%zu of them "
+                                  "blocked)",
+                                  same, rays, blocked);
+                    check(same == rays, buf);
+                }
+                // 30e A REBUILD AFTER A REMOVE AND A REPLACE ANSWERS THE
+                // SAME. There is no refit here -- the whole tree is built
+                // again from the piece list -- and this is what says the
+                // rebuild is complete rather than nearly so.
+                //
+                // ON THE ANSWERS AND NOT ON THE BYTES, which was the first
+                // version and was wrong: `remove` swaps the piece out of
+                // the list and `place` hands the replacement a NEW id at
+                // the end, so the boxes come out in a different order and
+                // 25 of 83 compared unequal while the tree was perfectly
+                // correct. What a tree is for is what a ray finds.
+                {
+                    const size_t boxes_before = bvh.boxes().size();
+                    const size_t nodes_before = bvh.nodes().size();
+                    // THE VICTIM FIRST, AND THE RAYS AIMED AT IT. "The
+                    // answers did not change" proves nothing unless the
+                    // rays could have seen the difference: the first
+                    // version swept a fixed line and took the middle of the
+                    // piece list, and 0 of 1500 rays moved while the piece
+                    // was gone -- a mutation check that cannot fire.
+                    const uint32_t victim = made30[made30.size() / 2];
+                    const engine::build::Placed* vp = g_structures.find(victim);
+                    const int vt = vp ? int(vp->type) : -1;
+                    float vpos[3] = {0, 0, 0}, vrot[4] = {0, 0, 0, 1};
+                    if (vp) {
+                        for (int k = 0; k < 3; ++k) vpos[k] = vp->pos[k];
+                        for (int k = 0; k < 4; ++k) vrot[k] = vp->rot[k];
+                    }
+                    std::vector<float> t_before(1500), t_gone(1500), t_after(1500);
+                    std::vector<int> f_before(1500), f_gone(1500), f_after(1500);
+                    auto sweep30 = [&](std::vector<float>& ts, std::vector<int>& fs) {
+                        const engine::build::BuildBvh& b2 = g_structures.gi_bvh();
+                        for (int i = 0; i < 1500; ++i) {
+                            // A shell of origins round the victim, each ray
+                            // pointed back through it: most of these really
+                            // do meet the piece that is about to go.
+                            const float a = float(i) * 2.39996323f;
+                            const float c = -1.0f + 2.0f * (float(i) + 0.5f) / 1500.0f;
+                            const float sr = std::sqrt((std::max)(0.0f, 1.0f - c * c));
+                            const float u[3] = {sr * std::cos(a), c, sr * std::sin(a)};
+                            const float r = 2.5f + 3.0f * float(i % 4);
+                            const float org[3] = {vpos[0] + u[0] * r, vpos[1] + 1.0f + u[1] * r,
+                                                  vpos[2] + u[2] * r};
+                            const float d[3] = {-u[0], -u[1], -u[2]};
+                            float t = kBgReach;
+                            int fc = -1;
+                            b2.nearest(org, d, t, fc);
+                            ts[size_t(i)] = t;
+                            fs[size_t(i)] = fc;
+                        }
+                    };
+                    sweep30(t_before, f_before);
+                    g_structures.remove(victim);
+                    build_world_changed();
+                    const size_t gone = g_structures.gi_bvh().boxes().size();
+                    sweep30(t_gone, f_gone);
+                    size_t moved = 0;
+                    for (int i = 0; i < 1500; ++i)
+                        if (t_gone[size_t(i)] != t_before[size_t(i)]) ++moved;
+                    const uint32_t again = vt >= 0 ? g_structures.place(vt, vpos, vrot, 0.0) : 0;
+                    build_world_changed();
+                    sweep30(t_after, f_after);
+                    size_t diff = 0;
+                    for (int i = 0; i < 1500; ++i)
+                        if (t_after[size_t(i)] != t_before[size_t(i)] ||
+                            f_after[size_t(i)] != f_before[size_t(i)]) ++diff;
+                    std::snprintf(buf, sizeof buf,
+                                  "30e a remove and a replace rebuild a tree that answers the "
+                                  "same: %zu boxes against %zu (%zu while the piece was gone), "
+                                  "%zu nodes against %zu, %zu of 1500 rays different -- and %zu "
+                                  "of them really did move while it was gone",
+                                  g_structures.gi_bvh().boxes().size(), boxes_before, gone,
+                                  g_structures.gi_bvh().nodes().size(), nodes_before, diff, moved);
+                    check(again != 0 && gone < boxes_before && diff == 0 && moved > 0 &&
+                          g_structures.gi_bvh().boxes().size() == boxes_before, buf);
+                }
+                // 30f AND THE CAP IS COUNTED, NOT SILENT. A tree that
+                // quietly dropped a box would be a wall a ray goes
+                // through, and this layer has let a cap clamp in silence
+                // three times out of three (ADR-010 decision 12).
+                std::snprintf(buf, sizeof buf,
+                              "30f nothing is dropped: %zu boxes against the %zu cap, %zu with no "
+                              "room, %.2f MB of tree",
+                              g_structures.gi_bvh().boxes().size(),
+                              engine::build::BuildBvh::kMaxBoxes,
+                              g_structures.gi_bvh().overflow(),
+                              double(g_structures.gi_bvh().bytes()) / 1048576.0);
+                check(g_structures.gi_bvh().overflow() == 0, buf);
+            }
             g_structures.clear();
             build_world_changed();
         }

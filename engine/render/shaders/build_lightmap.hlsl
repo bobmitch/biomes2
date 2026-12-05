@@ -52,7 +52,11 @@ RWStructuredBuffer<float4> u_lm_mean : register(u1);   // rgb a lamp's radiance,
 // slice of the box list its rays are tested against.
 struct LmJob {
     float4 tile;     // tile origin x, y; face count; where its texels start
-    uint4  range;    // the first box and how many
+    // x, y: UNUSED since the BVH -- they were the slice of the box list
+    // this job's rays were tested against, and there is no slice now.
+    // z: bit 1 a bounce pass, bits 8 and up the tile's texel count.
+    // w: where this piece writes its own six means.
+    uint4  range;
     float4 ground;   // x: the world height under this piece. See the C++ side.
 };
 // One face of it, in the WORLD: the rect in the tile, and the quad's own
@@ -84,6 +88,24 @@ struct LmBox {
     float4 em;
 };
 
+// A NODE OF THE BVH over every GI box in the world (engine/build/build_bvh.h).
+// Two float4: the world AABB, the first box index in `lo_first.w`, and in
+// `hi_meta.w` the leaf count in the low 8 bits with the ESCAPE index in the
+// high 24.
+//
+// STACKLESS, and that is not a preference. CLAUDE.md: "never index a
+// shader's local array by a value known only at run time" -- FXC puts such
+// an array in dcl_indexableTemp, which on this GPU is scratch memory, and a
+// traversal stack is dynamically indexed by construction. The alternative is
+// a stack in groupshared, 64 lanes deep, in a kernel that already holds
+// three groupshared arrays. So the tree is THREADED: the near child of an
+// inner node is the next node in the array, and a node that is MISSED jumps
+// to its escape. One index, one loop, no array.
+struct LmNode {
+    float4 lo_first;
+    float4 hi_meta;
+};
+
 StructuredBuffer<LmJob>  g_lm_jobs  : register(t0);
 StructuredBuffer<LmFace> g_lm_faces : register(t1);
 StructuredBuffer<LmBox>  g_lm_boxes : register(t2);
@@ -106,9 +128,156 @@ struct LmLight {
     float4 intensity;    // candela per channel
 };
 StructuredBuffer<LmLight> g_lm_lights : register(t3);
+StructuredBuffer<LmNode>  g_lm_nodes  : register(t4);
+
+#define kLmEnd 0xFFFFFFu
+
+// The node's own slab test, in the WORLD. Same push off zero bg_ray_t uses:
+// a ray straight up has x and z exactly zero and the inf a reciprocal gives
+// then multiplies a zero extent into a NaN.
+float3 lm_ray_inv(float3 d) {
+    const float3 e = float3(d.x >= 0.0f ? max(d.x, 1e-6f) : min(d.x, -1e-6f),
+                            d.y >= 0.0f ? max(d.y, 1e-6f) : min(d.y, -1e-6f),
+                            d.z >= 0.0f ? max(d.z, 1e-6f) : min(d.z, -1e-6f));
+    return rcp(e);
+}
+bool lm_node_hit(LmNode nd, float3 p, float3 inv, float tmax) {
+    const float3 a = (nd.lo_first.xyz - p) * inv;
+    const float3 b = (nd.hi_meta.xyz - p) * inv;
+    const float3 lo = min(a, b), hi = max(a, b);
+    const float tn = max(max(lo.x, lo.y), max(lo.z, 0.0f));
+    const float tf = min(min(hi.x, hi.y), min(hi.z, tmax));
+    return tf >= tn;
+}
+
+// ONE BOX AGAINST ONE RAY, in the box's own frame: the leaf's whole job.
+float lm_box_entry(LmBox bx, float3 p, float3 d, out int face) {
+    float ox, oy, oz;
+    bg_box_point(p.x - bx.c_cs.x, p.y - bx.c_cs.y, p.z - bx.c_cs.z, bx.c_cs.w, bx.h_sn.w,
+                 bx.pitch.x, bx.pitch.y, ox, oy, oz);
+    float dx, dy, dz;
+    bg_dir_in_box(d.x, d.y, d.z, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y, dx, dy, dz);
+    return bg_ray_t_face(ox, oy, oz, dx, dy, dz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z, face);
+}
+
+// THE NEAREST BOX A RAY ENTERS, and which slab of it. `best` goes in as the
+// ray's own bound -- the ground, or kBgReach -- and comes back as the hit.
+// -1 if there is none. Mirrored by BuildBvh::nearest on the CPU, which
+// --build-test 30 checks against a brute force scan over the same boxes.
+int lm_nearest(float3 p, float3 d, inout float best, out int face) {
+    face = -1;
+    int hit = -1;
+    const float3 inv = lm_ray_inv(d);
+    uint i = 0u;
+    [loop] while (i != kLmEnd) {
+        const LmNode nd = g_lm_nodes[i];
+        const uint meta = asuint(nd.hi_meta.w);
+        const uint cnt = meta & 255u;
+        const uint nxt = meta >> 8u;
+        if (lm_node_hit(nd, p, inv, min(best, kBgReach))) {
+            if (cnt != 0u) {
+                const uint f0 = asuint(nd.lo_first.w);
+                for (uint q = 0u; q < cnt; ++q) {
+                    int hf;
+                    const float t = lm_box_entry(g_lm_boxes[f0 + q], p, d, hf);
+                    if (t < best) { best = t; face = hf; hit = int(f0 + q); }
+                }
+                i = nxt;
+            } else {
+                i = i + 1u;
+            }
+        } else {
+            i = nxt;
+        }
+    }
+    return hit;
+}
+
+// IS ANYTHING ENTERED BEFORE `tmax`? A visibility ray, which does not care
+// which box or how near. `skip` is a WORLD POINT a box may hold without
+// counting -- how a light inside its own piece is not occluded by it.
+bool lm_occluded(float3 p, float3 d, float tmax, float3 skip, bool use_skip) {
+    const float3 inv = lm_ray_inv(d);
+    uint i = 0u;
+    [loop] while (i != kLmEnd) {
+        const LmNode nd = g_lm_nodes[i];
+        const uint meta = asuint(nd.hi_meta.w);
+        const uint cnt = meta & 255u;
+        const uint nxt = meta >> 8u;
+        if (lm_node_hit(nd, p, inv, min(tmax, kBgReach))) {
+            if (cnt != 0u) {
+                const uint f0 = asuint(nd.lo_first.w);
+                for (uint q = 0u; q < cnt; ++q) {
+                    const LmBox bx = g_lm_boxes[f0 + q];
+                    // A LIGHT INSIDE ITS OWN PIECE IS NOT OCCLUDED BY IT. A
+                    // candle flame is a few centimetres above its own stick
+                    // and well inside its box, so without this every ray to
+                    // it is stopped by the thing holding it and the bounce
+                    // is exactly zero -- which is what the first
+                    // measurement said, +0% to the digit.
+                    if (use_skip) {
+                        float lx, ly, lz;
+                        bg_box_point(skip.x - bx.c_cs.x, skip.y - bx.c_cs.y, skip.z - bx.c_cs.z,
+                                     bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y, lx, ly, lz);
+                        if (abs(lx) <= bx.h_sn.x && abs(ly) <= bx.h_sn.y && abs(lz) <= bx.h_sn.z)
+                            continue;
+                    }
+                    int hf;
+                    if (lm_box_entry(bx, p, d, hf) < tmax) return true;
+                }
+                i = nxt;
+            } else {
+                i = i + 1u;
+            }
+        } else {
+            i = nxt;
+        }
+    }
+    return false;
+}
+
+// OUT OF ANY PIECE THAT HOLDS THE POINT. Pieces overlap on purpose -- a wall
+// driven through a wall is allowed, because a zero-thickness skeleton makes
+// every ordinary join interpenetrate -- so a point a centimetre off its own
+// face can still be inside its NEIGHBOUR, where every ray hits and the texel
+// reads sealed. The tree answers it as a POINT query over the same AABBs.
+float3 lm_escape(float3 p) {
+    for (int e = 0; e < BG_ESCAPE_PASSES; ++e) {
+        float3 mv = 0.0f;
+        uint i = 0u;
+        [loop] while (i != kLmEnd) {
+            const LmNode nd = g_lm_nodes[i];
+            const uint meta = asuint(nd.hi_meta.w);
+            const uint cnt = meta & 255u;
+            const uint nxt = meta >> 8u;
+            const bool in_node = all(p >= nd.lo_first.xyz) && all(p <= nd.hi_meta.xyz);
+            if (in_node) {
+                if (cnt != 0u) {
+                    const uint f0 = asuint(nd.lo_first.w);
+                    for (uint q = 0u; q < cnt; ++q) {
+                        const LmBox bx = g_lm_boxes[f0 + q];
+                        float ex, ey, ez;
+                        if (bg_escape_box(p.x - bx.c_cs.x, p.y - bx.c_cs.y, p.z - bx.c_cs.z,
+                                          bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
+                                          bx.h_sn.x, bx.h_sn.y, bx.h_sn.z, ex, ey, ez))
+                            mv += float3(ex, ey, ez);
+                    }
+                    i = nxt;
+                } else {
+                    i = i + 1u;
+                }
+            } else {
+                i = nxt;
+            }
+        }
+        if (dot(mv, mv) == 0.0f) break;
+        p += mv;
+    }
+    return p;
+}
 
 // What a static light puts on a texel, with its one visibility ray.
-float3 lm_light_at(float3 p, float3 n, uint b0, uint bn) {
+float3 lm_light_at(float3 p, float3 n) {
     float3 sum = float3(0.0f, 0.0f, 0.0f);
     const int nl = int(lm_lights);
     for (int i = 0; i < nl; ++i) {
@@ -127,32 +296,7 @@ float3 lm_light_at(float3 p, float3 n, uint b0, uint bn) {
         // AND IS IT IN SIGHT? One ray against the pieces -- the same
         // slab test every other ray here uses, so a wall between the
         // two blocks it exactly and the bounce stops at the doorway.
-        bool blocked = false;
-        for (uint bj = 0; bj < bn && !blocked; ++bj) {
-            const LmBox bx = g_lm_boxes[b0 + bj];
-            // A LIGHT INSIDE ITS OWN PIECE IS NOT OCCLUDED BY IT. A
-            // candle's flame is a few centimetres above its own stick
-            // and well inside its box, so without this every ray to it
-            // is stopped by the thing holding it and the bounce is
-            // exactly zero -- which is what the first measurement said,
-            // +0% to the digit.
-            {
-                float lx, ly, lz;
-                bg_box_point(L.pos_range.x - bx.c_cs.x, L.pos_range.y - bx.c_cs.y,
-                             L.pos_range.z - bx.c_cs.z, bx.c_cs.w, bx.h_sn.w,
-                             bx.pitch.x, bx.pitch.y, lx, ly, lz);
-                if (abs(lx) <= bx.h_sn.x && abs(ly) <= bx.h_sn.y && abs(lz) <= bx.h_sn.z)
-                    continue;
-            }
-            const float dwx = p.x - bx.c_cs.x, dwy = p.y - bx.c_cs.y, dwz = p.z - bx.c_cs.z;
-            float ox, oy, oz;
-            bg_box_point(dwx, dwy, dwz, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y, ox, oy, oz);
-            float dx, dy, dz;
-            bg_dir_in_box(dir.x, dir.y, dir.z, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
-                          dx, dy, dz);
-            const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z);
-            if (t < d - 0.02f) blocked = true;
-        }
+        const bool blocked = lm_occluded(p, dir, d - 0.02f, L.pos_range.xyz, true);
         if (!blocked) sum += e;
     }
     return sum * lm_light_gain;
@@ -317,7 +461,6 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     if (ji < 0) return;
     const LmJob job = g_lm_jobs[uint(ji)];
     const int nf = int(job.tile.z);
-    const uint b0 = job.range.x, bn = job.range.y;
     {
         // Which face, and where in it. The tile is a handful of rects, so
         // the walk is cheaper than any index that would have to be built.
@@ -341,25 +484,9 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         const float3 n = fa.n.xyz;
         float3 p = fa.o.xyz + fa.du.xyz * u + fa.dv.xyz * v + n * kLmBias;
 
-        // PIECES OVERLAP ON PURPOSE -- a wall driven through a wall is
-        // allowed, because a zero-thickness skeleton makes every ordinary
-        // join interpenetrate -- so a point a centimetre off its own face
-        // can still be inside its NEIGHBOUR, where every ray hits and the
-        // texel reads sealed. The same escape the volume needed, over the
-        // same boxes, and it stops the moment nothing moves.
-        for (int e = 0; e < BG_ESCAPE_PASSES; ++e) {
-            float3 mv = 0.0f;
-            for (uint bi = 0; bi < bn; ++bi) {
-                const LmBox bx = g_lm_boxes[b0 + bi];
-                float ex, ey, ez;
-                if (bg_escape_box(p.x - bx.c_cs.x, p.y - bx.c_cs.y, p.z - bx.c_cs.z,
-                                  bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
-                                  bx.h_sn.x, bx.h_sn.y, bx.h_sn.z, ex, ey, ez))
-                    mv += float3(ex, ey, ez);
-            }
-            if (dot(mv, mv) == 0.0f) break;
-            p += mv;
-        }
+        // PIECES OVERLAP ON PURPOSE, so the point steps out of whatever
+        // holds it before anything is cast (lm_escape, over the tree).
+        p = lm_escape(p);
 
         const uint2 at2 = uint2(uint(job.tile.x) + uint(fa.rect.x) + uint(iu),
                                 uint(job.tile.y) + uint(fa.rect.y) + uint(iv));
@@ -396,28 +523,20 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             // one. An emitter has to be the nearest thing to be seen -- a
             // lamp behind a wall lights nothing and a lamp in front of one
             // lights everything -- and a bit cannot tell those two apart,
-            // since both say "this ray met a box". `bg_ray_t` is the same
-            // slab test returning the entry distance it computes anyway.
+            // since both say "this ray met a box". One traversal of the
+            // tree, which until the BVH was a walk over the 512 boxes the
+            // CPU had gathered round this piece.
             float best = gt;
             float3 bem = float3(0.0f, 0.0f, 0.0f);
             float bslot = -1.0f, bmap = 0.0f;
             float3 balb = float3(0.0f, 0.0f, 0.0f);
             int bface = -1;
-            for (uint bj = 0; bj < bn; ++bj) {
-                const LmBox bx = g_lm_boxes[b0 + bj];
-                const float dwx = p.x - bx.c_cs.x, dwy = p.y - bx.c_cs.y, dwz = p.z - bx.c_cs.z;
-                if (!bg_box_in_reach(dwx, dwy, dwz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z)) continue;
-                float ox, oy, oz;
-                bg_box_point(dwx, dwy, dwz, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
-                             ox, oy, oz);
-                float dx, dy, dz;
-                bg_dir_in_box(d.x, d.y, d.z, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
-                              dx, dy, dz);
+            {
                 int hf;
-                const float t = bg_ray_t_face(ox, oy, oz, dx, dy, dz,
-                                              bx.h_sn.x, bx.h_sn.y, bx.h_sn.z, hf);
-                if (t < best) {
-                    best = t; bem = bx.em.xyz;
+                const int bi = lm_nearest(p, d, best, hf);
+                if (bi >= 0) {
+                    const LmBox bx = g_lm_boxes[uint(bi)];
+                    bem = bx.em.xyz;
                     // The sender's albedo, 8 bits a channel in one float
                     // (build_lightmap.cpp packs it; the box has no spare
                     // word for three).
@@ -425,20 +544,10 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                     balb = float3(fmod(pk, 256.0f),
                                   fmod(floor(pk / 256.0f), 256.0f),
                                   floor(pk / 65536.0f)) * (1.0f / 255.0f);
-                    bslot = bx.pitch.z; bmap = bx.em.w; bface = hf;
+                    bslot = bx.pitch.z;
+                    bmap = bx.em.w;
+                    bface = hf;
                 }
-                // NO EARLY-OUT. Phase 1 could stop at the first box a ray
-                // met, because all it asked was whether the ray got out;
-                // phase 3 kept that wherever nothing within reach emits.
-                // Phase 5 then hung the BOUNCE off whatever that first box
-                // happened to be -- and "first" is the order `boxes_near`
-                // returns them in, not the order the ray meets them. So a
-                // wall picked up its neighbour's light or the light of
-                // something behind that neighbour depending on how the
-                // piece list was arranged, and the two cases did not even
-                // agree with each other: with an emitter in reach the loop
-                // ran to the end and found the nearest. A bounce has to
-                // come off the surface the ray actually strikes.
             }
             if (best >= kBgFar) {
                 ++open;
@@ -581,7 +690,7 @@ void cs_lm_filter(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             const float v3 = (float(jv) + 0.5f) / float(mv);
             const float3 n3 = rf3.n.xyz;
             const float3 p3 = rf3.o.xyz + rf3.du.xyz * u3 + rf3.dv.xyz * v3 + n3 * kLmBias;
-            lit3 = lm_light_at(p3, n3, job.range.x, job.range.y);
+            lit3 = lm_light_at(p3, n3);
         }
         // Groupshared is what dynamic indexing is FOR; a local array here
         // would land in scratch (CLAUDE.md's dcl_indexableTemp trap).
