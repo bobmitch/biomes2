@@ -340,8 +340,16 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A texel is traced once and never refreshed**, so the queue is the only
   thing keeping the cache true. `build_changed` feeds it, as it feeds the
   navmesh and the grass -- but a piece that moved without going through
-  place/remove/damage would be invisible to it, and so would a piece whose
-  neighbour changed more than kBgReach away. Neither can happen today.
+  place/remove/damage would be invisible to it. **And a piece whose
+  neighbour changed more than kBgReach away is no longer hypothetical**:
+  since phase 5 a texel's value depends on what its neighbours can see as
+  well as on its own rays, so the dependency cone is kBouncePasses rings
+  of kBgReach (56 m) where `invalidate_box` dirties one (14 m). A piece
+  14-28 m from a change can hold a stale BOUNCE. It was looked for and
+  did not show -- the hut goes to the histogram floor with kBgReach cut
+  to 2.5 m, where the restart ring is smaller than the room -- because
+  the second bounce is albedo squared, about 9%. Widening the ring is the
+  fix, and it costs re-traced pieces on every click.
   [Building; ADR-012 phase 1]
 - **The atlas is a fixed 32 MB whether one shed or ten thousand pieces are
   built**, allocated at startup beside the piece table. It holds 12,091 of
