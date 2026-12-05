@@ -1,0 +1,58 @@
+{
+  "_comment": [
+    "WHOLE BUILDINGS, PLACED LIKE A PIECE: a debug tool for standing a real",
+    "build up in one click and watching what it costs. See",
+    "engine/build/prefab_table.h.",
+    "",
+    "A PREFAB IS NUMBERS. w and d are the footprint in metres, snapped to the",
+    "2 m wall module when the pieces are laid out; a storey is two courses of",
+    "wall, 4 m foot to foot. A TOWER is not a kind of its own -- it is a",
+    "narrow room with ten storeys -- so a new building is one row here and no",
+    "code at all.",
+    "",
+    "The build menu's tab is the last part of `category`, as it is for a",
+    "recipe, so everything in building/debug lands in a Debug tab.",
+    "",
+    "They are FREE: nothing is taken from the bag and no station is wanted.",
+    "A tool for putting a thousand pieces down at once has no business",
+    "pretending to be play."
+  ],
+  "prefabs": [
+    {
+      "id": "debug_hut",
+      "name": "Debug hut",
+      "description": "4 x 6 m, one storey, floor and roof. About 32 pieces -- the thing people build first, and the subject every number in the surface cache was tuned on.",
+      "category": "building/debug",
+      "w": 4.0,
+      "d": 6.0,
+      "storeys": 1
+    },
+    {
+      "id": "debug_hall",
+      "name": "Debug hall",
+      "description": "8 x 12 m, two storeys, a deck at each. About 152 pieces -- a room big enough that the far wall is past a ray's own reach, which is where the surface cache's bounce starts to matter.",
+      "category": "building/debug",
+      "w": 8.0,
+      "d": 12.0,
+      "storeys": 2
+    },
+    {
+      "id": "debug_tower",
+      "name": "Debug tower",
+      "description": "4 x 4 m and ten storeys, 40 m tall. About 204 pieces in one build cell column -- the density a uniform grid would have choked on and the reason the GI is a tree.",
+      "category": "building/debug",
+      "w": 4.0,
+      "d": 4.0,
+      "storeys": 10
+    },
+    {
+      "id": "debug_keep",
+      "name": "Debug keep",
+      "description": "16 x 16 m, four storeys. About 576 pieces in one click -- past the point where a frame has to be looked at rather than assumed.",
+      "category": "building/debug",
+      "w": 16.0,
+      "d": 16.0,
+      "storeys": 4
+    }
+  ]
+}

@@ -426,6 +426,33 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   on a 4,000-piece build it had been capping **15,984 traces out of
   16,000**, so most of a real build was lit against a truncated room.
   Measured in CLAUDE.md's Building section. [Building; ADR-012 phase 2]
+- **A PREFAB CANNOT BE TAKEN BACK IN ONE GESTURE** (2026-12-05). The debug
+  prefabs put 32 to 575 pieces down in a click and middle mouse takes ONE
+  back, so clearing a 575-piece keep is 575 clicks. `Structures::clear`
+  exists and is what `--build-test` uses between sections; what it wants is
+  a gesture that cannot be reached by accident, since in a real save it
+  would delete everything the player has ever built. F6/F9 (save and load)
+  is the workaround today. [Building; prefabs]
+- **A PREFAB IS WALLS AND DECKS, and nothing else** (2026-12-05): no
+  window, no pitched roof, no post-and-beam, no furniture, and one doorway
+  in a fixed place. That is deliberate for a first cut -- a row is w, d and
+  storeys, and anything more is more parameters -- but it does mean the
+  subject does not exercise the window's four GI boxes, the roof's pitched
+  plate or an emissive piece, all of which a real base has.
+  [Building; prefabs]
+- **THE FRAME BUDGET PANEL HAS NO CPU BREAKDOWN** (2026-12-05). It shows
+  the GPU pass by pass and the CPU as ONE wall-clock number, so a frame
+  that is CPU-bound says only that it is: nothing tells you whether it went
+  on the streamer's plan, the navmesh's gather, the BVH rebuild or physics.
+  The GPU profiler's shape (a mark with a name, segments named by the mark
+  that ends them) would carry over to a CPU scope stack almost unchanged.
+  [UI; profiling]
+- **AND ITS BREAKDOWN IS SERIALISED, which is not the frame you ship.**
+  Each pass's ms is the work between two barriers ALONE, so passes that
+  really overlap are counted twice over in the list. Both totals are
+  printed for exactly this reason and the difference was 2% at the spawn,
+  but a scene where the GPU has more to overlap would widen it, and nothing
+  measures that today. [UI; profiling]
 - **THE BVH IS NOT ORDERED, AND THE ORDERED VARIANT WAS NOT MEASURED**
   (2026-12-05). A textbook traversal keeps a small stack and visits the
   nearer child first, so its `t` bound shrinks sooner; this one is

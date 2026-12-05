@@ -337,6 +337,42 @@ int l_build_recipes(lua_State* L) {
     return 1;
 }
 
+int l_frame_stats(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->frame_stats) return 1;
+    const FrameStatsView v = h->frame_stats();
+    set_bool(L, "on", v.on);
+    set_num(L, "gpu_ms", v.gpu_ms);
+    set_num(L, "serial_ms", v.serial_ms);
+    set_num(L, "cpu_ms", v.cpu_ms);
+    set_num(L, "frames", double(v.frames));
+    lua_newtable(L);
+    for (size_t i = 0; i < v.passes.size(); ++i) {
+        lua_newtable(L);
+        set_str(L, "name", v.passes[i].name);
+        set_num(L, "ms", v.passes[i].ms);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "passes");
+    lua_newtable(L);
+    for (size_t i = 0; i < v.counters.size(); ++i) {
+        lua_newtable(L);
+        set_str(L, "name", v.counters[i].first);
+        set_str(L, "value", v.counters[i].second);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "counters");
+    return 1;
+}
+
+int l_set_frame_stats(lua_State* L) {
+    Host* h = host_of(L);
+    const bool on = lua_toboolean(L, 1) != 0;
+    if (h && h->set_frame_stats) h->set_frame_stats(on);
+    return 0;
+}
+
 int l_build_select(lua_State* L) {
     Host* h = host_of(L);
     const char* id = luaL_checkstring(L, 1);
@@ -419,6 +455,8 @@ void open_engine_module(lua_State* L, Host* host) {
         {"craft", l_craft},
         {"build_recipes", l_build_recipes},
         {"build_select", l_build_select},
+        {"frame_stats", l_frame_stats},
+        {"set_frame_stats", l_set_frame_stats},
         {"journal", l_journal},
         {"toasts", l_toasts},
         {nullptr, nullptr},

@@ -25,12 +25,13 @@ require("journal")
 require("build")        -- the hammer's menu: what is PLACED, never made
 require("menu")
 require("tuning")
+require("perf")          -- F2: where the frame went
 
 local ctx = rmlui.contexts["main"]
 
 game = {}
 
--- Esc, F1, `, Tab, J, 1-9 and the right and middle mouse buttons reach here
+-- Esc, F1, F2, `, Tab, J, 1-9 and the right and middle mouse buttons reach here
 -- before anything else sees them (engine/ui/ui.cpp). Return true to consume
 -- the key; the buttons then never reach the window's own bindings.
 function game.on_key(name)
@@ -43,6 +44,12 @@ function game.on_key(name)
 		return true
 	elseif name == "f1" or name == "grave" then
 		tuning.toggle()
+		return true
+	elseif name == "f2" then
+		-- The frame budget panel. It MEASURES while it is up (the GPU
+		-- profiler's barriers are not free), so it is a toggle and not
+		-- something that is always on.
+		perf.toggle()
 		return true
 	end
 	-- The rest are play's: behind the menu they are the menu's.
@@ -87,6 +94,7 @@ end
 -- Every frame, on the wall clock (it runs while paused).
 function game.on_update(dt)
 	tuning.update(dt)
+	perf.update(dt)
 	menu.update()
 	if menu.is_open() and inventory.is_open() then inventory.close(false) end
 	if menu.is_open() and journal.is_open() then journal.close(false) end
@@ -104,5 +112,6 @@ journal.init(ctx)
 build.init(ctx)
 if not menu.init(ctx) then error("the pause menu did not load") end
 tuning.init(ctx)
+perf.init(ctx)
 settings.apply(settings.load())
 engine.log("game scripts up")
