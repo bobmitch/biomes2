@@ -295,6 +295,13 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         int open = 0;
         float3 lit = float3(0.0f, 0.0f, 0.0f);
         float bounced = 0.0f;
+        // PASS 0 IS THE SKY THIS FACE SEES DIRECTLY and nothing else, so
+        // the iteration starts from dark every time it is restarted. Read
+        // on pass 0 and a restart does not restart: it carries on from the
+        // means already in the buffer, and whatever a REMOVED piece baked
+        // into them only decays by the albedo, kBouncePasses times, and
+        // then stays for ever.
+        const bool bounce = (job.range.z & 2u) != 0u;
         for (int j = int(tid.x); j < kLmRays; j += 64) {
             const float3 d = lm_ray(j, n, tg, bt, turn, turn * 0.15915494f);
             // THE NEAREST BOX ALONG THE RAY, not merely whether there is
@@ -342,7 +349,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                 // and takes --leak-test's sealed hut from 10,480x to 1.4x,
                 // because a constant cannot tell a wall with a lit room
                 // behind it from a wall with nothing behind it.
-                if (bslot >= 0.0f && bface >= 0) {
+                if (bounce && bslot >= 0.0f && bface >= 0) {
                     const uint mf = (uint(bmap) >> (uint(bface) * 3u)) & 7u;
                     if (mf < 6u) {
                         const float4 mn = u_lm_mean[uint(bslot) + mf];

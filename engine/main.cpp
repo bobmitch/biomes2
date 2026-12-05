@@ -240,6 +240,11 @@ int   g_particle_fail = 0;
 // traced, so a save renders right while the session that did the
 // removal does not, which is exactly how one was reported.
 bool  g_emitter_cycle = false;
+// Where to put it: the camera's own reach by default, or --emitter-at,
+// which is how the ring the invalidation dirties gets tested at all --
+// the interesting pieces are the ones FURTHEST from the lamp.
+float g_emitter_at[3] = {0.0f, 0.0f, 0.0f};
+bool  g_emitter_at_set = false;
 float g_particle_at[3] = {0.0f, 0.0f, 0.0f};
 // Where the landing bursts were thrown, so on_hit has a collision to hang
 // its dust on, and whether that ground is in shot.
@@ -7205,6 +7210,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // which is the only moving part of this.
         if (std::string(cmdline ? cmdline : "").find("--emitter-cycle") != std::string::npos)
             g_emitter_cycle = true;
+        {
+            const std::string cm(cmdline ? cmdline : "");
+            const size_t ea = cm.find("--emitter-at ");
+            if (ea != std::string::npos &&
+                std::sscanf(cm.c_str() + ea + 13, "%f %f %f", &g_emitter_at[0],
+                            &g_emitter_at[1], &g_emitter_at[2]) == 3)
+                g_emitter_at_set = true;
+        }
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
             // THE AMBIENT FIELD IS OFF FOR THIS, in every capture. Layer C
@@ -7494,13 +7507,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         uint32_t cycle_lamp = 0;
         if (g_emitter_cycle) {
             std::string e8;
+            // THE "BEFORE" HAS TO BE A CLEAN ANSWER TOO. A build loaded
+            // piece by piece has had its pieces dirtied many times over,
+            // and before pass 0 learned to start from dark that left the
+            // cache converged FURTHER than kBouncePasses -- so "before"
+            // and "after" differed by how often the room had been
+            // disturbed rather than by the lamp. Retracing everything
+            // first makes both ends of the comparison the same function
+            // of the same geometry, which is the whole claim.
+            g_renderer.set_build_trace(false);
+            g_renderer.set_build_trace(true);
             g_renderer.capture(v, (shot_path + ".before.bmp").c_str(), e8);
             const int t_cyc = g_pieces.find("mushroom_lamp");
             if (t_cyc >= 0) {
                 float cf[3], cr[3], cu[3];
                 g_camera.basis(cf, cr, cu);
-                const float lp[3] = {g_camera.x + cf[0] * 2.0f, g_camera.y + cf[1] * 2.0f,
-                                     g_camera.z + cf[2] * 2.0f};
+                const float lp[3] = {
+                    g_emitter_at_set ? g_emitter_at[0] : g_camera.x + cf[0] * 2.0f,
+                    g_emitter_at_set ? g_emitter_at[1] : g_camera.y + cf[1] * 2.0f,
+                    g_emitter_at_set ? g_emitter_at[2] : g_camera.z + cf[2] * 2.0f};
                 const float q0c[4] = {0.0f, 0.0f, 0.0f, 1.0f};
                 cycle_lamp = g_structures.place(t_cyc, lp, q0c, 0.0);
                 g_renderer.set_structures(&g_structures);

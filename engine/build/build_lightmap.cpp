@@ -475,7 +475,22 @@ void BuildLightmap::restart(uint32_t id) {
 
 void BuildLightmap::invalidate_box(const Structures& s, const float lo[3], const float hi[3]) {
     if (!ready_ || !table_) return;
-    const float r = kBgReach;
+    // THE REACH IS THE BOUNCE'S CONE, NOT ONE RAY'S. A texel's own rays go
+    // kBgReach, so for phases 0-3 that was the whole dependency and this
+    // was `kBgReach`. Since phase 5 a texel also carries what its
+    // neighbours bounce, and THEIR value came from THEIR neighbours: after
+    // kBouncePasses passes a texel depends on every piece within that many
+    // rings. A piece outside the ring is never re-traced, and what it holds
+    // DOES NOT DECAY -- it keeps the removed lamp's light for ever.
+    //
+    // It was reported as "I removed the test emitter and the light is still
+    // there", and it hid for a day behind three things at once: a cold
+    // start traces everything, so a save renders clean; by DAY the stale
+    // bounce is a rounding error against the sky; and the test subjects
+    // were a 4 m hut and a 12 m hall, both inside one ring. On a 19.5 m
+    // build at night, with a lamp at one end, 99.4% of the light it put on
+    // the far end survived its removal.
+    const float r = kBgReach * float(kBouncePasses);
     const float blo[3] = {lo[0] - r, lo[1] - r, lo[2] - r};
     const float bhi[3] = {hi[0] + r, hi[1] + r, hi[2] + r};
     for (const Placed& q : s.pieces()) {
@@ -586,10 +601,25 @@ UINT BuildLightmap::build_batch(const Structures& s) {
         // read. Where nothing does -- every room anyone has built so far --
         // the trace's inner loop keeps phase 1's early-out on the first hit,
         // so a wall with no lamp near it costs what it cost before phase 3.
-        // bit 0: anything in reach emits. bits 8 and up: how many texels
-        // this tile holds, which the TRACE needs because a group is now a
-        // texel rather than a piece.
+        // bit 0: anything in reach emits. bit 1: this is a BOUNCE pass and
+        // not the first one. bits 8 and up: how many texels this tile
+        // holds, which the TRACE needs because a group is now a texel
+        // rather than a piece.
+        //
+        // PASS 0 MUST NOT READ THE MEANS, and for phases 5 to 5f it did.
+        // The design says pass 0 is the sky a face sees directly and each
+        // pass after it adds one bounce -- but the shader was never told
+        // which pass it was on, so it always added whatever was in the
+        // mean buffer. A restart therefore CONTINUED the old iteration
+        // instead of starting a new one: the light a removed lamp had
+        // baked into every mean was multiplied by the albedo four times
+        // and then kept for ever. A piece's own colour is most of the way
+        // to 1, so a quarter of the lamp survived its removal -- which is
+        // the "I took the emitter down and the light is still there" a
+        // player reported, and why it showed at NIGHT (the sky hides it by
+        // day) and in a room big enough to be lit by that alone.
         j.range[2] = uint32_t(d.lm_texels) << 8;
+        if (sl->second.pass > 0) j.range[2] |= 2u;
         // WHERE THIS PIECE WRITES ITS OWN MEAN, for everyone else's rays.
         j.range[3] = sl->second.mean == ~0u ? 0xFFFFFFFFu : sl->second.mean * 6u;
         for (size_t f = 0; f < size_t(BG_FACES); ++f) {

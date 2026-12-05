@@ -337,6 +337,31 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   per-block list or a real acceleration structure is what the ADR has
   planned. `box_capped` counts a piece that wanted more than 512.
   [Building; ADR-012 phase 2]
+- **A PLACE-AND-REMOVE DOES NOT PUT THE CACHE BACK, EXACTLY** (ADR-012,
+  2026-12-04). Found while hunting the stale-emitter report and NOT the
+  same thing: with pass 0 fixed to start from dark, a lamp placed and
+  taken away at the FAR END of a 19.5 m build leaves **140,267 pixels**
+  different from a clean retrace of the same geometry -- low amplitude
+  (only 70 of them over 16 levels, worst 27), perfectly deterministic
+  across runs, and **identical with `--no-build-emit`**, so it is not the
+  emitter channel. The same cycle with the lamp near the camera comes
+  back at 0. Repro:
+  `engine.exe --snapshot build/snapshots/20261204-212431 --shot build/x.bmp
+  --emitter-cycle --emitter-at 780.6 41.5 -240.3 --cam 766.15 42.21
+  -227.14 -0.7405 -0.1 --ev100 1`, and read `x.bmp.emitter.txt`. The
+  remaining suspects are the order `boxes_near` hands boxes back (the
+  trace's early-out takes the FIRST box hit rather than the nearest when
+  nothing within reach emits, so which mean is bounced depends on list
+  order) and what `fill_due_` zeroes that a plain restart does not.
+  [Building; ADR-012]
+- **THE BOUNCE READS THE FIRST BOX A RAY HITS, NOT THE NEAREST**, whenever
+  nothing within reach emits -- which is every room without a lamp. The
+  loop keeps phase 1's early-out on the first hit for speed, and phase 5
+  then hung the bounce off whatever that hit was. With an emitter in
+  reach the loop runs to the end and finds the nearest, so the two cases
+  do not even agree with each other. Removing the early-out is correct
+  and costs what phase 3 measured; it is the first thing to try against
+  the entry above. [Building; ADR-012 phase 5]
 - **A texel is traced once and never refreshed**, so the queue is the only
   thing keeping the cache true. `build_changed` feeds it, as it feeds the
   navmesh and the grass -- but a piece that moved without going through
