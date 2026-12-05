@@ -253,6 +253,14 @@ struct PieceDef {
     // `false` is a decorative light: lit, shadowing, and costing the
     // cache nothing.
     bool  light_bounce = true;
+    // HOW IT IS PLACED. `Lattice` is every structural piece: it snaps to
+    // the 1 m skeleton, which is what makes a run of walls straight and
+    // a storey exactly 2.00 m. `Surface` is for the things that merely
+    // STAND on something -- a candle, and the furniture after it -- which
+    // have no business on a lattice meant for walls: they go where you
+    // point, on top of whatever is there, and snap to nothing.
+    enum class PlaceMode { Lattice, Surface };
+    PlaceMode place = PlaceMode::Lattice;
     bool  burns() const { return light_lumens > 0.0f && light_range > 0.0f; }
     StationDef station;
     std::vector<SnapPoint> snaps;

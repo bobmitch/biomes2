@@ -238,13 +238,14 @@
       "category": "furniture",
       "colour": "#e8ddc0",
       "health": 20,
-      "_note": "ADR-010 decision 7: a flame is a LOCAL LIGHT with its own shadow, not a face in the surface cache -- a centimetre of wick is noise to any ray budget and wants hard shadows anyway. So the `light` block is what it casts and `emissive` is only the flame and the lit wax, a square centimetre of real surface that lights nothing. A wax candle is about 13 lumens, which is one candela at a metre: the unit is named after it.",
+      "_note": "ADR-010 decision 7: a flame is a LOCAL LIGHT with its own shadow, not a face in the surface cache -- a centimetre of wick is noise to any ray budget and wants hard shadows anyway. 13 lumens is a real wax candle (the unit is named after it), the range is short because the light is, and the flicker is light: 1.0 is a campfire's guttering and a candle is steadier than that. It is placed on a SURFACE rather than the build lattice -- it stands on things, it is not part of the frame.",
       "light": {
         "lumens": 13.0,
-        "range": 7.0,
+        "range": 4.5,
         "height": 0.14,
         "colour": "#ffb46b",
-        "flicker": 1.0
+        "flicker": 0.45,
+        "shadow": true
       },
       "emissive": {
         "colour": "#ffd9a0",
@@ -255,7 +256,8 @@
         "w": 0.06,
         "h": 0.18,
         "thickness": 0.06
-      }
+      },
+      "placement": "surface"
     }
   ]
 }

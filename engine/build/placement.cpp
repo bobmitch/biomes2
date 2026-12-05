@@ -197,6 +197,7 @@ Ghost Placement::solve(const Aim& a) {
     }
     float at[3];
     bool nothing_hit = true;
+    uint32_t hit_piece = 0;
     {
         float t = t_reach;
         if (a.has_ground) {
@@ -210,6 +211,7 @@ Ghost Placement::solve(const Aim& a) {
         if (str_->aim(a.eye, a.dir, a.hand, a.reach, rid, rdist) && rdist < t) {
             t = rdist;
             nothing_hit = false;
+            hit_piece = rid;
         } else if (a.has_ground) {
             // The terrain was the nearest thing hit, so take its own
             // point rather than a reconstruction of it: `a.ground` comes
@@ -225,6 +227,26 @@ Ghost Placement::solve(const Aim& a) {
         if (t >= 0.0f) for (int k = 0; k < 3; ++k) at[k] = a.eye[k] + a.dir[k] * t;
     }
     for (int k = 0; k < 3; ++k) g.pos[k] = at[k];
+
+    // --- 2b. A THING THAT MERELY STANDS ON SOMETHING ----------------------
+    // A candle has no business on a lattice meant for walls: it goes
+    // where you point, on TOP of whatever is there, and snaps to
+    // nothing. The piece says which it is (`placement`), so the next
+    // dozen bits of furniture need no code at all.
+    //
+    // On top, not at the hit: point at the side of a table and the
+    // candle belongs on its surface, not halfway down its leg. A piece's
+    // box is only yawed, so its world top is its own origin plus the
+    // model's -- y is never rotated. The ground needs nothing: `at` is
+    // already the EDITED surface where the terrain ray met it.
+    if (d.place == PieceDef::PlaceMode::Surface) {
+        if (hit_piece) {
+            const Placed* on = str_->find(hit_piece);
+            if (on && table_->valid(int(on->type)))
+                g.pos[1] = on->pos[1] + (*table_)[int(on->type)].hi[1];
+        }
+        g.snapped = false;
+    }
 
     // --- 3. THE JOIN ------------------------------------------------------
     // Still a pure TRANSLATION, and still the ghost never turns. What
@@ -280,7 +302,8 @@ Ghost Placement::solve(const Aim& a) {
     //
     // Ties after all three go to the shortest move, which is the old
     // rule again, and the first found after that.
-    if (a.mode != SnapMode::Free && !d.snaps.empty()) {
+    if (d.place != PieceDef::PlaceMode::Surface && a.mode != SnapMode::Free &&
+        !d.snaps.empty()) {
         static const int kMaxPts = 256;
         float gw[kMaxPts][3];
         const int ng = (std::min)(int(d.snaps.size()), kMaxPts);
@@ -416,6 +439,11 @@ Ghost Placement::solve(const Aim& a) {
     // below with no join in reach. Free placement keeps the air, which
     // is what free placement is for.
     if (nothing_hit && !g.snapped && a.mode != SnapMode::Free && ground_)
+        g.pos[1] = ground_(g.pos[0], g.pos[2], g.pos[1] + 1.0f);
+    // A SURFACE PIECE POINTED AT NOTHING still wants the ground under it,
+    // and it is the only kind that wants it in FREE placement too: there
+    // is no lattice to hold it in the air and nothing it could join.
+    if (d.place == PieceDef::PlaceMode::Surface && nothing_hit && ground_)
         g.pos[1] = ground_(g.pos[0], g.pos[2], g.pos[1] + 1.0f);
 
     // --- 4. may it go there? ---------------------------------------------

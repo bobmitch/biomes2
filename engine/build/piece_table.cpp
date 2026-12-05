@@ -536,6 +536,16 @@ bool PieceTable::load(const char* path, std::string& error) {
                 if (d.light_lumens > 0.0f && d.light_range <= 0.0f)
                     throw std::runtime_error(d.id + ": a light with lumens needs a range");
             }
+            // HOW IT IS PLACED: on the 1 m build lattice like every
+            // structural piece, or on a SURFACE -- where you point, on
+            // top of whatever is there, snapping to nothing. The second
+            // is for the things that merely stand on something.
+            if (e.has("placement")) {
+                const std::string pm = e.string("placement");
+                if (pm == "surface") d.place = PieceDef::PlaceMode::Surface;
+                else if (pm == "lattice") d.place = PieceDef::PlaceMode::Lattice;
+                else throw std::runtime_error(d.id + ": placement is lattice or surface");
+            }
             // ADR-011 phase 0: the override and the window bit. Both
             // are read by nothing yet, so a row that sets one changes no
             // pixel -- which is the point of deriving them a phase early.

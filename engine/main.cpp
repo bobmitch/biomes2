@@ -11046,11 +11046,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // is the room's own geometry, so the candle lights
                         // what it can see and the walls do the rest.
                         ok_candle = can != 0 && lit_c > dark_c * 5.0 && lux_c > 0.5f;
-                        std::fprintf(f, "  a candle (%.0f lm, %.0f m, flicker %.0f): the room at "
+                        std::fprintf(f, "  a candle (%.0f lm, %.1f m, flicker %.2f, shadow %d): the room at "
                                         "23:00 %.4g nits against %.4g unlit (%.0fx); %.3g lux on "
                                         "the ground under the eye, presence %.2f -- %s\n",
                                      double(cd.light_lumens), double(cd.light_range),
-                                     double(cd.light_flicker), lit_c, dark_c,
+                                     double(cd.light_flicker), cd.light_shadow ? 1 : 0,
+                                     lit_c, dark_c,
                                      dark_c > 0.0 ? lit_c / dark_c : 0.0, double(lux_c),
                                      double(seen_c), ok_candle ? "PASS" : "FAIL");
                         if (can) g_structures.remove(can);
@@ -14948,6 +14949,77 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(fo.occludes && fo.occludes_set && !de.occludes && de.occludes_set &&
                       tb.occludes_light && !tb.occludes_set, buf);
             }
+
+        // 28. A THING THAT MERELY STANDS ON SOMETHING. A candle has no
+        // business on a lattice meant for walls: it goes where you
+        // point, on TOP of what is there, and snaps to nothing. The
+        // piece says which it is, so the furniture after it needs no
+        // code -- which is the same argument decision 1b makes for the
+        // mesh and decision 11b for the material.
+        {
+            std::fprintf(f, "\n28. a piece that stands on a surface\n");
+            const int t_can = g_pieces.find("candle");
+            const int t_flo = g_pieces.find("wood_floor_2x2");
+            if (t_can < 0 || t_flo < 0) {
+                check(false, "28 the candle and the floor are in the table");
+            } else {
+                const engine::build::PieceDef& cdd = g_pieces[t_can];
+                std::snprintf(buf, sizeof buf,
+                              "28a the candle is placed on a SURFACE and the floor on the LATTICE");
+                check(cdd.place == engine::build::PieceDef::PlaceMode::Surface &&
+                      g_pieces[t_flo].place == engine::build::PieceDef::PlaceMode::Lattice, buf);
+
+                // A deck to stand it on, well away from anything else --
+                // and NOT by clearing the world: sections 25 and 26 run
+                // after this one and their hut has to still be standing.
+                const float fx = 700.0f, fz = -420.0f;
+                const float fy = g_renderer.world().height(fx, fz);
+                const float q0f[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                const float fp[3] = {fx, fy + 1.0f, fz};
+                const uint32_t deck = g_structures.place(t_flo, fp, q0f, 0.0);
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+                const float top = fp[1] + g_pieces[t_flo].hi[1];
+
+                // AIMED A LITTLE OFF THE DECK'S CENTRE, from above: a
+                // lattice piece would be dragged onto a whole metre, and
+                // this one must not be.
+                engine::build::Aim am;
+                am.type = t_can;
+                am.eye[0] = fx + 0.37f; am.eye[1] = top + 2.0f; am.eye[2] = fz + 0.21f;
+                am.dir[0] = 0.0f; am.dir[1] = -1.0f; am.dir[2] = 0.0f;
+                for (int k = 0; k < 3; ++k) am.hand[k] = am.eye[k];
+                am.reach = 6.0f;
+                am.has_ground = false;
+                const engine::build::Ghost gh = g_placement.solve(am);
+                std::snprintf(buf, sizeof buf,
+                              "28b it lands ON TOP of the deck (%.4f m against the deck's %.4f) "
+                              "and where it was aimed (%.3f, %.3f against %.3f, %.3f), snapped %d",
+                              double(gh.pos[1]), double(top), double(gh.pos[0]), double(gh.pos[2]),
+                              double(am.eye[0]), double(am.eye[2]), gh.snapped ? 1 : 0);
+                check(!gh.snapped && std::fabs(gh.pos[1] - top) < 0.001f &&
+                      std::fabs(gh.pos[0] - am.eye[0]) < 0.001f &&
+                      std::fabs(gh.pos[2] - am.eye[2]) < 0.001f, buf);
+
+                // AND ON THE LANDSCAPE, with the deck taken away again.
+                if (deck) g_structures.remove(deck);
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+                engine::build::Aim am2 = am;
+                am2.eye[1] = fy + 3.0f;
+                am2.has_ground = true;
+                am2.ground[0] = am.eye[0];
+                am2.ground[1] = g_renderer.world().height(am.eye[0], am.eye[2]);
+                am2.ground[2] = am.eye[2];
+                const engine::build::Ghost g2 = g_placement.solve(am2);
+                std::snprintf(buf, sizeof buf,
+                              "28c and on the landscape with nothing built: %.3f against the "
+                              "ground's %.3f, snapped %d",
+                              double(g2.pos[1]), double(am2.ground[1]), g2.snapped ? 1 : 0);
+                check(!g2.snapped && std::fabs(g2.pos[1] - am2.ground[1]) < 0.05f, buf);
+                build_world_changed();
+            }
+        }
 
         // 27. WHAT A PIECE IS MADE OF (ADR-009 decision 11b). Three
         // unrelated things wanted this axis and none of them could be

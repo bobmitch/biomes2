@@ -4005,6 +4005,32 @@ nearest the crosshair and the way to pick another is to point at it.
     is brighter with it told. Everything else unmoved: sealed hut
     10,480x, the window 211.0x, the lamp 154.6x; `--build-test` and
     `--craft-test` 0 failures; walking 6.59 ms.
+- **A PIECE THAT MERELY STANDS ON SOMETHING** (`placement: "surface"`,
+  2026-12-05). A candle has no business on a lattice meant for walls:
+  it goes where you POINT, on TOP of what is there, and snaps to
+  nothing. The piece says which it is, so the furniture after it needs
+  no code -- the same argument decision 1b makes for the mesh and
+  decision 11b for the material.
+  - **ON TOP, NOT AT THE HIT.** Point at the side of a table and the
+    candle belongs on its surface, not halfway down its leg. A piece's
+    box is only ever yawed, so its world top is its own origin plus the
+    model's and y is never rotated -- one line, no ray of its own.
+  - On the LANDSCAPE it takes the aim's own ground point, which is
+    already the EDITED surface, so a candle set down in a dug pit stands
+    on the pit's floor. Pointed at nothing it drops to the ground under
+    it, and it is the only kind that does so in FREE placement too:
+    there is no lattice to hold it in the air and nothing it could join.
+  - The join is skipped outright for these, not merely unlikely to fire.
+  - `--build-test` 28: the candle is a surface piece and a floor is a
+    lattice one; aimed 37 cm off a deck's centre it lands at the deck's
+    exact top and at the exact x and z it was aimed at, snapped 0 -- a
+    lattice piece would have been dragged onto a whole metre; and with
+    the deck taken away it stands on the ground.
+  - **The candle's own numbers**: 13 lm, **4.5 m** of range because the
+    light is small, **flicker 0.45** -- 1.0 is a campfire's guttering and
+    a candle is steadier than that -- and a shadow of its own. Its room
+    reads 11x the unlit one and its bounce through the cache is worth
+    **+19%**.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
