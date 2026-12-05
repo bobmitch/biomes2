@@ -7355,6 +7355,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_renderer.set_particle_lights(false);
         // Layer C (ADR-008 decision 5): the ambient fields.
         if (c2.find("--no-ambient") != std::string::npos) g_renderer.set_ambient_field(false);
+        // The A/B for a body's light indoors: off, the character and the
+        // creatures are lit as the open air wherever they stand.
+        if (c2.find("--no-body-room") != std::string::npos || std::getenv("BIOMES_NO_BODY_ROOM"))
+            g_renderer.set_body_room(false);
         // Bare ground (GroundLook): --no-ground-look is the scans as they
         // were; the others set one part. Not "--ground-...": --ground is
         // taken (the camera at eye height), and a find() for it matches.
@@ -7898,6 +7902,20 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_structures.remove(cycle_lamp);
                 build_world_changed();
             }
+        }
+        // A SNAPSHOT TAKEN WALKING HAS A BODY IN IT, and a still of it had
+        // none: the window places the character 90 frames in, which a
+        // still never reaches. Stood where the snapshot's feet were, facing
+        // the way the camera looks, so how a body is lit in a room can be
+        // judged from the same view the player reported it in.
+        if (g_snap_walk_frames >= 0 && g_anim.ready()) {
+            g_walk = true;
+            for (int k = 0; k < 3; ++k) g_feet[k] = g_snap_feet[k];
+            g_cam_dist = g_snap_cam_dist;
+            g_char_yaw = g_camera.yaw;
+            g_have_prev_feet = false;
+            for (int i = 0; i < 20; ++i) update_character(1.0f / 60.0f, 0.0f, 0.0f, 0.0f);
+            publish_character();
         }
         bool ok = g_renderer.capture(v, shot_path.c_str(), error);
         if (g_emitter_cycle) {
@@ -9182,6 +9200,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  g_structures.pieces().size(), br.instances(), br.drawn(),
                                  br.instances() - br.drawn(),
                                  engine::build::BuildRenderer::kMaxDrawn, br.dropped());
+                // What a building leaves the player's BODY (light_bodies):
+                // a body has no lightmap, so this is all that dims it indoors.
+                if (g_renderer.build_boxes() > 0) {
+                    const float* e = g_renderer.player_room_emit();
+                    std::fprintf(f, "body room: keeps %.3f of the sky and bounce, lamps %.3f %.3f %.3f lux, "
+                                    "the eye's air %.3f; %.3f ms of CPU\n",
+                                 double(g_renderer.player_room_open()), double(e[0]), double(e[1]),
+                                 double(e[2]), double(g_renderer.build_cam_enclosure()),
+                                 double(g_renderer.body_room_ms()));
+                }
             }
             {
                 const engine::build::BuildLightmap& lm = g_renderer.build_lightmap();

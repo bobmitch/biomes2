@@ -63,7 +63,21 @@ public:
     unsigned long long pose_serial() const { return pose_serial_; }
 
     // Copy the pose into `frame`'s buffer. Once a frame, before recording.
+    // Every body's light starts as the open air's (set_body_light).
     void prepare(UINT frame);
+    // The blocks prepare() wrote: the player's is block 0, drawn or not.
+    UINT bodies(UINT frame) const { return bodies_[frame]; }
+    // Where block `b`'s light is worth asking about: the middle of the
+    // player's body, or a creature's root lifted to its chest. False when
+    // the block is not drawn.
+    bool body_point(UINT frame, UINT b, float out[3]) const;
+    // WHAT A BUILDING LEAVES A BODY (BuildField::body_light), into the
+    // block's tint record after prepare(): the share of the sky and bounce
+    // it keeps, and the lamps' light on a surface facing them in lux, from
+    // the direction `dir`. The record is in an
+    // upload heap the GPU reads when the frame runs, so this has to land
+    // before the frame's command list is executed.
+    void set_body_light(UINT frame, UINT b, float open, const float emit[3], const float dir[3]);
     // The terrain's root signature, constants, shadow CBV and table bound.
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
     void record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame);

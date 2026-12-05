@@ -104,6 +104,19 @@ public:
     // what the direction is worth is a number and not an opinion.
     void emit_at(const float p[3], float out[3], const float n[3] = nullptr,
                  bool exact = false) const;
+    // The same with the ray set turned by a given angle.
+    void emit_at_turn(const float p[3], float out[3], const float n[3], bool exact, float tc,
+                      float ts) const;
+    // WHAT A BODY STANDING AT `p` IS LIT BY INDOORS: the directionless
+    // share of the outside it sees (`open`, through the floor; `turns`
+    // FIXED turns of the ray set, so it does not flicker), and the lamps'
+    // irradiance on a surface facing them (`emit`, lux) from the direction
+    // `dir`, analytic. A body has no lightmap, so this is what the
+    // character shader multiplies its sky and bounce by -- without it a
+    // player in a sealed room is lit as if standing in a meadow, against an
+    // eye held seven stops under the open sky. 1 and 0 with nothing built.
+    void body_light(const float p[3], int turns, float floor_, float& open, float emit[3],
+                    float dir[3]) const;
     // The camera's, ACCUMULATED. One point and thirty-two rays has the same
     // variance the volume had, and it drives the haze and the mist in the
     // room, so without this the air pulses while the surfaces hold still.

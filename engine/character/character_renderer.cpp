@@ -334,7 +334,13 @@ void CharacterRenderer::prepare(UINT frame) {
         float* dst = bones_cpu_[frame] + size_t(b) * block;
         std::memcpy(dst, bones, per * sizeof(float));
         float* t = dst + size_t(kMaxJoints - 1) * 12;
-        t[0] = tint[0]; t[1] = tint[1]; t[2] = tint[2]; t[3] = 0.0f;
+        t[0] = tint[0]; t[1] = tint[1]; t[2] = tint[2];
+        // The open air's light until set_body_light says otherwise: all of
+        // the sky and bounce, no lamp.
+        t[3] = 1.0f;
+        t[4] = t[5] = t[6] = t[7] = 0.0f;
+        t[8] = t[10] = t[11] = 0.0f;
+        t[9] = 1.0f;
     };
     const float white[3] = {1.0f, 1.0f, 1.0f};
     if (visible_) {
@@ -344,6 +350,36 @@ void CharacterRenderer::prepare(UINT frame) {
     for (size_t i = 0; i < creature_n_; ++i)
         write(UINT(i + 1), &creature_bones_[i * per], &creature_tints_[i * 3]);
     bodies_[frame] = UINT(creature_n_ + 1);
+}
+
+bool CharacterRenderer::body_point(UINT frame, UINT b, float out[3]) const {
+    if (b == 0) {
+        if (!drawn_[frame]) return false;
+        // The skinned joints' bounding sphere: the middle of the body,
+        // wherever the animation has put it.
+        for (int k = 0; k < 3; ++k) out[k] = bound_c_[k];
+        return true;
+    }
+    const size_t i = size_t(b) - 1;
+    if (b >= bodies_[frame] || i >= creature_n_) return false;
+    const size_t per = model_.joints.size() * 12;
+    const float* m = &creature_bones_[i * per];   // joint 0's translation: the feet
+    out[0] = m[3];
+    out[1] = m[7] + 1.0f;
+    out[2] = m[11];
+    return true;
+}
+
+void CharacterRenderer::set_body_light(UINT frame, UINT b, float open, const float emit[3], const float dir[3]) {
+    if (!ready_ || b >= bodies_[frame]) return;
+    float* t = bones_cpu_[frame] + size_t(b) * size_t(kMaxJoints) * 12 + size_t(kMaxJoints - 1) * 12;
+    t[3] = open;
+    t[4] = emit[0];
+    t[5] = emit[1];
+    t[6] = emit[2];
+    t[8] = dir[0];
+    t[9] = dir[1];
+    t[10] = dir[2];
 }
 
 void CharacterRenderer::bind(ID3D12GraphicsCommandList* cmd) {

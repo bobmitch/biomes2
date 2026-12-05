@@ -190,6 +190,116 @@ void BuildField::raw_at_turn(const float p[3], float out[4], float tc, float ts)
 // payload would store and what the volume deliberately does not; without
 // it, the mean radiance times kPi, which is what the volume does store.
 void BuildField::emit_at(const float p[3], float out[3], const float n[3], bool exact) const {
+    emit_at_turn(p, out, n, exact, turn_[0], turn_[1]);
+}
+
+void BuildField::body_light(const float p[3], int turns, float floor_, float& open, float emit[3],
+                            float dir[3]) const {
+    open = 1.0f;
+    for (int k = 0; k < 3; ++k) emit[k] = dir[k] = 0.0f;
+    dir[1] = 1.0f;
+    if (boxes_ == 0) return;
+    // THE SAME RAY SET EVERY FRAME, NOT THE FRAME'S TURN. The camera's
+    // enclosure turns the set each frame and averages the noise away over
+    // frames; a body would show that noise as a flicker, and with `turns`
+    // evenly spread round a re-rolled turn it RESONATES -- swept on a
+    // player's room, the body's frame-to-frame change was 2.9 levels at one
+    // turn, 19.1 at eight and 5.8 at twenty-four, against 0.31 on the wall
+    // beside it. Fixed, the share is a pure function of where the body
+    // stands: still when it stands still, and stepping in 1 / (32 turns)
+    // when it walks, which at eight turns is 0.4% of the sky. Its error is a
+    // BIAS rather than noise, which on one scalar for a whole body is
+    // nothing anyone can see.
+    float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (int t = 0; t < turns; ++t) {
+        const float ang = float(t) * (6.28318531f / float(turns));
+        float g[4];
+        raw_at_turn(p, g, std::cos(ang), std::sin(ang));
+        for (int k = 0; k < 4; ++k) f[k] += g[k];
+    }
+    const float inv = 1.0f / float(turns);
+    for (int k = 0; k < 4; ++k) f[k] *= inv;
+    open = bg_enclosure_at(f[0], f[1], f[2], f[3], 0.0f, 0.0f, 0.0f, 0.0f, floor_);
+    if (emits_ == 0) return;
+    // THE LAMPS ANALYTICALLY, NOT BY `emit_at`, for dark vision's reason: a
+    // 1 m panel across a room is under one ray in thirty-two, so the ray
+    // estimate read 0.7 / 2.1 / 3.1 lux at eight turns, 0.7 / 1.0 / 1.2 at
+    // twenty-four and 0 on another frame -- a body popping as it walks. A
+    // flat emitter of radiance L and area A puts L A cos / d2 on a point
+    // facing it, and the one visibility ray is the boxes' own nearest-hit
+    // test, so a wall between the two blocks it exactly and nothing needs
+    // physics. Returned as the irradiance FACING the lamps and the
+    // direction they are in, so the side of a body turned to a lamp is lit
+    // and the side turned away is not.
+    float q[3] = {p[0], p[1], p[2]};
+    for (int pass = 0; pass < BG_ESCAPE_PASSES; ++pass) {
+        bool moved = false;
+        for (size_t e = 0; e < boxes_ && !moved; ++e) {
+            const float* a = c_.box[3 * e];
+            const float* b = c_.box[3 * e + 1];
+            const float* c = c_.box[3 * e + 2];
+            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
+            if (bg_escape_box(q[0] - a[0], q[1] - a[1], q[2] - a[2], a[3], b[3], c[0], c[1],
+                              b[0], b[1], b[2], ex, ey, ez)) {
+                q[0] += ex;
+                q[1] += ey;
+                q[2] += ez;
+                moved = true;
+            }
+        }
+        if (!moved) break;
+    }
+    float wdir[3] = {0.0f, 0.0f, 0.0f};
+    for (size_t k = 0; k < emits_; ++k) {
+        const size_t i = size_t(c_.em[k][3]);
+        const float* a = c_.box[3 * i];
+        const float* h = c_.box[3 * i + 1];
+        float w[3] = {a[0] - q[0], a[1] - q[1], a[2] - q[2]};
+        const float d2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        if (d2 > kBgReach * kBgReach || d2 < 1e-6f) continue;
+        const float d = std::sqrt(d2);
+        for (int m = 0; m < 3; ++m) w[m] /= d;
+        // The face it gives light off is its biggest, whose normal is the
+        // box's thinnest axis: x is (cs, 0, sn), z is (-sn, 0, cs), y is up
+        // (only a roof pitches, and nothing pitched emits).
+        const float cs = a[3], sn = h[3];
+        float nrm[3], area;
+        if (h[0] <= h[1] && h[0] <= h[2]) { nrm[0] = cs; nrm[1] = 0.0f; nrm[2] = sn; area = 4.0f * h[1] * h[2]; }
+        else if (h[1] <= h[2]) { nrm[0] = 0.0f; nrm[1] = 1.0f; nrm[2] = 0.0f; area = 4.0f * h[0] * h[2]; }
+        else { nrm[0] = -sn; nrm[1] = 0.0f; nrm[2] = cs; area = 4.0f * h[0] * h[1]; }
+        const float ce = std::fabs(nrm[0] * w[0] + nrm[1] * w[1] + nrm[2] * w[2]);
+        if (ce <= 0.0f) continue;
+        // Visible: no other box entered before this one is.
+        auto entry = [&](size_t j) {
+            const float* aj = c_.box[3 * j];
+            const float* bj = c_.box[3 * j + 1];
+            const float* cj = c_.box[3 * j + 2];
+            float ox, oy, oz, dx, dy, dz;
+            bg_box_point(q[0] - aj[0], q[1] - aj[1], q[2] - aj[2], aj[3], bj[3], cj[0], cj[1], ox, oy, oz);
+            bg_dir_in_box(w[0], w[1], w[2], aj[3], bj[3], cj[0], cj[1], dx, dy, dz);
+            return bg_ray_t(ox, oy, oz, dx, dy, dz, bj[0], bj[1], bj[2]);
+        };
+        const float te = entry(i);
+        if (te >= kBgFar) continue;
+        bool seen = true;
+        for (size_t j = 0; j < boxes_ && seen; ++j)
+            if (j != i && entry(j) < te - kBgAhead) seen = false;
+        if (!seen) continue;
+        const float g = area * ce / (std::max)(d2, 0.25f);
+        float lum = 0.0f;
+        for (int m = 0; m < 3; ++m) {
+            emit[m] += c_.em[k][m] * g;
+            lum += c_.em[k][m] * g * (m == 0 ? 0.2126f : m == 1 ? 0.7152f : 0.0722f);
+        }
+        for (int m = 0; m < 3; ++m) wdir[m] += lum * w[m];
+    }
+    const float wl = std::sqrt(wdir[0] * wdir[0] + wdir[1] * wdir[1] + wdir[2] * wdir[2]);
+    if (wl > 1e-8f)
+        for (int m = 0; m < 3; ++m) dir[m] = wdir[m] / wl;
+}
+
+void BuildField::emit_at_turn(const float p[3], float out[3], const float n[3], bool exact, float tc,
+                              float ts) const {
     out[0] = out[1] = out[2] = 0.0f;
     if (boxes_ == 0 || emits_ == 0) return;
     // Out of any piece that holds the point, as the fill does.
@@ -228,7 +338,7 @@ void BuildField::emit_at(const float p[3], float out[3], const float n[3], bool 
         bg_box_point(dw[0], dw[1], dw[2], a[3], b[3], c[0], c[1], ox, oy, oz);
         for (int j = 0; j < BG_RAYS; ++j) {
             float dx, dy, dz;
-            bg_box_sray(j, turn_[0], turn_[1], a[3], b[3], c[0], c[1], dx, dy, dz);
+            bg_box_sray(j, tc, ts, a[3], b[3], c[0], c[1], dx, dy, dz);
             const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, b[0], b[1], b[2]);
             if (t < te[j]) { te[j] = t; ei[j] = int(k); }
         }
@@ -244,7 +354,7 @@ void BuildField::emit_at(const float p[3], float out[3], const float n[3], bool 
         for (int j = 0; j < BG_RAYS; ++j) {
             if (ei[j] < 0) continue;
             float dx, dy, dz;
-            bg_box_sray(j, turn_[0], turn_[1], a[3], b[3], c[0], c[1], dx, dy, dz);
+            bg_box_sray(j, tc, ts, a[3], b[3], c[0], c[1], dx, dy, dz);
             if (bg_ray_t(ox, oy, oz, dx, dy, dz, b[0], b[1], b[2]) < te[j] - kBgAhead) ei[j] = -1;
         }
     }
@@ -257,7 +367,7 @@ void BuildField::emit_at(const float p[3], float out[3], const float n[3], bool 
         // The ray in the WORLD, which is the set's own turn and nothing
         // else: the frames above are each box's own.
         float wx, wy, wz;
-        bg_sphere_world(j, turn_[0], turn_[1], wx, wy, wz);
+        bg_sphere_world(j, tc, ts, wx, wy, wz);
         if (exact) {
             const float c0 = n ? n[0] * wx + n[1] * wy + n[2] * wz : 1.0f;
             if (c0 > 0.0f)

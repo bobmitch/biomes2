@@ -4757,8 +4757,38 @@ Universal Animation Library[Standard]`, 43 clips on the same joint names).
   fist (`Renderer::set_torch_anchor`).
 - `--swim` also writes `build/swim_char.bmp`, the same moment in third
   person (its main still stays first person: it judges the waterline).
+- **A BODY INDOORS KEEPS WHAT THE ROOM KEEPS** (2026-12-05, a player:
+  *"player character is too bright when indoors"*). The walls of a room
+  take their sky and bounce through the surface cache and the room's air
+  through the camera's enclosure, but the body asked `ambient_light` --
+  the open field's answer -- so a player in a sealed hut was lit like the
+  meadow outside against an eye dark vision holds seven stops under it,
+  and read as a pale cut-out. `Renderer::light_bodies` casts the build
+  layer's own 32 rays against the pieces' boxes at each body's middle once
+  a frame (`BuildField::body_light`), and the share it gets multiplies the
+  body's whole ambient, exactly as a texel's share multiplies a wall's;
+  the lamps arrive the way they arrive on a wall, from their direction.
+  It rides in the tint record's spare words, so creatures get it too.
+  Measured on the player's own snapshot at 19:34: the body keeps **0.047
+  of the sky** where it kept 1.0. Two things it learned:
+  - **THE RAY SET IS FIXED, NOT THE FRAME'S TURN.** Turned per frame as
+    the camera's is, the body FLICKERED, and with N evenly spread turns
+    about a re-rolled one it resonated -- 2.9 levels a frame at one turn,
+    19.1 at eight, 5.8 at twenty-four, against 0.32 with the feature off.
+    Fixed, the share is a function of where the body stands: 0.288 a
+    frame, under the baseline. Eight turns (`BIOMES_BODY_TURNS`), 0.13 ms
+    of CPU in a 47-piece room; creatures four.
+  - **THE LAMPS ARE ANALYTIC**, dark vision's lesson again: a 1 m panel is
+    under one ray in thirty-two, and `emit_at` read 0.7 / 2.1 / 3.1 lux,
+    then 0.7 / 1.0 / 1.2, then 0 on successive configurations. L A cos /
+    d2 with the boxes' own nearest-hit test for visibility.
+  `--no-body-room` (or `BIOMES_NO_BODY_ROOM=1`) is the A/B; the shot
+  report's `body room:` line prints the share, the lamps and the cost.
+  **A snapshot taken walking now has its body in a still**: `--snapshot
+  <dir> --shot` stands the character at the snapshot's feet, where before
+  the window placed it 90 frames in, which a still never reaches.
 - **Not done**: see gaps.md -- foot IK, motion vectors for TAA, starts,
-  stops and turns.
+  stops and turns, and the body's light indoors being one point.
 
 ### Ground cover
 

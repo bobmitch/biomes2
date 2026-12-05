@@ -53,6 +53,11 @@ struct VSOut {
     float2 uv    : TEXCOORD2;
     nointerpolation uint mat : TEXCOORD3;
     nointerpolation float3 tint : TEXCOORD4;
+    // What a building leaves the body (BuildField::body_light): x the share
+    // of the sky and bounce it keeps, yzw the lamps' light on a surface
+    // facing them in lux; lamp_dir the way they are.
+    nointerpolation float4 room : TEXCOORD5;
+    nointerpolation float3 lamp_dir : TEXCOORD6;
 };
 
 void skin(VSIn v, out float3 p, out float3 n) {
@@ -75,6 +80,8 @@ VSOut vs_character(VSIn v) {
     o.uv = v.uv;
     o.mat = v.mat;
     o.tint = g_bones[kTintBone].r0.rgb;
+    o.room = float4(g_bones[kTintBone].r0.w, g_bones[kTintBone].r1.xyz);
+    o.lamp_dir = g_bones[kTintBone].r2.xyz;
     return o;
 }
 
@@ -137,7 +144,18 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     const float lam = dot(n, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
     const Surface s = make_surface(albedo, rough, ns, v);
-    return scene_out(sun_light(s, sh), ambient_light(s, i.world) + local_lights(s, i.world, i.clip) +
-                     flash_light(s, i.world),
+    // INDOORS A BODY KEEPS WHAT THE ROOM KEEPS. The walls round it take
+    // their sky and bounce through the surface cache; a body has no
+    // lightmap, so it takes the same cast made at its own middle on the CPU
+    // -- one scalar for the whole body, which is the air's answer and not a
+    // surface's -- or a player in a sealed room is lit like the meadow
+    // outside against an eye held seven stops under it. The lamps arrive
+    // as a wall's do -- irradiance, albedo / kPi back to radiance leaving --
+    // from their own direction, wrapped a little because a panel a metre
+    // across is not a point. No shadow: the CPU's ray was the shadow.
+    const float lamp_lam = saturate((dot(ns, i.lamp_dir) + 0.3f) * (1.0f / 1.3f));
+    const float3 from_lamps = s.albedo * (1.0f - s.metal) * i.room.yzw * (lamp_lam / kPi);
+    return scene_out(sun_light(s, sh), ambient_light(s, i.world) * i.room.x + from_lamps +
+                     local_lights(s, i.world, i.clip) + flash_light(s, i.world),
                      i.world, cam_pos, far_plane);
 }
