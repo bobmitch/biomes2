@@ -339,17 +339,12 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   [Building; ADR-012]
 - ~~**`occludes_light` has no row**~~ **DONE** (ADR-012 phase 4,
   2026-12-05): `wood_window_1x2` is a wall module with a hole, and a room
-  with one reads 629x a sealed room and 4% of a doorway. **WHAT IS LEFT
-  IS THE FRAME.** `occludes_light` is one bit over the WHOLE piece, so
-  the frame -- 65% of this window's face -- passes light too. ADR-011
-  decision 2 took that trade knowingly for GLASS (a pane transmits
-  0.85-0.90, smaller than the error underneath it); a frame is a bigger
-  share than that, and the exact fix is `shape.parts` (ADR-011 decision
-  3, never built): an arch is two jambs and a spandrel, a window frame
-  four, and the analytic loop tests the parts. It is not free -- a piece
-  becomes several boxes in `boxes_near`, in `solid_cell`, in the navmesh
-  and in the surface cache, where `BG_FACES` is 6 and a four-box frame
-  has twenty-four faces. [Building; ADR-012 phase 4]
+  with one reads 211x a sealed room and 1% of a doorway. **The frame
+  occludes**: a piece with an opening contributes four boxes to the GI
+  (two jambs, a sill and a lintel), which is ADR-011 decision 3's
+  `shape.parts` where it is cheapest -- the GI alone, with the mesh, the
+  hull and the lightmap tile all still one. `occludes_light` goes back to
+  being what a GLAZED pane and a railing use. [Building; ADR-012 phase 4]
 - **A WINDOW IS UNGLAZED, AND HAS NO REVEAL.** The hole is a discard on
   the two big faces, so nothing is drawn in the 12 cm between them: the
   opening's rim shows the wall's thickness only where the geometry

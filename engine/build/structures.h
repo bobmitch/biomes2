@@ -178,6 +178,10 @@ public:
     // `total`, when given, is how many pieces were IN RANGE before `max`
     // cut the list -- a silent cap in the lighting layer has been wrong
     // three times out of three, so the caller reports when it binds.
+    // One box of a piece, posed: the common tail of `boxes_near`, which a
+    // piece with an opening calls four times (its frame).
+    void fill_box(const Placed& q, const PieceDef& d, const float lc[3], const float lh[3],
+                  Box& b) const;
     size_t boxes_near(const float p[3], float radius, size_t max, Box* out,
                       size_t* total = nullptr) const;
     // The world-space hull triangles of every piece overlapping a box,

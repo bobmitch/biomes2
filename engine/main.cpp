@@ -14626,15 +14626,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     check(false, "27g the shipping table has no window");
                 } else {
                     const engine::build::PieceDef& wd = g_pieces[wi];
+                    // IT OCCLUDES, and that is the point: the frame is
+                    // timber. `occludes_light` false would take the WHOLE
+                    // module out of the GI, frame and all, which is what
+                    // a glazed pane wants and a hole in a wall does not --
+                    // 27i is where the frame's four boxes are measured.
                     std::snprintf(buf, sizeof buf,
                                   "27g the shipping window: a %.1f x %.1f m wall with a %.2f x "
-                                  "%.2f m hole (%.0f%% of the face), occludes_light %d so the GI "
-                                  "never sees it",
+                                  "%.2f m hole (%.0f%% of the face), and it OCCLUDES "
+                                  "(occludes_light %d) because its frame is timber",
                                   double(wd.w), double(wd.h), double(wd.opening[0]),
                                   double(wd.opening[1]),
                                   100.0 * double(wd.opening[0] * wd.opening[1] / (wd.w * wd.h)),
                                   wd.occludes_light ? 1 : 0);
-                    check(wd.has_opening() && !wd.occludes_light && !wd.gi_occluder() &&
+                    check(wd.has_opening() && wd.occludes_light &&
                           wd.opening[0] < wd.w && wd.opening[1] < wd.h, buf);
                 }
                 // AND NOTHING ELSE HAS ONE. An opening is a discard in two
@@ -14648,6 +14653,59 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               g_pieces.size());
                 check(holed == 0, buf);
             }
+            // AND THE FRAME OCCLUDES WHILE THE HOLE DOES NOT. A window
+            // contributes FOUR boxes to the GI -- two jambs, a sill and a
+            // lintel -- where every other piece contributes one, so the
+            // timber blocks light and only the opening is open. Asserted
+            // geometrically rather than on a nits reading: a point on the
+            // piece's own plane at the middle of the hole must be inside
+            // NO box, and one in the middle of a jamb must be inside one.
+            {
+                const int tw2 = g_pieces.find("wood_window_1x2");
+                if (tw2 >= 0) {
+                    const engine::build::PieceDef& wd = g_pieces[tw2];
+                    const float wy = g_renderer.world().height(820.0f, -300.0f);
+                    const float wq2[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                    const float wp2[3] = {820.0f, wy + 1.5f, -300.0f};
+                    const uint32_t wid2 = g_structures.place(tw2, wp2, wq2, 0.0);
+                    engine::build::Structures::Box wb[32];
+                    const size_t wn = g_structures.boxes_near(wp2, 1.5f, 32, wb);
+                    size_t mine = 0;
+                    for (size_t i = 0; i < wn; ++i)
+                        if (wb[i].id == wid2) ++mine;
+                    // FROM THE GI BOX'S OWN CENTRE, not the piece's
+                    // position: a wall's model origin is at its FOOT, so
+                    // `gi_c` is a metre up and a probe measured from the
+                    // placement lands in the sill.
+                    auto inside = [&](float dx, float dy) {
+                        for (size_t i = 0; i < wn; ++i) {
+                            if (wb[i].id != wid2) continue;
+                            const float px = wp2[0] + wd.gi_c[0] + dx;
+                            const float py = wp2[1] + wd.gi_c[1] + dy;
+                            const float pz = wp2[2] + wd.gi_c[2];
+                            if (std::fabs(px - wb[i].c[0]) <= wb[i].h[0] &&
+                                std::fabs(py - wb[i].c[1]) <= wb[i].h[1] &&
+                                std::fabs(pz - wb[i].c[2]) <= wb[i].h[2])
+                                return true;
+                        }
+                        return false;
+                    };
+                    const bool hole = !inside(0.0f, 0.0f);
+                    const float jx2 = 0.5f * (0.5f * wd.w + 0.5f * wd.opening[0]);
+                    const bool jamb = inside(jx2, 0.0f);
+                    const float sy2 = 0.5f * (0.5f * wd.h + 0.5f * wd.opening[1]);
+                    const bool sill = inside(0.0f, -sy2);
+                    std::snprintf(buf, sizeof buf,
+                                  "27i a window is its FRAME: %zu boxes where every other piece "
+                                  "is 1; the middle of the hole is in none of them (%d), a jamb "
+                                  "is (%d) and so is the sill (%d)",
+                                  mine, hole ? 1 : 0, jamb ? 1 : 0, sill ? 1 : 0);
+                    check(mine == 4 && hole && jamb && sill, buf);
+                    if (wid2) g_structures.remove(wid2);
+                    build_world_changed();
+                }
+            }
+
         }
 
             // EVERY SHIPPING ROW, PRINTED. The assertion is on the kinds

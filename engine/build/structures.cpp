@@ -400,14 +400,67 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
     const size_t n = (std::min)(max, cand.size());
     std::partial_sort(cand.begin(), cand.begin() + ptrdiff_t(n), cand.end(),
                       [](const Near& a, const Near& b) { return a.d2 < b.d2; });
-    for (size_t i = 0; i < n; ++i) {
+    size_t o = 0;
+    for (size_t i = 0; i < n && o < max; ++i) {
         const Placed& q = *cand[i].q;
         const PieceDef& d = (*table_)[q.type];
+        // A WINDOW IS ITS FRAME, NOT ITS MODULE. `occludes_light` is one
+        // bit over the WHOLE piece, so taking the piece out of the list
+        // let the frame pass light too -- 65% of this window's face, where
+        // ADR-011 decision 2 took that trade knowingly for a GLASS PANE
+        // (0.85-0.90 transmission, smaller than the error underneath it)
+        // and not for a stile of solid timber.
+        //
+        // So a piece with an opening contributes FOUR boxes: two jambs
+        // full height, a sill and a lintel across the opening. That is
+        // ADR-011 decision 3's `shape.parts` where it is cheapest and
+        // where it is the whole of the benefit -- the GI alone. The mesh
+        // stays one box (BG_FACES is 6), physics and the navmesh stay one
+        // hull, and the lightmap stays one tile; only the rays see the
+        // ring. They overlap at the corners, which costs nothing: a ray
+        // blocked by either is blocked, and both carry the same piece's
+        // albedo and the same bounce slot.
+        const size_t parts = d.has_opening() ? 4u : 1u;
+        if (o + parts > max) break;
+        float lc[4][3], lh[4][3];
+        if (parts == 1) {
+            for (int k = 0; k < 3; ++k) { lc[0][k] = d.gi_c[k]; lh[0][k] = d.gi_h[k]; }
+        } else {
+            const float jx = 0.5f * (d.gi_h[0] - 0.5f * d.opening[0]);   // a jamb's half width
+            const float ox = 0.5f * d.opening[0] + jx;                   // and its centre
+            const float sy = 0.5f * (d.gi_h[1] - 0.5f * d.opening[1]);   // the sill's half height
+            const float oy = 0.5f * d.opening[1] + sy;
+            const float sx[4] = {-ox, ox, 0.0f, 0.0f};
+            const float sy2[4] = {0.0f, 0.0f, -oy, oy};
+            const float hx[4] = {jx, jx, 0.5f * d.opening[0], 0.5f * d.opening[0]};
+            const float hy[4] = {d.gi_h[1], d.gi_h[1], sy, sy};
+            for (int k = 0; k < 4; ++k) {
+                lc[k][0] = d.gi_c[0] + sx[k];
+                lc[k][1] = d.gi_c[1] + sy2[k];
+                lc[k][2] = d.gi_c[2];
+                lh[k][0] = hx[k];
+                lh[k][1] = hy[k];
+                lh[k][2] = d.gi_h[2];
+            }
+        }
+        for (size_t pt = 0; pt < parts; ++pt) {
+            const size_t i2 = o++;
+            fill_box(q, d, lc[pt], lh[pt], out[i2]);
+        }
+    }
+    return o;
+}
+
+void Structures::fill_box(const Placed& q, const PieceDef& d, const float lc[3],
+                          const float lh[3], Box& b) const {
+    {
+        const size_t i = 0;
+        Box* out = &b;
         // The shape the LIGHT sees, not the model's AABB: for a roof those
         // differ by thirteen times the volume (ADR-010 decision 11). The
         // broad phase above keeps the AABB's middle, which is conservative.
-        piece_point(q.pos, q.rot, d.gi_c, out[i].c);
-        for (int k = 0; k < 3; ++k) out[i].h[k] = d.gi_h[k];
+        piece_point(q.pos, q.rot, lc, out[i].c);
+        for (int k = 0; k < 3; ++k) out[i].h[k] = lh[k];
         out[i].cp = d.gi_cp;
         out[i].sn_p = d.gi_sp;
         for (int k = 0; k < 3; ++k) out[i].em[k] = d.emissive[k];
@@ -424,7 +477,6 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         out[i].cs = ax[0];
         out[i].sn = ax[2];
     }
-    return n;
 }
 
 // Every piece whose BUILD CELL meets the world box, once each.

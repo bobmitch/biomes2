@@ -54,8 +54,7 @@
       "category": "walls",
       "colour": "#754d2d",
       "health": 180,
-      "occludes_light": false,
-      "_note": "ADR-012 phase 4. An unglazed opening in a wall module: the draw and the shadow pass both cut the hole, so it is seen and lit through, and the GI is told to ignore the whole piece (ADR-011 decision 2's one bit). It still collides, so nobody climbs through it.",
+      "_note": "ADR-012 phase 4. An unglazed opening in a wall module: the draw and the shadow pass both cut the hole, and the GI sees the FRAME as four boxes (two jambs, a sill and a lintel) so the timber occludes and only the hole is open. It still collides, so nobody climbs through it.",
       "shape": {
         "kind": "wall",
         "w": 1.0,

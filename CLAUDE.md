@@ -3824,6 +3824,35 @@ nearest the crosshair and the way to pick another is to point at it.
     hit nothing, presence read 1 and the room came out 1.5 stops brighter
     than they ever saw it. **The still and the session disagreed about
     which lights could be seen, not about the cache.**
+- **A WINDOW IS ITS FRAME, NOT ITS MODULE** (2026-12-05, closing the one
+  weakness the window shipped with). `occludes_light` is one bit over the
+  WHOLE piece, so taking a window out of the list let its FRAME pass light
+  too -- 65% of that face -- where ADR-011 decision 2 took the one-bit
+  trade knowingly for a GLASS PANE (0.85-0.90 transmission, smaller than
+  the error underneath it) and not for a stile of solid timber.
+  - **A piece with an opening contributes FOUR boxes**: two jambs full
+    height, a sill and a lintel across the opening. That is ADR-011
+    decision 3's `shape.parts` where it is cheapest and where it is the
+    whole of the benefit -- the GI alone. The mesh stays one box
+    (`BG_FACES` is 6), physics and the navmesh stay one hull, the lightmap
+    stays one tile; only the rays see the ring. The parts OVERLAP at the
+    corners and it costs nothing: a ray blocked by either is blocked, and
+    both carry the same piece's albedo and the same bounce slot.
+  - **Measured, and it is the geometry almost exactly**: the room goes
+    **1.83 -> 0.614 nits**, where the hole is 35% of the face and
+    0.35 x 1.83 is 0.64. Still between its bounds -- 211x the sealed room
+    and 1% of a 2 x 4 m doorway -- and the window row no longer needs
+    `occludes_light` at all, which goes back to being what a GLAZED pane
+    and a railing use.
+  - `--build-test` 27i asserts it GEOMETRICALLY rather than on a nits
+    reading: four boxes where every other piece gives one, the middle of
+    the hole inside none of them, a jamb and the sill inside one. **It
+    went red first on the test, not the code** -- a wall's model origin is
+    at its FOOT, so `gi_c` is a metre up and a probe measured from the
+    placement landed in the sill.
+  - 0 failures in `--build-test` and `--craft-test`, cracks 0, every other
+    verdict unmoved (sealed hut 10,480x, hall 1,460x / 4,388x, storey
+    8,111x, lamp 154.6x); walking 6.60 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
