@@ -96,6 +96,15 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         // uncached with nothing said. The face cap makes this unreachable
         // at any sane density; it is checked because that is the kind of
         // thing that stops being unreachable when a constant moves.
+        if (d.lm_texels > kTileTexels) {
+            char b[200];
+            std::snprintf(b, sizeof b,
+                          "build lightmap: %s wants %d texels, over the %d one tile may "
+                          "hold (the trace denoises a tile in groupshared)",
+                          d.id.c_str(), d.lm_texels, kTileTexels);
+            error = b;
+            return false;
+        }
         if (t.tile_w > kW || t.tile_h > kH) {
             char b[200];
             std::snprintf(b, sizeof b,

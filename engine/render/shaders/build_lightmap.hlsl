@@ -152,12 +152,30 @@ void lm_frame(float3 n, out float3 t, out float3 b) {
 // FIRST, finer texels SECOND, and in that order -- a finer grid over a
 // noisy signal only resolves the noise.
 // The trace is one-shot -- purely geometric, so nothing pays per frame.
-#define kLmRays 128
-float3 lm_ray(int j, float3 n, float3 t, float3 b) {
+#define kLmRays 256
+float3 lm_ray(int j, float3 n, float3 t, float3 b, float rot) {
     const float r = sqrt((float(j) + 0.5f) / float(kLmRays));
     const float y = sqrt(max(0.0f, 1.0f - r * r));
-    const float phi = float(j) * 2.39996323f;
+    // `rot` TURNS THE WHOLE SET, per texel. With one fixed set every texel
+    // makes the SAME error, so the error is correlated between neighbours
+    // and arrives as soft blobs at the texel pitch rather than as noise --
+    // and a filter over correlated samples removes almost nothing. Turning
+    // the azimuth is a Cranley-Patterson rotation: it leaves the ELEVATION
+    // stratification alone, which is the property ADR-011 paid for the hard
+    // way (a ring at one elevation misses a horizontal slot with all of its
+    // rays or none of them).
+    const float phi = float(j) * 2.39996323f + rot;
     return t * (r * cos(phi)) + b * (r * sin(phi)) + n * y;
+}
+
+// A texel's own turn, from where it sits in the atlas: deterministic, so
+// the cache still settles to one answer and --build-test 26c still finds
+// nothing moving between two captures.
+float lm_turn(uint2 at) {
+    uint h = at.x * 374761393u + at.y * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return float(h & 0xFFFFFFu) * (6.2831853f / 16777216.0f);
 }
 
 // This piece's own texels, summed PER FACE across the group, so one thread
@@ -165,6 +183,17 @@ float3 lm_ray(int j, float3 n, float3 t, float3 b) {
 // in daylight and its inside is not; one number for the two is what every
 // attempt before the cache got wrong.
 groupshared float g_lm_sum[6][64];
+// AND EVERY TEXEL'S RAW SHARE, so the tile can be DENOISED before it is
+// written. 128 rays leave about 4 points of standard deviation on a texel,
+// which on a smooth falloff is what the stepping is: not the grid, the
+// SAMPLING. A 1-2-1 tent inside the face is worth about seven times the
+// rays for one pass over groupshared, and its rms reach is under a texel,
+// so it costs far less detail than the 25 cm grid it replaced. Clamped to
+// the face's own rect, never across one, which is the same rule the
+// clamped-centre uv keeps.
+#define kLmTile 2048
+#define kLmDenoise 1
+groupshared float g_lm_sh[kLmTile];
 
 [numthreads(64, 1, 1)]
 void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
@@ -225,13 +254,16 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             p += mv;
         }
 
+        const uint2 at2 = uint2(uint(job.tile.x) + uint(fa.rect.x) + uint(iu),
+                                uint(job.tile.y) + uint(fa.rect.y) + uint(iv));
+        const float turn = lm_turn(at2);
         float3 tg, bt;
         lm_frame(n, tg, bt);
         int open = 0;
         float3 lit = float3(0.0f, 0.0f, 0.0f);
         float bounced = 0.0f;
         for (int j = 0; j < kLmRays; ++j) {
-            const float3 d = lm_ray(j, n, tg, bt);
+            const float3 d = lm_ray(j, n, tg, bt, turn);
             // THE NEAREST BOX ALONG THE RAY, not merely whether there is
             // one. An emitter has to be the nearest thing to be seen -- a
             // lamp behind a wall lights nothing and a lamp in front of one
@@ -293,13 +325,55 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         // a cell of air, which faces no way at all; a texel has a normal
         // and needs none of it.
         const float3 emit = lit * (1.0f / float(kLmRays));   // kBgEmitMean, at this set's count
-        const uint2 at2 = uint2(uint(job.tile.x) + uint(fa.rect.x) + uint(iu),
-                                uint(job.tile.y) + uint(fa.rect.y) + uint(iv));
+        // The EMITTER goes down now; the share waits for the denoise.
         u_lm[at2] = float4(emit, share);
+        if (k < kLmTile) g_lm_sh[k] = share;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // THE DENOISE, inside each face and never across one. A tile too big
+    // for groupshared keeps its raw shares -- the loader refuses one past
+    // kLmTile, so this cannot happen without somebody being told.
+    for (int k2 = int(tid.x); kLmDenoise != 0 && k2 < total && total <= kLmTile; k2 += 64) {
+        int a2 = k2, fj = 0, ju = 0, jv = 0, base = 0;
+        for (int f3 = 0; f3 < nf; ++f3) {
+            const float4 r3 = g_lm_faces[gid.x * BG_FACES + uint(f3)].rect;
+            const int n3 = int(r3.z) * int(r3.w);
+            if (a2 < n3) { fj = f3; ju = a2 % int(r3.z); jv = a2 / int(r3.z); break; }
+            a2 -= n3;
+            base += n3;
+        }
+        const float4 rj = g_lm_faces[gid.x * BG_FACES + uint(fj)].rect;
+        const int mu = int(rj.z), mv = int(rj.w);
+        float sum = 0.0f, wt = 0.0f;
+        for (int dv = -1; dv <= 1; ++dv)
+            for (int du = -1; du <= 1; ++du) {
+                const int cu = clamp(ju + du, 0, mu - 1);
+                const int cv = clamp(jv + dv, 0, mv - 1);
+                const float w = (du == 0 ? 2.0f : 1.0f) * (dv == 0 ? 2.0f : 1.0f);
+                sum += w * g_lm_sh[base + cv * mu + cu];
+                wt += w;
+            }
+        const float sm = sum / wt;
+        const uint2 bt2 = uint2(uint(job.tile.x) + uint(rj.x) + uint(ju),
+                                uint(job.tile.y) + uint(rj.y) + uint(jv));
+        float4 cur = u_lm[bt2];
+        cur.a = sm;
+        u_lm[bt2] = cur;
         // Groupshared is what dynamic indexing is FOR; a local array here
         // would land in scratch (CLAUDE.md's dcl_indexableTemp trap).
-        g_lm_sum[fi][tid.x] += share;
+        g_lm_sum[fj][tid.x] += sm;
     }
+    if (kLmDenoise == 0)
+        for (int k3 = int(tid.x); k3 < total; k3 += 64) {
+            int a3 = k3, fk = 0;
+            for (int f4 = 0; f4 < nf; ++f4) {
+                const float4 r4 = g_lm_faces[gid.x * BG_FACES + uint(f4)].rect;
+                const int n4 = int(r4.z) * int(r4.w);
+                if (a3 < n4) { fk = f4; break; }
+                a3 -= n4;
+            }
+            if (k3 < kLmTile) g_lm_sum[fk][tid.x] += g_lm_sh[k3];
+        }
     // THE PIECE'S OWN MEAN, for everyone else's rays. One scalar a piece
     // rather than a reading at the hit point: a texel's rays want to know
     // how bright the WALL they hit is, and a whole wall averaged is the

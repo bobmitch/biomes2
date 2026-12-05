@@ -578,8 +578,14 @@ a new term behaves as though it were constant.
   rays, did not help -- a finer grid over a noisy signal only resolves
   the noise -- and measured again with the rays up and the bounce in, it
   is what the picture wanted. 12.5 cm on a 4096 atlas, 128 MB, and the
-  reconstruction eased to C1 (smoothstep between texel centres), which
-  is what took the last of the stepping out for four ALU.
+  reconstruction eased to C1 (smoothstep between texel centres).
+  **And then the last of it was the ray set being the SAME at every
+  texel**, which makes a bias rather than noise and reads as structure at
+  the texel pitch. Scored by rms against a 2048-ray reference: one fixed
+  set 11.20, a per-texel turn of the azimuth 4.42 (free), plus a 1-2-1
+  tent inside each face 2.19, and the shipped 256 rays 1.29. A high-pass
+  measure said the WORST of those was the best, because correlated error
+  is smooth -- a reference is the only honest instrument here.
 - **Weeks, not days.** Said here so it is not discovered at week three.
 
 ## Alternatives considered

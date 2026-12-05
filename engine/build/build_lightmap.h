@@ -142,6 +142,12 @@ public:
     // The most pieces the bounce buffer holds one scalar for. Past it a
     // piece bounces nothing and is COUNTED, never clamped in silence.
     static constexpr uint32_t kMaxMeans = 1u << 15;
+    // The most texels one tile may hold. The trace DENOISES a tile in
+    // groupshared, so the whole of it has to fit there; a piece past this
+    // is REFUSED by init rather than quietly keeping its raw shares, which
+    // is the rule this layer has broken three times out of three when it
+    // let a cap clamp instead. The biggest in the table is 1,122.
+    static constexpr int kTileTexels = 2048;
 
     // PHASE 1 OFF: every texel keeps `fill`, so the atlas is still read and
     // still sampled and holds the open-ground answer. The A/B for what the
@@ -193,7 +199,7 @@ public:
     // `kLightmapTexel` is, and the density becomes a memory decision
     // alone. One job always goes through, so a single huge piece still
     // makes progress rather than deadlocking the queue.
-    static const UINT kTexelsPerFrame = 7000;
+    static const UINT kTexelsPerFrame = 3500;
     // The most pieces one trace may see. A ray reaches kBgReach (14 m), so
     // this is "everything within a room and a bit" -- 12 x 12 m of two-course
     // hall is 204 pieces and --leak-test's worst case. Past it the FURTHEST

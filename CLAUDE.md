@@ -3401,6 +3401,56 @@ nearest the crosshair and the way to pick another is to point at it.
     shipping world 6.58 ms. What the density costs is the REBUILD -- a
     batch is four times the texels -- and that is the trade the player
     asked for and the budget above bounds.
+- **PHASE 5c: THE STEPPING WAS THE RAY SET BEING THE SAME FOR EVERY
+  TEXEL** (2026-12-04, a player again: *"the stepping is something we need
+  to blur or smooth out somehow, what approaches exist?"*). The answer
+  turned out to need an INSTRUMENT before it needed an idea.
+  - **A SMOOTHER PICTURE CAN BE A WORSE ONE, and that is what made this
+    hard.** The first measure tried was high-frequency energy on a wall,
+    and by it the SHIPPED version looked the best of everything -- because
+    its error was correlated and therefore SMOOTH. The instrument that
+    settles it is a REFERENCE: trace the same scene at 2048 rays and
+    score every variant by rms against it. By that measure the shipped
+    cache was **11.20**, and nothing else came near it.
+  - **ONE FIXED RAY SET FOR EVERY TEXEL IS THE FAULT.** `lm_ray` turned
+    the same 128 directions at every texel, so every texel made the SAME
+    error -- the error was a function of the geometry rather than of the
+    texel, which is a BIAS and not noise. It arrives as soft structure at
+    the texel pitch, which is exactly what "stepping" looks like, and no
+    filter removes it because the neighbours are wrong in the same way.
+    Turning the set per texel (a Cranley-Patterson rotation of the
+    AZIMUTH, which leaves the elevation stratification ADR-011 paid for
+    untouched) takes it **11.20 -> 4.42 FOR NOTHING**: one hash, no
+    memory, no extra ray.
+  - **THEN DENOISE, AND IT BEATS BUYING RAYS.** A 1-2-1 tent inside each
+    face, in groupshared, over the raw shares before they are written:
+    **4.42 -> 2.19**. Compare the alternatives at four times the bake --
+    512 rays with no tent is **1.49**, WORSE than 256 rays with one
+    (**1.29**) at half the cost. Correlated error first, then filter,
+    then samples: in that order, and samples last because they are the
+    only one that costs anything.
+  - **Shipping 256 rays + the turn + the tent: rms 1.29 against 11.20,
+    8.7x.** `kTexelsPerFrame` is halved to 3500 so the doubled rays do
+    not double a frame. The tile is denoised in groupshared, so the
+    whole of it must fit: `kTileTexels` (2048) and the LOADER REFUSES a
+    piece past it rather than quietly keeping its raw shares -- the
+    biggest in the table is 1,122.
+  - **WHY NOT NOISE AND TAA, which is what was asked.** Stochastic
+    texture filtering (Pharr et al. 2024) is real and would help: jitter
+    the lookup inside a texel per pixel per frame and let TAA resolve it,
+    and a bilinear fetch buys bicubic quality. But it improves the
+    RECONSTRUCTION, and our error was in the DATA -- and correlated, so
+    TAA would have had nothing to average: the same wrong value every
+    frame, and grain in motion for it. **Anything that can be fixed in
+    the bake costs nothing per frame, so fix it there first.** The
+    reconstruction's own share of this was the C0 bilinear, and
+    smoothstep between texel centres (phase 5b) already took that.
+  - **Measured**: every verdict holds -- the sealed hut 0.00291 nits and
+    **10,480x**, the hall 1,511x from its middle and 4,257x from one end,
+    with a storey 8,066x, the lamp 91.3x; `--build-test` and
+    `--craft-test` 0 failures, 26c still 0 of 2,764,800 channels, cracks
+    0. Nothing steady moved: standing in the test hut 4.405 ms told
+    against 4.149 not told, walking the shipping world 6.55 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
