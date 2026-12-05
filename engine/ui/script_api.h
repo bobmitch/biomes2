@@ -157,6 +157,32 @@ struct JournalView {
 };
 
 // An image the UI asks for by name ("icon:<id>"): RGBA8, premultiplied sRGB.
+// WHERE A FRAME WENT (F2). The GPU's own passes with their times, the
+// frame's two totals, and the CPU-side counters that explain them -- the
+// same numbers `--shot --gpu-profile` writes to a file, live and on screen
+// so that someone standing in a build can watch them move.
+struct FramePassView {
+    std::string name;
+    double ms = 0.0;
+};
+struct FrameStatsView {
+    bool on = false;
+    // THE FRAME'S OWN GPU TIME, measured with NO barriers between passes --
+    // what the frame really costs, with its passes overlapping as they do
+    // when nobody is measuring.
+    double gpu_ms = 0.0;
+    // AND THE SAME FRAME WITH EVERY PASS SERIALISED, which is the only way
+    // a per-pass breakdown can be had at all: each `ms` below is the work
+    // between two marks ALONE. The two totals are both printed because the
+    // difference between them is the cost of the measurement, and a
+    // breakdown read as if it were the first number is a lie about overlap.
+    double serial_ms = 0.0;
+    double cpu_ms = 0.0;         // wall clock a frame, CPU and GPU
+    unsigned frames = 0;         // what the averages are over
+    std::vector<FramePassView> passes;   // in the order they ran, largest first is the script's job
+    std::vector<std::pair<std::string, std::string> > counters;   // name, value as text
+};
+
 using ImageSource = std::function<bool(const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h)>;
 
 struct Host {
@@ -187,6 +213,11 @@ struct Host {
     std::function<void(const std::string&)> build_select;
     std::function<std::vector<JournalView>(int)> journal;   // newest first; 0 = all
     std::function<std::vector<JournalView>()> toasts;       // drained
+    // The frame budget panel (F2). `set_frame_stats` turns the GPU
+    // profiler on and off -- it is NOT free, so nothing measures until
+    // someone asks.
+    std::function<FrameStatsView()> frame_stats;
+    std::function<void(bool)> set_frame_stats;
     ImageSource image;
 
     const Tunable* find(const std::string& id) const {

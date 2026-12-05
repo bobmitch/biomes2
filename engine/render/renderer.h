@@ -360,7 +360,17 @@ public:
     void set_build_scans(bool on) { builds_.set_scans(on); }
     bool build_scans() const { return builds_.scans(); }
     // This frame's ghost, or null: the piece about to be placed.
-    void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
+    void set_ghost(const build::Ghost* g) { set_ghosts(g, g ? 1 : 0); }
+    // A WHOLE BUILDING'S WORTH OF GHOST. One piece until prefabs
+    // (engine/build/prefab_table.h), which put a hall of a hundred and
+    // fifty in the hammer's hand: copied rather than held by pointer, as
+    // the single one always was, so the caller may rebuild its own list
+    // every frame.
+    void set_ghosts(const build::Ghost* g, int n) {
+        ghosts_.clear();
+        if (g) for (int k = 0; k < n; ++k) ghosts_.push_back(g[k]);
+        have_ghost_ = !ghosts_.empty();
+    }
     // The piece map, for drawing AND for the building's own sky visibility
     // (build_gi.h). NOT for the near field or the sky-access flood any
     // more: phase 3 voxelised the pieces into their 1 m lattice and a 1 m
@@ -1362,8 +1372,7 @@ private:
     float camera_sky_lit() const {
         return (hfgi_on_ ? hfgi_.camera_sky() : 1.0f) * build_cam_enclosure_;
     }
-    const build::Ghost* ghost_ = nullptr;
-    build::Ghost     ghost_copy_;
+    std::vector<build::Ghost> ghosts_;
     bool             have_ghost_ = false;
     Particles        particles_;
     bool             particles_on_ = true;

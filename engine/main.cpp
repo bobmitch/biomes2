@@ -52,6 +52,7 @@
 #include "engine/player/icons.h"
 #include "engine/build/piece_table.h"
 #include "engine/build/placement.h"
+#include "engine/build/prefab_table.h"
 #include "engine/build/structures.h"
 #include "engine/build/build_bvh.h"
 #include "engine/player/survival.h"
@@ -811,6 +812,17 @@ bool  g_build_ok = false;       // game/data/pieces.json loaded and the draw is 
 // position would quietly come to mean a different piece the moment a new
 // recipe was learned earlier in the table.
 int   g_build_recipe = -1;
+// WHICH DEBUG PREFAB is in hand instead, or -1 (engine/build/prefab_table.h).
+// The two are exclusive: a prefab is not a recipe -- it costs nothing, wants
+// no station and puts down a hundred pieces -- so it is held beside the
+// recipe rather than pretending to be one, and whichever was chosen last
+// wins.
+engine::build::PrefabTable g_prefabs;
+int   g_build_prefab = -1;
+// The ghost, as a LIST: one piece for a recipe and the whole building for a
+// prefab. `g_ghost` is still the single one, because every test and every
+// report reads it.
+std::vector<engine::build::Ghost> g_ghosts;
 int   g_build_turn = 0;         // the player's own rotation, 22.5 degree steps
 bool  g_build_free = false;     // Alt: free placement while held
 engine::build::SnapMode g_snap_mode = engine::build::SnapMode::Snap;   // Q toggles it
@@ -922,7 +934,10 @@ std::vector<engine::ui::RecipeView> recipe_views(bool want_builds) {
     // than relied on: the build frame refreshes it every frame, but the
     // UI can ask before the first one has run.
     if (want_builds) build_refresh_menu();
-    const int in_hand = want_builds ? build_recipe_in_hand() : -1;
+    // A PREFAB IN HAND MEANS NO RECIPE IS, or the menu would light two
+    // tiles -- the prefab and whatever the recipe list happens to have
+    // fallen back to.
+    const int in_hand = (want_builds && g_build_prefab < 0) ? build_recipe_in_hand() : -1;
     for (int i = 0; i < g_recipes.size(); ++i) {
         if (!g_surv.known(i)) continue;
         const engine::player::RecipeDef& d = g_recipes[i];
@@ -954,6 +969,27 @@ std::vector<engine::ui::RecipeView> recipe_views(bool want_builds) {
         }
         out.push_back(v);
     }
+    // AND THE DEBUG PREFABS, as rows of the same list. The menu groups by
+    // `category` and takes the tab from its last part, so building/debug
+    // becomes a Debug tab with no script change at all -- the same bargain
+    // a new recipe category makes. They are always known, always buildable
+    // and cost nothing: a tool for standing a thousand pieces up in one
+    // click has no business pretending to be play.
+    if (want_builds && g_build_ok)
+        for (int i = 0; i < g_prefabs.size(); ++i) {
+            const engine::build::PrefabDef& d = g_prefabs[i];
+            engine::ui::RecipeView v;
+            v.selected = i == g_build_prefab;
+            v.id = d.id;
+            v.name = d.name;
+            v.description = d.description;
+            v.category = d.category;
+            v.output = d.id;
+            v.count = int(g_prefabs.count(i, g_pieces));
+            v.builds = true;
+            v.can_make = true;
+            out.push_back(v);
+        }
     return out;
 }
 
@@ -1043,21 +1079,35 @@ int build_recipe_in_hand() { return g_build_recipe; }
 // in the hammer's hand. A named function rather than the host lambda, so
 // --build-test can drive the same code with no UI up.
 void build_select(const std::string& id) {
+    // A PREFAB FIRST, because the two namespaces are separate and a prefab
+    // id is never a recipe id.
+    const int f = g_prefabs.find(id);
+    if (f >= 0) { g_build_prefab = f; return; }
     if (!g_recipes_ok) return;
     const int r = g_recipes.find(id);
     for (size_t i = 0; i < g_build_menu.size(); ++i)
-        if (g_build_menu[i] == r) { g_build_recipe = r; return; }
+        if (g_build_menu[i] == r) { g_build_recipe = r; g_build_prefab = -1; return; }
 }
 
 // Shift + wheel's quick-swap: a step through the menu from whatever is
 // in hand, without opening anything. (The bare wheel TURNS the ghost.)
 void build_step(int by) {
-    const int n = int(g_build_menu.size());
+    // ONE RING OVER BOTH LISTS: the recipes the player knows, then the
+    // debug prefabs. A player with no prefabs steps exactly as before.
+    const int nr = int(g_build_menu.size());
+    const int nf = g_prefabs.size();
+    const int n = nr + nf;
     if (n <= 0) return;
     int at = 0;
-    for (int i = 0; i < n; ++i)
-        if (g_build_menu[size_t(i)] == g_build_recipe) { at = i; break; }
-    g_build_recipe = g_build_menu[size_t(((at + by) % n + n) % n)];
+    if (g_build_prefab >= 0) {
+        at = nr + g_build_prefab;
+    } else {
+        for (int i = 0; i < nr; ++i)
+            if (g_build_menu[size_t(i)] == g_build_recipe) { at = i; break; }
+    }
+    const int to = ((at + by) % n + n) % n;
+    if (to < nr) { g_build_recipe = g_build_menu[size_t(to)]; g_build_prefab = -1; }
+    else g_build_prefab = to - nr;
 }
 
 // Where the player's hands are, and where they are looking from: the
@@ -1105,6 +1155,113 @@ void build_aim_from(engine::build::Aim& a) {
 // navmesh is.) Returns the number of boxes it handed on, for the reports.
 size_t build_world_changed();
 
+// ---------------------------------------------------------------------------
+// WHERE THE FRAME WENT, live (F2). `--shot --gpu-profile` has written this
+// to a file since ADR-004, and a file is the wrong shape for the question a
+// person actually asks -- "what did THAT cost?" -- which is asked while
+// walking into a building, not afterwards.
+//
+// IT ALTERNATES TWO WINDOWS, and that is forced by what a per-pass
+// breakdown IS. A timestamp written without a barrier in front of it is
+// written while the work before it may still be running (CLAUDE.md: the
+// atmosphere once read 0 ms with its time counted inside the mist's), so a
+// breakdown needs a barrier between every pass -- which SERIALISES them,
+// and a serialised frame is slower than the real one, where passes overlap.
+// Neither number alone is honest: the first window measures the frame as it
+// runs (two marks, no barriers), the second measures the passes, and the
+// panel prints both so the cost of the measurement is on screen beside it.
+//
+// It is OFF unless asked for. The barriers are not free and nobody should
+// pay for a panel they are not looking at.
+bool g_perf_on = false;
+int  g_perf_phase = 0;        // 0: the frame's own time. 1: pass by pass.
+int  g_perf_count = 0;
+LARGE_INTEGER g_perf_t0 = {};
+engine::ui::FrameStatsView g_perf_view;
+
+void perf_set(bool on) {
+    if (on == g_perf_on) return;
+    g_perf_on = on;
+    g_renderer.set_profiling(on);
+    g_perf_view = engine::ui::FrameStatsView();
+    g_perf_view.on = on;
+    g_perf_phase = 0;
+    g_perf_count = 0;
+    if (on) {
+        g_renderer.profiler().set_detail(false);
+        g_renderer.profiler().reset(2);
+        QueryPerformanceCounter(&g_perf_t0);
+    }
+}
+
+void perf_frame() {
+    if (!g_perf_on) return;
+    // LONG ENOUGH TO MEAN SOMETHING AND SHORT ENOUGH TO WATCH: at 60 Hz
+    // each window is about three quarters of a second, so the panel
+    // refreshes one half or the other about once a second.
+    const int kWindow = 45;
+    if (++g_perf_count < kWindow) return;
+    g_perf_count = 0;
+    engine::GpuProfiler& prof = g_renderer.profiler();
+    prof.harvest_all();
+    const unsigned n = prof.frames() ? prof.frames() : 1u;
+    LARGE_INTEGER t1, qf;
+    QueryPerformanceCounter(&t1);
+    QueryPerformanceFrequency(&qf);
+    const double wall = 1000.0 * double(t1.QuadPart - g_perf_t0.QuadPart) / double(qf.QuadPart) /
+                        double(kWindow);
+    if (g_perf_phase == 0) {
+        g_perf_view.gpu_ms = prof.total_ms() / double(n);
+        g_perf_view.cpu_ms = wall;
+    } else {
+        g_perf_view.serial_ms = prof.total_ms() / double(n);
+        g_perf_view.passes.clear();
+        const std::vector<std::pair<std::string, engine::GpuProfiler::Segment> > segs =
+            prof.ordered_segments();
+        for (size_t i = 0; i < segs.size(); ++i) {
+            engine::ui::FramePassView pv;
+            pv.name = segs[i].first;
+            pv.ms = segs[i].second.ms / double(n);
+            g_perf_view.passes.push_back(pv);
+        }
+    }
+    g_perf_view.frames = n;
+    g_perf_phase ^= 1;
+    prof.set_detail(g_perf_phase != 0);
+    prof.reset(2);
+    QueryPerformanceCounter(&g_perf_t0);
+
+    // THE COUNTERS THAT EXPLAIN THE PASSES. A pass costing 2 ms says
+    // nothing on its own; 2 ms over four thousand pieces, or over a
+    // lightmap queue that has not drained, is a sentence.
+    g_perf_view.counters.clear();
+    char cb[128];
+    const engine::FrameStats& fs = g_renderer.stats();
+    std::snprintf(cb, sizeof cb, "%zu resident, %zu pending, %u meshed", fs.resident, fs.pending,
+                  fs.meshed_this_frame);
+    g_perf_view.counters.push_back(std::make_pair(std::string("terrain chunks"), std::string(cb)));
+    if (g_build_ok) {
+        const engine::build::BuildLightmap& lm = g_renderer.build_lightmap();
+        const engine::build::BuildBvh& bvh = g_structures.gi_bvh();
+        std::snprintf(cb, sizeof cb, "%zu pieces, %zu cells", g_structures.pieces().size(),
+                      g_structures.cells());
+        g_perf_view.counters.push_back(std::make_pair(std::string("built"), std::string(cb)));
+        std::snprintf(cb, sizeof cb, "%zu boxes, %zu nodes, %.2f ms to build",
+                      bvh.boxes().size(), bvh.nodes().size(), bvh.last_build_ms());
+        g_perf_view.counters.push_back(std::make_pair(std::string("GI tree"), std::string(cb)));
+        std::snprintf(cb, sizeof cb, "%zu tiles, %zu traced, %zu waiting", lm.allocated(),
+                      lm.traced(), lm.dirty());
+        g_perf_view.counters.push_back(std::make_pair(std::string("surface cache"),
+                                                      std::string(cb)));
+    }
+    std::snprintf(cb, sizeof cb, "%u fine, %u coarse", g_renderer.near_field().live_fine(),
+                  g_renderer.near_field().live_coarse());
+    g_perf_view.counters.push_back(std::make_pair(std::string("near field probes"),
+                                                  std::string(cb)));
+    std::snprintf(cb, sizeof cb, "%.0f x %.0f", double(g_res_w), double(g_res_h));
+    g_perf_view.counters.push_back(std::make_pair(std::string("resolution"), std::string(cb)));
+}
+
 // The ghost, once a frame: what would be placed and whether it may be.
 void build_frame(float dt) {
     (void)dt;
@@ -1129,9 +1286,43 @@ void build_frame(float dt) {
         g_surv.set_stations(st);
     }
     g_ghost = engine::build::Ghost();
+    g_ghosts.clear();
     const int r = build_recipe_in_hand();
-    if (!hammer_in_hand() || !g_captured || g_paused || r < 0) {
-        g_renderer.set_ghost(nullptr);
+    if (!hammer_in_hand() || !g_captured || g_paused || (r < 0 && g_build_prefab < 0)) {
+        g_renderer.set_ghosts(nullptr, 0);
+        return;
+    }
+    // A PREFAB DOES NOT SNAP. It is a whole building and the thing it would
+    // snap to is itself; what the player is choosing is a PLACE, so the
+    // ghost sits on the ground under the crosshair and the wheel turns it,
+    // which is the free branch's own gesture. Its pieces land on the 1 m
+    // lattice among themselves (prefab_table.cpp lays them out on the 2 m
+    // module), so a wall added to one afterwards still snaps to it.
+    if (g_build_prefab >= 0) {
+        engine::build::Aim a;
+        build_aim_from(a);
+        if (!a.has_ground) {
+            g_ghost.ok = false;
+            g_ghost.why = "point at the ground";
+            g_renderer.set_ghosts(nullptr, 0);
+            return;
+        }
+        static std::vector<engine::build::PrefabPiece> parts;
+        const float yaw = float(g_build_turn) * 22.5f;
+        g_prefabs.build(g_build_prefab, g_pieces, a.ground, yaw, parts);
+        g_ghosts.reserve(parts.size());
+        for (size_t k = 0; k < parts.size(); ++k) {
+            engine::build::Ghost gh;
+            gh.ok = true;
+            gh.type = parts[k].type;
+            for (int m = 0; m < 3; ++m) gh.pos[m] = parts[k].pos[m];
+            for (int m = 0; m < 4; ++m) gh.rot[m] = parts[k].rot[m];
+            g_ghosts.push_back(gh);
+        }
+        g_ghost = g_ghosts.empty() ? engine::build::Ghost() : g_ghosts[0];
+        g_ghost.ok = !g_ghosts.empty();
+        if (!g_ghost.ok) g_ghost.why = "that prefab has no pieces";
+        g_renderer.set_ghosts(g_ghosts.data(), int(g_ghosts.size()));
         return;
     }
     engine::build::Aim a;
@@ -1148,11 +1339,45 @@ void build_frame(float dt) {
             g_ghost.why = "not enough materials";
         }
     }
-    g_renderer.set_ghost(&g_ghost);
+    g_ghosts.assign(1, g_ghost);
+    g_renderer.set_ghosts(g_ghosts.data(), 1);
 }
 
 // Left click with the hammer: pay for it and put it there.
 void build_place() {
+    // A PREFAB: every piece at once, FREE, and one invalidation for the
+    // lot -- which is what a load does, and the only sane thing when a
+    // click is a thousand pieces. The pieces it puts down are ordinary
+    // pieces from that moment: they save, they are taken back one at a
+    // time with middle mouse, and a tree can flatten them.
+    if (g_build_prefab >= 0) {
+        if (g_ghosts.empty()) {
+            hud_say(g_ghost.why.empty() ? std::string("Cannot build there") : g_ghost.why);
+            return;
+        }
+        size_t made = 0;
+        // GROUNDED IS THE CALLER'S and it is recorded in the save, so it
+        // is worked out rather than guessed: the deck laid at the aim
+        // point touches the ground, everything above it does not. A
+        // hard-coded value here would write the same lie into every
+        // structure a prefab ever made, which is the fault the field
+        // already had once (CLAUDE.md, phase 2: its only setter was the
+        // save loader, so every piece ever written recorded false).
+        const float gy = g_ghosts[0].pos[1];
+        for (size_t k = 0; k < g_ghosts.size(); ++k) {
+            const bool on_ground = std::fabs(g_ghosts[k].pos[1] - gy) < 0.2f;
+            const uint32_t id = g_structures.place(g_ghosts[k].type, g_ghosts[k].pos,
+                                                   g_ghosts[k].rot, g_surv.game_seconds(),
+                                                   on_ground);
+            if (id) ++made;
+        }
+        build_world_changed();
+        char msg[160];
+        std::snprintf(msg, sizeof msg, "Built %s: %zu pieces (debug, free)",
+                      g_prefabs[g_build_prefab].name.c_str(), made);
+        hud_say(msg);
+        return;
+    }
     const int r = build_recipe_in_hand();
     if (r < 0) { hud_say("Nothing to build yet"); return; }
     if (!g_ghost.ok) {
@@ -3083,6 +3308,8 @@ void setup_ui(HWND hwnd) {
         g_host.recipes = [] { return recipe_views(false); };
         g_host.build_recipes = [] { return recipe_views(true); };
         g_host.build_select = [](const std::string& id) { build_select(id); };
+        g_host.frame_stats = [] { g_perf_view.on = g_perf_on; return g_perf_view; };
+        g_host.set_frame_stats = [](bool on) { perf_set(on); };
         g_host.craft = [](const std::string& id) {
             if (!g_recipes_ok) return std::string("no crafting");
             const int r = g_recipes.find(id);
@@ -7142,10 +7369,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     return g_structures.station_for(name, me, at, level);
                 });
                 g_renderer.set_structures(&g_structures);
+                // THE DEBUG PREFABS, which are a tool and not a feature: a
+                // missing file is not an error and the Debug tab simply
+                // does not appear. A MALFORMED one is said, because a
+                // prefab that quietly became a different size is a
+                // performance subject nobody could reason about.
+                std::string fe;
+                if (!g_prefabs.load("game/data/prefabs.json", g_pieces, fe) || !fe.empty()) {
+                    if (FILE* sf2 = std::fopen("build/startup.txt", "a")) {
+                        std::fprintf(sf2, "          prefabs NOT loaded: %s\n", fe.c_str());
+                        std::fclose(sf2);
+                    }
+                }
             }
             if (FILE* sf = std::fopen("build/startup.txt", "a")) {
                 if (g_build_ok)
-                    std::fprintf(sf, "          pieces: %d in game/data/pieces.json\n", g_pieces.size());
+                    std::fprintf(sf, "          pieces: %d in game/data/pieces.json, %d debug prefabs\n",
+                                 g_pieces.size(), g_prefabs.size());
                 else
                     std::fprintf(sf, "          pieces NOT loaded (no building): %s\n", perr.c_str());
                 std::fclose(sf);
@@ -7983,6 +8223,28 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_structures.place(pt, pos, q, 0.0, true);
                 put = true;
             }
+            // --put-prefab <id> x z [yaw]: a WHOLE BUILDING, the same one
+            // the hammer's Debug tab places (engine/build/prefab_table.h).
+            // It is here because the point of the prefabs is performance,
+            // and the instrument for that is `--shot ... --gpu-profile`,
+            // which has to be able to stand the subject up for itself.
+            for (size_t pp = cm.find("--put-prefab "); pp != std::string::npos;
+                 pp = cm.find("--put-prefab ", pp + 13)) {
+                char fid[64] = {};
+                float fx = 0.0f, fz = 0.0f, fyaw = 0.0f;
+                const int got = std::sscanf(cm.c_str() + pp + 13, "%63s %f %f %f", fid, &fx, &fz, &fyaw);
+                if (got < 3) continue;
+                const int fi = g_prefabs.find(fid);
+                if (fi < 0) continue;
+                const float gen = g_renderer.world().height(fx, fz);
+                const float at[3] = {fx, g_renderer.ground_below(fx, fz, gen + 2.0f, true), fz};
+                static std::vector<engine::build::PrefabPiece> fp;
+                g_prefabs.build(fi, g_pieces, at, got >= 4 ? fyaw : 0.0f, fp);
+                for (size_t k = 0; k < fp.size(); ++k)
+                    g_structures.place(fp[k].type, fp[k].pos, fp[k].rot, 0.0,
+                                       std::fabs(fp[k].pos[1] - at[1]) < 0.2f);
+                put = put || !fp.empty();
+            }
             if (put) {
                 g_renderer.set_structures(&g_structures);
                 build_world_changed();
@@ -8042,6 +8304,32 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             publish_character();
         }
         bool ok = g_renderer.capture(v, shot_path.c_str(), error);
+        // THE FRAME BUDGET PANEL HAS NOTHING TO SHOW UNTIL IT HAS MEASURED,
+        // and a capture is sixteen warm-up frames where the panel's windows
+        // are forty-five each -- so a still of it would read "measuring..."
+        // for ever. `--perf` drives the window loop's own driver over
+        // offscreen frames and shoots again.
+        //
+        // AFTER THE FIRST CAPTURE, and that is the whole of what two
+        // earlier attempts got wrong: `capture` is what settles the
+        // streamers, so frames run before it measure an EMPTY world and
+        // say so -- terrain 0.009 ms over 0 resident chunks, which is a
+        // number about nothing, printed beside a still of a forest. A
+        // measurement in a still has to be of the scene the still is of.
+        if (ok && std::string(cmdline ? cmdline : "").find("--perf") != std::string::npos) {
+            perf_set(true);
+            engine::ViewConstants pv = v;
+            float pt = 0.0f;
+            for (int k = 0; k < 220; ++k) {
+                pt += 1.0f / 60.0f;
+                fill_view(g_camera, g_res_w, g_res_h, pt, pv);
+                g_renderer.step_offscreen(pv);
+                perf_frame();
+            }
+            if (g_ui.ready()) for (int k = 0; k < 4; ++k) g_ui.update(0.25f);
+            ok = g_renderer.capture(v, shot_path.c_str(), error);
+            perf_set(false);
+        }
         if (g_emitter_cycle) {
             std::vector<unsigned char> pa, pb;
             auto slurp2 = [](const std::string& path, std::vector<unsigned char>& out) {
@@ -13078,9 +13366,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 if (!buildable[i].builds) item_in_build = true;
             check(!piece_in_craft, "no piece in the crafting column");
             check(!item_in_build, "no item in the build menu");
-            std::snprintf(buf, sizeof buf, "%zu pieces in the menu, %zu things to craft",
-                          buildable.size(), craftable.size());
-            check(buildable.size() == g_build_menu.size() && !buildable.empty(), buf);
+            // THE MENU IS THE KNOWN BUILD RECIPES AND THE DEBUG PREFABS,
+            // which are rows of the same list in a tab of their own
+            // (engine/build/prefab_table.h). Counted apart, because what
+            // this section is about is the two halves of the RECIPE table
+            // being disjoint, and a prefab is in neither.
+            std::snprintf(buf, sizeof buf,
+                          "%zu rows in the menu -- %zu build recipes and %d debug prefabs -- "
+                          "against %zu things to craft",
+                          buildable.size(), g_build_menu.size(), g_prefabs.size(),
+                          craftable.size());
+            check(buildable.size() == g_build_menu.size() + size_t(g_prefabs.size()) &&
+                  !buildable.empty(), buf);
 
             int sel = 0;
             for (size_t i = 0; i < buildable.size(); ++i)
@@ -16870,6 +17167,189 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             build_world_changed();
         }
 
+        // 31. THE DEBUG PREFABS (engine/build/prefab_table.h): whole
+        // buildings placed like a piece, from their own tab, so that a
+        // person can stand in front of a real build while they watch a
+        // frame time. They are a TOOL, and the thing a tool has to get
+        // right is that what it puts down is indistinguishable from what
+        // a player builds by hand -- same pieces, same lattice, same
+        // save -- or every number measured on one is measured on
+        // something nobody will ever have.
+        {
+            std::fprintf(f, "\n31. the debug prefabs\n");
+            std::snprintf(buf, sizeof buf,
+                          "31a the table loaded: %d prefabs%s", g_prefabs.size(),
+                          g_prefabs.size() ? "" : " (game/data/prefabs.json missing or empty)");
+            check(g_prefabs.size() >= 3, buf);
+            if (g_prefabs.size() >= 3) {
+                // 31b THE MENU. A prefab is a row of the same list the
+                // recipes are, so the tab comes from its category and the
+                // script needs no change; and a prefab in hand must leave
+                // NO recipe selected, or the menu lights two tiles.
+                const int was_recipe = g_build_recipe;
+                const int was_prefab = g_build_prefab;
+                build_select("debug_hall");
+                const std::vector<engine::ui::RecipeView> views = recipe_views(true);
+                size_t debug_rows = 0, selected = 0;
+                bool hall_there = false;
+                for (size_t i = 0; i < views.size(); ++i) {
+                    if (views[i].category == "building/debug") ++debug_rows;
+                    if (views[i].selected) ++selected;
+                    if (views[i].id == "debug_hall") {
+                        hall_there = views[i].category == "building/debug" && views[i].builds &&
+                                     views[i].can_make && views[i].cost.empty();
+                    }
+                }
+                std::snprintf(buf, sizeof buf,
+                              "31b the build menu lists them in their own tab: %zu rows of %zu are "
+                              "building/debug, the hall is there free and buildable (%d), and "
+                              "exactly %zu tile is selected",
+                              debug_rows, views.size(), hall_there ? 1 : 0, selected);
+                check(debug_rows == size_t(g_prefabs.size()) && hall_there && selected == 1, buf);
+
+                // 31c THE LAYOUT, against the row's own numbers. The
+                // generator is the whole of a prefab -- a row is w, d and
+                // storeys -- so what it must be checked on is that the
+                // thing it makes is the size it was asked for.
+                const int hi = g_prefabs.find("debug_hall");
+                const float site31[3] = {site[0] + 220.0f, wg.height(site[0] + 220.0f, site[2]),
+                                         site[2]};
+                static std::vector<engine::build::PrefabPiece> parts31;
+                g_prefabs.build(hi, g_pieces, site31, 0.0f, parts31);
+                float lo31[3] = {1e30f, 1e30f, 1e30f}, hi31[3] = {-1e30f, -1e30f, -1e30f};
+                size_t off_lattice = 0;
+                for (size_t k = 0; k < parts31.size(); ++k)
+                    for (int m = 0; m < 3; ++m) {
+                        lo31[m] = (std::min)(lo31[m], parts31[k].pos[m]);
+                        hi31[m] = (std::max)(hi31[m], parts31[k].pos[m]);
+                        // ON THE SAME LATTICE A HAND-BUILT RUN IS ON, to
+                        // a whole or half module in x and z: that is the
+                        // claim that makes a prefab a fair subject and
+                        // lets a wall snap to one afterwards.
+                        if (m != 1) {
+                            const float d31 = parts31[k].pos[m] - site31[m];
+                            const float q = d31 - std::floor(d31) ;
+                            if (std::fabs(q) > 1e-3f && std::fabs(q - 1.0f) > 1e-3f) ++off_lattice;
+                        }
+                    }
+                const engine::build::PrefabDef& hd = g_prefabs[hi];
+                const float gw = hi31[0] - lo31[0], gd = hi31[2] - lo31[2];
+                const float gh = hi31[1] - lo31[1];
+                std::snprintf(buf, sizeof buf,
+                              "31c the hall is the size its row asks for: %zu pieces (count() says "
+                              "%zu), %.1f x %.1f m of wall centres against %.1f x %.1f asked, %.1f m "
+                              "of rise for %d storeys, %zu pieces off the metre lattice",
+                              parts31.size(), g_prefabs.count(hi, g_pieces), gw, gd, hd.w, hd.d,
+                              gh, hd.storeys, off_lattice);
+                check(parts31.size() == g_prefabs.count(hi, g_pieces) && parts31.size() > 100 &&
+                      std::fabs(gw - hd.w) < 0.01f && std::fabs(gd - hd.d) < 0.01f &&
+                      gh > 3.9f * float(hd.storeys) && off_lattice == 0, buf);
+
+                // 31d AND IT GOES DOWN THROUGH build_place, which is the
+                // window's own path -- a test that called Structures::place
+                // itself would prove the generator and not the caller, and
+                // this layer has been bitten by that twice.
+                const size_t before31 = g_structures.pieces().size();
+                g_ghosts.clear();
+                for (size_t k = 0; k < parts31.size(); ++k) {
+                    engine::build::Ghost gh2;
+                    gh2.ok = true;
+                    gh2.type = parts31[k].type;
+                    for (int m = 0; m < 3; ++m) gh2.pos[m] = parts31[k].pos[m];
+                    for (int m = 0; m < 4; ++m) gh2.rot[m] = parts31[k].rot[m];
+                    g_ghosts.push_back(gh2);
+                }
+                build_place();
+                const size_t after31 = g_structures.pieces().size();
+                // THE REST OF THE ENGINE HAS TO HEAR ABOUT IT, which is
+                // the one thing a bulk placement can quietly skip: the
+                // navmesh, the near field, the grass and the surface
+                // cache are all told through build_world_changed, and the
+                // tree is what says they were.
+                const size_t boxes31 = g_structures.gi_bvh().boxes().size();
+                size_t grounded31 = 0;
+                for (const engine::build::Placed& q : g_structures.pieces())
+                    if (q.grounded) ++grounded31;
+                std::snprintf(buf, sizeof buf,
+                              "31d build_place puts the whole hall down at once: %zu pieces -> %zu, "
+                              "%zu boxes in the GI tree, %zu of them recorded as touching the "
+                              "ground (its own deck, not all of it)",
+                              before31, after31, boxes31, grounded31);
+                check(after31 - before31 == parts31.size() && boxes31 >= parts31.size() &&
+                      grounded31 > 0 && grounded31 < parts31.size(), buf);
+
+                // 31e A STILL, so there is something to look at: the hall
+                // from outside with the trees off, as section 20's hut is.
+                {
+                    RECT cr31;
+                    GetClientRect(hwnd, &cr31);
+                    const float w31 = float(cr31.right - cr31.left);
+                    const float h31 = float(cr31.bottom - cr31.top);
+                    const bool had31 = g_renderer.trees_on();
+                    g_renderer.set_trees(false);
+                    for (int i = 0; i < 4; ++i) frame(0.0f);
+                    engine::Camera c31 = g_camera;
+                    c31.x = site31[0] + 16.0f;
+                    c31.y = site31[1] + 10.0f;
+                    c31.z = site31[2] + 18.0f;
+                    c31.yaw = std::atan2(site31[0] - c31.x, site31[2] - c31.z);
+                    c31.pitch = -0.33f;
+                    engine::ViewConstants v31 = {};
+                    fill_view(c31, w31, h31, 0.0f, v31);
+                    std::string err31;
+                    g_renderer.capture(v31, "build/build_prefab.bmp", err31);
+                    g_renderer.set_trees(had31);
+                    std::fprintf(f, "      build/build_prefab.bmp: the hall, from outside\n");
+                }
+                g_structures.clear();
+                build_world_changed();
+                g_build_recipe = was_recipe;
+                g_build_prefab = was_prefab;
+                g_ghosts.clear();
+            }
+        }
+
+        // 32. THE FRAME BUDGET PANEL'S OWN DATA (F2, game/scripts/perf.lua).
+        // The panel is a debug tool and the thing a debug tool must not do
+        // is lie quietly: a still of it once read "terrain 0.009 ms" over
+        // "0 resident chunks" and "0 x 0" beside a picture of a forest,
+        // because the measurement had been taken before the world streamed
+        // in and a counter was printed with the wrong format. Both of
+        // those are numbers that LOOK like numbers, so they are asserted.
+        {
+            std::fprintf(f, "\n32. the frame budget panel's numbers\n");
+            perf_set(true);
+            // Two full windows and a little over, so both halves have run:
+            // the frame's own time (no barriers) and the pass breakdown
+            // (serialised).
+            for (int i = 0; i < 200; ++i) { frame(0.0f); perf_frame(); }
+            const engine::ui::FrameStatsView fv = g_perf_view;
+            double sum32 = 0.0;
+            for (size_t i = 0; i < fv.passes.size(); ++i) sum32 += fv.passes[i].ms;
+            std::snprintf(buf, sizeof buf,
+                          "32a both halves measured: the frame %.3f ms as it runs, %.3f ms with "
+                          "every pass serialised, %zu passes adding to %.3f, over %u frames",
+                          fv.gpu_ms, fv.serial_ms, fv.passes.size(), sum32, fv.frames);
+            // THE PASSES HAVE TO ADD UP TO THE SERIALISED TOTAL and not to
+            // the other one -- that is the whole reason both are shown.
+            check(fv.gpu_ms > 0.0 && fv.serial_ms > 0.0 && fv.passes.size() > 5 &&
+                  std::fabs(sum32 - fv.serial_ms) < 0.25 * fv.serial_ms, buf);
+            // 32b THE COUNTERS, and the one that caught the format bug.
+            std::string res32;
+            for (size_t i = 0; i < fv.counters.size(); ++i)
+                if (fv.counters[i].first == "resolution") res32 = fv.counters[i].second;
+            std::snprintf(buf, sizeof buf,
+                          "32b the counters are filled: %zu of them, resolution reads \"%s\"",
+                          fv.counters.size(), res32.c_str());
+            check(fv.counters.size() >= 4 && !res32.empty() && res32 != "0 x 0", buf);
+            perf_set(false);
+            std::snprintf(buf, sizeof buf,
+                          "32c and it costs nothing when nobody is looking: profiling %s after it "
+                          "is switched off",
+                          g_renderer.profiler().enabled() ? "STILL ON" : "off");
+            check(!g_renderer.profiler().enabled(), buf);
+        }
+
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
         std::fclose(f);
@@ -20059,6 +20539,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         engine::ViewConstants view = {};
         fill_view(g_camera, w, h, t, view);
         g_renderer.render(view);
+        // The frame budget panel, once the frame is in flight: its windows
+        // alternate here and nothing is measured unless F2 asked.
+        perf_frame();
 
         if (g_want_shot) {
             g_want_shot = false;

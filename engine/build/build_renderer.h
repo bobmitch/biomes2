@@ -89,7 +89,7 @@ public:
     // This frame's instances: the built pieces in the frustum, then the
     // ghost if there is one.
     void prepare(UINT frame, const Structures& s, const float cam[3], const float view_proj[16],
-                 const Ghost* ghost, const BuildLightmap* lm);
+                 const Ghost* ghosts, int nghosts, const BuildLightmap* lm);
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
     // The GHOST and its joint markers, AFTER everything opaque. The ghost
     // is alpha blended -- the piece as it will be, seen through -- so the
@@ -106,7 +106,7 @@ public:
     // terrain's root signature and constants for nothing: with no hammer
     // in hand there is no ghost, which is most of the game.
     bool has_overlay(UINT frame) const {
-        return ready_ && (ghost_group_[frame] >= 0 || marker_group_[frame] >= 0);
+        return ready_ && (ghost_n_[frame] > 0 || marker_group_[frame] >= 0);
     }
     // Into a shadow cascade or a light's face: the same instances, no ghost.
     void record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame);
@@ -164,7 +164,20 @@ private:
     ComPtr<ID3D12PipelineState> pso_, shadow_pso_, ghost_pso_, marker_pso_;
     std::vector<Group> groups_[kFrames];
     std::vector<BuildGpu> defer_;   // this model's pieces outside the frustum, appended after the rest
-    int ghost_group_[kFrames] = {-1, -1};
+    // A RUN OF GROUPS, not one. The ghost was one instance of one model
+    // until prefabs (engine/build/prefab_table.h) made it a whole building
+    // -- a hundred and fifty pieces of two or three types -- and a group
+    // is per model, so the ghost owns `ghost_n_` consecutive groups from
+    // `ghost_first_`.
+    int ghost_first_[kFrames] = {-1, -1};
+    int ghost_n_[kFrames] = {0, 0};
+    // Drawn over the finished scene, so neither the colour pass nor the
+    // casters may draw it.
+    bool is_overlay_group(UINT frame, int i) const {
+        return i == marker_group_[frame] ||
+               (ghost_n_[frame] > 0 && i >= ghost_first_[frame] &&
+                i < ghost_first_[frame] + ghost_n_[frame]);
+    }
     int marker_group_[kFrames] = {-1, -1};
 };
 

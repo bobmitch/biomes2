@@ -4801,7 +4801,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         // piece placed this frame has to be drawn with its own tile and
         // not with the one the piece before it had.
         builds_.prepare(UINT(frame_), *structures_, view.cam_pos, bvp,
-                        have_ghost_ ? &ghost_copy_ : nullptr,
+                        have_ghost_ ? ghosts_.data() : nullptr, int(ghosts_.size()),
                         build_lm_on_ ? &build_lm_ : nullptr);
     }
     // The character's pose for this frame, before the cascades draw it.

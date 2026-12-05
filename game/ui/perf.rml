@@ -1,0 +1,81 @@
+<rml>
+<!--
+  The frame budget panel (F2): where this frame's time went, live.
+
+  It is the same measurement `--shot --gpu-profile` writes to a file, which
+  is the wrong shape for the question a person actually asks -- "what did
+  THAT cost?" -- asked while walking into a building rather than afterwards.
+
+  TWO TOTALS, ALWAYS BOTH. A per-pass breakdown needs a barrier between
+  every pass, which serialises them, and a serialised frame is slower than
+  the real one where passes overlap. So the engine alternates two windows --
+  one with no barriers for the frame's own time, one with them for the
+  passes -- and this prints both, because a breakdown read as if it were the
+  first number is a lie about overlap.
+
+  Markup only; game/scripts/perf.lua fills it. Nothing here takes the mouse,
+  so a click still falls through to the game.
+-->
+<head>
+	<title>Frame budget</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			position: absolute;
+			left: 16dp;
+			top: 16dp;
+			width: 420dp;
+			max-height: 92%;
+			padding: 12dp 14dp;
+			background-color: #10151ddc;
+			border: 1dp #ffffff22;
+			border-radius: 6dp;
+			font-size: 13dp;
+			pointer-events: none;
+		}
+		div { pointer-events: none; }
+		#title {
+			font-size: 17dp;
+			font-weight: bold;
+			margin-bottom: 2dp;
+		}
+		#title span { font-size: 12dp; font-weight: normal; color: #8f9aaa; }
+		#totals { margin-bottom: 8dp; color: #d8dee8; }
+		#totals em { color: #ffd98a; font-style: normal; font-weight: bold; }
+		#note { color: #8f9aaa; font-size: 11dp; margin-bottom: 8dp; }
+		#passes { margin-bottom: 8dp; }
+		.row {
+			display: block;
+			height: 16dp;
+			margin-bottom: 1dp;
+		}
+		.row .bar {
+			display: inline-block;
+			height: 9dp;
+			vertical-align: -1dp;
+			background-color: #5c9ad8;
+			border-radius: 2dp;
+			margin-right: 6dp;
+		}
+		.row .ms {
+			display: inline-block;
+			width: 58dp;
+			text-align: right;
+			color: #ffd98a;
+			margin-right: 6dp;
+		}
+		.row .nm { color: #c8d2de; }
+		.row.hot .bar { background-color: #e07b4f; }
+		.row.hot .ms { color: #ffb27a; }
+		#counters { color: #9aa6b4; font-size: 12dp; }
+		#counters .k { color: #c8d2de; }
+	</style>
+</head>
+<body>
+	<div id="title">Frame budget <span>F2 to hide</span></div>
+	<div id="totals"></div>
+	<div id="note"></div>
+	<div id="passes"></div>
+	<div id="counters"></div>
+</body>
+</rml>

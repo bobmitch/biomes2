@@ -293,11 +293,13 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
 }
 
 void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
-                            const float view_proj[16], const Ghost* ghost,
+                            const float view_proj[16], const Ghost* ghosts, int nghosts,
                             const BuildLightmap* lm) {
     groups_[frame].clear();
-    ghost_group_[frame] = -1;
+    ghost_first_[frame] = -1;
+    ghost_n_[frame] = 0;
     marker_group_[frame] = -1;
+    const Ghost* ghost = (ghosts && nghosts > 0) ? &ghosts[0] : nullptr;
     drawn_ = 0;
     if (!ready_) return;
     float planes[6][4];
@@ -370,24 +372,44 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
     }
     drawn_ = cam_total;
     instances_ = n;
-    // The ghost last, as its own group: it is one instance of one model
-    // and the pixel shader tells it apart by `mode`.
-    if (ghost && ghost->type >= 0 && n < max_drawn_) {
-        BuildGpu g = {};
-        for (int k = 0; k < 3; ++k) g.pos[k] = ghost->pos[k];
-        for (int k = 0; k < 4; ++k) g.rot[k] = ghost->rot[k];
-        // The ghost carries its grain too, faintly: which way round a
-        // wall faces is a thing to decide BEFORE putting it down, and a
-        // flat green slab says nothing about it.
-        g.look = piece_look((*table_)[ghost->type]);
-        g.mode = ghost->ok ? 1.0f : 2.0f;
-        // NO CACHE, and it has to be said: a zeroed struct means the tile
-        // at the atlas's own origin, which belongs to some real piece.
-        g.lm = -1.0f;
-        const UINT first = n;
-        out[n++] = g;
-        ghost_group_[frame] = int(groups_[frame].size());
-        groups_[frame].push_back(Group{uint32_t(ghost->type), first, 1, 1});
+    // The ghost last, after everything placed: one instance for a piece
+    // and a run of them for a PREFAB, grouped by model because a draw is
+    // per model. The pixel shader tells them apart by `mode`.
+    if (ghosts && nghosts > 0) {
+        ghost_first_[frame] = int(groups_[frame].size());
+        int at = 0;
+        while (at < nghosts && n < max_drawn_) {
+            const int ty = ghosts[at].type;
+            if (ty < 0) { ++at; continue; }
+            const UINT first = n;
+            // A RUN OF ONE MODEL. The prefab generator already emits its
+            // decks and then its walls, so in practice this is two runs
+            // and not a hundred and fifty; it is written as a run anyway,
+            // because a generator that interleaved them would otherwise
+            // draw every piece as its own group with nothing said.
+            while (at < nghosts && ghosts[at].type == ty && n < max_drawn_) {
+                const Ghost& gh = ghosts[at];
+                BuildGpu g = {};
+                for (int k = 0; k < 3; ++k) g.pos[k] = gh.pos[k];
+                for (int k = 0; k < 4; ++k) g.rot[k] = gh.rot[k];
+                // The ghost carries its grain too, faintly: which way
+                // round a wall faces is a thing to decide BEFORE putting
+                // it down, and a flat green slab says nothing about it.
+                g.look = piece_look((*table_)[ty]);
+                g.mode = gh.ok ? 1.0f : 2.0f;
+                // NO CACHE, and it has to be said: a zeroed struct means
+                // the tile at the atlas's own origin, which belongs to
+                // some real piece.
+                g.lm = -1.0f;
+                out[n++] = g;
+                ++at;
+            }
+            if (n > first) {
+                groups_[frame].push_back(Group{uint32_t(ty), first, n - first, n - first});
+                ++ghost_n_[frame];
+            }
+        }
+        if (ghost_n_[frame] == 0) ghost_first_[frame] = -1;
     }
     // THE SNAP POINTS IN REACH, after the ghost: every one near enough to
     // be joined to, as a small cube, with the one actually taken lit and
@@ -428,7 +450,7 @@ void BuildRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
     for (size_t i = 0; i < groups_[frame].size(); ++i) {
         // The ghost and the markers are drawn later, over the finished
         // scene: see record_overlay.
-        if (int(i) == ghost_group_[frame] || int(i) == marker_group_[frame]) continue;
+        if (is_overlay_group(frame, int(i))) continue;
         const Group& g = groups_[frame][i];
         if (g.count == 0) continue;   // every piece of this type is a caster only
         const Model& m = models_[g.model];
@@ -439,17 +461,22 @@ void BuildRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
 
 void BuildRenderer::record_overlay(ID3D12GraphicsCommandList* cmd, UINT frame) {
     if (!ready_) return;
-    if (ghost_group_[frame] < 0 && marker_group_[frame] < 0) return;
+    if (ghost_n_[frame] == 0 && marker_group_[frame] < 0) return;
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd->IASetVertexBuffers(0, 1, &vbv_);
     cmd->IASetIndexBuffer(&ibv_);
     const D3D12_GPU_VIRTUAL_ADDRESS va = inst_[frame]->GetGPUVirtualAddress();
     // The ghost blended, then the markers opaque ON TOP of it.
-    const int order[2] = {ghost_group_[frame], marker_group_[frame]};
-    for (int k = 0; k < 2; ++k) {
-        if (order[k] < 0) continue;
-        cmd->SetPipelineState(k == 0 ? ghost_pso_.Get() : marker_pso_.Get());
-        const Group& g = groups_[frame][size_t(order[k])];
+    cmd->SetPipelineState(ghost_pso_.Get());
+    for (int k = 0; k < ghost_n_[frame]; ++k) {
+        const Group& g = groups_[frame][size_t(ghost_first_[frame] + k)];
+        const Model& m = models_[g.model];
+        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
+        cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
+    }
+    if (marker_group_[frame] >= 0) {
+        cmd->SetPipelineState(marker_pso_.Get());
+        const Group& g = groups_[frame][size_t(marker_group_[frame])];
         const Model& m = models_[g.model];
         cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
         cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
@@ -466,7 +493,7 @@ void BuildRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame) {
     for (size_t i = 0; i < groups_[frame].size(); ++i) {
         // The ghost casts nothing: it is not there yet. Nor do the
         // markers, which are not in the world at all.
-        if (int(i) == ghost_group_[frame] || int(i) == marker_group_[frame]) continue;
+        if (is_overlay_group(frame, int(i))) continue;
         const Group& g = groups_[frame][i];
         if (g.shadow == 0) continue;
         const Model& m = models_[g.model];
