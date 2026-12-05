@@ -444,6 +444,15 @@ public:
     // What a building leaves of the open sky at the EYE, accumulated: the
     // scalar the haze and the mist in a room are scaled by.
     float build_cam_enclosure() const { return build_cam_enclosure_; }
+    // WHAT A BUILDING LEAVES THE PLAYER'S BODY this frame (light_bodies):
+    // the share of the sky and bounce it keeps, and the lamps' light on it
+    // in lux. 1 and 0 in the open, or with the body not drawn.
+    float player_room_open() const { return player_room_[0]; }
+    const float* player_room_emit() const { return player_room_ + 1; }
+    // The A/B: off, every body is lit as the open air (BIOMES_NO_BODY_ROOM=1
+    // at start; --no-body-room).
+    void set_body_room(bool on) { body_room_ = on; }
+    float body_room_ms() const { return body_room_ms_; }   // CPU, this frame
     // How much harder a flame at `p` gutters than it would in still air:
     // 1 indoors or in a dead calm, up to 3 in a strong wind. The weather
     // reaching a fire, sheltered by what is built. --leak-test asks it
@@ -1320,6 +1329,10 @@ private:
     // near field's probes trace the same pieces.
     BuildField build_field_;
     float build_cam_enclosure_ = 1.0f;
+    bool body_room_ = true;
+    float body_room_ms_ = 0.0f;
+    float player_room_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    void light_bodies(const ViewConstants& view);
     float flame_draught_ = 1.0f;
     float flame_wander_ = 1.0f;
     float build_dir_ = kBgDir;

@@ -1440,6 +1440,48 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
     }
 }
 
+// A BODY HAS NO LIGHTMAP (2026-12-05, a player: "player character is too
+// bright when indoors"). Every wall of a room takes its sky and bounce
+// through the surface cache, and the room's AIR through the camera's
+// enclosure, but the character shader asked `ambient_light` -- the open
+// field's answer -- so a player in a sealed hut was lit like the meadow
+// outside while dark vision held the eye seven stops under that meadow. The
+// same 32-ray cast against the pieces' own boxes, at the body's middle, is
+// the scalar the body's sky and bounce are multiplied by, and the lamps'
+// light on it is added the way a wall adds it. One point for the whole
+// body: a body is the size of the air's question, not of a surface's.
+void Renderer::light_bodies(const ViewConstants& view) {
+    player_room_[0] = 1.0f;
+    player_room_[1] = player_room_[2] = player_room_[3] = 0.0f;
+    body_room_ms_ = 0.0f;
+    if (!body_room_ || !character_.ready() || build_field_.boxes() == 0) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const UINT frame = UINT(frame_);
+    const UINT n = character_.bodies(frame);
+    for (UINT b = 0; b < n; ++b) {
+        float p[3];
+        if (!character_.body_point(frame, b, p)) continue;
+        // A creature past the gather has no boxes near it worth casting
+        // against; it keeps the open air's light.
+        const float dx = p[0] - view.cam_pos[0], dy = p[1] - view.cam_pos[1], dz = p[2] - view.cam_pos[2];
+        if (b > 0 && dx * dx + dy * dy + dz * dz > (BuildField::kGather + 8.0f) * (BuildField::kGather + 8.0f))
+            continue;
+        // Turns of the ray set, averaged: the player's from the environment
+        // for the sweep (BIOMES_BODY_TURNS), a creature's fewer.
+        static const char* bt_env = std::getenv("BIOMES_BODY_TURNS");
+        static const int kBodyTurns = bt_env ? (std::max)(1, std::atoi(bt_env)) : 8;
+        float open, emit[3], dir[3];
+        build_field_.body_light(p, b == 0 ? kBodyTurns : 4, build_floor_, open, emit, dir);
+        for (int k = 0; k < 3; ++k) emit[k] *= build_emit_;   // the lamps' gain, 0 with --no-build-emit
+        character_.set_body_light(frame, b, open, emit, dir);
+        if (b == 0) {
+            player_room_[0] = open;
+            for (int k = 0; k < 3; ++k) player_room_[1 + k] = emit[k];
+        }
+    }
+    body_room_ms_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 void Renderer::record_shadows(const ViewConstants& view) {
     ShadowConstants sc = {};
     sc.res = float(shadow_atlas_);
@@ -4796,6 +4838,9 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     record_shadows(view);
     prof_.mark(cmd_.Get(), "shadows (rest)");
+    // What the building leaves each body, now that record_shadows has
+    // gathered this frame's boxes round the camera.
+    light_bodies(view);
     // The near field (after the shadow constants, which carry the heightfield's
     // corner, and before anything lit, or the camera's sky share, reads it).
     if (near_live) {

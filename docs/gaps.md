@@ -1186,6 +1186,14 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   character]
 - The free kit has no clothing beyond the base body. [The player
   character]
+- **A body's light indoors is ONE POINT for the whole body**
+  (`light_bodies`, at its middle): a player half through a doorway is lit
+  wholly as inside or wholly as out. And it carries the sky and the
+  emissive pieces only -- not the bounce of a LOCAL light off the walls,
+  which the surface cache holds for the walls (`light.bounce`) and the
+  body does not get, so beside a candle the walls read warmer than the
+  body. A creature past the camera's 20 m gather is lit as the open air
+  even inside a building. [The player character]
 
 ## UI and scripting
 
