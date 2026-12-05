@@ -282,7 +282,14 @@ void spark_frame(float dt) {
         // are local lights too, 4 lumens of steady blue -- do not throw
         // orange sparks, which they would have the moment anyone walked
         // into a cave.
-        if (l.flicker < 0.5f) continue;
+        // ANY flicker at all is a flame. The threshold used to be 0.5,
+        // which is slack and not a rule: everything that must stay dark
+        // sets flicker EXACTLY zero (the cave mushrooms, the particle
+        // groups' own lights), and the one thing between was a candle
+        // authored at 0.45 for a gentle guttering -- which silently put
+        // its flame out. A number that decides a yes/no should be read
+        // as the yes/no it is.
+        if (l.flicker <= 0.0f) continue;
         const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
                     dz = l.pos[2] - g_camera.z;
         if (dx * dx + dy * dy + dz * dz > reach2) continue;
@@ -2793,6 +2800,16 @@ void register_tunables() {
     // any reach lights a shadow NEAR the thing casting it, which is
     // backwards, and this is here so that can be looked at again rather
     // than taken on trust.
+    // How much a draught makes a flame gutter. 1 ships; 0 leaves every
+    // flame at its authored flicker whatever the weather, which is the
+    // A/B -- and how violent a campfire in a gale should look is a taste
+    // nobody has had a dial for until now.
+    range("flame_draught", "Lighting", "Wind on flames", 0.0f, 3.0f, 0.1f, "",
+          [&] { return R.flame_draught_gain(); }, [&](float v) { R.set_flame_draught(v); });
+    // How far a flame own centre wanders, which is what moves the
+    // shadows it throws. 0 pins it and they stand still: the A/B.
+    range("flame_wander", "Lighting", "Flame wander", 0.0f, 3.0f, 0.1f, "",
+          [&] { return R.flame_wander_gain(); }, [&](float v) { R.set_flame_wander(v); });
     range("fill_reach", "Lighting", "Bounce fill reach", 0.0f, 2.0f, 0.1f, "m",
           [&] { return R.local_fill_reach(); }, [&](float v) { R.set_local_fill_reach(v); });
     // The cascades' normal offset, in texels. It trades acne on rough
@@ -7263,6 +7280,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t fr = c2.find("--fill-reach ");
             if (fr != std::string::npos)
                 g_renderer.set_local_fill_reach(float(std::atof(c2.c_str() + fr + 13)));
+            // --flame-draught <k>: how much the wind makes a flame gutter,
+            // 0 for none, which is the A/B.
+            const size_t fd2 = c2.find("--flame-draught ");
+            if (fd2 != std::string::npos)
+                g_renderer.set_flame_draught(float(std::atof(c2.c_str() + fd2 + 16)));
+            const size_t fw2 = c2.find("--flame-wander ");
+            if (fw2 != std::string::npos)
+                g_renderer.set_flame_wander(float(std::atof(c2.c_str() + fw2 + 15)));
             const size_t so = c2.find("--shadow-offset ");
             if (so != std::string::npos)
                 g_renderer.set_shadow_normal_offset(float(std::atof(c2.c_str() + so + 16)));
@@ -10656,14 +10681,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // Eye height inside, and the same spot as it was in the
                 // open before the hut went up.
                 int sky_dist = 0;
-                auto measure = [&](const char* name, const char* path) {
+                auto measure = [&](const char* name, const char* path,
+                                  float tsec = 0.0f, bool quiet = false) {
                     g_camera.x = hx; g_camera.y = hgy + 1.5f; g_camera.z = hz;
                     g_camera.yaw = 0.0f; g_camera.pitch = -0.1f;
                     engine::ViewConstants v = {};
-                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    fill_view(g_camera, g_res_w, g_res_h, tsec, v);
                     std::string err;
-                    g_renderer.capture(v, path, err);
-                    for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                    if (!quiet) {
+                        g_renderer.capture(v, path, err);
+                        for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                    }
                     g_renderer.capture(v, path, err);
                     const engine::Renderer::ExposureReport& ex = g_renderer.last_exposure();
                     double nits = -1.0;
@@ -10689,6 +10717,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     // ground it reads 0 whether or not one is standing
                     // here.
                     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+                    if (!quiet)
                     std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu boxes, the enclosure at "
                                     "the eye %.3f (the AIR's own, accumulated %.3f), the camera %d m "
                                     "from the sky by path (darkness "
@@ -11054,6 +11083,132 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                      lit_c, dark_c,
                                      dark_c > 0.0 ? lit_c / dark_c : 0.0, double(lux_c),
                                      double(seen_c), ok_candle ? "PASS" : "FAIL");
+
+                        // AND IT FLICKERS, which is the other half of being a flame.
+                        // The thing to measure is the RATE, not the range: a slow sine
+                        // sweeps just as far as a fast one given long enough, and the
+                        // first metric here was a peak-to-peak over a third of a second,
+                        // which called the campfire band (5.9%) BUSIER than the candle
+                        // band (5.2%) and would have passed with the fix deleted. What
+                        // the eye sees -- and what read as "not flickering" -- is how
+                        // much the room moves between one frame and the next, so that is
+                        // what is counted: the mean step between samples 1/30 s apart,
+                        // against THE SAME COUNT OF SAMPLES AT ONE INSTANT as the drift
+                        // floor, because two captures of one scene differ anyway. In
+                        // nits, so the exposure is not in it.
+                        // THE WIND IS PINNED, twice. A flame gutters harder in a
+                        // draught, so the room would read differently on a gusty
+                        // day -- and a sealed room MUST NOT, which is the whole
+                        // point of sheltering the draught by what is built. Both
+                        // runs are the same room; if they disagree, a candle in a
+                        // closed hut is being blown about by the weather outside.
+                        const int kFlickN = 12;
+                        double sw[kFlickN], st[kFlickN];
+                        g_renderer.set_time_of_day(23.0f);
+                        for (int i = 0; i < kFlickN; ++i) {
+                            sw[i] = measure("", "build/leak_hut_candle.bmp", float(i) / 30.0f, true);
+                            st[i] = measure("", "build/leak_hut_candle.bmp", 0.0f, true);
+                        }
+                        g_renderer.set_time_of_day(hour2);
+                        double mean_sw = 0.0, step_sw = 0.0, step_st = 0.0, lo = 1e30, hi = 0.0;
+                        for (int i = 0; i < kFlickN; ++i) {
+                            mean_sw += sw[i] / double(kFlickN);
+                            lo = lo < sw[i] ? lo : sw[i];
+                            hi = hi > sw[i] ? hi : sw[i];
+                            if (i == 0) continue;
+                            step_sw += std::fabs(sw[i] - sw[i - 1]) / double(kFlickN - 1);
+                            step_st += std::fabs(st[i] - st[i - 1]) / double(kFlickN - 1);
+                        }
+                        const double rate = mean_sw > 0.0 ? step_sw / mean_sw : 0.0;
+                        const double rate_floor = mean_sw > 0.0 ? step_st / mean_sw : 0.0;
+                        const bool ok_flick = cd.light_flicker <= 0.0f ||
+                                              (rate > 0.01 && rate > rate_floor * 4.0);
+                        ok_candle = ok_candle && ok_flick;
+                        std::fprintf(f, "  its flicker: the room moves %.2f%% a frame at 30 Hz "
+                                        "(%.4g to %.4g nits over %.2f s) against a still-clock "
+                                        "floor of %.2f%% -- %s\n",
+                                     rate * 100.0, lo, hi, double(kFlickN - 1) / 30.0,
+                                     rate_floor * 100.0, ok_flick ? "PASS" : "FAIL");
+
+
+                        // WHAT THE WEATHER IS WORTH, either side of the wall. The
+                        // draught is the law (the mean wind times the gust field at
+                        // the point, times the enclosure); a reading inside the
+                        // sealed room and one out in the open say whether the
+                        // shelter is doing anything at all.
+                        const float out_p[3] = {hx + 14.0f, top + 0.5f, hz};
+                        const float wind_was = g_renderer.weather_state().wind_speed;
+                        g_renderer.weather().set_wind(0.0f);
+                        measure("", "build/leak_hut_candle.bmp", 0.0f, true);
+                        const float d_in_calm = g_renderer.flame_draught(cp);
+                        const float d_out_calm = g_renderer.flame_draught(out_p);
+                        g_renderer.weather().set_wind(12.0f);
+                        measure("", "build/leak_hut_candle.bmp", 0.0f, true);
+                        const float d_in_blow = g_renderer.flame_draught(cp);
+                        const float d_out_blow = g_renderer.flame_draught(out_p);
+                        g_renderer.weather().set_wind(wind_was);
+                        const bool ok_shelter = d_in_calm < 1.01f && d_in_blow < 1.05f &&
+                                                d_out_blow > 1.3f * d_out_calm;
+                        ok_candle = ok_candle && ok_shelter;
+                        std::fprintf(f, "  the draught at the flame: in the sealed room %.2fx in a "
+                                "calm and %.2fx in a 12 m/s blow, 14 m away in the open "
+                                "%.2fx and %.2fx -- %s\n",
+                                     double(d_in_calm), double(d_in_blow), double(d_out_calm),
+                                     double(d_out_blow), ok_shelter ? "PASS" : "FAIL");
+
+
+                        // AND THE SHADOWS IT THROWS MOVE, which is the half of being a
+                        // flame that no amount of brightness can do: a light that
+                        // never moves throws shadows that never move. Two captures a
+                        // tenth of a second apart, counted the same way with the
+                        // wander PINNED -- so the pinned pair is the intensity flicker
+                        // on its own, a few per cent over the whole room, and the
+                        // difference between them is the shadows swinging.
+                        auto slurp_c = [](const char* pth, std::vector<unsigned char>& out) {
+                            FILE* b = std::fopen(pth, "rb");
+                            if (!b) return false;
+                            std::fseek(b, 0, SEEK_END);
+                            const long n = std::ftell(b);
+                            std::fseek(b, 54, SEEK_SET);
+                            if (n <= 54) { std::fclose(b); return false; }
+                            out.resize(size_t(n - 54));
+                            const size_t got = std::fread(out.data(), 1, out.size(), b);
+                            std::fclose(b);
+                            return got == out.size();
+                        };
+                        auto swing = [&](float gain) {
+                            g_renderer.set_flame_wander(gain);
+                            std::vector<unsigned char> A, B;
+                            measure("", "build/leak_candle_t0.bmp", 0.0f, true);
+                            const bool ra = slurp_c("build/leak_candle_t0.bmp", A);
+                            measure("", "build/leak_candle_t1.bmp", 0.1f, true);
+                            const bool rb = slurp_c("build/leak_candle_t1.bmp", B);
+                            int n = 0;
+                            if (ra && rb && A.size() == B.size())
+                                for (size_t i = 0; i < A.size(); ++i)
+                                    if (std::abs(int(A[i]) - int(B[i])) > 8) ++n;
+                            return n;
+                        };
+                        const float wander_was = g_renderer.flame_wander_gain();
+                        g_renderer.set_time_of_day(23.0f);
+                        // EACH IS RUN TWICE AND THE SECOND KEPT. A capture carries TAA history
+                        // into the next, so the first pair after the light has moved is still
+                        // converging from where it was -- which read as 52,149 channels against
+                        // 6,666, the wrong way round, and would have been reported as the
+                        // wander doing nothing.
+                        swing(wander_was);
+                        const int sw_on = swing(wander_was);
+                        swing(0.0f);
+                        const int sw_off = swing(0.0f);
+                        g_renderer.set_flame_wander(wander_was);
+                        g_renderer.set_time_of_day(hour2);
+                        const bool ok_swing = wander_was <= 0.0f ||
+                                              (sw_on > 2000 && sw_on > sw_off * 4);
+                        ok_candle = ok_candle && ok_swing;
+                        std::fprintf(f, "  its shadows swing with it: 0.1 s apart, %d channels move "
+                                        "over 8 levels against %d with the wander pinned -- %s\n",
+                                     sw_on, sw_off, ok_swing ? "PASS" : "FAIL");
+
                         if (can) g_structures.remove(can);
                         g_renderer.set_structures(&g_structures);
                         build_world_changed();
@@ -15034,6 +15189,37 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               "menu's tab is '%s'",
                               c_cat.c_str(), l_cat.c_str(), tab.c_str());
                 check(!c_cat.empty() && c_cat == l_cat && tab == "lights", buf);
+
+                // 28e. A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE. Every
+                // placed piece is drawn into every local light's shadow
+                // faces -- including its own -- so a flame inside the
+                // wax that holds it is occluded in every direction: the
+                // piece glows and lights nothing. The candle shipped
+                // that way for a day, and NO NITS READING SAW IT, since
+                // the room keeps its bounce and its fill either way.
+                // The loader refuses it instead.
+                const char* lp = "build/build_test_light.json";
+                if (FILE* lf = std::fopen(lp, "w")) {
+                    std::fprintf(lf, "%s",
+                        "{\"pieces\": [{\"id\": \"l_x\",\n"
+                        "   \"shape\": {\"kind\": \"post\", \"w\": 0.06, \"h\": 0.18, "
+                        "\"thickness\": 0.06},\n"
+                        "   \"light\": {\"lumens\": 13, \"range\": 4.5, \"height\": 0.14}}]}\n");
+                    std::fclose(lf);
+                }
+                engine::build::PieceTable lt;
+                std::string lerr;
+                const bool lloaded = lt.load(lp, lerr);
+                std::snprintf(buf, sizeof buf,
+                              "28e a flame inside its own wax is REFUSED: %s",
+                              lloaded ? "it loaded" : lerr.c_str());
+                check(!lloaded && lerr.find("INSIDE") != std::string::npos, buf);
+                std::snprintf(buf, sizeof buf,
+                              "28f and the shipping candle's flame is above its own body "
+                              "(%.3f against a top of %.3f), flicker %.2f which is a flame at all",
+                              double(cdd.light_height), double(cdd.hi[1]),
+                              double(cdd.light_flicker));
+                check(cdd.light_height > cdd.hi[1] && cdd.light_flicker > 0.0f, buf);
                 build_world_changed();
             }
         }

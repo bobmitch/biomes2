@@ -4026,6 +4026,27 @@ nearest the crosshair and the way to pick another is to point at it.
     exact top and at the exact x and z it was aimed at, snapped 0 -- a
     lattice piece would have been dragged onto a whole metre; and with
     the deck taken away it stands on the ground.
+  - **TWO FAULTS THE CANDLE SHIPPED WITH, both from tuning one row**
+    (found in play: *"the candle lost its particle effect and seems to
+    only be an emitter now without shadow casting and direct light"*).
+    - **A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE.** Every placed piece
+      is drawn into every local light's shadow faces -- including its
+      OWN -- so a flame 0.14 m up a 0.18 m candle is occluded by the wax
+      holding it, in every direction. The piece glows and lights
+      nothing, which is exactly what was reported. The flame is 0.21 m
+      up now, above its own body, and **the loader REFUSES one inside**:
+      no nits reading ever saw this, because the room keeps its bounce
+      and its fill either way, so a guard that measures light could not
+      have caught it and a rule that forbids the shape can.
+    - **ANY FLICKER AT ALL IS A FLAME.** `spark_frame` gated on
+      `flicker < 0.5`, which is slack and not a rule: everything that
+      must stay dark sets flicker EXACTLY zero (the cave mushrooms, the
+      particle groups' own lights). The one thing in between was a
+      candle authored at 0.45 for a gentle guttering -- which silently
+      put its flame out. The gate is `> 0` now. **A number that decides
+      a yes/no should be read as the yes/no it is**, or the next author
+      to pick a reasonable middle value loses a feature and is never
+      told.
   - **It is filed as a LIGHT, not as furniture.** The build menu's tabs
     are the last part of a recipe's own `category`, so where a thing
     lives is data and not a script: `building/lights` puts the candle
@@ -4037,6 +4058,132 @@ nearest the crosshair and the way to pick another is to point at it.
     a candle is steadier than that -- and a shadow of its own. Its room
     reads 11x the unlit one and its bounce through the cache is worth
     **+19%**.
+  - **HOW FAST A FLAME FLICKERS IS ITS OWN SIZE, and every light in
+    the engine had a campfire's rate** (2026-12-05, a player: *"not
+    flickering (should be subtle, but there)"*). A pool fire puffs at
+    about 1.5 / sqrt(D) Hz, so a half-metre campfire gutters at ~2 Hz
+    where a candle's centimetre of flame oscillates near 10 -- and
+    `flame()`'s three sines were fixed at 1.3, 2.2 and 3.7 Hz for
+    everything, which is the campfire's band and **the worst place to
+    put a candle**: the eye's sensitivity to luminance flicker peaks
+    around 8-10 Hz and falls away below 4. The modulation was there
+    the whole time (+-9% at flicker 0.45) in a band almost nobody can
+    see it in. The band is the LIGHT'S OWN LUMENS now -- a flame's
+    area goes with its output, its width with the root of that and the
+    frequency with the root again, so f scales as lumens^-1/4 against
+    the campfire's 1500 lm, which keeps the campfire exactly as it was
+    and puts a candle at 4.3, 7.1 and 12.0 Hz. One law and nothing to
+    keep in step by hand, which is the rule `spark_frame` already
+    takes its rate and radius by.
+  - **AND HOW HARD IT GUTTERS IS THE AIR MOVING PAST IT** (2026-12-05,
+    asked for in the same breath: *"flickering should be related to wind
+    speed"*). It was not, at all -- `flame()` saw a time, a seed and an
+    amount. In still air a flame flickers by buoyancy alone, which is the
+    authored amount; a draught stretches and tears it and that
+    fluctuation grows with the speed. The wind at a light is the
+    weather's mean times `wind.h`'s own GUST FIELD at that spot -- the
+    field the grass bends in and the smoke drifts on -- so a gust
+    crossing a meadow reaches the fire, the sward and the air at one
+    speed and **the fire flares as it passes**, with no clock of its own
+    and nothing stored. `kFlameWind` is 1/8 per m/s, capped at 2.5x the
+    still-air amount.
+  - **SHELTERED BY WHAT THE PLAYER HAS BUILT**, through the very
+    enclosure a room's own sky already uses (1 open, 0 sealed, a doorway
+    between) -- so a candle in a closed room is exactly as steady as it
+    was and there is no second notion of indoors to keep in step. The
+    boxes are the build field's, gathered round the CAMERA, so the
+    question is only asked of a light WITHIN that gather: further off it
+    would be tested against a building it is nowhere near and pay 32 rays
+    for it. **A fire in a CAVE is not sheltered**: that cover lives in the
+    near field's top map on the GPU and this is a CPU decision (gaps.md).
+  - **Measured** (`--leak-test`): the draught at the flame is **1.00x in
+    the sealed room in a calm AND 1.00x in a 12 m/s blow**, where 14 m
+    away in the open the same weather gives 1.00x and **2.50x**. The
+    sealed pair is the assertion worth having -- a room that gutters with
+    the weather outside is the failure this shape exists to prevent. The
+    room's own flicker is unmoved at 1.53% a frame, since it is sealed.
+    Walking with the wind pinned at 8 m/s: 6.56 / 6.48 ms against 6.50 /
+    6.62 with the weather taken out of it, and 255 campfires 8.86 against
+    8.81 -- within noise both ways. **Pin the wind before timing a walk**:
+    on automatic weather the same binary read 6.83 ms twice and 6.56
+    once, which is the grass and the clouds, not the lights.
+  - **The dial is "Wind on flames"** (the tuning panel's Lighting group,
+    `--flame-draught <k>`, 0 for none, which is the A/B): how violent a
+    campfire in a gale should look is a taste, and nobody had a knob for
+    it until now.
+  - **AND A FLAME IS NOT A FIXED POINT** (2026-12-05, asked for next: *"does
+    the flicker affect light position (to alter shadows) if not, it
+    should"*). It did not, and a light that never moves throws shadows that
+    never move however hard it flickers -- which is most of what tells the
+    eye a room is lit by fire rather than by a bulb on a dimmer. The
+    luminous centre now wanders over a share of the flame's own WIDTH, and
+    that width is already a law: `0.5 sqrt(lumens / 1500)` m, the radius
+    `spark_frame` scatters its sparks over, so a campfire is half a metre
+    across and a candle five centimetres and neither is typed twice. Same
+    band as the brightness, since it is one oscillation seen as a position
+    rather than as a brightness; three incommensurate rates per axis, so the
+    path is a wander and not a circle; and a LEAN the way the air goes, so a
+    fire in a draught throws its shadows downwind.
+  - **ONLY THE GPU RECORD WANDERS, and that is what makes it free.** A
+    light the engine believes has MOVED redraws all six of its shadow faces
+    -- the carried torch's own cost, 72 chunk draws a frame -- and at twelve
+    faces a frame in the whole budget, every campfire jittering would
+    thrash. But the faces are drawn at the SLOT'S CACHED POSITION already
+    (`face_of(L, sl.pos, ...)`), and the move test reads the CPU light, so
+    writing the wander into `g.pos` alone moves the light for every shader
+    and tells the cache nothing. 255 campfires 8.80 ms against 8.81;
+    walking 6.54 / 6.56 against 6.52 / 6.53 with it pinned.
+  - **THE CAP IS THE SHADOW BIAS** (`kFlameWanderMax`, 2 cm). The cube was
+    rendered from the cached position and is sampled from the wandered one,
+    so the stored depth is wrong by up to the offset -- which the bias (3 cm
+    plus a tenth of a texel) absorbs while the offset stays well under it,
+    and would not past it. That shear IS the trick. A campfire would wander
+    15 cm on the law alone and is held to 2, which still swings a shadow
+    far: the throw is the offset times the receiver's distance over the
+    occluder's, so 2 cm past something half a metre away onto a wall four
+    metres off is fourteen.
+  - **Measured** (`--leak-test`, the candle's own room): two captures a
+    tenth of a second apart differ on **52,663 channels by more than 8
+    levels, against 10,314 with the wander pinned** -- the pinned pair being
+    the intensity flicker on its own. The dial is "Flame wander" (the
+    tuning panel's Lighting group, `--flame-wander <k>`, 0 pins it).
+  - **A CAPTURE CARRIES TAA HISTORY INTO THE NEXT ONE, and the first
+    reading came out backwards because of it**: 52,149 channels moving with
+    the wander PINNED against 6,666 with it on, which reads as the feature
+    doing nothing. The first pair after the light has moved is still
+    converging from where it was. Each pair is run twice and the second
+    kept. Every A/B in this engine that captures two images either side of
+    a change has the same trap, and most of them settle for other reasons.
+  - **The AMPLITUDE stays authored, and physics would have it the
+    other way round**: a big fire is many flamelets averaging out
+    where a candle is one oscillator, so a candle ought to swing MORE
+    than a campfire and the comment above saying it is "steadier" is
+    a look, not a finding.
+  - **MEASURING THE RANGE CALLED THE BROKEN VERSION BETTER.** The
+    first metric was the room's peak-to-peak over a third of a second
+    and it read **5.9% on the campfire band against 5.2% on the
+    candle's** -- a slow sine sweeps just as far as a fast one given
+    long enough, so a range says nothing about rate, and that check
+    would have passed with the fix deleted. What the eye sees, and
+    what read as no flicker at all, is how much the room moves between
+    one frame and the NEXT. `--leak-test` counts the mean step between
+    samples 1/30 s apart, in nits so the exposure is not in it, against
+    the same count of samples AT ONE INSTANT as the drift floor:
+    **1.53% a frame against the campfire band's 0.74% and a floor of
+    0.01%**, and the mutant goes red. `--build-test` and `--craft-test`
+    0 failures, every leak verdict unmoved (sealed hut 10,480x, the
+    window 211.0x, the lamp 154.6x, the candle's room 11x and its
+    bounce +13%); walking 6.57 ms.
+  - **WHAT FLICKERS AND WHAT DOES NOT.** The direct light does, and so
+    does `local_fill_irradiance`'s 20% wrapped bounce, which reads the
+    light's live intensity and is at full strength indoors -- so most
+    of a candle's indirect moves with it. What does NOT is the share
+    the SURFACE CACHE carries (+13% of the room): it goes into a
+    piece's baked per-face mean beside an emissive lamp's radiance,
+    where the pixel shader cannot tell the two apart and so cannot
+    scale one live. That is the cache being keyed on geometry, which
+    is the property the whole schedule rests on, and giving a
+    flickering light its own channel means a second atlas (gaps.md).
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

@@ -8,6 +8,7 @@
 #include "engine/render/clouds.h"
 #include "engine/build/structures.h"
 #include "engine/render/build_gi.h"
+#include "engine/render/wind.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -2306,14 +2307,136 @@ bool Renderer::create_lights_pipelines(std::string& error) {
 }
 
 namespace {
+// A draught of 6 m/s doubles how hard a flame gutters and 12 trebles it;
+// past that a candle would really be out.
+const float kFlameWind = 1.0f / 8.0f;      // per m/s
+const float kFlameWindMax = 1.5f;          // so at most 2.5x the still air
+// How far the luminous centre wanders, as a share of the flames own
+// width -- and never further than the shadow bias can absorb.
+const float kFlameWander = 0.3f;
+const float kFlameWanderMax = 0.02f;       // metres
 // A flame's flicker: three incommensurate sines, about +-20% at worst. A
 // light with flicker 0 is steady.
-float flame(float t, uint32_t seed, float amount) {
+//
+// HOW FAST IT FLICKERS IS THE FLAME'S OWN SIZE, not a constant. A pool
+// fire puffs at about 1.5 / sqrt(D) Hz, so a half-metre campfire gutters
+// at ~2 Hz and a candle's centimetre of flame oscillates near 10 -- two
+// different things, and until 2026-12-05 every light in the engine used
+// the CAMPFIRE's band (1.3, 2.2, 3.7 Hz). That is the worst place to
+// put a candle: the eye's sensitivity to luminance flicker peaks around
+// 8-10 Hz and falls away below 4, so one authored at 0.45 was swinging
+// its room by +-9% where almost nobody could see it, and read as no
+// flicker at all. The band is the LIGHT'S OWN LUMENS now -- a flame's
+// area goes with its output, its width with the root of that, and the
+// frequency with the root again, so f scales as lumens^-1/4 -- against
+// the campfire these numbers already describe. One law, nothing to keep
+// in step by hand, which is the rule spark_frame takes its own rate and
+// radius by. A candle lands at 4.3, 7.1 and 12.0 Hz.
+//
+// The AMPLITUDE stays authored, and note that physics would have it the
+// other way round: a big fire is many flamelets averaging out where a
+// candle is one oscillator, so a candle ought to swing MORE than a
+// campfire rather than less. But how much a light wobbles is a look,
+// and a candle by the bed wants to be subtle: flicker is that dial.
+// The band, by the pool-fire law above. Shared, because a flame WANDERS
+// at the same rate as it brightens: it is one oscillation, seen as a
+// position instead of as a brightness.
+float flame_freq(float lumens) {
+    const float ref = 1500.0f;   // a campfire, whose band these numbers are
+    const float f = std::pow(ref / (lumens > 1.0f ? lumens : 1.0f), 0.25f);
+    return f < 0.5f ? 0.5f : (f > 4.0f ? 4.0f : f);
+}
+
+float flame(float t, uint32_t seed, float amount, float lumens) {
     const float s = float(seed % 997u) * 0.37f;
-    return 1.0f + amount * (0.10f * std::sin(t * 8.3f + s) + 0.06f * std::sin(t * 13.7f + s * 1.7f) +
-                            0.04f * std::sin(t * 23.1f + s * 2.3f));
+    const float f = flame_freq(lumens);
+    return 1.0f + amount * (0.10f * std::sin(t * 8.3f * f + s) + 0.06f * std::sin(t * 13.7f * f + s * 1.7f) +
+                            0.04f * std::sin(t * 23.1f * f + s * 2.3f));
+}
+
+// A FLAME IS NOT A FIXED POINT, and a light that never moves throws
+// shadows that never move however hard it flickers -- which is most of
+// what tells the eye a room is lit by fire rather than by a bulb on a
+// dimmer. The luminous centre wanders over a fraction of the flame's own
+// WIDTH, and that width is already a law: 0.5 sqrt(lumens / 1500) m, the
+// radius spark_frame scatters its sparks over, so a campfire is half a
+// metre across and a candle five centimetres and neither is typed twice.
+// Three incommensurate rates per axis, so the path is a wander and not a
+// circle, and a LEAN the way the air goes, so a fire in a draught throws
+// its shadows downwind.
+//
+// IT IS CAPPED, AND THE CAP IS THE SHADOW BIAS. The cube was rendered
+// from the light's CACHED position and is sampled from the wandered one,
+// so the stored depth is wrong by up to the offset -- which the bias
+// (3 cm plus a tenth of a texel) absorbs while the offset stays well
+// under it, and would not past it. That shear is the whole trick: it
+// moves the shadow without redrawing one face, where a light the engine
+// believes has MOVED redraws all six every frame, which is what a
+// carried torch costs. A campfire would wander 15 cm on the law alone
+// and is held to 2 -- which still swings a shadow far, since the throw
+// is the offset times the receiver's distance over the occluder's: 2 cm
+// past something half a metre away, onto a wall four metres off, is
+// fourteen.
+void flame_wander(float t, uint32_t seed, float amount, float lumens, float draught,
+                  float wx, float wz, float gain, float out[3]) {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (amount <= 0.0f || gain <= 0.0f) return;
+    const float f = flame_freq(lumens);
+    const float width = 0.5f * std::sqrt((lumens > 1.0f ? lumens : 1.0f) / 1500.0f);
+    const float amp = kFlameWander * width * amount * draught * gain;
+    const float s = float(seed % 991u) * 0.41f;
+    out[0] = amp * (0.7f * std::sin(t * 6.1f * f + s) +
+                    0.3f * std::sin(t * 17.3f * f + s * 2.1f));
+    out[2] = amp * (0.7f * std::sin(t * 7.9f * f + s * 1.3f) +
+                    0.3f * std::sin(t * 19.7f * f + s * 2.9f));
+    out[1] = amp * 0.6f * std::sin(t * 11.3f * f + s * 1.7f);
+    const float lean = amp * (draught - 1.0f) * 0.5f;
+    out[0] += wx * lean;
+    out[2] += wz * lean;
+    const float d2 = out[0] * out[0] + out[1] * out[1] + out[2] * out[2];
+    if (d2 > kFlameWanderMax * kFlameWanderMax) {
+        const float k = kFlameWanderMax / std::sqrt(d2);
+        out[0] *= k; out[1] *= k; out[2] *= k;
+    }
 }
 }  // namespace
+
+// HOW HARD A FLAME GUTTERS IS THE AIR MOVING PAST IT. In still air it
+// flickers by buoyancy alone, which is the authored amount; a draught
+// stretches and tears it, and that fluctuation grows with the speed. The
+// wind at the light is the weather's mean times the GUST FIELD at that
+// spot -- wind.h's own, the one the grass bends in and the smoke drifts
+// on, so a gust crossing a meadow reaches the fire, the sward and the
+// air at one speed and the fire flares as it passes, with no clock of
+// its own and nothing stored.
+//
+// SHELTERED BY WHAT THE PLAYER HAS BUILT, through the enclosure a room's
+// own sky already uses: 1 under open sky, 0 sealed, a doorway between.
+// So a candle in a closed room is exactly as steady as it was before any
+// of this, and there is no second notion of indoors to keep in step. The
+// boxes are the build field's, gathered round the CAMERA, so a light far
+// off reads open -- which costs nothing, since nobody can see it gutter.
+// A fire in a CAVE is NOT sheltered: that cover lives in the near
+// field's top map on the GPU and this is a CPU decision (gaps.md).
+float Renderer::flame_draught(const float p[3]) const {
+    if (flame_draught_ <= 0.0f || weather_now_.wind_speed <= 0.0f) return 1.0f;
+    float u = weather_now_.wind_speed *
+              wind_gust_at(p[0], p[2], weather_now_.wind_dir[0], weather_now_.wind_dir[1],
+                           weather_now_.gust, weather_now_.drift[0], weather_now_.drift[1],
+                           float(weather_t_));
+    // THE BOXES ARE GATHERED ROUND THE CAMERA, so this is only an answer
+    // about a light NEAR it -- further off it would be tested against a
+    // building it is nowhere near, and pay 32 rays for the privilege.
+    // Outside the gather a flame is taken as in the open, which is what
+    // it almost always is and which nobody is close enough to see.
+    if (build_gi_ && build_field_.boxes() > 0) {
+        const float dx = p[0] - cur_cam_[0], dy = p[1] - cur_cam_[1], dz = p[2] - cur_cam_[2];
+        if (dx * dx + dy * dy + dz * dz < BuildField::kGather * BuildField::kGather)
+            u *= build_field_.enclosure_at(p, build_floor_);
+    }
+    const float k = u * kFlameWind * flame_draught_;
+    return 1.0f + (k > kFlameWindMax ? kFlameWindMax : k);
+}
 
 void Renderer::record_lights(const ViewConstants& view) {
     // The stats this frame index last wrote have landed: the frame's fence
@@ -2695,9 +2818,18 @@ void Renderer::record_lights(const ViewConstants& view) {
     for (size_t i = 0; i < act.size(); ++i) {
         const LocalLight& L = act[i].l;
         LocalLightGpu g = {};
-        const float cd = L.lumens / (4.0f * 3.14159265f) * flame(view.time, L.id * 2654435761u + 17u, L.flicker);
+        const float dr = L.flicker > 0.0f ? flame_draught(L.pos) : 1.0f;
+        const float amt = L.flicker * dr;
+        const float cd = L.lumens / (4.0f * 3.14159265f) *
+                         flame(view.time, L.id * 2654435761u + 17u, amt, L.lumens);
+        // ONLY THE RECORD WANDERS. The slot keeps the light own position,
+        // so nothing decides a face is stale and no shadow is redrawn.
+        float wob[3];
+        flame_wander(view.time, L.id * 2654435761u + 29u, amt, L.lumens, dr,
+                     weather_now_.wind_dir[0], weather_now_.wind_dir[1],
+                     flame_wander_, wob);
         for (int k = 0; k < 3; ++k) {
-            g.pos[k] = L.pos[k];
+            g.pos[k] = L.pos[k] + wob[k];
             g.intensity[k] = L.color[k] * cd;
             g.spot_dir[k] = L.spot_dir[k];
         }

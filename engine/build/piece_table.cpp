@@ -562,6 +562,24 @@ bool PieceTable::load(const char* path, std::string& error) {
             }
             if (find(d.id) >= 0) throw std::runtime_error(d.id + " twice");
             build_geometry(d);
+            // A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE. Every placed
+            // piece is drawn into every local light's shadow faces --
+            // including its own -- so a flame inside the wax that holds
+            // it is occluded by that wax in every direction: the piece
+            // glows and lights NOTHING, which reads as "it is only an
+            // emitter now, with no shadow casting and no direct light".
+            // Caught here rather than looked at, because a dark light is
+            // indistinguishable from a dim one at a glance.
+            if (d.burns() && d.light_height >= d.lo[1] && d.light_height <= d.hi[1] &&
+                d.lo[0] <= 0.0f && d.hi[0] >= 0.0f && d.lo[2] <= 0.0f && d.hi[2] >= 0.0f) {
+                char m[256];
+                std::snprintf(m, sizeof m,
+                              "%s: light.height %.3f is INSIDE the piece (%.3f to %.3f), so its "
+                              "own body shadows the flame in every direction -- put it above",
+                              d.id.c_str(), double(d.light_height), double(d.lo[1]),
+                              double(d.hi[1]));
+                throw std::runtime_error(m);
+            }
             if (d.snaps.empty()) throw std::runtime_error(d.id + ": no snap points");
             p_.push_back(d);
         }
