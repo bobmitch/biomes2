@@ -125,6 +125,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot`, `--flight <s>`, `--walk <s>`, `--overhang`, `--dig`, `--dig-save`,
 `--dig-verify`, `--dig-stress`, `--check-dialect`, `--probe-field`,
 `--band-report`, `--sea-report`, `--swim`, `--dig-water`, `--blend-report`, `--tab-test`,
+`--shot ... --emitter-cycle` (a lamp placed into the loaded build, the surface cache settled, the lamp taken away and settled again: what a removal leaves behind, counted inside the lamp's own footprint),
 `--env-probe` (the particle substrate as C++ against HLSL, on its own bare device: no window, no world; see `engine/particles/`),
 `--particle-test` (the particle table's rules, on a table it writes itself, and the light groups' arithmetic against the CPU's own mean over the pool),
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
@@ -3613,6 +3614,45 @@ nearest the crosshair and the way to pick another is to point at it.
     now bounces NOTHING (`Slot::seen`), which is the open-ground answer
     and the side that cannot invent light. `restart` does not clear it: a
     re-traced piece's old means are its own and approximately right.
+- **AND THE SESSION IS WHERE IT GOES WRONG, not the save** (2026-12-04,
+  the same player's F8 snapshot). Their LIVE frame carries the lamp's
+  blue-green glow on a wall it no longer hangs on; **the same save
+  rendered cold is clean**, because a cold start fills the atlas and
+  traces every piece, so nothing incremental is exercised at all. That is
+  the shape of every bug this layer can still have: the schedule is a
+  dirty queue with no per-frame refresh to fall back on, so a missed
+  invalidation is invisible to a save and to every test that starts from
+  one.
+  - **`--shot ... --emitter-cycle`** is the mode for it: a lamp placed
+    into whatever build is loaded, the cache settled, the lamp taken
+    away, the cache settled again, and the "before" asserted against the
+    "after". It runs on a real build rather than a test hut, which is
+    what a 4 m room of 24 identical pieces cannot stand in for.
+  - **ITS FIRST VERSION MEASURED DRIFT, and said so with a straight
+    face**: 1420 pixels over 4 levels with the lamp's light told and
+    **1422 with `--no-build-emit`** -- a FAIL that would have survived the
+    whole cache being deleted. Two captures of one world differ anyway
+    (TAA, the ambient field, the sun through a gap). It counts inside the
+    LAMP'S OWN FOOTPRINT now -- where the lit capture differs from the
+    before -- and prints the rest of the frame beside it as the floor:
+    488 of 145,028 lit pixels against 932 elsewhere, which is residue
+    BELOW the drift rate. `--particle-burst` learned the same thing about
+    `on_hit` and it is the same sentence: **a guard that measures the
+    wrong thing is worse than none.**
+  - **Two real defects came out of it, neither of them the reported
+    one.** A piece that has never been traced bounces nothing
+    (`Slot::seen`, above). And **an id is not enough to identify a piece
+    across a load**: `Structures::clear` resets its id counter, so a load
+    hands 1..n out again and a piece can inherit the slot of a DIFFERENT
+    piece that stood there before. Same type, that is a stale tile the
+    invalidation puts right; a different type and the tile is the wrong
+    SIZE, so the trace writes past its rect into whatever tile is packed
+    beside it -- one piece's light on another piece's surface, and
+    nothing in the atlas trustworthy again. `sync` re-issues the slot
+    when the type differs.
+  - **Not reproduced**: a cold load of their build, a lamp placed and
+    taken away, comes back clean. Whatever their session did to the cache
+    needs the sequence, not the geometry.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

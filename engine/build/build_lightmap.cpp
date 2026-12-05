@@ -384,7 +384,22 @@ void BuildLightmap::sync(const Structures& s) {
     for (const Placed& p : placed) {
         if (int(p.type) >= int(types_.size())) continue;
         auto it = slot_.find(p.id);
-        if (it != slot_.end()) { it->second.stamp = stamp_; continue; }
+        if (it != slot_.end()) {
+            // AN ID IS NOT ENOUGH TO IDENTIFY A PIECE ACROSS A LOAD.
+            // `Structures::clear` resets its id counter, so a load hands
+            // 1..n out again and a piece can inherit the slot of a
+            // DIFFERENT piece that stood here before it. Same type, that
+            // is only a stale tile and the invalidation puts it right;
+            // a different type, and the tile is the wrong SIZE -- the
+            // trace writes past its rect into whatever tile is packed
+            // next to it, so one piece's light appears on another's
+            // surface and nothing in the atlas is trustworthy again.
+            if (it->second.type == p.type) { it->second.stamp = stamp_; continue; }
+            if (it->second.type < types_.size())
+                types_[it->second.type].free.push_back(uint32_t(it->second.origin));
+            if (it->second.mean != ~0u) mean_free_.push_back(it->second.mean);
+            slot_.erase(it);
+        }
         const uint32_t o = take(int(p.type));
         if (o == ~0u) { ++overflow_; continue; }
         Slot sl;

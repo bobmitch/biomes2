@@ -233,6 +233,13 @@ float g_particle_lit[3] = {0.0f, 0.0f, 0.0f};
 bool  g_particle_lit_ok = false;
 int   g_particle_emitted = 0;
 int   g_particle_fail = 0;
+// --emitter-cycle (with --shot): put an emissive piece into whatever
+// build is loaded, settle the surface cache, take it away again,
+// settle, and assert the room is back where it started. A COLD START
+// CANNOT SEE A FAILURE HERE -- the atlas is filled and every piece
+// traced, so a save renders right while the session that did the
+// removal does not, which is exactly how one was reported.
+bool  g_emitter_cycle = false;
 float g_particle_at[3] = {0.0f, 0.0f, 0.0f};
 // Where the landing bursts were thrown, so on_hit has a collision to hang
 // its dust on, and whether that ground is in shot.
@@ -7196,6 +7203,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // so the clock is what is held open instead. The sixteen frames TAA
         // needs to converge each step the simulation by the override below,
         // which is the only moving part of this.
+        if (std::string(cmdline ? cmdline : "").find("--emitter-cycle") != std::string::npos)
+            g_emitter_cycle = true;
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
             // THE AMBIENT FIELD IS OFF FOR THIS, in every capture. Layer C
@@ -7477,7 +7486,102 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
+        // THE EMITTER CYCLE. The "before" is this world with nothing
+        // emitting in it; then a lamp goes in and the cache is settled
+        // with it; then it comes out and the MAIN capture below is the
+        // "after". Before and after must match: a removal's invalidation
+        // is the only thing that can take a lamp's light off a wall.
+        uint32_t cycle_lamp = 0;
+        if (g_emitter_cycle) {
+            std::string e8;
+            g_renderer.capture(v, (shot_path + ".before.bmp").c_str(), e8);
+            const int t_cyc = g_pieces.find("mushroom_lamp");
+            if (t_cyc >= 0) {
+                float cf[3], cr[3], cu[3];
+                g_camera.basis(cf, cr, cu);
+                const float lp[3] = {g_camera.x + cf[0] * 2.0f, g_camera.y + cf[1] * 2.0f,
+                                     g_camera.z + cf[2] * 2.0f};
+                const float q0c[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                cycle_lamp = g_structures.place(t_cyc, lp, q0c, 0.0);
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+            }
+            g_renderer.capture(v, (shot_path + ".lamp.bmp").c_str(), e8);
+            if (cycle_lamp) {
+                g_structures.remove(cycle_lamp);
+                build_world_changed();
+            }
+        }
         bool ok = g_renderer.capture(v, shot_path.c_str(), error);
+        if (g_emitter_cycle) {
+            std::vector<unsigned char> pa, pb;
+            auto slurp2 = [](const std::string& path, std::vector<unsigned char>& out) {
+                FILE* f9 = std::fopen(path.c_str(), "rb");
+                if (!f9) return false;
+                std::fseek(f9, 0, SEEK_END);
+                const long n9 = std::ftell(f9);
+                std::fseek(f9, 54, SEEK_SET);
+                if (n9 <= 54) { std::fclose(f9); return false; }
+                out.resize(size_t(n9 - 54));
+                const size_t g9 = std::fread(out.data(), 1, out.size(), f9);
+                std::fclose(f9);
+                return g9 == out.size();
+            };
+            // COUNTED ONLY WHERE THE LAMP'S LIGHT LANDED, which is the
+            // `--particle-burst` lesson over again: two captures of the
+            // same world differ anyway (TAA, the ambient field, the sun
+            // through a gap), and the first version of this counted 1420
+            // pixels with the lamp's light told and 1422 with it NOT --
+            // a measurement that would have passed with the whole cache
+            // deleted. The mask is where the LIT capture differs from the
+            // before, so what is counted is the lamp's own footprint; the
+            // rest of the frame is reported beside it as the drift floor.
+            std::vector<unsigned char> pl;
+            int moved2 = 0, worst = 0, drift = 0;
+            size_t mask_px = 0;
+            const bool got9 = slurp2(shot_path + ".before.bmp", pa) &&
+                              slurp2(shot_path, pb) && slurp2(shot_path + ".lamp.bmp", pl) &&
+                              pa.size() == pb.size() && pa.size() == pl.size();
+            if (got9)
+                for (size_t i = 0; i + 2 < pa.size(); i += 3) {
+                    auto dif = [&](const std::vector<unsigned char>& x) {
+                        return (std::max)((std::max)(std::abs(int(pa[i]) - int(x[i])),
+                                                     std::abs(int(pa[i+1]) - int(x[i+1]))),
+                                          std::abs(int(pa[i+2]) - int(x[i+2])));
+                    };
+                    const int dd = dif(pb);
+                    if (dif(pl) > 8) {
+                        ++mask_px;
+                        if (dd > worst) worst = dd;
+                        if (dd > 4) ++moved2;
+                    } else if (dd > 4) {
+                        ++drift;
+                    }
+                }
+            const size_t px9 = got9 ? pa.size() / 3 : 0;
+            // A capture settles the cache, so the two frames differ only
+            // in what the lamp left behind. The bound is a handful of
+            // pixels of TAA drift, not a share of the frame: a wall still
+            // carrying a lamp is thousands.
+            // A wall still carrying a lamp is a large share of the mask;
+            // a per cent of it is the two captures' own noise.
+            const bool okc = got9 && mask_px > 0 && moved2 * 50 <= int(mask_px);
+            if (FILE* cf2 = std::fopen((shot_path + ".emitter.txt").c_str(), "w")) {
+                std::fprintf(cf2, "--emitter-cycle: a lamp placed into the loaded build, the\n"
+                                  "cache settled, the lamp taken away, the cache settled again.\n\n"
+                                  "pieces %zu, lamp %s\n"
+                                  "the lamp lit %zu of %zu pixels; of those, %d are still lit\n"
+                                  "after it was taken away (worst %d levels), against %d elsewhere\n"
+                                  "-- the two captures' own drift\n\n"
+                                  "%s\n",
+                             g_structures.pieces().size(), cycle_lamp ? "placed" : "NOT PLACED",
+                             mask_px, px9, moved2, worst, drift,
+                             okc ? "ok   the room is back where it started"
+                                 : "FAIL the lamp's light outlived the lamp");
+                std::fclose(cf2);
+            }
+            g_particle_fail += okc ? 0 : 1;
+        }
         // --particle-burst's guard. Nothing else in the engine can see
         // whether a particle was drawn: every other check would stay green
         // with the draw deleted, which is exactly the silence this exists
