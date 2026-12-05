@@ -151,7 +151,8 @@ bool ScanLibrary::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12De
     for (const auto& kv : index) {
         if (kv.second < 0) continue;
         const Pack& p = packs[size_t(kv.second)];
-        info_[kv.first] = Info{kv.second, {p.mean[0], p.mean[1], p.mean[2]}, p.tile, depth(kv.first)};
+        info_[kv.first] = Info{kv.second, {p.mean[0], p.mean[1], p.mean[2]}, p.tile, depth(kv.first),
+                               p.rough_mean};
     }
 
     rock_albedo_.clear();
@@ -204,6 +205,14 @@ bool ScanLibrary::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12De
         hr = device->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
                                              nullptr, IID_PPV_ARGS(&nra_));
         if (FAILED(hr)) { error = hr_text("scan normal array", hr); return false; }
+    }
+    // Room for the extra rows (add_row), left as "no scan" until claimed.
+    base_rows_ = UINT(table.size());
+    {
+        ScanMaterialGpu none = {};
+        none.ground_layer = none.rock_layer = -1.0f;
+        none.ground_inv_tile = none.rock_inv_tile = 1.0f;
+        table.resize(table.size() + kExtraRows, none);
     }
     const UINT64 table_bytes = sizeof(ScanMaterialGpu) * table.size();
     {
@@ -330,6 +339,39 @@ bool ScanLibrary::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12De
     for (const std::string& m : missing) note_ += " " + m;
     if (!missing.empty()) note_ += " -- run tools/textures/fetch_scans.py";
     return true;
+}
+
+int ScanLibrary::add_row(const std::string& primary, const std::string& secondary,
+                         const float authored_srgb[3]) {
+    if (!table_ || extra_rows_ >= kExtraRows) return -1;
+    ScanMaterialGpu r = {};
+    auto half = [&](const std::string& n, float& layer, float& inv_tile, float tint[3], float& rough,
+                    float& scan_rough, float& depth) {
+        layer = -1.0f; inv_tile = 1.0f; rough = 0.75f; scan_rough = 0.75f; depth = 0.0f;
+        for (int k = 0; k < 3; ++k) tint[k] = 1.0f;
+        const auto it = info_.find(n);
+        if (n.empty() || it == info_.end()) return false;
+        layer = float(it->second.layer);
+        inv_tile = 1.0f / (std::max)(it->second.tile, 0.05f);
+        depth = it->second.depth;
+        rough = scan_rough = it->second.rough;
+        for (int k = 0; k < 3; ++k)
+            tint[k] = srgb_to_linear(authored_srgb[k]) / (std::max)(it->second.mean[k], 1e-3f);
+        return true;
+    };
+    const bool a = half(primary, r.ground_layer, r.ground_inv_tile, r.ground_tint, r.ground_rough,
+                        r.ground_scan_rough, r.ground_depth);
+    const bool b = half(secondary, r.rock_layer, r.rock_inv_tile, r.rock_tint, r.rock_rough,
+                        r.rock_scan_rough, r.rock_depth);
+    if (!a && !b) return -1;
+    const UINT row = base_rows_ + extra_rows_++;
+    void* p = nullptr;
+    D3D12_RANGE none = {0, 0};
+    if (FAILED(table_->Map(0, &none, &p))) return -1;
+    std::memcpy(static_cast<uint8_t*>(p) + size_t(row) * sizeof(ScanMaterialGpu), &r, sizeof r);
+    D3D12_RANGE wrote = {size_t(row) * sizeof(ScanMaterialGpu), size_t(row + 1) * sizeof(ScanMaterialGpu)};
+    table_->Unmap(0, &wrote);
+    return int(row);
 }
 
 bool ScanLibrary::lookup(const std::string& name, const float authored_srgb[3], float& layer, float& inv_tile,

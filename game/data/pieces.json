@@ -4,6 +4,12 @@
     {
       "id": "wood",
       "albedo": "#73502f",
+      "scans": {
+        "boards": "Planks012",
+        "shingles": "WoodSiding013",
+        "timber": "Wood059"
+      },
+      "_scans_note": "What it LOOKS like up close: CC0 scans (assets/textures/scans.json, fetched by tools/textures/fetch_scans.py), retinted to each piece's own colour as the terrain's are, so this changes the grain and not the palette. `boards` is a wall, a floor and a roof's underside; `shingles` a roof's top; `timber` a post and a beam. A missing role falls back to boards, and with no scans downloaded a piece keeps its procedural grain.",
       "_note": "Dry sawn softwood. Its luminance, 0.096, is the MEAN of the thirteen per-row colours it replaces (0.075 to 0.141), so moving the bounce off the paint and onto the timber changes how the light is spread without changing how much there is."
     },
     {
@@ -230,6 +236,31 @@
         "level": 1,
         "radius_m": 20
       }
+    },
+    {
+      "id": "campfire",
+      "material": "wood",
+      "name": "Campfire",
+      "category": "light",
+      "colour": "#ffffff",
+      "health": 120,
+      "_note": "The fire you can build (the V key's fires are a debug light with no body). Its SHAPE is the footprint -- w across, h up, thickness deep -- and the lightmap, the collision hull and the snap points are that box; what is drawn is a ring of stones, a teepee of logs and a bed of embers made from the same numbers (`kind: campfire`). Its LIGHT is the V key's campfire (1500 lm, 30 m) but 0.62 m up, clear of the log tips: at half a metre they were 6 cm from it and clipped white and, being a flame, it throws sparks and flames (main.cpp's spark_frame and flame_frame) with nothing more said here. occludes_light false: a low open ring of stones is not a wall, so the surface cache's rays pass over it. Stands on a SURFACE like the candle -- the ground, or a floor.",
+      "shape": {
+        "kind": "campfire",
+        "w": 1.1,
+        "h": 0.44,
+        "thickness": 1.1
+      },
+      "light": {
+        "lumens": 1500.0,
+        "range": 30.0,
+        "height": 0.62,
+        "colour": "#ffa149",
+        "flicker": 1.0,
+        "shadow": true
+      },
+      "occludes_light": false,
+      "placement": "surface"
     },
     {
       "id": "candle",

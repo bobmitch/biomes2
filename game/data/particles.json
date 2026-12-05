@@ -14,6 +14,9 @@
     "         loader says so",
     "         rather than accepting a row that would quietly never draw.",
     "draw:    cutout (alpha-tested, lit) | additive (emissive, unlit) |",
+    "         flame (additive too, but a SOFT upright blob that swells,",
+    "         thins and cools from the row's colour to red as it rises:",
+    "         dozens overlapping are a fire, one is a lick of one) |",
     "cut:     the shape a cutout speck is cut to -- disc (the default) or",
     "         triangle, a splinter. Elongated per particle either way, and",
     "         the card rolls, so the shape is what the tumble shows against.",
@@ -133,6 +136,35 @@
         "lumens_max": 140
       },
       "budget": 1200
+    },
+    {
+      "_comment": [
+        "FLAMES: what a fire looks like, beside the sparks it throws.",
+        "main.cpp's flame_frame emits them off every light that is a",
+        "flame (flicker > 0) and bright enough to have one of particles",
+        "-- a torch and up; a candle keeps its own drawn flame -- at a",
+        "RATE and a SIZE taken from the light's own lumens, so a torch's",
+        "is a third of a campfire's and nothing is typed twice. No light",
+        "of their own: the fire's LocalLight is the light."
+      ],
+      "id": "flame",
+      "layer": "ballistic",
+      "draw": "flame",
+      "size_m": [0.12, 0.24],
+      "colour": [255, 200, 120],
+      "life_s": [0.35, 0.75],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 18,
+        "radius_m": 0.2,
+        "speed": [0.15, 0.55],
+        "count": [1, 2]
+      },
+      "forces": ["buoyancy", "drag", "wind"],
+      "drag": 2.4,
+      "buoyancy": 3.8,
+      "collide": "none",
+      "budget": 3000
     },
     {
       "id": "dirt",

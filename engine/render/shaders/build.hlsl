@@ -23,6 +23,7 @@
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/wet.hlsli"
+#include "engine/render/shaders/scan.hlsli"
 
 cbuffer MeshConstants : register(b0) {
     row_major float4x4 view_proj;
@@ -66,6 +67,9 @@ struct VSIn {
     float3 nrm : NORMAL;
     // The vertex's texel coordinate in its TYPE's tile (piece_table.h).
     float2 lm  : TEXCOORD0;
+    // What a DETAILED mesh's vertex is made of: 0 the piece's own grain
+    // (every box), 1 stone, 2 a log, 3 the ember bed (piece_table.h).
+    float  mat : TEXCOORD1;
 };
 
 struct VSOut {
@@ -86,6 +90,10 @@ struct VSOut {
     // vertex's tile-space coordinate plus the instance's tile origin. x
     // negative means this piece has no cache.
     float2 lm : TEXCOORD9;
+    nointerpolation float mat : TEXCOORD10;
+    // Where this piece starts in its scan, from where it stands: a run of
+    // identical walls must not repeat one photograph panel by panel.
+    nointerpolation float2 uvoff : TEXCOORD11;
 };
 
 float3 qrot_build(float4 q, float3 v) {
@@ -109,6 +117,8 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.lnrm = v.nrm;
     o.qrot = b.rot;
     o.look = b.look;
+    o.mat = v.mat;
+    o.uvoff = frac(b.pos.xz * float2(0.6180339f, 0.3819660f) + b.pos.y * 0.2718f) * 7.0f;
     o.lm = b.lm >= 0.0f ? float2(fmod(b.lm, kLmW) + v.lm.x, floor(b.lm / kLmW) + v.lm.y)
                         : float2(-1.0f, -1.0f);
     return o;
@@ -381,6 +391,135 @@ float lamp_face(float3 local, float3 dl) {
     return lerp(kLampMean, disc, saturate(kLampCell / (4.0f * w))) / kLampMean;
 }
 
+// --- A CAMPFIRE ----------------------------------------------------------
+// Three materials in one draw, told apart by the vertex's `mat`. Shaded
+// with the INTERPOLATED normal -- the stones and logs are smooth meshes,
+// where every other piece is a box and wants its face's flat one.
+float fire_noise(float3 p) {
+    const float3 c = floor(p);
+    float3 f = p - c;
+    f = f * f * (3.0f - 2.0f * f);
+    const float2 o = float2(c.z * 17.31f, c.z * 5.17f);
+    const float a = lerp(lerp(grain_hash(c.xy + o), grain_hash(c.xy + o + float2(1, 0)), f.x),
+                         lerp(grain_hash(c.xy + o + float2(0, 1)), grain_hash(c.xy + o + float2(1, 1)), f.x), f.y);
+    const float2 o2 = o + float2(17.31f, 5.17f);
+    const float b = lerp(lerp(grain_hash(c.xy + o2), grain_hash(c.xy + o2 + float2(1, 0)), f.x),
+                         lerp(grain_hash(c.xy + o2 + float2(0, 1)), grain_hash(c.xy + o2 + float2(1, 1)), f.x), f.y);
+    return lerp(a, b, f.z);
+}
+
+// The fire's look: an albedo, a roughness and what it gives off, from the
+// material and the MODEL-space position. Soot and char gather towards the
+// middle, which is where the heat is; embers glow in the char's cracks.
+// The glow's nits are a NIGHT number, as the flames' are -- by day an
+// ember is invisible beside the sun, as it is.
+static const float kEmberNits = 9.0f;
+static const float3 kEmberColour = float3(1.0f, 0.28f, 0.04f);
+void fire_look(float mat, float3 p, float3 dl, out float3 albedo, out float rough, out float3 glow) {
+    const float r = length(p.xz);
+    glow = float3(0.0f, 0.0f, 0.0f);
+    // Fade a pattern to its mean once it is under a few pixels, as every
+    // other scale in this engine does.
+    const float fine = saturate(0.03f / (4.0f * max(max(dl.x, dl.y), 1e-4f)));
+    if (mat < 1.5f) {
+        // STONE: grey, mottled, blackened on the side facing the fire.
+        const float n = lerp(0.5f, fire_noise(p * 22.0f), fine) * 0.6f + fire_noise(p * 6.0f) * 0.4f;
+        albedo = float3(0.19f, 0.185f, 0.175f) * (0.55f + 0.8f * n);
+        const float soot = smoothstep(0.50f, 0.30f, r) * (0.6f + 0.4f * fire_noise(p * 9.0f));
+        albedo *= 1.0f - 0.75f * soot;
+        rough = 0.82f;
+    } else if (mat < 2.5f) {
+        // A LOG: bark below, charred and cracked where the fire has had it,
+        // and embers glowing in the cracks.
+        const float n = fire_noise(p * float3(30.0f, 8.0f, 30.0f));
+        const float3 bark = float3(0.16f, 0.105f, 0.065f) * (0.7f + 0.6f * n);
+        const float charred = saturate(smoothstep(0.30f, 0.08f, r) + 0.35f * fire_noise(p * 14.0f) - 0.15f);
+        albedo = lerp(bark, float3(0.025f, 0.022f, 0.02f), charred);
+        rough = lerp(0.85f, 0.95f, charred);
+        const float cracks = smoothstep(0.62f, 0.78f, lerp(0.5f, fire_noise(p * 45.0f), fine));
+        glow = kEmberColour * (kEmberNits * charred * charred * cracks);
+    } else {
+        // THE BED: grey ash with embers through it, hottest in the middle.
+        const float n = fire_noise(p * 18.0f);
+        albedo = float3(0.06f, 0.057f, 0.054f) * (0.6f + 0.8f * n);
+        rough = 0.95f;
+        const float hot = smoothstep(0.42f, 0.05f, r);
+        const float specks = smoothstep(0.55f, 0.75f, lerp(0.5f, fire_noise(p * 40.0f), fine));
+        glow = kEmberColour * (kEmberNits * 1.6f * hot * (0.25f + 0.75f * specks));
+    }
+}
+
+// --- THE SCANS (game/data/pieces.json's material `scans`) ----------------
+// A built piece of a scanned type carries its row of the scan library's
+// table in `mode`, as -(1 + row). The row holds two scans retinted to the
+// piece's own colour: the PRIMARY (a wall's outside, a floor's top, a
+// roof's shakes, a post's or a beam's grain) and the SECONDARY (the inside,
+// the underside, the rims).
+//
+// EVERY FACE IS A PLANE IN MODEL SPACE, so its uv is two dot products: `tu`
+// the direction the image's x runs across it and `tv` the direction its v
+// (DOWN the image) runs, unit vectors in metres. That makes the explicit
+// gradients exact and free -- the model-space derivatives taken at the top
+// of the pixel shader, projected the same way -- and the normal map's frame
+// is just those two: the packs are OpenGL normal maps (+y UP the image), so
+// a texel's y goes along -tv. The orientation per face is the procedural
+// grain's: clapboard runs across a wall's outside, sheathing up its inside,
+// planks along a floor's own x, shakes in rows across a roof with their
+// butts down the slope, grain down a post and along a beam.
+struct BuildScan { float3 albedo; float rough; float ao; float3 n; bool ok; };
+
+BuildScan build_scan(float kind, float row, float3 p, float3 lg, float3 dlx, float3 dly, float2 off) {
+    BuildScan o;
+    o.albedo = float3(0, 0, 0); o.rough = 0.8f; o.ao = 1.0f; o.n = lg; o.ok = false;
+    const ScanMaterial sm = g_scan_mat[uint(row)];
+    const float3 an = abs(lg);
+    float3 tu = float3(1, 0, 0), tv = float3(0, -1, 0);
+    bool second = true;
+    bool end_grain = false;
+    if (kind < 0.5f) {                                   // a WALL
+        if (an.z > 0.5f) {
+            if (lg.z > 0.0f) { second = false; }         // outside: across
+            else { tu = float3(0, 1, 0); tv = float3(1, 0, 0); }   // inside: up
+        } else if (an.x > 0.5f) { tu = float3(0, 1, 0); tv = float3(0, 0, 1); }
+        else { tu = float3(1, 0, 0); tv = float3(0, 0, 1); }
+    } else if (kind < 1.5f) {                            // a FLOOR
+        if (lg.y > 0.5f) { second = false; tu = float3(1, 0, 0); tv = float3(0, 0, 1); }
+        else if (lg.y < -0.5f) { tu = float3(0, 0, 1); tv = float3(1, 0, 0); }
+        else if (an.x > 0.5f) { tu = float3(0, 0, 1); }
+    } else if (kind < 2.5f) {                            // a ROOF
+        const float3 top = lg.y >= 0.0f ? lg : -lg;      // the plate's own up face
+        const float3 up = normalize(float3(0.0f, -top.z, top.y));   // up the slope
+        if (lg.y > 0.3f) { second = false; tv = -up; }
+        else if (lg.y < -0.3f) { tu = up; tv = float3(1, 0, 0); }
+        else if (an.x > 0.5f) { tu = float3(0, 0, 1); }
+    } else if (kind < 3.5f) {                            // a POST: grain up it
+        second = false;
+        if (an.y > 0.5f) end_grain = true;
+        else { tu = float3(0, 1, 0); tv = an.x > 0.5f ? float3(0, 0, 1) : float3(1, 0, 0); }
+    } else {                                             // a BEAM: grain along it
+        second = false;
+        if (an.x > 0.5f) end_grain = true;
+        else { tu = float3(1, 0, 0); tv = an.y > 0.5f ? float3(0, 0, 1) : float3(0, -1, 0); }
+    }
+    if (end_grain) return o;                             // rings: the procedural look
+    const float layer = second ? sm.rock_layer : sm.ground_layer;
+    if (layer < 0.0f) return o;
+    const float k = second ? sm.rock_inv_tile : sm.ground_inv_tile;
+    const float2 uv = float2(dot(p, tu), dot(p, tv)) * k + off;
+    const float2 gx = float2(dot(dlx, tu), dot(dlx, tv)) * k;
+    const float2 gy = float2(dot(dly, tu), dot(dly, tv)) * k;
+    const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(uv, layer), gx, gy);
+    const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(uv, layer), gx, gy);
+    const float2 tn = b.xy * 2.0f - 1.0f;
+    const float tz = sqrt(saturate(1.0f - dot(tn, tn)));
+    o.n = normalize(tu * tn.x - tv * tn.y + lg * tz);
+    o.albedo = a.rgb * (second ? sm.rock_tint : sm.ground_tint);
+    o.rough = b.z;
+    o.ao = b.w;
+    o.ok = true;
+    return o;
+}
+
 SceneOut ps_build(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
     // UNCONDITIONALLY, before any branch: a derivative in non-uniform
@@ -388,6 +527,9 @@ SceneOut ps_build(VSOut i) {
     // The particle layer lost a whole draw mode to exactly this -- fwidth
     // inside the branch returned NaN and every comparison went false.
     const float3 dl = abs(fwidth(i.local)) + 1e-6f;
+    // ...and the two derivatives themselves, which the scans project into
+    // their own uv for exact gradients (build_scan).
+    const float3 dlx = ddx(i.local), dly = ddy(i.local);
     // THE HOLE. Before anything is shaded, and on both big faces, so a
     // window is seen through rather than painted to look like glass.
     float2 opening;
@@ -454,6 +596,27 @@ SceneOut ps_build(VSOut i) {
         // so one number serves both and nothing had to be widened.
         return scene_out(gdirect, gambient, i.world, cam_pos, far_plane, alpha, alpha);
     }
+    // A CAMPFIRE'S stones, logs and embers: their own look and their own
+    // smooth normal, and the same light as every other piece.
+    if (i.mat > 0.5f) {
+        float3 fn = normalize(i.nrm);
+        if (dot(fn, v) < 0.0f) fn = -fn;
+        float3 falb, fglow;
+        float frough;
+        fire_look(i.mat, i.local, dl, falb, frough, fglow);
+        const float fwet = wet_at(i.world, fn);
+        wet_surface(falb, frough, fn, fn, 0.5f, fwet);
+        const Surface fs = make_surface(falb * i.tint, frough, fn, v);
+        const float flam = dot(fn, kSunDir);
+        const float fsh = flam > 0.0f ? shadow_factor(i.world, fn) * saturate(flam * 10.0f) : 0.0f;
+        float flm = 1.0f;
+        if (i.lm.x >= 0.0f)
+            flm = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f).a;
+        return scene_out(sun_light(fs, fsh),
+                         ambient_light(fs, i.world) * flm + local_lights(fs, i.world, i.clip) +
+                             flash_light(fs, i.world) + fglow,
+                         i.world, cam_pos, far_plane, 1.0f, 1.0f);
+    }
     // The grain bends the normal as well as shading it: a groove between
     // two boards has to catch the sun, or it is a drawing of a groove.
     float3 bend;
@@ -463,6 +626,33 @@ SceneOut ps_build(VSOut i) {
     if (dot(n, v) < 0.0f) n = -n;
     float3 albedo = i.tint * grain;
     float rough = 0.72f + 0.10f * saturate(1.0f - grain);
+    // THE SCAN, where this type wears one: its albedo, roughness, normal
+    // and occlusion replace the procedural boards'. What only the
+    // procedural look knows stays -- the studs on a wall's inside, laid
+    // over the sheathing, and the rings on a sawn end.
+    float scan_ao = 1.0f;
+    if (i.mode < -0.5f) {
+        const BuildScan sc = build_scan(kind, -i.mode - 1.0f, i.local, lg, dlx, dly, i.uvoff);
+        if (sc.ok) {
+            albedo = sc.albedo;
+            rough = sc.rough;
+            scan_ao = sc.ao;
+            float3 sn = sc.n;
+            if (kind < 0.5f && lg.z < -0.5f) {
+                // The studs, as grain_look draws them: half a metre apart,
+                // anchored at x = 0, proud of the sheathing.
+                const float su = frac(i.local.x / 0.5f + 0.5f) - 0.5f;
+                const float sx = abs(su) * 0.5f;
+                const float sw2 = max(0.004f, dl.x * 1.5f);
+                const float stud = 1.0f - smoothstep(0.05f - sw2, 0.05f + sw2, sx);
+                const float away = smoothstep(0.05f, 0.08f, sx);
+                albedo *= lerp(0.45f + 0.55f * away, 1.15f, stud);
+                sn = normalize(lerp(sn, normalize(lg + float3(su * 0.6f, 0.0f, 0.0f)), stud));
+            }
+            n = normalize(qrot_build(i.qrot, sn));
+            if (dot(n, v) < 0.0f) n = -n;
+        }
+    }
     const float wet = wet_at(i.world, n);
     wet_surface(albedo, rough, n, n, 0.7f, wet);
     const Surface s = make_surface(albedo, rough, n, v);
@@ -525,7 +715,7 @@ SceneOut ps_build(VSOut i) {
     // here. No shadow and no occlusion: the trace WAS the shadow.
     const float3 from_lamps = s.albedo * (1.0f - s.metal) * lm_emit;
     return scene_out(sun_light(s, sh),
-                     ambient_light(s, i.world) * lm + from_lamps + local +
+                     ambient_light(s, i.world) * lm * scan_ao + from_lamps + local +
                          flash_light(s, i.world) + i.emit * lamp_face(i.local, dl),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
 }

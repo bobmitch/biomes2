@@ -38,7 +38,12 @@ enum class Layer { Ballistic, Ambient, Medium };
 // volume of motes rather than a solid speck: still alpha-TESTED, so the
 // layer still sorts nothing (ADR-008 decision 13), but cut as a cloud of
 // specks whose coverage thins with age instead of as one opaque disc.
-enum class Draw { Cutout, Additive, Cloud };
+// Flame is the fourth: a soft blob in the ADDITIVE pass (blended, so it
+// may be soft where the cutout pass may not), stood upright, swelling then
+// thinning as it rises and cooling from yellow-white to red. Many of them
+// overlapping is a flame; one is a lick of one. It sorts nothing either --
+// addition commutes.
+enum class Draw { Cutout, Additive, Cloud, Flame };
 
 // The SHAPE a cutout speck is cut to. A disc cannot show that it is
 // turning, so the tumble in the draw needs something with an axis; a

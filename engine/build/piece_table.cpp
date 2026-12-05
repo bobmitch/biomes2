@@ -132,6 +132,211 @@ void build_snaps(PieceDef& d) {
             }
 }
 
+// --- A CAMPFIRE, DRAWN ---------------------------------------------------
+// A ring of stones, a teepee of logs leaning in over a bed of embers, all
+// inside the box [lo, hi] -- w across, h up, thickness deep, the stones on
+// the rim of the smaller of w and thickness. Procedural and fixed: every
+// campfire is the same fire, as every wall is the same boards, and the
+// randomness is an LCG of its own so nothing else's draws move.
+struct FireRng {
+    uint32_t s = 0x2545F491u;
+    float next() { s = s * 1664525u + 1013904223u; return float(s >> 8) / 16777216.0f; }
+    float in(float a, float b) { return a + (b - a) * next(); }
+};
+
+// A lumpy ellipsoid: a UV sphere of `sl` slices and `st` stacks, scaled by
+// `r` (x along the ring's tangent, y up, z across it), each vertex pushed
+// out or in by a hash of its direction so no two stones are alike, turned
+// `yaw` about y and set at `c`. Normals are averaged off its own faces
+// AFTER the lumps, so the shading follows the shape and not the sphere.
+void add_stone(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, FireRng& rng,
+               const float c[3], const float r[3], float yaw, float mat) {
+    const int sl = 9, st = 6;
+    const uint32_t base = uint32_t(v.size());
+    float bump[16][16];
+    for (int i = 0; i <= st; ++i)
+        for (int j = 0; j < sl; ++j) bump[i][j] = rng.in(0.86f, 1.12f);
+    const float cy = std::cos(yaw), sy = std::sin(yaw);
+    for (int i = 0; i <= st; ++i) {
+        const float th = 3.14159265f * float(i) / float(st);
+        for (int j = 0; j <= sl; ++j) {
+            const float ph = 6.2831853f * float(j) / float(sl);
+            // The poles and the seam share their bump, so the stone is closed.
+            const float b = (i == 0 || i == st) ? 1.0f : bump[i][j % sl];
+            const float lx = std::sin(th) * std::cos(ph) * r[0] * b;
+            // Flatter underneath: a stone lies on its broad side.
+            const float ly = std::cos(th) * r[1] * b * (std::cos(th) < 0.0f ? 0.6f : 1.0f);
+            const float lz = std::sin(th) * std::sin(ph) * r[2] * b;
+            PieceDef::Vertex x = {};
+            x.pos[0] = c[0] + lx * cy + lz * sy;
+            x.pos[1] = c[1] + ly;
+            x.pos[2] = c[2] - lx * sy + lz * cy;
+            x.mat = mat;
+            v.push_back(x);
+        }
+    }
+    const uint32_t row = uint32_t(sl + 1);
+    const size_t first = idx.size();
+    for (int i = 0; i < st; ++i)
+        for (int j = 0; j < sl; ++j) {
+            const uint32_t a = base + uint32_t(i) * row + uint32_t(j), b = a + 1, c2 = a + row,
+                           d = c2 + 1;
+            // Clockwise from outside, which is what D3D calls a front face
+            // here (add_box says why).
+            idx.push_back(a); idx.push_back(c2); idx.push_back(b);
+            idx.push_back(b); idx.push_back(c2); idx.push_back(d);
+        }
+    // Smooth normals off the faces just made.
+    for (size_t t = first; t + 2 < idx.size(); t += 3) {
+        PieceDef::Vertex& A = v[idx[t]];
+        PieceDef::Vertex& B = v[idx[t + 1]];
+        PieceDef::Vertex& C = v[idx[t + 2]];
+        const float e1[3] = {B.pos[0] - A.pos[0], B.pos[1] - A.pos[1], B.pos[2] - A.pos[2]};
+        const float e2[3] = {C.pos[0] - A.pos[0], C.pos[1] - A.pos[1], C.pos[2] - A.pos[2]};
+        // Wound clockwise from outside, so e2 x e1 points out.
+        const float n[3] = {e2[1] * e1[2] - e2[2] * e1[1], e2[2] * e1[0] - e2[0] * e1[2],
+                            e2[0] * e1[1] - e2[1] * e1[0]};
+        for (PieceDef::Vertex* q : {&A, &B, &C})
+            for (int k = 0; k < 3; ++k) q->nrm[k] += n[k];
+    }
+    // The seam's two columns are one vertex each: share their normals.
+    for (int i = 0; i <= st; ++i) {
+        PieceDef::Vertex& a = v[base + uint32_t(i) * row];
+        PieceDef::Vertex& b = v[base + uint32_t(i) * row + uint32_t(sl)];
+        for (int k = 0; k < 3; ++k) { const float s = a.nrm[k] + b.nrm[k]; a.nrm[k] = b.nrm[k] = s; }
+    }
+    for (uint32_t k = base; k < uint32_t(v.size()); ++k) {
+        float* n = v[k].nrm;
+        const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (l > 1e-8f) { n[0] /= l; n[1] /= l; n[2] /= l; } else { n[1] = 1.0f; }
+    }
+}
+
+// A log: an eight-sided tube from `a` to `b` of radius `rad`, with its two
+// sawn ends capped. Smooth round the tube, flat on the ends.
+void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3],
+             const float b[3], float rad) {
+    const int sides = 8;
+    float ax[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float len = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    for (int k = 0; k < 3; ++k) ax[k] /= len;
+    // A frame round the axis.
+    float t[3] = {ax[2], 0.0f, -ax[0]};
+    float tl = std::sqrt(t[0] * t[0] + t[2] * t[2]);
+    if (tl < 1e-4f) { t[0] = 1.0f; t[2] = 0.0f; tl = 1.0f; }
+    t[0] /= tl; t[2] /= tl;
+    const float u[3] = {ax[1] * t[2] - ax[2] * t[1], ax[2] * t[0] - ax[0] * t[2],
+                        ax[0] * t[1] - ax[1] * t[0]};
+    const uint32_t base = uint32_t(v.size());
+    for (int end = 0; end < 2; ++end)
+        for (int s = 0; s <= sides; ++s) {
+            const float ph = 6.2831853f * float(s) / float(sides);
+            const float cx = std::cos(ph), sx = std::sin(ph);
+            PieceDef::Vertex x = {};
+            const float* o = end ? b : a;
+            for (int k = 0; k < 3; ++k) {
+                x.nrm[k] = t[k] * cx + u[k] * sx;
+                x.pos[k] = o[k] + x.nrm[k] * rad;
+            }
+            x.mat = 2.0f;
+            v.push_back(x);
+        }
+    const uint32_t row = uint32_t(sides + 1);
+    for (int s = 0; s < sides; ++s) {
+        const uint32_t p0 = base + uint32_t(s), p1 = p0 + 1, q0 = p0 + row, q1 = q0 + 1;
+        idx.push_back(p0); idx.push_back(q0); idx.push_back(p1);
+        idx.push_back(p1); idx.push_back(q0); idx.push_back(q1);
+    }
+    // The caps: a fan each, flat, facing along the axis.
+    for (int end = 0; end < 2; ++end) {
+        const float sg = end ? 1.0f : -1.0f;
+        const float* o = end ? b : a;
+        const uint32_t cb = uint32_t(v.size());
+        PieceDef::Vertex mid = {};
+        for (int k = 0; k < 3; ++k) { mid.pos[k] = o[k]; mid.nrm[k] = ax[k] * sg; }
+        mid.mat = 2.0f;
+        v.push_back(mid);
+        for (int s = 0; s <= sides; ++s) {
+            const float ph = 6.2831853f * float(s) / float(sides);
+            PieceDef::Vertex x = {};
+            for (int k = 0; k < 3; ++k) {
+                x.pos[k] = o[k] + (t[k] * std::cos(ph) + u[k] * std::sin(ph)) * rad;
+                x.nrm[k] = ax[k] * sg;
+            }
+            x.mat = 2.0f;
+            v.push_back(x);
+        }
+        for (int s = 0; s < sides; ++s) {
+            const uint32_t p0 = cb + 1 + uint32_t(s), p1 = p0 + 1;
+            if (end) { idx.push_back(cb); idx.push_back(p1); idx.push_back(p0); }
+            else { idx.push_back(cb); idx.push_back(p0); idx.push_back(p1); }
+        }
+    }
+}
+
+void build_campfire(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    FireRng rng;
+    const float R = 0.5f * (std::min)(d.w, d.thickness);   // the box's own half width
+    const float H = d.h;
+    // THE STONES: a ring on the rim, their outer edge inside the box (the
+    // widest is 0.10 x 1.12 of lump across the ring). They and the logs'
+    // feet are SUNK below the foot, which is what sits a stone in the
+    // ground rather than on it.
+    const int stones = 11;
+    const float ring = R - 0.125f;
+    for (int i = 0; i < stones; ++i) {
+        const float a = 6.2831853f * (float(i) + rng.in(-0.15f, 0.15f)) / float(stones);
+        const float rr[3] = {rng.in(0.10f, 0.13f), rng.in(0.07f, 0.11f), rng.in(0.08f, 0.10f)};
+        const float rad = ring + rng.in(-0.015f, 0.01f);
+        const float c[3] = {rad * std::cos(a), rr[1] * 0.45f, rad * std::sin(a)};
+        // Long side round the ring.
+        add_stone(v, idx, rng, c, rr, -a + 1.5707963f, 1.0f);
+    }
+    // THE EMBER BED: a low dome of ash inside the ring.
+    {
+        const int seg = 20;
+        const float br = ring - 0.06f;
+        const uint32_t cb = uint32_t(v.size());
+        PieceDef::Vertex mid = {};
+        mid.pos[1] = 0.035f;
+        mid.nrm[1] = 1.0f;
+        mid.mat = 3.0f;
+        v.push_back(mid);
+        for (int s = 0; s <= seg; ++s) {
+            const float ph = 6.2831853f * float(s) / float(seg);
+            PieceDef::Vertex x = {};
+            x.pos[0] = br * std::cos(ph);
+            x.pos[1] = 0.005f;
+            x.pos[2] = br * std::sin(ph);
+            // Tilted out a little: it is a mound, not a plate.
+            const float nx = 0.12f * std::cos(ph), nz = 0.12f * std::sin(ph);
+            const float l = std::sqrt(nx * nx + 1.0f + nz * nz);
+            x.nrm[0] = nx / l; x.nrm[1] = 1.0f / l; x.nrm[2] = nz / l;
+            x.mat = 3.0f;
+            v.push_back(x);
+        }
+        for (int s = 0; s < seg; ++s) {
+            idx.push_back(cb); idx.push_back(cb + 1 + uint32_t(s)); idx.push_back(cb + 2 + uint32_t(s));
+        }
+    }
+    // THE LOGS: a teepee leaning in, their feet on the bed and their tips
+    // crossing just short of the middle, under the top of the box.
+    const int logs = 5;
+    const float a0 = rng.in(0.0f, 6.2831853f);
+    for (int i = 0; i < logs; ++i) {
+        const float a = a0 + 6.2831853f * (float(i) + rng.in(-0.12f, 0.12f)) / float(logs);
+        const float rad = rng.in(0.040f, 0.055f);
+        const float foot = ring - 0.08f;
+        const float tip = rng.in(0.02f, 0.06f);
+        const float ca = std::cos(a), sa = std::sin(a);
+        const float A[3] = {foot * ca, rad * 0.9f, foot * sa};
+        const float B[3] = {-tip * ca, H - rad - rng.in(0.0f, 0.05f), -tip * sa};
+        add_log(v, idx, A, B, rad);
+    }
+}
+
 }  // namespace
 
 // --- THE LIGHTMAP'S TILE (docs/adr-012 phase 0) ------------------------
@@ -332,6 +537,17 @@ void PieceTable::build_geometry(PieceDef& d) {
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
             break;
         }
+        // A FIRE'S BOX is its footprint, w across, h up, thickness deep,
+        // and everything the layer derives is derived from that; what is
+        // drawn is the fire inside it (build_campfire).
+        case PieceKind::Campfire: {
+            const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
+            add_box(d.verts, d.idx, lo, hi);
+            for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            build_campfire(d);
+            break;
+        }
     }
     // THE COLLISION HULL IS THE DRAWN MESH, wound the other way: the
     // draw's triangles are clockwise from outside for D3D and Jolt reads
@@ -402,6 +618,33 @@ void PieceTable::build_geometry(PieceDef& d) {
     }
     // THE LIGHTMAP'S TILE, from the quads the mesh has just emitted.
     build_lightmap(d);
+    // ...and a DETAILED mesh reads it through the box: each vertex takes the
+    // face whose normal it is nearest, projected onto that face's own uv.
+    // Every texel a fire is lit by is one the box was traced for.
+    for (PieceDef::Vertex& x : d.draw_verts) {
+        int best = 0;
+        float bd = -2.0f;
+        for (size_t f = 0; f < d.faces.size(); ++f) {
+            const float* m = d.verts[f * 4].nrm;
+            const float dp = m[0] * x.nrm[0] + m[1] * x.nrm[1] + m[2] * x.nrm[2];
+            if (dp > bd) { bd = dp; best = int(f); }
+        }
+        const PieceDef::Vertex* q = &d.verts[size_t(best) * 4];
+        float du[3], dv[3], dp[3];
+        float uu = 0.0f, vv = 0.0f, pu = 0.0f, pv = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            du[k] = q[1].pos[k] - q[0].pos[k];
+            dv[k] = q[3].pos[k] - q[0].pos[k];
+            dp[k] = x.pos[k] - q[0].pos[k];
+            uu += du[k] * du[k]; vv += dv[k] * dv[k];
+            pu += dp[k] * du[k]; pv += dp[k] * dv[k];
+        }
+        const float u = (std::min)(1.0f, (std::max)(0.0f, uu > 0.0f ? pu / uu : 0.0f));
+        const float w = (std::min)(1.0f, (std::max)(0.0f, vv > 0.0f ? pv / vv : 0.0f));
+        const Face& fa = d.faces[size_t(best)];
+        x.lm[0] = fa.o[0] + 0.5f + u * float(fa.n[0] - 1);
+        x.lm[1] = fa.o[1] + 0.5f + w * float(fa.n[1] - 1);
+    }
     // THE SNAP SKELETON, from the box the mesh has just set. One lattice
     // for every kind: see SnapPoint in the header for why a point is all
     // a socket is now.
@@ -437,6 +680,12 @@ bool PieceTable::load(const char* path, std::string& error) {
                     if (m.albedo[k] < 0.0f || m.albedo[k] > 1.0f)
                         throw std::runtime_error(m.id + ": albedo is a reflectance, 0 to 1");
                 if (e.has("occludes_light")) m.occludes_light = e.boolean("occludes_light");
+                if (e.has("scans")) {
+                    const jsonlite::Value& sc = e.at("scans");
+                    if (sc.has("boards")) m.scan_boards = sc.string("boards");
+                    if (sc.has("shingles")) m.scan_shingles = sc.string("shingles");
+                    if (sc.has("timber")) m.scan_timber = sc.string("timber");
+                }
                 m_.push_back(m);
             }
         }
@@ -470,7 +719,8 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "roof_45") d.kind = PieceKind::Roof45;
             else if (kind == "post") d.kind = PieceKind::Post;
             else if (kind == "beam") d.kind = PieceKind::Beam;
-            else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post or beam");
+            else if (kind == "campfire") d.kind = PieceKind::Campfire;
+            else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam or campfire");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -561,6 +811,21 @@ bool PieceTable::load(const char* path, std::string& error) {
                     throw std::runtime_error(d.id + ": station level >= 1 and radius_m > 0");
             }
             if (find(d.id) >= 0) throw std::runtime_error(d.id + " twice");
+            // WHICH SCANS, by kind: boards are the fallback for every role.
+            {
+                const MaterialDef& mt = m_[size_t(d.material)];
+                const std::string& boards = mt.scan_boards;
+                const std::string& shakes = mt.scan_shingles.empty() ? boards : mt.scan_shingles;
+                const std::string& timber = mt.scan_timber.empty() ? boards : mt.scan_timber;
+                switch (d.kind) {
+                    case PieceKind::Wall:
+                    case PieceKind::Floor: d.scan_primary = d.scan_secondary = boards; break;
+                    case PieceKind::Roof45: d.scan_primary = shakes; d.scan_secondary = boards; break;
+                    case PieceKind::Post:
+                    case PieceKind::Beam: d.scan_primary = d.scan_secondary = timber; break;
+                    case PieceKind::Campfire: break;
+                }
+            }
             build_geometry(d);
             // A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE. Every placed
             // piece is drawn into every local light's shadow faces --
@@ -601,6 +866,14 @@ int PieceTable::find(const std::string& id) const {
     for (size_t i = 0; i < p_.size(); ++i)
         if (p_[i].id == id) return int(i);
     return -1;
+}
+
+std::vector<std::string> PieceTable::scan_names() const {
+    std::vector<std::string> out;
+    for (const PieceDef& d : p_)
+        for (const std::string* n : {&d.scan_primary, &d.scan_secondary})
+            if (!n->empty() && std::find(out.begin(), out.end(), *n) == out.end()) out.push_back(*n);
+    return out;
 }
 
 int PieceTable::find_station(const std::string& name) const {

@@ -56,6 +56,29 @@ static const float kSparkNitsHi = 200.0f;
 // than life does and the green and blue go with it.
 static const float kSparkCool = 0.75f;
 
+// --- the flame mode ----------------------------------------------------------
+// A FLAME IS MANY SOFT BLOBS, not one textured card. Each lives under a
+// second, rising on its own buoyancy and leaning with the wind, and the
+// additive pass sums them: dozens overlapping deep at the base read as the
+// hot core, a few thinning out at the top as the tongues. Soft alpha is
+// allowed here and nowhere else in the layer, because this pass is BLENDED
+// and addition commutes -- decision 13's order-independence holds.
+//
+// Stood UPRIGHT (no tumble: a flame does not roll), taller than wide, and
+// it SWELLS as it leaves the bed and then thins to a wisp, which is the
+// shape of a tongue of flame seen side on.
+//
+// The nits are tuned for NIGHT, as the sparks' are and for the same reason
+// (their comment says it at length): beside a fire the meter settles near
+// 2.7 nits of middle grey, so a blob that clips every channel goes WHITE.
+// The core is where many overlap, and is meant to clip towards
+// yellow-white; a single blob stays orange.
+static const float kFlameNitsLo = 4.0f;
+static const float kFlameNitsHi = 14.0f;
+static const float kFlameTall = 2.2f;     // height over width
+static const float kFlameSwell = 0.15f;   // the share of its life spent growing
+static const float kFlameThin = 0.35f;    // what is left of its width at the end
+
 // The most elongated a cutout speck gets: 1 is a disc, and a chip or a
 // leaf wants an axis for its tumble to show against.
 static const float kFlatMax = 2.4f;
@@ -129,7 +152,9 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     const Particle p = g_pool[iid];
     VSOut o;
     const uint mode = pt_mode(p.colour);
-    const bool additive = mode == PT_MODE_ADDITIVE;
+    // A flame is drawn in the ADDITIVE pass and shaped as its own thing.
+    const bool flame = mode == PT_MODE_FLAME;
+    const bool additive = mode == PT_MODE_ADDITIVE || flame;
     const bool cloud = mode == PT_MODE_CLOUD;
     // Cutout and cloud share a pass and a pipeline: both are alpha-TESTED
     // and depth-writing, and only the cut and the lighting differ, so the
@@ -167,7 +192,11 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     // ground at, and by the end it is kCloudGrow times that. The spread
     // is in the card alone -- the simulation is untouched, so collision,
     // the budgets and the readback see exactly what they did.
-    const float grow = cloud ? lerp(1.0f, kCloudGrow, sqrt(age)) : 1.0f;
+    float grow = cloud ? lerp(1.0f, kCloudGrow, sqrt(age)) : 1.0f;
+    // A FLAME swells off the bed and thins as it rises.
+    if (flame)
+        grow = lerp(0.45f, 1.0f, saturate(age / kFlameSwell)) *
+               lerp(1.0f, kFlameThin, saturate((age - kFlameSwell) / (1.0f - kFlameSwell)));
     const float r = p.size * 0.5f * grow;
     // IT TUMBLES. A camera-facing quad with no roll is a sticker: a leaf
     // came down perfectly level and a chip flew without turning, which a
@@ -185,8 +214,10 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     const float ang = float(hash_pt(p.seed + 331u) & 0xffffu) * (6.2831853f / 65536.0f) +
                       sgn * (p.life0 - p.life) * (0.5f + 0.9f * spd) *
                       (0.4f + 1.2f * float(sh >> 8 & 0xffu) * (1.0f / 255.0f));
-    const float ca = cos(ang), sa = sin(ang);
-    const float2 cr = float2(c.x * ca - c.y * sa, c.x * sa + c.y * ca);
+    // A flame stands upright -- no roll -- and is taller than it is wide.
+    const float ca = flame ? 1.0f : cos(ang), sa = flame ? 0.0f : sin(ang);
+    float2 cr = float2(c.x * ca - c.y * sa, c.x * sa + c.y * ca);
+    if (flame) cr.y *= kFlameTall;
     o.world = p.pos + (right * cr.x + up * cr.y) * r;
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.uv = c;
@@ -202,7 +233,8 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     // speck seed, or an additive speck's own heat in nits. They are
     // different passes and never both.
     const float hu = float(hash_pt(p.seed + 1013u) & 0xffffu) * (1.0f / 65535.0f);
-    const float heat = lerp(kSparkNitsLo, kSparkNitsHi, hu * hu);
+    const float heat = flame ? lerp(kFlameNitsLo, kFlameNitsHi, hu)
+                             : lerp(kSparkNitsLo, kSparkNitsHi, hu * hu);
     // How long and thin this cutout speck is. A ROUND speck cannot show
     // that it is turning, however carefully it is spun -- which is why a
     // player said leaves fell without any rotation at all: the shape was
@@ -213,7 +245,10 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
                               float(hash_pt(p.seed + 557u) & 0xffffu) * (1.0f / 65535.0f));
     // The fourth slot is the pass's own too: a CLOUD has no cut, so it
     // carries the row's mote thickness there instead.
-    o.cloud = float4(cloud ? 1.0f : 0.0f, age,
+    // In the additive pass the first slot says FLAME instead: the two
+    // passes never share a particle, so the cutout pass's cloud flag and
+    // this cannot be confused.
+    o.cloud = float4(cloud || flame ? 1.0f : 0.0f, age,
                      cloud ? float(hash_pt(p.seed) & 0xffffu) : (additive ? heat : aspect),
                      cloud ? pt_opacity(p.kind) : float(pt_cut(p.kind)));
     // A speck's shading normal is MOSTLY UP with a little view bias. Facing
@@ -365,6 +400,32 @@ SceneOut ps_particle(VSOut i) {
 SceneOut ps_particle_add(VSOut i) {
     const float rr = dot(i.uv, i.uv);
     if (rr > 1.0f) discard;
+    if (i.cloud.x > 0.5f) {
+        // A FLAME. A soft blob, a little fuller at the bottom than the top
+        // (the tongue's own taper), cooling from the row's yellow-white to
+        // red as it rises and dimming as it goes.
+        const float age = i.cloud.y;
+        const float taper = 1.0f + 0.25f * i.uv.y;            // narrower up top
+        const float2 e = float2(i.uv.x * taper, i.uv.y);
+        const float er = dot(e, e);
+        if (er > 1.0f) discard;
+        const float body = (1.0f - er) * (1.0f - er) * (1.0f - er);
+        // In over its first few hundredths of a second, so a blob is not
+        // born at full strength in the middle of the bed.
+        const float born = saturate(age * 12.0f);
+        float3 tint = i.colour;
+        // Yellow-white only at the very bottom: orange by a third of the
+        // way up and red at the tips, which is what keeps a core of many
+        // overlapping blobs from clipping to a white cloud.
+        tint.g *= lerp(1.0f, 0.30f, sqrt(age));
+        tint.b *= lerp(1.0f, 0.0f, saturate(age * 2.5f));
+        const float nits = i.cloud.z * lerp(1.0f, 0.2f, age) * born * i.fade;
+        SceneOut f;
+        f.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        f.ambient = float4(min(tint * (nits * body), kSceneMaxNits), 0.0f);
+        f.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return f;
+    }
     // Soft-edged: a spark is a glow, and a hard rim on one reads as a disc.
     const float core = saturate(1.0f - rr);
     // This speck's own heat (cloud.z carries it for the additive pass) and

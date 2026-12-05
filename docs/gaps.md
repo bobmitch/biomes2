@@ -1572,3 +1572,44 @@ What is recorded here because it constrains OTHER work:
 - **Smoke past the near field's 128 m volume has no walls and no
   escape route** and falls back to a drifting plume with no grid. A fire
   seen across a valley is a column, not a volume. By design, unmeasured.
+- **Flames are a NIGHT number, and by day a campfire has none**
+  (2026-12-05). The `flame` draw mode is tuned in nits for an eye
+  adapted to a fire at night (4-14 nits a blob, the core clipping
+  towards yellow-white where dozens overlap), as the sparks are; at
+  noon the meter is thousands of nits and the flames, the sparks and
+  the embers' glow are all invisible -- only the logs and stones show.
+  A real wood flame is of the order of a thousand nits and DOES show by
+  day, pale. Fixing it honestly means one nits figure that reads at both
+  ends, which the sparks' entry above says one constant cannot do; the
+  alternative is an emissive scale that knows the exposure (the CPU
+  reads it back every frame, `live_exposure()`), which no particle or
+  piece shader is given today.
+- **`flame_frame` is in the WINDOW loop alone**, as `spark_frame` is: a
+  capture runs neither unless `--burn` is given (which hooks both into
+  the still's own frames), so nothing headless asserts that a placed
+  campfire throws flames -- `--build-test` 28g asserts only that the
+  piece's light is a flame bright enough to have them.
+- **The campfire's recipe is free and needs no bench**, on purpose until
+  its cost is decided (a costless PIECE is now allowed by the recipe
+  loader; a costless item is still refused). It has its own geometry
+  through `PieceDef::draw_verts`, a detailed mesh drawn inside a box
+  everything else is derived from; a second piece that wants a mesh of
+  its own is the point to make that a general model kind rather than a
+  second special case. The V key's fires are still a bare light with
+  flames and no body.
+- **The roof's shakes read less as shingles than the procedural ones did**
+  (2026-12-05). WoodSiding013 is weathered shakes in rows, but the joints
+  between one shake and the next are faint in the photograph and gone once
+  its mips take over, so past a few metres a roof reads as rows of grain
+  rather than as staggered shingles. WoodSiding011 and 012 are the same
+  family; a lap/joint pattern multiplied over the scan, or real geometry
+  (the next step), are the other answers.
+- **A built piece's face turned from the sun reads near BLACK at midday**,
+  scans or not (the build test's own stills show it). The ambient target
+  has it lit -- `--post-debug 7` -- and the meter keyed to sunlit grass
+  puts a dark wood (luminance ~0.09) in shade four to five stops under
+  middle grey. Not caused by the scans; worth a look at how open-air
+  ambient on a vertical face compares with the terrain's.
+- **The ghost keeps the procedural grain**: it is washed green or red and
+  half transparent, and a scan under that would cost the same and show
+  little. One line in `build_renderer.cpp` gives it the row if wanted.

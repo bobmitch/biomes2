@@ -98,7 +98,12 @@ public:
     // campfire, a few centimetres for a torch -- so a spark leaves from
     // somewhere in the flame rather than from one point. Negative takes
     // the row's own `emit.radius_m`.
-    int emit(int kind, const float pos[3], const float dir[3], float radius = -1.0f);
+    // `size` scales the row's size_m for this burst (the emitter's, like
+    // the radius: one flame row serves a campfire and a torch), and
+    // `count`, when positive, replaces the row's rolled count -- for a
+    // running emitter that knows its own rate.
+    int emit(int kind, const float pos[3], const float dir[3], float radius = -1.0f,
+             float size = 1.0f, int count = 0);
     size_t queued() const { return reqs_.size(); }
 
     // Spawn, then integrate. `world` is a GPU handle to a two-entry table
@@ -170,7 +175,7 @@ private:
         unsigned kind;
         float radius;        // the emitter's own scatter; see particles.hlsl
         unsigned group;      // ...and which of its kind's light groups
-        unsigned pad1;
+        float size;          // the emitter's scale on the row's size_m
     };
     std::vector<Req> reqs_;
 

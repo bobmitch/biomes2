@@ -46,6 +46,9 @@ void Survival::new_game(float hour) {
         // first second, and nobody wants a toast for what they woke up with.
         note_held(it, false);
     }
+    // ...and what needs NOTHING (a costless piece: the campfire, for now)
+    // is known whether or not anything was started with.
+    refresh_known(false, std::string());
 }
 
 float Survival::food_share(const ActiveFood& f) const {

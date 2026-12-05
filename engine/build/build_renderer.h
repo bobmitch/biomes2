@@ -125,6 +125,14 @@ public:
     // counter fires is not a test anybody will run, so the effective
     // cap is a runtime value; the buffer is always the full size.
     void set_max_drawn(UINT n) { max_drawn_ = n > kMaxDrawn ? kMaxDrawn : n; }
+    // Each piece type's row in the scan library's table (-1: procedural
+    // grain), and the switch for A/B. A built piece's instance carries its
+    // row in `mode` as -(1 + row): mode is 0 for every built piece and
+    // only the ghost and the markers are positive, so a negative mode is
+    // unambiguous and costs the instance struct nothing.
+    void set_scan_rows(const std::vector<int>& rows) { scan_rows_ = rows; }
+    void set_scans(bool on) { scans_on_ = on; }
+    bool scans() const { return scans_on_; }
     UINT max_drawn() const { return max_drawn_; }
 
 private:
@@ -146,6 +154,8 @@ private:
     size_t drawn_ = 0;
     size_t instances_ = 0, dropped_ = 0;
     UINT max_drawn_ = kMaxDrawn;
+    std::vector<int> scan_rows_;
+    bool scans_on_ = true;
 
     ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
     BuildGpu* inst_cpu_[kFrames] = {};

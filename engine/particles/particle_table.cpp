@@ -33,7 +33,8 @@ Draw parse_draw(const std::string& s) {
     if (s == "cutout") return Draw::Cutout;
     if (s == "additive") return Draw::Additive;
     if (s == "cloud") return Draw::Cloud;
-    throw std::runtime_error("draw '" + s + "': cutout, additive or cloud");
+    if (s == "flame") return Draw::Flame;
+    throw std::runtime_error("draw '" + s + "': cutout, additive, cloud or flame");
 }
 
 EmitShape parse_shape(const std::string& s) {
@@ -92,7 +93,12 @@ const char* layer_name(Layer l) {
 const char* cut_name(Cut c) { return c == Cut::Disc ? "disc" : "triangle"; }
 
 const char* draw_name(Draw d) {
-    return d == Draw::Cutout ? "cutout" : (d == Draw::Additive ? "additive" : "cloud");
+    switch (d) {
+        case Draw::Cutout: return "cutout";
+        case Draw::Additive: return "additive";
+        case Draw::Cloud: return "cloud";
+        default: return "flame";
+    }
 }
 const char* shape_name(EmitShape s) {
     switch (s) {

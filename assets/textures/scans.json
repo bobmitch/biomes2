@@ -134,6 +134,24 @@
       "depth_m": 0.015,
       "use": "bark: grey-green",
       "sha256": "5f43d90d15833646f996a76b6104af2ea7b1b6e020e0ab73d1195d752310ea88"
+    },
+    "Planks012": {
+      "tile_m": 2.2,
+      "depth_m": 0.01,
+      "use": "built wood: boards (walls, floors, a roof's underside)",
+      "sha256": "250b8a2e770342e761d55361ae664b76db07a4ad8aaa5248cafdb64c6e9075d5"
+    },
+    "WoodSiding013": {
+      "tile_m": 1.4,
+      "depth_m": 0.02,
+      "use": "built wood: shakes (a roof's top)",
+      "sha256": "f6389c9630f90c48ba3831369def19c5cacaa75c036ec5a6d7621eb23af8075a"
+    },
+    "Wood059": {
+      "tile_m": 1.0,
+      "depth_m": 0.005,
+      "use": "built wood: timber grain (posts, beams)",
+      "sha256": "59ecd3701ec7f15369b30ad884b56aba57b41a9a6deb6d5fbc3f273876b37e84"
     }
   }
 }

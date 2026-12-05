@@ -51,7 +51,9 @@ struct SpawnReq {
     // `ring` and `base` and have been dead since the ring cursors moved to
     // the GPU; `group` is the first of them to be wanted back, by the light
     // groups of ADR-008 decision 7.
-    uint   kind;  float radius;  uint group;  uint pad1;
+    // `size` is the emitter's scale on the row's size_m, for the same
+    // reason: one flame row serves a campfire and a torch.
+    uint   kind;  float radius;  uint group;  float size;
 };
 
 StructuredBuffer<KindGpu>    g_kinds : register(t0);
@@ -143,7 +145,7 @@ float3 cone_dir(float3 axis, float half_angle, uint s) {
 // the kind's own ring cursor, atomically, so the request pass and the
 // on_hit pass allocate the same way and neither has to know about the
 // other. A ring is oldest-eviction, which is decision 3's rule.
-void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint group) {
+void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint group, float scale) {
     const KindGpu k = g_kinds[kind];
     const uint ring = max(uint(k.slice.y), 1u);
     uint slot;
@@ -171,7 +173,7 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint g
         d = cone_dir(dir, k.emit.y, seed + 23u);
     }
     p.vel = d * sp;
-    p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u));
+    p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u)) * scale;
     p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
     p.life0 = p.life;
     // The cut travels with the particle, in the kind word's spare bits,
@@ -196,7 +198,8 @@ void cs_spawn(uint3 id : SV_DispatchThreadID) {
     const SpawnReq r = g_reqs[req];
     if (n >= uint(r.dir_count.w)) return;
     spawn_one(r.kind, r.pos_seed.xyz, r.dir_count.xyz,
-              asuint(r.pos_seed.w) + n * 2654435761u, r.radius, r.group);
+              asuint(r.pos_seed.w) + n * 2654435761u, r.radius, r.group,
+              r.size > 0.0f ? r.size : 1.0f);
 }
 
 // The hit counter, cleared before anything can add to it.
@@ -221,7 +224,7 @@ void cs_hit_spawn(uint3 id : SV_DispatchThreadID) {
     // never saw, so it has no emitter group -- which is why the table
     // REFUSES a lighting kind as an on_hit target rather than letting one
     // light from a group it was never put in (particle_table.cpp).
-    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u, 0.0f, 0u);
+    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u, 0.0f, 0u, 1.0f);
 }
 
 // --- integrate --------------------------------------------------------------
