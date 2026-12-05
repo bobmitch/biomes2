@@ -412,6 +412,36 @@ bool PieceTable::load(const char* path, std::string& error) {
     p_.clear();
     try {
         const jsonlite::Value root = jsonlite::parse_file(path);
+        // THE MATERIALS FIRST, because a piece names one. The table is
+        // never empty: with no block at all there is one wood, so an old
+        // pieces.json loads and every row means what it always meant.
+        m_.clear();
+        if (root.has("materials")) {
+            const jsonlite::Array& ml = root.array("materials");
+            for (size_t i = 0; i < ml.size(); ++i) {
+                const jsonlite::Value& e = ml[i];
+                MaterialDef m;
+                m.id = e.string("id");
+                if (m.id.empty()) throw std::runtime_error("a material with no id");
+                if (find_material(m.id) >= 0)
+                    throw std::runtime_error("two materials called " + m.id);
+                if (e.has("albedo")) {
+                    float c[3] = {0.0f, 0.0f, 0.0f};
+                    parse_colour(e.string("albedo"), c);
+                    // Authored sRGB and linearised once, here: an albedo
+                    // multiplies a radiance, so it is linear by the time
+                    // anything downstream sees it.
+                    for (int k = 0; k < 3; ++k) m.albedo[k] = srgb_to_linear(c[k]);
+                }
+                for (int k = 0; k < 3; ++k)
+                    if (m.albedo[k] < 0.0f || m.albedo[k] > 1.0f)
+                        throw std::runtime_error(m.id + ": albedo is a reflectance, 0 to 1");
+                if (e.has("occludes_light")) m.occludes_light = e.boolean("occludes_light");
+                m_.push_back(m);
+            }
+        }
+        if (m_.empty()) m_.push_back(MaterialDef{"wood", {0.12f, 0.06f, 0.025f}, true});
+
         const jsonlite::Array& list = root.array("pieces");
         for (size_t i = 0; i < list.size(); ++i) {
             const jsonlite::Value& e = list[i];
@@ -421,6 +451,18 @@ bool PieceTable::load(const char* path, std::string& error) {
             if (e.has("category")) d.category = e.string("category");
             if (e.has("health")) d.health = float(e.number("health"));
             if (e.has("colour")) parse_colour(e.string("colour"), d.colour);
+            // WHAT IT IS MADE OF. Named, and REFUSED if the name is not in
+            // the table -- a typo that silently fell back to wood would
+            // put a stone wall's bounce, its window bit and one day its
+            // structural rule on the wrong axis, and all three are
+            // invisible in a still.
+            if (e.has("material")) {
+                const std::string mid = e.string("material");
+                d.material = find_material(mid);
+                if (d.material < 0) throw std::runtime_error(d.id + ": no material called " + mid);
+            }
+            // The material's bit unless the row overrides it below.
+            d.occludes_light = m_[size_t(d.material)].occludes_light;
             const jsonlite::Value& sh = e.at("shape");
             const std::string kind = sh.string("kind");
             if (kind == "wall") d.kind = PieceKind::Wall;
@@ -474,6 +516,12 @@ bool PieceTable::load(const char* path, std::string& error) {
         return false;
     }
     return true;
+}
+
+int PieceTable::find_material(const std::string& id) const {
+    for (size_t i = 0; i < m_.size(); ++i)
+        if (m_[i].id == id) return int(i);
+    return -1;
 }
 
 int PieceTable::find(const std::string& id) const {

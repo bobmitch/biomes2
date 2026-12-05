@@ -14430,6 +14430,99 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                       tb.occludes_light && !tb.occludes_set, buf);
             }
 
+        // 27. WHAT A PIECE IS MADE OF (ADR-009 decision 11b). Three
+        // unrelated things wanted this axis and none of them could be
+        // asked without it: what a wall passes on, whether it is a
+        // window, and one day whether stone may stand on a wood frame. On
+        // a table the test writes itself, so retuning the shipping rows
+        // moves nothing here -- and then on the shipping table, which is
+        // the only thing that catches a typo in the data everybody plays.
+        {
+            std::fprintf(f, "\n27. what a piece is made of\n");
+            const char* mp = "build/build_test_materials.json";
+            if (FILE* mf = std::fopen(mp, "w")) {
+                std::fprintf(mf, "%s",
+                    "{\"materials\": [\n"
+                    "  {\"id\": \"m_wood\", \"albedo\": \"#73502f\"},\n"
+                    "  {\"id\": \"m_glass\", \"albedo\": \"#1a1a1a\", \"occludes_light\": false}\n"
+                    "],\n \"pieces\": [\n"
+                    "  {\"id\": \"m_a\", \"material\": \"m_wood\", \"colour\": \"#ffffff\",\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}},\n"
+                    "  {\"id\": \"m_pane\", \"material\": \"m_glass\",\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}},\n"
+                    "  {\"id\": \"m_shut\", \"material\": \"m_glass\", \"occludes_light\": true,\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}},\n"
+                    "  {\"id\": \"m_none\",\n"
+                    "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}}\n"
+                    "]}\n");
+                std::fclose(mf);
+            }
+            engine::build::PieceTable mt;
+            std::string merr;
+            const bool mok = mt.load(mp, merr);
+            check(mok, mok ? "27 the material table loads" : "27 " + merr);
+            if (mok) {
+                auto mrow = [&](const char* id) -> const engine::build::PieceDef& {
+                    return mt[mt.find(id) >= 0 ? mt.find(id) : 0];
+                };
+                const engine::build::PieceDef& ma = mrow("m_a");
+                const engine::build::PieceDef& mpane = mrow("m_pane");
+                const engine::build::PieceDef& mshut = mrow("m_shut");
+                const engine::build::PieceDef& mnone = mrow("m_none");
+                const engine::build::MaterialDef& mw = mt.material(ma.material);
+                // THE BOUNCE IS THE TIMBER'S, NOT THE PAINT'S. m_a is
+                // painted white and made of wood: its albedo has to be
+                // the wood's, or a coat of limewash would light the room.
+                std::snprintf(buf, sizeof buf,
+                              "27a the bounce is the material's, not the paint's: m_a is painted "
+                              "#ffffff and made of %s, albedo %.3f %.3f %.3f (linear)",
+                              mw.id.c_str(), double(mw.albedo[0]), double(mw.albedo[1]),
+                              double(mw.albedo[2]));
+                check(mw.id == "m_wood" && mw.albedo[0] > 0.1f && mw.albedo[0] < 0.25f &&
+                      mw.albedo[1] < mw.albedo[0] && mw.albedo[2] < mw.albedo[1], buf);
+                std::snprintf(buf, sizeof buf,
+                              "27b a pane is a window by being GLASS: occludes_light %d where its "
+                              "shape is a 2 x 2 wall; a shutter of the same glass overrides it to %d",
+                              mpane.occludes_light ? 1 : 0, mshut.occludes_light ? 1 : 0);
+                check(!mpane.occludes_light && !mpane.gi_occluder() && mshut.occludes_light, buf);
+                std::snprintf(buf, sizeof buf,
+                              "27c a row that names no material takes the first (%s), so a "
+                              "pieces.json written before this means what it always meant",
+                              mt.material(mnone.material).id.c_str());
+                check(mnone.material == 0 && mt.material(mnone.material).id == "m_wood", buf);
+                // A TYPO IS REFUSED, NOT DEFAULTED. Falling back to wood
+                // would put a stone wall's bounce, its window bit and its
+                // structural rule on the wrong axis, and all three are
+                // invisible in a still.
+                const char* bp = "build/build_test_badmat.json";
+                if (FILE* bf = std::fopen(bp, "w")) {
+                    std::fprintf(bf, "%s",
+                        "{\"materials\": [{\"id\": \"m_wood\"}],\n"
+                        " \"pieces\": [{\"id\": \"m_x\", \"material\": \"m_stone\",\n"
+                        "   \"shape\": {\"kind\": \"wall\", \"w\": 2.0, \"h\": 2.0, \"thickness\": 0.12}}]}\n");
+                    std::fclose(bf);
+                }
+                engine::build::PieceTable bt;
+                std::string berr;
+                const bool bad = bt.load(bp, berr);
+                std::snprintf(buf, sizeof buf,
+                              "27d a material the table has not got is REFUSED, not defaulted: %s",
+                              bad ? "it loaded" : berr.c_str());
+                check(!bad && berr.find("m_stone") != std::string::npos, buf);
+            }
+            // AND THE SHIPPING TABLE, which is the only thing that catches
+            // a typo in the data everybody plays.
+            int no_mat = 0;
+            for (int i = 0; i < g_pieces.size(); ++i)
+                if (g_pieces[i].material < 0 || g_pieces[i].material >= g_pieces.materials())
+                    ++no_mat;
+            std::snprintf(buf, sizeof buf,
+                          "27e every shipping row names a material the table has: %d of %d out of "
+                          "range, over %d materials",
+                          no_mat, g_pieces.size(), g_pieces.materials());
+            check(no_mat == 0 && g_pieces.materials() >= 1, buf);
+        }
+
             // EVERY SHIPPING ROW, PRINTED. The assertion is on the kinds
             // that make a room: if the rule ever stopped tagging a wall, a
             // floor or a roof, a sealed hut would quietly open.

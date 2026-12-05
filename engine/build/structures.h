@@ -161,12 +161,16 @@ public:
         // any other -- and the field's rays simply come back carrying
         // this when it is the nearest box along them.
         float em[3];
-        // WHAT IT PASSES ON (ADR-012 phase 5): the piece's own drawn colour
-        // as a LINEAR luminance, which is the albedo of the bounce it sends
-        // -- the receiver's is applied in the pixel shader, as it always
-        // was. A piece has no MATERIAL of its own yet (ADR-009 decision
-        // 11b), so the colour it is drawn in is the honest stand-in.
-        float albedo;
+        // WHAT IT PASSES ON (ADR-012 phase 5): the albedo of the bounce it
+        // sends, LINEAR -- the receiver's is applied in the pixel shader,
+        // as it always was. It is the MATERIAL's now and not the piece's
+        // drawn colour (ADR-009 decision 11b): what a wall passes on is a
+        // property of the timber, so a wall painted dark no longer throws
+        // less light than the same wall painted pale.
+        //
+        // RGB, where it was one luminance, because the colour of a bounce
+        // is the whole of what a material was wanted for here.
+        float albedo[3];
         // Which piece it is, so a caller that keeps something per piece --
         // the surface cache keeps the mean of its texels -- can find it.
         uint32_t id;

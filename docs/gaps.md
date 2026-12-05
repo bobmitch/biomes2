@@ -324,12 +324,25 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   volume at 114x. The lamp's own panel is no longer black between its
   caps either: a texel on an emitter's face cannot see that face, and it
   takes what the wall round it bounces back. [Building; ADR-012 phase 5d]
-- **THE BOUNCE'S ALBEDO IS THE PIECE'S DRAWN COLOUR, as a luminance.** A
-  bounce is colourless, so a red wall does not throw red light, and the
-  albedo is whatever the piece is painted rather than what it is made of.
-  That wants a piece MATERIAL (ADR-009 decision 11b). [Building; ADR-012]
-- **`occludes_light` still has no row** (ADR-012 phase 4), so no piece has
-  a window and a sealed shed is the darkest thing a player can build.
+- ~~**THE BOUNCE'S ALBEDO IS THE PIECE'S DRAWN COLOUR**~~ **DONE**
+  (ADR-009 decision 11b, 2026-12-05): it is the MATERIAL's, so the paint
+  no longer decides what the timber passes on. **A COLOURED SKY BOUNCE IS
+  WHAT IS LEFT, and it is a memory question rather than a data one.** A
+  lamp's bounce is tinted -- the texel's `.rgb` is an absolute radiance
+  and an albedo can multiply it -- but the `.a` is a SHARE of the hour's
+  sky that the pixel shader multiplies the sky's own colour by, and a
+  tinted share needs three channels where the atlas has one. The other
+  three are the lamps, so it is a SECOND atlas: +128 MB at today's
+  12.5 cm texels, or a format both can share (R11G11B10 is out -- a typed
+  UAV store to it writes nothing on this machine, ADR-012 phase 0).
+  Worth it only if a red wall throwing red daylight is worth 128 MB.
+  [Building; ADR-012]
+- **`occludes_light` has a MATERIAL now but still no piece** (ADR-012
+  phase 4). `glass` is in the table and sets the bit, and `--build-test`
+  27b proves a pane of it is not an occluder while a shutter of the same
+  glass is -- but nothing is MADE of glass, so no piece has a window and
+  a sealed shed is still the darkest thing a player can build. What is
+  left is a row: a window piece, its recipe and its pane in the draw.
   [Building; ADR-012]
 - **The trace is the O(n) box loop, not a TLAS** (ADR-012 phase 2). 512
   boxes per piece, 32 rays per texel, and the piece loop is linear per ray

@@ -3699,6 +3699,53 @@ nearest the crosshair and the way to pick another is to point at it.
     the lamp 157.3x, the hut's removal re-queueing 24 of 24 and draining
     in 4 frames; `--build-test` and `--craft-test` 0 failures; walking
     6.56 ms.
+- **A PIECE IS MADE OF SOMETHING** (ADR-009 decision 11b, built
+  2026-12-05). `pieces.json` grew a `materials` block and a row names
+  one; the loader REFUSES a name the table has not got rather than
+  falling back to wood, because a typo would put a piece's bounce, its
+  window bit and one day its structural rule on the wrong axis and all
+  three are invisible in a still. A row that names none takes the first,
+  so a table written before this means what it always meant.
+  - **It is a NAMED ROW and not a per-piece field**, because the three
+    things that want it want to compare materials with each other: "you
+    cannot put stone on a regular wood frame" is a statement about two
+    of these, and no per-piece number can express it. That is the
+    player's own reason for deferring the structural rule, and the axis
+    it was waiting on.
+  - **THE BOUNCE IS THE TIMBER'S, NOT THE PAINT'S.** It was Rec. 709
+    over the piece's drawn `colour`, so a wall painted dark threw less
+    light than the same wall painted pale -- backwards for anything but
+    a thin wash, and the one thing `colour` should never have decided.
+    Wood's albedo is `#73502f`, whose luminance (0.096) is the MEAN of
+    the thirteen per-row colours it replaces (0.075 to 0.141), so the
+    change moves how the light is spread without changing how much there
+    is: the sealed hut is unmoved at **10,480x**, the hall 1,377x from
+    its middle and 4,371x from one end, with a storey 8,080x, the lamp
+    **154.6x** against 157.3.
+  - **A LAMP'S BOUNCE IS IN COLOUR NOW; THE SKY'S IS NOT.** The texel's
+    `.rgb` is an absolute radiance, so an albedo can tint it and a warm
+    wall passing a cold lamp's light on warms it. The `.a` is a SHARE of
+    the hour's sky, which the pixel shader multiplies the sky's own
+    colour by -- a tinted share would need three channels where the
+    atlas has one and the lamps have the other three. **A coloured sky
+    bounce is a second atlas**, and it is the one piece of this that a
+    material cannot buy for free (gaps.md).
+  - **The albedo rides in ONE FLOAT**, 8 bits a channel: the GI box is
+    four float4 and every word is spoken for. Exact either way -- the
+    largest packed value is 16,777,215 against 2^24 -- which is the
+    bound the tile origin is already packed against.
+  - **`occludes_light` is the material's by default** and a row may still
+    override it, so a pane is a window by being GLASS rather than by
+    being a shape, and a shutter is the same glass with the bit flipped
+    (ADR-011 decision 2: one bit, not a glass special case). `glass` and
+    `thatch` are in the table with nothing made of them yet -- a window
+    piece is ADR-012 phase 4 and a thatch roof is a recipe.
+  - `--build-test` 27 is the guard, on a table it writes itself and then
+    on the shipping one: a piece painted white and made of wood bounces
+    wood, a glass pane is not an occluder and a glass shutter is, a row
+    with no material takes the first, and `m_stone` in a table with no
+    stone is refused by name. 0 failures; `--craft-test` 0; walking
+    6.81 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

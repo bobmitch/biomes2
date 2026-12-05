@@ -392,12 +392,11 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         out[i].cp = d.gi_cp;
         out[i].sn_p = d.gi_sp;
         for (int k = 0; k < 3; ++k) out[i].em[k] = d.emissive[k];
-        // Rec. 709 over the linearised colour: one number, because what a
-        // bounce needs from the SENDER is how much it passes on, and the
-        // colour of it belongs to a material this layer does not have.
-        out[i].albedo = 0.2126f * lm_srgb_to_linear(d.colour[0]) +
-                        0.7152f * lm_srgb_to_linear(d.colour[1]) +
-                        0.0722f * lm_srgb_to_linear(d.colour[2]);
+        // THE MATERIAL'S, already linear (piece_table.cpp linearises it
+        // once, where it is read). It was Rec. 709 over the piece's drawn
+        // colour, which made the paint decide what the timber passes on.
+        const MaterialDef& mat = table_->material(d.material);
+        for (int k = 0; k < 3; ++k) out[i].albedo[k] = mat.albedo[k];
         out[i].id = q.id;
         // The piece's own x axis, which for a yaw is (cos, 0, sin).
         const float ex[3] = {1.0f, 0.0f, 0.0f};
