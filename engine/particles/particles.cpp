@@ -119,11 +119,13 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.bounce[0] = k.restitution;
         g.bounce[1] = k.friction;
         g.bounce[2] = collide_code(k.collide);
-        // The DRAW MODE as a code, 0 cutout / 1 additive / 2 cloud; the
-        // spawn packs it into the particle's top two colour bits.
-        g.bounce[3] = k.draw == particles::Draw::Cutout
-                          ? 0.0f
-                          : (k.draw == particles::Draw::Additive ? 1.0f : 2.0f);
+        // The DRAW MODE as a code, 0 cutout / 1 additive / 2 cloud / 3
+        // flame; the spawn packs it into the particle's top two colour
+        // bits, which is all four of them.
+        g.bounce[3] = k.draw == particles::Draw::Cutout     ? 0.0f
+                      : k.draw == particles::Draw::Additive ? 1.0f
+                      : k.draw == particles::Draw::Cloud    ? 2.0f
+                                                            : 3.0f;
         g.size_life[0] = k.size_m.lo; g.size_life[1] = k.size_m.hi;
         g.size_life[2] = k.life_s.lo; g.size_life[3] = k.life_s.hi;
         g.emit[0] = shape_code(k.emit.shape);
@@ -355,7 +357,8 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     return true;
 }
 
-int Particles::emit(int kind, const float pos[3], const float dir[3], float radius) {
+int Particles::emit(int kind, const float pos[3], const float dir[3], float radius, float size,
+                    int count_override) {
     if (!ready_ || kind < 0 || size_t(kind) >= table_.kinds.size()) return 0;
     // An AMBIENT kind owns no pool slots and has no spawn moment at all
     // (ADR-008 decision 5): it is a field, not an event, and AmbientField
@@ -370,6 +373,10 @@ int Particles::emit(int kind, const float pos[3], const float dir[3], float radi
     seed_ = seed_ * 1664525u + 1013904223u;
     const float u = float(seed_ >> 8) / 16777216.0f;
     int count = int(k.emit.count.lo + u * (k.emit.count.hi - k.emit.count.lo) + 0.5f);
+    // A running emitter that knows its own RATE asks for a count rather
+    // than queueing a burst per particle: a request costs a dispatch of
+    // kMaxPerBurst threads whatever it holds, and the queue is shared.
+    if (count_override > 0) count = count_override;
     if (count < 1) count = 1;
     if (count > int(kMaxPerBurst)) count = int(kMaxPerBurst);
     if (count > k.budget) count = k.budget;
@@ -399,7 +406,9 @@ int Particles::emit(int kind, const float pos[3], const float dir[3], float radi
     r.group = k.light.mode == particles::LightMode::None
                   ? 0u
                   : unsigned(pick_group(kind, pos));
-    r.pad1 = 0u;
+    // HOW BIG, as a share of the row's own size_m: the EMITTER's, as the
+    // radius is. A torch's flame is a third of a campfire's.
+    r.size = size > 0.0f ? size : 1.0f;
     reqs_.push_back(r);
     return count;
 }

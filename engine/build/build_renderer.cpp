@@ -95,12 +95,17 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
         Model m;
         m.base = uint32_t(verts.size());
         m.first = uint32_t(idx.size());
-        m.count = uint32_t(d.idx.size());
+        // What is DRAWN: the detailed mesh where a kind has one (a
+        // campfire), the box everywhere else.
+        const bool detail = !d.draw_verts.empty();
+        const std::vector<PieceDef::Vertex>& dv = detail ? d.draw_verts : d.verts;
+        const std::vector<uint32_t>& di = detail ? d.draw_idx : d.idx;
+        m.count = uint32_t(di.size());
         // ABSOLUTE indices and base vertex 0: SV_VertexID does not include
         // BaseVertexLocation on this driver, and every tree model read
         // model 0's vertices for a whole release because of it.
-        for (uint32_t k : d.idx) idx.push_back(m.base + k);
-        verts.insert(verts.end(), d.verts.begin(), d.verts.end());
+        for (uint32_t k : di) idx.push_back(m.base + k);
+        verts.insert(verts.end(), dv.begin(), dv.end());
         models_[size_t(i)] = m;
     }
     // THE MARK: a unit cube about the origin, scaled per instance into a
@@ -197,14 +202,16 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     // That is the one reason the caster pass has a pixel shader at all.
     ComPtr<ID3DBlob> pss;
     if (!compile_shader(kShader, "ps_build_shadow", "ps_5_1", pss, error)) return false;
-    const D3D12_INPUT_ELEMENT_DESC layout[3] = {
+    const D3D12_INPUT_ELEMENT_DESC layout[4] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         // The surface cache's uv, in its TYPE's tile (piece_table.h).
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        // What a detailed mesh's vertex is made of (piece_table.h's `mat`).
+        {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = mesh_root;
-    pd.InputLayout = {layout, 3};
+    pd.InputLayout = {layout, 4};
     pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
     pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -325,7 +332,10 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             for (int k = 0; k < 4; ++k) g.rot[k] = q.rot[k];
             for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
             g.look = piece_look(d);
+            // A scanned type says which row of the scan table it wears.
             g.mode = 0.0f;
+            if (scans_on_ && m < scan_rows_.size() && scan_rows_[m] >= 0)
+                g.mode = -1.0f - float(scan_rows_[m]);
             for (int k = 0; k < 3; ++k) g.emit[k] = d.emissive[k];
             // Its own tile in the surface cache, or -1 if the atlas had no
             // room: the draw then falls back to the open-ground answer

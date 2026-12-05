@@ -31,6 +31,7 @@ uint pt_pack_rgb(float3 c) {
 #define PT_MODE_CUTOUT   0u
 #define PT_MODE_ADDITIVE 1u
 #define PT_MODE_CLOUD    2u
+#define PT_MODE_FLAME    3u   // drawn in the ADDITIVE pass, shaped as a flame
 uint pt_mode(uint colour) { return colour >> PT_MODE_SHIFT; }
 
 // ...which left nowhere in the colour word for "this particle has already

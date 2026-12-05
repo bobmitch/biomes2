@@ -81,6 +81,18 @@ public:
     // its mean albedo to `authored_srgb`. False (layer -1) if not loaded.
     bool lookup(const std::string& name, const float authored_srgb[3], float& layer, float& inv_tile,
                 float tint[3], float& depth_m) const;
+    // MORE ROWS IN THE SAME TABLE, after the biomes and the seabed, for
+    // things that are not terrain and want two scans each: a built piece
+    // type's primary (the `ground_*` half: a wall's outside, a floor's top,
+    // a roof's shakes) and secondary (`rock_*`: its inside, underside and
+    // rims). Each half is retinted to its own authored colour (sRGB as
+    // typed), as the biomes are -- straw to straw, boards to the paint.
+    // Returns the row's index, or -1 if no room or neither scan is loaded.
+    // The table is an upload heap read in place, so this is only safe
+    // before anything has drawn with the row -- which is init_builds.
+    static const UINT kExtraRows = 64;
+    int add_row(const std::string& primary, const float primary_srgb[3], const std::string& secondary,
+                const float secondary_srgb[3]);
     bool ready() const { return layers_ > 0; }
     // Each biome's authored rock albedo, linear, rgb per biome (the seabed
     // last): what the heightfield GI's top-down pass sees of a rock.
@@ -96,7 +108,8 @@ private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     UINT layers_ = 0;
     std::string note_;
-    struct Info { int layer; float mean[3]; float tile; float depth; };
+    struct Info { int layer; float mean[3]; float tile; float depth; float rough; };
+    UINT base_rows_ = 0, extra_rows_ = 0;
     std::map<std::string, Info> info_;
     std::vector<float> rock_albedo_;
     GroundLook look_;

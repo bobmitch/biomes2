@@ -40,7 +40,13 @@
 namespace engine {
 namespace build {
 
-enum class PieceKind { Wall, Floor, Roof45, Post, Beam };
+// CAMPFIRE is the first kind that is not a box to the EYE. Everything the
+// layer derives from the box -- the lightmap's six faces, the collision
+// hull, the snap points, the GI box -- still comes from its box, which is
+// the fire's footprint; what is DRAWN is a ring of stones, a teepee of logs
+// and a bed of embers, built from the same numbers (`draw_verts`). A second
+// shape that wants this is the moment to make it a general "model" kind.
+enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire };
 
 // WHERE TWO PIECES MAY BE JOINED: a bare POINT, and nothing else.
 //
@@ -264,6 +270,23 @@ struct PieceDef {
     bool  burns() const { return light_lumens > 0.0f && light_range > 0.0f; }
     StationDef station;
     std::vector<SnapPoint> snaps;
+    // THE SCANS THIS TYPE WEARS, from its material by its kind: the
+    // primary on a wall's outside, a floor's top and a roof's shakes, the
+    // secondary on the inside, the underside and the rims. Empty for a
+    // kind with a look of its own (the campfire) or a material with none.
+    std::string scan_primary, scan_secondary;
+    // What the primary scan is retinted to: the piece's own colour, or its
+    // COVER material's albedo where it has one (straw is straw-coloured
+    // whatever the timber under it is painted).
+    float scan_primary_srgb[3] = {0.45f, 0.31f, 0.18f};
+    // A ROOF'S COVER (`cover` on the row): courses of thatch laid over the
+    // plate in the DRAWN mesh only -- the plate stays the box the lighting,
+    // the hull and the snaps are made of. -1 for none. `course` is how far
+    // apart the courses' lower edges are along the slope (the exposure) and
+    // `thickness` how far each stands proud of the one under it.
+    int   cover = -1;
+    float cover_course = 0.28f;
+    float cover_thickness = 0.12f;
 
     // The model's own axis-aligned bounds, origin at the middle of its
     // FOOT (so a wall stands on y 0 and a floor lies at y 0).
@@ -345,9 +368,19 @@ struct PieceDef {
     // face a vertex belongs to is known here and nowhere else -- the pixel
     // shader has the instance struct and the interpolants, and no way to
     // ask which quad it is on.
-    struct Vertex { float pos[3]; float nrm[3]; float lm[2]; };
+    //
+    // `mat` says what a vertex of a DETAILED mesh is made of (0 the
+    // piece's own grain -- every box -- then 1 stone, 2 a log, 3 the ember
+    // bed), because a campfire is three things in one draw and the pixel
+    // shader has no other way to tell them apart.
+    struct Vertex { float pos[3]; float nrm[3]; float lm[2]; float mat; };
     std::vector<Vertex> verts;
     std::vector<uint32_t> idx;
+    // WHAT IS DRAWN, when it is not the box above: empty for every kind but
+    // a campfire. Its `lm` is projected onto the box face it most faces, so
+    // the surface cache lights it with the box's own texels.
+    std::vector<Vertex> draw_verts;
+    std::vector<uint32_t> draw_idx;
     std::vector<float> hull;        // xyz triples
     std::vector<uint32_t> hull_idx;
     // THE LIGHTMAP'S TILE, derived from the mesh (see Face): one rect per
@@ -377,6 +410,13 @@ struct MaterialDef {
     // one serves a railing, a lattice, a grate and an open frame. A row
     // may still override it; this is what the material says by default.
     bool occludes_light = true;
+    // WHAT IT LOOKS LIKE UP CLOSE: scan set names (scans.json) by role.
+    // Empty is "no scan", and the draw keeps its procedural grain.
+    std::string scan_boards, scan_shingles, scan_timber;
+    // ...and `cover`: what this material looks like laid OVER something
+    // else -- straw, for a roof's thatch (PieceDef::cover).
+    std::string scan_cover;
+    float albedo_srgb[3] = {0.45f, 0.31f, 0.18f};   // as typed, for retinting a scan
 };
 
 class PieceTable {
@@ -391,6 +431,9 @@ public:
     bool valid(int i) const { return i >= 0 && i < size(); }
     // The station of this name with the highest level, or -1.
     int find_station(const std::string& name) const;
+    // Every scan set any piece wears, once each: what the renderer has to
+    // load before the pieces themselves are known to it.
+    std::vector<std::string> scan_names() const;
 
 private:
     void build_geometry(PieceDef& d);

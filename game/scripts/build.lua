@@ -102,6 +102,8 @@ local function cost_rml(r)
 		parts[#parts + 1] = string.format('<span class="%s">%s x%d</span>',
 			short and "short" or "ok", esc(c.name), c.need)
 	end
+	-- A piece that costs nothing says so, rather than showing an empty line.
+	if #parts == 0 then return '<span class="ok">Free</span>' end
 	return table.concat(parts, " ")
 end
 
@@ -138,8 +140,10 @@ function build.refresh()
 			if r.selected then cls = cls .. " on" end
 			if not r.can_make then cls = cls .. " off" end
 			-- A piece has no icon of its own (the piece table is shapes and
-			-- numbers, not art), so it borrows its first material's.
-			local icon = r.cost[1] and r.cost[1].id or r.output
+			-- numbers, not art), so it borrows its first material's -- and
+			-- one that costs nothing (the campfire, for now) borrows wood's,
+			-- which is what it is made of.
+			local icon = r.cost[1] and r.cost[1].id or "wood"
 			tiles[#tiles + 1] = string.format(
 				'<div class="%s" onmousedown="build.pick(\'%s\')" onmouseover="build.hover(\'%s\')">' ..
 				'<img src="icon:%s"/><div class="nm">%s</div><div class="cost">%s</div></div>',

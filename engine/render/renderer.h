@@ -351,6 +351,14 @@ public:
     // terrain's root signature, which only the renderer has.
     bool init_builds(const build::PieceTable* table, std::string& error);
     void set_build_draw(bool on) { build_on_ = on; }
+    // Scan sets to load beside the terrain's and the bark's, BEFORE init:
+    // the piece table is read after the renderer starts, and the texture
+    // arrays are built once.
+    void set_extra_scans(const std::vector<std::string>& names) { extra_scans_ = names; }
+    // The built pieces' scans, for A/B (--no-build-scans): off draws the
+    // procedural grain the layer had before.
+    void set_build_scans(bool on) { builds_.set_scans(on); }
+    bool build_scans() const { return builds_.scans(); }
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }
     // The piece map, for drawing AND for the building's own sky visibility
@@ -483,7 +491,8 @@ public:
     // `pos`, aimed along `dir`. Returns how many were spawned, 0 if the
     // kind is unknown or the frame's queue is already full.
     int                    emit_particles(const char* id, const float pos[3], const float dir[3],
-                                          float radius = -1.0f);
+                                          float radius = -1.0f, float size = 1.0f,
+                                          int count = 0);
     void                   set_particles(bool on) { particles_on_ = on; }
     // The additive pass alone, for the guard's third capture.
     void                   set_particles_additive(bool on) { particles_.set_additive(on); }
@@ -686,6 +695,14 @@ public:
     // clock's (< 0: the wall clock), so a timed test is the same curve
     // however fast it renders.
     void set_post_dt_override(float s) { post_dt_override_ = s; }
+    // Called before every frame a CAPTURE renders, warm-up included: what
+    // the window loop would have run between frames and a still does not
+    // (the fires' sparks and flames). With it, `warm` frames rather than
+    // sixteen, so a running emitter reaches its steady state.
+    void set_capture_tick(std::function<void()> f, int warm = 16) {
+        capture_tick_ = std::move(f);
+        capture_warm_ = warm < 16 ? 16 : warm;
+    }
     // The exposure state as the GPU last left it: adapted log2 nits, the
     // exposure multiplier, EV100, this frame's target log2 nits. Read back
     // per frame, a frame or two late (immediately after step_offscreen).
@@ -1284,6 +1301,9 @@ private:
     std::function<float(const float from[3], const float dir[3], float len)> ray_query_;
     float light_presence_ = 0.0f, light_lux_eye_ = 0.0f;
     float post_dt_override_ = -1.0f;
+    std::vector<std::string> extra_scans_;
+    std::function<void()> capture_tick_;
+    int capture_warm_ = 16;
     unsigned long long last_trample_tick_ = 0;
     float live_expo_[8] = {};   // u_expo[0] (adapted, exposure, EV100, target) and [1] (the band in nits)
     ComPtr<ID3D12Resource> expo_live_rb_[kFrameCount];

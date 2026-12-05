@@ -317,6 +317,54 @@ void spark_frame(float dt) {
     }
 }
 
+// FLAMES off the same fires (particles.json's `flame`): what a fire looks
+// like, where spark_frame is what it throws. A continuous emitter, so it
+// runs every frame rather than on the sparks' 0.11 s clock -- a lick of
+// flame lives half a second, and a batch born together every tenth of a
+// second reads as a pulse.
+//
+// ONE RULE FOR EVERY FIRE, from the lumens the light already carries, as
+// the sparks take theirs: a campfire's 1500 is the reference, its flame
+// half a metre across; a torch's 200 is a flame a third of the size at a
+// third of the rate. A CANDLE gets none -- 13 lumens is a flame a couple of
+// centimetres high, which its own drawn emissive already is, and blobs
+// that small rising at a campfire's speed would be a fountain, not a wick.
+//
+// Emitted from BELOW the light, among the fuel: the light sits where the
+// flame is brightest, which is half way up it.
+void flame_frame(float dt) {
+    if (dt <= 0.0f) return;
+    static unsigned tick = 0;
+    ++tick;
+    const float reach2 = 60.0f * 60.0f;
+    const float kRef = 1500.0f;      // a campfire: the size every number is relative to
+    const float kRate = 130.0f;      // ...and the blobs a second it throws
+    const float kMinLumens = 100.0f; // a torch and up
+    int fires = 0;
+    for (const engine::LocalLight& l : g_renderer.lights()) {
+        if (l.flicker <= 0.0f || l.lumens < kMinLumens) continue;
+        const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
+                    dz = l.pos[2] - g_camera.z;
+        if (dx * dx + dy * dy + dz * dz > reach2) continue;
+        // A burst per fire per frame takes a request slot each, and the
+        // queue is shared with every chip and drop of blood: the nearest
+        // few dozen fires are all anyone can see the flames of anyway.
+        if (++fires > 48) break;
+        const float s = std::sqrt(l.lumens / kRef);
+        const float scale = (std::min)(1.3f, (std::max)(0.3f, s));
+        const float want = kRate * scale * dt;
+        int n = int(want);
+        const unsigned h = (l.id * 2654435761u) ^ (tick * 40503u);
+        if (float((h >> 8) & 0xffffu) * (1.0f / 65536.0f) < want - float(n)) ++n;
+        if (n <= 0) continue;
+        const float at[3] = {l.pos[0], l.pos[1] - 0.42f * scale, l.pos[2]};
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        // The bed is narrower than the stones round it: the flames come
+        // off the middle of the fire, the sparks off all of it.
+        g_renderer.emit_particles("flame", at, up, 0.24f * scale, scale, n);
+    }
+}
+
 // A FOOTSTEP's grit (particles.json's `grit`): a few specks kicked up
 // and back off the boot as it plants, gone in under a second. The cheapest
 // particle in the game to walk out and look at -- the table, the emit path,
@@ -2101,6 +2149,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     build_damage_frame();
     build_lights_frame();
     spark_frame(dt);
+    flame_frame(dt);
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
@@ -6869,6 +6918,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (!name.empty()) g_renderer.set_character_pack("assets/models/packed/" + name + ".chr");
         }
     }
+    // THE PIECE TABLE BEFORE THE RENDERER, for one reason: the scans the
+    // pieces wear have to be in the texture arrays, which are built once
+    // in init. Read again below where the build layer starts, as before.
+    {
+        engine::build::PieceTable pre;
+        std::string pe;
+        if (pre.load("game/data/pieces.json", pe)) g_renderer.set_extra_scans(pre.scan_names());
+        const std::string cl(cmdline ? cmdline : "");
+        if (cl.find("--no-build-scans") != std::string::npos) g_renderer.set_build_scans(false);
+    }
     const double init_t0 = engine::startup_now_ms();
     const bool init_ok = g_renderer.init(hwnd, error, debug_layer);
     // Dark vision's rays (the ground under the eye, whether a light is in
@@ -7303,6 +7362,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             engine::LocalLight l = engine::make_campfire();
             if (std::sscanf(c2.c_str() + fp + 7, "%f %f %f", &l.pos[0], &l.pos[1], &l.pos[2]) == 3)
                 g_renderer.add_light(l);
+        }
+        // --burn: the fires BURN in a still. A capture runs none of the
+        // window loop's emitters, so without it a campfire is drawn as its
+        // logs and its light and nothing in the air. Every captured frame
+        // throws a thirtieth of a second's sparks and flames and flies
+        // them, over 45 frames (1.5 s, past a flame's longest life), so
+        // the still holds the steady state and not the first lick.
+        if (c2.find("--burn") != std::string::npos) {
+            g_renderer.set_post_dt_override(1.0f / 30.0f);
+            g_renderer.set_capture_tick([] {
+                spark_frame(1.0f / 30.0f);
+                flame_frame(1.0f / 30.0f);
+            }, 45);
         }
         // --fire-ground x z (any number): a campfire on the edited ground
         // under (x, z) -- the floor of a pit, for a test.
@@ -7865,6 +7937,35 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
+        // --put <piece> x z [yaw deg] (any number): a piece stood on the
+        // edited ground at (x, z) for the still, as if it had been built --
+        // its light lit with it. What a still of a campfire needs, with
+        // --burn to set it going.
+        if (g_build_ok) {
+            const std::string cm(cmdline ? cmdline : "");
+            bool put = false;
+            for (size_t pp = cm.find("--put "); pp != std::string::npos; pp = cm.find("--put ", pp + 6)) {
+                char pid[64] = {};
+                float px = 0.0f, pz = 0.0f, pyaw = 0.0f, py = 0.0f;
+                // An optional FIFTH number is a height, absolute: what a roof
+                // on top of walls needs. Without it, on the edited ground.
+                const int got = std::sscanf(cm.c_str() + pp + 6, "%63s %f %f %f %f", pid, &px, &pz, &pyaw, &py);
+                if (got < 3) continue;
+                const int pt = g_pieces.find(pid);
+                if (pt < 0) continue;
+                const float gen = g_renderer.world().height(px, pz);
+                const float pos[3] = {px, got >= 5 ? py : g_renderer.ground_below(px, pz, gen + 2.0f, true), pz};
+                const float h = pyaw * 3.14159265f / 360.0f;
+                const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
+                g_structures.place(pt, pos, q, 0.0, true);
+                put = true;
+            }
+            if (put) {
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+                build_lights_frame();
+            }
+        }
         // THE EMITTER CYCLE. The "before" is this world with nothing
         // emitting in it; then a lamp goes in and the cache is settled
         // with it; then it comes out and the MAIN capture below is the
@@ -11246,10 +11347,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // converging from where it was -- which read as 52,149 channels against
                         // 6,666, the wrong way round, and would have been reported as the
                         // wander doing nothing.
+                        // THE PIECES' SCANS ARE HELD OFF FOR THIS, as the
+                        // ambient field is for --particle-burst: it measures
+                        // where the LIGHT goes, and grained walls are a
+                        // confound -- the brightness flicker alone moves a
+                        // photographed board's bright texels over the 8-level
+                        // line where a flat procedural one stayed under it,
+                        // which took the pinned pair from 11,464 channels to
+                        // 70,450 and the check red with nothing wrong.
+                        const bool scans_were = g_renderer.build_scans();
+                        g_renderer.set_build_scans(false);
                         swing(wander_was);
                         const int sw_on = swing(wander_was);
                         swing(0.0f);
                         const int sw_off = swing(0.0f);
+                        g_renderer.set_build_scans(scans_were);
                         g_renderer.set_flame_wander(wander_was);
                         g_renderer.set_time_of_day(hour2);
                         const bool ok_swing = wander_was <= 0.0f ||
@@ -15278,6 +15390,53 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               double(cdd.light_height), double(cdd.hi[1]),
                               double(cdd.light_flicker));
                 check(cdd.light_height > cdd.hi[1] && cdd.light_flicker > 0.0f, buf);
+                // 28g THE CAMPFIRE: a surface piece whose drawn fire sits
+                // inside the box everything else is derived from, whose
+                // flame is above its own logs and is a FLAME (sparks and
+                // flames are thrown off any light that flickers, and the
+                // flames only above a torch's lumens), and whose recipe
+                // costs nothing and needs no bench, so it is known from
+                // the first frame of a new game.
+                const int tcf = g_pieces.find("campfire");
+                const int rcf = g_recipes.find("campfire");
+                if (tcf < 0 || rcf < 0) {
+                    check(false, "28g the campfire is in the piece table and the recipes");
+                } else {
+                    const engine::build::PieceDef& fd = g_pieces[tcf];
+                    int outside = 0;
+                    // Below the foot is allowed: the stones and the logs'
+                    // feet are sunk into the ground on purpose.
+                    for (const engine::build::PieceDef::Vertex& x : fd.draw_verts)
+                        for (int k = 0; k < 3; ++k)
+                            if ((k != 1 && x.pos[k] < fd.lo[k] - 1e-3f) ||
+                                x.pos[k] > fd.hi[k] + 1e-3f) {
+                                ++outside;
+                                break;
+                            }
+                    const engine::player::RecipeDef& fr = g_recipes[rcf];
+                    std::snprintf(buf, sizeof buf,
+                                  "28g the campfire: %d drawn triangles (%d vertices, %d outside "
+                                  "its %.2f x %.2f x %.2f box), placed on a %s, its flame %.2f m "
+                                  "up over a top of %.2f at %.0f lm, flicker %.2f; its recipe "
+                                  "costs %d things at %s and is %s",
+                                  int(fd.draw_idx.size() / 3), int(fd.draw_verts.size()), outside,
+                                  double(fd.hi[0] - fd.lo[0]), double(fd.hi[1] - fd.lo[1]),
+                                  double(fd.hi[2] - fd.lo[2]),
+                                  fd.place == engine::build::PieceDef::PlaceMode::Surface
+                                      ? "SURFACE" : "lattice",
+                                  double(fd.light_height), double(fd.hi[1]),
+                                  double(fd.light_lumens), double(fd.light_flicker),
+                                  int(fr.cost.size()),
+                                  fr.station.empty() ? "no station" : fr.station.c_str(),
+                                  g_surv.known(rcf) ? "KNOWN" : "unknown");
+                    check(fd.kind == engine::build::PieceKind::Campfire && !fd.draw_idx.empty() &&
+                              outside == 0 &&
+                              fd.place == engine::build::PieceDef::PlaceMode::Surface &&
+                              fd.light_height > fd.hi[1] && fd.light_flicker > 0.0f &&
+                              fd.light_lumens >= 100.0f && fr.cost.empty() &&
+                              fr.station.empty() && g_surv.known(rcf),
+                          buf);
+                }
                 build_world_changed();
             }
         }

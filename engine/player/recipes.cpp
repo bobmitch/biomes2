@@ -33,9 +33,14 @@ bool RecipeTable::load(const char* path, const ItemTable& items, std::string& er
             if (!d.station.empty() && d.station_level < 1) d.station_level = 1;
 
             const jsonlite::Array& cost = e.array("cost");
-            // A costless recipe would be known the instant the game starts,
-            // which is not a recipe, it is a start item.
-            if (cost.empty()) throw std::runtime_error(d.id + ": a recipe needs at least one ingredient");
+            // A costless ITEM recipe would be known the instant the game
+            // starts, which is not a recipe, it is a start item. A costless
+            // PIECE is allowed: it is known from the first frame and free to
+            // put down, which is what a campfire is until its recipe is
+            // decided -- and discovery needs no special case, since a piece
+            // needing nothing is a piece whose whole cost has been held.
+            if (cost.empty() && d.piece.empty())
+                throw std::runtime_error(d.id + ": an item recipe needs at least one ingredient");
             for (size_t k = 0; k < cost.size(); ++k) {
                 Ingredient g;
                 g.item = cost[k].string("item");

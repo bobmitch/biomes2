@@ -3516,6 +3516,9 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             for (const auto& b : world_.table().biomes) mids.push_back(b.material_id);
             std::vector<std::string> bark;
             for (const TreeLook& l : looks) if (!l.bark_scan.empty()) bark.push_back(l.bark_scan);
+            // ...and what the built pieces wear, named before init by
+            // whoever read the piece table (set_extra_scans).
+            for (const std::string& n : extra_scans_) bark.push_back(n);
             if (!scans_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), mids, bark, error)) return false;
             ground_look_ = scans_.ground_look();
             rock_look_ = scans_.rock_look();
@@ -5783,7 +5786,8 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
         // iteration, which is exactly what someone judging the look must
         // not be shown. Bounded, so a cache that cannot drain cannot hang
         // a capture; the streaming loop above has the same shape.
-        for (int warm = 0; warm < 16 || (build_lm_.dirty() > 0 && warm < 900); ++warm) {
+        for (int warm = 0; warm < capture_warm_ || (build_lm_.dirty() > 0 && warm < 900); ++warm) {
+            if (capture_tick_) capture_tick_();
             allocators_[frame_]->Reset();
             cmd_->Reset(allocators_[frame_].Get(), nullptr);
             D3D12_RESOURCE_BARRIER wb = {};
@@ -5823,6 +5827,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += static_cast<SIZE_T>(frame_) * rtv_stride_;
+    if (capture_tick_) capture_tick_();
     record_scene(view, rtv);
     if (capture_overlay_ && overlay_) overlay_(cmd_.Get(), rtv, width_, height_);
 
@@ -6894,11 +6899,11 @@ int Renderer::particle_live_kind(const char* id, const float centre[3], float ra
 }
 
 int Renderer::emit_particles(const char* id, const float pos[3], const float dir[3],
-                             float radius) {
+                             float radius, float size, int count) {
     if (!particles_on_ || !particles_.ready() || !id) return 0;
     const int k = particles_.table().find(id);
     if (k < 0) return 0;
-    return particles_.emit(k, pos, dir, radius);
+    return particles_.emit(k, pos, dir, radius, size, count);
 }
 
 bool Renderer::pick_mushroom(const float eye[3], const float dir[3], const float hand[3], float reach) {
@@ -7122,6 +7127,25 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
 bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     if (!device_ || !queue_ || !mesh_root_) { error = "renderer not initialised"; return false; }
     if (!builds_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), table, error)) return false;
+    // WHAT EACH TYPE WEARS: a row of the scan library's table per piece
+    // type, its two scans retinted to the piece's own colour. -1 keeps the
+    // procedural grain (no scans downloaded, or a kind with a look of its
+    // own), so a checkout without the packs draws exactly as before.
+    {
+        std::vector<int> rows(size_t(table->size()), -1);
+        int got = 0;
+        for (int i = 0; i < table->size(); ++i) {
+            const build::PieceDef& d = (*table)[i];
+            if (d.scan_primary.empty() && d.scan_secondary.empty()) continue;
+            rows[size_t(i)] = scans_.add_row(d.scan_primary, d.scan_primary_srgb, d.scan_secondary, d.colour);
+            if (rows[size_t(i)] >= 0) ++got;
+        }
+        builds_.set_scan_rows(rows);
+        char line[160];
+        std::snprintf(line, sizeof line, "phase: build scans -- %d of %d piece types wear a scan", got,
+                      table->size());
+        startup_log().push_back(std::make_pair(std::string(line), 0.0));
+    }
     // The surface cache (docs/adr-012 phase 0): the atlas and the tile
     // allocator, both derived from the same table the meshes came from.
     // The ground under a piece, so a downward ray is not counted as sky.
