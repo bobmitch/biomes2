@@ -402,6 +402,7 @@ void BuildLightmap::sync(const Structures& s) {
             sl.mean = mean_next_ < kMaxMeans ? mean_next_++ : ~0u;
         }
         sl.pass = 0;
+        sl.seen = false;
         slot_.emplace(p.id, sl);
         // A fresh tile holds the flat fill, which is the open-ground
         // answer; it is queued here so that it gets its own.
@@ -617,7 +618,7 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             // answer and the safe side.
             const auto ms = slot_.find(bx[b].id);
             const bool has = ms != slot_.end() && ms->second.mean != ~0u &&
-                             ms->second.type < types_.size();
+                             ms->second.seen && ms->second.type < types_.size();
             bo.pitch[2] = has ? float(ms->second.mean * 6u) : -1.0f;
             bo.pitch[3] = bx[b].albedo;
             // WHICH MESH FACE EACH SLAB OF THIS BOX IS, three bits each:
@@ -628,6 +629,7 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             bo.em[3] = has ? float(types_[ms->second.type].packed) : 0.0f;
             if (bo.em[0] > 0.0f || bo.em[1] > 0.0f || bo.em[2] > 0.0f) j.range[2] |= 1u;
         }
+        sl->second.seen = true;
         at += nb;
         last_boxes_ += nb;
         texels += UINT((std::max)(0, d.lm_texels));

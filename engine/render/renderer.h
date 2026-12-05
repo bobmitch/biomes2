@@ -341,6 +341,9 @@ public:
     // ADR-012 phase 1: the trace, leaving the atlas read and holding the
     // flat open-ground answer. The A/B for what TRACING is worth, beside
     // --no-build-lightmap's for what the whole layer is worth.
+    // How many pieces are waiting to be traced: what a placement or a
+    // removal re-queued, and so how long its light takes to follow.
+    size_t build_lightmap_dirty() const { return build_lm_.dirty(); }
     void set_build_trace(bool on) { build_lm_.set_trace(on); }
     bool build_trace_on() const { return build_lm_.tracing(); }
     bool build_lightmap_on() const { return build_lm_on_; }

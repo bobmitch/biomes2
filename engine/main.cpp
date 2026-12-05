@@ -10270,6 +10270,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // before the doorway is opened, so every measurement after
                 // this one is what it always was.
                 bool ok_emit = false;
+                bool ok_gone = false;
                 {
                     const int t_lamp = g_pieces.find("mushroom_lamp");
                     if (t_lamp < 0) {
@@ -10427,12 +10428,48 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             g_renderer.set_build_emit(gain);
                             g_structures.remove(lamp);
                             build_world_changed();
+                            // HOW LONG THE LIGHT TAKES TO FOLLOW, which is
+                            // what a player sees and not what `measure`
+                            // shows: a capture waits for the queue, play
+                            // amortises it at kTexelsPerFrame. The queue's
+                            // own length is the honest instrument -- it is
+                            // what the removal re-queued -- and the frames
+                            // are counted by stepping until it drains.
+                            const size_t requeued = g_renderer.build_lightmap_dirty();
+                            int drain = 0;
+                            while (g_renderer.build_lightmap_dirty() > 0 && drain < 900) {
+                                g_renderer.step_offscreen(v);
+                                ++drain;
+                            }
                             const double no_lamp = run2(240);
                             std::fprintf(f, "  what it costs at %.0f x %.0f, standing in the room: "
                                             "%.3f ms a frame with the lamp, %.3f with the pass "
                                             "running but nothing reading it, %.3f with the lamp "
                                             "taken away\n",
                                          g_res_w, g_res_h, with_lamp, pass_only, no_lamp);
+                            // AND THE ROOM MUST GO DARK AGAIN. The cache is
+                            // one-shot and purely geometric, so a texel holds
+                            // whatever the last trace put there until
+                            // something dirties it: a lamp taken down has to
+                            // reach every texel it was lighting through
+                            // `build_changed`, and if that call misses any of
+                            // them the light simply stays on a wall with
+                            // nothing emitting. Nothing measured that --
+                            // --no-build-emit is a SWITCH, which requeues
+                            // everything standing, and the removal above was
+                            // only ever timed.
+                            const float h2 = g_renderer.time_of_day();
+                            g_renderer.set_time_of_day(23.0f);
+                            const double gone = measure("the lamp taken away, at 23:00",
+                                                        "build/leak_hut_lamp_gone.bmp");
+                            g_renderer.set_time_of_day(h2);
+                            ok_gone = gone < lamp_dark * 1.5;
+                            std::fprintf(f, "  the lamp taken down: it re-queued %zu of %zu pieces "
+                                            "and the queue drained in %d frames; the room is "
+                                            "%.3g nits against %.3g with its light never told "
+                                            "-- %s\n",
+                                         requeued, g_structures.pieces().size(), drain, gone,
+                                         lamp_dark, ok_gone ? "PASS" : "FAIL");
                         }
                     }
                 }
@@ -10695,7 +10732,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
                              sealed_enc, door_enc, d_sealed, d_blind, d_door,
                              (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed &&
-                              opened && ok_dir && ok_emit)
+                              opened && ok_dir && ok_emit && ok_gone)
                                  ? "PASS"
                                  : "FAIL");
 

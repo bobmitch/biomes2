@@ -3586,6 +3586,33 @@ nearest the crosshair and the way to pick another is to point at it.
     where the texel budget happened to fall (1% of the room's mean
     between two budgets). The batch stops when the sweep drains, so every
     pass reads exactly the pass before it, whatever the budget.
+- **TAKING AN EMITTER DOWN, AND WHAT THE TEST WAS NOT LOOKING AT**
+  (2026-12-04, a player: *"when I removed the test emitter, the light /
+  cache was still there"*). The cache is one-shot and purely geometric, so
+  a texel holds whatever the last trace put there until something dirties
+  it -- a lamp taken down has to reach every texel it was lighting through
+  `build_changed`, and nothing measured that. `--leak-test` DID remove its
+  lamp, and only to TIME frames with it gone; `--no-build-emit`, the thing
+  that was asserted, is a SWITCH, which requeues everything standing and
+  so cannot miss an invalidation. It now measures the room after the
+  removal and asserts it is back at the floor.
+  - **The invalidation is right**: the removal re-queues **24 of 24**
+    pieces and the room goes to 0.00101 nits, the histogram floor, where
+    the lamp had it at 0.16. Mutation-tested from the other end too --
+    `kBgReach` cut to 2.5 m, so a bounce can travel further than one ray
+    and the restart ring is smaller than the room, still goes dark.
+  - **What the player saw is the AMORTISATION, which the commit before
+    this made 12x faster**: the same removal drains in **4 frames at
+    20,000 texels a frame and 48 at the 900 that shipped before it**, and
+    that scales with the build -- a 200-piece room was several seconds of
+    a lamp that was no longer there.
+  - **One real defect came out of looking**: the bounce slot is dense and
+    RE-USED, so a fresh piece can inherit the one a removed piece had, and
+    until its own first filter pass that entry still holds the other
+    piece's means -- radiance included. A piece that has never been traced
+    now bounces NOTHING (`Slot::seen`), which is the open-ground answer
+    and the side that cannot invent light. `restart` does not clear it: a
+    re-traced piece's old means are its own and approximately right.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

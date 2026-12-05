@@ -227,7 +227,15 @@ private:
     // how many times it has been traced since it was last dirtied: the
     // bounce is an iteration, so a piece goes round kBouncePasses times
     // before it is left alone.
-    struct Slot { float origin; uint32_t stamp; uint16_t type; uint32_t mean; uint8_t pass; };
+    // `seen` is whether this piece has EVER been traced. The bounce slot
+    // is dense and RE-USED, so a fresh piece can inherit the one a removed
+    // piece had -- and until its own first filter pass that entry still
+    // holds the other piece's means, radiance and all. A piece that has
+    // not been traced bounces NOTHING, which is the open-ground answer and
+    // the side that cannot invent light. `restart` does not clear it: a
+    // re-traced piece's old means are its own and approximately right.
+    struct Slot { float origin; uint32_t stamp; uint16_t type; uint32_t mean; uint8_t pass;
+                  bool seen; };
 
     bool ready_ = false;
     const PieceTable* table_ = nullptr;
