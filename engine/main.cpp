@@ -7946,12 +7946,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             bool put = false;
             for (size_t pp = cm.find("--put "); pp != std::string::npos; pp = cm.find("--put ", pp + 6)) {
                 char pid[64] = {};
-                float px = 0.0f, pz = 0.0f, pyaw = 0.0f;
-                if (std::sscanf(cm.c_str() + pp + 6, "%63s %f %f %f", pid, &px, &pz, &pyaw) < 3) continue;
+                float px = 0.0f, pz = 0.0f, pyaw = 0.0f, py = 0.0f;
+                // An optional FIFTH number is a height, absolute: what a roof
+                // on top of walls needs. Without it, on the edited ground.
+                const int got = std::sscanf(cm.c_str() + pp + 6, "%63s %f %f %f %f", pid, &px, &pz, &pyaw, &py);
+                if (got < 3) continue;
                 const int pt = g_pieces.find(pid);
                 if (pt < 0) continue;
                 const float gen = g_renderer.world().height(px, pz);
-                const float pos[3] = {px, g_renderer.ground_below(px, pz, gen + 2.0f, true), pz};
+                const float pos[3] = {px, got >= 5 ? py : g_renderer.ground_below(px, pz, gen + 2.0f, true), pz};
                 const float h = pyaw * 3.14159265f / 360.0f;
                 const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
                 g_structures.place(pt, pos, q, 0.0, true);

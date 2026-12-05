@@ -141,11 +141,11 @@
       "use": "built wood: boards (walls, floors, a roof's underside)",
       "sha256": "250b8a2e770342e761d55361ae664b76db07a4ad8aaa5248cafdb64c6e9075d5"
     },
-    "WoodSiding013": {
-      "tile_m": 1.4,
+    "ThatchedRoof002A": {
+      "tile_m": 1.2,
       "depth_m": 0.02,
-      "use": "built wood: shakes (a roof's top)",
-      "sha256": "f6389c9630f90c48ba3831369def19c5cacaa75c036ec5a6d7621eb23af8075a"
+      "use": "built thatch: a roof's cover",
+      "sha256": "82758c792e934684a93700c8a6ec469b9380f9019f2937193ad5b0c68ff4ba5a"
     },
     "Wood059": {
       "tile_m": 1.0,

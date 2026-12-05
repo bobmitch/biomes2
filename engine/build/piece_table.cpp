@@ -215,7 +215,7 @@ void add_stone(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, Fir
 // A log: an eight-sided tube from `a` to `b` of radius `rad`, with its two
 // sawn ends capped. Smooth round the tube, flat on the ends.
 void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3],
-             const float b[3], float rad) {
+             const float b[3], float rad, float mat = 2.0f) {
     const int sides = 8;
     float ax[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     const float len = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
@@ -238,7 +238,7 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
                 x.nrm[k] = t[k] * cx + u[k] * sx;
                 x.pos[k] = o[k] + x.nrm[k] * rad;
             }
-            x.mat = 2.0f;
+            x.mat = mat;
             v.push_back(x);
         }
     const uint32_t row = uint32_t(sides + 1);
@@ -254,7 +254,7 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
         const uint32_t cb = uint32_t(v.size());
         PieceDef::Vertex mid = {};
         for (int k = 0; k < 3; ++k) { mid.pos[k] = o[k]; mid.nrm[k] = ax[k] * sg; }
-        mid.mat = 2.0f;
+        mid.mat = mat;
         v.push_back(mid);
         for (int s = 0; s <= sides; ++s) {
             const float ph = 6.2831853f * float(s) / float(sides);
@@ -263,7 +263,7 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
                 x.pos[k] = o[k] + (t[k] * std::cos(ph) + u[k] * std::sin(ph)) * rad;
                 x.nrm[k] = ax[k] * sg;
             }
-            x.mat = 2.0f;
+            x.mat = mat;
             v.push_back(x);
         }
         for (int s = 0; s < sides; ++s) {
@@ -334,6 +334,185 @@ void build_campfire(PieceDef& d) {
         const float A[3] = {foot * ca, rad * 0.9f, foot * sa};
         const float B[3] = {-tip * ca, H - rad - rng.in(0.0f, 0.05f), -tip * sa};
         add_log(v, idx, A, B, rad);
+    }
+}
+
+// A quad of the DRAWN mesh, wound to face `out` whatever order the corners
+// come in: CLOCKWISE seen from outside is what D3D calls front here (add_box
+// says why), which for a triangle (A, B, C) means (C - A) x (B - A) points
+// out. One flat normal, the face's own.
+void add_quad_out(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3],
+                  const float b[3], const float c[3], const float d[3], const float out[3], float mat) {
+    const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+    float n[3] = {e2[1] * e1[2] - e2[2] * e1[1], e2[2] * e1[0] - e2[0] * e1[2],
+                  e2[0] * e1[1] - e2[1] * e1[0]};
+    const bool flip = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0f;
+    if (flip) for (int k = 0; k < 3; ++k) n[k] = -n[k];
+    const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (l < 1e-9f) return;
+    for (int k = 0; k < 3; ++k) n[k] /= l;
+    const uint32_t base = uint32_t(v.size());
+    for (const float* p : {a, b, c, d}) {
+        PieceDef::Vertex x = {};
+        for (int k = 0; k < 3; ++k) { x.pos[k] = p[k]; x.nrm[k] = n[k]; }
+        x.mat = mat;
+        v.push_back(x);
+    }
+    if (!flip) {
+        idx.push_back(base); idx.push_back(base + 1); idx.push_back(base + 2);
+        idx.push_back(base); idx.push_back(base + 2); idx.push_back(base + 3);
+    } else {
+        idx.push_back(base); idx.push_back(base + 2); idx.push_back(base + 1);
+        idx.push_back(base); idx.push_back(base + 3); idx.push_back(base + 2);
+    }
+}
+
+// --- A THATCHED ROOF, DRAWN -----------------------------------------------
+// The plate as it is (boards underneath, its rims), then COURSES of thatch
+// laid over it from the eave up, each a row of bundles whose lower edge --
+// the butt -- stands `cover_thickness` proud and whose upper end tapers onto
+// the plate under the next course, which is what gives a real thatch its
+// stepped layers. The bundles are cut at random widths and their butts set
+// a few centimetres up or down the slope, so the edge is ragged and the
+// rows are staggered; the first course hangs a little past the eave. Under
+// the plate, round RAFTERS run up the slope on the 1 m lattice, so two roofs
+// side by side keep a pole every metre.
+//
+// All of it is in the roof's own frame: x across, `up` along the slope from
+// the eave and `nt` the plate's outward normal, so the pitch is a parameter
+// here as it is everywhere else.
+void build_thatch(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    // The plate, as the box mesh has it, shaded as wood (mat 0).
+    for (const PieceDef::Vertex& x : d.verts) v.push_back(x);
+    for (uint32_t k : d.idx) idx.push_back(k);
+    const float rise = d.rise > 0.0f ? d.rise : d.h;
+    const float slen = std::sqrt(rise * rise + d.h * d.h);
+    const float up[3] = {0.0f, rise / slen, d.h / slen};
+    const float nt[3] = {0.0f, d.h / slen, -rise / slen};
+    const float z0 = -0.5f * d.h;
+    auto at = [&](float x, float s, float q, float out[3]) {
+        out[0] = x + nt[0] * q;
+        out[1] = up[1] * s + nt[1] * q;
+        out[2] = z0 + up[2] * s + nt[2] * q;
+    };
+    // The same bundles on every roof of a size, different between sizes.
+    FireRng rng;
+    rng.s ^= uint32_t(d.w * 1000.0f) * 2654435761u ^ uint32_t(slen * 1000.0f) * 40503u;
+    const float e = d.cover_course, tc = d.cover_thickness;
+    // Past the eave, and a little past each side: a covered roof's straw
+    // hangs over its own edges, and where two roofs meet side by side the
+    // overlap is one more layer, as it is on a real roof.
+    const float overhang = 0.14f;
+    const float side = 0.04f;
+    const float tail_q = 0.012f;
+    const float x0 = -0.5f * d.w - side, x1 = 0.5f * d.w + side;
+    const float under[3] = {-nt[0], -nt[1], -nt[2]};
+    // A BUNDLE'S PROFILE along the slope, in (s, q) -- how far up from its
+    // butt, how far proud of the plate -- swept across its width with its
+    // middle CROWNED higher than its edges. The butt is a rounded nose: the
+    // straw is tucked in at the bottom, bulges, and rolls over onto the top,
+    // which is what reads as a bundle rather than a sawn slab.
+    struct Pt { float s, q; };
+    for (int k = 0;; ++k) {
+        const float sb = -overhang + float(k) * e;
+        if (sb > slen - 0.4f * e) break;
+        float xa = x0;
+        while (xa < x1 - 1e-4f) {
+            float xb = xa + rng.in(0.18f, 0.34f);
+            if (xb > x1 - 0.09f) xb = x1;
+            const float s_b = sb + rng.in(-0.022f, 0.022f);
+            // The taper is short enough that the course below is still low
+            // where this one's butt stands: at 2.6 courses long the step
+            // showed four centimetres of its sixteen and read as shingles.
+            const float s_t = (std::min)(slen, s_b + 1.3f * e);
+            const float th = tc * rng.in(0.9f, 1.1f);
+            const Pt prof[5] = {{s_b + 0.03f, 0.0f},
+                                {s_b - 0.012f, 0.45f * th},
+                                {s_b + 0.02f, 0.88f * th},
+                                {s_b + 0.13f, th},
+                                {s_t, tail_q}};
+            const float xm = 0.5f * (xa + xb);
+            const float xs[3] = {xa, xm, xb};
+            // Barely crowned: a course is one band with a wavy edge, not a
+            // row of tiles -- at 0.72 at the edges it read as scales.
+            const float crown[3] = {0.93f, 1.0f, 0.93f};
+            float pt[3][5][3];
+            for (int c = 0; c < 3; ++c)
+                for (int r = 0; r < 5; ++r)
+                    at(xs[c], prof[r].s, r == 4 ? prof[r].q : prof[r].q * crown[c], pt[c][r]);
+            for (int r = 0; r < 4; ++r) {
+                // Outward is the profile's own normal, (-dq, ds) in (s, q).
+                const float ds = prof[r + 1].s - prof[r].s, dq = prof[r + 1].q - prof[r].q;
+                const float out[3] = {up[0] * -dq + nt[0] * ds, up[1] * -dq + nt[1] * ds,
+                                      up[2] * -dq + nt[2] * ds};
+                for (int c = 0; c < 2; ++c)
+                    add_quad_out(v, idx, pt[c][r], pt[c + 1][r], pt[c + 1][r + 1], pt[c][r + 1], out, 4.0f);
+            }
+            // The two sides, down to the plate, where a bundle stands
+            // proud of the one beside it.
+            for (int c = 0; c < 3; c += 2) {
+                const float out[3] = {c == 0 ? -1.0f : 1.0f, 0.0f, 0.0f};
+                for (int r = 0; r < 4; ++r) {
+                    float b0[3], b1[3];
+                    at(xs[c], prof[r].s, 0.0f, b0);
+                    at(xs[c], prof[r + 1].s, 0.0f, b1);
+                    add_quad_out(v, idx, pt[c][r], pt[c][r + 1], b1, b0, out, 4.0f);
+                }
+            }
+            // THE FRINGE: the straw's ends sticking out past the butt, a card
+            // cut into strands of their own lengths in the pixel shader (mat
+            // 6, and the fraction of mat is how far out along the card: 6 at
+            // its root, 6.99 at its tip). Both windings, since it is seen
+            // from above and below.
+            {
+                const float hang = 0.065f + 0.02f * rng.next();
+                float f0[3], f1[3], g0[3], g1[3];
+                // From the roll at the top of the butt, sticking OUT down the
+                // slope over the course below and drooping a little: hung
+                // straight down it was buried in that course.
+                at(xa, prof[2].s, 0.85f * th, f0);
+                at(xb, prof[2].s, 0.85f * th, f1);
+                at(xa, prof[2].s - hang - 0.03f, 0.85f * th - 0.35f * hang, g0);
+                at(xb, prof[2].s - hang - 0.03f, 0.85f * th - 0.35f * hang, g1);
+                const float ds_out[3] = {-up[0], -up[1], -up[2]};
+                const float us_out[3] = {up[0], up[1], up[2]};
+                const size_t first = v.size();
+                add_quad_out(v, idx, f0, f1, g1, g0, ds_out, 6.0f);
+                add_quad_out(v, idx, f0, f1, g1, g0, us_out, 6.0f);
+                // The corners are f0 f1 g1 g0 in that order in each quad:
+                // the tip pair is the last two.
+                for (size_t q = first; q < v.size(); q += 4) {
+                    v[q + 2].mat = 6.99f;
+                    v[q + 3].mat = 6.99f;
+                    // Lit as the slope is: the card lies almost along it, and
+                    // lit as facing down the slope it came out nearly black.
+                    for (size_t c = 0; c < 4; ++c)
+                        for (int kk = 0; kk < 3; ++kk) v[q + c].nrm[kk] = nt[kk];
+                }
+            }
+            // The underside shows only where it hangs past the eave.
+            if (k == 0) {
+                float b0[3], b1[3], t0[3], t1[3];
+                at(xa, prof[0].s, 0.0f, b0); at(xb, prof[0].s, 0.0f, b1);
+                // Only past the eave: further up it would lie on the plate.
+                const float s_u = (std::min)(s_t, 0.0f);
+                at(xa, s_u, 0.0f, t0); at(xb, s_u, 0.0f, t1);
+                add_quad_out(v, idx, b0, b1, t1, t0, under, 4.0f);
+            }
+            xa = xb;
+        }
+    }
+    // THE RAFTERS: on the 1 m lattice, half sunk into the plate's underside.
+    const float t = d.thickness;
+    const float rr = 0.06f;
+    for (float x = x0 + 0.5f; x < x1 - 1e-3f; x += 1.0f) {
+        float a[3], b[3];
+        at(x, 0.0f, -t, a);
+        at(x, slen, -t, b);
+        add_log(v, idx, a, b, rr, 5.0f);
     }
 }
 
@@ -514,6 +693,8 @@ void PieceTable::build_geometry(PieceDef& d) {
             quad(under[1], under[2], plate[2], plate[1], 1.0f, 0.0f, 0.0f);
             d.lo[0] = x0; d.lo[1] = -drop; d.lo[2] = z0;
             d.hi[0] = x1; d.hi[1] = rise;  d.hi[2] = z1;
+            // A COVERED roof draws its thatch and rafters over the plate.
+            if (d.cover >= 0) build_thatch(d);
             break;
         }
         // A POST STANDS AND A BEAM LIES, and that is the whole
@@ -674,7 +855,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                     // Authored sRGB and linearised once, here: an albedo
                     // multiplies a radiance, so it is linear by the time
                     // anything downstream sees it.
-                    for (int k = 0; k < 3; ++k) m.albedo[k] = srgb_to_linear(c[k]);
+                    for (int k = 0; k < 3; ++k) { m.albedo[k] = srgb_to_linear(c[k]); m.albedo_srgb[k] = c[k]; }
                 }
                 for (int k = 0; k < 3; ++k)
                     if (m.albedo[k] < 0.0f || m.albedo[k] > 1.0f)
@@ -685,6 +866,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                     if (sc.has("boards")) m.scan_boards = sc.string("boards");
                     if (sc.has("shingles")) m.scan_shingles = sc.string("shingles");
                     if (sc.has("timber")) m.scan_timber = sc.string("timber");
+                    if (sc.has("cover")) m.scan_cover = sc.string("cover");
                 }
                 m_.push_back(m);
             }
@@ -811,7 +993,20 @@ bool PieceTable::load(const char* path, std::string& error) {
                     throw std::runtime_error(d.id + ": station level >= 1 and radius_m > 0");
             }
             if (find(d.id) >= 0) throw std::runtime_error(d.id + " twice");
+            // A ROOF'S COVER: thatch, named by material, laid over the plate.
+            if (e.has("cover")) {
+                const jsonlite::Value& cv = e.at("cover");
+                if (d.kind != PieceKind::Roof45) throw std::runtime_error(d.id + ": only a roof has a cover");
+                const std::string cm = cv.string("material");
+                d.cover = find_material(cm);
+                if (d.cover < 0) throw std::runtime_error(d.id + ": cover: no material called " + cm);
+                if (cv.has("course")) d.cover_course = float(cv.number("course"));
+                if (cv.has("thickness")) d.cover_thickness = float(cv.number("thickness"));
+                if (d.cover_course < 0.08f || d.cover_thickness <= 0.0f || d.cover_thickness > 0.5f)
+                    throw std::runtime_error(d.id + ": cover course at least 0.08 m, thickness 0 to 0.5 m");
+            }
             // WHICH SCANS, by kind: boards are the fallback for every role.
+            for (int k = 0; k < 3; ++k) d.scan_primary_srgb[k] = d.colour[k];
             {
                 const MaterialDef& mt = m_[size_t(d.material)];
                 const std::string& boards = mt.scan_boards;
@@ -820,7 +1015,17 @@ bool PieceTable::load(const char* path, std::string& error) {
                 switch (d.kind) {
                     case PieceKind::Wall:
                     case PieceKind::Floor: d.scan_primary = d.scan_secondary = boards; break;
-                    case PieceKind::Roof45: d.scan_primary = shakes; d.scan_secondary = boards; break;
+                    case PieceKind::Roof45:
+                        d.scan_primary = shakes;
+                        d.scan_secondary = boards;
+                        // A covered roof's face is its cover's, in the
+                        // cover's own colour.
+                        if (d.cover >= 0 && !m_[size_t(d.cover)].scan_cover.empty()) {
+                            d.scan_primary = m_[size_t(d.cover)].scan_cover;
+                            for (int k = 0; k < 3; ++k)
+                                d.scan_primary_srgb[k] = m_[size_t(d.cover)].albedo_srgb[k];
+                        }
+                        break;
                     case PieceKind::Post:
                     case PieceKind::Beam: d.scan_primary = d.scan_secondary = timber; break;
                     case PieceKind::Campfire: break;

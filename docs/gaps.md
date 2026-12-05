@@ -1597,13 +1597,16 @@ What is recorded here because it constrains OTHER work:
   its own is the point to make that a general model kind rather than a
   second special case. The V key's fires are still a bare light with
   flames and no body.
-- **The roof's shakes read less as shingles than the procedural ones did**
-  (2026-12-05). WoodSiding013 is weathered shakes in rows, but the joints
-  between one shake and the next are faint in the photograph and gone once
-  its mips take over, so past a few metres a roof reads as rows of grain
-  rather than as staggered shingles. WoodSiding011 and 012 are the same
-  family; a lap/joint pattern multiplied over the scan, or real geometry
-  (the next step), are the other answers.
+- **A thatched roof's GABLE EDGE reads as a ladder** (2026-12-05): the
+  courses' cut ends and fringes stack up the verge in steps. A real verge
+  is trimmed round or covered by a bargeboard; the board is the cheap fix
+  and is a piece of geometry along each roof's outer x edges (but a roof
+  does not know which of its edges is outer). No RIDGE CAP either: two
+  slopes simply meet. The straw also goes greenish in shade (the scan's
+  own grey-green under a blue sky), and the rafters read as pale strips.
+  What the thatch costs is unmeasured: roughly 3,300 triangles a 2 x 2
+  roof and 800 a 1 x 1, drawn into the cascades and every nearby light's
+  six faces as well.
 - **A built piece's face turned from the sun reads near BLACK at midday**,
   scans or not (the build test's own stills show it). The ambient target
   has it lit -- `--post-debug 7` -- and the meter keyed to sunlit grass

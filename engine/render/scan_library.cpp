@@ -341,11 +341,11 @@ bool ScanLibrary::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12De
     return true;
 }
 
-int ScanLibrary::add_row(const std::string& primary, const std::string& secondary,
-                         const float authored_srgb[3]) {
+int ScanLibrary::add_row(const std::string& primary, const float primary_srgb[3],
+                         const std::string& secondary, const float secondary_srgb[3]) {
     if (!table_ || extra_rows_ >= kExtraRows) return -1;
     ScanMaterialGpu r = {};
-    auto half = [&](const std::string& n, float& layer, float& inv_tile, float tint[3], float& rough,
+    auto half = [&](const std::string& n, const float authored_srgb[3], float& layer, float& inv_tile, float tint[3], float& rough,
                     float& scan_rough, float& depth) {
         layer = -1.0f; inv_tile = 1.0f; rough = 0.75f; scan_rough = 0.75f; depth = 0.0f;
         for (int k = 0; k < 3; ++k) tint[k] = 1.0f;
@@ -359,9 +359,9 @@ int ScanLibrary::add_row(const std::string& primary, const std::string& secondar
             tint[k] = srgb_to_linear(authored_srgb[k]) / (std::max)(it->second.mean[k], 1e-3f);
         return true;
     };
-    const bool a = half(primary, r.ground_layer, r.ground_inv_tile, r.ground_tint, r.ground_rough,
+    const bool a = half(primary, primary_srgb, r.ground_layer, r.ground_inv_tile, r.ground_tint, r.ground_rough,
                         r.ground_scan_rough, r.ground_depth);
-    const bool b = half(secondary, r.rock_layer, r.rock_inv_tile, r.rock_tint, r.rock_rough,
+    const bool b = half(secondary, secondary_srgb, r.rock_layer, r.rock_inv_tile, r.rock_tint, r.rock_rough,
                         r.rock_scan_rough, r.rock_depth);
     if (!a && !b) return -1;
     const UINT row = base_rows_ + extra_rows_++;

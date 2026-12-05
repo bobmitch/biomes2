@@ -7137,7 +7137,7 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
         for (int i = 0; i < table->size(); ++i) {
             const build::PieceDef& d = (*table)[i];
             if (d.scan_primary.empty() && d.scan_secondary.empty()) continue;
-            rows[size_t(i)] = scans_.add_row(d.scan_primary, d.scan_secondary, d.colour);
+            rows[size_t(i)] = scans_.add_row(d.scan_primary, d.scan_primary_srgb, d.scan_secondary, d.colour);
             if (rows[size_t(i)] >= 0) ++got;
         }
         builds_.set_scan_rows(rows);

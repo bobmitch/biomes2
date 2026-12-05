@@ -185,7 +185,7 @@ C's fields),
 `--no-lightning`, `--no-height-fog` and `--height-fog <k>` (scales the
 exploration fog, on by default, and turns it on); `--shot` also
 takes `--lights <n>` (campfires round the camera), `--put <piece> x z
-[yaw deg]` (a piece built on the edited ground there, its light lit with
+[yaw deg [y]]` (a piece built on the edited ground there -- or at height y -- its light lit with
 it; repeatable), `--burn` (the fires burn in the still: sparks and flames
 thrown every captured frame at 1/30 s over 45 frames -- a capture runs no
 emitters otherwise), `--lightning <dist m>
@@ -4232,8 +4232,9 @@ nearest the crosshair and the way to pick another is to point at it.
   has NO STANDING GUARD: `BIOMES_LEAK_NOFLOOR=1` measures it by hand.
 - **THE WOOD IS PHOTOGRAPHED NOW** (2026-12-05): a material's `scans`
   block in pieces.json names CC0 sets by ROLE -- `boards` (Planks012: a
-  wall, a floor, a roof's underside), `shingles` (WoodSiding013: a roof's
-  top), `timber` (Wood059: posts and beams) -- and the scans go into the
+  wall, a floor, a roof's underside), `timber` (Wood059: posts and beams),
+  `shingles` (an uncovered roof's top; none ships) and `cover` (the thatch
+  material's ThatchedRoof002A, below) -- and the scans go into the
   same texture arrays the terrain's and the bark's do. Each piece TYPE
   gets a row of the scan library's material table (`ScanLibrary::add_row`,
   after the biomes', 64 reserved): a primary scan for the face that shows
@@ -4259,6 +4260,27 @@ nearest the crosshair and the way to pick another is to point at it.
   alone moves a photographed board's bright texels over the 8-level line);
   the doorway room reads 36.7 nits where it read 40.9, which is the scans'
   own occlusion channel on the ambient.
+- **A ROOF IS THATCHED** (2026-12-05): a roof row's `cover` names a
+  material (`thatch`) and the drawn roof -- only the drawn one; the plate
+  stays the box everything else is derived from -- grows COURSES of straw
+  over it (`build_thatch`). Each course is a row of bundles of random width
+  whose butt is a rounded nose standing `thickness` (0.16 m) proud and
+  whose top tapers onto the plate 1.3 courses up the slope, a course every
+  `course` (0.26 m); the first hangs 0.14 m past the eave and every one
+  4 cm past each side, so neighbouring roofs overlap as layers. **The taper
+  is the look**: at 2.6 courses long the course below was still high where
+  the next butt stood, only 4 cm of each 16 cm step showed, and it read as
+  wooden shingles. Off every butt sticks a FRINGE: a card (mat 6, the
+  fraction of `mat` interpolated as how far out along it) cut into strands
+  of random length in the pixel shader AND the shadow pass, a strand never
+  under 1.5 pixels wide so it thickens with distance rather than
+  shimmering. Under the plate, round RAFTERS run up the slope on the 1 m
+  lattice. The straw wears the cover material's scan retinted to ITS
+  albedo, the boards underneath the piece's own colour -- `add_row` takes a
+  colour per half. Streaks run down every face by projecting world-down
+  into the face's plane, so no pitch is passed to the shader. `--put` takes
+  an absolute height as a fifth number, which is how a roof is stood on
+  walls in a still.
 - **A CAMPFIRE IS A PIECE YOU BUILD** (2026-12-05), free and needing no
   bench for now -- a costless PIECE recipe is known from the first frame
   (the recipe loader still refuses a costless ITEM, which would be a start

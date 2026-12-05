@@ -275,6 +275,18 @@ struct PieceDef {
     // secondary on the inside, the underside and the rims. Empty for a
     // kind with a look of its own (the campfire) or a material with none.
     std::string scan_primary, scan_secondary;
+    // What the primary scan is retinted to: the piece's own colour, or its
+    // COVER material's albedo where it has one (straw is straw-coloured
+    // whatever the timber under it is painted).
+    float scan_primary_srgb[3] = {0.45f, 0.31f, 0.18f};
+    // A ROOF'S COVER (`cover` on the row): courses of thatch laid over the
+    // plate in the DRAWN mesh only -- the plate stays the box the lighting,
+    // the hull and the snaps are made of. -1 for none. `course` is how far
+    // apart the courses' lower edges are along the slope (the exposure) and
+    // `thickness` how far each stands proud of the one under it.
+    int   cover = -1;
+    float cover_course = 0.28f;
+    float cover_thickness = 0.12f;
 
     // The model's own axis-aligned bounds, origin at the middle of its
     // FOOT (so a wall stands on y 0 and a floor lies at y 0).
@@ -401,6 +413,10 @@ struct MaterialDef {
     // WHAT IT LOOKS LIKE UP CLOSE: scan set names (scans.json) by role.
     // Empty is "no scan", and the draw keeps its procedural grain.
     std::string scan_boards, scan_shingles, scan_timber;
+    // ...and `cover`: what this material looks like laid OVER something
+    // else -- straw, for a roof's thatch (PieceDef::cover).
+    std::string scan_cover;
+    float albedo_srgb[3] = {0.45f, 0.31f, 0.18f};   // as typed, for retinting a scan
 };
 
 class PieceTable {

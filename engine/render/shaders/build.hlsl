@@ -90,7 +90,10 @@ struct VSOut {
     // vertex's tile-space coordinate plus the instance's tile origin. x
     // negative means this piece has no cache.
     float2 lm : TEXCOORD9;
-    nointerpolation float mat : TEXCOORD10;
+    // INTERPOLATED: a fringe card's fraction is how far down the card the
+    // pixel is (6 at its top, 6.99 at its tip). Every other mesh has one
+    // value per triangle, which interpolates to itself.
+    float mat : TEXCOORD10;
     // Where this piece starts in its scan, from where it stands: a run of
     // identical walls must not repeat one photograph panel by panel.
     nointerpolation float2 uvoff : TEXCOORD11;
@@ -133,6 +136,7 @@ struct ShadowOut {
     float3 local : TEXCOORD0;
     nointerpolation float3 lnrm : TEXCOORD1;
     nointerpolation float  look : TEXCOORD2;
+    float mat : TEXCOORD3;      // the thatch fringe's cut, as in the colour pass
 };
 
 ShadowOut vs_build_shadow(VSIn v, uint iid : SV_InstanceID) {
@@ -142,6 +146,7 @@ ShadowOut vs_build_shadow(VSIn v, uint iid : SV_InstanceID) {
     o.local = v.pos;
     o.lnrm = v.nrm;
     o.look = b.look;
+    o.mat = v.mat;
     return o;
 }
 
@@ -165,10 +170,26 @@ bool in_opening(float2 opening, float3 local, float3 lnrm) {
     return abs(local.x) < opening.x * 0.5f && abs(local.y) < opening.y * 0.5f;
 }
 
+// THE THATCH'S FRINGE: a strand per cell across the card, each its own
+// length from a hash, kept where the pixel is above its strand's tip. A
+// cell is never under about a pixel and a half wide -- the rain's rule --
+// so the strands thicken with distance instead of aliasing into a shimmer,
+// and the card reads as a ragged edge rather than a row of sparks.
+bool fringe_cut(float mat, float3 local, float3 dl) {
+    if (mat < 5.5f) return false;
+    const float v = saturate((mat - 6.0f) / 0.99f);
+    const float cell = max(0.007f, 1.5f * max(dl.x, dl.z));
+    const float c = floor(local.x / cell);
+    const float len = 0.35f + 0.65f * frac(sin(c * 12.9898f + 3.1f) * 43758.5453f);
+    return v > len;
+}
+
 void ps_build_shadow(ShadowOut i) {
     float2 opening;
     piece_kind(i.look, opening);
     if (in_opening(opening, i.local, i.lnrm)) discard;
+    const float3 dl = abs(fwidth(i.local)) + 1e-6f;
+    if (fringe_cut(i.mat, i.local, dl)) discard;
 }
 
 // ---------------------------------------------------------------------------
@@ -520,6 +541,43 @@ BuildScan build_scan(float kind, float row, float3 p, float3 lg, float3 dlx, flo
     return o;
 }
 
+// --- A THATCHED ROOF'S COVER AND RAFTERS (mat 4 and 5) -------------------
+// Thatch wears its row's PRIMARY scan, the straw retinted to the cover
+// material's colour, with the strands running DOWN every face: the
+// direction is world-down projected into the face's own plane, which is
+// down the slope on a course's top, straight down its butt and down the
+// sides between bundles, with no pitch to pass in. The butts are the
+// straw's cut ends and sit in their own shadow, so they are darker.
+// Without a scan the straw is a plain streaked colour.
+void thatch_look(float row, float3 p, float3 lg, float3 dlx, float3 dly, float2 off, float3 dl,
+                 out float3 albedo, out float rough, out float3 n, out float ao) {
+    const float3 down = float3(0.0f, -1.0f, 0.0f);
+    float3 tv = down - dot(down, lg) * lg;
+    tv = dot(tv, tv) > 1e-6f ? normalize(tv) : float3(0.0f, 0.0f, 1.0f);
+    const float3 tu = normalize(cross(lg, tv));
+    n = lg; ao = 1.0f; rough = 0.9f;
+    albedo = float3(0.30f, 0.23f, 0.11f) *
+             (0.75f + 0.5f * fire_noise(float3(dot(p, tu) * 60.0f, dot(p, tv) * 3.0f, 0.0f)));
+    if (row >= 0.0f) {
+        const ScanMaterial sm = g_scan_mat[uint(row)];
+        if (sm.ground_layer >= 0.0f) {
+            const float k = sm.ground_inv_tile;
+            const float2 uv = float2(dot(p, tu), dot(p, tv)) * k + off;
+            const float2 gx = float2(dot(dlx, tu), dot(dlx, tv)) * k;
+            const float2 gy = float2(dot(dly, tu), dot(dly, tv)) * k;
+            const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(uv, sm.ground_layer), gx, gy);
+            const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(uv, sm.ground_layer), gx, gy);
+            const float2 tn = b.xy * 2.0f - 1.0f;
+            n = normalize(tu * tn.x - tv * tn.y + lg * sqrt(saturate(1.0f - dot(tn, tn))));
+            albedo = a.rgb * sm.ground_tint;
+            rough = b.z;
+            ao = b.w;
+        }
+    }
+    // The butts: cut ends, facing down the slope, in their own shade.
+    if (lg.y < 0.25f) albedo *= 0.85f;
+}
+
 SceneOut ps_build(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
     // UNCONDITIONALLY, before any branch: a derivative in non-uniform
@@ -535,6 +593,7 @@ SceneOut ps_build(VSOut i) {
     float2 opening;
     const float kind = piece_kind(i.look, opening);
     if (in_opening(opening, i.local, i.lnrm)) discard;
+    if (fringe_cut(i.mat, i.local, dl)) discard;
     float3 n = normalize(i.nrm);
     if (dot(n, v) < 0.0f) n = -n;
     if (i.mode > 2.5f) {
@@ -601,19 +660,46 @@ SceneOut ps_build(VSOut i) {
     if (i.mat > 0.5f) {
         float3 fn = normalize(i.nrm);
         if (dot(fn, v) < 0.0f) fn = -fn;
-        float3 falb, fglow;
-        float frough;
-        fire_look(i.mat, i.local, dl, falb, frough, fglow);
+        float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
+        float frough, fao = 1.0f;
+        if (i.mat > 5.5f) {
+            // THE FRINGE: the straw's cut ends, darker towards the tips,
+            // which are in the shade of the course they hang from.
+            const float fv = saturate((i.mat - 6.0f) / 0.99f);
+            const float3 lg2 = normalize(i.lnrm);
+            float3 tn;
+            thatch_look(i.mode < -0.5f ? -i.mode - 1.0f : -1.0f, i.local, lg2, dlx, dly, i.uvoff, dl,
+                        falb, frough, tn, fao);
+            falb *= lerp(1.0f, 0.8f, fv);
+        } else if (i.mat > 4.5f) {
+            // A RAFTER: a round pole up the slope, plain timber in the
+            // piece's own colour with a grain stretched along it.
+            const float g = fire_noise(float3(i.local.x * 40.0f, i.local.y * 4.0f, i.local.z * 4.0f));
+            falb = i.tint * (0.7f + 0.5f * g);
+            frough = 0.8f;
+        } else if (i.mat > 3.5f) {
+            // THATCH: the cover's straw, flat-faced bundles, so its own
+            // face normal frames the scan.
+            const float3 lg2 = normalize(i.lnrm);
+            float3 tn;
+            thatch_look(i.mode < -0.5f ? -i.mode - 1.0f : -1.0f, i.local, lg2, dlx, dly, i.uvoff, dl,
+                        falb, frough, tn, fao);
+            fn = normalize(qrot_build(i.qrot, tn));
+            if (dot(fn, v) < 0.0f) fn = -fn;
+        } else {
+            fire_look(i.mat, i.local, dl, falb, frough, fglow);
+            falb *= i.tint;
+        }
         const float fwet = wet_at(i.world, fn);
         wet_surface(falb, frough, fn, fn, 0.5f, fwet);
-        const Surface fs = make_surface(falb * i.tint, frough, fn, v);
+        const Surface fs = make_surface(falb, frough, fn, v);
         const float flam = dot(fn, kSunDir);
         const float fsh = flam > 0.0f ? shadow_factor(i.world, fn) * saturate(flam * 10.0f) : 0.0f;
         float flm = 1.0f;
         if (i.lm.x >= 0.0f)
             flm = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f).a;
         return scene_out(sun_light(fs, fsh),
-                         ambient_light(fs, i.world) * flm + local_lights(fs, i.world, i.clip) +
+                         ambient_light(fs, i.world) * flm * fao + local_lights(fs, i.world, i.clip) +
                              flash_light(fs, i.world) + fglow,
                          i.world, cam_pos, far_plane, 1.0f, 1.0f);
     }
