@@ -282,7 +282,14 @@ void spark_frame(float dt) {
         // are local lights too, 4 lumens of steady blue -- do not throw
         // orange sparks, which they would have the moment anyone walked
         // into a cave.
-        if (l.flicker < 0.5f) continue;
+        // ANY flicker at all is a flame. The threshold used to be 0.5,
+        // which is slack and not a rule: everything that must stay dark
+        // sets flicker EXACTLY zero (the cave mushrooms, the particle
+        // groups' own lights), and the one thing between was a candle
+        // authored at 0.45 for a gentle guttering -- which silently put
+        // its flame out. A number that decides a yes/no should be read
+        // as the yes/no it is.
+        if (l.flicker <= 0.0f) continue;
         const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
                     dz = l.pos[2] - g_camera.z;
         if (dx * dx + dy * dy + dz * dz > reach2) continue;
@@ -15034,6 +15041,37 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               "menu's tab is '%s'",
                               c_cat.c_str(), l_cat.c_str(), tab.c_str());
                 check(!c_cat.empty() && c_cat == l_cat && tab == "lights", buf);
+
+                // 28e. A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE. Every
+                // placed piece is drawn into every local light's shadow
+                // faces -- including its own -- so a flame inside the
+                // wax that holds it is occluded in every direction: the
+                // piece glows and lights nothing. The candle shipped
+                // that way for a day, and NO NITS READING SAW IT, since
+                // the room keeps its bounce and its fill either way.
+                // The loader refuses it instead.
+                const char* lp = "build/build_test_light.json";
+                if (FILE* lf = std::fopen(lp, "w")) {
+                    std::fprintf(lf, "%s",
+                        "{\"pieces\": [{\"id\": \"l_x\",\n"
+                        "   \"shape\": {\"kind\": \"post\", \"w\": 0.06, \"h\": 0.18, "
+                        "\"thickness\": 0.06},\n"
+                        "   \"light\": {\"lumens\": 13, \"range\": 4.5, \"height\": 0.14}}]}\n");
+                    std::fclose(lf);
+                }
+                engine::build::PieceTable lt;
+                std::string lerr;
+                const bool lloaded = lt.load(lp, lerr);
+                std::snprintf(buf, sizeof buf,
+                              "28e a flame inside its own wax is REFUSED: %s",
+                              lloaded ? "it loaded" : lerr.c_str());
+                check(!lloaded && lerr.find("INSIDE") != std::string::npos, buf);
+                std::snprintf(buf, sizeof buf,
+                              "28f and the shipping candle's flame is above its own body "
+                              "(%.3f against a top of %.3f), flicker %.2f which is a flame at all",
+                              double(cdd.light_height), double(cdd.hi[1]),
+                              double(cdd.light_flicker));
+                check(cdd.light_height > cdd.hi[1] && cdd.light_flicker > 0.0f, buf);
                 build_world_changed();
             }
         }

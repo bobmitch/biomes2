@@ -4026,6 +4026,27 @@ nearest the crosshair and the way to pick another is to point at it.
     exact top and at the exact x and z it was aimed at, snapped 0 -- a
     lattice piece would have been dragged onto a whole metre; and with
     the deck taken away it stands on the ground.
+  - **TWO FAULTS THE CANDLE SHIPPED WITH, both from tuning one row**
+    (found in play: *"the candle lost its particle effect and seems to
+    only be an emitter now without shadow casting and direct light"*).
+    - **A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE.** Every placed piece
+      is drawn into every local light's shadow faces -- including its
+      OWN -- so a flame 0.14 m up a 0.18 m candle is occluded by the wax
+      holding it, in every direction. The piece glows and lights
+      nothing, which is exactly what was reported. The flame is 0.21 m
+      up now, above its own body, and **the loader REFUSES one inside**:
+      no nits reading ever saw this, because the room keeps its bounce
+      and its fill either way, so a guard that measures light could not
+      have caught it and a rule that forbids the shape can.
+    - **ANY FLICKER AT ALL IS A FLAME.** `spark_frame` gated on
+      `flicker < 0.5`, which is slack and not a rule: everything that
+      must stay dark sets flicker EXACTLY zero (the cave mushrooms, the
+      particle groups' own lights). The one thing in between was a
+      candle authored at 0.45 for a gentle guttering -- which silently
+      put its flame out. The gate is `> 0` now. **A number that decides
+      a yes/no should be read as the yes/no it is**, or the next author
+      to pick a reasonable middle value loses a feature and is never
+      told.
   - **It is filed as a LIGHT, not as furniture.** The build menu's tabs
     are the last part of a recipe's own `category`, so where a thing
     lives is data and not a script: `building/lights` puts the candle

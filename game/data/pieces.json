@@ -242,7 +242,7 @@
       "light": {
         "lumens": 13.0,
         "range": 4.5,
-        "height": 0.14,
+        "height": 0.21,
         "colour": "#ffb46b",
         "flicker": 0.45,
         "shadow": true
