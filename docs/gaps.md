@@ -394,8 +394,8 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   the second bounce is albedo squared, about 9%. Widening the ring is the
   fix, and it costs re-traced pieces on every click.
   [Building; ADR-012 phase 1]
-- **The atlas is a fixed 32 MB whether one shed or ten thousand pieces are
-  built**, allocated at startup beside the piece table. It holds 12,091 of
+- **The atlas is a fixed 128 MB whether one shed or ten thousand pieces
+  are built**, allocated at startup beside the piece table. It holds 12,091 of
   the costliest tile in the table, which clears the 10,000 pieces the
   design is written round, and a piece past that is counted rather than
   given a stranger's texels -- but nothing GROWS it, so a build bigger
@@ -684,9 +684,19 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   0.25 m2 column it stands in and a piece at an angle has a staircase
   edge. The quantisation is the foliage bake's and would have to move
   with it. [Building; Ground cover]
-- **A placed piece takes no damage** (phase 4): health is stored and
-  nothing subtracts from it, so a falling tree passes through a roof and
-  `Structures::damage` has no caller. [Building]
+- ~~**A placed piece takes no damage**~~ **DONE** (ADR-009 phase 4,
+  decision 12, 2026-12-05): a falling tree, the player's axe and a
+  creature's blow all hurt a piece, all in the axe's own currency, and a
+  piece they take down returns its full cost to the ground through one
+  door. **What is left is a REASON**: a mimic breaks a door only because
+  the player is behind it and reach does not know about walls -- nothing
+  in any script makes a creature attack a base it cannot see anyone in,
+  and nothing picks the weakest wall. That is behaviour (ADR-007's Lua),
+  not damage. [Building]
+- **THE ATLAS IS A FIXED 128 MB** whether one shed or ten thousand pieces
+  are built (12.5 cm texels on a 4096 atlas since ADR-012 phase 5b; this
+  entry said 32 MB until 2026-12-05, from before the density changed).
+  [Building; ADR-012 phase 0]
 - **`--build-test`'s run of six walls (section 9) fails about one run in
   five**, and only that section: "collinear to 3.762 m, 4 of 6 ON THE
   LEVEL", where a good run is 0 mm and 6 of 6. Seen once in roughly a

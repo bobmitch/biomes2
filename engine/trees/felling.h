@@ -144,6 +144,41 @@ public:
     const std::vector<PlayerHit>& player_hits() const { return player_hits_; }
     void clear_player_hits() { player_hits_.clear(); }
 
+    // WHAT THE PLAYER HAS BUILT, as target segments (ADR-009 decision 12:
+    // "Buildings are a FOURTH target in that same loop"). Felling knows
+    // nothing about `engine/build` and must not: the caller hands it a
+    // capsule and an id a frame, exactly as it hands over the player, and
+    // gets back blows in the axe's own currency to spend on whatever a
+    // piece's health is.
+    //
+    // IT IS THE PIECE'S OWN BOX, not a capsule the caller fitted. The
+    // loop's test is segment against segment, so a capsule is derived
+    // here -- the longest axis, the next longest as its radius -- and
+    // then the contact point is GATED against the box itself. Without
+    // the gate a 0.12 m wall is a cylinder a metre thick and a tree
+    // falling a metre in front of one goes through it.
+    struct BuildTarget {
+        uint32_t id = 0;
+        float c[3] = {0, 0, 0};    // world centre
+        float h[3] = {0, 0, 0};    // half extents in the piece's own frame
+        float cs = 1.0f, sn = 0.0f;   // its yaw, as Structures::Box carries it
+    };
+    void set_build_targets(const BuildTarget* t, size_t n) {
+        build_targets_.assign(t, t + n);
+    }
+    void clear_build_targets() { build_targets_.clear(); }
+
+    // ONE PER (log, piece), added to as the blow bears down: the same peak
+    // rule, for the same reason, as `Impact` and `PlayerHit`.
+    struct BuildHit {
+        uint32_t id = 0;
+        uint32_t tree = 0;
+        int      stage = 0;
+        float    speed = 0.0f, mass = 0.0f, energy = 0.0f, damage = 0.0f;
+    };
+    const std::vector<BuildHit>& build_hits() const { return build_hits_; }
+    void clear_build_hits() { build_hits_.clear(); }
+
     // Keep trunk colliders round (x, z), read every piece's pose from
     // physics, shed the crown of a log that has tipped, age the debris, let
     // a falling trunk hurt what it lands on, and hand the lot to the
@@ -330,6 +365,8 @@ private:
     void   split(Piece& p, float time);
     int    billet(Piece& p, float time);
     void   impacts_frame();
+    std::vector<BuildTarget> build_targets_;
+    std::vector<BuildHit>    build_hits_;
     Piece* make_piece(const Piece& from, float lo, float hi, int stage, const float pos[3],
                       const float rot[4], const float vel[3], const float spin[3], bool asleep);
     void   piece_geometry(Piece& p) const;

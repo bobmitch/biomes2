@@ -121,6 +121,10 @@ const uint32_t kFormat = 3u;           // 1: logs. 2: unused. 3: stumps and piec
 // one above this (`next_piece_` is pre-incremented), so it is the one value
 // in the map that can never be either.
 const uint64_t kPlayerKey = 0x100000000ull;
+// A BUILT PIECE'S KEY in the same peak-load map. A piece id is 32 bits
+// and a tree's key is its own 32, so the player sits above both and the
+// pieces above that -- no two kinds of target can collide.
+const uint64_t kBuildKey = 0x200000000ull;
 
 }  // namespace
 
@@ -935,6 +939,69 @@ void TreeFelling::impacts_frame() {
         // ... and the player, standing in the way. One blow per pair as
         // ever, by the same peak-of-the-load rule: a tree bearing down on
         // them goes on hurting, a log lying on them does not.
+        // WHAT THE PLAYER HAS BUILT (ADR-009 decision 12). The fourth
+        // target in this loop, and the arithmetic is the other three's
+        // exactly: the mass the body met AT the contact, the closing
+        // speed there, the graze floor and the peak-load rule, so a tree
+        // that brushes a roof costs it nothing and one that comes down on
+        // it goes through. The key is the piece's id, which cannot
+        // collide with kPlayerKey or with a tree's.
+        for (size_t bi = 0; bi < build_targets_.size(); ++bi) {
+            const BuildTarget& bt = build_targets_[bi];
+            // The capsule the segment test wants: along the longest axis,
+            // the next longest as the radius.
+            int ax = 0;
+            if (bt.h[1] > bt.h[ax]) ax = 1;
+            if (bt.h[2] > bt.h[ax]) ax = 2;
+            float rr = 0.0f;
+            for (int k = 0; k < 3; ++k)
+                if (k != ax) rr = (std::max)(rr, bt.h[k]);
+            float dir[3] = {0.0f, 0.0f, 0.0f};
+            if (ax == 0) { dir[0] = bt.cs; dir[2] = bt.sn; }
+            else if (ax == 2) { dir[0] = -bt.sn; dir[2] = bt.cs; }
+            else dir[1] = 1.0f;
+            float c[3], d2w[3];
+            for (int k = 0; k < 3; ++k) {
+                c[k] = bt.c[k] - dir[k] * bt.h[ax];
+                d2w[k] = bt.c[k] + dir[k] * bt.h[ax];
+            }
+            Hit h;
+            if (!strike(c, d2w, rr, h)) continue;
+            // AND THE GATE: the contact has to be in the piece's own box,
+            // inflated by the faller's radius. The capsule above is the
+            // broad phase and nothing more -- for a 0.12 m wall it is a
+            // cylinder a metre thick.
+            {
+                const float wx = h.at[0] - bt.c[0], wy = h.at[1] - bt.c[1], wz = h.at[2] - bt.c[2];
+                const float lx = wx * bt.cs + wz * bt.sn;
+                const float lz = -wx * bt.sn + wz * bt.cs;
+                if (std::fabs(lx) > bt.h[0] + p.r || std::fabs(wy) > bt.h[1] + p.r ||
+                    std::fabs(lz) > bt.h[2] + p.r)
+                    continue;
+            }
+            float& peak = p.struck[kBuildKey + uint64_t(bt.id)];
+            if (h.energy <= peak) continue;
+            BuildHit* bh = nullptr;
+            for (size_t i = build_hits_.size(); i-- > 0;)
+                if (build_hits_[i].id == bt.id && build_hits_[i].tree == p.tree &&
+                    build_hits_[i].stage == p.stage) {
+                    bh = &build_hits_[i];
+                    break;
+                }
+            if (!bh) {
+                if (build_hits_.size() > 64) build_hits_.erase(build_hits_.begin());
+                build_hits_.push_back(BuildHit());
+                bh = &build_hits_.back();
+                bh->id = bt.id;
+                bh->tree = p.tree;
+                bh->stage = p.stage;
+            }
+            bh->speed = (std::max)(bh->speed, h.speed);
+            bh->mass = (std::max)(bh->mass, h.mass);
+            bh->energy = (std::max)(bh->energy, h.energy);
+            bh->damage += (h.energy - peak) / tune_.impact_per_chop * tune_.chop_damage;
+            peak = h.energy;
+        }
         if (player_h_ > 0.1f) {
             const float foot = (std::min)(player_r_, 0.45f * player_h_);
             const float c[3] = {player_[0], player_[1] + foot, player_[2]};
