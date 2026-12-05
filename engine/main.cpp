@@ -10663,14 +10663,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // Eye height inside, and the same spot as it was in the
                 // open before the hut went up.
                 int sky_dist = 0;
-                auto measure = [&](const char* name, const char* path) {
+                auto measure = [&](const char* name, const char* path,
+                                  float tsec = 0.0f, bool quiet = false) {
                     g_camera.x = hx; g_camera.y = hgy + 1.5f; g_camera.z = hz;
                     g_camera.yaw = 0.0f; g_camera.pitch = -0.1f;
                     engine::ViewConstants v = {};
-                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    fill_view(g_camera, g_res_w, g_res_h, tsec, v);
                     std::string err;
-                    g_renderer.capture(v, path, err);
-                    for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                    if (!quiet) {
+                        g_renderer.capture(v, path, err);
+                        for (int i = 0; i < leak_frames; ++i) g_renderer.step_offscreen(v);
+                    }
                     g_renderer.capture(v, path, err);
                     const engine::Renderer::ExposureReport& ex = g_renderer.last_exposure();
                     double nits = -1.0;
@@ -10696,6 +10699,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     // ground it reads 0 whether or not one is standing
                     // here.
                     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+                    if (!quiet)
                     std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu boxes, the enclosure at "
                                     "the eye %.3f (the AIR's own, accumulated %.3f), the camera %d m "
                                     "from the sky by path (darkness "
@@ -11061,6 +11065,47 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                      lit_c, dark_c,
                                      dark_c > 0.0 ? lit_c / dark_c : 0.0, double(lux_c),
                                      double(seen_c), ok_candle ? "PASS" : "FAIL");
+
+                        // AND IT FLICKERS, which is the other half of being a flame.
+                        // The thing to measure is the RATE, not the range: a slow sine
+                        // sweeps just as far as a fast one given long enough, and the
+                        // first metric here was a peak-to-peak over a third of a second,
+                        // which called the campfire band (5.9%) BUSIER than the candle
+                        // band (5.2%) and would have passed with the fix deleted. What
+                        // the eye sees -- and what read as "not flickering" -- is how
+                        // much the room moves between one frame and the next, so that is
+                        // what is counted: the mean step between samples 1/30 s apart,
+                        // against THE SAME COUNT OF SAMPLES AT ONE INSTANT as the drift
+                        // floor, because two captures of one scene differ anyway. In
+                        // nits, so the exposure is not in it.
+                        const int kFlickN = 12;
+                        double sw[kFlickN], st[kFlickN];
+                        g_renderer.set_time_of_day(23.0f);
+                        for (int i = 0; i < kFlickN; ++i) {
+                            sw[i] = measure("", "build/leak_hut_candle.bmp", float(i) / 30.0f, true);
+                            st[i] = measure("", "build/leak_hut_candle.bmp", 0.0f, true);
+                        }
+                        g_renderer.set_time_of_day(hour2);
+                        double mean_sw = 0.0, step_sw = 0.0, step_st = 0.0, lo = 1e30, hi = 0.0;
+                        for (int i = 0; i < kFlickN; ++i) {
+                            mean_sw += sw[i] / double(kFlickN);
+                            lo = lo < sw[i] ? lo : sw[i];
+                            hi = hi > sw[i] ? hi : sw[i];
+                            if (i == 0) continue;
+                            step_sw += std::fabs(sw[i] - sw[i - 1]) / double(kFlickN - 1);
+                            step_st += std::fabs(st[i] - st[i - 1]) / double(kFlickN - 1);
+                        }
+                        const double rate = mean_sw > 0.0 ? step_sw / mean_sw : 0.0;
+                        const double rate_floor = mean_sw > 0.0 ? step_st / mean_sw : 0.0;
+                        const bool ok_flick = cd.light_flicker <= 0.0f ||
+                                              (rate > 0.01 && rate > rate_floor * 4.0);
+                        ok_candle = ok_candle && ok_flick;
+                        std::fprintf(f, "  its flicker: the room moves %.2f%% a frame at 30 Hz "
+                                        "(%.4g to %.4g nits over %.2f s) against a still-clock "
+                                        "floor of %.2f%% -- %s\n",
+                                     rate * 100.0, lo, hi, double(kFlickN - 1) / 30.0,
+                                     rate_floor * 100.0, ok_flick ? "PASS" : "FAIL");
+
                         if (can) g_structures.remove(can);
                         g_renderer.set_structures(&g_structures);
                         build_world_changed();

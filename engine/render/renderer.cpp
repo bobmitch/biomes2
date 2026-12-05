@@ -2308,10 +2308,34 @@ bool Renderer::create_lights_pipelines(std::string& error) {
 namespace {
 // A flame's flicker: three incommensurate sines, about +-20% at worst. A
 // light with flicker 0 is steady.
-float flame(float t, uint32_t seed, float amount) {
+//
+// HOW FAST IT FLICKERS IS THE FLAME'S OWN SIZE, not a constant. A pool
+// fire puffs at about 1.5 / sqrt(D) Hz, so a half-metre campfire gutters
+// at ~2 Hz and a candle's centimetre of flame oscillates near 10 -- two
+// different things, and until 2026-12-05 every light in the engine used
+// the CAMPFIRE's band (1.3, 2.2, 3.7 Hz). That is the worst place to
+// put a candle: the eye's sensitivity to luminance flicker peaks around
+// 8-10 Hz and falls away below 4, so one authored at 0.45 was swinging
+// its room by +-9% where almost nobody could see it, and read as no
+// flicker at all. The band is the LIGHT'S OWN LUMENS now -- a flame's
+// area goes with its output, its width with the root of that, and the
+// frequency with the root again, so f scales as lumens^-1/4 -- against
+// the campfire these numbers already describe. One law, nothing to keep
+// in step by hand, which is the rule spark_frame takes its own rate and
+// radius by. A candle lands at 4.3, 7.1 and 12.0 Hz.
+//
+// The AMPLITUDE stays authored, and note that physics would have it the
+// other way round: a big fire is many flamelets averaging out where a
+// candle is one oscillator, so a candle ought to swing MORE than a
+// campfire rather than less. But how much a light wobbles is a look,
+// and a candle by the bed wants to be subtle: flicker is that dial.
+float flame(float t, uint32_t seed, float amount, float lumens) {
     const float s = float(seed % 997u) * 0.37f;
-    return 1.0f + amount * (0.10f * std::sin(t * 8.3f + s) + 0.06f * std::sin(t * 13.7f + s * 1.7f) +
-                            0.04f * std::sin(t * 23.1f + s * 2.3f));
+    const float ref = 1500.0f;   // a campfire, whose band these numbers are
+    float f = std::pow(ref / (lumens > 1.0f ? lumens : 1.0f), 0.25f);
+    f = f < 0.5f ? 0.5f : (f > 4.0f ? 4.0f : f);
+    return 1.0f + amount * (0.10f * std::sin(t * 8.3f * f + s) + 0.06f * std::sin(t * 13.7f * f + s * 1.7f) +
+                            0.04f * std::sin(t * 23.1f * f + s * 2.3f));
 }
 }  // namespace
 
@@ -2695,7 +2719,7 @@ void Renderer::record_lights(const ViewConstants& view) {
     for (size_t i = 0; i < act.size(); ++i) {
         const LocalLight& L = act[i].l;
         LocalLightGpu g = {};
-        const float cd = L.lumens / (4.0f * 3.14159265f) * flame(view.time, L.id * 2654435761u + 17u, L.flicker);
+        const float cd = L.lumens / (4.0f * 3.14159265f) * flame(view.time, L.id * 2654435761u + 17u, L.flicker, L.lumens);
         for (int k = 0; k < 3; ++k) {
             g.pos[k] = L.pos[k];
             g.intensity[k] = L.color[k] * cd;

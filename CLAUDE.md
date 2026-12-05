@@ -4058,6 +4058,53 @@ nearest the crosshair and the way to pick another is to point at it.
     a candle is steadier than that -- and a shadow of its own. Its room
     reads 11x the unlit one and its bounce through the cache is worth
     **+19%**.
+  - **HOW FAST A FLAME FLICKERS IS ITS OWN SIZE, and every light in
+    the engine had a campfire's rate** (2026-12-05, a player: *"not
+    flickering (should be subtle, but there)"*). A pool fire puffs at
+    about 1.5 / sqrt(D) Hz, so a half-metre campfire gutters at ~2 Hz
+    where a candle's centimetre of flame oscillates near 10 -- and
+    `flame()`'s three sines were fixed at 1.3, 2.2 and 3.7 Hz for
+    everything, which is the campfire's band and **the worst place to
+    put a candle**: the eye's sensitivity to luminance flicker peaks
+    around 8-10 Hz and falls away below 4. The modulation was there
+    the whole time (+-9% at flicker 0.45) in a band almost nobody can
+    see it in. The band is the LIGHT'S OWN LUMENS now -- a flame's
+    area goes with its output, its width with the root of that and the
+    frequency with the root again, so f scales as lumens^-1/4 against
+    the campfire's 1500 lm, which keeps the campfire exactly as it was
+    and puts a candle at 4.3, 7.1 and 12.0 Hz. One law and nothing to
+    keep in step by hand, which is the rule `spark_frame` already
+    takes its rate and radius by.
+  - **The AMPLITUDE stays authored, and physics would have it the
+    other way round**: a big fire is many flamelets averaging out
+    where a candle is one oscillator, so a candle ought to swing MORE
+    than a campfire and the comment above saying it is "steadier" is
+    a look, not a finding.
+  - **MEASURING THE RANGE CALLED THE BROKEN VERSION BETTER.** The
+    first metric was the room's peak-to-peak over a third of a second
+    and it read **5.9% on the campfire band against 5.2% on the
+    candle's** -- a slow sine sweeps just as far as a fast one given
+    long enough, so a range says nothing about rate, and that check
+    would have passed with the fix deleted. What the eye sees, and
+    what read as no flicker at all, is how much the room moves between
+    one frame and the NEXT. `--leak-test` counts the mean step between
+    samples 1/30 s apart, in nits so the exposure is not in it, against
+    the same count of samples AT ONE INSTANT as the drift floor:
+    **1.53% a frame against the campfire band's 0.74% and a floor of
+    0.01%**, and the mutant goes red. `--build-test` and `--craft-test`
+    0 failures, every leak verdict unmoved (sealed hut 10,480x, the
+    window 211.0x, the lamp 154.6x, the candle's room 11x and its
+    bounce +13%); walking 6.57 ms.
+  - **WHAT FLICKERS AND WHAT DOES NOT.** The direct light does, and so
+    does `local_fill_irradiance`'s 20% wrapped bounce, which reads the
+    light's live intensity and is at full strength indoors -- so most
+    of a candle's indirect moves with it. What does NOT is the share
+    the SURFACE CACHE carries (+13% of the room): it goes into a
+    piece's baked per-face mean beside an emissive lamp's radiance,
+    where the pixel shader cannot tell the two apart and so cannot
+    scale one live. That is the cache being keyed on geometry, which
+    is the property the whole schedule rests on, and giving a
+    flickering light its own channel means a second atlas (gaps.md).
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

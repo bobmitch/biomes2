@@ -337,6 +337,21 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   UAV store to it writes nothing on this machine, ADR-012 phase 0).
   Worth it only if a red wall throwing red daylight is worth 128 MB.
   [Building; ADR-012]
+- **A FLICKERING LIGHT'S BOUNCE THROUGH THE CACHE IS STEADY**, and only
+  that share of it. A candle's direct light flickers, and so does
+  `local_fill_irradiance`'s 20% wrapped bounce, which reads the light's
+  live intensity and is at full strength indoors -- so most of what a
+  flame puts into a room moves with it. The surface cache's share (+13%
+  of the candle's room) does not: it is baked into a piece's per-face
+  mean beside an emissive lamp's radiance, in the same three channels,
+  so the pixel shader cannot tell the two apart and cannot scale one
+  live. That is the cache being purely a function of the GEOMETRY,
+  which is what lets its schedule be a dirty queue with nothing
+  temporal in it, so the fix is not to make the bake follow the clock:
+  it is a channel of its own for lights that flicker, which is the same
+  second atlas a coloured sky bounce wants (above). Nobody has looked
+  at whether a fifth of the indirect standing still is visible beside
+  four fifths that do not. [Building; ADR-012]
 - ~~**`occludes_light` has no row**~~ **DONE** (ADR-012 phase 4,
   2026-12-05): `wood_window_1x2` is a wall module with a hole, and a room
   with one reads 211x a sealed room and 1% of a doorway. **The frame
