@@ -475,12 +475,33 @@ bool PieceTable::load(const char* path, std::string& error) {
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
             if (sh.has("thickness")) d.thickness = float(sh.number("thickness"));
+            if (sh.has("opening")) {
+                const jsonlite::Value& op = sh.at("opening");
+                d.opening[0] = float(op.number("w"));
+                d.opening[1] = float(op.number("h"));
+                if (d.opening[0] <= 0.0f || d.opening[1] <= 0.0f)
+                    throw std::runtime_error(d.id + ": shape.opening w and h must be positive");
+                if (d.kind != PieceKind::Wall)
+                    throw std::runtime_error(d.id + ": only a wall has an opening");
+            }
             if (d.rise < 0.0f) throw std::runtime_error(d.id + ": shape.rise must be positive");
             if (d.rise > 0.0f && d.kind != PieceKind::Roof45)
                 throw std::runtime_error(d.id + ": only a roof has a rise");
             if (d.w <= 0.0f || d.h <= 0.0f || d.thickness <= 0.0f)
                 throw std::runtime_error(d.id + ": shape w, h and thickness must be positive");
             if (d.health <= 0.0f) throw std::runtime_error(d.id + ": health must be positive");
+            // A HOLE HAS TO LEAVE A FRAME. Checked after w and h are read,
+            // and in CENTIMETRES, which is what the draw gets: the opening
+            // rides in the instance's `look` word at 1 cm and a frame
+            // thinner than that would round away to nothing.
+            if (d.has_opening()) {
+                if (d.opening[0] > d.w - 0.02f || d.opening[1] > d.h - 0.02f)
+                    throw std::runtime_error(d.id + ": shape.opening must leave a frame of at "
+                                                    "least 1 cm on every side");
+                if (d.opening[0] >= 5.11f || d.opening[1] >= 5.11f)
+                    throw std::runtime_error(d.id + ": shape.opening is capped at 5.1 m, which is "
+                                                    "what the draw's packed word holds");
+            }
             if (e.has("emissive")) {
                 const jsonlite::Value& em = e.at("emissive");
                 float c[3] = {1.0f, 1.0f, 1.0f};

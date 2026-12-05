@@ -3746,6 +3746,49 @@ nearest the crosshair and the way to pick another is to point at it.
     with no material takes the first, and `m_stone` in a table with no
     stone is refused by name. 0 failures; `--craft-test` 0; walking
     6.81 ms.
+- **ADR-012 PHASE 4: A WINDOW** (2026-12-05). `wood_window_1x2` is a wall
+  module with a 0.7 x 1.0 m hole in it, and a room with one sits where
+  the ADR said it should: **sealed 0.0029 nits, a window 1.83, a 2 x 4 m
+  doorway 48.5** -- 629x the sealed room and 4% of the doorway, asserted
+  at BOTH ends, because a window that read as a doorway would mean the
+  frame had stopped occluding.
+  - **THE HOLE IS A PIXEL, NOT A MESH.** A frame of four boxes would have
+    twenty-four faces and the surface cache allots a tile per piece with
+    `BG_FACES` of 6, so the mesh stays ONE box and the two big faces
+    DISCARD the opening -- in the colour pass and in the shadow pass,
+    which is the one reason the caster pass has a pixel shader at all. A
+    hole the eye saw through that still cast a solid wall's shadow would
+    be no window.
+  - **`shape.opening` is numbers on a wall**, like every other dimension
+    here (ADR-009 decision 1b): w and h in metres, centred, cut in the
+    faces whose normal is the thickness axis, and the loader REFUSES one
+    that leaves less than a centimetre of frame or goes past 5.1 m --
+    which is what the draw's packed word holds.
+  - **It rides in `look`**, the instance word that has always carried the
+    piece's KIND: three bits of kind, then the opening in centimetres, 9
+    bits each. The struct is four float4 with every word spoken for, and
+    this is the file's own precedent (the grain in a float of padding, a
+    marker's half extents in `tint`, the cache's tile origin in `lm`).
+  - **The light through it is `occludes_light`, which NOTHING HAD EVER
+    READ.** ADR-011 phase 0 derived the tag and said so; `boxes_near`
+    skips a piece that has it clear now, so the GI never sees the piece
+    at all while it still collides, draws, takes damage and feeds the
+    navmesh. The frame's share of the face -- 65% of this one -- is the
+    error that one bit buys, and `shape.parts` is the exact fix
+    (gaps.md).
+  - **FILTER ON `occludes_light` ALONE, NOT `gi_occluder()`.** That is
+    `occludes && occludes_light`, and `occludes` is the SIZE tag: a post
+    and a beam measure 0.400 m2 and fall out of it, so the pair quietly
+    took every post and beam out of the GI. **Section 23 caught it** --
+    the boxes stopped agreeing with the drawn triangles, worst 0.97 of
+    the share open, because two of its five subjects were no longer
+    there.
+  - `--build-test` 27f-h: an opening as wide as its wall is refused by
+    name, the shipping window is a 35% hole that the GI never sees, and
+    no other row has one -- an opening is a discard in two pixel shaders,
+    so a row that grew one by accident would put a hole through a wall
+    and nothing would say so. 0 failures; `--craft-test` 0; walking
+    6.73 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

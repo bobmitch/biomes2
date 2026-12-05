@@ -48,6 +48,26 @@
       "health": 260
     },
     {
+      "id": "wood_window_1x2",
+      "material": "wood",
+      "name": "Wood window 1x2",
+      "category": "walls",
+      "colour": "#754d2d",
+      "health": 180,
+      "occludes_light": false,
+      "_note": "ADR-012 phase 4. An unglazed opening in a wall module: the draw and the shadow pass both cut the hole, so it is seen and lit through, and the GI is told to ignore the whole piece (ADR-011 decision 2's one bit). It still collides, so nobody climbs through it.",
+      "shape": {
+        "kind": "wall",
+        "w": 1.0,
+        "h": 2.0,
+        "thickness": 0.12,
+        "opening": {
+          "w": 0.7,
+          "h": 1.0
+        }
+      }
+    },
+    {
       "id": "wood_wall_2x1",
       "material": "wood",
       "name": "Wood wall 2x1",

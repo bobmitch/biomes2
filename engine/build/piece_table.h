@@ -182,6 +182,24 @@ struct PieceDef {
     // here, so a shallower roof is one more row and no code.
     float rise = 0.0f;
     float thickness = 0.12f;
+    // A HOLE THROUGH IT, in metres, centred on the face: `shape.opening`.
+    // Zero for everything that is solid, which is every row but a window.
+    //
+    // IT IS A PIXEL, NOT A MESH. The mesh stays ONE box -- the surface
+    // cache allots a tile per piece and BG_FACES is 6, so a frame built
+    // of four boxes would have twenty-four faces and no lightmap -- and
+    // the two big faces discard the opening instead, in the draw AND in
+    // the shadow pass. Physics and the navmesh keep the solid box, which
+    // is what stops anyone climbing through a window, and the frame has
+    // no reveal: at 0.12 m there is nothing to see edge-on.
+    //
+    // THE LIGHT THROUGH IT IS `occludes_light`, not this. ADR-011
+    // decision 2 made that one bit on purpose -- the same bit serves a
+    // railing, a lattice and an open frame -- so the GI ignores the WHOLE
+    // piece, frame included. The frame's share of the face is the error
+    // that buys, and `shape.parts` is the exact fix (gaps.md).
+    float opening[2] = {0.0f, 0.0f};
+    bool  has_opening() const { return opening[0] > 0.0f && opening[1] > 0.0f; }
     float health = 200.0f;
     float colour[3] = {0.45f, 0.31f, 0.18f};   // sRGB as typed
     // WHAT IT IS MADE OF, as against what it is painted (ADR-009 decision

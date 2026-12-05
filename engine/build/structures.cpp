@@ -368,6 +368,25 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         const Placed* q = find(id);
         if (!q) continue;
         const PieceDef& d = (*table_)[q->type];
+        // A PIECE THE LIGHTING IS TOLD TO IGNORE IS NOT IN THE LIST AT ALL
+        // (ADR-011 decision 2, read at last by ADR-012 phase 4). That is
+        // what a WINDOW is: the piece still collides, still draws, still
+        // takes damage and still feeds the navmesh -- only the GI never
+        // sees it, so a window module is a hole in the room's shell and a
+        // room with one sits between a sealed room and a doorway.
+        //
+        // The same bit serves a railing, a lattice, a grate and an open
+        // frame, and a shutter is it flipped. It is a BIT and not a
+        // transmission: glass passes 0.85-0.90 of visible light, which is
+        // smaller than the error already underneath it.
+        // `occludes_light` ALONE, and not `gi_occluder()`. That is
+        // `occludes && occludes_light`, and `occludes` is the SIZE tag --
+        // a post and a beam measure 0.400 m2 and fall out of it -- so
+        // filtering on the pair quietly took every post and beam out of
+        // the GI as well. Section 23 caught it: the boxes stopped
+        // agreeing with the drawn triangles, worst 0.97 of the share
+        // open, because two of its five subjects were no longer there.
+        if (!d.occludes_light) continue;
         const float mid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
                               0.5f * (d.lo[2] + d.hi[2])};
         float c[3];

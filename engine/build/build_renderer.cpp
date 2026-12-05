@@ -62,6 +62,25 @@ void frustum_planes(const float m[16], float p[6][4]) {
 
 }  // namespace
 
+// WHAT THE DRAW IS TOLD ABOUT A PIECE'S SHAPE, in one float. `look` has
+// always been the KIND -- which grain to lay on it -- and a window needs
+// its OPENING there too: the instance struct is four float4 with every
+// word spoken for, and this file's own precedent is a value packed into
+// one (the grain in a float of padding, a marker's half extents in
+// `tint`, the cache's tile origin in `lm`).
+//
+// kind in the low three bits, then the opening in CENTIMETRES, width and
+// height, 9 bits each. The largest value is 8 x (511 + 512 x 511) =
+// 2,097,144, and 2^24 is where a float stops counting exactly -- the same
+// bound the tile origin is packed against.
+static float piece_look(const PieceDef& d) {
+    const float k = float(int(d.kind));
+    if (!d.has_opening()) return k;
+    const float ow = float(int(d.opening[0] * 100.0f + 0.5f));
+    const float oh = float(int(d.opening[1] * 100.0f + 0.5f));
+    return k + 8.0f * (ow + 512.0f * oh);
+}
+
 bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
                          ID3D12RootSignature* mesh_root, const PieceTable* table,
                          std::string& error) {
@@ -173,6 +192,11 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     if (!compile_shader(kShader, "vs_build", "vs_5_1", vs, error)) return false;
     if (!compile_shader(kShader, "ps_build", "ps_5_1", ps, error)) return false;
     if (!compile_shader(kShader, "vs_build_shadow", "vs_5_1", vss, error)) return false;
+    // A WINDOW'S HOLE HAS TO BE IN THE SHADOW MAP TOO, or the eye sees
+    // through it and a solid wall's shadow falls on the floor behind.
+    // That is the one reason the caster pass has a pixel shader at all.
+    ComPtr<ID3DBlob> pss;
+    if (!compile_shader(kShader, "ps_build_shadow", "ps_5_1", pss, error)) return false;
     const D3D12_INPUT_ELEMENT_DESC layout[3] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -249,7 +273,7 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     // Under the sun: depth only, both faces, the terrain caster's bias --
     // a hut has to shade its own floor.
     pd.VS = {vss->GetBufferPointer(), vss->GetBufferSize()};
-    pd.PS = {nullptr, 0};
+    pd.PS = {pss->GetBufferPointer(), pss->GetBufferSize()};
     pd.NumRenderTargets = 0;
     pd.RTVFormats[0] = pd.RTVFormats[1] = pd.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -296,7 +320,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             for (int k = 0; k < 3; ++k) g.pos[k] = q.pos[k];
             for (int k = 0; k < 4; ++k) g.rot[k] = q.rot[k];
             for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
-            g.look = float(int(d.kind));
+            g.look = piece_look(d);
             g.mode = 0.0f;
             for (int k = 0; k < 3; ++k) g.emit[k] = d.emissive[k];
             // Its own tile in the surface cache, or -1 if the atlas had no
@@ -334,7 +358,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         // The ghost carries its grain too, faintly: which way round a
         // wall faces is a thing to decide BEFORE putting it down, and a
         // flat green slab says nothing about it.
-        g.look = float(int((*table_)[ghost->type].kind));
+        g.look = piece_look((*table_)[ghost->type]);
         g.mode = ghost->ok ? 1.0f : 2.0f;
         // NO CACHE, and it has to be said: a zeroed struct means the tile
         // at the atlas's own origin, which belongs to some real piece.

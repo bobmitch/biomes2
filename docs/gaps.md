@@ -337,13 +337,25 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   UAV store to it writes nothing on this machine, ADR-012 phase 0).
   Worth it only if a red wall throwing red daylight is worth 128 MB.
   [Building; ADR-012]
-- **`occludes_light` has a MATERIAL now but still no piece** (ADR-012
-  phase 4). `glass` is in the table and sets the bit, and `--build-test`
-  27b proves a pane of it is not an occluder while a shutter of the same
-  glass is -- but nothing is MADE of glass, so no piece has a window and
-  a sealed shed is still the darkest thing a player can build. What is
-  left is a row: a window piece, its recipe and its pane in the draw.
-  [Building; ADR-012]
+- ~~**`occludes_light` has no row**~~ **DONE** (ADR-012 phase 4,
+  2026-12-05): `wood_window_1x2` is a wall module with a hole, and a room
+  with one reads 629x a sealed room and 4% of a doorway. **WHAT IS LEFT
+  IS THE FRAME.** `occludes_light` is one bit over the WHOLE piece, so
+  the frame -- 65% of this window's face -- passes light too. ADR-011
+  decision 2 took that trade knowingly for GLASS (a pane transmits
+  0.85-0.90, smaller than the error underneath it); a frame is a bigger
+  share than that, and the exact fix is `shape.parts` (ADR-011 decision
+  3, never built): an arch is two jambs and a spandrel, a window frame
+  four, and the analytic loop tests the parts. It is not free -- a piece
+  becomes several boxes in `boxes_near`, in `solid_cell`, in the navmesh
+  and in the surface cache, where `BG_FACES` is 6 and a four-box frame
+  has twenty-four faces. [Building; ADR-012 phase 4]
+- **A WINDOW IS UNGLAZED, AND HAS NO REVEAL.** The hole is a discard on
+  the two big faces, so nothing is drawn in the 12 cm between them: the
+  opening's rim shows the wall's thickness only where the geometry
+  already had an edge. At 0.12 m there is little to see, and a glazed
+  pane -- a second piece of `glass`, drawn and still ignored by the GI --
+  is a row rather than a feature. [Building; ADR-012 phase 4]
 - **The trace is the O(n) box loop, not a TLAS** (ADR-012 phase 2). 512
   boxes per piece, 32 rays per texel, and the piece loop is linear per ray
   -- fine for a room and untested for a thousand-piece castle, where a
