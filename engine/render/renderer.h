@@ -454,6 +454,10 @@ public:
     // authored flicker, which is the A/B.
     float flame_draught_gain() const { return flame_draught_; }
     void set_flame_draught(float k) { flame_draught_ = k < 0.0f ? 0.0f : k; }
+    // How far a flame luminous centre wanders, which is what moves the
+    // shadows it throws. 1 ships; 0 pins it and the shadows stand still.
+    float flame_wander_gain() const { return flame_wander_; }
+    void set_flame_wander(float k) { flame_wander_ = k < 0.0f ? 0.0f : k; }
     // A piece came or went inside this world box (ADR-009 decision 8,
     // phase 3). The same three things a dig tells, minus the terrain
     // mesher: a building is not in the field, so no chunk is remeshed.
@@ -1317,6 +1321,7 @@ private:
     BuildField build_field_;
     float build_cam_enclosure_ = 1.0f;
     float flame_draught_ = 1.0f;
+    float flame_wander_ = 1.0f;
     float build_dir_ = kBgDir;
     float build_emit_ = kBgEmit;   // --no-build-emit, and a tunable
     // The share of open sky at the eye that the AIR is lit by: the

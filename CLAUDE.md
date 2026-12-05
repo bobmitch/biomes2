@@ -4111,6 +4111,49 @@ nearest the crosshair and the way to pick another is to point at it.
     `--flame-draught <k>`, 0 for none, which is the A/B): how violent a
     campfire in a gale should look is a taste, and nobody had a knob for
     it until now.
+  - **AND A FLAME IS NOT A FIXED POINT** (2026-12-05, asked for next: *"does
+    the flicker affect light position (to alter shadows) if not, it
+    should"*). It did not, and a light that never moves throws shadows that
+    never move however hard it flickers -- which is most of what tells the
+    eye a room is lit by fire rather than by a bulb on a dimmer. The
+    luminous centre now wanders over a share of the flame's own WIDTH, and
+    that width is already a law: `0.5 sqrt(lumens / 1500)` m, the radius
+    `spark_frame` scatters its sparks over, so a campfire is half a metre
+    across and a candle five centimetres and neither is typed twice. Same
+    band as the brightness, since it is one oscillation seen as a position
+    rather than as a brightness; three incommensurate rates per axis, so the
+    path is a wander and not a circle; and a LEAN the way the air goes, so a
+    fire in a draught throws its shadows downwind.
+  - **ONLY THE GPU RECORD WANDERS, and that is what makes it free.** A
+    light the engine believes has MOVED redraws all six of its shadow faces
+    -- the carried torch's own cost, 72 chunk draws a frame -- and at twelve
+    faces a frame in the whole budget, every campfire jittering would
+    thrash. But the faces are drawn at the SLOT'S CACHED POSITION already
+    (`face_of(L, sl.pos, ...)`), and the move test reads the CPU light, so
+    writing the wander into `g.pos` alone moves the light for every shader
+    and tells the cache nothing. 255 campfires 8.80 ms against 8.81;
+    walking 6.54 / 6.56 against 6.52 / 6.53 with it pinned.
+  - **THE CAP IS THE SHADOW BIAS** (`kFlameWanderMax`, 2 cm). The cube was
+    rendered from the cached position and is sampled from the wandered one,
+    so the stored depth is wrong by up to the offset -- which the bias (3 cm
+    plus a tenth of a texel) absorbs while the offset stays well under it,
+    and would not past it. That shear IS the trick. A campfire would wander
+    15 cm on the law alone and is held to 2, which still swings a shadow
+    far: the throw is the offset times the receiver's distance over the
+    occluder's, so 2 cm past something half a metre away onto a wall four
+    metres off is fourteen.
+  - **Measured** (`--leak-test`, the candle's own room): two captures a
+    tenth of a second apart differ on **52,663 channels by more than 8
+    levels, against 10,314 with the wander pinned** -- the pinned pair being
+    the intensity flicker on its own. The dial is "Flame wander" (the
+    tuning panel's Lighting group, `--flame-wander <k>`, 0 pins it).
+  - **A CAPTURE CARRIES TAA HISTORY INTO THE NEXT ONE, and the first
+    reading came out backwards because of it**: 52,149 channels moving with
+    the wander PINNED against 6,666 with it on, which reads as the feature
+    doing nothing. The first pair after the light has moved is still
+    converging from where it was. Each pair is run twice and the second
+    kept. Every A/B in this engine that captures two images either side of
+    a change has the same trap, and most of them settle for other reasons.
   - **The AMPLITUDE stays authored, and physics would have it the
     other way round**: a big fire is many flamelets averaging out
     where a candle is one oscillator, so a candle ought to swing MORE

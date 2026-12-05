@@ -2806,6 +2806,10 @@ void register_tunables() {
     // nobody has had a dial for until now.
     range("flame_draught", "Lighting", "Wind on flames", 0.0f, 3.0f, 0.1f, "",
           [&] { return R.flame_draught_gain(); }, [&](float v) { R.set_flame_draught(v); });
+    // How far a flame own centre wanders, which is what moves the
+    // shadows it throws. 0 pins it and they stand still: the A/B.
+    range("flame_wander", "Lighting", "Flame wander", 0.0f, 3.0f, 0.1f, "",
+          [&] { return R.flame_wander_gain(); }, [&](float v) { R.set_flame_wander(v); });
     range("fill_reach", "Lighting", "Bounce fill reach", 0.0f, 2.0f, 0.1f, "m",
           [&] { return R.local_fill_reach(); }, [&](float v) { R.set_local_fill_reach(v); });
     // The cascades' normal offset, in texels. It trades acne on rough
@@ -7281,6 +7285,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t fd2 = c2.find("--flame-draught ");
             if (fd2 != std::string::npos)
                 g_renderer.set_flame_draught(float(std::atof(c2.c_str() + fd2 + 16)));
+            const size_t fw2 = c2.find("--flame-wander ");
+            if (fw2 != std::string::npos)
+                g_renderer.set_flame_wander(float(std::atof(c2.c_str() + fw2 + 15)));
             const size_t so = c2.find("--shadow-offset ");
             if (so != std::string::npos)
                 g_renderer.set_shadow_normal_offset(float(std::atof(c2.c_str() + so + 16)));
@@ -11148,6 +11155,59 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                 "%.2fx and %.2fx -- %s\n",
                                      double(d_in_calm), double(d_in_blow), double(d_out_calm),
                                      double(d_out_blow), ok_shelter ? "PASS" : "FAIL");
+
+
+                        // AND THE SHADOWS IT THROWS MOVE, which is the half of being a
+                        // flame that no amount of brightness can do: a light that
+                        // never moves throws shadows that never move. Two captures a
+                        // tenth of a second apart, counted the same way with the
+                        // wander PINNED -- so the pinned pair is the intensity flicker
+                        // on its own, a few per cent over the whole room, and the
+                        // difference between them is the shadows swinging.
+                        auto slurp_c = [](const char* pth, std::vector<unsigned char>& out) {
+                            FILE* b = std::fopen(pth, "rb");
+                            if (!b) return false;
+                            std::fseek(b, 0, SEEK_END);
+                            const long n = std::ftell(b);
+                            std::fseek(b, 54, SEEK_SET);
+                            if (n <= 54) { std::fclose(b); return false; }
+                            out.resize(size_t(n - 54));
+                            const size_t got = std::fread(out.data(), 1, out.size(), b);
+                            std::fclose(b);
+                            return got == out.size();
+                        };
+                        auto swing = [&](float gain) {
+                            g_renderer.set_flame_wander(gain);
+                            std::vector<unsigned char> A, B;
+                            measure("", "build/leak_candle_t0.bmp", 0.0f, true);
+                            const bool ra = slurp_c("build/leak_candle_t0.bmp", A);
+                            measure("", "build/leak_candle_t1.bmp", 0.1f, true);
+                            const bool rb = slurp_c("build/leak_candle_t1.bmp", B);
+                            int n = 0;
+                            if (ra && rb && A.size() == B.size())
+                                for (size_t i = 0; i < A.size(); ++i)
+                                    if (std::abs(int(A[i]) - int(B[i])) > 8) ++n;
+                            return n;
+                        };
+                        const float wander_was = g_renderer.flame_wander_gain();
+                        g_renderer.set_time_of_day(23.0f);
+                        // EACH IS RUN TWICE AND THE SECOND KEPT. A capture carries TAA history
+                        // into the next, so the first pair after the light has moved is still
+                        // converging from where it was -- which read as 52,149 channels against
+                        // 6,666, the wrong way round, and would have been reported as the
+                        // wander doing nothing.
+                        swing(wander_was);
+                        const int sw_on = swing(wander_was);
+                        swing(0.0f);
+                        const int sw_off = swing(0.0f);
+                        g_renderer.set_flame_wander(wander_was);
+                        g_renderer.set_time_of_day(hour2);
+                        const bool ok_swing = wander_was <= 0.0f ||
+                                              (sw_on > 2000 && sw_on > sw_off * 4);
+                        ok_candle = ok_candle && ok_swing;
+                        std::fprintf(f, "  its shadows swing with it: 0.1 s apart, %d channels move "
+                                        "over 8 levels against %d with the wander pinned -- %s\n",
+                                     sw_on, sw_off, ok_swing ? "PASS" : "FAIL");
 
                         if (can) g_structures.remove(can);
                         g_renderer.set_structures(&g_structures);
