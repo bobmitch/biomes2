@@ -62,6 +62,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
             s.windup = 0.0f;
             s.recover = K.attack.recover_s;
             bool lands = false;
+            float player_d = -1.0f;
             if (p.present) {
                 // Chest to chest: its own is half its body's height.
                 float br = 0.4f, bh = 1.8f;
@@ -71,11 +72,26 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                                      p.feet[2] - m.pos[2]};
                 const float d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
                 const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
+                player_d = d;
                 lands = d <= K.attack.reach_m;
                 if (lands && h > 1e-4f) {
                     const float fwd[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
                     const float dot = (fwd[0] * to[0] + fwd[2] * to[2]) / h;
                     lands = dot >= std::cos(K.attack.arc_deg * 0.5f * 0.017453293f);
+                }
+            }
+            // WHAT IS IN THE WAY. Asked before the player is hurt, so a
+            // piece nearer than they are takes the blow instead -- one
+            // swing, one target, which is the axe's rule turned round.
+            if (build_) {
+                float br2 = 0.4f, bh2 = 1.8f;
+                body_capsule(K.size, br2, bh2);
+                const float from[3] = {m.pos[0], m.pos[1] + bh2 * 0.5f, m.pos[2]};
+                const float dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
+                if (build_(from, dir, K.attack.reach_m, K.attack.damage,
+                           lands ? player_d : -1.0f)) {
+                    ++landed_;
+                    continue;
                 }
             }
             if (lands) {

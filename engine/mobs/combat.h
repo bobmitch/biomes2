@@ -73,6 +73,22 @@ public:
     // Creatures that are no longer live are forgotten.
     void update(float dt, const std::vector<Mob>& live, const Target& p, const HitFn& hit);
 
+    // WHAT THE PLAYER HAS BUILT, in the swing's way (ADR-009 decision 12:
+    // "pieces become a target kind. One swing, one target, as now").
+    // Combat knows nothing about `engine/build` and must not: the caller
+    // is handed the blow's origin, its facing, its reach and its damage,
+    // and says whether a piece took it. `player_d` is how far the player
+    // is -- less than zero if they are not a target at all -- so the
+    // caller can give the blow to whichever is NEARER and the same rule
+    // holds for a creature as for the player's own axe.
+    //
+    // A mimic swinging at someone behind a door therefore breaks the
+    // door, with no line in any behaviour script: it already swings when
+    // they are within reach, and reach does not know about walls.
+    using BuildFn = std::function<bool(const float from[3], const float dir[3], float reach,
+                                       float damage, float player_d)>;
+    void set_build_probe(BuildFn f) { build_ = f; }
+
     // The player's swing, from `eye` along `dir` (unit): the nearest
     // creature it reaches. 0 for none. Takes `damage` off it; `died` says
     // its health reached zero (the caller removes it), and `point` is where
@@ -98,6 +114,7 @@ private:
     std::unordered_map<uint32_t, Swing> swings_;
     std::vector<uint32_t> started_;
     uint64_t landed_ = 0, missed_ = 0;
+    BuildFn  build_;
 };
 
 }  // namespace mobs

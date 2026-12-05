@@ -684,14 +684,15 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   0.25 m2 column it stands in and a piece at an angle has a staircase
   edge. The quantisation is the foliage bake's and would have to move
   with it. [Building; Ground cover]
-- ~~**A placed piece takes no damage**~~ **PARTLY DONE** (phase 4,
-  2026-12-05): a FALLING TREE hurts what it lands on, and a piece it
-  takes down returns its full cost to the ground. What has no caller yet
-  is the other half of decision 12 -- **a creature's blow and the
-  player's swing**, which already resolve as a ray against a target
-  (`combat.h`, `swing.h`) and want pieces as a target kind, one swing one
-  target. Until then nothing a MOB does can touch a base, which is the
-  thing that makes a base worth defending. [Building]
+- ~~**A placed piece takes no damage**~~ **DONE** (ADR-009 phase 4,
+  decision 12, 2026-12-05): a falling tree, the player's axe and a
+  creature's blow all hurt a piece, all in the axe's own currency, and a
+  piece they take down returns its full cost to the ground through one
+  door. **What is left is a REASON**: a mimic breaks a door only because
+  the player is behind it and reach does not know about walls -- nothing
+  in any script makes a creature attack a base it cannot see anyone in,
+  and nothing picks the weakest wall. That is behaviour (ADR-007's Lua),
+  not damage. [Building]
 - **THE ATLAS IS A FIXED 128 MB** whether one shed or ten thousand pieces
   are built (12.5 cm texels on a 4096 atlas since ADR-012 phase 5b; this
   entry said 32 MB until 2026-12-05, from before the density changed).

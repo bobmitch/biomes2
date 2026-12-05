@@ -3894,6 +3894,37 @@ nearest the crosshair and the way to pick another is to point at it.
   - `--fell` PASS, `--build-test` and `--craft-test` 0 failures, every
     leak verdict unmoved (sealed hut 10,480x, the window 211.0x, lamp
     154.6x); walking 6.59 ms.
+- **AND THE OTHER HALF OF DECISION 12: A BLOW, EITHER WAY** (2026-12-05).
+  A piece is a TARGET KIND now, for the player's swing and for a
+  creature's, and the rule is the one the axe already followed: **one
+  swing, one target**, whichever is nearer.
+  - **The axe takes a wall** before the tree behind it, at the tool's own
+    damage and reach -- which is the piece's currency too, so an axe takes
+    a wall down in the same number of blows it would a tree of that
+    health and no second scale exists. The HAMMER is still how a piece
+    comes back whole (middle mouse); this is how one is destroyed, and
+    decision 12 gives the same full refund either way.
+  - **A MIMIC SWINGING AT SOMEONE BEHIND A DOOR BREAKS THE DOOR, with no
+    line in any behaviour script.** It already swings when the player is
+    within `reach_m`, and reach does not know about walls -- so the blow
+    simply asks what is in its way first and gives itself to whichever is
+    nearer. `Combat` holds a hook and knows nothing about `engine/build`,
+    the way `TreeFelling` holds one for the same reason.
+  - **ONE DOOR FOR EVERY CAUSE.** `build_take_blow` damages and, when the
+    piece comes down, refunds its full cost to the ground through
+    `build_piece_down` -- the falling tree, the axe and the mimic all
+    spend through it, so there is one place where a destroyed piece's
+    cost is decided and it cannot drift between them.
+  - **The return means CAME DOWN, not took it**, following
+    `Structures::damage`, and the first version of C3 read it the other
+    way: the numbers in the report were already right (the wall 320 ->
+    312, the player untouched) while the check went red. A guard whose
+    own printed figures say PASS is reading the wrong thing.
+  - `--combat-test` C: the axe takes 60 off a 320 wall, a wall worn to one
+    swing comes down and leaves 4 wood on the ground, and a mimic's blow
+    meets the wall first -- 8 off it, and the player **9 -> 9**.
+  - `--combat-test`, `--fell`, `--build-test`, `--craft-test` and
+    `--mimic-test` all pass.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

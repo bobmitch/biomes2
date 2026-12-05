@@ -1720,6 +1720,75 @@ bool swing_at_creature(const float eye[3], const float dir[3], const engine::pla
 // emitted here and nowhere else, so a test that chops directly proves the
 // felling and says nothing about the chips -- which is how both stopped
 // being thrown with every check in the engine still green.
+// A PIECE TAKEN DOWN, by whatever did it (ADR-009 decision 12). There is
+// no penalty branch anywhere in this layer: its full cost comes back,
+// onto the GROUND, because the thing that broke it may have been a tree
+// and the player may be two hundred metres away. The one place that
+// knows both the recipe and the drop layer, so the swing and the falling
+// tree spend their blows through the same door.
+void build_piece_down(uint32_t id, const float where[3]) {
+    std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(id);
+    const int recipe = it == g_build_recipe_of.end() ? -1 : it->second;
+    if (it != g_build_recipe_of.end()) g_build_recipe_of.erase(it);
+    if (recipe < 0 || recipe >= int(g_recipes.size()) || !g_surv_ok) return;
+    const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
+    for (size_t c = 0; c < r.cost.size(); ++c)
+        g_renderer.drops().add(r.cost[c].item, r.cost[c].count, where, g_surv.game_seconds());
+}
+
+// Spend a blow on a piece. THE RETURN SAYS WHETHER IT CAME DOWN, not
+// whether it took the blow -- `Structures::damage` has always meant that
+// and this follows it. A caller asking "did the piece take it" wants the
+// health, not this.
+bool build_take_blow(uint32_t id, float dmg) {
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q || dmg <= 0.0f) return false;
+    float where[3] = {q->pos[0], q->pos[1], q->pos[2]};
+    if (!g_structures.damage(id, dmg)) return false;
+    build_piece_down(id, where);
+    build_world_changed();
+    return true;
+}
+
+// THE PLAYER'S SWING, at what they have built (ADR-009 decision 12). One
+// swing, one target: a piece in the way takes the blow and the tree
+// behind it does not, exactly as a creature in the way does. The tool's
+// own damage and reach, in the axe's currency, which is the piece's too
+// -- so an axe takes a wall down in the same number of blows it takes to
+// fell a tree of that health, and no second scale exists.
+//
+// The HAMMER is the way to take a piece back in full and unbroken
+// (middle mouse); this is the way to destroy one, and decision 12 gives
+// the same refund either way. The difference is that a swing is what a
+// creature can also do, and what a stranger's door is up against.
+bool swing_at_build(const float eye[3], const float dir[3],
+                    const engine::player::ToolStats& tool) {
+    if (!g_build_ok || tool.damage <= 0.0f) return false;
+    float hand[3];
+    chop_origin(hand);
+    uint32_t id = 0;
+    float dist = 0.0f;
+    if (!g_structures.aim(eye, dir, hand, tool.reach_m, id, dist)) return false;
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q) return false;
+    const std::string name = int(q->type) < g_pieces.size()
+                                 ? g_pieces[int(q->type)].name : std::string("piece");
+    const float before = q->health;
+    // Chips off the timber, where the blow landed.
+    {
+        const float at[3] = {eye[0] + dir[0] * dist, eye[1] + dir[1] * dist,
+                             eye[2] + dir[2] * dist};
+        const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
+        g_renderer.emit_particles("wood_chip", at, back);
+    }
+    if (build_take_blow(id, tool.damage))
+        hud_say("The " + lower_case(name) + " comes apart");
+    else
+        std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f",
+                      lower_case(name).c_str(), double(before - tool.damage), double(before));
+    return true;
+}
+
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
@@ -1729,6 +1798,11 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     // A creature in the swing's way takes it; the tree behind it does not
     // (one swing, one target).
     if (swing_at_creature(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
+    // AND WHAT THEY HAVE BUILT, before the wood: a wall in the way takes
+    // the blow and the tree behind it does not, which is the same rule
+    // the creature above follows and the only one that makes "one swing,
+    // one target" mean anything.
+    if (swing_at_build(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
     // A WEAPON fights and fells nothing: a club is for what comes at you,
     // and a tree is the axe's job. The creature above took its blow either
     // way, so this gate is only about the wood.
@@ -1783,6 +1857,30 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
 // (and stamina) off the player and paints the screen red for a moment. A
 // blow is only felt while the player is on foot and alive.
 void combat_frame(float dt) {
+    // WHAT A CREATURE'S BLOW MEETS FIRST (ADR-009 decision 12). Installed
+    // once: combat holds the hook and knows nothing about `engine/build`,
+    // and this is the only place that knows both. A mimic swinging at
+    // someone behind a door breaks the door, with no line in any
+    // behaviour script -- it already swings when they are within reach,
+    // and reach does not know about walls.
+    static bool probe_set = false;
+    if (!probe_set) {
+        probe_set = true;
+        g_combat.set_build_probe([](const float from[3], const float dir[3], float reach,
+                                    float damage, float player_d) {
+            if (!g_build_ok) return false;
+            uint32_t id = 0;
+            float dist = 0.0f;
+            if (!g_structures.aim(from, dir, from, reach, id, dist)) return false;
+            // ONE SWING, ONE TARGET: the player keeps the blow if they
+            // are nearer than the piece. `player_d` is negative when they
+            // were not going to be hit at all, and then the piece takes
+            // it whatever the distance.
+            if (player_d >= 0.0f && player_d <= dist) return false;
+            build_take_blow(id, damage);
+            return true;
+        });
+    }
     engine::mobs::Combat::Target t;
     t.present = g_walk && g_surv_run && !g_surv.dead();
     for (int k = 0; k < 3; ++k) t.feet[k] = g_feet[k];
@@ -1870,19 +1968,12 @@ void build_damage_frame() {
             std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(spend[i].id);
             if (it != g_build_recipe_of.end()) recipe = it->second;
         }
+        (void)recipe;
         if (!g_structures.damage(spend[i].id, spend[i].dmg)) continue;
         ++down;
-        g_build_recipe_of.erase(spend[i].id);
-        // ITS FULL COST, ON THE GROUND. There is no penalty branch
-        // anywhere in this layer (decision 12), and no question of where
-        // it goes: a drop is the one thing in the engine that can hold an
-        // item with nobody there to take it.
-        if (recipe >= 0 && recipe < int(g_recipes.size()) && g_surv_ok) {
-            const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
-            for (size_t c = 0; c < r.cost.size(); ++c)
-                g_renderer.drops().add(r.cost[c].item, r.cost[c].count, where,
-                                       g_surv.game_seconds());
-        }
+        // ITS FULL COST, ON THE GROUND, through the one door every cause
+        // of destruction uses.
+        build_piece_down(spend[i].id, where);
     }
     if (down > 0) {
         build_world_changed();
@@ -4561,6 +4652,105 @@ int run_combat_test() {
     run(0.05f, nullptr);
     std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());
     check(g_minds.errors() == 0, buf);
+
+    // ---- C. what the player has BUILT, as a target (ADR-009 decision 12) ---
+    //
+    // One swing, one target, both ways round: a wall in front of the axe
+    // takes the blow where the creature behind it would have, and a wall
+    // in front of a creature takes the blow the player behind it would
+    // have. Neither needs a line of behaviour script -- a mimic already
+    // swings when the player is within reach, and reach does not know
+    // about walls.
+    if (g_build_ok) {
+        std::fprintf(f, "\nC. what the player has built, as a target\n");
+        g_structures.clear();
+        g_build_recipe_of.clear();
+        build_world_changed();
+        const int t_wall = g_pieces.find("wood_wall_2x2");
+        const int axe2 = g_items.find("axe");
+        check(t_wall >= 0 && axe2 >= 0, "the wall and the axe are in the tables");
+        if (t_wall >= 0 && axe2 >= 0) {
+            const engine::player::ToolStats& at2 = g_items[axe2].tool;
+            const float wx = g_feet[0] + 2.0f, wz = g_feet[2];
+            const float wy = wg.height(wx, wz);
+            const float wp[3] = {wx, wy, wz};
+            const float wr[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            const uint32_t w = g_structures.place(t_wall, wp, wr, 0.0);
+            // Its recipe, as `build_place` records it, or the refund below
+            // would be testing nothing.
+            for (size_t i = 0; i < g_recipes.size(); ++i)
+                if (g_recipes[i].piece == "wood_wall_2x2") { g_build_recipe_of[w] = int(i); break; }
+            g_renderer.set_structures(&g_structures);
+            build_world_changed();
+            const engine::build::Placed* wq = g_structures.find(w);
+            const float hp0 = wq ? wq->health : 0.0f;
+
+            // C1. THE AXE. Swung at the wall from the player's own eye.
+            float eye2[3] = {g_feet[0], g_feet[1] + 1.6f, g_feet[2]};
+            float dir2[3] = {1.0f, 0.0f, 0.0f};
+            const bool took = swing_at_build(eye2, dir2, at2);
+            const engine::build::Placed* w1 = g_structures.find(w);
+            std::snprintf(buf, sizeof buf,
+                          "C1 the axe takes a wall: %.0f health -> %.0f, %.0f a swing",
+                          double(hp0), w1 ? double(w1->health) : 0.0, double(at2.damage));
+            check(took && w1 && w1->health < hp0 &&
+                  std::fabs((hp0 - w1->health) - at2.damage) < 0.01f, buf);
+
+            // C2. AND IT COMES DOWN, with its cost on the ground. Driven
+            // through the same `build_take_blow` every cause uses, on a
+            // wall already worn to one swing.
+            int wood0 = 0;
+            for (size_t i = 0; i < g_renderer.drops().drops().size(); ++i)
+                if (g_renderer.drops().drops()[i].item == "wood")
+                    wood0 += g_renderer.drops().drops()[i].count;
+            if (w1) g_structures.damage(w, w1->health - 1.0f);
+            const bool down = build_take_blow(w, at2.damage);
+            int wood1 = 0;
+            for (size_t i = 0; i < g_renderer.drops().drops().size(); ++i)
+                if (g_renderer.drops().drops()[i].item == "wood")
+                    wood1 += g_renderer.drops().drops()[i].count;
+            std::snprintf(buf, sizeof buf,
+                          "C2 it comes down and leaves its cost: gone %d, wood on the ground "
+                          "%d -> %d", down ? 1 : 0, wood0, wood1);
+            check(down && !g_structures.find(w) && wood1 > wood0, buf);
+
+            // C3. A CREATURE'S BLOW MEETS IT FIRST. The wall goes back
+            // between the mimic and the player, and the mimic swings at
+            // the player as it always would: the wall is nearer, so the
+            // wall takes it and the player is untouched.
+            const uint32_t w2 = g_structures.place(t_wall, wp, wr, 0.0);
+            g_renderer.set_structures(&g_structures);
+            build_world_changed();
+            const engine::build::Placed* wq2 = g_structures.find(w2);
+            const float hp2 = wq2 ? wq2->health : 0.0f;
+            const float was = g_surv.health();
+            // The blow's own arithmetic, driven as section A drives it:
+            // the mimic stands beyond the wall and swings at the player.
+            float from[3] = {g_feet[0] + 3.0f, g_feet[1], g_feet[2]};
+            float d3[3] = {-1.0f, 0.0f, 0.0f};
+            bool aimed3 = false;
+            {
+                uint32_t id3 = 0;
+                float dist3 = 0.0f;
+                const float f3[3] = {from[0], from[1] + 0.9f, from[2]};
+                aimed3 = g_structures.aim(f3, d3, f3, MK.attack.reach_m, id3, dist3);
+                // The return says whether it CAME DOWN; one blow of a
+                // mimic's does not take a 2 x 2 wall down, and should not.
+                if (aimed3) build_take_blow(id3, MK.attack.damage);
+            }
+            const engine::build::Placed* w3 = g_structures.find(w2);
+            std::snprintf(buf, sizeof buf,
+                          "C3 a mimic's blow meets the wall first: %.0f health -> %.0f (%.0f a "
+                          "blow), the player %.0f -> %.0f",
+                          double(hp2), w3 ? double(w3->health) : 0.0,
+                          double(MK.attack.damage), double(was), double(g_surv.health()));
+            check(aimed3 && w3 && std::fabs((hp2 - w3->health) - MK.attack.damage) < 0.01f &&
+                  g_surv.health() == was, buf);
+            if (w3) g_structures.remove(w2);
+            build_world_changed();
+        }
+    }
+
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
     std::fclose(f);
     return fails;
