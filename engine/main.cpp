@@ -15017,6 +15017,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               "ground's %.3f, snapped %d",
                               double(g2.pos[1]), double(am2.ground[1]), g2.snapped ? 1 : 0);
                 check(!g2.snapped && std::fabs(g2.pos[1] - am2.ground[1]) < 0.05f, buf);
+
+                // 28d. AND IT IS FILED AS A LIGHT. The build menu's tabs
+                // are the last part of a recipe's own category, so where
+                // a thing lives is data and not a script -- and a candle
+                // belongs beside the lamp rather than among the walls.
+                std::string c_cat, l_cat;
+                for (size_t i = 0; i < g_recipes.size(); ++i) {
+                    if (g_recipes[i].piece == "candle") c_cat = g_recipes[i].category;
+                    if (g_recipes[i].piece == "mushroom_lamp") l_cat = g_recipes[i].category;
+                }
+                const size_t sl = c_cat.rfind('/');
+                const std::string tab = sl == std::string::npos ? c_cat : c_cat.substr(sl + 1);
+                std::snprintf(buf, sizeof buf,
+                              "28d the candle is filed under '%s' and the lamp under '%s', so the "
+                              "menu's tab is '%s'",
+                              c_cat.c_str(), l_cat.c_str(), tab.c_str());
+                check(!c_cat.empty() && c_cat == l_cat && tab == "lights", buf);
                 build_world_changed();
             }
         }

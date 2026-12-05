@@ -4026,6 +4026,12 @@ nearest the crosshair and the way to pick another is to point at it.
     exact top and at the exact x and z it was aimed at, snapped 0 -- a
     lattice piece would have been dragged onto a whole metre; and with
     the deck taken away it stands on the ground.
+  - **It is filed as a LIGHT, not as furniture.** The build menu's tabs
+    are the last part of a recipe's own `category`, so where a thing
+    lives is data and not a script: `building/lights` puts the candle
+    beside the mushroom lamp, and the lamp moved from the singular
+    `building/light` so the two share one tab rather than sitting in two
+    tabs of one row each.
   - **The candle's own numbers**: 13 lm, **4.5 m** of range because the
     light is small, **flicker 0.45** -- 1.0 is a campfire's guttering and
     a candle is steadier than that -- and a shadow of its own. Its room
