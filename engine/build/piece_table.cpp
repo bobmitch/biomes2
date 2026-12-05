@@ -512,6 +512,29 @@ bool PieceTable::load(const char* path, std::string& error) {
                 // probe rays return a radiance and the draw adds one.
                 for (int k = 0; k < 3; ++k) d.emissive[k] = srgb_to_linear(c[k]) * nits;
             }
+            // WHAT IT BURNS: a local light of its own, placed with it.
+            if (e.has("light")) {
+                const jsonlite::Value& li = e.at("light");
+                d.light_lumens = li.has("lumens") ? float(li.number("lumens")) : 0.0f;
+                d.light_range = li.has("range") ? float(li.number("range")) : 0.0f;
+                d.light_height = li.has("height") ? float(li.number("height")) : 0.0f;
+                if (li.has("flicker")) d.light_flicker = float(li.number("flicker"));
+                if (li.has("shadow")) d.light_shadow = li.boolean("shadow");
+                if (li.has("colour")) {
+                    float c[3] = {1.0f, 1.0f, 1.0f};
+                    parse_colour(li.string("colour"), c);
+                    for (int k = 0; k < 3; ++k) c[k] = srgb_to_linear(c[k]);
+                    // THE COLOUR, NOT THE POWER: the engine's lights carry a
+                    // hue of luminance 1 and their lumens separately, so a
+                    // warmer flame is not a dimmer one.
+                    const float y = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+                    for (int k = 0; k < 3; ++k) d.light_colour[k] = y > 1e-6f ? c[k] / y : 1.0f;
+                }
+                if (d.light_lumens < 0.0f || d.light_range < 0.0f)
+                    throw std::runtime_error(d.id + ": light.lumens and light.range must be positive");
+                if (d.light_lumens > 0.0f && d.light_range <= 0.0f)
+                    throw std::runtime_error(d.id + ": a light with lumens needs a range");
+            }
             // ADR-011 phase 0: the override and the window bit. Both
             // are read by nothing yet, so a row that sets one changes no
             // pixel -- which is the point of deriving them a phase early.

@@ -231,6 +231,25 @@ struct PieceDef {
     // it -- whose radiance is what a cell's rays genuinely sample.
     float emissive[3] = {0, 0, 0};
     bool emits() const { return emissive[0] > 0.0f || emissive[1] > 0.0f || emissive[2] > 0.0f; }
+    // AND WHAT IT BURNS, which is a different thing (ADR-010 decision 7's
+    // own words): "a few rays a probe make a small bright thing noise, so
+    // a candle, a torch or a carried lantern stays a LOCAL LIGHT with its
+    // own shadow; [emissive] is for a face of real size". A flame is a
+    // centimetre across -- no ray budget will ever find it reliably --
+    // and it wants hard shadows anyway, which a bake cannot give.
+    //
+    // So a piece may carry BOTH, and they are not the same light twice: a
+    // candle's `light` is what it casts, and its `emissive` is the flame
+    // and the glow on the wax, which is a square centimetre of actual
+    // surface and lights nothing. A mushroom lamp is the other way round
+    // -- a square metre of panel, all emissive and no light.
+    float light_lumens = 0.0f;
+    float light_colour[3] = {1.0f, 1.0f, 1.0f};   // linear, luminance 1
+    float light_range = 0.0f;
+    float light_height = 0.0f;    // up the piece's own y, from its origin
+    float light_flicker = 1.0f;
+    bool  light_shadow = true;
+    bool  burns() const { return light_lumens > 0.0f && light_range > 0.0f; }
     StationDef station;
     std::vector<SnapPoint> snaps;
 

@@ -1912,6 +1912,53 @@ void combat_frame(float dt) {
 // took it down, exactly what it takes to rebuild comes back) -- onto the
 // GROUND, through the drop layer decision 12b built for this, because a
 // tree can flatten a roof with the player two hundred metres away.
+// WHAT THE PLAYER HAS BUILT THAT BURNS (ADR-010 decision 7). A piece with
+// a `light` block owns a LocalLight for as long as it stands: a real
+// point source with a shadow cube and a flicker, which is what a flame
+// is and what the surface cache deliberately is not -- "a few rays a
+// probe make a small bright thing noise, so a candle, a torch or a
+// carried lantern stays a local light with its own shadow".
+//
+// Synced on the structures' own generation, like everything else that
+// has to notice a placement: place, remove and damage are the only
+// writers and each bumps it.
+std::unordered_map<uint32_t, uint32_t> g_piece_light;   // piece id -> light id
+uint64_t g_piece_light_gen = ~0ull;
+
+void build_lights_frame() {
+    if (!g_build_ok) return;
+    if (g_structures.generation() == g_piece_light_gen) return;
+    g_piece_light_gen = g_structures.generation();
+    std::unordered_map<uint32_t, uint32_t> keep;
+    const std::vector<engine::build::Placed>& ps = g_structures.pieces();
+    for (size_t i = 0; i < ps.size(); ++i) {
+        const engine::build::Placed& q = ps[i];
+        if (int(q.type) >= g_pieces.size()) continue;
+        const engine::build::PieceDef& d = g_pieces[int(q.type)];
+        if (!d.burns()) continue;
+        std::unordered_map<uint32_t, uint32_t>::iterator it = g_piece_light.find(q.id);
+        if (it != g_piece_light.end()) {
+            keep[q.id] = it->second;
+            g_piece_light.erase(it);
+            continue;
+        }
+        engine::LocalLight l;
+        const float up[3] = {0.0f, d.light_height, 0.0f};
+        engine::build::piece_point(q.pos, q.rot, up, l.pos);
+        l.lumens = d.light_lumens;
+        l.range = d.light_range;
+        for (int k = 0; k < 3; ++k) l.color[k] = d.light_colour[k];
+        l.flicker = d.light_flicker;
+        l.shadow = d.light_shadow;
+        keep[q.id] = g_renderer.add_light(l);
+    }
+    // Whatever is left in the old map belongs to a piece that has gone.
+    for (std::unordered_map<uint32_t, uint32_t>::iterator it = g_piece_light.begin();
+         it != g_piece_light.end(); ++it)
+        g_renderer.remove_light(it->second);
+    g_piece_light.swap(keep);
+}
+
 void build_damage_frame() {
     if (!g_build_ok) return;
     static std::vector<engine::TreeFelling::BuildTarget> targets;
@@ -2044,6 +2091,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     }
     felling_hits_frame(dt);
     build_damage_frame();
+    build_lights_frame();
     spark_frame(dt);
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
@@ -10945,6 +10993,80 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     }
                 }
 
+                // A CANDLE, which is the other kind of light a building
+                // can hold (ADR-010 decision 7). The mushroom lamp above
+                // is a square metre of panel, all emissive and no light;
+                // a candle is a centimetre of wick, all light and almost
+                // no emissive -- a real point source with a shadow cube,
+                // because no ray budget will ever find a flame and a
+                // flame wants hard shadows anyway.
+                //
+                // So this measures what the OTHER path is worth in the
+                // same sealed room, at the same hour, against the same
+                // floor.
+                bool ok_candle = false;
+                {
+                    const int t_can = g_pieces.find("candle");
+                    if (t_can < 0) {
+                        std::fprintf(f, "  VOID: no candle in the table\n");
+                    } else {
+                        const engine::build::PieceDef& cd = g_pieces[t_can];
+                        // ITS OWN REFERENCE: the same sealed room at the
+                        // same hour with nothing in it, so the ratio is
+                        // the candle's and not the lamp's leftovers.
+                        const float hour0 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const double dark_c = measure("sealed and unlit, at 23:00",
+                                                      "build/leak_hut_night.bmp");
+                        g_renderer.set_time_of_day(hour0);
+                        const float cp[3] = {hx, top + 0.12f, hz};
+                        const uint32_t can = g_structures.place(t_can, cp, q0, 0.0);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
+                        const float hour2 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const double lit_c = measure("sealed, with one candle in it",
+                                                     "build/leak_hut_candle.bmp");
+                        const float lux_c = g_renderer.light_lux_at_eye();
+                        const float seen_c = g_renderer.light_presence();
+                        g_renderer.set_time_of_day(hour2);
+                        // ITS LIGHT IS NOT IN THE CACHE, and that is the
+                        // decision rather than a gap: what IS in the cache
+                        // is the room's own geometry, so the candle lights
+                        // what it can see and the walls do the rest.
+                        ok_candle = can != 0 && lit_c > dark_c * 5.0 && lux_c > 0.5f;
+                        std::fprintf(f, "  a candle (%.0f lm, %.0f m, flicker %.0f): the room at "
+                                        "23:00 %.4g nits against %.4g unlit (%.0fx); %.3g lux on "
+                                        "the ground under the eye, presence %.2f -- %s\n",
+                                     double(cd.light_lumens), double(cd.light_range),
+                                     double(cd.light_flicker), lit_c, dark_c,
+                                     dark_c > 0.0 ? lit_c / dark_c : 0.0, double(lux_c),
+                                     double(seen_c), ok_candle ? "PASS" : "FAIL");
+                        if (can) g_structures.remove(can);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
+                        // AND THE ROOM GOES BACK. Found by ordering: with
+                        // this block before the window's, the window read
+                        // 0.679 nits where it reads 0.614 on its own --
+                        // a candle placed and taken away left the room
+                        // 10% brighter. It is the class of fault a player
+                        // reported twice, and it is cheap to assert where
+                        // the subject is already standing.
+                        const float hour3 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const double back_c = measure("sealed and unlit again, at 23:00",
+                                                      "build/leak_hut_night2.bmp");
+                        g_renderer.set_time_of_day(hour3);
+                        const bool ok_back = back_c < dark_c * 1.5;
+                        std::fprintf(f, "  the candle taken away: %.4g nits against %.4g before "
+                                        "it was ever placed -- %s\n",
+                                     back_c, dark_c, ok_back ? "PASS" : "FAIL");
+                        ok_candle = ok_candle && ok_back;
+                    }
+                }
+
                 for (int c = 0; c < 2; ++c)
                     if (door[c]) g_structures.remove(door[c]);
                 build_world_changed();
@@ -11217,7 +11339,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
                              sealed_enc, door_enc, d_sealed, d_blind, d_door,
                              (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed &&
-                              opened && ok_dir && ok_emit && ok_gone && ok_window)
+                              opened && ok_dir && ok_emit && ok_gone && ok_window && ok_candle)
                                  ? "PASS"
                                  : "FAIL");
 

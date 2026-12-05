@@ -688,6 +688,18 @@ public:
         lights_.back().id = next_light_id_++;
         return lights_.back().id;
     }
+    // Take one away by the id `add_light` gave back. A placed piece that
+    // burns owns a light for as long as it stands (ADR-010 decision 7: a
+    // flame is a local light, not a surface), so something has to be able
+    // to put it out.
+    bool remove_light(uint32_t id) {
+        for (size_t i = 0; i < lights_.size(); ++i)
+            if (lights_[i].id == id) {
+                lights_.erase(lights_.begin() + ptrdiff_t(i));
+                return true;
+            }
+        return false;
+    }
     void clear_lights() { lights_.clear(); }
     const std::vector<LocalLight>& lights() const { return lights_; }
     size_t light_count() const { return lights_.size() + (torch_on_ ? 1 : 0); }

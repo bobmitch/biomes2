@@ -3925,6 +3925,51 @@ nearest the crosshair and the way to pick another is to point at it.
     meets the wall first -- 8 off it, and the player **9 -> 9**.
   - `--combat-test`, `--fell`, `--build-test`, `--craft-test` and
     `--mimic-test` all pass.
+- **A PIECE CAN BURN, AND THAT IS A DIFFERENT THING FROM GLOWING**
+  (2026-12-05). A `light` block in pieces.json gives a placed piece a
+  LocalLight of its own -- lumens, range, colour, height up its own axis,
+  flicker, a shadow cube -- owned for as long as it stands and synced off
+  the structures' generation like everything else that has to notice a
+  placement.
+  - **The two are not one light twice.** ADR-010 decision 7 settled this
+    before either existed: *"a few rays a probe make a small bright thing
+    noise, so a candle, a torch or a carried lantern stays a LOCAL LIGHT
+    with its own shadow; [emissive] is for a face of real size"*. A
+    centimetre of wick is under one ray in a thousand -- today's cache
+    traces 1024 a texel and a 1 m PANEL across a room was still marginal
+    at 32 -- and a flame wants hard shadows, which a bake cannot give. So
+    `light` is what a piece casts and `emissive` is the lit surface of
+    it: a candle is all light and a square centimetre of glow, a mushroom
+    lamp is a square metre of glow and no light at all.
+  - **`candle`: 13 lumens at 7 m, flicker 1, the flame 0.14 m up.** 13 lm
+    is a real wax candle and the unit is named after it (one candela at a
+    metre), so it is feeble on purpose -- the lamp is a room light and
+    this is a table light. Measured in `--leak-test`'s sealed hut at
+    23:00: **0.00999 nits against 0.00101 unlit, 9.9x**, with **7.67 lux**
+    on the ground under the eye and light presence 1.00, so the eye opens
+    to it (the emitter probe from earlier today counts a piece's light,
+    and now a piece's LIGHT is a light).
+  - **AND THE ROOM GOES BACK**: taken away, the hut reads **0.001014
+    against 0.001014** before it was ever placed, bit for bit. Worth
+    asserting because it is the class of fault a player reported twice.
+  - **A +10% that was NOT a residue.** With the candle's block ordered
+    before the window's, the window read 0.679 nits where it reads 0.614
+    on its own -- and the cause is the camera ENCLOSURE, which is a
+    running mean over frames (`0.000 -> 0.094` against `0.000 -> 0.062`
+    in the verdict line). Extra captures at a spot move it, and the
+    mist's share of the room moves with it. **A nits reading in this test
+    is not independent of how many frames came before it.**
+  - **What does NOT contribute to the surface cache: the campfire, the
+    carried torch, and this candle.** They light a room through the local
+    lights -- direct with a shadow cube, plus `local_fill_irradiance`'s
+    20% wrapped bounce, which is at full strength indoors because
+    `nf_cover` is 0 inside a building. What the cache could carry for a
+    STATIC one is the bounce proper, analytically (no rays needed: a
+    point light's irradiance at a texel is lumens over 4 pi d squared, a
+    cosine and one visibility ray), which would put a campfire's light
+    round a corner where the fill cannot. That is the next piece, and the
+    torch can never have it: it moves, and the cache is keyed on geometry
+    (gaps.md).
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
