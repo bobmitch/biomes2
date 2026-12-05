@@ -3853,6 +3853,47 @@ nearest the crosshair and the way to pick another is to point at it.
   - 0 failures in `--build-test` and `--craft-test`, cracks 0, every other
     verdict unmoved (sealed hut 10,480x, hall 1,460x / 4,388x, storey
     8,111x, lamp 154.6x); walking 6.60 ms.
+- **ADR-009 PHASE 4: A FALLING TREE GOES THROUGH A ROOF** (2026-12-05).
+  What the player has built is the FOURTH thing `impacts_frame` can hurt,
+  after the trees still standing, the logs already lying about and the
+  player themself -- and it costs no second scale of damage, because a
+  piece's health is already in the AXE'S OWN CURRENCY (decision 12). The
+  arithmetic is the other three's exactly: the mass the body met AT the
+  contact, the closing speed there, the graze floor and the peak-load
+  rule, so a tree that brushes a wall costs it nothing.
+  - **The targets go in and the blows come out.** `TreeFelling` knows
+    nothing about `engine/build` and must not: the caller hands it a
+    piece's box and an id a frame (`set_build_targets`), exactly as it
+    hands over the player, and drains `build_hits()` into
+    `Structures::damage` -- which had been written since phase 2 with no
+    caller at all.
+  - **IT IS THE BOX, NOT A CAPSULE THE CALLER FITTED.** The loop's test
+    is segment against segment, so a capsule is derived inside -- the
+    longest axis, the next longest as its radius -- and then the contact
+    point is GATED against the box itself. Without the gate a 0.12 m wall
+    is a cylinder a metre thick and a tree falling a metre in front of
+    one goes through it.
+  - **A destroyed piece returns its FULL cost, onto the GROUND.** There is
+    no penalty branch anywhere in this layer (decision 12): whatever took
+    it down, exactly what it takes to rebuild comes back -- and it goes
+    to the drop layer decision 12b built for this, because a tree can
+    flatten a roof with the player two hundred metres away.
+  - **A 2 x 2 WALL SHRUGS OFF ONE TREE, and that is the right answer.**
+    320 health against about sixty from a 15.8 m tree landing on it: a
+    tree damages a hut, it does not flatten it. So `--fell` phase 10's
+    subject is a wall ALREADY down to 15 health, which the same fall
+    finishes -- 0 left, IT CAME DOWN, and the wood on the ground goes
+    **4 -> 8**, its recipe's cost back in full. Its recipe is registered
+    as `build_place` would, or the test would prove the damage and not
+    the drop.
+  - **The flag was read a phase too early.** Phase 10 lives inside phase
+    9, which runs AFTER the verdict line that collected phases 5-8, so
+    `wall_ok` was always false there however green the phase printed. It
+    goes with the crush verdict instead. A test whose own report says
+    `ok` while the run says `FAIL` is the tell.
+  - `--fell` PASS, `--build-test` and `--craft-test` 0 failures, every
+    leak verdict unmoved (sealed hut 10,480x, the window 211.0x, lamp
+    154.6x); walking 6.59 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
