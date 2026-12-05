@@ -24,7 +24,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/nav/` | The navmesh (ADR-007): `nav_tile.h` builds one Recast/Detour tile from the field's solid spans, the water and the obstacles; `nav_world.h` streams tiles round the player on workers and answers queries. Recast/Detour is the `third_party/recastnavigation` submodule (v1.6.0, zlib). |
 | `engine/particles/` | Particles, ambient fields and smoke (ADR-008; phases 1, 2 and most of 3): `environment.h`, the substrate -- the wind at a point, whether it is under cover, whether a point is solid, the way out -- compiled as C++ AND HLSL, sampling per language (three of the four read the near field's textures), the MEANING shared; `--env-probe` checks the two agree. `particle_table.h` reads `game/data/particles.json`, where **a kind is a ROW, not a C++ type** -- a closed vocabulary of modules (emit shapes, forces, collision responses, draw modes) that a row composes, with `on_hit` naming another kind so they chain. `particles.h` is the ballistic layer: the pool is **per-kind RING slices**, so "a kind over its cap drops the oldest" falls out with no free list, no compaction and no atomics; the CPU owns the cursors and rolls each burst, the GPU spawns and integrates (`particles.hlsl`), colliding against the near field's occupancy. `--particle-test` covers the table's rules and the simulation on a synthetic world. The draw (`particles_draw.hlsl`) is on the TERRAIN's root signature after the rocks and mushrooms, as they are -- no vertex buffer, `DrawInstanced(6, pool)` with the quad from `SV_VertexID`. **Three draw modes, two passes**: `cutout` (alpha-tested, depth-writing, lit like any other surface) and `cloud` share one pass and branch in the pixel shader; `additive` has its own, blended and depth-testing only, recorded LAST of the scene (below). Both passes walk the whole pool and drop what is not theirs -- the mode is the top two bits of the particle's packed colour, since the draw has one root SRV and the pool takes it; `Renderer::emit_particles(id, pos, dir)` throws a burst, and `land_swing` throws wood chips where the axe bites -- **played and confirmed** (2026-11-28): chopping throws chips that fall, bounce and fade as the table asks. Cracks 0 with an empty pool. `--shot ... --particle-burst` is the guard: it throws a burst 2.5 m ahead, lets the still's own sixteen warm-up frames fly it (`--post-dt` held at 1/20, since nothing moves during a capture -- `--trample`'s problem with the other answer), reads the pool back, then shoots the scene again and counts the pixels that move. It takes FOUR captures in two adjacent pairs: the shot against the layer off (the chips), and -- AT 23:00 -- the scene against itself with the additive pass off (the sparks). The night pair is forced by what a spark is: it reads as an ember only while its luminance is within a stop or two of where the exposure clips, which beside a campfire is tens of nits, and tens of nits against a daylit scene of thousands is nothing AT ANY EXPOSURE -- the ratio is what matters and exposure cannot change it. **Both of those things matter.** Comparing both against the first shot put the additive measurement against a drift floor bigger than its own signal (the two captures of a windy wood differ by 226 pixels over 96 levels on their own, two apart, against 6 adjacent), and the check passed with the additive draw deleted. And the SIMULATION IS FROZEN for the two comparison captures (`--post-dt` 0): each capture flies the burst another 0.8 s, so without it the second shot holds the same chips somewhere else and the count was the chips' own movement -- 204 pixels, exactly the chips' number, with no spark among them. Current: sparks 2330 against a floor of 37, chips 734 against 6. `<shot>.particles.txt`, exit code = failures. **It throws its own subject for each draw mode**, because a guard can only see what is in shot: chips at 2.5 m, sparks at 1.1 m (at the chips' distance a one-centimetre spark is a two-pixel dot and seventy of them are under the drift), and chip bursts from 0.9 m over REAL GROUND found by marching the view ray from low in the frame upward -- which is how `on_hit` is observed at all. Each subject is a tuning problem in BOTH directions: with the additive pair shot in DAYLIGHT, the dust burst that used to stand in for the cloud mode resolved differently enough under TAA between captures to take the sparks' floor from 67 pixels to 758, which was more than the sparks were worth -- moving that pair to night removed the problem rather than tuning round it. And `on_hit` is counted only within 4 m OF THE LANDING SITE, because another burst of the same kind was in shot and a bare count said "yes" with the collision never recorded. **Phase 3 in part**: seven ballistic kinds (`wood_chip`, `leaf`, `blood`, `spark`, `grit`, `dirt`, `grass_blade`) and pollen, with leaves shaken from a struck tree, blood at the blow (`swing_at_creature`'s own hit point) and on the player when a tree lands on them, and sparks off every campfire within 45 m on a 0.11 s clock. **The additive pass was DRAWN IN THE WRONG PLACE, and nothing was wrong with the PSO, the blend or the shaders** (fixed 2026-11-28). It is blended and writes no depth -- a glow must not occlude what is behind it -- so it leaves the depth buffer holding what was there before it, which near the camera is the distant ground. Recorded among the opaque geometry with the cutout pass, every pass that followed -- forage, the character, the trees and their prepass, the ground cover -- passed its own depth test against that untouched depth and painted straight over the sparks; in the spawn wood that is most of the frame. `record_draw_additive` is now recorded after the ground cover, last of the scene, and sparks read as sparks in daylight. Blended last is the ordinary rule; additive is commutative, so they still sort among themselves not at all. **Six measurements had each concluded something false about the pipeline**, and the reason is worth keeping: a pixel count over the WHOLE layer cannot tell the two passes apart, so "the spark kind set to cutout draws" and "the additive PSO draws nothing at 100x brightness" were both read off a number the cutout chips dominated. What settled it was `--gpu-profile`'s pipeline statistics -- the additive draw rasterising 100 primitives and running 1,171 pixel-shader invocations a frame while nothing reached the screen, which rules out every state and every shader in one reading -- and then a marked debug colour (`scene_flat`) with `--no-trees --no-foliage --no-forage`, where the sparks appeared. **Reach for the pipeline statistics before bisecting a PSO.** **What a spark is WORTH went round twice, and the second trip is the lesson.** 40 nits is five stops under middle grey in daylight, so a spark was correctly invisible even once it was drawn; raised to 3000 it was visible by day and came out WHITE at night, which a player reported. That is not the tonemap: beside a campfire the meter settles near 2.7 nits of middle grey, so anything over ~250 clips every channel and AgX takes it to white, while an orange ember wants its RED clipped and its green near the clip -- 40 to 110 nits. **One constant cannot serve both ends of the day, and night is what sparks are for**, so it is now 8 to 200 nits PER PARTICLE (skewed low, from the seed) and cooling as it ages, dimmer and redder: a shower holds dim embers, bright orange ones and a few white-hot, which is the variety a flat constant cannot give however it is set. In daylight they are faint, as real sparks at noon are. It is still a shader constant pair, which decision 3 says it should not be -- the draw has one root SRV and the pool takes it, so there is nowhere a per-kind table could be read from (gaps.md). **`on_hit` fires, once per landing, and is guarded**: the ring cursors moved to the GPU (an atomic per spawn, so `cs_integrate` can allocate too -- two allocators on one ring is a race), a collision records a `HitEvent`, and `cs_hit_spawn` spawns from it in a pass of its OWN after a barrier, since writing a particle into a slot another thread is integrating would tear a store nothing makes atomic. **It works in play** (seen 2026-11-28: chopping a felled trunk throws chips, the chips land, and `dust_puff` appears -- nothing else can spawn that kind). **`--particle-burst` saw none of it, and the test was the thing that was wrong**: its chips were thrown from 2.5 m ahead of a camera 22 m up, so they were still 16 m in the air when the still was taken. The window is 0.8 s by construction (the burst has to stay in frame), so a landing is arranged in SPACE rather than waited for in time -- the guard now finds real ground along the view ray and throws from 0.9 m over it. It counts the puffs BY KIND (nothing else spawns a dust puff during a capture) and asserts them, where `live - emitted` also moves when a life runs out. That immediately found a second fault: **a hit fired every frame, not once**. A chip at rest is in contact every frame -- cs_integrate holds it at its last good position and the next step still wants to enter the rock -- and the roll is a fixed function of the seed, so one chip threw a fresh puff per frame for as long as it lay there: 42 live puffs under 18 chips where the chance is a quarter. A spent bit in the particle (the kind word's top bit) fixed it; 7 puffs now. **The dust is a CLOUD, not a disc** (2026-11-28; the dust is REMOVED -- see the end of this entry -- and this and the paragraph on motes below are kept for what they taught): it read as a flat grey lozenge, which is decision 13's foreclosed soft alpha arriving exactly where the ADR said it would. Of the three escapes the ADR names, the medium layer is ruled out by its own decision 9 (froxels are view-aligned and log-spaced, so the first metre is blobby -- that bit belongs in Layer B), and weighted-blended OIT costs two more targets and a resolve on every scene PSO plus the translucent overdraw the trees' prepass exists to kill. What is done instead is a fourth escape the engine had already invented for the trees: **`draw: "cloud"`**, a third draw mode that stays alpha-TESTED -- order-independent, depth-writing, no new target, nothing else in the frame changed -- and cuts the card into a lattice of SPECKS whose coverage thins with age, so a puff tears apart and goes instead of a disc switching off. It also GROWS to 2.6x over its life (in the card alone; the simulation is untouched) and is lit by `leaf_sun_light`'s wrap and transmission, because dust catches light from every side and a plate's N.L turns a puff black the moment the sun is behind it. **The lattice follows the card's size on screen**, one cell up to fourteen -- the trees' `leaf_cluster` lesson: a fixed five cells on a four-pixel puff is a lottery per pixel, and it came out as nothing at all. Two traps on the way: the mode needed two bits, which is why on_hit's spent flag moved to the kind word; and **a screen-space derivative inside the cloud branch is undefined** (non-uniform control flow) -- `fwidth` there returned NaN, every comparison went false and the whole kind drew nothing, so the card's pixel width is measured in the caller. **What a first play session changed** (2026-11-28, all of it from watching rather than measuring). **Sparks**: white at night (above); half as many as wanted; and thrown from ONE POINT, where a fire is half a metre across. A burst now carries its own emitter RADIUS -- scattered over a disc at the origin -- and it belongs to the emitter and not to the kind, since the same spark row serves a campfire and a torch; it rides in the spawn request's dead words (`begin`, `ring`, `base` have meant nothing since the ring cursors moved to the GPU), and a row's `emit.radius_m` is the fallback. `spark_frame` takes the rate AND the radius from the LIGHT'S OWN LUMENS -- a campfire's 1500 gives two bursts a tick over half a metre -- so there is one rule and nothing to keep in step by hand. The RATE has a floor of one burst a tick, though, which straight lumens does not give: a torch's 200 came out at one burst in four ticks and read as the odd stray ember rather than as a flame, where what is wanted is a small campfire. Only the radius really falls away with the flame (18 cm for a torch). It also gates on `flicker`, the engine's own word for a flame, which stops the cave mushrooms (local lights too, 4 lumens of steady blue) throwing orange sparks at anyone who walks into a cave. **Leaves fell without turning, and the spin was not the problem: the SHAPE was.** A cutout speck was cut as a disc, and a disc cannot show that it is rotating however carefully it is spun. Cutout specks have a SHAPE of their own now -- the row's `cut`, disc or triangle -- elongated up to 2.4x from the particle's own seed, and the card rolls on the particle's own age at a rate that goes with its speed, so a chip flips as it flies and a leaf turns over as it falls, for no new force. `wood_chip` is a TRIANGLE: a splinter, narrowed across rather than squashed along, so a high aspect is a long thin one and not a squat wedge. The cut rides in the KIND word's spare bits (the kind itself is the low sixteen) for the same reason the draw mode rides in the colour: the draw has one root SRV and the pool takes it, so there is no kind table to look anything up in. **Sizes are the ones they started with**: chips 1.5-4.5 cm and blood 1.2-3.5 cm were doubled when they seemed too faint to see, and put straight back -- what was missing was the SHAPE, not the area. Leaves also gained **`flutter`**, a force module of their own: drag can only ever pull a particle towards the air's own motion, so it cannot make a leaf sheer from side to side, which is the thing that makes one read as a leaf. **Dust is DOZENS OF MOTES, not one clever card** (removed since; see the end), and that took two goes. The first cut a single card into a lattice of specks across its face, and the verdict on it was exact: "a disc texture of dots instead of voluminous dust puffs". It is right and it is structural -- every dot on one card lies in one plane at one depth, so no pattern however good gives the thing volume. **Volume comes from the motes being in different places.** `dust_puff` throws 40-56 of 4-13 cm over a 16 cm radius now, and each one is TRANSLUCENT, by spending COVERAGE instead of alpha. Decision 13 forecloses soft alpha and dust is the effect that really wants it; what the layer can do instead is keep a SHARE of a mote's pixels at random and let TAA resolve them -- the trees' dither used as translucency rather than as a fade. Two things make that work rather than crawl: the pattern is fixed in the CARD, so it travels with the mote (a screen-fixed one stands still while the thing slides under it -- the willow's lesson), and a cell is ONE PIXEL, because at a pixel and a half the kept pixels read as flecks: at this coverage a cell is only kept now and then, so anything bigger shows up as a speck of its own. **The per-mote share is not the cloud's opacity and is nowhere near it** -- the motes overlap about nine deep in the middle, so they compound: half a mote measured 97% opaque in the core, which is what "too opaque" looked like, and a sixteenth (`kCloudOpacity` 0.06) is roughly half. MEASURED, not judged: `--particle-burst`'s two shots compared over the puff give the share of pixels the dust took. A mote no longer shrinks as it ages either -- that was fighting the growth, and sqrt(0.3) x 2.4 is hardly any expansion at all. It keeps its disc, grows over the WHOLE life rather than at the end of it, and thins away instead, which is what a puff of dust does. Getting there was a balance, and both ends of it look wrong in a way worth remembering: motes bigger than the spread are a heap of pale pebbles, and motes smaller than it are a scatter of separate lumps -- a cloud wants them OVERLAPPING at the core and frayed at the silhouette. **Then it was a flat white cut-out anyway**, and the reason is not the silhouette: at a 0.29 albedo in full sun a mote is thousands of nits against a shaded wood, every one of them clips, and the billows cannot show until the near side is lit and the far side is not. Two things fixed that. A mote's normal is its own direction of TRAVEL -- a sphere emit hands each one an outward velocity already, which is exactly a lump's normal -- and a mote returns only `kCloudLit` (a third) of what reaches it, direct AND ambient, because a puff of dust is not an opaque Lambertian plate and most of the light goes through it. Scaling the sun alone was not enough: the sky term held it over the clip by itself. And it came only from an axe on a log, because `on_hit` was the only thing throwing it -- a falling TREE now raises it where it lands, at up to six places along its length (`felling.h`'s `kDustApart`, 1.2 m apart, over `kDustSpeed`), which is what a trunk coming down actually does. Remembering the places is what stops a body at rest -- in contact every frame from then on -- pouring dust out forever, and they are FORGOTTEN once it has lain still for `kDustForget`, so a log knocked about later is a new landing rather than silent for having landed once. **What else comes up is the ENERGY's business**, half m v squared on the piece's own mass at the contact: dust is what any landing raises, `grass_blade` over `kTurfJoules` (2 kJ) and `dirt` over `kDirtJoules` (8 kJ), so a round of firewood dropped puffs and a bole coming down throws turf. Energy and not speed, because a three-tonne oak and a billet arriving at the same speed are not the same event. It applies to every piece with a body of its own, which today is all the felled wood there is -- creatures and the player are not watched for contacts, so nothing else in the engine can raise dust yet (gaps.md). **The guard proved the layer and nothing that USES it** (2026-11-28, found by a player, not by a test): every check was green while chips, blood and dust had stopped reaching the screen, because `--particle-burst` calls `emit_particles` ITSELF. It exercises the pool, the simulation, both passes and the draw, and says nothing about whether chopping throws chips -- the game's own emitters had no test at all. `--fell` drives a real tree from the first blow to firewood and renders every frame, so it is where that belongs, and it was chopping by calling `TreeFelling::chop` DIRECTLY -- past `land_swing`, which is the only place the axe's chips and blood are thrown. It now swings the way the player does (`land_swing` returns the chop result for it) and ASSERTS that the axe threw chips and the falling tree raised dust: 108 and 134 on the shipping seed, 0 and FAIL with the one emit line removed. **A test that stands in for the caller tests everything except the caller.** **Phase 4: a kind can cast LIGHT** (decision 7), and the `spark` row does -- 1.5 lm a particle, 7 m, capped at 140. **Emissive and illuminating are different things**, and the plan's grouping was wrong in a way worth keeping: "one light at the live particles' centroid" reads as one light per KIND, which is wrong the moment two campfires throw the same row -- the centroid of every spark in the world hangs in the air between them, lighting neither. **A group is an EMITTER**: `light.max_lights` is how many groups a kind may hold, the CPU picks a burst's group where it queues it (within `kGroupMerge` 2 m of a group's last origin joins it, else a free slot, else the DIMMEST -- the trample map's budget rule), and the index rides in three spare bits of the particle's kind word as the cut and the draw mode ride in theirs. **The reduction is on the GPU and the light is a frame late**: the centroid and the live count are facts about the simulation and the simulation is on the GPU, where the alternative was the CPU modelling its own bursts from their emit times and the row's life range -- a second copy of the simulation, free to drift, which is the bug `environment.h` exists to prevent. `cs_group_light` is one thread group per slot striding the kind's ring, copied back and read when that frame index comes round (`record_lights`'s own contract, beside the light stats). A group light is an ORDINARY `LocalLight`: no reserved budget, so it joins the one importance sort and a nearer fire outranks it by arithmetic (the shot report's `particle lights:` line prints that comparison); unshadowed unless the row asks; and **flicker 0, which is not cosmetic** -- `spark_frame` throws sparks off every light that calls itself a flame, so a spark group claiming to be one would feed itself for ever. **A lighting kind may not be an `on_hit` target**, and the loader refuses it: a hit burst is spawned on the GPU from a collision the CPU never saw, so it has no group and would light nothing silently. `--particle-test` section D is the arithmetic -- the GPU's centroid against the CPU's own mean over the same pool, two independent sums of the same particles -- and `--particle-burst` is the picture: a shower thrown over REAL GROUND (a guard can only see what is in shot) and a third night capture with the light suppressed, where the sparks are drawn identically in both so every pixel that moves is ground the shower lit. 4,052 pixels over 96 levels, 0.4% of the frame and 97% of them in the two screen cells holding the shower, against 106 with `--no-particle-lights`; the frame 4.008 ms against 4.021. **The upper bound is asserted as well as the lower**: a light bright enough to shift auto-exposure would move the WHOLE frame, which reads as an enormous count and proves nothing about where the light went. `"each"` (one light per particle, a few at most) is built and nothing uses it. **LAYER D, THE MEDIUM (smoke), WAS BUILT AND REMOVED** -- git tag `smoke-last`, and ADR-008's "Layer D: built and removed" for what it taught. Both phases worked; the picture did not earn the machinery (a campfire's plume read as a soft grey drift, under a 4 MB toroidal grid, five compute passes, a block list with an indirect dispatch, a probe with its own readback and a fourth root parameter on the mist). The two findings to carry forward: **a cell under a ceiling could never be filled**, because a BACKWARD advection PULLS and "blocked above, so it spreads sideways instead" leaves that cell pulling only from its empty neighbours; and **"it dilutes before it reaches the roof" was an INFERENCE** from probes with a two-metre gap in them, which reached three documents before anyone probed the gap. **Phase 5: LAYER C, the ambient fields** (`ambient.{h,cpp}`, `shaders/ambient.hlsl`) -- pollen, and snow, ash and fireflies by the same code. **Nothing is stored**: these have no spawn moment and no lifetime, so there is no pool, no queue and no free list -- a mote is a hash of its index and the clock, wrapped into a box round the camera, which is `rain.h`'s pattern made general. The whole of the class's bookkeeping is DECIDING HOW MANY there are: the row's `where` is a field evaluated at the camera, and zero density is zero instances and no cost. **Which biomes is NOT in particles.json**: invariant 7 forbids naming a biome in engine code and a table the engine owns is the same thing, so a biome's own row in archetypes.json carries `"ambient": {"pollen": 1.0}` as it carries `fog` and `forage`, read there by `AmbientField` the way `FogMap` reads `fog` -- worldgen's loader untouched, nothing upstream of the hash. The blend is `worldgen::biome_mix`'s own weights, so a field fades at a boundary as the ground does. **Transport is the MEAN wind and the GUST drives the sway**, because a closed form in time is what lets it store nothing and a gust that varies with position cannot be integrated without state -- so a gust is seen to stir the field without being the thing that carries it. `pt_cover` is the substrate's first outside caller (the sampling per caller, the meaning shared), so a mote thins out across a cave mouth instead of vanishing at a line. **Two measurements decided what a mote IS.** A shaded mote came out (45, 59, 59) against air at (100, 125, 125) and read as dirt on the lens; doubling its ambient on the honest grounds that a mote intercepts light from every direction where a plate gets a hemisphere took it to (50, 68, 58) and no further -- **a mote's light is not the ambient, it is the SUN it scatters**. Hard alpha spends whole pixels and cannot draw "slightly darker than the background", so coverage now goes with how sunlit a mote is and pollen appears in the beams and in the open and is gone under a crown (sunlit motes were right all along at (232, 224, 186)). Sub-pixel is the rain's rule: never thinner than about a pixel, the coverage it did not earn taken back stochastically IN THE CARD. **Cost 0.037 ms at 1440p for 18,000 motes**, the frame within noise. `--shot ... --ambient-test` is the guard, and its shape is the lesson: four captures (here and a metre right, with the field and without) differenced into two MOTE MASKS, compared not by HOW MUCH they overlap but by WHERE -- comparing at zero shift separates nothing (0.025 against the mutant's 0.113), because a mote's coverage is stochastic and even a field riding the camera does not repaint the same pixels, while a field that travels with the camera lines up BEST AT ZERO SHIFT by construction and one standing in the world lines up nowhere (0.020 at zero against 0.050 sixteen pixels across; the mutant, `BIOMES_AMBIENT_FOLLOW=1`, 0.113 against 0.070, and the check goes red). `--particle-burst` holds the field OFF throughout: layer C moves on the weather's clock, which that mode's frozen simulation does not stop, so its motes landed on every pair's drift floor (the chips' count 155 -> 500 the day pollen arrived). **A FIRST POLISH PASS, and the DUST CAME OUT AGAIN** (2026-11-28). Every kind's `emit.count` is doubled bar the spark's, and a wood chip is 3-9 cm where it was 1.5-4.5 -- the size that was tried and reverted when the fault was the SHAPE, and which stands now that a chip is a triangle. **The dust is gone**, both kinds: a landing raises turf and soil (the energy rule, unchanged) and nothing below `kTurfJoules`, and a chip landing throws `grit` instead of a puff. It was removed on the picture, not on the cost -- 'visible now, but not sure how to make it look convincing' -- and the reason it cannot be made convincing is structural, which is why it waits rather than gets tuned: **hard alpha spends whole pixels**, so a `cloud` mote buys its softness by throwing pixels away, and it only reads where dozens overlap several deep. That makes a cloud a DENSITY of motes, not a count of them -- and a cloud wide enough to be a tree coming down needs motes so big it stops looking like dust. ADR-008 decision 13's foreclosed soft alpha, arriving exactly where the ADR said it would. The machinery stays in the engine with nothing using it: the `cloud` draw mode, and the per-kind `opacity` the attempt forced (gaps.md). **Three real faults were found getting there, and all three are fixed and worth keeping.** **`kMaxPerBurst` was 64 and a row asking for more was CLAMPED IN SILENCE**, so the table lied about its own numbers -- doubling a cloud's 56 motes to 112 bought nothing. It is 256 now and the loader REFUSES a bigger count rather than clamping it (`particles::kMaxBurstCount`, static_asserted equal). **A mote's thickness is the ROW's**, six bits of the kind word beside the cut and the group (`PT_OPACITY_SHIFT`, 1/63): one constant could not serve a puff at arm's length and a cloud ten metres off, which is decision 3's rule arriving where the spark's nits still have not. **And the last one was the TEST: a capture renders sixteen warm-up frames for TAA, and those frames advance the particles like any others.** A still of a landing therefore photographed a cloud that had aged most of a life while the shutter was open -- and a cloud mote thins to nothing as it ages -- so dust read as nothing in every `--fell` still with 852 motes alive, in frame and in front of the camera. `--fell` freezes the simulation for its two shutters (`--particle-burst` sets the same dial the other way, because it WANTS its burst flown) and shoots one camera 0.4 s apart: `fell_crown.bmp` is the contact, `fell_land.bmp` what it threw. Every other still of something that lives a second or two has the same problem and nobody has looked. **`grit` is the emitter you can walk out and see**: three to five specks of the ground, cutout and bouncing, off the boot as it plants AND where a chip lands -- the same effect, so the `on_hit` chain keeps a user now the dust has none. The boot's is on the ANIMATOR'S OWN gait phase (advanced by distance over the blended stride, so it cannot drift out of step with the leg that threw it), with a stride of travel standing in where there is no animator; crouching has a phase of its own, so a sneaking player throws none. `--walk` asserts it and nothing else does, because that mode goes through `update_character` and `publish_character`, which is the window's own path: a mode that called the emitter itself would prove the layer and not the caller. Doubling pollen to 36,000 motes is within run-to-run noise (an uncapped walk 3.86 ms against 4.05 with the fields off). Lua `emit` is not there. |
 | `engine/mobs/` | Creatures (ADR-007, being built): `perception.h`, the arithmetic of hearing (dB) and sight (cone, range, light); `creature_table.h` (`game/data/creatures.json`); `creatures.h`, the zones that spawn, freeze, save and thaw them; `locomotion.h`, how they move; `minds.h`, what they notice (perception on a think tick) and the Lua host for their behaviours (`game/scripts/creatures/*.lua`); `combat.h`, blows both ways. No GPU. |
-| `engine/build/` | What the player builds (ADR-009 phase 2): `piece_table.h` (`game/data/pieces.json`, where a piece is a SHAPE and its numbers and the mesh, the hull and the snap points are all derived from them), `structures.h` (the placed pieces, the 8 m BUILD CELL and one merged static mesh per cell), `placement.h` (the ghost, snapping, what may go where) and `build_renderer.h` (one instanced draw per piece type). |
+| `engine/build/` | What the player builds (ADR-009 phase 2): `piece_table.h` (`game/data/pieces.json`, where a piece is a SHAPE and its numbers and the mesh, the hull, the snap points AND the lightmap's faces are all derived from them), `structures.h` (the placed pieces, the 8 m BUILD CELL and one merged static mesh per cell), `placement.h` (the ghost, snapping, what may go where), `build_renderer.h` (one instanced draw per piece type) and `build_lightmap.h` (ADR-012 phase 0: the surface cache's atlas and its tile allocator). |
 | `game/data/` | `items.json`: every item, the player's numbers, the clock, the start inventory, and the `logs` block (what a felled tree is worth and what it takes to break up). `recipes.json`: what can be made, from what, and where. `pieces.json`: what a construction piece is, including whether it gives light off. Gameplay data, outside the hash. |
 | `tools/validate/` | Headless N-seed harness. CI entry point. |
 | `tools/view/` | Native world viewer (Win32), Windows only: seeds as maps plus their gameplay numbers. See "The world viewer". |
@@ -125,12 +125,13 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot`, `--flight <s>`, `--walk <s>`, `--overhang`, `--dig`, `--dig-save`,
 `--dig-verify`, `--dig-stress`, `--check-dialect`, `--probe-field`,
 `--band-report`, `--sea-report`, `--swim`, `--dig-water`, `--blend-report`, `--tab-test`,
+`--shot ... --emitter-cycle` (a lamp placed into the loaded build, the surface cache settled, the lamp taken away and settled again: what a removal leaves behind, counted inside the lamp's own footprint),
 `--env-probe` (the particle substrate as C++ against HLSL, on its own bare device: no window, no world; see `engine/particles/`),
 `--particle-test` (the particle table's rules, on a table it writes itself, and the light groups' arithmetic against the CPU's own mean over the pool),
 `--shot ... --ambient-test` (layer C: four captures from two places, the mote masks compared by WHERE they line up),
 `--shot ... --particle-burst` (the particle draw AND the light a kind casts, a pass at a time: bursts flown by the still's own frames, against the same scene with the group light off, then the additive pass, then the layer),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, and -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself),
+`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself, -- section 25 -- the SURFACE CACHE's allocation, its caps counted out of pieces.json, and the picture it does not move, and -- section 26 -- its TRACE: the queue drains, a room's inside darkens while the outside of the same wall does not, and nothing shimmers),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
@@ -146,9 +147,19 @@ pipeline statistics and the trees' overdraw, `<shot>.gpu.txt`; see Trees),
 (ADR-004 L6: a sealed chamber, unlit and torch-lit, the heightfield GI against
 the bare fallback -- and ADR-009 phase 3's sealed HUT on the surface, a 12 m
 sealed HALL metered from its middle and from one end, and that same hall with
-a storey built on top of it, each against itself with `--no-build-gi` -- the
-three BUILDING verdicts are RED by design and are docs/adr-012's acceptance
-test, since nothing lights an interior today),
+a storey built on top of it, each against itself with `--no-build-gi`;
+docs/adr-012's acceptance test, and since 2026-12-04 the darkness passes
+in all four -- the hut's verdict is held RED by the LAMP alone, whose
+light phase 3 puts back. `BIOMES_LEAK_DECK=<m>` lifts the whole hut clear
+of the ground, eye and all: the deck is laid at ONE height and the ground
+under a 4 m footprint is not flat, so terrain stands through it and is lit
+as open meadow (ADR-012 decision 4), which is worth ~11% of what the room
+reads. **It had been FORCING the mist back on** after its cave
+configurations, so `--no-fog` was silently ignored for the whole hut and
+hall section -- three A/Bs in a row read identical to four figures and
+nearly cleared the term that turned out to be the leak. A mode that
+configures the renderer must put back what the COMMAND LINE asked for, not
+a constant),
 `--lights-report` (ADR-004 L3: local lights at night, six
 configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle` and
 `--survival-test` (the player's rules and the forage layer; see Survival).
@@ -159,7 +170,11 @@ pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
 `--wind-dir <deg>` and `--swell <m>` (automatic weather otherwise), `--torch` (carry one), `--give <item> [count]` (repeatable: put something in the bag as if it had been picked up, so it teaches its recipes and raises its toast -- what a still of the crafting panel needs), `--no-light-shadows`, `--no-fog` and
 `--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
 `--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-build-gi` (a building's
-own half of the lighting, leaving it drawn), `--build-enclosure <k>`
+own half of the lighting, leaving it drawn), `--no-build-lightmap` (the
+SURFACE CACHE, leaving the pieces drawn), `--no-build-trace` (its phase 1
+TRACE, leaving the atlas read and holding the flat value) and
+`--build-lightmap <k>` (what an untraced texel holds; 1 is open ground),
+`--build-enclosure <k>`
 (what a sealed room keeps of the open sky), `--no-build-emit` and
 `--build-emit <k>` (the light an emissive piece puts into its room,
 leaving the piece glowing) and `--free-build` (infinite
@@ -2045,6 +2060,38 @@ nearest the crosshair and the way to pick another is to point at it.
   per-piece tint, and a destruction path that has to re-split the merge.
   On the terrain's root signature after the drops, and into the cascades,
   so a hut shades its own floor.
+- **A PIECE OUT OF THE CAMERA'S FRUSTUM STILL CASTS A SHADOW, and for the
+  whole of phase 2 it did not** (fixed 2026-12-04). `prepare` culled
+  against the CAMERA and `record_shadow` drew that same list, so standing
+  in a sealed hut the ROOF over the eye and the WALL behind it were in no
+  shadow map at all -- not a cascade, not a face of any shadowed local
+  light -- and the sun poured straight through them. The mist in the room
+  scattered 100,000 lux of it at the eye and a sealed hut read **1.89
+  nits against 0.0029 now, 17.5x -> 10,480x**. The trees cull per cascade
+  and the rocks keep a sun list of their own; here one list is enough,
+  PARTITIONED -- the instances in the frustum written first, `count` of
+  them for the camera, `shadow` for all of them -- so a caster costs one
+  extra instance in a draw that was happening anyway. Cost: standing in
+  the test hut 4.382 ms told against phase 1's 4.393, the two-storey hall
+  3.085 against 3.058, and walking the shipping world, where no group is
+  ever filled, 6.48 ms.
+  - **A GUARD THAT READS A SURFACE COULD NOT SEE IT.** Every interior
+    surface of a sealed room faces away from the sun, so its direct
+    target is zero whether the roof is in the map or not -- which is
+    exactly what was measured, and read as "the cascades shadow the
+    room". The AIR is the only receiver in a room with no normal to hide
+    behind, and the mist is what showed it.
+  - **A BIAS OF ONE METRE TOWARDS SHADOW CHANGED NOTHING**, which is what
+    turned a bias hunt into a culling bug: no constant can shadow a point
+    against an occluder that was never drawn. Before that, zeroing the
+    mist's SUN term wholesale took the room to the histogram floor and
+    named the term; the still showed the leak as a SHAFT, with a soft
+    diagonal edge, which is a shadow boundary and so says something was
+    casting and something else was not. **Take a term out before gating
+    it**: a gate hides a leak, deleting it locates one.
+  - `kMaxDrawn` (16384) and `kDrawDist` (160 m) are the only culls left on
+    the caster list, so a large base pays for every piece in every cascade
+    and in all six faces of every light (gaps.md).
 - **A SNAP MOVES THE GHOST AND NEVER TURNS IT** (ADR-009 decision 9c,
   which is Valheim's rule). The ghost goes where the player is pointing
   -- the nearer of what the terrain ray met and what the pieces did, or
@@ -2599,9 +2646,10 @@ nearest the crosshair and the way to pick another is to point at it.
   mistakes, that a shadow map cannot see a wall, that a guard is a
   SUBJECT and not a case (a 4 m hut metered from its own middle could
   never see any of this), and that ratios are not the picture.
-  **Today an interior is lit as open ground**, which is wrong and is
-  meant to be obviously wrong: `--leak-test`'s three building verdicts
-  are RED and are the acceptance test for ADR-012's surface cache.
+  **At the time of the removal an interior was lit as open ground**, which
+  was wrong and meant to be obviously wrong: `--leak-test`'s three
+  building verdicts were RED and were the acceptance test for ADR-012's
+  surface cache, which phase 1 then passed (see ADR-012 phase 1 below).
   What is KEPT from all of it: the gather (`Structures::boxes_near`),
   `BuildField`'s CPU-side enclosure at the camera for the AIR and for the
   exposure hold, the occluder tag, and every non-lighting consumer of the
@@ -2894,6 +2942,763 @@ nearest the crosshair and the way to pick another is to point at it.
   is unmoved: the hut 26.9 nits against 458, the lamp 0.115 and 0 lux
   outside its wall, cracks 0, the snapshot's `--shake` worst frame 0.752
   against 0.751 with the fix put back, walking 6.56 / 6.60 ms.
+- **ADR-012 PHASE 0: A LIGHTMAP ON EVERY PIECE, FILLED WITH A CONSTANT**
+  (`engine/build/build_lightmap.{h,cpp}`, `shaders/build_lightmap.hlsl`;
+  `--no-build-lightmap` is the A/B, `--build-lightmap <k>` the fill, and
+  both are in the tuning panel's Build group). Three attempts at indoor
+  light put the answer in a VOLUME round the pieces and all three failed
+  the same way -- a wall is 0.12 m and every lattice tried was four to
+  sixteen times coarser than it -- so the light is going to live ON THE
+  BUILDING'S OWN SURFACES instead. **Phase 0 traces nothing**: it
+  allocates, samples, and proves the picture does not move. That
+  restraint is the point, because phase 1 is the decision point (does a
+  surface cache LOOK right) and the way to ruin that measurement is to
+  let phase 0 drift into tracing something.
+  - **A FACE IS A QUAD OF THE MESH**, and that is the whole derivation.
+    Every kind in the table is six quads -- `add_box` emits six and the
+    roof's own `quad()` is called six times -- each a ring v0 v1 v2 v3
+    with u along v0 -> v1 and v along v0 -> v3, so the faces, their
+    metric extents and their UV space come out of the SAME numbers the
+    mesh does. A new row in pieces.json gets a lightmap with no art and
+    nothing typed twice, which is decision 1b and is not negotiable
+    here. Rotation never enters it: a texel is in piece space.
+  - **THE TEXEL IS 25 cm** (`kLightmapTexel`), which ADR-012 left open
+    and phase 0 settled on the measurement it was waiting for: per face
+    `ceil(extent / 0.25)`, never under one, so a 12 cm wall edge is one
+    texel across -- which is right, it is 12 cm of wood. The six rects
+    are shelf-packed into ONE TILE PER PIECE TYPE, so every instance of
+    a type has the same internal layout and the allocator only ever
+    hands out a tile ORIGIN.
+  - **THE MAPPING IS CLAMPED-CENTRE**: u 0 lands on the first texel's
+    centre and u 1 on the last's, so a bilinear fetch mixes only that
+    face's own texels at any size -- a wall's two sides can never bleed
+    into each other, which is the artefact class ADR-012 exists to
+    remove -- with no dilation pass and no dependence on the gutter. The
+    one texel between rects is SHARED rather than wrapped round each:
+    a 2 x 2 wall's four edges are 8 x 1 texels, so a border all round
+    them is three quarters gutter, and sharing it took the packer's
+    waste from 64% to 44%.
+  - **ALLOCATION IS BANDS.** A band is a strip the full width of the
+    atlas and exactly one type's tile tall, holding `kW / tile_w` slots;
+    it is claimed when a type runs out, never given back, and a removed
+    piece's slot goes on its type's free list. No fragmentation within a
+    type, waste bounded by one part-used band per type, O(1) both ways.
+    The whole band is handed to the free list at once, so a fresh slot
+    and a re-used one are the same thing to everything above.
+  - **NOTHING TRUNCATES IN SILENCE.** The per-face and per-mesh caps are
+    the LOADER'S and refuse a row rather than clamping it; a piece the
+    atlas has no room for gets no tile and draws at the open-ground
+    answer, and `overflow()` counts it for the shot report and for the
+    test. A silent cap in this layer has been wrong three times out of
+    three (ADR-010 decision 12).
+  - **The rect rides in `BuildGpu`'s `pad`**, packed `oy * kW + ox` --
+    exact in a float, since the atlas is 2048 x 2048 and 2^24 is where
+    exactness ends -- and the texel coordinate rides on the VERTEX,
+    because the face a vertex belongs to is known in the piece table and
+    nowhere else. The atlas is a new RANGE in the table the terrain root
+    already binds (t31, the register ADR-011 phase 3's cascade had), so
+    it costs no root DWORD.
+  - **A TYPED UAV STORE TO R11G11B10_FLOAT IS NOT GUARANTEED**, and on
+    this machine it silently writes nothing. The atlas was 16 MB of it,
+    the fill pass wrote nothing, every piece in the world multiplied its
+    sky and bounce by a cleared zero, and a hut rendered as a BLACK
+    CUT-OUT -- which with no debug layer here looks exactly like a
+    shading bug. It is R16G16B16A16_FLOAT now (32 MB, and the fourth
+    channel is waste), and the format's `UAV_TYPED_STORE` support is
+    asked for at init and REFUSED rather than drawn black.
+  - **Measured.** At the flat 1.0 the cache is the identity: 899,911 of
+    921,600 pixels bit-identical to the same scene with it not read, no
+    pixel over 2 levels (the multiply by one, rounded -- FXC does not
+    emit the same instructions either side of it). Every nits figure in
+    `--leak-test` identical with `--no-build-lightmap`; cracks 0; the
+    three building verdicts still RED, unchanged to the digit, which is
+    what phase 1 is for. Capacity, from empty: **12,091 of the costliest
+    tile (a 2 x 2 roof, 18 x 19 texels) and 43,763 of a 1 m panel, in
+    32 MB** -- past the 10,000 pieces the whole design is shaped by.
+    Cost: walking the shipping world, where nothing is built, 6.50 /
+    6.51 ms against 6.51 / 6.51; standing in `--leak-test`'s hut 4.391
+    against 4.389.
+  - **`--build-test` 25 is the guard, and 25f is the half with teeth.**
+    25a counts the faces and the caps OUT OF THE TABLE (section 17's
+    pattern: what goes over a cap next is the next row anyone adds);
+    25b asserts every vertex's uv is inside its own face's texels and
+    the corners are on the first and last centres to 0.00000; 25c that
+    every placed piece has a tile of its own, that no two overlap, and
+    that a removed piece hands its tile back and the next of its type
+    takes the same one; 25d the capacity per type; 25e drives the
+    allocator 256 tiles PAST the atlas over a piece map of its own and
+    asserts the excess is COUNTED, the tiles handed out are distinct,
+    and the real build comes back whole. 25f takes three captures and
+    asserts both halves of phase 0's claim: at 1.0 nothing moves, and at
+    0.25 the picture follows.
+  - **25f READS THE AMBIENT TARGET, NOT THE FRAME, and that is the
+    lesson.** The cache scales the sky and the bounce and nothing else.
+    Against the finished frame a SHADED wall of the test hut is almost
+    all haze -- its own light is a couple of per cent of the pixel --
+    and a SUNLIT one is almost all sun, so a quarter of the ambient
+    moved **1,307 pixels over 8 levels against a drift floor of 1,881**:
+    a measurement that would have passed with the sample deleted. On
+    `--post-debug 7` at a FIXED exposure the same mutation is a factor
+    of four -- **85,247 pixels, 9.2% of the frame, against a drift floor
+    of 0**. Both halves matter: the exposure has to be pinned or a
+    quarter of the ambient moves the meter and the comparison measures
+    the meter. CLAUDE.md's own rule, arrived at from the other
+    direction: look at the ambient target before concluding anything
+    about what a surface is or is not getting.
+  - **Phase 0 left the atlas holding a constant and nothing else; PHASE
+    1 FILLS IT** (below). What phase 0 settled -- the faces, the tile,
+    the allocator and the caps -- is unchanged by it.
+- **ADR-012 PHASE 1: THE TRACE, AND A ROOM LIGHTS ITSELF** (`cs_lm_trace`
+  in `shaders/build_lightmap.hlsl`, the queue and the batch in
+  `build_lightmap.cpp`; `--no-build-trace` is the A/B, and with
+  `--build-lightmap 0` beside it every piece's sky and bounce goes to
+  zero, which is how to ask what is NOT the cache). **The pixel shader
+  did not change**: phase 0's `ambient_light(...) * lm` was already the
+  right multiply and all this does is put the right number in `lm`.
+  - **A TEXEL HOLDS THE COSINE-WEIGHTED SHARE OF THE OUTSIDE ITS OWN
+    FACE CAN SEE**: BG_RAYS rays over a hemisphere about that face's
+    normal, against the pieces' own oriented boxes -- the same slab
+    test, escape and reach `build_gi.h` has had since ADR-011 phase 4.
+    One scalar.
+  - **A SCALAR IS ENOUGH HERE AND WAS NOT IN THE VOLUME, and that is
+    the whole structural win.** ADR-010 decision 3 had to give a cell a
+    mean DIRECTION because a cell of air faces no way at all, and a mean
+    radiance alone was out by 59%; a TEXEL belongs to one face with one
+    normal, so the cosine weight is applied where the rays are cast and
+    what comes back is already the directional answer. No payload, no
+    reconstruction, and no lobe that takes a ceiling to black.
+  - **AND IT IS PURELY GEOMETRIC, which is what the update schedule
+    turned out to be.** The sky's colour, the sun and the hour stay in
+    the pixel shader; this moves only when the geometry does. A texel is
+    traced ONCE and re-traced when a piece near it is placed or taken
+    away -- a dirty queue, `kJobsPerFrame` (64) pieces a frame, no
+    accumulator, no history, no ray-set turn, no temporal blend.
+    ADR-012's first risk was "the update schedule is the real unknown";
+    the answer is that there is nothing to schedule but the dirt, and
+    `--shake` -- which was going to be pointed at this -- has nothing to
+    find: `--build-test` 26c captures one camera twice and gets **0 of
+    2,764,800 channels** different.
+  - **THE BOXES ARE GATHERED ROUND THE PIECE, NOT ROUND THE CAMERA.**
+    That is the difference between a cache and the volume it replaces: a
+    texel's rays want the walls near that texel, and `BuildField::
+    gather`'s camera-centred 20 m would have made what a wall reads
+    depend on where the player stands -- which is the player's actual
+    complaint about every attempt so far. `Structures::boxes_near` round
+    the piece's own middle, within its radius plus a ray's reach, capped
+    at `kMaxBoxes` (512) and COUNTED when it binds.
+  - **Invalidation hangs off `build_changed`**, beside the navmesh's and
+    the near field's. It is load-bearing rather than an optimisation,
+    because there is no per-frame refresh to fall back on: a texel the
+    queue forgets is wrong until the next placement near it.
+  - **Measured** (`--leak-test`): a sealed hut **17.5x** darker than the
+    same scene with the lighting not told (it was 1.1x), a doorway worth
+    25.7x the sealed room; the 12 m hall from one end **4,544x** (12.2x)
+    and with a storey on it **9,845x** (12.3x) -- the two verdicts
+    ADR-012 set as phase 1's bar, PASS by three orders of magnitude. The
+    natural world's sealed chamber is 0.00101 nits, unchanged; cracks 0.
+  - **THE HUT'S RESIDUE IS NOT THE CACHE, and the measurement that says
+    so is the one to keep.** With every piece's sky and bounce forced to
+    ZERO (`--no-build-trace --build-lightmap 0`) the sealed hut reads
+    **1.89 nits -- the same number the trace gets** -- so the cache is
+    already at the floor its own surfaces can reach and no amount of
+    tracing moves it. At 23:00 the same hut reads the histogram floor
+    both ways. What was left by day was the SUN: start there, not at the
+    cache.
+  - **AND THE SUN WAS NOT IN THE SHADOW MAP** (2026-12-04). It was in the
+    MIST, not on a surface, and it was there because the pieces were
+    culled against the CAMERA'S FRUSTUM before being drawn as casters --
+    see "A PIECE OUT OF THE CAMERA'S FRUSTUM STILL CASTS A SHADOW" in
+    Building above for the fault and the four measurements that found it.
+    **The sealed hut is 0.00291 nits now, 10,480x**, against a histogram
+    floor of 0.00101; the hall 2,571x from its middle and 9,790x from one
+    end; with a storey, 27,323x. ADR-012's 40x bar, PASS by three and
+    four orders of magnitude. The hut's own `--leak-test` verdict still
+    says FAIL on the LAMP alone (`ok_emit`), whose light went with
+    ADR-011's probe volume and which phase 3 puts back.
+  - **The mist kept its OWN copy of the shadow bias**, a flat 0.12 m, long
+    after that was fixed everywhere else (`shadow.hlsli`, 2026-12-01): the
+    same number against the same 0.12 m plate that put a bright line along
+    every wall foot three days earlier, cancelling a roof exactly. It is
+    the scene's rule now (`l_shadow2.y` + 0.08 x the texel), worth **2.5x
+    on its own** even with the casters fixed (the hut 4,202x -> 10,480x),
+    and outdoors it moves only the shafts' edges -- a misty wood at dawn
+    differs on 5% of pixels with its mean luma unchanged (110.41 against
+    110.46). A froxel is AIR and has no normal, so the scene's 1.5 texels
+    of normal offset -- the term that actually cures acne -- has no
+    counterpart there; the constant only keeps a froxel just above a lit
+    surface from being shadowed by that surface's own quantisation.
+  - **The mist's SKY share in a room is still lit as open sky**, because
+    `nf_openness` has known nothing about pieces since 2026-11-30 and
+    `k_here` calls a room's air KNOWN, overriding `cam_sky` -- the one
+    term carrying the building's enclosure. A gate for it was written and
+    **deleted on the measurement**: it moved nothing to four figures in
+    the hut, in the 12 m hall, or at twelve times the mist's density, and
+    the only thing it did move was to dim a room with a DOORWAY by 7%. A
+    room is a couple of metres of path and the sun was a thousand times
+    the sky over it (gaps.md).
+  - **Cost.** Walking the shipping world, where nothing is built, 6.49 /
+    6.52 ms against 6.51 / 6.51; standing in `--leak-test`'s hut 4.393 ms
+    told against 4.125 not told, which is phase 0's 4.391 / 4.140 -- the
+    steady cost is ZERO BY CONSTRUCTION, since an empty queue dispatches
+    nothing. A frame that refills the whole atlas AND retraces everything
+    standing is +0.39 ms, an upper bound on a batch.
+  - **TRACING AT THE FACE'S RIM COST THE HUT A THIRD OF ITS DARKNESS.**
+    The uv mapping is clamped-centre, so texel 0's centre IS the face's
+    edge -- and tracing there put the corner texel of every wall where it
+    could see round the corner. A texel is traced at its own centre in
+    the HALF-OPEN sense and read with the clamped-centre uv; the two
+    differ by half a texel at the rim, which is the price of not sampling
+    the corner. 12.4x -> 17.5x on that line alone.
+  - **A COST MEASUREMENT UNDER VSYNC MEASURES VSYNC**, and then two more
+    ways of getting it wrong. `--build-test` runs with vsync on, so the
+    first batch timing read 16.69 ms busy against 16.99 idle -- 60 Hz,
+    both, and it could not have seen anything. With vsync off, forty idle
+    frames followed by forty busy ones had the BUSY half come out FASTER,
+    because the scene was still settling from the captures before it; and
+    alternating frame by frame had it come out faster again, because with
+    two frames in flight a frame's wall time alternates with the
+    swapchain's own back-pressure and the parity of the interleave landed
+    exactly on it. A B A B in blocks of 150, after sixty warm-up frames,
+    is what gave the same answer twice.
+  - **What it LOOKS like, which is what phase 1 existed to answer.** A
+    wall with a doorway opened, shot from inside: the light falls off
+    smoothly across it, the plank grain reads through, and there is no
+    seam, no pattern at a probe pitch, and nothing that changes as the
+    camera moves -- the three artefacts that killed ADR-009 phase 3,
+    ADR-010 and ADR-011. What IS visible is texel tenting where the
+    gradient is steepest, near a ceiling: soft rectangles about 25 cm
+    across, read at the time as the density doing what it was sized to
+    do. **It was the 32-ray quantisation**, and phase 3's entry below
+    has the measurement that says so.
+  - **`--build-test` 26 is the guard.** 26a: every piece traced, the
+    queue drained, nothing over the box cap, and what a batch costs. 26b:
+    the INSIDE of the test hut darkens on its ambient target while **the
+    OUTSIDE of the same wall moves 0.1%** -- the assertion no volume
+    could ever pass, since a 0.5 m cell holds both faces of a 0.12 m wall
+    and has to pick one. 26c: nothing shimmers. Section 25f keeps phase
+    0's property and now runs with the TRACE OFF, because "at the flat
+    value nothing moves" is a statement about the plumbing.
+  - **Not done after phase 1**: a texel held a share of the sky and
+    nothing else, so a wall never passes light on to the wall beside it
+    (that wants a piece MATERIAL, ADR-009 decision 11b); the trace is
+    the O(n) box loop rather than a TLAS (phase 2); `occludes_light` has
+    no row (phase 4); and the ground a room stands on is TERRAIN, which
+    the near field still lights as open meadow. Emissive pieces were out
+    of the cache too, and phase 3 below put them back.
+- **ADR-012 PHASE 3: A LAMP LIGHTS ITS ROOM AGAIN** (`cs_lm_trace`'s
+  nearest-box loop, `--no-build-emit` the A/B and `--build-emit <k>` the
+  gain, both live in the tuning panel's Build group). A ray that ends on
+  an emissive piece comes back carrying its radiance, so a lamp lights
+  the room with no entry in the light list and no shadow map, and a wall
+  between the two blocks it exactly -- the occlusion IS the same trace.
+  - **A TEXEL NEEDS NO DIRECTION, and that is the structural win a
+    second time.** ADR-010 decision 3 had to store a mean DIRECTION
+    beside the mean radiance -- a directionless payload was out by 81%
+    -- because a CELL OF AIR faces no way at all and one number had to
+    serve every surface round it. A texel has ONE normal, so the cosine
+    is applied where the rays are cast: `lm_ray` is a cosine-weighted
+    hemisphere about that face, and the mean over it times kPi is the
+    irradiance, by the same convention `lighting.hlsli` multiplies
+    kSkyMean by. `bg_emit_weight` and the second volume it needed are
+    not wanted here at all.
+  - **THE CHANNELS SPLIT: alpha is the share, rgb is the lamps.** A
+    multiplier could never carry a lamp -- at 23:00 the sky is nothing
+    and anything times nothing is nothing -- so the two live in
+    different channels and the pixel shader adds rather than scales:
+    `ambient_light(...) * lm.a + albedo * lm.rgb`. The pi cancels (kPi
+    to an irradiance, albedo / kPi back to radiance leaving), which is
+    why there is none in that line. The atlas was already
+    R16G16B16A16 with its fourth channel called waste, so this costs no
+    memory and no format change.
+  - **A LAMP HAS TO BE THE NEAREST BOX TO BE SEEN**, which is why the
+    ray returns a DISTANCE: a mask cannot tell "the lamp" from "the wall
+    in front of the lamp", since both say the ray met a box. `bg_ray_t`
+    has returned it since ADR-010 phase 6 and survived the removal, and
+    so did `Structures::Box::em` -- phase 3 is mostly those two being
+    used again.
+  - **Measured** (`--leak-test`): the sealed room at 23:00 **0.0198 nits
+    against 0.00101 with its light not told, 19.6x**, by day 0.0384, and
+    **0 lux exactly** two metres outside the wall it hangs on. **ALL
+    FOUR BUILDING VERDICTS NOW PASS** -- the hut's was held RED by this
+    one row after the casters were fixed.
+  - **19.6x where ADR-011's probe volume reported 114x, and both are
+    honest.** That volume bounced through the near field's own probes
+    and lit the AIR of the room as well; this is ONE bounce onto
+    surfaces, and a room with a single lamp is mostly indirect light. It
+    is the same missing bounce the sky-only texel has wanted since phase
+    1 and it wants the same thing, a piece MATERIAL (gaps.md).
+  - **Cost 0.02 ms, against the volume's 0.30.** Standing in the lit
+    room at 1280 x 720: 4.375 ms with the lamp against 4.354 with it
+    taken away. The piece-level `any_emit` flag buys that -- where
+    nothing within reach emits, which is every room built so far, the
+    inner loop keeps phase 1's early-out on the first hit and a wall
+    with no lamp near it costs what it cost before. The unlit hut 4.364
+    told against phase 1's 4.382; walking the shipping world 6.54 ms;
+    `--build-test` and `--craft-test` 0 failures, cracks 0, 26c still 0
+    of 2,764,800 channels.
+  - **What it looks like**: the wall the lamp hangs on is lit round it
+    and falls off smoothly, the plank grain reads through, and the side
+    walls go dark because a flat panel seen edge-on subtends almost
+    nothing -- which is what a panel does. The one wrong thing is the
+    lamp's OWN face: a texel on it cannot see the caps beside it, since
+    they are coplanar, so the wood between them is black (gaps.md).
+- **THE BLOCKINESS WAS THE RAY COUNT, NOT THE TEXEL SIZE** (found by a
+  player in their own build, 2026-12-04: *"lots of blockiness in the
+  result... also see very lit wall tile on far end, but darker ones
+  either side"*). At 32 rays a texel can only hold k / 32 -- steps of 3%
+  -- and deep in a room where two or three rays escape at all, ONE RAY
+  MORE IS A HALF-STOP: the neighbouring texel reads twice as bright.
+  That is both complaints at once, and the second is the first at its
+  worst, where the share is small and the relative error is largest. And
+  every texel casts the SAME 32 directions, so the error is correlated
+  between them and arrives as BLOCKS rather than as noise.
+  - **HALVING THE TEXEL WAS MEASURED FIRST AND DID NOT HELP -- AT 32
+    RAYS.** The same ray count gave the same banding at half the size,
+    read as mottling instead of tenting, for four times the atlas. That
+    was the right answer in the WRONG REGIME and phase 5b reverses it
+    (below): a finer grid over a noisy signal only resolves the noise,
+    and once the rays are up and the bounce is in, the grid is what
+    limits the picture again. **More rays first, finer texels second.**
+  - **128 rays at 25 cm is clean and costs NO memory.** The trace is
+    one-shot -- purely geometric, so nothing pays per frame -- and the
+    whole charge is a batch: a full atlas refill AND a retrace of
+    everything standing is **1.28 ms** against phase 1's 0.39, which is
+    the upper bound on one frame. Walking the shipping world 6.55 ms,
+    cracks 0, `--build-test` 0 failures, 26c still 0 of 2,764,800
+    channels. 64 rays is close and still bands faintly; `kLmRays` is the
+    cache's own number, where BG_RAYS (32) stays the enclosure's.
+  - **THE EMITTER WAS WORSE OFF THAN THE SKY, and the lamp's own number
+    says how much**: a square metre of panel seen across a 4 m room is
+    under one ray in thirty-two, so most texels got NOTHING and a few
+    got a spike. The room at 23:00 reads **19.6x at 32 rays, 58.4x at
+    64 and 88.8x at 128** -- still climbing, which is what an estimate
+    that has not converged looks like. At 32 the side walls of a lit
+    room were black; at 128 they are lit, and the falloff round the
+    panel is smooth.
+  - The hall's own verdicts come DOWN slightly (2,571x -> 1,891x from
+    its middle, 9,790x -> 7,027x from one end) and that is the right
+    direction: a better-sampled room is a little less dark than a
+    zero-biased one. Three orders past the 40x bar either way.
+  - **A SHADER THAT WILL NOT COMPILE READS AS "the piece table did not
+    load".** `build.hlsl` failed to build for one run here and
+    `--leak-test` reported `VOID: the piece table did not load`, which
+    points at the JSON; the real error was in `build/startup.txt` under
+    `pieces NOT loaded (no building)`. `g_build_ok` is the table AND
+    `init_builds`, and the message names only the first.
+- **ADR-012 PHASE 5: THE BOUNCE, AND WHY A ROOM NEEDED IT** (2026-12-04,
+  from a player standing in their own build: it read as *"a 1 m bilinear
+  interpolated lightmap - at best"*). Their F8 snapshot named it in one
+  reading: **11% of that floor's pixels had EXACTLY ZERO ambient** -- not
+  dark, zero. A floor texel's rays are a cosine hemisphere about UP, and
+  under a ceiling every one of them is blocked, so a cache that stores
+  the share of the SKY a face can see stores NOTHING AT ALL for it.
+  There was no gradient to interpolate and the only structure left was
+  where the share crossed zero, which is a hard edge. **It was never the
+  density**: 12.5 cm texels and 128 rays had both been tried first and
+  neither touches a zero.
+  - **A ray that hits a piece brings back what that piece passes on**:
+    the mean share of the FACE it entered through, times the SENDER's
+    albedo (the receiver's is applied in the pixel shader as it always
+    was; a piece has no MATERIAL yet, so the albedo is its drawn colour
+    as a linear luminance). `--leak-test`'s own numbers: the player's
+    floor went from **27,548 pixels with no ambient to 0**.
+  - **IT IS STILL PURELY GEOMETRIC, which is the property worth
+    protecting.** Every term is a share of the SAME sky, so a texel is
+    still one scalar the pixel shader multiplies by the hour's sky; the
+    cache still knows nothing about the time of day, and the schedule is
+    still a dirty queue with nothing temporal in it. 26c captures one
+    camera twice and gets 0 of 2,764,800 channels different, as before.
+  - **A SEALED ROOM STAYS SEALED BY CONSTRUCTION**, and that is the whole
+    reason it is the piece's own share and not a constant: in a sealed
+    room every face's mean is 0, and 0 is the fixed point. The sealed hut
+    is **0.00291 nits and 10,480x, unchanged to the digit**. The flat
+    stand-in measured first -- every blocked ray worth 0.2 -- makes the
+    room read correctly and takes that same hut to **1.4x**, keeping 74%
+    of the untold room, because a constant cannot tell a wall with a lit
+    room behind it from a wall with nothing behind it.
+  - **PER FACE, NOT PER PIECE, and the first version was per piece.** It
+    took the sealed hut to **6.8x**: a wall's OUTSIDE is in daylight and
+    its inside is not, and one number for the two is the very failure
+    this ADR was written to end. A piece keeps SIX means now, and the
+    slab test says which to read -- the entry axis is whichever near
+    plane is crossed LAST, which the test already takes a max over, and
+    its sign says which of that axis's two faces (`bg_ray_t_face`, beside
+    the `bg_ray_t` ADR-010 added for emitters). **The box's faces are
+    matched to the mesh's NUMERICALLY at init**, normal against normal,
+    because `add_box` emits -x, +x, -y, +y, -z, +z and a roof's own mesh
+    does not use that order at all -- and a roof's gi box is its pitched
+    PLATE. No match leaves -1, which bounces nothing.
+  - **The iteration IS the schedule**: a piece is traced `kBouncePasses`
+    (4) times after it is dirtied -- pass 0 the sky it sees directly,
+    each one after it a bounce -- and the series is geometric in the
+    wood's albedo, so four is inside a per cent of the limit. Every pass
+    is amortised at `kJobsPerFrame` like the first, and a piece dirtied
+    again RESTARTS its count, since what it bounced off may have moved.
+  - **The hall's verdicts come DOWN by about the series** (from one end
+    7,027x -> 5,067x, with a storey 19,212x -> 9,418x) and that is
+    right: a room with a small leak has that leak bounced round, and
+    1 / (1 - albedo) is about 1.4. Still two to four orders past the bar.
+  - **Cost**: a batch -- a full atlas refill AND a retrace of everything
+    standing, the upper bound on one frame -- 1.48 ms against phase 3's
+    1.28. Walking the shipping world, where the queue is empty, 6.58 /
+    6.63 ms against 6.55; standing in the test hut 4.398 told against
+    4.151 not told, which is phase 3's 4.364 / 4.166. Cracks 0.
+  - **ONE BUG COST AN HOUR AND IS WORTH THE LINE.** Phase 3 wrote
+    `em.w = 0` and phase 5 wrote the face map into that same spare word
+    THREE LINES EARLIER. The later line won, every face mapped to face
+    0, and the sealed hut read 7.4x. **Two phases writing one spare word
+    is exactly where to look when a new term behaves as though it were
+    constant.**
+- **PHASE 5b: THE RECONSTRUCTION, AND THE DENSITY REVISITED** (2026-12-04,
+  from the same player standing in the same room: *"that is a lot of
+  'stepping' in our lighting. I think we have lots of opportunity to
+  trade memory for pre-computing this -- it only has to be rebuilt on
+  piece addition or removal"*). Two changes, one free and one paid for
+  in memory exactly as they asked.
+  - **SMOOTH BILINEAR, which costs four ALU and nothing else.** A
+    bilinear fetch is C0: the VALUE is continuous across a texel
+    boundary and the GRADIENT is not, so a smooth falloff reads as flat
+    facets with a crease at every boundary -- which is what "stepping"
+    is. Easing the fraction between texel centres with smoothstep makes
+    the derivative zero AT the centres and the reconstruction C1
+    (`build.hlsl`). It cannot reach past the texels a plain fetch would,
+    because the ease fixes 0 and 1, so a rim still lands exactly on the
+    first and last centres and a wall's two sides still cannot bleed
+    together -- the one property the clamped-centre mapping exists for.
+  - **12.5 cm TEXELS on a 4096 atlas, 128 MB**, where 25 cm on 2048 was
+    32. `--build-test` 25d: the worst type holds **14,880** tiles, past
+    the 10,000 the design is shaped by.
+  - **AND THAT REVERSES WHAT THE RAY-COUNT ENTRY SAYS, which is the
+    lesson.** 12.5 cm was measured first, AT 32 RAYS, and did not help:
+    the same banding at half the size, read as mottling rather than
+    tenting. That was the right answer in the wrong regime -- a finer
+    grid over a noisy signal only resolves the noise. With the rays at
+    128 and the bounce in, the signal is smooth and the GRID is what
+    limits the picture again. **More rays first, finer texels second,
+    and in that order.**
+  - **THE PER-FRAME BUDGET IS TEXELS NOW, not pieces** (`kTexelsPerFrame`
+    7000, beside `kJobsPerFrame`). What a batch costs is the texels it
+    traces -- a 1 m panel is a few dozen and a 2 x 2 roof a thousand --
+    so a piece count made the frame cost depend on the DENSITY, and
+    halving the texel quadrupled a batch. Counted in texels a frame
+    costs what it costs whatever `kLightmapTexel` is, and the density
+    becomes a memory decision alone.
+  - **AND THE BOUNCE WAS NOT ITERATING, which this found.** The queue is
+    a STACK, so a piece re-marked for its next pass was popped
+    immediately: it did all four passes in a row against neighbours
+    whose means were still zero, and the answer depended on the order
+    pieces happened to be in. A pass goes on a second queue now and the
+    two swap when the first drains, so every piece gets pass 0 before
+    any gets pass 1 -- breadth first, which is what an iteration means.
+    It also makes a LOAD look right sooner: one sweep and every piece
+    has the sky it sees directly. `--build-test` 26a reads 80 traced
+    against 20 placed, which is the four passes.
+  - **Measured**: every verdict holds -- the sealed hut 0.00291 nits and
+    **10,480x**, the hall 1,660x from its middle and 4,988x from one
+    end, with a storey 9,763x, the lamp 65.3x, `--build-test` and
+    `--craft-test` 0 failures, 26c still 0 of 2,764,800 channels, cracks
+    0. Nothing STEADY moved: standing in the test hut 4.400 ms told
+    against 4.167 not told (phase 5's 4.398 / 4.151) and walking the
+    shipping world 6.58 ms. What the density costs is the REBUILD -- a
+    batch is four times the texels -- and that is the trade the player
+    asked for and the budget above bounds.
+- **PHASE 5c: THE STEPPING WAS THE RAY SET BEING THE SAME FOR EVERY
+  TEXEL** (2026-12-04, a player again: *"the stepping is something we need
+  to blur or smooth out somehow, what approaches exist?"*). The answer
+  turned out to need an INSTRUMENT before it needed an idea.
+  - **A SMOOTHER PICTURE CAN BE A WORSE ONE, and that is what made this
+    hard.** The first measure tried was high-frequency energy on a wall,
+    and by it the SHIPPED version looked the best of everything -- because
+    its error was correlated and therefore SMOOTH. The instrument that
+    settles it is a REFERENCE: trace the same scene at 2048 rays and
+    score every variant by rms against it. By that measure the shipped
+    cache was **11.20**, and nothing else came near it.
+  - **ONE FIXED RAY SET FOR EVERY TEXEL IS THE FAULT.** `lm_ray` turned
+    the same 128 directions at every texel, so every texel made the SAME
+    error -- the error was a function of the geometry rather than of the
+    texel, which is a BIAS and not noise. It arrives as soft structure at
+    the texel pitch, which is exactly what "stepping" looks like, and no
+    filter removes it because the neighbours are wrong in the same way.
+    Turning the set per texel (a Cranley-Patterson rotation of the
+    AZIMUTH, which leaves the elevation stratification ADR-011 paid for
+    untouched) takes it **11.20 -> 4.42 FOR NOTHING**: one hash, no
+    memory, no extra ray.
+  - **THEN DENOISE, AND IT BEATS BUYING RAYS.** A 1-2-1 tent inside each
+    face, in groupshared, over the raw shares before they are written:
+    **4.42 -> 2.19**. Compare the alternatives at four times the bake --
+    512 rays with no tent is **1.49**, WORSE than 256 rays with one
+    (**1.29**) at half the cost. Correlated error first, then filter,
+    then samples: in that order, and samples last because they are the
+    only one that costs anything.
+  - **Shipping 256 rays + the turn + the tent: rms 1.29 against 11.20,
+    8.7x.** `kTexelsPerFrame` is halved to 3500 so the doubled rays do
+    not double a frame. The tile is denoised in groupshared, so the
+    whole of it must fit: `kTileTexels` (2048) and the LOADER REFUSES a
+    piece past it rather than quietly keeping its raw shares -- the
+    biggest in the table is 1,122.
+  - **WHY NOT NOISE AND TAA, which is what was asked.** Stochastic
+    texture filtering (Pharr et al. 2024) is real and would help: jitter
+    the lookup inside a texel per pixel per frame and let TAA resolve it,
+    and a bilinear fetch buys bicubic quality. But it improves the
+    RECONSTRUCTION, and our error was in the DATA -- and correlated, so
+    TAA would have had nothing to average: the same wrong value every
+    frame, and grain in motion for it. **Anything that can be fixed in
+    the bake costs nothing per frame, so fix it there first.** The
+    reconstruction's own share of this was the C0 bilinear, and
+    smoothstep between texel centres (phase 5b) already took that.
+  - **Measured**: every verdict holds -- the sealed hut 0.00291 nits and
+    **10,480x**, the hall 1,511x from its middle and 4,257x from one end,
+    with a storey 8,066x, the lamp 91.3x; `--build-test` and
+    `--craft-test` 0 failures, 26c still 0 of 2,764,800 channels, cracks
+    0. Nothing steady moved: standing in the test hut 4.405 ms told
+    against 4.149 not told, walking the shipping world 6.55 ms.
+- **PHASE 5d: THE LAMP BOUNCES TOO**, which is the gap phase 5 left. The
+  per-face mean was one scalar, the share of the sky that face sees; it is
+  a float4 now -- `a` that share, `rgb` the mean RADIANCE a lamp puts on
+  it. A ray that hits a face brings back the sender's albedo times BOTH,
+  so a wall passes a lamp's light round a room exactly as it passes the
+  sky's, through the same rays, the same occlusion and the same four
+  passes. 3 MB of buffer, and no new pass.
+  - **The emitter channel is NOT a share of the sky**, so it is the one
+    thing in the cache that is not purely geometric: it is nits. That
+    costs nothing, because an emitter's nits do not depend on the hour --
+    which is the property the schedule actually rests on.
+  - **The denoise covers it too.** A lamp is a small source, so its
+    estimate is worse off than the sky's, and a tile is filtered as a
+    float4 in groupshared now. That is 16 bytes a texel, so `kTileTexels`
+    comes down to 1536 (the biggest in the table is 1,122) and the loader
+    still REFUSES a piece past it rather than keeping it raw.
+  - **Measured** (`--leak-test`): the sealed room at 23:00 **0.151 nits
+    against 0.00101 with its light not told, 149.0x**, where the direct
+    hit alone gave 91.3x -- the bounce is worth 63% more light. **Past
+    ADR-011's probe volume, which reported 114x**, and with the wall
+    occlusion exact rather than on a 0.5 m lattice. 0 lux exactly two
+    metres outside the wall it hangs on, unchanged.
+  - **AND EVERY DAYLIGHT NUMBER IS UNCHANGED TO THE DIGIT**, which is the
+    check that says the two channels really are separate: the sealed hut
+    10,480x, the hall 1,511x from its middle and 4,257x from one end,
+    with a storey 8,066x. `--build-test` and `--craft-test` 0 failures,
+    26c still 0 of 2,764,800 channels, cracks 0. Standing in the lit room
+    4.388 ms with the lamp against 4.381 with it taken away; walking the
+    shipping world 6.61 ms.
+  - **The lamp's own panel is no longer black between its caps.** A texel
+    on an emitter's face cannot see that face -- they are coplanar -- so
+    it had nothing at all; now it takes what the wall round it bounces
+    back. Recorded as a gap in phase 3 and closed by the same mechanism
+    that closed the floor's.
+- **PHASE 5e: A STILL WAS BEING TAKEN BEFORE THE CACHE HAD SETTLED**, and
+  that came first because it poisons every measurement after it. The
+  trace is amortised at a texel budget and the bounce is four passes, so
+  a 45-piece build wants scores of frames; a capture renders SIXTEEN. The
+  shot report said it plainly -- `119 traced, 45 waiting` -- and the
+  picture being judged was the first pass or two of an iteration.
+  `capture()` renders until the queue drains now (bounded at 900 frames,
+  the shape the streaming loop above already had). Every still of a
+  building before this was of an unconverged cache.
+- **AND THE INSTRUMENT WAS WRONG A SECOND TIME, in a new way.** Phase 5c
+  learned that a high-pass measure calls the WORST variant the best,
+  because correlated error is smooth. This time the REFERENCE ITSELF WAS
+  DENOISED -- traced at 2048 rays with the 3 x 3 tent still on -- so a
+  variant with a DIFFERENT filter was being charged for not matching the
+  reference's blur, and every filter change measured as nearly worthless.
+  **A reference is the estimator at a high sample count and NO
+  filtering.** Rebuilt that way (4096 rays, `kLmDenoise 0`) the ranking
+  held but the numbers moved, and the conclusion below rests on it.
+- **AND THE SETTLE FIX LANDED IN THE SAME HOUR AS THOSE MEASUREMENTS, AND
+  NOBODY RE-RAN THEM.** Every rms figure 5c and 5e first recorded (11.20
+  down to 1.29) was scored against a still taken BEFORE `capture()`
+  learned to wait -- so the "reference" was a half-traced cache, and an
+  untraced texel holds the fill value 1.0, which is OPEN GROUND. The
+  reference was mostly pieces lit as though they were in a field, the
+  error scale was an artefact of that, and the ray count, the filter and
+  the texel size were all chosen against it. **A reference is the
+  estimator at a high sample count, no filtering AND FULLY CONVERGED**;
+  the third clause is the one that cost two days of numbers. It was found
+  the only way it could be: a restructure that is bit-identical by
+  construction scored 0.69 -> 1.14 against the old baseline, and `git
+  stash` on HEAD reproduced the "regression" exactly.
+- **The honest sweep**, every variant and the reference rendered from ONE
+  binary, on a player's L-shaped room with two 2 x 2 openings, against
+  4096 rays with no filter: one ray set for every texel **1.15**; no
+  filter **1.31**; 256 rays + the 5 x 5 stopped tent **0.73**; 1024 rays
+  **0.44**. A tenth of the old numbers, and the RANKING survives intact
+  -- correlated error first, then the filter, then samples.
+- **WHAT THE GRID LIMITS AND WHAT THE RAYS LIMIT ARE DIFFERENT THINGS**,
+  which the clean sweep separates for the first time. 25 cm texels
+  against 12.5 cm is rms **1.31 against 0.73** with the DARK BAND
+  UNMOVED (6.9% against 7.1%); 256 rays against 1024 moves the dark band
+  **7.1% -> 3.5%** and the rms 0.73 -> 0.44. The grid limits how well a
+  GRADIENT is carried and the rays limit the dark end's RELATIVE NOISE,
+  and only the second is what reads as pixelation. "More rays first,
+  finer texels second" holds -- now for a measured reason rather than an
+  anecdote -- and 12.5 cm earns its 128 MB on the gradient alone.
+- **WHAT THE EYE SEES IS RELATIVE ERROR, which is why the dark end of a
+  room is what reads as pixelation.** The absolute error is nearly flat
+  across the range; it is the division by a small signal that the eye
+  does, so the darkest band is 7.1% out at 256 rays where the brightest
+  is 0.4%.
+- **THE VARIANCE IS ANALYTIC AND COSTS NOTHING TO KNOW**: the share is a
+  count of rays that got out, so its variance is p(1 - p) / N exactly.
+  The 5 x 5 uses it as SVGF's edge-stopping scale -- a neighbour within a
+  standard error or two is the same value seen through noise and is
+  averaged in, one ten errors away is a real edge and is not. Honestly
+  measured it is worth **1.31 -> 0.73**, where the poisoned instrument
+  called it a wash.
+- **THE LAMP CONVERGED BY 256 RAYS**: 158.4x against 1024's 157.3x. Phase
+  3's "19.6x at 32, 58.4x at 64, 88.8x at 128, still climbing" was real
+  and does not extend -- an estimate that has not converged looks like
+  that right up until it has.
+- **Shipping 1024 rays, 12.5 cm texels, the 5 x 5 stopped tent and the
+  elevation jitter.** 256 is visually indistinguishable in the room and
+  four times cheaper to bake; 1024 is kept because the bake stopped
+  being the constraint (5f, below) and the dark band is what a player
+  calls noise. Measured: the sealed hut **10,480x**, the hall 1,505x
+  from its middle and 4,251x from one end, with a storey 8,063x, the
+  lamp **157.3x**; `--build-test` and `--craft-test` 0 failures, 26c
+  still 0 of 2,764,800 channels, cracks 0; walking the shipping world
+  6.63 ms.
+- **PHASE 5f: THE BAKE WAS LATENCY-BOUND, NOT WORK-BOUND** (2026-12-04,
+  from a player: *"the compute cost is way more than I anticipated --
+  really bad perf for several seconds as it happens"*). `cs_lm_trace`
+  was ONE THREAD GROUP PER PIECE with a thread per texel, each thread
+  walking all of its rays in series. A batch of one piece is therefore
+  ONE GROUP: sixty-four lanes of a card with thousands, grinding a
+  million ray-box tests end to end.
+  - **The dial meant to bound a frame was starving the machine.** At 900
+    texels a frame the batch measured **36.73 ms**; raising the budget
+    22x, to eighteen pieces at once, gave **51.36 ms** -- eighteen times
+    the work for 1.4x the time. Cutting the budget cut the GROUPS
+    dispatched, not the time. (The near field learned the same thing
+    three times and wrote it down each time: "the pass cannot fill the
+    machine, so halving its thread groups changes nothing". It is the
+    fourth entry in this file for one lesson.)
+  - **A group per TEXEL**, the 64 threads splitting that texel's rays and
+    reducing through groupshared. The DENOISE and the per-face means
+    need the whole tile, so they are a pass of their own (`cs_lm_filter`,
+    a group per piece, reading back what the trace wrote). **A full
+    atlas refill AND a retrace of twenty pieces in ONE frame: 5.99 ms
+    against 4.28 idle, where the same work was 36.73.** `kTexelsPerFrame`
+    goes 900 -> 20,000, so a 45-piece room settles in four frames rather
+    than eighty.
+  - **A SWEEP BOUNDARY IS A FRAME BOUNDARY.** The bounce queue swapped
+    the next pass in the moment the current one drained -- which could be
+    MID-BATCH -- so pass n + 1 traced against means the filter had not
+    written yet, and how much light a room ended up with depended on
+    where the texel budget happened to fall (1% of the room's mean
+    between two budgets). The batch stops when the sweep drains, so every
+    pass reads exactly the pass before it, whatever the budget.
+- **TAKING AN EMITTER DOWN, AND WHAT THE TEST WAS NOT LOOKING AT**
+  (2026-12-04, a player: *"when I removed the test emitter, the light /
+  cache was still there"*). The cache is one-shot and purely geometric, so
+  a texel holds whatever the last trace put there until something dirties
+  it -- a lamp taken down has to reach every texel it was lighting through
+  `build_changed`, and nothing measured that. `--leak-test` DID remove its
+  lamp, and only to TIME frames with it gone; `--no-build-emit`, the thing
+  that was asserted, is a SWITCH, which requeues everything standing and
+  so cannot miss an invalidation. It now measures the room after the
+  removal and asserts it is back at the floor.
+  - **The invalidation is right**: the removal re-queues **24 of 24**
+    pieces and the room goes to 0.00101 nits, the histogram floor, where
+    the lamp had it at 0.16. Mutation-tested from the other end too --
+    `kBgReach` cut to 2.5 m, so a bounce can travel further than one ray
+    and the restart ring is smaller than the room, still goes dark.
+  - **What the player saw is the AMORTISATION, which the commit before
+    this made 12x faster**: the same removal drains in **4 frames at
+    20,000 texels a frame and 48 at the 900 that shipped before it**, and
+    that scales with the build -- a 200-piece room was several seconds of
+    a lamp that was no longer there.
+  - **One real defect came out of looking**: the bounce slot is dense and
+    RE-USED, so a fresh piece can inherit the one a removed piece had, and
+    until its own first filter pass that entry still holds the other
+    piece's means -- radiance included. A piece that has never been traced
+    now bounces NOTHING (`Slot::seen`), which is the open-ground answer
+    and the side that cannot invent light. `restart` does not clear it: a
+    re-traced piece's old means are its own and approximately right.
+- **AND THE SESSION IS WHERE IT GOES WRONG, not the save** (2026-12-04,
+  the same player's F8 snapshot). Their LIVE frame carries the lamp's
+  blue-green glow on a wall it no longer hangs on; **the same save
+  rendered cold is clean**, because a cold start fills the atlas and
+  traces every piece, so nothing incremental is exercised at all. That is
+  the shape of every bug this layer can still have: the schedule is a
+  dirty queue with no per-frame refresh to fall back on, so a missed
+  invalidation is invisible to a save and to every test that starts from
+  one.
+  - **`--shot ... --emitter-cycle`** is the mode for it: a lamp placed
+    into whatever build is loaded, the cache settled, the lamp taken
+    away, the cache settled again, and the "before" asserted against the
+    "after". It runs on a real build rather than a test hut, which is
+    what a 4 m room of 24 identical pieces cannot stand in for.
+  - **ITS FIRST VERSION MEASURED DRIFT, and said so with a straight
+    face**: 1420 pixels over 4 levels with the lamp's light told and
+    **1422 with `--no-build-emit`** -- a FAIL that would have survived the
+    whole cache being deleted. Two captures of one world differ anyway
+    (TAA, the ambient field, the sun through a gap). It counts inside the
+    LAMP'S OWN FOOTPRINT now -- where the lit capture differs from the
+    before -- and prints the rest of the frame beside it as the floor:
+    488 of 145,028 lit pixels against 932 elsewhere, which is residue
+    BELOW the drift rate. `--particle-burst` learned the same thing about
+    `on_hit` and it is the same sentence: **a guard that measures the
+    wrong thing is worse than none.**
+  - **Two real defects came out of it, neither of them the reported
+    one.** A piece that has never been traced bounces nothing
+    (`Slot::seen`, above). And **an id is not enough to identify a piece
+    across a load**: `Structures::clear` resets its id counter, so a load
+    hands 1..n out again and a piece can inherit the slot of a DIFFERENT
+    piece that stood there before. Same type, that is a stale tile the
+    invalidation puts right; a different type and the tile is the wrong
+    SIZE, so the trace writes past its rect into whatever tile is packed
+    beside it -- one piece's light on another piece's surface, and
+    nothing in the atlas trustworthy again. `sync` re-issues the slot
+    when the type differs.
+  - **Not reproduced**: a cold load of their build, a lamp placed and
+    taken away, comes back clean. Whatever their session did to the cache
+    needs the sequence, not the geometry.
+- **THE STALE EMITTER: THREE REAL FAULTS, AND A DAY OF MEASURING THE
+  WEATHER** (2026-12-04, the player's third report and the one with a
+  fresh build behind it, so not the save after all).
+  - **THE INVALIDATION'S REACH IS THE ONE WITH THE MECHANISM THAT FITS.**
+    `invalidate_box` dirtied one `kBgReach` (14 m), which was the whole
+    dependency while a texel only cast its own rays; since phase 5 it
+    also carries what its neighbours bounce, so the cone is
+    `kBouncePasses` rings. A piece outside the ring is NEVER re-traced
+    and what it holds does not decay -- it keeps a removed lamp's bounce,
+    which at a piece albedo near 0.2 is a fifth of the direct light, for
+    ever. On a wall at night with nothing else lighting it, that is a
+    glow. **20 of the player's 51 pieces were outside the old ring**, and
+    their build is 19.5 m across.
+  - **PASS 0 DID NOT START FROM DARK, so a restart did not restart.** The
+    design says pass 0 is the sky a face sees directly and each pass
+    after it adds a bounce -- and the shader was never told which pass it
+    was on, so it always added whatever was in the mean buffer. `restart`
+    set the count back to 0 and nothing else. The job carries the pass
+    now (bit 1 of `range.z`). **Measured honestly it is worth under one
+    level** on that build (the residue is albedo^4, about 0.2%); it is
+    kept because it makes a texel a function of the geometry ALONE rather
+    than of how often the room has been disturbed, which is the property
+    the whole layer rests on, and it costs nothing.
+  - **THE BOUNCE READ THE FIRST BOX A RAY HIT, NOT THE NEAREST**, whenever
+    nothing within reach emitted -- which is every room without a lamp.
+    Phase 1 could stop at the first box because all it asked was whether
+    the ray got out; phase 5 then hung the bounce off whatever that was,
+    and "first" is the order `boxes_near` returns them in. With an emitter
+    in reach the loop ran to the end and found the nearest, so the two
+    cases did not even agree with each other. The early-out is gone and
+    **it cost nothing**: a batch is +1.28 ms where it was +1.71.
+  - **AND THE REPRODUCTION WAS THE WEATHER.** `--emitter-at` with a
+    hand-written `--cam` put the camera OUTSIDE the building, looking at
+    a sunset over the sea. The 140,267 "changed pixels" it reported, and
+    the 245,040 that read as the room going brighter, were clouds and
+    waves advancing between captures -- deterministic run to run, which
+    is exactly why the number survived five code changes unaltered and
+    looked like a finding. **A count that does not move when the code
+    does is not measuring the code.** Shot from the snapshot's own camera
+    with the exposure pinned, the load-built cache and a retrace from
+    scratch are bit-identical and the emitter cycle is clean.
+  - Measured after all three: `--leak-test` sealed hut 10,480x, hall
+    1,375x from its middle and 4,343x from one end, with a storey 8,011x,
+    the lamp 157.3x, the hut's removal re-queueing 24 of 24 and draining
+    in 4 frames; `--build-test` and `--craft-test` 0 failures; walking
+    6.56 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

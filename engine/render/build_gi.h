@@ -61,6 +61,13 @@
 // (gaps.md).
 #define BG_BOXES 512
 #define BG_RAYS 32
+// HOW MANY FACES A PIECE'S SURFACE CACHE CARRIES (docs/adr-012 phase 1).
+// A face is a quad of the mesh and every kind in the table is six quads,
+// so this is `kMaxFaces` in piece_table.h said where the shader can see
+// it -- build_lightmap.cpp static_asserts the two equal, because the two
+// headers do not include each other and a stride copied without a check
+// is the gotcha this layer's history is made of.
+#define BG_FACES 6
 // HOW MANY TIMES THE ESCAPE IS TRIED, and it was once. PIECES OVERLAP ON
 // PURPOSE -- ADR-009 asserts that a wall driven through a wall is ALLOWED,
 // because a zero-thickness skeleton makes every ordinary join
@@ -138,6 +145,7 @@
 #define BG_UINT unsigned
 #define BG_UNROLL
 #define BG_OUT_F float&
+#define BG_OUT_I int&
 #define BG_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define BG_MAX(a, b) ((a) > (b) ? (a) : (b))
 #else
@@ -145,6 +153,7 @@
 #define BG_UINT uint
 #define BG_UNROLL [unroll]
 #define BG_OUT_F out float
+#define BG_OUT_I out int
 #define BG_MIN(a, b) min(a, b)
 #define BG_MAX(a, b) max(a, b)
 #endif
@@ -356,6 +365,36 @@ BG_FN float bg_ray_t(float ox, float oy, float oz, float dx, float dy, float dz,
     const float tmax = BG_MIN(BG_MIN(BG_MAX(ax, bx2), BG_MAX(ay, by2)), BG_MAX(az, bz2));
     const float t0 = BG_MAX(tmin, kBgSelf);
     return (tmax >= t0 && tmin < kBgReach) ? t0 : kBgFar;
+}
+
+// THE SAME, AND WHICH SLAB THE RAY CAME IN THROUGH (ADR-012 phase 5):
+// axis * 2 + (the +h face ? 1 : 0), in the box's own frame. A bounce has
+// to read the mean of the face it actually hit -- a wall's outside is in
+// daylight and its inside is not -- and the entry axis is whichever of
+// the three near planes is the LAST one crossed, which is the max the
+// slab test already takes. It is -1 when the ray misses.
+BG_FN float bg_ray_t_face(float ox, float oy, float oz, float dx, float dy, float dz,
+                          float hx, float hy, float hz, BG_OUT_I face) {
+    face = -1;
+    const float ex = dx >= 0.0f ? BG_MAX(dx, 1e-6f) : BG_MIN(dx, -1e-6f);
+    const float ey = dy >= 0.0f ? BG_MAX(dy, 1e-6f) : BG_MIN(dy, -1e-6f);
+    const float ez = dz >= 0.0f ? BG_MAX(dz, 1e-6f) : BG_MIN(dz, -1e-6f);
+    const float ix = BG_RCP(ex), iy = BG_RCP(ey), iz = BG_RCP(ez);
+    const float ax = (-hx - ox) * ix, bx2 = (hx - ox) * ix;
+    const float ay = (-hy - oy) * iy, by2 = (hy - oy) * iy;
+    const float az = (-hz - oz) * iz, bz2 = (hz - oz) * iz;
+    const float nx = BG_MIN(ax, bx2), ny = BG_MIN(ay, by2), nz = BG_MIN(az, bz2);
+    const float tmin = BG_MAX(BG_MAX(nx, ny), nz);
+    const float tmax = BG_MIN(BG_MIN(BG_MAX(ax, bx2), BG_MAX(ay, by2)), BG_MAX(az, bz2));
+    const float t0 = BG_MAX(tmin, kBgSelf);
+    if (!(tmax >= t0 && tmin < kBgReach)) return kBgFar;
+    // Which near plane was the last crossed, and the sign says which of
+    // that axis's two faces it is: entering at -h means the ray is going
+    // the +way, so it came in through the -h face.
+    if (nx >= ny && nx >= nz)      face = ax <= bx2 ? 0 : 1;
+    else if (ny >= nz)             face = ay <= by2 ? 2 : 3;
+    else                           face = az <= bz2 ? 4 : 5;
+    return t0;
 }
 
 // Does the ray leave the box? What every occluder asks, and the only

@@ -233,6 +233,18 @@ float g_particle_lit[3] = {0.0f, 0.0f, 0.0f};
 bool  g_particle_lit_ok = false;
 int   g_particle_emitted = 0;
 int   g_particle_fail = 0;
+// --emitter-cycle (with --shot): put an emissive piece into whatever
+// build is loaded, settle the surface cache, take it away again,
+// settle, and assert the room is back where it started. A COLD START
+// CANNOT SEE A FAILURE HERE -- the atlas is filled and every piece
+// traced, so a save renders right while the session that did the
+// removal does not, which is exactly how one was reported.
+bool  g_emitter_cycle = false;
+// Where to put it: the camera's own reach by default, or --emitter-at,
+// which is how the ring the invalidation dirties gets tested at all --
+// the interesting pieces are the ones FURTHEST from the lamp.
+float g_emitter_at[3] = {0.0f, 0.0f, 0.0f};
+bool  g_emitter_at_set = false;
 float g_particle_at[3] = {0.0f, 0.0f, 0.0f};
 // Where the landing bursts were thrown, so on_hit has a collision to hang
 // its dust on, and whether that ground is in shot.
@@ -2595,6 +2607,18 @@ void register_tunables() {
     range("build_snap_radius", "Build", "Snap radius",
           0.25f, 2.0f, 0.05f, "m", [] { return g_placement.snap_radius(); },
           [](float v) { g_placement.set_snap_radius(v); });
+    // THE SURFACE CACHE'S FLAT VALUE (docs/adr-012 phase 0). Here because
+    // phase 0 has one thing to look at and this is it: at 1.0 the cache is
+    // the identity and the picture cannot move, and sliding it is how a
+    // person sees for themselves that every piece is drawn through it.
+    // Phase 1 traces, and this knob goes with the fill it belongs to.
+    range("build_lightmap_fill", "Build", "Surface cache fill (debug)",
+          0.0f, 2.0f, 0.05f, "", [&] { return R.build_lightmap_fill(); },
+          [&](float v) { R.set_build_lightmap_fill(v); });
+    toggle("build_lightmap", "Build", "Surface cache read",
+           [&] { return R.build_lightmap_on(); }, [&](bool b) { R.set_build_lightmap(b); });
+    toggle("build_trace", "Build", "Surface cache traced",
+           [&] { return R.build_trace_on(); }, [&](bool b) { R.set_build_trace(b); });
     // INFINITE MATERIALS for build testing (survival.h). In the tuning
     // panel rather than the options screen because it is a debug dial,
     // live and never saved: `, the panel, this toggle, and every piece in
@@ -6860,6 +6884,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // not care, so the longer name is tested first and the shorter
         // only matches when it ends the word (CLAUDE.md's --ground trap).
         if (c2.find("--no-build-gi") != std::string::npos) g_renderer.set_build_gi(false);
+        // The SURFACE CACHE (docs/adr-012 phase 0): the pieces still draw,
+        // and their lighting is not told the cache exists. At the flat
+        // 1.0 this is a no-op by construction, which is what phase 0's
+        // guard rests on -- and `--build-lightmap <k>` is the mutant that
+        // proves the sample is really in the shading path.
+        if (c2.find("--no-build-lightmap") != std::string::npos)
+            g_renderer.set_build_lightmap(false);
+        // ADR-012 phase 1: the TRACE, leaving the atlas read and holding
+        // the flat open-ground answer. Paired with --build-lightmap <k>
+        // this is also how to ask what is NOT the cache: fill 0 and no
+        // trace puts every piece's sky and bounce at zero, so whatever
+        // light is left in a sealed room is the terrain, the air or the
+        // sun and never a texel.
+        if (c2.find("--no-build-trace") != std::string::npos)
+            g_renderer.set_build_trace(false);
         // Infinite materials, for a still of the whole build menu or for
         // walking in and building without foraging first (survival.h).
         if (c2.find("--free-build") != std::string::npos) g_surv.set_free_materials(true);
@@ -6877,6 +6916,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t bm = c2.find("--build-emit ");
             if (bm != std::string::npos)
                 g_renderer.set_build_emit(float(std::atof(c2.c_str() + bm + 13)));
+            const size_t bl = c2.find("--build-lightmap ");
+            if (bl != std::string::npos)
+                g_renderer.set_build_lightmap_fill(float(std::atof(c2.c_str() + bl + 17)));
             const size_t bd = c2.find("--build-dir ");
             if (bd != std::string::npos) g_renderer.set_build_dir(float(std::atof(c2.c_str() + bd + 12)));
             const size_t lf = c2.find("--local-fill ");
@@ -7166,6 +7208,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // so the clock is what is held open instead. The sixteen frames TAA
         // needs to converge each step the simulation by the override below,
         // which is the only moving part of this.
+        if (std::string(cmdline ? cmdline : "").find("--emitter-cycle") != std::string::npos)
+            g_emitter_cycle = true;
+        {
+            const std::string cm(cmdline ? cmdline : "");
+            const size_t ea = cm.find("--emitter-at ");
+            if (ea != std::string::npos &&
+                std::sscanf(cm.c_str() + ea + 13, "%f %f %f", &g_emitter_at[0],
+                            &g_emitter_at[1], &g_emitter_at[2]) == 3)
+                g_emitter_at_set = true;
+        }
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
             // THE AMBIENT FIELD IS OFF FOR THIS, in every capture. Layer C
@@ -7447,7 +7499,114 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
         }
 
+        // THE EMITTER CYCLE. The "before" is this world with nothing
+        // emitting in it; then a lamp goes in and the cache is settled
+        // with it; then it comes out and the MAIN capture below is the
+        // "after". Before and after must match: a removal's invalidation
+        // is the only thing that can take a lamp's light off a wall.
+        uint32_t cycle_lamp = 0;
+        if (g_emitter_cycle) {
+            std::string e8;
+            // THE "BEFORE" HAS TO BE A CLEAN ANSWER TOO. A build loaded
+            // piece by piece has had its pieces dirtied many times over,
+            // and before pass 0 learned to start from dark that left the
+            // cache converged FURTHER than kBouncePasses -- so "before"
+            // and "after" differed by how often the room had been
+            // disturbed rather than by the lamp. Retracing everything
+            // first makes both ends of the comparison the same function
+            // of the same geometry, which is the whole claim.
+            g_renderer.set_build_trace(false);
+            g_renderer.set_build_trace(true);
+            g_renderer.capture(v, (shot_path + ".before.bmp").c_str(), e8);
+            const int t_cyc = g_pieces.find("mushroom_lamp");
+            if (t_cyc >= 0) {
+                float cf[3], cr[3], cu[3];
+                g_camera.basis(cf, cr, cu);
+                const float lp[3] = {
+                    g_emitter_at_set ? g_emitter_at[0] : g_camera.x + cf[0] * 2.0f,
+                    g_emitter_at_set ? g_emitter_at[1] : g_camera.y + cf[1] * 2.0f,
+                    g_emitter_at_set ? g_emitter_at[2] : g_camera.z + cf[2] * 2.0f};
+                const float q0c[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                cycle_lamp = g_structures.place(t_cyc, lp, q0c, 0.0);
+                g_renderer.set_structures(&g_structures);
+                build_world_changed();
+            }
+            g_renderer.capture(v, (shot_path + ".lamp.bmp").c_str(), e8);
+            if (cycle_lamp) {
+                g_structures.remove(cycle_lamp);
+                build_world_changed();
+            }
+        }
         bool ok = g_renderer.capture(v, shot_path.c_str(), error);
+        if (g_emitter_cycle) {
+            std::vector<unsigned char> pa, pb;
+            auto slurp2 = [](const std::string& path, std::vector<unsigned char>& out) {
+                FILE* f9 = std::fopen(path.c_str(), "rb");
+                if (!f9) return false;
+                std::fseek(f9, 0, SEEK_END);
+                const long n9 = std::ftell(f9);
+                std::fseek(f9, 54, SEEK_SET);
+                if (n9 <= 54) { std::fclose(f9); return false; }
+                out.resize(size_t(n9 - 54));
+                const size_t g9 = std::fread(out.data(), 1, out.size(), f9);
+                std::fclose(f9);
+                return g9 == out.size();
+            };
+            // COUNTED ONLY WHERE THE LAMP'S LIGHT LANDED, which is the
+            // `--particle-burst` lesson over again: two captures of the
+            // same world differ anyway (TAA, the ambient field, the sun
+            // through a gap), and the first version of this counted 1420
+            // pixels with the lamp's light told and 1422 with it NOT --
+            // a measurement that would have passed with the whole cache
+            // deleted. The mask is where the LIT capture differs from the
+            // before, so what is counted is the lamp's own footprint; the
+            // rest of the frame is reported beside it as the drift floor.
+            std::vector<unsigned char> pl;
+            int moved2 = 0, worst = 0, drift = 0;
+            size_t mask_px = 0;
+            const bool got9 = slurp2(shot_path + ".before.bmp", pa) &&
+                              slurp2(shot_path, pb) && slurp2(shot_path + ".lamp.bmp", pl) &&
+                              pa.size() == pb.size() && pa.size() == pl.size();
+            if (got9)
+                for (size_t i = 0; i + 2 < pa.size(); i += 3) {
+                    auto dif = [&](const std::vector<unsigned char>& x) {
+                        return (std::max)((std::max)(std::abs(int(pa[i]) - int(x[i])),
+                                                     std::abs(int(pa[i+1]) - int(x[i+1]))),
+                                          std::abs(int(pa[i+2]) - int(x[i+2])));
+                    };
+                    const int dd = dif(pb);
+                    if (dif(pl) > 8) {
+                        ++mask_px;
+                        if (dd > worst) worst = dd;
+                        if (dd > 4) ++moved2;
+                    } else if (dd > 4) {
+                        ++drift;
+                    }
+                }
+            const size_t px9 = got9 ? pa.size() / 3 : 0;
+            // A capture settles the cache, so the two frames differ only
+            // in what the lamp left behind. The bound is a handful of
+            // pixels of TAA drift, not a share of the frame: a wall still
+            // carrying a lamp is thousands.
+            // A wall still carrying a lamp is a large share of the mask;
+            // a per cent of it is the two captures' own noise.
+            const bool okc = got9 && mask_px > 0 && moved2 * 50 <= int(mask_px);
+            if (FILE* cf2 = std::fopen((shot_path + ".emitter.txt").c_str(), "w")) {
+                std::fprintf(cf2, "--emitter-cycle: a lamp placed into the loaded build, the\n"
+                                  "cache settled, the lamp taken away, the cache settled again.\n\n"
+                                  "pieces %zu, lamp %s\n"
+                                  "the lamp lit %zu of %zu pixels; of those, %d are still lit\n"
+                                  "after it was taken away (worst %d levels), against %d elsewhere\n"
+                                  "-- the two captures' own drift\n\n"
+                                  "%s\n",
+                             g_structures.pieces().size(), cycle_lamp ? "placed" : "NOT PLACED",
+                             mask_px, px9, moved2, worst, drift,
+                             okc ? "ok   the room is back where it started"
+                                 : "FAIL the lamp's light outlived the lamp");
+                std::fclose(cf2);
+            }
+            g_particle_fail += okc ? 0 : 1;
+        }
         // --particle-burst's guard. Nothing else in the engine can see
         // whether a particle was drawn: every other check would stay green
         // with the draw deleted, which is exactly the silence this exists
@@ -8639,6 +8798,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                      af.states()[i].id.c_str(), af.states()[i].density,
                                      af.states()[i].live);
                 }
+            }
+            // THE SURFACE CACHE (docs/adr-012 phase 0), whether or not
+            // anything is within reach of the camera: the allocation is
+            // about what is BUILT, and `overflow` is the one number that
+            // must never be read past in silence -- a piece with no tile
+            // is drawn with the open-ground answer, which is a lighting
+            // fault that reads as a shading one.
+            {
+                const engine::build::BuildLightmap& lm = g_renderer.build_lightmap();
+                if (lm.allocated() > 0 || lm.overflow() > 0)
+                    std::fprintf(f, "build lightmap: %zu tiles, %zu bands, %u of %u rows, "
+                                    "%.1f MB, %zu with no room; %zu traced, %zu waiting, "
+                                    "%zu over the box cap; fill %.3f%s\n",
+                                 lm.allocated(), lm.bands(), lm.rows_used(),
+                                 engine::build::BuildLightmap::kH,
+                                 double(lm.bytes()) / 1048576.0, lm.overflow(),
+                                 lm.traced(), lm.dirty(), lm.box_capped(), double(lm.fill()),
+                                 !g_renderer.build_lightmap_on() ? " (NOT READ)"
+                                     : (lm.tracing() ? "" : " (NOT TRACED)"));
             }
             if (g_renderer.build_boxes_total() > 0) {
                 // The building's own half of the lighting. The TOTAL matters
@@ -9976,6 +10154,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             {"outside, standing on the ground above", false, false, true, true},
         };
         double dark = -1.0, dark_clear = -1.0, fallback = -1.0, torch = -1.0;
+        // The configurations below drive the mist themselves; put back what
+        // the COMMAND LINE asked for afterwards, not an unconditional true.
+        // Forced on, --no-fog was silently ignored by everything after this
+        // point -- which is the whole hut section, where the mist in the
+        // room turned out to be the entire residue.
+        const bool fog_cmd = g_renderer.fog();
         // Settle inside first: the chamber is re-meshed over the first frames.
         {
             g_camera.x = cx; g_camera.y = cy; g_camera.z = cz;
@@ -10033,7 +10217,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (c.inside && c.torch) torch = nits;
         }
         g_renderer.set_carried_torch(false);
-        g_renderer.set_fog(true);
+        g_renderer.set_fog(fog_cmd);
         g_renderer.set_hfgi(true);
         // A full moon puts ~0.01 nits on a meadow; sealed and unlit must be
         // well under that.
@@ -10061,7 +10245,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // itself, and the only thing that moves is what it was told.
         {
             const float hx = cx + 24.0f, hz = cz;
-            const float hgy = wg.height(hx, hz);
+            // BIOMES_LEAK_DECK lifts the WHOLE hut clear of the ground, deck,
+            // walls, ceiling and eye together. A diagnostic control, not a
+            // setting: the deck is laid at ONE height and the ground under a
+            // 4 m footprint is not flat, so terrain can stand through it -- and
+            // terrain inside a sealed room is lit as open meadow, because the
+            // building layer tells the terrain nothing (ADR-012 decision 4).
+            // Lifted, the room holds pieces only and the reading is the cache's.
+            float leak_deck = 0.0f;
+            if (const char* ld = std::getenv("BIOMES_LEAK_DECK")) leak_deck = float(std::atof(ld));
+            const float hgy = wg.height(hx, hz) + leak_deck;
             std::fprintf(f, "\na hut on the surface at (%.0f, %.1f, %.0f), 4 m across, two courses of "
                             "wall and a roof\n", hx, hgy, hz);
             const int t_floor = g_pieces.find("wood_floor_2x2");
@@ -10155,10 +10348,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     // here.
                     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
                     std::fprintf(f, "  %-44s mean %.4g nits (EV100 %.2f), %zu boxes, the enclosure at "
-                                    "the eye %.3f, the camera %d m from the sky by path (darkness "
+                                    "the eye %.3f (the AIR's own, accumulated %.3f), the camera %d m "
+                                    "from the sky by path (darkness "
                                     "%.2f) -> %s\n",
                                  name, nits, ex.ev100, g_renderer.build_boxes(),
                                  g_renderer.build_enclosure_at(eye),
+                                 g_renderer.build_cam_enclosure(),
                                  g_renderer.near_field().camera_sky_dist(),
                                  g_renderer.near_field().camera_dark(), path);
                     sky_dist = g_renderer.near_field().camera_sky_dist();
@@ -10204,6 +10399,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // before the doorway is opened, so every measurement after
                 // this one is what it always was.
                 bool ok_emit = false;
+                bool ok_gone = false;
                 {
                     const int t_lamp = g_pieces.find("mushroom_lamp");
                     if (t_lamp < 0) {
@@ -10361,12 +10557,48 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             g_renderer.set_build_emit(gain);
                             g_structures.remove(lamp);
                             build_world_changed();
+                            // HOW LONG THE LIGHT TAKES TO FOLLOW, which is
+                            // what a player sees and not what `measure`
+                            // shows: a capture waits for the queue, play
+                            // amortises it at kTexelsPerFrame. The queue's
+                            // own length is the honest instrument -- it is
+                            // what the removal re-queued -- and the frames
+                            // are counted by stepping until it drains.
+                            const size_t requeued = g_renderer.build_lightmap_dirty();
+                            int drain = 0;
+                            while (g_renderer.build_lightmap_dirty() > 0 && drain < 900) {
+                                g_renderer.step_offscreen(v);
+                                ++drain;
+                            }
                             const double no_lamp = run2(240);
                             std::fprintf(f, "  what it costs at %.0f x %.0f, standing in the room: "
                                             "%.3f ms a frame with the lamp, %.3f with the pass "
                                             "running but nothing reading it, %.3f with the lamp "
                                             "taken away\n",
                                          g_res_w, g_res_h, with_lamp, pass_only, no_lamp);
+                            // AND THE ROOM MUST GO DARK AGAIN. The cache is
+                            // one-shot and purely geometric, so a texel holds
+                            // whatever the last trace put there until
+                            // something dirties it: a lamp taken down has to
+                            // reach every texel it was lighting through
+                            // `build_changed`, and if that call misses any of
+                            // them the light simply stays on a wall with
+                            // nothing emitting. Nothing measured that --
+                            // --no-build-emit is a SWITCH, which requeues
+                            // everything standing, and the removal above was
+                            // only ever timed.
+                            const float h2 = g_renderer.time_of_day();
+                            g_renderer.set_time_of_day(23.0f);
+                            const double gone = measure("the lamp taken away, at 23:00",
+                                                        "build/leak_hut_lamp_gone.bmp");
+                            g_renderer.set_time_of_day(h2);
+                            ok_gone = gone < lamp_dark * 1.5;
+                            std::fprintf(f, "  the lamp taken down: it re-queued %zu of %zu pieces "
+                                            "and the queue drained in %d frames; the room is "
+                                            "%.3g nits against %.3g with its light never told "
+                                            "-- %s\n",
+                                         requeued, g_structures.pieces().size(), drain, gone,
+                                         lamp_dark, ok_gone ? "PASS" : "FAIL");
                         }
                     }
                 }
@@ -10629,7 +10861,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              sealed_told > 0.0 ? with_door / sealed_told : 0.0, 100.0 * keeps, 100.0 * fl,
                              sealed_enc, door_enc, d_sealed, d_blind, d_door,
                              (sealed_told > 0.0 && sealed_blind > sealed_told * 4.0 && enclosed &&
-                              opened && ok_dir && ok_emit)
+                              opened && ok_dir && ok_emit && ok_gone)
                                  ? "PASS"
                                  : "FAIL");
 
@@ -14231,6 +14463,611 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
 
 
+        // --- 25. the surface cache, allocated and in the picture ---------------
+        // docs/adr-012 PHASE 0. The light on a building is going to live on
+        // the building's own surfaces -- a texel grid per face, in the
+        // piece's own UV space -- because three attempts at a volume round
+        // the pieces all failed the same way: a wall is 0.12 m and every
+        // lattice tried was four to sixteen times coarser than it.
+        //
+        // PHASE 0 TRACES NOTHING. The atlas is filled with a constant, and
+        // at 1.0 the sample multiplies the GI's sky-and-bounce term by one,
+        // so the picture cannot move. What is being tested is therefore the
+        // PLUMBING and the ALLOCATION, and the last part of this section is
+        // the only thing that can tell a working cache from a deleted one:
+        // move the fill off 1.0 and the picture has to follow.
+        std::fprintf(f, "\n25. the surface cache (adr-012 phase 0)\n");
+        {
+            const engine::build::BuildLightmap& LM = g_renderer.build_lightmap();
+            const UINT AW = engine::build::BuildLightmap::kW;
+            const UINT AH = engine::build::BuildLightmap::kH;
+            std::snprintf(buf, sizeof buf, "the atlas is ready: %u x %u, %.1f MB", AW, AH,
+                          double(LM.bytes()) / 1048576.0);
+            check(LM.ready(), buf);
+
+            // --- 25a THE DERIVATION, OUT OF THE TABLE -----------------------
+            // A face IS a quad of the mesh and its UV space comes out of the
+            // same numbers, so a new row in pieces.json gets a lightmap with
+            // nothing typed twice (ADR-009 decision 1b). Counted out of the
+            // table rather than at one site, for the reason section 17 is:
+            // what goes over a cap next is the next row anyone adds.
+            int bad_faces = 0, over_cap = 0, too_wide = 0;
+            int worst_face = 0, worst_tile = 0;
+            std::string worst_face_id, worst_tile_id;
+            long long used_all = 0, tile_all = 0;
+            std::fprintf(f, "  the shipping table, at a %.2f m texel:\n",
+                         double(engine::build::kLightmapTexel));
+            for (int t = 0; t < g_pieces.size(); ++t) {
+                const engine::build::PieceDef& d = g_pieces[t];
+                const int quads = int(d.verts.size() / 4);
+                if (int(d.faces.size()) != quads || quads != 6) ++bad_faces;
+                for (const engine::build::Face& fa : d.faces) {
+                    for (int a = 0; a < 2; ++a) {
+                        if (fa.n[a] < 1 || fa.n[a] > engine::build::kMaxFaceTexels) ++over_cap;
+                        if (fa.n[a] > worst_face) { worst_face = fa.n[a]; worst_face_id = d.id; }
+                    }
+                }
+                if (UINT(d.lm_w) > AW || UINT(d.lm_h) > AH) ++too_wide;
+                const int area = d.lm_w * d.lm_h;
+                if (area > worst_tile) { worst_tile = area; worst_tile_id = d.id; }
+                used_all += d.lm_texels;
+                tile_all += area;
+                std::fprintf(f, "    %-20s %d faces, tile %3d x %3d = %5d texels, %4d used (%.0f%%)\n",
+                             d.id.c_str(), int(d.faces.size()), d.lm_w, d.lm_h, area, d.lm_texels,
+                             area > 0 ? 100.0 * double(d.lm_texels) / double(area) : 0.0);
+            }
+            std::snprintf(buf, sizeof buf,
+                          "25a every row's mesh is six quads and six faces (%d row%s that is not)",
+                          bad_faces, bad_faces == 1 ? "" : "s");
+            check(bad_faces == 0, buf);
+            std::snprintf(buf, sizeof buf,
+                          "25a no face truncates: the widest is %d texels (%s) against the "
+                          "kMaxFaceTexels %d the loader REFUSES past, and none is under one (%d bad)",
+                          worst_face, worst_face_id.c_str(), engine::build::kMaxFaceTexels, over_cap);
+            check(over_cap == 0 && worst_face <= engine::build::kMaxFaceTexels, buf);
+            std::snprintf(buf, sizeof buf,
+                          "25a the biggest tile is %d texels (%s) and every one fits the atlas "
+                          "(%d too big); the packer wastes %.0f%% over the table",
+                          worst_tile, worst_tile_id.c_str(), too_wide,
+                          tile_all > 0 ? 100.0 * (1.0 - double(used_all) / double(tile_all)) : 0.0);
+            check(too_wide == 0, buf);
+
+            // --- 25b EVERY VERTEX'S UV IS INSIDE ITS OWN FACE ---------------
+            // The one property the whole scheme rests on: a texel belongs to
+            // ONE face, so a wall's two sides can never bleed into each
+            // other. Clamped-centre, so u 0 lands on the first texel's
+            // centre and u 1 on the last's -- a bilinear fetch then mixes
+            // only this face's texels, with no dilation pass and no
+            // dependence on what is in the gutter.
+            int out_of_rect = 0, not_centred = 0, overlapping = 0;
+            float worst_centre = 0.0f;
+            for (int t = 0; t < g_pieces.size(); ++t) {
+                const engine::build::PieceDef& d = g_pieces[t];
+                for (size_t fi = 0; fi < d.faces.size(); ++fi) {
+                    const engine::build::Face& fa = d.faces[fi];
+                    for (int c = 0; c < 4; ++c) {
+                        const engine::build::PieceDef::Vertex& v = d.verts[fi * 4 + size_t(c)];
+                        for (int a = 0; a < 2; ++a) {
+                            // Inside the rect's own texel CENTRES, which is
+                            // stricter than inside the rect.
+                            if (v.lm[a] < fa.o[a] + 0.5f - 1e-4f ||
+                                v.lm[a] > fa.o[a] + float(fa.n[a]) - 0.5f + 1e-4f) ++out_of_rect;
+                        }
+                    }
+                    // The ring's corners ARE the rect's corners: v0 the
+                    // first texel's centre, v2 the last's.
+                    const engine::build::PieceDef::Vertex& v0 = d.verts[fi * 4];
+                    const engine::build::PieceDef::Vertex& v2 = d.verts[fi * 4 + 2];
+                    for (int a = 0; a < 2; ++a) {
+                        const float want0 = fa.o[a] + 0.5f;
+                        const float want2 = fa.o[a] + float(fa.n[a]) - 0.5f;
+                        worst_centre = (std::max)(worst_centre,
+                                                  (std::max)(std::fabs(v0.lm[a] - want0),
+                                                             std::fabs(v2.lm[a] - want2)));
+                        if (std::fabs(v0.lm[a] - want0) > 1e-4f ||
+                            std::fabs(v2.lm[a] - want2) > 1e-4f) ++not_centred;
+                    }
+                    // And no two faces of one piece share a texel.
+                    for (size_t gj = 0; gj < fi; ++gj) {
+                        const engine::build::Face& fb = d.faces[gj];
+                        bool hit = true;
+                        for (int a = 0; a < 2; ++a)
+                            if (fa.o[a] + float(fa.n[a]) <= fb.o[a] ||
+                                fb.o[a] + float(fb.n[a]) <= fa.o[a]) hit = false;
+                        if (hit) ++overlapping;
+                    }
+                }
+            }
+            std::snprintf(buf, sizeof buf,
+                          "25b every vertex's uv is inside its own face's texels (%d out), the "
+                          "corners on the first and last centres to %.5f texels (%d off), and no "
+                          "two faces of a piece share a texel (%d overlap)",
+                          out_of_rect, double(worst_centre), not_centred, overlapping);
+            check(out_of_rect == 0 && not_centred == 0 && overlapping == 0, buf);
+
+            // --- 25c WHAT IS BUILT HAS ITS OWN TILE, AND GETS IT BACK -------
+            auto rects_disjoint = [&](std::string& why) {
+                std::vector<std::pair<std::pair<int, int>, std::pair<int, int> > > rs;
+                for (const engine::build::Placed& q : g_structures.pieces()) {
+                    const float o = LM.origin_of(q.id);
+                    if (o < 0.0f) continue;
+                    const int ox = int(o) % int(AW), oy = int(o) / int(AW);
+                    const engine::build::PieceDef& d = g_pieces[int(q.type)];
+                    rs.push_back(std::make_pair(std::make_pair(ox, oy),
+                                                std::make_pair(d.lm_w, d.lm_h)));
+                }
+                for (size_t i = 0; i < rs.size(); ++i)
+                    for (size_t j = 0; j < i; ++j) {
+                        const bool sep = rs[i].first.first + rs[i].second.first <= rs[j].first.first ||
+                                         rs[j].first.first + rs[j].second.first <= rs[i].first.first ||
+                                         rs[i].first.second + rs[i].second.second <= rs[j].first.second ||
+                                         rs[j].first.second + rs[j].second.second <= rs[i].first.second;
+                        if (!sep) {
+                            char w[160];
+                            std::snprintf(w, sizeof w, "tiles at (%d, %d) and (%d, %d) overlap",
+                                          rs[i].first.first, rs[i].first.second,
+                                          rs[j].first.first, rs[j].first.second);
+                            why = w;
+                            return false;
+                        }
+                    }
+                return true;
+            };
+            g_renderer.build_lightmap_sync(g_structures);
+            {
+                std::string why = "none overlap";
+                const bool ok = rects_disjoint(why);
+                size_t have = 0;
+                for (const engine::build::Placed& q : g_structures.pieces())
+                    if (LM.origin_of(q.id) >= 0.0f) ++have;
+                std::snprintf(buf, sizeof buf,
+                              "25c all %zu placed pieces have a tile of their own in %zu bands, "
+                              "%u of %u rows, and no two tiles overlap (%s)",
+                              have, LM.bands(), LM.rows_used(), AH, why.c_str());
+                check(ok && have == g_structures.pieces().size() && LM.overflow() == 0, buf);
+            }
+            {
+                // A REMOVED PIECE GIVES ITS TILE BACK. Without the sweep the
+                // atlas would fill up with the walls of a house knocked down
+                // an hour ago and a real build would overflow for nothing.
+                const engine::build::Placed last = g_structures.pieces().back();
+                const float was = LM.origin_of(last.id);
+                const size_t before = LM.allocated(), rows_before = LM.rows_used();
+                g_structures.remove(last.id);
+                g_renderer.build_lightmap_sync(g_structures);
+                const size_t mid = LM.allocated();
+                float p2[3];
+                for (int k = 0; k < 3; ++k) p2[k] = last.pos[k];
+                const uint32_t again = g_structures.place(int(last.type), p2, last.rot, 0.0);
+                g_renderer.build_lightmap_sync(g_structures);
+                const float now = LM.origin_of(again);
+                std::snprintf(buf, sizeof buf,
+                              "25c a removed piece hands its tile back and the next of its type "
+                              "takes it: %zu -> %zu -> %zu tiles, origin %.0f -> %.0f, and no band "
+                              "was cut for it (%u rows both)",
+                              before, mid, LM.allocated(), double(was), double(now), LM.rows_used());
+                check(mid == before - 1 && LM.allocated() == before && now == was &&
+                      LM.rows_used() == rows_before, buf);
+            }
+
+            // --- 25d THE CAPACITY AT 10,000 PIECES --------------------------
+            // "A few hundred to 10,000 instanced pieces" is the constraint
+            // the whole design is shaped by, and the texel density is the
+            // open question ADR-012 left phase 0 to settle (25 cm was a
+            // guess made to size the memory, not a decision). The answer is
+            // arithmetic off an empty atlas: a band is the full width and
+            // one tile tall, so a type holds (kH / tile_h) x (kW / tile_w).
+            {
+                size_t worst = size_t(-1);
+                std::string worst_id;
+                std::fprintf(f, "  what the atlas holds, per type, from empty:\n");
+                for (int t = 0; t < g_pieces.size(); ++t) {
+                    const engine::build::PieceDef& d = g_pieces[t];
+                    const size_t per = size_t(AH / UINT((std::max)(1, d.lm_h))) *
+                                       size_t(AW / UINT((std::max)(1, d.lm_w)));
+                    std::fprintf(f, "    %-20s %6zu pieces (%.1f MB if it held that many)\n",
+                                 d.id.c_str(), per,
+                                 double(per) * double(d.lm_w * d.lm_h) * 8.0 / 1048576.0);
+                    if (per < worst) { worst = per; worst_id = d.id; }
+                }
+                std::snprintf(buf, sizeof buf,
+                              "25d the atlas holds at least 10,000 of EVERY type: the worst is "
+                              "%zu (%s), in %.1f MB",
+                              worst, worst_id.c_str(), double(LM.bytes()) / 1048576.0);
+                check(worst >= 10000, buf);
+            }
+
+            // --- 25e PAST THE END IT REPORTS, IT DOES NOT TRUNCATE ----------
+            // A silent cap in this layer has been wrong three times out of
+            // three (ADR-010 decision 12), and a tile handed out twice is a
+            // lighting fault that reads as a shading one. So the allocator
+            // is driven PAST the atlas, over a piece map of its own so that
+            // nothing else in the engine is told about fourteen thousand
+            // walls, and what comes back has to be a count.
+            {
+                int tbig = 0;
+                for (int t = 1; t < g_pieces.size(); ++t)
+                    if (g_pieces[t].lm_w * g_pieces[t].lm_h >
+                        g_pieces[tbig].lm_w * g_pieces[tbig].lm_h) tbig = t;
+                const engine::build::PieceDef& db = g_pieces[tbig];
+                const size_t cap = size_t(AH / UINT((std::max)(1, db.lm_h))) *
+                                   size_t(AW / UINT((std::max)(1, db.lm_w)));
+                engine::build::Structures bulk;
+                bulk.init(&g_pieces, nullptr);
+                const size_t want = cap + 256;
+                const float q1[4] = {0, 0, 0, 1};
+                const int side = int(std::sqrt(double(want))) + 1;
+                for (size_t i = 0; i < want; ++i) {
+                    // Eight metres apart, so each lands in a build cell of
+                    // its own and `touching` finds nothing to walk.
+                    const float bp[3] = {float(int(i) % side) * 8.0f, 0.0f,
+                                         float(int(i) / side) * 8.0f};
+                    bulk.place(tbig, bp, q1, 0.0);
+                }
+                g_renderer.build_lightmap_sync(bulk);
+                const size_t got = LM.allocated(), over = LM.overflow();
+                // No two of the tiles it DID hand out may overlap, which is
+                // the thing a quietly-wrapping allocator would get wrong.
+                std::vector<uint32_t> os;
+                os.reserve(got);
+                for (const engine::build::Placed& q : bulk.pieces()) {
+                    const float o = LM.origin_of(q.id);
+                    if (o >= 0.0f) os.push_back(uint32_t(o));
+                }
+                std::sort(os.begin(), os.end());
+                const bool unique = std::adjacent_find(os.begin(), os.end()) == os.end();
+                std::snprintf(buf, sizeof buf,
+                              "25e %zu x %s is past the atlas: %zu got a tile, %zu are COUNTED as "
+                              "having no room (never truncated, never shared -- %zu distinct "
+                              "origins), and the two add up",
+                              want, db.id.c_str(), got, over, os.size());
+                check(over > 0 && got + over == want && unique && os.size() == got, buf);
+                // And the real map back, so nothing after this reads an
+                // allocation describing fourteen thousand test walls.
+                g_renderer.build_lightmap_sync(g_structures);
+                size_t back = 0;
+                for (const engine::build::Placed& q : g_structures.pieces())
+                    if (LM.origin_of(q.id) >= 0.0f) ++back;
+                std::snprintf(buf, sizeof buf,
+                              "25e and the real build comes back whole: %zu of %zu pieces have a "
+                              "tile again, %zu with no room",
+                              back, g_structures.pieces().size(), LM.overflow());
+                check(back == g_structures.pieces().size() && LM.overflow() == 0, buf);
+            }
+
+            // --- 25f IT IS IN THE PICTURE, AND AT 1.0 IT CHANGES NOTHING ----
+            // The whole of phase 0's claim, in two comparisons from one
+            // camera. At the flat 1.0 the still must be the SAME IMAGE as
+            // the one taken with the cache not read at all -- that is what
+            // "proves the plumbing without moving the picture" means, and it
+            // is an exact equality rather than a tolerance because 1.0 is
+            // exact in R11G11B10 and the multiply is by one. Then the fill
+            // is moved and the picture has to follow: without that second
+            // half this section would pass with the sample deleted, which
+            // is the failure --particle-burst was taught by (a guard that
+            // proved the layer and nothing that uses it).
+            {
+                const bool had_taa = g_renderer.taa();
+                const bool had_tr = g_renderer.trees_on();
+                const bool had_fo = g_renderer.foliage_on();
+                const float had_ev = g_renderer.ev100_fixed();
+                g_renderer.set_taa(false);
+                g_renderer.set_trees(false);
+                g_renderer.set_foliage(false);
+                // THE TRACE OFF: this is phase 0's property, which is about
+                // the PLUMBING -- a texel the trace has not reached holds
+                // the flat fill, and at 1.0 that must be the identity. With
+                // the trace on every texel holds its own answer and the
+                // question is a different one (section 26).
+                g_renderer.set_build_trace(false);
+                RECT cr5;
+                GetClientRect(hwnd, &cr5);
+                const float vw5 = float(cr5.right - cr5.left), vh5 = float(cr5.bottom - cr5.top);
+                engine::Camera lc = g_camera;
+                lc.x = hx - 7.0f;
+                lc.y = hy + 2.6f;
+                lc.z = hz;
+                lc.yaw = std::atan2(1.0f, 0.0f);
+                lc.pitch = -0.12f;
+                engine::ViewConstants lv = {};
+                fill_view(lc, vw5, vh5, 0.0f, lv);
+                std::string le;
+                // READ THE AMBIENT TARGET ALONE (--post-debug 7), at a
+                // FIXED exposure. Both halves are the point.
+                //
+                // Fixed, or a quarter of the ambient moves the meter and
+                // this measures the meter. And the ambient target, because
+                // the cache scales the SKY AND BOUNCE and nothing else:
+                // against the finished frame a shaded wall of this hut is
+                // almost all haze (its own light is a couple of per cent of
+                // the pixel) and a sunlit one is almost all sun, so a
+                // quarter of the ambient moved 1,307 pixels over 8 levels
+                // against a drift floor of 1,881 -- a measurement that
+                // would have passed with the sample deleted. The ambient
+                // target is where the cache's whole contribution is, and on
+                // it the same mutation is a factor of four. CLAUDE.md's own
+                // rule, learned the same way: look at the ambient target
+                // before concluding anything about a dark region.
+                g_renderer.set_post_debug(7.0f);
+                g_renderer.set_ev100_fixed(10.0f);
+                // A THROWAWAY FIRST: a capture renders sixteen warm-up
+                // frames and the near field, the heightfield GI and the
+                // canopy map carry state across them, so the first still
+                // from a fresh camera is not one the next three can be
+                // compared against. A against it is the drift floor.
+                bool shot5 = g_renderer.capture(lv, "build/build_lm_warm.bmp", le);
+                shot5 = g_renderer.capture(lv, "build/build_lm_on.bmp", le) && shot5;
+                g_renderer.set_build_lightmap(false);
+                shot5 = g_renderer.capture(lv, "build/build_lm_off.bmp", le) && shot5;
+                g_renderer.set_build_lightmap(true);
+                g_renderer.set_build_lightmap_fill(0.25f);
+                shot5 = g_renderer.capture(lv, "build/build_lm_quarter.bmp", le) && shot5;
+                g_renderer.set_build_lightmap_fill(1.0f);
+                g_renderer.set_build_trace(true);
+                g_renderer.set_post_debug(0.0f);
+                g_renderer.set_taa(had_taa);
+                g_renderer.set_trees(had_tr);
+                g_renderer.set_foliage(had_fo);
+                g_renderer.set_ev100_fixed(had_ev);
+
+                auto slurp5 = [](const char* pth, std::vector<unsigned char>& out) {
+                    FILE* b = std::fopen(pth, "rb");
+                    if (!b) return false;
+                    std::fseek(b, 0, SEEK_END);
+                    const long n = std::ftell(b);
+                    std::fseek(b, 54, SEEK_SET);
+                    if (n <= 54) { std::fclose(b); return false; }
+                    out.resize(size_t(n - 54));
+                    const size_t got = std::fread(out.data(), 1, out.size(), b);
+                    std::fclose(b);
+                    return got == out.size();
+                };
+                std::vector<unsigned char> W, A, B, C;
+                const bool read5 = shot5 && slurp5("build/build_lm_warm.bmp", W) &&
+                                   slurp5("build/build_lm_on.bmp", A) &&
+                                   slurp5("build/build_lm_off.bmp", B) &&
+                                   slurp5("build/build_lm_quarter.bmp", C) &&
+                                   A.size() == B.size() && A.size() == C.size() &&
+                                   A.size() == W.size();
+                int same_off = 0, moved = 0, worst_off = 0, drift = 0, worst_drift = 0;
+                if (read5) {
+                    for (size_t i = 0; i < A.size(); i += 3) {
+                        int d0 = 0, d1 = 0, d2 = 0;
+                        for (int k = 0; k < 3; ++k) {
+                            d0 = (std::max)(d0, std::abs(int(A[i + k]) - int(W[i + k])));
+                            d1 = (std::max)(d1, std::abs(int(A[i + k]) - int(B[i + k])));
+                            d2 = (std::max)(d2, std::abs(int(A[i + k]) - int(C[i + k])));
+                        }
+                        if (d0 > 8) { ++drift; worst_drift = (std::max)(worst_drift, d0); }
+                        if (d1 == 0) ++same_off; else worst_off = (std::max)(worst_off, d1);
+                        if (d2 > 8) ++moved;
+                    }
+                }
+                std::fprintf(f, "  drift floor: %d pixels move over 8 levels between two "
+                                "IDENTICAL captures (worst %d)\n", drift, worst_drift);
+                const int px5 = read5 ? int(A.size() / 3) : 0;
+                // AT THE FLAT 1.0 NOTHING MOVES, which is the whole of
+                // what phase 0 claims. Not bit for bit: a multiply by one
+                // is exact in float, but FXC does not generate the same
+                // instructions either side of it and the last bit shows
+                // through AgX as a level or two. So the claim is "within
+                // the multiply's own rounding", with the drift floor above
+                // (0 here) saying the comparison itself is exact.
+                std::snprintf(buf, sizeof buf,
+                              "25f at the flat 1.0 the cache changes nothing: %d of %d pixels are "
+                              "bit-identical to the same scene with it not read and no pixel "
+                              "differs by more than %d level%s -- a multiply by one, rounded",
+                              same_off, px5, worst_off, worst_off == 1 ? "" : "s");
+                check(read5 && px5 > 0 && worst_off <= 2, buf);
+                std::snprintf(buf, sizeof buf,
+                              "25f and every piece really is drawn through it: at a fill of 0.25, "
+                              "%d pixels move more than 8 levels (%.1f%% of the frame -- the hut "
+                              "and the walls round it, against a drift floor of %d)",
+                              moved, px5 > 0 ? 100.0 * double(moved) / double(px5) : 0.0, drift);
+                check(moved > 20000 && moved > 20 * drift, buf);
+            }
+        }
+
+
+        // --- 26. the trace: a room lights itself (adr-012 phase 1) -------------
+        // Phase 0 proved the plumbing; this is the thing the plumbing was
+        // for. A texel holds THE COSINE-WEIGHTED SHARE OF THE OUTSIDE ITS
+        // OWN FACE CAN SEE, traced against the pieces' own oriented boxes --
+        // so the inside of a room goes dark and the outside of the same
+        // wall does not, which is the one sentence three attempts at a
+        // volume could never say (a 0.5 m cell holds both faces of a 0.12 m
+        // wall and has to pick one).
+        //
+        // It is measured on the AMBIENT TARGET, for 25f's reason: the cache
+        // scales the sky and the bounce and nothing else, and against the
+        // finished frame a shaded wall is mostly haze and a sunlit one
+        // mostly sun.
+        std::fprintf(f, "\n26. the trace -- a room lights itself (adr-012 phase 1)\n");
+        {
+            const engine::build::BuildLightmap& LM = g_renderer.build_lightmap();
+            // --- 26a THE QUEUE DRAINS ---------------------------------------
+            // The scalar is purely geometric, so a texel is traced once and
+            // only a placement can make it stale: there is no per-frame
+            // refresh to hide a queue that never empties.
+            for (int i = 0; i < 400 && LM.dirty() > 0; ++i) frame(0.0f);
+            // AND WHAT A DRAIN COSTS, from a standing start: every piece
+            // requeued and the frames counted. The settle is bounded by
+            // kJobsPerFrame rather than by the work -- 10,000 pieces is 157
+            // frames whatever they are -- so what this says is what one
+            // batch costs, which is the number that scales.
+            {
+                // WHAT A TRACE COSTS, as a frame that does one against a
+                // frame that does not. The settle is bounded by
+                // kJobsPerFrame rather than by the work -- 10,000 pieces is
+                // 157 frames whatever they hold -- so the number that
+                // scales is what ONE BATCH costs, and the steady cost is
+                // zero by construction: an empty queue dispatches nothing.
+                //
+                // VSYNC OFF FOR IT: --build-test runs with it on, and at
+                // 60 Hz a frame is 16.7 ms whatever it does, so the first
+                // version of this measurement read 16.69 ms busy against
+                // 16.99 idle and could not have seen anything.
+                //
+                // IN BLOCKS, A B A B, and long ones. Two earlier versions
+                // of this measurement were wrong in two different ways and
+                // both are worth keeping: forty idle frames followed by
+                // forty busy ones had the BUSY half come out faster,
+                // because the scene was still settling from the captures
+                // above; and alternating frame by frame had it come out
+                // faster again, because with vsync off and two frames in
+                // flight the wall time of a frame alternates with the
+                // swapchain's own back-pressure and the parity of the
+                // interleave lands exactly on it.
+                g_renderer.set_vsync(false);
+                LARGE_INTEGER qf, q0, q1;
+                QueryPerformanceFrequency(&qf);
+                const int kN6 = 150;
+                for (int i = 0; i < 60; ++i) frame(0.0f);
+                double idle = 0.0, busy = 0.0;
+                for (int block = 0; block < 4; ++block) {
+                    const bool trace_this = (block & 1) != 0;
+                    QueryPerformanceCounter(&q0);
+                    for (int i = 0; i < kN6; ++i) {
+                        if (trace_this) {
+                            g_renderer.set_build_trace(false);
+                            g_renderer.set_build_trace(true);
+                        }
+                        frame(0.0f);
+                    }
+                    QueryPerformanceCounter(&q1);
+                    const double ms = 1000.0 * double(q1.QuadPart - q0.QuadPart) /
+                                      double(qf.QuadPart) / double(kN6);
+                    if (trace_this) busy += ms; else idle += ms;
+                }
+                idle *= 0.5;
+                busy *= 0.5;
+                for (int i = 0; i < 400 && LM.dirty() > 0; ++i) frame(0.0f);
+                g_renderer.set_vsync(true);
+                std::fprintf(f, "  what a batch costs: %.2f ms a frame against %.2f idle, "
+                                "refilling the whole atlas AND retracing all %zu pieces -- an "
+                                "upper bound, since a real retrace refills nothing (%zu boxes in "
+                                "the last batch, %u pieces a frame, and no dispatch at all when "
+                                "the queue is empty)\n",
+                             busy, idle, g_structures.pieces().size(), LM.last_boxes(),
+                             engine::build::BuildLightmap::kJobsPerFrame);
+            }
+            std::snprintf(buf, sizeof buf,
+                          "26a every piece is traced and the queue drains: %zu traced against "
+                          "%zu placed, %zu still waiting, %zu over the %zu box cap",
+                          LM.traced(), g_structures.pieces().size(), LM.dirty(), LM.box_capped(),
+                          engine::build::BuildLightmap::kMaxBoxes);
+            check(LM.dirty() == 0 && LM.traced() >= g_structures.pieces().size() &&
+                  LM.box_capped() == 0, buf);
+
+            // --- 26b INSIDE GOES DARK, OUTSIDE DOES NOT ---------------------
+            const bool had_taa6 = g_renderer.taa();
+            const bool had_tr6 = g_renderer.trees_on();
+            const bool had_fo6 = g_renderer.foliage_on();
+            const float had_ev6 = g_renderer.ev100_fixed();
+            g_renderer.set_taa(false);
+            g_renderer.set_trees(false);
+            g_renderer.set_foliage(false);
+            g_renderer.set_post_debug(7.0f);
+            g_renderer.set_ev100_fixed(10.0f);
+            RECT cr6;
+            GetClientRect(hwnd, &cr6);
+            const float vw6 = float(cr6.right - cr6.left), vh6 = float(cr6.bottom - cr6.top);
+            auto shoot6 = [&](const engine::Camera& c, const char* path) {
+                engine::ViewConstants v6 = {};
+                fill_view(c, vw6, vh6, 0.0f, v6);
+                std::string e6;
+                return g_renderer.capture(v6, path, e6);
+            };
+            auto slurp6 = [](const char* pth, std::vector<unsigned char>& out) {
+                FILE* b = std::fopen(pth, "rb");
+                if (!b) return false;
+                std::fseek(b, 0, SEEK_END);
+                const long n = std::ftell(b);
+                std::fseek(b, 54, SEEK_SET);
+                if (n <= 54) { std::fclose(b); return false; }
+                out.resize(size_t(n - 54));
+                const size_t got = std::fread(out.data(), 1, out.size(), b);
+                std::fclose(b);
+                return got == out.size();
+            };
+            auto mean6 = [](const std::vector<unsigned char>& v) {
+                double a = 0.0;
+                for (size_t i = 0; i < v.size(); ++i) a += double(v[i]);
+                return v.empty() ? 0.0 : a / double(v.size());
+            };
+            // INSIDE the hut, looking at the wall opposite its doorway, and
+            // then the OUTSIDE of that same wall from the meadow. One trace
+            // has to move the first and leave the second where it was.
+            engine::Camera in6 = g_camera;
+            in6.x = hx; in6.y = hy + 1.0f; in6.z = hz;
+            in6.yaw = std::atan2(1.0f, 0.0f);
+            in6.pitch = 0.0f;
+            engine::Camera out6 = g_camera;
+            out6.x = hx + 9.0f; out6.y = hy + 1.6f; out6.z = hz;
+            out6.yaw = std::atan2(-1.0f, 0.0f);
+            out6.pitch = -0.05f;
+            bool shot6 = shoot6(in6, "build/build_lm_room_warm.bmp");
+            shot6 = shoot6(in6, "build/build_lm_room.bmp") && shot6;
+            shot6 = shoot6(in6, "build/build_lm_room2.bmp") && shot6;
+            shot6 = shoot6(out6, "build/build_lm_out.bmp") && shot6;
+            g_renderer.set_build_trace(false);
+            for (int i = 0; i < 60 && LM.dirty() > 0; ++i) frame(0.0f);
+            shot6 = shoot6(in6, "build/build_lm_room_flat.bmp") && shot6;
+            shot6 = shoot6(out6, "build/build_lm_out_flat.bmp") && shot6;
+            g_renderer.set_build_trace(true);
+            for (int i = 0; i < 400 && LM.dirty() > 0; ++i) frame(0.0f);
+            g_renderer.set_post_debug(0.0f);
+            g_renderer.set_taa(had_taa6);
+            g_renderer.set_trees(had_tr6);
+            g_renderer.set_foliage(had_fo6);
+            g_renderer.set_ev100_fixed(had_ev6);
+
+            std::vector<unsigned char> RW, R1, R2, RF, O1, OF;
+            const bool read6 = shot6 && slurp6("build/build_lm_room_warm.bmp", RW) &&
+                               slurp6("build/build_lm_room.bmp", R1) &&
+                               slurp6("build/build_lm_room2.bmp", R2) &&
+                               slurp6("build/build_lm_room_flat.bmp", RF) &&
+                               slurp6("build/build_lm_out.bmp", O1) &&
+                               slurp6("build/build_lm_out_flat.bmp", OF) &&
+                               R1.size() == RF.size() && O1.size() == OF.size() &&
+                               R1.size() == R2.size();
+            const double in_on = read6 ? mean6(R1) : 0.0, in_off = read6 ? mean6(RF) : 0.0;
+            const double out_on = read6 ? mean6(O1) : 0.0, out_off = read6 ? mean6(OF) : 0.0;
+            std::snprintf(buf, sizeof buf,
+                          "26b the inside of the room darkens: its ambient target means %.1f with "
+                          "the trace against %.1f without it (%.1fx)",
+                          in_on, in_off, in_off > 0.0 ? in_off / (std::max)(in_on, 0.01) : 0.0);
+            check(read6 && in_off > 8.0 && in_on < in_off * 0.5, buf);
+            // THE SAME WALL FROM OUTSIDE. This is the assertion a volume
+            // could not pass at any pitch: the far face of a 12 cm wall is
+            // in the same cell as the near one, so darkening a room darkened
+            // its outside with it.
+            std::snprintf(buf, sizeof buf,
+                          "26b and the OUTSIDE of the same wall does not: %.1f against %.1f "
+                          "(%.1f%% apart), which no 0.5 m lattice can say",
+                          out_on, out_off,
+                          out_off > 0.0 ? 100.0 * std::fabs(out_on - out_off) / out_off : 0.0);
+            check(read6 && out_off > 8.0 && std::fabs(out_on - out_off) < 0.1 * out_off, buf);
+
+            // --- 26c NOTHING IS TEMPORAL ------------------------------------
+            // The scalar is geometric, so once the queue is empty the atlas
+            // is a constant and two captures of one camera are the same
+            // image. There is no accumulator, no history and no ray-set turn
+            // -- which is what the volume this replaces had to have, and
+            // what --shake was going to be pointed at.
+            int moved6 = 0, worst6 = 0;
+            if (read6)
+                for (size_t i = 0; i < R1.size(); ++i) {
+                    const int d = std::abs(int(R1[i]) - int(R2[i]));
+                    if (d > 0) { ++moved6; worst6 = (std::max)(worst6, d); }
+                }
+            std::snprintf(buf, sizeof buf,
+                          "26c the settled cache does not shimmer: two captures of one camera "
+                          "differ on %d of %zu channels (worst %d levels)",
+                          moved6, R1.size(), worst6);
+            check(read6 && moved6 == 0, buf);
+            (void)RW;
+        }
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
         std::fclose(f);

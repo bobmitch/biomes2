@@ -87,13 +87,14 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   Grass is the bigger share for its overdraw. [Local lights]
 
 ## The near field's two levels (built; what is left)
-- **NOTHING LIGHTS THE INSIDE OF A BUILDING** (docs/adr-012). The probe
-  approach -- a 1 m lattice, then a scalar volume, then a directional one,
-  then the near field's own probes with a 0.5 m cascade and DDGI
-  visibility -- is removed; tag `indoor-probe-last`. An interior is lit as
-  open ground today, which is wrong and is meant to be obviously wrong:
-  `--leak-test`'s hut, hall and two-storey hall verdicts are RED at a 40x
-  bar and are the acceptance test for the surface cache. [Building; Near
+- ~~**NOTHING LIGHTS THE INSIDE OF A BUILDING**~~ **DONE** (docs/adr-012,
+  phases 0-5f). The probe approach -- a 1 m lattice, then a scalar volume,
+  then a directional one, then the near field's own probes with a 0.5 m
+  cascade and DDGI visibility -- is removed; tag `indoor-probe-last`. A
+  per-face lightmap on the pieces themselves replaced it, and all four of
+  `--leak-test`'s building verdicts PASS at two to four orders past the
+  40x bar: a sealed hut 10,480x, the hall 1,387x from its middle and
+  4,321x from one end, with a storey 7,994x, a lamp 157x. [Building; Near
   field]
 - **Three dead float4 in the shadow cbuffer** (`l_build`, `l_nf2`,
   `l_cas`), marked as such. Closing them up shifts every offset after them
@@ -269,6 +270,126 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
 - **A drop casts no shadow and is not in the cascades, the local lights'
   faces or the heightfield GI's top-down pass**, unlike the rocks. It is a
   40 cm object; it has not looked wrong yet. [Items on the ground]
+- ~~**A TEXEL HOLDS A SHARE OF THE SKY AND NOTHING ELSE**~~ **MOSTLY DONE**
+  (ADR-012 phase 5, 5d). A wall passes the sky AND a lamp on to the wall
+  beside it now, four passes of radiosity on the piece's own six per-face
+  means, and a floor under a ceiling went from 11% of its pixels at
+  EXACTLY zero ambient to none. What is still missing is the COLOUR: the
+  sender's albedo is its drawn colour as a luminance, one scalar, so no
+  wood tints what it bounces. That wants a piece MATERIAL (ADR-009
+  decision 11b), which does not exist, and it is ADR-010's open question 3
+  arriving in the new layer. [Building; ADR-012]
+- ~~**THE SUN IS NOW THE LIMITING TERM IN A SMALL ROOM.**~~ **FOUND AND
+  FIXED, 2026-12-04, and it was not the cache, the bias or the terrain**:
+  `BuildRenderer::prepare` culled the pieces against the CAMERA's frustum
+  and the cascades drew that same list, so the roof over the eye and the
+  wall behind it were in no shadow map at all. The mist in a sealed hut was
+  lit as open daylight (1.89 -> 0.0029 nits, 17.5x -> 10,480x). The list is
+  partitioned now: in frustum first for the camera, all of it for the
+  casters. [Building; ADR-012 phase 1]
+- **THE MIST'S SKY SHARE IN A ROOM IS LIT AS OPEN SKY.** `cs_fog_inject`
+  weights the sky and ground term by `nf_openness`, which has known nothing
+  about pieces since 2026-11-30, and `k_here` calls a room's air KNOWN --
+  so it overrides `cam_sky`, the one term carrying the building's
+  enclosure. A gate for it (the building's own factor, on the same ramp
+  back to open air that `cam_sky` takes) was written and DELETED on the
+  measurement: it moved nothing to four figures in `--leak-test`'s hut, in
+  the 12 m hall, or at twelve times the mist's density, and the only thing
+  it did move was to dim a room with a DOORWAY by 7%. A room is a couple
+  of metres of path, and the sun -- which WAS the leak -- was a thousand
+  times the sky over it. It is wrong and it is under the histogram floor;
+  a thicker mist, a much bigger room or an emissive-heavy scene is where
+  it would first read. [Building; mist]
+- **THE CASTER LIST IS DISTANCE-CULLED AND NOTHING MORE.** Every piece
+  within `kDrawDist` (160 m) is drawn into every cascade AND into every
+  face of every shadowed local light, where the trees cull per cascade and
+  the rocks keep a sun list of their own (boulders 200 m, outcrops 600 m).
+  A hut is 24 instances and it does not show; a thousand-piece base pays
+  for all of it six times over per light. A per-cascade cull, and a
+  per-light one, is the lever if it ever bites. `kMaxDrawn` (16384) still
+  truncates in silence, and now a caster can be what falls off the end.
+  [Building; ADR-012]
+- **THE GROUND A ROOM STANDS ON IS TERRAIN**, and the near field lights it
+  as open meadow. A floor of pieces covers it, but over uneven ground the
+  terrain pokes through, and a room built without a floor has no indoor
+  lighting on the thing the player is standing on at all. ADR-012 decision
+  4 says the near field keeps the terrain and is not touched, so this is
+  the honest seam between the two systems rather than a bug -- but it is
+  where a room built straight onto a hillside will read wrong.
+  [Building; ADR-012]
+- ~~**A LAMP'S LIGHT DOES NOT BOUNCE**~~ **DONE** (ADR-012 phase 5d). The
+  per-face mean carries a RADIANCE beside the share, so a wall passes a
+  lamp's light on exactly as it passes the sky's -- the room at 23:00 is
+  **149.0x** against 91.3x for the direct hit alone, past ADR-011's probe
+  volume at 114x. The lamp's own panel is no longer black between its
+  caps either: a texel on an emitter's face cannot see that face, and it
+  takes what the wall round it bounces back. [Building; ADR-012 phase 5d]
+- **THE BOUNCE'S ALBEDO IS THE PIECE'S DRAWN COLOUR, as a luminance.** A
+  bounce is colourless, so a red wall does not throw red light, and the
+  albedo is whatever the piece is painted rather than what it is made of.
+  That wants a piece MATERIAL (ADR-009 decision 11b). [Building; ADR-012]
+- **`occludes_light` still has no row** (ADR-012 phase 4), so no piece has
+  a window and a sealed shed is the darkest thing a player can build.
+  [Building; ADR-012]
+- **The trace is the O(n) box loop, not a TLAS** (ADR-012 phase 2). 512
+  boxes per piece, 32 rays per texel, and the piece loop is linear per ray
+  -- fine for a room and untested for a thousand-piece castle, where a
+  per-block list or a real acceleration structure is what the ADR has
+  planned. `box_capped` counts a piece that wanted more than 512.
+  [Building; ADR-012 phase 2]
+- ~~**THE BOUNCE READS THE FIRST BOX A RAY HITS, NOT THE NEAREST**~~
+  **FIXED** (ADR-012, 2026-12-04). Phase 1 could stop at the first box a
+  ray met, because all it asked was whether the ray got out, and phase 3
+  kept that wherever nothing within reach emits. Phase 5 then hung the
+  BOUNCE off whatever that first box happened to be -- and "first" is the
+  order `boxes_near` returns them in, not the order the ray meets them,
+  so a wall picked up its neighbour's light or the light of something
+  behind it depending on how the piece list was arranged. With an emitter
+  in reach the loop ran to the end and found the nearest, so the two
+  cases did not agree with each other either. The early-out is gone and
+  cost nothing: a batch is +1.28 ms where it was +1.71.
+  [Building; ADR-012 phase 5]
+- ~~**A PLACE-AND-REMOVE DOES NOT PUT THE CACHE BACK**~~ **WITHDRAWN: it
+  was the weather.** The 140,267 pixels this entry was written around
+  came from an `--emitter-cycle` whose hand-written `--cam` put the
+  camera OUTSIDE the building, looking at a sunset over the sea -- clouds
+  and waves advancing between captures, deterministic run to run, which
+  is why the number survived five code changes unaltered and read as a
+  finding. From the snapshot's own camera with the exposure pinned, a
+  load-built cache and a retrace from scratch are bit-identical and the
+  cycle comes back clean. **A count that does not move when the code does
+  is not measuring the code**; `--emitter-cycle` should be pointed at a
+  view with no sky in it. [Building; ADR-012]
+- **A texel is traced once and never refreshed**, so the queue is the only
+  thing keeping the cache true. `build_changed` feeds it, as it feeds the
+  navmesh and the grass -- but a piece that moved without going through
+  place/remove/damage would be invisible to it. **And a piece whose
+  neighbour changed more than kBgReach away is no longer hypothetical**:
+  since phase 5 a texel's value depends on what its neighbours can see as
+  well as on its own rays, so the dependency cone is kBouncePasses rings
+  of kBgReach (56 m) where `invalidate_box` dirties one (14 m). A piece
+  14-28 m from a change can hold a stale BOUNCE. It was looked for and
+  did not show -- the hut goes to the histogram floor with kBgReach cut
+  to 2.5 m, where the restart ring is smaller than the room -- because
+  the second bounce is albedo squared, about 9%. Widening the ring is the
+  fix, and it costs re-traced pieces on every click.
+  [Building; ADR-012 phase 1]
+- **The atlas is a fixed 32 MB whether one shed or ten thousand pieces are
+  built**, allocated at startup beside the piece table. It holds 12,091 of
+  the costliest tile in the table, which clears the 10,000 pieces the
+  design is written round, and a piece past that is counted rather than
+  given a stranger's texels -- but nothing GROWS it, so a build bigger
+  than the atlas simply has pieces with no cache. Growing it means
+  reallocating and re-filling, which phase 1's update schedule has to own
+  anyway. [Building; ADR-012 phase 0]
+- **The packer wastes 44% of the atlas on the shipping table**, almost all
+  of it the one-texel separation paid by faces thinner than a texel -- a
+  2 x 2 wall's four edges are 8 x 1 each, and a beam's tile is 29% used.
+  A thin face could share a strip with its three siblings instead of
+  getting a rect of its own. The density HAS gone finer -- 12.5 cm on a
+  4096 atlas since phase 5b, 128 MB -- so the waste is now 96 MB rather
+  than 24, and this is the first thing to do if the atlas ever has to
+  hold more. [Building; ADR-012 phase 0]
 - **THE BUILDING'S FIELD REACHES 32 m FROM THE CAMERA AND STOPS.** It is
   64 x 32 x 64 cells of 1 m, and `BuildField::kGather` carries only the
   48 pieces within 20 m, so a base further off than that is lit as though

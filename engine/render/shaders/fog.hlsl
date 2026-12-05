@@ -114,7 +114,24 @@ float key_visibility(float3 p) {
                        uint(l_shadow_frame.z + 0.5f));
     const float4 lp = mul(float4(p, 1.0f), light_vp[c]);
     const float2 uv = float2(lp.x * 0.5f + 0.5f, 0.5f - lp.y * 0.5f) * shadow_scale[c];
-    return g_shadow.SampleCmpLevelZero(g_shadow_cmp, float3(uv, float(c)), lp.z - 0.12f / shadow_depth_range[c]);
+    // THE SAME BIAS THE SCENE USES, and it was a FLAT 0.12 m here long after
+    // that was fixed everywhere else (shadow.hlsli, 2026-12-01): 3 cm plus a
+    // tenth of a texel, because what a constant bias is for is the depth
+    // quantisation across one texel and that is 25x coarser in the last
+    // cascade than in the first. A build piece is 0.12 m thick, so the old
+    // constant cancelled a wall or a roof EXACTLY and the sun shone through
+    // it into the air. It was HALF of why a sealed hut's mist was lit as
+    // open daylight -- the other half, and the bigger one, was that the
+    // roof was not drawn into the cascades at all (build_renderer.cpp) --
+    // and with that fixed this is still worth 2.5x on its own (the hut
+    // 4,202x darker than the untold scene against 10,480x). Outdoors it
+    // moves only the shafts' edges. The froxel is AIR and has no
+    // normal, so the scene's 1.5 texels of normal offset -- the term that
+    // actually cures acne -- has no counterpart here; this one keeps a
+    // froxel just above a lit surface from being shadowed by that surface's
+    // own quantisation, which is all it was ever for.
+    const float bias = (l_shadow2.y + 0.08f * shadow_texel[c]) / shadow_depth_range[c];
+    return g_shadow.SampleCmpLevelZero(g_shadow_cmp, float3(uv, float(c)), lp.z - bias);
 }
 
 [numthreads(8, 8, 1)]

@@ -31,6 +31,7 @@
 #include "engine/render/canopy.h"
 #include "engine/render/height_gi.h"
 #include "engine/render/near_field.h"
+#include "engine/build/build_lightmap.h"
 #include "engine/render/build_field.h"
 #include "engine/render/far_shadow.h"
 #include "engine/render/scan_library.h"
@@ -324,6 +325,28 @@ public:
     // --no-build). The renderer owns the DRAW; the structures map itself
     // lives in the window loop, as the felling does.
     build::BuildRenderer&  builds() { return builds_; }
+    // THE BUILDING'S SURFACE CACHE (docs/adr-012 phase 0). The allocator
+    // and the atlas; what --build-test and the shot report read is on the
+    // class itself.
+    const build::BuildLightmap& build_lightmap() const { return build_lm_; }
+    // The flat value phase 0 fills with: 1.0 is the identity, and anything
+    // else is the mutant that proves the sample is in the shading path.
+    void set_build_lightmap_fill(float v) { build_lm_.set_fill(v); }
+    float build_lightmap_fill() const { return build_lm_.fill(); }
+    // A/B: the pieces still draw, and the cache is not consulted.
+    void set_build_lightmap(bool on) { build_lm_on_ = on; }
+    // The allocation run by hand, for a test that drives the allocator
+    // over a piece map of its own rather than through a frame.
+    void build_lightmap_sync(const build::Structures& s) { build_lm_.sync(s); }
+    // ADR-012 phase 1: the trace, leaving the atlas read and holding the
+    // flat open-ground answer. The A/B for what TRACING is worth, beside
+    // --no-build-lightmap's for what the whole layer is worth.
+    // How many pieces are waiting to be traced: what a placement or a
+    // removal re-queued, and so how long its light takes to follow.
+    size_t build_lightmap_dirty() const { return build_lm_.dirty(); }
+    void set_build_trace(bool on) { build_lm_.set_trace(on); }
+    bool build_trace_on() const { return build_lm_.tracing(); }
+    bool build_lightmap_on() const { return build_lm_on_; }
     // Built once the piece table has loaded: it needs the device and the
     // terrain's root signature, which only the renderer has.
     bool init_builds(const build::PieceTable* table, std::string& error);
@@ -381,7 +404,10 @@ public:
     // the gain on what an emissive piece puts in. 0 is `--no-build-emit`
     // -- the piece still glows, and the room it is in does not light up --
     // which is the A/B for anything that looks like light from nowhere.
-    void set_build_emit(float k) { build_emit_ = k; }
+    // SINCE ADR-012 PHASE 3 IT IS THE SURFACE CACHE that carries it, so the
+    // dial goes there too: the gain is baked into a texel, and the cache
+    // re-traces what is standing when it moves.
+    void set_build_emit(float k) { build_emit_ = k; build_lm_.set_emit(k); }
     float build_emit() const { return build_emit_; }
     // How many pieces in reach give light off, and what one of them puts
     // on a surface at an exact point (lux). With a normal it is the
@@ -531,6 +557,7 @@ public:
     void set_ev_comp(float stops) { ev_comp_ = stops; }
     float ev_comp() const { return ev_comp_; }
     void set_ev100_fixed(float ev) { ev100_fixed_ = ev; }
+    float ev100_fixed() const { return ev100_fixed_; }
     // Dark vision: darkness underground and at night comes from the eye and
     // the display, never from added light. No ambient floor in any lighting:
     // it would relight sealed spaces, flatten a torch's contrast and make
@@ -1233,6 +1260,8 @@ private:
     GlowMushrooms    mushrooms_;
     Drops            drops_;
     build::BuildRenderer builds_;
+    build::BuildLightmap build_lm_;
+    bool build_lm_on_ = true;
     const build::Structures* structures_ = nullptr;
     float local_fill_ = 0.2f;        // kLocalFill (local_lights.hlsli), live
     float local_fill_reach_ = 0.0f;  // kFillReach: 0, the direct light's own shadow

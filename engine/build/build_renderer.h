@@ -21,6 +21,7 @@
 #ifndef ENGINE_BUILD_BUILD_RENDERER_H
 #define ENGINE_BUILD_BUILD_RENDERER_H
 
+#include "engine/build/build_lightmap.h"
 #include "engine/build/piece_table.h"
 #include "engine/build/placement.h"
 #include "engine/build/structures.h"
@@ -64,7 +65,14 @@ struct BuildGpu {
     // the bit was not there: `look` is the kind, `tint` is a colour or a
     // marker's half extents, `mode` is an enum. A megabyte at kMaxDrawn.
     float emit[3];
-    float pad;
+    // WHERE THIS PIECE'S LIGHT IS KEPT (docs/adr-012 phase 0): its tile
+    // origin in the surface cache, packed oy * kW + ox, or negative for no
+    // cache -- the ghost, the markers, and a piece the atlas had no room
+    // for. It was `pad`, which is this struct's own precedent: the grain
+    // went into a float of padding and a marker's half extents into
+    // `tint`, because there is one root SRV and one struct and nowhere
+    // else to put a value.
+    float lm;
 };
 static_assert(sizeof(BuildGpu) == 64, "BuildInst in build.hlsl");
 
@@ -81,7 +89,7 @@ public:
     // This frame's instances: the built pieces in the frustum, then the
     // ghost if there is one.
     void prepare(UINT frame, const Structures& s, const float cam[3], const float view_proj[16],
-                 const Ghost* ghost);
+                 const Ghost* ghost, const BuildLightmap* lm);
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
     // The GHOST and its joint markers, AFTER everything opaque. The ghost
     // is alpha blended -- the piece as it will be, seen through -- so the
@@ -107,7 +115,12 @@ public:
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     struct Model { uint32_t first, count, base; };   // index range and base vertex
-    struct Group { uint32_t model, first, count; };
+    // A PIECE OUT OF THE CAMERA'S FRUSTUM STILL CASTS A SHADOW, so one
+    // range serves two passes: the instances in the frustum are written
+    // FIRST, `count` of them for the camera, and `shadow` is all of them
+    // (the deferred ones follow), for the cascades and the local lights'
+    // faces. shadow >= count, always.
+    struct Group { uint32_t model, first, count, shadow; };
     // One more model after the piece types: a unit bar, scaled per
     // instance into the edge markers.
     uint32_t bar_model() const { return uint32_t(models_.size()) - 1; }
@@ -123,6 +136,7 @@ private:
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
     ComPtr<ID3D12PipelineState> pso_, shadow_pso_, ghost_pso_, marker_pso_;
     std::vector<Group> groups_[kFrames];
+    std::vector<BuildGpu> defer_;   // this model's pieces outside the frustum, appended after the rest
     int ghost_group_[kFrames] = {-1, -1};
     int marker_group_[kFrames] = {-1, -1};
 };

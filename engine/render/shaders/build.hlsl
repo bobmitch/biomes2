@@ -36,13 +36,36 @@ struct BuildInst {
     float3 pos;  float look;     // `look` is the piece's KIND: which grain
     float4 rot;
     float3 tint; float mode;
-    float3 emit; float pad;      // linear nits (ADR-010 decision 7)
+    // `emit` is linear nits (ADR-010 decision 7). `lm` is THIS PIECE'S
+    // TILE ORIGIN in the surface cache, packed oy * kLmW + ox -- exact in
+    // a float, since the atlas is 2048 x 2048 and 2^24 is where exactness
+    // ends. Negative is no cache: the ghost, the markers, and a piece the
+    // atlas had no room for. It was `pad`, which is the precedent this
+    // struct is made of (the grain in a float of padding, a marker's half
+    // extents in `tint`): one root SRV, one struct, nowhere else to put a
+    // value.
+    float3 emit; float lm;
 };
 StructuredBuffer<BuildInst> g_build : register(t0);
+
+// THE SURFACE CACHE (docs/adr-012, phase 0). One atlas, a tile per placed
+// piece, a rect per face; the vertex carries its texel coordinate within
+// the tile and the instance carries the tile's origin, so the pixel shader
+// never has to know which face it is on. PHASE 0 FILLS IT WITH A CONSTANT:
+// at 1.0 this is the identity and the picture is what it is with the cache
+// off. t31 is the register ADR-011 phase 3's cascade had, and the heap slot
+// is the one the probe work freed.
+Texture2D<float4> g_build_lm : register(t31);
+// KEEP IN STEP WITH BuildLightmap::kW / kH (build_lightmap.h), which
+// static_asserts against these numbers.
+static const float kLmW = 4096.0f;
+static const float kLmH = 4096.0f;
 
 struct VSIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;
+    // The vertex's texel coordinate in its TYPE's tile (piece_table.h).
+    float2 lm  : TEXCOORD0;
 };
 
 struct VSOut {
@@ -59,6 +82,10 @@ struct VSOut {
     nointerpolation float3 lnrm : TEXCOORD5;
     nointerpolation float4 qrot : TEXCOORD6;
     nointerpolation float  look : TEXCOORD7;
+    // The surface cache's texel coordinate, already in ATLAS space: the
+    // vertex's tile-space coordinate plus the instance's tile origin. x
+    // negative means this piece has no cache.
+    float2 lm : TEXCOORD9;
 };
 
 float3 qrot_build(float4 q, float3 v) {
@@ -82,6 +109,8 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.lnrm = v.nrm;
     o.qrot = b.rot;
     o.look = b.look;
+    o.lm = b.lm >= 0.0f ? float2(fmod(b.lm, kLmW) + v.lm.x, floor(b.lm / kLmW) + v.lm.y)
+                        : float2(-1.0f, -1.0f);
     return o;
 }
 
@@ -393,6 +422,43 @@ SceneOut ps_build(VSOut i) {
     const float lam = dot(n, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
     const float3 local = local_lights(s, i.world, i.clip);
+    // THE SURFACE CACHE (docs/adr-012). Phase 0 reads a CONSTANT, and at
+    // 1.0 this line is the identity -- the plumbing is proved and the
+    // picture does not move, which is exactly what phase 0 is for. It
+    // scales the sky and the bounce because that is what the cache will
+    // HOLD: the sun through a doorway is the shadow cascades' job and
+    // already works, and phase 1 replaces the multiply with the cached
+    // irradiance outright.
+    //
+    // s3 is the lit pipelines' linear CLAMP sampler, which is what the
+    // clamped-centre uv mapping wants: at a face's rim the fetch mixes
+    // only that face's own texels, so a wall's two sides can never bleed
+    // into each other -- the artefact class ADR-012 exists to remove.
+    // PHASE 3 SPLIT THE TEXEL IN TWO, and the channels say which is which:
+    // ALPHA is the share of the outside this face can see, a multiplier on
+    // the sky and the bounce; RGB is what the room's own LAMPS put here --
+    // their mean radiance over the same rays, coloured, which no multiplier
+    // on the sky could ever express, since at 23:00 the sky is nothing and
+    // anything times nothing is nothing.
+    float lm = 1.0f;
+    float3 lm_emit = 0.0f;
+    if (i.lm.x >= 0.0f) {
+        // SMOOTH BILINEAR. A bilinear fetch is C0: the VALUE is continuous
+        // across a texel boundary and the GRADIENT is not, so a smooth
+        // falloff reads as flat facets with a crease at every boundary --
+        // the "stepping" a player saw. Easing the fraction between texel
+        // centres with smoothstep makes the derivative zero AT the centres
+        // and the reconstruction C1, for four ALU and no memory. It cannot
+        // reach past the texels a plain fetch would: the ease fixes 0 and
+        // 1, so a rim still lands exactly on the first and last centres,
+        // which is what keeps a wall's two sides from bleeding together.
+        float2 lc = floor(i.lm - 0.5f) + 0.5f;
+        float2 lf = i.lm - lc;
+        lf = lf * lf * (3.0f - 2.0f * lf);
+        const float4 t = g_build_lm.SampleLevel(g_gi_linear, (lc + lf) / float2(kLmW, kLmH), 0.0f);
+        lm = t.a;
+        lm_emit = t.rgb;
+    }
     // 1, 1: a placed piece is an opaque solid surface like terrain or rock,
     // so it takes the contact shadow AND the ambient occlusion in full. The
     // ao was 0 from the day the layer was drawn -- the share is for leaves
@@ -404,8 +470,15 @@ SceneOut ps_build(VSOut i) {
     // grain modulates it, so the boards of a lamp panel still read.
     // Without this an emitter would light its room and be as dark as the
     // wall beside it, which is light from nowhere.
+    // A LAMP'S LIGHT TAKES THE DIFFUSE BRDF AND NOTHING ELSE. The cached
+    // value is a mean radiance, so kPi turns it into the irradiance a
+    // surface takes (lighting.hlsli's own convention, the same kPi it
+    // multiplies kSkyMean by) and albedo / kPi turns that back into
+    // radiance leaving -- the two cancel, which is why there is no pi
+    // here. No shadow and no occlusion: the trace WAS the shadow.
+    const float3 from_lamps = s.albedo * (1.0f - s.metal) * lm_emit;
     return scene_out(sun_light(s, sh),
-                     ambient_light(s, i.world) + local + flash_light(s, i.world) +
-                         i.emit * lamp_face(i.local, dl),
+                     ambient_light(s, i.world) * lm + from_lamps + local +
+                         flash_light(s, i.world) + i.emit * lamp_face(i.local, dl),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
 }
