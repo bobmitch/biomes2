@@ -4075,6 +4075,42 @@ nearest the crosshair and the way to pick another is to point at it.
     and puts a candle at 4.3, 7.1 and 12.0 Hz. One law and nothing to
     keep in step by hand, which is the rule `spark_frame` already
     takes its rate and radius by.
+  - **AND HOW HARD IT GUTTERS IS THE AIR MOVING PAST IT** (2026-12-05,
+    asked for in the same breath: *"flickering should be related to wind
+    speed"*). It was not, at all -- `flame()` saw a time, a seed and an
+    amount. In still air a flame flickers by buoyancy alone, which is the
+    authored amount; a draught stretches and tears it and that
+    fluctuation grows with the speed. The wind at a light is the
+    weather's mean times `wind.h`'s own GUST FIELD at that spot -- the
+    field the grass bends in and the smoke drifts on -- so a gust
+    crossing a meadow reaches the fire, the sward and the air at one
+    speed and **the fire flares as it passes**, with no clock of its own
+    and nothing stored. `kFlameWind` is 1/8 per m/s, capped at 2.5x the
+    still-air amount.
+  - **SHELTERED BY WHAT THE PLAYER HAS BUILT**, through the very
+    enclosure a room's own sky already uses (1 open, 0 sealed, a doorway
+    between) -- so a candle in a closed room is exactly as steady as it
+    was and there is no second notion of indoors to keep in step. The
+    boxes are the build field's, gathered round the CAMERA, so the
+    question is only asked of a light WITHIN that gather: further off it
+    would be tested against a building it is nowhere near and pay 32 rays
+    for it. **A fire in a CAVE is not sheltered**: that cover lives in the
+    near field's top map on the GPU and this is a CPU decision (gaps.md).
+  - **Measured** (`--leak-test`): the draught at the flame is **1.00x in
+    the sealed room in a calm AND 1.00x in a 12 m/s blow**, where 14 m
+    away in the open the same weather gives 1.00x and **2.50x**. The
+    sealed pair is the assertion worth having -- a room that gutters with
+    the weather outside is the failure this shape exists to prevent. The
+    room's own flicker is unmoved at 1.53% a frame, since it is sealed.
+    Walking with the wind pinned at 8 m/s: 6.56 / 6.48 ms against 6.50 /
+    6.62 with the weather taken out of it, and 255 campfires 8.86 against
+    8.81 -- within noise both ways. **Pin the wind before timing a walk**:
+    on automatic weather the same binary read 6.83 ms twice and 6.56
+    once, which is the grass and the clouds, not the lights.
+  - **The dial is "Wind on flames"** (the tuning panel's Lighting group,
+    `--flame-draught <k>`, 0 for none, which is the A/B): how violent a
+    campfire in a gale should look is a taste, and nobody had a knob for
+    it until now.
   - **The AMPLITUDE stays authored, and physics would have it the
     other way round**: a big fire is many flamelets averaging out
     where a candle is one oscillator, so a candle ought to swing MORE

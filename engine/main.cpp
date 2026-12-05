@@ -2800,6 +2800,12 @@ void register_tunables() {
     // any reach lights a shadow NEAR the thing casting it, which is
     // backwards, and this is here so that can be looked at again rather
     // than taken on trust.
+    // How much a draught makes a flame gutter. 1 ships; 0 leaves every
+    // flame at its authored flicker whatever the weather, which is the
+    // A/B -- and how violent a campfire in a gale should look is a taste
+    // nobody has had a dial for until now.
+    range("flame_draught", "Lighting", "Wind on flames", 0.0f, 3.0f, 0.1f, "",
+          [&] { return R.flame_draught_gain(); }, [&](float v) { R.set_flame_draught(v); });
     range("fill_reach", "Lighting", "Bounce fill reach", 0.0f, 2.0f, 0.1f, "m",
           [&] { return R.local_fill_reach(); }, [&](float v) { R.set_local_fill_reach(v); });
     // The cascades' normal offset, in texels. It trades acne on rough
@@ -7270,6 +7276,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t fr = c2.find("--fill-reach ");
             if (fr != std::string::npos)
                 g_renderer.set_local_fill_reach(float(std::atof(c2.c_str() + fr + 13)));
+            // --flame-draught <k>: how much the wind makes a flame gutter,
+            // 0 for none, which is the A/B.
+            const size_t fd2 = c2.find("--flame-draught ");
+            if (fd2 != std::string::npos)
+                g_renderer.set_flame_draught(float(std::atof(c2.c_str() + fd2 + 16)));
             const size_t so = c2.find("--shadow-offset ");
             if (so != std::string::npos)
                 g_renderer.set_shadow_normal_offset(float(std::atof(c2.c_str() + so + 16)));
@@ -11078,6 +11089,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // against THE SAME COUNT OF SAMPLES AT ONE INSTANT as the drift
                         // floor, because two captures of one scene differ anyway. In
                         // nits, so the exposure is not in it.
+                        // THE WIND IS PINNED, twice. A flame gutters harder in a
+                        // draught, so the room would read differently on a gusty
+                        // day -- and a sealed room MUST NOT, which is the whole
+                        // point of sheltering the draught by what is built. Both
+                        // runs are the same room; if they disagree, a candle in a
+                        // closed hut is being blown about by the weather outside.
                         const int kFlickN = 12;
                         double sw[kFlickN], st[kFlickN];
                         g_renderer.set_time_of_day(23.0f);
@@ -11105,6 +11122,32 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                         "floor of %.2f%% -- %s\n",
                                      rate * 100.0, lo, hi, double(kFlickN - 1) / 30.0,
                                      rate_floor * 100.0, ok_flick ? "PASS" : "FAIL");
+
+
+                        // WHAT THE WEATHER IS WORTH, either side of the wall. The
+                        // draught is the law (the mean wind times the gust field at
+                        // the point, times the enclosure); a reading inside the
+                        // sealed room and one out in the open say whether the
+                        // shelter is doing anything at all.
+                        const float out_p[3] = {hx + 14.0f, top + 0.5f, hz};
+                        const float wind_was = g_renderer.weather_state().wind_speed;
+                        g_renderer.weather().set_wind(0.0f);
+                        measure("", "build/leak_hut_candle.bmp", 0.0f, true);
+                        const float d_in_calm = g_renderer.flame_draught(cp);
+                        const float d_out_calm = g_renderer.flame_draught(out_p);
+                        g_renderer.weather().set_wind(12.0f);
+                        measure("", "build/leak_hut_candle.bmp", 0.0f, true);
+                        const float d_in_blow = g_renderer.flame_draught(cp);
+                        const float d_out_blow = g_renderer.flame_draught(out_p);
+                        g_renderer.weather().set_wind(wind_was);
+                        const bool ok_shelter = d_in_calm < 1.01f && d_in_blow < 1.05f &&
+                                                d_out_blow > 1.3f * d_out_calm;
+                        ok_candle = ok_candle && ok_shelter;
+                        std::fprintf(f, "  the draught at the flame: in the sealed room %.2fx in a "
+                                "calm and %.2fx in a 12 m/s blow, 14 m away in the open "
+                                "%.2fx and %.2fx -- %s\n",
+                                     double(d_in_calm), double(d_in_blow), double(d_out_calm),
+                                     double(d_out_blow), ok_shelter ? "PASS" : "FAIL");
 
                         if (can) g_structures.remove(can);
                         g_renderer.set_structures(&g_structures);

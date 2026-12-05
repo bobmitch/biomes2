@@ -8,6 +8,7 @@
 #include "engine/render/clouds.h"
 #include "engine/build/structures.h"
 #include "engine/render/build_gi.h"
+#include "engine/render/wind.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -2306,6 +2307,10 @@ bool Renderer::create_lights_pipelines(std::string& error) {
 }
 
 namespace {
+// A draught of 6 m/s doubles how hard a flame gutters and 12 trebles it;
+// past that a candle would really be out.
+const float kFlameWind = 1.0f / 8.0f;      // per m/s
+const float kFlameWindMax = 1.5f;          // so at most 2.5x the still air
 // A flame's flicker: three incommensurate sines, about +-20% at worst. A
 // light with flicker 0 is steady.
 //
@@ -2338,6 +2343,43 @@ float flame(float t, uint32_t seed, float amount, float lumens) {
                             0.04f * std::sin(t * 23.1f * f + s * 2.3f));
 }
 }  // namespace
+
+// HOW HARD A FLAME GUTTERS IS THE AIR MOVING PAST IT. In still air it
+// flickers by buoyancy alone, which is the authored amount; a draught
+// stretches and tears it, and that fluctuation grows with the speed. The
+// wind at the light is the weather's mean times the GUST FIELD at that
+// spot -- wind.h's own, the one the grass bends in and the smoke drifts
+// on, so a gust crossing a meadow reaches the fire, the sward and the
+// air at one speed and the fire flares as it passes, with no clock of
+// its own and nothing stored.
+//
+// SHELTERED BY WHAT THE PLAYER HAS BUILT, through the enclosure a room's
+// own sky already uses: 1 under open sky, 0 sealed, a doorway between.
+// So a candle in a closed room is exactly as steady as it was before any
+// of this, and there is no second notion of indoors to keep in step. The
+// boxes are the build field's, gathered round the CAMERA, so a light far
+// off reads open -- which costs nothing, since nobody can see it gutter.
+// A fire in a CAVE is NOT sheltered: that cover lives in the near
+// field's top map on the GPU and this is a CPU decision (gaps.md).
+float Renderer::flame_draught(const float p[3]) const {
+    if (flame_draught_ <= 0.0f || weather_now_.wind_speed <= 0.0f) return 1.0f;
+    float u = weather_now_.wind_speed *
+              wind_gust_at(p[0], p[2], weather_now_.wind_dir[0], weather_now_.wind_dir[1],
+                           weather_now_.gust, weather_now_.drift[0], weather_now_.drift[1],
+                           float(weather_t_));
+    // THE BOXES ARE GATHERED ROUND THE CAMERA, so this is only an answer
+    // about a light NEAR it -- further off it would be tested against a
+    // building it is nowhere near, and pay 32 rays for the privilege.
+    // Outside the gather a flame is taken as in the open, which is what
+    // it almost always is and which nobody is close enough to see.
+    if (build_gi_ && build_field_.boxes() > 0) {
+        const float dx = p[0] - cur_cam_[0], dy = p[1] - cur_cam_[1], dz = p[2] - cur_cam_[2];
+        if (dx * dx + dy * dy + dz * dz < BuildField::kGather * BuildField::kGather)
+            u *= build_field_.enclosure_at(p, build_floor_);
+    }
+    const float k = u * kFlameWind * flame_draught_;
+    return 1.0f + (k > kFlameWindMax ? kFlameWindMax : k);
+}
 
 void Renderer::record_lights(const ViewConstants& view) {
     // The stats this frame index last wrote have landed: the frame's fence
@@ -2719,7 +2761,9 @@ void Renderer::record_lights(const ViewConstants& view) {
     for (size_t i = 0; i < act.size(); ++i) {
         const LocalLight& L = act[i].l;
         LocalLightGpu g = {};
-        const float cd = L.lumens / (4.0f * 3.14159265f) * flame(view.time, L.id * 2654435761u + 17u, L.flicker, L.lumens);
+        const float amt = L.flicker > 0.0f ? L.flicker * flame_draught(L.pos) : 0.0f;
+        const float cd = L.lumens / (4.0f * 3.14159265f) *
+                         flame(view.time, L.id * 2654435761u + 17u, amt, L.lumens);
         for (int k = 0; k < 3; ++k) {
             g.pos[k] = L.pos[k];
             g.intensity[k] = L.color[k] * cd;
