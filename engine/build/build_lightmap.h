@@ -132,6 +132,15 @@ public:
     // --no-build-emit, which leaves the panel glowing and tells the room
     // nothing. Baked into the texel, so a change re-traces what is standing.
     void set_emit(float v);
+    // THE DIAL on what a static light's bounce is worth here, and the
+    // A/B: 0 leaves the lights lit and shadowing and tells the cache
+    // nothing, which is what a DECORATIVE light does by its own flag.
+    void set_light_bounce(float v);
+    float light_bounce() const { return light_bounce_; }
+    size_t bounce_lights() const { return size_t(last_lights_); }
+    // The static lights whose bounce this cache carries, every frame,
+    // from whoever owns the light list.
+    void set_lights(const float* pos_range_intensity, UINT n);
     float emit() const { return emit_; }
     // HOW MANY TIMES A PIECE IS TRACED after it is dirtied (ADR-012 phase
     // 5). One pass is the sky a face can see directly, which is what a
@@ -200,6 +209,10 @@ public:
     // alone. One job always goes through, so a single huge piece still
     // makes progress rather than deadlocking the queue.
     static const UINT kTexelsPerFrame = 20000;
+    // THE STATIC LIGHTS WHOSE BOUNCE THE CACHE CARRIES. A room has a
+    // handful; the cap is what one batch's filter will walk per texel,
+    // and a light past it simply keeps the fill's own bounce.
+    static const UINT kMaxLights = 32;
     // The most pieces one trace may see. A ray reaches kBgReach (14 m), so
     // this is "everything within a room and a bit" -- 12 x 12 m of two-course
     // hall is 204 pieces and --leak-test's worst case. Past it the FURTHEST
@@ -274,10 +287,14 @@ private:
     uint32_t mean_next_ = 0;
     bool mean_clear_ = true;
     ComPtr<ID3D12Resource> mean_;
-    ComPtr<ID3D12Resource> jobs_[2], faces_[2], boxes_[2];
+    ComPtr<ID3D12Resource> jobs_[2], faces_[2], boxes_[2], lights_[2];
     void* jobs_cpu_[2] = {};
     void* faces_cpu_[2] = {};
     void* boxes_cpu_[2] = {};
+    void* lights_cpu_[2] = {};
+    UINT  last_lights_ = 0;
+    float light_bounce_ = 1.0f;
+    std::vector<float> lights_seen_;
     UINT ring_ = 0;
     ComPtr<ID3D12RootSignature> trace_root_;
     ComPtr<ID3D12PipelineState> trace_pso_;

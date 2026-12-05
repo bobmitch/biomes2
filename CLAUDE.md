@@ -3925,6 +3925,112 @@ nearest the crosshair and the way to pick another is to point at it.
     meets the wall first -- 8 off it, and the player **9 -> 9**.
   - `--combat-test`, `--fell`, `--build-test`, `--craft-test` and
     `--mimic-test` all pass.
+- **A PIECE CAN BURN, AND THAT IS A DIFFERENT THING FROM GLOWING**
+  (2026-12-05). A `light` block in pieces.json gives a placed piece a
+  LocalLight of its own -- lumens, range, colour, height up its own axis,
+  flicker, a shadow cube -- owned for as long as it stands and synced off
+  the structures' generation like everything else that has to notice a
+  placement.
+  - **The two are not one light twice.** ADR-010 decision 7 settled this
+    before either existed: *"a few rays a probe make a small bright thing
+    noise, so a candle, a torch or a carried lantern stays a LOCAL LIGHT
+    with its own shadow; [emissive] is for a face of real size"*. A
+    centimetre of wick is under one ray in a thousand -- today's cache
+    traces 1024 a texel and a 1 m PANEL across a room was still marginal
+    at 32 -- and a flame wants hard shadows, which a bake cannot give. So
+    `light` is what a piece casts and `emissive` is the lit surface of
+    it: a candle is all light and a square centimetre of glow, a mushroom
+    lamp is a square metre of glow and no light at all.
+  - **`candle`: 13 lumens at 7 m, flicker 1, the flame 0.14 m up.** 13 lm
+    is a real wax candle and the unit is named after it (one candela at a
+    metre), so it is feeble on purpose -- the lamp is a room light and
+    this is a table light. Measured in `--leak-test`'s sealed hut at
+    23:00: **0.00999 nits against 0.00101 unlit, 9.9x**, with **7.67 lux**
+    on the ground under the eye and light presence 1.00, so the eye opens
+    to it (the emitter probe from earlier today counts a piece's light,
+    and now a piece's LIGHT is a light).
+  - **AND THE ROOM GOES BACK**: taken away, the hut reads **0.001014
+    against 0.001014** before it was ever placed, bit for bit. Worth
+    asserting because it is the class of fault a player reported twice.
+  - **A +10% that was NOT a residue.** With the candle's block ordered
+    before the window's, the window read 0.679 nits where it reads 0.614
+    on its own -- and the cause is the camera ENCLOSURE, which is a
+    running mean over frames (`0.000 -> 0.094` against `0.000 -> 0.062`
+    in the verdict line). Extra captures at a spot move it, and the
+    mist's share of the room moves with it. **A nits reading in this test
+    is not independent of how many frames came before it.**
+  - **What does NOT contribute to the surface cache: the campfire, the
+    carried torch, and this candle.** They light a room through the local
+    lights -- direct with a shadow cube, plus `local_fill_irradiance`'s
+    20% wrapped bounce, which is at full strength indoors because
+    `nf_cover` is 0 inside a building. What the cache could carry for a
+    STATIC one is the bounce proper, analytically (no rays needed: a
+    point light's irradiance at a texel is lumens over 4 pi d squared, a
+    cosine and one visibility ray), which would put a campfire's light
+    round a corner where the fill cannot. That is the next piece, and the
+    torch can never have it: it moves, and the cache is keyed on geometry
+    (gaps.md).
+- **A STATIC LIGHT'S BOUNCE GOES INTO THE CACHE, AND IT IS AN OPTION**
+  (2026-12-05). The DIRECT term stays the shadow cube's -- crisp, per
+  pixel, and a bake at 12.5 cm could never match it. What the cache takes
+  is what the walls round a light PASS ON, which is the one thing
+  `local_fill_irradiance`'s wrapped 20% cannot do: reach round a corner.
+  - **IT NEEDS NO RAYS TO BE FOUND, which is why this is cheap where an
+    emitter is not.** A point light's irradiance at a texel is closed
+    form -- the intensity over the distance squared, a cosine and ONE
+    visibility ray -- so there is no sampling problem and no noise to
+    beat down. A lamp PANEL has to be hunted by a thousand rays; a point
+    is arithmetic. Measured: the candle's room **0.01065 -> 0.01297
+    nits, +22%**, and 12x the unlit room against 9.9x without it.
+  - **INTO THE MEAN, NOT INTO THE TEXEL.** The per-face mean is what a
+    face passes on, so the light's irradiance goes there and nowhere
+    else: the pixel shader keeps drawing the direct term from the shadow
+    cube and cannot double it. One line in the filter, where the tile,
+    the faces and the boxes are already bound.
+  - **`bounce` IS A FLAG ON THE LIGHT** (`local_lights.h`, and
+    `light.bounce` on a piece), true by default. **Off is a decorative
+    light**: lit, shadowing, and costing the cache nothing -- which is
+    what a string of them along a wall wants, since a light in the cache
+    requeues every piece standing when the set changes. Off too for
+    anything that MOVES: the carried torch is never in the list at all.
+  - **A LIGHT INSIDE ITS OWN PIECE IS NOT OCCLUDED BY IT, and that was
+    worth the whole measurement.** The first reading was **+0% to the
+    digit** -- a candle's flame sits a few centimetres above its own
+    stick and well inside its box, so every ray to it was stopped by the
+    thing holding it. The visibility loop skips a box that CONTAINS the
+    light. A plausible number would have hidden this; an exact zero is
+    what made it obvious.
+  - `--build-light-bounce <k>` is the dial and the A/B (0 tells the cache
+    nothing and leaves every light lit), `--leak-test` asserts the room
+    is brighter with it told. Everything else unmoved: sealed hut
+    10,480x, the window 211.0x, the lamp 154.6x; `--build-test` and
+    `--craft-test` 0 failures; walking 6.59 ms.
+- **A PIECE THAT MERELY STANDS ON SOMETHING** (`placement: "surface"`,
+  2026-12-05). A candle has no business on a lattice meant for walls:
+  it goes where you POINT, on TOP of what is there, and snaps to
+  nothing. The piece says which it is, so the furniture after it needs
+  no code -- the same argument decision 1b makes for the mesh and
+  decision 11b for the material.
+  - **ON TOP, NOT AT THE HIT.** Point at the side of a table and the
+    candle belongs on its surface, not halfway down its leg. A piece's
+    box is only ever yawed, so its world top is its own origin plus the
+    model's and y is never rotated -- one line, no ray of its own.
+  - On the LANDSCAPE it takes the aim's own ground point, which is
+    already the EDITED surface, so a candle set down in a dug pit stands
+    on the pit's floor. Pointed at nothing it drops to the ground under
+    it, and it is the only kind that does so in FREE placement too:
+    there is no lattice to hold it in the air and nothing it could join.
+  - The join is skipped outright for these, not merely unlikely to fire.
+  - `--build-test` 28: the candle is a surface piece and a floor is a
+    lattice one; aimed 37 cm off a deck's centre it lands at the deck's
+    exact top and at the exact x and z it was aimed at, snapped 0 -- a
+    lattice piece would have been dragged onto a whole metre; and with
+    the deck taken away it stands on the ground.
+  - **The candle's own numbers**: 13 lm, **4.5 m** of range because the
+    light is small, **flicker 0.45** -- 1.0 is a campfire's guttering and
+    a candle is steadier than that -- and a shadow of its own. Its room
+    reads 11x the unlit one and its bounce through the cache is worth
+    **+19%**.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

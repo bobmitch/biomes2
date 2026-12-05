@@ -380,6 +380,15 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   cycle comes back clean. **A count that does not move when the code does
   is not measuring the code**; `--emitter-cycle` should be pointed at a
   view with no sky in it. [Building; ADR-012]
+- ~~**A LOCAL LIGHT'S BOUNCE IS STILL `local_fill_irradiance`**~~ **DONE
+  for a STATIC one** (2026-12-05): its irradiance goes analytically into
+  the per-face mean, so the walls round a campfire pass its light on and
+  the fill no longer has to pretend. **What is left is anything that
+  MOVES** -- the carried torch, a creature with a lantern, a dropped
+  burning brand -- which can never be in a cache keyed on geometry, and
+  keeps the fill's wrapped 20%. A moving light's indirect is therefore a
+  different quality from a standing one's, which nobody has looked at
+  side by side. [Building; ADR-012; Local lights]
 - **A texel is traced once and never refreshed**, so the queue is the only
   thing keeping the cache true. `build_changed` feeds it, as it feeds the
   navmesh and the grass -- but a piece that moved without going through

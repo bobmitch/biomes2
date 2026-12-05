@@ -33,6 +33,9 @@ cbuffer LmConstants : register(b0) {
     uint  lm_w, lm_h;
     float lm_fill;
     float lm_jobs;
+    float lm_lights;      // static lights whose BOUNCE the cache carries
+    float lm_light_gain;  // the dial, 0 for the A/B
+    float lm_pad0, lm_pad1;
 };
 
 RWTexture2D<float4> u_lm : register(u0);
@@ -83,6 +86,76 @@ struct LmBox {
 StructuredBuffer<LmJob>  g_lm_jobs  : register(t0);
 StructuredBuffer<LmFace> g_lm_faces : register(t1);
 StructuredBuffer<LmBox>  g_lm_boxes : register(t2);
+
+// A STATIC LIGHT WHOSE BOUNCE THIS CACHE CARRIES (local_lights.h's
+// `bounce`). Its DIRECT light is the shadow cube's and stays there --
+// crisp, per pixel, and a bake at 12.5 cm could never match it. What is
+// added here is only what the walls round it PASS ON, which is the one
+// thing `local_fill_irradiance`'s wrapped 20% cannot do: put a
+// campfire's light round a corner.
+//
+// IT NEEDS NO RAYS TO BE FOUND, which is the whole reason this is cheap
+// where an emitter is not. A point light's irradiance at a texel is
+// closed form -- the intensity over the distance squared, a cosine, and
+// ONE visibility ray -- so there is no sampling problem and no noise to
+// beat down. A lamp PANEL has to be hunted by a thousand rays; a point
+// is just arithmetic.
+struct LmLight {
+    float4 pos_range;    // xyz the light, w its range
+    float4 intensity;    // candela per channel
+};
+StructuredBuffer<LmLight> g_lm_lights : register(t3);
+
+// What a static light puts on a texel, with its one visibility ray.
+float3 lm_light_at(float3 p, float3 n, uint b0, uint bn) {
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    const int nl = int(lm_lights);
+    for (int i = 0; i < nl; ++i) {
+        const LmLight L = g_lm_lights[i];
+        const float3 to = L.pos_range.xyz - p;
+        const float d2 = dot(to, to);
+        if (d2 >= L.pos_range.w * L.pos_range.w) continue;
+        const float d = sqrt(max(d2, 1e-6f));
+        const float3 dir = to / d;
+        const float ndl = dot(n, dir);
+        if (ndl <= 0.0f) continue;
+        // The same window the light list uses: zero AT the range, so a
+        // light never ends in a step.
+        const float w = 1.0f - d2 / (L.pos_range.w * L.pos_range.w);
+        float3 e = L.intensity.xyz * (ndl * w * w / max(d2, 0.0625f));
+        // AND IS IT IN SIGHT? One ray against the pieces -- the same
+        // slab test every other ray here uses, so a wall between the
+        // two blocks it exactly and the bounce stops at the doorway.
+        bool blocked = false;
+        for (uint bj = 0; bj < bn && !blocked; ++bj) {
+            const LmBox bx = g_lm_boxes[b0 + bj];
+            // A LIGHT INSIDE ITS OWN PIECE IS NOT OCCLUDED BY IT. A
+            // candle's flame is a few centimetres above its own stick
+            // and well inside its box, so without this every ray to it
+            // is stopped by the thing holding it and the bounce is
+            // exactly zero -- which is what the first measurement said,
+            // +0% to the digit.
+            {
+                float lx, ly, lz;
+                bg_box_point(L.pos_range.x - bx.c_cs.x, L.pos_range.y - bx.c_cs.y,
+                             L.pos_range.z - bx.c_cs.z, bx.c_cs.w, bx.h_sn.w,
+                             bx.pitch.x, bx.pitch.y, lx, ly, lz);
+                if (abs(lx) <= bx.h_sn.x && abs(ly) <= bx.h_sn.y && abs(lz) <= bx.h_sn.z)
+                    continue;
+            }
+            const float dwx = p.x - bx.c_cs.x, dwy = p.y - bx.c_cs.y, dwz = p.z - bx.c_cs.z;
+            float ox, oy, oz;
+            bg_box_point(dwx, dwy, dwz, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y, ox, oy, oz);
+            float dx, dy, dz;
+            bg_dir_in_box(dir.x, dir.y, dir.z, bx.c_cs.w, bx.h_sn.w, bx.pitch.x, bx.pitch.y,
+                          dx, dy, dz);
+            const float t = bg_ray_t(ox, oy, oz, dx, dy, dz, bx.h_sn.x, bx.h_sn.y, bx.h_sn.z);
+            if (t < d - 0.02f) blocked = true;
+        }
+        if (!blocked) sum += e;
+    }
+    return sum * lm_light_gain;
+}
 
 [numthreads(16, 16, 1)]
 void cs_lm_fill(uint3 id : SV_DispatchThreadID) {
@@ -450,7 +523,8 @@ void cs_lm_filter(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             a2 -= n3;
             base += n3;
         }
-        const float4 rj = g_lm_faces[gid.x * BG_FACES + uint(fj)].rect;
+        const LmFace rf3 = g_lm_faces[gid.x * BG_FACES + uint(fj)];
+        const float4 rj = rf3.rect;
         const int mu = int(rj.z), mv = int(rj.w);
         const float4 mid = g_lm_tile[base + jv * mu + ju];
         float4 sm = mid;
@@ -481,9 +555,22 @@ void cs_lm_filter(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
             u_lm[uint2(uint(job.tile.x) + uint(rj.x) + uint(ju),
                        uint(job.tile.y) + uint(rj.y) + uint(jv))] = sm;
         }
+        // AND THE STATIC LIGHTS, INTO THE MEAN AND NOT INTO THE TEXEL.
+        // The mean is what this face PASSES ON, so putting a local
+        // light's irradiance there gives its bounce to the room without
+        // touching what the pixel shader draws -- which already has the
+        // direct term from the shadow cube, and would double it.
+        float3 lit3 = float3(0.0f, 0.0f, 0.0f);
+        if (lm_lights > 0.5f) {
+            const float u3 = (float(ju) + 0.5f) / float(mu);
+            const float v3 = (float(jv) + 0.5f) / float(mv);
+            const float3 n3 = rf3.n.xyz;
+            const float3 p3 = rf3.o.xyz + rf3.du.xyz * u3 + rf3.dv.xyz * v3 + n3 * kLmBias;
+            lit3 = lm_light_at(p3, n3, job.range.x, job.range.y);
+        }
         // Groupshared is what dynamic indexing is FOR; a local array here
         // would land in scratch (CLAUDE.md's dcl_indexableTemp trap).
-        g_lm_sum[fj][tid.x] += sm;
+        g_lm_sum[fj][tid.x] += sm + float4(lit3, 0.0f);
     }
     GroupMemoryBarrierWithGroupSync();
     // THE PIECE'S OWN MEANS, one a face, for everyone else's rays. A wall's
