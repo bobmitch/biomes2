@@ -332,6 +332,16 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
             error = "build lightmap trace pso";
             return false;
         }
+        // The denoise and the per-face means: a group per PIECE, on the
+        // same root, after the trace.
+        ComPtr<ID3DBlob> fs;
+        if (!compile_shader(kShader, "cs_lm_filter", "cs_5_1", fs, error)) return false;
+        cd.CS.pShaderBytecode = fs->GetBufferPointer();
+        cd.CS.BytecodeLength = fs->GetBufferSize();
+        if (FAILED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&filter_pso_)))) {
+            error = "build lightmap filter pso";
+            return false;
+        }
     }
     ready_ = true;
     fill_due_ = true;
@@ -508,11 +518,21 @@ UINT BuildLightmap::build_batch(const Structures& s) {
     size_t at = 0;
     last_boxes_ = 0;
     UINT texels = 0;
+    UINT texel_first = 0;
     while (n < kJobsPerFrame && (n == 0 || texels < kTexelsPerFrame)) {
         // This sweep is drained: the pieces waiting on their next bounce
-        // pass become the sweep after it.
-        if (queue_.empty() && !next_.empty()) queue_.swap(next_);
-        if (queue_.empty()) break;
+        // pass become the sweep after it -- AND NOT BEFORE THIS FRAME IS
+        // OVER. A pass reads the per-face means the FILTER wrote, and the
+        // filter runs once, after every trace in the batch; swapping the
+        // next sweep in mid-batch would trace pass n + 1 against means
+        // from pass n - 1, so how much light a room ends up with would
+        // depend on where the texel budget happened to fall. A sweep
+        // boundary is a frame boundary and the iteration is exact.
+        if (queue_.empty()) {
+            if (n > 0) break;
+            if (next_.empty()) break;
+            queue_.swap(next_);
+        }
         const uint32_t id = queue_.back();
         queue_.pop_back();
         queued_.erase(id);
@@ -543,14 +563,17 @@ UINT BuildLightmap::build_batch(const Structures& s) {
         j.tile[0] = float(o % kW);
         j.tile[1] = float(o / kW);
         j.tile[2] = float(d.faces.size());
-        j.tile[3] = 0.0f;
+        j.tile[3] = float(texel_first);   // where this job's texels start in the dispatch
         j.range[0] = UINT(at);
         j.range[1] = UINT(nb);
         // DOES ANYTHING WITHIN REACH EMIT? Filled below, once the boxes are
         // read. Where nothing does -- every room anyone has built so far --
         // the trace's inner loop keeps phase 1's early-out on the first hit,
         // so a wall with no lamp near it costs what it cost before phase 3.
-        j.range[2] = 0;
+        // bit 0: anything in reach emits. bits 8 and up: how many texels
+        // this tile holds, which the TRACE needs because a group is now a
+        // texel rather than a piece.
+        j.range[2] = uint32_t(d.lm_texels) << 8;
         // WHERE THIS PIECE WRITES ITS OWN MEAN, for everyone else's rays.
         j.range[3] = sl->second.mean == ~0u ? 0xFFFFFFFFu : sl->second.mean * 6u;
         for (size_t f = 0; f < size_t(BG_FACES); ++f) {
@@ -603,11 +626,12 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             // outside and a dark inside.
             for (int k = 0; k < 3; ++k) bo.em[k] = bx[b].em[k] * emit_;
             bo.em[3] = has ? float(types_[ms->second.type].packed) : 0.0f;
-            if (bo.em[0] > 0.0f || bo.em[1] > 0.0f || bo.em[2] > 0.0f) j.range[2] = 1;
+            if (bo.em[0] > 0.0f || bo.em[1] > 0.0f || bo.em[2] > 0.0f) j.range[2] |= 1u;
         }
         at += nb;
         last_boxes_ += nb;
         texels += UINT((std::max)(0, d.lm_texels));
+        texel_first += UINT((std::max)(0, d.lm_texels));
         ++n;
         ++traced_;
         // THE BOUNCE IS AN ITERATION, so the piece goes back on the queue
@@ -623,6 +647,7 @@ UINT BuildLightmap::build_batch(const Structures& s) {
             next_.push_back(id);
         }
     }
+    last_texels_ = texel_first;
     return n;
 }
 
@@ -674,6 +699,16 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) 
         cmd->SetComputeRootShaderResourceView(2, faces_[ring_]->GetGPUVirtualAddress());
         cmd->SetComputeRootShaderResourceView(3, boxes_[ring_]->GetGPUVirtualAddress());
         cmd->SetComputeRootDescriptorTable(4, h);
+        // A GROUP PER TEXEL. One per PIECE left the card idle: sixty-four
+        // lanes grinding a million ray-box tests end to end, 28 ms for a
+        // batch of one, and eighteen pieces at once cost 1.4x what one did.
+        cmd->Dispatch(last_texels_, 1, 1);
+        // The filter reads what the trace wrote, over the whole tile.
+        D3D12_RESOURCE_BARRIER uav2 = {};
+        uav2.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uav2.UAV.pResource = tex_.Get();
+        cmd->ResourceBarrier(1, &uav2);
+        cmd->SetPipelineState(filter_pso_.Get());
         cmd->Dispatch(jobs, 1, 1);
         ring_ ^= 1;
     }

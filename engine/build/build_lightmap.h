@@ -199,7 +199,7 @@ public:
     // `kLightmapTexel` is, and the density becomes a memory decision
     // alone. One job always goes through, so a single huge piece still
     // makes progress rather than deadlocking the queue.
-    static const UINT kTexelsPerFrame = 900;
+    static const UINT kTexelsPerFrame = 20000;
     // The most pieces one trace may see. A ray reaches kBgReach (14 m), so
     // this is "everything within a room and a bit" -- 12 x 12 m of two-course
     // hall is 204 pieces and --leak-test's worst case. Past it the FURTHEST
@@ -273,6 +273,8 @@ private:
     UINT ring_ = 0;
     ComPtr<ID3D12RootSignature> trace_root_;
     ComPtr<ID3D12PipelineState> trace_pso_;
+    ComPtr<ID3D12PipelineState> filter_pso_;
+    UINT last_texels_ = 0;   // the texels this frame's batch traces, one group each
 
     ComPtr<ID3D12Resource> tex_;
     ComPtr<ID3D12RootSignature> root_;

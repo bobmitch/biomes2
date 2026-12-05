@@ -210,33 +210,51 @@ groupshared float4 g_lm_sum[6][64];
 // are traced with the same rays and both are noisy, so both are filtered.
 groupshared float4 g_lm_tile[kLmTile];
 
+// ONE THREAD GROUP PER TEXEL, and the sixty-four threads split its RAYS.
+//
+// It was a group per PIECE with a thread per texel, each thread walking
+// all of its rays in series -- and that is a LATENCY problem, not a work
+// one. A batch of one piece is ONE GROUP: sixty-four lanes of a card with
+// thousands, grinding a million ray-box tests end to end, and it measured
+// 28 ms a frame. Worse, the per-frame TEXEL BUDGET made it so: cutting
+// the budget cut the groups dispatched and the frame cost barely moved,
+// so the dial that was meant to bound a frame was starving the machine
+// instead. Eighteen pieces at once cost 1.4x what ONE did. (The near
+// field learned the same thing three times: "the pass cannot fill the
+// machine, so halving its thread groups changes nothing".)
+//
+// A group a texel is thousands of groups for one piece, every ray in
+// flight at once. The DENOISE and the per-face means need the whole tile,
+// so they are a pass of their own below.
+groupshared int   g_ray_open[64];
+groupshared float3 g_ray_lit[64];
+groupshared float g_ray_bnc[64];
+
 [numthreads(64, 1, 1)]
 void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
-    if (float(gid.x) >= lm_jobs) return;
-    const LmJob job = g_lm_jobs[gid.x];
+    // WHICH JOB this texel belongs to: the jobs carry a running total, so
+    // a linear walk over at most kJobsPerFrame of them finds it.
+    int ji = -1, k = 0;
+    for (int jj = 0; jj < int(lm_jobs); ++jj) {
+        const int fst = int(g_lm_jobs[uint(jj)].tile.w);
+        const int cnt = int(g_lm_jobs[uint(jj)].range.z >> 8u);
+        if (int(gid.x) >= fst && int(gid.x) < fst + cnt) { ji = jj; k = int(gid.x) - fst; break; }
+    }
+    if (ji < 0) return;
+    const LmJob job = g_lm_jobs[uint(ji)];
     const int nf = int(job.tile.z);
     const uint b0 = job.range.x, bn = job.range.y;
-
-    // How many texels the whole tile is, so the threads can share them out.
-    int total = 0;
-    for (int f = 0; f < nf; ++f) {
-        const float4 r = g_lm_faces[gid.x * BG_FACES + uint(f)].rect;
-        total += int(r.z) * int(r.w);
-    }
-
-    for (int z = 0; z < 6; ++z) g_lm_sum[z][tid.x] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    GroupMemoryBarrierWithGroupSync();
-    for (int k = int(tid.x); k < total; k += 64) {
+    {
         // Which face, and where in it. The tile is a handful of rects, so
         // the walk is cheaper than any index that would have to be built.
         int at = k, fi = 0, iu = 0, iv = 0;
         for (int f2 = 0; f2 < nf; ++f2) {
-            const float4 r2 = g_lm_faces[gid.x * BG_FACES + uint(f2)].rect;
+            const float4 r2 = g_lm_faces[uint(ji) * BG_FACES + uint(f2)].rect;
             const int n2 = int(r2.z) * int(r2.w);
             if (at < n2) { fi = f2; iu = at % int(r2.z); iv = at / int(r2.z); break; }
             at -= n2;
         }
-        const LmFace fa = g_lm_faces[gid.x * BG_FACES + uint(fi)];
+        const LmFace fa = g_lm_faces[uint(ji) * BG_FACES + uint(fi)];
         const int nu = int(fa.rect.z), nv = int(fa.rect.w);
         // THE POINT THE SHADER WILL INTERPOLATE TO, and not a texel centre
         // half a texel inside it. The uv mapping is CLAMPED-CENTRE
@@ -277,7 +295,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         int open = 0;
         float3 lit = float3(0.0f, 0.0f, 0.0f);
         float bounced = 0.0f;
-        for (int j = 0; j < kLmRays; ++j) {
+        for (int j = int(tid.x); j < kLmRays; j += 64) {
             const float3 d = lm_ray(j, n, tg, bt, turn, turn * 0.15915494f);
             // THE NEAREST BOX ALONG THE RAY, not merely whether there is
             // one. An emitter has to be the nearest thing to be seen -- a
@@ -311,7 +329,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                 // answer, so the loop stops where phase 1's did and costs
                 // what phase 1 cost. The flag is per JOB, so it is uniform
                 // across the group and the branch is free.
-                if (t < kBgFar && job.range.z == 0u) break;
+                if (t < kBgFar && (job.range.z & 1u) == 0u) break;
             }
             if (best >= kBgFar) {
                 ++open;
@@ -334,6 +352,18 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                 }
             }
         }
+        // The group's own rays, added up.
+        g_ray_open[tid.x] = open;
+        g_ray_lit[tid.x] = lit;
+        g_ray_bnc[tid.x] = bounced;
+        GroupMemoryBarrierWithGroupSync();
+        if (tid.x != 0u) return;
+        open = 0; lit = float3(0.0f, 0.0f, 0.0f); bounced = 0.0f;
+        for (int q = 0; q < 64; ++q) {
+            open += g_ray_open[q];
+            lit += g_ray_lit[q];
+            bounced += g_ray_bnc[q];
+        }
         const float share = (float(open) + bounced) * (1.0f / float(kLmRays));
         // THE MEAN RADIANCE OVER THE RAY SET, which the pixel shader turns
         // into an irradiance with the same kPi the sky term already gets.
@@ -344,13 +374,40 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         // a cell of air, which faces no way at all; a texel has a normal
         // and needs none of it.
         const float3 emit = lit * (1.0f / float(kLmRays));   // kBgEmitMean, at this set's count
-        if (k < kLmTile) g_lm_tile[k] = float4(emit, share);
+        u_lm[at2] = float4(emit, share);
+    }
+}
+
+// THE SECOND PASS: a group per PIECE, which denoises its tile and writes
+// the six means the other pieces' rays read. Both want the WHOLE tile, so
+// neither can live in the trace now that a trace group is one texel. It
+// reads the raw values the trace wrote and writes over them -- safe,
+// because a tile belongs to exactly one group and the whole of it is in
+// groupshared before anything is written back.
+[numthreads(64, 1, 1)]
+void cs_lm_filter(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
+    if (float(gid.x) >= lm_jobs) return;
+    const LmJob job = g_lm_jobs[gid.x];
+    const int nf = int(job.tile.z);
+    const int total = int(job.range.z >> 8u);
+    if (total > kLmTile) return;
+
+    for (int z = 0; z < 6; ++z) g_lm_sum[z][tid.x] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    for (int k = int(tid.x); k < total; k += 64) {
+        int at = k, fi = 0, iu = 0, iv = 0;
+        for (int f2 = 0; f2 < nf; ++f2) {
+            const float4 r2 = g_lm_faces[gid.x * BG_FACES + uint(f2)].rect;
+            const int n2 = int(r2.z) * int(r2.w);
+            if (at < n2) { fi = f2; iu = at % int(r2.z); iv = at / int(r2.z); break; }
+            at -= n2;
+        }
+        const float4 rf = g_lm_faces[gid.x * BG_FACES + uint(fi)].rect;
+        g_lm_tile[k] = u_lm[uint2(uint(job.tile.x) + uint(rf.x) + uint(iu),
+                                  uint(job.tile.y) + uint(rf.y) + uint(iv))];
     }
     GroupMemoryBarrierWithGroupSync();
-    // THE DENOISE, inside each face and never across one. A tile too big
-    // for groupshared keeps its raw shares -- the loader refuses one past
-    // kLmTile, so this cannot happen without somebody being told.
-    for (int k2 = int(tid.x); kLmDenoise != 0 && k2 < total && total <= kLmTile; k2 += 64) {
+
+    for (int k2 = int(tid.x); k2 < total; k2 += 64) {
         int a2 = k2, fj = 0, ju = 0, jv = 0, base = 0;
         for (int f3 = 0; f3 < nf; ++f3) {
             const float4 r3 = g_lm_faces[gid.x * BG_FACES + uint(f3)].rect;
@@ -361,66 +418,43 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         }
         const float4 rj = g_lm_faces[gid.x * BG_FACES + uint(fj)].rect;
         const int mu = int(rj.z), mv = int(rj.w);
-        // A 5 x 5 (1 4 6 4 1) TENT, EDGE-STOPPED BY THE ESTIMATE'S OWN
-        // STANDARD ERROR. What the eye sees is RELATIVE error, and that
-        // blows up where the share is small: measured against a 2048-ray
-        // reference, the darkest band of a room is 14.6% out where the
-        // brightest is 0.7%. A wider filter is what a low signal wants
-        // and a narrow one is what a steep gradient wants, so the width
-        // is decided per neighbour by HOW FAR OFF it is in units of the
-        // noise -- which costs nothing to know, because the share is a
-        // count of rays that got out and the variance of a binomial is
-        // p(1 - p) / N exactly. A neighbour within a standard error or
-        // two is the same value seen through noise and is averaged in; a
-        // neighbour ten errors away is a real edge and is not. That is
-        // SVGF's edge-stopping function with an ANALYTIC variance in
-        // place of a sampled one.
         const float4 mid = g_lm_tile[base + jv * mu + ju];
-        const float sg = sqrt(max(mid.a * (1.0f - mid.a), 0.0f) / float(kLmRays));
-        const float inv = 1.0f / (kLmEdge * sg + 1.0e-5f);
-        float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        float wt = 0.0f;
-        for (int dv = -2; dv <= 2; ++dv)
-            for (int du = -2; du <= 2; ++du) {
-                const int cu = clamp(ju + du, 0, mu - 1);
-                const int cv = clamp(jv + dv, 0, mv - 1);
-                const float4 nb = g_lm_tile[base + cv * mu + cu];
-                const float tu = (du == 0) ? 6.0f : ((du == 1 || du == -1) ? 4.0f : 1.0f);
-                const float tv = (dv == 0) ? 6.0f : ((dv == 1 || dv == -1) ? 4.0f : 1.0f);
-                const float w = tu * tv * exp(-abs(nb.a - mid.a) * inv);
-                sum += w * nb;
-                wt += w;
-            }
-        const float4 sm = sum / wt;
-        const uint2 bt2 = uint2(uint(job.tile.x) + uint(rj.x) + uint(ju),
-                                uint(job.tile.y) + uint(rj.y) + uint(jv));
-        u_lm[bt2] = sm;
+        float4 sm = mid;
+        if (kLmDenoise != 0) {
+            // A 5 x 5 (1 4 6 4 1) TENT, EDGE-STOPPED BY THE ESTIMATE'S OWN
+            // STANDARD ERROR. The share is a count of rays that got out, so
+            // its variance is p(1 - p) / N exactly and costs nothing to
+            // know: a neighbour within an error or two is the same value
+            // seen through noise and is averaged in, one ten errors away is
+            // a real edge and is not. SVGF's edge-stopping function with an
+            // analytic variance in place of a sampled one.
+            const float sg = sqrt(max(mid.a * (1.0f - mid.a), 0.0f) / float(kLmRays));
+            const float inv = 1.0f / (kLmEdge * sg + 1.0e-5f);
+            float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float wt = 0.0f;
+            for (int dv = -2; dv <= 2; ++dv)
+                for (int du = -2; du <= 2; ++du) {
+                    const int cu = clamp(ju + du, 0, mu - 1);
+                    const int cv = clamp(jv + dv, 0, mv - 1);
+                    const float4 nb = g_lm_tile[base + cv * mu + cu];
+                    const float tu = (du == 0) ? 6.0f : ((du == 1 || du == -1) ? 4.0f : 1.0f);
+                    const float tv = (dv == 0) ? 6.0f : ((dv == 1 || dv == -1) ? 4.0f : 1.0f);
+                    const float w = tu * tv * exp(-abs(nb.a - mid.a) * inv);
+                    sum += w * nb;
+                    wt += w;
+                }
+            sm = sum / wt;
+            u_lm[uint2(uint(job.tile.x) + uint(rj.x) + uint(ju),
+                       uint(job.tile.y) + uint(rj.y) + uint(jv))] = sm;
+        }
         // Groupshared is what dynamic indexing is FOR; a local array here
         // would land in scratch (CLAUDE.md's dcl_indexableTemp trap).
         g_lm_sum[fj][tid.x] += sm;
     }
-    // The A/B: the raw shares go down unfiltered, and the means with them.
-    if (kLmDenoise == 0)
-        for (int k3 = int(tid.x); k3 < total && k3 < kLmTile; k3 += 64) {
-            int a3 = k3, fk = 0, ku = 0, kv = 0;
-            for (int f4 = 0; f4 < nf; ++f4) {
-                const float4 r4 = g_lm_faces[gid.x * BG_FACES + uint(f4)].rect;
-                const int n4 = int(r4.z) * int(r4.w);
-                if (a3 < n4) { fk = f4; ku = a3 % int(r4.z); kv = a3 / int(r4.z); break; }
-                a3 -= n4;
-            }
-            const float4 rk = g_lm_faces[gid.x * BG_FACES + uint(fk)].rect;
-            u_lm[uint2(uint(job.tile.x) + uint(rk.x) + uint(ku),
-                       uint(job.tile.y) + uint(rk.y) + uint(kv))] = g_lm_tile[k3];
-            g_lm_sum[fk][tid.x] += g_lm_tile[k3];
-        }
-    // THE PIECE'S OWN MEAN, for everyone else's rays. One scalar a piece
-    // rather than a reading at the hit point: a texel's rays want to know
-    // how bright the WALL they hit is, and a whole wall averaged is the
-    // classic form factor to a patch. Per-texel would mean finding which
-    // face of the box the ray entered and then its rect, for a second
-    // order of detail in a term that is already second order.
     GroupMemoryBarrierWithGroupSync();
+    // THE PIECE'S OWN MEANS, one a face, for everyone else's rays. A wall's
+    // outside is in daylight and its inside is not, so one number for the
+    // two is what every attempt before the cache got wrong.
     if (tid.x == 0u && job.range.w != 0xFFFFFFFFu) {
         for (int g = 0; g < nf; ++g) {
             const float4 rg = g_lm_faces[gid.x * BG_FACES + uint(g)].rect;

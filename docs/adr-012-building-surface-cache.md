@@ -626,3 +626,64 @@ a new term behaves as though it were constant.
    provides on the CPU. A surface cache does not obviously answer it.
 4. **Whether furniture gets a cache or only occludes**, which is decision
    5's tag in practice and wants a real chair to decide.
+
+## Phase 5f: the bake, and the measurement that was poisoned
+
+Two things, found together on 2026-12-04 after a player reported "really
+bad perf for several seconds" while the cache settled.
+
+**The trace was latency-bound, not work-bound.** `cs_lm_trace` was one
+thread group per PIECE with a thread per texel, each thread walking all
+of its rays in series. A small batch is one group -- 64 lanes of a card
+with thousands -- so the per-frame TEXEL BUDGET, which exists to bound a
+frame, was cutting the groups dispatched and starving the machine: 900
+texels a frame measured 36.73 ms, and raising the budget 22x measured
+51.36 ms. Eighteen times the work for 1.4x the time.
+
+It is a group per TEXEL now, the 64 threads splitting that texel's rays
+and reducing through groupshared; the denoise and the per-face means want
+the whole tile, so they became a second pass (`cs_lm_filter`, a group per
+piece). A full atlas refill and a retrace of twenty pieces in one frame
+is **5.99 ms against 4.28 idle**, where the same work was 36.73, and the
+budget rises to 20,000 texels so a room settles in four frames.
+
+A related correctness fix: the bounce queue swapped the next pass in the
+moment the current one drained, which could be mid-batch, so a pass could
+be traced against means the filter had not written yet. The batch now
+stops when a sweep drains -- a sweep boundary is a frame boundary -- so
+the iteration is exact whatever the budget.
+
+**And every rms number phases 5c and 5e recorded was measured against a
+still taken before the cache had settled.** The settle fix landed in the
+same hour as those measurements and nobody re-ran them. An untraced texel
+holds the fill value 1.0, which is open ground, so the "reference" was
+mostly pieces lit as though they stood in a field; the error scale
+(11.20 down to 1.29) was an artefact of that, and the ray count, the
+filter and the texel size were all chosen against it.
+
+A reference is the estimator at a high sample count, with no filtering
+**and fully converged**. Measured that way, from one binary:
+
+| variant | rms | darkest band |
+| --- | --- | --- |
+| one ray set for every texel | 1.15 | 12.2% |
+| no filter | 1.31 | 13.2% |
+| 256 rays, 5 x 5 stopped tent | 0.73 | 7.1% |
+| 1024 rays, 5 x 5 stopped tent | 0.44 | 3.5% |
+| 25 cm texels (32 MB) instead of 12.5 | 1.31 | 6.9% |
+
+A tenth of the old numbers, and the ranking survives: correlated error
+first, then the filter, then samples. The new reading is the last row:
+**the grid limits how well a gradient is carried and the rays limit the
+dark end's relative noise**, and only the second is what reads as
+pixelation. The lamp converged by 256 rays (158.4x against 1024's
+157.3x), so phase 3's "still climbing at 128" does not extend.
+
+1024 rays and 12.5 cm ship: 256 is visually indistinguishable and four
+times cheaper to bake, but the bake stopped being the constraint and the
+dark band is what a player calls noise.
+
+How this was found is worth the line: a restructure that is bit-identical
+by construction scored *worse* against the old baseline, and `git stash`
+on HEAD reproduced the "regression" exactly. **A baseline that moves when
+nothing changed is a broken baseline, not a regression.**

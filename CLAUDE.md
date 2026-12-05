@@ -3503,36 +3503,89 @@ nearest the crosshair and the way to pick another is to point at it.
   **A reference is the estimator at a high sample count and NO
   filtering.** Rebuilt that way (4096 rays, `kLmDenoise 0`) the ranking
   held but the numbers moved, and the conclusion below rests on it.
-- **FILTERING IS NEARLY EXHAUSTED HERE, and rays are not.** Against that
-  reference, on a player's L-shaped room with two 2 x 2 openings:
-  3 x 3 tent **1.46**; a 5 x 5 (1 4 6 4 1) edge-stopped by the
-  estimate's own standard error **1.31**; the same unstopped **1.29**;
-  with the elevation jittered inside its stratum as well as the azimuth
-  turned **1.29**. All of it about 1.1x. **1024 rays: 0.69.** Four times
-  the rays is worth twice, predictably, where three filter ideas between
-  them were worth a tenth.
+- **AND THE SETTLE FIX LANDED IN THE SAME HOUR AS THOSE MEASUREMENTS, AND
+  NOBODY RE-RAN THEM.** Every rms figure 5c and 5e first recorded (11.20
+  down to 1.29) was scored against a still taken BEFORE `capture()`
+  learned to wait -- so the "reference" was a half-traced cache, and an
+  untraced texel holds the fill value 1.0, which is OPEN GROUND. The
+  reference was mostly pieces lit as though they were in a field, the
+  error scale was an artefact of that, and the ray count, the filter and
+  the texel size were all chosen against it. **A reference is the
+  estimator at a high sample count, no filtering AND FULLY CONVERGED**;
+  the third clause is the one that cost two days of numbers. It was found
+  the only way it could be: a restructure that is bit-identical by
+  construction scored 0.69 -> 1.14 against the old baseline, and `git
+  stash` on HEAD reproduced the "regression" exactly.
+- **The honest sweep**, every variant and the reference rendered from ONE
+  binary, on a player's L-shaped room with two 2 x 2 openings, against
+  4096 rays with no filter: one ray set for every texel **1.15**; no
+  filter **1.31**; 256 rays + the 5 x 5 stopped tent **0.73**; 1024 rays
+  **0.44**. A tenth of the old numbers, and the RANKING survives intact
+  -- correlated error first, then the filter, then samples.
+- **WHAT THE GRID LIMITS AND WHAT THE RAYS LIMIT ARE DIFFERENT THINGS**,
+  which the clean sweep separates for the first time. 25 cm texels
+  against 12.5 cm is rms **1.31 against 0.73** with the DARK BAND
+  UNMOVED (6.9% against 7.1%); 256 rays against 1024 moves the dark band
+  **7.1% -> 3.5%** and the rms 0.73 -> 0.44. The grid limits how well a
+  GRADIENT is carried and the rays limit the dark end's RELATIVE NOISE,
+  and only the second is what reads as pixelation. "More rays first,
+  finer texels second" holds -- now for a measured reason rather than an
+  anecdote -- and 12.5 cm earns its 128 MB on the gradient alone.
 - **WHAT THE EYE SEES IS RELATIVE ERROR, which is why the dark end of a
-  room is what reads as pixelation.** Split by brightness, the shipped
-  cache was **14.8% out in its darkest band and 0.7% in its brightest**;
-  at 1024 rays the dark band is **7.0%**. The absolute error is nearly
-  flat across the range -- it is the division by a small signal that the
-  eye does.
+  room is what reads as pixelation.** The absolute error is nearly flat
+  across the range; it is the division by a small signal that the eye
+  does, so the darkest band is 7.1% out at 256 rays where the brightest
+  is 0.4%.
 - **THE VARIANCE IS ANALYTIC AND COSTS NOTHING TO KNOW**: the share is a
   count of rays that got out, so its variance is p(1 - p) / N exactly.
   The 5 x 5 uses it as SVGF's edge-stopping scale -- a neighbour within a
   standard error or two is the same value seen through noise and is
-  averaged in, one ten errors away is a real edge and is not. On rms it
-  is a wash against no stop at all (1.31 against 1.29); it is kept
-  because what it protects is a steep gradient, which an rms over a whole
-  image barely weighs, and it is free.
-- **Shipping 1024 rays, the 5 x 5 stopped tent and the elevation
-  jitter**: `kTexelsPerFrame` is quartered to 900 so a frame costs what
-  it did, which means a settle takes four times as long and nothing else
-  changes. Measured: the sealed hut **10,480x**, the hall 1,452x from its
-  middle and 4,316x from one end, with a storey 8,029x, the lamp
-  **157.5x**; `--build-test` and `--craft-test` 0 failures, 26c still 0
-  of 2,764,800 channels, cracks 0; standing in the test hut 4.398 ms told
-  against 4.161 not told, walking the shipping world 6.60 ms.
+  averaged in, one ten errors away is a real edge and is not. Honestly
+  measured it is worth **1.31 -> 0.73**, where the poisoned instrument
+  called it a wash.
+- **THE LAMP CONVERGED BY 256 RAYS**: 158.4x against 1024's 157.3x. Phase
+  3's "19.6x at 32, 58.4x at 64, 88.8x at 128, still climbing" was real
+  and does not extend -- an estimate that has not converged looks like
+  that right up until it has.
+- **Shipping 1024 rays, 12.5 cm texels, the 5 x 5 stopped tent and the
+  elevation jitter.** 256 is visually indistinguishable in the room and
+  four times cheaper to bake; 1024 is kept because the bake stopped
+  being the constraint (5f, below) and the dark band is what a player
+  calls noise. Measured: the sealed hut **10,480x**, the hall 1,505x
+  from its middle and 4,251x from one end, with a storey 8,063x, the
+  lamp **157.3x**; `--build-test` and `--craft-test` 0 failures, 26c
+  still 0 of 2,764,800 channels, cracks 0; walking the shipping world
+  6.63 ms.
+- **PHASE 5f: THE BAKE WAS LATENCY-BOUND, NOT WORK-BOUND** (2026-12-04,
+  from a player: *"the compute cost is way more than I anticipated --
+  really bad perf for several seconds as it happens"*). `cs_lm_trace`
+  was ONE THREAD GROUP PER PIECE with a thread per texel, each thread
+  walking all of its rays in series. A batch of one piece is therefore
+  ONE GROUP: sixty-four lanes of a card with thousands, grinding a
+  million ray-box tests end to end.
+  - **The dial meant to bound a frame was starving the machine.** At 900
+    texels a frame the batch measured **36.73 ms**; raising the budget
+    22x, to eighteen pieces at once, gave **51.36 ms** -- eighteen times
+    the work for 1.4x the time. Cutting the budget cut the GROUPS
+    dispatched, not the time. (The near field learned the same thing
+    three times and wrote it down each time: "the pass cannot fill the
+    machine, so halving its thread groups changes nothing". It is the
+    fourth entry in this file for one lesson.)
+  - **A group per TEXEL**, the 64 threads splitting that texel's rays and
+    reducing through groupshared. The DENOISE and the per-face means
+    need the whole tile, so they are a pass of their own (`cs_lm_filter`,
+    a group per piece, reading back what the trace wrote). **A full
+    atlas refill AND a retrace of twenty pieces in ONE frame: 5.99 ms
+    against 4.28 idle, where the same work was 36.73.** `kTexelsPerFrame`
+    goes 900 -> 20,000, so a 45-piece room settles in four frames rather
+    than eighty.
+  - **A SWEEP BOUNDARY IS A FRAME BOUNDARY.** The bounce queue swapped
+    the next pass in the moment the current one drained -- which could be
+    MID-BATCH -- so pass n + 1 traced against means the filter had not
+    written yet, and how much light a room ended up with depended on
+    where the texel budget happened to fall (1% of the room's mean
+    between two budgets). The batch stops when the sweep drains, so every
+    pass reads exactly the pass before it, whatever the budget.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
