@@ -43,7 +43,7 @@ RWTexture2D<float4> u_lm : register(u0);
 // cache does not. It stays PURELY GEOMETRIC: every term is a share of the
 // same sky, so the texel is still one scalar the pixel shader multiplies
 // by the hour's own sky, and nothing here knows what time it is.
-RWStructuredBuffer<float> u_lm_mean : register(u1);
+RWStructuredBuffer<float4> u_lm_mean : register(u1);   // rgb a lamp's radiance, a the sky's share
 
 // One piece to trace: where its tile is, how many faces it has, and the
 // slice of the box list its rays are tested against.
@@ -95,7 +95,7 @@ void cs_lm_fill(uint3 id : SV_DispatchThreadID) {
     // And the bounce buffer with it: a refill means every share is about to
     // be traced again from nothing, so the iteration starts from nothing.
     const uint flat = id.y * lm_w + id.x;
-    if (flat < kLmMeans) u_lm_mean[flat] = 0.0f;
+    if (flat < kLmMeans) u_lm_mean[flat] = float4(0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 // HOW FAR OFF ITS OWN FACE A TEXEL'S RAYS START. A piece's box IS its drawn
@@ -182,7 +182,7 @@ float lm_turn(uint2 at) {
 // can write the six means the other pieces' rays read. A wall's outside is
 // in daylight and its inside is not; one number for the two is what every
 // attempt before the cache got wrong.
-groupshared float g_lm_sum[6][64];
+groupshared float4 g_lm_sum[6][64];
 // AND EVERY TEXEL'S RAW SHARE, so the tile can be DENOISED before it is
 // written. 128 rays leave about 4 points of standard deviation on a texel,
 // which on a smooth falloff is what the stepping is: not the grid, the
@@ -191,9 +191,11 @@ groupshared float g_lm_sum[6][64];
 // so it costs far less detail than the 25 cm grid it replaced. Clamped to
 // the face's own rect, never across one, which is the same rule the
 // clamped-centre uv keeps.
-#define kLmTile 2048
+#define kLmTile 1536
 #define kLmDenoise 1
-groupshared float g_lm_sh[kLmTile];
+// rgb what a lamp puts on the texel, a the share of the sky it sees: both
+// are traced with the same rays and both are noisy, so both are filtered.
+groupshared float4 g_lm_tile[kLmTile];
 
 [numthreads(64, 1, 1)]
 void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
@@ -209,7 +211,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         total += int(r.z) * int(r.w);
     }
 
-    for (int z = 0; z < 6; ++z) g_lm_sum[z][tid.x] = 0.0f;
+    for (int z = 0; z < 6; ++z) g_lm_sum[z][tid.x] = float4(0.0f, 0.0f, 0.0f, 0.0f);
     GroupMemoryBarrierWithGroupSync();
     for (int k = int(tid.x); k < total; k += 64) {
         // Which face, and where in it. The tile is a handful of rects, so
@@ -311,7 +313,11 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                 // behind it from a wall with nothing behind it.
                 if (bslot >= 0.0f && bface >= 0) {
                     const uint mf = (uint(bmap) >> (uint(bface) * 3u)) & 7u;
-                    if (mf < 6u) bounced += balb * u_lm_mean[uint(bslot) + mf];
+                    if (mf < 6u) {
+                        const float4 mn = u_lm_mean[uint(bslot) + mf];
+                        bounced += balb * mn.a;      // the sky it passes on
+                        lit += balb * mn.rgb;        // and the LAMPS it passes on
+                    }
                 }
             }
         }
@@ -325,9 +331,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         // a cell of air, which faces no way at all; a texel has a normal
         // and needs none of it.
         const float3 emit = lit * (1.0f / float(kLmRays));   // kBgEmitMean, at this set's count
-        // The EMITTER goes down now; the share waits for the denoise.
-        u_lm[at2] = float4(emit, share);
-        if (k < kLmTile) g_lm_sh[k] = share;
+        if (k < kLmTile) g_lm_tile[k] = float4(emit, share);
     }
     GroupMemoryBarrierWithGroupSync();
     // THE DENOISE, inside each face and never across one. A tile too big
@@ -344,35 +348,38 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         }
         const float4 rj = g_lm_faces[gid.x * BG_FACES + uint(fj)].rect;
         const int mu = int(rj.z), mv = int(rj.w);
-        float sum = 0.0f, wt = 0.0f;
+        float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float wt = 0.0f;
         for (int dv = -1; dv <= 1; ++dv)
             for (int du = -1; du <= 1; ++du) {
                 const int cu = clamp(ju + du, 0, mu - 1);
                 const int cv = clamp(jv + dv, 0, mv - 1);
                 const float w = (du == 0 ? 2.0f : 1.0f) * (dv == 0 ? 2.0f : 1.0f);
-                sum += w * g_lm_sh[base + cv * mu + cu];
+                sum += w * g_lm_tile[base + cv * mu + cu];
                 wt += w;
             }
-        const float sm = sum / wt;
+        const float4 sm = sum / wt;
         const uint2 bt2 = uint2(uint(job.tile.x) + uint(rj.x) + uint(ju),
                                 uint(job.tile.y) + uint(rj.y) + uint(jv));
-        float4 cur = u_lm[bt2];
-        cur.a = sm;
-        u_lm[bt2] = cur;
+        u_lm[bt2] = sm;
         // Groupshared is what dynamic indexing is FOR; a local array here
         // would land in scratch (CLAUDE.md's dcl_indexableTemp trap).
         g_lm_sum[fj][tid.x] += sm;
     }
+    // The A/B: the raw shares go down unfiltered, and the means with them.
     if (kLmDenoise == 0)
-        for (int k3 = int(tid.x); k3 < total; k3 += 64) {
-            int a3 = k3, fk = 0;
+        for (int k3 = int(tid.x); k3 < total && k3 < kLmTile; k3 += 64) {
+            int a3 = k3, fk = 0, ku = 0, kv = 0;
             for (int f4 = 0; f4 < nf; ++f4) {
                 const float4 r4 = g_lm_faces[gid.x * BG_FACES + uint(f4)].rect;
                 const int n4 = int(r4.z) * int(r4.w);
-                if (a3 < n4) { fk = f4; break; }
+                if (a3 < n4) { fk = f4; ku = a3 % int(r4.z); kv = a3 / int(r4.z); break; }
                 a3 -= n4;
             }
-            if (k3 < kLmTile) g_lm_sum[fk][tid.x] += g_lm_sh[k3];
+            const float4 rk = g_lm_faces[gid.x * BG_FACES + uint(fk)].rect;
+            u_lm[uint2(uint(job.tile.x) + uint(rk.x) + uint(ku),
+                       uint(job.tile.y) + uint(rk.y) + uint(kv))] = g_lm_tile[k3];
+            g_lm_sum[fk][tid.x] += g_lm_tile[k3];
         }
     // THE PIECE'S OWN MEAN, for everyone else's rays. One scalar a piece
     // rather than a reading at the hit point: a texel's rays want to know
@@ -385,9 +392,10 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         for (int g = 0; g < nf; ++g) {
             const float4 rg = g_lm_faces[gid.x * BG_FACES + uint(g)].rect;
             const int ng = int(rg.z) * int(rg.w);
-            float sum = 0.0f;
+            float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
             for (int q = 0; q < 64; ++q) sum += g_lm_sum[g][q];
-            u_lm_mean[job.range.w + uint(g)] = ng > 0 ? sum / float(ng) : 0.0f;
+            u_lm_mean[job.range.w + uint(g)] =
+                ng > 0 ? sum / float(ng) : float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
     }
 }

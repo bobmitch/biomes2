@@ -174,7 +174,9 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = UINT64(kMaxMeans) * 6ull * sizeof(float);   // SIX per piece, one a face
+        // SIX per piece, one a face, and each a float4: rgb the mean RADIANCE
+        // a lamp puts on that face, a the mean share of the sky it sees.
+        bd.Width = UINT64(kMaxMeans) * 6ull * 4ull * sizeof(float);
         bd.Height = 1;
         bd.DepthOrArraySize = 1;
         bd.MipLevels = 1;
@@ -193,7 +195,7 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         ub.Format = DXGI_FORMAT_UNKNOWN;
         ub.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         ub.Buffer.NumElements = kMaxMeans * 6;
-        ub.Buffer.StructureByteStride = sizeof(float);
+        ub.Buffer.StructureByteStride = 4 * sizeof(float);
         device->CreateUnorderedAccessView(mean_.Get(), nullptr, &ub, hb);
     }
     {

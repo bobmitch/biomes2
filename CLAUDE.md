@@ -3451,6 +3451,40 @@ nearest the crosshair and the way to pick another is to point at it.
     `--craft-test` 0 failures, 26c still 0 of 2,764,800 channels, cracks
     0. Nothing steady moved: standing in the test hut 4.405 ms told
     against 4.149 not told, walking the shipping world 6.55 ms.
+- **PHASE 5d: THE LAMP BOUNCES TOO**, which is the gap phase 5 left. The
+  per-face mean was one scalar, the share of the sky that face sees; it is
+  a float4 now -- `a` that share, `rgb` the mean RADIANCE a lamp puts on
+  it. A ray that hits a face brings back the sender's albedo times BOTH,
+  so a wall passes a lamp's light round a room exactly as it passes the
+  sky's, through the same rays, the same occlusion and the same four
+  passes. 3 MB of buffer, and no new pass.
+  - **The emitter channel is NOT a share of the sky**, so it is the one
+    thing in the cache that is not purely geometric: it is nits. That
+    costs nothing, because an emitter's nits do not depend on the hour --
+    which is the property the schedule actually rests on.
+  - **The denoise covers it too.** A lamp is a small source, so its
+    estimate is worse off than the sky's, and a tile is filtered as a
+    float4 in groupshared now. That is 16 bytes a texel, so `kTileTexels`
+    comes down to 1536 (the biggest in the table is 1,122) and the loader
+    still REFUSES a piece past it rather than keeping it raw.
+  - **Measured** (`--leak-test`): the sealed room at 23:00 **0.151 nits
+    against 0.00101 with its light not told, 149.0x**, where the direct
+    hit alone gave 91.3x -- the bounce is worth 63% more light. **Past
+    ADR-011's probe volume, which reported 114x**, and with the wall
+    occlusion exact rather than on a 0.5 m lattice. 0 lux exactly two
+    metres outside the wall it hangs on, unchanged.
+  - **AND EVERY DAYLIGHT NUMBER IS UNCHANGED TO THE DIGIT**, which is the
+    check that says the two channels really are separate: the sealed hut
+    10,480x, the hall 1,511x from its middle and 4,257x from one end,
+    with a storey 8,066x. `--build-test` and `--craft-test` 0 failures,
+    26c still 0 of 2,764,800 channels, cracks 0. Standing in the lit room
+    4.388 ms with the lamp against 4.381 with it taken away; walking the
+    shipping world 6.61 ms.
+  - **The lamp's own panel is no longer black between its caps.** A texel
+    on an emitter's face cannot see that face -- they are coplanar -- so
+    it had nothing at all; now it takes what the wall round it bounces
+    back. Recorded as a gap in phase 3 and closed by the same mechanism
+    that closed the floor's.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

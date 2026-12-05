@@ -147,7 +147,7 @@ public:
     // is REFUSED by init rather than quietly keeping its raw shares, which
     // is the rule this layer has broken three times out of three when it
     // let a cap clamp instead. The biggest in the table is 1,122.
-    static constexpr int kTileTexels = 2048;
+    static constexpr int kTileTexels = 1536;
 
     // PHASE 1 OFF: every texel keeps `fill`, so the atlas is still read and
     // still sampled and holds the open-ground answer. The A/B for what the

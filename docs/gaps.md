@@ -313,25 +313,17 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   the honest seam between the two systems rather than a bug -- but it is
   where a room built straight onto a hillside will read wrong.
   [Building; ADR-012]
-- **A LAMP'S LIGHT DOES NOT BOUNCE, though the SKY's now does** (ADR-012
-  phase 5 carries the sky round a room; the emitter term is still the one
-  direct hit it was in phase 3). A room lit only by a lamp therefore reads
-  darker than it should, and the wall opposite the lamp passes nothing on
-  to the floor. It is the same machinery -- a second channel on the
-  per-face mean, carrying radiance rather than a share of the sky -- and
-  it was left out because the sky's bounce is what a daylit room needed
-  and because an emitter's own mean is a radiance, not a share, so it
-  cannot share the one scalar. [Building; ADR-012 phase 5]
+- ~~**A LAMP'S LIGHT DOES NOT BOUNCE**~~ **DONE** (ADR-012 phase 5d). The
+  per-face mean carries a RADIANCE beside the share, so a wall passes a
+  lamp's light on exactly as it passes the sky's -- the room at 23:00 is
+  **149.0x** against 91.3x for the direct hit alone, past ADR-011's probe
+  volume at 114x. The lamp's own panel is no longer black between its
+  caps either: a texel on an emitter's face cannot see that face, and it
+  takes what the wall round it bounces back. [Building; ADR-012 phase 5d]
 - **THE BOUNCE'S ALBEDO IS THE PIECE'S DRAWN COLOUR, as a luminance.** A
   bounce is colourless, so a red wall does not throw red light, and the
   albedo is whatever the piece is painted rather than what it is made of.
   That wants a piece MATERIAL (ADR-009 decision 11b). [Building; ADR-012]
-- **THE LAMP'S OWN PANEL IS BLACK BETWEEN ITS CAPS.** A texel on an
-  emitter's own face cannot see that face -- they are coplanar -- so in a
-  sealed room at night the wood between the glowing caps has no light at
-  all and reads as hard dots on black. It is the one surface a
-  single-bounce trace can never reach, and it is the same missing bounce
-  as above. [Building; ADR-012 phase 3]
 - **`occludes_light` still has no row** (ADR-012 phase 4), so no piece has
   a window and a sealed shed is the darkest thing a player can build.
   [Building; ADR-012]
