@@ -249,6 +249,10 @@ struct PieceDef {
     float light_height = 0.0f;    // up the piece's own y, from its origin
     float light_flicker = 1.0f;
     bool  light_shadow = true;
+    // Whether its BOUNCE goes into the surface cache (local_lights.h).
+    // `false` is a decorative light: lit, shadowing, and costing the
+    // cache nothing.
+    bool  light_bounce = true;
     bool  burns() const { return light_lumens > 0.0f && light_range > 0.0f; }
     StationDef station;
     std::vector<SnapPoint> snaps;

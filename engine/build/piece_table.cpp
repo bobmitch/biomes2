@@ -520,6 +520,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                 d.light_height = li.has("height") ? float(li.number("height")) : 0.0f;
                 if (li.has("flicker")) d.light_flicker = float(li.number("flicker"));
                 if (li.has("shadow")) d.light_shadow = li.boolean("shadow");
+                if (li.has("bounce")) d.light_bounce = li.boolean("bounce");
                 if (li.has("colour")) {
                     float c[3] = {1.0f, 1.0f, 1.0f};
                     parse_colour(li.string("colour"), c);

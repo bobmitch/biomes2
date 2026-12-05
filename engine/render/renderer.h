@@ -408,6 +408,13 @@ public:
     // dial goes there too: the gain is baked into a texel, and the cache
     // re-traces what is standing when it moves.
     void set_build_emit(float k) { build_emit_ = k; build_lm_.set_emit(k); }
+    // What a STATIC local light's bounce is worth in the surface cache;
+    // 0 leaves every light lit and shadowing and tells the cache
+    // nothing, which is the A/B and what a decorative light does by its
+    // own `bounce` flag.
+    void set_build_light_bounce(float k) { build_lm_.set_light_bounce(k); }
+    float build_light_bounce() const { return build_lm_.light_bounce(); }
+    size_t build_bounce_lights() const { return build_lm_.bounce_lights(); }
     float build_emit() const { return build_emit_; }
     // How many pieces in reach give light off, and what one of them puts
     // on a surface at an exact point (lux). With a normal it is the

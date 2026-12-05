@@ -26,6 +26,19 @@ struct LocalLight {
     float spot_outer_deg = 40.0f, spot_inner_deg = 30.0f;   // half-angles
     bool  shadow = true;
     float flicker = 1.0f;             // 0 steady, 1 a flame
+    // DOES ITS INDIRECT LIGHT GO INTO THE BUILDING'S SURFACE CACHE?
+    // The DIRECT term is always the shadow cube's -- crisp, per pixel,
+    // and nothing here changes it. This is the BOUNCE: a static light
+    // baked into what the pieces round it pass on, so a campfire's light
+    // reaches round a corner, which `local_fill_irradiance`'s wrapped 20%
+    // never can.
+    //
+    // Off for anything DECORATIVE, which is the point of the flag: a
+    // string of them along a wall should cost what a light costs and not
+    // a re-trace each. Off too for anything that MOVES -- a carried
+    // torch would dirty every piece in reach every frame, and the cache
+    // is keyed on geometry.
+    bool  bounce = true;
     uint32_t id = 0;                  // set by the renderer
 };
 

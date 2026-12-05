@@ -3970,6 +3970,41 @@ nearest the crosshair and the way to pick another is to point at it.
     round a corner where the fill cannot. That is the next piece, and the
     torch can never have it: it moves, and the cache is keyed on geometry
     (gaps.md).
+- **A STATIC LIGHT'S BOUNCE GOES INTO THE CACHE, AND IT IS AN OPTION**
+  (2026-12-05). The DIRECT term stays the shadow cube's -- crisp, per
+  pixel, and a bake at 12.5 cm could never match it. What the cache takes
+  is what the walls round a light PASS ON, which is the one thing
+  `local_fill_irradiance`'s wrapped 20% cannot do: reach round a corner.
+  - **IT NEEDS NO RAYS TO BE FOUND, which is why this is cheap where an
+    emitter is not.** A point light's irradiance at a texel is closed
+    form -- the intensity over the distance squared, a cosine and ONE
+    visibility ray -- so there is no sampling problem and no noise to
+    beat down. A lamp PANEL has to be hunted by a thousand rays; a point
+    is arithmetic. Measured: the candle's room **0.01065 -> 0.01297
+    nits, +22%**, and 12x the unlit room against 9.9x without it.
+  - **INTO THE MEAN, NOT INTO THE TEXEL.** The per-face mean is what a
+    face passes on, so the light's irradiance goes there and nowhere
+    else: the pixel shader keeps drawing the direct term from the shadow
+    cube and cannot double it. One line in the filter, where the tile,
+    the faces and the boxes are already bound.
+  - **`bounce` IS A FLAG ON THE LIGHT** (`local_lights.h`, and
+    `light.bounce` on a piece), true by default. **Off is a decorative
+    light**: lit, shadowing, and costing the cache nothing -- which is
+    what a string of them along a wall wants, since a light in the cache
+    requeues every piece standing when the set changes. Off too for
+    anything that MOVES: the carried torch is never in the list at all.
+  - **A LIGHT INSIDE ITS OWN PIECE IS NOT OCCLUDED BY IT, and that was
+    worth the whole measurement.** The first reading was **+0% to the
+    digit** -- a candle's flame sits a few centimetres above its own
+    stick and well inside its box, so every ray to it was stopped by the
+    thing holding it. The visibility loop skips a box that CONTAINS the
+    light. A plausible number would have hidden this; an exact zero is
+    what made it obvious.
+  - `--build-light-bounce <k>` is the dial and the A/B (0 tells the cache
+    nothing and leaves every light lit), `--leak-test` asserts the room
+    is brighter with it told. Everything else unmoved: sealed hut
+    10,480x, the window 211.0x, the lamp 154.6x; `--build-test` and
+    `--craft-test` 0 failures; walking 6.59 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

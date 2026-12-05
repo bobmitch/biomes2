@@ -1950,6 +1950,7 @@ void build_lights_frame() {
         for (int k = 0; k < 3; ++k) l.color[k] = d.light_colour[k];
         l.flicker = d.light_flicker;
         l.shadow = d.light_shadow;
+        l.bounce = d.light_bounce;
         keep[q.id] = g_renderer.add_light(l);
     }
     // Whatever is left in the old map belongs to a piece that has gone.
@@ -7243,6 +7244,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t bm = c2.find("--build-emit ");
             if (bm != std::string::npos)
                 g_renderer.set_build_emit(float(std::atof(c2.c_str() + bm + 13)));
+            // What a STATIC local light's bounce is worth in the cache.
+            // 0 leaves every light lit and shadowing and tells the cache
+            // nothing -- the A/B, and what a decorative light does by
+            // its own `light.bounce` flag.
+            if (c2.find("--no-build-light-bounce") != std::string::npos)
+                g_renderer.set_build_light_bounce(0.0f);
+            const size_t blb = c2.find("--build-light-bounce ");
+            if (blb != std::string::npos)
+                g_renderer.set_build_light_bounce(float(std::atof(c2.c_str() + blb + 21)));
             const size_t bl = c2.find("--build-lightmap ");
             if (bl != std::string::npos)
                 g_renderer.set_build_lightmap_fill(float(std::atof(c2.c_str() + bl + 17)));
@@ -11064,6 +11074,37 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                         "it was ever placed -- %s\n",
                                      back_c, dark_c, ok_back ? "PASS" : "FAIL");
                         ok_candle = ok_candle && ok_back;
+                        // AND ITS BOUNCE, which is the half the cache
+                        // carries: the same candle with the cache told
+                        // nothing about it, so what moves is only what
+                        // the walls pass on. `local_fill_irradiance`
+                        // keeps working either way -- this is what it
+                        // cannot do, which is reach round a corner.
+                        const uint32_t can2 = g_structures.place(t_can, cp, q0, 0.0);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
+                        const float hour4 = g_renderer.time_of_day();
+                        g_renderer.set_time_of_day(23.0f);
+                        const float gain4 = g_renderer.build_light_bounce();
+                        g_renderer.set_build_light_bounce(0.0f);
+                        const double no_b = measure("a candle, its bounce not told",
+                                                    "build/leak_hut_candle_nb.bmp");
+                        g_renderer.set_build_light_bounce(gain4);
+                        const double with_b = measure("a candle, its bounce told",
+                                                      "build/leak_hut_candle_b.bmp");
+                        g_renderer.set_time_of_day(hour4);
+                        const bool ok_bounce = with_b > no_b;
+                        std::fprintf(f, "  the candle's BOUNCE through the cache: %.4g nits "
+                                        "against %.4g with it not told (%+.0f%%) -- %s\n",
+                                     with_b, no_b,
+                                     no_b > 0.0 ? 100.0 * (with_b - no_b) / no_b : 0.0,
+                                     ok_bounce ? "PASS" : "FAIL");
+                        ok_candle = ok_candle && ok_bounce;
+                        if (can2) g_structures.remove(can2);
+                        g_renderer.set_structures(&g_structures);
+                        build_world_changed();
+                        build_lights_frame();
                     }
                 }
 
