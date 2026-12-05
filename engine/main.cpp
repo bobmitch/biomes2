@@ -11225,7 +11225,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         g_renderer.set_flame_wander(wander_was);
                         g_renderer.set_time_of_day(hour2);
                         const bool ok_swing = wander_was <= 0.0f ||
-                                              (sw_on > 2000 && sw_on > sw_off * 4);
+                                              // 2.5, not 4, and the number was picked the wrong way
+                      // round the first time: sw_off is NOT a drift floor,
+                      // it is the intensity flicker still moving the room
+                      // with the wander pinned, so this asserts that the
+                      // shadows move MORE than the brightness alone and the
+                      // margin is not free to be large. Run the mutant
+                      // before choosing a threshold -- the wander deleted
+                      // gives 1.0.
+                      (sw_on > 2000 && sw_on > sw_off * 2.5);
                         ok_candle = ok_candle && ok_swing;
                         std::fprintf(f, "  its shadows swing with it: 0.1 s apart, %d channels move "
                                         "over 8 levels against %d with the wander pinned -- %s\n",

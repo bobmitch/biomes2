@@ -1320,6 +1320,7 @@ private:
     // near field's probes trace the same pieces.
     BuildField build_field_;
     float build_cam_enclosure_ = 1.0f;
+
     float flame_draught_ = 1.0f;
     float flame_wander_ = 1.0f;
     float build_dir_ = kBgDir;

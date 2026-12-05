@@ -33,6 +33,15 @@ static_assert(sizeof(LmConstants) == 32, "LmConstants must match build_lightmap.
 struct LmJob {
     float tile[4];
     UINT  range[4];
+    // THE GROUND UNDER THIS PIECE. The trace knows about boxes and about
+    // nothing else, so a ray pointing DOWN met no occluder and was counted
+    // as open sky -- the terrain is not a box. Harmless under a deck, which
+    // blocks those rays itself; ruinous without one, and that is what most
+    // people build first: a sealed hut with a plank floor read 0.0029 nits
+    // and the SAME ROOM with none read 108, which is 78% of the daylight
+    // outside it, because every interior wall saw a hemisphere of sky below
+    // it. One plane, from the world height under the piece.
+    float ground[4];
 };
 struct LmFace {
     float rect[4];
@@ -58,7 +67,7 @@ struct LmLight {
     float pad;
 };
 static_assert(sizeof(LmLight) == 32, "LmLight is mirrored in build_lightmap.hlsl");
-static_assert(sizeof(LmJob) == 32 && sizeof(LmFace) == 80 && sizeof(LmBox) == 64,
+static_assert(sizeof(LmJob) == 48 && sizeof(LmFace) == 80 && sizeof(LmBox) == 64,
               "the trace's buffers must match build_lightmap.hlsl");
 static_assert(BuildLightmap::kMaxMeans == 32768,
               "kLmMeans in build_lightmap.hlsl is this");
@@ -658,6 +667,8 @@ UINT BuildLightmap::build_batch(const Structures& s) {
         if (sl->second.pass > 0) j.range[2] |= 2u;
         // WHERE THIS PIECE WRITES ITS OWN MEAN, for everyone else's rays.
         j.range[3] = sl->second.mean == ~0u ? 0xFFFFFFFFu : sl->second.mean * 6u;
+        j.ground[0] = ground_fn_ ? ground_fn_(mid[0], mid[2]) : -1e9f;
+        j.ground[1] = j.ground[2] = j.ground[3] = 0.0f;
         for (size_t f = 0; f < size_t(BG_FACES); ++f) {
             LmFace& fo = faces[size_t(n) * BG_FACES + f];
             std::memset(&fo, 0, sizeof fo);

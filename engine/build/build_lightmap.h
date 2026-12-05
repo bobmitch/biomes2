@@ -59,6 +59,7 @@
 // piece list, so a load needs no migration.
 // ---------------------------------------------------------------------------
 
+#include <functional>
 #include "engine/build/piece_table.h"
 #include "engine/render/build_gi.h"   // BG_FACES, kBgReach, kBgEmit
 
@@ -194,6 +195,14 @@ public:
     size_t last_boxes() const { return last_boxes_; }
     size_t box_capped() const { return box_capped_; }
 
+    // THE WORLD HEIGHT UNDER A POINT. The trace tests boxes and terrain is
+    // not one, so without this a ray pointing DOWN escapes and counts as
+    // open sky -- which is harmless under a deck (the deck blocks it) and
+    // ruinous without one. The renderer hands it the field so this layer
+    // keeps knowing nothing about worldgen, the way the foliage bake takes
+    // its bare-ground mask.
+    void set_ground_fn(std::function<float(float, float)> f) { ground_fn_ = f; }
+
     // HOW MANY PIECES A FRAME. The queue is only ever long after a load or
     // a big paste, and a trace is a one-off per piece, so this is about how
     // long a fresh build takes to settle rather than about a steady cost: at
@@ -277,6 +286,7 @@ private:
     std::vector<uint32_t> queue_, next_;
     std::unordered_map<uint32_t, char> queued_;
     size_t traced_ = 0, last_boxes_ = 0, box_capped_ = 0;
+    std::function<float(float, float)> ground_fn_;
     bool requeue_all_ = true;
 
     // THE BOUNCE: one scalar per piece, the mean of its own texels' share,

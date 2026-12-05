@@ -467,6 +467,7 @@ void lod_fade_clip(VSOut i) {
 // The terrain's depth prepass (renderer.cpp): depth only, through the same
 // fade dither as ps_main, so the colour pass's EQUAL test passes on exactly
 // the pixels it would have drawn. Both run vs_main, so the depths match bit
+
 // for bit, as the trees' prepass does.
 void ps_depth(VSOut i) {
     lod_fade_clip(i);

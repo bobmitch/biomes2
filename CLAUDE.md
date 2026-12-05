@@ -4198,21 +4198,33 @@ nearest the crosshair and the way to pick another is to point at it.
   cap to be a RUNTIME value: placing 16,384 pieces to prove a counter
   fires is not a test anybody runs, so `set_max_drawn` cuts it to four
   over eight real walls and the overflow is asserted to add back up.
-- **A ROOM BUILT STRAIGHT ONTO THE GROUND IS NOT AN INDOORS** (measured
-  2026-12-05, and NOT fixed -- gaps.md). The near field lights terrain and
-  knows nothing about pieces (ADR-012 decision 4), so the floor of a room
-  with no deck in it is lit as open meadow: `--leak-test`'s sealed hut
-  reads **0.00291 nits with a plank floor and 108 with none, 1.3x against
-  10,480x -- 78% of the daylight outside it.** With a deck laid the seam
-  is only 5% (`BIOMES_LEAK_DECK=2` lifts the hut clear: 0.00291 ->
-  0.00277), so it is the FLOORLESS room that matters, not the terrain
-  poking through a deck. `BIOMES_LEAK_NOFLOOR=1` is the diagnostic.
-  **Drawing the pieces into the heightfield GI's top-down map, where the
-  rocks already are, was built and measured and does not fix it**: 108 ->
-  97 nits. The map's top does rise to the roof, and then the heightfield's
-  covered branch borrows light from the nearest lower column 4 m out --
-  which for a 4 m hut is the sunlit meadow outside. gaps.md has what it
-  wants instead and why.
+- **THE SURFACE CACHE COUNTED THE GROUND AS SKY** (2026-12-05). A room with
+  no deck in it read **108 nits against 139 with the lighting not told,
+  1.3x -- 78% of the daylight outside**, where the same room with a plank
+  floor reads 0.00291 and 10,480x. The obvious reading is "terrain inside a
+  room is lit as open meadow", which is true and **was not the cause**:
+  forcing the terrain's whole ambient to zero in the pixel shader moved
+  that 108 nits by NOTHING. The trace tests oriented boxes and terrain is
+  not one, so every ray pointing down escaped and counted as open -- and
+  `lm_ray` is cosine-weighted about the face's OWN normal, so an interior
+  wall's hemisphere is half downward. Harmless under a deck, which blocks
+  those rays itself; ruinous without one. `LmJob` carries ONE HORIZONTAL
+  PLANE now, at the world height under the piece (`set_ground_fn`, so this
+  layer still knows nothing about worldgen), and a descending ray that
+  reaches it first is blocked. **The floorless room goes 108 -> 0.719 nits,
+  1.3x -> 43.8x**, past the ADR's own 40x bar; **the floored hut is UNMOVED
+  at 10,480x**, which is what says the plane only acts where there is no
+  deck. A window's room 0.614 -> 0.438 nits and a doorway's 51.2 -> 40.9,
+  both still inside their own bounds and both correct: a room whose floor
+  is not a hole to the sky is darker. Walking 6.50 ms; `--leak-test`,
+  `--build-test` and `--craft-test` 0 failures.
+  **A PROBE BEAT A THEORY, and the theory had a whole feature built on
+  it.** The way to tell "the floor is lit wrong" from "the walls are lit
+  wrong" was to force the terrain's contribution to zero and look at the
+  number -- one line, one run. Doing it first would have saved building a
+  ground-level enclosure map for terrain that was never what the camera was
+  measuring. gaps.md has what is left, including that the floorless room
+  has NO STANDING GUARD: `BIOMES_LEAK_NOFLOOR=1` measures it by hand.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

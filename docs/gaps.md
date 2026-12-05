@@ -314,43 +314,50 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   prove the counter fires. It still DROPS them -- what falls off is an
   occluder, so the symptom is sun through a wall -- but it can no longer
   do it without saying so. [Building; ADR-012]
-- **THE GROUND A ROOM STANDS ON IS TERRAIN**, and the near field lights it
-  as open meadow. **MEASURED 2026-12-05, and it is much worse than it
-  reads**: `--leak-test`'s sealed hut with a plank floor is 0.00291 nits
-  and 10,480x darker than the same scene with the lighting not told; the
-  SAME ROOM WITH NO FLOOR, walls and a ceiling on bare ground, is **108
-  nits and 1.3x -- it keeps 78% of the daylight outside it.** Four walls
-  and a roof on the ground are not an indoors at all, and that is what
-  most people build first. With a deck laid the seam is small (5%:
-  `BIOMES_LEAK_DECK=2` lifts the hut clear and the room goes 0.00291 ->
-  0.00277), so it is the floorless room, not the terrain poking through a
-  deck, that matters. `BIOMES_LEAK_NOFLOOR=1` is the diagnostic.
-- **AND THE CHEAP FIX FOR IT DOES NOT WORK, which is worth knowing before
-  anyone tries it again.** The obvious move is to draw the pieces into the
-  HEIGHTFIELD GI's top-down map, where the rocks already are for exactly
-  this reason ("an outcrop shades and bounces like terrain") -- one PSO
-  and five lines, no new lattice and no new binding. Built and measured:
-  the floorless room went 108 -> 97 nits, still 78% of the untold room.
-  The map's height does rise to the roof and the ground beneath it does
-  read as under the top surface -- and then the heightfield's COVERED
-  BRANCH looks for the nearest column whose surface is below the point, at
-  4, 8 and 16 m, and takes that column's light faded over 12 m. For a 4 m
-  hut that column is the sunlit meadow four metres outside the wall. The
-  covered branch's "borrow a way out" is the very thing the near field was
-  built to replace, and it cannot be made to seal a small room. Reverted.
-- **What it wants instead is a GROUND-LEVEL ENCLOSURE, read by the terrain
-  alone.** The scalar is exact at any wall thickness and any angle
-  (`build_gi.h`'s 32 rays against the pieces' own oriented boxes), it is
-  continuous so it cannot produce a cliff, and ADR-011 phase 4 measured
-  the volume version at 0.19 ms before the surface cache replaced it FOR
-  PIECES -- it was never wrong for terrain. Terrain needs only the answer
-  AT THE GROUND, so a 2D map over the camera would do: filled on the CPU
-  where pieces are (a hut is a dozen texels, the rest is open and costs
-  nothing), uploaded like the heightfield's own map, one bilinear fetch
-  scaling the terrain's sky AND bounce. It needs a heap slot and a range
-  on the terrain root, which the old `t51` binding gave up when the volume
-  went. The pieces must NOT read it -- they have the cache, and would be
-  darkened twice. [Building; ADR-012]
+- ~~**THE GROUND A ROOM STANDS ON**~~ **MOSTLY DONE, and the diagnosis
+  that got there was wrong twice.** A room with no deck in it read **108
+  nits against 139 with the lighting not told, 1.3x -- 78% of the daylight
+  outside**, where the same room with a plank floor reads 0.00291 and
+  10,480x. The obvious reading is "terrain inside a room is lit as open
+  meadow", which is TRUE and was not the cause: forcing the terrain's whole
+  ambient to zero in the pixel shader changed that 108 nits by nothing at
+  all. **It was the SURFACE CACHE counting the ground as sky.** The trace
+  tests oriented boxes and terrain is not one, so every ray pointing down
+  escaped and counted as open -- and `lm_ray` is cosine-weighted about the
+  face's own normal, so an interior wall's hemisphere is half downward.
+  Harmless under a deck, which blocks those rays itself; ruinous without
+  one, which is what most people build first. The trace now carries ONE
+  HORIZONTAL PLANE at the world height under the piece (`LmJob::ground`,
+  from the renderer's own field through `set_ground_fn`, so this layer
+  still knows nothing about worldgen) and a descending ray that reaches it
+  first is blocked. **The floorless room goes 108 -> 0.719 nits, 1.3x ->
+  43.8x**, past ADR-012's own 40x bar; the floored hut is UNMOVED at
+  10,480x, which is what says the plane only does something where there is
+  no deck. A window's room 0.614 -> 0.438 nits and a doorway's 51.2 ->
+  40.9, both correct and both still inside their own bounds: a room whose
+  floor is not a hole to the sky is darker.
+  **Not done**: the residue is 2.3%, which is real light under the walls
+  over ground the flat plane does not follow; the ground BOUNCES onto a
+  piece and the cache has nowhere to put that, so an outdoor wall's foot
+  is now a little too dark (the same missing channel a coloured sky bounce
+  wants); and **the floorless room has no standing guard** --
+  `BIOMES_LEAK_NOFLOOR=1` measures it by hand and nothing in CI does.
+  [Building; ADR-012]
+- **AND THE TERRAIN INSIDE A ROOM IS STILL LIT AS OPEN MEADOW**, which the
+  above does not touch: the near field owns terrain and knows nothing about
+  pieces (decision 4). `--leak-test`'s camera sits at 1.5 m looking nearly
+  level, so it sees walls and air and almost no floor, which is why zeroing
+  the terrain's ambient moved its reading by nothing -- **the measurement
+  that exists cannot see this, and any attempt at it needs a camera pitched
+  at the floor first.** A 2D ground-level enclosure map was built for it
+  (the same 32 rays, sampled a metre apart round the camera, CPU-filled
+  only where pieces are, one buffer and one bilinear fetch in the terrain's
+  ambient) and REMOVED: it drove half the frame's ambient to exactly zero
+  in `--build-test` 21a-c and made two captures of one camera differ, and
+  the cause was not found -- the field order, the descriptor, the upload
+  and the barrier all check out. The approach is still the right one; it
+  wants a fresh attempt with a probe on the buffer's own contents.
+  [Building; ADR-012]
 - ~~**A LAMP'S LIGHT DOES NOT BOUNCE**~~ **DONE** (ADR-012 phase 5d). The
   per-face mean carries a RADIANCE beside the share, so a wall passes a
   lamp's light on exactly as it passes the sky's -- the room at 23:00 is

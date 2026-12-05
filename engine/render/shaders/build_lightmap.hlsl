@@ -51,8 +51,9 @@ RWStructuredBuffer<float4> u_lm_mean : register(u1);   // rgb a lamp's radiance,
 // One piece to trace: where its tile is, how many faces it has, and the
 // slice of the box list its rays are tested against.
 struct LmJob {
-    float4 tile;     // tile origin x, y; face count; unused
+    float4 tile;     // tile origin x, y; face count; where its texels start
     uint4  range;    // the first box and how many
+    float4 ground;   // x: the world height under this piece. See the C++ side.
 };
 // One face of it, in the WORLD: the rect in the tile, and the quad's own
 // frame. `o` is the corner the uv runs from, `du` spans the u axis and `dv`
@@ -377,13 +378,27 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         const bool bounce = (job.range.z & 2u) != 0u;
         for (int j = int(tid.x); j < kLmRays; j += 64) {
             const float3 d = lm_ray(j, n, tg, bt, turn, turn * 0.15915494f);
+            // THE GROUND IS NOT SKY. The trace tests boxes, and terrain is
+            // not one, so a ray pointing down used to escape and count as
+            // open. One horizontal plane at the world height under this
+            // piece is enough: a descending ray that reaches it before it
+            // reaches a box, and within the reach, is blocked. It stands in
+            // for the ground exactly where the ground is flat and nearly
+            // everywhere else -- and it is the one surface a room always
+            // has, with or without a deck laid on it.
+            const float gy = job.ground.x;
+            float gt = kBgFar;
+            if (d.y < -1e-4f && p.y > gy) {
+                const float t = (gy - p.y) / d.y;
+                if (t > 1e-3f && t < kBgReach) gt = t;
+            }
             // THE NEAREST BOX ALONG THE RAY, not merely whether there is
             // one. An emitter has to be the nearest thing to be seen -- a
             // lamp behind a wall lights nothing and a lamp in front of one
             // lights everything -- and a bit cannot tell those two apart,
             // since both say "this ray met a box". `bg_ray_t` is the same
             // slab test returning the entry distance it computes anyway.
-            float best = kBgFar;
+            float best = gt;
             float3 bem = float3(0.0f, 0.0f, 0.0f);
             float bslot = -1.0f, bmap = 0.0f;
             float3 balb = float3(0.0f, 0.0f, 0.0f);
