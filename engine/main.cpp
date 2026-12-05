@@ -8973,7 +8973,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  er.ev100, std::exp2(er.adapted_log2), std::exp2(er.target_log2), er.exposure,
                                  g_renderer.ev_comp(),
                                  g_renderer.tonemap() == 1u ? "AgX" : g_renderer.tonemap() == 2u ? "ACES" : "raw");
-                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux at the eye from visible local lights); "
+                    std::fprintf(f, "dark vision: light presence %.2f (%.3g lux on the ground under the eye, from the lights and the emissive pieces in clear view); "
                                     "the open sky's own exposure EV100 %.2f, the eye enclosed %.3f, so indoors it is "
                                     "held at EV100 %.2f (%.2g stops under)\n",
                                  g_renderer.light_presence(), g_renderer.light_lux_at_eye(),
@@ -10433,6 +10433,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // leaves the panel placed, drawn and GLOWING and
                         // tells the room nothing, so the only thing that
                         // moves between these two is the light it sheds.
+                        // AND THE EYE KNOWS IT IS THERE. An emissive
+                        // piece is a light in view by every meaning the
+                        // player has -- it is the thing making the room
+                        // visible -- but it is not in the light list, so
+                        // dark vision metered a room lit by a lamp panel
+                        // as UNLIT and held the eye at the open-sky floor.
+                        // Measured here because this is the one room in
+                        // the engine lit by an emitter and nothing else.
+                        const float lamp_lux = g_renderer.light_lux_at_eye();
+                        const float lamp_seen = g_renderer.light_presence();
                         const float gain = g_renderer.build_emit();
                         g_renderer.set_build_emit(0.0f);
                         const double lamp_dark =
@@ -10454,6 +10464,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // single turn finding none of it is the honest
                         // answer and not a fault. Half a metre out it is
                         // most of the cap and no turn can miss it.
+                        const bool ok_seen = lamp_lux > 0.0f && lamp_seen > 0.5f;
+                        std::fprintf(f, "  the lamp is a LIGHT IN VIEW: %.3g lux on the ground "
+                                        "under the eye, light presence %.2f -- %s\n",
+                                     double(lamp_lux), double(lamp_seen),
+                                     ok_seen ? "PASS" : "FAIL");
                         const float lz[4] = {0.5f, 1.0f, 2.0f, 3.0f};
                         double lux[4] = {0, 0, 0, 0};
                         for (int k = 0; k < 4; ++k) {

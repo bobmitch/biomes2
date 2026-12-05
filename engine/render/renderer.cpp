@@ -2416,6 +2416,57 @@ void Renderer::record_lights(const ViewConstants& view) {
             }
             lux += e;
         }
+        // AND WHAT THE BUILDING ITSELF GIVES OFF (ADR-012 phase 3). An
+        // emissive piece is a LIGHT IN VIEW by every meaning the player
+        // has -- it is the thing making the room visible -- but it is not
+        // in the light list and never has been: it lights its room off
+        // the surface cache, with no entry, no shadow cube and no lumens.
+        // So a room lit by a lamp panel was metered as UNLIT, the eye
+        // stayed at the open-sky or underground floor instead of
+        // `floor_lit`, and the room read one and a half to three and a
+        // half stops darker than it is. The windows and the lamp each
+        // worked; the EYE did not know the lamp was there.
+        //
+        // At the same point the local lights are measured from -- the
+        // ground under the eye, not the eye -- and through the same rays
+        // the cache traces, so a wall between the two blocks it exactly.
+        if (structures_ && build_field_.emitters() > 0) {
+            // ANALYTIC, NOT `emit_at`. That is a 32-ray estimate, and a
+            // 1 m panel across a room is under one ray in thirty-two --
+            // it reads 0 lux from most places and something from a few,
+            // which as an EXPOSURE input would pump the whole picture as
+            // the player walked. The cache can afford 1024 rays a texel;
+            // a meter cannot, and does not need to.
+            //
+            // A flat emitter of radiance L and area A puts about L A / d2
+            // on a point facing it, which is the same shape as the lumens
+            // over 4 pi d2 above, with the same visibility ray and the
+            // same reason: a lamp behind a wall lights nothing.
+            build::Structures::Box eb[16];
+            const size_t ne = structures_->boxes_near(at, kBgReach, 16, eb);
+            for (size_t i = 0; i < ne; ++i) {
+                const float L = (eb[i].em[0] + eb[i].em[1] + eb[i].em[2]) * (1.0f / 3.0f);
+                if (L <= 0.0f) continue;
+                const float dx = eb[i].c[0] - at[0], dy = eb[i].c[1] - at[1],
+                            dz = eb[i].c[2] - at[2];
+                const float d2 = (std::max)(0.25f, dx * dx + dy * dy + dz * dz);
+                // Its biggest face, which is the one a panel emits from.
+                const float f0 = 4.0f * eb[i].h[0] * eb[i].h[1];
+                const float f1 = 4.0f * eb[i].h[0] * eb[i].h[2];
+                const float f2 = 4.0f * eb[i].h[1] * eb[i].h[2];
+                const float area = (std::max)(f0, (std::max)(f1, f2));
+                const float e = L * area / d2;
+                if (e * 8.0f < dark_.lit_lux_lo) continue;
+                if (ray_query_) {
+                    const float d = std::sqrt(d2);
+                    if (d > 0.6f) {
+                        const float dir[3] = {dx / d, dy / d, dz / d};
+                        if (ray_query_(at, dir, d - 0.5f) >= 0.0f) continue;
+                    }
+                }
+                lux += e;
+            }
+        }
         light_lux_eye_ = lux;
         const float lo = dark_.lit_lux_lo, hi = (std::max)(dark_.lit_lux_hi, lo + 1e-4f);
         const float s = (std::min)(1.0f, (std::max)(0.0f, (lux - lo) / (hi - lo)));

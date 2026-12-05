@@ -3789,6 +3789,41 @@ nearest the crosshair and the way to pick another is to point at it.
     so a row that grew one by accident would put a hole through a wall
     and nothing would say so. 0 failures; `--craft-test` 0; walking
     6.73 ms.
+- **AN EMISSIVE PIECE IS A LIGHT IN VIEW, AND THE EYE DID NOT KNOW**
+  (2026-12-05, a player: *"they work in isolation but maybe aren't
+  integrated well with other cached lighting"* -- the windows and the lamp
+  each worked and the room still read black). Dark vision's light presence
+  sums the LIGHT LIST, and a `mushroom_lamp` is not in it: it lights its
+  room off the surface cache, with no entry, no shadow cube and no lumens.
+  So a room lit by a lamp panel metered as UNLIT, the eye was held at the
+  open-sky floor instead of `floor_lit`, and the room read **1.5 stops**
+  darker than it is -- the player's own frame sat at EV100 -0.50 where the
+  same save rendered cold reads -2.00.
+  - **ANALYTIC, NOT `emit_at`.** The obvious wiring is the function that
+    is already there, and it is a 32-ray estimate: a 1 m panel across a
+    room is under one ray in thirty-two, so it reads 0 lux from most
+    places and something from a few. As a LOOK-UP that is noise the cache
+    can afford to beat down with 1024 rays; as an EXPOSURE input it would
+    pump the whole picture as the player walked. A flat emitter of
+    radiance L and area A puts about `L A / d2` on a point facing it,
+    which is the same shape as the lumens over `4 pi d2` beside it, with
+    the same visibility ray and the same reason -- a lamp behind a wall
+    lights nothing.
+  - Measured in the one room in the engine lit by an emitter and nothing
+    else, `--leak-test`'s sealed hut with its lamp: **44.3 lux on the
+    ground under the eye and light presence 1.00**, where a sealed hut
+    with no light list at all had 0 and 0. Every verdict unmoved (sealed
+    hut 10,480x, the window 628.7x, hall 1,460x / 4,388x, storey 8,111x,
+    lamp 154.6x); `--build-test` and `--craft-test` 0 failures; walking
+    6.60 ms.
+  - **WHAT THE PLAYER SAW WAS NOT ONE FAULT.** The hard-edged orange was
+    a CAMPFIRE outside the room, correctly shadowed; the pale floor was
+    the moon through the window, correctly shafted; and the room was dark
+    because of this. Rendering their save cold is what separated them --
+    a still has no terrain colliders, so the campfire's visibility ray
+    hit nothing, presence read 1 and the room came out 1.5 stops brighter
+    than they ever saw it. **The still and the session disagreed about
+    which lights could be seen, not about the cache.**
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
