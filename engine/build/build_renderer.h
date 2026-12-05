@@ -111,6 +111,21 @@ public:
     // Into a shadow cascade or a light's face: the same instances, no ghost.
     void record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame);
     size_t drawn() const { return drawn_; }
+    // Instances this frame in all: the camera's, plus the casters out of
+    // its frustum that still have to reach the cascades and the lights.
+    size_t instances() const { return instances_; }
+    // PIECES IN RANGE THAT DID NOT FIT, which is the one number kMaxDrawn
+    // never gave. It truncates with a bare `continue`, and since a piece
+    // out of the frustum became a CASTER rather than nothing, what falls
+    // off the end is an occluder: sun through a wall, with no guard able
+    // to see it -- a silent cap in this layer has been wrong three times
+    // out of three. The shot report prints it.
+    size_t dropped() const { return dropped_; }
+    // FOR A TEST TO REACH THE CAP. Placing 16,384 pieces to prove a
+    // counter fires is not a test anybody will run, so the effective
+    // cap is a runtime value; the buffer is always the full size.
+    void set_max_drawn(UINT n) { max_drawn_ = n > kMaxDrawn ? kMaxDrawn : n; }
+    UINT max_drawn() const { return max_drawn_; }
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -129,6 +144,8 @@ private:
     const PieceTable* table_ = nullptr;
     std::vector<Model> models_;
     size_t drawn_ = 0;
+    size_t instances_ = 0, dropped_ = 0;
+    UINT max_drawn_ = kMaxDrawn;
 
     ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
     BuildGpu* inst_cpu_[kFrames] = {};

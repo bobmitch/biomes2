@@ -306,17 +306,51 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   the rocks keep a sun list of their own (boulders 200 m, outcrops 600 m).
   A hut is 24 instances and it does not show; a thousand-piece base pays
   for all of it six times over per light. A per-cascade cull, and a
-  per-light one, is the lever if it ever bites. `kMaxDrawn` (16384) still
-  truncates in silence, and now a caster can be what falls off the end.
-  [Building; ADR-012]
+  per-light one, is the lever if it ever bites. ~~`kMaxDrawn` (16384)
+  still truncates in silence~~ **IT IS COUNTED NOW** (2026-12-05): the
+  shot report's `build draw:` line gives the instances, the frustum's
+  share, the casters out of it and how many were IN RANGE WITH NO ROOM,
+  and `--build-test` 29 drives the real renderer past a small cap to
+  prove the counter fires. It still DROPS them -- what falls off is an
+  occluder, so the symptom is sun through a wall -- but it can no longer
+  do it without saying so. [Building; ADR-012]
 - **THE GROUND A ROOM STANDS ON IS TERRAIN**, and the near field lights it
-  as open meadow. A floor of pieces covers it, but over uneven ground the
-  terrain pokes through, and a room built without a floor has no indoor
-  lighting on the thing the player is standing on at all. ADR-012 decision
-  4 says the near field keeps the terrain and is not touched, so this is
-  the honest seam between the two systems rather than a bug -- but it is
-  where a room built straight onto a hillside will read wrong.
-  [Building; ADR-012]
+  as open meadow. **MEASURED 2026-12-05, and it is much worse than it
+  reads**: `--leak-test`'s sealed hut with a plank floor is 0.00291 nits
+  and 10,480x darker than the same scene with the lighting not told; the
+  SAME ROOM WITH NO FLOOR, walls and a ceiling on bare ground, is **108
+  nits and 1.3x -- it keeps 78% of the daylight outside it.** Four walls
+  and a roof on the ground are not an indoors at all, and that is what
+  most people build first. With a deck laid the seam is small (5%:
+  `BIOMES_LEAK_DECK=2` lifts the hut clear and the room goes 0.00291 ->
+  0.00277), so it is the floorless room, not the terrain poking through a
+  deck, that matters. `BIOMES_LEAK_NOFLOOR=1` is the diagnostic.
+- **AND THE CHEAP FIX FOR IT DOES NOT WORK, which is worth knowing before
+  anyone tries it again.** The obvious move is to draw the pieces into the
+  HEIGHTFIELD GI's top-down map, where the rocks already are for exactly
+  this reason ("an outcrop shades and bounces like terrain") -- one PSO
+  and five lines, no new lattice and no new binding. Built and measured:
+  the floorless room went 108 -> 97 nits, still 78% of the untold room.
+  The map's height does rise to the roof and the ground beneath it does
+  read as under the top surface -- and then the heightfield's COVERED
+  BRANCH looks for the nearest column whose surface is below the point, at
+  4, 8 and 16 m, and takes that column's light faded over 12 m. For a 4 m
+  hut that column is the sunlit meadow four metres outside the wall. The
+  covered branch's "borrow a way out" is the very thing the near field was
+  built to replace, and it cannot be made to seal a small room. Reverted.
+- **What it wants instead is a GROUND-LEVEL ENCLOSURE, read by the terrain
+  alone.** The scalar is exact at any wall thickness and any angle
+  (`build_gi.h`'s 32 rays against the pieces' own oriented boxes), it is
+  continuous so it cannot produce a cliff, and ADR-011 phase 4 measured
+  the volume version at 0.19 ms before the surface cache replaced it FOR
+  PIECES -- it was never wrong for terrain. Terrain needs only the answer
+  AT THE GROUND, so a 2D map over the camera would do: filled on the CPU
+  where pieces are (a hut is a dozen texels, the rest is open and costs
+  nothing), uploaded like the heightfield's own map, one bilinear fetch
+  scaling the terrain's sky AND bounce. It needs a heap slot and a range
+  on the terrain root, which the old `t51` binding gave up when the volume
+  went. The pieces must NOT read it -- they have the cache, and would be
+  darkened twice. [Building; ADR-012]
 - ~~**A LAMP'S LIGHT DOES NOT BOUNCE**~~ **DONE** (ADR-012 phase 5d). The
   per-face mean carries a RADIANCE beside the share, so a wall passes a
   lamp's light on exactly as it passes the sky's -- the room at 23:00 is

@@ -4184,6 +4184,35 @@ nearest the crosshair and the way to pick another is to point at it.
     scale one live. That is the cache being keyed on geometry, which
     is the property the whole schedule rests on, and giving a
     flickering light its own channel means a second atlas (gaps.md).
+- **WHAT FALLS OFF THE END OF THE DRAW LIST IS AN OCCLUDER** (2026-12-05).
+  `kMaxDrawn` (16384) truncated with a bare `continue` and said nothing --
+  and since the shadow-culling fix made a piece out of the camera's
+  frustum a CASTER rather than nothing, an instance that does not fit is a
+  wall in no cascade and no light face: **sun through it**, which is the
+  one failure no guard that reads a SURFACE can see (every interior
+  surface of a sealed room faces away from the sun anyway) and which hid
+  for the whole of phase 2. The shot report has a `build draw:` line now
+  -- pieces placed, instances, the frustum's share, the casters out of it,
+  and how many were IN RANGE WITH NO ROOM. It still drops them; it can no
+  longer do it quietly. `--build-test` 29 is the guard, and it needed the
+  cap to be a RUNTIME value: placing 16,384 pieces to prove a counter
+  fires is not a test anybody runs, so `set_max_drawn` cuts it to four
+  over eight real walls and the overflow is asserted to add back up.
+- **A ROOM BUILT STRAIGHT ONTO THE GROUND IS NOT AN INDOORS** (measured
+  2026-12-05, and NOT fixed -- gaps.md). The near field lights terrain and
+  knows nothing about pieces (ADR-012 decision 4), so the floor of a room
+  with no deck in it is lit as open meadow: `--leak-test`'s sealed hut
+  reads **0.00291 nits with a plank floor and 108 with none, 1.3x against
+  10,480x -- 78% of the daylight outside it.** With a deck laid the seam
+  is only 5% (`BIOMES_LEAK_DECK=2` lifts the hut clear: 0.00291 ->
+  0.00277), so it is the FLOORLESS room that matters, not the terrain
+  poking through a deck. `BIOMES_LEAK_NOFLOOR=1` is the diagnostic.
+  **Drawing the pieces into the heightfield GI's top-down map, where the
+  rocks already are, was built and measured and does not fix it**: 108 ->
+  97 nits. The map's top does rise to the roof, and then the heightfield's
+  covered branch borrows light from the nearest lower column 4 m out --
+  which for a 4 m hut is the sunlit meadow outside. gaps.md has what it
+  wants instead and why.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

@@ -297,6 +297,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
     frustum_planes(view_proj, planes);
     BuildGpu* out = inst_cpu_[frame];
     UINT n = 0, cam_total = 0;
+    dropped_ = 0;
     const std::vector<Placed>& placed = s.pieces();
     // Grouped by model, so each type is one draw. The LAST model is the
     // marker bar, which belongs to no piece type and is filled below.
@@ -309,9 +310,12 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         radius *= 1.74f;
         defer_.clear();
         for (const Placed& q : placed) {
-            if (q.type != m || n >= kMaxDrawn) continue;
+            if (q.type != m) continue;
             const float dx = q.pos[0] - cam[0], dz = q.pos[2] - cam[2];
             if (dx * dx + dz * dz > (kDrawDist + radius) * (kDrawDist + radius)) continue;
+            // IN RANGE AND NO ROOM. Counted, never silent: what falls off
+            // the end of this list is an occluder, and the frame says so.
+            if (n >= max_drawn_) { ++dropped_; continue; }
             bool in = true;
             for (int p = 0; p < 6 && in; ++p)
                 if (planes[p][0] * q.pos[0] + planes[p][1] * q.pos[1] + planes[p][2] * q.pos[2] +
@@ -344,14 +348,21 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             if (in) out[n++] = g; else defer_.push_back(g);
         }
         const UINT cam_n = n - first;
-        for (const BuildGpu& g : defer_) { if (n >= kMaxDrawn) break; out[n++] = g; }
+        size_t left = defer_.size();
+        for (const BuildGpu& g : defer_) {
+            if (n >= max_drawn_) break;
+            out[n++] = g;
+            --left;
+        }
+        dropped_ += left;
         cam_total += cam_n;
         if (n > first) groups_[frame].push_back(Group{m, first, cam_n, n - first});
     }
     drawn_ = cam_total;
+    instances_ = n;
     // The ghost last, as its own group: it is one instance of one model
     // and the pixel shader tells it apart by `mode`.
-    if (ghost && ghost->type >= 0 && n < kMaxDrawn) {
+    if (ghost && ghost->type >= 0 && n < max_drawn_) {
         BuildGpu g = {};
         for (int k = 0; k < 3; ++k) g.pos[k] = ghost->pos[k];
         for (int k = 0; k < 4; ++k) g.rot[k] = ghost->rot[k];
@@ -378,7 +389,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
     // attaching to" that no amount of solver work was going to fix.
     if (ghost && ghost->marks > 0) {
         const UINT first = n;
-        for (int e = 0; e < ghost->marks && n < kMaxDrawn; ++e) {
+        for (int e = 0; e < ghost->marks && n < max_drawn_; ++e) {
             BuildGpu g = {};
             for (int k = 0; k < 3; ++k) g.pos[k] = ghost->mark_p[e][k];
             g.rot[3] = 1.0f;
