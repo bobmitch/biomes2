@@ -3653,57 +3653,52 @@ nearest the crosshair and the way to pick another is to point at it.
   - **Not reproduced**: a cold load of their build, a lamp placed and
     taken away, comes back clean. Whatever their session did to the cache
     needs the sequence, not the geometry.
-- **PASS 0 DID NOT START FROM DARK, so a restart did not restart**
-  (2026-12-04, the player's third report of it and the one that cracked
-  it: reproduced on a FRESH build, so not the save after all). The design
-  says pass 0 is the sky a face sees directly and each pass after it adds
-  a bounce -- **and the shader was never told which pass it was on**, so
-  it always added whatever was in the mean buffer. `restart` set the
-  count back to 0 and nothing else, so a re-trace CONTINUED the old
-  iteration instead of beginning a new one.
-  - **What that costs is the layer's one load-bearing property.** A
-    texel was supposed to be a pure function of the geometry; it was a
-    function of the geometry AND of how many times the room had been
-    disturbed, converging further up with every restart. Measured on the
-    player's own build: a piece placed and taken away again moved
-    **245,040 pixels, the room 13% brighter**, with every piece re-traced
-    and the queue drained both times.
-  - **And it is why a removed lamp's light stays.** The lamp's radiance
-    is baked into every mean round it; on removal each pass multiplies
-    what is there by the albedo, four times, and then stops -- a piece's
-    own colour is most of the way to 1, so a quarter of the lamp survives
-    for ever. The job carries the pass now (bit 1 of `range.z`) and pass
-    0 reads no means at all, so the series is kBouncePasses bounces from
-    dark, every time.
-  - **THREE THINGS HID IT FOR A DAY, and all three are instrument
-    lessons.** A cold start traces everything, so the SAVE renders clean
-    and every test that starts from one is blind to it. By DAY the stale
-    bounce is a rounding error against the sky -- it only reads at night,
-    when it is the sole light in the room. And the subjects were a 4 m
-    hut and a 12 m hall, both sealed, where the fixed point is 0 and any
-    residue lands under the histogram floor.
-  - **The reach went with it.** `invalidate_box` dirtied one `kBgReach`,
-    which was the whole dependency while a texel only cast its own rays;
-    since phase 5 it also carries what its neighbours bounce, so the cone
-    is `kBouncePasses` rings. A piece outside the ring is never re-traced
-    and what it holds does not decay. 20 of the player's 51 pieces were
-    outside it.
-  - **`--emitter-at x y z`** puts the cycle's lamp where you choose, which
-    is how the ring gets tested at all: the interesting pieces are the
-    ones FURTHEST from it. The guard's own "before" is retraced from
-    scratch first, or it is comparing a clean answer against a
-    load-built one -- which, before this fix, is exactly the difference
-    being hunted.
-  - Measured: the cycle on the player's build at their own hour, 0 of
-    882,668 lit pixels still lit after the removal; every `--leak-test`
-    verdict unchanged (sealed hut 10,480x, hall 1,376x / 4,353x, storey
-    8,037x, lamp 157.3x); `--build-test` and `--craft-test` 0 failures;
-    walking 6.56 ms.
-  - **Still open**: a place-and-remove at the far END of that build leaves
-    **140,267 pixels** different from a clean retrace of the same
-    geometry -- low amplitude (70 pixels over 16 levels, worst 27),
-    deterministic, and identical with `--no-build-emit`, so it is not the
-    emitter. gaps.md carries the repro.
+- **THE STALE EMITTER: THREE REAL FAULTS, AND A DAY OF MEASURING THE
+  WEATHER** (2026-12-04, the player's third report and the one with a
+  fresh build behind it, so not the save after all).
+  - **THE INVALIDATION'S REACH IS THE ONE WITH THE MECHANISM THAT FITS.**
+    `invalidate_box` dirtied one `kBgReach` (14 m), which was the whole
+    dependency while a texel only cast its own rays; since phase 5 it
+    also carries what its neighbours bounce, so the cone is
+    `kBouncePasses` rings. A piece outside the ring is NEVER re-traced
+    and what it holds does not decay -- it keeps a removed lamp's bounce,
+    which at a piece albedo near 0.2 is a fifth of the direct light, for
+    ever. On a wall at night with nothing else lighting it, that is a
+    glow. **20 of the player's 51 pieces were outside the old ring**, and
+    their build is 19.5 m across.
+  - **PASS 0 DID NOT START FROM DARK, so a restart did not restart.** The
+    design says pass 0 is the sky a face sees directly and each pass
+    after it adds a bounce -- and the shader was never told which pass it
+    was on, so it always added whatever was in the mean buffer. `restart`
+    set the count back to 0 and nothing else. The job carries the pass
+    now (bit 1 of `range.z`). **Measured honestly it is worth under one
+    level** on that build (the residue is albedo^4, about 0.2%); it is
+    kept because it makes a texel a function of the geometry ALONE rather
+    than of how often the room has been disturbed, which is the property
+    the whole layer rests on, and it costs nothing.
+  - **THE BOUNCE READ THE FIRST BOX A RAY HIT, NOT THE NEAREST**, whenever
+    nothing within reach emitted -- which is every room without a lamp.
+    Phase 1 could stop at the first box because all it asked was whether
+    the ray got out; phase 5 then hung the bounce off whatever that was,
+    and "first" is the order `boxes_near` returns them in. With an emitter
+    in reach the loop ran to the end and found the nearest, so the two
+    cases did not even agree with each other. The early-out is gone and
+    **it cost nothing**: a batch is +1.28 ms where it was +1.71.
+  - **AND THE REPRODUCTION WAS THE WEATHER.** `--emitter-at` with a
+    hand-written `--cam` put the camera OUTSIDE the building, looking at
+    a sunset over the sea. The 140,267 "changed pixels" it reported, and
+    the 245,040 that read as the room going brighter, were clouds and
+    waves advancing between captures -- deterministic run to run, which
+    is exactly why the number survived five code changes unaltered and
+    looked like a finding. **A count that does not move when the code
+    does is not measuring the code.** Shot from the snapshot's own camera
+    with the exposure pinned, the load-built cache and a retrace from
+    scratch are bit-identical and the emitter cycle is clean.
+  - Measured after all three: `--leak-test` sealed hut 10,480x, hall
+    1,375x from its middle and 4,343x from one end, with a storey 8,011x,
+    the lamp 157.3x, the hut's removal re-queueing 24 of 24 and draining
+    in 4 frames; `--build-test` and `--craft-test` 0 failures; walking
+    6.56 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

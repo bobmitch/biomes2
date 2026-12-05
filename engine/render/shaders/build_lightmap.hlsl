@@ -331,12 +331,18 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
                     best = t; bem = bx.em.xyz;
                     bslot = bx.pitch.z; balb = bx.pitch.w; bmap = bx.em.w; bface = hf;
                 }
-                // NOTHING WITHIN REACH EMITS -- which is every room anyone
-                // has built so far -- and then the FIRST hit is the whole
-                // answer, so the loop stops where phase 1's did and costs
-                // what phase 1 cost. The flag is per JOB, so it is uniform
-                // across the group and the branch is free.
-                if (t < kBgFar && (job.range.z & 1u) == 0u) break;
+                // NO EARLY-OUT. Phase 1 could stop at the first box a ray
+                // met, because all it asked was whether the ray got out;
+                // phase 3 kept that wherever nothing within reach emits.
+                // Phase 5 then hung the BOUNCE off whatever that first box
+                // happened to be -- and "first" is the order `boxes_near`
+                // returns them in, not the order the ray meets them. So a
+                // wall picked up its neighbour's light or the light of
+                // something behind that neighbour depending on how the
+                // piece list was arranged, and the two cases did not even
+                // agree with each other: with an emitter in reach the loop
+                // ran to the end and found the nearest. A bounce has to
+                // come off the surface the ray actually strikes.
             }
             if (best >= kBgFar) {
                 ++open;
