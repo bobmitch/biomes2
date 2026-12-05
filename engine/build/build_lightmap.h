@@ -60,6 +60,7 @@
 // ---------------------------------------------------------------------------
 
 #include <functional>
+#include "engine/build/build_bvh.h"
 #include "engine/build/piece_table.h"
 #include "engine/render/build_gi.h"   // BG_FACES, kBgReach, kBgEmit
 
@@ -188,12 +189,17 @@ public:
     // --build-test waits on.
     size_t dirty() const { return queue_.size() + next_.size(); }
     size_t traced() const { return traced_; }
-    // The boxes the last batch gathered, and how many pieces wanted more
-    // than kMaxBoxes of them -- a silent cap in this layer has been wrong
-    // three times out of three, and a wall dropped from a trace is a room
-    // that will not go dark.
+    // THE BOXES THE TRACE CAN SEE, which since the BVH is every one in the
+    // world rather than the 512 nearest the piece: `last_boxes` is the
+    // tree's own count and `box_capped` how many it had no room for. A
+    // silent cap in this layer has been wrong three times out of three,
+    // and a wall dropped from a trace is a room that will not go dark.
     size_t last_boxes() const { return last_boxes_; }
     size_t box_capped() const { return box_capped_; }
+    // The tree's nodes, and how many frames have had to rebuild its GPU
+    // copy: the shot report's line, and what --build-stress measures.
+    size_t last_nodes() const { return last_nodes_; }
+    size_t uploads() const { return uploads_; }
 
     // THE WORLD HEIGHT UNDER A POINT. The trace tests boxes and terrain is
     // not one, so without this a ray pointing DOWN escapes and counts as
@@ -222,11 +228,20 @@ public:
     // handful; the cap is what one batch's filter will walk per texel,
     // and a light past it simply keeps the fill's own bounce.
     static const UINT kMaxLights = 32;
-    // The most pieces one trace may see. A ray reaches kBgReach (14 m), so
-    // this is "everything within a room and a bit" -- 12 x 12 m of two-course
-    // hall is 204 pieces and --leak-test's worst case. Past it the FURTHEST
-    // are dropped (boxes_near sorts by distance) and `box_capped` counts it.
+    // WHAT THE GATHER USED TO CAP A TRACE AT, and what the BVH retired.
+    // Kept because --build-test and the shot report still name it, and
+    // because the BVH's own A/B (BIOMES_LM_NOBVH=1) walks the whole box
+    // list the way the gather's slice was walked.
     static const size_t kMaxBoxes = 512;
+    // THE TREE'S OWN NODES, and the bound is 2n - 1 AND NOT 2n / kBvhLeaf.
+    // A leaf holds at MOST kBvhLeaf boxes and at least one, so a tree of
+    // one-box leaves has 2n - 1 nodes -- in practice the SAH gives about
+    // 3.3 boxes a leaf and 0.6 nodes a box (measured at 4,000 and 10,240),
+    // but a buffer sized on the average would be a silent truncation at
+    // the worst case, and a truncated tree is a wall a ray goes through.
+    // It never grows: growing an upload heap the GPU may still be reading
+    // is the trap this layer already paid for once.
+    static const size_t kMaxNodes = 2 * BuildBvh::kMaxBoxes;
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -297,11 +312,26 @@ private:
     uint32_t mean_next_ = 0;
     bool mean_clear_ = true;
     ComPtr<ID3D12Resource> mean_;
-    ComPtr<ID3D12Resource> jobs_[2], faces_[2], boxes_[2], lights_[2];
+    ComPtr<ID3D12Resource> jobs_[2], faces_[2], boxes_[2], lights_[2], nodes_[2];
     void* jobs_cpu_[2] = {};
     void* faces_cpu_[2] = {};
     void* boxes_cpu_[2] = {};
     void* lights_cpu_[2] = {};
+    void* nodes_cpu_[2] = {};
+    // THE TREE'S OWN RING. The boxes and the nodes are not rewritten every
+    // frame -- only when the tree moves, or when a piece's own fields in
+    // them do -- so they keep a ring index of their own, advanced on each
+    // write. An upload heap the GPU reads while a frame runs needs one per
+    // frame in flight (CLAUDE.md: the mesher's brick staging paid for this
+    // one already), and two consecutive writes land in different copies.
+    UINT bvh_ring_ = 0;
+    bool bvh_dirty_ = true;
+    uint64_t bvh_gen_ = ~0ull;
+    size_t last_nodes_ = 0, uploads_ = 0;
+    // Written on the frames the tree's copy is: the box list the shader
+    // traverses, which is the BVH's own boxes plus this layer's per-piece
+    // fields (the bounce slot, the face map, the albedo and the emission).
+    void upload_bvh(const Structures& s);
     UINT  last_lights_ = 0;
     float light_bounce_ = 1.0f;
     std::vector<float> lights_seen_;

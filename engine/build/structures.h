@@ -34,6 +34,7 @@
 #include "engine/build/piece_table.h"
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -65,6 +66,8 @@ struct Placed {
     bool grounded = false;             // it touches the ground itself
     std::vector<uint32_t> contacts;    // the pieces it was placed against
 };
+
+class BuildBvh;
 
 class Structures {
 public:
@@ -182,8 +185,25 @@ public:
     // piece with an opening calls four times (its frame).
     void fill_box(const Placed& q, const PieceDef& d, const float lc[3], const float lh[3],
                   Box& b) const;
+    // THE MOST GI BOXES ONE PIECE CONTRIBUTES. A window is four (two jambs,
+    // a sill and a lintel: ADR-012 phase 4), everything else is one, and
+    // detailed geometry will make it more.
+    static const size_t kMaxParts = 4;
+    // THIS PIECE'S OWN GI BOXES, posed, or 0 if the lighting never sees it
+    // (`occludes_light`: that is what a glazed pane and a railing are).
+    // Cut out of `boxes_near` so the BVH and the gather cannot disagree
+    // about what the set of boxes IS.
+    size_t piece_boxes(const Placed& q, Box out[kMaxParts]) const;
     size_t boxes_near(const float p[3], float radius, size_t max, Box* out,
                       size_t* total = nullptr) const;
+    // EVERY GI BOX IN THE WORLD, IN A TREE (engine/build/build_bvh.h). The
+    // surface cache's rays and the CPU's own casts both traverse it, so
+    // the two agree on what a ray hits by construction. Rebuilt when this
+    // map's generation moves -- lazily here, so no call site has to
+    // remember, and explicitly from `build_world_changed` so the cost
+    // lands where it can be seen.
+    const BuildBvh& gi_bvh() const;
+    void rebuild_gi_bvh() const;
     // The world-space hull triangles of every piece overlapping a box,
     // appended. The navmesh's worker rasterises them (nav_tile.cpp): a
     // box stamped as a solid prism would fill the air under a roof, and
@@ -267,6 +287,13 @@ private:
     mutable std::shared_mutex mu_;                 // see read_lock()
     uint32_t next_id_ = 1;
     uint64_t gen_ = 1;
+    // Held by pointer so this header does not have to include the tree's,
+    // which includes this one.
+    mutable std::unique_ptr<BuildBvh> bvh_;
+
+public:
+    Structures();
+    ~Structures();
 };
 
 // Model point -> world, for a piece's pose.

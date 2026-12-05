@@ -247,6 +247,7 @@ if(BIOMES2_ENGINE)
     engine/props/forage.cpp
     engine/props/drops.cpp
     engine/build/piece_table.cpp
+    engine/build/build_bvh.cpp
     engine/build/structures.cpp
     engine/build/placement.cpp
     engine/build/build_renderer.cpp

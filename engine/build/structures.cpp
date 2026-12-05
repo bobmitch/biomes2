@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/build/structures.h"
+#include "engine/build/build_bvh.h"
 #include "engine/physics/physics_world.h"
 
 #include <algorithm>
@@ -420,36 +421,73 @@ size_t Structures::boxes_near(const float p[3], float radius, size_t max, Box* o
         // ring. They overlap at the corners, which costs nothing: a ray
         // blocked by either is blocked, and both carry the same piece's
         // albedo and the same bounce slot.
-        const size_t parts = d.has_opening() ? 4u : 1u;
-        if (o + parts > max) break;
-        float lc[4][3], lh[4][3];
-        if (parts == 1) {
-            for (int k = 0; k < 3; ++k) { lc[0][k] = d.gi_c[k]; lh[0][k] = d.gi_h[k]; }
-        } else {
-            const float jx = 0.5f * (d.gi_h[0] - 0.5f * d.opening[0]);   // a jamb's half width
-            const float ox = 0.5f * d.opening[0] + jx;                   // and its centre
-            const float sy = 0.5f * (d.gi_h[1] - 0.5f * d.opening[1]);   // the sill's half height
-            const float oy = 0.5f * d.opening[1] + sy;
-            const float sx[4] = {-ox, ox, 0.0f, 0.0f};
-            const float sy2[4] = {0.0f, 0.0f, -oy, oy};
-            const float hx[4] = {jx, jx, 0.5f * d.opening[0], 0.5f * d.opening[0]};
-            const float hy[4] = {d.gi_h[1], d.gi_h[1], sy, sy};
-            for (int k = 0; k < 4; ++k) {
-                lc[k][0] = d.gi_c[0] + sx[k];
-                lc[k][1] = d.gi_c[1] + sy2[k];
-                lc[k][2] = d.gi_c[2];
-                lh[k][0] = hx[k];
-                lh[k][1] = hy[k];
-                lh[k][2] = d.gi_h[2];
-            }
-        }
-        for (size_t pt = 0; pt < parts; ++pt) {
-            const size_t i2 = o++;
-            fill_box(q, d, lc[pt], lh[pt], out[i2]);
-        }
+        Box parts[kMaxParts];
+        const size_t np = piece_boxes(q, parts);
+        if (o + np > max) break;
+        for (size_t pt = 0; pt < np; ++pt) out[o++] = parts[pt];
     }
     return o;
 }
+
+// THIS PIECE'S OWN GI BOXES, and the one place that decides what they are.
+// `boxes_near` and the BVH both come through here, so there is no way for
+// the gather and the tree to disagree about the set.
+size_t Structures::piece_boxes(const Placed& q, Box out[kMaxParts]) const {
+    if (!table_ || int(q.type) >= table_->size()) return 0;
+    const PieceDef& d = (*table_)[q.type];
+    // A PIECE THE LIGHTING IS TOLD TO IGNORE IS NOT IN THE LIST AT ALL
+    // (ADR-011 decision 2, read at last by ADR-012 phase 4). That is what
+    // a WINDOW's glazing, a railing, a lattice and a grate are: the piece
+    // still collides, still draws, still takes damage and still feeds the
+    // navmesh -- only the GI never sees it.
+    //
+    // `occludes_light` ALONE, and not `gi_occluder()`. That is
+    // `occludes && occludes_light`, and `occludes` is the SIZE tag -- a
+    // post and a beam measure 0.400 m2 and fall out of it -- so filtering
+    // on the pair quietly took every post and beam out of the GI.
+    if (!d.occludes_light) return 0;
+    const size_t parts = d.has_opening() ? 4u : 1u;
+    float lc[kMaxParts][3], lh[kMaxParts][3];
+    if (parts == 1) {
+        for (int k = 0; k < 3; ++k) { lc[0][k] = d.gi_c[k]; lh[0][k] = d.gi_h[k]; }
+    } else {
+        // A WINDOW IS ITS FRAME, NOT ITS MODULE: two jambs full height, a
+        // sill and a lintel across the opening. ADR-011 decision 3's
+        // `shape.parts` where it is cheapest and where it is the whole of
+        // the benefit -- the GI alone. They overlap at the corners, which
+        // costs nothing: a ray blocked by either is blocked, and both
+        // carry the same piece's albedo and the same bounce slot.
+        const float jx = 0.5f * (d.gi_h[0] - 0.5f * d.opening[0]);   // a jamb's half width
+        const float ox = 0.5f * d.opening[0] + jx;                   // and its centre
+        const float sy = 0.5f * (d.gi_h[1] - 0.5f * d.opening[1]);   // the sill's half height
+        const float oy = 0.5f * d.opening[1] + sy;
+        const float sx[4] = {-ox, ox, 0.0f, 0.0f};
+        const float sy2[4] = {0.0f, 0.0f, -oy, oy};
+        const float hx[4] = {jx, jx, 0.5f * d.opening[0], 0.5f * d.opening[0]};
+        const float hy[4] = {d.gi_h[1], d.gi_h[1], sy, sy};
+        for (int k = 0; k < 4; ++k) {
+            lc[k][0] = d.gi_c[0] + sx[k];
+            lc[k][1] = d.gi_c[1] + sy2[k];
+            lc[k][2] = d.gi_c[2];
+            lh[k][0] = hx[k];
+            lh[k][1] = hy[k];
+            lh[k][2] = d.gi_h[2];
+        }
+    }
+    for (size_t pt = 0; pt < parts; ++pt) fill_box(q, d, lc[pt], lh[pt], out[pt]);
+    return parts;
+}
+
+Structures::Structures() = default;
+Structures::~Structures() = default;
+
+const BuildBvh& Structures::gi_bvh() const {
+    if (!bvh_) bvh_.reset(new BuildBvh());
+    bvh_->rebuild(*this);
+    return *bvh_;
+}
+
+void Structures::rebuild_gi_bvh() const { (void)gi_bvh(); }
 
 void Structures::fill_box(const Placed& q, const PieceDef& d, const float lc[3],
                           const float lh[3], Box& b) const {
