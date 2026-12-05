@@ -135,6 +135,7 @@ user asked for. `occludes_light` stays what a window will be.
 | 4 | Windows: `occludes_light` on a row, a pane that passes most of the light. | A room with a window is between a sealed one and a doorway. |
 | 5 | **BUILT.** The bounce: a ray that hits a piece brings back what that piece passes on. | The sealed hut UNMOVED at 10,480x (the fixed point is 0), and a player's own room with no texel left unlit. |
 | 5d | **BUILT.** The lamp bounces with the sky: the per-face mean carries a RADIANCE beside the share. | The room at 23:00 **149.0x** against 91.3x for the direct hit alone, past ADR-011's 114x, with every daylight number unchanged to the digit. |
+| 5e | **BUILT.** 1024 rays, a variance-stopped 5 x 5, and a capture that waits for the cache. | Against an UNFILTERED 4096-ray reference, a player's L-shaped room goes 1.46 -> 0.69 rms, and its darkest band 14.8% -> 7.0% relative. |
 
 ## What phase 0 built, and what it measured
 

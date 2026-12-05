@@ -5522,7 +5522,15 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
     const bool taa_warm = taa_on_ && mode_ != Mode::Wireframe && !capture_raw_;
     if (taa_warm) {
         hist_valid_ = false;
-        for (int warm = 0; warm < 16; ++warm) {
+        // AND THE SURFACE CACHE HAS TO SETTLE TOO, which sixteen frames do
+        // not do: the trace is amortised at a texel budget and the bounce
+        // is four passes, so a 45-piece build wants scores of frames. A
+        // still of a fresh room was being taken with 45 pieces still
+        // waiting -- the picture was the first pass or two of an
+        // iteration, which is exactly what someone judging the look must
+        // not be shown. Bounded, so a cache that cannot drain cannot hang
+        // a capture; the streaming loop above has the same shape.
+        for (int warm = 0; warm < 16 || (build_lm_.dirty() > 0 && warm < 900); ++warm) {
             allocators_[frame_]->Reset();
             cmd_->Reset(allocators_[frame_].Get(), nullptr);
             D3D12_RESOURCE_BARRIER wb = {};

@@ -152,9 +152,19 @@ void lm_frame(float3 n, out float3 t, out float3 b) {
 // FIRST, finer texels SECOND, and in that order -- a finer grid over a
 // noisy signal only resolves the noise.
 // The trace is one-shot -- purely geometric, so nothing pays per frame.
-#define kLmRays 256
-float3 lm_ray(int j, float3 n, float3 t, float3 b, float rot) {
-    const float r = sqrt((float(j) + 0.5f) / float(kLmRays));
+#define kLmRays 1024
+float3 lm_ray(int j, float3 n, float3 t, float3 b, float rot, float u0) {
+    // AND THE ELEVATION IS JITTERED WITHIN ITS OWN STRATUM, which is what
+    // the azimuth's turn alone could not do. In a ROOM the occlusion is
+    // mostly a function of elevation -- the ceiling cuts everything above
+    // a line and the floor everything below -- so two texels whose rays
+    // share the elevations make nearly the same error however the azimuth
+    // is turned, and a filter over neighbours that are wrong in the same
+    // way removes almost nothing: a 5 x 5 was worth 1.2x where it should
+    // be worth three. Offsetting inside the stratum keeps ONE sample per
+    // stratum, so ADR-011's rule holds -- no two rays at one elevation --
+    // and decorrelates the neighbours, which is what lets a filter work.
+    const float r = sqrt((float(j) + frac(u0 + float(j) * 0.618034f)) / float(kLmRays));
     const float y = sqrt(max(0.0f, 1.0f - r * r));
     // `rot` TURNS THE WHOLE SET, per texel. With one fixed set every texel
     // makes the SAME error, so the error is correlated between neighbours
@@ -193,6 +203,9 @@ groupshared float4 g_lm_sum[6][64];
 // clamped-centre uv keeps.
 #define kLmTile 1536
 #define kLmDenoise 1
+// How many standard errors away a neighbour may be and still count as the
+// same value seen through noise. SVGF's own scale is about four.
+#define kLmEdge 8.0f
 // rgb what a lamp puts on the texel, a the share of the sky it sees: both
 // are traced with the same rays and both are noisy, so both are filtered.
 groupshared float4 g_lm_tile[kLmTile];
@@ -265,7 +278,7 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         float3 lit = float3(0.0f, 0.0f, 0.0f);
         float bounced = 0.0f;
         for (int j = 0; j < kLmRays; ++j) {
-            const float3 d = lm_ray(j, n, tg, bt, turn);
+            const float3 d = lm_ray(j, n, tg, bt, turn, turn * 0.15915494f);
             // THE NEAREST BOX ALONG THE RAY, not merely whether there is
             // one. An emitter has to be the nearest thing to be seen -- a
             // lamp behind a wall lights nothing and a lamp in front of one
@@ -348,14 +361,34 @@ void cs_lm_trace(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
         }
         const float4 rj = g_lm_faces[gid.x * BG_FACES + uint(fj)].rect;
         const int mu = int(rj.z), mv = int(rj.w);
+        // A 5 x 5 (1 4 6 4 1) TENT, EDGE-STOPPED BY THE ESTIMATE'S OWN
+        // STANDARD ERROR. What the eye sees is RELATIVE error, and that
+        // blows up where the share is small: measured against a 2048-ray
+        // reference, the darkest band of a room is 14.6% out where the
+        // brightest is 0.7%. A wider filter is what a low signal wants
+        // and a narrow one is what a steep gradient wants, so the width
+        // is decided per neighbour by HOW FAR OFF it is in units of the
+        // noise -- which costs nothing to know, because the share is a
+        // count of rays that got out and the variance of a binomial is
+        // p(1 - p) / N exactly. A neighbour within a standard error or
+        // two is the same value seen through noise and is averaged in; a
+        // neighbour ten errors away is a real edge and is not. That is
+        // SVGF's edge-stopping function with an ANALYTIC variance in
+        // place of a sampled one.
+        const float4 mid = g_lm_tile[base + jv * mu + ju];
+        const float sg = sqrt(max(mid.a * (1.0f - mid.a), 0.0f) / float(kLmRays));
+        const float inv = 1.0f / (kLmEdge * sg + 1.0e-5f);
         float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
         float wt = 0.0f;
-        for (int dv = -1; dv <= 1; ++dv)
-            for (int du = -1; du <= 1; ++du) {
+        for (int dv = -2; dv <= 2; ++dv)
+            for (int du = -2; du <= 2; ++du) {
                 const int cu = clamp(ju + du, 0, mu - 1);
                 const int cv = clamp(jv + dv, 0, mv - 1);
-                const float w = (du == 0 ? 2.0f : 1.0f) * (dv == 0 ? 2.0f : 1.0f);
-                sum += w * g_lm_tile[base + cv * mu + cu];
+                const float4 nb = g_lm_tile[base + cv * mu + cu];
+                const float tu = (du == 0) ? 6.0f : ((du == 1 || du == -1) ? 4.0f : 1.0f);
+                const float tv = (dv == 0) ? 6.0f : ((dv == 1 || dv == -1) ? 4.0f : 1.0f);
+                const float w = tu * tv * exp(-abs(nb.a - mid.a) * inv);
+                sum += w * nb;
                 wt += w;
             }
         const float4 sm = sum / wt;

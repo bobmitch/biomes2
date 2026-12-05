@@ -3485,6 +3485,54 @@ nearest the crosshair and the way to pick another is to point at it.
     it had nothing at all; now it takes what the wall round it bounces
     back. Recorded as a gap in phase 3 and closed by the same mechanism
     that closed the floor's.
+- **PHASE 5e: A STILL WAS BEING TAKEN BEFORE THE CACHE HAD SETTLED**, and
+  that came first because it poisons every measurement after it. The
+  trace is amortised at a texel budget and the bounce is four passes, so
+  a 45-piece build wants scores of frames; a capture renders SIXTEEN. The
+  shot report said it plainly -- `119 traced, 45 waiting` -- and the
+  picture being judged was the first pass or two of an iteration.
+  `capture()` renders until the queue drains now (bounded at 900 frames,
+  the shape the streaming loop above already had). Every still of a
+  building before this was of an unconverged cache.
+- **AND THE INSTRUMENT WAS WRONG A SECOND TIME, in a new way.** Phase 5c
+  learned that a high-pass measure calls the WORST variant the best,
+  because correlated error is smooth. This time the REFERENCE ITSELF WAS
+  DENOISED -- traced at 2048 rays with the 3 x 3 tent still on -- so a
+  variant with a DIFFERENT filter was being charged for not matching the
+  reference's blur, and every filter change measured as nearly worthless.
+  **A reference is the estimator at a high sample count and NO
+  filtering.** Rebuilt that way (4096 rays, `kLmDenoise 0`) the ranking
+  held but the numbers moved, and the conclusion below rests on it.
+- **FILTERING IS NEARLY EXHAUSTED HERE, and rays are not.** Against that
+  reference, on a player's L-shaped room with two 2 x 2 openings:
+  3 x 3 tent **1.46**; a 5 x 5 (1 4 6 4 1) edge-stopped by the
+  estimate's own standard error **1.31**; the same unstopped **1.29**;
+  with the elevation jittered inside its stratum as well as the azimuth
+  turned **1.29**. All of it about 1.1x. **1024 rays: 0.69.** Four times
+  the rays is worth twice, predictably, where three filter ideas between
+  them were worth a tenth.
+- **WHAT THE EYE SEES IS RELATIVE ERROR, which is why the dark end of a
+  room is what reads as pixelation.** Split by brightness, the shipped
+  cache was **14.8% out in its darkest band and 0.7% in its brightest**;
+  at 1024 rays the dark band is **7.0%**. The absolute error is nearly
+  flat across the range -- it is the division by a small signal that the
+  eye does.
+- **THE VARIANCE IS ANALYTIC AND COSTS NOTHING TO KNOW**: the share is a
+  count of rays that got out, so its variance is p(1 - p) / N exactly.
+  The 5 x 5 uses it as SVGF's edge-stopping scale -- a neighbour within a
+  standard error or two is the same value seen through noise and is
+  averaged in, one ten errors away is a real edge and is not. On rms it
+  is a wash against no stop at all (1.31 against 1.29); it is kept
+  because what it protects is a steep gradient, which an rms over a whole
+  image barely weighs, and it is free.
+- **Shipping 1024 rays, the 5 x 5 stopped tent and the elevation
+  jitter**: `kTexelsPerFrame` is quartered to 900 so a frame costs what
+  it did, which means a settle takes four times as long and nothing else
+  changes. Measured: the sealed hut **10,480x**, the hall 1,452x from its
+  middle and 4,316x from one end, with a storey 8,029x, the lamp
+  **157.5x**; `--build-test` and `--craft-test` 0 failures, 26c still 0
+  of 2,764,800 channels, cracks 0; standing in the test hut 4.398 ms told
+  against 4.161 not told, walking the shipping world 6.60 ms.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

@@ -199,7 +199,7 @@ public:
     // `kLightmapTexel` is, and the density becomes a memory decision
     // alone. One job always goes through, so a single huge piece still
     // makes progress rather than deadlocking the queue.
-    static const UINT kTexelsPerFrame = 3500;
+    static const UINT kTexelsPerFrame = 900;
     // The most pieces one trace may see. A ray reaches kBgReach (14 m), so
     // this is "everything within a room and a bit" -- 12 x 12 m of two-course
     // hall is 204 pieces and --leak-test's worst case. Past it the FURTHEST
