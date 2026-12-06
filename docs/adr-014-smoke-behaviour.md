@@ -1,6 +1,7 @@
 # ADR-014: Smoke is few, large, and knows the way out
 
-Status: **proposed**, 2026-12-06. Nothing is built. **Depends on ADR-013**
+Status: **PHASE 1 IS BUILT**, 2026-12-06 (rise and drift in the open;
+phases 2 to 4 are not). **Depends on ADR-013**
 for how a translucent element is drawn and lit; this document is about what
 smoke DOES and says as little as it can about pixels. It replaces ADR-008's
 Layer D (phases 6 and 7), which was built and removed the same day -- git
@@ -222,13 +223,95 @@ costs a line of C++.
   test: smoke in the lee of a boulder is not sheltered by the boulder.
 - **Nothing is saved.** Smoke is a moment, as the felling debris is.
 
+## What phase 1 built
+
+**A campfire smokes.** `smoke_frame` (main.cpp, beside `spark_frame` and
+`flame_frame`) throws `particles.json`'s `smoke` row off every flickering
+light within 140 m, and ADR-013's translucent layer draws it. It is the
+first thing in the game to use that layer at all -- until now its only
+rows were ones its own guard threw.
+
+**The row is the decision.** `size_m` 1.1-1.9, `life_s` 6-11, a cone of
+one or two at 0.7-1.4 m/s, `buoyancy` 2.3 against `drag` 1.1 and the
+`wind`, `collide: none`, `budget` 420. A campfire holds **fifteen to
+twenty-six elements**, each a metre and a half across -- which is decision
+1, and it is what the whole of ADR-013 rests on: the one-workgroup sort,
+the O(n^2) cross-element shadow and a volumetric bake per element are all
+affordable only because there are tens of these and not thousands.
+
+**THE RATE AND THE SIZE COME FROM THE LIGHT'S OWN LUMENS**, as the sparks'
+and the flames' do: `sqrt(lumens / 1500)` scales both, so a campfire
+plumes and a torch wisps with one law and nothing to keep in step by hand.
+Measured over thirty seconds: 149 elements thrown by two campfires against
+28 by a torch, **2.66x a fire against the law's 2.74x**.
+
+**The gate is `flicker > 0`**, the engine's own word for a flame, and it is
+`> 0` rather than a threshold because of the recorded trap -- the sparks'
+gate was `flicker < 0.5`, which silently put out a candle authored at 0.45.
+A 1500 lm steady light throws **nothing**, which is what keeps the cave
+mushrooms from smoking.
+
+**It is emitted ABOVE the flames**, which are thrown below the light:
+smoke leaves where the flame ends, not where it starts.
+
+### `--smoke-test`, and it asserts on POSITIONS
+
+ADR-008's Layer D learned this the expensive way and the phase list above
+states it as a rule, and **the emitter was still checked with a pixel count
+first** -- 41,545 pixels changed against `--no-smoke` -- which is worth
+nothing: two captures of a ground-level wood differ on 14,755 pixels by
+over 32 levels with the layer DEAD. That number went in the bin.
+
+Four lights in one eight- (now thirty-) second run, each its own subject,
+elements attributed to the nearest: two campfires sixty metres either side
+of the camera, a torch, and a steady light. It asserts that a plume is
+**few and large** (both ends: a hundred small elements would pass a bare
+"some smoke"), that it **rises**, that the **rate is the lumens** (a band,
+not a floor), that a **steady light does not smoke**, and the gust claim
+below.
+
+**THE RATE IS MEASURED ON WHAT WAS THROWN, NOT ON WHAT IS ALIVE**, and the
+first version was not. A live count is a sample of a random rate: two
+IDENTICAL campfires came out at 15 and 26 elements, a 1.7x spread on a law
+whose whole claim is a 2.74x, so the check would have been a coin toss.
+`smoke_frame` tallies emissions per light for this mode alone (null
+otherwise), and thirty seconds of cumulative counts gives 2.66x against
+2.74x twice running.
+
+### The gust field buys something, and here is the number
+
+This is the one claim in phase 1 that the shared field earns its keep, and
+it is measurable because gust cells are ~90 x 45 m: **two fires 120 m apart
+are in different cells, so the field predicts their plumes drift by
+DIFFERENT amounts where the mean wind alone predicts the same amount.**
+
+The test samples `wind_gust_at` -- the same function the grass bends in,
+with the same weather state the particles are given -- at each fire every
+frame, and compares the plumes' downwind drift with it:
+
+> A/B drift 16.28 / 20.24 m = **0.804x**; the field predicts **0.837x**
+> (the mean wind alone predicts 1.000x)
+
+The measurement is six times nearer the field's answer than to the mean's,
+which is the assertion. It is guarded by its own precondition: where the
+two sites' gusts happen to land within 14% of each other there is nothing
+to tell the two predictions apart, and the claim is reported rather than
+asserted rather than passed vacuously.
+
+### What phase 1 does NOT do
+
+Everything indoors. `pt_escape_dir` has still never been executed -- a
+fire under a roof fills the room and stays there, because nothing yet
+reads the enclosure. That is phases 2 and 3, and the risk register below
+is unchanged by phase 1.
+
 ## Phases, each with a headless test
 
 1. **Rise and drift in the open**, no enclosure at all. `--smoke-test`: a
    plume off a campfire, the elements' positions asserted against the
    buoyancy-and-wind arithmetic, and a gust measured to move the plume and
    the grass together -- which is the one claim that the shared field buys
-   anything.
+   anything. **BUILT** (2026-12-06; "What phase 1 built", above).
 2. **Terrain enclosure.** A fire in a dug tunnel (`--dig-tunnel` already digs
    one): the plume must reach the mouth and leave by it. **Mutation test:
    with `pt_escape_dir`'s answer ignored it does not**, and the check goes

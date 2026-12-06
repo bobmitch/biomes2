@@ -341,6 +341,52 @@
       "drag": 1.2,
       "collide": "none",
       "budget": 300
+    },
+    {
+      "_note": [
+        "SMOKE -- the first thing in the GAME to use the translucent layer",
+        "(docs/adr-014-smoke-behaviour.md phase 1, drawn by ADR-013). Off",
+        "every flickering light of a torch's 100 lm and up, at a rate and a",
+        "size taken from that light's own lumens, which is the rule",
+        "spark_frame and flame_frame already follow: one law, nothing to",
+        "keep in step by hand.",
+        "",
+        "LARGE AND FEW, which is ADR-014 decision 1 and is what makes all",
+        "of this affordable: a couple of elements a second over an eight",
+        "second life is twenty-odd per fire, metres across, not thousands",
+        "of specks. That is why the sort is one workgroup, why they can",
+        "shadow each other directly, and why a volumetric bake per element",
+        "is worth paying for.",
+        "",
+        "BUOYANCY AND DRAG TOGETHER give a terminal rise speed",
+        "(buoyancy / drag, about 2 m/s here) instead of a column that",
+        "accelerates for ever. ADR-014 decision 2 asks for buoyancy that",
+        "FALLS with age as the smoke cools; the table has no such curve and",
+        "drag stands in for it, which gives a constant rise rather than a",
+        "decaying one. Named in gaps.md rather than faked.",
+        "",
+        "`wind` is the shared gust field, so a gust crossing a meadow",
+        "reaches the fire, the grass and the plume at one speed."
+      ],
+      "id": "smoke",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "size_m": [1.1, 1.9],
+      "colour": [122, 118, 113],
+      "opacity": 0.30,
+      "life_s": [6.0, 11.0],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 18,
+        "radius_m": 0.2,
+        "speed": [0.7, 1.4],
+        "count": [1, 2]
+      },
+      "forces": ["buoyancy", "drag", "wind"],
+      "buoyancy": 2.3,
+      "drag": 1.1,
+      "collide": "none",
+      "budget": 420
     }
   ]
 }

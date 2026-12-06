@@ -1540,15 +1540,20 @@ the A/B. What is left of it, and what it could not measure:
   everything equally would pass a check that only looked for darkening.
 - **What is left of ADR-013 is users, not phases.** All four are built and
   the layer costs nothing when nothing emits (6.44 ms held open against
-  6.45 gated off). **Nothing in the game emits a translucent kind**:
-  `vapour` and `vapour_dark` are rows the guard throws. Connecting it is
-  ADR-014's smoke. Smaller things left in the layer itself: the sky's
+  6.45 gated off). **It has a user now: ADR-014 phase 1's `smoke`**, off
+  every flickering light, which is the first thing in the game to draw
+  through this layer; `vapour` and `vapour_dark` remain rows the guard
+  throws. Smaller things left in the layer itself: the sky's
   share of the group shadow is a guessed 0.55 rather than a measurement;
   nothing shadows an element against the WORLD, so terrain, trees and
   buildings do not occlude a plume; the group shadow is computed at an
   element's centre and applied across its whole card; one six-way bake
-  serves every element; and the bake is view-dependent with the
-  octahedral-atlas escape unbuilt.
+  serves every element; the bake is view-dependent with the
+  octahedral-atlas escape unbuilt; and **how much an element WIDENS over
+  its life is a shader constant** (`kTransGrow`, 2.8x) where decision 3
+  says it should be the row's -- a puff at arm's length and a plume twenty
+  metres up do not widen alike, and the sparks' nits are the same gap in
+  the pass next door.
 - **THE HAZE IS UNTESTED, and the reason is worth keeping.** Decision 1's
   headline claim -- that the pass hazes each element at ITS OWN distance,
   which is the whole reason it draws where it does -- has no assertion
@@ -1572,9 +1577,41 @@ drops the machinery, on one decision -- a smoke element is LARGE AND FEW
 (tens per fire, metres across), so its behaviour runs on the CPU against
 `pt_escape_dir`, the sky-access flood and the building BVH, with nothing
 advected and nothing stored. docs/adr-013-translucency-layer.md is how it
-is drawn. Both are PROPOSED and nothing is built, so everything below is
-still a gap; what has changed is that each now has a document saying how
-it closes.
+is drawn. ADR-013 is built end to end and **ADR-014 PHASE 1 is built**
+(2026-12-06): a campfire smokes in the open, its rate and size from its
+own lumens, carried by the GUST field rather than the mean wind -- two
+fires 120 m apart drift 0.804x of each other where the field predicts
+0.837x and the mean wind alone predicts 1.000x. `--smoke-test`,
+`--no-smoke` for A/B. **Phases 2 to 4 are not built, so everything about
+smoke INDOORS below is still a gap**, and `pt_escape_dir` has still never
+been executed.
+
+- **THE RATE CHECK HAD TO BE MOVED OFF LIVE COUNTS, and that is a lesson
+  about every "few and large" layer.** A live count is a sample of a
+  random rate, and decision 1 deliberately makes the sample tiny: two
+  IDENTICAL campfires came out at 15 and 26 elements, a 1.7x spread on a
+  law whose whole claim is a 2.74x. `smoke_frame` tallies what it threw,
+  per light, for the test alone. Anything else that asserts on a count of
+  these elements has the same problem.
+- **THE FIRE UNDER THE PLUME HAS NO STANDING GUARD.** ADR-013 decision 5
+  is built (2026-12-06) and is worth **10,001 pixels over 8 levels against
+  a drift floor of 0** -- the capture is deterministic with the weather
+  pinned, so a guard here would be about as clean as this engine gets.
+  Nothing asserts it: `--smoke-test` takes no stills and
+  `--translucent-test`'s scene has no fire, and putting one in it would
+  move every other check's numbers. `--no-emit-light` re-measures it in
+  one command. It is exactly the shape of thing that broke silently for
+  four phases.
+- **A plume is not shadowed by the world and casts no shadow of its own**
+  (ADR-013's gap above, now with a user): smoke drifts through a tree's
+  shade unchanged, and a fire under a canopy lights its own plume as
+  though it stood in a field.
+- **BUOYANCY DOES NOT FALL WITH AGE**, which ADR-014 decision 2 asks for:
+  smoke cools as it rises and should stop rising, and the table has no
+  curve for it. `drag` stands in -- buoyancy against drag gives a terminal
+  rise speed (about 2 m/s here) rather than a column that accelerates for
+  ever -- so a plume rises at a constant rate instead of levelling off.
+  It is a force module with an age term, not a new concept.
 
 What is recorded here because it constrains OTHER work:
 

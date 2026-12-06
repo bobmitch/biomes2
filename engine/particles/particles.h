@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "engine/particles/particle_sort.h"
 #include "engine/particles/particle_table.h"
 #include "engine/render/local_lights.h"
 
@@ -150,6 +151,12 @@ public:
         float sky_sun_dir[3], sky_moon_dir[3], sun_disk[3], moon_disk[3];
         float hfog[3][4];
         float key_dir[3], key_lux[3], sky_mean[3];   // phase 3: six-way needs light
+        // THE FIRES UNDER THE PLUMES (decision 5), filled by the renderer
+        // from its own light list: xyz, range, then candela. The caller
+        // picks them -- this layer has no light list and wants none.
+        int   emitters = 0;
+        float emit_pos[kTransEmitters][4] = {};
+        float emit_lux[kTransEmitters][4] = {};
         bool sixway = true;
         unsigned width, height;
     };

@@ -25,4 +25,11 @@
 #define kTransSortThreads 1024
 #define kTransSortN       2048
 
+// HOW MANY FIRES CAN LIGHT A PLUME AT ONCE (ADR-013 decision 5). Four,
+// because the inverse square makes a fifth worthless long before a camp
+// has five fires in one view -- which is decision 5's own argument for
+// constants over the cluster list. Shared so the two sides of
+// TransConstants cannot disagree; the struct static_asserts its size.
+#define kTransEmitters 4
+
 #endif  // ENGINE_PARTICLES_PARTICLE_SORT_H

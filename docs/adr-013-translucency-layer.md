@@ -223,6 +223,39 @@ structural reason, so this breaks no precedent.
 The sun, the sky and the cloud shadow come from the shadow constants the
 sea's root already binds.
 
+**BUILT 2026-12-06, AND PHASES 1 TO 4 DID NOT BUILD IT.** All four phases
+shipped with the key light and the sky alone, and the gap only showed when
+ADR-014 gave the layer its first real user: **a plume over a campfire at
+night was lit by the MOON** -- a dark smudge over the brightest thing in
+the frame, in the one scene the whole layer exists for. The sentence at the
+top of this decision had been written and not read.
+
+What it is: the brightest `flicker > 0` lights near the camera, at most
+four (`kTransEmitters`, shared by `particle_sort.h` so the two sides of
+`TransConstants` cannot disagree), as position + range and candela, picked
+by the light list's own importance measure so this agrees with which lights
+the rest of the frame thinks matter. Each element takes them through the
+SAME six-way bake as the key light, so a plume is bright on the side facing
+the fire and dark above it, and `shade` -- the phase 4 term -- is what makes
+the smoke above a fire shadowed by the smoke below it.
+
+**No extra discount for the medium**, which was the tempting fix when the
+first still came out blown: the six-way bake IS the medium's transmission,
+so a second factor would double-count it. The still that looked wrong was
+taken six metres from the fire, where a 5 m element fills the view; at
+sixteen metres, which is where anyone stands, it reads as a warm glow over
+the flames. **Four stops over middle grey is what a photograph of a
+campfire plume looks like.**
+
+Measured (`--no-emit-light` is the A/B, the fires still lit and the
+elements still drawn): **10,001 pixels over 8 levels and 7,619 over 32,
+against a drift floor of 0** -- two captures of this scene are bit
+identical, because the simulation is deterministic and the weather pinned.
+The shot report's `smoke:` line says how many fires lit the plumes, because
+the SELECTION is the half that can break silently; the shading is in plain
+sight in any still with a fire in it. **There is no standing guard**
+(gaps.md).
+
 **Indoors, an element's ambient is scaled by enclosure**, the way a body's
 is: `BuildField::body_light` casts the build layer's own rays at a body's
 middle once a frame and multiplies its whole ambient by the share, which is

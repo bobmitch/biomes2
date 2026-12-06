@@ -523,6 +523,16 @@ public:
     // SIX-WAY lighting alone (docs/adr-013 phase 3), leaving the pass
     // drawing with phase 1's flat stand-in: no self-shadowing at all.
     void                   set_sixway(bool on) { sixway_on_ = on; }
+    // THE FIRE UNDER THE PLUME (ADR-013 decision 5), and its A/B: the
+    // fires stay lit and the elements stay drawn, and the translucent
+    // layer is not told they are there. With it off a plume over a
+    // campfire at night is lit by the MOON, which is what it was until
+    // 2026-12-06 -- a dark smudge over the brightest thing in frame.
+    void                   set_translucent_emit_light(bool on) { trans_emit_light_ = on; }
+    // How many fires the last frame handed it, for the shot report. The
+    // SELECTION is the half that can break silently; the shading is in
+    // plain sight in any still with a fire in it.
+    int                    translucent_emitters() const { return trans_emitters_; }
     void                   set_translucent_group(bool on) { particles_.set_translucent_group(on); }
     bool                   read_translucent_shadow(std::vector<float>& out) {
         return particles_.read_translucent_shadow(out);
@@ -543,6 +553,20 @@ public:
     int                    particle_live_kind(const char* id,
                                               const float centre[3] = nullptr,
                                               float radius = 0.0f);
+    // The POOL as the last readback left it, so a guard can look at WHERE
+    // the particles are rather than only how many. ADR-014 phase 1 asserts
+    // on positions and says why: a plume in frame changes 16,196 pixels
+    // over 32 levels where two captures of the same dead scene change
+    // 14,755, so a pixel count cannot see smoke at all. Null unless
+    // set_particle_readback(true) and the pool has come back.
+    const Particles::Readback* particle_pool(unsigned& count) {
+        count = particles_.pool_size();
+        if (!particles_on_ || !particles_.ready()) return nullptr;
+        return particles_.map_readback();
+    }
+    int                    particle_kind_index(const char* id) const {
+        return particles_.table().find(id);
+    }
     const Particles&       particles() const { return particles_; }
     void set_mushrooms(bool on) { mushrooms_on_ = on; }
     // Picks the mushroom nearest along the camera's ray within `reach` of
@@ -1408,6 +1432,8 @@ private:
     Particles        particles_;
     SixWay           sixway_;   // docs/adr-013 phase 3, baked once at startup
     bool             sixway_on_ = true;   // --no-sixway: phase 3's A/B
+    bool             trans_emit_light_ = true;  // --no-emit-light: decision 5's A/B
+    int              trans_emitters_ = 0;       // how many fires lit the plumes last frame
     bool             particles_on_ = true;
     bool             particle_lights_on_ = true;
     AmbientField     ambient_;

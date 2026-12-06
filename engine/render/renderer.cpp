@@ -4301,6 +4301,51 @@ void Renderer::record_translucent() {
         f.key_lux[k] = sky_frame_.key_lux[k];   // at the camera's altitude
         f.sky_mean[k] = sky_frame_.sky_mean[k] * storm_dim();
     }
+    // THE FIRE UNDER THE PLUME (ADR-013 decision 5), which phases 1 to 4
+    // did not build and which is the half that matters: at night a
+    // campfire IS the light, and without this a plume over a fire was lit
+    // by the MOON -- a dark smudge over the brightest thing in frame.
+    //
+    // The brightest FLAMES near the camera, at most kTransEmitters of
+    // them, as CONSTANTS and not through the cluster list: a second fire
+    // thirty metres away contributes nothing by inverse square, which is
+    // decision 5's own argument. `flicker > 0` is the same gate
+    // smoke_frame, spark_frame and flame_frame use -- the engine's word
+    // for a flame -- so a steady lamp does not light a plume warmly from
+    // nowhere.
+    if (trans_emit_light_) {
+        struct Pick { float score; const LocalLight* l; };
+        Pick best[kTransEmitters] = {};
+        for (const LocalLight& l : lights_) {
+            if (l.flicker <= 0.0f || l.lumens <= 0.0f) continue;
+            const float dx = l.pos[0] - cur_cam_[0], dy = l.pos[1] - cur_cam_[1],
+                        dz = l.pos[2] - cur_cam_[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            // The light list's own importance measure, so this agrees with
+            // which lights the rest of the frame thinks matter.
+            const float s = l.lumens / (d2 + 1.0f);
+            int at = -1;
+            for (int k = 0; k < kTransEmitters; ++k)
+                if (!best[k].l || s > best[k].score) { at = k; break; }
+            if (at < 0) continue;
+            for (int k = kTransEmitters - 1; k > at; --k) best[k] = best[k - 1];
+            best[at] = {s, &l};
+        }
+        for (int k = 0; k < kTransEmitters; ++k) {
+            if (!best[k].l) break;
+            const LocalLight& l = *best[k].l;
+            f.emit_pos[f.emitters][0] = l.pos[0];
+            f.emit_pos[f.emitters][1] = l.pos[1];
+            f.emit_pos[f.emitters][2] = l.pos[2];
+            f.emit_pos[f.emitters][3] = l.range;
+            // Candela per channel, as the local lights' own upload does:
+            // lumens over 4 pi, times a colour whose luminance is 1.
+            const float cd = l.lumens * (1.0f / (4.0f * 3.14159265f));
+            for (int c = 0; c < 3; ++c) f.emit_lux[f.emitters][c] = cd * l.color[c];
+            ++f.emitters;
+        }
+    }
+    trans_emitters_ = f.emitters;
     f.sixway = sixway_on_ && sixway_.ready();
     f.cam_alt_km = sky_frame_.cam_alt_km;
     f.cam_sky = camera_sky_lit();

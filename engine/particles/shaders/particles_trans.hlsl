@@ -29,6 +29,8 @@
 #include "engine/render/atmosphere.h"
 #include "engine/particles/shaders/particle_common.hlsli"
 
+#include "engine/particles/particle_sort.h"
+
 cbuffer TransConstants : register(b0) {
     row_major float4x4 view_proj;
     float3 cam_pos;       float near_plane;
@@ -47,8 +49,17 @@ cbuffer TransConstants : register(b0) {
     // stand-in needed neither.
     float3 key_dir;       float sixway_on;
     float3 key_lux;       float pad1;
-    float3 sky_mean;      float pad2;
+    float3 sky_mean;      float emit_n;
     float4 pad3;
+    // THE FIRE UNDER THE PLUME (decision 5), as constants rather than
+    // through the cluster list: xyz where it is and w its range, and the
+    // candela it puts out. Four at most, the brightest flames near the
+    // camera, and the inverse square does the rest -- a second fire thirty
+    // metres away contributes nothing to this plume by arithmetic, which
+    // is decision 5's own correctness argument and is why no clustering
+    // is wanted here.
+    float4 emit_pos[kTransEmitters];
+    float4 emit_lux[kTransEmitters];
 };
 
 StructuredBuffer<Particle> g_pool : register(t0);   // a ROOT SRV, as the other passes have
@@ -86,6 +97,8 @@ static const float kTransAmbient = 0.55f;
 // is not an opaque Lambertian plate and most of the light goes through it,
 // which is the same argument the dust's motes made for kCloudLit.
 static const float kTransSkyShare = 0.35f;
+// How much wider an element is at the end of its life than at the start.
+static const float kTransGrow = 2.8f;
 
 struct VSOut {
     float4 clip  : SV_Position;
@@ -143,7 +156,17 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float3 right = normalize(cross(up, to_cam));
     up = cross(to_cam, right);
 
-    const float r = p.size * 0.5f;
+    // A PLUME WIDENS AS IT RISES, and without this it is a column of one
+    // width -- which reads as a pipe rather than as smoke. The growth is in
+    // the CARD alone: the simulation is untouched, so the sort, the group
+    // shadows and the budgets all see exactly what they did. The `cloud`
+    // mode made the same move for the same reason.
+    //
+    // It is a CONSTANT and should be the row's, which is decision 3's rule
+    // arriving where the sparks' nits still have not: a puff at arm's
+    // length and a plume twenty metres up do not widen alike. gaps.md.
+    const float age0 = saturate(1.0f - p.life / max(p.life0, 1e-3f));
+    const float r = p.size * 0.5f * lerp(1.0f, kTransGrow, sqrt(age0));
     const float3 wp = p.pos + right * (c.x * r) + up * (c.y * r);
     o.world = wp;
     o.clip = mul(float4(wp, 1.0f), view_proj);
@@ -224,6 +247,40 @@ float4 ps_trans(VSOut i) : SV_Target {
         // one direction says much less about it.
         col = i.tint.rgb * (lit * i.shade * key_lux * (1.0f / 3.14159265f) +
                             sky_mean * kTransSkyShare * lerp(1.0f, i.shade, 0.55f));
+
+        // --- AND THE FIRE UNDER IT (decision 5) --------------------------
+        // The half of decision 5 that phases 1 to 4 did not build, and it
+        // is the half that matters: at night a campfire IS the light, and
+        // without this a plume over a fire was lit by the MOON -- a dark
+        // smudge over the brightest thing in the frame.
+        //
+        // Through the SAME six-way bake as the key light, so a plume is
+        // bright on the side facing the fire and dark above it, which is
+        // what a column of smoke over a fire actually looks like. No
+        // shadow: an element's own `shade` is the plume's self-occlusion
+        // and that is the term that matters here -- the smoke above a
+        // fire is shadowed by the smoke below it, which this already has.
+        for (uint e = 0; e < (uint)emit_n; ++e) {
+            const float3 d = emit_pos[e].xyz - i.world;
+            const float dd = dot(d, d);
+            const float rr = emit_pos[e].w * emit_pos[e].w;
+            if (dd >= rr) continue;
+            // The local lights' own window: inverse square taken smoothly
+            // to zero at the range, so a fire walking out of reach does
+            // not switch its plume off in one frame.
+            const float win = saturate(1.0f - dd / max(rr, 1e-4f));
+            const float atten = win * win / max(dd, 0.25f);
+            const float3 ld = d * rsqrt(max(dd, 1e-6f));
+            const float3 el = float3(dot(ld, i.cr), dot(ld, i.cu), dot(ld, nrm));
+            const float3 ea = abs(el);
+            const float esum = max(ea.x + ea.y + ea.z, 1e-5f);
+            const float3 ew = ea / esum;
+            const float elit = ew.x * (el.x >= 0.0f ? swa.r : swa.g) +
+                               ew.y * (el.y >= 0.0f ? swa.b : swb.r) +
+                               ew.z * (el.z >= 0.0f ? swb.g : swb.b);
+            col += i.tint.rgb * elit * i.shade * emit_lux[e].rgb * atten *
+                   (1.0f / 3.14159265f);
+        }
     } else {
         // Phase 1's flat stand-in, kept as the A/B: no self-shadowing at
         // all, which is what --no-sixway shows.

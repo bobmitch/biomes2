@@ -642,10 +642,15 @@ struct TransConstants {
     // intensity to multiply, and phase 1's flat stand-in needed neither.
     float key_dir[3];      float sixway_on;
     float key_lux[3];      float pad1;
-    float sky_mean[3];     float pad2;
+    float sky_mean[3];     float emit_n;
     float pad3[4];
+    // THE FIRE UNDER THE PLUME (decision 5): xyz and range, then candela.
+    // Four, as particles_trans.hlsl's kTransEmitters.
+    float emit_pos[kTransEmitters][4];
+    float emit_lux[kTransEmitters][4];
 };
-static_assert(sizeof(TransConstants) == 304, "TransConstants must match particles_trans.hlsl");
+static_assert(sizeof(TransConstants) == 304 + kTransEmitters * 32,
+              "TransConstants must match particles_trans.hlsl");
 
 // How far behind a surface an element has faded out entirely. It is the one
 // number the soft intersection has, and it wants to be about the size of the
@@ -932,6 +937,9 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
         c.key_lux[k] = f.key_lux[k];
         c.sky_mean[k] = f.sky_mean[k];
     }
+    c.emit_n = float(f.emitters < 0 ? 0 : (f.emitters > kTransEmitters ? kTransEmitters : f.emitters));
+    std::memcpy(c.emit_pos, f.emit_pos, sizeof c.emit_pos);
+    std::memcpy(c.emit_lux, f.emit_lux, sizeof c.emit_lux);
     c.sixway_on = f.sixway ? 1.0f : 0.0f;
     c.pool_size = float(pool_size_);
     c.debug = trans_debug_ ? 1.0f : 0.0f;
