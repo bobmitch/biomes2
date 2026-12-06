@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace engine {
@@ -113,6 +114,11 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     any_translucent_ = false;
     for (const particles::ParticleKind& k : table_.kinds)
         if (k.draw == particles::Draw::Translucent) any_translucent_ = true;
+    // BIOMES_TRANS_ALWAYS=1 holds the pass open with nothing alive, which
+    // is how a hang that only shows over thousands of PRESENTED frames is
+    // reproduced headlessly: --walk with this set records the pass every
+    // frame, exactly as the window did before the liveness gate.
+    trans_always_ = std::getenv("BIOMES_TRANS_ALWAYS") != nullptr;
 
     std::vector<KindGpu> gpu(table_.kinds.size());
     for (size_t i = 0; i < table_.kinds.size(); ++i) {

@@ -178,7 +178,7 @@ public:
     // -- so this is the conservative answer: true from an emit until the
     // longest life that burst could have had has run out, false the rest
     // of the time, which in the shipping world is all of it.
-    bool any_translucent() const { return any_translucent_ && trans_live_s_ > 0.0f; }
+    bool any_translucent() const { return any_translucent_ && (trans_always_ || trans_live_s_ > 0.0f); }
     // BIOMES_TRANS_DBG=1: flat magenta, no haze, no fade -- does the pass
     // run at all, asked before whether it is right.
     void set_translucent_debug(bool on) { trans_debug_ = on; }
@@ -247,6 +247,7 @@ private:
     bool trans_debug_ = false;
     bool trans_haze_ = true;
     bool any_translucent_ = false;
+    bool trans_always_ = false;   // BIOMES_TRANS_ALWAYS: hold the pass open
     float trans_live_s_ = 0.0f;   // how long a translucent element could still live
     ComPtr<ID3D12Resource> kinds_, reqs_buf_, pool_, readback_;
     ComPtr<ID3D12Resource> cursor_buf_, hits_;
