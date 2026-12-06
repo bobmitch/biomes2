@@ -1,8 +1,11 @@
 # ADR-013: Translucency is a pass of its own, after the composite
 
-Status: **proposed**, 2026-12-06. Nothing is built. **Supersedes ADR-008
-decision 13**, which foreclosed soft alpha and was right to, for the layer
-it described; what has changed is written down below rather than waved at.
+Status: **accepted**, 2026-12-06. **Phase 1 is BUILT** -- the pass, where it
+draws, the soft intersection and the guard; see "What phase 1 built" below.
+Phases 2 to 4 (sorting, the six-way bake, the shadow one element casts on
+another) are not. **Supersedes ADR-008 decision 13**, which foreclosed soft
+alpha and was right to, for the layer it described; what has changed is
+written down below rather than waved at.
 ADR-014 is smoke's own behaviour and depends on this for how it is drawn;
 this document is about drawing and says nothing about what anything does.
 
@@ -287,6 +290,99 @@ freezing the clock does not touch it. And `--particle-burst`'s: *a test that
 stands in for the caller tests everything except the caller*, so a guard
 that calls the emitter itself proves the layer and says nothing about
 whether anything in the game reaches it.
+
+## What phase 1 built, and what it measured
+
+Built 2026-12-06. `engine/particles/shaders/particles_trans.hlsl`, the pass
+and its root signature in `particles.{h,cpp}`, `Renderer::record_translucent`,
+a `vapour` row in particles.json, and `--shot ... --translucent-test` with
+`--no-translucent` as its A/B.
+
+**THE DRAW MODE RAN OUT OF BITS, which decided where it now lives.** It was
+the top TWO bits of the particle's COLOUR word, and thirty bits of 10:10:10
+colour leave exactly two: cutout, additive, cloud and flame had all four.
+A fifth mode could only have been a bit in the colour and a bit somewhere
+else, so it moved WHOLE into the kind word's spare 28..30, beside the cut,
+the group and the opacity -- every other per-kind thing the draw looks up and
+has no kind buffer to read, because the pool takes the one root SRV. The
+colour's top two bits are free now and `particle_common.hlsli` carries the
+whole word's bit map in one place, because two phases writing one spare word
+is a fault this codebase has paid for before.
+
+**The pass reads `depth_` itself, not the sea's copy.** The copy is only made
+inside `record_water`, so a frame with `--no-water` would have had a stale
+one; `depth_` already carries the sea's own depth and is readable for the
+whole post chain. The pass also owns its sky, aerial and mist transitions
+rather than relying on the sea having run.
+
+### The numbers
+
+Against the same scene with `--no-translucent` (the mutation), and against a
+MEASURED drift floor -- a fourth capture with the layer off in both, so every
+threshold is a ratio rather than a guess:
+
+| | drawn | mutant | drift |
+| --- | --- | --- | --- |
+| changed pixels in the near element's box (24 levels) | 5,995 | 1,061 | 977 |
+| pixels part way along a scanline through it, of 231 | 71 | 13 | -- |
+| changed pixels in the BURIED element's box | 6 | -- | -- |
+
+The scanline is what says soft alpha works at all: a cut-out spends whole
+pixels, so its edge is one or two pixels wide at any size. The buried
+element -- six metres under real ground -- is the depth test on its own.
+
+No regression: `--particle-test` 0 failures, `--particle-burst` every check
+ok (including the additive pass and the group light, which the mode move
+could have broken silently), `--fell` PASS with 219 chips from the game's own
+emitters. Shaders compile in 15 ms and 110 ms.
+
+**The steady cost is zero, and the FIRST gate was not enough.** Recording the
+pass only when a ROW asks for it is the obvious guard and it is defeated the
+moment such a row exists: with `vapour` in the table and nothing emitting it,
+the pass walked 22,600 dead slots a frame and cost **+0.28 ms at 1440p for a
+pass that drew nothing** (6.65 against 6.37 ms walking the shipping world).
+The gate is on LIVENESS now -- true from an emit until the longest life that
+row can roll has run out, run down on the simulation's own clock so a frozen
+capture holds it open -- and walking the shipping world is 6.36 ms against
+6.37 with the pass switched off entirely. A pool walk nobody can see is the
+one cost this layer has no excuse for, and it took a measurement to notice
+it was being paid.
+
+### THE HAZE IS REPORTED AND NOT ASSERTED, and that is the honest outcome
+
+Decision 1's own headline claim is the one phase 1 could not measure. Three
+instruments were built and all three failed for the same structural reason:
+**a translucent element is worth half a level to five levels of its own box's
+mean, and the air in front of it changes a fraction of THAT** -- which is
+under the drift between two captures of one scene. Switching the pass's haze
+off moved the near box by -1.32 levels and the far box by -0.81, both below
+their own drift, at 36 m, 151 m and 242 m, at 1x, 3x and 8x fog.
+
+The haze is not absent; it is small and a tonemapped BMP is coarse. Two
+things would be needed: a subject whose colour is FAR from the sky's (the air
+pulls everything towards that, and a pale grey element starts there), and
+dark terrain several hundred metres off to stand it against -- which the
+default vantage has nowhere to put, since looking down from 22 m the furthest
+terrain-backed sight line in frame is 36 m and everything past it is skyline.
+
+Tuning the threshold until it went green would have been a guard that passes
+with the haze deleted. The number is printed and the claim is untested;
+gaps.md carries it.
+
+### Three things that cost a measurement each
+
+- **The soft check PASSED WITH THE DRAW DELETED** at its first threshold.
+  Drift alone spends 11 of a scanline's 231 pixels part way and the bar was
+  8. Drawn it spends 71. The bar is 30 now -- and the lesson is the one
+  `--build-test` 21 already wrote down: run the mutant BEFORE choosing the
+  threshold, not after.
+- **A pale element against pale sky contributes nothing a pixel count can
+  see.** The far subject was placed over the skyline twice, at 242 m and
+  151 m, and both times its own contribution measured BELOW the drift in its
+  own box -- it was being drawn perfectly and was simply invisible.
+- **Scaling the far subject by the full distance ratio buried it.** At 35x it
+  was 28-49 m across, so lifting it 2 m left most of it underground and the
+  depth test correctly discarded it. The lift has to go with the size.
 
 ## Risks
 

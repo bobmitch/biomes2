@@ -151,16 +151,23 @@ struct VSOut {
 VSOut vs_core(uint vid, uint iid, bool want_additive) {
     const Particle p = g_pool[iid];
     VSOut o;
-    const uint mode = pt_mode(p.colour);
+    const uint mode = pt_mode(p.kind);
     // A flame is drawn in the ADDITIVE pass and shaped as its own thing.
     const bool flame = mode == PT_MODE_FLAME;
     const bool additive = mode == PT_MODE_ADDITIVE || flame;
     const bool cloud = mode == PT_MODE_CLOUD;
+    // ...and a TRANSLUCENT one belongs to NEITHER pass here: it is drawn
+    // after the composite, sorted (ADR-013). It has to be dropped BY NAME,
+    // because both passes walk the whole pool and a mode neither
+    // recognises falls through to the cutout branch -- which would draw
+    // every wisp of smoke as an opaque alpha-tested card.
+    const bool trans = mode == PT_MODE_TRANSLUCENT;
+    const bool mine = !trans && additive == want_additive;
     // Cutout and cloud share a pass and a pipeline: both are alpha-TESTED
     // and depth-writing, and only the cut and the lighting differ, so the
     // pixel shader branches rather than the pool being walked a third
     // time for a handful of motes.
-    if (p.life <= 0.0f || additive != want_additive) {
+    if (p.life <= 0.0f || !mine) {
         // A dead slot, or one belonging to the other pass: collapse it
         // off screen. One degenerate triangle is the whole cost of not
         // compacting the pool, and of drawing both modes from one.

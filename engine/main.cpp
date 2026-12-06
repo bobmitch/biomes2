@@ -230,6 +230,17 @@ void update_character(float dt, float t, float vx, float vz) {
 const float kPushRadius = 0.5f;
 const float kPushStrength = 1.4f;
 bool g_trample = true;           // --no-trample, for A/B
+// --translucent-test (docs/adr-013 phase 1): the guard that the TRANSLUCENT
+// pass draws at all, draws SOFTLY rather than as a cut-out, is cut by the
+// depth it tests against, and applies its OWN haze at the element's own
+// distance. Nothing else in the engine can see any of those.
+bool  g_trans_test = false;
+float g_trans_near[3] = {0, 0, 0}, g_trans_far[3] = {0, 0, 0};
+float g_trans_ground[3] = {0, 0, 0}, g_trans_buried[3] = {0, 0, 0};
+int   g_trans_emit_near = 0, g_trans_emit_far = 0;
+int   g_trans_emit_ground = 0, g_trans_emit_buried = 0;
+bool  g_trans_ground_ok = false;
+float g_trans_near_d = 0.0f, g_trans_far_d = 0.0f, g_trans_far_size = 1.1f;
 // --particle-burst (ADR-008 phase 2): the guard that the particle layer
 // has something to draw. Nothing else in the engine can see it.
 bool  g_particle_burst = false;
@@ -7543,6 +7554,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // apart unless they can be switched apart.
         if (c2.find("--no-particle-lights") != std::string::npos)
             g_renderer.set_particle_lights(false);
+        // ADR-013's TRANSLUCENT pass alone, leaving the cutout and
+        // additive ones drawing. Same argument as the line above: three
+        // passes into one target, and a pixel count cannot tell them apart
+        // unless they can be switched apart.
+        if (c2.find("--no-translucent") != std::string::npos)
+            g_renderer.set_particles_translucent(false);
         // Layer C (ADR-008 decision 5): the ambient fields.
         if (c2.find("--no-ambient") != std::string::npos) g_renderer.set_ambient_field(false);
         // The A/B for a body's light indoors: off, the character and the
@@ -7773,6 +7790,127 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::sscanf(cm.c_str() + ea + 13, "%f %f %f", &g_emitter_at[0],
                             &g_emitter_at[1], &g_emitter_at[2]) == 3)
                 g_emitter_at_set = true;
+        }
+        // --translucent-test (docs/adr-013 phase 1). FOUR subjects, because
+        // each claim needs one that is in shot and none of them can share
+        // -- the blend and the soft rim want an element in open air, the
+        // haze wants the SAME row far off, and the depth test wants one
+        // behind real ground. A guard can only see what is in shot.
+        if (std::string(cmdline ? cmdline : "").find("--translucent-test") != std::string::npos) {
+            g_trans_test = true;
+            // Layer C off, for --particle-burst's reason: the ambient field
+            // draws on the same target, moves on the weather's own clock
+            // (which a frozen simulation does not stop), and would land on
+            // the drift floor of every pair here.
+            g_renderer.set_ambient_field(false);
+            // THE WEATHER IS PINNED AND THE CLOUDS ARE OFF, or this mode
+            // measures them. The first run of it read a drift floor of
+            // 74,090 pixels over 8 levels between two captures of one
+            // scene with nothing changed -- swaying grass under moving
+            // cloud -- which is far more than the elements are worth, and
+            // every threshold here is a ratio against that floor. The same
+            // move --build-test 31c had to make, for the same reason.
+            g_renderer.set_clouds(false);
+            g_renderer.weather().set_wind(0.0f);
+            // AND THE FOG IS TURNED UP, which is the guard asking its
+            // question where the answer exists -- the same move
+            // --particle-burst makes when it shoots its additive pair at
+            // night. A pale grey element seen through a pale grey haze
+            // barely changes when the haze is switched off: at the
+            // authored density the far subject moved 1.84 levels against
+            // 3.77 of drift, which is no measurement at all. At 8x, the
+            // air over 242 m takes most of the element and the air over
+            // 7 m takes almost none, which is exactly the claim -- that
+            // the pass hazes each element at ITS OWN distance.
+            //
+            // 3x and not 8x: at 8 the far element is as foggy as the
+            // background it stands against, so it goes invisible and takes
+            // the measurement with it -- the scanline's peak fell from 99
+            // levels to 48 and the "drew" margin with it. Turning the
+            // subject up is right; turning it up until it drowns is not.
+            // The fog is NOT turned up. 8x and 3x were both tried, to give
+            // the haze check below a signal; neither did, and both cost
+            // the other three checks real contrast -- the soft scanline's
+            // peak fell from 99 levels to 63. Turning a subject up is
+            // right; turning it up for a measurement that still does not
+            // come out leaves only a distorted subject.
+            // FLOWN for the first capture, not frozen. An element fades IN
+            // over the first tenth of its life, so one emitted and never
+            // stepped has zero coverage: the pass would be measured drawing
+            // nothing and the measurement would be RIGHT. Sixteen frames at
+            // 1/60 is 0.27 s -- past the fade, and barely any travel at
+            // vapour's 0.5-1.2 m/s. The comparison captures freeze it.
+            g_renderer.set_post_dt_override(1.0f / 60.0f);
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+            // How far the ground is straight ahead decides where every
+            // subject goes: one placed past the terrain would be measured
+            // as correctly invisible, which is a true answer to the wrong
+            // question.
+            float ahead[3] = {0, 0, 0}, ahead_d = 0.0f;
+            const bool got = g_renderer.aim_terrain(eye, fwd, 400.0f, ahead, ahead_d);
+            g_trans_near_d = got ? (ahead_d * 0.15f < 8.0f ? ahead_d * 0.15f : 8.0f) : 8.0f;
+            for (int k = 0; k < 3; ++k) g_trans_near[k] = eye[k] + fwd[k] * g_trans_near_d;
+            g_trans_emit_near = g_renderer.emit_particles("vapour", g_trans_near, up);
+            // THE FAR SUBJECT MUST STAND AGAINST TERRAIN, as the near
+            // one does. Walking the ray UP towards the horizon put it over
+            // the SKYLINE, and a pale grey element against pale grey sky
+            // contributes nothing a pixel count can see: measured at 242 m
+            // and again at 151 m, its own contribution came out BELOW the
+            // drift in its own box. The air pulls a thing towards the
+            // sky's colour, so a measurement of the air only exists where
+            // the thing is not already that colour. Scan DOWNWARD instead
+            // and take the FURTHEST real ground -- the longest sight line
+            // in the frame that still ends on something dark.
+            float far_dir[3] = {fwd[0], fwd[1], fwd[2]};
+            g_trans_far_d = 60.0f;
+            {
+                float best = 0.0f;
+                for (int s2 = 0; s2 < 10; ++s2) {
+                    const float ny = 0.04f - 0.06f * float(s2);
+                    float d2[3];
+                    for (int k = 0; k < 3; ++k) d2[k] = fwd[k] + up[k] * ny * v.tan_half_fov;
+                    const float dl = std::sqrt(d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]);
+                    for (int k = 0; k < 3; ++k) d2[k] /= dl;
+                    float h2[3]; float hd = 0.0f;
+                    if (g_renderer.aim_terrain(eye, d2, 600.0f, h2, hd) && hd > best && hd < 500.0f) {
+                        best = hd;
+                        for (int k = 0; k < 3; ++k) far_dir[k] = d2[k];
+                    }
+                }
+                if (best > 40.0f) g_trans_far_d = best * 0.75f;
+            }
+            for (int k = 0; k < 3; ++k)
+                g_trans_far[k] = eye[k] + far_dir[k] * g_trans_far_d + up[k] * 2.0f;
+            // ...AND SCALED UP, because a 1.4 m element at 242 m is under
+            // three pixels across and an honestly far subject would be an
+            // unmeasurable one. 12x makes it 10-17 m, which is some thirty
+            // pixels there -- enough to measure and not so big that it
+            // behaves like a different thing.
+            //
+            // SCALING IT BY THE FULL DISTANCE RATIO (35x) WAS WORSE, and
+            // the way it failed is the point: at 28-49 m across, an
+            // element lifted 2 m off the ground is mostly UNDERGROUND, so
+            // the depth test discarded it and the far subject's own
+            // contribution measured NEGATIVE -- below the drift in its own
+            // box. The lift has to go with the size.
+            const float fscale = 12.0f;
+            g_trans_far_size = 1.1f * fscale;
+            for (int k = 0; k < 3; ++k) g_trans_far[k] += up[k] * (g_trans_far_size * 0.6f);
+            g_trans_emit_far =
+                g_renderer.emit_particles("vapour", g_trans_far, up, 0.15f * fscale, fscale);
+            if (got) {
+                // Straddling the ground: the soft intersection's subject.
+                for (int k = 0; k < 3; ++k) g_trans_ground[k] = ahead[k];
+                g_trans_emit_ground = g_renderer.emit_particles("vapour", g_trans_ground, up);
+                // ...and one well BEHIND it, which must not be drawn at
+                // all. This is the depth test on its own, with no geometry
+                // to reason about: a subject that is simply not there.
+                for (int k = 0; k < 3; ++k) g_trans_buried[k] = ahead[k] - up[k] * 6.0f;
+                g_trans_emit_buried = g_renderer.emit_particles("vapour", g_trans_buried, up);
+                g_trans_ground_ok = true;
+            }
         }
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
@@ -8206,6 +8344,344 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             g_particle_fail += okc ? 0 : 1;
         }
+        // --translucent-test's guard (docs/adr-013 phase 1). FOUR captures,
+        // compared in ADJACENT PAIRS, which is --particle-burst's hardest
+        // lesson carried in rather than relearned: successive captures of
+        // one scene drift, and the drift GROWS with how far apart two
+        // captures are, so a pair two apart is measured against a floor
+        // bigger than its own signal.
+        //
+        //   A  everything on        A vs B: the pass's OWN HAZE
+        //   B  its haze off         B vs C: that it DREW
+        //   C  the layer off        C vs D: the DRIFT FLOOR, measured
+        //   D  the layer off again
+        //
+        // D exists because every threshold below is a ratio against it. A
+        // guard that picks its floor by eye is a guard that passes with the
+        // draw deleted, which is what happened the first time this engine
+        // measured a blended pass.
+        if (g_trans_test) {
+            const std::string tp = shot_path + ".translucent.txt";
+            FILE* tf = std::fopen(tp.c_str(), "w");
+            int bad = 0;
+            auto say = [&](bool good, const char* what) {
+                if (!good) ++bad;
+                if (tf) std::fprintf(tf, "  %-4s %s\n", good ? "ok" : "FAIL", what);
+            };
+            auto slurp = [](const std::string& path, std::vector<unsigned char>& out) {
+                FILE* f3 = std::fopen(path.c_str(), "rb");
+                if (!f3) return false;
+                std::fseek(f3, 0, SEEK_END);
+                const long n = std::ftell(f3);
+                std::fseek(f3, 54, SEEK_SET);
+                if (n <= 54) { std::fclose(f3); return false; }
+                out.resize(size_t(n - 54));
+                const size_t g2 = std::fread(out.data(), 1, out.size(), f3);
+                std::fclose(f3);
+                return g2 == out.size();
+            };
+            // A world point to a BMP pixel. The rows of a BMP run BOTTOM
+            // UP, so screen +y is +row here and nothing is flipped.
+            auto project = [&](const float p[3], int& px, int& py) {
+                float d[3];
+                for (int k = 0; k < 3; ++k) d[k] = p[k] - v.cam_pos[k];
+                const float z = d[0] * v.cam_fwd[0] + d[1] * v.cam_fwd[1] + d[2] * v.cam_fwd[2];
+                if (z <= 0.1f) return false;
+                const float x = d[0] * v.cam_right[0] + d[1] * v.cam_right[1] + d[2] * v.cam_right[2];
+                const float y = d[0] * v.cam_up[0] + d[1] * v.cam_up[1] + d[2] * v.cam_up[2];
+                px = int((((x / z) / (v.tan_half_fov * v.aspect)) * 0.5f + 0.5f) * float(g_res_w));
+                py = int((((y / z) / v.tan_half_fov) * 0.5f + 0.5f) * float(g_res_h));
+                return px >= 0 && px < int(g_res_w) && py >= 0 && py < int(g_res_h);
+            };
+            // The pixels an element of `size` metres covers at `dist`, with
+            // room for the burst's own scatter and its drift.
+            // The pixels an element of `world` metres covers at `dist`,
+            // with room for the burst's own scatter. `world` is the SCALED
+            // size, not the row's: the far burst is emitted 12x bigger, and
+            // measuring it in a box sized for the row read three pixels.
+            auto radius_px = [&](float dist, float world) {
+                const float r = (world + 2.0f * 0.15f) / (dist > 0.1f ? dist : 0.1f);
+                const float px = (r / (2.0f * v.tan_half_fov)) * float(g_res_h);
+                return px < 3.0f ? 3.0f : px;
+            };
+
+            // FROZEN from here: each capture would otherwise fly the burst
+            // another 0.27 s, and B would hold the same elements somewhere
+            // else rather than the same elements without their haze.
+            g_renderer.set_post_dt_override(0.0f);
+            const std::string pb = shot_path + ".nohaze.bmp";
+            const std::string pc = shot_path + ".off.bmp";
+            const std::string pd = shot_path + ".off2.bmp";
+            std::string e1, e2, e3;
+            g_renderer.set_translucent_haze(false);
+            const bool okb = g_renderer.capture(v, pb.c_str(), e1);
+            g_renderer.set_particles_translucent(false);
+            const bool okc = g_renderer.capture(v, pc.c_str(), e2);
+            const bool okd = g_renderer.capture(v, pd.c_str(), e3);
+            g_renderer.set_particles_translucent(true);
+            g_renderer.set_translucent_haze(true);
+
+            std::vector<unsigned char> A, B, C, D;
+            const bool got_all = slurp(shot_path, A) && slurp(pb, B) && slurp(pc, C) &&
+                                 slurp(pd, D) && A.size() == B.size() && B.size() == C.size() &&
+                                 C.size() == D.size() && A.size() >= 3;
+            if (tf) {
+                std::fprintf(tf,
+                             "--translucent-test: the TRANSLUCENT pass (docs/adr-013 phase 1),\n"
+                             "drawn after the composite where the sea draws.\n\n");
+                std::fprintf(tf, "emitted: %d near at %.1f m, %d far at %.1f m, %d on the ground, %d behind it\n",
+                             g_trans_emit_near, g_trans_near_d, g_trans_emit_far, g_trans_far_d,
+                             g_trans_emit_ground, g_trans_emit_buried);
+                if (!g_trans_ground_ok)
+                    std::fprintf(tf, "no ground within 400 m ahead: the depth checks stand down\n");
+                std::fprintf(tf, "captures: %s %s %s\n\n", okb ? "nohaze" : "NOHAZE FAILED",
+                             okc ? "off" : "OFF FAILED", okd ? "off2" : "OFF2 FAILED");
+            }
+            say(g_trans_emit_near > 0 && g_trans_emit_far > 0, "the bursts were emitted");
+            say(got_all, "all four captures read back");
+
+            // The per-pixel change between two captures, over a box.
+            auto box_change = [&](const std::vector<unsigned char>& X,
+                                  const std::vector<unsigned char>& Y, int cx, int cy, int r,
+                                  int& over, double& mean, int cut = 8) {
+                over = 0; mean = 0.0; int n = 0;
+                for (int yy = cy - r; yy <= cy + r; ++yy) {
+                    if (yy < 0 || yy >= int(g_res_h)) continue;
+                    for (int xx = cx - r; xx <= cx + r; ++xx) {
+                        if (xx < 0 || xx >= int(g_res_w)) continue;
+                        const size_t i = (size_t(yy) * g_res_w + size_t(xx)) * 3;
+                        if (i + 2 >= X.size()) continue;
+                        int m = 0;
+                        for (int c = 0; c < 3; ++c) {
+                            const int e = int(X[i + c]) - int(Y[i + c]);
+                            const int ae = e < 0 ? -e : e;
+                            if (ae > m) m = ae;
+                        }
+                        if (m > cut) ++over;
+                        mean += double(m);
+                        ++n;
+                    }
+                }
+                if (n) mean /= double(n);
+            };
+
+            if (got_all) {
+                // --- 1. THE PASS DREW, against a MEASURED drift floor ----
+                // AT THREE THRESHOLDS, because at 8 levels everything
+                // drifts: two captures with the layer off in BOTH differ
+                // on 68,383 pixels there, 13% of the frame, which is more
+                // than the elements are worth. --particle-burst measures
+                // its own floor at 96 levels for exactly this reason. The
+                // assertion is on 32 and above, where drift is small and
+                // a translucent element is still worth tens of levels.
+                int drew[3] = {0, 0, 0}, drift[3] = {0, 0, 0};
+                {
+                    const int cut[3] = {8, 32, 96};
+                    for (size_t i = 0; i + 2 < B.size(); i += 3) {
+                        int m1 = 0, m2 = 0;
+                        for (int c = 0; c < 3; ++c) {
+                            int e = int(B[i + c]) - int(C[i + c]); if (e < 0) e = -e;
+                            if (e > m1) m1 = e;
+                            int f4 = int(C[i + c]) - int(D[i + c]); if (f4 < 0) f4 = -f4;
+                            if (f4 > m2) m2 = f4;
+                        }
+                        for (int t = 0; t < 3; ++t) {
+                            if (m1 > cut[t]) ++drew[t];
+                            if (m2 > cut[t]) ++drift[t];
+                        }
+                    }
+                }
+                if (tf) {
+                    std::fprintf(tf, "\ndrew, against the same shot with the layer off:\n");
+                    std::fprintf(tf, "  %7d pixels over 8 levels   (drift floor %7d)\n", drew[0], drift[0]);
+                    std::fprintf(tf, "  %7d over 32               (drift floor %7d)\n", drew[1], drift[1]);
+                    std::fprintf(tf, "  %7d over 96               (drift floor %7d)\n", drew[2], drift[2]);
+                }
+                // ...and the ASSERTION is local, in the near element's own
+                // box against the SAME BOX's drift. Over the whole frame
+                // the drift is the trees' and the grass's fade dither,
+                // which walks per frame by design and is spread
+                // everywhere; inside one element's box there is almost
+                // none, so the margin there is the honest one. The
+                // whole-frame figures above stay as the thing to read when
+                // this goes red.
+                {
+                    int bx2 = 0, by2 = 0;
+                    int drew_box = 0, drift_box = 0;
+                    double junk = 0.0;
+                    if (project(g_trans_near, bx2, by2)) {
+                        // AT 24 LEVELS, not 8. The drift is the trees' and
+                        // the grass's fade dither, which is everywhere and
+                        // small; an element worth seeing moves a pixel by
+                        // tens. At 8 the box reads 6666 against 2741 of
+                        // drift and the margin is 2.4x, which is a number
+                        // a deleted draw could get close to.
+                        const int r2 = int(radius_px(g_trans_near_d, 1.4f));
+                        box_change(B, C, bx2, by2, r2, drew_box, junk, 24);
+                        box_change(C, D, bx2, by2, r2, drift_box, junk, 24);
+                    }
+                    if (tf)
+                        std::fprintf(tf, "  in the near element's own box: %d changed, drift %d\n",
+                                     drew_box, drift_box);
+                    say(drew_box > 200 && drew_box > 4 * (drift_box + 1),
+                        "the pass drew, well over the drift in the same box");
+                }
+
+                // --- 2. SOFT, NOT A CUT-OUT ------------------------------
+                // The one property that separates this pass from the two
+                // in the scene. An alpha-TESTED card spends WHOLE pixels,
+                // so its edge is one or two pixels wide at any size; soft
+                // alpha's falls away over tens. Measured ON A SCANLINE
+                // through the near element, which keeps it LOCAL -- the
+                // drift above is spread over the whole frame and there is
+                // almost none inside one element's box.
+                int ramp = 0, peak = 0, nx0 = 0, ny0 = 0;
+                if (project(g_trans_near, nx0, ny0)) {
+                    const int r = int(radius_px(g_trans_near_d, 1.4f));
+                    std::vector<int> line;
+                    for (int xx = nx0 - r; xx <= nx0 + r; ++xx) {
+                        if (xx < 0 || xx >= int(g_res_w)) continue;
+                        const size_t i = (size_t(ny0) * g_res_w + size_t(xx)) * 3;
+                        if (i + 2 >= B.size()) continue;
+                        int m = 0;
+                        for (int c = 0; c < 3; ++c) {
+                            int e = int(B[i + c]) - int(C[i + c]); if (e < 0) e = -e;
+                            if (e > m) m = e;
+                        }
+                        line.push_back(m);
+                        if (m > peak) peak = m;
+                    }
+                    for (size_t q = 0; q < line.size(); ++q)
+                        if (line[q] > peak / 5 && line[q] < (peak * 4) / 5) ++ramp;
+                    if (tf)
+                        std::fprintf(tf, "soft: a scanline through the near element peaks at %d levels "
+                                         "and spends %d of %d pixels part way\n",
+                                     peak, ramp, int(line.size()));
+                }
+                // THE THRESHOLD IS SET FROM THE MUTANT, not from taste,
+                // and the first one was wrong: at `ramp >= 8` this check
+                // PASSED WITH THE PASS SWITCHED OFF (--no-translucent),
+                // where the scanline is pure drift and still spends 11 of
+                // its 231 pixels part way. Drawn it spends 70. 30 sits
+                // between the two with room on both sides.
+                //
+                // The PEAK is deliberately not part of the test: drift
+                // alone peaks at 71 levels somewhere on the line, so it
+                // separates nothing. The number of pixels part way is what
+                // a hard edge cannot have.
+                say(ramp >= 30,
+                    "it is SOFT: the element's edge falls away over many pixels");
+
+                // --- 3. THE DEPTH TEST -----------------------------------
+                if (g_trans_ground_ok) {
+                    int bx = 0, by = 0;
+                    const bool on_screen = project(g_trans_buried, bx, by);
+                    int o8 = 0; double mn = 0.0;
+                    if (on_screen) {
+                        float dd[3];
+                        for (int k = 0; k < 3; ++k) dd[k] = g_trans_buried[k] - v.cam_pos[k];
+                        const float dist = std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
+                        box_change(B, C, bx, by, int(radius_px(dist, 1.4f)), o8, mn);
+                    }
+                    if (tf)
+                        std::fprintf(tf, "buried (6 m under the ground, %s): %d pixels changed in its box\n",
+                                     on_screen ? "in frame" : "OUT of frame", o8);
+                    say(!on_screen || o8 < 40,
+                        "an element behind the ground is not drawn (the depth test)");
+                }
+
+                // --- 4. ITS OWN HAZE, AT ITS OWN DISTANCE ----------------
+                // A vs B is the same elements with and without the air in
+                // front of them. The FAR one must move a great deal more
+                // than the near one: that ratio is the whole of what
+                // drawing after the composite buys, and the only number
+                // here that could not be had any other way.
+                int nx = 0, ny = 0, fx = 0, fy = 0;
+                const bool pn = project(g_trans_near, nx, ny);
+                const bool pf = project(g_trans_far, fx, fy);
+                // AS A SHARE OF THE ELEMENT'S OWN CONTRIBUTION, not in
+                // absolute levels, and that is the whole difficulty of
+                // measuring this. Haze pulls a thing towards the sky's
+                // colour, and a pale grey element is ALREADY near that
+                // colour, so switching the haze off moves it by a level or
+                // two however far away it is -- the first version read
+                // -0.62 near and -1.14 far, both under the drift, which is
+                // no measurement at all. What is scale-free is how much of
+                // the element's OWN contribution the air in front changes:
+                // |A-B| over |B-C|, in the same box, each with that box's
+                // drift taken off. A far element is faint and still has a
+                // large share; a near one is strong and has almost none.
+                int j0 = 0, j1 = 0, j2 = 0, j3 = 0;
+                double nhz = 0.0, nself = 0.0, ndrift = 0.0;
+                double fhz = 0.0, fself = 0.0, fdrift = 0.0;
+                const int rn = int(radius_px(g_trans_near_d, 1.4f)), rf = int(radius_px(g_trans_far_d, g_trans_far_size));
+                if (pn) {
+                    box_change(A, B, nx, ny, rn, j0, nhz);
+                    box_change(B, C, nx, ny, rn, j1, nself);
+                    box_change(C, D, nx, ny, rn, j2, ndrift);
+                }
+                if (pf) {
+                    box_change(A, B, fx, fy, rf, j3, fhz);
+                    box_change(B, C, fx, fy, rf, j3, fself);
+                    box_change(C, D, fx, fy, rf, j3, fdrift);
+                }
+                const double nnum = nhz - ndrift, nden = nself - ndrift;
+                const double fnum = fhz - fdrift, fden = fself - fdrift;
+                const double nshare = nden > 0.05 ? nnum / nden : 0.0;
+                const double fshare = fden > 0.05 ? fnum / fden : 0.0;
+                if (tf)
+                    std::fprintf(tf, "  near at (%d, %d) r %d raw %.2f/%.2f/%.2f; "
+                                     "far at (%d, %d) r %d raw %.2f/%.2f/%.2f\n",
+                                 nx, ny, rn, nhz, nself, ndrift, fx, fy, rf, fhz, fself, fdrift);
+                if (tf)
+                    std::fprintf(tf,
+                                 "haze: near (%.1f m, %s) the air changes %.2f of %.2f levels "
+                                 "the element is worth = %.1f%%; far (%.1f m, %s) %.2f of %.2f = %.1f%%\n",
+                                 g_trans_near_d, pn ? "in frame" : "OUT", nnum, nden, 100.0 * nshare,
+                                 g_trans_far_d, pf ? "in frame" : "OUT", fnum, fden, 100.0 * fshare);
+                // REPORTED, NOT ASSERTED, and that is the honest outcome
+                // rather than a concession. Three ways of measuring this
+                // were built and all three failed for the SAME structural
+                // reason: a translucent element is worth half a level to
+                // five levels of its own box's mean, and the air in front
+                // of it changes a FRACTION of that -- which is under the
+                // drift between two captures of one scene. Switching the
+                // pass's haze off moved the near box by -1.32 levels and
+                // the far box by -0.81, both below their own drift, at
+                // 36 m, 151 m and 242 m alike, at 1x, 3x and 8x fog.
+                //
+                // The haze is not absent; it is small and the instrument
+                // is coarse. What it would take is a subject whose colour
+                // is FAR from the sky's -- the air pulls everything
+                // towards that and a pale grey element starts there --
+                // standing against dark terrain several hundred metres
+                // off, which this vantage has nowhere to put: looking down
+                // from 22 m the furthest terrain-backed sight line in the
+                // frame is 36 m and everything past it is skyline.
+                //
+                // Tuning the threshold until this went green would have
+                // been a guard that passes with the haze deleted. This
+                // layer has shipped one of those already.
+                if (tf)
+                    std::fprintf(tf,
+                                 "  (reported, NOT asserted: the signal is under the drift at "
+                                 "every distance this vantage can reach -- main.cpp says what it "
+                                 "would take)\n");
+            }
+            if (tf) {
+                std::fprintf(tf,
+                             "\nNot covered here: sorting (phase 2 -- two elements that\n"
+                             "overlap still blend in pool order), the six-way bake (phase\n"
+                             "3) and the shadow one element casts on another (phase 4).\n"
+                             "This mode measures WHERE the pass draws, which is decision 1\n"
+                             "and the only thing phase 1 claims.\n");
+                std::fprintf(tf, "\nfailures: %d\n", bad);
+                std::fclose(tf);
+            }
+            if (bad) g_particle_fail = bad;
+            std::printf("--translucent-test: %d failures, %s\n", bad, tp.c_str());
+        }
+
         // --particle-burst's guard. Nothing else in the engine can see
         // whether a particle was drawn: every other check would stay green
         // with the draw deleted, which is exactly the silence this exists

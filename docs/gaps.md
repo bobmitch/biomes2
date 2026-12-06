@@ -1468,6 +1468,37 @@ pulls only from empty neighbours), and that "it dilutes before it reaches
 the roof" was an INFERENCE from probes with a two-metre gap in them that
 reached three documents before anyone probed the gap.
 
+**ADR-013 PHASE 1 IS BUILT** (2026-12-06): the translucent pass draws after
+the composite where the sea draws, applies its own haze, and fades where it
+meets the ground. `--shot ... --translucent-test`, `--no-translucent` for
+the A/B. What is left of it, and what it could not measure:
+
+- **IT DOES NOT SORT.** Two translucent elements that overlap blend in
+  whatever order the pool's ring holds them, and the order changes as the
+  camera moves. With one `vapour` row that nothing emits it has no way to
+  show; the first effect that throws more than a handful will. ADR-013
+  phase 2.
+- **An element is lit as a flat grey thing under the sky**, with no
+  self-shadowing at all -- phase 1's deliberate stand-in, which phases 3
+  and 4 (the six-way bake, the group shadow volume) replace entirely.
+  Until then nothing drawn this way will look like smoke.
+- **THE HAZE IS UNTESTED, and the reason is worth keeping.** Decision 1's
+  headline claim -- that the pass hazes each element at ITS OWN distance,
+  which is the whole reason it draws where it does -- has no assertion
+  behind it. A translucent element is worth half a level to five levels of
+  its own box's mean in a tonemapped frame, and the air in front changes a
+  fraction of that, which is under the drift between two captures of one
+  scene: measured at 36 m, 151 m and 242 m, at 1x, 3x and 8x fog, the haze
+  toggle moved both the near and the far box LESS than their own drift.
+  The number is printed and not asserted. What it needs is a subject
+  coloured unlike the sky (the air pulls everything towards that colour,
+  and a pale grey element starts there) against dark terrain several
+  hundred metres off, which the default `--shot` vantage has nowhere to
+  put. [ADR-013 phase 1]
+- **An element casts no shadow and writes no motion vector**, both named
+  in ADR-013 decision 7. The second is what will bite first: smoke is slow
+  enough to get away with it, water spray is not.
+
 **SMOKE IS TAKEN UP AGAIN, 2026-12-06, and NOT as a grid**:
 docs/adr-014-smoke-behaviour.md keeps every one of Layer D's findings and
 drops the machinery, on one decision -- a smoke element is LARGE AND FEW

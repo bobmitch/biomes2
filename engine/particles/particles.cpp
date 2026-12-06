@@ -107,6 +107,12 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     }
     if (sum <= 0) { error = "particles: an empty pool"; return false; }
     pool_size_ = UINT(sum);
+    // Does any row want the translucent pass? If none does, the renderer
+    // never records it, and the shipping world pays nothing for a pass it
+    // has no rows for (docs/adr-013 phase 1).
+    any_translucent_ = false;
+    for (const particles::ParticleKind& k : table_.kinds)
+        if (k.draw == particles::Draw::Translucent) any_translucent_ = true;
 
     std::vector<KindGpu> gpu(table_.kinds.size());
     for (size_t i = 0; i < table_.kinds.size(); ++i) {
@@ -119,13 +125,15 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.bounce[0] = k.restitution;
         g.bounce[1] = k.friction;
         g.bounce[2] = collide_code(k.collide);
-        // The DRAW MODE as a code, 0 cutout / 1 additive / 2 cloud / 3
-        // flame; the spawn packs it into the particle's top two colour
-        // bits, which is all four of them.
-        g.bounce[3] = k.draw == particles::Draw::Cutout     ? 0.0f
-                      : k.draw == particles::Draw::Additive ? 1.0f
-                      : k.draw == particles::Draw::Cloud    ? 2.0f
-                                                            : 3.0f;
+        // The DRAW MODE as a code; the spawn packs it into three bits of
+        // the particle's KIND word (PT_MODE_SHIFT). This is the ONE place
+        // particles::Draw and PT_MODE_* are mapped onto each other, so a
+        // mode added to either must be added here.
+        g.bounce[3] = k.draw == particles::Draw::Cutout      ? 0.0f   // PT_MODE_CUTOUT
+                      : k.draw == particles::Draw::Additive  ? 1.0f   // PT_MODE_ADDITIVE
+                      : k.draw == particles::Draw::Cloud     ? 2.0f   // PT_MODE_CLOUD
+                      : k.draw == particles::Draw::Flame     ? 3.0f   // PT_MODE_FLAME
+                                                             : 4.0f;  // PT_MODE_TRANSLUCENT
         g.size_life[0] = k.size_m.lo; g.size_life[1] = k.size_m.hi;
         g.size_life[2] = k.life_s.lo; g.size_life[3] = k.life_s.hi;
         g.emit[0] = shape_code(k.emit.shape);
@@ -380,6 +388,10 @@ int Particles::emit(int kind, const float pos[3], const float dir[3], float radi
     if (count < 1) count = 1;
     if (count > int(kMaxPerBurst)) count = int(kMaxPerBurst);
     if (count > k.budget) count = k.budget;
+    // A translucent burst keeps the pass recorded until the longest life
+    // this row can roll has run out (any_translucent() says why).
+    if (k.draw == particles::Draw::Translucent && k.life_s.hi > trans_live_s_)
+        trans_live_s_ = k.life_s.hi;
 
     float d[3] = {dir[0], dir[1], dir[2]};
     const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -415,6 +427,13 @@ int Particles::emit(int kind, const float pos[3], const float dir[3], float radi
 
 void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
                        D3D12_GPU_DESCRIPTOR_HANDLE world) {
+    // ...and it runs down here, on the simulation's own clock, so a frozen
+    // capture (--post-dt 0) holds the pass open exactly as it holds the
+    // elements still.
+    if (trans_live_s_ > 0.0f) {
+        trans_live_s_ -= f.dt;
+        if (trans_live_s_ < 0.0f) trans_live_s_ = 0.0f;
+    }
     if (!ready_) return;
 
     const UINT nreq = UINT(reqs_.size());
@@ -573,6 +592,207 @@ void Particles::record_draw_additive(ID3D12GraphicsCommandList* cmd) {
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
     cmd->SetPipelineState(draw_add_pso_.Get());
+    cmd->DrawInstanced(6, pool_size_, 0, 0);
+    pool_for_draw(cmd, false);
+}
+
+namespace {
+// Must match cbuffer TransConstants in particles_trans.hlsl: 256 bytes.
+struct TransConstants {
+    float view_proj[16];
+    float cam_pos[3];      float near_plane;
+    float cam_fwd[3];      float far_plane;
+    float inv_size[2];     float cam_alt_km;    float fog_on;
+    float sky_sun_dir[3];  float fog_near;
+    float sky_moon_dir[3]; float fog_log_ratio;
+    float sun_disk[3];     float cam_sky;
+    float moon_disk[3];    float soft_m;
+    float hfog[3][4];
+    float pool_size;       float debug;         float haze_on;   float pad0;
+    float pad1[4];
+};
+static_assert(sizeof(TransConstants) == 256, "TransConstants must match particles_trans.hlsl");
+
+// How far behind a surface an element has faded out entirely. It is the one
+// number the soft intersection has, and it wants to be about the size of the
+// things it serves: much smaller and the fade is a hard edge again, much
+// bigger and an element lying along the ground never reaches full strength.
+const float kTransSoft = 0.5f;
+const char* kTransShader = "engine/particles/shaders/particles_trans.hlsl";
+}  // namespace
+
+// THE TRANSLUCENT PASS (docs/adr-013 phase 1), which is a pass and not a
+// pipeline on the terrain's root: it draws after cs_composite, onto the lit
+// scene, with the post chain's textures bound and no DSV at all.
+bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], std::string& error) {
+    if (!device_) { error = "particles: init_translucent before init"; return false; }
+    for (UINT f = 0; f < kFrames; ++f) {
+        D3D12_HEAP_PROPERTIES hp = {};
+        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = sizeof(TransConstants);
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+                                                    D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                                    IID_PPV_ARGS(&trans_cb_[f])))) {
+            error = "particles: translucent constants";
+            return false;
+        }
+        trans_cb_[f]->Map(0, nullptr, &trans_cb_cpu_[f]);
+    }
+    {
+        // b0 the constants, t0 the pool as a ROOT SRV (as the two scene
+        // passes have it), and ONE TABLE for the post chain's textures at
+        // their own slots in the renderer's heap. Those are the sea's own
+        // descriptors, so nothing is created here and nothing new is bound.
+        D3D12_DESCRIPTOR_RANGE r[4] = {};
+        for (UINT k = 0; k < 4; ++k) {
+            r[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            r[k].NumDescriptors = 1;
+            r[k].BaseShaderRegister = 1 + k;   // t1 depth, t2 sky view, t3 aerial, t4 mist
+            r[k].OffsetInDescriptorsFromTableStart = heap_slots[k];
+        }
+        D3D12_ROOT_PARAMETER p[3] = {};
+        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[0].Descriptor.ShaderRegister = 0;
+        p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[1].Descriptor.ShaderRegister = 0;
+        p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[2].DescriptorTable.NumDescriptorRanges = 4;
+        p[2].DescriptorTable.pDescriptorRanges = r;
+        // haze.hlsli's three samplers, as water.hlsl declares them. The
+        // third WRAPS IN U because the sky-view table wraps in azimuth.
+        D3D12_STATIC_SAMPLER_DESC ss[3] = {};
+        ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        ss[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+        ss[2].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        for (int k = 0; k < 3; ++k) {
+            ss[k].AddressU = ss[k].AddressV = ss[k].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            ss[k].MaxLOD = D3D12_FLOAT32_MAX;
+            ss[k].ShaderRegister = UINT(k);
+            ss[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        }
+        ss[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        D3D12_ROOT_SIGNATURE_DESC rsd = {};
+        rsd.NumParameters = 3;
+        rsd.pParameters = p;
+        rsd.NumStaticSamplers = 3;
+        rsd.pStaticSamplers = ss;
+        ComPtr<ID3DBlob> sig, serr;
+        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &serr)) ||
+            FAILED(device_->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
+                                                IID_PPV_ARGS(&trans_root_)))) {
+            error = "particles: translucent root signature";
+            if (serr) { error += ": "; error += static_cast<const char*>(serr->GetBufferPointer()); }
+            return false;
+        }
+    }
+    ComPtr<ID3DBlob> vs, ps;
+    if (!compile_shader(kTransShader, "vs_trans", "vs_5_1", vs, error) ||
+        !compile_shader(kTransShader, "ps_trans", "ps_5_1", ps, error))
+        return false;
+    // A FRESH desc with every field set here, never the cutout one mutated:
+    // "the same as that one except" is exactly the shape of bug that cost
+    // the additive pass a day (record_draw_additive says the rest).
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
+    pd.pRootSignature = trans_root_.Get();
+    pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.BlendState.AlphaToCoverageEnable = FALSE;
+    pd.BlendState.IndependentBlendEnable = FALSE;
+    D3D12_RENDER_TARGET_BLEND_DESC& b = pd.BlendState.RenderTarget[0];
+    b.BlendEnable = TRUE;
+    b.LogicOpEnable = FALSE;
+    b.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    b.BlendOp = D3D12_BLEND_OP_ADD;
+    // The scene's ALPHA is the post chain's debug mark (scene_flat writes a
+    // negative one and ps_final passes that colour straight through), so
+    // this leaves it alone, exactly as the rain does.
+    b.SrcBlendAlpha = D3D12_BLEND_ZERO;
+    b.DestBlendAlpha = D3D12_BLEND_ONE;
+    b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    b.LogicOp = D3D12_LOGIC_OP_NOOP;
+    b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN |
+                              D3D12_COLOR_WRITE_ENABLE_BLUE;
+    // NO DEPTH STATE AT ALL: no DSV is bound and the test is done by hand
+    // against the depth COPY, which the pixel shader is already reading for
+    // the soft fade. One read does both.
+    pd.DepthStencilState.DepthEnable = FALSE;
+    pd.DepthStencilState.StencilEnable = FALSE;
+    pd.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    pd.SampleMask = UINT_MAX;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 1;
+    pd.RTVFormats[0] = target;
+    pd.SampleDesc.Count = 1;
+    if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&trans_pso_)))) {
+        error = "particles: translucent CreateGraphicsPipelineState failed";
+        return false;
+    }
+    return true;
+}
+
+void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT frame,
+                                        const TransFrame& f, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                                        D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    if (!ready_ || !trans_pso_ || !draw_translucent_) return;
+    TransConstants c = {};
+    std::memcpy(c.view_proj, f.view_proj, sizeof c.view_proj);
+    for (int k = 0; k < 3; ++k) {
+        c.cam_pos[k] = f.cam_pos[k];
+        c.cam_fwd[k] = f.cam_fwd[k];
+        c.sky_sun_dir[k] = f.sky_sun_dir[k];
+        c.sky_moon_dir[k] = f.sky_moon_dir[k];
+        c.sun_disk[k] = f.sun_disk[k];
+        c.moon_disk[k] = f.moon_disk[k];
+    }
+    c.near_plane = f.near_plane;
+    c.far_plane = f.far_plane;
+    c.inv_size[0] = 1.0f / float(f.width ? f.width : 1);
+    c.inv_size[1] = 1.0f / float(f.height ? f.height : 1);
+    c.cam_alt_km = f.cam_alt_km;
+    c.cam_sky = f.cam_sky;
+    c.fog_on = f.fog_on;
+    c.fog_near = f.fog_near;
+    c.fog_log_ratio = f.fog_log_ratio;
+    std::memcpy(c.hfog, f.hfog, sizeof c.hfog);
+    c.soft_m = kTransSoft;
+    c.pool_size = float(pool_size_);
+    c.debug = trans_debug_ ? 1.0f : 0.0f;
+    c.haze_on = trans_haze_ ? 1.0f : 0.0f;
+    std::memcpy(trans_cb_cpu_[frame % kFrames], &c, sizeof c);
+
+    pool_for_draw(cmd, true);
+    D3D12_VIEWPORT vp = {};
+    vp.Width = float(f.width);
+    vp.Height = float(f.height);
+    vp.MaxDepth = 1.0f;
+    D3D12_RECT sc = {0, 0, LONG(f.width), LONG(f.height)};
+    cmd->RSSetViewports(1, &vp);
+    cmd->RSSetScissorRects(1, &sc);
+    cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->SetGraphicsRootSignature(trans_root_.Get());
+    cmd->SetGraphicsRootConstantBufferView(0, trans_cb_[frame % kFrames]->GetGPUVirtualAddress());
+    cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
+    cmd->SetGraphicsRootDescriptorTable(2, table);
+    cmd->SetPipelineState(trans_pso_.Get());
+    // Unsorted, in pool order: phase 2 is the sort. Two elements that
+    // overlap blend in whatever order the ring holds them, which is what
+    // phase 2 exists to fix and what phase 1 deliberately does not pretend
+    // to have fixed.
     cmd->DrawInstanced(6, pool_size_, 0, 0);
     pool_for_draw(cmd, false);
 }

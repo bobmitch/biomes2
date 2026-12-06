@@ -509,6 +509,12 @@ public:
     // can see whether a particle was drawn, and 240 KB a frame is only
     // worth paying when something is asking.
     void                   set_particle_readback(bool on) { particle_readback_ = on; }
+    // The TRANSLUCENT pass alone (docs/adr-013 phase 1), leaving the other
+    // two drawing: the A/B every check in --translucent-test is measured
+    // against, and `--no-translucent` on the command line.
+    void                   set_particles_translucent(bool on) { particles_.set_translucent(on); }
+    void                   set_translucent_debug(bool on) { particles_.set_translucent_debug(on); }
+    void                   set_translucent_haze(bool on) { particles_.set_translucent_haze(on); }
     // What the live particles were doing at the last frame's readback.
     bool                   particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed);
     // ...and how many of ONE kind are alive there, -1 if the pool could not
@@ -1112,6 +1118,11 @@ private:
     float rain_override_ = -1.0f;
     float wet_override_ = -1.0f;
     void record_rain();
+    // The particles' TRANSLUCENT pass (docs/adr-013 phase 1), onto the lit
+    // scene after the sea: it applies its own haze and reads the depth
+    // COPY, so it owns the transitions those need rather than relying on
+    // the sea having run.
+    void record_translucent();
     float clouds_cam_[3] = {1e9f, 1e9f, 1e9f};
     void record_clouds();
     bool detail_on_ = true;

@@ -14,25 +14,52 @@ struct Particle {
     float3 pos;  float life;    // seconds left; <= 0 is a dead slot
     float3 vel;  float size;    // metres across
     uint   kind; float life0;   // life at birth, for the fade
-    uint   seed; uint  colour;  // 10:10:10 linear rgb, and bit 30 the draw mode
+    uint   seed; uint  colour;  // 10:10:10 linear rgb; its top two bits FREE
 };
+
+// THE KIND WORD'S BITS, IN ONE PLACE, because two phases writing one spare
+// word is exactly where to look when a new term behaves as though it were
+// constant -- ADR-012 phase 5 paid an hour for that lesson and this layer
+// has three fields packed in here already. Anyone taking a free bit adds
+// it to this map in the same edit.
+//
+//   0..15  the kind      PT_KIND_MASK
+//   16..18 the cut       PT_CUT_SHIFT
+//   19..21 the group     PT_GROUP_SHIFT
+//   22..27 the opacity   PT_OPACITY_SHIFT
+//   28..30 the draw mode PT_MODE_SHIFT
+//   31     on_hit spent  PT_HIT_SPENT_BIT
+//
+// ...and the COLOUR word is 10:10:10 with its top two bits now free, since
+// the draw mode left them (below).
 
 uint pt_pack_rgb(float3 c) {
     const uint3 q = uint3(saturate(c) * 1023.0f + 0.5f);
     return q.x | (q.y << 10) | (q.z << 20);
 }
 
-// The top TWO bits of the colour word are the draw mode: 0 cutout, 1
-// additive, 2 cloud. The draw needs the kind's mode and has no kind buffer
-// to read it from (the pool takes the one root SRV), and thirty bits of
-// colour leave exactly two spare, so the mode travels with the particle as
-// the colour does.
-#define PT_MODE_SHIFT 30u
-#define PT_MODE_CUTOUT   0u
-#define PT_MODE_ADDITIVE 1u
-#define PT_MODE_CLOUD    2u
-#define PT_MODE_FLAME    3u   // drawn in the ADDITIVE pass, shaped as a flame
-uint pt_mode(uint colour) { return colour >> PT_MODE_SHIFT; }
+// The DRAW MODE, three bits of the KIND word, which says WHICH PASS draws a
+// particle. The draw needs it and has no kind buffer to read it from -- the
+// pool takes the one root SRV -- so it travels with the particle, as the
+// cut, the group and the opacity beside it do.
+//
+// IT LIVED IN THE COLOUR WORD'S TOP TWO BITS UNTIL ADR-013, and moved
+// because a FIFTH mode did not fit: thirty bits of colour leave exactly two
+// spare and all four values were spoken for. The alternative was a mode
+// split across two words, with its high bit over here anyway; moving it
+// whole is what keeps a mode one field, and it puts it beside every other
+// per-kind thing the draw looks up. Two bits of colour are free now.
+#define PT_MODE_SHIFT 28u
+#define PT_MODE_MASK  7u
+#define PT_MODE_CUTOUT      0u
+#define PT_MODE_ADDITIVE    1u
+#define PT_MODE_CLOUD       2u
+#define PT_MODE_FLAME       3u   // drawn in the ADDITIVE pass, shaped as a flame
+// ADR-013: the SORTED BLENDED pass, drawn after the composite where the sea
+// draws -- soft alpha, which decision 13 foreclosed and that ADR reopens.
+// It is the only mode not drawn among the scene's own passes.
+#define PT_MODE_TRANSLUCENT 4u
+uint pt_mode(uint kind) { return (kind >> PT_MODE_SHIFT) & PT_MODE_MASK; }
 
 // ...which left nowhere in the colour word for "this particle has already
 // spent its on_hit", so that rides in the top bit of the KIND word, where

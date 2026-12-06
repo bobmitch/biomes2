@@ -134,6 +134,59 @@ public:
     // day when it was working and merely dim.
     void set_additive(bool on) { draw_additive_ = on; }
 
+    // --- the TRANSLUCENT pass (docs/adr-013, phase 1) ----------------------
+    // Soft alpha, which the two passes above cannot carry: one is
+    // alpha-TESTED and the other commutes. This one draws AFTER the
+    // composite, where the sea draws, so it applies its own haze and has
+    // the depth copy for the soft intersection (decision 1). It owns a
+    // root signature of its own because of that -- a single blended
+    // target, no DSV, and the post chain's textures rather than the
+    // scene's.
+    struct TransFrame {
+        float view_proj[16];
+        float cam_pos[3], cam_fwd[3];
+        float near_plane, far_plane;
+        float cam_alt_km, cam_sky, fog_on, fog_near, fog_log_ratio;
+        float sky_sun_dir[3], sky_moon_dir[3], sun_disk[3], moon_disk[3];
+        float hfog[3][4];
+        unsigned width, height;
+    };
+    // `target` is the composited scene's format. `heap_slots` names where
+    // in the renderer's heap the four textures this reads live -- the depth
+    // COPY, the sky-view table, the aerial perspective and the mist, in
+    // that order -- which are the sea's own, so this creates no descriptor
+    // of its own. Separate from init() because it is a separate pipeline in
+    // a separate part of the frame, and because a renderer with no post
+    // chain has no use for it.
+    bool init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], std::string& error);
+    // Draws onto `rtv` (in RENDER_TARGET), reading `table`: the renderer's
+    // heap base, with the depth copy, the sky-view table, the aerial
+    // perspective and the mist at their own slots in it.
+    void record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT frame,
+                                 const TransFrame& f, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                                 D3D12_GPU_DESCRIPTOR_HANDLE table);
+    void set_translucent(bool on) { draw_translucent_ = on; }
+    bool translucent_ready() const { return trans_pso_ != nullptr; }
+    // Whether anything translucent could still be ALIVE, which is what the
+    // renderer gates recording the pass on.
+    //
+    // Gating on the TABLE alone was the first version and was measured to
+    // be not enough: the pass walks the whole pool like the other two, and
+    // with a translucent ROW in particles.json but nothing emitting it,
+    // walking 22,600 dead slots a frame cost +0.28 ms at 1440p for a pass
+    // that drew nothing at all. The CPU does not own life -- the GPU does
+    // -- so this is the conservative answer: true from an emit until the
+    // longest life that burst could have had has run out, false the rest
+    // of the time, which in the shipping world is all of it.
+    bool any_translucent() const { return any_translucent_ && trans_live_s_ > 0.0f; }
+    // BIOMES_TRANS_DBG=1: flat magenta, no haze, no fade -- does the pass
+    // run at all, asked before whether it is right.
+    void set_translucent_debug(bool on) { trans_debug_ = on; }
+    // The pass's OWN haze, off on its own: the A/B that measures
+    // decision 1's claim, since the same element near and far must
+    // move by very different amounts.
+    void set_translucent_haze(bool on) { trans_haze_ = on; }
+
     void record_readback(ID3D12GraphicsCommandList* cmd);
     const Readback* map_readback();
 
@@ -184,6 +237,17 @@ private:
     ComPtr<ID3D12PipelineState> spawn_pso_, integrate_pso_;
     ComPtr<ID3D12PipelineState> hit_reset_pso_, hit_spawn_pso_;
     ComPtr<ID3D12PipelineState> draw_pso_, draw_add_pso_;
+    // The translucent pass's own (above): its root signature is not the
+    // terrain's, because it draws after the composite.
+    ComPtr<ID3D12RootSignature> trans_root_;
+    ComPtr<ID3D12PipelineState> trans_pso_;
+    ComPtr<ID3D12Resource> trans_cb_[kFrames];
+    void* trans_cb_cpu_[kFrames] = {};
+    bool draw_translucent_ = true;
+    bool trans_debug_ = false;
+    bool trans_haze_ = true;
+    bool any_translucent_ = false;
+    float trans_live_s_ = 0.0f;   // how long a translucent element could still live
     ComPtr<ID3D12Resource> kinds_, reqs_buf_, pool_, readback_;
     ComPtr<ID3D12Resource> cursor_buf_, hits_;
     ComPtr<ID3D12PipelineState> group_pso_;

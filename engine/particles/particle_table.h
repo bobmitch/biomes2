@@ -43,7 +43,12 @@ enum class Layer { Ballistic, Ambient, Medium };
 // thinning as it rises and cooling from yellow-white to red. Many of them
 // overlapping is a flame; one is a lick of one. It sorts nothing either --
 // addition commutes.
-enum class Draw { Cutout, Additive, Cloud, Flame };
+// WHICH PASS draws a kind. Cutout and Cloud share the scene's alpha-tested
+// pass, Additive and Flame the blended one after it, and Translucent is
+// ADR-013's: sorted, after the composite, where the sea draws. Keep this in
+// step with PT_MODE_* in shaders/particle_common.hlsli -- particles.cpp's
+// `bounce[3]` is the one place the two are mapped onto each other.
+enum class Draw { Cutout, Additive, Cloud, Flame, Translucent };
 
 // The SHAPE a cutout speck is cut to. A disc cannot show that it is
 // turning, so the tumble in the draw needs something with an axis; a

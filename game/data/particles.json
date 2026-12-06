@@ -266,6 +266,45 @@
       "friction": 0.7,
       "_budget_note": "two callers now: the boot and a chip landing",
       "budget": 1200
+    },
+    {
+      "_note": [
+        "VAPOUR -- the first row to ask for the TRANSLUCENT pass",
+        "(docs/adr-013-translucency-layer.md, phase 1). Soft alpha, which",
+        "ADR-008 decision 13 foreclosed: it is possible because this pass",
+        "draws AFTER the composite, where the sea draws, so it applies its",
+        "own haze and has the depth buffer for a soft intersection.",
+        "",
+        "NOTHING IN THE GAME EMITS IT YET. It is the row --translucent-test",
+        "throws, and it is deliberately the dullest thing that could work:",
+        "a pale grey puff that rises a little and fades. Steam, spray and",
+        "ADR-014's smoke all descend from it, and each will want its own",
+        "row -- what they share is the PASS, not the numbers.",
+        "",
+        "`opacity` is the element's peak coverage at the middle of its",
+        "card, before the life fade and the soft intersection. The table's",
+        "default is 0.06, which is a cloud MOTE's thickness -- dozens",
+        "overlapping -- and far too thin for an element meant to be seen",
+        "on its own, so a translucent row sets it."
+      ],
+      "id": "vapour",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "size_m": [0.8, 1.4],
+      "colour": [196, 196, 200],
+      "opacity": 0.5,
+      "life_s": [2.5, 4.0],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 25,
+        "radius_m": 0.15,
+        "speed": [0.5, 1.2],
+        "count": [6, 10]
+      },
+      "forces": ["drag", "wind"],
+      "drag": 1.2,
+      "collide": "none",
+      "budget": 600
     }
   ]
 }

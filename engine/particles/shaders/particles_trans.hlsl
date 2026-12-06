@@ -1,0 +1,178 @@
+// ---------------------------------------------------------------------------
+// THE TRANSLUCENT PASS (docs/adr-013-translucency-layer.md, phase 1).
+//
+// Soft, semi-transparent alpha -- the thing ADR-008 decision 13 foreclosed.
+// It is possible here and nowhere else in the particle layer because of
+// WHERE this draws, which is decision 1 and is the whole of phase 1:
+//
+//   * AFTER cs_composite, where the sea draws. So this pass applies its OWN
+//     haze through haze.hlsli, at the element's own distance, instead of
+//     inheriting the atmosphere of whatever happens to be behind it. A plume
+//     at 20 m against open sky would otherwise be given six kilometres of it.
+//   * AFTER the sea, which has written its depth.
+//   * With the DEPTH COPY in hand, so an element crossing the ground fades
+//     out instead of cutting a hard line across it.
+//   * Still BEFORE TAA, so TAA resolves it like everything else.
+//
+// NO DSV IS BOUND, and the depth test is done by hand against that copy --
+// rain.hlsl's own shape, for a better reason here: the copy is already being
+// read for the soft fade, so testing against it costs one compare.
+//
+// WHAT PHASE 1 IS NOT. It does not sort (phase 2), so two overlapping
+// elements still blend in pool order; it is lit as a flat grey thing under
+// the sky, with no self-shadowing at all (phase 3 is the six-way bake, and
+// phase 4 the shadow one element casts on another). Phase 1 exists to prove
+// the PLACEMENT, which is what decision 1 claims and what no amount of
+// shading would fix if it were wrong.
+// ---------------------------------------------------------------------------
+#include "engine/render/lighting_units.h"
+#include "engine/render/atmosphere.h"
+#include "engine/particles/shaders/particle_common.hlsli"
+
+cbuffer TransConstants : register(b0) {
+    row_major float4x4 view_proj;
+    float3 cam_pos;       float near_plane;
+    float3 cam_fwd;       float far_plane;
+    float2 inv_size;      float cam_alt_km;     float fog_on;
+    float3 sky_sun_dir;   float fog_near;
+    float3 sky_moon_dir;  float fog_log_ratio;
+    float3 sun_disk;      float cam_sky;
+    float3 moon_disk;     float soft_m;         // the soft fade's reach, metres
+    float4 hfog_a;        // the exploration fog (haze.hlsli), as post.hlsl
+    float4 hfog_b;
+    float4 hfog_c;
+    float  pool_size;     float debug;          float haze_on;   float pad0;
+    float4 pad1;
+};
+
+StructuredBuffer<Particle> g_pool : register(t0);   // a ROOT SRV, as the other passes have
+Texture2D<float>  g_depth_in : register(t1);
+Texture2D<float4> g_skyview  : register(t2);
+Texture3D<float4> g_ap       : register(t3);
+Texture3D<float4> g_fog      : register(t4);
+SamplerState g_linear : register(s0);
+SamplerState g_point  : register(s1);
+SamplerState g_wrap_u : register(s2);
+
+#include "engine/render/shaders/haze.hlsli"
+
+// Phase 1's stand-in for lighting: an element is a flat grey thing under the
+// sky, its albedo times the zenith's own radiance. It is in NITS at any hour
+// for free, which is what lets the haze be judged at a sensible exposure --
+// and it is deliberately the dullest thing that could work, because phase 3
+// replaces all of it with the six-way bake and the fire's own light, and a
+// placeholder worth admiring is a placeholder nobody replaces.
+static const float kTransAmbient = 0.55f;
+
+struct VSOut {
+    float4 clip  : SV_Position;
+    float3 world : TEXCOORD0;
+    float2 uv    : TEXCOORD1;                    // the card, -1..1
+    nointerpolation float4 tint : TEXCOORD2;     // rgb albedo, a its peak coverage
+};
+
+VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    const Particle p = g_pool[iid];
+    VSOut o;
+    // A dead slot, or one belonging to a pass among the scene's own: collapse
+    // it off screen. The pool is a ring with dead slots by design and this
+    // pass walks all of it, as the other two do.
+    if (p.life <= 0.0f || pt_mode(p.kind) != PT_MODE_TRANSLUCENT) {
+        o.clip = float4(0.0f, 0.0f, -1.0f, 0.0f);
+        o.world = float3(0, 0, 0);
+        o.uv = float2(0, 0);
+        o.tint = float4(0, 0, 0, 0);
+        return o;
+    }
+    const float2 corner[6] = {
+        float2(-1, -1), float2(1, -1), float2(-1, 1),
+        float2(1, -1),  float2(1, 1),  float2(-1, 1)};
+    const float2 c = corner[vid % 6u];
+
+    float3 to_cam = cam_pos - p.pos;
+    const float d = length(to_cam);
+    to_cam = d > 1e-4f ? to_cam / d : float3(0, 0, 1);
+    float3 up = abs(to_cam.y) < 0.99f ? float3(0, 1, 0) : float3(1, 0, 0);
+    const float3 right = normalize(cross(up, to_cam));
+    up = cross(to_cam, right);
+
+    const float r = p.size * 0.5f;
+    const float3 wp = p.pos + right * (c.x * r) + up * (c.y * r);
+    o.world = wp;
+    o.clip = mul(float4(wp, 1.0f), view_proj);
+    o.uv = c;
+
+    // Fade in over the first tenth of its life and out over the last third,
+    // so nothing appears or vanishes at full strength. Soft alpha is what
+    // this pass is FOR, so the fade is in the alpha and not in a dither.
+    const float age = saturate(1.0f - p.life / max(p.life0, 1e-3f));
+    const float fade = saturate(age * 10.0f) * saturate((1.0f - age) * 3.0f);
+    o.tint = float4(pt_unpack_rgb(p.colour), pt_opacity(p.kind) * fade);
+    return o;
+}
+
+float4 ps_trans(VSOut i) : SV_Target {
+    // A soft round card: coverage falls to nothing at the rim, squared so
+    // the edge has no visible ring in it.
+    const float r2 = dot(i.uv, i.uv);
+    if (r2 >= 1.0f) discard;
+    const float rim = 1.0f - r2;
+    float a = i.tint.a * rim * rim;
+
+    const float3 ray = i.world - cam_pos;
+    const float dist = length(ray);
+    const float3 dir = dist > 1e-4f ? ray / dist : cam_fwd;
+
+    // THE DEPTH TEST AND THE SOFT FADE ARE ONE READ. Compare in VIEW Z, not
+    // in ray distance: the depth buffer holds z/w, so what it linearises to
+    // is the distance along the camera's forward axis and nothing else.
+    // SV_Position.w is NOT used for this -- what a pixel shader is handed
+    // there differs by convention and it is not worth being clever about
+    // when the world position is already interpolated.
+    const float2 suv = i.clip.xy * inv_size;
+    const float zs = g_depth_in.SampleLevel(g_point, suv, 0);
+    const float scene_z = near_plane * far_plane / (far_plane - zs * (far_plane - near_plane));
+    const float frag_z = dot(ray, cam_fwd);
+    if (frag_z > scene_z) discard;              // behind the scene: occluded
+    a *= saturate((scene_z - frag_z) / max(soft_m, 1e-3f));
+    if (a <= 0.002f) discard;                   // nothing a 16-bit target can hold
+
+    // Phase 1's flat light (above): no self-shadowing, no local lights.
+    float3 col = i.tint.rgb * sky_view_at(float3(0, 1, 0)) * kTransAmbient;
+
+    // ...AND ITS OWN HAZE, at its own distance, in the composite's order:
+    // aerial perspective, then the exploration fog, then the mist. The same
+    // three the sea applies to itself and in the same order, because this
+    // draws in the same place and for the same reason.
+    //
+    // The in-scatter terms are ADDED to the element's own radiance and the
+    // blend then multiplies the lot by `a`, so a nearly transparent element
+    // contributes nearly none of it -- which is right -- while the scene
+    // behind contributes its own full-distance share from the composite. The
+    // approximation is that the air IN FRONT of the element is counted once
+    // from each at their own depths rather than split exactly at the
+    // element; nothing that composites over a scene can split it, because
+    // the background's share was integrated before this pass existed.
+    //
+    // `haze_on` is the A/B --translucent-test measures decision 1's whole
+    // claim with: the same element, in the same frame, with and without
+    // the air in front of it. A far element must move a great deal more
+    // than a near one, and the difference between them IS the thing
+    // drawing here rather than in the scene buys.
+    if (haze_on > 0.5f) {
+        const float4 ap = aerial(suv, dist);
+        col = col * ap.a + ap.rgb * lerp(cam_sky, 1.0f, saturate((dist - 64.0f) / 192.0f));
+        const float4 hf = height_fog(cam_pos, dir, dist);
+        col = col * hf.a + hf.rgb;
+        const float4 mf = mist(suv, frag_z);
+        col = col * mf.a + mf.rgb;
+    }
+
+    // BIOMES_TRANS_DBG=1: flat magenta at full coverage, no haze and no
+    // fade, for finding out whether the pass runs at all before asking
+    // whether it is right. Not marked as a debug colour the way scene_flat
+    // is -- this draws after the tonemap's own input, so what is written
+    // here is what the exposure meters.
+    if (debug > 0.5f) return float4(1.0f, 0.0f, 1.0f, 1.0f);
+    return float4(col, a);
+}

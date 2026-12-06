@@ -177,15 +177,17 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint g
     p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
     p.life0 = p.life;
     // The cut travels with the particle, in the kind word's spare bits,
-    // and so does the light group (particle_common.hlsli says why).
+    // and so do the light group, the opacity and the DRAW MODE
+    // (particle_common.hlsli has the word's whole bit map and says why).
     p.kind = kind | (uint(k.extra.z + 0.5f) << PT_CUT_SHIFT) |
              ((group & PT_GROUP_MASK) << PT_GROUP_SHIFT) |
              ((uint(saturate(k.colour.w) * float(PT_OPACITY_MASK) + 0.5f) &
-               PT_OPACITY_MASK) << PT_OPACITY_SHIFT);
+               PT_OPACITY_MASK) << PT_OPACITY_SHIFT) |
+             ((uint(k.bounce.w + 0.5f) & PT_MODE_MASK) << PT_MODE_SHIFT);
     p.seed = seed;
     // The kind colour travels with the particle: the draw has no root
     // slot to look it up (particle_common.hlsli says why).
-    p.colour = pt_pack_rgb(k.colour.rgb) | (uint(k.bounce.w + 0.5f) << PT_MODE_SHIFT);
+    p.colour = pt_pack_rgb(k.colour.rgb);
     u_pool[index] = p;
 }
 

@@ -3587,6 +3587,22 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             std::snprintf(line, sizeof line, "particles: %zu kinds, pool %u",
                           ptab.kinds.size(), particles_.pool_size());
             startup_log().push_back(std::make_pair(std::string(line), 0.0));
+            // The TRANSLUCENT pass (docs/adr-013 phase 1), which is not on
+            // the terrain's root: it draws after the composite, so it reads
+            // the post chain's own textures -- the depth COPY, the sky-view
+            // table, the aerial perspective and the mist. They are the sea's
+            // descriptors; nothing new is created for this. A failure here
+            // leaves the other two passes running and says so, as a missing
+            // table does.
+            // depth_ ITSELF at slot 3, not the sea's copy at kWaterDepthSrv:
+            // the copy is only made inside record_water, so `--no-water`
+            // would leave a stale one, and depth_ already carries the sea's
+            // own depth and is readable for the whole post chain.
+            const UINT tslots[4] = {3, 10, 11, 32};
+            std::string terr;
+            if (!particles_.init_translucent(kSceneFormat, tslots, terr))
+                startup_log().push_back(
+                    std::make_pair(std::string("particles: no translucent pass: ") + terr, 0.0));
         }
         // Layer C, the ambient fields (ADR-008 phase 5). Nothing is stored
         // and there is no pool: it only needs the table's ambient rows and
@@ -4164,6 +4180,74 @@ void Renderer::wetness(float& wet, float& puddle) const {
     puddle = weather_now_.puddle;
 }
 
+// THE PARTICLES' TRANSLUCENT PASS (docs/adr-013 phase 1), onto the lit scene
+// after the sea and before the rain.
+//
+// It is here and not in record_scene because WHERE a blended pass draws is
+// what it can be correct about (decision 1): after cs_composite it applies
+// its OWN haze at the element's own distance, instead of inheriting the
+// atmosphere of whatever is behind it, and the depth buffer is readable, so
+// an element meeting the ground fades instead of cutting.
+//
+// It reads `depth_` ITSELF (heap slot 3), not the sea's copy: the copy is
+// only made inside record_water, so a frame with `--no-water` would have a
+// stale one, and depth_ already holds the sea's own depth and is in `read`
+// for the whole post chain.
+//
+// It owns the sky, aerial and mist transitions rather than relying on the
+// sea having run, for the same reason.
+void Renderer::record_translucent() {
+    auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+        D3D12_RESOURCE_BARRIER rb = {};
+        rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        rb.Transition.pResource = r;
+        rb.Transition.StateBefore = a;
+        rb.Transition.StateAfter = b;
+        rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmd_->ResourceBarrier(1, &rb);
+    };
+    const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    const D3D12_RESOURCE_STATES nps = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const bool fog = fog_on_ && mode_ != Mode::Wireframe;
+    tr(sky_view_tex_.Get(), nps, read);
+    tr(ap_tex_.Get(), nps, read);
+    if (fog) tr(fog_integrated_.Get(), nps, read);
+
+    Particles::TransFrame f = {};
+    std::memcpy(f.view_proj, view_proj_, sizeof f.view_proj);
+    for (int k = 0; k < 3; ++k) {
+        f.cam_pos[k] = cur_cam_[k];
+        f.cam_fwd[k] = cur_fwd_[k];
+        f.sky_sun_dir[k] = sky_frame_.sun_dir[k];
+        f.sky_moon_dir[k] = sky_frame_.moon_dir[k];
+        f.sun_disk[k] = sky_frame_.sun_disk[k];
+        f.moon_disk[k] = sky_frame_.moon_disk[k];
+    }
+    f.near_plane = kNearPlane;
+    f.far_plane = kFarPlane;
+    f.cam_alt_km = sky_frame_.cam_alt_km;
+    f.cam_sky = camera_sky_lit();
+    f.fog_on = fog ? 1.0f : 0.0f;
+    f.fog_near = kFogNear;
+    f.fog_log_ratio = std::log(kFogFar / kFogNear);
+    height_fog_constants(f.hfog, mode_ != Mode::Wireframe);
+    f.width = width_;
+    f.height = height_;
+
+    const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += SIZE_T(2) * rinc;
+    bind_shader_heaps(cmd_.Get());
+    particles_.record_draw_translucent(cmd_.Get(), UINT(frame_), f, rtv,
+                                       srv_heap_->GetGPUDescriptorHandleForHeapStart());
+
+    tr(sky_view_tex_.Get(), read, nps);
+    tr(ap_tex_.Get(), read, nps);
+    if (fog) tr(fog_integrated_.Get(), read, nps);
+    prof_.mark(cmd_.Get(), "particles translucent");
+}
+
 // Rain (ADR-005 C3) onto the lit scene, after the sea and before TAA. The
 // scene is a render target and the depth readable when this runs.
 void Renderer::record_rain() {
@@ -4501,14 +4585,20 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     const bool rain = !cam_under_ && rain_.ready() && (rain_intensity() > 0.001f || drips() > 0.001f);
     const bool bolt = !cam_under_ && lightning_.ready() && strike_.active && strike_.ground &&
                       strike_.channel > 0.001f && !wire;
+    // ADR-013 phase 1: only when a ROW asks for the pass. With no
+    // translucent kind in the table the pass is never recorded at all, so
+    // the shipping world pays nothing for a pool walk nobody can see.
+    const bool trans = !wire && particles_on_ && particles_.ready() &&
+                       particles_.translucent_ready() && particles_.any_translucent();
     if (water_pending_) {
         prof_.mark(cmd_.Get(), "composite");
         record_water();
         prof_.mark(cmd_.Get(), "sea");
-    } else if (rain || bolt) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    } else if (rain || bolt || trans) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (trans) record_translucent();
     if (rain) record_rain();
     if (bolt) record_lightning();
-    if (water_pending_ || rain || bolt) {
+    if (water_pending_ || rain || bolt || trans) {
         // Back to the post chain's bindings, which TAA and the meter use.
         bind_shader_heaps(cmd_.Get());
         cmd_->SetComputeRootSignature(post_root_.Get());
