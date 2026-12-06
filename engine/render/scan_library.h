@@ -91,8 +91,12 @@ public:
     // The table is an upload heap read in place, so this is only safe
     // before anything has drawn with the row -- which is init_builds.
     static const UINT kExtraRows = 64;
+    // `always` claims the row even with neither scan loaded, left as "no
+    // scan": what a caller wants when the shader finds a row by its place
+    // next to another (a roof's rafters read row + 1).
     int add_row(const std::string& primary, const float primary_srgb[3], const std::string& secondary,
-                const float secondary_srgb[3]);
+                const float secondary_srgb[3], bool always = false);
+    UINT rows_left() const { return table_ ? kExtraRows - extra_rows_ : 0u; }
     bool ready() const { return layers_ > 0; }
     // Each biome's authored rock albedo, linear, rgb per biome (the seabed
     // last): what the heightfield GI's top-down pass sees of a rock.

@@ -70,6 +70,8 @@ struct VSIn {
     // What a DETAILED mesh's vertex is made of: 0 the piece's own grain
     // (every box), 1 stone, 2 a log, 3 the ember bed (piece_table.h).
     float  mat : TEXCOORD1;
+    // A round stick's axis, zero on everything else (piece_table.h).
+    float3 tan : TEXCOORD2;
 };
 
 struct VSOut {
@@ -97,6 +99,7 @@ struct VSOut {
     // Where this piece starts in its scan, from where it stands: a run of
     // identical walls must not repeat one photograph panel by panel.
     nointerpolation float2 uvoff : TEXCOORD11;
+    nointerpolation float3 ltan : TEXCOORD12;    // a round stick's axis, model space
 };
 
 float3 qrot_build(float4 q, float3 v) {
@@ -121,6 +124,7 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.qrot = b.rot;
     o.look = b.look;
     o.mat = v.mat;
+    o.ltan = v.tan;
     o.uvoff = frac(b.pos.xz * float2(0.6180339f, 0.3819660f) + b.pos.y * 0.2718f) * 7.0f;
     o.lm = b.lm >= 0.0f ? float2(fmod(b.lm, kLmW) + v.lm.x, floor(b.lm / kLmW) + v.lm.y)
                         : float2(-1.0f, -1.0f);
@@ -726,6 +730,55 @@ void thatch_look(float row, float3 p, float3 lg, float3 dlx, float3 dly, float2 
     if (lg.y < 0.25f) albedo *= 0.85f;
 }
 
+// A RAFTER IN THE TIMBER SCAN: the row straight after the type's own
+// (renderer.cpp's init_builds claims it there), grain ALONG the pole as a
+// post's runs up it. A pole is round, and a uv wrapped round it needs an
+// angle with a seam in it somewhere, so it is two planar projections about
+// the axis instead -- the frame add_log builds the tube in, one plane
+// facing its sides and one its top and bottom -- weighted by which way the
+// normal faces. Each is a fixed plane in model space, so the explicit
+// gradients stay exact. A sawn end keeps the procedural look, as a post's
+// rings do. `nl` is the pixel's smooth MODEL-space normal; false leaves
+// everything as it was.
+bool rafter_scan(float row, float3 p, float3 nl, float3 ax, float3 dlx, float3 dly, float2 off,
+                 inout float3 albedo, inout float rough, out float3 n, inout float ao) {
+    n = nl;
+    if (dot(ax, ax) < 0.25f || abs(dot(nl, ax)) > 0.7f) return false;
+    const ScanMaterial sm = g_scan_mat[uint(row)];
+    if (sm.ground_layer < 0.0f) return false;
+    ax = normalize(ax);
+    float3 t1 = float3(ax.z, 0.0f, -ax.x);
+    t1 = dot(t1, t1) > 1e-6f ? normalize(t1) : float3(1.0f, 0.0f, 0.0f);
+    const float3 u1 = cross(ax, t1);
+    // The plane facing u1 is spanned by (ax, t1), the one facing t1 by
+    // (ax, u1). Sharp weights, so the blend between them is narrow.
+    float wa = abs(dot(nl, u1)), wb = abs(dot(nl, t1));
+    wa *= wa; wa *= wa; wb *= wb; wb *= wb;
+    const float ws = max(wa + wb, 1e-4f);
+    wa /= ws; wb /= ws;
+    const float k = sm.ground_inv_tile;
+    float3 alb = 0.0f, tilt = 0.0f;
+    float4 nra = 0.0f;
+    [unroll] for (int j = 0; j < 2; ++j) {
+        const float3 tv = j == 0 ? t1 : u1;
+        const float w = j == 0 ? wa : wb;
+        const float2 uv = float2(dot(p, ax), dot(p, tv)) * k + off + float(j) * float2(0.37f, 0.61f);
+        const float2 gx = float2(dot(dlx, ax), dot(dlx, tv)) * k;
+        const float2 gy = float2(dot(dly, ax), dot(dly, tv)) * k;
+        const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(uv, sm.ground_layer), gx, gy);
+        const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(uv, sm.ground_layer), gx, gy);
+        const float2 tn = b.xy * 2.0f - 1.0f;
+        alb += a.rgb * w;
+        nra += b * w;
+        tilt += (ax * tn.x - tv * tn.y) * w;
+    }
+    n = normalize(nl + tilt);
+    albedo = alb * sm.ground_tint;
+    rough = nra.z;
+    ao = nra.w;
+    return true;
+}
+
 // A NORMAL THAT FACES AWAY FROM THE EYE on a surface the eye can see. The
 // draw culls back faces, so every pixel here is on a FRONT face, and a
 // normal that dips away from the eye is a SMOOTH one -- a tube's or a
@@ -837,11 +890,19 @@ SceneOut ps_build(VSOut i) {
                         falb, frough, tn, fao);
             falb *= lerp(1.0f, 0.8f, fv);
         } else if (i.mat > 4.5f) {
-            // A RAFTER: a round pole up the slope, plain timber in the
-            // piece's own colour with a grain stretched along it.
+            // A RAFTER: a round pole up the slope in the timber scan a post
+            // and a beam wear (rafter_scan); without the packs, plain timber
+            // in the piece's own colour with a grain stretched along it.
             const float g = fire_noise(float3(i.local.x * 40.0f, i.local.y * 4.0f, i.local.z * 4.0f));
             falb = i.tint * (0.7f + 0.5f * g);
             frough = 0.8f;
+            if (i.mode < -0.5f) {
+                const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+                const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                float3 rn;
+                if (rafter_scan(-i.mode, i.local, nl, i.ltan, dlx, dly, i.uvoff, falb, frough, rn, fao))
+                    fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, card);
+            }
         } else if (i.mat > 3.5f) {
             // THATCH: the cover's straw, flat-faced bundles, so its own
             // face normal frames the scan.

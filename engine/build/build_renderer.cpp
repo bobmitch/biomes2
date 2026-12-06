@@ -246,16 +246,19 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     // That is the one reason the caster pass has a pixel shader at all.
     ComPtr<ID3DBlob> pss;
     if (!compile_shader(kShader, "ps_build_shadow", "ps_5_1", pss, error)) return false;
-    const D3D12_INPUT_ELEMENT_DESC layout[4] = {
+    const D3D12_INPUT_ELEMENT_DESC layout[5] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         // The surface cache's uv, in its TYPE's tile (piece_table.h).
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         // What a detailed mesh's vertex is made of (piece_table.h's `mat`).
-        {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        // A round stick's axis (piece_table.h's `tan`), for a rafter's scan.
+        {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32_FLOAT, 0, 36, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+    static_assert(sizeof(PieceDef::Vertex) == 48, "the input layout above is the vertex's");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = mesh_root;
-    pd.InputLayout = {layout, 4};
+    pd.InputLayout = {layout, 5};
     pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
     pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;

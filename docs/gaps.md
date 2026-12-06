@@ -1689,7 +1689,8 @@ What is recorded here because it constrains OTHER work:
   and is a piece of geometry along each roof's outer x edges (but a roof
   does not know which of its edges is outer). No RIDGE CAP either: two
   slopes simply meet. The straw also goes greenish in shade (the scan's
-  own grey-green under a blue sky), and the rafters read as pale strips.
+  own grey-green under a blue sky). (The rafters' pale strips were a
+  lightmap lookup, fixed 2026-12-06: CLAUDE.md, Building.)
   What the thatch costs is unmeasured: roughly 3,300 triangles a 2 x 2
   roof and 800 a 1 x 1, drawn into the cascades and every nearby light's
   six faces as well.

@@ -4404,7 +4404,15 @@ nearest the crosshair and the way to pick another is to point at it.
   of random length in the pixel shader AND the shadow pass, a strand never
   under 1.5 pixels wide so it thickens with distance rather than
   shimmering. Under the plate, round RAFTERS run up the slope on the 1 m
-  lattice. The straw wears the cover material's scan retinted to ITS
+  lattice, in the material's TIMBER scan (Wood059, what posts and beams
+  wear) with the grain along them -- they were a stretched value noise.
+  A scan row holds two scans and a roof's are the cover and the boards, so
+  a roof type gets a SECOND row straight after its own (`scan_detail`,
+  claimed together or not at all) and the shader reads row + 1. A pole is
+  round, so its uv is two planar projections about its axis rather than a
+  wrap with a seam, and the axis rides on the vertex (`Vertex::tan`, the
+  stride 36 -> 48 bytes): a tube's smooth normal is square to its axis all
+  the way round and cannot say which way the grain runs. The straw wears the cover material's scan retinted to ITS
   albedo, the boards underneath the piece's own colour -- `add_row` takes a
   colour per half. Streaks run down every face by projecting world-down
   into the face's plane, so no pitch is passed to the shader. `--put` takes
@@ -4625,11 +4633,20 @@ nearest the crosshair and the way to pick another is to point at it.
     underside picked the plate's UNDERSIDE -- the attic. All thatch reads a
     top face now, and every RAFTER an underside (its top half had been
     reading the daylit top). A `small` in a test was the Windows macro.
-  - **What it is NOT**: rafters still look bright against a scanned
-    plate's underside at a forced bright exposure (albedo: they are the
-    flat piece colour), and the room's mist shows sun shafts under any
-    thatched roof -- both on the shipping roofs alone, by control
-    (gaps.md).
+  - **The rafters' pale look was NOT their albedo** (fixed 2026-12-06,
+    a player's screenshot of a hip room at dawn): `--post-debug 7` had
+    them bright in the AMBIENT target beside a dark plate. Two lookups.
+    A rafter's SIDE, bent down from its own normal, asked for
+    (+-1, -1, 0), which the plate's +-x RIM meets at 1.0 and its pitched
+    underside at 0.71 -- so the sides of every rafter read the plate's
+    outer edge, which sees the sky. A rafter now takes the down-facing
+    face most square to its own axis (`Vertex::tan`). And on a hip or a
+    valley a lightmap face is the parallelogram on a triangle's legs,
+    whose half past the diagonal is traced in open air: a rafter ending
+    at the hip line read it as a bright band. A vertex projected there is
+    pulled back a texel and a half inside (`PieceDef::lm_triangles`).
+  - **What it is NOT**: the room's mist shows sun shafts under any
+    thatched roof, on the shipping roofs alone, by control (gaps.md).
   - `--build-test` 33 is the guard: a corner's edges land on a straight
     run's three points each way, a cap's eaves on both ridges at the run's
     own pitch, a gable's top on a roof's edge (and a small one's on half a

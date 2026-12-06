@@ -342,7 +342,7 @@ bool ScanLibrary::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12De
 }
 
 int ScanLibrary::add_row(const std::string& primary, const float primary_srgb[3],
-                         const std::string& secondary, const float secondary_srgb[3]) {
+                         const std::string& secondary, const float secondary_srgb[3], bool always) {
     if (!table_ || extra_rows_ >= kExtraRows) return -1;
     ScanMaterialGpu r = {};
     auto half = [&](const std::string& n, const float authored_srgb[3], float& layer, float& inv_tile, float tint[3], float& rough,
@@ -363,7 +363,7 @@ int ScanLibrary::add_row(const std::string& primary, const float primary_srgb[3]
                         r.ground_scan_rough, r.ground_depth);
     const bool b = half(secondary, secondary_srgb, r.rock_layer, r.rock_inv_tile, r.rock_tint, r.rock_rough,
                         r.rock_scan_rough, r.rock_depth);
-    if (!a && !b) return -1;
+    if (!a && !b && !always) return -1;
     const UINT row = base_rows_ + extra_rows_++;
     void* p = nullptr;
     D3D12_RANGE none = {0, 0};

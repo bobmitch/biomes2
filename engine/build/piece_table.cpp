@@ -299,6 +299,7 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
             for (int k = 0; k < 3; ++k) {
                 x.nrm[k] = t[k] * cx + u[k] * sx;
                 x.pos[k] = o[k] + x.nrm[k] * rad;
+                x.tan[k] = ax[k];
             }
             x.mat = mat;
             v.push_back(x);
@@ -315,7 +316,7 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
         const float* o = end ? b : a;
         const uint32_t cb = uint32_t(v.size());
         PieceDef::Vertex mid = {};
-        for (int k = 0; k < 3; ++k) { mid.pos[k] = o[k]; mid.nrm[k] = ax[k] * sg; }
+        for (int k = 0; k < 3; ++k) { mid.pos[k] = o[k]; mid.nrm[k] = ax[k] * sg; mid.tan[k] = ax[k]; }
         mid.mat = mat;
         v.push_back(mid);
         for (int s = 0; s <= sides; ++s) {
@@ -324,6 +325,7 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
             for (int k = 0; k < 3; ++k) {
                 x.pos[k] = o[k] + (t[k] * std::cos(ph) + u[k] * std::sin(ph)) * rad;
                 x.nrm[k] = ax[k] * sg;
+                x.tan[k] = ax[k];
             }
             x.mat = mat;
             v.push_back(x);
@@ -1059,6 +1061,7 @@ void build_corner(PieceDef& d, bool hip) {
             lm_face(d, o, u, w, pass ? (pl ? dU : dV) : (pl ? nU : nV));
         }
     }
+    d.lm_triangles = true;
     d.lo[0] = x0; d.lo[1] = -drop; d.lo[2] = z0;
     d.hi[0] = x1; d.hi[1] = r;     d.hi[2] = z1;
     // The plate, closed: the two triangles top and bottom and the square's
@@ -1489,12 +1492,32 @@ void PieceTable::build_geometry(PieceDef& d) {
         // half took the plate's TOP face -- the outside, in daylight -- and
         // in a sealed room every rafter was a bright line in the dark. It
         // takes the underside its own side faces.
+        //
+        // ...AND NOT A RIM. Bent down from its own normal, a rafter's SIDE
+        // (normal +-x) asked for (+-1, -1, 0), which a plate's +-x rim meets
+        // at 1.0 and its pitched underside at 0.71 -- so the sides of every
+        // rafter read the plate's outer edge strip, which sees the sky, and
+        // inside a dark room each rafter was a pale line lit as daylight
+        // (the plate's own boards beside it dark, as they should be). So it
+        // takes THE UNDERSIDE IT LIES AGAINST: of the faces pointing down,
+        // the one most square to its own axis -- which on a hip or a valley,
+        // with two planes, is the plane the rafter actually runs up.
         float rafter[3];
         if (x.mat > 4.5f && x.mat < 5.5f) {
             rafter[0] = x.nrm[0];
             rafter[1] = -std::fabs(x.nrm[1]) - 1.0f;
             rafter[2] = x.nrm[2];
             nd = rafter;
+            const float tl = x.tan[0] * x.tan[0] + x.tan[1] * x.tan[1] + x.tan[2] * x.tan[2];
+            int under = -1;
+            float sq = 2.0f;
+            for (size_t f = 0; tl > 0.25f && f < d.faces.size(); ++f) {
+                const float* m = d.verts[f * 4].nrm;
+                if (m[1] > -0.2f) continue;
+                const float s = std::fabs(m[0] * x.tan[0] + m[1] * x.tan[1] + m[2] * x.tan[2]);
+                if (s < sq - 1e-4f) { sq = s; under = int(f); }
+            }
+            if (under >= 0) nd = d.verts[size_t(under) * 4].nrm;
         }
         // AND THATCH IS ON TOP OF IT, all of it -- a bundle's butt facing
         // down the slope, the fringe, and a ridge roll's underside, which by
@@ -1524,9 +1547,23 @@ void PieceTable::build_geometry(PieceDef& d) {
             uu += du[k] * du[k]; vv += dv[k] * dv[k];
             pu += dp[k] * du[k]; pv += dp[k] * dv[k];
         }
-        const float u = (std::min)(1.0f, (std::max)(0.0f, uu > 0.0f ? pu / uu : 0.0f));
-        const float w = (std::min)(1.0f, (std::max)(0.0f, vv > 0.0f ? pv / vv : 0.0f));
+        float u = (std::min)(1.0f, (std::max)(0.0f, uu > 0.0f ? pu / uu : 0.0f));
+        float w = (std::min)(1.0f, (std::max)(0.0f, vv > 0.0f ? pv / vv : 0.0f));
         const Face& fa = d.faces[size_t(best)];
+        // PAST A TRIANGLE'S DIAGONAL IS OPEN AIR. A rafter ending at a hip
+        // line has its end a few centimetres over it, and read the texels
+        // there -- which see the sky -- as a bright band across every one.
+        // Pulled back along the diagonal's normal, a texel and a half inside
+        // so the smooth bilinear fetch takes nothing from past it either.
+        if (d.lm_triangles) {
+            const float span = float((std::min)(fa.n[0], fa.n[1]) - 1);
+            const float lim = span > 3.0f ? 1.0f - 1.5f / span : 0.5f;
+            if (u + w > lim) {
+                const float e = 0.5f * (u + w - lim);
+                u = (std::max)(0.0f, u - e);
+                w = (std::max)(0.0f, w - e);
+            }
+        }
         x.lm[0] = fa.o[0] + 0.5f + u * float(fa.n[0] - 1);
         x.lm[1] = fa.o[1] + 0.5f + w * float(fa.n[1] - 1);
     }
@@ -1812,6 +1849,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                     case PieceKind::RoofValley:
                         d.scan_primary = shakes;
                         d.scan_secondary = boards;
+                        d.scan_detail = timber;     // the rafters
                         // A covered roof's face is its cover's, in the
                         // cover's own colour.
                         if (d.cover >= 0 && !m_[size_t(d.cover)].scan_cover.empty()) {
@@ -1879,7 +1917,7 @@ int PieceTable::find(const std::string& id) const {
 std::vector<std::string> PieceTable::scan_names() const {
     std::vector<std::string> out;
     for (const PieceDef& d : p_)
-        for (const std::string* n : {&d.scan_primary, &d.scan_secondary})
+        for (const std::string* n : {&d.scan_primary, &d.scan_secondary, &d.scan_detail})
             if (!n->empty() && std::find(out.begin(), out.end(), *n) == out.end()) out.push_back(*n);
     return out;
 }

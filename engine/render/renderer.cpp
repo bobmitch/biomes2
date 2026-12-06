@@ -7137,8 +7137,16 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
         for (int i = 0; i < table->size(); ++i) {
             const build::PieceDef& d = (*table)[i];
             if (d.scan_primary.empty() && d.scan_secondary.empty()) continue;
+            // A type with RAFTERS needs a second row straight after its own
+            // (the shader reads row + 1), so both are claimed or neither:
+            // a row + 1 off the end of the table reads zeroes, which is
+            // layer 0 -- a real scan, the wrong one.
+            const bool detail = !d.scan_detail.empty();
+            if (detail && scans_.rows_left() < 2) continue;
             rows[size_t(i)] = scans_.add_row(d.scan_primary, d.scan_primary_srgb, d.scan_secondary, d.colour);
             if (rows[size_t(i)] >= 0) ++got;
+            if (rows[size_t(i)] >= 0 && detail)
+                scans_.add_row(d.scan_detail, d.colour, d.scan_detail, d.colour, true);
         }
         builds_.set_scan_rows(rows);
         char line[160];
