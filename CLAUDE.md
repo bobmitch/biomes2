@@ -2051,6 +2051,25 @@ nearest the crosshair and the way to pick another is to point at it.
   source of truth now (`character_height`, `character_half_height`,
   `character_radius`), and `--build-test` asserts the body and the
   navmesh's agent agree.
+  **AND THEN 1.70 (2026-12-06), for a roof's EAVE.** A roof's lattice is
+  on its plate's TOP surface, where every other piece's is mid-thickness,
+  so a roof sitting on 2 m walls hangs its plate's underside 0.17 m
+  (45 degrees) or 0.13 m (shallow) below the wall tops: a doorway with an
+  eave across it left **1.77 m** over the deck against a 1.80 m body and
+  Jolt's 2 cm of padding (a player's snapshot: a walkway between two walls
+  with a roof's eave spanning it). Inside a room it never showed, because
+  the plate rises a metre per metre away from the wall. Collision that
+  stopped at the snap surface was the other option and was not taken: a
+  head 15 cm into the planks under every eave. 0.50 + 0.35 is 1.70, the
+  navmesh's agent is 1.70 with it (seven 0.25 m cells where it was eight),
+  and **the drawn body is SCALED TO FIT** (`CharacterAnimator::set_scale`,
+  the capsule over the model's own top -- 1.84 m on the male pack, his
+  hair, so 0.924; creatures share it): unscaled, a head physics lets under
+  an eave goes through it on screen. The scale is in the animator's one
+  placement transform, so skinning, `joint_world` (the torch, the axe's
+  origin) and the planted foot agree, and the gait's speeds and stride
+  scale with it or the shorter legs would skate. `--build-test` 14c is
+  the reported case: 1.77 m of eave over the deck, and they walk under.
 - **Collision is ONE merged static mesh per cell**, not a body per
   piece: the 14-piece hut in `--build-test` is **2 bodies**. The pieces
   stay individual in the map, so destroying one is still a piece going
@@ -4554,6 +4573,73 @@ nearest the crosshair and the way to pick another is to point at it.
   `--build-test`, `--craft-test`, `--leak-test`, `--combat-test` and
   `--fell` 0 failures; the nav report's own 49 tiles and 97.8% coverage
   unmoved.
+- **GABLES, RIDGE CAPS AND ROOF CORNERS** (2026-12-06): the pieces a roof
+  needs to close an end, a gap and a corner, for both slopes. **A GABLE**
+  (`kind: gable`; 2x2, 2x1, 1x1, 1x0.5) is a right triangle w across and
+  h up, low at -x, with a TIMBER along its sloping top (drawn only, like a
+  wall's rails); both faces are the same boards, so the half turn that
+  makes the second of a pair shows nothing. **A RIDGE CAP** (`roof_cap`,
+  w along the ridge, h across it, `rise` to its peak) is two short plates
+  meeting at a peak with a roll of straw on the seam: where two runs stop
+  a module short of each other its eaves land on their ridges and it
+  carries their pitch on up -- the small gables close its ends. **A HIP
+  and a VALLEY** (`roof_ocorner`, `roof_icorner`, square) are two
+  triangular planes meeting on the diagonal, `r min(u, v)` and
+  `r max(u, v)`: a hip's eaves are its -x and -z edges and its apex is at
+  +x +z, a valley is low only at -x -z, and each continues a straight run
+  on the two edges a run meets -- one as it comes, one turned a quarter
+  round. The thatch is laid by ONE function for every one of them
+  (`lay_thatch`: a slope's own frame and a CLIP that is the diagonal on a
+  corner), and a straight roof's is unchanged.
+  - **THE LIGHT SEES PARTS, NOT A BOX** (`PieceDef::gi_parts`, piece_table.h's
+    `GiPart`): oriented boxes, each with its own yaw and pitch inside the
+    piece, so a part carries its own slab-to-face map in the surface cache
+    (`Type::packed_parts`) and `Structures::kMaxParts` is 8. A cap is two
+    plates EXACTLY; a gable eight strips cut at their middle (exact area,
+    a sliver of h / 16 under the top edge, inside the roof plate there); a
+    corner four CONSERVATIVE strips a triangle, 25% proud and never holed.
+    A staircase is either holed or proud: a hole under a roof is sky in
+    the room, so the corners stand proud. A cut at the middle was the
+    first thing tried and `--build-test` 33d goes red on it (15 of 1,681
+    points of the hip's plate in no part).
+  - **THEIR LIGHTMAP IS FOUR OR FIVE PARALLELOGRAMS**, not six faces of a
+    box: a triangle is the parallelogram on its legs, the trace takes a
+    texel's point as o + u s + w t, and a drawn triangle projects onto its
+    own face exactly. The half past the hypotenuse is texels nobody reads.
+    So `verts` is ONLY the lightmap's faces for these kinds; what is drawn
+    is `draw_verts` and what collides is `collide_verts`, as a stair's is.
+  - **THE DRAW'S `look` IS NOT THE KIND.** Three bits hold it; a cap and
+    both corners are roofs to the eye (the roof branch now finds each
+    face's own way up the slope from its normal, `slope_up`, which is
+    identical for a plain roof), and a gable is look 7 with its run and
+    rise in the fields a stair's pitch uses.
+  - **THREE THINGS IT FOUND, all fixed.** A RIDGE ROLL had a black wedge
+    down its whole length: an 8-sided tube's smooth normals swing 22
+    degrees across a facet and the pixel shader FLIPPED any normal facing
+    away from the eye, so the flip ran down each facet's diagonal. The
+    draw culls back faces, so a front face's normal is BENT to the
+    silhouette now (`face_eye`) and only the two-winding fringe card is
+    turned round -- which also helps every rafter and the campfire's
+    stones and logs. Then a dark BAND under the roll: thatch took its
+    surface-cache light from the face its normal points at, and a roll's
+    underside picked the plate's UNDERSIDE -- the attic. All thatch reads a
+    top face now, and every RAFTER an underside (its top half had been
+    reading the daylit top). A `small` in a test was the Windows macro.
+  - **What it is NOT**: rafters still look bright against a scanned
+    plate's underside at a forced bright exposure (albedo: they are the
+    flat piece colour), and the room's mist shows sun shafts under any
+    thatched roof -- both on the shipping roofs alone, by control
+    (gaps.md).
+  - `--build-test` 33 is the guard: a corner's edges land on a straight
+    run's three points each way, a cap's eaves on both ridges at the run's
+    own pitch, a gable's top on a roof's edge (and a small one's on half a
+    cap's end); no point of any true plate in no part; closed solids of
+    their exact volume; every roof part's plate face a face of the
+    lightmap. 22 and 25a learned that a piece of parts is asked of its
+    parts. `--put` stills of a gabled roof with a cap, a hip roof and an L
+    with a valley, at both slopes, are how it was looked at.
+    `--build-test`, `--craft-test` 0 failures; every `--leak-test`
+    verdict unchanged to the digit.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent
@@ -4658,8 +4744,16 @@ behaviour scripts): every phase of the ADR.**
   while held; Right Ctrl does nothing); 1.4 m/s (`stealth.crouch_speed`),
   no sprint -- Shift, a jump or swimming stands the player up. The
   animator blends `Crouch_Idle_Loop` to `Crouch_Fwd_Loop` by speed on the
-  crouch's own phase (`LocomotionInput::crouch`). The capsule keeps its
-  height.
+  crouch's own phase (`LocomotionInput::crouch`). **The capsule is
+  1.20 m crouched** (`PhysicsWorld::set_character_crouched`, Jolt's
+  `SetShape`, feet where they were): going down always succeeds, standing
+  back up only where the whole 1.70 m body fits -- under a beam the player
+  stays down whatever the key says, and `step_window_physics` makes
+  `g_crouch` whatever physics granted, so the slow walk and the crouch
+  animation follow the body. The camera's pivot and the first-person eye
+  come down 0.5 m with it, eased. `--build-test` 14d: a beam 1.35 m over a
+  deck stops a standing body, passes a crouched one, refuses to let it
+  stand up beneath it and lets it once clear.
 - **Sound** (`engine/player/stealth.h`): a source level in dB at 1 m --
   silent standing, crouch walk 35, walk 50, jog 60, sprint 70 (by speed,
   walk 1.4 m/s, jog 5, sprint 8), swimming 55, treading water 40, +4

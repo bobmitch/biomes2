@@ -93,6 +93,61 @@ void axis_points(float lo, float hi, std::vector<float>& out) {
 
 void build_snaps(PieceDef& d) {
     std::vector<float> xs, ys, zs;
+    // A ROOF CAP, A HIP AND A VALLEY are roofs, and theirs is a roof's
+    // lattice: whole metres in PLAN, lifted onto the top surface -- r min,
+    // r max, or the cap's two slopes -- so a corner's edges land on the
+    // runs either side of it and a cap's eaves land on their ridges.
+    if (d.kind == PieceKind::RoofCap || d.kind == PieceKind::RoofHip ||
+        d.kind == PieceKind::RoofValley) {
+        const float x0 = -0.5f * d.w, z0 = -0.5f * d.h;
+        axis_points(-0.5f * d.w, 0.5f * d.w, xs);
+        axis_points(-0.5f * d.h, 0.5f * d.h, zs);
+        for (size_t i = 0; i < xs.size(); ++i)
+            for (size_t k = 0; k < zs.size(); ++k) {
+                SnapPoint s;
+                s.p[0] = xs[i];
+                s.p[2] = zs[k];
+                if (d.kind == PieceKind::RoofCap) {
+                    const float r = d.rise > 0.0f ? d.rise : 0.5f * d.h;
+                    s.p[1] = r * (1.0f - std::fabs(zs[k]) / (0.5f * d.h));
+                } else {
+                    const float r = d.rise > 0.0f ? d.rise : d.w;
+                    const float u = (xs[i] - x0) / d.w, v = (zs[k] - z0) / d.h;
+                    s.p[1] = r * (d.kind == PieceKind::RoofHip ? (std::min)(u, v) : (std::max)(u, v));
+                }
+                d.snaps.push_back(s);
+            }
+        return;
+    }
+    // A GABLE's is a wall's lattice with the corner it does not have cut
+    // away, and its top edge's own points added -- whole metres along x,
+    // lifted onto the slope -- so a gable's top meets the points of the
+    // roof that rests on it, one plate turned a quarter round.
+    if (d.kind == PieceKind::Gable) {
+        const float x0 = -0.5f * d.w;
+        axis_points(d.lo[0], d.hi[0], xs);
+        // Up it, the FOOT and every whole metre over it -- not the wall's
+        // rule, which collapses a height under a metre to its middle: half a
+        // metre of gable (a shallow cap's end) still stands on a wall top.
+        for (float y = 0.0f; y <= d.h + 1e-3f; y += 1.0f) ys.push_back(y);
+        for (size_t i = 0; i < xs.size(); ++i) {
+            const float top = d.h * (xs[i] - x0) / d.w;
+            bool on_top = false;
+            for (size_t j = 0; j < ys.size(); ++j) {
+                if (ys[j] > top + 1e-3f) continue;
+                if (std::fabs(ys[j] - top) <= 1e-3f) on_top = true;
+                SnapPoint s;
+                s.p[0] = xs[i]; s.p[1] = ys[j]; s.p[2] = 0.0f;
+                d.snaps.push_back(s);
+            }
+            if (!on_top) {
+                SnapPoint s;
+                s.p[0] = xs[i]; s.p[1] = top; s.p[2] = 0.0f;
+                d.snaps.push_back(s);
+            }
+        }
+        return;
+    }
     if (d.kind == PieceKind::Roof45 || d.kind == PieceKind::Stair) {
         // A ROOF'S LATTICE IS LAID OUT IN PLAN AND LIFTED ONTO THE PLATE,
         // and a STAIR'S is the same thing for the same reason: its plan
@@ -217,11 +272,13 @@ void add_stone(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, Fir
     }
 }
 
-// A log: an eight-sided tube from `a` to `b` of radius `rad`, with its two
-// sawn ends capped. Smooth round the tube, flat on the ends.
+// A log: a `sides`-sided tube (eight unless asked) from `a` to `b` of
+// radius `rad`, with its two sawn ends capped. Smooth round the tube, flat
+// on the ends. A roll of straw a hand thick and two metres long wants
+// sixteen: its smooth normals swing half a facet either side of the face's
+// own, and at eight that is enough to show.
 void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3],
-             const float b[3], float rad, float mat = 2.0f) {
-    const int sides = 8;
+             const float b[3], float rad, float mat = 2.0f, int sides = 8) {
     float ax[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     const float len = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
     for (int k = 0; k < 3; ++k) ax[k] /= len;
@@ -346,12 +403,24 @@ void build_campfire(PieceDef& d) {
 // come in: CLOCKWISE seen from outside is what D3D calls front here (add_box
 // says why), which for a triangle (A, B, C) means (C - A) x (B - A) points
 // out. One flat normal, the face's own.
+// A TRIANGLE is a quad whose last two corners coincide: its second triangle
+// has no area and rasterises nothing.
 void add_quad_out(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3],
                   const float b[3], const float c[3], const float d[3], const float out[3], float mat) {
     const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
     float n[3] = {e2[1] * e1[2] - e2[2] * e1[1], e2[2] * e1[0] - e2[0] * e1[2],
                   e2[0] * e1[1] - e2[1] * e1[0]};
+    // A CORNER CAN COLLAPSE: a thatch bundle clipped at a hip line is a
+    // triangle when its butt reaches the line, and (a, b, c) is then a
+    // line. The other diagonal's triangle still has the face's normal.
+    if (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] < 1e-14f) {
+        const float f1[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const float f2[3] = {d[0] - a[0], d[1] - a[1], d[2] - a[2]};
+        n[0] = f2[1] * f1[2] - f2[2] * f1[1];
+        n[1] = f2[2] * f1[0] - f2[0] * f1[2];
+        n[2] = f2[0] * f1[1] - f2[1] * f1[0];
+    }
     const bool flip = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0f;
     if (flip) for (int k = 0; k < 3; ++k) n[k] = -n[k];
     const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
@@ -370,6 +439,43 @@ void add_quad_out(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, 
     } else {
         idx.push_back(base); idx.push_back(base + 2); idx.push_back(base + 1);
         idx.push_back(base); idx.push_back(base + 3); idx.push_back(base + 2);
+    }
+}
+
+// A PRISM: a convex polygon in the model's xy plane, `n` corners in either
+// order, run from z0 to z1. Its two caps and one quad per edge, each wound
+// to face away from the polygon's middle -- a gable's triangle and its beam.
+// `skip` is an edge index (from corner `skip` to the next) to leave out,
+// -1 for none: the gable's top edge, under the beam that covers it.
+void add_prism_xy(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx,
+                  const float (*poly)[2], int n, float z0, float z1, float mat, int skip = -1) {
+    float cx = 0.0f, cy = 0.0f;
+    for (int i = 0; i < n; ++i) { cx += poly[i][0]; cy += poly[i][1]; }
+    cx /= float(n); cy /= float(n);
+    const float fz[3] = {0, 0, 1}, bz[3] = {0, 0, -1};
+    float f[4][3], b[4][3];
+    for (int i = 0; i < n; ++i) {
+        f[i][0] = b[i][0] = poly[i][0];
+        f[i][1] = b[i][1] = poly[i][1];
+        f[i][2] = z1;
+        b[i][2] = z0;
+    }
+    if (n == 3) {
+        add_quad_out(v, idx, f[0], f[1], f[2], f[2], fz, mat);
+        add_quad_out(v, idx, b[0], b[1], b[2], b[2], bz, mat);
+    } else {
+        add_quad_out(v, idx, f[0], f[1], f[2], f[3], fz, mat);
+        add_quad_out(v, idx, b[0], b[1], b[2], b[3], bz, mat);
+    }
+    for (int i = 0; i < n; ++i) {
+        if (i == skip) continue;
+        const int j = (i + 1) % n;
+        const float mx = 0.5f * (poly[i][0] + poly[j][0]) - cx;
+        const float my = 0.5f * (poly[i][1] + poly[j][1]) - cy;
+        const float ex = poly[j][0] - poly[i][0], ey = poly[j][1] - poly[i][1];
+        float out[3] = {ey, -ex, 0.0f};
+        if (out[0] * mx + out[1] * my < 0.0f) { out[0] = -out[0]; out[1] = -out[1]; }
+        add_quad_out(v, idx, b[i], b[j], f[j], f[i], out, mat);
     }
 }
 
@@ -511,37 +617,40 @@ void build_braces(PieceDef& d) {
 // the plate, round RAFTERS run up the slope on the 1 m lattice, so two roofs
 // side by side keep a pole every metre.
 //
-// All of it is in the roof's own frame: x across, `up` along the slope from
-// the eave and `nt` the plate's outward normal, so the pitch is a parameter
-// here as it is everywhere else.
-void build_thatch(PieceDef& d) {
-    std::vector<PieceDef::Vertex>& v = d.draw_verts;
-    std::vector<uint32_t>& idx = d.draw_idx;
-    // The plate, as the box mesh has it, shaded as wood (mat 0).
-    for (const PieceDef::Vertex& x : d.verts) v.push_back(x);
-    for (uint32_t k : d.idx) idx.push_back(k);
-    const float rise = d.rise > 0.0f ? d.rise : d.h;
-    const float slen = std::sqrt(rise * rise + d.h * d.h);
-    const float up[3] = {0.0f, rise / slen, d.h / slen};
-    const float nt[3] = {0.0f, d.h / slen, -rise / slen};
-    const float z0 = -0.5f * d.h;
-    auto at = [&](float x, float s, float q, float out[3]) {
-        out[0] = x + nt[0] * q;
-        out[1] = up[1] * s + nt[1] * q;
-        out[2] = z0 + up[2] * s + nt[2] * q;
-    };
-    // The same bundles on every roof of a size, different between sizes.
-    FireRng rng;
-    rng.s ^= uint32_t(d.w * 1000.0f) * 2654435761u ^ uint32_t(slen * 1000.0f) * 40503u;
-    const float e = d.cover_course, tc = d.cover_thickness;
-    // Past the eave, and a little past each side: a covered roof's straw
-    // hangs over its own edges, and where two roofs meet side by side the
-    // overlap is one more layer, as it is on a real roof.
+// All of it is in a SLOPE'S OWN FRAME: `a` along the eave, `s` up the slope
+// from it and `q` proud of the plate, so the pitch is a parameter here as it
+// is everywhere else -- and so is which way the slope faces, which is what
+// lets one function lay a straight roof, both sides of a ridge cap and both
+// triangles of a hip or a valley.
+struct Slope {
+    float o[3], A[3], U[3], N[3];
+    float slen;   // how far up the slope the plate runs from its eave
+    void at(float a, float s, float q, float out[3]) const {
+        for (int k = 0; k < 3; ++k) out[k] = o[k] + A[k] * a + U[k] * s + N[k] * q;
+    }
+};
+// WHAT OF THE EAVE THE SLOPE COVERS, `s` up it: [lo(s), hi(s)] in `a`. Both
+// are constant on a straight roof; on a hip or a valley one of them is the
+// diagonal, which is a straight line in (a, s), so a line is all this is.
+struct Clip {
+    float lo0, lo1, hi0, hi1;
+    float lo(float s) const { return lo0 + lo1 * s; }
+    float hi(float s) const { return hi0 + hi1 * s; }
+    // `a` clamped into the slope at s. Where the slope has closed to nothing
+    // -- above a hip's apex -- every corner lands on one point, and the quads
+    // made of them have no area and are dropped by add_quad_out.
+    float clamp(float a, float s) const {
+        const float l = lo(s), h = hi(s);
+        if (l >= h) return l;
+        return (std::min)(h, (std::max)(l, a));
+    }
+};
+
+void lay_thatch(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, FireRng& rng,
+                const Slope& sl, const Clip& cl, float e, float tc) {
     const float overhang = 0.14f;
-    const float side = 0.04f;
     const float tail_q = 0.012f;
-    const float x0 = -0.5f * d.w - side, x1 = 0.5f * d.w + side;
-    const float under[3] = {-nt[0], -nt[1], -nt[2]};
+    const float under[3] = {-sl.N[0], -sl.N[1], -sl.N[2]};
     // A BUNDLE'S PROFILE along the slope, in (s, q) -- how far up from its
     // butt, how far proud of the plate -- swept across its width with its
     // middle CROWNED higher than its edges. The butt is a rounded nose: the
@@ -550,7 +659,13 @@ void build_thatch(PieceDef& d) {
     struct Pt { float s, q; };
     for (int k = 0;; ++k) {
         const float sb = -overhang + float(k) * e;
-        if (sb > slen - 0.4f * e) break;
+        if (sb > sl.slen - 0.4f * e) break;
+        // The widest this course gets anywhere along it: bundles are laid
+        // across that, and each corner is clamped into the slope on its own
+        // row. On a straight roof both ends are the edges, as they were.
+        const float s_lo = sb - 0.05f, s_hi = sb + 1.3f * e;
+        const float x0 = (std::min)(cl.lo(s_lo), cl.lo(s_hi));
+        const float x1 = (std::max)(cl.hi(s_lo), cl.hi(s_hi));
         float xa = x0;
         while (xa < x1 - 1e-4f) {
             float xb = xa + rng.in(0.18f, 0.34f);
@@ -559,7 +674,7 @@ void build_thatch(PieceDef& d) {
             // The taper is short enough that the course below is still low
             // where this one's butt stands: at 2.6 courses long the step
             // showed four centimetres of its sixteen and read as shingles.
-            const float s_t = (std::min)(slen, s_b + 1.3f * e);
+            const float s_t = (std::min)(sl.slen, s_b + 1.3f * e);
             const float th = tc * rng.in(0.9f, 1.1f);
             const Pt prof[5] = {{s_b + 0.03f, 0.0f},
                                 {s_b - 0.012f, 0.45f * th},
@@ -572,25 +687,29 @@ void build_thatch(PieceDef& d) {
             // row of tiles -- at 0.72 at the edges it read as scales.
             const float crown[3] = {0.93f, 1.0f, 0.93f};
             float pt[3][5][3];
+            float xr[3][5];
             for (int c = 0; c < 3; ++c)
-                for (int r = 0; r < 5; ++r)
-                    at(xs[c], prof[r].s, r == 4 ? prof[r].q : prof[r].q * crown[c], pt[c][r]);
+                for (int r = 0; r < 5; ++r) {
+                    xr[c][r] = cl.clamp(xs[c], prof[r].s);
+                    sl.at(xr[c][r], prof[r].s, r == 4 ? prof[r].q : prof[r].q * crown[c], pt[c][r]);
+                }
             for (int r = 0; r < 4; ++r) {
                 // Outward is the profile's own normal, (-dq, ds) in (s, q).
                 const float ds = prof[r + 1].s - prof[r].s, dq = prof[r + 1].q - prof[r].q;
-                const float out[3] = {up[0] * -dq + nt[0] * ds, up[1] * -dq + nt[1] * ds,
-                                      up[2] * -dq + nt[2] * ds};
+                float out[3];
+                for (int kk = 0; kk < 3; ++kk) out[kk] = sl.U[kk] * -dq + sl.N[kk] * ds;
                 for (int c = 0; c < 2; ++c)
                     add_quad_out(v, idx, pt[c][r], pt[c + 1][r], pt[c + 1][r + 1], pt[c][r + 1], out, 4.0f);
             }
             // The two sides, down to the plate, where a bundle stands
             // proud of the one beside it.
             for (int c = 0; c < 3; c += 2) {
-                const float out[3] = {c == 0 ? -1.0f : 1.0f, 0.0f, 0.0f};
+                float out[3];
+                for (int kk = 0; kk < 3; ++kk) out[kk] = c == 0 ? -sl.A[kk] : sl.A[kk];
                 for (int r = 0; r < 4; ++r) {
                     float b0[3], b1[3];
-                    at(xs[c], prof[r].s, 0.0f, b0);
-                    at(xs[c], prof[r + 1].s, 0.0f, b1);
+                    sl.at(xr[c][r], prof[r].s, 0.0f, b0);
+                    sl.at(xr[c][r + 1], prof[r + 1].s, 0.0f, b1);
                     add_quad_out(v, idx, pt[c][r], pt[c][r + 1], b1, b0, out, 4.0f);
                 }
             }
@@ -605,46 +724,435 @@ void build_thatch(PieceDef& d) {
                 // From the roll at the top of the butt, sticking OUT down the
                 // slope over the course below and drooping a little: hung
                 // straight down it was buried in that course.
-                at(xa, prof[2].s, 0.85f * th, f0);
-                at(xb, prof[2].s, 0.85f * th, f1);
-                at(xa, prof[2].s - hang - 0.03f, 0.85f * th - 0.35f * hang, g0);
-                at(xb, prof[2].s - hang - 0.03f, 0.85f * th - 0.35f * hang, g1);
-                const float ds_out[3] = {-up[0], -up[1], -up[2]};
-                const float us_out[3] = {up[0], up[1], up[2]};
+                const float sf = prof[2].s, sg = prof[2].s - hang - 0.03f;
+                sl.at(cl.clamp(xa, sf), sf, 0.85f * th, f0);
+                sl.at(cl.clamp(xb, sf), sf, 0.85f * th, f1);
+                sl.at(cl.clamp(xa, sg), sg, 0.85f * th - 0.35f * hang, g0);
+                sl.at(cl.clamp(xb, sg), sg, 0.85f * th - 0.35f * hang, g1);
+                const float ds_out[3] = {-sl.U[0], -sl.U[1], -sl.U[2]};
+                const float us_out[3] = {sl.U[0], sl.U[1], sl.U[2]};
                 const size_t first = v.size();
                 add_quad_out(v, idx, f0, f1, g1, g0, ds_out, 6.0f);
                 add_quad_out(v, idx, f0, f1, g1, g0, us_out, 6.0f);
                 // The corners are f0 f1 g1 g0 in that order in each quad:
                 // the tip pair is the last two.
-                for (size_t q = first; q < v.size(); q += 4) {
+                for (size_t q = first; q + 3 < v.size(); q += 4) {
                     v[q + 2].mat = 6.99f;
                     v[q + 3].mat = 6.99f;
                     // Lit as the slope is: the card lies almost along it, and
                     // lit as facing down the slope it came out nearly black.
                     for (size_t c = 0; c < 4; ++c)
-                        for (int kk = 0; kk < 3; ++kk) v[q + c].nrm[kk] = nt[kk];
+                        for (int kk = 0; kk < 3; ++kk) v[q + c].nrm[kk] = sl.N[kk];
                 }
             }
             // The underside shows only where it hangs past the eave.
             if (k == 0) {
                 float b0[3], b1[3], t0[3], t1[3];
-                at(xa, prof[0].s, 0.0f, b0); at(xb, prof[0].s, 0.0f, b1);
                 // Only past the eave: further up it would lie on the plate.
                 const float s_u = (std::min)(s_t, 0.0f);
-                at(xa, s_u, 0.0f, t0); at(xb, s_u, 0.0f, t1);
+                sl.at(cl.clamp(xa, prof[0].s), prof[0].s, 0.0f, b0);
+                sl.at(cl.clamp(xb, prof[0].s), prof[0].s, 0.0f, b1);
+                sl.at(cl.clamp(xa, s_u), s_u, 0.0f, t0);
+                sl.at(cl.clamp(xb, s_u), s_u, 0.0f, t1);
                 add_quad_out(v, idx, b0, b1, t1, t0, under, 4.0f);
             }
             xa = xb;
         }
     }
-    // THE RAFTERS: on the 1 m lattice, half sunk into the plate's underside.
-    const float t = d.thickness;
+}
+
+// THE RAFTERS: round poles up the slope on the 1 m lattice from `a0`, half
+// sunk into the plate's underside, each running as far up the slope as the
+// clip lets it -- from the eave to the hip line on a hip, from the valley
+// line to the ridge on a valley.
+void lay_rafters(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const Slope& sl,
+                 const Clip& cl, float a0, float a1, float t) {
     const float rr = 0.06f;
-    for (float x = x0 + 0.5f; x < x1 - 1e-3f; x += 1.0f) {
+    for (float x = a0 + 0.5f; x < a1 - 1e-3f; x += 1.0f) {
+        // The s over which lo(s) <= x <= hi(s), inside [0, slen]: each bound
+        // is a line in s, so each is a half-line of s or all of it.
+        float s0 = 0.0f, s1 = sl.slen;
+        if (cl.lo1 > 1e-6f) s1 = (std::min)(s1, (x - cl.lo0) / cl.lo1);
+        else if (cl.lo1 < -1e-6f) s0 = (std::max)(s0, (x - cl.lo0) / cl.lo1);
+        else if (x < cl.lo0) continue;
+        if (cl.hi1 > 1e-6f) s0 = (std::max)(s0, (x - cl.hi0) / cl.hi1);
+        else if (cl.hi1 < -1e-6f) s1 = (std::min)(s1, (x - cl.hi0) / cl.hi1);
+        else if (x > cl.hi0) continue;
+        if (s1 - s0 < 0.15f) continue;
         float a[3], b[3];
-        at(x, 0.0f, -t, a);
-        at(x, slen, -t, b);
+        sl.at(x, s0, -t, a);
+        sl.at(x, s1, -t, b);
         add_log(v, idx, a, b, rr, 5.0f);
+    }
+}
+
+void build_thatch(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    // The plate, as the box mesh has it, shaded as wood (mat 0).
+    for (const PieceDef::Vertex& x : d.verts) v.push_back(x);
+    for (uint32_t k : d.idx) idx.push_back(k);
+    const float rise = d.rise > 0.0f ? d.rise : d.h;
+    const float slen = std::sqrt(rise * rise + d.h * d.h);
+    Slope sl = {{0.0f, 0.0f, -0.5f * d.h}, {1.0f, 0.0f, 0.0f},
+                {0.0f, rise / slen, d.h / slen}, {0.0f, d.h / slen, -rise / slen}, slen};
+    // The same bundles on every roof of a size, different between sizes.
+    FireRng rng;
+    rng.s ^= uint32_t(d.w * 1000.0f) * 2654435761u ^ uint32_t(slen * 1000.0f) * 40503u;
+    // Past the eave, and a little past each side: a covered roof's straw
+    // hangs over its own edges, and where two roofs meet side by side the
+    // overlap is one more layer, as it is on a real roof.
+    const float side = 0.04f;
+    const float x0 = -0.5f * d.w - side, x1 = 0.5f * d.w + side;
+    const Clip cl = {x0, 0.0f, x1, 0.0f};
+    lay_thatch(v, idx, rng, sl, cl, d.cover_course, d.cover_thickness);
+    lay_rafters(v, idx, sl, cl, x0, x1, d.thickness);
+}
+
+// --- THE PLATE FACES THE LIGHTMAP IS MADE OF ------------------------------
+// One face of `d.verts`: the parallelogram o, o + u, o + u + w, o + w, its
+// uv running along u and then w (piece_table.h's Face), its normal `n`. The
+// pieces below make a TRIANGLE a face this way too -- its right angle at o,
+// its legs u and w -- and the half of the parallelogram past the hypotenuse
+// is texels nobody reads: a drawn triangle projects onto the face it lies
+// on, and the trace takes a texel's point as o + u s + w t (build_lightmap),
+// so the two agree wherever the triangle is.
+void lm_face(PieceDef& d, const float o[3], const float u[3], const float w[3], const float n[3]) {
+    const uint32_t base = uint32_t(d.verts.size());
+    for (int c = 0; c < 4; ++c) {
+        PieceDef::Vertex x = {};
+        const float su = (c == 1 || c == 2) ? 1.0f : 0.0f;
+        const float sw = (c >= 2) ? 1.0f : 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            x.pos[k] = o[k] + u[k] * su + w[k] * sw;
+            x.nrm[k] = n[k];
+        }
+        d.verts.push_back(x);
+    }
+    d.idx.push_back(base); d.idx.push_back(base + 1); d.idx.push_back(base + 2);
+    d.idx.push_back(base); d.idx.push_back(base + 2); d.idx.push_back(base + 3);
+}
+
+// A strip of the plate as a GI part, pitched up `U`: the plan rectangle
+// [ax0, ax1] across x [sx0, sx1] up the slope, said in the slope's frame.
+// `cy, sy` turn the part so its yawed z runs up the slope's plan direction.
+GiPart plate_part(const Slope& sl, float a0, float a1, float s0, float s1, float t, float drop,
+                  float cy, float sy) {
+    GiPart p;
+    float c[3];
+    sl.at(0.5f * (a0 + a1), 0.5f * (s0 + s1), 0.0f, c);
+    p.c[0] = c[0];
+    p.c[1] = c[1] - 0.5f * drop;       // the mid-surface, a vertical half-drop down
+    p.c[2] = c[2];
+    p.h[0] = 0.5f * std::fabs(a1 - a0);
+    p.h[1] = 0.5f * t;                 // square to the plate, not vertical
+    p.h[2] = 0.5f * std::fabs(s1 - s0);
+    p.cy = cy;
+    p.sy = sy;
+    const float run = std::sqrt(sl.U[0] * sl.U[0] + sl.U[2] * sl.U[2]);
+    p.cp = run;
+    p.sp = sl.U[1];
+    return p;
+}
+
+// --- A GABLE ---------------------------------------------------------------
+// A wall cut to a roof's pitch: a right triangle w across and h up, low at
+// -x and high at +x, so it stands under one roof plate turned a quarter
+// round and a pair of them, the second turned half round, closes the end of
+// a ridge. Both faces are the same boards and nothing on it says which side
+// is which, so that half turn shows nothing it should not.
+//
+// THREE SHAPES FROM ONE SET OF NUMBERS, as a stair is: the triangle is what
+// it collides as, five parallelograms are its lightmap, a staircase of
+// strips is what the light sees, and what is DRAWN is the triangle with a
+// timber laid along its top edge.
+void build_gable(PieceDef& d) {
+    const float w = d.w, h = d.h, t = d.thickness;
+    const float x0 = -0.5f * w, x1 = 0.5f * w, zb = -0.5f * t, zf = 0.5f * t;
+    const float slen = std::sqrt(w * w + h * h);
+    // The lightmap: front and back (triangles, their right angle at the
+    // tall end's foot), the foot, the tall end and the sloping top.
+    {
+        const float o0[3] = {x1, 0.0f, zf}, o1[3] = {x1, 0.0f, zb};
+        const float uw[3] = {-w, 0.0f, 0.0f}, vh[3] = {0.0f, h, 0.0f};
+        const float nf[3] = {0, 0, 1}, nb[3] = {0, 0, -1};
+        lm_face(d, o0, uw, vh, nf);
+        lm_face(d, o1, uw, vh, nb);
+        const float ob[3] = {x0, 0.0f, zb}, ub[3] = {w, 0.0f, 0.0f}, wt[3] = {0.0f, 0.0f, t};
+        const float ny[3] = {0, -1, 0};
+        lm_face(d, ob, ub, wt, ny);
+        const float oe[3] = {x1, 0.0f, zb}, ue[3] = {0.0f, h, 0.0f}, nx[3] = {1, 0, 0};
+        lm_face(d, oe, ue, wt, nx);
+        const float os[3] = {x0, 0.0f, zb}, us[3] = {w, h, 0.0f};
+        const float ns[3] = {-h / slen, w / slen, 0.0f};
+        lm_face(d, os, us, wt, ns);
+    }
+    d.lo[0] = x0; d.lo[1] = 0.0f; d.lo[2] = zb;
+    d.hi[0] = x1; d.hi[1] = h;    d.hi[2] = zf;
+    const float tri[3][2] = {{x0, 0.0f}, {x1, 0.0f}, {x1, h}};
+    // COLLIDED as the triangle, closed.
+    add_prism_xy(d.collide_verts, d.collide_idx, tri, 3, zb, zf, 0.0f);
+    // DRAWN as the triangle without its top edge -- the beam lies on that
+    // and covers it, and two faces in one plane are a z-fight -- and then
+    // the beam: its top is the top edge, its depth square to the slope is
+    // kGableBeamDeep, and its foot is cut level at the gable's own foot
+    // rather than dipping into the wall under it.
+    add_prism_xy(d.draw_verts, d.draw_idx, tri, 3, zb, zf, 0.0f, 2);
+    {
+        const float bd = (std::min)(0.8f * h, kGableBeamDeep * slen / w);   // vertical
+        const float xa = x0 + bd * w / h;
+        const float beam[4][2] = {{x0, 0.0f}, {x1, h}, {x1, h - bd}, {xa, 0.0f}};
+        add_prism_xy(d.draw_verts, d.draw_idx, beam, 4, zb - kGableBeamProud,
+                     zf + kGableBeamProud, kMatGableBeam);
+    }
+    // THE LIGHT'S STRIPS, cut at their middle height: the area is exact,
+    // and the sliver each leaves under the top edge is h / 16 -- inside the
+    // roof plate that edge carries.
+    for (int i = 0; i < kGableStrips; ++i) {
+        const float xa = x0 + w * float(i) / float(kGableStrips);
+        const float xb = x0 + w * float(i + 1) / float(kGableStrips);
+        const float hm = h * (0.5f * (xa + xb) - x0) / w;
+        GiPart p;
+        p.c[0] = 0.5f * (xa + xb);
+        p.c[1] = 0.5f * hm;
+        p.c[2] = 0.0f;
+        p.h[0] = 0.5f * (xb - xa);
+        p.h[1] = 0.5f * hm;
+        p.h[2] = 0.5f * t;
+        d.gi_parts.push_back(p);
+    }
+}
+
+// --- A RIDGE CAP -----------------------------------------------------------
+// Two short plates meeting at a peak: w along the ridge, h of plan across
+// it -- half each side -- and `rise` from its eaves to the peak, which is a
+// roof's pitch when it is h / 2 over each half. Where two runs of roof stop
+// short of each other, the gap between their ridges is what this closes:
+// its eaves land on their ridges and it carries the pitch on up.
+void build_cap(PieceDef& d) {
+    const float w = d.w, hd = 0.5f * d.h, t = d.thickness;
+    const float r = d.rise > 0.0f ? d.rise : hd;
+    const float sl = std::sqrt(r * r + hd * hd);
+    const float drop = t * sl / hd;
+    const float x0 = -0.5f * w, x1 = 0.5f * w;
+    const float nA[3] = {0.0f, hd / sl, -r / sl}, nB[3] = {0.0f, hd / sl, r / sl};
+    const float dA[3] = {-nA[0], -nA[1], -nA[2]}, dB[3] = {-nB[0], -nB[1], -nB[2]};
+    // The lightmap: each slope's top and underside, exact rectangles.
+    {
+        const float oA[3] = {x0, 0.0f, -hd}, uA[3] = {w, 0.0f, 0.0f}, wA[3] = {0.0f, r, hd};
+        const float oB[3] = {x1, 0.0f, hd}, uB[3] = {-w, 0.0f, 0.0f}, wB[3] = {0.0f, r, -hd};
+        const float oA2[3] = {x0, -drop, -hd}, oB2[3] = {x1, -drop, hd};
+        lm_face(d, oA, uA, wA, nA);
+        lm_face(d, oB, uB, wB, nB);
+        lm_face(d, oA2, uA, wA, dA);
+        lm_face(d, oB2, uB, wB, dB);
+    }
+    d.lo[0] = x0; d.lo[1] = -drop; d.lo[2] = -hd;
+    d.hi[0] = x1; d.hi[1] = r;     d.hi[2] = hd;
+    // The plate, closed: the four faces, the two eave rims and two chevron
+    // ends. What it collides as, and the wood under the thatch.
+    std::vector<PieceDef::Vertex>& cv = d.collide_verts;
+    std::vector<uint32_t>& ci = d.collide_idx;
+    for (size_t f = 0; f < 4; ++f) {
+        const PieceDef::Vertex* q = &d.verts[f * 4];
+        add_quad_out(cv, ci, q[0].pos, q[1].pos, q[2].pos, q[3].pos, q[0].nrm, 0.0f);
+    }
+    for (int sd = 0; sd < 2; ++sd) {
+        const float z = sd ? hd : -hd;
+        const float a[3] = {x0, 0.0f, z}, b[3] = {x1, 0.0f, z};
+        const float c[3] = {x1, -drop, z}, e[3] = {x0, -drop, z};
+        const float out[3] = {0.0f, 0.0f, sd ? 1.0f : -1.0f};
+        add_quad_out(cv, ci, a, b, c, e, out, 0.0f);
+    }
+    for (int sd = 0; sd < 2; ++sd) {
+        const float x = sd ? x1 : x0;
+        const float out[3] = {sd ? 1.0f : -1.0f, 0.0f, 0.0f};
+        for (int half = 0; half < 2; ++half) {
+            const float z = half ? hd : -hd;
+            const float a[3] = {x, 0.0f, z}, b[3] = {x, r, 0.0f};
+            const float c[3] = {x, r - drop, 0.0f}, e[3] = {x, -drop, z};
+            add_quad_out(cv, ci, a, b, c, e, out, 0.0f);
+        }
+    }
+    d.draw_verts = cv;
+    d.draw_idx = ci;
+    // Each slope's frame: its eave, along the ridge, and up to the peak.
+    const Slope sA = {{0.0f, 0.0f, -hd}, {1.0f, 0.0f, 0.0f}, {0.0f, r / sl, hd / sl},
+                      {nA[0], nA[1], nA[2]}, sl};
+    const Slope sB = {{0.0f, 0.0f, hd}, {-1.0f, 0.0f, 0.0f}, {0.0f, r / sl, -hd / sl},
+                      {nB[0], nB[1], nB[2]}, sl};
+    // THE LIGHT'S PLATES: two, exactly, the second turned half round.
+    d.gi_parts.push_back(plate_part(sA, x0, x1, 0.0f, sl, t, drop, 1.0f, 0.0f));
+    d.gi_parts.push_back(plate_part(sB, x0, x1, 0.0f, sl, t, drop, -1.0f, 0.0f));
+    if (d.cover >= 0) {
+        FireRng rng;
+        rng.s ^= uint32_t(w * 1000.0f) * 2654435761u ^ uint32_t(sl * 1000.0f) * 40503u ^ 0x9E3779B9u;
+        const float side = 0.04f;
+        const Clip cl = {x0 - side, 0.0f, x1 + side, 0.0f};
+        lay_thatch(d.draw_verts, d.draw_idx, rng, sA, cl, d.cover_course, d.cover_thickness);
+        lay_thatch(d.draw_verts, d.draw_idx, rng, sB, cl, d.cover_course, d.cover_thickness);
+        lay_rafters(d.draw_verts, d.draw_idx, sA, cl, x0 - side, x1 + side, t);
+        lay_rafters(d.draw_verts, d.draw_idx, sB, cl, x0 - side, x1 + side, t);
+        // THE RIDGE ROLL: the two slopes' last courses taper onto the plate
+        // at the peak and leave a seam there, which a roll of straw laid
+        // along it covers -- as on a real thatch.
+        const float tc = d.cover_thickness;
+        // BEDDED INTO THE STRAW, not sat on it: lifted 0.4 tc on a radius of
+        // 0.8 tc it left a shadowed slit under it either side, which from
+        // above read as a gap along the ridge.
+        const float a[3] = {x0 - side, r + 0.1f * tc, 0.0f};
+        const float b[3] = {x1 + side, r + 0.1f * tc, 0.0f};
+        add_log(d.draw_verts, d.draw_idx, a, b, 1.0f * tc, 4.0f, 16);
+    }
+}
+
+// --- A HIP AND A VALLEY ----------------------------------------------------
+// A square of roof where two runs turn a corner: two triangular planes, one
+// rising up z and one rising up x, meeting on the diagonal. Their tops are
+// r min(u, v) for a HIP -- the outside corner, its eaves on the -x and -z
+// edges and its apex at +x +z, where the two runs' ridges meet -- and
+// r max(u, v) for a VALLEY, the inside corner, low only at -x -z. The +x
+// edge of a hip and the -x edge of a valley meet a straight roof run up z,
+// and the z edges one turned a quarter round, so the corner continues
+// whatever the runs on either side of it are.
+void build_corner(PieceDef& d, bool hip) {
+    const float L = d.w, t = d.thickness;
+    const float r = d.rise > 0.0f ? d.rise : L;
+    const float sl = std::sqrt(r * r + L * L);
+    const float drop = t * sl / L;
+    const float x0 = -0.5f * L, x1 = 0.5f * L, z0 = -0.5f * L, z1 = 0.5f * L;
+    const float nV[3] = {0.0f, L / sl, -r / sl};       // the plane rising up z
+    const float nU[3] = {-r / sl, L / sl, 0.0f};       // and the one rising up x
+    const float dV[3] = {-nV[0], -nV[1], -nV[2]}, dU[3] = {-nU[0], -nU[1], -nU[2]};
+    auto top = [&](float x, float z) {
+        const float u = (x - x0) / L, v = (z - z0) / L;
+        return r * (hip ? (std::min)(u, v) : (std::max)(u, v));
+    };
+    // The plan corners, and each plane's triangle: right angle first.
+    const float P00[2] = {x0, z0}, P10[2] = {x1, z0}, P01[2] = {x0, z1}, P11[2] = {x1, z1};
+    const float* triV[3];
+    const float* triU[3];
+    if (hip) {
+        triV[0] = P10; triV[1] = P00; triV[2] = P11;
+        triU[0] = P01; triU[1] = P00; triU[2] = P11;
+    } else {
+        triV[0] = P01; triV[1] = P11; triV[2] = P00;
+        triU[0] = P10; triU[1] = P11; triU[2] = P00;
+    }
+    auto pt3 = [&](const float* p, float dy, float out[3]) {
+        out[0] = p[0];
+        out[1] = top(p[0], p[1]) + dy;
+        out[2] = p[1];
+    };
+    // The lightmap: each triangle's top and underside, as the parallelogram
+    // on its legs.
+    for (int pass = 0; pass < 2; ++pass) {
+        const float dy = pass ? -drop : 0.0f;
+        for (int pl = 0; pl < 2; ++pl) {
+            const float* const* tr = pl ? triU : triV;
+            float o[3], a[3], b[3];
+            pt3(tr[0], dy, o);
+            pt3(tr[1], dy, a);
+            pt3(tr[2], dy, b);
+            const float u[3] = {a[0] - o[0], a[1] - o[1], a[2] - o[2]};
+            const float w[3] = {b[0] - o[0], b[1] - o[1], b[2] - o[2]};
+            lm_face(d, o, u, w, pass ? (pl ? dU : dV) : (pl ? nU : nV));
+        }
+    }
+    d.lo[0] = x0; d.lo[1] = -drop; d.lo[2] = z0;
+    d.hi[0] = x1; d.hi[1] = r;     d.hi[2] = z1;
+    // The plate, closed: the two triangles top and bottom and the square's
+    // four edges, each a parallelogram since every edge's top is straight.
+    std::vector<PieceDef::Vertex>& cv = d.collide_verts;
+    std::vector<uint32_t>& ci = d.collide_idx;
+    for (int pass = 0; pass < 2; ++pass) {
+        const float dy = pass ? -drop : 0.0f;
+        for (int pl = 0; pl < 2; ++pl) {
+            const float* const* tr = pl ? triU : triV;
+            float a[3], b[3], c[3];
+            pt3(tr[0], dy, a);
+            pt3(tr[1], dy, b);
+            pt3(tr[2], dy, c);
+            add_quad_out(cv, ci, a, b, c, c, pass ? (pl ? dU : dV) : (pl ? nU : nV), 0.0f);
+        }
+    }
+    {
+        const float* ring[4] = {P00, P10, P11, P01};
+        for (int e = 0; e < 4; ++e) {
+            const float* p = ring[e];
+            const float* q = ring[(e + 1) % 4];
+            float a[3], b[3], c[3], f[3];
+            pt3(p, 0.0f, a);
+            pt3(q, 0.0f, b);
+            pt3(q, -drop, c);
+            pt3(p, -drop, f);
+            const float mx = 0.5f * (p[0] + q[0]), mz = 0.5f * (p[1] + q[1]);
+            const float out[3] = {std::fabs(mx) > std::fabs(mz) ? (mx > 0 ? 1.0f : -1.0f) : 0.0f, 0.0f,
+                                  std::fabs(mx) > std::fabs(mz) ? 0.0f : (mz > 0 ? 1.0f : -1.0f)};
+            add_quad_out(cv, ci, a, b, c, f, out, 0.0f);
+        }
+    }
+    d.draw_verts = cv;
+    d.draw_idx = ci;
+    // THE TWO SLOPES' FRAMES. The one rising up z has its eave along x at
+    // z0, as a straight roof does; the one rising up x has its eave along z
+    // at x0.
+    const Slope sV = {{0.0f, 0.0f, z0}, {1.0f, 0.0f, 0.0f}, {0.0f, r / sl, L / sl},
+                      {nV[0], nV[1], nV[2]}, sl};
+    const Slope sU = {{x0, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {L / sl, r / sl, 0.0f},
+                      {nU[0], nU[1], nU[2]}, sl};
+    // THE DIAGONAL in each frame: s up the slope is (s / sl) of the square,
+    // so the other coordinate at the diagonal is x0 + (L / sl) s -- which is
+    // a hip's lower bound and a valley's upper one.
+    const float k = L / sl;
+    const float side = 0.04f;
+    // THE LIGHT'S STRIPS: conservative (GiPart says why), four per triangle.
+    for (int i = 0; i < kCornerStrips; ++i) {
+        const float f0 = float(i) / float(kCornerStrips), f1 = float(i + 1) / float(kCornerStrips);
+        const float s0 = f0 * sl, s1 = f1 * sl;
+        // On a hip a strip covers from the diagonal at its LOWER edge out to
+        // the far side; on a valley from the near side to the diagonal at
+        // its UPPER edge.
+        const float lo = hip ? x0 + L * f0 : x0, hi = hip ? x1 : x0 + L * f1;
+        d.gi_parts.push_back(plate_part(sV, lo, hi, s0, s1, t, drop, 1.0f, 0.0f));
+        const float lz = hip ? z0 + L * f0 : z0, hz = hip ? z1 : z0 + L * f1;
+        // The part rising up x: its yawed z runs along +x, so its own x runs
+        // along -z (cy 0, sy -1).
+        d.gi_parts.push_back(plate_part(sU, lz, hz, s0, s1, t, drop, 0.0f, -1.0f));
+    }
+    if (d.cover >= 0) {
+        FireRng rng;
+        rng.s ^= uint32_t(L * 1000.0f) * 2654435761u ^ uint32_t(sl * 1000.0f) * 40503u ^
+                 (hip ? 0x51ED270Bu : 0x2C1B3C6Du);
+        const float tc = d.cover_thickness;
+        // A HIP's courses stop AT the diagonal and a roll covers the seam; a
+        // VALLEY's run a few centimetres PAST it, where each plane's straw
+        // sinks under the other's -- the two sweep together, which is how a
+        // valley is thatched.
+        const float m = 0.06f;
+        const Clip cV = hip ? Clip{x0, k, x1 + side, 0.0f} : Clip{x0 - side, 0.0f, x0 + m, k};
+        const Clip cU = hip ? Clip{z0, k, z1 + side, 0.0f} : Clip{z0 - side, 0.0f, z0 + m, k};
+        lay_thatch(d.draw_verts, d.draw_idx, rng, sV, cV, d.cover_course, tc);
+        lay_thatch(d.draw_verts, d.draw_idx, rng, sU, cU, d.cover_course, tc);
+        lay_rafters(d.draw_verts, d.draw_idx, sV, cV, x0 - side, x1 + side, t);
+        lay_rafters(d.draw_verts, d.draw_idx, sU, cU, z0 - side, z1 + side, t);
+        // THE DIAGONAL'S OWN RAFTER, under the crease.
+        {
+            const float a[3] = {x0, -drop - 0.04f, z0}, b[3] = {x1, r - drop - 0.04f, z1};
+            add_log(d.draw_verts, d.draw_idx, a, b, 0.07f, 5.0f);
+        }
+        // THE HIP ROLL: a roll of straw down the hip line, from past the
+        // eave corner to the apex, lifted along the two planes' bisector.
+        if (hip) {
+            float bis[3] = {nV[0] + nU[0], nV[1] + nU[1], nV[2] + nU[2]};
+            const float bl = std::sqrt(bis[0] * bis[0] + bis[1] * bis[1] + bis[2] * bis[2]);
+            // Bedded in, as the ridge cap's roll is.
+            for (int kk = 0; kk < 3; ++kk) bis[kk] *= 0.15f * tc / bl;
+            const float ve = -0.14f / sl;
+            const float a[3] = {x0 + L * ve + bis[0], r * ve + bis[1], z0 + L * ve + bis[2]};
+            const float b[3] = {x1 + bis[0], r + bis[1], z1 + bis[2]};
+            add_log(d.draw_verts, d.draw_idx, a, b, 1.0f * tc, 4.0f, 16);
+        }
     }
 }
 
@@ -865,6 +1373,13 @@ void PieceTable::build_geometry(PieceDef& d) {
             build_campfire(d);
             break;
         }
+        // THE PIECES THAT ARE NOT BOXES (GiPart in the header): their
+        // `verts` are the lightmap's parallelograms only, and what they
+        // draw, collide as and show the light are made beside them.
+        case PieceKind::Gable: build_gable(d); break;
+        case PieceKind::RoofCap: build_cap(d); break;
+        case PieceKind::RoofHip: build_corner(d, true); break;
+        case PieceKind::RoofValley: build_corner(d, false); break;
     }
     // THE COLLISION HULL IS THE DRAWN MESH, wound the other way: the
     // draw's triangles are clockwise from outside for D3D and Jolt reads
@@ -956,9 +1471,42 @@ void PieceTable::build_geometry(PieceDef& d) {
         // riser would take the plate's thin lower end cap, so every riser
         // on the flight would be lit by the one strip of wood at its foot.
         const float laid[3] = {0.0f, 0.0f, -1.0f};
+        const float front[3] = {0.0f, 0.0f, 1.0f};
         const float* nd = x.nrm;
         if (x.mat < -1.5f && x.mat > -2.5f) nd = d.verts[0].nrm;
         else if (x.mat < -0.5f && x.mat > -1.5f) nd = laid;
+        // A GABLE'S BEAM takes the gable's sloping top where it faces up the
+        // way that does, and the broad faces otherwise: by its own normal its
+        // underside would take the 12 cm FOOT, which sits on a wall top.
+        // Its UNDERSIDE straddles the wall -- half of it is outside -- so it
+        // takes the face on its own side: the front where it is in front.
+        else if (x.mat < -3.5f && x.mat > -4.5f && d.verts.size() >= 20) {
+            const float* ts = d.verts[16].nrm;
+            const float up = x.nrm[0] * ts[0] + x.nrm[1] * ts[1] + x.nrm[2] * ts[2];
+            if (up < 0.5f && std::fabs(x.nrm[2]) < 0.5f) nd = x.pos[2] >= 0.0f ? front : laid;
+        }
+        // A RAFTER IS UNDER THE PLATE, all of it. By its own normals its top
+        // half took the plate's TOP face -- the outside, in daylight -- and
+        // in a sealed room every rafter was a bright line in the dark. It
+        // takes the underside its own side faces.
+        float rafter[3];
+        if (x.mat > 4.5f && x.mat < 5.5f) {
+            rafter[0] = x.nrm[0];
+            rafter[1] = -std::fabs(x.nrm[1]) - 1.0f;
+            rafter[2] = x.nrm[2];
+            nd = rafter;
+        }
+        // AND THATCH IS ON TOP OF IT, all of it -- a bundle's butt facing
+        // down the slope, the fringe, and a ridge roll's underside, which by
+        // its own normal took a plate's UNDERSIDE and drew a black band along
+        // every ridge. It takes the top face its own side faces.
+        float straw[3];
+        if (x.mat > 3.5f && x.mat < 4.5f || x.mat > 5.5f) {
+            straw[0] = x.nrm[0];
+            straw[1] = std::fabs(x.nrm[1]) + 1.0f;
+            straw[2] = x.nrm[2];
+            nd = straw;
+        }
         int best = 0;
         float bd = -2.0f;
         for (size_t f = 0; f < d.faces.size(); ++f) {
@@ -1059,8 +1607,13 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "beam") d.kind = PieceKind::Beam;
             else if (kind == "campfire") d.kind = PieceKind::Campfire;
             else if (kind == "stair") d.kind = PieceKind::Stair;
+            else if (kind == "gable") d.kind = PieceKind::Gable;
+            else if (kind == "roof_cap") d.kind = PieceKind::RoofCap;
+            else if (kind == "roof_ocorner") d.kind = PieceKind::RoofHip;
+            else if (kind == "roof_icorner") d.kind = PieceKind::RoofValley;
             else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
-                                                 "campfire or stair");
+                                                 "campfire, stair, gable, roof_cap, roof_ocorner or "
+                                                 "roof_icorner");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -1075,8 +1628,19 @@ bool PieceTable::load(const char* path, std::string& error) {
                     throw std::runtime_error(d.id + ": only a wall has an opening");
             }
             if (d.rise < 0.0f) throw std::runtime_error(d.id + ": shape.rise must be positive");
-            if (d.rise > 0.0f && d.kind != PieceKind::Roof45 && d.kind != PieceKind::Stair)
+            // A ROOF OF ANY SHAPE IS A PLATE WITH A PITCH: the plain one, its
+            // cap and its two corners. A GABLE's pitch is its own h over w,
+            // so a rise on one would be a second number for the same thing.
+            const bool roofish = d.kind == PieceKind::Roof45 || d.kind == PieceKind::RoofCap ||
+                                 d.kind == PieceKind::RoofHip || d.kind == PieceKind::RoofValley;
+            if (d.rise > 0.0f && !roofish && d.kind != PieceKind::Stair)
                 throw std::runtime_error(d.id + ": only a roof or a stair has a rise");
+            // A CORNER IS SQUARE: its two planes rise over the same run, so
+            // they share a pitch and meet on the 45 degree diagonal the
+            // runs either side of it assume.
+            if ((d.kind == PieceKind::RoofHip || d.kind == PieceKind::RoofValley) &&
+                std::fabs(d.w - d.h) > 1e-4f)
+                throw std::runtime_error(d.id + ": a roof corner is square -- w and h must agree");
             // A STAIR'S STEPS, derived: the climb over the riser height the
             // row asks for, rounded. REFUSED and not clamped past the cap,
             // and refused if the draw's packed word could not say what
@@ -1101,6 +1665,11 @@ bool PieceTable::load(const char* path, std::string& error) {
             }
             if (d.w <= 0.0f || d.h <= 0.0f || d.thickness <= 0.0f)
                 throw std::runtime_error(d.id + ": shape w, h and thickness must be positive");
+            // A GABLE'S RUN AND RISE ride in the draw's packed word as its
+            // pitch, in centimetres, as a stair's do (build_renderer.cpp).
+            if (d.kind == PieceKind::Gable && (d.w >= 5.11f || d.h >= 5.11f))
+                throw std::runtime_error(d.id + ": a gable's run and rise are capped at 5.1 m, "
+                                                "which is what the draw's packed word holds");
             if (d.health <= 0.0f) throw std::runtime_error(d.id + ": health must be positive");
             // A HOLE HAS TO LEAVE A FRAME. Checked after w and h are read,
             // and in CENTIMETRES, which is what the draw gets: the opening
@@ -1216,7 +1785,9 @@ bool PieceTable::load(const char* path, std::string& error) {
             // A ROOF'S COVER: thatch, named by material, laid over the plate.
             if (e.has("cover")) {
                 const jsonlite::Value& cv = e.at("cover");
-                if (d.kind != PieceKind::Roof45) throw std::runtime_error(d.id + ": only a roof has a cover");
+                if (d.kind != PieceKind::Roof45 && d.kind != PieceKind::RoofCap &&
+                    d.kind != PieceKind::RoofHip && d.kind != PieceKind::RoofValley)
+                    throw std::runtime_error(d.id + ": only a roof has a cover");
                 const std::string cm = cv.string("material");
                 d.cover = find_material(cm);
                 if (d.cover < 0) throw std::runtime_error(d.id + ": cover: no material called " + cm);
@@ -1236,6 +1807,9 @@ bool PieceTable::load(const char* path, std::string& error) {
                     case PieceKind::Wall:
                     case PieceKind::Floor: d.scan_primary = d.scan_secondary = boards; break;
                     case PieceKind::Roof45:
+                    case PieceKind::RoofCap:
+                    case PieceKind::RoofHip:
+                    case PieceKind::RoofValley:
                         d.scan_primary = shakes;
                         d.scan_secondary = boards;
                         // A covered roof's face is its cover's, in the
@@ -1251,6 +1825,9 @@ bool PieceTable::load(const char* path, std::string& error) {
                     // A STAIR wears BOTH: its treads and risers are boards
                     // laid across it, its stringers sticks running up it.
                     case PieceKind::Stair:
+                    // ...and so does a GABLE: boards on both faces, and a
+                    // timber laid along its top.
+                    case PieceKind::Gable:
                         d.scan_primary = boards;
                         d.scan_secondary = timber;
                         break;

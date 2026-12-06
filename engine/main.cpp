@@ -164,6 +164,11 @@ std::vector<float> g_bones;
 const float kCamDistMin = 1.2f, kCamDistMax = 18.0f;
 const float kFirstPersonBelow = 0.9f;   // zooming in past this goes to the eye
 const float kCamPivot = 1.55f;          // over the feet: the shoulders
+// CROUCHED, the pivot and the eye come down with the body
+// (PhysicsWorld::kCrouchHeight, 1.20 m against 1.70), eased rather than
+// snapped: 0 standing, 1 crouched.
+const float kCrouchCamDrop = 0.50f;
+float g_crouch_cam = 0.0f;
 
 bool first_person() { return g_cam_dist < kFirstPersonBelow; }
 
@@ -468,16 +473,22 @@ void publish_character() {
 // The walk-mode camera, after the mouse has turned it: the eye in first
 // person, else behind the pivot, pulled in by anything in between.
 void place_walk_camera(float dt) {
+    {
+        const float want = g_physics.character_crouched() ? 1.0f : 0.0f;
+        g_crouch_cam = dt > 0.0f ? g_crouch_cam + (want - g_crouch_cam) * (1.0f - std::exp(-10.0f * dt))
+                                 : want;
+    }
+    const float stance_drop = kCrouchCamDrop * g_crouch_cam;
     if (first_person()) {
         g_camera.x = g_feet[0];
-        g_camera.y = g_feet[1] + kEyeAboveFeet;
+        g_camera.y = g_feet[1] + kEyeAboveFeet - stance_drop;
         g_camera.z = g_feet[2];
         g_cam_dist_now = 0.0f;
         return;
     }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
-    const float pivot[3] = {g_feet[0], g_feet[1] + kCamPivot, g_feet[2]};
+    const float pivot[3] = {g_feet[0], g_feet[1] + kCamPivot - stance_drop, g_feet[2]};
     const float back[3] = {-fwd[0], -fwd[1], -fwd[2]};
     const float margin = 0.3f;
     float allowed = g_cam_dist;
@@ -696,6 +707,11 @@ void step_window_physics(float dt, float t, float vx, float vz, bool jump, float
     if (!g_walk) return;
     sync_sea(t);
     push_frame(dt);
+    // THE STANCE IS PHYSICS'S TO GRANT: crouching always works, standing up
+    // only where the whole body fits, so under a beam the player stays down
+    // whatever the key says -- and the slow walk and the crouch's animation
+    // follow what physics says, not what was asked.
+    g_crouch = g_physics.set_character_crouched(g_crouch);
     g_physics.update(dt, vx, vz, jump, swim);
     g_physics.character_position(g_feet);
 }
@@ -1679,6 +1695,7 @@ void publish_creatures(float dt, const float from[3]) {
         if (it == g_mob_anim.end()) {
             it = g_mob_anim.emplace(m.id, engine::CharacterAnimator()).first;
             it->second.bind(&cr.model(), g_anim.clips() ? &g_anim_lib : nullptr);
+            it->second.set_scale(g_anim.scale());   // a creature walks in the same body
             first = float(m.id % 97u) * 0.031f;   // out of step with its neighbours
         }
         engine::LocomotionInput in;
@@ -7043,6 +7060,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(sf);
         }
         g_anim.bind(&g_renderer.character().model(), clips ? &g_anim_lib : nullptr);
+        // DRAWN TO FIT THE BODY IT WALKS IN: the model's own top is its hair,
+        // 1.84 m on the male pack, and the capsule is 1.70 -- unscaled, a
+        // head that physics lets under an eave goes through it on screen.
+        {
+            const float mh = g_renderer.character().model().height;
+            if (mh > 0.5f) g_anim.set_scale((std::min)(1.0f, g_physics.character_height() / mh));
+        }
     }
     {
         // Where startup went. The 15-20 s before the first frame was always
@@ -13995,6 +14019,98 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(g_feet[2] < rz + 0.4f, buf);
                 if (rid) g_structures.remove(rid);
             }
+
+            // Walk the character from where it stands along +z at `vz` for
+            // `frames`, or until `stop` says so.
+            auto walk_z = [&](float vz, int frames, const std::function<bool()>& stop) {
+                for (int i = 0; i < frames; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, vz, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                    if (stop && stop()) break;
+                }
+            };
+
+            // 14c UNDER AN EAVE, which is the case a player reported: a deck,
+            // two walls stood on it as the lattice puts them (on the deck's
+            // mid-plane), and a 45 degree roof on their heads with its EAVE
+            // across the opening between them. A roof's lattice is on its
+            // plate's top, so the plate's underside hangs 0.17 m below the
+            // wall tops: 1.77 m over the deck, which a 1.80 m body plus
+            // Jolt's padding could not pass.
+            const int t_wall3 = g_pieces.find("wood_wall_2x2");
+            if (t_wall3 >= 0 && t_roof3 >= 0) {
+                const float ex = site[0] + 20.0f, ez = site[2] + 4.0f;
+                const float ey = wg.height(ex, ez) + 0.3f;
+                const float ft = g_pieces[t_floor].thickness;
+                const float yaw90[4] = {0.0f, std::sin(0.25f * 3.14159265f), 0.0f,
+                                        std::cos(0.25f * 3.14159265f)};
+                const float fp[3] = {ex, ey, ez};
+                const float mid = ey + 0.5f * ft;
+                const float wl[3] = {ex - 1.0f, mid, ez}, wr[3] = {ex + 1.0f, mid, ez};
+                const float rp[3] = {ex, mid + g_pieces[t_wall3].h, ez};
+                const uint32_t ids[4] = {
+                    g_structures.place(t_floor, fp, ident, g_surv.game_seconds()),
+                    g_structures.place(t_wall3, wl, yaw90, g_surv.game_seconds()),
+                    g_structures.place(t_wall3, wr, yaw90, g_surv.game_seconds()),
+                    g_structures.place(t_roof3, rp, ident, g_surv.game_seconds())};
+                const float drop = g_pieces[t_roof3].thickness * std::sqrt(2.0f);
+                const float head = (mid + g_pieces[t_wall3].h - drop) - (ey + ft);
+                g_physics.place_character(ex, ey + ft + 0.05f, ez - 2.4f);
+                walk_z(0.0f, 30, nullptr);
+                walk_z(3.0f, 150, [&] { return g_feet[2] > ez + 0.6f; });
+                std::snprintf(buf, sizeof buf,
+                              "14c a doorway under a 45 degree eave on 2 m walls has %.2f m over "
+                              "the deck against a %.2f m body: walking at it left them at z %.2f "
+                              "(the eave is at %.2f): %s", double(head),
+                              double(g_physics.character_height()), double(g_feet[2]),
+                              double(ez - 1.0f), g_feet[2] > ez + 0.6f ? "UNDER IT" : "stopped");
+                check(ids[0] && ids[1] && ids[2] && ids[3] && g_feet[2] > ez + 0.6f, buf);
+                for (uint32_t id : ids) if (id) g_structures.remove(id);
+            }
+
+            // 14d CROUCHED, THE BODY IS SHORTER, and standing up is physics's
+            // to grant. A beam 1.35 m over the deck: standing, it stops them;
+            // crouched (1.20 m) they pass under, cannot stand up beneath it,
+            // and can once they are clear.
+            if (t_beam3 >= 0) {
+                const float cx = site[0] + 26.0f, cz = site[2] + 4.0f;
+                const float cy = wg.height(cx, cz) + 0.3f;
+                const float ft = g_pieces[t_floor].thickness;
+                const float fp[3] = {cx, cy, cz}, fp2[3] = {cx, cy, cz + 2.0f}, fp0[3] = {cx, cy, cz - 2.0f};
+                const float bp[3] = {cx, cy + ft + 1.35f, cz};
+                const uint32_t ids[4] = {
+                    g_structures.place(t_floor, fp0, ident, g_surv.game_seconds()),
+                    g_structures.place(t_floor, fp, ident, g_surv.game_seconds()),
+                    g_structures.place(t_floor, fp2, ident, g_surv.game_seconds()),
+                    g_structures.place(t_beam3, bp, ident, g_surv.game_seconds())};
+                g_physics.set_character_crouched(false);
+                g_physics.place_character(cx, cy + ft + 0.05f, cz - 2.5f);
+                walk_z(0.0f, 30, nullptr);
+                walk_z(3.0f, 120, nullptr);
+                const float stood = g_feet[2];
+                // Back off, crouch, and go under.
+                walk_z(-3.0f, 30, nullptr);
+                const bool down = g_physics.set_character_crouched(true);
+                walk_z(1.4f, 300, [&] { return g_feet[2] > cz; });
+                const float under = g_feet[2];
+                walk_z(0.0f, 10, nullptr);
+                const bool stayed = g_physics.set_character_crouched(false);   // true: refused
+                walk_z(1.4f, 300, [&] { return g_feet[2] > cz + 1.3f; });
+                const bool up = !g_physics.set_character_crouched(false);
+                std::snprintf(buf, sizeof buf,
+                              "14d a beam 1.35 m over the deck stops a standing body at z %.2f "
+                              "(the beam at %.2f); crouched (%s, %.2f m) they reach %.2f under it, "
+                              "standing there is %s, and %s once clear at %.2f",
+                              double(stood), double(cz), down ? "granted" : "REFUSED",
+                              double(engine::PhysicsWorld::kCrouchHeight), double(under),
+                              stayed ? "refused" : "GRANTED", up ? "they stand" : "they CANNOT stand",
+                              double(g_feet[2]));
+                check(ids[3] && stood < cz - 0.3f && down && under > cz - 0.01f && stayed && up, buf);
+                g_physics.set_character_crouched(false);
+                for (uint32_t id : ids) if (id) g_structures.remove(id);
+            }
             g_placement.forget_facing();
         }
 
@@ -15334,9 +15450,65 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::fprintf(f, "\n22. is a piece still a box? (the line decision 1 waits on)\n");
             double worst_vol = 0.0, worst_out = 0.0;
             std::string vn = "-", on = "-";
+            // A PIECE OF PARTS (a gable, a ridge cap, a hip, a valley) is
+            // asked the same two things of its parts: the wood they hold
+            // against the solid it collides as, and every vertex of that
+            // solid inside one of them. Its `verts` are lightmap
+            // parallelograms, not a solid, so they are not the subject.
+            double worst_pvol = 0.0, worst_pout = 0.0;
+            std::string pvn = "-", pon = "-";
+            int parted = 0;
             for (int i = 0; i < g_pieces.size(); ++i) {
                 const engine::build::PieceDef& d = g_pieces[i];
-                if (d.verts.empty() || d.idx.size() < 3) continue;
+                if (d.gi_parts.empty()) continue;
+                ++parted;
+                double mv = 0.0;
+                const std::vector<engine::build::PieceDef::Vertex>& cv = d.collide_verts;
+                const std::vector<uint32_t>& ci = d.collide_idx;
+                for (size_t t = 0; t + 2 < ci.size(); t += 3) {
+                    const float* a0 = cv[ci[t]].pos;
+                    const float* b0 = cv[ci[t + 1]].pos;
+                    const float* c0 = cv[ci[t + 2]].pos;
+                    mv += (double(a0[0]) * (double(b0[1]) * c0[2] - double(b0[2]) * c0[1]) -
+                           double(a0[1]) * (double(b0[0]) * c0[2] - double(b0[2]) * c0[0]) +
+                           double(a0[2]) * (double(b0[0]) * c0[1] - double(b0[1]) * c0[0])) / 6.0;
+                }
+                mv = std::fabs(mv);
+                double pv = 0.0;
+                for (const engine::build::GiPart& g : d.gi_parts)
+                    pv += 8.0 * double(g.h[0]) * double(g.h[1]) * double(g.h[2]);
+                const double rel = mv > 1e-9 ? (pv - mv) / mv : 0.0;
+                if (std::fabs(rel) > std::fabs(worst_pvol)) { worst_pvol = rel; pvn = d.id; }
+                double out = 0.0;
+                for (const engine::build::PieceDef::Vertex& v : cv) {
+                    double best = 1e9;
+                    for (const engine::build::GiPart& g : d.gi_parts) {
+                        const float dx = v.pos[0] - g.c[0], dy = v.pos[1] - g.c[1],
+                                    dz = v.pos[2] - g.c[2];
+                        const float lx = dx * g.cy + dz * g.sy, lz = -dx * g.sy + dz * g.cy;
+                        float oy = dy, oz = lz;
+                        bg_pitch_in(dy, lz, g.cp, g.sp, oy, oz);
+                        const double ex = (std::max)(0.0, std::fabs(double(lx)) - g.h[0]);
+                        const double ey = (std::max)(0.0, std::fabs(double(oy)) - g.h[1]);
+                        const double ez = (std::max)(0.0, std::fabs(double(oz)) - g.h[2]);
+                        best = (std::min)(best, (std::max)(ex, (std::max)(ey, ez)));
+                    }
+                    if (best > out) out = best;
+                }
+                if (out > worst_pout) { worst_pout = out; pon = d.id; }
+                std::fprintf(f, "    %-26s %zu parts hold %.4f m3 against the solid's %.4f (%+.1f%%), "
+                                "worst vertex %.3f m outside them\n",
+                             d.id.c_str(), d.gi_parts.size(), pv, mv, 100.0 * rel, out);
+            }
+            std::snprintf(buf, sizeof buf,
+                          "%d rows of PARTS hold the wood their solid does: worst %+.1f%% (%s) -- a "
+                          "staircase cut at its middle is exact and a corner's stands proud, never "
+                          "short -- and the worst vertex is %.3f m outside them (%s)",
+                          parted, 100.0 * worst_pvol, pvn.c_str(), worst_pout, pon.c_str());
+            check(parted == 0 || (worst_pvol > -0.01 && worst_pvol < 0.30 && worst_pout < 0.13), buf);
+            for (int i = 0; i < g_pieces.size(); ++i) {
+                const engine::build::PieceDef& d = g_pieces[i];
+                if (d.verts.empty() || d.idx.size() < 3 || !d.gi_parts.empty()) continue;
                 double mv = 0.0;
                 for (size_t t = 0; t + 2 < d.idx.size(); t += 3) {
                     const float* a0 = d.verts[d.idx[t]].pos;
@@ -16045,7 +16217,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             for (int t = 0; t < g_pieces.size(); ++t) {
                 const engine::build::PieceDef& d = g_pieces[t];
                 const int quads = int(d.verts.size() / 4);
-                if (int(d.faces.size()) != quads || quads != 6) ++bad_faces;
+                // A piece of PARTS is lit through four or five faces -- a
+                // gable's two sides, foot, tall end and top; a cap's or a
+                // corner's two tops and two undersides -- and its rims take
+                // the nearest of those (piece_table.cpp says why).
+                const bool ok_quads = quads == 6 || (!d.gi_parts.empty() && quads >= 4 && quads <= 6);
+                if (int(d.faces.size()) != quads || !ok_quads) ++bad_faces;
                 for (const engine::build::Face& fa : d.faces) {
                     for (int a = 0; a < 2; ++a) {
                         if (fa.n[a] < 1 || fa.n[a] > engine::build::kMaxFaceTexels) ++over_cap;
@@ -16062,7 +16239,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              area > 0 ? 100.0 * double(d.lm_texels) / double(area) : 0.0);
             }
             std::snprintf(buf, sizeof buf,
-                          "25a every row's mesh is six quads and six faces (%d row%s that is not)",
+                          "25a every row's mesh is six quads and six faces -- four to six for a piece "
+                          "of parts -- (%d row%s that is not)",
                           bad_faces, bad_faces == 1 ? "" : "s");
             check(bad_faces == 0, buf);
             std::snprintf(buf, sizeof buf,
@@ -16335,6 +16513,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // before concluding anything about a dark region.
                 g_renderer.set_post_debug(7.0f);
                 g_renderer.set_ev100_fixed(10.0f);
+                // AND NO CLOUDS, as 31c holds them off. A capture renders until
+                // the cache's queue drains, so toggling the cache -- which
+                // requeues every piece -- changes how many frames the next
+                // still runs, and the clouds' jittered quarter-resolution
+                // history lands a few levels differently in the SKY: 28 pixels
+                // at 5 levels against this check's 2, the day 14c and 14d
+                // started placing pieces just before it. Nothing about a piece.
+                const bool had_cl5 = g_renderer.clouds();
+                g_renderer.set_clouds(false);
                 // A THROWAWAY FIRST: a capture renders sixteen warm-up
                 // frames and the near field, the heightfield GI and the
                 // canopy map carry state across them, so the first still
@@ -16350,6 +16537,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_renderer.set_build_lightmap_fill(1.0f);
                 g_renderer.set_build_trace(true);
                 g_renderer.set_post_debug(0.0f);
+                g_renderer.set_clouds(had_cl5);
                 g_renderer.set_taa(had_taa);
                 g_renderer.set_trees(had_tr);
                 g_renderer.set_foliage(had_fo);
@@ -17291,6 +17479,193 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 }
             }
             g_placement.forget_facing();
+        }
+
+        // --- 33. a gable, a ridge cap, a hip and a valley ---------------------
+        // The four pieces that are not boxes to the light (piece_table.h's
+        // GiPart). What is asserted is what each is FOR -- a corner's edges
+        // land on a straight run's points, a cap's eaves on two ridges, a
+        // gable's top on a roof's edge -- and the one thing the light must
+        // never get: a hole. Every point of the true plate (or, for a gable,
+        // of the wall below the sliver its middle-cut strips leave) has to be
+        // inside some part, or a roof leaks sky into the room under it.
+        std::fprintf(f, "\n33. a gable, a ridge cap, a hip and a valley\n");
+        {
+            using engine::build::PieceDef;
+            using engine::build::PieceKind;
+            // A piece's snap points, posed: yaw in degrees as --put takes it
+            // (model x -> (cos, 0, -sin)), then moved.
+            auto posed = [&](int ti, float px, float py, float pz, float yaw_deg) {
+                std::vector<std::array<float, 3> > out;
+                const float a = yaw_deg * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+                for (const engine::build::SnapPoint& sp : g_pieces[ti].snaps)
+                    out.push_back({px + sp.p[0] * c + sp.p[2] * s, py + sp.p[1],
+                                   pz - sp.p[0] * s + sp.p[2] * c});
+                return out;
+            };
+            auto shared = [](const std::vector<std::array<float, 3> >& a,
+                             const std::vector<std::array<float, 3> >& b) {
+                int n = 0;
+                for (const auto& p : a)
+                    for (const auto& q : b)
+                        if (std::fabs(p[0] - q[0]) < 1e-3f && std::fabs(p[1] - q[1]) < 1e-3f &&
+                            std::fabs(p[2] - q[2]) < 1e-3f) { ++n; break; }
+                return n;
+            };
+            struct Set { const char* roof; const char* hip; const char* val; const char* cap;
+                         const char* gable; const char* little; };
+            const Set sets[2] = {
+                {"wood_roof_2x2", "wood_roof_ocorner_2x2", "wood_roof_icorner_2x2",
+                 "wood_roof_cap_2x2", "wood_gable_2x2", "wood_gable_1x1"},
+                {"wood_roof_2x2x1", "wood_roof_ocorner_2x2x1", "wood_roof_icorner_2x2x1",
+                 "wood_roof_cap_2x2x1", "wood_gable_2x1", "wood_gable_1x05"}};
+            for (const Set& st : sets) {
+                const int tr = g_pieces.find(st.roof), th = g_pieces.find(st.hip);
+                const int tv = g_pieces.find(st.val), tc = g_pieces.find(st.cap);
+                const int tg = g_pieces.find(st.gable), ts = g_pieces.find(st.little);
+                if (tr < 0 || th < 0 || tv < 0 || tc < 0 || tg < 0 || ts < 0) {
+                    std::snprintf(buf, sizeof buf, "33 the table is missing a piece of the %s set", st.roof);
+                    check(false, buf);
+                    continue;
+                }
+                const float R = g_pieces[tr].hi[1];
+                // 33a A HIP's two high edges meet a straight run each -- one as
+                // it comes, one turned a quarter round -- and a VALLEY's two
+                // low edges the same, three points a join.
+                const auto hip = posed(th, 0, 0, 0, 0), val = posed(tv, 0, 0, 0, 0);
+                const int h1 = shared(hip, posed(tr, 2, 0, 0, 0)), h2 = shared(hip, posed(tr, 0, 0, 2, 90));
+                const int v1 = shared(val, posed(tr, -2, 0, 0, 0)), v2 = shared(val, posed(tr, 0, 0, -2, 90));
+                std::snprintf(buf, sizeof buf,
+                              "33a %s meets a straight %s on both its high edges (%d and %d of 3 "
+                              "points) and %s on both its low ones (%d and %d of 3)",
+                              st.hip, st.roof, h1, h2, st.val, v1, v2);
+                check(h1 == 3 && h2 == 3 && v1 == 3 && v2 == 3, buf);
+                // 33b A CAP's eaves land on the ridges of two runs that stop a
+                // module short of each other, and its peak carries the pitch:
+                // r over half its depth is the run's rise over its own.
+                const auto cap = posed(tc, 0, R, 0, 0);
+                const int c1 = shared(cap, posed(tr, 0, 0, -2, 0)), c2 = shared(cap, posed(tr, 0, 0, 2, 180));
+                const float pitch_run = R / g_pieces[tr].h;
+                const float pitch_cap = g_pieces[tc].hi[1] / (0.5f * g_pieces[tc].h);
+                std::snprintf(buf, sizeof buf,
+                              "33b %s lands its eaves on both ridges (%d and %d of 3 points) at the "
+                              "run's own pitch (%.3f against %.3f)",
+                              st.cap, c1, c2, double(pitch_cap), double(pitch_run));
+                check(c1 == 3 && c2 == 3 && std::fabs(pitch_cap - pitch_run) < 1e-3f, buf);
+                // 33c A GABLE's top edge is a roof plate's edge, turned a
+                // quarter round; the small one's is half a cap's end.
+                const int g1 = shared(posed(tg, -1, 0, 0, -90), posed(tr, 0, 0, 0, 0));
+                const int g2 = shared(posed(ts, -1, R, -0.5f, -90), cap);
+                std::snprintf(buf, sizeof buf,
+                              "33c %s's top meets %s's edge (%d of 3 points) and %s's half the "
+                              "cap's end (%d of 2)", st.gable, st.roof, g1, st.little, g2);
+                check(g1 == 3 && g2 == 2, buf);
+            }
+            // 33d NO HOLE FOR THE LIGHT, and 33e a closed solid of the right
+            // volume, for every row of parts in the table.
+            auto inside_part = [](const PieceDef& d, float x, float y, float z) {
+                for (const engine::build::GiPart& g : d.gi_parts) {
+                    const float dx = x - g.c[0], dy = y - g.c[1], dz = z - g.c[2];
+                    const float lx = dx * g.cy + dz * g.sy, lz = -dx * g.sy + dz * g.cy;
+                    float oy = dy, oz = lz;
+                    bg_pitch_in(dy, lz, g.cp, g.sp, oy, oz);
+                    if (std::fabs(lx) <= g.h[0] + 1e-4f && std::fabs(oy) <= g.h[1] + 1e-4f &&
+                        std::fabs(oz) <= g.h[2] + 1e-4f) return true;
+                }
+                return false;
+            };
+            int rows = 0, holed = 0, bad_vol = 0, unmapped = 0;
+            float worst_sliver = 0.0f;
+            std::string holes;
+            for (int i = 0; i < g_pieces.size(); ++i) {
+                const PieceDef& d = g_pieces[i];
+                if (d.gi_parts.empty()) continue;
+                ++rows;
+                int miss = 0, tried = 0;
+                const float L = d.w, H = d.h, t = d.thickness;
+                double want = 0.0;
+                if (d.kind == PieceKind::Gable) {
+                    // Below the sliver a middle-cut strip leaves: h / 2N, which
+                    // the roof plate on that edge covers (33d asserts it is
+                    // under the thinnest plate's vertical thickness).
+                    const float sliver = H / (2.0f * float(engine::build::kGableStrips));
+                    worst_sliver = (std::max)(worst_sliver, sliver);
+                    for (int a = 0; a <= 40; ++a)
+                        for (int b = 0; b <= 40; ++b) {
+                            const float x = -0.5f * L + L * float(a) / 40.0f;
+                            const float top = H * (x + 0.5f * L) / L - sliver - 1e-3f;
+                            const float y = top * float(b) / 40.0f;
+                            if (top <= 0.0f) continue;
+                            for (int c = -1; c <= 1; ++c) {
+                                ++tried;
+                                if (!inside_part(d, x, y, 0.49f * t * float(c))) ++miss;
+                            }
+                        }
+                    want = 0.5 * double(L) * double(H) * double(t);
+                } else {
+                    // On the TRUE mid-surface of the plate, over its whole plan.
+                    const bool cap = d.kind == PieceKind::RoofCap;
+                    const float r = d.hi[1];
+                    const float run = cap ? 0.5f * H : L;
+                    const float drop = t * std::sqrt(r * r + run * run) / run;
+                    for (int a = 0; a <= 40; ++a)
+                        for (int b = 0; b <= 40; ++b) {
+                            const float x = -0.5f * L + L * float(a) / 40.0f;
+                            const float z = -0.5f * H + H * float(b) / 40.0f;
+                            float top;
+                            if (cap) top = r * (1.0f - std::fabs(z) / (0.5f * H));
+                            else {
+                                const float u = (x + 0.5f * L) / L, v = (z + 0.5f * H) / H;
+                                top = r * (d.kind == PieceKind::RoofHip ? (std::min)(u, v) : (std::max)(u, v));
+                            }
+                            ++tried;
+                            if (!inside_part(d, x, top - 0.5f * drop, z)) ++miss;
+                        }
+                    want = double(L) * double(H) * double(drop);
+                }
+                if (miss) {
+                    ++holed;
+                    if (!holes.empty()) holes += ", ";
+                    holes += d.id + " " + std::to_string(miss) + "/" + std::to_string(tried);
+                }
+                // The solid it collides as, by the divergence theorem.
+                double mv = 0.0;
+                for (size_t k = 0; k + 2 < d.collide_idx.size(); k += 3) {
+                    const float* a0 = d.collide_verts[d.collide_idx[k]].pos;
+                    const float* b0 = d.collide_verts[d.collide_idx[k + 1]].pos;
+                    const float* c0 = d.collide_verts[d.collide_idx[k + 2]].pos;
+                    mv += (double(a0[0]) * (double(b0[1]) * c0[2] - double(b0[2]) * c0[1]) -
+                           double(a0[1]) * (double(b0[0]) * c0[2] - double(b0[2]) * c0[0]) +
+                           double(a0[2]) * (double(b0[0]) * c0[1] - double(b0[1]) * c0[0])) / 6.0;
+                }
+                if (std::fabs(std::fabs(mv) - want) > 1e-3 * want) ++bad_vol;
+                // Each part's plate face -- its local +y -- is a face of the
+                // lightmap, so a bounce off it reads that face's own mean.
+                for (const engine::build::GiPart& g : d.gi_parts) {
+                    const float n[3] = {g.sp * g.sy, g.cp, -g.sp * g.cy};
+                    bool hit = false;
+                    for (size_t fi = 0; fi < d.faces.size(); ++fi) {
+                        const float* m = d.verts[fi * 4].nrm;
+                        if (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.9f) hit = true;
+                    }
+                    if (!hit && d.kind != PieceKind::Gable) ++unmapped;
+                }
+                std::fprintf(f, "    %-26s %zu parts, %d of %d points of the plate inside one, "
+                                "solid %.4f m3 against %.4f\n",
+                             d.id.c_str(), d.gi_parts.size(), tried - miss, tried, std::fabs(mv), want);
+            }
+            std::snprintf(buf, sizeof buf,
+                          "33d %d rows of parts, and the light finds NO HOLE in any (%s) -- a "
+                          "gable's strips leave a sliver of %.3f m under its top, inside the "
+                          "%.3f m a roof plate on that edge is thick",
+                          rows, holed ? holes.c_str() : "none", double(worst_sliver),
+                          double(0.12f * std::sqrt(5.0f) / 2.0f));
+            check(rows >= 8 && holed == 0 && worst_sliver < 0.12f * std::sqrt(5.0f) / 2.0f, buf);
+            std::snprintf(buf, sizeof buf,
+                          "33e each collides as a closed solid of its own volume (%d off), and "
+                          "every roof part's plate face is a face of the lightmap (%d not)",
+                          bad_vol, unmapped);
+            check(bad_vol == 0 && unmapped == 0, buf);
         }
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

@@ -259,6 +259,13 @@ private:
         // order add_box emits quads in -- a roof's mesh does not use it.
         int box_face[6] = {-1, -1, -1, -1, -1, -1};
         uint32_t packed = 0;   // the six of them, three bits each
+        // ...and one such map PER GI PART where the type has parts
+        // (PieceDef::gi_parts): each part is turned its own way, so its
+        // slabs face their own directions. Empty for a type of one box.
+        std::vector<uint32_t> packed_parts;
+        uint32_t packed_for(uint32_t part) const {
+            return part < packed_parts.size() ? packed_parts[part] : packed;
+        }
     };
     // `mean` is this piece's slot in the BOUNCE buffer (below) and `pass`
     // how many times it has been traced since it was last dirtied: the

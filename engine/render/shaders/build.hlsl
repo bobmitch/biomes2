@@ -292,6 +292,18 @@ float2 stair_up(float3 shape) {
     return dot(u, u) > 1e-6f ? normalize(u) : float2(1.0f, 0.0f);
 }
 
+// UP THE SLOPE of a plate whose outward normal is `top` (pointing up): the
+// steepest way up, which is world up with its part along the normal taken
+// out. A ROOF's is (0, sp, cp) whatever its pitch, and a hip's second plane,
+// a valley's and a ridge cap's far slope run some other way -- which is why
+// it comes from the normal and not from a constant.
+float3 slope_up(float3 top) {
+    const float3 u = float3(-top.x * top.y, top.x * top.x + top.z * top.z, -top.z * top.y);
+    return dot(u, u) > 1e-8f ? normalize(u) : float3(0.0f, 0.0f, 1.0f);
+}
+// ...and ALONG THE EAVE, which completes the frame: +x on a plain roof.
+float3 slope_across(float3 top, float3 up) { return normalize(cross(top, up)); }
+
 float grain_look(float look, float mat, float3 shape, float3 p, float3 n, float3 dl,
                  out float3 bend) {
     bend = float3(0.0f, 0.0f, 0.0f);
@@ -367,17 +379,45 @@ float grain_look(float look, float mat, float3 shape, float3 p, float3 n, float3
             s = 0.74f;
         }
     } else if (look < 2.5f) {
-        // A ROOF. Shingle rows across the slope, lapped hard, boards under.
-        const float3 up_slope = normalize(float3(0.0f, 1.0f, 1.0f));
+        // A ROOF -- and a ridge cap, a hip and a valley, which are roofs to
+        // the eye. Shingle rows across the slope, lapped hard, boards under,
+        // each face's own way up the slope from its normal.
+        const float3 top = n.y >= 0.0f ? n : -n;
+        const float3 up_slope = slope_up(top);
+        const float3 acr = slope_across(top, up_slope);
+        const float da = dot(dl, abs(acr));
         if (n.y > 0.3f) {
             const float a2 = dot(p, up_slope);
             const float ds = max(dl.y, dl.z);
-            s = grain_boards(p.x, a2, float2(ds, dl.x), 0.26f, 0.9f, 0.40f, tilt);
+            s = grain_boards(dot(p, acr), a2, float2(ds, da), 0.26f, 0.9f, 0.40f, tilt);
             bend += up_slope * tilt * 0.8f;
         } else if (n.y < -0.3f) {
-            s = grain_boards(dot(p, up_slope), p.x, float2(dl.x, dl.y), 0.30f, 0.0f, 0.0f, tilt) * 0.70f;
+            s = grain_boards(dot(p, up_slope), dot(p, acr), float2(da, dl.y), 0.30f, 0.0f, 0.0f, tilt) * 0.70f;
         } else {
             s = 0.72f;
+        }
+    } else if (look > 6.5f) {
+        // A GABLE: a wall's boards standing up on both faces -- the same on
+        // both, so the half turn that makes the second of a pair shows
+        // nothing -- and a TIMBER along its sloping top, its grain up the
+        // slope the packed word gives (as a stair's stringer's is).
+        const float2 up = stair_up(shape);
+        if (mat < -3.5f) {
+            const float a = p.x * up.x + p.y * up.y;     // along the slope
+            const float b = p.y * up.x - p.x * up.y;     // and across it
+            const float da2 = dl.x * up.x + dl.y * up.y;
+            const float db = dl.y * up.x + dl.x * up.y;
+            if (an.z > 0.5f) s = grain_boards(a, b, float2(db, da2), 0.035f, 0.0f, 0.0f, tilt);
+            else if (abs(n.x * up.x + n.y * up.y) > 0.3f) s = grain_end(float2(b, p.z), float2(db, dl.z));
+            else s = grain_boards(a, p.z, float2(dl.z, da2), 0.035f, 0.0f, 0.0f, tilt);
+            s = lerp(1.0f, s, 0.55f);        // grain, not planking
+        } else if (an.z > 0.5f) {
+            s = grain_boards(p.y, p.x, float2(dl.x, dl.y), 0.22f, 0.0f, 0.18f, tilt);
+            bend.x = tilt * 0.7f;
+        } else if (an.y > 0.5f) {
+            s = 0.70f;                       // the foot
+        } else {
+            s = grain_boards(p.y, p.z, float2(dl.z, dl.y), 0.22f, 0.0f, 0.0f, tilt) * 0.9f;
         }
     } else if (look > 5.5f) {
         // A STAIR. Its treads and risers are BOARDS LAID ACROSS it, like a
@@ -585,12 +625,27 @@ BuildScan build_scan(float kind, float mat, float3 shape, float row, float3 p, f
         if (lg.y > 0.5f) { second = false; tu = float3(1, 0, 0); tv = float3(0, 0, 1); }
         else if (lg.y < -0.5f) { tu = float3(0, 0, 1); tv = float3(1, 0, 0); }
         else if (an.x > 0.5f) { tu = float3(0, 0, 1); }
-    } else if (kind < 2.5f) {                            // a ROOF
+    } else if (kind < 2.5f) {                            // a ROOF, cap or corner
         const float3 top = lg.y >= 0.0f ? lg : -lg;      // the plate's own up face
-        const float3 up = normalize(float3(0.0f, -top.z, top.y));   // up the slope
-        if (lg.y > 0.3f) { second = false; tv = -up; }
-        else if (lg.y < -0.3f) { tu = up; tv = float3(1, 0, 0); }
+        const float3 up = slope_up(top);                 // up the slope, whichever way
+        if (lg.y > 0.3f) { second = false; tu = slope_across(top, up); tv = -up; }
+        else if (lg.y < -0.3f) { tu = up; tv = slope_across(top, up); }
         else if (an.x > 0.5f) { tu = float3(0, 0, 1); }
+    } else if (kind > 6.5f) {                            // a GABLE
+        // Boards standing up on both faces, as a wall's; its TIMBER takes
+        // the secondary (timber) scan with the grain up the slope, and its
+        // sawn ends keep the procedural rings.
+        const float2 u2 = stair_up(shape);
+        const float3 sl3 = float3(u2.x, u2.y, 0.0f);
+        if (mat < -3.5f) {
+            if (an.z < 0.5f && abs(dot(lg, sl3)) > 0.3f) end_grain = true;
+            else { tu = sl3; tv = normalize(cross(lg, tu)); }
+        } else {
+            second = false;
+            if (an.z > 0.5f) { tu = float3(0, 1, 0); tv = lg.z > 0.0f ? float3(-1, 0, 0) : float3(1, 0, 0); }
+            else if (an.x > 0.5f) { tu = float3(0, 1, 0); tv = float3(0, 0, 1); }
+            else { tu = float3(1, 0, 0); tv = float3(0, 0, 1); }
+        }
     } else if (kind > 5.5f) {                            // a STAIR
         // A TREAD AND A RISER ARE BOARDS LAID ACROSS IT, so the image's x
         // runs along the piece's x whichever way the face points; a
@@ -669,6 +724,23 @@ void thatch_look(float row, float3 p, float3 lg, float3 dlx, float3 dly, float2 
     }
     // The butts: cut ends, facing down the slope, in their own shade.
     if (lg.y < 0.25f) albedo *= 0.85f;
+}
+
+// A NORMAL THAT FACES AWAY FROM THE EYE on a surface the eye can see. The
+// draw culls back faces, so every pixel here is on a FRONT face, and a
+// normal that dips away from the eye is a SMOOTH one -- a tube's or a
+// stone's, interpolated across a facet that turns ±22 degrees at eight
+// sides -- or a normal map's tilt. Flipping it lit the far half of such a
+// facet as though it faced into the solid: on a ridge's roll of straw the
+// flip ran down each facet's diagonal and drew a black wedge along the whole
+// ridge. So it is BENT to just inside the silhouette instead. A card drawn
+// with both windings (the thatch's fringe) is the one surface that really
+// wants its normal turned round, and asks for it.
+float3 face_eye(float3 n, float3 v, bool two_sided) {
+    const float d = dot(n, v);
+    if (d >= 0.0f) return n;
+    if (two_sided) return -n;
+    return normalize(n - v * (d - 0.02f));
 }
 
 SceneOut ps_build(VSOut i) {
@@ -751,8 +823,8 @@ SceneOut ps_build(VSOut i) {
     // A CAMPFIRE'S stones, logs and embers: their own look and their own
     // smooth normal, and the same light as every other piece.
     if (i.mat > 0.5f) {
-        float3 fn = normalize(i.nrm);
-        if (dot(fn, v) < 0.0f) fn = -fn;
+        const bool card = i.mat > 5.5f;
+        float3 fn = face_eye(normalize(i.nrm), v, card);
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
         if (i.mat > 5.5f) {
@@ -777,8 +849,7 @@ SceneOut ps_build(VSOut i) {
             float3 tn;
             thatch_look(i.mode < -0.5f ? -i.mode - 1.0f : -1.0f, i.local, lg2, dlx, dly, i.uvoff, dl,
                         falb, frough, tn, fao);
-            fn = normalize(qrot_build(i.qrot, tn));
-            if (dot(fn, v) < 0.0f) fn = -fn;
+            fn = face_eye(normalize(qrot_build(i.qrot, tn)), v, card);
         } else {
             fire_look(i.mat, i.local, dl, falb, frough, fglow);
             falb *= i.tint;
