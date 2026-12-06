@@ -8175,6 +8175,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // move --build-test 31c had to make, for the same reason.
             g_renderer.set_clouds(false);
             g_renderer.weather().set_wind(0.0f);
+            // AND THE EXPOSURE IS PINNED, which it was not and should have
+            // been from the first line of this mode. Every check here is a
+            // count of changed pixels against a drift floor, and a layer
+            // big enough to move the METER moves EVERY pixel -- so "the
+            // pass drew" and "an element behind the ground is not drawn"
+            // stop measuring the pass and start measuring auto-exposure.
+            // It bit the moment the elements grew: the buried box read
+            // 1,368 changed against a floor of 82 with nothing drawn
+            // anywhere near it, because entire 160-pixel rows at the top
+            // of the frame had shifted together. ADR-008's particle-light
+            // check records the same trap; this is the third time.
+            g_renderer.set_ev100_fixed(13.5f);
             // The sorted list is copied back for the guard (phase 2). The
             // pixels cannot see a sort: drift between two captures of one
             // scene is far larger than two elements swapping order.
@@ -8207,7 +8219,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // nothing and the measurement would be RIGHT. Sixteen frames at
             // 1/60 is 0.27 s -- past the fade, and barely any travel at
             // vapour's 0.5-1.2 m/s. The comparison captures freeze it.
-            g_renderer.set_post_dt_override(1.0f / 60.0f);
+            // 1/10 AND NOT 1/60, and the premise is what changed rather
+            // than the threshold. Sixteen warm-up frames at 1/60 is 0.27 s,
+            // which WAS past the fade when the fade was a tenth of life and
+            // an element was born full size. It is neither now: the fade is
+            // a quarter and the card is born at 0.30x and takes 1.6 s to
+            // reach the growth curve, so at 0.27 s the subjects were drawn
+            // at a THIRD of their size -- a ninth of the area -- and "the
+            // pass drew" fell under its own drift floor. 1.6 s of warm-up
+            // puts them past both.
+            //
+            // The subjects can afford to age because `vapour` barely moves:
+            // its speed was dropped to 0.05-0.15 m/s for exactly this (it
+            // is a row the guard throws and nothing else uses). A subject
+            // that aged AND travelled would leave its measuring box, and
+            // the sorting pair -- two elements on one ray, overlapping on
+            // screen -- would come apart.
+            g_renderer.set_post_dt_override(1.0f / 10.0f);
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
@@ -8361,8 +8389,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // about 13 m; 18 leaves a margin for a camera that is not
                 // this one.
                 for (int k = 0; k < 3; ++k)
-                    g_trans_buried[k] = ahead[k] + up[k] * g_trans_buried_m *
-                                                   (g_trans_buried_up ? 1.0f : -1.0f);
+                    g_trans_buried[k] = ahead[k] - up[k] * g_trans_buried_m;
+                // THE MUTANT KEEPS THE SCREEN POSITION, which is the whole
+                // difference between a mutant with teeth and one without.
+                // It used to put the subject the same distance ABOVE the
+                // ground, which moves its box to the other side of the
+                // frame -- somewhere brighter, with its own drift floor --
+                // and a pale element over sunlit grass there changed 131
+                // pixels against a floor of 131. The check passed with the
+                // depth test mutated, which is no check at all.
+                //
+                // A quarter of the way along the SAME ray from the eye is
+                // the same pixel, the same drift floor, and unarguably in
+                // open air: if the pass draws at all it must be seen, and
+                // four times nearer it is four times across.
+                if (g_trans_buried_up)
+                    for (int k = 0; k < 3; ++k)
+                        g_trans_buried[k] = eye[k] + (g_trans_buried[k] - eye[k]) * 0.25f;
                 g_trans_emit_buried = g_renderer.emit_particles(
                     "vapour", g_trans_buried, up, 0.15f * g_trans_buried_scale, g_trans_buried_scale);
                 g_trans_ground_ok = true;
@@ -9114,14 +9157,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                      g_trans_buried_m,
                                      on_screen ? "in frame" : "OUT of frame", bx, by, brad,
                                      o8, odrift, g_trans_buried_up ? "   [MUTANT: it is ABOVE the ground]" : "");
-                    // TWICE THE DRIFT, and BOTH ENDS ARE MEASURED. Swept
-                    // over depth and size (BIOMES_TRANS_BURIED_M, _SCALE):
-                    // at 24 m the buried box reads 107 against a floor of
-                    // 82 -- 1.3x -- and the MUTANT, the same subject the
-                    // same distance ABOVE the ground where it must be
-                    // drawn, reads 490 against 190, 2.6x. The RATIO is the
-                    // statistic and not the count, because the mutant's
-                    // box is somewhere else and carries its own floor.
+                    // TWICE THE DRIFT, and BOTH ENDS ARE MEASURED. The
+                    // buried box reads 76 against a floor of 77 -- it IS
+                    // the floor -- and the MUTANT, the same subject a
+                    // quarter of the way along the SAME ray so it lands on
+                    // the same pixel in open air, reads 10,787 against 739.
+                    // 14.6x against 1.0x is a separation with nothing to
+                    // argue about.
+                    //
+                    // The mutant used to be placed the same distance ABOVE
+                    // the ground, which moved its box across the frame to
+                    // somewhere brighter with its own floor: 131 against
+                    // 131, passing with the depth test mutated. A mutant
+                    // that moves what it measures is not a mutant.
                     //
                     // 18 m put the box in the CANOPY, where the floor is a
                     // fifth of the box: the two ends came out at 2.15 and
@@ -17809,7 +17857,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // rule, learned the same way: look at the ambient target
                 // before concluding anything about a dark region.
                 g_renderer.set_post_debug(7.0f);
-                g_renderer.set_ev100_fixed(10.0f);
+                g_renderer.set_ev100_fixed(13.5f);
                 // AND NO CLOUDS, as 31c holds them off. A capture renders until
                 // the cache's queue drains, so toggling the cache -- which
                 // requeues every piece -- changes how many frames the next
@@ -17999,7 +18047,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_renderer.set_trees(false);
             g_renderer.set_foliage(false);
             g_renderer.set_post_debug(7.0f);
-            g_renderer.set_ev100_fixed(10.0f);
+            g_renderer.set_ev100_fixed(13.5f);
             RECT cr6;
             GetClientRect(hwnd, &cr6);
             const float vw6 = float(cr6.right - cr6.left), vh6 = float(cr6.bottom - cr6.top);
@@ -18563,7 +18611,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // that difference is spread over the wall's own face --
                     // right where this is looking for the hole.
                     g_renderer.set_build_trace(false);
-                    g_renderer.set_ev100_fixed(10.0f);
+                    g_renderer.set_ev100_fixed(13.5f);
                     RECT cr6;
                     GetClientRect(hwnd, &cr6);
                     const int iw = int(cr6.right - cr6.left), ih = int(cr6.bottom - cr6.top);

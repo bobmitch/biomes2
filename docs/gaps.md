@@ -1666,6 +1666,15 @@ been executed.
   dense base still reads as a soft mass. Several bakes picked by the
   particle's seed would fix it and are cheap -- one is 126 ms at 128^2, and
   the atlas or array to hold four is a day's work at most. Not built.
+- **A ROOF DOES NOT STOP SMOKE, AND NOTHING YET MAKES IT**, which is the
+  first thing a player asked after the look pass. `smoke` is
+  `collide: "none"` and no force reads cover or enclosure, so a plume
+  rises through a built roof, a cave ceiling and a canopy alike. That is
+  ADR-014 phases 2 and 3 -- the enclosure from the sky-access flood and
+  `BuildBvh::occluded`, and `pt_escape_dir`, which has still never been
+  executed -- and it is the whole reason ADR-014 exists as a document
+  separate from ADR-013. Phase 1 is "rise and drift in the OPEN" and that
+  is all it is.
 - **THE SHAPE'S DIALS ARE ENV VARS, NOT THE ROW'S** (`BIOMES_SIXWAY_ERODE`,
   `_BITE`, `_THICK`): one card serves every translucent kind, so steam and
   spray will want their own and cannot have them. That is decision 3's rule

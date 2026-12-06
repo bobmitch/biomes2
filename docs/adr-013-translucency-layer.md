@@ -242,6 +242,54 @@ counted. 4.2 is about thirty-five -- a column rather than a string of beads,
 and still LARGE AND FEW by ADR-014 decision 1. Cost at 1440p beside a fire
 filling much of the frame: the post chain 1.713 ms against 1.635.
 
+### 3c. BORN SMALL (2026-12-06)
+
+The same player, on the result: *"could it also during its initial fade (or
+maybe over a second or two to be more realistic) start smaller and scale up
+to where it's at now?"* It could and it should: the growth curve started at
+1x and `sqrt` is steepest at zero, so an element was already 1.57x by a
+tenth of its life -- it arrived near full size and what grew afterwards was
+the slow half.
+
+The card now scales from `kTransBirth` (0.30) to 1 over `kTransBirthS`
+(1.6 s) of REAL TIME, on top of the growth curve. **Seconds and not a share
+of life**, which is the one judgement here: a row's life is a RANGE (6-11 s
+for smoke) and a fraction would make the long-lived elements expand visibly
+slower than the short-lived ones beside them, where what the eye reads is a
+RATE. It is in the card alone, like the growth, so the simulation, the sort
+and the shadows see nothing.
+
+**AND IT BROKE THE GUARD, WHICH WAS RIGHT TO BREAK.** `--translucent-test`
+flies its burst for sixteen warm-up frames at 1/60 -- 0.27 s -- on a premise
+written when the fade was a tenth of life and the card was born full size:
+*"past the fade, and barely any travel"*. Both halves of that premise had
+since gone, so the subjects were being drawn at a THIRD of their size, a
+ninth of the area, and "the pass drew" fell under its own drift floor. The
+fix is the premise: 1.6 s of warm-up, with `vapour`'s emit speed dropped to
+0.05-0.15 m/s so the subjects can age without travelling out of their
+measuring boxes or pulling the sorting pair apart (it is a row the guard
+throws and nothing else uses). "The pass drew" went from 3x its floor to
+36x.
+
+**AND PINNING THE EXPOSURE, WHICH THIS MODE SHOULD HAVE DONE FROM ITS FIRST
+LINE.** With the elements bigger the layer became enough of the frame to
+move the METER, and a meter that moves moves every pixel: the buried box
+read 1,368 changed against a floor of 82 with nothing drawn anywhere near
+it, because whole 160-pixel rows at the top of the frame had shifted
+together. **That is the third time this trap has been paid for** -- ADR-008
+records it for the particle lights, this layer's own shape pass hit it a
+day earlier -- and the fix each time is one line. Pinned at the scene's own
+EV100; pinning it somewhere arbitrary is its own trap, since 10 against a
+scene that meters 13.7 clips everything and separates nothing.
+
+**A MUTANT THAT MOVES WHAT IT MEASURES IS NOT A MUTANT.** The depth check's
+mutant put the subject the same distance ABOVE the ground, which carried
+its box across the frame to somewhere brighter with its own drift floor:
+131 changed against 131, passing with the depth test mutated. It is placed
+a quarter of the way along the SAME ray now -- the same pixel, the same
+floor, unarguably in open air -- and reads 10,787 against 739 where the
+buried subject reads 76 against 77.
+
 ### 4. CROSS-ELEMENT SHADOW IS A SEPARATE TERM, AND A SMALL VOLUME IS HOW IT IS GOT
 
 Decision 3 gives each element its own internal shading. It cannot tell an

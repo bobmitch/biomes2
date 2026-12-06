@@ -99,6 +99,12 @@ static const float kTransAmbient = 0.55f;
 static const float kTransSkyShare = 0.35f;
 // How much wider an element is at the end of its life than at the start.
 static const float kTransGrow = 2.8f;
+// ...and how small it is BORN, and over how many seconds it reaches the
+// curve above. Both constants and both should be the row's -- decision 3's
+// rule arriving in a fourth place, beside the sparks' nits, the shape's
+// dials and kTransGrow itself (gaps.md).
+static const float kTransBirth  = 0.30f;
+static const float kTransBirthS = 1.6f;
 
 struct VSOut {
     float4 clip  : SV_Position;
@@ -189,7 +195,21 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // arriving where the sparks' nits still have not: a puff at arm's
     // length and a plume twenty metres up do not widen alike. gaps.md.
     const float age0 = saturate(1.0f - p.life / max(p.life0, 1e-3f));
-    const float r = p.size * 0.5f * lerp(1.0f, kTransGrow, sqrt(age0));
+    // BORN SMALL, AND IN SECONDS RATHER THAN IN A SHARE OF LIFE. The growth
+    // above starts at 1x and `sqrt` is steepest at zero, so an element was
+    // already 1.57x by a tenth of its life -- it arrived near full size and
+    // what grew afterwards was the slow half. Smoke leaving a fire is a
+    // small dense knot that expands as it cools, so this scales the card
+    // from kTransBirth up to 1 over kTransBirthS of REAL TIME.
+    //
+    // Seconds and not a fraction, because the row's life is a RANGE (6-11 s
+    // for smoke) and a fraction would make the long-lived elements expand
+    // visibly slower than the short-lived ones standing right beside them.
+    // What the eye reads here is a rate, not a stage of life.
+    const float alive = max(p.life0 - p.life, 0.0f);
+    const float bt = saturate(alive / kTransBirthS);
+    const float birth = lerp(kTransBirth, 1.0f, bt * bt * (3.0f - 2.0f * bt));
+    const float r = p.size * 0.5f * lerp(1.0f, kTransGrow, sqrt(age0)) * birth;
     const float3 wp = p.pos + right * (c.x * r) + up * (c.y * r);
     o.world = wp;
     o.clip = mul(float4(wp, 1.0f), view_proj);
