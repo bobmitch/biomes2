@@ -21063,6 +21063,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     MSG msg = {};
     while (msg.message != WM_QUIT) {
+        // A GPU that died ends the session rather than freezing it. Before
+        // DRED the fence waits were INFINITE, so a TDR left the window
+        // alive and waiting on a device that would never answer -- which is
+        // what a player reports as a freeze, with nothing written down.
+        // build/device_removed.txt now says what it was doing.
+        if (g_renderer.device_is_lost()) {
+            MessageBoxA(hwnd,
+                        "The graphics device was lost (a driver reset).\n\n"
+                        "build/device_removed.txt has what the GPU was doing when it went.",
+                        "biomes", MB_OK | MB_ICONERROR);
+            break;
+        }
         if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageA(&msg);

@@ -1,4 +1,5 @@
 #include "engine/render/renderer.h"
+#include "engine/render/dred.h"
 #include "engine/render/shader_heaps.h"
 #include "engine/render/shader_compile.h"
 #include "engine/render/water_wave.h"
@@ -514,6 +515,13 @@ bool write_bmp(const char* path, int w, int h, const unsigned char* bgr) {
 }  // namespace
 
 bool Renderer::create_device(std::string& error, bool debug_layer) {
+    // BEFORE D3D12CreateDevice, and it has to be: DRED is configured on the
+    // process and a device made first is not covered. It is on always and
+    // not behind --debuglayer, because the validation layer is an optional
+    // SDK component that is NOT installed on this machine (so --debuglayer
+    // prints nothing) while DRED is part of the core runtime. A hang that
+    // needs a special build to diagnose is a hang nobody diagnoses.
+    dred_enable();
     UINT factory_flags = 0;
 #ifndef _DEBUG
     if (debug_layer)
@@ -554,7 +562,48 @@ bool Renderer::create_device(std::string& error, bool debug_layer) {
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     hr = device_->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_));
     if (FAILED(hr)) { error = hr_text("CreateCommandQueue", hr); return false; }
+    // Named, so DRED's breadcrumbs say which queue rather than "<unnamed>".
+    name_object(queue_.Get(), "main queue");
     return true;
+}
+
+// --- a GPU that died --------------------------------------------------------
+bool Renderer::device_lost(const char* where) {
+    if (device_lost_) return true;
+    if (!device_) return false;
+    const HRESULT r = dred_device_state(device_.Get());
+    if (SUCCEEDED(r)) return false;
+    device_lost_ = true;
+    dred_dump(device_.Get(), r, where, "build/device_removed.txt");
+    if (FILE* f = std::fopen("build/engine_error.txt", "w")) {
+        std::fprintf(f,
+                     "the GPU device was lost, noticed by %s.\n"
+                     "build/device_removed.txt has what it was doing when it went.\n",
+                     where ? where : "?");
+        std::fclose(f);
+    }
+    return true;
+}
+
+void Renderer::wait_fence(UINT64 v, const char* where) {
+    if (!fence_ || fence_->GetCompletedValue() >= v) return;
+    if (FAILED(fence_->SetEventOnCompletion(v, fence_event_))) {
+        device_lost(where);
+        return;
+    }
+    // Two seconds is past any honest frame in this engine -- the heaviest
+    // measured batch is tens of milliseconds -- and it is the driver's own
+    // watchdog interval, so a fence that has not signalled by then has
+    // either met a TDR or is about to.
+    for (int waited = 0;; ++waited) {
+        if (WaitForSingleObject(fence_event_, 2000) == WAIT_OBJECT_0) return;
+        if (device_lost(where)) return;
+        // Still there, just slow: say so once and keep waiting, because
+        // giving up on a live device would be worse than the stall.
+        if (waited == 0)
+            startup_log().push_back(std::make_pair(
+                std::string("the GPU has been busy over 2 s in ") + (where ? where : "?"), 0.0));
+    }
 }
 
 bool Renderer::create_swapchain(HWND hwnd, std::string& error) {
@@ -3444,6 +3493,9 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                                             allocators_[frame_].Get(), nullptr,
                                             IID_PPV_ARGS(&cmd_));
     if (FAILED(hr)) { error = hr_text("CreateCommandList", hr); return false; }
+    // Named for DRED: a breadcrumb node that cannot say which list it was
+    // is most of a report wasted.
+    name_object(cmd_.Get(), "frame list");
     cmd_->Close();
 
     hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_));
@@ -3726,11 +3778,8 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
 void Renderer::wait_for_gpu() {
     if (!queue_ || !fence_) return;
     const UINT64 v = fence_values_[frame_];
-    if (FAILED(queue_->Signal(fence_.Get(), v))) return;
-    if (fence_->GetCompletedValue() < v) {
-        fence_->SetEventOnCompletion(v, fence_event_);
-        WaitForSingleObject(fence_event_, INFINITE);
-    }
+    if (FAILED(queue_->Signal(fence_.Get(), v))) { device_lost("wait_for_gpu signal"); return; }
+    wait_fence(v, "wait_for_gpu");
     ++fence_values_[frame_];
 }
 
@@ -3741,10 +3790,7 @@ void Renderer::next_frame() {
     const UINT64 current = fence_values_[frame_];
     queue_->Signal(fence_.Get(), current);
     frame_ = swapchain_->GetCurrentBackBufferIndex();
-    if (fence_->GetCompletedValue() < fence_values_[frame_]) {
-        fence_->SetEventOnCompletion(fence_values_[frame_], fence_event_);
-        WaitForSingleObject(fence_event_, INFINITE);
-    }
+    wait_fence(fence_values_[frame_], "next_frame");
     fence_values_[frame_] = current + 1;
     read_live_exposure(frame_);   // that slot's frame has finished
 }
@@ -5641,6 +5687,10 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
 
 void Renderer::render(const ViewConstants& view) {
     if (!ready_) return;
+    // A device that has gone takes no more work. Piling frames onto it
+    // turns one legible report into a stream of failures from every call
+    // that touches it.
+    if (device_lost_) return;
 
     patches_added_.clear();
     patches_removed_.clear();
@@ -5691,8 +5741,29 @@ void Renderer::render(const ViewConstants& view) {
     ID3D12CommandList* lists[] = {cmd_.Get()};
     queue_->ExecuteCommandLists(1, lists);
 
+    // BIOMES_FAKE_DEVICE_LOSS=<frame>: take the device away on purpose, so
+    // the detection, the dump, the breadcrumb walk and the window's own
+    // exit are all exercised without hanging a real GPU. A report nobody
+    // has seen produced is a report that does not work, and a TDR gives no
+    // second chance to find that out.
+    //
+    // RIGHT HERE, with the list still IN FLIGHT, and that is the point of
+    // the placement: triggered at the top of a frame instead, every list
+    // had finished and DRED correctly reported nothing, which exercises
+    // the plumbing and not the part that names the pass.
+    {
+        static const char* fake = std::getenv("BIOMES_FAKE_DEVICE_LOSS");
+        static const long at = fake ? std::atol(fake) : 0;
+        static long seen = 0;
+        if (at > 0 && ++seen == at) dred_force_removal(device_.Get());
+    }
+
     const UINT present_flags = (!vsync_ && tearing_ok_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
-    swapchain_->Present(vsync_ ? 1 : 0, present_flags);
+    // Present's HRESULT was thrown away, and it is the FIRST place a lost
+    // device shows: DXGI returns DEVICE_REMOVED here long before anything
+    // else notices. Checked now, so the report names the frame it died in
+    // rather than whatever stalled afterwards.
+    if (FAILED(swapchain_->Present(vsync_ ? 1 : 0, present_flags))) device_lost("Present");
     next_frame();
 
     // Read a frame or two stale, deliberately: waiting on these would be a

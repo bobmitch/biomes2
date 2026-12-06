@@ -230,6 +230,7 @@ if(BIOMES2_ENGINE)
     engine/render/ocean_detail.cpp
     engine/render/clouds.cpp
     engine/render/rain.cpp
+    engine/render/dred.cpp
     engine/render/lightning.cpp
     engine/render/canopy.cpp
     engine/render/height_gi.cpp

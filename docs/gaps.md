@@ -1468,6 +1468,29 @@ pulls only from empty neighbours), and that "it dilutes before it reaches
 the roof" was an INFERENCE from probes with a two-metre gap in them that
 reached three documents before anyone probed the gap.
 
+**A GPU HANG WENT UNDIAGNOSED, AND THE INSTRUMENT ARRIVED AFTER IT**
+(2026-12-06). A play session froze placing a campfire; the Windows System
+log named it a TDR (display driver stopped responding and recovered,
+D3DDRED2 fault bucket) and the engine said nothing at all, because its
+fence waits were `INFINITE` and `Present`'s HRESULT was thrown away. DRED
+and bounded waits are in now (CLAUDE.md's gotcha on `DXGI_ERROR_DEVICE_HUNG`
+has the detail), so the next one writes `build/device_removed.txt`.
+
+- **THE HANG ITSELF IS NOT REPRODUCED AND NOT EXPLAINED.** The build that
+  froze had ADR-013's translucent pass recording EVERY frame, since the
+  liveness gate came after it, which makes it the prime suspect -- but 45 s
+  of the real window with the UI up, a campfire burning and the pass forced
+  on (`BIOMES_TRANS_ALWAYS=1`) raises no TDR, nor does `--walk 25` with it
+  forced on, nor any headless guard. On the current build the pass does not
+  run in play at all, because nothing emits a translucent kind, **which
+  hides it rather than fixes it** -- that is what the env switch is for.
+  The other candidate nobody has ruled out is the surface cache's bake on a
+  large build, which is the heaviest single dispatch in the engine.
+- **The breadcrumb walk has never run on real data.** A deliberate removal
+  leaves no unfinished command list, so the part of the report that names
+  the pass is untested; the report says which silence it is rather than
+  guessing. The first real hang is also its first test.
+
 **ADR-013 PHASE 1 IS BUILT** (2026-12-06): the translucent pass draws after
 the composite where the sea draws, applies its own haze, and fades where it
 meets the ground. `--shot ... --translucent-test`, `--no-translucent` for

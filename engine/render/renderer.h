@@ -144,6 +144,9 @@ public:
     void drain_debug_messages(const char* path);
     void dump_draw_args(const char* path);
     void render(const ViewConstants& view);
+    // True once the GPU has gone (a TDR, a driver reset). The caller should
+    // stop and quit: build/device_removed.txt holds what it was doing.
+    bool device_is_lost() const { return device_lost_; }
     bool capture(const ViewConstants& view, const char* path, std::string& error);
     // --shake: frames recorded off screen with TAA history kept, then raw
     // captures (no warm-up, no history reset) of consecutive frames.
@@ -1001,6 +1004,17 @@ private:
     void record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HANDLE rtv);
     void wait_for_gpu();
     void next_frame();
+    // --- a GPU that died (engine/render/dred.h) ----------------------------
+    // Has the device gone? If it has, and this is the first time anyone
+    // noticed, write build/device_removed.txt saying what it was doing and
+    // set the flag below. `where` names the call that noticed.
+    bool device_lost(const char* where);
+    // Wait for `v`, checking every couple of seconds whether the device is
+    // still there. NEVER an INFINITE wait: a TDR never signals the fence,
+    // so an infinite one is exactly the "freeze" a player reports -- the
+    // app alive and waiting on a GPU that will never answer.
+    void wait_fence(UINT64 v, const char* where);
+    bool device_lost_ = false;
 
     ComPtr<ID3D12InfoQueue>           info_queue_;
     ComPtr<IDXGIFactory4>             factory_;

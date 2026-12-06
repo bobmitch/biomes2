@@ -283,6 +283,30 @@ last run's.
   indistinguishable from an infinite loop in the field function, which is
   where two hours went. A flat-constant shader hanging too is what separates
   the two: that rules out the field and leaves the binding.
+  **THERE IS AN INSTRUMENT FOR THIS NOW** (`engine/render/dred.h`,
+  2026-12-06), because the guess above was still the only method a player's
+  frozen session could be met with. **DRED** — Device Removed Extended Data
+  — is turned on before `D3D12CreateDevice` and is NOT behind `--debuglayer`:
+  it is part of the core runtime where the validation layer is an optional
+  SDK component that is not installed here, so `--debuglayer` prints nothing
+  and this works. On a lost device it writes `build/device_removed.txt`: the
+  reason, which call noticed, and the GPU's own **auto-breadcrumbs** — the
+  operations each command list had actually COMPLETED, with the one it
+  stopped on marked, which the frame's pass order turns into a pass name.
+  A page fault also names the allocation, which is why `name_object` exists.
+  **AND THE FENCE WAITS ARE NO LONGER `INFINITE`**, which is what made a TDR
+  present as a freeze rather than as an error: the driver resets, the fence
+  is never signalled, and the app waits for a GPU that will never answer.
+  `wait_fence` checks the device every two seconds (the driver's own watchdog
+  interval) and keeps waiting only while it is still there; `Present`'s
+  HRESULT is checked, where it had been thrown away. The window puts up a box
+  and quits instead of hanging.
+  `BIOMES_FAKE_DEVICE_LOSS=<frame>` takes the device away on purpose
+  (`ID3D12Device5::RemoveDevice`) so the detection, the dump and the exit can
+  be exercised without hanging a real GPU — **verified that far, and no
+  further**: a clean software removal leaves no unfinished command list, so
+  the breadcrumb WALK has never run on real data, and the report says which
+  of the three silences it is rather than guessing.
 - Residency over the real field needs a PER-COLUMN band, and the band must
   sample the FULL height, not layer 0 padded by the biggest biome amplitude.
   That padding made the band 610 m tall over a column whose surface moves
