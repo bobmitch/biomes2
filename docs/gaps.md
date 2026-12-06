@@ -1468,6 +1468,16 @@ pulls only from empty neighbours), and that "it dilutes before it reaches
 the roof" was an INFERENCE from probes with a two-metre gap in them that
 reached three documents before anyone probed the gap.
 
+**SMOKE IS TAKEN UP AGAIN, 2026-12-06, and NOT as a grid**:
+docs/adr-014-smoke-behaviour.md keeps every one of Layer D's findings and
+drops the machinery, on one decision -- a smoke element is LARGE AND FEW
+(tens per fire, metres across), so its behaviour runs on the CPU against
+`pt_escape_dir`, the sky-access flood and the building BVH, with nothing
+advected and nothing stored. docs/adr-013-translucency-layer.md is how it
+is drawn. Both are PROPOSED and nothing is built, so everything below is
+still a gap; what has changed is that each now has a document saying how
+it closes.
+
 What is recorded here because it constrains OTHER work:
 
 - **Buildings must be voxelisable, whoever owns them.** Smoke's fill and
@@ -1485,14 +1495,36 @@ What is recorded here because it constrains OTHER work:
   regardless**, or creatures path through walls; smoke is a second
   consumer of it. A building that MOVES re-floods, so moving structures
   are the case to settle first.
+  **BOTH HALVES HAVE SINCE BEEN ANSWERED, AND NEITHER BY VOXELISING.**
+  The navmesh's half is BUILT (ADR-009 phase 3): a building reaches it as
+  world hull TRIANGLES through Recast's own rasteriser, not as a stamp,
+  because a roof is a plate leaning over a room and a box stamped solid
+  fills the room. Smoke's half is ADR-014 decision 3: terrain and digs
+  from the flood as before, and what the player has BUILT from
+  `BuildBvh::occluded` -- one ray, exact at any wall thickness and any
+  angle. Pieces are deliberately NOT put back in the 1 m flood, because
+  ADR-012 measured what that costs: a one-metre doorway floods as sealed
+  and a two-metre one floods open, a 72x step with no falloff either
+  side, and no tuning reaches it because the lattice is the quantum.
 - **Decals do not exist.** "Blood splats" is two features: airborne
   droplets (particles) and a mark that stays. Nothing in the engine
   leaves a mark on a surface. The trample map is the shape to copy -- a
   toroidal camera-centred texture of world state with a decay, read by
   whichever shader already draws that surface, forgetting whatever
   scrolls past its edge. Blood, scorch and char all fit it. Undecided.
-- **Soft alpha is foreclosed, knowingly, and the fourth escape was
-  tried in anger and GAVE UP THE EFFECT.** Particles sort nothing,
+- **Soft alpha was foreclosed, knowingly, and the fourth escape was
+  tried in anger and GAVE UP THE EFFECT. SUPERSEDED by ADR-013**
+  (docs/adr-013-translucency-layer.md, proposed 2026-12-06, nothing
+  built): a sorted blended pass after the composite, where the sea
+  draws, with each element shaded as a VOLUME rather than as a lit
+  card. The reasoning below is kept because that ADR rests on it and
+  because it was right about the layer it described -- what changed is
+  that the sea's post-composite slot now exists (haze and soft
+  intersection fall out of placement), four effects want the capability
+  rather than one, and ADR-014 makes a smoke element large and few, so
+  sorting is exact at those counts. The arithmetic about hard alpha
+  spending whole pixels is unchanged, and is exactly why the new layer
+  does not try to win with coverage alone. Particles sort nothing,
   which is only free because additive blending is order-independent
   and alpha-TESTED cutouts write depth; semi-transparent soft alpha is
   the case that excludes. The first want of it was dust, exactly as

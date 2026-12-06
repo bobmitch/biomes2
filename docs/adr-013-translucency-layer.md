@@ -1,0 +1,368 @@
+# ADR-013: Translucency is a pass of its own, after the composite
+
+Status: **proposed**, 2026-12-06. Nothing is built. **Supersedes ADR-008
+decision 13**, which foreclosed soft alpha and was right to, for the layer
+it described; what has changed is written down below rather than waved at.
+ADR-014 is smoke's own behaviour and depends on this for how it is drawn;
+this document is about drawing and says nothing about what anything does.
+
+Tuning goes in data (ADR-008 decision 3), never in the golden hash:
+nothing here is upstream of it.
+
+## Context
+
+### What decision 13 said, and what was right about it
+
+ADR-008 decision 13, written before a line of the particle layer existed:
+
+> **Soft alpha.** Layers B and C sort nothing, which is only free because
+> additive blending is order-independent and alpha-TESTED cutouts write
+> depth. **What is excluded is soft, semi-transparent alpha.**
+
+Every word of that is still true as a statement about that layer. The pool
+is a per-kind RING with dead slots and the draw is `DrawInstanced(6, pool)`
+in slot order; `over` is not commutative, so two overlapping soft cards give
+the wrong answer, and the wrong answer CHANGES AS THE CAMERA MOVES, which
+reads as flicker rather than as a mistake. The two shipping modes both dodge
+the requirement rather than meet it: cutout is alpha-TESTED and writes depth,
+so the depth test sorts per pixel, exactly and for free; additive commutes,
+so order cannot matter.
+
+The ADR named three escapes -- the medium layer, accept additive,
+weighted-blended OIT -- and a fourth was found and built: the `cloud` draw
+mode, the trees' `leaf_cluster` trick, a card cut into a lattice of specks.
+**It was tuned twice and taken out of the game** (2026-11-28), and the
+verdict bounds what this ADR must achieve:
+
+> The limit is arithmetic, not tuning: hard alpha spends WHOLE PIXELS, so a
+> mote buys softness by throwing pixels away and reads only where dozens
+> overlap several deep.
+
+The mode is still in the engine with no row using it, and so is the per-kind
+`opacity` it forced.
+
+### Three things have changed since, and only the third is new thinking
+
+1. **A BLENDED PASS AFTER THE COMPOSITE NOW EXISTS AND IS PROVEN.** When
+   decision 13 was written the only place to draw was among the opaque
+   scene. Since ADR-004 L7 the sea draws in `record_water`, AFTER
+   `cs_composite`, onto the lit scene, with copies of the scene and the
+   depth buffer already made for it -- and it applies its own haze and mist
+   through `haze.hlsli`, shared with post.hlsl, rather than inheriting the
+   composite's. That is a slot, and it did not exist before.
+   Separately, the build ghost (ADR-009) is `SRC_ALPHA / INV_SRC_ALPHA` at
+   half opacity, recorded last of the opaque scene, so alpha blending in
+   this frame is not theoretical. It gets away without sorting by being one
+   convex object that writes depth -- the trick that does not generalise,
+   and the reason this ADR exists.
+2. **MORE THAN ONE EFFECT WANTS IT NOW.** Dust was the first and gaps.md
+   records it as waiting. Steam, water spray off a fall or a swash, and
+   smoke all want the same capability, and a capability wanted by four
+   effects is infrastructure rather than a special case. ADR-008's own test
+   for whether a split was drawn in the right place was that each excluded
+   thing is additive work; this is that work being done.
+3. **ADR-014 DECIDES THAT A SMOKE ELEMENT IS LARGE AND FEW.** That is the
+   new idea, and it is what makes the rest affordable: at tens of elements
+   rather than thousands, sorting is exact and nearly free, and per-element
+   volumetric shading fits in a frame. Decision 13 was reasoning about a
+   layer whose counts are in the thousands, and it was right about that
+   layer.
+
+### What was never the problem
+
+The fault of 2026-11-28 -- six measurements concluding something false about
+the additive pipeline -- was that `record_draw_additive` was recorded among
+the OPAQUE geometry, so every pass after it passed its own depth test
+against untouched depth and painted over the sparks. Nothing was wrong with
+the PSO, the blend or the shaders. It is fixed, the pass is recorded last of
+the scene, and it is not evidence against blending. It is, however, why
+decision 1 is stated as a placement decision and not as an implementation
+detail.
+
+## Decisions
+
+### 1. ONE PASS, AFTER THE COMPOSITE, WHERE THE SEA DRAWS -- three problems solved by placement rather than by code
+
+Where a blended pass is recorded decides what it can be correct about:
+
+- **HAZE.** `cs_composite` applies aerial perspective at each pixel's VIEW
+  depth. Something blended before it with no depth write inherits the
+  atmosphere of whatever is behind it -- a plume at 20 m against open sky
+  would be given six kilometres of haze and wash out. After the composite,
+  the layer applies its own, through the same `haze.hlsli` the sea uses, at
+  its own depth. This is not a refinement; it is the difference between a
+  translucent thing being in the world and being painted on the lens.
+- **SOFT INTERSECTION.** `record_water` already copies the depth buffer, so
+  a card crossing the ground fades by the depth difference instead of
+  cutting a hard line across it. Inside the scene pass, depth is bound as
+  DSV and is not readable, so this is impossible there without a copy of its
+  own.
+- **IT IS STILL BEFORE TAA**, so TAA resolves it as it resolves everything
+  else, which is what the engine's dithering and stochastic coverage rest
+  on.
+
+**It draws AFTER the sea**, which writes depth: then the depth test puts
+translucent things correctly in front of or behind water with nothing said.
+Translucent things seen from UNDER water are out of scope (decision 7).
+
+The copies are the sea's. If the pass ever has to run at a different point
+in the frame than the sea, a second full-res copy is about 0.1 ms at 1440p,
+and that is the cost of moving it -- named here so it is a known price and
+not a surprise.
+
+### 2. SORTED BACK TO FRONT, BECAUSE AT THESE COUNTS SORTING IS EXACT AND NEARLY FREE
+
+The reason decision 13 did not consider sorting is that it was reasoning
+about a pool of 40,000. The elements this pass serves are counted in tens: a
+campfire plume at a few a second with a lifespan of several seconds is tens
+of elements, and five fires in view is a few hundred.
+
+A few hundred keys is **one workgroup bitonic sort in groupshared, a single
+dispatch**: build an index-and-depth list from the live elements, frustum
+cull into it, sort, and draw through the index list. Microseconds, no
+multi-pass ping-pong, no radix histogram.
+
+**The cap is a DECISION, not a limit to be discovered later.** Past the
+single-workgroup size the sort becomes multi-dispatch, which is a different
+and larger piece of work. The layer therefore has a stated maximum, and
+**going over it REFUSES rather than clamps**: this exact rule has been
+broken in this layer before -- `kMaxPerBurst` was 64 and a row asking for
+more was clamped IN SILENCE, so the table lied about its own numbers and
+doubling a cloud's motes bought nothing. The loader refuses now, and so does
+this.
+
+### 3. AN ELEMENT IS SHADED AS A VOLUME, NOT AS A LIT CARD
+
+This is the half the `cloud` mode did not attempt, and the half that decides
+whether any of this is worth building.
+
+Partial coverage is necessary and not sufficient. A flat card with correct
+alpha, lit by one N dot L, is still a flat card. What makes smoke read as
+smoke -- and steam as steam -- is **self-shadowing**: bright where the light
+enters, dark on the far side, with the gradient between them bending round
+the form. Cloud mode could not have that at any coverage, and neither can a
+card.
+
+**Six-way lighting** is the industry's answer and it suits this engine
+unusually well. Six lightmaps are baked, one per axis direction, recording
+how the element is lit from that side; at runtime the shader blends them by
+the current light direction. One bake relights correctly under any light at
+any hour, for about six dot products a pixel -- which is the property that
+matters, because decision 2's elements overlap and a per-pixel march would
+pay its full cost at every layer of overdraw.
+
+**BAKED PROCEDURALLY AT STARTUP, NOT AUTHORED.** Six-way is normally fed
+flipbooks rendered offline in an effects package, and this project has no
+art pipeline and no intention of growing one. It does, twice, have exactly
+this machinery: the tree impostors are baked at startup from 8 x 8
+hemi-octahedral views with a CPU mip chain in about 180 ms, and the foam
+pattern is a tileable 512^2 bake at about 20 ms. A six-way set baked from a
+procedural density function at startup is the same move a third time, costs
+no download, and keeps the project's rule that the look is generated rather
+than shipped.
+
+Six-way's known weakness is **view dependence** -- the bake is for one
+viewing direction, so an asymmetric element is wrong from elsewhere. The
+engine's own answer to precisely that problem is the impostor atlas: bake a
+small octahedral set of views instead of one and blend. That code exists,
+including its CPU mip chain, and reusing it is what makes the weakness a
+cost rather than a limit.
+
+### 4. CROSS-ELEMENT SHADOW IS A SEPARATE TERM, AND A SMALL VOLUME IS HOW IT IS GOT
+
+Decision 3 gives each element its own internal shading. It cannot tell an
+element that the elements above it are shading it, and in a plume that term
+is most of the form.
+
+Two candidates, both real:
+
+- **Half-angle slicing** (Green's volumetric particle shadows, after Kniss
+  in GPU Gems): sort the elements along the vector halfway between view and
+  light, then alternate between drawing to the screen and accumulating into
+  a single 2D light buffer. Exact, and one small buffer.
+- **A small per-group lighting volume**: splat the group's elements into
+  roughly 16 x 32 x 16 cells, sweep once along the key light and once from
+  the local light, and let each element read its own attenuation.
+
+**Decided: the volume**, for three reasons. It does not constrain the draw
+order, which decision 2 has already spent on view depth and which the
+half-angle axis would want for itself. It handles a light from BELOW as
+cheaply as one from above, which is not a detail -- a plume lit orange from
+underneath by its own fire is the picture smoke exists for at night, and
+ADR-014 decision 5 makes the fire the source. And it is rebuilt from the
+element list every frame, so there is nothing to invalidate.
+
+**THIS IS NOT LAYER D RETURNING, and the difference is the whole of it.**
+Layer D's grid WAS the simulation: advection, a ping-pong, a block list with
+an indirect dispatch, a probe with its own readback, and a fourth root
+parameter on the mist -- 4 MB in the near field's window, carrying state
+from frame to frame. This grid carries no state at all. It is written from
+the element list each frame and read in the same frame, and it accumulates
+shadow and nothing else. Because there is no advection there is no backward
+advection, and **Layer D's recorded fatal bug -- a cell under a ceiling can
+never be filled, because a backward advection PULLS and such a cell can only
+pull from its empty neighbours -- cannot occur here.**
+
+### 5. THE LIGHT ARRIVES AS CONSTANTS, NOT THROUGH THE CLUSTER LIST
+
+A plume is lit by the fire under it. That fire is already a `LocalLight`
+with lumens, a colour and a flicker, and `flame_frame` and `spark_frame`
+already walk every flickering light each frame to find it. Passing its
+position and lumens as per-group constants is cheaper than a descriptor
+range, and it is MORE correct: a second fire thirty metres away contributes
+nothing to this plume and the clustered path would have it contribute
+something. The sea is not lit by the clustered lights either, for the same
+structural reason, so this breaks no precedent.
+
+The sun, the sky and the cloud shadow come from the shadow constants the
+sea's root already binds.
+
+**Indoors, an element's ambient is scaled by enclosure**, the way a body's
+is: `BuildField::body_light` casts the build layer's own rays at a body's
+middle once a frame and multiplies its whole ambient by the share, which is
+what stopped a player in a sealed hut reading as a pale cut-out lit like the
+meadow outside. An element in a room takes the same treatment from the same
+code. **The ray set must be FIXED, not turned per frame** -- that is the
+recorded finding from the body: turned per frame the share flickered 2.9
+luma levels a frame, and with eight evenly spread turns about a re-rolled
+one it resonated to 19.1, against 0.288 fixed.
+
+### 6. THE EXISTING MODES ARE NOT MOVED, AND THIS IS A FOURTH HOME
+
+`cutout` stays in the scene pass for chips, leaves, grit, blood and grass
+blades; `additive` and `flame` stay in the pass after it for sparks and
+flames. Both are exact and nearly free for what they carry, and
+`--particle-burst` and `--fell` are built around them.
+
+A row asks for this layer with `draw: "translucent"`. Moving what works buys
+a regression risk and nothing else, and the engine has four draw modes
+already because each is right for something.
+
+### 7. WHAT THIS DESIGN DOES NOT SUPPORT, SAID PLAINLY
+
+Decision 13's own discipline, carried forward, so each is a known cost
+rather than a discovery mid-playtest:
+
+- **An element casts no shadow.** It is not drawn into the cascades or into
+  any local light's faces, so a plume does not darken the ground under it.
+  Decision 4's volume shadows elements against each other and nothing else.
+- **No motion vectors.** Nothing in this engine writes them for particles,
+  so a fast translucent element ghosts under TAA. Smoke is slow and will
+  mostly get away with it; water spray will not, and that is where this
+  first bites.
+- **Nothing is seen through water from below.** The pass draws after the sea
+  and tests its depth.
+- **Unbounded counts**, by decision 2, and refused rather than clamped.
+- **Refraction (heat shimmer over a fire) is AVAILABLE and not decided.**
+  The pass has the scene copy in hand, so distorting the uv is a small
+  change rather than a structural one. Named here so that the next person to
+  want it knows it is a decision and not a rewrite.
+
+## Phases, each with a headless test
+
+1. **The pass itself**, with an existing kind recoloured to exercise it; no
+   new shading. `--shot ... --translucent-test`: an element of known colour
+   and alpha over a known background, the composite compared against the
+   blend computed on the CPU; the soft intersection measured where it meets
+   the ground as the ABSENCE of a hard edge; the haze verified by the same
+   element at two distances against `haze.hlsli`'s own answer.
+2. **Sorting.** Two overlapping elements of different colours, the camera
+   orbited round them: the composite must be the same whichever order the
+   pool holds them in. **Mutation test built first: with the sort disabled
+   the check goes red** -- the threshold is chosen after the mutant runs,
+   not before (section 21's lesson in `--build-test`, where a bound written
+   before the mutant would have passed it).
+3. **The six-way bake.** Energy conservation first (the six directions sum
+   to the omnidirectional response), then one element lit at four times of
+   day, then the bake's cost in `startup.txt` beside the impostors' own.
+4. **The group shadow volume.** An element inside a dense group is darker
+   than the same element alone, measured as an **absolute mean over a box
+   where the effect is against the same box where it is not**.
+
+**On measuring ANY of this, two findings are carried in rather than
+rediscovered.** Layer D's: *a count of changed pixels could not see it at
+all* -- two captures of a ground-level wood differ on 14,755 pixels by over
+32 levels with the layer DEAD, against 16,196 with a plume in frame, and
+freezing the clock does not touch it. And `--particle-burst`'s: *a test that
+stands in for the caller tests everything except the caller*, so a guard
+that calls the emitter itself proves the layer and says nothing about
+whether anything in the game reaches it.
+
+## Risks
+
+- **FILL IS THE REAL ONE.** Large soft elements overlapping several deep is
+  exactly the translucent overdraw the trees' depth prepass was built to
+  kill, and that prepass cannot help here -- these must not write depth.
+  Three things bound it: decision 3's shading is a handful of dot products
+  and two texture fetches by design, precisely so it survives overdraw;
+  decision 2's cap; and ADR-008 decision 10, distance LOD, which is not
+  optional. What makes this different from the trees is the COUNT -- tens of
+  elements, not a crown of cards per tree across half the frame.
+- **TAA ghosting, unmitigated**, per decision 7.
+- **Six-way's view dependence**, with the impostor atlas as the answer if
+  one bake proves not to be enough.
+- **The bake could be the wrong abstraction for a thing that deforms.** A
+  six-way set is baked from one density function; an element that changes
+  shape over its life is reaching past what one bake describes. The escape
+  is a small flipbook of bakes over the life, which is more memory and no
+  new ideas.
+
+## Alternatives considered
+
+**Weighted-blended OIT**, decision 13's own third escape. Rejected: it buys
+order independence for arbitrary depth complexity, and its weighting
+function degrades exactly where this layer lives -- many layers of low-alpha
+coverage. At a few hundred elements a sort is EXACT, is one dispatch, and
+needs no extra targets and no resolve. (gaps.md's note that OIT would cost
+"two more targets and a resolve on every scene PSO" overstates it -- a
+transparent pass binds its own targets -- but the conclusion is unchanged
+and the sort is still cheaper.)
+
+**Accept additive**, decision 13's second escape. It cannot work for the
+effects that want this: smoke and dust must DARKEN what is behind them by
+day, and additive can only add. Sparks and flames are additive and stay so.
+
+**Keep the `cloud` mode and tune it.** Rejected on the arithmetic that
+removed it: hard alpha spends whole pixels, so a cloud becomes a DENSITY of
+motes, and one wide enough to be a plume needs motes so big it stops looking
+like a cloud.
+
+**Push it to the medium layer** (ADR-008 Layer D), decision 13's first
+escape. Ruled out for a near effect by ADR-008 decision 9's own argument:
+froxels are view-aligned and log-spaced, so the first metre is blobby, and
+the first metre is exactly where a puff of dust or a wisp of steam lives.
+
+**Ray-march each element per pixel.** Correct, and the best-looking answer
+by some distance: true self-shadowing, any light direction, no bake, no view
+dependence. Rejected on fill. A march is steps times secondary steps at
+EVERY layer of overdraw, and overdraw is what this layer is made of. Worth
+revisiting for a single hero element where the count is one.
+
+**Authored flipbooks** baked offline. Rejected: no art pipeline, and it would
+mean shipping textures in a project whose entire look is generated.
+
+## Open questions
+
+- Where the cap sits, and whether it is per group or global.
+- Whether the group shadow volume is per emitter or one volume round the
+  camera. Per emitter is simpler and handles the fire-from-below case
+  cleanly; one volume is fewer dispatches when several fires are in frame.
+- Whether this layer should serve the froxel mist at all, or stay wholly
+  separate from it. They will meet where a plume stands in a shaft of lit
+  air, and nothing here says what happens there.
+- Refraction, per decision 7.
+
+## References
+
+Six-way lighting, as Unity ships it in VFX Graph, is the clearest write-up
+of the bake-and-blend scheme decision 3 takes:
+<https://unity.com/blog/engine-platform/realistic-smoke-with-6-way-lighting-in-vfx-graph>
+and <https://docs.unity3d.com/Packages/com.unity.visualeffectgraph@17.0/manual/six-way-lighting.html>.
+A 2026 neural extension addresses its view dependence and smoke-obstacle
+interaction, filed as interesting rather than needed:
+<https://arxiv.org/abs/2604.03748>.
+
+Decision 4's half-angle alternative is Green's "Volumetric Particle
+Shadows", after Kniss's volume shading in GPU Gems:
+<https://turing.une.edu.au/~cosc330/lectures/cuda-samples/Samples/5_Domain_Specific/smokeParticles/doc/smokeParticles.pdf>
+and <https://people.utm.my/asmawisham/wp-content/uploads/sites/651/2016/08/GPU-Gems-Chapter-39.-Volume-Rendering-Techniques-17.pdf>.
