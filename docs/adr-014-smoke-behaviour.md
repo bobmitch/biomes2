@@ -254,6 +254,45 @@ mushrooms from smoking.
 **It is emitted ABOVE the flames**, which are thrown below the light:
 smoke leaves where the flame ends, not where it starts.
 
+### Phase 1 was claimed built before it was (2026-12-06)
+
+The phase list asks for "the elements' positions asserted against the
+**buoyancy-and-wind** arithmetic". The wind half was done properly from the
+start -- the gust check compares two plumes' drift with `wind_gust_at`'s
+own prediction -- and the buoyancy half was a bare `rise > 1.0 m`, which is
+a DIRECTION and not a number. "What phase 1 built" above said it was built
+anyway. It is now, and the gap was found by being asked whether the next
+phase was really next.
+
+Both terms have closed forms, because the integration is linear:
+`vel += (air - vel) * drag * dt` with `vel.y += buoyancy * dt`, and `air`
+is horizontal. So the VERTICAL relaxes to `buoyancy / drag` and the
+HORIZONTAL to the air's own speed where the element stands; `1 / drag` is
+the time constant, and past three of them an element is within 5% of both.
+Only elements older than that are counted.
+
+    rise 2.081 m/s against buoyancy / drag = 2.300 / 1.100 = 2.091
+    drift 4.804 m/s against the wind where each one stands,
+          mean error 0.146 m/s (3%)
+
+**Both expectations come out of `particles.json`**, so retuning the row
+moves them with it and the check cannot go stale. It verifies the
+INTEGRATOR against the TABLE -- applying buoyancy twice, or dropping drag,
+or wiring the wind to the wrong place would all show -- and deliberately
+says nothing about whether the row's values are the right ones to ship.
+
+**THE DRIFT'S MUTANT IS WRITTEN INTO THE MEASUREMENT** rather than run as a
+second binary, because "it drifts roughly right" is true of the weather's
+MEAN wind too: the same elements are scored against the mean as well, and
+what is asserted is that the local gust fits better. It fits **twenty times
+better** -- 0.146 m/s against 2.902 -- which is the shared gust field
+earning its keep, measured per element this time rather than as a ratio
+between two plumes.
+
+The rise needs no mutant run separately: with no buoyancy it relaxes to 0
+and with no drag it grows without bound, and a 3% band round 2.091
+excludes both by arithmetic.
+
 ### `--smoke-test`, and it asserts on POSITIONS
 
 ADR-008's Layer D learned this the expensive way and the phase list above
@@ -324,7 +363,10 @@ is unchanged by phase 1.
    `--nav-report` H's "crosses the ring of walls only at the doorway", which
    is a good sign it is the right shape.
 4. **Handover to ADR-013** for how it is lit, and the first still anybody
-   judges.
+   judges. **DONE OUT OF ORDER** (2026-12-06): ADR-013 was built first, so
+   phase 1 connected to it immediately and the stills have been judged --
+   twice, by a player, which is what produced the shape pass and the birth
+   scale in ADR-013's 3b and 3c. Nothing is left in this phase.
 
 **ASSERT ON POSITIONS, NOT ON PIXELS**, for phases 1 to 3. This is Layer D's
 most expensive lesson carried in rather than rediscovered: *a count of changed

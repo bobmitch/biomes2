@@ -1666,6 +1666,14 @@ been executed.
   dense base still reads as a soft mass. Several bakes picked by the
   particle's seed would fix it and are cheap -- one is 126 ms at 128^2, and
   the atlas or array to hold four is a day's work at most. Not built.
+- **A ROOF IS PHASE 3, NOT PHASE 2**, and it is worth being exact because
+  the two were conflated once already: phase 2 is TERRAIN enclosure (a
+  fire in a dug tunnel) and phase 3 is the BUILDING's half. Decision 3
+  makes the two sources independent -- the flood for terrain, the BVH for
+  pieces, both already built -- so phase 3 is not blocked by phase 2. What
+  phase 2 really builds is the shared BEHAVIOUR (decision 2's three rules
+  and `pt_escape_dir`'s first execution) against the cheaper subject, so
+  the ADR's order is about risk and not dependency.
 - **A ROOF DOES NOT STOP SMOKE, AND NOTHING YET MAKES IT**, which is the
   first thing a player asked after the look pass. `smoke` is
   `collide: "none"` and no force reads cover or enclosure, so a plume

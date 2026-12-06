@@ -5751,6 +5751,12 @@ int run_smoke_test() {
     const int kind = g_renderer.particle_kind_index("smoke");
     check(kind >= 0, "particles.json has a `smoke` row");
     if (kind < 0) { std::fclose(f); return 1; }
+    // The row itself, so every expectation below is the TABLE's and not a
+    // number typed twice. `tau` is the drag time constant.
+    const engine::particles::ParticleKind& row = g_renderer.particles().table().kinds[size_t(kind)];
+    const float tau = row.drag > 1e-4f ? 1.0f / row.drag : 1.0f;
+    check(row.buoyant && row.drag_on && row.wind && !row.gravity,
+          "...with buoyancy, drag and wind on it, and no gravity");
 
     // THE WEATHER IS PINNED. The plume's drift is the measurement, so a
     // wind that wandered would be measuring the weather -- and the gust
@@ -5835,6 +5841,21 @@ int run_smoke_test() {
 
     double rise[4] = {0, 0, 0, 0}, along[4] = {0, 0, 0, 0}, size_sum[4] = {0, 0, 0, 0};
     float top[4] = {0, 0, 0, 0};
+    // THE ARITHMETIC THE ROW ACTUALLY ASKS FOR. ADR-014 phase 1 says the
+    // positions are "asserted against the buoyancy-and-wind arithmetic",
+    // and until now only the WIND half was: the gust check compares two
+    // plumes' drift with `wind_gust_at`'s own prediction, while buoyancy
+    // got a bare "it rises more than a metre", which is a direction and
+    // not a number.
+    //
+    // Both terms have closed forms, because the integration is linear:
+    //   vel += (air - vel) * drag * dt   and   vel.y += buoyancy * dt
+    // with `air` horizontal, so the VERTICAL relaxes to buoyancy / drag
+    // and the HORIZONTAL relaxes to the air's own speed where it stands.
+    // 1/drag is the time constant; past three of them an element is
+    // within 5% of both, so only elements older than that are counted.
+    double vy_sum = 0.0, vh_err = 0.0, vh_want = 0.0, vh_err_mean = 0.0;
+    int settled = 0;
     for (unsigned i = 0; i < pool_n; ++i) {
         if (P[i].life <= 0.0f || int(P[i].kind & 0xffffu) != kind) continue;
         // The nearest fire owns it.
@@ -5853,6 +5874,30 @@ int run_smoke_test() {
         along[best] += double((P[i].pos[0] - s.p[0]) * w.wind_dir[0] +
                               (P[i].pos[2] - s.p[2]) * w.wind_dir[1]);
         size_sum[best] += double(P[i].size);
+        // ...and, for the settled ones, what their VELOCITY should be.
+        // The wind is evaluated at THIS element's own position, not at its
+        // fire: it has drifted tens of metres by now and the gust field
+        // varies over ninety, so comparing it with the fire's own gust
+        // would be measuring the field's variation and calling it error.
+        if (P[i].life0 - P[i].life > 3.0f * tau) {
+            ++settled;
+            vy_sum += double(P[i].vel[1]);
+            const float g = wind_gust_at(P[i].pos[0], P[i].pos[2], w.wind_dir[0], w.wind_dir[1],
+                                         w.gust, w.drift[0], w.drift[1],
+                                         float(g_renderer.weather_time()));
+            const double want = double(w.wind_speed) * double(g);
+            const double got = std::sqrt(double(P[i].vel[0]) * double(P[i].vel[0]) +
+                                         double(P[i].vel[2]) * double(P[i].vel[2]));
+            vh_want += want;
+            vh_err += std::fabs(got - want);
+            // ...AND AGAINST THE MEAN WIND, which is the mutant written
+            // into the measurement rather than run as a separate binary:
+            // if the particles followed the weather's mean instead of the
+            // gust field at their own position, THIS error would be the
+            // small one. Asserting the ratio is what makes the check about
+            // the shared field and not about "it drifts roughly right".
+            vh_err_mean += std::fabs(got - double(w.wind_speed));
+        }
     }
     for (int s = 0; s < 4; ++s) {
         const int n = site[s].live;
@@ -5861,6 +5906,43 @@ int run_smoke_test() {
                      site[s].name, site[s].lumens, site[s].flicker, n,
                      n ? rise[s] / n : 0.0, double(top[s]), n ? along[s] / n : 0.0,
                      n ? size_sum[s] / n : 0.0, gn ? gsum[s] / gn : 0.0);
+    }
+
+    // --- 0. THE ROW'S OWN ARITHMETIC (ADR-014 phase 1) ---------------------
+    // Terminal rise is buoyancy / drag exactly, and terminal drift is the
+    // air's own speed exactly, because the integration is linear and the
+    // air has no vertical component. Nothing here is a fitted constant:
+    // both come out of particles.json, so retuning the row moves the
+    // expectation with it and this check cannot go stale.
+    {
+        const double want_vy = double(row.buoyancy) / double(row.drag);
+        const double got_vy = settled ? vy_sum / double(settled) : 0.0;
+        const double mean_err = settled ? vh_err / double(settled) : 0.0;
+        const double mean_want = settled ? vh_want / double(settled) : 0.0;
+        const double mean_err_flat = settled ? vh_err_mean / double(settled) : 0.0;
+        std::fprintf(f, "arithmetic: %d settled elements (older than %.1f s, which is 3 / drag)\n"
+                        "   rise %.3f m/s against buoyancy / drag = %.3f / %.3f = %.3f\n"
+                        "   drift %.3f m/s against the wind where each one stands, mean error "
+                        "%.3f m/s (%.0f%%); against the weather's MEAN wind instead, %.3f m/s\n",
+                     settled, 3.0f * tau,
+                     got_vy, double(row.buoyancy), double(row.drag), want_vy,
+                     mean_want, mean_err, mean_want > 1e-6 ? 100.0 * mean_err / mean_want : 0.0,
+                     mean_err_flat);
+        check(settled >= 10, "there are settled elements to measure at all");
+        // 3%, measured at 0.5%. Neither end of this needs a mutant run as
+        // a separate binary: with no buoyancy the rise relaxes to 0 and
+        // with no drag it grows without bound, and a band this tight
+        // excludes both by arithmetic.
+        check(settled && std::fabs(got_vy - want_vy) < 0.03 * want_vy,
+              "IT RISES AT buoyancy / drag, which is the row's own arithmetic");
+        // The drift's mutant IS run, and it is written into the
+        // measurement rather than into a second binary: "it drifts roughly
+        // right" is true of the weather's mean wind as well, so what is
+        // asserted is that the LOCAL gust fits better than the mean does.
+        check(settled && mean_want > 0.5 && mean_err < 0.15 * mean_want,
+              "...and DRIFTS at the wind where it stands");
+        check(settled && mean_err < 0.5 * mean_err_flat,
+              "...and that is the LOCAL gust, not the mean: nearer by far");
     }
 
     // --- 1. IT IS LARGE AND FEW (decision 1) -------------------------------
