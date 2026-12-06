@@ -118,6 +118,31 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
         }
         for (int bf = 0; bf < 6; ++bf)
             t.packed |= uint32_t(t.box_face[bf] < 0 ? 7 : t.box_face[bf]) << (bf * 3);
+        // A PIECE OF PARTS (a gable, a cap, a hip, a valley) gets a map per
+        // part, from that part's own frame: its x axis (cy, 0, sy) in the
+        // piece, then y and z turned by its pitch about that axis -- local y
+        // is cp up less sp along the yawed z, as bg_pitch_in has it.
+        for (const GiPart& g : d.gi_parts) {
+            const float zx = -g.sy, zz = g.cy;      // the part's yawed z
+            uint32_t pk = 0;
+            for (int bf = 0; bf < 6; ++bf) {
+                const int ax = bf >> 1;
+                const float sg = (bf & 1) ? 1.0f : -1.0f;
+                float n[3];
+                if (ax == 0) { n[0] = sg * g.cy; n[1] = 0.0f; n[2] = sg * g.sy; }
+                else if (ax == 1) { n[0] = -sg * g.sp * zx; n[1] = sg * g.cp; n[2] = -sg * g.sp * zz; }
+                else { n[0] = sg * g.cp * zx; n[1] = sg * g.sp; n[2] = sg * g.cp * zz; }
+                float best = 0.9f;
+                int face = -1;
+                for (size_t f = 0; f < d.faces.size() && f * 4 < d.verts.size(); ++f) {
+                    const float* m = d.verts[f * 4].nrm;
+                    const float dp = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
+                    if (dp > best) { best = dp; face = int(f); }
+                }
+                pk |= uint32_t(face < 0 ? 7 : face) << (bf * 3);
+            }
+            t.packed_parts.push_back(pk);
+        }
         // A tile WIDER THAN THE ATLAS could never be placed, and a loader
         // that let one through would leave every piece of that type
         // uncached with nothing said. The face cap makes this unreachable
@@ -651,7 +676,7 @@ void BuildLightmap::upload_bvh(const Structures& s) {
         // face's mean, not the piece's average of a daylit outside and a
         // dark inside.
         for (int k = 0; k < 3; ++k) bo.em[k] = bx[b].em[k] * emit_;
-        bo.em[3] = has ? float(types_[ms->second.type].packed) : 0.0f;
+        bo.em[3] = has ? float(types_[ms->second.type].packed_for(bx[b].part)) : 0.0f;
     }
     // The node count is bounded by 2n - 1 and the buffer by 2 * kMaxBoxes,
     // so this cannot bind; it is clamped because a truncated tree is a wall

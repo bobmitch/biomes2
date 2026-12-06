@@ -446,6 +446,16 @@ size_t Structures::piece_boxes(const Placed& q, Box out[kMaxParts]) const {
     // post and a beam measure 0.400 m2 and fall out of it -- so filtering
     // on the pair quietly took every post and beam out of the GI.
     if (!d.occludes_light) return 0;
+    // A SHAPE THAT IS NOT A BOX reports its own parts, each turned its own
+    // way inside the piece (PieceDef::gi_parts).
+    if (!d.gi_parts.empty()) {
+        const size_t n = (std::min)(d.gi_parts.size(), size_t(kMaxParts));
+        for (size_t pt = 0; pt < n; ++pt) {
+            const GiPart& g = d.gi_parts[pt];
+            fill_box(q, d, g.c, g.h, g.cy, g.sy, g.cp, g.sp, uint32_t(pt), out[pt]);
+        }
+        return n;
+    }
     const size_t parts = d.has_opening() ? 4u : 1u;
     float lc[kMaxParts][3], lh[kMaxParts][3];
     if (parts == 1) {
@@ -474,7 +484,8 @@ size_t Structures::piece_boxes(const Placed& q, Box out[kMaxParts]) const {
             lh[k][2] = d.gi_h[2];
         }
     }
-    for (size_t pt = 0; pt < parts; ++pt) fill_box(q, d, lc[pt], lh[pt], out[pt]);
+    for (size_t pt = 0; pt < parts; ++pt)
+        fill_box(q, d, lc[pt], lh[pt], 1.0f, 0.0f, d.gi_cp, d.gi_sp, 0u, out[pt]);
     return parts;
 }
 
@@ -490,7 +501,8 @@ const BuildBvh& Structures::gi_bvh() const {
 void Structures::rebuild_gi_bvh() const { (void)gi_bvh(); }
 
 void Structures::fill_box(const Placed& q, const PieceDef& d, const float lc[3],
-                          const float lh[3], Box& b) const {
+                          const float lh[3], float cy, float sy, float cp, float sp,
+                          uint32_t part, Box& b) const {
     {
         const size_t i = 0;
         Box* out = &b;
@@ -499,8 +511,9 @@ void Structures::fill_box(const Placed& q, const PieceDef& d, const float lc[3],
         // broad phase above keeps the AABB's middle, which is conservative.
         piece_point(q.pos, q.rot, lc, out[i].c);
         for (int k = 0; k < 3; ++k) out[i].h[k] = lh[k];
-        out[i].cp = d.gi_cp;
-        out[i].sn_p = d.gi_sp;
+        out[i].cp = cp;
+        out[i].sn_p = sp;
+        out[i].part = part;
         for (int k = 0; k < 3; ++k) out[i].em[k] = d.emissive[k];
         // THE MATERIAL'S, already linear (piece_table.cpp linearises it
         // once, where it is read). It was Rec. 709 over the piece's drawn
@@ -508,8 +521,9 @@ void Structures::fill_box(const Placed& q, const PieceDef& d, const float lc[3],
         const MaterialDef& mat = table_->material(d.material);
         for (int k = 0; k < 3; ++k) out[i].albedo[k] = mat.albedo[k];
         out[i].id = q.id;
-        // The piece's own x axis, which for a yaw is (cos, 0, sin).
-        const float ex[3] = {1.0f, 0.0f, 0.0f};
+        // The BOX's own x axis -- the piece's, turned by the part's own yaw
+        // -- which for a yaw is (cos, 0, sin).
+        const float ex[3] = {cy, 0.0f, sy};
         float ax[3];
         piece_dir(q.rot, ex, ax);
         out[i].cs = ax[0];

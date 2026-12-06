@@ -177,18 +177,26 @@ public:
         // Which piece it is, so a caller that keeps something per piece --
         // the surface cache keeps the mean of its texels -- can find it.
         uint32_t id;
+        // WHICH OF THE PIECE'S GI PARTS this is (PieceDef::gi_parts), 0 for
+        // a piece of one box. A part has its own yaw and pitch, so which
+        // mesh face each of its slabs is depends on the part: the surface
+        // cache keeps a slab map per part, not per type.
+        uint32_t part;
     };
     // `total`, when given, is how many pieces were IN RANGE before `max`
     // cut the list -- a silent cap in the lighting layer has been wrong
     // three times out of three, so the caller reports when it binds.
     // One box of a piece, posed: the common tail of `boxes_near`, which a
     // piece with an opening calls four times (its frame).
+    // `cy, sy` are the box's own x axis in the piece's frame, (cy, 0, sy),
+    // and `cp, sp` its pitch; a part is a GiPart (piece_table.h).
     void fill_box(const Placed& q, const PieceDef& d, const float lc[3], const float lh[3],
-                  Box& b) const;
+                  float cy, float sy, float cp, float sp, uint32_t part, Box& b) const;
     // THE MOST GI BOXES ONE PIECE CONTRIBUTES. A window is four (two jambs,
-    // a sill and a lintel: ADR-012 phase 4), everything else is one, and
-    // detailed geometry will make it more.
-    static const size_t kMaxParts = 4;
+    // a sill and a lintel: ADR-012 phase 4), a gable eight strips, a hip
+    // or a valley four strips a triangle (piece_table.h's GiPart), and
+    // everything else one.
+    static const size_t kMaxParts = 8;
     // THIS PIECE'S OWN GI BOXES, posed, or 0 if the lighting never sees it
     // (`occludes_light`: that is what a glazed pane and a railing are).
     // Cut out of `boxes_near` so the BVH and the gather cannot disagree

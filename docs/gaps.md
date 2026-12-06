@@ -300,6 +300,30 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   times the sky over it. It is wrong and it is under the histogram floor;
   a thicker mist, a much bigger room or an emissive-heavy scene is where
   it would first read. [Building; mist]
+- **SUN SHAFTS IN THE MIST UNDER A THATCHED ROOF** (seen 2026-12-06,
+  building the roof corners, and NOT caused by them): inside a sealed
+  room roofed with the shipping `wood_roof_2x2` at 10:00, the room's air
+  shows banded sun shafts whose stepped edges are the thatch courses'
+  profile. `--no-fog` removes them, and a control built from the existing
+  pieces alone (a 4 m span, ends closed by walls stacked to the ridge, no
+  gable and no cap) shows them identically. The surfaces are dark; it is
+  the froxel mist's cascade lookup under a 12 cm plate. Unmeasured beyond
+  that. [Building; mist]
+- **THE NEW ROOF PIECES' LIGHT IS AN APPROXIMATION, ON PURPOSE**
+  (2026-12-06). A hip's and a valley's GI parts are conservative strips,
+  four per triangle, so they hold **25% more wood** than the plate and
+  stand up to rise / 4 proud of it (above the roof outside a hip, in the
+  attic under a valley) -- the price of no hole, which `--build-test` 33d
+  asserts. A gable's strips are cut at their middle and leave a sliver of
+  h / 16 under its top edge, covered by the roof plate on that edge; a
+  gable standing ALONE, with no roof on it, leaks through that sliver. A
+  cap's and a corner's thin rims and a cap's chevron ends are not faces of
+  the lightmap and take the nearest one's light. More strips (kMaxParts is
+  8) or a sheared part are the levers. [Building; ADR-012]
+- **NO 1x1 ROOF CORNER, NO CAP FOR THE 1x1 ROOF** (2026-12-06): the
+  corners and caps are 2 m pieces for the two 2 m slopes. Each is one row
+  in pieces.json if wanted -- a corner is any square, a cap any w and h.
+  [Building]
 - **THE CASTER LIST IS DISTANCE-CULLED AND NOTHING MORE.** Every piece
   within `kDrawDist` (160 m) is drawn into every cascade AND into every
   face of every shadowed local light, where the trees cull per cascade and

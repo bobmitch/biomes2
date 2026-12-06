@@ -49,7 +49,50 @@ namespace build {
 // A STAIR IS LAST, and the order is not cosmetic: the kind rides in the
 // draw's packed `look` word in its low three bits (build_renderer.cpp), so
 // adding one in the middle would renumber every piece's grain.
-enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair };
+// The four after it -- a GABLE and three roof pieces -- are appended for the
+// same reason, and the draw does not see their numbers at all: it is told
+// a LOOK (build_renderer.cpp's `look_kind`), where a cap and both corners
+// are roofs and a gable is a kind of its own in the eighth slot.
+enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
+                       Gable, RoofCap, RoofHip, RoofValley };
+
+// ---------------------------------------------------------------------------
+// THE PIECES THAT ARE NOT A BOX TO THE LIGHT. A gable is a triangle and a
+// hip is two triangles meeting on a diagonal; the light knows oriented boxes
+// and nothing else (build_gi.h), and one box round a triangle fills half its
+// area with wood that is not there. So such a piece reports PARTS: boxes of
+// its own, each with its own yaw and pitch inside the piece's frame. A cap
+// is two plates exactly; a triangle is a staircase of strips.
+//
+// A STAIRCASE IS EITHER HOLED OR PROUD, and which one is a choice. Strips
+// cut at their MIDDLE height keep the area exact and leave a sliver open at
+// every step; cut at their WORST they cover everything and stand a sliver
+// proud. A gable's top edge is under a roof plate whose vertical thickness
+// is more than half a gable strip's step, so the middle is safe there and
+// exact. A HIP or a VALLEY has no such cover -- the holes would be sky
+// through a roof -- so its strips are conservative and stand proud on the
+// OTHER plane's side of the diagonal: above the roof outside a hip, below it
+// in the attic under a valley, never an opening.
+struct GiPart {
+    float c[3] = {0, 0, 0};       // centre, model space
+    float h[3] = {0, 0, 0};       // half extents in the part's own frame
+    float cy = 1.0f, sy = 0.0f;   // the part's x axis in the model, (cy, 0, sy)
+    float cp = 1.0f, sp = 0.0f;   // and its pitch, as the piece's own gi_cp / gi_sp
+};
+static constexpr int kMaxGiParts = 8;
+// A gable's strips (8: a step of an eighth of its run, so the sliver a
+// middle-cut strip leaves under the top edge is h / 16 -- 12.5 cm at 45
+// degrees against a roof plate 17 cm thick vertically), and a corner's per
+// triangle (4, so 8 in all).
+static constexpr int kGableStrips = 8;
+static constexpr int kCornerStrips = 4;
+// A GABLE'S BEAM, along its sloping top: drawn only, like a wall's rails.
+// Its top is the top edge, so a roof's plate meets it; its depth is
+// measured square to the slope and it stands proud of both faces, which is
+// what lets it read as a timber laid on the wall rather than a painted edge.
+static constexpr float kGableBeamDeep = 0.14f;
+static constexpr float kGableBeamProud = 0.03f;
+static constexpr float kMatGableBeam = -4.0f;
 
 // WHERE TWO PIECES MAY BE JOINED: a bare POINT, and nothing else.
 //
@@ -403,6 +446,11 @@ struct PieceDef {
     float gi_c[3] = {0, 0, 0};          // centre, model space
     float gi_h[3] = {0, 0, 0};          // half extents, in the pitched frame
     float gi_cp = 1.0f, gi_sp = 0.0f;   // the pitch
+    // ...AND WHERE ONE BOX IS NOT THE SHAPE, its parts (GiPart above): a
+    // gable, a ridge cap, a hip and a valley. Empty for every other kind,
+    // which reports the one box above. When it is not empty, `gi_c`/`gi_h`
+    // are only the piece's bounds, said as a box, for what wants a size.
+    std::vector<GiPart> gi_parts;
     // DOES THE LIGHT TRACE IT AT ALL (ADR-011 phase 0, decisions 1 and
     // 2)? Two bits, and only one of them is data.
     //

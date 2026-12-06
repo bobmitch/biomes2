@@ -4554,6 +4554,73 @@ nearest the crosshair and the way to pick another is to point at it.
   `--build-test`, `--craft-test`, `--leak-test`, `--combat-test` and
   `--fell` 0 failures; the nav report's own 49 tiles and 97.8% coverage
   unmoved.
+- **GABLES, RIDGE CAPS AND ROOF CORNERS** (2026-12-06): the pieces a roof
+  needs to close an end, a gap and a corner, for both slopes. **A GABLE**
+  (`kind: gable`; 2x2, 2x1, 1x1, 1x0.5) is a right triangle w across and
+  h up, low at -x, with a TIMBER along its sloping top (drawn only, like a
+  wall's rails); both faces are the same boards, so the half turn that
+  makes the second of a pair shows nothing. **A RIDGE CAP** (`roof_cap`,
+  w along the ridge, h across it, `rise` to its peak) is two short plates
+  meeting at a peak with a roll of straw on the seam: where two runs stop
+  a module short of each other its eaves land on their ridges and it
+  carries their pitch on up -- the small gables close its ends. **A HIP
+  and a VALLEY** (`roof_ocorner`, `roof_icorner`, square) are two
+  triangular planes meeting on the diagonal, `r min(u, v)` and
+  `r max(u, v)`: a hip's eaves are its -x and -z edges and its apex is at
+  +x +z, a valley is low only at -x -z, and each continues a straight run
+  on the two edges a run meets -- one as it comes, one turned a quarter
+  round. The thatch is laid by ONE function for every one of them
+  (`lay_thatch`: a slope's own frame and a CLIP that is the diagonal on a
+  corner), and a straight roof's is unchanged.
+  - **THE LIGHT SEES PARTS, NOT A BOX** (`PieceDef::gi_parts`, piece_table.h's
+    `GiPart`): oriented boxes, each with its own yaw and pitch inside the
+    piece, so a part carries its own slab-to-face map in the surface cache
+    (`Type::packed_parts`) and `Structures::kMaxParts` is 8. A cap is two
+    plates EXACTLY; a gable eight strips cut at their middle (exact area,
+    a sliver of h / 16 under the top edge, inside the roof plate there); a
+    corner four CONSERVATIVE strips a triangle, 25% proud and never holed.
+    A staircase is either holed or proud: a hole under a roof is sky in
+    the room, so the corners stand proud. A cut at the middle was the
+    first thing tried and `--build-test` 33d goes red on it (15 of 1,681
+    points of the hip's plate in no part).
+  - **THEIR LIGHTMAP IS FOUR OR FIVE PARALLELOGRAMS**, not six faces of a
+    box: a triangle is the parallelogram on its legs, the trace takes a
+    texel's point as o + u s + w t, and a drawn triangle projects onto its
+    own face exactly. The half past the hypotenuse is texels nobody reads.
+    So `verts` is ONLY the lightmap's faces for these kinds; what is drawn
+    is `draw_verts` and what collides is `collide_verts`, as a stair's is.
+  - **THE DRAW'S `look` IS NOT THE KIND.** Three bits hold it; a cap and
+    both corners are roofs to the eye (the roof branch now finds each
+    face's own way up the slope from its normal, `slope_up`, which is
+    identical for a plain roof), and a gable is look 7 with its run and
+    rise in the fields a stair's pitch uses.
+  - **THREE THINGS IT FOUND, all fixed.** A RIDGE ROLL had a black wedge
+    down its whole length: an 8-sided tube's smooth normals swing 22
+    degrees across a facet and the pixel shader FLIPPED any normal facing
+    away from the eye, so the flip ran down each facet's diagonal. The
+    draw culls back faces, so a front face's normal is BENT to the
+    silhouette now (`face_eye`) and only the two-winding fringe card is
+    turned round -- which also helps every rafter and the campfire's
+    stones and logs. Then a dark BAND under the roll: thatch took its
+    surface-cache light from the face its normal points at, and a roll's
+    underside picked the plate's UNDERSIDE -- the attic. All thatch reads a
+    top face now, and every RAFTER an underside (its top half had been
+    reading the daylit top). A `small` in a test was the Windows macro.
+  - **What it is NOT**: rafters still look bright against a scanned
+    plate's underside at a forced bright exposure (albedo: they are the
+    flat piece colour), and the room's mist shows sun shafts under any
+    thatched roof -- both on the shipping roofs alone, by control
+    (gaps.md).
+  - `--build-test` 33 is the guard: a corner's edges land on a straight
+    run's three points each way, a cap's eaves on both ridges at the run's
+    own pitch, a gable's top on a roof's edge (and a small one's on half a
+    cap's end); no point of any true plate in no part; closed solids of
+    their exact volume; every roof part's plate face a face of the
+    lightmap. 22 and 25a learned that a piece of parts is asked of its
+    parts. `--put` stills of a gabled roof with a cap, a hip roof and an L
+    with a valley, at both slopes, are how it was looked at.
+    `--build-test`, `--craft-test` 0 failures; every `--leak-test`
+    verdict unchanged to the digit.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

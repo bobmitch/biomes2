@@ -87,12 +87,32 @@ void frustum_planes(const float m[16], float p[6][4]) {
 // NEEDS TO KNOW ABOUT THE SHAPE beyond its kind, and no piece needs both.
 // A stair's stringers are sticks running up the slope and their grain has
 // to follow it, which is a direction only these two numbers give.
+// THE LOOK IS NOT THE KIND, and there are three bits for it. A ridge cap, a
+// hip and a valley are ROOFS to the eye -- plates with boards under them,
+// thatch over, rafters below -- and the shader's roof branch finds each
+// face's own way up the slope from its normal; a GABLE is the eighth look,
+// a wall's faces with a timber along its top, and its pitch goes in the
+// same two fields a stair's does, so the timber's grain can follow it.
+static float look_kind(PieceKind k) {
+    switch (k) {
+        case PieceKind::RoofCap:
+        case PieceKind::RoofHip:
+        case PieceKind::RoofValley: return float(int(PieceKind::Roof45));
+        case PieceKind::Gable: return 7.0f;
+        default: return float(int(k));
+    }
+}
+static_assert(int(PieceKind::Stair) == 6, "the shader reads look 6 as a stair and 7 as a gable");
+
 static float piece_look(const PieceDef& d) {
-    const float k = float(int(d.kind));
+    const float k = look_kind(d.kind);
     float a = 0.0f, b = 0.0f, c = 0.0f;
     if (d.kind == PieceKind::Stair) {
         a = float(int(d.h * 100.0f + 0.5f));
         b = float(int((d.rise > 0.0f ? d.rise : d.h) * 100.0f + 0.5f));
+    } else if (d.kind == PieceKind::Gable) {
+        a = float(int(d.w * 100.0f + 0.5f));
+        b = float(int(d.h * 100.0f + 0.5f));
     } else if (d.has_opening()) {
         a = float(int(d.opening[0] * 100.0f + 0.5f));
         b = float(int(d.opening[1] * 100.0f + 0.5f));
