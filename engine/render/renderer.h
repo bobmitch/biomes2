@@ -518,6 +518,12 @@ public:
     void                   set_particles_translucent(bool on) { particles_.set_translucent(on); }
     void                   set_translucent_debug(bool on) { particles_.set_translucent_debug(on); }
     void                   set_translucent_haze(bool on) { particles_.set_translucent_haze(on); }
+    void                   set_translucent_sort(bool on) { particles_.set_translucent_sort(on); }
+    void                   set_translucent_readback(bool on) { particles_.set_translucent_readback(on); }
+    bool                   read_translucent_list(std::vector<Particles::SortEntry>& out,
+                                                 unsigned& counted) {
+        return particles_.read_translucent_list(out, counted);
+    }
     // What the live particles were doing at the last frame's readback.
     bool                   particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed);
     // ...and how many of ONE kind are alive there, -1 if the pool could not

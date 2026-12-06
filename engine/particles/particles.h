@@ -186,6 +186,21 @@ public:
     // decision 1's claim, since the same element near and far must
     // move by very different amounts.
     void set_translucent_haze(bool on) { trans_haze_ = on; }
+    // The SORT alone, leaving the pass drawing (docs/adr-013 phase 2). With
+    // it off the list keeps the pool's own order, which is the mutation
+    // every sorting check is measured against.
+    void set_translucent_sort(bool on) { trans_sort_ = on; }
+    // Copy the sorted list back, for the guard. THE PIXELS CANNOT SEE
+    // THIS: two adjacent captures of one scene differ on 193,190 pixels
+    // by more than two levels on their own, which is drift and is far
+    // more than two overlapping elements swapping order is worth. The
+    // claim -- that the list is in non-increasing view depth -- is
+    // exact and belongs in the list, not in a photograph of it.
+    void set_translucent_readback(bool on) { trans_rb_ = on; }
+    struct SortEntry { unsigned index; float key; };
+    // The list as of the last frame that ran. Empty if it was not
+    // asked for, or has not come back yet.
+    bool read_translucent_list(std::vector<SortEntry>& out, unsigned& counted);
 
     void record_readback(ID3D12GraphicsCommandList* cmd);
     const Readback* map_readback();
@@ -245,6 +260,14 @@ private:
     void* trans_cb_cpu_[kFrames] = {};
     bool draw_translucent_ = true;
     bool trans_debug_ = false;
+    bool trans_sort_ = true;      // --no-translucent-sort: the phase 2 A/B
+    // The sorted list (docs/adr-013 phase 2): element 0 is the count, the
+    // entries follow. Written by compute, read by the draw, so it changes
+    // state twice a frame like the pool.
+    ComPtr<ID3D12RootSignature> sort_root_;
+    ComPtr<ID3D12PipelineState> clear_pso_, gather_pso_, sort_pso_;
+    ComPtr<ID3D12Resource> trans_list_, trans_list_rb_;
+    bool trans_rb_ = false;
     bool trans_haze_ = true;
     bool any_translucent_ = false;
     bool trans_always_ = false;   // BIOMES_TRANS_ALWAYS: hold the pass open

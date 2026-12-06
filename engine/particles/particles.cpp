@@ -1,5 +1,8 @@
 #include "engine/particles/particles.h"
 
+#include "engine/particles/particle_sort.h"
+#include "engine/render/dred.h"
+
 #include "engine/render/shader_compile.h"
 
 #include <algorithm>
@@ -112,8 +115,27 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
     // never records it, and the shipping world pays nothing for a pass it
     // has no rows for (docs/adr-013 phase 1).
     any_translucent_ = false;
+    int trans_budget = 0;
     for (const particles::ParticleKind& k : table_.kinds)
-        if (k.draw == particles::Draw::Translucent) any_translucent_ = true;
+        if (k.draw == particles::Draw::Translucent) {
+            any_translucent_ = true;
+            trans_budget += k.budget;
+        }
+    // THE SORT'S CAP IS REFUSED AT LOAD, NOT CLAMPED AT RUN TIME (docs/
+    // adr-013 decision 2). The sort is one workgroup in groupshared;
+    // past kTransSortN it becomes a multi-dispatch ping-pong, which is a
+    // different and much larger piece of work. So the limit is a decision
+    // and the table is held to it here -- where it can be read and fixed --
+    // rather than discovered later as elements silently going missing.
+    // This layer has clamped in silence once already (`kMaxPerBurst` was 64
+    // and a row asking for more was cut without a word, so the table lied
+    // about its own numbers).
+    if (trans_budget > int(kTransSortN)) {
+        error = "particles: the translucent budgets sum to " + std::to_string(trans_budget) +
+                ", over the sort's cap of " + std::to_string(int(kTransSortN)) +
+                " (engine/particles/particle_sort.h says why)";
+        return false;
+    }
     // BIOMES_TRANS_ALWAYS=1 holds the pass open with nothing alive, which
     // is how a hang that only shows over thousands of PRESENTED frames is
     // reproduced headlessly: --walk with this set records the pass every
@@ -614,7 +636,7 @@ struct TransConstants {
     float sun_disk[3];     float cam_sky;
     float moon_disk[3];    float soft_m;
     float hfog[3][4];
-    float pool_size;       float debug;         float haze_on;   float pad0;
+    float pool_size;       float debug;         float haze_on;   float max_sorted;
     float pad1[4];
 };
 static_assert(sizeof(TransConstants) == 256, "TransConstants must match particles_trans.hlsl");
@@ -625,6 +647,15 @@ static_assert(sizeof(TransConstants) == 256, "TransConstants must match particle
 // bigger and an element lying along the ground never reaches full strength.
 const float kTransSoft = 0.5f;
 const char* kTransShader = "engine/particles/shaders/particles_trans.hlsl";
+const char* kSortShader = "engine/particles/shaders/particles_trans_sort.hlsl";
+// Matches cbuffer SortConstants in particles_trans_sort.hlsl, as ROOT
+// CONSTANTS: eight DWORDs is cheaper than a CBV and there is nothing else
+// in this root signature competing for the budget.
+struct SortConstants {
+    float cam_pos[3];  float pool_size;
+    float cam_fwd[3];  float max_sorted;
+};
+static_assert(sizeof(SortConstants) == 32, "SortConstants must match particles_trans_sort.hlsl");
 }  // namespace
 
 // THE TRANSLUCENT PASS (docs/adr-013 phase 1), which is a pass and not a
@@ -663,7 +694,7 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], s
             r[k].BaseShaderRegister = 1 + k;   // t1 depth, t2 sky view, t3 aerial, t4 mist
             r[k].OffsetInDescriptorsFromTableStart = heap_slots[k];
         }
-        D3D12_ROOT_PARAMETER p[3] = {};
+        D3D12_ROOT_PARAMETER p[4] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         p[0].Descriptor.ShaderRegister = 0;
@@ -687,8 +718,13 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], s
             ss[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         }
         ss[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        // ...and the SORTED LIST (phase 2) as a second root SRV: the
+        // draw walks it, not the pool.
+        p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[3].Descriptor.ShaderRegister = 5;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 3;
+        rsd.NumParameters = 4;
         rsd.pParameters = p;
         rsd.NumStaticSamplers = 3;
         rsd.pStaticSamplers = ss;
@@ -701,6 +737,78 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], s
             return false;
         }
     }
+    // --- the SORT (docs/adr-013 phase 2) -----------------------------------
+    // The list: [0] the count, then kTransSortN entries of (pool index, key).
+    {
+        D3D12_HEAP_PROPERTIES hp = {};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = UINT64(kTransSortN + 1) * 8;
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        // ALLOW_UNORDERED_ACCESS, and the whole of M1's world upload is the
+        // reason this line is worth looking at twice: a buffer bound
+        // through a root UAV without it showed up as DEVICE_HUNG with no
+        // debug layer to say so.
+        bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd,
+                                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                    IID_PPV_ARGS(&trans_list_)))) {
+            error = "particles: translucent sort list";
+            return false;
+        }
+        name_object(trans_list_.Get(), "translucent sort list");
+        D3D12_HEAP_PROPERTIES rh = {};
+        rh.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rd = bd;
+        rd.Flags = D3D12_RESOURCE_FLAG_NONE;
+        if (FAILED(device_->CreateCommittedResource(&rh, D3D12_HEAP_FLAG_NONE, &rd,
+                                                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                    IID_PPV_ARGS(&trans_list_rb_)))) {
+            error = "particles: translucent sort readback";
+            return false;
+        }
+        // b0 root constants, t0 the pool, u0 the list. Nothing else.
+        D3D12_ROOT_PARAMETER p[3] = {};
+        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p[0].Constants.Num32BitValues = sizeof(SortConstants) / 4;
+        p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[1].Descriptor.ShaderRegister = 0;
+        p[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        p[2].Descriptor.ShaderRegister = 0;
+        p[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_SIGNATURE_DESC rsd = {};
+        rsd.NumParameters = 3;
+        rsd.pParameters = p;
+        ComPtr<ID3DBlob> sig, serr;
+        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &serr)) ||
+            FAILED(device_->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
+                                                IID_PPV_ARGS(&sort_root_)))) {
+            error = "particles: translucent sort root signature";
+            if (serr) { error += ": "; error += static_cast<const char*>(serr->GetBufferPointer()); }
+            return false;
+        }
+        const char* entry[3] = {"cs_trans_clear", "cs_trans_gather", "cs_trans_sort"};
+        ComPtr<ID3D12PipelineState>* out[3] = {&clear_pso_, &gather_pso_, &sort_pso_};
+        for (int k = 0; k < 3; ++k) {
+            ComPtr<ID3DBlob> cs;
+            if (!compile_shader(kSortShader, entry[k], "cs_5_1", cs, error)) return false;
+            D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
+            cd.pRootSignature = sort_root_.Get();
+            cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+            if (FAILED(device_->CreateComputePipelineState(&cd, IID_PPV_ARGS(out[k]->GetAddressOf())))) {
+                error = std::string("particles: ") + entry[k] + " pso";
+                return false;
+            }
+        }
+    }
+
     ComPtr<ID3DBlob> vs, ps;
     if (!compile_shader(kTransShader, "vs_trans", "vs_5_1", vs, error) ||
         !compile_shader(kTransShader, "ps_trans", "ps_5_1", ps, error))
@@ -775,12 +883,75 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
     c.fog_log_ratio = f.fog_log_ratio;
     std::memcpy(c.hfog, f.hfog, sizeof c.hfog);
     c.soft_m = kTransSoft;
+    c.max_sorted = float(kTransSortN);
     c.pool_size = float(pool_size_);
     c.debug = trans_debug_ ? 1.0f : 0.0f;
     c.haze_on = trans_haze_ ? 1.0f : 0.0f;
     std::memcpy(trans_cb_cpu_[frame % kFrames], &c, sizeof c);
 
     pool_for_draw(cmd, true);
+
+    // --- SORT, BACK TO FRONT (docs/adr-013 phase 2) ------------------------
+    // Three dispatches, all tiny: zero the count, gather the live
+    // translucent elements with their view depth, bitonic sort them in one
+    // workgroup. `over` is not commutative, and the wrong order CHANGES AS
+    // THE CAMERA MOVES, which reads as flicker rather than as a mistake.
+    //
+    // The gather is also what takes the draw down from the whole ring
+    // (22,600 instances of which a few dozen are live) to the cap, so this
+    // is cheaper than phase 1 was.
+    {
+        cmd->SetComputeRootSignature(sort_root_.Get());
+        SortConstants sc = {};
+        for (int k = 0; k < 3; ++k) {
+            sc.cam_pos[k] = f.cam_pos[k];
+            sc.cam_fwd[k] = f.cam_fwd[k];
+        }
+        sc.pool_size = float(pool_size_);
+        sc.max_sorted = float(kTransSortN);
+        cmd->SetComputeRoot32BitConstants(0, sizeof(SortConstants) / 4, &sc, 0);
+        cmd->SetComputeRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
+        cmd->SetComputeRootUnorderedAccessView(2, trans_list_->GetGPUVirtualAddress());
+        D3D12_RESOURCE_BARRIER uav = {};
+        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uav.UAV.pResource = trans_list_.Get();
+        cmd->SetPipelineState(clear_pso_.Get());
+        cmd->Dispatch(1, 1, 1);
+        cmd->ResourceBarrier(1, &uav);
+        cmd->SetPipelineState(gather_pso_.Get());
+        cmd->Dispatch((pool_size_ + 63u) / 64u, 1, 1);
+        cmd->ResourceBarrier(1, &uav);
+        // --no-translucent-sort leaves the list in the POOL'S OWN ORDER,
+        // which is the mutation every sorting check is measured against.
+        if (trans_sort_) {
+            cmd->SetPipelineState(sort_pso_.Get());
+            cmd->Dispatch(1, 1, 1);
+            cmd->ResourceBarrier(1, &uav);
+        }
+        // The guard's copy, when it asked for one. Between the sort and the
+        // draw, so what comes back is exactly what was drawn.
+        if (trans_rb_) {
+            D3D12_RESOURCE_BARRIER cs = {};
+            cs.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            cs.Transition.pResource = trans_list_.Get();
+            cs.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            cs.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            cs.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            cmd->ResourceBarrier(1, &cs);
+            cmd->CopyResource(trans_list_rb_.Get(), trans_list_.Get());
+            std::swap(cs.Transition.StateBefore, cs.Transition.StateAfter);
+            cmd->ResourceBarrier(1, &cs);
+        }
+        D3D12_RESOURCE_BARRIER tr = {};
+        tr.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        tr.Transition.pResource = trans_list_.Get();
+        tr.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        tr.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        tr.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmd->ResourceBarrier(1, &tr);
+    }
+
     D3D12_VIEWPORT vp = {};
     vp.Width = float(f.width);
     vp.Height = float(f.height);
@@ -794,12 +965,21 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
     cmd->SetGraphicsRootConstantBufferView(0, trans_cb_[frame % kFrames]->GetGPUVirtualAddress());
     cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
     cmd->SetGraphicsRootDescriptorTable(2, table);
+    cmd->SetGraphicsRootShaderResourceView(3, trans_list_->GetGPUVirtualAddress());
     cmd->SetPipelineState(trans_pso_.Get());
-    // Unsorted, in pool order: phase 2 is the sort. Two elements that
-    // overlap blend in whatever order the ring holds them, which is what
-    // phase 2 exists to fix and what phase 1 deliberately does not pretend
-    // to have fixed.
-    cmd->DrawInstanced(6, pool_size_, 0, 0);
+    // THE CAP'S WORTH, not the pool's: the vertex shader reads the list's
+    // own count and collapses the rest, so no ExecuteIndirect and nothing
+    // read back. 2,048 instances where phase 1 asked for 22,600.
+    cmd->DrawInstanced(6, UINT(kTransSortN), 0, 0);
+
+    D3D12_RESOURCE_BARRIER back = {};
+    back.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    back.Transition.pResource = trans_list_.Get();
+    back.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    back.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    back.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    cmd->ResourceBarrier(1, &back);
     pool_for_draw(cmd, false);
 }
 
@@ -908,6 +1088,28 @@ void Particles::lights(std::vector<LocalLight>& out) const {
             out.push_back(l);
         }
     }
+}
+
+bool Particles::read_translucent_list(std::vector<SortEntry>& out, unsigned& counted) {
+    out.clear();
+    counted = 0;
+    if (!trans_list_rb_ || !trans_rb_) return false;
+    void* p = nullptr;
+    D3D12_RANGE whole = {0, size_t(kTransSortN + 1) * 8};
+    if (FAILED(trans_list_rb_->Map(0, &whole, &p))) return false;
+    const unsigned* u = static_cast<const unsigned*>(p);
+    counted = u[0];   // how many there WERE, which can exceed the cap
+    const unsigned n = counted < unsigned(kTransSortN) ? counted : unsigned(kTransSortN);
+    out.resize(n);
+    for (unsigned i = 0; i < n; ++i) {
+        SortEntry e;
+        e.index = u[2 + i * 2];
+        std::memcpy(&e.key, &u[3 + i * 2], sizeof e.key);
+        out[i] = e;
+    }
+    D3D12_RANGE none = {0, 0};
+    trans_list_rb_->Unmap(0, &none);
+    return true;
 }
 
 const Particles::Readback* Particles::map_readback() {

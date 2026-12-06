@@ -305,6 +305,42 @@
       "drag": 1.2,
       "collide": "none",
       "budget": 600
+    },
+    {
+      "_note": [
+        "VAPOUR_DARK exists for ONE reason: --translucent-test's sorting",
+        "check (docs/adr-013 phase 2) needs two overlapping elements of",
+        "DIFFERENT colours, and two of the same colour composite to the",
+        "same answer whichever order they are drawn in -- the arithmetic",
+        "is symmetric, so a same-colour test would pass with the sort",
+        "deleted.",
+        "",
+        "Dark, so the direction of the error is readable: with the near",
+        "element dark and the far one pale, a correct back-to-front draw",
+        "puts the dark on top and the overlap is DARKER, while pool order",
+        "paints the pale one last and it comes out paler. That is a",
+        "signed, physical assertion rather than 'the pixels differ'.",
+        "",
+        "Nothing in the game emits it, and it is kept small."
+      ],
+      "id": "vapour_dark",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "size_m": [0.8, 1.4],
+      "colour": [26, 24, 22],
+      "opacity": 0.85,
+      "life_s": [2.5, 4.0],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 25,
+        "radius_m": 0.15,
+        "speed": [0.5, 1.2],
+        "count": [6, 10]
+      },
+      "forces": ["drag", "wind"],
+      "drag": 1.2,
+      "collide": "none",
+      "budget": 300
     }
   ]
 }

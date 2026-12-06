@@ -241,6 +241,11 @@ int   g_trans_emit_near = 0, g_trans_emit_far = 0;
 int   g_trans_emit_ground = 0, g_trans_emit_buried = 0;
 bool  g_trans_ground_ok = false;
 float g_trans_near_d = 0.0f, g_trans_far_d = 0.0f, g_trans_far_size = 1.1f;
+// Phase 2's sorting pair: one ray, two depths, overlapping on screen.
+const float kTransPairNear = 5.0f, kTransPairFar = 13.0f;
+// The sort's cap, mirrored for the guard (engine/particles/particle_sort.h).
+const int kTransSortNCheck = 2048;
+float g_trans_pair_near[3] = {0, 0, 0}, g_trans_pair_far[3] = {0, 0, 0};
 // --particle-burst (ADR-008 phase 2): the guard that the particle layer
 // has something to draw. Nothing else in the engine can see it.
 bool  g_particle_burst = false;
@@ -7558,7 +7563,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // additive ones drawing. Same argument as the line above: three
         // passes into one target, and a pixel count cannot tell them apart
         // unless they can be switched apart.
-        if (c2.find("--no-translucent") != std::string::npos)
+        // The SORT alone, leaving the pass drawing: the list keeps the
+        // pool's own order, which is phase 2's mutation. Tested BEFORE
+        // `--no-translucent`, which is a prefix of it -- CLAUDE.md's
+        // `--ground` trap, where find() matches inside a longer flag.
+        if (c2.find("--no-translucent-sort") != std::string::npos)
+            g_renderer.set_translucent_sort(false);
+        else if (c2.find("--no-translucent") != std::string::npos)
             g_renderer.set_particles_translucent(false);
         // Layer C (ADR-008 decision 5): the ambient fields.
         if (c2.find("--no-ambient") != std::string::npos) g_renderer.set_ambient_field(false);
@@ -7812,6 +7823,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // move --build-test 31c had to make, for the same reason.
             g_renderer.set_clouds(false);
             g_renderer.weather().set_wind(0.0f);
+            // The sorted list is copied back for the guard (phase 2). The
+            // pixels cannot see a sort: drift between two captures of one
+            // scene is far larger than two elements swapping order.
+            g_renderer.set_translucent_readback(true);
             // AND THE FOG IS TURNED UP, which is the guard asking its
             // question where the answer exists -- the same move
             // --particle-burst makes when it shoots its additive pair at
@@ -7900,6 +7915,52 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             for (int k = 0; k < 3; ++k) g_trans_far[k] += up[k] * (g_trans_far_size * 0.6f);
             g_trans_emit_far =
                 g_renderer.emit_particles("vapour", g_trans_far, up, 0.15f * fscale, fscale);
+            // THE SORTING PAIR (phase 2), off to one side so it does not
+            // sit on the subjects above. Two elements on ONE ray at
+            // different depths, overlapping exactly on screen, the far one
+            // scaled to the same angular size -- and emitted NEAR FIRST,
+            // which is the order that makes pool order WRONG. The near one
+            // is dark and the far one pale, so the error has a direction:
+            // drawn correctly the dark one is on top and the overlap is
+            // darker, while pool order paints the pale one last.
+            {
+                float d3[3];
+                for (int k = 0; k < 3; ++k) d3[k] = fwd[k] - right[k] * 0.45f * v.tan_half_fov;
+                const float dl3 = std::sqrt(d3[0] * d3[0] + d3[1] * d3[1] + d3[2] * d3[2]);
+                for (int k = 0; k < 3; ++k) d3[k] /= dl3;
+                for (int k = 0; k < 3; ++k) {
+                    g_trans_pair_near[k] = eye[k] + d3[k] * kTransPairNear;
+                    g_trans_pair_far[k] = eye[k] + d3[k] * kTransPairFar;
+                }
+                const float ratio = kTransPairFar / kTransPairNear;
+                // NEAR FIRST: the ring hands out slots in emit order, so
+                // this is what puts the pool in the wrong order and gives
+                // the sort something to undo.
+                // TIGHT bursts: the two have to land on top of each other
+                // on screen, and the row's own 0.15 m scatter at 5 m is
+                // degrees of arc.
+                //
+                // PALE NEAR AND DARK FAR, and WHICH WAY ROUND IS NOT
+                // ARBITRARY -- it is what makes the unsorted order wrong,
+                // and the first version had it backwards. An unsorted list
+                // follows the GATHER, which walks the pool in index order,
+                // and a kind's slice position is its order in
+                // particles.json -- NOT the order the bursts were emitted
+                // in, which is what I assumed. `vapour` is declared first,
+                // so its entries come first either way; putting the pale
+                // `vapour` NEAR therefore makes pool order draw near-first,
+                // which is exactly wrong, and leaves the sort something to
+                // undo. With it the other way the unsorted list was already
+                // back to front by accident and the check could not fail:
+                // 9,099 pixels darker against the mutant's 8,579, which is
+                // drift and nothing else.
+                //
+                // So: correct (sorted) paints the pale near element LAST
+                // and the overlap is LIGHTER; pool order paints the dark
+                // far one last and it comes out darker.
+                g_renderer.emit_particles("vapour", g_trans_pair_near, up, 0.03f);
+                g_renderer.emit_particles("vapour_dark", g_trans_pair_far, up, 0.03f * ratio, ratio);
+            }
             if (got) {
                 // Straddling the ground: the soft intersection's subject.
                 for (int k = 0; k < 3; ++k) g_trans_ground[k] = ahead[k];
@@ -8420,6 +8481,45 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const bool okd = g_renderer.capture(v, pd.c_str(), e3);
             g_renderer.set_particles_translucent(true);
             g_renderer.set_translucent_haze(true);
+            // PHASE 2's own adjacent pair: the same scene with the sort on
+            // and with the list left in pool order. Nothing else differs,
+            // so every pixel between them is the order things were drawn
+            // in -- and the pair is adjacent, so its drift floor is the
+            // small one.
+            const std::string pe_path = shot_path + ".sorted.bmp";
+            const std::string pf_path = shot_path + ".unsorted.bmp";
+            std::string e4, e5;
+            // AND THE LIST IS READ AFTER EACH, not once at the end. The
+            // first version read it after the LAST capture -- which is the
+            // deliberately unsorted one -- and reported the sorted list as
+            // scrambled, 17 pairs out of order. The readback holds whatever
+            // the most recent frame wrote, and capture() waits for the GPU,
+            // so the place to read it is here.
+            //
+            // It also puts the MUTATION INSIDE THE RUN: the same list with
+            // the sort off must be out of order, or the subject is already
+            // sorted by luck and the check below proves nothing.
+            const bool oke = g_renderer.capture(v, pe_path.c_str(), e4);
+            std::vector<engine::Particles::SortEntry> sorted_list;
+            unsigned sorted_count = 0;
+            const bool got_sorted = g_renderer.read_translucent_list(sorted_list, sorted_count);
+            g_renderer.set_translucent_sort(false);
+            const bool okf = g_renderer.capture(v, pf_path.c_str(), e5);
+            std::vector<engine::Particles::SortEntry> pool_list;
+            unsigned pool_count = 0;
+            const bool got_pool = g_renderer.read_translucent_list(pool_list, pool_count);
+            g_renderer.set_translucent_sort(true);
+            auto out_of_order = [](const std::vector<engine::Particles::SortEntry>& l, float& worst) {
+                int n = 0;
+                worst = 0.0f;
+                for (size_t q = 1; q < l.size(); ++q)
+                    if (l[q].key > l[q - 1].key) {
+                        ++n;
+                        const float d = l[q].key - l[q - 1].key;
+                        if (d > worst) worst = d;
+                    }
+                return n;
+            };
 
             std::vector<unsigned char> A, B, C, D;
             const bool got_all = slurp(shot_path, A) && slurp(pb, B) && slurp(pc, C) &&
@@ -8667,14 +8767,132 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  "  (reported, NOT asserted: the signal is under the drift at "
                                  "every distance this vantage can reach -- main.cpp says what it "
                                  "would take)\n");
+
+                // --- 5. SORTED, BACK TO FRONT (phase 2) ------------------
+                // Two overlapping elements on one ray, emitted NEAR FIRST
+                // so the pool's own order is wrong, the near one DARK and
+                // the far one pale. Drawn correctly the dark element is on
+                // top and the overlap is DARKER; in pool order the pale
+                // one is painted last and it comes out paler.
+                //
+                // A SIGNED assertion, not "the pixels differ": which way
+                // it goes is the whole claim, and a bare difference would
+                // pass with the sort replaced by any other permutation.
+                //
+                // TWO ELEMENTS OF THE SAME COLOUR WOULD NOT DO, and that
+                // is arithmetic rather than taste: a*c + (1-a)(b*c +
+                // (1-b)B) and b*c + (1-b)(a*c + (1-a)B) are the same
+                // expression. A same-colour test passes with the sort
+                // deleted, which is the whole reason vapour_dark exists.
+                {
+                    std::vector<unsigned char> E, F;
+                    int px2 = 0, py2 = 0;
+                    const bool pp = project(g_trans_pair_near, px2, py2);
+                    if (oke && okf && slurp(pe_path, E) && slurp(pf_path, F) &&
+                        E.size() == F.size() && pp) {
+                        const int r3 = int(radius_px(kTransPairNear, 1.4f));
+                        auto luma = [&](const std::vector<unsigned char>& X) {
+                            double sum = 0.0;
+                            int n = 0;
+                            for (int yy = py2 - r3; yy <= py2 + r3; ++yy) {
+                                if (yy < 0 || yy >= int(g_res_h)) continue;
+                                for (int xx = px2 - r3; xx <= px2 + r3; ++xx) {
+                                    if (xx < 0 || xx >= int(g_res_w)) continue;
+                                    const size_t i = (size_t(yy) * g_res_w + size_t(xx)) * 3;
+                                    if (i + 2 >= X.size()) continue;
+                                    // BGR, as a BMP stores it.
+                                    sum += 0.114 * X[i] + 0.587 * X[i + 1] + 0.299 * X[i + 2];
+                                    ++n;
+                                }
+                            }
+                            return n ? sum / double(n) : 0.0;
+                        };
+                        const double ls = luma(E), lu = luma(F);
+                        // A BOX MEAN IS TOO BLUNT HERE and the first
+                        // version used one: the box is most of a frame of
+                        // terrain and grass, the two elements cover a
+                        // fraction of it, and the overlap came out 0.36
+                        // levels darker against 5.35 of drift -- the right
+                        // SIGN and no margin at all.
+                        //
+                        // Counting pixels SIGNED fixes that without
+                        // shrinking the subject: where the sort matters a
+                        // pixel moves one way, and drift moves pixels both
+                        // ways about equally. So the claim is "far more
+                        // pixels got darker than got lighter", which is
+                        // the same statement about direction and does not
+                        // care how much background is in the box.
+                        int darker = 0, lighter = 0;
+                        for (int yy = py2 - r3; yy <= py2 + r3; ++yy) {
+                            if (yy < 0 || yy >= int(g_res_h)) continue;
+                            for (int xx = px2 - r3; xx <= px2 + r3; ++xx) {
+                                if (xx < 0 || xx >= int(g_res_w)) continue;
+                                const size_t i = (size_t(yy) * g_res_w + size_t(xx)) * 3;
+                                if (i + 2 >= E.size()) continue;
+                                const double a = 0.114 * E[i] + 0.587 * E[i + 1] + 0.299 * E[i + 2];
+                                const double b = 0.114 * F[i] + 0.587 * F[i + 1] + 0.299 * F[i + 2];
+                                if (b - a > 6.0) ++darker;
+                                if (a - b > 6.0) ++lighter;
+                            }
+                        }
+                        int fx2 = 0, fy2 = 0;
+                        project(g_trans_pair_far, fx2, fy2);
+                        // THE LIST ITSELF, not a photograph of it. The
+                        // pixel numbers above are kept as a reading and
+                        // asserted on NOTHING, because they cannot see
+                        // this: two adjacent captures of one scene differ
+                        // on 193,190 pixels by more than two levels on
+                        // their own, and two overlapping elements swapping
+                        // order is worth far less than that. Three
+                        // versions of a pixel test were built -- a box
+                        // mean, a signed pixel count, both ways round --
+                        // and all three measured drift.
+                        //
+                        // What the sort CLAIMS is exact and is in the
+                        // list: non-increasing view depth, farthest first.
+                        // So that is what is checked, and the mutant
+                        // (--no-translucent-sort) leaves the gather's own
+                        // order, which follows the pool.
+                        if (tf)
+                            std::fprintf(tf,
+                                         "sort: pair at (%d, %d) r %d and (%d, %d); the overlap "
+                                         "reads %.2f sorted against %.2f in pool order "
+                                         "(reported, not asserted -- drift is larger)\n"
+                                         "     %d pixels got darker, %d lighter\n",
+                                         px2, py2, r3, fx2, fy2, ls, lu, darker, lighter);
+                        float ws = 0.0f, wp = 0.0f;
+                        const int bad_sorted = out_of_order(sorted_list, ws);
+                        const int bad_pool = out_of_order(pool_list, wp);
+                        if (tf)
+                            std::fprintf(tf,
+                                         "sort: %u of %u gathered. SORTED: %d pairs out of order"
+                                         " (worst %.2f m). POOL ORDER: %d out of order (worst"
+                                         " %.2f m)\n",
+                                         unsigned(sorted_list.size()), sorted_count, bad_sorted,
+                                         ws, bad_pool, wp);
+                        say(got_sorted && sorted_list.size() >= 8,
+                            "the sorted list came back with the elements in it");
+                        say(got_sorted && !sorted_list.empty() && bad_sorted == 0,
+                            "SORTED back to front: every entry is at least as far as the next");
+                        // The mutation, in the same run: unsorted MUST be
+                        // out of order, or the subject was already sorted by
+                        // luck and the line above proves nothing.
+                        say(got_pool && bad_pool > 0,
+                            "...and the same elements in pool order are NOT, so that is a test");
+                        say(sorted_count <= unsigned(kTransSortNCheck),
+                            "nothing was dropped: the gather stayed inside the sort's cap");
+
+                    } else if (tf) {
+                        std::fprintf(tf, "sort: the pair was not in frame; not measured\n");
+                    }
+                }
             }
             if (tf) {
                 std::fprintf(tf,
-                             "\nNot covered here: sorting (phase 2 -- two elements that\n"
-                             "overlap still blend in pool order), the six-way bake (phase\n"
-                             "3) and the shadow one element casts on another (phase 4).\n"
-                             "This mode measures WHERE the pass draws, which is decision 1\n"
-                             "and the only thing phase 1 claims.\n");
+                             "\nNot covered here: the six-way bake (phase 3) and the shadow\n"
+                             "one element casts on another (phase 4). An element is still lit\n"
+                             "as a flat grey thing under the sky, with no self-shadowing at\n"
+                             "all, which is what those two phases replace.\n");
                 std::fprintf(tf, "\nfailures: %d\n", bad);
                 std::fclose(tf);
             }

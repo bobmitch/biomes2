@@ -1511,11 +1511,15 @@ the composite where the sea draws, applies its own haze, and fades where it
 meets the ground. `--shot ... --translucent-test`, `--no-translucent` for
 the A/B. What is left of it, and what it could not measure:
 
-- **IT DOES NOT SORT.** Two translucent elements that overlap blend in
-  whatever order the pool's ring holds them, and the order changes as the
-  camera moves. With one `vapour` row that nothing emits it has no way to
-  show; the first effect that throws more than a handful will. ADR-013
-  phase 2.
+- ~~**IT DOES NOT SORT.**~~ **DONE** (phase 2, the same day): a gather and
+  a one-workgroup bitonic sort, back to front, asserted on the LIST rather
+  than on pixels -- 0 pairs out of order against 24 in pool order. It came
+  out CHEAPER than phase 1, because the gather took the draw from the whole
+  22,600-slot ring down to the 2,048 cap: 6.44 ms against 6.45 gated off,
+  where phase 1's full-pool walk cost +0.28 ms. **The pixels could not see
+  it** -- three forms of the ADR's own pixel test measured drift and
+  nothing else, since two adjacent captures of one scene differ on 193,190
+  pixels by more than two levels on their own.
 - **An element is lit as a flat grey thing under the sky**, with no
   self-shadowing at all -- phase 1's deliberate stand-in, which phases 3
   and 4 (the six-way bake, the group shadow volume) replace entirely.

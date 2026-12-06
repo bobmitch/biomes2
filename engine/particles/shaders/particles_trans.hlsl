@@ -41,11 +41,17 @@ cbuffer TransConstants : register(b0) {
     float4 hfog_a;        // the exploration fog (haze.hlsli), as post.hlsl
     float4 hfog_b;
     float4 hfog_c;
-    float  pool_size;     float debug;          float haze_on;   float pad0;
+    float  pool_size;     float debug;          float haze_on;   float max_sorted;
     float4 pad1;
 };
 
 StructuredBuffer<Particle> g_pool : register(t0);   // a ROOT SRV, as the other passes have
+// The SORTED list (phase 2, particles_trans_sort.hlsl): [0].x is the count
+// and the entries follow, farthest first. The vertex shader reads that count
+// itself, so nothing is read back to the CPU and this needs no
+// ExecuteIndirect -- the draw asks for the cap's worth of instances and the
+// ones past the count collapse.
+StructuredBuffer<uint2> g_list : register(t5);
 Texture2D<float>  g_depth_in : register(t1);
 Texture2D<float4> g_skyview  : register(t2);
 Texture3D<float4> g_ap       : register(t3);
@@ -72,11 +78,24 @@ struct VSOut {
 };
 
 VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    const Particle p = g_pool[iid];
     VSOut o;
-    // A dead slot, or one belonging to a pass among the scene's own: collapse
-    // it off screen. The pool is a ring with dead slots by design and this
-    // pass walks all of it, as the other two do.
+    // THROUGH THE SORTED LIST, not the pool: `iid` is a position in it, so
+    // instance 0 is the farthest element and the draw walks back to front,
+    // which is what `over` requires. The gather already dropped dead slots
+    // and the other three draw modes, so this pass no longer walks 22,600
+    // ring entries to find a few dozen live ones.
+    const uint live = min(g_list[0].x, uint(max_sorted));
+    if (iid >= live) {
+        o.clip = float4(0.0f, 0.0f, -1.0f, 0.0f);
+        o.world = float3(0, 0, 0);
+        o.uv = float2(0, 0);
+        o.tint = float4(0, 0, 0, 0);
+        return o;
+    }
+    const uint pi = g_list[1 + iid].x;
+    const Particle p = g_pool[pi];
+    // Belt and braces: the gather's own test, in case a list entry is ever
+    // stale. A collapsed quad is one degenerate triangle.
     if (p.life <= 0.0f || pt_mode(p.kind) != PT_MODE_TRANSLUCENT) {
         o.clip = float4(0.0f, 0.0f, -1.0f, 0.0f);
         o.world = float3(0, 0, 0);

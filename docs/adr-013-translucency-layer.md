@@ -1,9 +1,11 @@
 # ADR-013: Translucency is a pass of its own, after the composite
 
-Status: **accepted**, 2026-12-06. **Phase 1 is BUILT** -- the pass, where it
-draws, the soft intersection and the guard; see "What phase 1 built" below.
-Phases 2 to 4 (sorting, the six-way bake, the shadow one element casts on
-another) are not. **Supersedes ADR-008 decision 13**, which foreclosed soft
+Status: **accepted**, 2026-12-06. **Phases 1 and 2 are BUILT** -- the pass,
+where it draws, the soft intersection, and the sort; see "What phase 1 built"
+and "What phase 2 built" below. Phases 3 and 4 (the six-way bake, the shadow
+one element casts on another) are not, so an element is still lit as a flat
+grey thing under the sky and nothing drawn this way looks like smoke yet.
+**Supersedes ADR-008 decision 13**, which foreclosed soft
 alpha and was right to, for the layer it described; what has changed is
 written down below rather than waved at.
 ADR-014 is smoke's own behaviour and depends on this for how it is drawn;
@@ -383,6 +385,83 @@ gaps.md carries it.
 - **Scaling the far subject by the full distance ratio buried it.** At 35x it
   was 28-49 m across, so lifting it 2 m left most of it underground and the
   depth test correctly discarded it. The lift has to go with the size.
+
+## What phase 2 built, and the test that could not see it
+
+Built 2026-12-06. `shaders/particles_trans_sort.hlsl` (three dispatches: a
+one-thread clear, a gather, a bitonic sort), `particle_sort.h` for the cap,
+and the draw reading through the list.
+
+**IT IS CHEAPER THAN PHASE 1, which is not what a sort usually is.** The
+gather keeps only live translucent elements in front of the eye, so the draw
+asks for the cap's worth of instances (2,048) where phase 1 walked the whole
+ring (22,600) to find a few dozen live ones. Measured with the pass held
+open at 1440p: **6.44 ms against 6.45 ms with it gated off** -- within noise,
+where phase 1's full-pool walk cost +0.28 ms. The three dispatches cost less
+than the walk they removed.
+
+The vertex shader reads the list's own count, so there is no
+`ExecuteIndirect` and nothing is read back for the draw: instances past the
+count collapse.
+
+**The cap is refused at LOAD, not clamped at run time.** `kTransSortN` is
+2048 -- 1024 threads, the most a thread group may have, and two slots each,
+which is the largest single-workgroup bitonic sort there is. The loader
+refuses a table whose translucent budgets sum past it. Past one workgroup a
+bitonic sort becomes a multi-dispatch ping-pong, which is a different and
+much larger piece of work, so the limit is a decision rather than something
+discovered later as elements going quietly missing -- this layer has clamped
+in silence once already (`kMaxPerBurst`).
+
+### THE PIXELS CANNOT SEE A SORT, and three tests had to fail to learn it
+
+The ADR's own phase 2 test was "two overlapping elements of different
+colours, the camera orbited round them: the composite must be the same
+whichever order the pool holds them in". Every pixel-based form of that
+failed, and all for one reason: **two adjacent captures of one scene differ
+on 193,190 pixels by more than two levels on their own**, and two
+overlapping elements swapping order is worth far less than that.
+
+- A box mean over the overlap: 0.36 levels darker against 5.35 of drift --
+  the right SIGN and no margin at all.
+- A signed pixel count, which should have been robust to the background:
+  9,099 pixels darker against the mutant's 8,579. Drift.
+- The same with the pair the other way round: 6,709 against 6,777. Drift.
+
+**What the sort claims is exact and is in the LIST**: non-increasing view
+depth, farthest first. So that is what is asserted now -- the list is copied
+back and walked -- and the pixel numbers are kept as a reading, asserted on
+nothing. Measured: **0 pairs out of order sorted, 24 in pool order, worst by
+39 m**. A photograph was the wrong instrument for a claim about an ordering.
+
+### Three faults in the test, none in the sort
+
+The sort was right from the first build. Everything that went red was the
+guard, which is worth recording because each one is a general trap:
+
+- **THE LIST WAS READ AFTER THE WRONG CAPTURE.** The sorted list reported
+  17 pairs out of order, and it was the readback from the *last* capture --
+  the deliberately unsorted one. A readback holds whatever the most recent
+  frame wrote; the place to read it is immediately after the capture whose
+  state you mean.
+- **AN UNSORTED LIST FOLLOWS THE GATHER, WHICH FOLLOWS THE POOL -- and a
+  kind's slice position is its order in particles.json, not the order the
+  bursts were emitted in.** The first pairing put the pale kind near and the
+  dark one far, and since `vapour` is declared first its entries came first
+  either way, so the unsorted order was already back-to-front by accident
+  and the check could not fail.
+- **TWO ELEMENTS OF THE SAME COLOUR COMPOSITE IDENTICALLY IN EITHER ORDER**,
+  which is arithmetic, not tuning: `a*c + (1-a)(b*c + (1-b)B)` and
+  `b*c + (1-b)(a*c + (1-a)B)` are the same expression. A same-colour test
+  passes with the sort deleted. `vapour_dark` exists for that reason alone.
+
+The mutation now lives INSIDE the run: the same elements are read back with
+the sort off and must be out of order, so a subject that happened to be
+sorted by luck fails the test rather than passing it. `--no-translucent-sort`
+is the external A/B and takes the run red.
+
+No regression: `--particle-test`, `--particle-burst`, `--fell` and phase 1's
+own four checks all pass.
 
 ## Risks
 
