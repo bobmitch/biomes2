@@ -1491,13 +1491,40 @@ completed** and the op it stopped on a **Dispatch**.
   head, the chunk mesher's kernels followed by `record_counter_copy`.
   **That is a reading of the op pattern, not a name**, which is the whole
   weakness the markers below remove.
-- **WHAT IS STILL NOT KNOWN**: which dispatch, and why placing a campfire
-  provokes it. Nothing reproduces it -- 45 s of the real window with the UI
-  up, a campfire burning and the translucent pass forced on
-  (`BIOMES_TRANS_ALWAYS=1`), `--walk 25` the same way, and every headless
-  guard. A campfire placement invalidates the near field, the navmesh, the
-  flood, the grass and the surface cache at once, so there is plenty to
-  suspect and nothing yet to convict.
+- **FOUND, FIXED, AND THE OP-PATTERN READING ABOVE WAS WRONG**
+  (2026-12-06, later the same day). `--shot ... --put campfire x z` turned
+  out to reproduce it from the command line every time -- it had been
+  filed as "exits 1 and writes no BMP, NOT investigated" for a day,
+  because the only copy of its error was on a modal dialog (see below).
+  The fault is **an EMPTY BVH**: `cs_lm_trace`'s three traversals start at
+  node 0 unconditionally, an empty node buffer reads node 0 as zeros whose
+  `next` is 0, and the ray never leaves it. `campfire` is
+  `occludes_light: false`, so a build of ONE campfire has pieces but no
+  boxes -- a campfire and a wall is fine, a wall alone is fine, a campfire
+  alone hangs the device. Guarded by a node count in `LmConstants`;
+  `--build-test` 34 is the regression. CLAUDE.md's BVH entry has the
+  detail, including that the CPU's own four entry points had carried
+  `if (node_.empty())` all along.
+- **THE READING OF THE OP PATTERN WAS WRONG, AND IT CONVICTED THE WRONG
+  PASS.** The entry above read the surrounding ops as "the chunk mesher's
+  kernels followed by `record_counter_copy`"; it is `cs_lm_trace`, which
+  has the same silhouette -- alternating Dispatch and ResourceBarrier with
+  a `CopyBufferRegion` a few ops later. It was offered as "a reading of
+  the op pattern, not a name" and it was still taken as a lead. **A
+  breadcrumb without a NAME narrows the frame and does not name the pass**,
+  and the markers that would have named it are still unexercised, because
+  this hang -- like the first -- had no marker in that stretch.
+- **WHAT ACTUALLY FOUND IT WAS A ONE-LINE BISECTION** over the switches
+  that already existed: `--no-build-lightmap`, `--no-build-trace`,
+  `--no-build-gi`, `--no-translucent`, `--no-particles`, six runs, and
+  `--no-build-trace` came back clean. The A/B switches this file asks for
+  on every feature paid for themselves here.
+- **Is it the play freeze?** Very likely the same fault -- same error,
+  same early Dispatch, and the player was placing a campfire -- but not
+  proven: their dump read 40 of 333 ops where this one reads 22 of 624,
+  and if they had other pieces standing the tree would not have been
+  empty. It is the only reproducible device hang this engine has, and it
+  is gone.
 - **The breadcrumb walk ran on real data and worked; the PASS NAMES have
   not.** `dred_marker` now labels the frame's phases and every chunk the
   mesher records, and the report prints the last name passed before the
@@ -1505,6 +1532,22 @@ completed** and the op it stopped on a **Dispatch**.
   `pass names on`), but a deliberate removal leaves no unfinished list, so
   the naming itself has only been exercised by inspection. The next real
   hang is its first test.
+  **AND THE NEXT REAL HANG CAME AND THE NAMES STILL DID NOT FIRE**: the
+  campfire hang above reported `<no marker before this point>`, because
+  `cs_lm_trace` runs in a stretch of the frame with no `dred_marker` in
+  it. The breadcrumbs gave the op INDEX and the op KIND, which was enough
+  to rule out the translucent pass and no more. **A marker belongs before
+  every dispatch-heavy pass, not only at the frame's phase boundaries** --
+  the surface cache's trace, the near field's live trace, the build
+  field's fills and the particle passes are all long compute with nothing
+  naming them.
+- **STILL NOT KNOWN: the modal box on the headless path was found by a
+  SIDE SESSION, not by a test.** `--shot`'s capture failure boxed and
+  wrote nothing, so an exit code was the whole report; it writes
+  `build/engine_error.txt` now and says when the device has gone. Nothing
+  checks that the other headless paths do not box -- the rule has now been
+  broken twice (`--band-report` in 2026-11, this in 2026-12) and both were
+  found by someone running into them.
 
 **ADR-013 PHASE 1 IS BUILT** (2026-12-06): the translucent pass draws after
 the composite where the sea draws, applies its own haze, and fades where it

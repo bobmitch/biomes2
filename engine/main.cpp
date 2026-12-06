@@ -10912,7 +10912,37 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(f);
         }
         if (!ok) {
-            MessageBoxA(nullptr, error.c_str(), "Capture failed", MB_OK | MB_ICONERROR);
+            // NEVER A MODAL BOX ON A HEADLESS PATH -- CLAUDE.md's own rule,
+            // and `--shot` is the headless path it was written for. This
+            // line boxed and wrote NOTHING, so a capture that failed left
+            // an exit code, no BMP and no reason anywhere: `--put campfire`
+            // failing was filed as "exits 1" for a day because the only
+            // copy of the error was on a dialog nobody could see.
+            //
+            // AND IT SAYS WHETHER THE DEVICE IS GONE, because that changes
+            // what the message means entirely: a failed allocation is the
+            // first call that NOTICED a removal that happened earlier in
+            // the frame, not the thing that went wrong. DRED's dump names
+            // the pass it really stopped on.
+            const HRESULT dev = engine::dred_device_state(g_renderer.device());
+            if (FILE* ef = std::fopen("build/engine_error.txt", "w")) {
+                std::fprintf(ef, "capture failed:\n%s\n", error.c_str());
+                if (FAILED(dev))
+                    std::fprintf(ef,
+                                 "\nTHE DEVICE WAS ALREADY GONE (0x%08lX) when this ran, so the\n"
+                                 "allocation above is the messenger and not the fault. See\n"
+                                 "build/device_removed.txt for the pass it stopped on.\n",
+                                 (unsigned long)dev);
+                std::fclose(ef);
+            }
+            std::fprintf(stderr, "capture failed: %s\n", error.c_str());
+            if (FAILED(dev)) {
+                std::fprintf(stderr, "the device was already gone (0x%08lX); see "
+                                     "build/device_removed.txt\n", (unsigned long)dev);
+                engine::dred_dump(g_renderer.device(), dev, "capture",
+                                  "build/device_removed.txt");
+            }
+            if (!headless) MessageBoxA(nullptr, error.c_str(), "Capture failed", MB_OK | MB_ICONERROR);
             return 1;
         }
         // --particle-burst is a guard, so it has to be able to fail the run.
@@ -18923,6 +18953,67 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                           "every roof part's plate face is a face of the lightmap (%d not)",
                           bad_vol, unmapped);
             check(bad_vol == 0 && unmapped == 0, buf);
+        }
+
+        // --- 34. A BUILD OF PIECES THAT DO NOT OCCLUDE ------------------------
+        // A GPU HANG, REACHABLE FROM THE SHIPPING TABLE BY ONE PLACEMENT.
+        // `cs_lm_trace`'s traversal starts at node 0 unconditionally, and an
+        // EMPTY tree reads node 0 as zeros whose `next` is 0 -- so the ray
+        // never leaves node 0 and the dispatch never ends: DXGI_ERROR_DEVICE_
+        // HUNG, a TDR, the whole device gone. `campfire` is the piece that
+        // gets there: it is `occludes_light: false`, so `piece_boxes` skips
+        // it, and a build consisting of one campfire has PIECES BUT NO BOXES.
+        //
+        // The CPU's own four entry points (`BuildBvh::nearest`, `occluded`,
+        // `at_point`, `in_sphere`) all guard on `node_.empty()`. The GPU's
+        // three did not. One side of a dual implementation knowing about a
+        // case the other does not is the shape to look for.
+        //
+        // THIS TEST FAILS BY HANGING, which is worth saying plainly: before
+        // the fix it takes the device down rather than printing FAIL. That is
+        // a poor failure mode and it is still the right test -- the
+        // alternative is no coverage of the one input that does it.
+        {
+            const int cf = g_pieces.find("campfire");
+            check(cf >= 0, "34a the shipping table still has a `campfire`");
+            if (cf >= 0) {
+                check(!g_pieces[cf].occludes_light,
+                      "34b ...and it does NOT occlude light, which is what empties the tree");
+                // Its own ground, well clear of everything sections 2-33 built.
+                const float cx = site[0] + 60.0f, cz = site[2] + 60.0f;
+                const float pos[3] = {cx, wg.height(cx, cz), cz};
+                const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                engine::build::Structures lone;
+                lone.place(cf, pos, rot, 0.0);
+                engine::build::BuildBvh tree;
+                tree.rebuild(lone, true);
+                std::snprintf(buf, sizeof buf,
+                              "34c one campfire is 1 piece, %zu GI box(es) and %zu BVH node(s) "
+                              "-- an EMPTY tree with something standing in the world",
+                              tree.boxes().size(), tree.nodes().size());
+                check(tree.boxes().empty() && tree.nodes().empty(), buf);
+
+                // ...AND THE TRACE SURVIVES IT. Placed into the real map and
+                // rendered: before the guard this is where the device went.
+                const size_t before = g_structures.pieces().size();
+                const uint32_t id = g_structures.place(cf, pos, rot, 0.0);
+                build_world_changed();
+                int settled = 0;
+                for (int i = 0; i < 400; ++i) {
+                    frame(0.0f);
+                    if (g_renderer.build_lightmap().dirty() == 0) { settled = i + 1; break; }
+                }
+                const bool alive = SUCCEEDED(engine::dred_device_state(g_renderer.device()));
+                std::snprintf(buf, sizeof buf,
+                              "34d ...and the surface cache TRACED it without taking the device "
+                              "down: queue drained in %d frame(s), device %s",
+                              settled, alive ? "alive" : "GONE");
+                check(settled > 0 && alive, buf);
+                g_structures.remove(id);
+                build_world_changed();
+                check(g_structures.pieces().size() == before,
+                      "34e ...and it is taken back out again");
+            }
         }
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

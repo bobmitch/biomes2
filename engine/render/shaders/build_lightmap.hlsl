@@ -35,7 +35,15 @@ cbuffer LmConstants : register(b0) {
     float lm_jobs;
     float lm_lights;      // static lights whose BOUNCE the cache carries
     float lm_light_gain;  // the dial, 0 for the A/B
-    float lm_pad0, lm_pad1;
+    // HOW MANY NODES THE TREE HAS, and it is load-bearing rather than
+    // informational: the traversal starts at node 0 unconditionally, and
+    // an EMPTY tree makes `g_lm_nodes[0]` a zeroed node whose `next` is 0
+    // -- so the ray never leaves node 0 and the dispatch never ends. That
+    // is a GPU HANG, and it is reachable from the shipping table by
+    // placing a single `campfire`, which is `occludes_light: false` and so
+    // contributes no box at all: pieces placed, zero boxes, empty tree.
+    uint  lm_nodes;
+    float lm_pad1;
 };
 
 RWTexture2D<float4> u_lm : register(u0);
@@ -167,6 +175,11 @@ float lm_box_entry(LmBox bx, float3 p, float3 d, out int face) {
 int lm_nearest(float3 p, float3 d, inout float best, out int face) {
     face = -1;
     int hit = -1;
+    // AN EMPTY TREE IS NOT A MISS, IT IS A HANG. Node 0 of an empty buffer
+    // reads as zeros, and a zeroed node's `next` is 0 -- so the ray never
+    // leaves node 0 and the dispatch never ends. With no occluders in the
+    // world nothing can be hit, which is what this returns.
+    if (lm_nodes == 0u) return -1;
     const float3 inv = lm_ray_inv(d);
     uint i = 0u;
     [loop] while (i != kLmEnd) {
@@ -197,6 +210,7 @@ int lm_nearest(float3 p, float3 d, inout float best, out int face) {
 // which box or how near. `skip` is a WORLD POINT a box may hold without
 // counting -- how a light inside its own piece is not occluded by it.
 bool lm_occluded(float3 p, float3 d, float tmax, float3 skip, bool use_skip) {
+    if (lm_nodes == 0u) return false;   // see lm_nearest: empty is a HANG
     const float3 inv = lm_ray_inv(d);
     uint i = 0u;
     [loop] while (i != kLmEnd) {
@@ -242,6 +256,7 @@ bool lm_occluded(float3 p, float3 d, float tmax, float3 skip, bool use_skip) {
 // face can still be inside its NEIGHBOUR, where every ray hits and the texel
 // reads sealed. The tree answers it as a POINT query over the same AABBs.
 float3 lm_escape(float3 p) {
+    if (lm_nodes == 0u) return p;       // see lm_nearest: empty is a HANG
     for (int e = 0; e < BG_ESCAPE_PASSES; ++e) {
         float3 mv = 0.0f;
         uint i = 0u;

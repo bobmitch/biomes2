@@ -3864,6 +3864,42 @@ nearest the crosshair and the way to pick another is to point at it.
     removed a piece no ray in it could see -- 0 of 1500 moved. It is
     aimed at the victim now: 394 rays move while the piece is gone, and 0
     differ once it is back.
+  - **AN EMPTY TREE HUNG THE GPU, and one placement from the shipping
+    table reached it** (fixed 2026-12-06; the `--put campfire` failure,
+    and almost certainly the campfire freeze a player reported two days
+    earlier). `cs_lm_trace`'s three traversals start at node 0
+    UNCONDITIONALLY, and an empty node buffer reads node 0 as zeros --
+    whose `next` is 0 -- so the ray never leaves node 0 and the dispatch
+    never ends: `DXGI_ERROR_DEVICE_HUNG`, a TDR, the whole device gone.
+    **`campfire` is the piece that gets there**: it is
+    `occludes_light: false`, so `piece_boxes` skips it and a build of one
+    campfire has PIECES BUT NO BOXES. A campfire AND a wall is fine; a
+    wall alone is fine; a campfire alone is a hang. The fix is a node
+    count in `LmConstants` and an early-out in all three (`lm_nearest`,
+    `lm_occluded`, `lm_escape`): with no occluders nothing can be hit,
+    which is what they now return.
+    **THE CPU SIDE HAD THE GUARD ALL ALONG.** `BuildBvh::nearest`,
+    `occluded`, `at_point` and `in_sphere` each open with
+    `if (node_.empty())`. The GPU's three did not. **One side of a dual
+    implementation knowing about a case the other does not is the shape
+    to look for**, and it is cheap to check: the two sides are in one
+    repository and the guard is one line.
+    `--build-test` 34 is the regression, and it FAILS BY HANGING -- worth
+    saying plainly, because before the fix it takes the device down
+    rather than printing FAIL. That is a poor failure mode and still the
+    right test; the alternative is no coverage of the one input that does
+    it.
+    **AND THE ERROR HAD NOWHERE TO GO.** The capture's failure path was a
+    bare `MessageBoxA` -- CLAUDE.md's own "never put a modal dialog on a
+    headless path", on `--shot`, the headless path the rule was written
+    for -- so a run that failed left an exit code, no BMP and no reason
+    anywhere. It writes `build/engine_error.txt` now, and when the device
+    has gone it SAYS SO and calls `dred_dump`: a failed allocation is the
+    first call that NOTICED a removal that happened earlier in the frame,
+    not the thing that went wrong, and reading it as the fault sends you
+    to the wrong end of the frame. **This is DRED's first real catch** --
+    `build/device_removed.txt` named the hung Dispatch at op 22 of 624
+    and put `--no-build-trace` within one bisection.
 - **A PIECE IS MADE OF SOMETHING** (ADR-009 decision 11b, built
   2026-12-05). `pieces.json` grew a `materials` block and a row names
   one; the loader REFUSES a name the table has not got rather than
