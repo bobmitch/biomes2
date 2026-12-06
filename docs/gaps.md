@@ -1520,10 +1520,20 @@ the A/B. What is left of it, and what it could not measure:
   it** -- three forms of the ADR's own pixel test measured drift and
   nothing else, since two adjacent captures of one scene differ on 193,190
   pixels by more than two levels on their own.
-- **An element is lit as a flat grey thing under the sky**, with no
-  self-shadowing at all -- phase 1's deliberate stand-in, which phases 3
-  and 4 (the six-way bake, the group shadow volume) replace entirely.
-  Until then nothing drawn this way will look like smoke.
+- ~~**An element is lit as a flat grey thing under the sky**~~ **DONE**
+  (phase 3): six-way lighting, baked procedurally at startup in 28 ms, so
+  an element is self-shadowed -- the six channels differ by 0.639 on
+  average, where 0 would be a flat bake. Energy conservation is exact
+  (0.000000 off 1.0 from any direction) because the weights are a convex
+  combination by construction. **What is left of it**: the bake is in the
+  CARD's frame, so it is view-dependent, and the escape (an octahedral set
+  of views, as the impostors use) is not built; one bake serves every
+  element, so two puffs side by side have identical insides.
+- **An element does not know that the elements ABOVE it are shading it**,
+  and in a plume that term is most of the form. Six-way gives each element
+  its own interior and nothing about the group. ADR-013 phase 4 -- the
+  small per-group lighting volume -- is the last piece, and until it is
+  there a plume is a heap of individually-lit puffs.
 - **THE HAZE IS UNTESTED, and the reason is worth keeping.** Decision 1's
   headline claim -- that the pass hazes each element at ITS OWN distance,
   which is the whole reason it draws where it does -- has no assertion

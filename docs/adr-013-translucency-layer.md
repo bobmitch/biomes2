@@ -1,10 +1,10 @@
 # ADR-013: Translucency is a pass of its own, after the composite
 
-Status: **accepted**, 2026-12-06. **Phases 1 and 2 are BUILT** -- the pass,
-where it draws, the soft intersection, and the sort; see "What phase 1 built"
-and "What phase 2 built" below. Phases 3 and 4 (the six-way bake, the shadow
-one element casts on another) are not, so an element is still lit as a flat
-grey thing under the sky and nothing drawn this way looks like smoke yet.
+Status: **accepted**, 2026-12-06. **Phases 1, 2 and 3 are BUILT** -- the
+pass, where it draws, the soft intersection, the sort, and six-way lighting
+baked at startup. Phase 4 (the shadow one element casts on another) is not,
+so an element has its own insides and does not know that the elements above
+it are shading it.
 **Supersedes ADR-008 decision 13**, which foreclosed soft
 alpha and was right to, for the layer it described; what has changed is
 written down below rather than waved at.
@@ -462,6 +462,71 @@ is the external A/B and takes the run red.
 
 No regression: `--particle-test`, `--particle-burst`, `--fell` and phase 1's
 own four checks all pass.
+
+## What phase 3 built: six-way lighting, baked at startup
+
+Built 2026-12-06. `engine/particles/sixway.{h,cpp}` bakes it, the
+translucent pass samples it, `--no-sixway` is the A/B.
+
+Phases 1 and 2 bought correctness and nothing about how it LOOKS: an
+element was a flat grey card lit by one dot product. What makes smoke read
+as smoke is SELF-SHADOWING -- bright where the light enters, dark on the
+far side -- and a card cannot have that at any coverage, which is the half
+the `cloud` draw mode never attempted and the reason it was removed.
+
+Six lightmaps, one per axis of the CARD's own frame, blended at runtime by
+where the light actually is. **Baked procedurally at startup in 28 ms**,
+between the foam pattern's 20 and the impostors' 180, from a ray-marched
+ball of value noise: a view march for the coverage, and a march towards
+each of the six through the same density, which IS the self-shadowing.
+Two RGBA8 cards hold it -- A is (+right, -right, +up, coverage), B is
+(-up, +towards, -towards) -- so **the round rim now comes out of the same
+march as the volume** instead of an analytic falloff that had to be kept in
+step with it.
+
+### The numbers
+
+| | measured | mutant / floor |
+| --- | --- | --- |
+| texels covered, of 4,096 | 2,203 | -- |
+| the six channels' spread, averaged over covered texels | **0.639** | 0 is a flat bake |
+| energy: the blend of an all-ones texel, any direction | 0.000000 off 1.0 | -- |
+| at an axis: the blend against that axis's own channel | 0.000000 | -- |
+| pixels moved by lighting it six-way, near element's box | **13,269** | 1,187 with `--no-sixway`, drift 982 |
+
+Cost at 1440p with the pass held open: **6.33 ms**, against 6.44 for phase 2
+and 6.45 with the pass gated off -- within noise. Six dot products and two
+texture fetches a pixel is the property decision 3 chose this for, because
+these elements overlap and a per-pixel march would pay its cost at every
+layer of overdraw.
+
+### Energy conservation is by construction, not by tuning
+
+The weights are `|l|` per axis over their sum, so they add to ONE for any
+direction: the result is a convex combination of the six and cannot exceed
+them. That is why the measured error is 0.000000 rather than small -- there
+is nothing to tune, and the check is of the arithmetic the shader actually
+ships (`SixWay::blend`, called by the guard and mirrored in HLSL).
+
+### A CHECK ON BAKED DATA CANNOT SEE WHETHER THE SHADER READS IT
+
+The first four checks are exact and all of them stay GREEN with
+`--no-sixway`, because the bake happens either way -- the data is right and
+unused. That is the same blindness `--particle-burst` had when it called
+the emitter itself, and it needed the same answer: an adjacent capture pair,
+lit against flat, measured in the near element's own box. 13,269 pixels
+against 982 of drift, and 1,187 with the switch off. It is the only check
+here that can fail if the draw stops reading the bake.
+
+### What it does not do
+
+View dependence is decision 3's named weakness and is unaddressed: the bake
+is in the card's frame, which for a billboard is reasonable, and the escape
+(an octahedral set of views, as the tree impostors use) is not built. One
+bake serves every element, so two puffs side by side have identical
+insides. And six-way gives an element its OWN interior and cannot tell it
+that the elements above it are shading it, which in a plume is most of the
+form -- that is phase 4.
 
 ## Risks
 

@@ -637,9 +637,15 @@ struct TransConstants {
     float moon_disk[3];    float soft_m;
     float hfog[3][4];
     float pool_size;       float debug;         float haze_on;   float max_sorted;
-    float pad1[4];
+    // The frame's LIGHT (phase 3): where the key light is, what it puts out,
+    // and the sky's mean. Six-way needs a direction to blend by and an
+    // intensity to multiply, and phase 1's flat stand-in needed neither.
+    float key_dir[3];      float sixway_on;
+    float key_lux[3];      float pad1;
+    float sky_mean[3];     float pad2;
+    float pad3[4];
 };
-static_assert(sizeof(TransConstants) == 256, "TransConstants must match particles_trans.hlsl");
+static_assert(sizeof(TransConstants) == 304, "TransConstants must match particles_trans.hlsl");
 
 // How far behind a surface an element has faded out entirely. It is the one
 // number the soft intersection has, and it wants to be about the size of the
@@ -661,7 +667,7 @@ static_assert(sizeof(SortConstants) == 32, "SortConstants must match particles_t
 // THE TRANSLUCENT PASS (docs/adr-013 phase 1), which is a pass and not a
 // pipeline on the terrain's root: it draws after cs_composite, onto the lit
 // scene, with the post chain's textures bound and no DSV at all.
-bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], std::string& error) {
+bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], std::string& error) {
     if (!device_) { error = "particles: init_translucent before init"; return false; }
     for (UINT f = 0; f < kFrames; ++f) {
         D3D12_HEAP_PROPERTIES hp = {};
@@ -687,11 +693,15 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], s
         // passes have it), and ONE TABLE for the post chain's textures at
         // their own slots in the renderer's heap. Those are the sea's own
         // descriptors, so nothing is created here and nothing new is bound.
-        D3D12_DESCRIPTOR_RANGE r[4] = {};
-        for (UINT k = 0; k < 4; ++k) {
+        // t5 is the sort list, a ROOT SRV, so the table's registers are
+        // not contiguous: t1..t4 the post chain's, then t6 and t7 the
+        // six-way bake's two cards (phase 3).
+        static const UINT kReg[6] = {1, 2, 3, 4, 6, 7};
+        D3D12_DESCRIPTOR_RANGE r[6] = {};
+        for (UINT k = 0; k < 6; ++k) {
             r[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             r[k].NumDescriptors = 1;
-            r[k].BaseShaderRegister = 1 + k;   // t1 depth, t2 sky view, t3 aerial, t4 mist
+            r[k].BaseShaderRegister = kReg[k];
             r[k].OffsetInDescriptorsFromTableStart = heap_slots[k];
         }
         D3D12_ROOT_PARAMETER p[4] = {};
@@ -703,7 +713,7 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], s
         p[1].Descriptor.ShaderRegister = 0;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        p[2].DescriptorTable.NumDescriptorRanges = 4;
+        p[2].DescriptorTable.NumDescriptorRanges = 6;
         p[2].DescriptorTable.pDescriptorRanges = r;
         // haze.hlsli's three samplers, as water.hlsl declares them. The
         // third WRAPS IN U because the sky-view table wraps in azimuth.
@@ -884,6 +894,12 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
     std::memcpy(c.hfog, f.hfog, sizeof c.hfog);
     c.soft_m = kTransSoft;
     c.max_sorted = float(kTransSortN);
+    for (int k = 0; k < 3; ++k) {
+        c.key_dir[k] = f.key_dir[k];
+        c.key_lux[k] = f.key_lux[k];
+        c.sky_mean[k] = f.sky_mean[k];
+    }
+    c.sixway_on = f.sixway ? 1.0f : 0.0f;
     c.pool_size = float(pool_size_);
     c.debug = trans_debug_ ? 1.0f : 0.0f;
     c.haze_on = trans_haze_ ? 1.0f : 0.0f;

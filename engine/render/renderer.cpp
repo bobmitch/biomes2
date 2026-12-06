@@ -125,7 +125,11 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [+8] its BOUNCE buffer's UAV (phase 5), which must follow the
            // atlas's: the pass binds one two-descriptor table for both.
            kBuildLmSrv = kFogOpenUav + 6, kBuildLmUav = kFogOpenUav + 7,
-           kHeapSlots = kFogOpenUav + 9;
+           // [+9, +10] the translucent layer's SIX-WAY lighting (docs/
+           // adr-013 phase 3), baked at startup: two RGBA8 cards read by
+           // the translucent pass's own table at t6 and t7.
+           kSixwaySrv = kFogOpenUav + 9,
+           kHeapSlots = kFogOpenUav + 11;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -3650,7 +3654,24 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             // the copy is only made inside record_water, so `--no-water`
             // would leave a stale one, and depth_ already carries the sea's
             // own depth and is readable for the whole post chain.
-            const UINT tslots[4] = {3, 10, 11, 32};
+            // THE SIX-WAY BAKE (docs/adr-013 phase 3), before the pass that
+            // reads it. Procedural and at startup, as the impostors and the
+            // foam pattern are: no art pipeline, no download.
+            {
+                double sw_ms = 0.0;
+                std::string serr;
+                if (!sixway_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kSixwaySrv, sw_ms,
+                                  serr)) {
+                    startup_log().push_back(
+                        std::make_pair(std::string("six-way: ") + serr, 0.0));
+                } else {
+                    char sl[128];
+                    std::snprintf(sl, sizeof sl, "phase: six-way lighting %ux%u, 6 directions",
+                                  SixWay::kSize, SixWay::kSize);
+                    startup_log().push_back(std::make_pair(std::string(sl), sw_ms));
+                }
+            }
+            const UINT tslots[6] = {3, 10, 11, 32, kSixwaySrv, kSixwaySrv + 1};
             std::string terr;
             if (!particles_.init_translucent(kSceneFormat, tslots, terr))
                 startup_log().push_back(
@@ -4272,6 +4293,15 @@ void Renderer::record_translucent() {
     }
     f.near_plane = kNearPlane;
     f.far_plane = kFarPlane;
+    // Phase 3's light: the key (sun or moon, whichever is doing the work),
+    // what it puts on a surface, and the sky's mean -- the same values
+    // everything else in the frame is lit by.
+    for (int k = 0; k < 3; ++k) {
+        f.key_dir[k] = sky_frame_.key_dir[k];
+        f.key_lux[k] = sky_frame_.key_lux[k];   // at the camera's altitude
+        f.sky_mean[k] = sky_frame_.sky_mean[k] * storm_dim();
+    }
+    f.sixway = sixway_on_ && sixway_.ready();
     f.cam_alt_km = sky_frame_.cam_alt_km;
     f.cam_sky = camera_sky_lit();
     f.fog_on = fog ? 1.0f : 0.0f;

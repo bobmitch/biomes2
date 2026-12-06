@@ -149,6 +149,8 @@ public:
         float cam_alt_km, cam_sky, fog_on, fog_near, fog_log_ratio;
         float sky_sun_dir[3], sky_moon_dir[3], sun_disk[3], moon_disk[3];
         float hfog[3][4];
+        float key_dir[3], key_lux[3], sky_mean[3];   // phase 3: six-way needs light
+        bool sixway = true;
         unsigned width, height;
     };
     // `target` is the composited scene's format. `heap_slots` names where
@@ -158,7 +160,7 @@ public:
     // of its own. Separate from init() because it is a separate pipeline in
     // a separate part of the frame, and because a renderer with no post
     // chain has no use for it.
-    bool init_translucent(DXGI_FORMAT target, const UINT heap_slots[4], std::string& error);
+    bool init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], std::string& error);
     // Draws onto `rtv` (in RENDER_TARGET), reading `table`: the renderer's
     // heap base, with the depth copy, the sky-view table, the aerial
     // perspective and the mist at their own slots in it.

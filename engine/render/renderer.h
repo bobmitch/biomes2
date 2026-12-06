@@ -40,6 +40,7 @@
 #include "engine/rocks/rock_field.h"
 #include "engine/rocks/rock_renderer.h"
 #include "engine/particles/particles.h"
+#include "engine/particles/sixway.h"
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
 #include "engine/props/drops.h"
@@ -519,6 +520,10 @@ public:
     void                   set_translucent_debug(bool on) { particles_.set_translucent_debug(on); }
     void                   set_translucent_haze(bool on) { particles_.set_translucent_haze(on); }
     void                   set_translucent_sort(bool on) { particles_.set_translucent_sort(on); }
+    // SIX-WAY lighting alone (docs/adr-013 phase 3), leaving the pass
+    // drawing with phase 1's flat stand-in: no self-shadowing at all.
+    void                   set_sixway(bool on) { sixway_on_ = on; }
+    const SixWay&          sixway() const { return sixway_; }
     void                   set_translucent_readback(bool on) { particles_.set_translucent_readback(on); }
     bool                   read_translucent_list(std::vector<Particles::SortEntry>& out,
                                                  unsigned& counted) {
@@ -1397,6 +1402,8 @@ private:
     build::Ghost     ghost_copy_;
     bool             have_ghost_ = false;
     Particles        particles_;
+    SixWay           sixway_;   // docs/adr-013 phase 3, baked once at startup
+    bool             sixway_on_ = true;   // --no-sixway: phase 3's A/B
     bool             particles_on_ = true;
     bool             particle_lights_on_ = true;
     AmbientField     ambient_;

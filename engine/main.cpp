@@ -7567,6 +7567,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // pool's own order, which is phase 2's mutation. Tested BEFORE
         // `--no-translucent`, which is a prefix of it -- CLAUDE.md's
         // `--ground` trap, where find() matches inside a longer flag.
+        // Six-way lighting alone (docs/adr-013 phase 3), leaving the pass
+        // drawing with phase 1's flat stand-in: no self-shadowing at all.
+        if (c2.find("--no-sixway") != std::string::npos) g_renderer.set_sixway(false);
         if (c2.find("--no-translucent-sort") != std::string::npos)
             g_renderer.set_translucent_sort(false);
         else if (c2.find("--no-translucent") != std::string::npos)
@@ -8509,6 +8512,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             unsigned pool_count = 0;
             const bool got_pool = g_renderer.read_translucent_list(pool_list, pool_count);
             g_renderer.set_translucent_sort(true);
+            // AND ONE MORE ADJACENT PAIR for phase 3: the same scene with
+            // six-way lighting and with phase 1's flat stand-in. The
+            // checks on the baked DATA above cannot see this -- the bake
+            // exists whether or not the shader reads it, so --no-sixway
+            // leaves them all green. This is the only thing that says the
+            // pass actually uses what was baked.
+            const std::string pg_path = shot_path + ".sixway.bmp";
+            const std::string ph_path = shot_path + ".flat.bmp";
+            std::string e6, e7;
+            const bool okg = g_renderer.capture(v, pg_path.c_str(), e6);
+            g_renderer.set_sixway(false);
+            const bool okh = g_renderer.capture(v, ph_path.c_str(), e7);
+            g_renderer.set_sixway(true);
             auto out_of_order = [](const std::vector<engine::Particles::SortEntry>& l, float& worst) {
                 int n = 0;
                 worst = 0.0f;
@@ -8881,6 +8897,90 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             "...and the same elements in pool order are NOT, so that is a test");
                         say(sorted_count <= unsigned(kTransSortNCheck),
                             "nothing was dropped: the gather stayed inside the sort's cap");
+                        // --- 6. THE SIX-WAY BAKE (phase 3) --------------
+                        // ON THE BAKED DATA, not on pixels, for the reason
+                        // the sort had to learn: what six-way claims is
+                        // arithmetic over seven numbers a texel, and a
+                        // tonemapped frame cannot hold that against drift.
+                        const engine::SixWay& sw = g_renderer.sixway();
+                        const std::vector<engine::SixWay::Texel>& tx = sw.texels();
+                        int covered = 0;
+                        double spread = 0.0, worst_sum = 0.0, worst_axis = 0.0;
+                        engine::SixWay::Texel ones;
+                        for (int k = 0; k < 6; ++k) ones.dir[k] = 1.0f;
+                        ones.coverage = 1.0f;
+                        // ENERGY: the weights are |l| per axis over their
+                        // sum, so a texel whose six are all 1 must blend to
+                        // 1 from ANY direction. Through the shipping blend.
+                        for (int d = 0; d < 97; ++d) {
+                            const float ang = float(d) * 0.8975f;
+                            float l[3] = {std::cos(ang), std::sin(ang * 1.7f),
+                                          std::sin(ang) * 0.6f};
+                            const double e =
+                                std::fabs(double(engine::SixWay::blend(ones, l)) - 1.0);
+                            if (e > worst_sum) worst_sum = e;
+                        }
+                        for (size_t q = 0; q < tx.size(); ++q) {
+                            if (tx[q].coverage < 0.15f) continue;
+                            ++covered;
+                            float lo = tx[q].dir[0], hi = tx[q].dir[0];
+                            for (int k = 1; k < 6; ++k) {
+                                if (tx[q].dir[k] < lo) lo = tx[q].dir[k];
+                                if (tx[q].dir[k] > hi) hi = tx[q].dir[k];
+                            }
+                            spread += double(hi) - double(lo);
+                            // ...and exactly AT an axis the blend must
+                            // return that axis own channel, with no leak.
+                            for (int k = 0; k < 6; ++k) {
+                                float l[3] = {0, 0, 0};
+                                l[k / 2] = (k & 1) ? -1.0f : 1.0f;
+                                const double e =
+                                    std::fabs(double(engine::SixWay::blend(tx[q], l)) -
+                                              double(tx[q].dir[k]));
+                                if (e > worst_axis) worst_axis = e;
+                            }
+                        }
+                        const double mean_spread = covered ? spread / double(covered) : 0.0;
+                        if (tf)
+                            std::fprintf(tf,
+                                         "six-way: %d of %u texels covered; the six differ by "
+                                         "%.3f on average (0 would be a flat bake)\n"
+                                         "six-way: energy worst %.6f off 1.0; at an axis worst "
+                                         "%.6f off that axis own channel\n",
+                                         covered, unsigned(tx.size()), mean_spread, worst_sum,
+                                         worst_axis);
+                        say(!tx.empty() && covered > 500,
+                            "the bake has an element in it (most of the card is covered)");
+                        say(worst_sum < 1e-5,
+                            "ENERGY CONSERVING: the weights sum to one from every direction");
+                        say(worst_axis < 1e-5,
+                            "...and at an axis the blend is exactly that axis own bake");
+                        // THE ONE THAT SAYS THE BAKE DID SOMETHING. A flat
+                        // bake -- six identical channels -- passes both
+                        // checks above perfectly and has no self-shadowing
+                        // at all, which is precisely what phase 3 is for.
+                        say(mean_spread > 0.10,
+                            "SELF-SHADOWED: the lit side and the far side really differ");
+                        // ...AND THE SHADER READS IT. Everything above is
+                        // about the bake and stays green with --no-sixway,
+                        // because the data is baked either way.
+                        {
+                            std::vector<unsigned char> G, H;
+                            if (okg && okh && slurp(pg_path, G) && slurp(ph_path, H) &&
+                                G.size() == H.size() && pn) {
+                                int lit_px = 0, drift_px = 0;
+                                double junk2 = 0.0;
+                                box_change(G, H, nx, ny, rn, lit_px, junk2, 24);
+                                box_change(C, D, nx, ny, rn, drift_px, junk2, 24);
+                                if (tf)
+                                    std::fprintf(tf,
+                                                 "six-way: lit against flat, %d pixels changed in "
+                                                 "the near element's box (drift %d)\n",
+                                                 lit_px, drift_px);
+                                say(lit_px > 400 && lit_px > 3 * (drift_px + 1),
+                                    "...and the DRAW reads the bake: lighting it six-way moves it");
+                            }
+                        }
 
                     } else if (tf) {
                         std::fprintf(tf, "sort: the pair was not in frame; not measured\n");
@@ -8889,10 +8989,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             if (tf) {
                 std::fprintf(tf,
-                             "\nNot covered here: the six-way bake (phase 3) and the shadow\n"
-                             "one element casts on another (phase 4). An element is still lit\n"
-                             "as a flat grey thing under the sky, with no self-shadowing at\n"
-                             "all, which is what those two phases replace.\n");
+                             "\nNot covered here: the shadow one element casts on ANOTHER\n"
+                             "(phase 4). Six-way gives each element its own insides; it\n"
+                             "cannot tell one that the elements above it are shading it,\n"
+                             "and in a plume that term is most of the form.\n");
                 std::fprintf(tf, "\nfailures: %d\n", bad);
                 std::fclose(tf);
             }

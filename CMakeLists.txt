@@ -231,6 +231,7 @@ if(BIOMES2_ENGINE)
     engine/render/clouds.cpp
     engine/render/rain.cpp
     engine/render/dred.cpp
+    engine/particles/sixway.cpp
     engine/render/lightning.cpp
     engine/render/canopy.cpp
     engine/render/height_gi.cpp

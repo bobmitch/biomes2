@@ -42,7 +42,13 @@ cbuffer TransConstants : register(b0) {
     float4 hfog_b;
     float4 hfog_c;
     float  pool_size;     float debug;          float haze_on;   float max_sorted;
-    float4 pad1;
+    // The frame's LIGHT (phase 3): six-way needs a DIRECTION to blend the
+    // six bakes by and an INTENSITY to multiply, and phase 1's flat
+    // stand-in needed neither.
+    float3 key_dir;       float sixway_on;
+    float3 key_lux;       float pad1;
+    float3 sky_mean;      float pad2;
+    float4 pad3;
 };
 
 StructuredBuffer<Particle> g_pool : register(t0);   // a ROOT SRV, as the other passes have
@@ -53,6 +59,10 @@ StructuredBuffer<Particle> g_pool : register(t0);   // a ROOT SRV, as the other 
 // ones past the count collapse.
 StructuredBuffer<uint2> g_list : register(t5);
 Texture2D<float>  g_depth_in : register(t1);
+// The SIX-WAY bake (phase 3, engine/particles/sixway.h), two RGBA8 cards:
+// A = (+right, -right, +up, COVERAGE), B = (-up, +towards, -towards, 1).
+Texture2D<float4> g_sixway_a : register(t6);
+Texture2D<float4> g_sixway_b : register(t7);
 Texture2D<float4> g_skyview  : register(t2);
 Texture3D<float4> g_ap       : register(t3);
 Texture3D<float4> g_fog      : register(t4);
@@ -69,12 +79,20 @@ SamplerState g_wrap_u : register(s2);
 // replaces all of it with the six-way bake and the fire's own light, and a
 // placeholder worth admiring is a placeholder nobody replaces.
 static const float kTransAmbient = 0.55f;
+// What share of the sky's mean radiance an element takes as ambient. A puff
+// is not an opaque Lambertian plate and most of the light goes through it,
+// which is the same argument the dust's motes made for kCloudLit.
+static const float kTransSkyShare = 0.35f;
 
 struct VSOut {
     float4 clip  : SV_Position;
     float3 world : TEXCOORD0;
     float2 uv    : TEXCOORD1;                    // the card, -1..1
     nointerpolation float4 tint : TEXCOORD2;     // rgb albedo, a its peak coverage
+    // THE CARD'S OWN FRAME, which is what the six-way bake is in: the two
+    // in-plane axes, and the normal towards the eye is their cross product.
+    nointerpolation float3 cr : TEXCOORD3;
+    nointerpolation float3 cu : TEXCOORD4;
 };
 
 VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
@@ -90,6 +108,8 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.world = float3(0, 0, 0);
         o.uv = float2(0, 0);
         o.tint = float4(0, 0, 0, 0);
+        o.cr = float3(1, 0, 0);
+        o.cu = float3(0, 1, 0);
         return o;
     }
     const uint pi = g_list[1 + iid].x;
@@ -101,6 +121,8 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.world = float3(0, 0, 0);
         o.uv = float2(0, 0);
         o.tint = float4(0, 0, 0, 0);
+        o.cr = float3(1, 0, 0);
+        o.cu = float3(0, 1, 0);
         return o;
     }
     const float2 corner[6] = {
@@ -120,6 +142,8 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.world = wp;
     o.clip = mul(float4(wp, 1.0f), view_proj);
     o.uv = c;
+    o.cr = right;
+    o.cu = up;
 
     // Fade in over the first tenth of its life and out over the last third,
     // so nothing appears or vanishes at full strength. Soft alpha is what
@@ -131,12 +155,16 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 }
 
 float4 ps_trans(VSOut i) : SV_Target {
-    // A soft round card: coverage falls to nothing at the rim, squared so
-    // the edge has no visible ring in it.
+    // THE SHAPE COMES OUT OF THE BAKE NOW, not out of an analytic falloff:
+    // the alpha channel of card A is the coverage a real march through the
+    // element's own density produced, so the round rim and the volume are
+    // the same measurement rather than two that have to be kept in step.
+    const float2 uv01 = i.uv * 0.5f + 0.5f;
+    const float4 swa = g_sixway_a.SampleLevel(g_linear, uv01, 0);
+    const float4 swb = g_sixway_b.SampleLevel(g_linear, uv01, 0);
     const float r2 = dot(i.uv, i.uv);
     if (r2 >= 1.0f) discard;
-    const float rim = 1.0f - r2;
-    float a = i.tint.a * rim * rim;
+    float a = i.tint.a * (sixway_on > 0.5f ? swa.a : (1.0f - r2) * (1.0f - r2));
 
     const float3 ray = i.world - cam_pos;
     const float dist = length(ray);
@@ -156,8 +184,35 @@ float4 ps_trans(VSOut i) : SV_Target {
     a *= saturate((scene_z - frag_z) / max(soft_m, 1e-3f));
     if (a <= 0.002f) discard;                   // nothing a 16-bit target can hold
 
-    // Phase 1's flat light (above): no self-shadowing, no local lights.
-    float3 col = i.tint.rgb * sky_view_at(float3(0, 1, 0)) * kTransAmbient;
+    // --- SIX-WAY (phase 3, decision 3) ------------------------------------
+    // Six bakes, blended by where the light actually is. The weights are
+    // |l| per axis over their sum, so they add to ONE for any direction and
+    // the result is a convex combination of the six -- energy conserving by
+    // construction rather than by tuning, and exactly at the axis itself.
+    //
+    // The frame is the CARD'S, which is what makes this view-dependent
+    // (decision 3's known weakness): a billboard's axes are its two in-plane
+    // ones and the normal towards the eye, so the six are lit-from-the-side,
+    // from above, from below, from in front and from behind.
+    float3 col;
+    if (sixway_on > 0.5f) {
+        const float3 nrm = cross(i.cr, i.cu);   // towards the eye, by construction
+        const float3 l = float3(dot(key_dir, i.cr), dot(key_dir, i.cu), dot(key_dir, nrm));
+        const float3 al = abs(l);
+        const float sum = max(al.x + al.y + al.z, 1e-5f);
+        const float3 w = al / sum;
+        const float lit = w.x * (l.x >= 0.0f ? swa.r : swa.g) +
+                          w.y * (l.y >= 0.0f ? swa.b : swb.r) +
+                          w.z * (l.z >= 0.0f ? swb.g : swb.b);
+        // The key light as a diffuse medium sends it back, plus the sky.
+        // `lit` already carries the self-shadowing, which is the whole
+        // point: bright where the light enters, dark on the far side.
+        col = i.tint.rgb * (lit * key_lux * (1.0f / 3.14159265f) + sky_mean * kTransSkyShare);
+    } else {
+        // Phase 1's flat stand-in, kept as the A/B: no self-shadowing at
+        // all, which is what --no-sixway shows.
+        col = i.tint.rgb * sky_view_at(float3(0, 1, 0)) * kTransAmbient;
+    }
 
     // ...AND ITS OWN HAZE, at its own distance, in the composite's order:
     // aerial perspective, then the exploration fog, then the mist. The same
