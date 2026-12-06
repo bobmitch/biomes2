@@ -398,6 +398,16 @@ struct PieceDef {
     // secondary on the inside, the underside and the rims. Empty for a
     // kind with a look of its own (the campfire) or a material with none.
     std::string scan_primary, scan_secondary;
+    // A THIRD SCAN for a roof's RAFTERS (its material's timber): the scan
+    // library's rows hold two, so the renderer gives it a row of its own
+    // straight after the type's, and the shader reads row + 1. Empty for
+    // every kind with no rafters.
+    std::string scan_detail;
+    // EVERY LIGHTMAP FACE IS A TRIANGLE laid out as the parallelogram on its
+    // legs (a hip's or a valley's planes): only u + w <= 1 is the piece, and
+    // the texels past the diagonal are traced in open air -- they see sky.
+    // A detailed vertex projected there is pulled back inside.
+    bool lm_triangles = false;
     // What the primary scan is retinted to: the piece's own colour, or its
     // COVER material's albedo where it has one (straw is straw-coloured
     // whatever the timber under it is painted).
@@ -507,7 +517,13 @@ struct PieceDef {
     // piece's own grain -- every box -- then 1 stone, 2 a log, 3 the ember
     // bed), because a campfire is three things in one draw and the pixel
     // shader has no other way to tell them apart.
-    struct Vertex { float pos[3]; float nrm[3]; float lm[2]; float mat; };
+    //
+    // `tan` is a ROUND stick's axis in model space (a rafter, a campfire's
+    // log), zero on everything else. A tube's smooth normal is square to its
+    // axis all the way round, so the pixel shader cannot recover which way
+    // the grain runs from the normal alone -- and a scan wrapped round a
+    // rafter needs exactly that.
+    struct Vertex { float pos[3]; float nrm[3]; float lm[2]; float mat; float tan[3]; };
     std::vector<Vertex> verts;
     std::vector<uint32_t> idx;
     // WHAT IS DRAWN, when it is not the box above: empty for every kind but
