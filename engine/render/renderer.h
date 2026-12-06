@@ -1048,6 +1048,10 @@ private:
     // noticed, write build/device_removed.txt saying what it was doing and
     // set the flag below. `where` names the call that noticed.
     bool device_lost(const char* where);
+    // An HRESULT on a LIVE device, checked with "is the device the reason?"
+    // folded in: false on failure, with `error` set and the DRED dump
+    // already written if the device has gone. renderer.cpp says why.
+    bool check_hr(HRESULT hr, const char* what, std::string& error);
     // Wait for `v`, checking every couple of seconds whether the device is
     // still there. NEVER an INFINITE wait: a TDR never signals the fence,
     // so an infinite one is exactly the "freeze" a player reports -- the

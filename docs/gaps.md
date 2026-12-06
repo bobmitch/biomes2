@@ -1548,6 +1548,21 @@ completed** and the op it stopped on a **Dispatch**.
   checks that the other headless paths do not box -- the rule has now been
   broken twice (`--band-report` in 2026-11, this in 2026-12) and both were
   found by someone running into them.
+- **AN HRESULT ON A LIVE DEVICE NOW ASKS WHETHER THE DEVICE IS THE REASON**
+  (`Renderer::check_hr`), which is the general form of the campfire bug's
+  second half: `hr_text` can only say which call failed, and mid-session
+  that is usually the wrong half of the story. The capture's two readback
+  allocations go through it; **the other 54 `hr_text` sites do not**, and
+  most of them are init, where a device that was never created cannot be
+  lost. The ones that are not init have not been audited.
+- **`BIOMES_FAKE_DEVICE_LOSS` DOES NOT REACH THE CAPTURE PATH.** Set to
+  frame 5, a `--shot` still completes and writes its BMP, with no dump and
+  no error -- so the synthetic switch exercises the window loop's
+  detection and not the capture's. What exercised the capture's for real
+  was the campfire hang, which is better evidence than a synthetic one
+  and is not a thing anyone can ask for on demand. CLAUDE.md's "verified
+  that far, and no further" on this switch is still true, and now has a
+  second limit beside it.
 
 **ADR-013 PHASE 1 IS BUILT** (2026-12-06): the translucent pass draws after
 the composite where the sea draws, applies its own haze, and fades where it

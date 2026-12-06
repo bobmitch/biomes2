@@ -10924,24 +10924,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // first call that NOTICED a removal that happened earlier in
             // the frame, not the thing that went wrong. DRED's dump names
             // the pass it really stopped on.
-            const HRESULT dev = engine::dred_device_state(g_renderer.device());
+            // The DEVICE question is asked where the HRESULT is -- in
+            // `Renderer::check_hr`, which has already written the DRED dump
+            // and said so in `error` if the device had gone. Asking it a
+            // second time here would be a second copy of that rule, free to
+            // drift from the first; this only has to report.
             if (FILE* ef = std::fopen("build/engine_error.txt", "w")) {
                 std::fprintf(ef, "capture failed:\n%s\n", error.c_str());
-                if (FAILED(dev))
-                    std::fprintf(ef,
-                                 "\nTHE DEVICE WAS ALREADY GONE (0x%08lX) when this ran, so the\n"
-                                 "allocation above is the messenger and not the fault. See\n"
-                                 "build/device_removed.txt for the pass it stopped on.\n",
-                                 (unsigned long)dev);
                 std::fclose(ef);
             }
             std::fprintf(stderr, "capture failed: %s\n", error.c_str());
-            if (FAILED(dev)) {
-                std::fprintf(stderr, "the device was already gone (0x%08lX); see "
-                                     "build/device_removed.txt\n", (unsigned long)dev);
-                engine::dred_dump(g_renderer.device(), dev, "capture",
-                                  "build/device_removed.txt");
-            }
             if (!headless) MessageBoxA(nullptr, error.c_str(), "Capture failed", MB_OK | MB_ICONERROR);
             return 1;
         }

@@ -310,10 +310,25 @@ last run's.
   and quits instead of hanging.
   `BIOMES_FAKE_DEVICE_LOSS=<frame>` takes the device away on purpose
   (`ID3D12Device5::RemoveDevice`) so the detection, the dump and the exit can
-  be exercised without hanging a real GPU — **verified that far, and no
-  further**: a clean software removal leaves no unfinished command list, so
-  the breadcrumb WALK has never run on real data, and the report says which
-  of the three silences it is rather than guessing.
+  be exercised without hanging a real GPU — and a clean software removal
+  leaves no unfinished command list, so the report says which of the three
+  silences it is rather than guessing. Two limits on that switch, both
+  found by using it: it does NOT reach the CAPTURE path (set to frame 5, a
+  `--shot` still completes and writes its BMP), and it cannot produce a
+  breadcrumb walk at all.
+  **THE WALK HAS NOW RUN ON REAL DATA** (2026-12-06, the campfire hang
+  below): `build/device_removed.txt` named `DXGI_ERROR_DEVICE_HUNG` and
+  the Dispatch it stopped on, 22 of 624 ops. **What it did NOT give is a
+  PASS NAME** — `<no marker before this point>`, because `cs_lm_trace`
+  runs in a stretch with no `dred_marker` in it, so the walk narrowed the
+  frame and the bisection named the pass. A marker belongs before every
+  dispatch-heavy pass, not only at the frame's phase boundaries.
+  **And an HRESULT on a LIVE device should ask whether the device is the
+  reason** (`Renderer::check_hr`): `hr_text` alone says which call failed,
+  and mid-session that is usually the wrong half — a
+  `CreateCommittedResource` returning `DXGI_ERROR_DEVICE_REMOVED` is the
+  first call that NOTICED a removal from earlier in the frame, and reading
+  it as the fault sends you to the wrong end of it.
 - Residency over the real field needs a PER-COLUMN band, and the band must
   sample the FULL height, not layer 0 padded by the biggest biome amplitude.
   That padding made the band 610 m tall over a column whose surface moves

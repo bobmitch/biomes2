@@ -572,6 +572,28 @@ bool Renderer::create_device(std::string& error, bool debug_layer) {
 }
 
 // --- a GPU that died --------------------------------------------------------
+// AN HRESULT ON A LIVE DEVICE SHOULD ASK WHETHER THE DEVICE IS THE REASON.
+// `hr_text` alone says what call failed and that is all it can say, and in
+// the middle of a session that is usually the wrong half of the story: a
+// `CreateCommittedResource` returning DXGI_ERROR_DEVICE_REMOVED is the
+// FIRST CALL THAT NOTICED a removal which happened earlier in the frame,
+// not the thing that went wrong. Reading it as the fault sends you to the
+// wrong end of the frame -- which is exactly what happened with the
+// campfire hang: the capture's readback allocation was blamed for a day
+// while the real fault was a compute pass that never finished.
+//
+// `device_lost` is idempotent and does the rest: the DRED dump with the
+// breadcrumb walk, and build/engine_error.txt. Init's own `hr_text` sites
+// do not need this -- a device that was never created cannot be lost.
+bool Renderer::check_hr(HRESULT hr, const char* what, std::string& error) {
+    if (SUCCEEDED(hr)) return true;
+    error = hr_text(what, hr);
+    if (device_lost(what))
+        error += "\n  ...and the DEVICE WAS ALREADY GONE when this ran, so the call above\n"
+                 "  is the messenger. build/device_removed.txt has the pass it stopped on.";
+    return false;
+}
+
 bool Renderer::device_lost(const char* where) {
     if (device_lost_) return true;
     if (!device_) return false;
@@ -6092,7 +6114,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
             hb.Width = htotal;
             hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &hb, D3D12_RESOURCE_STATE_COPY_DEST,
                                                   nullptr, IID_PPV_ARGS(&hdr_rb[k]));
-            if (FAILED(hr)) { error = hr_text("CreateCommittedResource (hdr readback)", hr); return false; }
+            if (!check_hr(hr, "capture: CreateCommittedResource (hdr readback)", error)) return false;
             D3D12_RESOURCE_BARRIER t = {};
             t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             t.Transition.pResource = src_t[k];
@@ -6124,7 +6146,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
         db.Width = dtotal;
         hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &db, D3D12_RESOURCE_STATE_COPY_DEST,
                                               nullptr, IID_PPV_ARGS(&depth_rb));
-        if (FAILED(hr)) { error = hr_text("CreateCommittedResource (depth readback)", hr); return false; }
+        if (!check_hr(hr, "capture: CreateCommittedResource (depth readback)", error)) return false;
         D3D12_RESOURCE_BARRIER db2 = {};
         db2.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         db2.Transition.pResource = depth_.Get();
