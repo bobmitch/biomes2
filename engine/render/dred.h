@@ -49,6 +49,17 @@ HRESULT dred_device_state(ID3D12Device* device);
 // rather than "<unnamed>". Costs nothing at run time.
 void name_object(ID3D12Object* obj, const char* name);
 
+// Name the point the frame has reached, so DRED's breadcrumbs carry it and
+// the report can say WHICH PASS the GPU stopped in instead of leaving a bare
+// "Dispatch" to be identified by counting operations against the source.
+// That is what the first real hang report cost: a compute dispatch, op 40 of
+// 333, and no way to name it.
+//
+// It is emitted ALWAYS, not only when the profiler is on, because a hang is
+// not opt-in. Without a capture tool attached SetMarker does nothing but
+// leave the string for DRED.
+void dred_marker(ID3D12GraphicsCommandList* cmd, const char* name);
+
 // Take the device away ON PURPOSE (ID3D12Device5::RemoveDevice), so the
 // detection and the dump can be exercised without hanging a real GPU --
 // BIOMES_FAKE_DEVICE_LOSS=<frame> is the switch. A report nobody has ever

@@ -1476,20 +1476,35 @@ fence waits were `INFINITE` and `Present`'s HRESULT was thrown away. DRED
 and bounded waits are in now (CLAUDE.md's gotcha on `DXGI_ERROR_DEVICE_HUNG`
 has the detail), so the next one writes `build/device_removed.txt`.
 
-- **THE HANG ITSELF IS NOT REPRODUCED AND NOT EXPLAINED.** The build that
-  froze had ADR-013's translucent pass recording EVERY frame, since the
-  liveness gate came after it, which makes it the prime suspect -- but 45 s
-  of the real window with the UI up, a campfire burning and the pass forced
-  on (`BIOMES_TRANS_ALWAYS=1`) raises no TDR, nor does `--walk 25` with it
-  forced on, nor any headless guard. On the current build the pass does not
-  run in play at all, because nothing emits a translucent kind, **which
-  hides it rather than fixes it** -- that is what the env switch is for.
-  The other candidate nobody has ruled out is the surface cache's bake on a
-  large build, which is the heaviest single dispatch in the engine.
-- **The breadcrumb walk has never run on real data.** A deliberate removal
-  leaves no unfinished command list, so the part of the report that names
-  the pass is untested; the report says which silence it is rather than
-  guessing. The first real hang is also its first test.
+**IT HAPPENED AGAIN AND THE INSTRUMENT CAUGHT IT** (the same day). The
+report: `DXGI_ERROR_DEVICE_HUNG` -- **our own commands did not finish**, so
+a genuine TDR inside this engine's work and not a reset from elsewhere --
+noticed by `Present`, with the frame's command list **40 of 333 ops
+completed** and the op it stopped on a **Dispatch**.
+
+- **IT IS NOT ADR-013's TRANSLUCENT PASS**, which was the prime suspect.
+  That pass is recorded in `record_post`, around op 300 of a 333-op frame;
+  the hang is at op 40, in the frame's opening. What surrounds it says
+  where: a run of alternating Dispatch and ResourceBarrier, then three
+  barriers, then the stall, then one more dispatch and a
+  `CopyBufferRegion` six ops later -- which is the shape of `record_frame`'s
+  head, the chunk mesher's kernels followed by `record_counter_copy`.
+  **That is a reading of the op pattern, not a name**, which is the whole
+  weakness the markers below remove.
+- **WHAT IS STILL NOT KNOWN**: which dispatch, and why placing a campfire
+  provokes it. Nothing reproduces it -- 45 s of the real window with the UI
+  up, a campfire burning and the translucent pass forced on
+  (`BIOMES_TRANS_ALWAYS=1`), `--walk 25` the same way, and every headless
+  guard. A campfire placement invalidates the near field, the navmesh, the
+  flood, the grass and the surface cache at once, so there is plenty to
+  suspect and nothing yet to convict.
+- **The breadcrumb walk ran on real data and worked; the PASS NAMES have
+  not.** `dred_marker` now labels the frame's phases and every chunk the
+  mesher records, and the report prints the last name passed before the
+  stall. DRED 1.2 contexts are confirmed available here (the report says
+  `pass names on`), but a deliberate removal leaves no unfinished list, so
+  the naming itself has only been exercised by inspection. The next real
+  hang is its first test.
 
 **ADR-013 PHASE 1 IS BUILT** (2026-12-06): the translucent pass draws after
 the composite where the sea draws, applies its own haze, and fades where it

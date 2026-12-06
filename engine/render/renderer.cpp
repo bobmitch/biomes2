@@ -5623,6 +5623,12 @@ void Renderer::consume_meshes() {
 
 void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
     // Streaming first, in compute, then the draw reads what it produced.
+    //
+    // The early frame carries no profiler marks of its own, and the first
+    // real hang landed exactly here -- a bare "Dispatch", op 40 of 333,
+    // identifiable only by counting operations against the source. These
+    // name it (dred.h).
+    dred_marker(cmd_.Get(), "frame start");
     mesher_.record_to_compute(cmd_.Get());
     mesher_.record_timestamp(cmd_.Get(), 0);
     // Page, upload, then mesh. The order is the whole point: a dispatch that
@@ -5673,7 +5679,9 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     stats_.bricks_uploaded = mesher_.bricks_uploaded_this_frame();
 
+    dred_marker(cmd_.Get(), "chunk meshing");
     streamer_.record_planned(cmd_.Get(), mesher_);
+    dred_marker(cmd_.Get(), "mesher readback");
     mesher_.record_timestamp(cmd_.Get(), 1);
     mesher_.resolve_timestamps(cmd_.Get());
     stage_heights();

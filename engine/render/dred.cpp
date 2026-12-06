@@ -71,6 +71,7 @@ const char* reason_text(HRESULT hr) {
 }
 
 bool g_enabled = false;
+bool g_contexts = false;
 
 }  // namespace
 
@@ -81,6 +82,16 @@ void dred_enable() {
     s->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     s->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     g_enabled = true;
+#ifdef __ID3D12DeviceRemovedExtendedDataSettings1_INTERFACE_DEFINED__
+    // DRED 1.2: carry the marker strings through, which is what turns a bare
+    // "Dispatch" in the report into the name of a pass. Older runtimes keep
+    // the breadcrumbs and simply have no contexts.
+    ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> s1;
+    if (SUCCEEDED(s.As(&s1))) {
+        s1->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        g_contexts = true;
+    }
+#endif
 #endif
 }
 
@@ -95,6 +106,18 @@ void name_object(ID3D12Object* obj, const char* name) {
     for (; name[i] && i < 127; ++i) w[i] = wchar_t(static_cast<unsigned char>(name[i]));
     w[i] = 0;
     obj->SetName(w);
+}
+
+void dred_marker(ID3D12GraphicsCommandList* cmd, const char* name) {
+    if (!cmd || !name || !g_enabled) return;
+    // DRED hands the string back as wchar_t (D3D12_DRED_BREADCRUMB_CONTEXT's
+    // pContextString), so it goes in as PIX's UNICODE marker: metadata 0,
+    // the wide string, its size in BYTES including the terminator.
+    wchar_t w[64];
+    size_t i = 0;
+    for (; name[i] && i < 63; ++i) w[i] = wchar_t(static_cast<unsigned char>(name[i]));
+    w[i] = 0;
+    cmd->SetMarker(0, w, UINT((i + 1) * sizeof(wchar_t)));
 }
 
 bool dred_force_removal(ID3D12Device* device) {
@@ -116,7 +139,9 @@ bool dred_dump(ID3D12Device* device, HRESULT reason, const char* where, const ch
     std::fprintf(f, "noticed by: %s\n", where ? where : "?");
     std::fprintf(f, "reason:     0x%08lX  %s\n\n", static_cast<unsigned long>(reason),
                  reason_text(reason));
-    std::fprintf(f, "DRED:       %s\n\n", g_enabled ? "on" : "COULD NOT BE TURNED ON");
+    std::fprintf(f, "DRED:       %s; pass names %s\n\n",
+                 g_enabled ? "on" : "COULD NOT BE TURNED ON",
+                 g_contexts ? "on" : "NOT AVAILABLE (this runtime has no DRED 1.2)");
     bool got = false, have_iface = false, had_lists = false;
 #ifdef __ID3D12DeviceRemovedExtendedData1_INTERFACE_DEFINED__
     ComPtr<ID3D12DeviceRemovedExtendedData1> d;
@@ -128,9 +153,10 @@ bool dred_dump(ID3D12Device* device, HRESULT reason, const char* where, const ch
             had_lists = true;
             std::fprintf(f,
                          "--- AUTO-BREADCRUMBS -------------------------------------------\n"
-                         "What the GPU had FINISHED, per command list. `>>` is the last one\n"
-                         "it completed; the op after it is where it stopped, and the frame's\n"
-                         "pass order says which pass that is.\n\n");
+                         "Per command list, how far the GPU got. The count is of ops it\n"
+                         "FINISHED, so `>>` marks the one it was EXECUTING -- that is the\n"
+                         "op that hung, not the one before it. `at:` names the last point\n"
+                         "the frame passed before it (dred_marker).\n\n");
             for (const D3D12_AUTO_BREADCRUMB_NODE1* n = bc.pHeadAutoBreadcrumbNode; n;
                  n = n->pNext) {
                 const std::string cl = n->pCommandListDebugNameA
@@ -146,6 +172,28 @@ bool dred_dump(ID3D12Device* device, HRESULT reason, const char* where, const ch
                 if (done == n->BreadcrumbCount) {
                     std::fprintf(f, "  (this list finished; it is not the one that hung)\n\n");
                     continue;
+                }
+                // THE NAMED POINT BEFORE THE STALL, found over the whole
+                // history rather than the printed window: it is the one
+                // line that turns "Dispatch" into a pass, and a marker
+                // further back than twenty ops is exactly when it is most
+                // needed.
+                {
+                    const D3D12_DRED_BREADCRUMB_CONTEXT* best = nullptr;
+                    for (UINT32 c = 0; c < n->BreadcrumbContextsCount; ++c)
+                        if (n->pBreadcrumbContexts[c].BreadcrumbIndex <= done &&
+                            (!best || n->pBreadcrumbContexts[c].BreadcrumbIndex >
+                                          best->BreadcrumbIndex))
+                            best = &n->pBreadcrumbContexts[c];
+                    if (best)
+                        std::fprintf(f, "  at: %s   (marked at op %u, %u ops before the stall)\n",
+                                     narrow(best->pContextString).c_str(), best->BreadcrumbIndex,
+                                     done - best->BreadcrumbIndex);
+                    else
+                        std::fprintf(f,
+                                     "  at: <no marker before this point>  -- either this "
+                                     "runtime has no DRED 1.2\n      contexts, or that stretch "
+                                     "of the frame has no dred_marker in it.\n");
                 }
                 // The twenty before the stall and the ten after: enough to
                 // see the pass without printing a whole frame.
