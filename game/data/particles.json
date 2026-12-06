@@ -373,7 +373,7 @@
       "draw": "translucent",
       "size_m": [1.1, 1.9],
       "colour": [122, 118, 113],
-      "opacity": 0.30,
+      "opacity": 0.39,
       "life_s": [6.0, 11.0],
       "emit": {
         "shape": "cone",

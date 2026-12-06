@@ -1660,6 +1660,16 @@ been executed.
   move every other check's numbers. `--no-emit-light` re-measures it in
   one command. It is exactly the shape of thing that broke silently for
   four phases.
+- **ONE BAKE SERVES EVERY ELEMENT, and turning it per particle only helps
+  where they are SPARSE.** Many randomly-turned copies of one card, stacked,
+  tend back to radial symmetry, so the top of a plume reads torn and the
+  dense base still reads as a soft mass. Several bakes picked by the
+  particle's seed would fix it and are cheap -- one is 126 ms at 128^2, and
+  the atlas or array to hold four is a day's work at most. Not built.
+- **THE SHAPE'S DIALS ARE ENV VARS, NOT THE ROW'S** (`BIOMES_SIXWAY_ERODE`,
+  `_BITE`, `_THICK`): one card serves every translucent kind, so steam and
+  spray will want their own and cannot have them. That is decision 3's rule
+  arriving in a third place, beside the sparks' nits and `kTransGrow`.
 - **A plume is not shadowed by the world and casts no shadow of its own**
   (ADR-013's gap above, now with a user): smoke drifts through a tree's
   shade unchanged, and a fire under a canopy lights its own plume as

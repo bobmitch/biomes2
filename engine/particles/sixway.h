@@ -51,7 +51,7 @@ namespace engine {
 
 class SixWay {
 public:
-    static const unsigned kSize = 64;   // texels a side; the card is square
+    static const unsigned kSize = 128;  // texels a side; the card is square
 
     // Bake and upload. `heap` is the renderer's own, `slot_a` the first of
     // two consecutive descriptors. Threaded over rows, as the forest map's

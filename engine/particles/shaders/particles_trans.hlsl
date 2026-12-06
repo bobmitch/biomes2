@@ -153,8 +153,31 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float d = length(to_cam);
     to_cam = d > 1e-4f ? to_cam / d : float3(0, 0, 1);
     float3 up = abs(to_cam.y) < 0.99f ? float3(0, 1, 0) : float3(1, 0, 0);
-    const float3 right = normalize(cross(up, to_cam));
+    float3 right = normalize(cross(up, to_cam));
     up = cross(to_cam, right);
+
+    // EVERY ELEMENT IS THE SAME CARD, SO TURN IT. One bake serves the whole
+    // layer, and a player watching a plume reported "large circles/blobs
+    // being emitted one at a time" -- half of that is the shape (fixed in
+    // sixway.cpp, which now bakes billows and erodes them) and half is that
+    // every puff was IDENTICAL. A turn per particle costs two trig calls in
+    // the vertex shader and makes one asymmetric card read as many: the
+    // hex-tiling lesson, where every hex gets its own rotation.
+    //
+    // THE BASIS IS WHAT TURNS, not the uv, and that is what keeps the
+    // lighting right for free. `cr` and `cu` are the frame the pixel shader
+    // projects the light into, so rotating them rotates the shape and its
+    // six-way bake together, by construction -- where turning the uv alone
+    // would light a turned shape as though it had not moved. Rotation and
+    // not a flip: a mirror would reverse the quad's winding.
+    {
+        const float ang = float(p.seed & 1023u) * (6.28318531f / 1024.0f);
+        float s, cs;
+        sincos(ang, s, cs);
+        const float3 r2 = right * cs + up * s;
+        up = up * cs - right * s;
+        right = r2;
+    }
 
     // A PLUME WIDENS AS IT RISES, and without this it is a column of one
     // width -- which reads as a pipe rather than as smoke. The growth is in
@@ -175,11 +198,20 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.cu = up;
     o.shade = g_group[iid];
 
-    // Fade in over the first tenth of its life and out over the last third,
-    // so nothing appears or vanishes at full strength. Soft alpha is what
-    // this pass is FOR, so the fade is in the alpha and not in a dither.
+    // FADE IN OVER THE FIRST QUARTER, and out over the last third, so
+    // nothing appears or vanishes at full strength. Soft alpha is what this
+    // pass is FOR, so the fade is in the alpha and not in a dither.
+    //
+    // It was a tenth, LINEAR, and a player asked for a fade-in while one
+    // was already there -- which is the useful part of the report. A tenth
+    // of a six-second life is 0.6 s, and the element SPENDS it growing from
+    // nothing to 2.8x: the thing arrives small and nearly solid, so what is
+    // seen is a blob switching on, not smoke forming. A quarter, eased at
+    // both ends, puts the alpha's rise under the size's so the puff is
+    // faintest while it is smallest.
     const float age = saturate(1.0f - p.life / max(p.life0, 1e-3f));
-    const float fade = saturate(age * 10.0f) * saturate((1.0f - age) * 3.0f);
+    const float in0 = saturate(age * 4.0f);
+    const float fade = in0 * in0 * (3.0f - 2.0f * in0) * saturate((1.0f - age) * 3.0f);
     o.tint = float4(pt_unpack_rgb(p.colour), pt_opacity(p.kind) * fade);
     return o;
 }

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -34,9 +36,61 @@ float vnoise(float x, float y, float z) {
     return acc;
 }
 float fbm(float x, float y, float z) {
-    return 0.55f * vnoise(x, y, z) + 0.30f * vnoise(x * 2.1f, y * 2.1f, z * 2.1f) +
-           0.15f * vnoise(x * 4.3f, y * 4.3f, z * 4.3f);
+    return 0.42f * vnoise(x, y, z) + 0.26f * vnoise(x * 2.1f, y * 2.1f, z * 2.1f) +
+           0.17f * vnoise(x * 4.3f, y * 4.3f, z * 4.3f) +
+           0.09f * vnoise(x * 8.7f, y * 8.7f, z * 8.7f) +
+           0.06f * vnoise(x * 17.1f, y * 17.1f, z * 17.1f);
 }
+
+// THE LOBES. A single ball can only ever be a DISC on screen, however it is
+// shaded -- which is what a player reported seeing: "large circles/blobs".
+// Five overlapping lobes smooth-unioned give a billowed silhouette with
+// lumps and hollows in it, and that is the shape the erosion below then
+// tears at. Fixed offsets rather than hashed, because this is ONE card and
+// it wants to be a good one; the VARIETY comes from turning it per particle
+// (particles_trans.hlsl), which is free and is the hex-tiling lesson --
+// a turned asymmetric card reads as a different card.
+// HOW HARD THE FBM TEARS AT THE LOBES, and how thick what is left is.
+// Env-overridable because the right pair is a SWEEP: erosion trades the
+// ragged silhouette that makes a puff read as vapour against the body that
+// makes it read as anything at all, and the two have to be set together --
+// tearing holes in it also takes optical depth out. 0.46 (the first try)
+// took the bake's covered texels from 2203 of 4096 to 1012 and the plume
+// nearly vanished.
+float env_f(const char* name, float dflt) {
+    const char* v = std::getenv(name);
+    return v ? float(std::atof(v)) : dflt;
+}
+const float kErode = env_f("BIOMES_SIXWAY_ERODE", 0.22f);
+const float kThick = env_f("BIOMES_SIXWAY_THICK", 2.4f);
+// HOW DEEP THE BIG BITES GO. The fine erosion above tears the RIM and is
+// invisible at the size these elements are actually seen: a 5 m puff six
+// metres from the eye is four hundred pixels across, where the bake's
+// finest octaves are a texel or two and bilinear magnification turns them
+// to mush. What reads at that size is the LOW frequency, and nibbling the
+// rim cannot change a round silhouette -- so this takes whole bites out of
+// it instead, which is what left the first version still reading as "large
+// circles" to the only instrument that counts.
+// 0.30, and the two ends are measured. The bite removes VOLUME in big
+// chunks rather than thinning evenly, so a line of sight through a plume
+// crosses fewer elements and the column goes thin far faster than the
+// mean coverage suggests: at 0.72 the card lost 28% of its coverage
+// (0.380 -> 0.274) and the plume lost a FACTOR OF FOUR of its presence
+// in a daylight A/B. 0.30 keeps 0.354 and still carves lumps.
+const float kBite = env_f("BIOMES_SIXWAY_BITE", 0.30f);
+
+// The radii are set so the UNION fills the card: offset + radius reaches
+// ~0.92 in each lobe's own direction. The first try topped out at 0.76,
+// which is 0.58 of the old ball's area and exactly where the bake's
+// covered texels went (2203 -> 1286 at almost no erosion). A billowed
+// shape still has to be as BIG as the disc it replaces.
+const float kLobe[5][4] = {
+    { 0.00f,  0.04f,  0.00f, 0.84f},
+    {-0.30f,  0.22f,  0.10f, 0.64f},
+    { 0.28f, -0.14f, -0.12f, 0.66f},
+    { 0.10f,  0.34f, -0.22f, 0.56f},
+    {-0.16f, -0.30f,  0.20f, 0.60f},
+};
 
 // THE ELEMENT'S OWN SHAPE, and the only place it is defined. A ball that
 // fades out towards its rim, broken up by the noise above so the lighting
@@ -44,12 +98,47 @@ float fbm(float x, float y, float z) {
 // inscribed, so the card's corners are empty and the rim comes out of the
 // density rather than out of a separate analytic falloff.
 float density(float x, float y, float z) {
-    const float r = std::sqrt(x * x + y * y + z * z);
-    if (r >= 1.0f) return 0.0f;
-    // Soft all the way in: a hard core would light like a billiard ball.
-    const float shell = 1.0f - r * r;
-    const float n = 0.45f + 0.75f * fbm(x * 2.4f + 11.0f, y * 2.4f + 5.0f, z * 2.4f + 3.0f);
-    return shell * shell * n;
+    const float r2 = x * x + y * y + z * z;
+    if (r2 >= 1.0f) return 0.0f;
+    // BILLOWS, smooth-unioned. `max` alone would leave a visible crease
+    // where two lobes meet; the exponential blend rounds the join the way
+    // two puffs of smoke actually merge.
+    float d = 0.0f;
+    for (int i = 0; i < 5; ++i) {
+        const float dx = x - kLobe[i][0], dy = y - kLobe[i][1], dz = z - kLobe[i][2];
+        const float rr = kLobe[i][3] * kLobe[i][3];
+        const float t = 1.0f - (dx * dx + dy * dy + dz * dz) / rr;
+        if (t <= 0.0f) continue;
+        const float v = t * t;
+        // Smooth max, k = 8: near-exact for the larger, rounded at the join.
+        d = d <= 0.0f ? v : std::log(std::exp(8.0f * d) + std::exp(8.0f * v)) / 8.0f;
+    }
+    if (d <= 0.0f) return 0.0f;
+    // THE BIG BITES, at a frequency of about one and a half across the
+    // whole card, pushed through a smoothstep so it is nearly all-or-
+    // nothing: a third of the volume goes to almost nothing and the rest
+    // stays full, which carves lumps out of the silhouette instead of
+    // thinning it evenly. An even thinning is invisible -- it only lowers
+    // the alpha of a shape that is still a disc.
+    {
+        const float b = vnoise(x * 1.45f + 31.0f, y * 1.45f + 17.0f, z * 1.45f + 7.0f);
+        const float t = (std::min)(1.0f, (std::max)(0.0f, (b - 0.34f) / 0.34f));
+        d *= (1.0f - kBite) + kBite * (t * t * (3.0f - 2.0f * t));
+    }
+    if (d <= 0.0f) return 0.0f;
+    // ERODED, NOT MODULATED, and that is the difference between a noisy
+    // circle and a shape with no circle in it. The old noise MULTIPLIED --
+    // 0.45 + 0.75 x fbm -- so it could vary the interior and never reach
+    // zero, and the silhouette stayed exactly the ball's. Subtracting lets
+    // the fbm cut holes right through and tear the rim, which is what makes
+    // a puff read as vapour rather than as a sphere.
+    const float n = fbm(x * 3.1f + 11.0f, y * 3.1f + 5.0f, z * 3.1f + 3.0f);
+    d -= kErode * (1.0f - n);
+    if (d <= 0.0f) return 0.0f;
+    // ...and taken to nothing at the CARD's rim, so the corners are empty
+    // whatever the lobes do and nothing is cut off by the quad's edge.
+    const float rim = 1.0f - r2;
+    return d * (std::min)(1.0f, rim * 2.2f) * kThick;
 }
 
 const float kSigma = 3.4f;   // extinction, over the ball's own radius
@@ -260,6 +349,36 @@ bool SixWay::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Descrip
     }
     QueryPerformanceCounter(&t1);
     ms = 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(f0.QuadPart);
+    // BIOMES_SIXWAY_DUMP=1: the bake's own COVERAGE as a BMP. Written
+    // because two rounds of tuning the shape were judged off a 6 m still of
+    // a plume, where a dozen elements overlap and the nearest fills a third
+    // of the frame -- a picture of the RESULT cannot say whether the card
+    // is ragged or round. This is a picture of the card.
+    if (std::getenv("BIOMES_SIXWAY_DUMP")) {
+        const unsigned w = kSize, h = kSize, stride = ((w * 3 + 3) / 4) * 4;
+        std::vector<unsigned char> px(size_t(stride) * h, 0);
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x) {
+                const float c = texels_[size_t(h - 1 - y) * w + x].coverage;
+                const unsigned char v = (unsigned char)((std::min)(1.0f, c) * 255.0f);
+                unsigned char* p = &px[size_t(y) * stride + size_t(x) * 3];
+                p[0] = p[1] = p[2] = v;
+            }
+        if (FILE* f = std::fopen("build/sixway_card.bmp", "wb")) {
+            const unsigned sz = 54 + unsigned(px.size());
+            unsigned char hd[54] = {0};
+            hd[0] = 'B'; hd[1] = 'M';
+            std::memcpy(hd + 2, &sz, 4);
+            const unsigned off = 54; std::memcpy(hd + 10, &off, 4);
+            const unsigned ih = 40; std::memcpy(hd + 14, &ih, 4);
+            std::memcpy(hd + 18, &w, 4); std::memcpy(hd + 22, &h, 4);
+            const unsigned short pl = 1, bpp = 24;
+            std::memcpy(hd + 26, &pl, 2); std::memcpy(hd + 28, &bpp, 2);
+            std::fwrite(hd, 1, 54, f);
+            std::fwrite(px.data(), 1, px.size(), f);
+            std::fclose(f);
+        }
+    }
     ready_ = true;
     return true;
 }

@@ -173,6 +173,75 @@ small octahedral set of views instead of one and blend. That code exists,
 including its CPU mip chain, and reusing it is what makes the weakness a
 cost rather than a limit.
 
+### 3b. THE CARD'S SHAPE, AND WHY IT WAS A CIRCLE (2026-12-06)
+
+A player, watching a plume: *"smoke looking like large circles/blobs being
+emitted one at a time - a noisier texture would look much better as well as
+having it fade in at the beginning of the particle lifetime too."* All three
+halves of that were true and each had a different cause.
+
+**THE NOISE MULTIPLIED, SO IT COULD NEVER CHANGE THE SILHOUETTE.** The bake
+was a ball, `shell^2 * (0.45 + 0.75 * fbm)` -- noise that scales a density
+can vary the interior and never reach zero, so the outline stayed exactly
+the ball's at every setting. It is five lobes smooth-unioned now (one
+sphere is a disc on screen however it is shaded), with the fbm SUBTRACTED
+so it cuts holes and tears the rim, plus a low-frequency bite that removes
+whole lumps. `BIOMES_SIXWAY_ERODE`, `_BITE`, `_THICK` are the dials.
+
+**EVERY ELEMENT WAS THE SAME CARD.** One bake serves the layer, so every
+puff was identical. The card is turned per particle now -- the hex-tiling
+lesson, where every hex gets its own rotation -- and **the BASIS turns, not
+the uv**, which is what keeps the lighting right for free: `cr` and `cu`
+are the frame the pixel shader projects the light into, so turning them
+turns the shape and its six-way bake together by construction. Rotation
+and not a flip, because a mirror reverses the quad's winding.
+
+**...AND A ROTATION AVERAGES OUT WHERE THEY OVERLAP.** Many randomly-turned
+copies of one shape, stacked, tend back to radial symmetry -- so the turn
+buys variety where elements are SPARSE (the top of a plume reads torn) and
+buys nothing at the dense base, which still reads as a soft mass. That is
+roughly what a real smoke column does, and it is also the honest limit of
+one card: real variety needs several bakes, which is cheap (one is 126 ms
+at 128^2) and is not built.
+
+**FOUR MEASUREMENTS WENT WRONG GETTING THERE, and three of them the same
+way.** Worth more than the result:
+
+- **The COUNT of covered texels is not how solid a card is.** Eroding takes
+  optical depth out of every texel it does not delete, so the count can
+  barely move while the element goes half as thick. Tuning against it sent
+  the plume faint twice. `--translucent-test` prints the MEAN coverage now,
+  and the row's `opacity` is set to hold `opacity x mean` constant when the
+  shape changes.
+- **A picture of the RESULT cannot say whether the CARD is ragged.** Two
+  rounds were judged off a still of a plume six metres away, where a dozen
+  elements overlap and the nearest fills a third of the frame.
+  `BIOMES_SIXWAY_DUMP=1` writes the bake's own coverage to
+  `build/sixway_card.bmp` -- which showed the card was correctly lumpy
+  while the plume still read round, and that is what moved the search from
+  the bake to the overlap.
+- **AUTO-EXPOSURE ATE AN A/B.** One intermediate version measured 164,606
+  pixels over 8 levels against no-smoke -- 17.8% of the frame -- and was
+  read as "three times more present". A plume dense enough to move the
+  meter moves EVERY pixel, which is the trap ADR-008 records for the
+  particle-light check, met again. Pin the exposure before comparing.
+- **And the obvious suspect was innocent twice**: the element is not
+  clipping (the shape is still round at a fixed exposure four stops down)
+  and the draw does read the bake (`--no-sixway`, a perfect disc, differs
+  on 24,196 pixels).
+
+**The fade-in was already there and was still the right report.** A tenth
+of life, linear -- and the element spends that tenth growing from nothing
+to 2.8x, so it arrives small and nearly solid: a blob switching on. It is a
+quarter now, eased at both ends, which puts the alpha's rise under the
+size's so a puff is faintest while it is smallest.
+
+**"One at a time" was literal.** 2.4 elements a second against a six-to-
+eleven-second life is twenty elements, far enough apart in time to be
+counted. 4.2 is about thirty-five -- a column rather than a string of beads,
+and still LARGE AND FEW by ADR-014 decision 1. Cost at 1440p beside a fire
+filling much of the frame: the post chain 1.713 ms against 1.635.
+
 ### 4. CROSS-ELEMENT SHADOW IS A SEPARATE TERM, AND A SMALL VOLUME IS HOW IT IS GOT
 
 Decision 3 gives each element its own internal shading. It cannot tell an

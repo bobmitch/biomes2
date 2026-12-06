@@ -439,7 +439,15 @@ void smoke_frame(float dt) {
     // the thing you see across a valley long before the fire under it.
     const float reach2 = 140.0f * 140.0f;
     const float kRef = 1500.0f;        // a campfire, as everywhere else
-    const float kRate = 2.4f;          // elements a second at that size
+    // ELEMENTS A SECOND at a campfire's size. It was 2.4, and a player
+    // watching a plume said it read as blobs "being emitted one at a
+    // time" -- which at 2.4 a second against a six-to-eleven-second life
+    // is literally what it was: twenty elements, far enough apart in time
+    // to be counted. 4.2 is about thirty-five live, which is a column
+    // rather than a string of beads, and still LARGE AND FEW by ADR-014
+    // decision 1 -- the sort's cap is 2,048 and the cross-element shadow
+    // is 35 x 35 pair tests.
+    const float kRate = 4.2f;
     const float kMinLumens = 100.0f;   // a torch and up, as the flames
     int fires = 0;
     for (const engine::LocalLight& l : g_renderer.lights()) {
@@ -9327,6 +9335,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         const engine::SixWay& sw = g_renderer.sixway();
                         const std::vector<engine::SixWay::Texel>& tx = sw.texels();
                         int covered = 0;
+                        // THE MEAN COVERAGE, which is how SOLID a puff is and
+                        // is the number the count cannot give: eroding the bake
+                        // takes optical depth out of every texel it does not
+                        // delete, so the covered count can barely move while the
+                        // element goes half as thick. Tuning the shape against
+                        // the count alone sent the plume faint twice.
+                        double cov_sum = 0.0;
                         double spread = 0.0, worst_sum = 0.0, worst_axis = 0.0;
                         engine::SixWay::Texel ones;
                         for (int k = 0; k < 6; ++k) ones.dir[k] = 1.0f;
@@ -9342,6 +9357,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                 std::fabs(double(engine::SixWay::blend(ones, l)) - 1.0);
                             if (e > worst_sum) worst_sum = e;
                         }
+                        for (size_t q = 0; q < tx.size(); ++q) cov_sum += double(tx[q].coverage);
                         for (size_t q = 0; q < tx.size(); ++q) {
                             if (tx[q].coverage < 0.15f) continue;
                             ++covered;
@@ -9363,13 +9379,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             }
                         }
                         const double mean_spread = covered ? spread / double(covered) : 0.0;
+                        const double mean_cov = tx.empty() ? 0.0 : cov_sum / double(tx.size());
                         if (tf)
                             std::fprintf(tf,
-                                         "six-way: %d of %u texels covered; the six differ by "
+                                         "six-way: %d of %u texels covered, mean coverage %.3f "
+                                         "over the whole card; the six differ by "
                                          "%.3f on average (0 would be a flat bake)\n"
                                          "six-way: energy worst %.6f off 1.0; at an axis worst "
                                          "%.6f off that axis own channel\n",
-                                         covered, unsigned(tx.size()), mean_spread, worst_sum,
+                                         covered, unsigned(tx.size()), mean_cov, mean_spread, worst_sum,
                                          worst_axis);
                         say(!tx.empty() && covered > 500,
                             "the bake has an element in it (most of the card is covered)");
