@@ -214,8 +214,10 @@
         "kind": "wall",
         "w": 1.0,
         "h": 1.0,
-        "thickness": 0.12
+        "thickness": 0.12,
+        "brace": false
       },
+      "_brace_note": "A wall gets two rails laid across its inside, which is what tells a wall's two faces apart now that both of them are planked the same way up. A lamp is a wall in its shape alone -- a panel of glowing caps -- and wants no joinery on it.",
       "colour": "#6a5a44",
       "emissive": {
         "colour": "#86d8ff",

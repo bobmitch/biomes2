@@ -27,7 +27,7 @@ float srgb_to_linear(float c) {
 // counter-clockwise seen from outside (what D3D front faces want here, as
 // the other prop meshes are).
 void add_box(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx,
-             const float lo[3], const float hi[3]) {
+             const float lo[3], const float hi[3], float mat = 0.0f) {
     static const int kFaces[6][3] = {{0, 1, 2}, {0, 1, 2}, {1, 2, 0}, {1, 2, 0}, {2, 0, 1}, {2, 0, 1}};
     for (int f = 0; f < 6; ++f) {
         const int ax = kFaces[f][0], a1 = kFaces[f][1], a2 = kFaces[f][2];
@@ -41,6 +41,7 @@ void add_box(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx,
             x.pos[a1] = (c == 0 || c == 3) ? lo[a1] : hi[a1];
             x.pos[a2] = (c < 2) ? lo[a2] : hi[a2];
             for (int k = 0; k < 3; ++k) x.nrm[k] = n[k];
+            x.mat = mat;
             v.push_back(x);
         }
         // Two triangles, turned the right way round for the facing.
@@ -368,6 +369,36 @@ void add_quad_out(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, 
     }
 }
 
+// --- A WALL'S BRACES, DRAWN ------------------------------------------------
+// The wall as the box mesh has it, then two RAILS laid across its inside
+// face -- the -z one, which is the side the outside face is NOT -- each
+// running the full width so two walls butted together make one unbroken
+// rail, and each standing kBraceProud off the planking.
+//
+// It sinks kBraceBite INTO the wall rather than sitting exactly on it: a
+// rail's back face would otherwise be coplanar with the face it is laid
+// on, and two coplanar quads are a z-fight waiting for a camera angle.
+//
+// Nothing else in the layer is told. The hull is built from `verts`, the
+// lightmap's faces are the box's six quads, the snap lattice and the GI
+// box come from `lo`/`hi`: a rail is DRAWN, as a campfire's logs and a
+// thatched roof's straw are, so a 4 cm fillet cannot move a join, trip a
+// player or change what a room keeps of the sky.
+void build_braces(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    for (const PieceDef::Vertex& x : d.verts) v.push_back(x);
+    for (uint32_t k : d.idx) idx.push_back(k);
+    const float zi = -0.5f * d.thickness + kBraceBite;
+    const float zo = -0.5f * d.thickness - kBraceProud;
+    for (int r = 0; r < 2; ++r) {
+        const float cy = r == 0 ? kBraceRise : d.h - kBraceRise;
+        const float lo[3] = {-0.5f * d.w, cy - 0.5f * kBraceDeep, zo};
+        const float hi[3] = {0.5f * d.w, cy + 0.5f * kBraceDeep, zi};
+        add_box(v, idx, lo, hi, kMatBrace);
+    }
+}
+
 // --- A THATCHED ROOF, DRAWN -----------------------------------------------
 // The plate as it is (boards underneath, its rims), then COURSES of thatch
 // laid over it from the eave up, each a row of bundles whose lower edge --
@@ -634,6 +665,7 @@ void PieceTable::build_geometry(PieceDef& d) {
             const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
             add_box(d.verts, d.idx, lo, hi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            if (d.brace) build_braces(d);
             break;
         }
         case PieceKind::Floor: {
@@ -803,11 +835,19 @@ void PieceTable::build_geometry(PieceDef& d) {
     // face whose normal it is nearest, projected onto that face's own uv.
     // Every texel a fire is lit by is one the box was traced for.
     for (PieceDef::Vertex& x : d.draw_verts) {
+        // A BRACE TAKES THE FACE IT IS LAID ON, not the one each of its own
+        // quads happens to face. A rail's top and bottom are 4 cm strips of
+        // the room's own light, and by their normals they would take the
+        // wall's 12 cm TOP and BOTTOM rims -- which are the squeezed gaps
+        // under the floor above and against the deck below, and nothing
+        // like what a rail in a room is lit by.
+        const float laid[3] = {0.0f, 0.0f, -1.0f};
+        const float* nd = x.mat < -0.5f ? laid : x.nrm;
         int best = 0;
         float bd = -2.0f;
         for (size_t f = 0; f < d.faces.size(); ++f) {
             const float* m = d.verts[f * 4].nrm;
-            const float dp = m[0] * x.nrm[0] + m[1] * x.nrm[1] + m[2] * x.nrm[2];
+            const float dp = m[0] * nd[0] + m[1] * nd[1] + m[2] * nd[2];
             if (dp > bd) { bd = dp; best = int(f); }
         }
         const PieceDef::Vertex* q = &d.verts[size_t(best) * 4];
@@ -933,6 +973,20 @@ bool PieceTable::load(const char* path, std::string& error) {
                 if (d.opening[0] >= 5.11f || d.opening[1] >= 5.11f)
                     throw std::runtime_error(d.id + ": shape.opening is capped at 5.1 m, which is "
                                                     "what the draw's packed word holds");
+                // AND WHERE UP THE WALL IT IS has to survive that word too.
+                // The hole is centred on the face, so its middle is half
+                // the wall's height, and the draw is told that in QUARTER
+                // METRES -- three bits, which is all `look` has left. Every
+                // piece in the table is a whole or half metre tall, so the
+                // constraint costs nothing today and is refused rather than
+                // rounded if it ever would.
+                const float cy = 0.5f * d.h;
+                const float q = cy / 0.25f;
+                if (cy > 1.75f + 1e-4f || std::fabs(q - std::floor(q + 0.5f)) > 1e-3f)
+                    throw std::runtime_error(d.id + ": a wall with an opening must be a whole or "
+                                                    "half metre tall and at most 3.5 m -- its "
+                                                    "middle rides in the draw's packed word in "
+                                                    "quarter metres");
             }
             if (e.has("emissive")) {
                 const jsonlite::Value& em = e.at("emissive");
@@ -981,6 +1035,32 @@ bool PieceTable::load(const char* path, std::string& error) {
             // ADR-011 phase 0: the override and the window bit. Both
             // are read by nothing yet, so a row that sets one changes no
             // pixel -- which is the point of deriving them a phase early.
+            // THE RAILS ACROSS A WALL'S INSIDE (kBraceRise): every wall
+            // with room for both of them has them, and `"brace": false` is
+            // the override -- a mushroom lamp is a wall in its shape alone,
+            // and a panel of glowing caps wants no joinery on its back.
+            {
+                const bool fits = d.kind == PieceKind::Wall &&
+                                  d.h >= 2.0f * kBraceRise + kBraceDeep;
+                if (sh.has("brace")) {
+                    d.brace = sh.boolean("brace");
+                    d.brace_set = true;
+                    if (d.brace && d.kind != PieceKind::Wall)
+                        throw std::runtime_error(d.id + ": only a wall has braces");
+                    if (d.brace && !fits)
+                        throw std::runtime_error(d.id + ": too short for two braces");
+                } else {
+                    d.brace = fits;
+                }
+                // A RAIL MAY NOT CROSS THE HOLE. It would be cut by the
+                // opening on its own front face and left whole on its top,
+                // its bottom and its ends -- a sawn-off stub hanging in a
+                // window, which is the sort of thing that is obvious in a
+                // still and invisible in every number this layer reports.
+                if (d.brace && d.has_opening() &&
+                    kBraceRise + 0.5f * kBraceDeep > 0.5f * (d.h - d.opening[1]))
+                    throw std::runtime_error(d.id + ": shape.opening reaches the braces");
+            }
             if (e.has("occludes")) { d.occludes = e.boolean("occludes"); d.occludes_set = true; }
             if (e.has("occludes_light")) d.occludes_light = e.boolean("occludes_light");
             if (e.has("station")) {

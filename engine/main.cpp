@@ -16870,6 +16870,226 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             build_world_changed();
         }
 
+        // --- 31. a wall's braces, and where a window's hole IS ----------------
+        // A wall's two broad faces are planked the same way up now -- they
+        // ran across on the outside and up on the inside, which read as one
+        // wall boarded two ways -- so what tells them apart is the two RAILS
+        // laid across the inside, near the foot and near the head.
+        //
+        // They are DRAWN and nothing else in the layer is told: the hull,
+        // the lightmap's six faces, the snap lattice and the GI box all stay
+        // the box, exactly as a campfire's logs and a thatched roof's straw
+        // do. That is the half of this worth asserting -- a 4 cm fillet that
+        // reached the hull would change what a player can walk past.
+        std::fprintf(f, "\n31. a wall's braces, and where a window's hole is\n");
+        {
+            // 31a THE RAILS ARE DRAWN, AND ONLY DRAWN.
+            int braced = 0, wrong = 0, lamp_braced = 0;
+            for (int i = 0; i < g_pieces.size(); ++i) {
+                const engine::build::PieceDef& d = g_pieces[i];
+                if (!d.brace) continue;
+                ++braced;
+                if (d.id == "mushroom_lamp") ++lamp_braced;      // 0 is the pass
+                // The box mesh, its hull, its faces and its lattice are a
+                // plain wall's; the DRAWN mesh is that plus two boxes.
+                if (d.verts.size() != 24 || d.faces.size() != 6) ++wrong;
+                if (d.hull.size() != d.verts.size() * 3) ++wrong;
+                if (d.draw_verts.size() != d.verts.size() + 48) ++wrong;
+                int rails = 0;
+                for (const engine::build::PieceDef::Vertex& x : d.draw_verts) {
+                    if (x.mat > -0.5f) continue;
+                    ++rails;
+                    // On the INSIDE, proud of it, inside the wall's own
+                    // width and height: a rail that reached past either
+                    // would show at a join or hang off an end.
+                    if (x.pos[2] > -0.5f * d.thickness + engine::build::kBraceBite + 1e-4f ||
+                        x.pos[2] < -0.5f * d.thickness - engine::build::kBraceProud - 1e-4f) ++wrong;
+                    if (std::fabs(x.pos[0]) > 0.5f * d.w + 1e-4f) ++wrong;
+                    if (x.pos[1] < -1e-4f || x.pos[1] > d.h + 1e-4f) ++wrong;
+                    // AND IT IS LIT BY THE FACE IT IS LAID ON. add_box emits
+                    // -x, +x, -y, +y, -z, +z, so face 4 is the inside; by
+                    // their own normals a rail's top and bottom would take
+                    // the wall's 12 cm rims, which are the squeezed gaps
+                    // under the floor above and against the deck below.
+                    const engine::build::Face& fa = d.faces[4];
+                    if (x.lm[0] < fa.o[0] || x.lm[0] > fa.o[0] + float(fa.n[0]) ||
+                        x.lm[1] < fa.o[1] || x.lm[1] > fa.o[1] + float(fa.n[1])) ++wrong;
+                }
+                if (rails != 48) ++wrong;
+            }
+            std::snprintf(buf, sizeof buf,
+                          "31a %d rows carry rails, drawn only: the box, its hull, its six faces "
+                          "and its lattice are a plain wall's and the DRAWN mesh is that plus two "
+                          "boxes, laid on the inside and lit through it -- %d wrong; the lamp, "
+                          "which is a wall in its shape alone, carries none (%d)",
+                          braced, wrong, lamp_braced);
+            check(braced >= 4 && wrong == 0 && lamp_braced == 0, buf);
+
+            // 31b AND THEY LINE UP ACROSS SIZES. The height is an INSET
+            // from each end, not a share of the wall, so a 1 m panel's
+            // lower rail and a 2 m wall's lower rail are at the same height
+            // above the floor and a run of mixed pieces reads as one rail.
+            // A share of the height would put every size at its own level,
+            // which is the thing this is here to stop anyone "tidying" into.
+            {
+                const int p1 = g_pieces.find("wood_panel_1x1");
+                const int p2 = g_pieces.find("wood_wall_2x2");
+                float lo1 = 1e30f, lo2 = 1e30f, hi1 = -1e30f, hi2 = -1e30f;
+                if (p1 >= 0)
+                    for (const engine::build::PieceDef::Vertex& x : g_pieces[p1].draw_verts)
+                        if (x.mat < -0.5f) {
+                            lo1 = (std::min)(lo1, x.pos[1]);
+                            hi1 = (std::max)(hi1, x.pos[1]);
+                        }
+                if (p2 >= 0)
+                    for (const engine::build::PieceDef::Vertex& x : g_pieces[p2].draw_verts)
+                        if (x.mat < -0.5f) {
+                            lo2 = (std::min)(lo2, x.pos[1]);
+                            hi2 = (std::max)(hi2, x.pos[1]);
+                        }
+                const float d1 = p1 >= 0 ? g_pieces[p1].h - hi1 : -1.0f;
+                const float d2 = p2 >= 0 ? g_pieces[p2].h - hi2 : -2.0f;
+                std::snprintf(buf, sizeof buf,
+                              "31b the rails are an INSET, not a share: a 1 m panel's lower rail "
+                              "starts %.3f m up and a 2 m wall's %.3f m, and each one's upper rail "
+                              "is %.3f m and %.3f m down from its own head",
+                              double(lo1), double(lo2), double(d1), double(d2));
+                check(p1 >= 0 && p2 >= 0 && std::fabs(lo1 - lo2) < 1e-4f &&
+                      std::fabs(d1 - d2) < 1e-4f, buf);
+            }
+
+            // --- 31c WHERE A WINDOW'S HOLE IS DRAWN -------------------------
+            // The hole is a DISCARD on the two big faces and the GI's hole
+            // is four boxes round it (27i), and for the whole of phase 4 the
+            // two were in different places: a wall's model origin is at its
+            // FOOT, so `local.y` runs 0 to h, and the shader tested
+            // `abs(local.y)` -- which centres the hole on the FLOOR. The
+            // window was drawn as a letterbox slot at the bottom of the
+            // wall, half of it below the ground, while every number this
+            // layer reports came from the GI's correctly placed parts.
+            //
+            // SO THIS IS MEASURED IN THE PICTURE, which is the only place
+            // the two can be compared. One camera, level with the wall's
+            // middle: the same wall with the hole and without it (an
+            // identical solid panel), and the pixels that differ ARE the
+            // hole. Their mean row has to be the image's own middle.
+            {
+                const int wi = g_pieces.find("wood_window_1x2");
+                const int pi = g_pieces.find("wood_panel_1x2");
+                if (wi < 0 || pi < 0) {
+                    check(false, "31c the table has no window and solid panel to compare");
+                } else {
+                    const engine::build::PieceDef& wd = g_pieces[wi];
+                    const float wx = 820.0f, wz = -300.0f;
+                    const float gy = g_renderer.world().height(wx, wz);
+                    const float wq[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                    const float wp[3] = {wx, gy, wz};
+                    const bool had_taa = g_renderer.taa();
+                    const bool had_tr = g_renderer.trees_on();
+                    const bool had_fo = g_renderer.foliage_on();
+                    const bool had_cl = g_renderer.clouds();
+                    const float had_ev = g_renderer.ev100_fixed();
+                    g_renderer.set_taa(false);
+                    g_renderer.set_trees(false);
+                    g_renderer.set_foliage(false);
+                    // AND THE THINGS THAT MOVE ON THE WEATHER'S OWN CLOCK:
+                    // the clouds and the ambient field's motes drift between
+                    // one capture and the next whatever the scene does, and
+                    // two captures of this view differed on 96,733 pixels
+                    // with them left on -- more than the hole is worth.
+                    // --particle-burst holds layer C off for exactly this.
+                    g_renderer.set_clouds(false);
+                    g_renderer.set_ambient_field(false);
+                    // THE TRACE OFF, so the two captures differ by the HOLE
+                    // and by nothing else: a window's four GI parts and a
+                    // solid panel's one box trace to different texels, and
+                    // that difference is spread over the wall's own face --
+                    // right where this is looking for the hole.
+                    g_renderer.set_build_trace(false);
+                    g_renderer.set_ev100_fixed(10.0f);
+                    RECT cr6;
+                    GetClientRect(hwnd, &cr6);
+                    const int iw = int(cr6.right - cr6.left), ih = int(cr6.bottom - cr6.top);
+                    engine::Camera wc = g_camera;
+                    wc.x = wx;
+                    wc.y = gy + 0.5f * wd.h;      // level with the middle of the wall
+                    wc.z = wz + 2.2f;
+                    wc.yaw = 3.14159265f;         // ...looking at it, dead level
+                    wc.pitch = 0.0f;
+                    engine::ViewConstants wv = {};
+                    fill_view(wc, float(iw), float(ih), 0.0f, wv);
+                    std::string we;
+                    uint32_t wid = g_structures.place(wi, wp, wq, 0.0);
+                    build_world_changed();
+                    bool shot6 = g_renderer.capture(wv, "build/build_window_warm.bmp", we);
+                    shot6 = g_renderer.capture(wv, "build/build_window.bmp", we) && shot6;
+                    if (wid) g_structures.remove(wid);
+                    const uint32_t pid = g_structures.place(pi, wp, wq, 0.0);
+                    build_world_changed();
+                    shot6 = g_renderer.capture(wv, "build/build_window_solid.bmp", we) && shot6;
+                    if (pid) g_structures.remove(pid);
+                    build_world_changed();
+                    g_renderer.set_build_trace(true);
+                    g_renderer.set_taa(had_taa);
+                    g_renderer.set_trees(had_tr);
+                    g_renderer.set_foliage(had_fo);
+                    g_renderer.set_clouds(had_cl);
+                    g_renderer.set_ambient_field(true);
+                    g_renderer.set_ev100_fixed(had_ev);
+
+                    auto slurp6 = [](const char* pth, std::vector<unsigned char>& out) {
+                        FILE* b = std::fopen(pth, "rb");
+                        if (!b) return false;
+                        std::fseek(b, 0, SEEK_END);
+                        const long n = std::ftell(b);
+                        std::fseek(b, 54, SEEK_SET);
+                        if (n <= 54) { std::fclose(b); return false; }
+                        out.resize(size_t(n - 54));
+                        const size_t got = std::fread(out.data(), 1, out.size(), b);
+                        std::fclose(b);
+                        return got == out.size();
+                    };
+                    std::vector<unsigned char> W6, A6, B6;
+                    const size_t stride = size_t((iw * 3 + 3) / 4) * 4;
+                    const bool read6 = shot6 && slurp6("build/build_window_warm.bmp", W6) &&
+                                       slurp6("build/build_window.bmp", A6) &&
+                                       slurp6("build/build_window_solid.bmp", B6) &&
+                                       A6.size() == B6.size() && A6.size() == W6.size() &&
+                                       A6.size() >= stride * size_t(ih);
+                    double rows = 0.0;
+                    int hole = 0, drift = 0;
+                    if (read6) {
+                        for (int y = 0; y < ih; ++y) {
+                            for (int x = 0; x < iw; ++x) {
+                                const size_t i = stride * size_t(y) + size_t(x) * 3;
+                                int d1 = 0, d0 = 0;
+                                for (int k = 0; k < 3; ++k) {
+                                    d1 = (std::max)(d1, std::abs(int(A6[i + k]) - int(B6[i + k])));
+                                    d0 = (std::max)(d0, std::abs(int(A6[i + k]) - int(W6[i + k])));
+                                }
+                                if (d0 > 8) { ++drift; continue; }
+                                if (d1 > 8) { ++hole; rows += double(y); }
+                            }
+                        }
+                    }
+                    // A BMP's rows run from the BOTTOM, so the camera's own
+                    // horizon -- and the middle of the wall it is level
+                    // with -- is row ih / 2 whichever way they are counted.
+                    const double mid = 0.5 * double(ih);
+                    const double mean = hole > 0 ? rows / double(hole) : -1.0;
+                    const double off = hole > 0 ? (mean - mid) / double(ih) : 1.0;
+                    std::snprintf(buf, sizeof buf,
+                                  "31c the drawn hole is where the GI's is: %d pixels differ from "
+                                  "the same wall solid (%d more moved between two IDENTICAL "
+                                  "captures and are left out), their mean row %.1f of "
+                                  "%d against the camera's own level %.1f -- %+.1f%% of the frame "
+                                  "(at the FOOT, where it used to be drawn, it is 30%% of a frame low)",
+                                  hole, drift, mean, ih, mid, 100.0 * off);
+                    check(read6 && hole > 2000 && std::fabs(off) < 0.06, buf);
+                }
+            }
+        }
+
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
         std::fclose(f);

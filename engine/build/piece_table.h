@@ -168,6 +168,37 @@ static constexpr int kMaxFaceTexels = 256;
 // caught here rather than losing a face in silence.
 static constexpr int kMaxFaces = 6;
 
+// ---------------------------------------------------------------------------
+// THE RAILS ON A WALL'S INSIDE. Two braces laid across the planking, one
+// near the foot and one near the head, standing proud of the face: what
+// tells a wall's two sides apart now that both of them are planked the
+// same way up.
+//
+// THE HEIGHT IS AN INSET FROM EACH END, NOT A SHARE OF THE WALL, and that
+// is the whole of why they line up: every wall stands on the same
+// whole-metre lattice, so a 1 m panel's lower rail and a 2 m wall's lower
+// rail are at the same height above the floor and a run of mixed pieces
+// reads as ONE rail across the lot. A share of the height would put every
+// size at its own level. It is the studs' own argument -- half a metre
+// apart ANCHORED AT x = 0, so a stud lands on each edge whatever the piece
+// is -- turned on its side.
+//
+// They are DRAWN only (`draw_verts`): the hull, the snap lattice, the GI
+// box and the lightmap's six faces all stay the box, exactly as a thatched
+// roof's straw and a campfire's logs do.
+static constexpr float kBraceRise = 0.22f;    // the rail's middle, from the end
+static constexpr float kBraceDeep = 0.15f;    // how tall the rail is
+static constexpr float kBraceProud = 0.045f;  // how far it stands off the face
+static constexpr float kBraceBite = 0.01f;    // and how far it sinks IN, so no
+                                              // two faces are coplanar
+// WHAT A BRACE'S VERTICES SAY THEY ARE MADE OF. The positive `mat` values
+// are the campfire's and the thatch's, and both of those leave the
+// ordinary grain path for a look of their own; a rail is wood like the
+// wall under it and wants that path, only with its grain ALONG itself and
+// without the sheathing's studs painted over it. Negative is what says so
+// in one compare and leaves `i.mat > 0.5f` and `fringe_cut` untouched.
+static constexpr float kMatBrace = -1.0f;
+
 // One face's rect inside its type's tile: the origin in texels, and how
 // many texels it is. Derived; nothing in the data names a face.
 struct Face {
@@ -360,6 +391,12 @@ struct PieceDef {
     bool  occludes_set = false;      // the row overrode it: for the report
     bool  occludes_light = true;
     bool  gi_occluder() const { return occludes && occludes_light; }
+    // THE RAILS ACROSS ITS INSIDE (see kBraceRise): derived -- every wall
+    // with room for them has them -- with `"brace": false` on the row as
+    // the override, which is what a lamp panel and anything else that is
+    // a wall only in its shape wants.
+    bool  brace = false;
+    bool  brace_set = false;         // the row said so itself: for the report
     // The drawn mesh, and the hull the merged cell collider is built from
     // (the same box, wound for Jolt). Model space.
     // `lm` is the vertex's texel coordinate IN ITS TYPE'S TILE (see Face
