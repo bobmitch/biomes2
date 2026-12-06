@@ -138,6 +138,14 @@ public:
     void skin(const float feet[3], float yaw, std::vector<float>& out) const;
     // Where joint j is in the world, for the same placement. False for -1.
     bool joint_world(int j, const float feet[3], float yaw, float out[3]) const;
+    // HOW BIG IT IS DRAWN, about its feet: the body fitted to the capsule
+    // physics walks it in (the model's own top is its hair, 1.84 m on the
+    // male pack, against a 1.70 m body), so a head that clears a beam in
+    // physics clears it on screen too. Every placement above takes it, and
+    // so do the gait's stride and speeds -- shorter legs, shorter strides,
+    // or the feet skate.
+    void  set_scale(float s) { scale_ = s > 0.05f ? s : 1.0f; }
+    float scale() const { return scale_; }
 
     // Instruments, for a report.
     float phase() const { return phase_; }
@@ -168,6 +176,7 @@ private:
     float idle_t_ = 0.0f, air_t_ = 0.0f, land_t_ = -1.0f, swim_t_ = 0.0f, swim_phase_ = 0.0f;
     float action_t_ = -1.0f, torch_ = 0.0f;
     float crouch_ = 0.0f, crouch_phase_ = 0.0f;
+    float scale_ = 1.0f;
     bool  was_air_ = false;
     bool  pelvis_t_on_ = false;
     float pelvis_t_[3] = {0, 0, 0};

@@ -545,7 +545,9 @@ void CharacterAnimator::update(const LocomotionInput& in) {
     // In the water the head rides at the surface, where buoyancy holds the
     // eye: the swim clips lay the body level at the pelvis's height, which
     // stood on the capsule's feet would be a metre and more under water.
-    if (swim_ > 0.0f && head_ >= 0) drop_ -= swim_ * (kSwimHeadY - global_m_[size_t(head_) * 12 + 7]);
+    // kSwimHeadY is in the WORLD's metres and the drop in the model's.
+    if (swim_ > 0.0f && head_ >= 0)
+        drop_ -= swim_ * (kSwimHeadY / scale_ - global_m_[size_t(head_) * 12 + 7]);
 }
 
 // --- clips --------------------------------------------------------------------
@@ -611,7 +613,11 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     const float dt = in.dt, v = in.speed;
     const bool airborne = !in.grounded && !in.swimming;
     idle_t_ += dt;
-    auto spd = [&](int c, float d) { return (c >= 0 && L.clips[size_t(c)].speed > 0.05f) ? L.clips[size_t(c)].speed : d; };
+    // A clip's speed is the model's at its own size; drawn smaller, the same
+    // stride covers less ground (set_scale).
+    auto spd = [&](int c, float d) {
+        return scale_ * ((c >= 0 && L.clips[size_t(c)].speed > 0.05f) ? L.clips[size_t(c)].speed : d);
+    };
     auto stride = [&](int c, float d) { return c >= 0 ? spd(c, d) * L.clips[size_t(c)].duration : d; };
     const float sw = spd(c_walk_, 1.0f), sj = spd(c_jog_, 5.0f), ss = spd(c_sprint_, 8.0f);
     int ca, cb;
@@ -845,9 +851,10 @@ bool CharacterAnimator::joint_world(int j, const float feet[3], float yaw, float
     if (!model_ || j < 0 || size_t(j) >= model_->joints.size()) return false;
     const float* g = &global_m_[size_t(j) * 12];
     const float c = std::cos(yaw), s = std::sin(yaw);
-    out[0] = feet[0] + c * g[3] + s * g[11];
-    out[1] = feet[1] - drop_ + g[7];
-    out[2] = feet[2] - s * g[3] + c * g[11];
+    const float k = scale_;
+    out[0] = feet[0] + k * (c * g[3] + s * g[11]);
+    out[1] = feet[1] + k * (g[7] - drop_);
+    out[2] = feet[2] + k * (-s * g[3] + c * g[11]);
     return true;
 }
 
@@ -855,10 +862,12 @@ void CharacterAnimator::skin(const float feet[3], float yaw, std::vector<float>&
     if (!model_) { out.clear(); return; }
     const CharacterModel& M = *model_;
     out.resize(M.joints.size() * 12);
-    // World = T(feet, less the planted foot's drop) * Ry(yaw); +Z goes to
-    // (sin yaw, 0, cos yaw).
-    const float c = std::cos(yaw), s = std::sin(yaw);
-    const float W[12] = {c, 0, s, feet[0], 0, 1, 0, feet[1] - drop_, -s, 0, c, feet[2]};
+    // World = T(feet, less the planted foot's drop) * Ry(yaw) * S(scale);
+    // +Z goes to (sin yaw, 0, cos yaw). The drop is in the model's own
+    // metres, so it is scaled with the rest.
+    const float k = scale_;
+    const float c = std::cos(yaw) * k, s = std::sin(yaw) * k;
+    const float W[12] = {c, 0, s, feet[0], 0, k, 0, feet[1] - k * drop_, -s, 0, c, feet[2]};
     for (size_t j = 0; j < M.joints.size(); ++j) {
         const float* G = &global_m_[j * 12];
         const float* B = M.joints[j].inv_bind;

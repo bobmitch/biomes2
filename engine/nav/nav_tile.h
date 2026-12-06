@@ -44,7 +44,7 @@ enum Area : unsigned char { kAreaGround = 1, kAreaWade = 2, kAreaSwim = 3 };
 enum Flag : unsigned short { kFlagWalk = 1, kFlagWade = 2, kFlagSwim = 4 };
 
 struct Agent {
-    float radius = 0.4f, height = 1.8f, climb = 0.5f;   // metres; climb over a 0.5 m cell is 45 degrees
+    float radius = 0.4f, height = 1.7f, climb = 0.5f;   // metres; climb over a 0.5 m cell is 45 degrees
 };
 
 // A solid shape stamped into the tile: a vertical cylinder (a trunk, a

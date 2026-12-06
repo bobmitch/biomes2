@@ -164,6 +164,11 @@ std::vector<float> g_bones;
 const float kCamDistMin = 1.2f, kCamDistMax = 18.0f;
 const float kFirstPersonBelow = 0.9f;   // zooming in past this goes to the eye
 const float kCamPivot = 1.55f;          // over the feet: the shoulders
+// CROUCHED, the pivot and the eye come down with the body
+// (PhysicsWorld::kCrouchHeight, 1.20 m against 1.70), eased rather than
+// snapped: 0 standing, 1 crouched.
+const float kCrouchCamDrop = 0.50f;
+float g_crouch_cam = 0.0f;
 
 bool first_person() { return g_cam_dist < kFirstPersonBelow; }
 
@@ -468,16 +473,22 @@ void publish_character() {
 // The walk-mode camera, after the mouse has turned it: the eye in first
 // person, else behind the pivot, pulled in by anything in between.
 void place_walk_camera(float dt) {
+    {
+        const float want = g_physics.character_crouched() ? 1.0f : 0.0f;
+        g_crouch_cam = dt > 0.0f ? g_crouch_cam + (want - g_crouch_cam) * (1.0f - std::exp(-10.0f * dt))
+                                 : want;
+    }
+    const float stance_drop = kCrouchCamDrop * g_crouch_cam;
     if (first_person()) {
         g_camera.x = g_feet[0];
-        g_camera.y = g_feet[1] + kEyeAboveFeet;
+        g_camera.y = g_feet[1] + kEyeAboveFeet - stance_drop;
         g_camera.z = g_feet[2];
         g_cam_dist_now = 0.0f;
         return;
     }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
-    const float pivot[3] = {g_feet[0], g_feet[1] + kCamPivot, g_feet[2]};
+    const float pivot[3] = {g_feet[0], g_feet[1] + kCamPivot - stance_drop, g_feet[2]};
     const float back[3] = {-fwd[0], -fwd[1], -fwd[2]};
     const float margin = 0.3f;
     float allowed = g_cam_dist;
@@ -696,6 +707,11 @@ void step_window_physics(float dt, float t, float vx, float vz, bool jump, float
     if (!g_walk) return;
     sync_sea(t);
     push_frame(dt);
+    // THE STANCE IS PHYSICS'S TO GRANT: crouching always works, standing up
+    // only where the whole body fits, so under a beam the player stays down
+    // whatever the key says -- and the slow walk and the crouch's animation
+    // follow what physics says, not what was asked.
+    g_crouch = g_physics.set_character_crouched(g_crouch);
     g_physics.update(dt, vx, vz, jump, swim);
     g_physics.character_position(g_feet);
 }
@@ -1679,6 +1695,7 @@ void publish_creatures(float dt, const float from[3]) {
         if (it == g_mob_anim.end()) {
             it = g_mob_anim.emplace(m.id, engine::CharacterAnimator()).first;
             it->second.bind(&cr.model(), g_anim.clips() ? &g_anim_lib : nullptr);
+            it->second.set_scale(g_anim.scale());   // a creature walks in the same body
             first = float(m.id % 97u) * 0.031f;   // out of step with its neighbours
         }
         engine::LocomotionInput in;
@@ -7043,6 +7060,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(sf);
         }
         g_anim.bind(&g_renderer.character().model(), clips ? &g_anim_lib : nullptr);
+        // DRAWN TO FIT THE BODY IT WALKS IN: the model's own top is its hair,
+        // 1.84 m on the male pack, and the capsule is 1.70 -- unscaled, a
+        // head that physics lets under an eave goes through it on screen.
+        {
+            const float mh = g_renderer.character().model().height;
+            if (mh > 0.5f) g_anim.set_scale((std::min)(1.0f, g_physics.character_height() / mh));
+        }
     }
     {
         // Where startup went. The 15-20 s before the first frame was always
@@ -13995,6 +14019,98 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(g_feet[2] < rz + 0.4f, buf);
                 if (rid) g_structures.remove(rid);
             }
+
+            // Walk the character from where it stands along +z at `vz` for
+            // `frames`, or until `stop` says so.
+            auto walk_z = [&](float vz, int frames, const std::function<bool()>& stop) {
+                for (int i = 0; i < frames; ++i) {
+                    g_physics.update(1.0f / 60.0f, 0.0f, vz, false, 0.0f);
+                    g_physics.character_position(g_feet);
+                    g_structures.update(g_feet);
+                    frame(0.0f);
+                    if (stop && stop()) break;
+                }
+            };
+
+            // 14c UNDER AN EAVE, which is the case a player reported: a deck,
+            // two walls stood on it as the lattice puts them (on the deck's
+            // mid-plane), and a 45 degree roof on their heads with its EAVE
+            // across the opening between them. A roof's lattice is on its
+            // plate's top, so the plate's underside hangs 0.17 m below the
+            // wall tops: 1.77 m over the deck, which a 1.80 m body plus
+            // Jolt's padding could not pass.
+            const int t_wall3 = g_pieces.find("wood_wall_2x2");
+            if (t_wall3 >= 0 && t_roof3 >= 0) {
+                const float ex = site[0] + 20.0f, ez = site[2] + 4.0f;
+                const float ey = wg.height(ex, ez) + 0.3f;
+                const float ft = g_pieces[t_floor].thickness;
+                const float yaw90[4] = {0.0f, std::sin(0.25f * 3.14159265f), 0.0f,
+                                        std::cos(0.25f * 3.14159265f)};
+                const float fp[3] = {ex, ey, ez};
+                const float mid = ey + 0.5f * ft;
+                const float wl[3] = {ex - 1.0f, mid, ez}, wr[3] = {ex + 1.0f, mid, ez};
+                const float rp[3] = {ex, mid + g_pieces[t_wall3].h, ez};
+                const uint32_t ids[4] = {
+                    g_structures.place(t_floor, fp, ident, g_surv.game_seconds()),
+                    g_structures.place(t_wall3, wl, yaw90, g_surv.game_seconds()),
+                    g_structures.place(t_wall3, wr, yaw90, g_surv.game_seconds()),
+                    g_structures.place(t_roof3, rp, ident, g_surv.game_seconds())};
+                const float drop = g_pieces[t_roof3].thickness * std::sqrt(2.0f);
+                const float head = (mid + g_pieces[t_wall3].h - drop) - (ey + ft);
+                g_physics.place_character(ex, ey + ft + 0.05f, ez - 2.4f);
+                walk_z(0.0f, 30, nullptr);
+                walk_z(3.0f, 150, [&] { return g_feet[2] > ez + 0.6f; });
+                std::snprintf(buf, sizeof buf,
+                              "14c a doorway under a 45 degree eave on 2 m walls has %.2f m over "
+                              "the deck against a %.2f m body: walking at it left them at z %.2f "
+                              "(the eave is at %.2f): %s", double(head),
+                              double(g_physics.character_height()), double(g_feet[2]),
+                              double(ez - 1.0f), g_feet[2] > ez + 0.6f ? "UNDER IT" : "stopped");
+                check(ids[0] && ids[1] && ids[2] && ids[3] && g_feet[2] > ez + 0.6f, buf);
+                for (uint32_t id : ids) if (id) g_structures.remove(id);
+            }
+
+            // 14d CROUCHED, THE BODY IS SHORTER, and standing up is physics's
+            // to grant. A beam 1.35 m over the deck: standing, it stops them;
+            // crouched (1.20 m) they pass under, cannot stand up beneath it,
+            // and can once they are clear.
+            if (t_beam3 >= 0) {
+                const float cx = site[0] + 26.0f, cz = site[2] + 4.0f;
+                const float cy = wg.height(cx, cz) + 0.3f;
+                const float ft = g_pieces[t_floor].thickness;
+                const float fp[3] = {cx, cy, cz}, fp2[3] = {cx, cy, cz + 2.0f}, fp0[3] = {cx, cy, cz - 2.0f};
+                const float bp[3] = {cx, cy + ft + 1.35f, cz};
+                const uint32_t ids[4] = {
+                    g_structures.place(t_floor, fp0, ident, g_surv.game_seconds()),
+                    g_structures.place(t_floor, fp, ident, g_surv.game_seconds()),
+                    g_structures.place(t_floor, fp2, ident, g_surv.game_seconds()),
+                    g_structures.place(t_beam3, bp, ident, g_surv.game_seconds())};
+                g_physics.set_character_crouched(false);
+                g_physics.place_character(cx, cy + ft + 0.05f, cz - 2.5f);
+                walk_z(0.0f, 30, nullptr);
+                walk_z(3.0f, 120, nullptr);
+                const float stood = g_feet[2];
+                // Back off, crouch, and go under.
+                walk_z(-3.0f, 30, nullptr);
+                const bool down = g_physics.set_character_crouched(true);
+                walk_z(1.4f, 300, [&] { return g_feet[2] > cz; });
+                const float under = g_feet[2];
+                walk_z(0.0f, 10, nullptr);
+                const bool stayed = g_physics.set_character_crouched(false);   // true: refused
+                walk_z(1.4f, 300, [&] { return g_feet[2] > cz + 1.3f; });
+                const bool up = !g_physics.set_character_crouched(false);
+                std::snprintf(buf, sizeof buf,
+                              "14d a beam 1.35 m over the deck stops a standing body at z %.2f "
+                              "(the beam at %.2f); crouched (%s, %.2f m) they reach %.2f under it, "
+                              "standing there is %s, and %s once clear at %.2f",
+                              double(stood), double(cz), down ? "granted" : "REFUSED",
+                              double(engine::PhysicsWorld::kCrouchHeight), double(under),
+                              stayed ? "refused" : "GRANTED", up ? "they stand" : "they CANNOT stand",
+                              double(g_feet[2]));
+                check(ids[3] && stood < cz - 0.3f && down && under > cz - 0.01f && stayed && up, buf);
+                g_physics.set_character_crouched(false);
+                for (uint32_t id : ids) if (id) g_structures.remove(id);
+            }
             g_placement.forget_facing();
         }
 
@@ -16397,6 +16513,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // before concluding anything about a dark region.
                 g_renderer.set_post_debug(7.0f);
                 g_renderer.set_ev100_fixed(10.0f);
+                // AND NO CLOUDS, as 31c holds them off. A capture renders until
+                // the cache's queue drains, so toggling the cache -- which
+                // requeues every piece -- changes how many frames the next
+                // still runs, and the clouds' jittered quarter-resolution
+                // history lands a few levels differently in the SKY: 28 pixels
+                // at 5 levels against this check's 2, the day 14c and 14d
+                // started placing pieces just before it. Nothing about a piece.
+                const bool had_cl5 = g_renderer.clouds();
+                g_renderer.set_clouds(false);
                 // A THROWAWAY FIRST: a capture renders sixteen warm-up
                 // frames and the near field, the heightfield GI and the
                 // canopy map carry state across them, so the first still
@@ -16412,6 +16537,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_renderer.set_build_lightmap_fill(1.0f);
                 g_renderer.set_build_trace(true);
                 g_renderer.set_post_debug(0.0f);
+                g_renderer.set_clouds(had_cl5);
                 g_renderer.set_taa(had_taa);
                 g_renderer.set_trees(had_tr);
                 g_renderer.set_foliage(had_fo);

@@ -2051,6 +2051,25 @@ nearest the crosshair and the way to pick another is to point at it.
   source of truth now (`character_height`, `character_half_height`,
   `character_radius`), and `--build-test` asserts the body and the
   navmesh's agent agree.
+  **AND THEN 1.70 (2026-12-06), for a roof's EAVE.** A roof's lattice is
+  on its plate's TOP surface, where every other piece's is mid-thickness,
+  so a roof sitting on 2 m walls hangs its plate's underside 0.17 m
+  (45 degrees) or 0.13 m (shallow) below the wall tops: a doorway with an
+  eave across it left **1.77 m** over the deck against a 1.80 m body and
+  Jolt's 2 cm of padding (a player's snapshot: a walkway between two walls
+  with a roof's eave spanning it). Inside a room it never showed, because
+  the plate rises a metre per metre away from the wall. Collision that
+  stopped at the snap surface was the other option and was not taken: a
+  head 15 cm into the planks under every eave. 0.50 + 0.35 is 1.70, the
+  navmesh's agent is 1.70 with it (seven 0.25 m cells where it was eight),
+  and **the drawn body is SCALED TO FIT** (`CharacterAnimator::set_scale`,
+  the capsule over the model's own top -- 1.84 m on the male pack, his
+  hair, so 0.924; creatures share it): unscaled, a head physics lets under
+  an eave goes through it on screen. The scale is in the animator's one
+  placement transform, so skinning, `joint_world` (the torch, the axe's
+  origin) and the planted foot agree, and the gait's speeds and stride
+  scale with it or the shorter legs would skate. `--build-test` 14c is
+  the reported case: 1.77 m of eave over the deck, and they walk under.
 - **Collision is ONE merged static mesh per cell**, not a body per
   piece: the 14-piece hut in `--build-test` is **2 bodies**. The pieces
   stay individual in the map, so destroying one is still a piece going
@@ -4725,8 +4744,16 @@ behaviour scripts): every phase of the ADR.**
   while held; Right Ctrl does nothing); 1.4 m/s (`stealth.crouch_speed`),
   no sprint -- Shift, a jump or swimming stands the player up. The
   animator blends `Crouch_Idle_Loop` to `Crouch_Fwd_Loop` by speed on the
-  crouch's own phase (`LocomotionInput::crouch`). The capsule keeps its
-  height.
+  crouch's own phase (`LocomotionInput::crouch`). **The capsule is
+  1.20 m crouched** (`PhysicsWorld::set_character_crouched`, Jolt's
+  `SetShape`, feet where they were): going down always succeeds, standing
+  back up only where the whole 1.70 m body fits -- under a beam the player
+  stays down whatever the key says, and `step_window_physics` makes
+  `g_crouch` whatever physics granted, so the slow walk and the crouch
+  animation follow the body. The camera's pivot and the first-person eye
+  come down 0.5 m with it, eased. `--build-test` 14d: a beam 1.35 m over a
+  deck stops a standing body, passes a crouched one, refuses to let it
+  stand up beneath it and lets it once clear.
 - **Sound** (`engine/player/stealth.h`): a source level in dB at 1 m --
   silent standing, crouch walk 35, walk 50, jog 60, sprint 70 (by speed,
   walk 1.4 m/s, jog 5, sprint 8), swimming 55, treading water 40, +4

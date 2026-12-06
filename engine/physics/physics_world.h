@@ -333,6 +333,17 @@ public:
     // (nav_tile.h), and a mesh that promises headroom the body does not
     // have is a mesh that lies: --build-test asserts the two agree.
     float character_height() const { return 2.0f * (half_height_ + radius_); }
+    // CROUCHED, THE BODY IS SHORTER: the capsule is swapped for one
+    // kCrouchHeight tall, feet where they were. Going down always succeeds;
+    // standing back up succeeds only if the full body FITS where it is --
+    // under a beam or an eave it stays crouched, which is what crouching
+    // under something is. Returns the stance actually in force, which is
+    // what the caller should believe.
+    bool  set_character_crouched(bool crouched);
+    bool  character_crouched() const { return crouched_; }
+    // Head to heel AS IT STANDS NOW: character_height(), or the crouch's.
+    float character_body_height() const { return crouched_ ? kCrouchHeight : character_height(); }
+    static constexpr float kCrouchHeight = 1.20f;
 
     // One character's water and motion state between steps.
     struct BodyState {
@@ -386,8 +397,16 @@ private:
     // every doorway anyone builds, was simply too low to walk through.
     // 0.55 + 0.35 is the honest 1.80, and the walk camera's pivot at
     // 1.55 m over the feet lands where a head does.
+    //
+    // AND THEN 1.70 (2026-12-06): a roof's lattice is on its plate's TOP,
+    // so the plate's underside at an eave hangs 0.17 m (45 degrees) or
+    // 0.13 m (the shallow pitch) below the wall top it rests on, and a
+    // doorway under an eave left 1.77 m over a deck against a 1.80 m body
+    // and Jolt's 2 cm of padding. 1.70 clears it by 7 cm, the navmesh's
+    // agent is 1.70 with it, and the drawn body is scaled to fit.
     float radius_ = 0.35f;
-    float half_height_ = 0.55f;
+    float half_height_ = 0.50f;
+    bool  crouched_ = false;
 };
 
 }  // namespace engine

@@ -1,6 +1,7 @@
 #include "engine/physics/physics_world.h"
 #include "engine/render/water_wave.h"
 
+#include <cfloat>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -104,6 +105,9 @@ struct PhysicsWorld::Impl {
     JPH::Ref<JPH::CharacterVirtual> character;
     JPH::RefConst<JPH::Shape> character_shape;
     JPH::Ref<JPH::CharacterVirtualSettings> character_settings;
+    // The two bodies the player swaps between: standing and crouched, both
+    // with their feet at the character's position.
+    JPH::RefConst<JPH::Shape> stand_shape, crouch_shape;
     std::unordered_map<int, JPH::Ref<JPH::CharacterVirtual> > walkers;
     std::unordered_map<uint32_t, JPH::Ref<JPH::TwoBodyConstraint> > hinges;
     // The player and every creature collide with each other.
@@ -153,6 +157,20 @@ bool PhysicsWorld::init(std::string& error) {
         return false;
     }
 
+    {
+        const float ch = 0.5f * kCrouchHeight - radius_;      // its cylinder's half height
+        JPH::RotatedTranslatedShapeSettings low(
+            JPH::Vec3(0.0f, ch + radius_, 0.0f), JPH::Quat::sIdentity(),
+            new JPH::CapsuleShape(ch, radius_));
+        JPH::ShapeSettings::ShapeResult lr = low.Create();
+        if (lr.HasError()) {
+            error = std::string("crouched character shape: ") + lr.GetError().c_str();
+            return false;
+        }
+        impl_->stand_shape = shape.Get();
+        impl_->crouch_shape = lr.Get();
+    }
+    crouched_ = false;
     JPH::Ref<JPH::CharacterVirtualSettings> cs = new JPH::CharacterVirtualSettings();
     cs->mShape = shape.Get();
     cs->mMaxSlopeAngle = JPH::DegreesToRadians(50.0f);
@@ -1054,6 +1072,22 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
                       impl_->system.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
                       impl_->system.GetDefaultLayerFilter(Layers::MOVING),
                       {}, {}, impl_->temp);
+}
+
+bool PhysicsWorld::set_character_crouched(bool crouched) {
+    if (!impl_ || !impl_->character || crouched == crouched_) return crouched_;
+    // Down: any depth will do, a smaller capsule inside a bigger one cannot
+    // be penetrating anything the bigger one was not. Up: refused if the
+    // standing body would sink into something by more than the padding --
+    // Jolt's own rule for a stance change -- and the player stays down.
+    const float max_pen = crouched ? FLT_MAX
+                                   : 1.5f * impl_->character_settings->mCharacterPadding;
+    const bool ok = impl_->character->SetShape(
+        crouched ? impl_->crouch_shape.GetPtr() : impl_->stand_shape.GetPtr(), max_pen,
+        impl_->system.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
+        impl_->system.GetDefaultLayerFilter(Layers::MOVING), {}, {}, impl_->temp);
+    if (ok) crouched_ = crouched;
+    return crouched_;
 }
 
 void PhysicsWorld::character_position(float out[3]) const {
