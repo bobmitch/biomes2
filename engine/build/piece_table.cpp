@@ -93,8 +93,12 @@ void axis_points(float lo, float hi, std::vector<float>& out) {
 
 void build_snaps(PieceDef& d) {
     std::vector<float> xs, ys, zs;
-    if (d.kind == PieceKind::Roof45) {
-        // A ROOF'S LATTICE IS LAID OUT IN PLAN AND LIFTED ONTO THE PLATE.
+    if (d.kind == PieceKind::Roof45 || d.kind == PieceKind::Stair) {
+        // A ROOF'S LATTICE IS LAID OUT IN PLAN AND LIFTED ONTO THE PLATE,
+        // and a STAIR'S is the same thing for the same reason: its plan
+        // run is a whole number of metres and its slope never is. That is
+        // what lands a stair's foot on the floor it stands on and its head
+        // on the floor it arrives at, with nothing having to say so.
         // The slope's own length is 2.83 m on a 2 x 2 at 45 degrees, and
         // for any pitch worth having it is not a whole number of metres;
         // its PLAN depth is. So the points are whole metres across and
@@ -366,6 +370,103 @@ void add_quad_out(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, 
     } else {
         idx.push_back(base); idx.push_back(base + 2); idx.push_back(base + 1);
         idx.push_back(base); idx.push_back(base + 3); idx.push_back(base + 2);
+    }
+}
+
+// A BOX SHEARED ALONG z: its top surface runs from (z0, y0) to (z1, y1) and
+// its underside is `depth` vertically below, which is how a pitched piece's
+// thickness is measured here (a roof's plate says why). Six quads, wound
+// from the outward direction each one faces.
+void add_sheared(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, float x0, float x1,
+                 float z0, float z1, float y0, float y1, float depth, float mat) {
+    const float t[4][3] = {{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z1}, {x0, y1, z1}};
+    float b[4][3];
+    for (int i = 0; i < 4; ++i) {
+        b[i][0] = t[i][0];
+        b[i][1] = t[i][1] - depth;
+        b[i][2] = t[i][2];
+    }
+    const float up[3] = {0, 1, 0}, dn[3] = {0, -1, 0};
+    const float px[3] = {1, 0, 0}, nx[3] = {-1, 0, 0};
+    const float pz[3] = {0, 0, 1}, nz[3] = {0, 0, -1};
+    add_quad_out(v, idx, t[0], t[1], t[2], t[3], up, mat);
+    add_quad_out(v, idx, b[3], b[2], b[1], b[0], dn, mat);
+    add_quad_out(v, idx, b[0], b[1], t[1], t[0], nz, mat);
+    add_quad_out(v, idx, t[3], t[2], b[2], b[3], pz, mat);
+    add_quad_out(v, idx, b[3], b[0], t[0], t[3], nx, mat);
+    add_quad_out(v, idx, b[1], b[2], t[2], t[1], px, mat);
+}
+
+// --- A STAIR: ITS STEPS, ITS JOINERY AND WHAT IT IS COLLIDED AS -----------
+// Model space is the roof's: x across, z the PLAN run from the foot at z0
+// to the head at z1, y up from the foot. The plate `d.verts` already holds
+// runs from (z0, 0) to (z1, rise), so step i's tread sits at i x riser and
+// the plate's own top surface under it is at (i - 1) x riser -- the steps
+// sit ON the plate by construction and nothing has to be measured twice.
+void build_stair(PieceDef& d) {
+    const float rise = d.rise > 0.0f ? d.rise : d.h;
+    const int n = d.steps > 0 ? d.steps : 1;
+    const float r = rise / float(n), t = d.h / float(n);
+    const float x0 = -0.5f * d.w, x1 = 0.5f * d.w, z0 = -0.5f * d.h;
+    const float slen = std::sqrt(rise * rise + d.h * d.h);
+    const float drop = d.thickness * slen / d.h;     // the plate's VERTICAL thickness
+
+    // --- what is DRAWN: the plate as the mesh has it (its soffit and its
+    // rims), then the joinery over it.
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    for (const PieceDef::Vertex& x : d.verts) v.push_back(x);
+    for (uint32_t k : d.idx) idx.push_back(k);
+    // The steps run the FULL width and a carriage board covers each end of
+    // them, standing a centimetre PROUD -- the wall brace's trick in
+    // reverse. A step's end face and the plate's own side are then
+    // coplanar, which is a z-fight waiting for a camera angle, and it
+    // never shows because the board in front of them always wins.
+    const float xi0 = x0, xi1 = x1;
+    for (int i = 1; i <= n; ++i) {
+        const float ty = float(i) * r;               // the tread's own surface
+        const float zf = z0 + float(i - 1) * t;      // its front, where the riser is
+        const float zb = z0 + float(i) * t;
+        const float tlo[3] = {xi0, ty - kStairTread, zf - kStairNosing};
+        const float thi[3] = {xi1, ty, zb};
+        add_box(v, idx, tlo, thi, kMatStep);
+        // The riser, SET BACK under the nosing -- the shadow line that
+        // overhang draws is most of what says "stair" at a distance -- and
+        // run a little low so it is buried in the plate rather than
+        // meeting it exactly.
+        const float rlo[3] = {xi0, ty - r - 0.03f, zf};
+        const float rhi[3] = {xi1, ty - kStairTread, zf + kStairRiserT};
+        add_box(v, idx, rlo, rhi, kMatStep);
+    }
+    // THE CARRIAGE BOARDS: one down each side, running the whole flight
+    // with its top edge on the PLATE's own top surface, so the steps sit
+    // ON it and their sawtooth ends show above it.
+    //
+    // A CLOSED STRINGER WAS BUILT FIRST and is the reason this one is not:
+    // with its top edge on the NOSING line it covers the step ends
+    // completely, which is what a joiner does and what a stair in a house
+    // looks like -- and from the side the whole piece then reads as a
+    // plain sloping board with no stair in it at all. Open, every step is
+    // in the silhouette from any angle. Nothing here stands above the
+    // walking surface either way, so the hull owes it nothing.
+    for (int side = 0; side < 2; ++side) {
+        const float sx0 = side ? x1 + kStairProud - kStairString : x0 - kStairProud;
+        const float sx1 = side ? x1 + kStairProud : x0 - kStairProud + kStairString;
+        add_sheared(v, idx, sx0, sx1, z0, z0 + d.h, 0.0f, rise, drop + kStairHang, kMatString);
+    }
+
+    // --- what it is COLLIDED as: the plate, and a box per STEP, each
+    // running the FULL width (no gap at the sides to catch a foot) from
+    // inside the plate up to its tread. The nosings are left out on
+    // purpose: an overhang is something for a capsule to snag on.
+    std::vector<PieceDef::Vertex>& cv = d.collide_verts;
+    std::vector<uint32_t>& ci = d.collide_idx;
+    for (const PieceDef::Vertex& x : d.verts) cv.push_back(x);
+    for (uint32_t k : d.idx) ci.push_back(k);
+    for (int i = 1; i <= n; ++i) {
+        const float lo[3] = {x0, float(i) * r - r - drop, z0 + float(i - 1) * t};
+        const float hi[3] = {x1, float(i) * r, z0 + float(i) * t};
+        add_box(cv, ci, lo, hi);
     }
 }
 
@@ -676,7 +777,8 @@ void PieceTable::build_geometry(PieceDef& d) {
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
             break;
         }
-        case PieceKind::Roof45: {
+        case PieceKind::Roof45:
+        case PieceKind::Stair: {
             // A SLOPED PLATE: w across, rising `rise` over h of depth, so
             // 45 degrees when they are equal -- which is what the kind is
             // named for and what every roof in the table was until a
@@ -725,8 +827,10 @@ void PieceTable::build_geometry(PieceDef& d) {
             quad(under[1], under[2], plate[2], plate[1], 1.0f, 0.0f, 0.0f);
             d.lo[0] = x0; d.lo[1] = -drop; d.lo[2] = z0;
             d.hi[0] = x1; d.hi[1] = rise;  d.hi[2] = z1;
-            // A COVERED roof draws its thatch and rafters over the plate.
-            if (d.cover >= 0) build_thatch(d);
+            // A STAIR puts its steps on the plate and is collided as them;
+            // a COVERED roof draws its thatch and rafters over it.
+            if (d.kind == PieceKind::Stair) build_stair(d);
+            else if (d.cover >= 0) build_thatch(d);
             break;
         }
         // A POST STANDS AND A BEAM LIES, and that is the whole
@@ -778,14 +882,20 @@ void PieceTable::build_geometry(PieceDef& d) {
     // kind in the table, roof included, so this is the same twelve
     // triangles and the right shape.
     {
-        d.hull.reserve(d.verts.size() * 3);
-        for (const PieceDef::Vertex& x : d.verts)
+        // ...or what the kind says it collides as, where that is neither
+        // the box nor what is drawn: a STAIR is its plate plus a box per
+        // step (build_stair says why).
+        const std::vector<PieceDef::Vertex>& cv =
+            d.collide_verts.empty() ? d.verts : d.collide_verts;
+        const std::vector<uint32_t>& ci = d.collide_verts.empty() ? d.idx : d.collide_idx;
+        d.hull.reserve(cv.size() * 3);
+        for (const PieceDef::Vertex& x : cv)
             for (int k = 0; k < 3; ++k) d.hull.push_back(x.pos[k]);
-        d.hull_idx.reserve(d.idx.size());
-        for (size_t i = 0; i + 2 < d.idx.size(); i += 3) {
-            d.hull_idx.push_back(d.idx[i]);
-            d.hull_idx.push_back(d.idx[i + 2]);
-            d.hull_idx.push_back(d.idx[i + 1]);
+        d.hull_idx.reserve(ci.size());
+        for (size_t i = 0; i + 2 < ci.size(); i += 3) {
+            d.hull_idx.push_back(ci[i]);
+            d.hull_idx.push_back(ci[i + 2]);
+            d.hull_idx.push_back(ci[i + 1]);
         }
     }
     // The bounding sphere about the origin, for the snap search.
@@ -804,7 +914,7 @@ void PieceTable::build_geometry(PieceDef& d) {
     }
     d.gi_cp = 1.0f;
     d.gi_sp = 0.0f;
-    if (d.kind == PieceKind::Roof45) {
+    if (d.kind == PieceKind::Roof45 || d.kind == PieceKind::Stair) {
         const float t = d.thickness;
         const float rise = d.rise > 0.0f ? d.rise : d.h;
         const float slen = std::sqrt(rise * rise + d.h * d.h);
@@ -841,8 +951,14 @@ void PieceTable::build_geometry(PieceDef& d) {
         // wall's 12 cm TOP and BOTTOM rims -- which are the squeezed gaps
         // under the floor above and against the deck below, and nothing
         // like what a rail in a room is lit by.
+        // A STAIR'S TREADS AND RISERS take the PLATE's top face, which is
+        // the first quad every pitched piece emits: by their own normals a
+        // riser would take the plate's thin lower end cap, so every riser
+        // on the flight would be lit by the one strip of wood at its foot.
         const float laid[3] = {0.0f, 0.0f, -1.0f};
-        const float* nd = x.mat < -0.5f ? laid : x.nrm;
+        const float* nd = x.nrm;
+        if (x.mat < -1.5f && x.mat > -2.5f) nd = d.verts[0].nrm;
+        else if (x.mat < -0.5f && x.mat > -1.5f) nd = laid;
         int best = 0;
         float bd = -2.0f;
         for (size_t f = 0; f < d.faces.size(); ++f) {
@@ -942,7 +1058,9 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "post") d.kind = PieceKind::Post;
             else if (kind == "beam") d.kind = PieceKind::Beam;
             else if (kind == "campfire") d.kind = PieceKind::Campfire;
-            else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam or campfire");
+            else if (kind == "stair") d.kind = PieceKind::Stair;
+            else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
+                                                 "campfire or stair");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -957,8 +1075,30 @@ bool PieceTable::load(const char* path, std::string& error) {
                     throw std::runtime_error(d.id + ": only a wall has an opening");
             }
             if (d.rise < 0.0f) throw std::runtime_error(d.id + ": shape.rise must be positive");
-            if (d.rise > 0.0f && d.kind != PieceKind::Roof45)
-                throw std::runtime_error(d.id + ": only a roof has a rise");
+            if (d.rise > 0.0f && d.kind != PieceKind::Roof45 && d.kind != PieceKind::Stair)
+                throw std::runtime_error(d.id + ": only a roof or a stair has a rise");
+            // A STAIR'S STEPS, derived: the climb over the riser height the
+            // row asks for, rounded. REFUSED and not clamped past the cap,
+            // and refused if the draw's packed word could not say what
+            // shape it is (build_renderer.cpp packs the run and the climb
+            // where a wall's opening goes, in centimetres).
+            if (sh.has("step_rise")) {
+                if (d.kind != PieceKind::Stair)
+                    throw std::runtime_error(d.id + ": only a stair has a step_rise");
+                d.step_rise = float(sh.number("step_rise"));
+            }
+            if (d.kind == PieceKind::Stair) {
+                const float climb = d.rise > 0.0f ? d.rise : d.h;
+                if (d.step_rise < 0.05f || d.step_rise > 0.6f)
+                    throw std::runtime_error(d.id + ": shape.step_rise is 0.05 to 0.6 m");
+                d.steps = int(std::floor(climb / d.step_rise + 0.5f));
+                if (d.steps < 1) d.steps = 1;
+                if (d.steps > kMaxSteps)
+                    throw std::runtime_error(d.id + ": more steps than a stair may have");
+                if (climb >= 5.11f || d.h >= 5.11f)
+                    throw std::runtime_error(d.id + ": a stair's run and climb are capped at 5.1 m, "
+                                                    "which is what the draw's packed word holds");
+            }
             if (d.w <= 0.0f || d.h <= 0.0f || d.thickness <= 0.0f)
                 throw std::runtime_error(d.id + ": shape w, h and thickness must be positive");
             if (d.health <= 0.0f) throw std::runtime_error(d.id + ": health must be positive");
@@ -1108,6 +1248,12 @@ bool PieceTable::load(const char* path, std::string& error) {
                         break;
                     case PieceKind::Post:
                     case PieceKind::Beam: d.scan_primary = d.scan_secondary = timber; break;
+                    // A STAIR wears BOTH: its treads and risers are boards
+                    // laid across it, its stringers sticks running up it.
+                    case PieceKind::Stair:
+                        d.scan_primary = boards;
+                        d.scan_secondary = timber;
+                        break;
                     case PieceKind::Campfire: break;
                 }
             }

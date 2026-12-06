@@ -80,6 +80,15 @@
      "description": "Twenty-seven degrees: two metres across for one of rise.",
      "cost": [{"item": "wood", "count": 4}]},
 
+    {"id": "wood_stair_2x2x1", "name": "Wood stair 2x2 shallow", "piece": "wood_stair_2x2x1",
+     "station": "workbench", "category": "building/stairs",
+     "description": "Five steps up a metre, with a going you can put a whole boot on.",
+     "cost": [{"item": "wood", "count": 4}]},
+    {"id": "wood_stair_2x2x2", "name": "Wood stair 2x2", "piece": "wood_stair_2x2x2",
+     "station": "workbench", "category": "building/stairs",
+     "description": "A storey in one module: eight steps up two metres, and steep with it.",
+     "cost": [{"item": "wood", "count": 6}]},
+
     {"id": "mushroom_lamp", "name": "Mushroom lamp", "piece": "mushroom_lamp", "station": "workbench", "category": "building/lights",
      "description": "Glowing caps behind a wooden frame. No flame, so it will not burn the house down.",
      "cost": [{"item": "wood", "count": 1}, {"item": "glow_mushroom", "count": 3}]},

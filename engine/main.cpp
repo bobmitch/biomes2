@@ -3646,6 +3646,77 @@ int run_nav_report() {
                 if (id) g_structures.remove(id);
             build_world_changed();
             settle(1, 20000);
+
+            // --- a STAIR, and whether anything but the player can use one --
+            // The other half of "a slope for the GI, or for the navmesh
+            // too": a stair's hull is its STEPS, so what Recast gets is a
+            // flight of flat treads with risers between them.
+            //
+            // AND THE SHALLOW ONE IS THE ONLY ONE THAT FITS, which is a
+            // fact about the navmesh and not about the stair. Recast's
+            // `rcFilterLedgeSpans` calls a span a ledge when the heights
+            // of its walkable NEIGHBOURS span more than one climb, and on
+            // a ramp or a flight the two neighbours along the slope sit
+            // one cell up and one cell down -- so the rule is 2 x (the
+            // rise over a 0.5 m cell) <= the 0.5 m climb, which is a slope
+            // of atan(0.5) = 26.57 degrees. The 2 x 2 x 1 stair is 26.57
+            // degrees exactly and passes; a 2 m climb over a 2 m run is 45
+            // and cannot, at any slope angle -- `rcMarkWalkableTriangles`
+            // would refuse its plate as well (it is called at 45 here and
+            // tests `norm.y > cos(45)` strictly), and raising either limit
+            // reaches every 45 degree ROOF too. The player still walks up
+            // it: Jolt's character is built for steps and has no such
+            // rule. A creature would need an off-mesh connection, which is
+            // what Detour has them for and what nothing here reads yet.
+            std::fprintf(f, "\nH2. a stair\n");
+            for (int q = 0; q < 2; ++q) {
+                const char* sid_name = q ? "wood_stair_2x2x2" : "wood_stair_2x2x1";
+                const int t_stair = g_pieces.find(sid_name);
+                if (t_stair < 0) { check(false, "the stair's piece type exists"); continue; }
+                const engine::build::PieceDef& sd = g_pieces[t_stair];
+                const float climb = sd.rise > 0.0f ? sd.rise : sd.h;
+                const float sy = wg.height(site[0], site[2]);
+                const float sp[3] = {site[0], sy, site[2]};
+                float qr[4];
+                yaw_q(0.0f, qr);
+                const size_t b3 = g_nav.stats().built;
+                const uint32_t stid = g_structures.place(t_stair, sp, qr, 0.0);
+                build_world_changed();
+                const auto rs = settle(1, 20000);
+                // The middle of the TOP tread, and open ground short of
+                // the foot. `nearest` has to find the mesh AT the top, not
+                // the nearest poly to it -- which for a stair is the
+                // ground underneath.
+                const float head[3] = {site[0], sy + climb, site[2] + 0.5f * sd.h - 0.2f};
+                const float foot[3] = {site[0], sy, site[2] - 0.5f * sd.h - 3.0f};
+                float onstair[3];
+                const bool top_on_mesh = g_nav.nearest(head, ext, kGround, onstair) &&
+                                         std::fabs(onstair[0] - head[0]) < 0.8f &&
+                                         std::fabs(onstair[2] - head[2]) < 0.8f &&
+                                         onstair[1] > sy + climb - 0.6f;
+                std::vector<float> pts;
+                float len = 0.0f;
+                bool complete = false;
+                const bool up = top_on_mesh &&
+                                g_nav.path(foot, onstair, kGround, pts, &len, &complete) && complete;
+                std::snprintf(buf, sizeof buf,
+                              "%s (%.0f m of climb over %.0f, %d steps): %zu tiles rebuilt in "
+                              "%.0f ms; its top tread is %s (%.2f m up against %.2f asked), and a "
+                              "path to it from 3 m short of the foot is %s, %.1f m long",
+                              sid_name, double(climb), double(sd.h), sd.steps,
+                              g_nav.stats().built - b3, rs.second,
+                              top_on_mesh ? "ON THE MESH" : "off the mesh",
+                              double(onstair[1] - sy), double(climb),
+                              up ? "COMPLETE" : "NOT complete", double(len));
+                // Only the shallow one is asserted, for the reason above;
+                // the steep one is REPORTED, because the day the agent's
+                // climb or the cell size changes this is where it shows.
+                if (q == 0) check(up, buf);
+                else std::fprintf(f, "  (not asserted) %s\n", buf);
+                if (stid) g_structures.remove(stid);
+                build_world_changed();
+                settle(1, 20000);
+            }
         }
     }
 
@@ -15913,7 +15984,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const engine::build::PieceDef& d = g_pieces[i];
                 const bool room = d.kind == engine::build::PieceKind::Wall ||
                                   d.kind == engine::build::PieceKind::Floor ||
-                                  d.kind == engine::build::PieceKind::Roof45;
+                                  d.kind == engine::build::PieceKind::Roof45 ||
+                                  d.kind == engine::build::PieceKind::Stair;
                 if (room) ++enclosing;
                 if (!d.occludes) {
                     ++out;
@@ -17088,6 +17160,137 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     check(read6 && hole > 2000 && std::fabs(off) < 0.06, buf);
                 }
             }
+        }
+
+        // --- 32. a stair: three shapes from one set of numbers ---------------
+        // The light gets a PLATE (a roof's own pitched slab, six quads, so
+        // it is the lightmap's faces and the GI's box); physics and the
+        // navmesh get the STEPS; the eye gets the joinery. That split is
+        // the whole design, and most of what can go wrong with it is the
+        // three drifting apart -- so this measures them against each other
+        // rather than against a picture.
+        std::fprintf(f, "\n32. a stair\n");
+        {
+            const char* ids[2] = {"wood_stair_2x2x1", "wood_stair_2x2x2"};
+            for (int q = 0; q < 2; ++q) {
+                const int si = g_pieces.find(ids[q]);
+                if (si < 0) { check(false, "32a the table has no stair"); continue; }
+                const engine::build::PieceDef& sd = g_pieces[si];
+                const float climb = sd.rise > 0.0f ? sd.rise : sd.h;
+                const float r = climb / float(sd.steps), t = sd.h / float(sd.steps);
+                // 32a THE PLATE IS STILL A ROOF'S. Six quads and six faces
+                // is what the surface cache allots a tile for, and a kind
+                // that grew a seventh would lose one in silence.
+                std::snprintf(buf, sizeof buf,
+                              "32a %s: %.0f m of climb over %.0f m of run is %d steps of %.2f x "
+                              "%.2f m (%.1f degrees); the plate is %zu quads and %zu lightmap "
+                              "faces, and its GI box is pitched (cos %.3f, sin %.3f) and occludes "
+                              "(%d)", sd.id.c_str(), double(climb), double(sd.h), sd.steps,
+                              double(r), double(t),
+                              57.29578 * std::atan2(double(climb), double(sd.h)),
+                              sd.verts.size() / 4, sd.faces.size(), double(sd.gi_cp),
+                              double(sd.gi_sp), sd.gi_occluder() ? 1 : 0);
+                check(sd.verts.size() == 24 && sd.faces.size() == 6 && sd.gi_sp > 0.01f &&
+                      sd.gi_occluder() && sd.steps >= 4, buf);
+
+                // 32b AND THE HULL IS THE STEPS, NOT THE PLATE. One box a
+                // step on top of the plate, each one's top ON its tread:
+                // that is the whole reason the hull is not simply what is
+                // drawn, and the number to watch is how far a foot can be
+                // from the tread under it. A ramp through the nosings
+                // floats a whole riser at the back of each tread; a ramp
+                // through their middles sinks half a riser into the front
+                // of one; these are the treads.
+                float worst = 0.0f;
+                int boxes = 0;
+                for (size_t i = 0; i + 3 < sd.collide_verts.size(); i += 24) {
+                    // add_box emits -x, +x, -y, +y, -z, +z: quad 3 is the top.
+                    const float top = sd.collide_verts[i + 3 * 4].pos[1];
+                    const float zf = sd.collide_verts[i + 4 * 4].pos[2];
+                    if (i < 24) continue;                    // the plate itself
+                    ++boxes;
+                    const float tread = std::floor((zf + 0.5f * sd.h) / t + 0.5f) + 1.0f;
+                    worst = (std::max)(worst, std::fabs(top - tread * r));
+                }
+                std::snprintf(buf, sizeof buf,
+                              "32b its hull is the PLATE and a box a STEP: %d step boxes for %d "
+                              "steps, each top within %.4f m of its own tread, %zu triangles in "
+                              "all (the drawn mesh has %zu)",
+                              boxes, sd.steps, double(worst), sd.hull_idx.size() / 3,
+                              sd.draw_idx.size() / 3);
+                check(boxes == sd.steps && worst < 1e-3f &&
+                      sd.hull_idx.size() == 36 * size_t(1 + sd.steps) &&
+                      !sd.draw_verts.empty(), buf);
+
+                // 32d AND ITS LATTICE IS A ROOF'S: laid out in PLAN and
+                // lifted onto the plate, so the foot sits on the floor it
+                // stands on and the head on the floor it arrives at, with
+                // nothing in the data saying either. A lattice up the
+                // SLOPE could not: 2 m of climb over 2 m of run is 2.83 m
+                // of going and never a whole number of metres.
+                int low = 0, high = 0, off = 0;
+                for (const engine::build::SnapPoint& sn : sd.snaps) {
+                    const float px = sn.p[0], py = sn.p[1], pz = sn.p[2];
+                    if (std::fabs(px - std::floor(px + 0.5f)) > 1e-4f ||
+                        std::fabs(pz - std::floor(pz + 0.5f)) > 1e-4f) ++off;
+                    if (std::fabs(py) < 1e-4f) ++low;
+                    if (std::fabs(py - climb) < 1e-4f) ++high;
+                }
+                std::snprintf(buf, sizeof buf,
+                              "32d its snap lattice is laid out in PLAN and lifted: %zu points, "
+                              "all on whole metres across and along (%d are not), %d at the foot's "
+                              "own level and %d at the head's %.2f m",
+                              sd.snaps.size(), off, low, high, double(climb));
+                check(sd.snaps.size() == 9 && off == 0 && low == 3 && high == 3, buf);
+            }
+
+            // --- 32c AND A PLAYER WALKS UP IT ------------------------------
+            // The one that matters, and the reason the hull is the steps:
+            // Jolt's CharacterVirtual has mWalkStairsStepUp at 0.4 m and
+            // sticks to the floor on the way down, so a 0.25 m riser is
+            // what it is built for -- where a 45 degree ramp is one degree
+            // inside its slope limit and nowhere near the navmesh's.
+            {
+                const float ident[4] = {0, 0, 0, 1};
+                for (int q = 0; q < 2; ++q) {
+                    const int si = g_pieces.find(ids[q]);
+                    if (si < 0) continue;
+                    const engine::build::PieceDef& sd = g_pieces[si];
+                    const float climb = sd.rise > 0.0f ? sd.rise : sd.h;
+                    const float sx = site[0] + 14.0f + 8.0f * float(q), sz = site[2] + 16.0f;
+                    const float gy = wg.height(sx, sz);
+                    const float sp[3] = {sx, gy, sz};
+                    const uint32_t sid = g_structures.place(si, sp, ident, g_surv.game_seconds());
+                    build_world_changed();
+                    g_physics.place_character(sx, gy + 1.0f, sz - 0.5f * sd.h - 1.6f);
+                    for (int i = 0; i < 40; ++i) {
+                        g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                        g_physics.character_position(g_feet);
+                        g_structures.update(g_feet);
+                        frame(0.0f);
+                    }
+                    const float from = g_feet[1];
+                    float peak = g_feet[1];
+                    for (int i = 0; i < 300; ++i) {
+                        g_physics.update(1.0f / 60.0f, 0.0f, 2.2f, false, 0.0f);
+                        g_physics.character_position(g_feet);
+                        g_structures.update(g_feet);
+                        peak = (std::max)(peak, g_feet[1]);
+                        frame(0.0f);
+                    }
+                    const float got = peak - from;
+                    std::snprintf(buf, sizeof buf,
+                                  "32c %s: five seconds walking at it took their feet up %.2f m of "
+                                  "a %.2f m climb (from %.2f to %.2f, ending at z %.2f past a head "
+                                  "at %.2f)", sd.id.c_str(), double(got), double(climb),
+                                  double(from), double(peak), double(g_feet[2]),
+                                  double(sz + 0.5f * sd.h));
+                    check(got > climb - 0.25f, buf);
+                    if (sid) g_structures.remove(sid);
+                    build_world_changed();
+                }
+            }
+            g_placement.forget_facing();
         }
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

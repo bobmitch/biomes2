@@ -177,6 +177,40 @@
       "health": 320
     },
     {
+      "id": "wood_stair_2x2x1",
+      "material": "wood",
+      "name": "Wood stair 2x2 shallow",
+      "category": "stairs",
+      "_note": "A STAIR IS A ROOF YOU WALK ON, and nearly all of it is the roof's own code: a pitched PLATE is its six lightmap faces, its GI box and its snap lattice, and the steps sit on that plate. `step_rise` is the riser height asked for and the count is the climb over it, so 1 m of rise here is five steps of 0.2 with a comfortable 0.4 m going. It occludes light like a wall -- the plate is a solid slab along the slope, and the risers are closed, so there is no gap to argue about; what it does NOT block is the space under it, because the GI box is the plate and not the wedge.",
+      "shape": {
+        "kind": "stair",
+        "w": 2.0,
+        "h": 2.0,
+        "rise": 1.0,
+        "thickness": 0.14,
+        "step_rise": 0.2
+      },
+      "colour": "#7a5334",
+      "health": 320
+    },
+    {
+      "id": "wood_stair_2x2x2",
+      "material": "wood",
+      "name": "Wood stair 2x2",
+      "category": "stairs",
+      "_note": "A whole storey in one module: 2 m of climb over 2 m of run is forty-five degrees, which is a steep flight by any building code and the price of getting up a 2 m wall inside a 2 m footprint. Eight steps of 0.25, so the riser and the going are the same. Its treads are what physics and the navmesh walk on, not the plate under them -- a 45 degree ramp is exactly the angle `rcMarkWalkableTriangles` refuses.",
+      "shape": {
+        "kind": "stair",
+        "w": 2.0,
+        "h": 2.0,
+        "rise": 2.0,
+        "thickness": 0.14,
+        "step_rise": 0.25
+      },
+      "colour": "#7a5334",
+      "health": 360
+    },
+    {
       "id": "wood_beam_2",
       "material": "wood",
       "name": "Wood beam (across)",
