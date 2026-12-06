@@ -660,8 +660,14 @@ const char* kSortShader = "engine/particles/shaders/particles_trans_sort.hlsl";
 struct SortConstants {
     float cam_pos[3];  float pool_size;
     float cam_fwd[3];  float max_sorted;
+    float key_dir[3];  float group_sigma;
 };
-static_assert(sizeof(SortConstants) == 32, "SortConstants must match particles_trans_sort.hlsl");
+static_assert(sizeof(SortConstants) == 48, "SortConstants must match particles_trans_sort.hlsl");
+// How thick an element is to the light, per unit of its own opacity. A ray
+// through the middle of a full-opacity ball costs twice this, so 0.9 leaves
+// it about a sixth of the light -- a plume's core goes dark and its fringe
+// does not.
+const float kGroupSigma = 0.9f;
 }  // namespace
 
 // THE TRANSLUCENT PASS (docs/adr-013 phase 1), which is a pass and not a
@@ -704,7 +710,7 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
             r[k].BaseShaderRegister = kReg[k];
             r[k].OffsetInDescriptorsFromTableStart = heap_slots[k];
         }
-        D3D12_ROOT_PARAMETER p[4] = {};
+        D3D12_ROOT_PARAMETER p[5] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         p[0].Descriptor.ShaderRegister = 0;
@@ -733,8 +739,12 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
         p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         p[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         p[3].Descriptor.ShaderRegister = 5;
+        // ...and phase 4's group shadows at t8, parallel to the list.
+        p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[4].Descriptor.ShaderRegister = 8;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 4;
+        rsd.NumParameters = 5;
         rsd.pParameters = p;
         rsd.NumStaticSamplers = 3;
         rsd.pStaticSamplers = ss;
@@ -772,6 +782,16 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
             return false;
         }
         name_object(trans_list_.Get(), "translucent sort list");
+        // Phase 4's shadows, one float an entry, parallel to the list.
+        D3D12_RESOURCE_DESC sdw = bd;
+        sdw.Width = UINT64(kTransSortN) * 4;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &sdw,
+                                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                    IID_PPV_ARGS(&trans_shadow_)))) {
+            error = "particles: translucent group shadows";
+            return false;
+        }
+        name_object(trans_shadow_.Get(), "translucent group shadows");
         D3D12_HEAP_PROPERTIES rh = {};
         rh.Type = D3D12_HEAP_TYPE_READBACK;
         D3D12_RESOURCE_DESC rd = bd;
@@ -782,8 +802,16 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
             error = "particles: translucent sort readback";
             return false;
         }
+        D3D12_RESOURCE_DESC rdw = rd;
+        rdw.Width = UINT64(kTransSortN) * 4;
+        if (FAILED(device_->CreateCommittedResource(&rh, D3D12_HEAP_FLAG_NONE, &rdw,
+                                                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                    IID_PPV_ARGS(&trans_shadow_rb_)))) {
+            error = "particles: translucent shadow readback";
+            return false;
+        }
         // b0 root constants, t0 the pool, u0 the list. Nothing else.
-        D3D12_ROOT_PARAMETER p[3] = {};
+        D3D12_ROOT_PARAMETER p[4] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         p[0].Constants.Num32BitValues = sizeof(SortConstants) / 4;
         p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -793,8 +821,11 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
         p[2].Descriptor.ShaderRegister = 0;
         p[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;   // phase 4's shadows
+        p[3].Descriptor.ShaderRegister = 1;
+        p[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 3;
+        rsd.NumParameters = 4;
         rsd.pParameters = p;
         ComPtr<ID3DBlob> sig, serr;
         if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &serr)) ||
@@ -804,9 +835,11 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
             if (serr) { error += ": "; error += static_cast<const char*>(serr->GetBufferPointer()); }
             return false;
         }
-        const char* entry[3] = {"cs_trans_clear", "cs_trans_gather", "cs_trans_sort"};
-        ComPtr<ID3D12PipelineState>* out[3] = {&clear_pso_, &gather_pso_, &sort_pso_};
-        for (int k = 0; k < 3; ++k) {
+        const char* entry[4] = {"cs_trans_clear", "cs_trans_gather", "cs_trans_sort",
+                                "cs_trans_shadow"};
+        ComPtr<ID3D12PipelineState>* out[4] = {&clear_pso_, &gather_pso_, &sort_pso_,
+                                               &shadow_pso_};
+        for (int k = 0; k < 4; ++k) {
             ComPtr<ID3DBlob> cs;
             if (!compile_shader(kSortShader, entry[k], "cs_5_1", cs, error)) return false;
             D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -925,9 +958,14 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
         }
         sc.pool_size = float(pool_size_);
         sc.max_sorted = float(kTransSortN);
+        for (int k = 0; k < 3; ++k) sc.key_dir[k] = f.key_dir[k];
+        // Zero extinction is the A/B: every element then keeps all of the
+        // key light, which is exactly what phase 3 shipped.
+        sc.group_sigma = trans_group_ ? kGroupSigma : 0.0f;
         cmd->SetComputeRoot32BitConstants(0, sizeof(SortConstants) / 4, &sc, 0);
         cmd->SetComputeRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
         cmd->SetComputeRootUnorderedAccessView(2, trans_list_->GetGPUVirtualAddress());
+        cmd->SetComputeRootUnorderedAccessView(3, trans_shadow_->GetGPUVirtualAddress());
         D3D12_RESOURCE_BARRIER uav = {};
         uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         uav.UAV.pResource = trans_list_.Get();
@@ -944,6 +982,23 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
             cmd->Dispatch(1, 1, 1);
             cmd->ResourceBarrier(1, &uav);
         }
+        // PHASE 4: what each element keeps of the key light once the others
+        // have taken their share. After the sort, so the shadows come out
+        // parallel to the list the draw walks.
+        //
+        // ALWAYS DISPATCHED, with the A/B on the EXTINCTION rather than on
+        // the dispatch. Skipping it left the buffer unwritten -- zeros --
+        // so --no-group-shadow multiplied every element by nothing and the
+        // layer went black. A switch that is meant to remove a term has to
+        // leave the identity behind, not an empty buffer.
+        {
+            cmd->SetPipelineState(shadow_pso_.Get());
+            cmd->Dispatch((UINT(kTransSortN) + 63u) / 64u, 1, 1);
+            D3D12_RESOURCE_BARRIER su = {};
+            su.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            su.UAV.pResource = trans_shadow_.Get();
+            cmd->ResourceBarrier(1, &su);
+        }
         // The guard's copy, when it asked for one. Between the sort and the
         // draw, so what comes back is exactly what was drawn.
         if (trans_rb_) {
@@ -957,6 +1012,14 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
             cmd->CopyResource(trans_list_rb_.Get(), trans_list_.Get());
             std::swap(cs.Transition.StateBefore, cs.Transition.StateAfter);
             cmd->ResourceBarrier(1, &cs);
+            D3D12_RESOURCE_BARRIER cw = cs;
+            cw.Transition.pResource = trans_shadow_.Get();
+            cw.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            cw.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            cmd->ResourceBarrier(1, &cw);
+            cmd->CopyResource(trans_shadow_rb_.Get(), trans_shadow_.Get());
+            std::swap(cw.Transition.StateBefore, cw.Transition.StateAfter);
+            cmd->ResourceBarrier(1, &cw);
         }
         D3D12_RESOURCE_BARRIER tr = {};
         tr.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -982,6 +1045,7 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
     cmd->SetGraphicsRootShaderResourceView(1, pool_->GetGPUVirtualAddress());
     cmd->SetGraphicsRootDescriptorTable(2, table);
     cmd->SetGraphicsRootShaderResourceView(3, trans_list_->GetGPUVirtualAddress());
+    cmd->SetGraphicsRootShaderResourceView(4, trans_shadow_->GetGPUVirtualAddress());
     cmd->SetPipelineState(trans_pso_.Get());
     // THE CAP'S WORTH, not the pool's: the vertex shader reads the list's
     // own count and collapses the rest, so no ExecuteIndirect and nothing
@@ -1125,6 +1189,18 @@ bool Particles::read_translucent_list(std::vector<SortEntry>& out, unsigned& cou
     }
     D3D12_RANGE none = {0, 0};
     trans_list_rb_->Unmap(0, &none);
+    return true;
+}
+
+bool Particles::read_translucent_shadow(std::vector<float>& out) {
+    out.clear();
+    if (!trans_shadow_rb_ || !trans_rb_) return false;
+    void* p = nullptr;
+    D3D12_RANGE whole = {0, size_t(kTransSortN) * 4};
+    if (FAILED(trans_shadow_rb_->Map(0, &whole, &p))) return false;
+    out.assign(static_cast<const float*>(p), static_cast<const float*>(p) + kTransSortN);
+    D3D12_RANGE none = {0, 0};
+    trans_shadow_rb_->Unmap(0, &none);
     return true;
 }
 

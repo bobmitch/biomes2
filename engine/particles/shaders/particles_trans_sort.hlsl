@@ -44,10 +44,14 @@
 cbuffer SortConstants : register(b0) {
     float3 cam_pos;   float pool_size;
     float3 cam_fwd;   float max_sorted;
+    float3 key_dir;   float group_sigma;   // phase 4: towards the light
 };
 
 StructuredBuffer<Particle> g_pool : register(t0);
 RWStructuredBuffer<uint2> u_list : register(u0);   // [0].x is the count
+// Phase 4: what each entry of the list keeps of the key light, after the
+// OTHER elements in front of it have taken their share.
+RWStructuredBuffer<float> u_shadow : register(u1);
 
 // One thread, one store: the count has to be zero before anything
 // appends to it. A dispatch of its own rather than thread 0 of the
@@ -125,4 +129,58 @@ void cs_trans_sort(uint3 gid : SV_GroupThreadID) {
 
     for (uint i3 = t; i3 < kTransSortN; i3 += kTransSortThreads)
         u_list[1 + i3] = gs_list[i3];
+}
+
+// ---------------------------------------------------------------------------
+// THE SHADOW ONE ELEMENT CASTS ON ANOTHER (docs/adr-013 phase 4).
+//
+// Six-way (phase 3) gives each element its own insides and cannot tell it
+// that the elements above are shading it -- and in a plume that term is
+// most of the form. This is that term.
+//
+// NOT THE VOLUME DECISION 4 CHOSE, and the reason is worth the lines. That
+// decision picked a small per-group grid over half-angle slicing on three
+// grounds: it must not constrain the draw order, it must handle a light
+// from BELOW as cheaply as one from above, and it should carry no state
+// between frames. Writing it made a fourth option obvious that meets all
+// three and is simpler than either: because ADR-014 makes an element LARGE
+// AND FEW, the elements can simply shadow each OTHER directly.
+//
+// One thread an element, walking the list and accumulating the optical
+// depth of every element between it and the light. A ball of known radius
+// has an ANALYTIC chord along a ray, so there is no march, no grid, no
+// resolution to pick and nothing to invalidate -- and no cell size to be
+// wrong at, which is the fault that killed three attempts at indoor light
+// (ADR-012: "a wall is 0.12 m and every lattice tried was 0.5 m or
+// coarser"). It is O(n^2), which is why it is only available at all: n is
+// bounded by the sort's cap, and in practice it is tens.
+// ---------------------------------------------------------------------------
+[numthreads(64, 1, 1)]
+void cs_trans_shadow(uint3 id : SV_DispatchThreadID) {
+    const uint i = id.x;
+    const uint n = min(u_list[0].x, uint(max_sorted));
+    if (i >= n) return;
+    const Particle me = g_pool[u_list[1 + i].x];
+    const float3 o = me.pos;
+    float tau = 0.0f;
+    for (uint j = 0; j < n; ++j) {
+        if (j == i) continue;
+        const Particle other = g_pool[u_list[1 + j].x];
+        const float r = other.size * 0.5f;
+        if (r <= 1e-4f) continue;
+        // Only what is BETWEEN this element and the light counts.
+        const float3 d = other.pos - o;
+        const float t_ca = dot(d, key_dir);
+        if (t_ca <= 0.0f) continue;
+        const float d2 = dot(d, d) - t_ca * t_ca;
+        const float r2 = r * r;
+        if (d2 >= r2) continue;              // the ray misses it
+        // The chord through a sphere, analytically. Its extinction is the
+        // row's own opacity over the radius, so a ray through the middle
+        // of a ball costs the same whatever size the ball is -- an
+        // element is as thick as its opacity says, not as big as it is.
+        const float chord = 2.0f * sqrt(r2 - d2);
+        tau += chord * (pt_opacity(other.kind) * group_sigma / r);
+    }
+    u_shadow[i] = exp(-tau);
 }

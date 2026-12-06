@@ -1529,11 +1529,26 @@ the A/B. What is left of it, and what it could not measure:
   CARD's frame, so it is view-dependent, and the escape (an octahedral set
   of views, as the impostors use) is not built; one bake serves every
   element, so two puffs side by side have identical insides.
-- **An element does not know that the elements ABOVE it are shading it**,
-  and in a plume that term is most of the form. Six-way gives each element
-  its own interior and nothing about the group. ADR-013 phase 4 -- the
-  small per-group lighting volume -- is the last piece, and until it is
-  there a plume is a heap of individually-lit puffs.
+- ~~**An element does not know that the elements ABOVE it are shading
+  it**~~ **DONE** (phase 4), and **not with the volume the ADR decided
+  on**: because an element is large and few, they shadow each other
+  DIRECTLY -- one thread an element, the analytic chord through every ball
+  between it and the light. No grid, so no cell size to be wrong at, which
+  is the fault that killed three attempts at indoor light. The darkest
+  element in a tight clump keeps 0.000 of the key light and an isolated
+  one keeps 1.000; both ends are asserted, since a pass that shadowed
+  everything equally would pass a check that only looked for darkening.
+- **What is left of ADR-013 is users, not phases.** All four are built and
+  the layer costs nothing when nothing emits (6.44 ms held open against
+  6.45 gated off). **Nothing in the game emits a translucent kind**:
+  `vapour` and `vapour_dark` are rows the guard throws. Connecting it is
+  ADR-014's smoke. Smaller things left in the layer itself: the sky's
+  share of the group shadow is a guessed 0.55 rather than a measurement;
+  nothing shadows an element against the WORLD, so terrain, trees and
+  buildings do not occlude a plume; the group shadow is computed at an
+  element's centre and applied across its whole card; one six-way bake
+  serves every element; and the bake is view-dependent with the
+  octahedral-atlas escape unbuilt.
 - **THE HAZE IS UNTESTED, and the reason is worth keeping.** Decision 1's
   headline claim -- that the pass hazes each element at ITS OWN distance,
   which is the whole reason it draws where it does -- has no assertion

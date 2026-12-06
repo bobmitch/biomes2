@@ -1,10 +1,10 @@
 # ADR-013: Translucency is a pass of its own, after the composite
 
-Status: **accepted**, 2026-12-06. **Phases 1, 2 and 3 are BUILT** -- the
-pass, where it draws, the soft intersection, the sort, and six-way lighting
-baked at startup. Phase 4 (the shadow one element casts on another) is not,
-so an element has its own insides and does not know that the elements above
-it are shading it.
+Status: **accepted**, 2026-12-06. **ALL FOUR PHASES ARE BUILT** -- the pass
+and where it draws, the soft intersection, the sort, six-way lighting baked
+at startup, and the shadow one element casts on another. What the layer
+still has no user for is an effect: nothing in the game emits a translucent
+kind, and connecting it is ADR-014's smoke.
 **Supersedes ADR-008 decision 13**, which foreclosed soft
 alpha and was right to, for the layer it described; what has changed is
 written down below rather than waved at.
@@ -189,7 +189,8 @@ Two candidates, both real:
   roughly 16 x 32 x 16 cells, sweep once along the key light and once from
   the local light, and let each element read its own attenuation.
 
-**Decided: the volume**, for three reasons. It does not constrain the draw
+**Decided: the volume**, for three reasons -- and **building it chose
+something simpler that meets all three; see "What phase 4 built" below.** It does not constrain the draw
 order, which decision 2 has already spent on view depth and which the
 half-angle axis would want for itself. It handles a light from BELOW as
 cheaply as one from above, which is not a detail -- a plume lit orange from
@@ -527,6 +528,72 @@ bake serves every element, so two puffs side by side have identical
 insides. And six-way gives an element its OWN interior and cannot tell it
 that the elements above it are shading it, which in a plume is most of the
 form -- that is phase 4.
+
+## What phase 4 built, and why it is not the volume decision 4 chose
+
+Built 2026-12-06. `cs_trans_shadow` in `shaders/particles_trans_sort.hlsl`,
+one float an element, `--no-group-shadow` the A/B.
+
+Six-way gives an element its own insides and cannot tell it that the
+elements above are shading it -- and in a plume that term is most of the
+form. This is that term, and it is **not the small per-group volume this
+ADR decided on**, which is worth the paragraph.
+
+Decision 4 chose a volume over half-angle slicing on three grounds: it must
+not constrain the draw order, it must handle a light from BELOW as cheaply
+as one from above, and it should carry no state between frames. Writing it
+made a fourth option obvious that meets all three and is simpler than
+either. **Because ADR-014 makes an element LARGE AND FEW, the elements can
+shadow each OTHER directly**: one thread an element, walking the list and
+accumulating the optical depth of everything between it and the light. A
+ball has an ANALYTIC chord along a ray, so there is no march, no grid, no
+resolution to choose and nothing to invalidate.
+
+**And no cell size to be wrong at**, which is the fault that killed three
+attempts at indoor light before ADR-012 -- "a wall is 0.12 m and every
+lattice tried was 0.5 m or coarser". A volume here would have had the same
+question to get right and this has no lattice at all.
+
+It is O(n^2), which is only affordable because n is bounded by the sort's
+cap: 2,048 is 4.2M pair tests in one dispatch, and in practice n is tens.
+That bound is phase 2's cap doing a second job it was not chosen for.
+
+### The numbers
+
+| | measured | with `--no-group-shadow` |
+| --- | --- | --- |
+| the darkest element keeps, of the key light | **0.000** | 1.000 |
+| the brightest keeps | 1.000 | 1.000 |
+| elements shaded below 0.85, of 47 | 41 | 0 |
+
+**Both ends are asserted**, and that is the point: a pass that shadowed
+everything equally would sail through a check that only looked for
+darkening. The test subject is extreme on purpose -- a 3 cm burst of
+0.8-1.4 m elements, so they are stacked inside one another and the ones
+behind are fully occluded. A real plume is spread out and milder.
+
+Cost at 1440p with the pass held open: **6.44 ms against 6.45 gated off**,
+unchanged from phases 2 and 3.
+
+### A SWITCH THAT REMOVES A TERM MUST LEAVE THE IDENTITY BEHIND
+
+The first version skipped the DISPATCH when the term was switched off, so
+the buffer was never written: zeros, and the draw multiplied every element
+by nothing. `--no-group-shadow` turned the layer black rather than turning
+one term off. The A/B is on the EXTINCTION now -- zero sigma gives
+`exp(0) = 1` -- so the pass always runs and always leaves a valid buffer.
+The guard caught it at once, because it asserts the BRIGHT end too.
+
+### What it does not do
+
+The sky term is shadowed more gently than the key light (a fixed 0.55),
+which is a guess rather than a measurement: ambient arrives from the whole
+hemisphere and one line of sight says little about it. Nothing shadows an
+element against the WORLD -- terrain, trees and buildings do not occlude a
+plume, only other elements do. And the shadow is computed at the element's
+CENTRE and applied across its whole card, so a large element is uniformly
+lit by it; six-way carries the within-element variation and this carries
+the between-element part, and where they meet is not modelled.
 
 ## Risks
 

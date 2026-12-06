@@ -58,6 +58,9 @@ StructuredBuffer<Particle> g_pool : register(t0);   // a ROOT SRV, as the other 
 // ExecuteIndirect -- the draw asks for the cap's worth of instances and the
 // ones past the count collapse.
 StructuredBuffer<uint2> g_list : register(t5);
+// Phase 4: what this entry keeps of the key light once the elements between
+// it and the light have taken their share. Parallel to the list.
+StructuredBuffer<float> g_group : register(t8);
 Texture2D<float>  g_depth_in : register(t1);
 // The SIX-WAY bake (phase 3, engine/particles/sixway.h), two RGBA8 cards:
 // A = (+right, -right, +up, COVERAGE), B = (-up, +towards, -towards, 1).
@@ -93,6 +96,7 @@ struct VSOut {
     // in-plane axes, and the normal towards the eye is their cross product.
     nointerpolation float3 cr : TEXCOORD3;
     nointerpolation float3 cu : TEXCOORD4;
+    nointerpolation float shade : TEXCOORD5;   // phase 4
 };
 
 VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
@@ -110,6 +114,7 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.tint = float4(0, 0, 0, 0);
         o.cr = float3(1, 0, 0);
         o.cu = float3(0, 1, 0);
+        o.shade = 1.0f;
         return o;
     }
     const uint pi = g_list[1 + iid].x;
@@ -123,6 +128,7 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.tint = float4(0, 0, 0, 0);
         o.cr = float3(1, 0, 0);
         o.cu = float3(0, 1, 0);
+        o.shade = 1.0f;
         return o;
     }
     const float2 corner[6] = {
@@ -144,6 +150,7 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.uv = c;
     o.cr = right;
     o.cu = up;
+    o.shade = g_group[iid];
 
     // Fade in over the first tenth of its life and out over the last third,
     // so nothing appears or vanishes at full strength. Soft alpha is what
@@ -207,7 +214,16 @@ float4 ps_trans(VSOut i) : SV_Target {
         // The key light as a diffuse medium sends it back, plus the sky.
         // `lit` already carries the self-shadowing, which is the whole
         // point: bright where the light enters, dark on the far side.
-        col = i.tint.rgb * (lit * key_lux * (1.0f / 3.14159265f) + sky_mean * kTransSkyShare);
+        // PHASE 4: and what the elements in FRONT of it left. Six-way
+        // gives an element its own insides; this is the only thing that
+        // tells it the plume above is shading it, and in a plume that
+        // term is most of the form.
+        //
+        // The SKY is shadowed more gently than the key light: ambient
+        // arrives from the whole hemisphere and a line of sight towards
+        // one direction says much less about it.
+        col = i.tint.rgb * (lit * i.shade * key_lux * (1.0f / 3.14159265f) +
+                            sky_mean * kTransSkyShare * lerp(1.0f, i.shade, 0.55f));
     } else {
         // Phase 1's flat stand-in, kept as the A/B: no self-shadowing at
         // all, which is what --no-sixway shows.

@@ -7570,6 +7570,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // Six-way lighting alone (docs/adr-013 phase 3), leaving the pass
         // drawing with phase 1's flat stand-in: no self-shadowing at all.
         if (c2.find("--no-sixway") != std::string::npos) g_renderer.set_sixway(false);
+        // The shadow one element casts on ANOTHER (phase 4), alone.
+        if (c2.find("--no-group-shadow") != std::string::npos)
+            g_renderer.set_translucent_group(false);
         if (c2.find("--no-translucent-sort") != std::string::npos)
             g_renderer.set_translucent_sort(false);
         else if (c2.find("--no-translucent") != std::string::npos)
@@ -8961,6 +8964,40 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // at all, which is precisely what phase 3 is for.
                         say(mean_spread > 0.10,
                             "SELF-SHADOWED: the lit side and the far side really differ");
+
+                        // --- 7. THE SHADOW ONE ELEMENT CASTS ON ANOTHER --
+                        // (phase 4). On the SHADOW VALUES, for the reason
+                        // the sort and the bake both had to learn: this is
+                        // arithmetic about one float an element, and a
+                        // tonemapped frame cannot hold it against drift.
+                        //
+                        // The subject is already in shot: the sorting pair
+                        // is a TIGHT burst, so its elements stack on top of
+                        // each other and the ones behind must lose most of
+                        // the light, while the isolated subjects keep
+                        // nearly all of it. BOTH ENDS MATTER -- a pass that
+                        // shadowed everything equally would sail through a
+                        // check that only looked for darkening.
+                        std::vector<float> shade;
+                        const bool got_shade = g_renderer.read_translucent_shadow(shade);
+                        float dark = 1.0f, bright = 0.0f;
+                        int shaded = 0;
+                        if (got_shade)
+                            for (size_t q = 0; q < sorted_list.size() && q < shade.size(); ++q) {
+                                if (shade[q] < dark) dark = shade[q];
+                                if (shade[q] > bright) bright = shade[q];
+                                if (shade[q] < 0.85f) ++shaded;
+                            }
+                        if (tf)
+                            std::fprintf(tf,
+                                         "group: the darkest element keeps %.3f of the key light, "
+                                         "the brightest %.3f; %d of %u shaded below 0.85\n",
+                                         dark, bright, shaded, unsigned(sorted_list.size()));
+                        say(got_shade && !sorted_list.empty(), "the group shadows came back");
+                        say(got_shade && dark < 0.70f,
+                            "SHADOWED: an element behind others loses most of the key light");
+                        say(got_shade && bright > 0.97f,
+                            "...and one with nothing in front of it keeps nearly all of it");
                         // ...AND THE SHADER READS IT. Everything above is
                         // about the bake and stays green with --no-sixway,
                         // because the data is baked either way.

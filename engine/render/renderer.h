@@ -523,6 +523,10 @@ public:
     // SIX-WAY lighting alone (docs/adr-013 phase 3), leaving the pass
     // drawing with phase 1's flat stand-in: no self-shadowing at all.
     void                   set_sixway(bool on) { sixway_on_ = on; }
+    void                   set_translucent_group(bool on) { particles_.set_translucent_group(on); }
+    bool                   read_translucent_shadow(std::vector<float>& out) {
+        return particles_.read_translucent_shadow(out);
+    }
     const SixWay&          sixway() const { return sixway_; }
     void                   set_translucent_readback(bool on) { particles_.set_translucent_readback(on); }
     bool                   read_translucent_list(std::vector<Particles::SortEntry>& out,

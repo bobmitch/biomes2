@@ -192,6 +192,10 @@ public:
     // it off the list keeps the pool's own order, which is the mutation
     // every sorting check is measured against.
     void set_translucent_sort(bool on) { trans_sort_ = on; }
+    // The shadow one element casts on ANOTHER (phase 4), alone:
+    // with it off every element keeps all of the key light, which
+    // is what phase 3 shipped.
+    void set_translucent_group(bool on) { trans_group_ = on; }
     // Copy the sorted list back, for the guard. THE PIXELS CANNOT SEE
     // THIS: two adjacent captures of one scene differ on 193,190 pixels
     // by more than two levels on their own, which is drift and is far
@@ -203,6 +207,8 @@ public:
     // The list as of the last frame that ran. Empty if it was not
     // asked for, or has not come back yet.
     bool read_translucent_list(std::vector<SortEntry>& out, unsigned& counted);
+    // ...and what each kept of the key light, parallel to that list.
+    bool read_translucent_shadow(std::vector<float>& out);
 
     void record_readback(ID3D12GraphicsCommandList* cmd);
     const Readback* map_readback();
@@ -267,8 +273,12 @@ private:
     // entries follow. Written by compute, read by the draw, so it changes
     // state twice a frame like the pool.
     ComPtr<ID3D12RootSignature> sort_root_;
-    ComPtr<ID3D12PipelineState> clear_pso_, gather_pso_, sort_pso_;
+    ComPtr<ID3D12PipelineState> clear_pso_, gather_pso_, sort_pso_, shadow_pso_;
     ComPtr<ID3D12Resource> trans_list_, trans_list_rb_;
+    // Phase 4: what each element keeps of the key light once the
+    // others have taken their share. One float an entry.
+    ComPtr<ID3D12Resource> trans_shadow_, trans_shadow_rb_;
+    bool trans_group_ = true;
     bool trans_rb_ = false;
     bool trans_haze_ = true;
     bool any_translucent_ = false;
