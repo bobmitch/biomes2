@@ -2283,9 +2283,11 @@ nearest the crosshair and the way to pick another is to point at it.
   pieces.json -- which is exactly how the old join cap went over, the day
   the floor got an underside, at a site no test aimed at.
 - **THE GRAIN IS A PARAMETER TOO** (`build.hlsl`'s `grain_look`), and it
-  is there to be READ, not admired: **a wall's +z face is clapboard and
-  its -z face is sheathing with studs on it**, so inside and outside can
-  be told apart; a floor's planks run along its own x, which is the only
+  is there to be READ, not admired: **a wall's two broad faces are told
+  apart** -- its +z face was CLAPBOARD and its -z face sheathing with
+  studs on it, until a player saw one wall boarded two ways and both
+  faces came to stand their boards up, the inside growing RAILS instead
+  (below); a floor's planks run along its own x, which is the only
   thing that says which way a square is turned; a roof gets shingle rows
   across the slope; a post and a beam get grain down their length and
   RINGS on their sawn ends. All of it is a function of the MODEL-space
@@ -4405,6 +4407,153 @@ nearest the crosshair and the way to pick another is to point at it.
   in the row. `occludes_light: false`: an open ring of stones is not a wall.
   `--build-test` 28g; `--shot ... --put campfire x z --burn --time 23` is
   the picture.
+- **BOTH FACES OF A WALL ARE PLANKED THE SAME WAY UP, AND THE INSIDE
+  GREW TWO RAILS** (2026-12-05, a player: *"the texture for one side of
+  the walls runs horizontal and the other vertical"*). It was deliberate
+  and it was still wrong: the outside was CLAPBOARD (boards across) and
+  the inside sheathing (boards up), which is how the two faces were told
+  apart -- and from a corner that reads as one wall boarded two ways.
+  Both run UP now, in `grain_look` and in the scan's uv (`build_scan`),
+  and what says which side you are on is GEOMETRY: two BRACES laid
+  across the inside, near the foot and near the head, 45 mm proud.
+  - **THE HEIGHT IS AN INSET FROM EACH END, NOT A SHARE OF THE WALL**,
+    which is the whole of why a run of mixed pieces reads as ONE rail:
+    every wall stands on the same whole-metre lattice, so a 1 m panel's
+    lower rail and a 2 m wall's are both 145 mm above the floor. It is
+    the studs' own argument -- half a metre apart ANCHORED AT x = 0, so
+    a stud lands on each edge whatever the piece is -- on its side.
+  - **DRAWN ONLY** (`draw_verts`, the campfire's and the thatch's own
+    mechanism): the hull, the lightmap's six faces, the snap lattice and
+    the GI box all stay the box, so a 45 mm fillet cannot move a join,
+    trip a player or change what a room keeps of the sky. A rail's `mat`
+    is NEGATIVE (`kMatBrace`), where the campfire's and the thatch's are
+    positive: it keeps the ordinary grain and scan path -- a rail is
+    wood like the wall under it -- while taking its grain ALONG itself
+    and leaving the sheathing's painted studs off it.
+  - **A rail is lit by the face it is LAID ON**, not by the face each of
+    its own quads points at: by their own normals its top and bottom
+    would take the wall's 12 cm rims, which are the squeezed gaps under
+    the floor above and against the deck below.
+  - Derived like `occludes`: every wall with room for two rails has
+    them, `"brace": false` on the row is the override, and the mushroom
+    LAMP takes it -- a panel of glowing caps is a wall in its shape
+    alone and wants no joinery on it.
+- **AND THE WINDOW'S HOLE HAD BEEN DRAWN AT THE FLOOR SINCE PHASE 4**,
+  found while standing in front of one. A wall's model origin is at its
+  FOOT, so the shader's `local.y` runs 0 to h, and `in_opening` tested
+  `abs(local.y)` -- which centres the hole on y = 0: the window was a
+  0.7 x 0.5 m letterbox slot at the bottom of the wall, half of it below
+  the ground, while the GI took its jambs, sill and lintel from `gi_c`
+  and had the same hole correctly a metre up. **Nothing in the layer
+  compares the two**, so every number phase 4 reported -- 211x the
+  sealed room, 1% of a doorway, four boxes, 35% of the face -- came off
+  the GI's side and was right while the picture was not. The opening's
+  middle rides in `look` now beside its width and height, in QUARTER
+  METRES: three bits, which is all that word has left under 2^24, so the
+  loader REFUSES a wall with an opening that is not a whole or half
+  metre tall rather than rounding it.
+- **`--build-test` 31 is the guard.** 31a: the rails are in the DRAWN
+  mesh and nowhere else -- the box, its hull, its six faces and its
+  lattice are a plain wall's -- and the lamp has none. 31b: a 1 m
+  panel's rail and a 2 m wall's are at the same height, which is what a
+  tidy-up into a share of the height would quietly break. 31c: the hole
+  is measured IN THE PICTURE, because that is the only place the draw
+  and the GI can be compared at all -- one camera level with the wall's
+  middle, the same wall with the hole and solid, and the pixels that
+  differ ARE the hole. Their mean row is 1.3% of a frame off the
+  camera's own level, against **30% with the old line put back**. The
+  clouds and the ambient field are held off for it: two captures of that
+  view differed on 96,733 pixels with them left on, which is more than
+  the hole is worth, and `--particle-burst` holds layer C off for the
+  same reason.
+- **Measured**: every `--leak-test` verdict holds and the sealed hut is
+  DARKER -- **16,653x** against 10,480x, the rails overlapping at the
+  corners and plugging what leaked there; a window's room 0.461 nits
+  (252.8x the sealed room, still 1% of a doorway), the lamp 140.6x, the
+  hall 1,404.7x from its middle and 4,465.3x from one end, with a storey
+  8,060.7x; `--build-test`, `--craft-test`, `--combat-test` and `--fell`
+  0 failures. Cost: 24 triangles a wall, and standing in the test hut
+  4.420 ms told against 4.191 not told, which is phase 5d's 4.400 /
+  4.167.
+- **A STAIR IS A ROOF YOU WALK ON** (2026-12-05), and it is THREE SHAPES
+  from one set of numbers -- which is this layer's own answer to "simple
+  for the light, detailed for the eye", written out for the first time:
+  - the **PLATE** is a roof's own pitched slab (`d.verts`, six quads), so
+    it is the lightmap's six faces, the GI's oriented box and the snap
+    lattice, and nearly all of it is the roof's existing code;
+  - the **STEPS** are a box per step over that plate (`d.collide_verts`,
+    new beside `draw_verts`), and that is what PHYSICS and the NAVMESH
+    get;
+  - the **JOINERY** is what is drawn: treads with a 3 cm nosing, risers
+    set back under it, and a carriage board down each side.
+  `shape.step_rise` is the riser height a row asks for and the count is
+  the climb over it, rounded -- so the going and the rise come out of the
+  piece's size as everything else here does. Two rows: **2 x 2 x 1** (five
+  steps of 0.20 x 0.40, 26.6 degrees) and **2 x 2 x 2** (eight of 0.25,
+  45 degrees -- a storey in one module, and steep with it).
+- **THE STEPS AND NOT A RAMP, and both walkers say so.** The obvious
+  simplification is to collide the plate and let the drawn steps float
+  over it; what settles it is that a plane can only be within half a riser
+  of a staircase (10-12 cm here, sinking a shin into every tread or
+  hovering over it), while **both** of this engine's walkers are built for
+  real steps: Jolt's `CharacterVirtual::ExtendedUpdate` has
+  `mWalkStairsStepUp` at 0.4 m and sticks to the floor coming down, and
+  Recast has `rcFilterLowHangingWalkableObstacles` for exactly this. And a
+  45 degree ramp would have been refused outright --
+  `rcMarkWalkableTriangles` is called at 45 for the pieces and tests
+  `norm.y > cos(45)` STRICTLY -- where raising that limit hands every 45
+  degree ROOF to the navmesh along with it. A tread is flat and none of
+  that arises.
+- **BUT THE NAVMESH'S OWN CEILING IS 26.57 DEGREES, and that is a fact
+  about the navmesh rather than about stairs.** `rcFilterLedgeSpans` calls
+  a span a ledge when its walkable NEIGHBOURS' heights span more than one
+  climb, and on any flight the two neighbours along the slope sit one cell
+  up and one cell down -- so the rule is 2 x (the rise over a 0.5 m cell)
+  <= the 0.5 m climb, which is atan(0.5). **The 2 x 2 x 1 stair is 26.57
+  degrees exactly and paths; the 2 x 2 x 2 does not, at any slope angle.**
+  The player walks up both (Jolt has no such rule): `--build-test` 32c
+  takes their feet up **1.96 m of the 2 m climb** in five seconds and 0.86
+  of the shallow one's metre. Creatures need an OFF-MESH CONNECTION for
+  the steep one, which is what Detour has them for and which nothing here
+  reads yet (gaps.md); the alternatives are an agent that can climb a
+  whole metre everywhere, or a 0.5 m cell size that is the edit lattice.
+- **IT BLOCKS LIGHT LIKE A WALL, and the PLATE is what blocks it.** The
+  risers are closed, so there is no gap to argue a window's one bit over;
+  `occludes_light` is the wood material's and the GI section is the
+  plate's largest face (5.7 m2 on the steep one), so `occludes` derives
+  true with nothing in the row. Because the GI box is the plate and not
+  the wedge, a stair blocks ALONG its slope and leaves the space UNDER it
+  open to light -- which is what a stairwell wants and what a bounding box
+  could never say.
+- **Its lattice is the ROOF'S: laid out in PLAN and lifted onto the
+  plate**, so the foot lands on the floor it stands on and the head on the
+  floor it arrives at with nothing in the data saying either. A lattice up
+  the SLOPE could not: 2 m over 2 m is 2.83 m of going and never a whole
+  number of metres.
+- **A CLOSED STRINGER WAS BUILT FIRST**, its top edge on the nosing line,
+  covering the step ends -- which is what a joiner does and what a stair in
+  a house looks like. From the side the whole piece then reads as **a plain
+  sloping board with no stair in it at all**. The carriage board is open:
+  its top edge is the plate's own surface, so every step is in the
+  silhouette from any angle. Nothing stands above the walking surface
+  either way, so the hull owes the sides nothing.
+- **The packed `look` word carries a stair's PITCH where a wall's opening
+  goes** (build_renderer.cpp): what those three fields really hold is what
+  the shader needs to know about the SHAPE beyond its kind, and no piece
+  needs both. A stringer's grain has to run up the slope, which is a
+  direction nothing else in the draw knows. `in_opening` takes the KIND
+  now, or a stair would be drawn with a hole through every step of it.
+- **Guards**: `--build-test` 32 -- the plate is still six quads and six
+  faces, the hull is the plate plus a box a step with **every top within
+  0.0000 m of its own tread**, the lattice is nine points with three at
+  the foot's level and three at the head's, and **the player walks up
+  both**; `--nav-report` H2 -- the shallow stair's top tread is on the
+  mesh and a path to it from the ground is complete (4.4 m), with the
+  steep one REPORTED rather than asserted, because the day the agent's
+  climb or the cell size changes is the day that line is worth reading.
+  `--build-test`, `--craft-test`, `--leak-test`, `--combat-test` and
+  `--fell` 0 failures; the nav report's own 49 tiles and 97.8% coverage
+  unmoved.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

@@ -46,7 +46,10 @@ namespace build {
 // the fire's footprint; what is DRAWN is a ring of stones, a teepee of logs
 // and a bed of embers, built from the same numbers (`draw_verts`). A second
 // shape that wants this is the moment to make it a general "model" kind.
-enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire };
+// A STAIR IS LAST, and the order is not cosmetic: the kind rides in the
+// draw's packed `look` word in its low three bits (build_renderer.cpp), so
+// adding one in the middle would renumber every piece's grain.
+enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair };
 
 // WHERE TWO PIECES MAY BE JOINED: a bare POINT, and nothing else.
 //
@@ -168,6 +171,79 @@ static constexpr int kMaxFaceTexels = 256;
 // caught here rather than losing a face in silence.
 static constexpr int kMaxFaces = 6;
 
+// ---------------------------------------------------------------------------
+// THE RAILS ON A WALL'S INSIDE. Two braces laid across the planking, one
+// near the foot and one near the head, standing proud of the face: what
+// tells a wall's two sides apart now that both of them are planked the
+// same way up.
+//
+// THE HEIGHT IS AN INSET FROM EACH END, NOT A SHARE OF THE WALL, and that
+// is the whole of why they line up: every wall stands on the same
+// whole-metre lattice, so a 1 m panel's lower rail and a 2 m wall's lower
+// rail are at the same height above the floor and a run of mixed pieces
+// reads as ONE rail across the lot. A share of the height would put every
+// size at its own level. It is the studs' own argument -- half a metre
+// apart ANCHORED AT x = 0, so a stud lands on each edge whatever the piece
+// is -- turned on its side.
+//
+// They are DRAWN only (`draw_verts`): the hull, the snap lattice, the GI
+// box and the lightmap's six faces all stay the box, exactly as a thatched
+// roof's straw and a campfire's logs do.
+static constexpr float kBraceRise = 0.22f;    // the rail's middle, from the end
+static constexpr float kBraceDeep = 0.15f;    // how tall the rail is
+static constexpr float kBraceProud = 0.045f;  // how far it stands off the face
+static constexpr float kBraceBite = 0.01f;    // and how far it sinks IN, so no
+                                              // two faces are coplanar
+// WHAT A BRACE'S VERTICES SAY THEY ARE MADE OF. The positive `mat` values
+// are the campfire's and the thatch's, and both of those leave the
+// ordinary grain path for a look of their own; a rail is wood like the
+// wall under it and wants that path, only with its grain ALONG itself and
+// without the sheathing's studs painted over it. Negative is what says so
+// in one compare and leaves `i.mat > 0.5f` and `fringe_cut` untouched.
+static constexpr float kMatBrace = -1.0f;
+
+// ---------------------------------------------------------------------------
+// A STAIR. Three shapes from one set of numbers, which is the whole of how
+// this layer answers "simple for the light, detailed for the eye":
+//
+//   the PLATE   -- a pitched slab, a roof's own geometry (`d.verts`): six
+//                  quads, so it is the lightmap's six faces and the GI's
+//                  oriented box, and the light sees a ramp.
+//   the STEPS   -- a box per step over that plate (`d.collide_verts`):
+//                  what PHYSICS and the NAVMESH get, so a foot lands on a
+//                  tread rather than hovering half a riser over it.
+//   the JOINERY -- treads with a nosing, risers set back under it and a
+//                  stringer down each side (`d.draw_verts`): what is seen.
+//
+// WHY THE STEPS AND NOT THE RAMP FOR COLLISION, which was the open
+// question. Both of the engine's walkers are built for steps and neither
+// is comfortable with this ramp: Jolt's `CharacterVirtual::ExtendedUpdate`
+// has `mWalkStairsStepUp` at 0.4 m and sticks to the floor on the way
+// down, and Recast's `rcFilterLowHangingWalkableObstacles` exists to flow
+// a walkable region up a stairway. Against that, `rcMarkWalkableTriangles`
+// is called at 45 degrees here and tests `norm.y > cos(45)` STRICTLY -- so
+// a 2 m climb over a 2 m run, which is exactly 45, would not be walkable
+// at all as a ramp, and raising that limit would also hand every 45 degree
+// ROOF to the navmesh. A tread is flat and that question never arises.
+//
+// The number of steps is derived: `shape.step_rise` is the riser height a
+// row asks for and the count is the climb over it, rounded, so a stair's
+// going and rise come out of its size as everything else here does.
+static constexpr float kStairRisePerStep = 0.2f;   // the default `step_rise`
+static constexpr int   kMaxSteps = 32;             // refused past this, never clamped
+static constexpr float kStairNosing = 0.03f;       // how far a tread overhangs its riser
+static constexpr float kStairTread = 0.06f;        // the tread board's own thickness
+static constexpr float kStairRiserT = 0.04f;       // and the riser board's
+static constexpr float kStairString = 0.09f;       // the carriage board down each side,
+static constexpr float kStairProud = 0.01f;        // how far it stands off the plate
+static constexpr float kStairHang = 0.06f;         // and how far below the soffit it runs
+// A tread and a riser are BOARDS LAID ACROSS the stair, so their grain
+// runs across it and they wear the boards scan; a stringer is a stick
+// running up the slope and wears the timber one. Negative for the reason
+// kMatBrace is: they stay on the ordinary grain and scan path.
+static constexpr float kMatStep = -2.0f;
+static constexpr float kMatString = -3.0f;
+
 // One face's rect inside its type's tile: the origin in texels, and how
 // many texels it is. Derived; nothing in the data names a face.
 struct Face {
@@ -188,6 +264,10 @@ struct PieceDef {
     // here, so a shallower roof is one more row and no code.
     float rise = 0.0f;
     float thickness = 0.12f;
+    // A STAIR'S STEPS: the riser height the row asks for, and the count
+    // derived from it (see kStairRisePerStep). Zero for every other kind.
+    float step_rise = kStairRisePerStep;
+    int   steps = 0;
     // A HOLE THROUGH IT, in metres, centred on the face: `shape.opening`.
     // Zero for everything that is solid, which is every row but a window.
     //
@@ -360,6 +440,12 @@ struct PieceDef {
     bool  occludes_set = false;      // the row overrode it: for the report
     bool  occludes_light = true;
     bool  gi_occluder() const { return occludes && occludes_light; }
+    // THE RAILS ACROSS ITS INSIDE (see kBraceRise): derived -- every wall
+    // with room for them has them -- with `"brace": false` on the row as
+    // the override, which is what a lamp panel and anything else that is
+    // a wall only in its shape wants.
+    bool  brace = false;
+    bool  brace_set = false;         // the row said so itself: for the report
     // The drawn mesh, and the hull the merged cell collider is built from
     // (the same box, wound for Jolt). Model space.
     // `lm` is the vertex's texel coordinate IN ITS TYPE'S TILE (see Face
@@ -381,6 +467,13 @@ struct PieceDef {
     // the surface cache lights it with the box's own texels.
     std::vector<Vertex> draw_verts;
     std::vector<uint32_t> draw_idx;
+    // WHAT IT COLLIDES AS, when that is neither the box nor what is drawn:
+    // empty for every kind but a stair, whose hull is its PLATE plus a box
+    // per step -- the drawn mesh has nosings that would catch a capsule
+    // and stringers that are not walked on, and the plate alone would put
+    // a foot up to half a riser off its tread.
+    std::vector<Vertex> collide_verts;
+    std::vector<uint32_t> collide_idx;
     std::vector<float> hull;        // xyz triples
     std::vector<uint32_t> hull_idx;
     // THE LIGHTMAP'S TILE, derived from the mesh (see Face): one rect per

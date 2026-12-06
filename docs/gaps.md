@@ -314,6 +314,22 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   prove the counter fires. It still DROPS them -- what falls off is an
   occluder, so the symptom is sun through a wall -- but it can no longer
   do it without saying so. [Building; ADR-012]
+- **A CREATURE CANNOT USE THE STEEP STAIR** (2026-12-05). `wood_stair_2x2x2`
+  climbs 2 m over a 2 m run and the navmesh's own ceiling here is
+  **26.57 degrees**: `rcFilterLedgeSpans` calls a span a ledge when its
+  walkable neighbours' heights span more than one climb, and on a flight
+  the two along the slope are one cell up and one cell down, so the rule
+  is 2 x (the rise over a 0.5 m cell) <= the 0.5 m climb. The shallow
+  stair is 26.57 exactly and paths (`--nav-report` H2, 4.4 m); the steep
+  one is an obstacle the mesh routes AROUND, so nothing gets stuck -- it
+  simply cannot be climbed by anything but the player, who walks up it
+  perfectly well (`--build-test` 32c: 1.96 m of the 2 m climb). Three
+  levers, in the order they are worth trying: an OFF-MESH CONNECTION from
+  the foot to the head, which is what Detour has them for and what
+  `nav_tile.cpp` never fills in (`Locomotion` would have to traverse one);
+  an agent that climbs a whole metre, which would let creatures step up a
+  metre EVERYWHERE; or a finer cell size, which is the 0.5 m edit lattice
+  and four times the nav build cost. [Building; creatures]
 - ~~**THE GROUND A ROOM STANDS ON**~~ **MOSTLY DONE, and the diagnosis
   that got there was wrong twice.** A room with no deck in it read **108
   nits against 139 with the lighting not told, 1.3x -- 78% of the daylight

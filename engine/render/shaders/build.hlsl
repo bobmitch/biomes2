@@ -152,12 +152,28 @@ ShadowOut vs_build_shadow(VSIn v, uint iid : SV_InstanceID) {
 
 // WHAT THE DRAW IS TOLD ABOUT A PIECE'S SHAPE, unpacked (build_renderer.cpp
 // packs it): the KIND in the low three bits, then the opening in
-// centimetres, width and height. Everything solid is just its kind, so
-// this returns a zero opening and costs two instructions.
-float piece_kind(float look, out float2 opening) {
+// centimetres, width and height, and WHERE UP THE PIECE its middle is, in
+// quarter metres -- or, for a STAIR, its plan RUN and its CLIMB in the
+// first two, which is the pitch its stringers' grain has to follow and a
+// direction nothing else here knows. The three fields are "what the shader
+// needs to know about the shape beyond its kind", and no piece needs both.
+// Everything solid is just its kind, so this returns zeroes and costs four
+// instructions.
+//
+// THE THIRD FIELD IS NOT DECORATION. A wall's model origin is at its FOOT
+// -- `local.y` runs 0 to h -- and the test below was `abs(local.y)`, which
+// centres the hole on y = 0: the shipping window was drawn as a letterbox
+// slot at floor level, with half of it below the wall, while the GI, which
+// takes its parts from `gi_c`, had the same hole correctly a metre up. The
+// two disagreed about where the window was for the whole of phase 4.
+float piece_kind(float look, out float3 shape) {
     const float k = fmod(look, 8.0f);
-    const float packed = floor(look / 8.0f);
-    opening = float2(fmod(packed, 512.0f), floor(packed / 512.0f)) * 0.01f;
+    float packed = floor(look / 8.0f);
+    const float ow = fmod(packed, 512.0f);
+    packed = floor(packed / 512.0f);
+    const float oh = fmod(packed, 512.0f);
+    shape = float3(ow, oh, 0.0f) * 0.01f;
+    shape.z = floor(packed / 512.0f) * 0.25f;
     return k;
 }
 
@@ -165,9 +181,13 @@ float piece_kind(float look, out float2 opening) {
 // across, h up and thickness deep, so the opening is cut in the faces
 // whose normal is the thickness axis. The four edge quads are the wall's
 // own 12 cm rim and stay solid, which is what makes the frame a frame.
-bool in_opening(float2 opening, float3 local, float3 lnrm) {
-    if (opening.x <= 0.0f || abs(lnrm.z) < 0.5f) return false;
-    return abs(local.x) < opening.x * 0.5f && abs(local.y) < opening.y * 0.5f;
+// ONLY A WALL HAS ONE, and the kind has to be asked: a stair keeps its
+// pitch in the same two fields, and its risers face -z like a wall's broad
+// face -- so without this a stair would be drawn with a hole through every
+// step of it.
+bool in_opening(float kind, float3 shape, float3 local, float3 lnrm) {
+    if (kind >= 0.5f || shape.x <= 0.0f || abs(lnrm.z) < 0.5f) return false;
+    return abs(local.x) < shape.x * 0.5f && abs(local.y - shape.z) < shape.y * 0.5f;
 }
 
 // THE THATCH'S FRINGE: a strand per cell across the card, each its own
@@ -185,9 +205,9 @@ bool fringe_cut(float mat, float3 local, float3 dl) {
 }
 
 void ps_build_shadow(ShadowOut i) {
-    float2 opening;
-    piece_kind(i.look, opening);
-    if (in_opening(opening, i.local, i.lnrm)) discard;
+    float3 shape;
+    const float skind = piece_kind(i.look, shape);
+    if (in_opening(skind, shape, i.local, i.lnrm)) discard;
     const float3 dl = abs(fwidth(i.local)) + 1e-6f;
     if (fringe_cut(i.mat, i.local, dl)) discard;
 }
@@ -264,7 +284,16 @@ float grain_end(float2 q, float2 d) {
 // taken ONCE at the top of the pixel shader -- a screen-space derivative
 // in non-uniform control flow is undefined, and this is reached through a
 // branch on a per-instance value.
-float grain_look(float look, float3 p, float3 n, float3 dl, out float3 bend) {
+// THE DIRECTION UP A STAIR'S SLOPE, in the model's own yz plane, from the
+// run and the climb the packed word carries. A piece that is not a stair
+// has zeroes there, so the guard is not decoration.
+float2 stair_up(float3 shape) {
+    const float2 u = float2(shape.x, shape.y);
+    return dot(u, u) > 1e-6f ? normalize(u) : float2(1.0f, 0.0f);
+}
+
+float grain_look(float look, float mat, float3 shape, float3 p, float3 n, float3 dl,
+                 out float3 bend) {
     bend = float3(0.0f, 0.0f, 0.0f);
     const float3 an = abs(n);
     float tilt = 0.0f;
@@ -273,10 +302,26 @@ float grain_look(float look, float3 p, float3 n, float3 dl, out float3 bend) {
     if (look < 0.5f) {
         // A WALL. Its broad faces are +-z, and +z is the OUTSIDE: the one
         // the first piece turns towards the player who put it down.
-        if (an.z > 0.5f) {
+        if (mat < -0.5f) {
+            // A BRACE (piece_table.cpp): a rail laid ACROSS the planking,
+            // so its grain runs along its own length on every face of it
+            // and its sawn ends show rings. That crossed grain is most of
+            // why the rails read as separate sticks laid on the wall
+            // rather than as a stripe painted down it.
+            if (an.x > 0.5f) s = grain_end(p.yz, dl.yz);
+            else if (an.y > 0.5f) s = grain_boards(p.x, p.z, float2(dl.z, dl.x), 0.035f, 0.0f, 0.0f, tilt);
+            else s = grain_boards(p.x, p.y, float2(dl.y, dl.x), 0.035f, 0.0f, 0.0f, tilt);
+            s = lerp(1.0f, s, 0.55f);        // grain, not planking
+        } else if (an.z > 0.5f) {
             if (n.z > 0.0f) {
-                s = grain_boards(p.x, p.y, float2(dl.y, dl.x), 0.22f, 0.0f, 0.30f, tilt);
-                bend.y = tilt * 0.7f;
+                // Outside: BOARDS ON END, as the inside's are. They used
+                // to run ACROSS -- clapboard, which was what told the two
+                // faces apart -- and a player saw the pair for what it
+                // is: one face of a wall planked horizontally and the
+                // other vertically. Both stand up now, and the BRACES on
+                // the inside are what says which side you are on.
+                s = grain_boards(p.y, p.x, float2(dl.x, dl.y), 0.22f, 0.0f, 0.18f, tilt);
+                bend.x = tilt * 0.7f;
             } else {
                 // Inside: vertical sheathing, and the STUDS standing on
                 // it -- the cue that reads at any distance, and the one
@@ -333,6 +378,29 @@ float grain_look(float look, float3 p, float3 n, float3 dl, out float3 bend) {
             s = grain_boards(dot(p, up_slope), p.x, float2(dl.x, dl.y), 0.30f, 0.0f, 0.0f, tilt) * 0.70f;
         } else {
             s = 0.72f;
+        }
+    } else if (look > 5.5f) {
+        // A STAIR. Its treads and risers are BOARDS LAID ACROSS it, like a
+        // floor's planks; its stringers are sticks running UP THE SLOPE,
+        // and that direction comes from the packed word because nothing
+        // else in the draw knows a stair's pitch.
+        if (mat < -2.5f) {
+            const float2 up = stair_up(shape);
+            const float a = p.z * up.x + p.y * up.y;     // along the slope
+            const float b = p.y * up.x - p.z * up.y;     // and across it
+            const float da = dl.z * up.x + dl.y * up.y;
+            const float db = dl.y * up.x + dl.z * up.y;
+            s = grain_boards(a, b, float2(db, da), 0.035f, 0.0f, 0.0f, tilt);
+            s = lerp(1.0f, s, 0.55f);        // grain, not planking
+        } else if (an.y > 0.5f) {
+            // A TREAD, and the NOSING's own shadow line is the geometry's.
+            s = grain_boards(p.x, p.z, float2(dl.z, dl.x), 0.26f, 0.0f, 0.10f, tilt);
+            bend.z = tilt * 0.7f;
+        } else if (an.z > 0.5f) {
+            s = grain_boards(p.x, p.y, float2(dl.y, dl.x), 0.26f, 0.0f, 0.0f, tilt) * 0.92f;
+            bend.y = tilt * 0.5f;
+        } else {
+            s = 0.74f;                       // the step ends, behind a stringer
         }
     } else {
         // A TIMBER: a post or a beam, one sawn stick. Fine grain down its
@@ -489,7 +557,8 @@ void fire_look(float mat, float3 p, float3 dl, out float3 albedo, out float roug
 // butts down the slope, grain down a post and along a beam.
 struct BuildScan { float3 albedo; float rough; float ao; float3 n; bool ok; };
 
-BuildScan build_scan(float kind, float row, float3 p, float3 lg, float3 dlx, float3 dly, float2 off) {
+BuildScan build_scan(float kind, float mat, float3 shape, float row, float3 p, float3 lg,
+                     float3 dlx, float3 dly, float2 off) {
     BuildScan o;
     o.albedo = float3(0, 0, 0); o.rough = 0.8f; o.ao = 1.0f; o.n = lg; o.ok = false;
     const ScanMaterial sm = g_scan_mat[uint(row)];
@@ -498,9 +567,18 @@ BuildScan build_scan(float kind, float row, float3 p, float3 lg, float3 dlx, flo
     bool second = true;
     bool end_grain = false;
     if (kind < 0.5f) {                                   // a WALL
-        if (an.z > 0.5f) {
-            if (lg.z > 0.0f) { second = false; }         // outside: across
-            else { tu = float3(0, 1, 0); tv = float3(1, 0, 0); }   // inside: up
+        if (mat < -0.5f) {                               // a BRACE: along the rail
+            second = false;
+            if (an.x > 0.5f) end_grain = true;           // its sawn end
+            else { tu = float3(1, 0, 0);
+                   tv = an.y > 0.5f ? float3(0, 0, -sign(lg.y)) : float3(0, -1, 0); }
+        } else if (an.z > 0.5f) {
+            // BOTH BROAD FACES RUN THEIR PLANKS UP. The outside's ran
+            // ACROSS, which read as one wall planked two ways; the braces
+            // are what tells the faces apart now.
+            second = lg.z < 0.0f;                        // inside: the secondary
+            tu = float3(0, 1, 0);
+            tv = lg.z > 0.0f ? float3(-1, 0, 0) : float3(1, 0, 0);
         } else if (an.x > 0.5f) { tu = float3(0, 1, 0); tv = float3(0, 0, 1); }
         else { tu = float3(1, 0, 0); tv = float3(0, 0, 1); }
     } else if (kind < 1.5f) {                            // a FLOOR
@@ -513,6 +591,21 @@ BuildScan build_scan(float kind, float row, float3 p, float3 lg, float3 dlx, flo
         if (lg.y > 0.3f) { second = false; tv = -up; }
         else if (lg.y < -0.3f) { tu = up; tv = float3(1, 0, 0); }
         else if (an.x > 0.5f) { tu = float3(0, 0, 1); }
+    } else if (kind > 5.5f) {                            // a STAIR
+        // A TREAD AND A RISER ARE BOARDS LAID ACROSS IT, so the image's x
+        // runs along the piece's x whichever way the face points; a
+        // STRINGER is a stick up the slope and takes the timber scan with
+        // its grain along the pitch. `tv` is whatever completes the frame,
+        // which is what keeps the normal map's handedness right on faces
+        // nobody chose a convention for.
+        if (mat < -2.5f) {
+            const float2 u2 = stair_up(shape);
+            tu = an.x > 0.5f ? float3(0.0f, u2.y, u2.x) : float3(1.0f, 0.0f, 0.0f);
+        } else {
+            second = false;
+            tu = an.x > 0.5f ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+        }
+        tv = normalize(cross(lg, tu));
     } else if (kind < 3.5f) {                            // a POST: grain up it
         second = false;
         if (an.y > 0.5f) end_grain = true;
@@ -590,9 +683,9 @@ SceneOut ps_build(VSOut i) {
     const float3 dlx = ddx(i.local), dly = ddy(i.local);
     // THE HOLE. Before anything is shaded, and on both big faces, so a
     // window is seen through rather than painted to look like glass.
-    float2 opening;
-    const float kind = piece_kind(i.look, opening);
-    if (in_opening(opening, i.local, i.lnrm)) discard;
+    float3 shape;
+    const float kind = piece_kind(i.look, shape);
+    if (in_opening(kind, shape, i.local, i.lnrm)) discard;
     if (fringe_cut(i.mat, i.local, dl)) discard;
     float3 n = normalize(i.nrm);
     if (dot(n, v) < 0.0f) n = -n;
@@ -616,7 +709,7 @@ SceneOut ps_build(VSOut i) {
         const float3 c = i.mode < 1.5f ? float3(0.35f, 1.0f, 0.45f) : float3(1.0f, 0.3f, 0.25f);
         float3 gbend;
         const float3 gl = normalize(i.lnrm);
-        const float gs = grain_look(kind, i.local, gl, dl, gbend);
+        const float gs = grain_look(kind, i.mat, shape, i.local, gl, dl, gbend);
         float3 gn = normalize(qrot_build(i.qrot, normalize(gl + gbend * 0.30f)));
         if (dot(gn, v) < 0.0f) gn = -gn;
         // THE WASH IS ON THE ALBEDO, not on the lit result. A reflectance
@@ -707,7 +800,7 @@ SceneOut ps_build(VSOut i) {
     // two boards has to catch the sun, or it is a drawing of a groove.
     float3 bend;
     const float3 lg = normalize(i.lnrm);
-    const float grain = grain_look(kind, i.local, lg, dl, bend);
+    const float grain = grain_look(kind, i.mat, shape, i.local, lg, dl, bend);
     n = normalize(qrot_build(i.qrot, normalize(lg + bend * 0.30f)));
     if (dot(n, v) < 0.0f) n = -n;
     float3 albedo = i.tint * grain;
@@ -718,15 +811,17 @@ SceneOut ps_build(VSOut i) {
     // over the sheathing, and the rings on a sawn end.
     float scan_ao = 1.0f;
     if (i.mode < -0.5f) {
-        const BuildScan sc = build_scan(kind, -i.mode - 1.0f, i.local, lg, dlx, dly, i.uvoff);
+        const BuildScan sc =
+            build_scan(kind, i.mat, shape, -i.mode - 1.0f, i.local, lg, dlx, dly, i.uvoff);
         if (sc.ok) {
             albedo = sc.albedo;
             rough = sc.rough;
             scan_ao = sc.ao;
             float3 sn = sc.n;
-            if (kind < 0.5f && lg.z < -0.5f) {
+            if (kind < 0.5f && lg.z < -0.5f && i.mat > -0.5f) {
                 // The studs, as grain_look draws them: half a metre apart,
-                // anchored at x = 0, proud of the sheathing.
+                // anchored at x = 0, proud of the sheathing -- and not on
+                // a BRACE, which is a stick lying across them.
                 const float su = frac(i.local.x / 0.5f + 0.5f) - 0.5f;
                 const float sx = abs(su) * 0.5f;
                 const float sw2 = max(0.004f, dl.x * 1.5f);

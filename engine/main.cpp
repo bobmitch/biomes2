@@ -3646,6 +3646,77 @@ int run_nav_report() {
                 if (id) g_structures.remove(id);
             build_world_changed();
             settle(1, 20000);
+
+            // --- a STAIR, and whether anything but the player can use one --
+            // The other half of "a slope for the GI, or for the navmesh
+            // too": a stair's hull is its STEPS, so what Recast gets is a
+            // flight of flat treads with risers between them.
+            //
+            // AND THE SHALLOW ONE IS THE ONLY ONE THAT FITS, which is a
+            // fact about the navmesh and not about the stair. Recast's
+            // `rcFilterLedgeSpans` calls a span a ledge when the heights
+            // of its walkable NEIGHBOURS span more than one climb, and on
+            // a ramp or a flight the two neighbours along the slope sit
+            // one cell up and one cell down -- so the rule is 2 x (the
+            // rise over a 0.5 m cell) <= the 0.5 m climb, which is a slope
+            // of atan(0.5) = 26.57 degrees. The 2 x 2 x 1 stair is 26.57
+            // degrees exactly and passes; a 2 m climb over a 2 m run is 45
+            // and cannot, at any slope angle -- `rcMarkWalkableTriangles`
+            // would refuse its plate as well (it is called at 45 here and
+            // tests `norm.y > cos(45)` strictly), and raising either limit
+            // reaches every 45 degree ROOF too. The player still walks up
+            // it: Jolt's character is built for steps and has no such
+            // rule. A creature would need an off-mesh connection, which is
+            // what Detour has them for and what nothing here reads yet.
+            std::fprintf(f, "\nH2. a stair\n");
+            for (int q = 0; q < 2; ++q) {
+                const char* sid_name = q ? "wood_stair_2x2x2" : "wood_stair_2x2x1";
+                const int t_stair = g_pieces.find(sid_name);
+                if (t_stair < 0) { check(false, "the stair's piece type exists"); continue; }
+                const engine::build::PieceDef& sd = g_pieces[t_stair];
+                const float climb = sd.rise > 0.0f ? sd.rise : sd.h;
+                const float sy = wg.height(site[0], site[2]);
+                const float sp[3] = {site[0], sy, site[2]};
+                float qr[4];
+                yaw_q(0.0f, qr);
+                const size_t b3 = g_nav.stats().built;
+                const uint32_t stid = g_structures.place(t_stair, sp, qr, 0.0);
+                build_world_changed();
+                const auto rs = settle(1, 20000);
+                // The middle of the TOP tread, and open ground short of
+                // the foot. `nearest` has to find the mesh AT the top, not
+                // the nearest poly to it -- which for a stair is the
+                // ground underneath.
+                const float head[3] = {site[0], sy + climb, site[2] + 0.5f * sd.h - 0.2f};
+                const float foot[3] = {site[0], sy, site[2] - 0.5f * sd.h - 3.0f};
+                float onstair[3];
+                const bool top_on_mesh = g_nav.nearest(head, ext, kGround, onstair) &&
+                                         std::fabs(onstair[0] - head[0]) < 0.8f &&
+                                         std::fabs(onstair[2] - head[2]) < 0.8f &&
+                                         onstair[1] > sy + climb - 0.6f;
+                std::vector<float> pts;
+                float len = 0.0f;
+                bool complete = false;
+                const bool up = top_on_mesh &&
+                                g_nav.path(foot, onstair, kGround, pts, &len, &complete) && complete;
+                std::snprintf(buf, sizeof buf,
+                              "%s (%.0f m of climb over %.0f, %d steps): %zu tiles rebuilt in "
+                              "%.0f ms; its top tread is %s (%.2f m up against %.2f asked), and a "
+                              "path to it from 3 m short of the foot is %s, %.1f m long",
+                              sid_name, double(climb), double(sd.h), sd.steps,
+                              g_nav.stats().built - b3, rs.second,
+                              top_on_mesh ? "ON THE MESH" : "off the mesh",
+                              double(onstair[1] - sy), double(climb),
+                              up ? "COMPLETE" : "NOT complete", double(len));
+                // Only the shallow one is asserted, for the reason above;
+                // the steep one is REPORTED, because the day the agent's
+                // climb or the cell size changes this is where it shows.
+                if (q == 0) check(up, buf);
+                else std::fprintf(f, "  (not asserted) %s\n", buf);
+                if (stid) g_structures.remove(stid);
+                build_world_changed();
+                settle(1, 20000);
+            }
         }
     }
 
@@ -15913,7 +15984,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const engine::build::PieceDef& d = g_pieces[i];
                 const bool room = d.kind == engine::build::PieceKind::Wall ||
                                   d.kind == engine::build::PieceKind::Floor ||
-                                  d.kind == engine::build::PieceKind::Roof45;
+                                  d.kind == engine::build::PieceKind::Roof45 ||
+                                  d.kind == engine::build::PieceKind::Stair;
                 if (room) ++enclosing;
                 if (!d.occludes) {
                     ++out;
@@ -16868,6 +16940,357 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
             g_structures.clear();
             build_world_changed();
+        }
+
+        // --- 31. a wall's braces, and where a window's hole IS ----------------
+        // A wall's two broad faces are planked the same way up now -- they
+        // ran across on the outside and up on the inside, which read as one
+        // wall boarded two ways -- so what tells them apart is the two RAILS
+        // laid across the inside, near the foot and near the head.
+        //
+        // They are DRAWN and nothing else in the layer is told: the hull,
+        // the lightmap's six faces, the snap lattice and the GI box all stay
+        // the box, exactly as a campfire's logs and a thatched roof's straw
+        // do. That is the half of this worth asserting -- a 4 cm fillet that
+        // reached the hull would change what a player can walk past.
+        std::fprintf(f, "\n31. a wall's braces, and where a window's hole is\n");
+        {
+            // 31a THE RAILS ARE DRAWN, AND ONLY DRAWN.
+            int braced = 0, wrong = 0, lamp_braced = 0;
+            for (int i = 0; i < g_pieces.size(); ++i) {
+                const engine::build::PieceDef& d = g_pieces[i];
+                if (!d.brace) continue;
+                ++braced;
+                if (d.id == "mushroom_lamp") ++lamp_braced;      // 0 is the pass
+                // The box mesh, its hull, its faces and its lattice are a
+                // plain wall's; the DRAWN mesh is that plus two boxes.
+                if (d.verts.size() != 24 || d.faces.size() != 6) ++wrong;
+                if (d.hull.size() != d.verts.size() * 3) ++wrong;
+                if (d.draw_verts.size() != d.verts.size() + 48) ++wrong;
+                int rails = 0;
+                for (const engine::build::PieceDef::Vertex& x : d.draw_verts) {
+                    if (x.mat > -0.5f) continue;
+                    ++rails;
+                    // On the INSIDE, proud of it, inside the wall's own
+                    // width and height: a rail that reached past either
+                    // would show at a join or hang off an end.
+                    if (x.pos[2] > -0.5f * d.thickness + engine::build::kBraceBite + 1e-4f ||
+                        x.pos[2] < -0.5f * d.thickness - engine::build::kBraceProud - 1e-4f) ++wrong;
+                    if (std::fabs(x.pos[0]) > 0.5f * d.w + 1e-4f) ++wrong;
+                    if (x.pos[1] < -1e-4f || x.pos[1] > d.h + 1e-4f) ++wrong;
+                    // AND IT IS LIT BY THE FACE IT IS LAID ON. add_box emits
+                    // -x, +x, -y, +y, -z, +z, so face 4 is the inside; by
+                    // their own normals a rail's top and bottom would take
+                    // the wall's 12 cm rims, which are the squeezed gaps
+                    // under the floor above and against the deck below.
+                    const engine::build::Face& fa = d.faces[4];
+                    if (x.lm[0] < fa.o[0] || x.lm[0] > fa.o[0] + float(fa.n[0]) ||
+                        x.lm[1] < fa.o[1] || x.lm[1] > fa.o[1] + float(fa.n[1])) ++wrong;
+                }
+                if (rails != 48) ++wrong;
+            }
+            std::snprintf(buf, sizeof buf,
+                          "31a %d rows carry rails, drawn only: the box, its hull, its six faces "
+                          "and its lattice are a plain wall's and the DRAWN mesh is that plus two "
+                          "boxes, laid on the inside and lit through it -- %d wrong; the lamp, "
+                          "which is a wall in its shape alone, carries none (%d)",
+                          braced, wrong, lamp_braced);
+            check(braced >= 4 && wrong == 0 && lamp_braced == 0, buf);
+
+            // 31b AND THEY LINE UP ACROSS SIZES. The height is an INSET
+            // from each end, not a share of the wall, so a 1 m panel's
+            // lower rail and a 2 m wall's lower rail are at the same height
+            // above the floor and a run of mixed pieces reads as one rail.
+            // A share of the height would put every size at its own level,
+            // which is the thing this is here to stop anyone "tidying" into.
+            {
+                const int p1 = g_pieces.find("wood_panel_1x1");
+                const int p2 = g_pieces.find("wood_wall_2x2");
+                float lo1 = 1e30f, lo2 = 1e30f, hi1 = -1e30f, hi2 = -1e30f;
+                if (p1 >= 0)
+                    for (const engine::build::PieceDef::Vertex& x : g_pieces[p1].draw_verts)
+                        if (x.mat < -0.5f) {
+                            lo1 = (std::min)(lo1, x.pos[1]);
+                            hi1 = (std::max)(hi1, x.pos[1]);
+                        }
+                if (p2 >= 0)
+                    for (const engine::build::PieceDef::Vertex& x : g_pieces[p2].draw_verts)
+                        if (x.mat < -0.5f) {
+                            lo2 = (std::min)(lo2, x.pos[1]);
+                            hi2 = (std::max)(hi2, x.pos[1]);
+                        }
+                const float d1 = p1 >= 0 ? g_pieces[p1].h - hi1 : -1.0f;
+                const float d2 = p2 >= 0 ? g_pieces[p2].h - hi2 : -2.0f;
+                std::snprintf(buf, sizeof buf,
+                              "31b the rails are an INSET, not a share: a 1 m panel's lower rail "
+                              "starts %.3f m up and a 2 m wall's %.3f m, and each one's upper rail "
+                              "is %.3f m and %.3f m down from its own head",
+                              double(lo1), double(lo2), double(d1), double(d2));
+                check(p1 >= 0 && p2 >= 0 && std::fabs(lo1 - lo2) < 1e-4f &&
+                      std::fabs(d1 - d2) < 1e-4f, buf);
+            }
+
+            // --- 31c WHERE A WINDOW'S HOLE IS DRAWN -------------------------
+            // The hole is a DISCARD on the two big faces and the GI's hole
+            // is four boxes round it (27i), and for the whole of phase 4 the
+            // two were in different places: a wall's model origin is at its
+            // FOOT, so `local.y` runs 0 to h, and the shader tested
+            // `abs(local.y)` -- which centres the hole on the FLOOR. The
+            // window was drawn as a letterbox slot at the bottom of the
+            // wall, half of it below the ground, while every number this
+            // layer reports came from the GI's correctly placed parts.
+            //
+            // SO THIS IS MEASURED IN THE PICTURE, which is the only place
+            // the two can be compared. One camera, level with the wall's
+            // middle: the same wall with the hole and without it (an
+            // identical solid panel), and the pixels that differ ARE the
+            // hole. Their mean row has to be the image's own middle.
+            {
+                const int wi = g_pieces.find("wood_window_1x2");
+                const int pi = g_pieces.find("wood_panel_1x2");
+                if (wi < 0 || pi < 0) {
+                    check(false, "31c the table has no window and solid panel to compare");
+                } else {
+                    const engine::build::PieceDef& wd = g_pieces[wi];
+                    const float wx = 820.0f, wz = -300.0f;
+                    const float gy = g_renderer.world().height(wx, wz);
+                    const float wq[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                    const float wp[3] = {wx, gy, wz};
+                    const bool had_taa = g_renderer.taa();
+                    const bool had_tr = g_renderer.trees_on();
+                    const bool had_fo = g_renderer.foliage_on();
+                    const bool had_cl = g_renderer.clouds();
+                    const float had_ev = g_renderer.ev100_fixed();
+                    g_renderer.set_taa(false);
+                    g_renderer.set_trees(false);
+                    g_renderer.set_foliage(false);
+                    // AND THE THINGS THAT MOVE ON THE WEATHER'S OWN CLOCK:
+                    // the clouds and the ambient field's motes drift between
+                    // one capture and the next whatever the scene does, and
+                    // two captures of this view differed on 96,733 pixels
+                    // with them left on -- more than the hole is worth.
+                    // --particle-burst holds layer C off for exactly this.
+                    g_renderer.set_clouds(false);
+                    g_renderer.set_ambient_field(false);
+                    // THE TRACE OFF, so the two captures differ by the HOLE
+                    // and by nothing else: a window's four GI parts and a
+                    // solid panel's one box trace to different texels, and
+                    // that difference is spread over the wall's own face --
+                    // right where this is looking for the hole.
+                    g_renderer.set_build_trace(false);
+                    g_renderer.set_ev100_fixed(10.0f);
+                    RECT cr6;
+                    GetClientRect(hwnd, &cr6);
+                    const int iw = int(cr6.right - cr6.left), ih = int(cr6.bottom - cr6.top);
+                    engine::Camera wc = g_camera;
+                    wc.x = wx;
+                    wc.y = gy + 0.5f * wd.h;      // level with the middle of the wall
+                    wc.z = wz + 2.2f;
+                    wc.yaw = 3.14159265f;         // ...looking at it, dead level
+                    wc.pitch = 0.0f;
+                    engine::ViewConstants wv = {};
+                    fill_view(wc, float(iw), float(ih), 0.0f, wv);
+                    std::string we;
+                    uint32_t wid = g_structures.place(wi, wp, wq, 0.0);
+                    build_world_changed();
+                    bool shot6 = g_renderer.capture(wv, "build/build_window_warm.bmp", we);
+                    shot6 = g_renderer.capture(wv, "build/build_window.bmp", we) && shot6;
+                    if (wid) g_structures.remove(wid);
+                    const uint32_t pid = g_structures.place(pi, wp, wq, 0.0);
+                    build_world_changed();
+                    shot6 = g_renderer.capture(wv, "build/build_window_solid.bmp", we) && shot6;
+                    if (pid) g_structures.remove(pid);
+                    build_world_changed();
+                    g_renderer.set_build_trace(true);
+                    g_renderer.set_taa(had_taa);
+                    g_renderer.set_trees(had_tr);
+                    g_renderer.set_foliage(had_fo);
+                    g_renderer.set_clouds(had_cl);
+                    g_renderer.set_ambient_field(true);
+                    g_renderer.set_ev100_fixed(had_ev);
+
+                    auto slurp6 = [](const char* pth, std::vector<unsigned char>& out) {
+                        FILE* b = std::fopen(pth, "rb");
+                        if (!b) return false;
+                        std::fseek(b, 0, SEEK_END);
+                        const long n = std::ftell(b);
+                        std::fseek(b, 54, SEEK_SET);
+                        if (n <= 54) { std::fclose(b); return false; }
+                        out.resize(size_t(n - 54));
+                        const size_t got = std::fread(out.data(), 1, out.size(), b);
+                        std::fclose(b);
+                        return got == out.size();
+                    };
+                    std::vector<unsigned char> W6, A6, B6;
+                    const size_t stride = size_t((iw * 3 + 3) / 4) * 4;
+                    const bool read6 = shot6 && slurp6("build/build_window_warm.bmp", W6) &&
+                                       slurp6("build/build_window.bmp", A6) &&
+                                       slurp6("build/build_window_solid.bmp", B6) &&
+                                       A6.size() == B6.size() && A6.size() == W6.size() &&
+                                       A6.size() >= stride * size_t(ih);
+                    double rows = 0.0;
+                    int hole = 0, drift = 0;
+                    if (read6) {
+                        for (int y = 0; y < ih; ++y) {
+                            for (int x = 0; x < iw; ++x) {
+                                const size_t i = stride * size_t(y) + size_t(x) * 3;
+                                int d1 = 0, d0 = 0;
+                                for (int k = 0; k < 3; ++k) {
+                                    d1 = (std::max)(d1, std::abs(int(A6[i + k]) - int(B6[i + k])));
+                                    d0 = (std::max)(d0, std::abs(int(A6[i + k]) - int(W6[i + k])));
+                                }
+                                if (d0 > 8) { ++drift; continue; }
+                                if (d1 > 8) { ++hole; rows += double(y); }
+                            }
+                        }
+                    }
+                    // A BMP's rows run from the BOTTOM, so the camera's own
+                    // horizon -- and the middle of the wall it is level
+                    // with -- is row ih / 2 whichever way they are counted.
+                    const double mid = 0.5 * double(ih);
+                    const double mean = hole > 0 ? rows / double(hole) : -1.0;
+                    const double off = hole > 0 ? (mean - mid) / double(ih) : 1.0;
+                    std::snprintf(buf, sizeof buf,
+                                  "31c the drawn hole is where the GI's is: %d pixels differ from "
+                                  "the same wall solid (%d more moved between two IDENTICAL "
+                                  "captures and are left out), their mean row %.1f of "
+                                  "%d against the camera's own level %.1f -- %+.1f%% of the frame "
+                                  "(at the FOOT, where it used to be drawn, it is 30%% of a frame low)",
+                                  hole, drift, mean, ih, mid, 100.0 * off);
+                    check(read6 && hole > 2000 && std::fabs(off) < 0.06, buf);
+                }
+            }
+        }
+
+        // --- 32. a stair: three shapes from one set of numbers ---------------
+        // The light gets a PLATE (a roof's own pitched slab, six quads, so
+        // it is the lightmap's faces and the GI's box); physics and the
+        // navmesh get the STEPS; the eye gets the joinery. That split is
+        // the whole design, and most of what can go wrong with it is the
+        // three drifting apart -- so this measures them against each other
+        // rather than against a picture.
+        std::fprintf(f, "\n32. a stair\n");
+        {
+            const char* ids[2] = {"wood_stair_2x2x1", "wood_stair_2x2x2"};
+            for (int q = 0; q < 2; ++q) {
+                const int si = g_pieces.find(ids[q]);
+                if (si < 0) { check(false, "32a the table has no stair"); continue; }
+                const engine::build::PieceDef& sd = g_pieces[si];
+                const float climb = sd.rise > 0.0f ? sd.rise : sd.h;
+                const float r = climb / float(sd.steps), t = sd.h / float(sd.steps);
+                // 32a THE PLATE IS STILL A ROOF'S. Six quads and six faces
+                // is what the surface cache allots a tile for, and a kind
+                // that grew a seventh would lose one in silence.
+                std::snprintf(buf, sizeof buf,
+                              "32a %s: %.0f m of climb over %.0f m of run is %d steps of %.2f x "
+                              "%.2f m (%.1f degrees); the plate is %zu quads and %zu lightmap "
+                              "faces, and its GI box is pitched (cos %.3f, sin %.3f) and occludes "
+                              "(%d)", sd.id.c_str(), double(climb), double(sd.h), sd.steps,
+                              double(r), double(t),
+                              57.29578 * std::atan2(double(climb), double(sd.h)),
+                              sd.verts.size() / 4, sd.faces.size(), double(sd.gi_cp),
+                              double(sd.gi_sp), sd.gi_occluder() ? 1 : 0);
+                check(sd.verts.size() == 24 && sd.faces.size() == 6 && sd.gi_sp > 0.01f &&
+                      sd.gi_occluder() && sd.steps >= 4, buf);
+
+                // 32b AND THE HULL IS THE STEPS, NOT THE PLATE. One box a
+                // step on top of the plate, each one's top ON its tread:
+                // that is the whole reason the hull is not simply what is
+                // drawn, and the number to watch is how far a foot can be
+                // from the tread under it. A ramp through the nosings
+                // floats a whole riser at the back of each tread; a ramp
+                // through their middles sinks half a riser into the front
+                // of one; these are the treads.
+                float worst = 0.0f;
+                int boxes = 0;
+                for (size_t i = 0; i + 3 < sd.collide_verts.size(); i += 24) {
+                    // add_box emits -x, +x, -y, +y, -z, +z: quad 3 is the top.
+                    const float top = sd.collide_verts[i + 3 * 4].pos[1];
+                    const float zf = sd.collide_verts[i + 4 * 4].pos[2];
+                    if (i < 24) continue;                    // the plate itself
+                    ++boxes;
+                    const float tread = std::floor((zf + 0.5f * sd.h) / t + 0.5f) + 1.0f;
+                    worst = (std::max)(worst, std::fabs(top - tread * r));
+                }
+                std::snprintf(buf, sizeof buf,
+                              "32b its hull is the PLATE and a box a STEP: %d step boxes for %d "
+                              "steps, each top within %.4f m of its own tread, %zu triangles in "
+                              "all (the drawn mesh has %zu)",
+                              boxes, sd.steps, double(worst), sd.hull_idx.size() / 3,
+                              sd.draw_idx.size() / 3);
+                check(boxes == sd.steps && worst < 1e-3f &&
+                      sd.hull_idx.size() == 36 * size_t(1 + sd.steps) &&
+                      !sd.draw_verts.empty(), buf);
+
+                // 32d AND ITS LATTICE IS A ROOF'S: laid out in PLAN and
+                // lifted onto the plate, so the foot sits on the floor it
+                // stands on and the head on the floor it arrives at, with
+                // nothing in the data saying either. A lattice up the
+                // SLOPE could not: 2 m of climb over 2 m of run is 2.83 m
+                // of going and never a whole number of metres.
+                int low = 0, high = 0, off = 0;
+                for (const engine::build::SnapPoint& sn : sd.snaps) {
+                    const float px = sn.p[0], py = sn.p[1], pz = sn.p[2];
+                    if (std::fabs(px - std::floor(px + 0.5f)) > 1e-4f ||
+                        std::fabs(pz - std::floor(pz + 0.5f)) > 1e-4f) ++off;
+                    if (std::fabs(py) < 1e-4f) ++low;
+                    if (std::fabs(py - climb) < 1e-4f) ++high;
+                }
+                std::snprintf(buf, sizeof buf,
+                              "32d its snap lattice is laid out in PLAN and lifted: %zu points, "
+                              "all on whole metres across and along (%d are not), %d at the foot's "
+                              "own level and %d at the head's %.2f m",
+                              sd.snaps.size(), off, low, high, double(climb));
+                check(sd.snaps.size() == 9 && off == 0 && low == 3 && high == 3, buf);
+            }
+
+            // --- 32c AND A PLAYER WALKS UP IT ------------------------------
+            // The one that matters, and the reason the hull is the steps:
+            // Jolt's CharacterVirtual has mWalkStairsStepUp at 0.4 m and
+            // sticks to the floor on the way down, so a 0.25 m riser is
+            // what it is built for -- where a 45 degree ramp is one degree
+            // inside its slope limit and nowhere near the navmesh's.
+            {
+                const float ident[4] = {0, 0, 0, 1};
+                for (int q = 0; q < 2; ++q) {
+                    const int si = g_pieces.find(ids[q]);
+                    if (si < 0) continue;
+                    const engine::build::PieceDef& sd = g_pieces[si];
+                    const float climb = sd.rise > 0.0f ? sd.rise : sd.h;
+                    const float sx = site[0] + 14.0f + 8.0f * float(q), sz = site[2] + 16.0f;
+                    const float gy = wg.height(sx, sz);
+                    const float sp[3] = {sx, gy, sz};
+                    const uint32_t sid = g_structures.place(si, sp, ident, g_surv.game_seconds());
+                    build_world_changed();
+                    g_physics.place_character(sx, gy + 1.0f, sz - 0.5f * sd.h - 1.6f);
+                    for (int i = 0; i < 40; ++i) {
+                        g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                        g_physics.character_position(g_feet);
+                        g_structures.update(g_feet);
+                        frame(0.0f);
+                    }
+                    const float from = g_feet[1];
+                    float peak = g_feet[1];
+                    for (int i = 0; i < 300; ++i) {
+                        g_physics.update(1.0f / 60.0f, 0.0f, 2.2f, false, 0.0f);
+                        g_physics.character_position(g_feet);
+                        g_structures.update(g_feet);
+                        peak = (std::max)(peak, g_feet[1]);
+                        frame(0.0f);
+                    }
+                    const float got = peak - from;
+                    std::snprintf(buf, sizeof buf,
+                                  "32c %s: five seconds walking at it took their feet up %.2f m of "
+                                  "a %.2f m climb (from %.2f to %.2f, ending at z %.2f past a head "
+                                  "at %.2f)", sd.id.c_str(), double(got), double(climb),
+                                  double(from), double(peak), double(g_feet[2]),
+                                  double(sz + 0.5f * sd.h));
+                    check(got > climb - 0.25f, buf);
+                    if (sid) g_structures.remove(sid);
+                    build_world_changed();
+                }
+            }
+            g_placement.forget_facing();
         }
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

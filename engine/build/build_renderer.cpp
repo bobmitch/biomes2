@@ -70,15 +70,39 @@ void frustum_planes(const float m[16], float p[6][4]) {
 // `tint`, the cache's tile origin in `lm`).
 //
 // kind in the low three bits, then the opening in CENTIMETRES, width and
-// height, 9 bits each. The largest value is 8 x (511 + 512 x 511) =
-// 2,097,144, and 2^24 is where a float stops counting exactly -- the same
-// bound the tile origin is packed against.
+// height, 9 bits each, and WHERE UP THE PIECE its middle sits in QUARTER
+// METRES, 3 bits. The largest value is 8 x (511 + 512 x (511 + 512 x 7)) =
+// 16,777,208, and 2^24 is where a float stops counting exactly -- the same
+// bound the tile origin is packed against, and the reason the last field
+// is three bits and not nine.
+//
+// THE THIRD FIELD IS A FIX, NOT A FEATURE. A wall's model origin is at its
+// FOOT, so the shader's `local.y` runs 0 to h and `abs(local.y)` centres
+// the hole on the FLOOR: the window was drawn as a letterbox slot at the
+// bottom of the wall, half of it below the ground, while the GI took its
+// jambs, sill and lintel from `gi_c` and had the hole correctly a metre
+// up. Nothing in the layer compares the two, so it survived phase 4.
+// A STAIR USES THE SAME THREE FIELDS FOR ITS PITCH -- its plan run and its
+// climb, in centimetres -- because what they really hold is WHAT THE SHADER
+// NEEDS TO KNOW ABOUT THE SHAPE beyond its kind, and no piece needs both.
+// A stair's stringers are sticks running up the slope and their grain has
+// to follow it, which is a direction only these two numbers give.
 static float piece_look(const PieceDef& d) {
     const float k = float(int(d.kind));
-    if (!d.has_opening()) return k;
-    const float ow = float(int(d.opening[0] * 100.0f + 0.5f));
-    const float oh = float(int(d.opening[1] * 100.0f + 0.5f));
-    return k + 8.0f * (ow + 512.0f * oh);
+    float a = 0.0f, b = 0.0f, c = 0.0f;
+    if (d.kind == PieceKind::Stair) {
+        a = float(int(d.h * 100.0f + 0.5f));
+        b = float(int((d.rise > 0.0f ? d.rise : d.h) * 100.0f + 0.5f));
+    } else if (d.has_opening()) {
+        a = float(int(d.opening[0] * 100.0f + 0.5f));
+        b = float(int(d.opening[1] * 100.0f + 0.5f));
+        // Centred on the face: the loader refuses a wall whose middle is
+        // not a whole number of quarter metres up (piece_table.cpp).
+        c = float(int(0.5f * d.h / 0.25f + 0.5f));
+    } else {
+        return k;
+    }
+    return k + 8.0f * (a + 512.0f * (b + 512.0f * c));
 }
 
 bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
