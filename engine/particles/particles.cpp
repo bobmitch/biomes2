@@ -35,6 +35,20 @@ static_assert(sizeof(HitEventGpu) == 32, "HitEvent must match the shader");
 const unsigned kMaxHits = 256;        // particles.hlsl kMaxHits
 const unsigned kMaxHitSpawn = 8;      // ...and kMaxHitSpawn
 
+// particles::Draw and PT_MODE_* are mapped onto each other, so a mode
+// added to either must be added here -- and in ONE place, now that the
+// CPU packs a kind word of its own (ADR-014 decision 1) as well as the
+// kind table.
+float draw_code(particles::Draw d) {
+    switch (d) {
+        case particles::Draw::Cutout:   return float(PT_MODE_CUTOUT);
+        case particles::Draw::Additive: return float(PT_MODE_ADDITIVE);
+        case particles::Draw::Cloud:    return float(PT_MODE_CLOUD);
+        case particles::Draw::Flame:    return float(PT_MODE_FLAME);
+        default:                        return float(PT_MODE_TRANSLUCENT);
+    }
+}
+
 float collide_code(particles::Collide c) {
     switch (c) {
         case particles::Collide::None: return 0.0f;
@@ -155,13 +169,7 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.bounce[2] = collide_code(k.collide);
         // The DRAW MODE as a code; the spawn packs it into three bits of
         // the particle's KIND word (PT_MODE_SHIFT). This is the ONE place
-        // particles::Draw and PT_MODE_* are mapped onto each other, so a
-        // mode added to either must be added here.
-        g.bounce[3] = k.draw == particles::Draw::Cutout      ? 0.0f   // PT_MODE_CUTOUT
-                      : k.draw == particles::Draw::Additive  ? 1.0f   // PT_MODE_ADDITIVE
-                      : k.draw == particles::Draw::Cloud     ? 2.0f   // PT_MODE_CLOUD
-                      : k.draw == particles::Draw::Flame     ? 3.0f   // PT_MODE_FLAME
-                                                             : 4.0f;  // PT_MODE_TRANSLUCENT
+        g.bounce[3] = draw_code(k.draw);
         g.size_life[0] = k.size_m.lo; g.size_life[1] = k.size_m.hi;
         g.size_life[2] = k.life_s.lo; g.size_life[3] = k.life_s.hi;
         g.emit[0] = shape_code(k.emit.shape);
@@ -279,6 +287,15 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         error = "particles: buffer creation failed";
         return false;
     }
+    // The CPU-owned slice's staging (decision 1). Sized for the whole
+    // pool so no kind can outgrow it; 48 bytes a record makes it small
+    // beside the pool itself.
+    for (UINT i = 0; i < kFrames; ++i)
+        if (!make_buffer(device_.Get(), cpu_up_[i], size_t(pool_size_) * sizeof(Readback),
+                         D3D12_HEAP_TYPE_UPLOAD, false, D3D12_RESOURCE_STATE_GENERIC_READ)) {
+            error = "particles: cpu slice staging";
+            return false;
+        }
     for (UINT i = 0; i < kFrames; ++i)
         if (!make_buffer(device_.Get(), groups_rb_[i],
                          size_t((std::max)(group_count_, 1u)) * sizeof(GroupLight),
@@ -453,6 +470,40 @@ int Particles::emit(int kind, const float pos[3], const float dir[3], float radi
     return count;
 }
 
+void Particles::packed_words(int kind, unsigned& kind_word, unsigned& colour_word) const {
+    kind_word = 0; colour_word = 0;
+    if (kind < 0 || kind >= int(table_.kinds.size())) return;
+    const particles::ParticleKind& k = table_.kinds[size_t(kind)];
+    const unsigned op = unsigned((std::min)(1.0f, (std::max)(0.0f, k.opacity)) *
+                                 float(PT_OPACITY_MASK) + 0.5f) & PT_OPACITY_MASK;
+    kind_word = (unsigned(kind) & PT_KIND_MASK) |
+                ((k.cut == particles::Cut::Triangle ? PT_CUT_TRIANGLE : PT_CUT_DISC)
+                 << PT_CUT_SHIFT) |
+                (op << PT_OPACITY_SHIFT) |
+                ((unsigned(draw_code(k.draw) + 0.5f) & PT_MODE_MASK) << PT_MODE_SHIFT);
+    // pt_pack_rgb, in C++: 10:10:10, the colour already linear.
+    unsigned q[3];
+    for (int i = 0; i < 3; ++i)
+        q[i] = unsigned((std::min)(1.0f, (std::max)(0.0f, k.colour[i])) * 1023.0f + 0.5f);
+    colour_word = q[0] | (q[1] << 10) | (q[2] << 20);
+}
+
+void Particles::write_cpu_slice(int kind, const void* records, int count) {
+    cpu_kind_ = kind;
+    // ...AND THE TRANSLUCENT PASS IS KEPT ALIVE. `emit` sets this for the
+    // GPU's own kinds, and a CPU-owned kind never goes through it -- so
+    // without this the pass is gated off and the elements are stepped,
+    // sorted, shadowed and never drawn.
+    if (count > 0 && kind >= 0 && kind < int(table_.kinds.size())) {
+        const float life = table_.kinds[size_t(kind)].life_s.hi;
+        if (table_.kinds[size_t(kind)].draw == particles::Draw::Translucent &&
+            life > trans_live_s_)
+            trans_live_s_ = life;
+    }
+    cpu_pending_.assign(size_t((std::max)(count, 0)) * sizeof(Readback), 0);
+    if (count > 0 && records) std::memcpy(cpu_pending_.data(), records, cpu_pending_.size());
+}
+
 void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
                        D3D12_GPU_DESCRIPTOR_HANDLE world) {
     // ...and it runs down here, on the simulation's own clock, so a frozen
@@ -494,6 +545,39 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     sim.counts[1] = kMaxPerBurst;
     sim.counts[2] = pool_size_;
     sim.counts[3] = unsigned(table_.kinds.size());   // the hit counter's slot
+
+    // THE CPU-OWNED SLICE GOES IN FIRST (docs/adr-014 decision 1), before
+    // anything this frame reads the pool. A straight copy into the kind's
+    // contiguous ring: no shader, and `cs_integrate` skips the slice, so
+    // what the CPU stepped is exactly what the draw sees.
+    if (cpu_kind_ >= 0 && cpu_kind_ < int(table_.kinds.size()) && cpu_up_[f.index % kFrames]) {
+        const size_t begin = size_t(begin_[size_t(cpu_kind_)]);
+        const size_t ring = size_t(table_.kinds[size_t(cpu_kind_)].budget);
+        size_t n = cpu_pending_.size() / sizeof(Readback);
+        if (n > ring) n = ring;
+        ID3D12Resource* up = cpu_up_[f.index % kFrames].Get();
+        void* dst = nullptr;
+        D3D12_RANGE none = {0, 0};
+        if (SUCCEEDED(up->Map(0, &none, &dst))) {
+            // The WHOLE ring is written, not just the live elements: the
+            // tail has to be cleared or dead slots keep last frame's
+            // records and the draw shows elements the CPU has forgotten.
+            std::memset(dst, 0, ring * sizeof(Readback));
+            if (n) std::memcpy(dst, cpu_pending_.data(), n * sizeof(Readback));
+            up->Unmap(0, nullptr);
+            D3D12_RESOURCE_BARRIER tb = {};
+            tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            tb.Transition.pResource = pool_.Get();
+            tb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            tb.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            tb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            cmd->ResourceBarrier(1, &tb);
+            cmd->CopyBufferRegion(pool_.Get(), begin * sizeof(Readback), up, 0,
+                                  ring * sizeof(Readback));
+            std::swap(tb.Transition.StateBefore, tb.Transition.StateAfter);
+            cmd->ResourceBarrier(1, &tb);
+        }
+    }
 
     cmd->SetComputeRootSignature(root_.Get());
     cmd->SetComputeRoot32BitConstants(0, 24, &sim, 0);

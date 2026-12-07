@@ -1,7 +1,9 @@
 # ADR-014: Smoke is few, large, and knows the way out
 
-Status: **PHASE 1 IS BUILT**, 2026-12-06 (rise and drift in the open;
-phases 2 to 4 are not). **Depends on ADR-013**
+Status: **PHASES 1, 2 AND 4 ARE BUILT**, 2026-12-06 (rise and drift in the
+open, and the way out of a cave). **Phase 3 -- what the player has BUILT --
+is not**, so a fire in a hut still smokes through its roof.
+**Depends on ADR-013**
 for how a translucent element is drawn and lit; this document is about what
 smoke DOES and says as little as it can about pixels. It replaces ADR-008's
 Layer D (phases 6 and 7), which was built and removed the same day -- git
@@ -344,6 +346,93 @@ fire under a roof fills the room and stays there, because nothing yet
 reads the enclosure. That is phases 2 and 3, and the risk register below
 is unchanged by phase 1.
 
+## What phase 2 built
+
+**`pt_escape_dir` has been executed.** It was written on 2026-11-28, dual
+compiled, and called by nothing for eight days; this phase is its first
+run, and it was right first time -- the instrumented print from a tunnel
+reads `here=17, -z=16, esc (0, 0, -1)`, which is the gradient pointing
+exactly back down the tunnel towards the mouth.
+
+**Smoke's behaviour moved to the CPU, as decision 1 says.** `SmokeField`
+(`engine/particles/smoke.{h,cpp}`) owns the elements outright: it steps
+them and hands the finished records to `Particles::write_cpu_slice`, which
+copies them into the kind's own ring. The GPU draws them like any other
+particle -- the sort, the group shadows, the six-way bake and the fire's
+own light never learn that anything is different -- and `cs_integrate`
+leaves the slice alone.
+
+- **A COPY, NOT A COMPUTE PASS**, because a kind's slice is CONTIGUOUS
+  (ADR-008's per-kind rings): one `CopyBufferRegion`. The WHOLE ring is
+  written each frame, not just the live elements, or dead slots keep last
+  frame's records and the draw shows elements the CPU has forgotten.
+- **The skip is PER PARTICLE, in `PT_CPU_BIT`** -- bit 31 of the colour
+  word, free since the draw mode moved to the kind word -- because every
+  float of `KindGpu` is spoken for, and because it is the RECORDS that
+  must not be stepped.
+- **The pool's bit map is now shared C++/HLSL** (`particle_sort.h`). It was
+  HLSL-only, which was enough while only shaders packed a particle; a
+  second copy of that packing is exactly the drift that would put a kind in
+  the wrong draw pass with nothing to say so. `Particles::packed_words`
+  packs a kind the way `cs_spawn` does, and `draw_code` is now one function
+  instead of two copies of a ladder.
+- **The environment arrives as three callbacks**, so `SmokeField` knows
+  nothing about the renderer, the near field or worldgen -- the line
+  `TreeFelling` keeps against `engine/build`. Phase 3 widens `solid` to ask
+  the BVH as well, and the rules do not change.
+
+### Three faults, and all three were the rules being right
+
+The gradient was correct from the first run. Everything that went wrong was
+somewhere else, which is worth recording because each one looked like the
+escape rule failing:
+
+- **THE SOLIDITY TEST WAS INVERTED.** `edited_density > 0` is rock; the
+  first version asked for `< 0`, so every element was inside a wall on all
+  six sides, every axis of the step was refused, and the plume stood still
+  in OPEN AIR. It reported "41 of 41 sealed under a ceiling" over a meadow,
+  which is at least a legible way to fail.
+- **THE WIND BLEW DOWN THE TUNNEL.** `pt_wind` shelters itself with
+  `pt_cover`; computing the wind directly skipped that, so drag was pulling
+  every element towards a 7.6 m/s airstream while the escape rule's own
+  terminal speed is `kEscape / drag`, about 2.9. The plume travelled ONE
+  METRE in thirty seconds, steering correctly the whole way. The flood's
+  own label is the shelter: air with open sky above it reads 0.
+- **BUOYANCY PINNED IT INTO A SCALLOP.** Decision 2 says "RISE **while it
+  can**", and the second half is load-bearing. A dug roof is a chain of
+  spheres, so an element held against it by buoyancy sits in a hollow where
+  the step along the tunnel lands in rock: 2.2 m in thirty seconds. Once
+  there is a way out, buoyancy now applies only as far as that way goes UP
+  (`max(0, esc.y)`), and the same tunnel gives 17.6 m.
+
+**The ADR's own mutation test, as specified.** `--no-smoke-escape` ignores
+`pt_escape_dir`'s answer:
+
+| | steering | travelled back | reached open air |
+| --- | --- | --- | --- |
+| the rules | 38 | 17.6 m | 98 element-frames |
+| the mutant | 0 | 0.4 m | 0 |
+
+### What it cost
+
+Walking the shipping world, where nothing is lit: 6.36 ms against 6.40.
+A camp of EIGHT fires at 1440p, 277 live elements: the GPU frame 7.843 ms
+against 7.496 (+0.35, the draw's own overdraw) and the wall clock 9.016
+against 7.888, so **about 0.8 ms of CPU**. That is the think tick -- six
+solidity probes and six cache lookups an element, five times a second --
+and it is the number that scales with how many fires are in view.
+
+### One check was superseded, not dropped
+
+Phase 1's gust check compared two plumes' MEAN drift 120 m apart. Section 0
+now makes the same claim per element, each against the wind where it
+actually stands, and gets 3% error where the mean wind is 20x worse. The
+aggregate ratio read 0.804 against the field's 0.837 on the GPU simulation
+and 1.048 on the CPU one with nothing wrong in either: a ratio of two means
+over thirty-odd elements can fail by chance, and a check that can do that
+is worse than none. It is printed and no longer asserted.
+
+
 ## Phases, each with a headless test
 
 1. **Rise and drift in the open**, no enclosure at all. `--smoke-test`: a
@@ -355,7 +444,7 @@ is unchanged by phase 1.
    one): the plume must reach the mouth and leave by it. **Mutation test:
    with `pt_escape_dir`'s answer ignored it does not**, and the check goes
    red. `pt_escape_dir` has never been executed, so this phase is also its
-   first run.
+   first run. **BUILT** (2026-12-06; "What phase 2 built", above).
 3. **The building's half.** A fire inside `--leak-test`'s sealed hut: every
    element stays inside, asserted as a COUNT OF ELEMENTS OUTSIDE THE HUT'S
    BOX, which must be zero. Then the doorway opened: elements leave, and

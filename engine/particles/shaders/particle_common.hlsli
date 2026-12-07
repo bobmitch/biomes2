@@ -1,5 +1,6 @@
 #ifndef ENGINE_PARTICLE_COMMON_HLSLI
 #define ENGINE_PARTICLE_COMMON_HLSLI
+#include "engine/particles/particle_sort.h"
 // What the simulation and the draw both need: the pool's element, and the
 // colour packed into it.
 //
@@ -49,16 +50,9 @@ uint pt_pack_rgb(float3 c) {
 // split across two words, with its high bit over here anyway; moving it
 // whole is what keeps a mode one field, and it puts it beside every other
 // per-kind thing the draw looks up. Two bits of colour are free now.
-#define PT_MODE_SHIFT 28u
-#define PT_MODE_MASK  7u
-#define PT_MODE_CUTOUT      0u
-#define PT_MODE_ADDITIVE    1u
-#define PT_MODE_CLOUD       2u
-#define PT_MODE_FLAME       3u   // drawn in the ADDITIVE pass, shaped as a flame
 // ADR-013: the SORTED BLENDED pass, drawn after the composite where the sea
 // draws -- soft alpha, which decision 13 foreclosed and that ADR reopens.
 // It is the only mode not drawn among the scene's own passes.
-#define PT_MODE_TRANSLUCENT 4u
 uint pt_mode(uint kind) { return (kind >> PT_MODE_SHIFT) & PT_MODE_MASK; }
 
 // ...which left nowhere in the colour word for "this particle has already
@@ -72,17 +66,12 @@ uint pt_mode(uint kind) { return (kind >> PT_MODE_SHIFT) & PT_MODE_MASK; }
 // so without this one chip threw a fresh puff per frame for as long as it
 // lay there: 42 live puffs under 18 chips where the chance is a quarter
 // and a burst is two to four. A chip striking stone throws A puff.
-#define PT_HIT_SPENT_BIT 0x80000000u
 
 // ...and the CUT -- what shape a cutout speck is cut to -- rides in the
 // same word, for the same reason the draw mode rides in the colour: the
 // draw has one root SRV and the pool takes it, so there is no kind table
 // to look anything up in. A table of a handful of rows needs sixteen bits
 // at the very most, which leaves the rest of the word free.
-#define PT_KIND_MASK  0x0000ffffu
-#define PT_CUT_SHIFT  16u
-#define PT_CUT_DISC      0u
-#define PT_CUT_TRIANGLE  1u
 uint pt_kind(uint kind) { return kind & PT_KIND_MASK; }
 uint pt_cut(uint kind) { return (kind >> PT_CUT_SHIFT) & 7u; }
 
@@ -95,8 +84,6 @@ uint pt_cut(uint kind) { return (kind >> PT_CUT_SHIFT) & 7u; }
 // only has to travel with the particle, as the cut and the colour do.
 // It is LOCAL to the kind (0..light.max_lights-1); the CPU adds the kind's
 // own first slot to reach the group buffer.
-#define PT_GROUP_SHIFT 19u
-#define PT_GROUP_MASK  7u
 uint pt_group(uint kind) { return (kind >> PT_GROUP_SHIFT) & PT_GROUP_MASK; }
 
 // What the reduction writes, one per group slot: where the live particles
@@ -121,8 +108,6 @@ struct GroupLight {
 // landing cloud invisible with 852 motes alive and in frame, and raising
 // it took the close puff to the 97% opaque that was rejected when it was
 // measured. Six bits is 1/63, which is finer than the eye can hold.
-#define PT_OPACITY_SHIFT 22u
-#define PT_OPACITY_MASK  63u
 float pt_opacity(uint kind) {
     return float((kind >> PT_OPACITY_SHIFT) & PT_OPACITY_MASK) * (1.0f / 63.0f);
 }

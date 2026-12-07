@@ -235,6 +235,11 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
     if (id.x >= g_counts.z) return;
     Particle p = u_pool[id.x];
     if (p.life <= 0.0f) return;
+    // THE CPU OWNS THIS ONE (docs/adr-014 decision 1): it arrived already
+    // stepped, by a rule that can see the flood's labels and the piece
+    // BVH, neither of which this pass has. Stepping it again would be the
+    // second copy of one truth.
+    if (p.colour & PT_CPU_BIT) return;
 
     const float dt = g_dt_time.x;
     p.life -= dt;

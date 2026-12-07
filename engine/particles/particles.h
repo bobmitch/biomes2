@@ -217,6 +217,25 @@ public:
     // ...and what each kept of the key light, parallel to that list.
     bool read_translucent_shadow(std::vector<float>& out);
 
+    // --- CPU-OWNED KINDS (docs/adr-014 decision 1) -------------------------
+    // Smoke's behaviour runs on the CPU, where the flood's labels and the
+    // BVH already are: "no readback, no GPU behaviour pass, no simulation
+    // grid, nothing to keep in step between two copies of one truth". So
+    // the CPU owns those elements outright and hands the GPU the finished
+    // records each frame, and the GPU draws them like any other particle --
+    // the sort, the group shadows and the six-way bake never learn that
+    // anything is different.
+    //
+    // It is a straight COPY and not a compute pass, because a kind's slice
+    // of the pool is CONTIGUOUS (the per-kind rings, ADR-008): one
+    // CopyBufferRegion into `slice_begin(kind)`. `cs_integrate` leaves the
+    // slice alone -- the row carries the flag in `colour.w` -- or it would
+    // step what the CPU has already stepped.
+    // The kind and colour WORDS a particle of this kind carries, packed
+    // exactly as `cs_spawn` packs them, so a CPU-owned kind cannot drift
+    // from the GPU's own packing and end up in the wrong draw pass.
+    void packed_words(int kind, unsigned& kind_word, unsigned& colour_word) const;
+    void write_cpu_slice(int kind, const void* records, int count);
     void record_readback(ID3D12GraphicsCommandList* cmd);
     const Readback* map_readback();
 
@@ -272,6 +291,11 @@ private:
     ComPtr<ID3D12RootSignature> trans_root_;
     ComPtr<ID3D12PipelineState> trans_pso_;
     ComPtr<ID3D12Resource> trans_cb_[kFrames];
+    // One per frame in flight: the GPU copies out of it while the frame
+    // runs, which is the mesher's brick-staging gotcha exactly.
+    ComPtr<ID3D12Resource> cpu_up_[kFrames];
+    std::vector<unsigned char> cpu_pending_;
+    int cpu_kind_ = -1;
     void* trans_cb_cpu_[kFrames] = {};
     bool draw_translucent_ = true;
     bool trans_debug_ = false;

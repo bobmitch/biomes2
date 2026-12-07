@@ -1666,6 +1666,24 @@ been executed.
   dense base still reads as a soft mass. Several bakes picked by the
   particle's seed would fix it and are cheap -- one is 126 ms at 128^2, and
   the atlas or array to hold four is a day's work at most. Not built.
+- **PHASE 2 IS BUILT: smoke finds its way out of a CAVE, not out of a
+  HUT** (2026-12-06). `pt_escape_dir` has run at last, the behaviour is
+  on the CPU where decision 1 puts it, and `--smoke-test` section 6
+  carries the ADR's own mutation test (38 steering / 17.6 m travelled /
+  98 element-frames out, against 0 / 0.4 m / 0 with the gradient
+  ignored). What is left is phase 3.
+- **THE THINK TICK IS WHAT SCALES, and it is CPU.** Six solidity probes
+  and six flood lookups an element, five times a second: a camp of
+  EIGHT fires at 1440p (277 live elements) costs about **0.8 ms of CPU**
+  a frame on top of +0.35 ms of GPU for the draw. One or two fires is
+  nothing; a village would want the probes cached per cell rather than
+  per element, which is the obvious next move and is not made.
+- **THE SHELTER IS A STEP, NOT A GRADIENT.** `pt_wind` thins the wind
+  with `pt_cover`; the CPU rule has no such map and uses the flood
+  instead -- full wind where the air has open sky above it, none where
+  it has not. So a plume crossing a cave MOUTH meets the wind in one
+  step rather than over a few metres. It is the same approximation
+  `pt_cover` exists to avoid, on the other side of the line.
 - **A ROOF IS PHASE 3, NOT PHASE 2**, and it is worth being exact because
   the two were conflated once already: phase 2 is TERRAIN enclosure (a
   fire in a dug tunnel) and phase 3 is the BUILDING's half. Decision 3
@@ -1674,8 +1692,8 @@ been executed.
   phase 2 really builds is the shared BEHAVIOUR (decision 2's three rules
   and `pt_escape_dir`'s first execution) against the cheaper subject, so
   the ADR's order is about risk and not dependency.
-- **A ROOF DOES NOT STOP SMOKE, AND NOTHING YET MAKES IT**, which is the
-  first thing a player asked after the look pass. `smoke` is
+- **A BUILT ROOF DOES NOT STOP SMOKE** (a CAVE roof now does -- phase 2).
+  It is the first thing a player asked after the look pass. `smoke` is
   `collide: "none"` and no force reads cover or enclosure, so a plume
   rises through a built roof, a cave ceiling and a canopy alike. That is
   ADR-014 phases 2 and 3 -- the enclosure from the sky-access flood and

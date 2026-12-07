@@ -568,6 +568,7 @@ public:
         return particles_.table().find(id);
     }
     const Particles&       particles() const { return particles_; }
+    Particles&             particles() { return particles_; }
     void set_mushrooms(bool on) { mushrooms_on_ = on; }
     // Picks the mushroom nearest along the camera's ray within `reach` of
     // `hand` and in front of the terrain the ray meets: true if one was.
@@ -853,6 +854,7 @@ public:
     void set_near_field(bool on) { near_on_ = on; }
     bool near_field_on() const { return near_on_; }
     const NearField& near_field() const { return near_; }
+    NearField&       near_field() { return near_; }
     NearField::Schedule& near_field_schedule() { return near_.schedule(); }
     // Parallax occlusion on the scans' height (pom.hlsli; --no-pom, P).
     void set_pom(bool on) { pom_on_ = on; }

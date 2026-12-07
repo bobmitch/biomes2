@@ -32,4 +32,41 @@
 // TransConstants cannot disagree; the struct static_asserts its size.
 #define kTransEmitters 4
 
+// THE POOL'S BIT MAP, shared by C++ and HLSL. It was HLSL-only, which
+// was enough while only the shaders packed a particle; ADR-014 gives
+// smoke a kind the CPU fills in, and a second copy of this packing is
+// exactly the drift that would put a kind in the wrong draw pass with
+// nothing to say so. particle_common.hlsli still carries the MAP and
+// the prose; these are only the numbers.
+#define PT_MODE_SHIFT 28u
+#define PT_MODE_MASK  7u
+#define PT_MODE_CUTOUT      0u
+#define PT_MODE_ADDITIVE    1u
+#define PT_MODE_CLOUD       2u
+#define PT_MODE_FLAME       3u   // drawn in the ADDITIVE pass, shaped as a flame
+#define PT_MODE_TRANSLUCENT 4u
+#define PT_HIT_SPENT_BIT 0x80000000u
+#define PT_KIND_MASK  0x0000ffffu
+#define PT_CUT_SHIFT  16u
+#define PT_CUT_DISC      0u
+#define PT_CUT_TRIANGLE  1u
+#define PT_GROUP_SHIFT 19u
+#define PT_GROUP_MASK  7u
+#define PT_OPACITY_SHIFT 22u
+#define PT_OPACITY_MASK  63u
+
+// THE CPU OWNS THIS ELEMENT (docs/adr-014 decision 1). Bit 31 of the
+// COLOUR word, which `pt_unpack_rgb` masks off and which has been free
+// since the draw mode moved to the kind word. `cs_integrate` steps
+// everything else and leaves these alone: smoke's behaviour runs on the
+// CPU, which hands over finished records each frame, and stepping them
+// again here would be the second copy of one truth that decision 1
+// exists to prevent.
+//
+// Per PARTICLE and not per kind, because every float of KindGpu is
+// spoken for -- and it is the records that must not be stepped, which
+// is what this says.
+#define PT_CPU_BIT 0x80000000u
+
+
 #endif  // ENGINE_PARTICLES_PARTICLE_SORT_H

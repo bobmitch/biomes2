@@ -151,6 +151,18 @@ public:
     // Stops the flood's worker; before the world it reads goes away.
     void shutdown() { sky_.shutdown(); }
     const SkyAccess& sky_access() const { return sky_; }
+    // HOW FAR THIS POINT IS FROM THE SKY BY PATH, in metres, out of the
+    // flood's own CPU cache -- the same bricks this class marks into the
+    // GPU volume, so there is one answer and not two. `SkyAccess::kNoSky`
+    // where it is sealed, past the reach, or simply not answered yet, and
+    // the caller cannot tell those apart (none of them is a way out).
+    //
+    // ADR-014 phase 2's reason for existing: smoke's behaviour runs on the
+    // CPU (decision 1) and the gradient of THIS is the way out of a cave
+    // (decision 2). `request_blocks_near` is how a fire asks for the air
+    // round it to be labelled -- a fire does not move, so it asks once.
+    uint8_t sky_dist_at(float x, float y, float z) const;
+    void    request_blocks_near(const float p[3], float radius);
     // The camera's cell: metres to the sky by path (255 none), and its
     // darkness, 1 - exp(-path / L) (constants: l_nf.w 1 + darkness).
     int camera_sky_dist() const { return cam_dist_; }
