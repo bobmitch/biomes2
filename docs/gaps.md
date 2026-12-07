@@ -1154,6 +1154,29 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
      grows: today 0.27 ms, not worth it.
   6. **The post chain**, 3.3 ms at 4K, was not looked at here: AO, TAA,
      the composite and the sea scale with pixels.
+  7. **Casters standing in terrain shadow** cast nothing visible: for a
+     heightfield, if a crown's top cannot see the key light, no point
+     under it can (lowering an observer only raises its horizon), so
+     every ray from the tree towards the light already meets terrain and
+     every receiver of its shadow is in the terrain's. `cs_hf_light`'s
+     sun march can also keep a per-texel CLEARANCE HEIGHT,
+     max(h_i - d_i tan(elev)) along the march, the height above which the
+     column sees the light; cull a standing tree's casters when its crown
+     top (a few points across the crown) is under that by more than the
+     sun's half-angle plus the PCSS filter. Conservative by construction
+     (ridges past the map are missed, so it culls less, never wrongly)
+     and edit-safe (the map is drawn from resident terrain, edits
+     included). Only for trees standing ON the top surface: one under an
+     overhang is below the map's height and can still see a side-lit sun.
+     Pays only in shade -- low sun, valleys, moonlight -- and mostly in
+     cascade 0 (1.3 ms of the 2.3 at 4K), since cascades past 28 m are
+     time-sliced: take it after (1), which goes after the same cost more
+     simply, and after the per-cascade static cache (Shadows and light,
+     below), which would leave cascades 1-3 little to save. A baked
+     sun-track horizon could extend it past the map's 256 m; that assumes
+     the sun's daily path stays fixed (`Sky::light_dirs`, one declination,
+     no seasons). **Measure first**: the casters it would cull at 07:00,
+     17:30 and under the moon, in hilly woodland, as `--gpu-profile` A/Bs.
   [Trees: What a wood costs at 4K]
 - **Root flares assume flat ground**: on a steep slope the downhill side
   can float. [Trees]
