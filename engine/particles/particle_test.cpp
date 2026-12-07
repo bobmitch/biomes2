@@ -259,7 +259,8 @@ const Bad kBad[] = {
     {"an ambient block on a ballistic row", R"({"kinds":[
         {"id":"a","ambient":{"count":10}}]})", "needs layer 'ambient'"},
     {"a medium row, which is phases 6-7", R"({"kinds":[{"id":"a","layer":"medium"}]})", "not built yet"},
-    {"an unknown draw mode", R"({"kinds":[{"id":"a","draw":"blend"}]})", "cutout, additive, cloud or flame"},
+    {"an unknown draw mode", R"({"kinds":[{"id":"a","draw":"blend"}]})",
+     "cutout, additive, cloud, flame or translucent"},
     {"an unknown emit shape", R"({"kinds":[{"id":"a","emit":{"shape":"ring"}}]})", "point, cone, sphere or disc"},
     {"an unknown force", R"({"kinds":[{"id":"a","forces":["magnetism"]}]})", "gravity, drag, wind, buoyancy or flutter"},
     {"an unknown collide", R"({"kinds":[{"id":"a","collide":"splat"}]})", "none, bounce, stick or die"},

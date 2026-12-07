@@ -24,7 +24,13 @@ struct LmConstants {
     float jobs;
     float lights;
     float light_gain;
-    float pad[2];
+    // HOW MANY NODES THE TREE HAS. Load-bearing: the shader's traversal
+    // starts at node 0 unconditionally, and an EMPTY tree reads node 0 as
+    // zeros whose `next` is 0, so the ray never leaves it and the dispatch
+    // never ends -- a device hang, reachable from the shipping table by
+    // placing one `campfire`.
+    UINT  nodes;
+    float pad[1];
 };
 static_assert(sizeof(LmConstants) == 32, "LmConstants must match build_lightmap.hlsl");
 
@@ -839,6 +845,7 @@ void BuildLightmap::record(ID3D12GraphicsCommandList* cmd, const Structures& s) 
                     size_t(last_lights_) * 8 * sizeof(float));
     c.lights = float(last_lights_);
     c.light_gain = light_bounce_;
+    c.nodes = UINT(last_nodes_);
     std::memcpy(cb_cpu_, &c, sizeof c);
     D3D12_RESOURCE_BARRIER b = {};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;

@@ -1,4 +1,5 @@
 #include "engine/render/renderer.h"
+#include "engine/render/dred.h"
 #include "engine/render/shader_heaps.h"
 #include "engine/render/shader_compile.h"
 #include "engine/render/water_wave.h"
@@ -124,7 +125,11 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [+8] its BOUNCE buffer's UAV (phase 5), which must follow the
            // atlas's: the pass binds one two-descriptor table for both.
            kBuildLmSrv = kFogOpenUav + 6, kBuildLmUav = kFogOpenUav + 7,
-           kHeapSlots = kFogOpenUav + 9;
+           // [+9, +10] the translucent layer's SIX-WAY lighting (docs/
+           // adr-013 phase 3), baked at startup: two RGBA8 cards read by
+           // the translucent pass's own table at t6 and t7.
+           kSixwaySrv = kFogOpenUav + 9,
+           kHeapSlots = kFogOpenUav + 11;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -514,6 +519,13 @@ bool write_bmp(const char* path, int w, int h, const unsigned char* bgr) {
 }  // namespace
 
 bool Renderer::create_device(std::string& error, bool debug_layer) {
+    // BEFORE D3D12CreateDevice, and it has to be: DRED is configured on the
+    // process and a device made first is not covered. It is on always and
+    // not behind --debuglayer, because the validation layer is an optional
+    // SDK component that is NOT installed on this machine (so --debuglayer
+    // prints nothing) while DRED is part of the core runtime. A hang that
+    // needs a special build to diagnose is a hang nobody diagnoses.
+    dred_enable();
     UINT factory_flags = 0;
 #ifndef _DEBUG
     if (debug_layer)
@@ -554,7 +566,70 @@ bool Renderer::create_device(std::string& error, bool debug_layer) {
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     hr = device_->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_));
     if (FAILED(hr)) { error = hr_text("CreateCommandQueue", hr); return false; }
+    // Named, so DRED's breadcrumbs say which queue rather than "<unnamed>".
+    name_object(queue_.Get(), "main queue");
     return true;
+}
+
+// --- a GPU that died --------------------------------------------------------
+// AN HRESULT ON A LIVE DEVICE SHOULD ASK WHETHER THE DEVICE IS THE REASON.
+// `hr_text` alone says what call failed and that is all it can say, and in
+// the middle of a session that is usually the wrong half of the story: a
+// `CreateCommittedResource` returning DXGI_ERROR_DEVICE_REMOVED is the
+// FIRST CALL THAT NOTICED a removal which happened earlier in the frame,
+// not the thing that went wrong. Reading it as the fault sends you to the
+// wrong end of the frame -- which is exactly what happened with the
+// campfire hang: the capture's readback allocation was blamed for a day
+// while the real fault was a compute pass that never finished.
+//
+// `device_lost` is idempotent and does the rest: the DRED dump with the
+// breadcrumb walk, and build/engine_error.txt. Init's own `hr_text` sites
+// do not need this -- a device that was never created cannot be lost.
+bool Renderer::check_hr(HRESULT hr, const char* what, std::string& error) {
+    if (SUCCEEDED(hr)) return true;
+    error = hr_text(what, hr);
+    if (device_lost(what))
+        error += "\n  ...and the DEVICE WAS ALREADY GONE when this ran, so the call above\n"
+                 "  is the messenger. build/device_removed.txt has the pass it stopped on.";
+    return false;
+}
+
+bool Renderer::device_lost(const char* where) {
+    if (device_lost_) return true;
+    if (!device_) return false;
+    const HRESULT r = dred_device_state(device_.Get());
+    if (SUCCEEDED(r)) return false;
+    device_lost_ = true;
+    dred_dump(device_.Get(), r, where, "build/device_removed.txt");
+    if (FILE* f = std::fopen("build/engine_error.txt", "w")) {
+        std::fprintf(f,
+                     "the GPU device was lost, noticed by %s.\n"
+                     "build/device_removed.txt has what it was doing when it went.\n",
+                     where ? where : "?");
+        std::fclose(f);
+    }
+    return true;
+}
+
+void Renderer::wait_fence(UINT64 v, const char* where) {
+    if (!fence_ || fence_->GetCompletedValue() >= v) return;
+    if (FAILED(fence_->SetEventOnCompletion(v, fence_event_))) {
+        device_lost(where);
+        return;
+    }
+    // Two seconds is past any honest frame in this engine -- the heaviest
+    // measured batch is tens of milliseconds -- and it is the driver's own
+    // watchdog interval, so a fence that has not signalled by then has
+    // either met a TDR or is about to.
+    for (int waited = 0;; ++waited) {
+        if (WaitForSingleObject(fence_event_, 2000) == WAIT_OBJECT_0) return;
+        if (device_lost(where)) return;
+        // Still there, just slow: say so once and keep waiting, because
+        // giving up on a live device would be worse than the stall.
+        if (waited == 0)
+            startup_log().push_back(std::make_pair(
+                std::string("the GPU has been busy over 2 s in ") + (where ? where : "?"), 0.0));
+    }
 }
 
 bool Renderer::create_swapchain(HWND hwnd, std::string& error) {
@@ -3444,6 +3519,9 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                                             allocators_[frame_].Get(), nullptr,
                                             IID_PPV_ARGS(&cmd_));
     if (FAILED(hr)) { error = hr_text("CreateCommandList", hr); return false; }
+    // Named for DRED: a breadcrumb node that cannot say which list it was
+    // is most of a report wasted.
+    name_object(cmd_.Get(), "frame list");
     cmd_->Close();
 
     hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_));
@@ -3587,6 +3665,39 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             std::snprintf(line, sizeof line, "particles: %zu kinds, pool %u",
                           ptab.kinds.size(), particles_.pool_size());
             startup_log().push_back(std::make_pair(std::string(line), 0.0));
+            // The TRANSLUCENT pass (docs/adr-013 phase 1), which is not on
+            // the terrain's root: it draws after the composite, so it reads
+            // the post chain's own textures -- the depth COPY, the sky-view
+            // table, the aerial perspective and the mist. They are the sea's
+            // descriptors; nothing new is created for this. A failure here
+            // leaves the other two passes running and says so, as a missing
+            // table does.
+            // depth_ ITSELF at slot 3, not the sea's copy at kWaterDepthSrv:
+            // the copy is only made inside record_water, so `--no-water`
+            // would leave a stale one, and depth_ already carries the sea's
+            // own depth and is readable for the whole post chain.
+            // THE SIX-WAY BAKE (docs/adr-013 phase 3), before the pass that
+            // reads it. Procedural and at startup, as the impostors and the
+            // foam pattern are: no art pipeline, no download.
+            {
+                double sw_ms = 0.0;
+                std::string serr;
+                if (!sixway_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kSixwaySrv, sw_ms,
+                                  serr)) {
+                    startup_log().push_back(
+                        std::make_pair(std::string("six-way: ") + serr, 0.0));
+                } else {
+                    char sl[128];
+                    std::snprintf(sl, sizeof sl, "phase: six-way lighting %ux%u, 6 directions",
+                                  SixWay::kSize, SixWay::kSize);
+                    startup_log().push_back(std::make_pair(std::string(sl), sw_ms));
+                }
+            }
+            const UINT tslots[6] = {3, 10, 11, 32, kSixwaySrv, kSixwaySrv + 1};
+            std::string terr;
+            if (!particles_.init_translucent(kSceneFormat, tslots, terr))
+                startup_log().push_back(
+                    std::make_pair(std::string("particles: no translucent pass: ") + terr, 0.0));
         }
         // Layer C, the ambient fields (ADR-008 phase 5). Nothing is stored
         // and there is no pool: it only needs the table's ambient rows and
@@ -3710,11 +3821,8 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
 void Renderer::wait_for_gpu() {
     if (!queue_ || !fence_) return;
     const UINT64 v = fence_values_[frame_];
-    if (FAILED(queue_->Signal(fence_.Get(), v))) return;
-    if (fence_->GetCompletedValue() < v) {
-        fence_->SetEventOnCompletion(v, fence_event_);
-        WaitForSingleObject(fence_event_, INFINITE);
-    }
+    if (FAILED(queue_->Signal(fence_.Get(), v))) { device_lost("wait_for_gpu signal"); return; }
+    wait_fence(v, "wait_for_gpu");
     ++fence_values_[frame_];
 }
 
@@ -3725,10 +3833,7 @@ void Renderer::next_frame() {
     const UINT64 current = fence_values_[frame_];
     queue_->Signal(fence_.Get(), current);
     frame_ = swapchain_->GetCurrentBackBufferIndex();
-    if (fence_->GetCompletedValue() < fence_values_[frame_]) {
-        fence_->SetEventOnCompletion(fence_values_[frame_], fence_event_);
-        WaitForSingleObject(fence_event_, INFINITE);
-    }
+    wait_fence(fence_values_[frame_], "next_frame");
     fence_values_[frame_] = current + 1;
     read_live_exposure(frame_);   // that slot's frame has finished
 }
@@ -4164,6 +4269,128 @@ void Renderer::wetness(float& wet, float& puddle) const {
     puddle = weather_now_.puddle;
 }
 
+// THE PARTICLES' TRANSLUCENT PASS (docs/adr-013 phase 1), onto the lit scene
+// after the sea and before the rain.
+//
+// It is here and not in record_scene because WHERE a blended pass draws is
+// what it can be correct about (decision 1): after cs_composite it applies
+// its OWN haze at the element's own distance, instead of inheriting the
+// atmosphere of whatever is behind it, and the depth buffer is readable, so
+// an element meeting the ground fades instead of cutting.
+//
+// It reads `depth_` ITSELF (heap slot 3), not the sea's copy: the copy is
+// only made inside record_water, so a frame with `--no-water` would have a
+// stale one, and depth_ already holds the sea's own depth and is in `read`
+// for the whole post chain.
+//
+// It owns the sky, aerial and mist transitions rather than relying on the
+// sea having run, for the same reason.
+void Renderer::record_translucent() {
+    auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+        D3D12_RESOURCE_BARRIER rb = {};
+        rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        rb.Transition.pResource = r;
+        rb.Transition.StateBefore = a;
+        rb.Transition.StateAfter = b;
+        rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmd_->ResourceBarrier(1, &rb);
+    };
+    const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    const D3D12_RESOURCE_STATES nps = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const bool fog = fog_on_ && mode_ != Mode::Wireframe;
+    tr(sky_view_tex_.Get(), nps, read);
+    tr(ap_tex_.Get(), nps, read);
+    if (fog) tr(fog_integrated_.Get(), nps, read);
+
+    Particles::TransFrame f = {};
+    std::memcpy(f.view_proj, view_proj_, sizeof f.view_proj);
+    for (int k = 0; k < 3; ++k) {
+        f.cam_pos[k] = cur_cam_[k];
+        f.cam_fwd[k] = cur_fwd_[k];
+        f.sky_sun_dir[k] = sky_frame_.sun_dir[k];
+        f.sky_moon_dir[k] = sky_frame_.moon_dir[k];
+        f.sun_disk[k] = sky_frame_.sun_disk[k];
+        f.moon_disk[k] = sky_frame_.moon_disk[k];
+    }
+    f.near_plane = kNearPlane;
+    f.far_plane = kFarPlane;
+    // Phase 3's light: the key (sun or moon, whichever is doing the work),
+    // what it puts on a surface, and the sky's mean -- the same values
+    // everything else in the frame is lit by.
+    for (int k = 0; k < 3; ++k) {
+        f.key_dir[k] = sky_frame_.key_dir[k];
+        f.key_lux[k] = sky_frame_.key_lux[k];   // at the camera's altitude
+        f.sky_mean[k] = sky_frame_.sky_mean[k] * storm_dim();
+    }
+    // THE FIRE UNDER THE PLUME (ADR-013 decision 5), which phases 1 to 4
+    // did not build and which is the half that matters: at night a
+    // campfire IS the light, and without this a plume over a fire was lit
+    // by the MOON -- a dark smudge over the brightest thing in frame.
+    //
+    // The brightest FLAMES near the camera, at most kTransEmitters of
+    // them, as CONSTANTS and not through the cluster list: a second fire
+    // thirty metres away contributes nothing by inverse square, which is
+    // decision 5's own argument. `flicker > 0` is the same gate
+    // smoke_frame, spark_frame and flame_frame use -- the engine's word
+    // for a flame -- so a steady lamp does not light a plume warmly from
+    // nowhere.
+    if (trans_emit_light_) {
+        struct Pick { float score; const LocalLight* l; };
+        Pick best[kTransEmitters] = {};
+        for (const LocalLight& l : lights_) {
+            if (l.flicker <= 0.0f || l.lumens <= 0.0f) continue;
+            const float dx = l.pos[0] - cur_cam_[0], dy = l.pos[1] - cur_cam_[1],
+                        dz = l.pos[2] - cur_cam_[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            // The light list's own importance measure, so this agrees with
+            // which lights the rest of the frame thinks matter.
+            const float s = l.lumens / (d2 + 1.0f);
+            int at = -1;
+            for (int k = 0; k < kTransEmitters; ++k)
+                if (!best[k].l || s > best[k].score) { at = k; break; }
+            if (at < 0) continue;
+            for (int k = kTransEmitters - 1; k > at; --k) best[k] = best[k - 1];
+            best[at] = {s, &l};
+        }
+        for (int k = 0; k < kTransEmitters; ++k) {
+            if (!best[k].l) break;
+            const LocalLight& l = *best[k].l;
+            f.emit_pos[f.emitters][0] = l.pos[0];
+            f.emit_pos[f.emitters][1] = l.pos[1];
+            f.emit_pos[f.emitters][2] = l.pos[2];
+            f.emit_pos[f.emitters][3] = l.range;
+            // Candela per channel, as the local lights' own upload does:
+            // lumens over 4 pi, times a colour whose luminance is 1.
+            const float cd = l.lumens * (1.0f / (4.0f * 3.14159265f));
+            for (int c = 0; c < 3; ++c) f.emit_lux[f.emitters][c] = cd * l.color[c];
+            ++f.emitters;
+        }
+    }
+    trans_emitters_ = f.emitters;
+    f.sixway = sixway_on_ && sixway_.ready();
+    f.cam_alt_km = sky_frame_.cam_alt_km;
+    f.cam_sky = camera_sky_lit();
+    f.fog_on = fog ? 1.0f : 0.0f;
+    f.fog_near = kFogNear;
+    f.fog_log_ratio = std::log(kFogFar / kFogNear);
+    height_fog_constants(f.hfog, mode_ != Mode::Wireframe);
+    f.width = width_;
+    f.height = height_;
+
+    const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += SIZE_T(2) * rinc;
+    bind_shader_heaps(cmd_.Get());
+    particles_.record_draw_translucent(cmd_.Get(), UINT(frame_), f, rtv,
+                                       srv_heap_->GetGPUDescriptorHandleForHeapStart());
+
+    tr(sky_view_tex_.Get(), read, nps);
+    tr(ap_tex_.Get(), read, nps);
+    if (fog) tr(fog_integrated_.Get(), read, nps);
+    prof_.mark(cmd_.Get(), "particles translucent");
+}
+
 // Rain (ADR-005 C3) onto the lit scene, after the sea and before TAA. The
 // scene is a render target and the depth readable when this runs.
 void Renderer::record_rain() {
@@ -4501,14 +4728,20 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     const bool rain = !cam_under_ && rain_.ready() && (rain_intensity() > 0.001f || drips() > 0.001f);
     const bool bolt = !cam_under_ && lightning_.ready() && strike_.active && strike_.ground &&
                       strike_.channel > 0.001f && !wire;
+    // ADR-013 phase 1: only when a ROW asks for the pass. With no
+    // translucent kind in the table the pass is never recorded at all, so
+    // the shipping world pays nothing for a pool walk nobody can see.
+    const bool trans = !wire && particles_on_ && particles_.ready() &&
+                       particles_.translucent_ready() && particles_.any_translucent();
     if (water_pending_) {
         prof_.mark(cmd_.Get(), "composite");
         record_water();
         prof_.mark(cmd_.Get(), "sea");
-    } else if (rain || bolt) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    } else if (rain || bolt || trans) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (trans) record_translucent();
     if (rain) record_rain();
     if (bolt) record_lightning();
-    if (water_pending_ || rain || bolt) {
+    if (water_pending_ || rain || bolt || trans) {
         // Back to the post chain's bindings, which TAA and the meter use.
         bind_shader_heaps(cmd_.Get());
         cmd_->SetComputeRootSignature(post_root_.Get());
@@ -5487,6 +5720,12 @@ void Renderer::consume_meshes() {
 
 void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
     // Streaming first, in compute, then the draw reads what it produced.
+    //
+    // The early frame carries no profiler marks of its own, and the first
+    // real hang landed exactly here -- a bare "Dispatch", op 40 of 333,
+    // identifiable only by counting operations against the source. These
+    // name it (dred.h).
+    dred_marker(cmd_.Get(), "frame start");
     mesher_.record_to_compute(cmd_.Get());
     mesher_.record_timestamp(cmd_.Get(), 0);
     // Page, upload, then mesh. The order is the whole point: a dispatch that
@@ -5537,7 +5776,9 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     stats_.bricks_uploaded = mesher_.bricks_uploaded_this_frame();
 
+    dred_marker(cmd_.Get(), "chunk meshing");
     streamer_.record_planned(cmd_.Get(), mesher_);
+    dred_marker(cmd_.Get(), "mesher readback");
     mesher_.record_timestamp(cmd_.Get(), 1);
     mesher_.resolve_timestamps(cmd_.Get());
     stage_heights();
@@ -5551,6 +5792,10 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
 
 void Renderer::render(const ViewConstants& view) {
     if (!ready_) return;
+    // A device that has gone takes no more work. Piling frames onto it
+    // turns one legible report into a stream of failures from every call
+    // that touches it.
+    if (device_lost_) return;
 
     patches_added_.clear();
     patches_removed_.clear();
@@ -5601,8 +5846,29 @@ void Renderer::render(const ViewConstants& view) {
     ID3D12CommandList* lists[] = {cmd_.Get()};
     queue_->ExecuteCommandLists(1, lists);
 
+    // BIOMES_FAKE_DEVICE_LOSS=<frame>: take the device away on purpose, so
+    // the detection, the dump, the breadcrumb walk and the window's own
+    // exit are all exercised without hanging a real GPU. A report nobody
+    // has seen produced is a report that does not work, and a TDR gives no
+    // second chance to find that out.
+    //
+    // RIGHT HERE, with the list still IN FLIGHT, and that is the point of
+    // the placement: triggered at the top of a frame instead, every list
+    // had finished and DRED correctly reported nothing, which exercises
+    // the plumbing and not the part that names the pass.
+    {
+        static const char* fake = std::getenv("BIOMES_FAKE_DEVICE_LOSS");
+        static const long at = fake ? std::atol(fake) : 0;
+        static long seen = 0;
+        if (at > 0 && ++seen == at) dred_force_removal(device_.Get());
+    }
+
     const UINT present_flags = (!vsync_ && tearing_ok_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
-    swapchain_->Present(vsync_ ? 1 : 0, present_flags);
+    // Present's HRESULT was thrown away, and it is the FIRST place a lost
+    // device shows: DXGI returns DEVICE_REMOVED here long before anything
+    // else notices. Checked now, so the report names the frame it died in
+    // rather than whatever stalled afterwards.
+    if (FAILED(swapchain_->Present(vsync_ ? 1 : 0, present_flags))) device_lost("Present");
     next_frame();
 
     // Read a frame or two stale, deliberately: waiting on these would be a
@@ -5848,7 +6114,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
             hb.Width = htotal;
             hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &hb, D3D12_RESOURCE_STATE_COPY_DEST,
                                                   nullptr, IID_PPV_ARGS(&hdr_rb[k]));
-            if (FAILED(hr)) { error = hr_text("CreateCommittedResource (hdr readback)", hr); return false; }
+            if (!check_hr(hr, "capture: CreateCommittedResource (hdr readback)", error)) return false;
             D3D12_RESOURCE_BARRIER t = {};
             t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             t.Transition.pResource = src_t[k];
@@ -5880,7 +6146,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
         db.Width = dtotal;
         hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &db, D3D12_RESOURCE_STATE_COPY_DEST,
                                               nullptr, IID_PPV_ARGS(&depth_rb));
-        if (FAILED(hr)) { error = hr_text("CreateCommittedResource (depth readback)", hr); return false; }
+        if (!check_hr(hr, "capture: CreateCommittedResource (depth readback)", error)) return false;
         D3D12_RESOURCE_BARRIER db2 = {};
         db2.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         db2.Transition.pResource = depth_.Get();

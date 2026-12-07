@@ -34,7 +34,9 @@ Draw parse_draw(const std::string& s) {
     if (s == "additive") return Draw::Additive;
     if (s == "cloud") return Draw::Cloud;
     if (s == "flame") return Draw::Flame;
-    throw std::runtime_error("draw '" + s + "': cutout, additive, cloud or flame");
+    if (s == "translucent") return Draw::Translucent;
+    throw std::runtime_error("draw '" + s +
+                             "': cutout, additive, cloud, flame or translucent");
 }
 
 EmitShape parse_shape(const std::string& s) {
@@ -97,8 +99,12 @@ const char* draw_name(Draw d) {
         case Draw::Cutout: return "cutout";
         case Draw::Additive: return "additive";
         case Draw::Cloud: return "cloud";
-        default: return "flame";
+        case Draw::Flame: return "flame";
+        case Draw::Translucent: return "translucent";
     }
+    // No `default`, deliberately: a new mode must fail to compile here
+    // rather than silently report itself as some other one.
+    return "cutout";
 }
 const char* shape_name(EmitShape s) {
     switch (s) {

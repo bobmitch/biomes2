@@ -40,6 +40,7 @@
 #include "engine/rocks/rock_field.h"
 #include "engine/rocks/rock_renderer.h"
 #include "engine/particles/particles.h"
+#include "engine/particles/sixway.h"
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
 #include "engine/props/drops.h"
@@ -144,6 +145,9 @@ public:
     void drain_debug_messages(const char* path);
     void dump_draw_args(const char* path);
     void render(const ViewConstants& view);
+    // True once the GPU has gone (a TDR, a driver reset). The caller should
+    // stop and quit: build/device_removed.txt holds what it was doing.
+    bool device_is_lost() const { return device_lost_; }
     bool capture(const ViewConstants& view, const char* path, std::string& error);
     // --shake: frames recorded off screen with TAA history kept, then raw
     // captures (no warm-up, no history reset) of consecutive frames.
@@ -509,6 +513,36 @@ public:
     // can see whether a particle was drawn, and 240 KB a frame is only
     // worth paying when something is asking.
     void                   set_particle_readback(bool on) { particle_readback_ = on; }
+    // The TRANSLUCENT pass alone (docs/adr-013 phase 1), leaving the other
+    // two drawing: the A/B every check in --translucent-test is measured
+    // against, and `--no-translucent` on the command line.
+    void                   set_particles_translucent(bool on) { particles_.set_translucent(on); }
+    void                   set_translucent_debug(bool on) { particles_.set_translucent_debug(on); }
+    void                   set_translucent_haze(bool on) { particles_.set_translucent_haze(on); }
+    void                   set_translucent_sort(bool on) { particles_.set_translucent_sort(on); }
+    // SIX-WAY lighting alone (docs/adr-013 phase 3), leaving the pass
+    // drawing with phase 1's flat stand-in: no self-shadowing at all.
+    void                   set_sixway(bool on) { sixway_on_ = on; }
+    // THE FIRE UNDER THE PLUME (ADR-013 decision 5), and its A/B: the
+    // fires stay lit and the elements stay drawn, and the translucent
+    // layer is not told they are there. With it off a plume over a
+    // campfire at night is lit by the MOON, which is what it was until
+    // 2026-12-06 -- a dark smudge over the brightest thing in frame.
+    void                   set_translucent_emit_light(bool on) { trans_emit_light_ = on; }
+    // How many fires the last frame handed it, for the shot report. The
+    // SELECTION is the half that can break silently; the shading is in
+    // plain sight in any still with a fire in it.
+    int                    translucent_emitters() const { return trans_emitters_; }
+    void                   set_translucent_group(bool on) { particles_.set_translucent_group(on); }
+    bool                   read_translucent_shadow(std::vector<float>& out) {
+        return particles_.read_translucent_shadow(out);
+    }
+    const SixWay&          sixway() const { return sixway_; }
+    void                   set_translucent_readback(bool on) { particles_.set_translucent_readback(on); }
+    bool                   read_translucent_list(std::vector<Particles::SortEntry>& out,
+                                                 unsigned& counted) {
+        return particles_.read_translucent_list(out, counted);
+    }
     // What the live particles were doing at the last frame's readback.
     bool                   particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed);
     // ...and how many of ONE kind are alive there, -1 if the pool could not
@@ -519,7 +553,22 @@ public:
     int                    particle_live_kind(const char* id,
                                               const float centre[3] = nullptr,
                                               float radius = 0.0f);
+    // The POOL as the last readback left it, so a guard can look at WHERE
+    // the particles are rather than only how many. ADR-014 phase 1 asserts
+    // on positions and says why: a plume in frame changes 16,196 pixels
+    // over 32 levels where two captures of the same dead scene change
+    // 14,755, so a pixel count cannot see smoke at all. Null unless
+    // set_particle_readback(true) and the pool has come back.
+    const Particles::Readback* particle_pool(unsigned& count) {
+        count = particles_.pool_size();
+        if (!particles_on_ || !particles_.ready()) return nullptr;
+        return particles_.map_readback();
+    }
+    int                    particle_kind_index(const char* id) const {
+        return particles_.table().find(id);
+    }
     const Particles&       particles() const { return particles_; }
+    Particles&             particles() { return particles_; }
     void set_mushrooms(bool on) { mushrooms_on_ = on; }
     // Picks the mushroom nearest along the camera's ray within `reach` of
     // `hand` and in front of the terrain the ray meets: true if one was.
@@ -805,6 +854,7 @@ public:
     void set_near_field(bool on) { near_on_ = on; }
     bool near_field_on() const { return near_on_; }
     const NearField& near_field() const { return near_; }
+    NearField&       near_field() { return near_; }
     NearField::Schedule& near_field_schedule() { return near_.schedule(); }
     // Parallax occlusion on the scans' height (pom.hlsli; --no-pom, P).
     void set_pom(bool on) { pom_on_ = on; }
@@ -995,6 +1045,21 @@ private:
     void record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HANDLE rtv);
     void wait_for_gpu();
     void next_frame();
+    // --- a GPU that died (engine/render/dred.h) ----------------------------
+    // Has the device gone? If it has, and this is the first time anyone
+    // noticed, write build/device_removed.txt saying what it was doing and
+    // set the flag below. `where` names the call that noticed.
+    bool device_lost(const char* where);
+    // An HRESULT on a LIVE device, checked with "is the device the reason?"
+    // folded in: false on failure, with `error` set and the DRED dump
+    // already written if the device has gone. renderer.cpp says why.
+    bool check_hr(HRESULT hr, const char* what, std::string& error);
+    // Wait for `v`, checking every couple of seconds whether the device is
+    // still there. NEVER an INFINITE wait: a TDR never signals the fence,
+    // so an infinite one is exactly the "freeze" a player reports -- the
+    // app alive and waiting on a GPU that will never answer.
+    void wait_fence(UINT64 v, const char* where);
+    bool device_lost_ = false;
 
     ComPtr<ID3D12InfoQueue>           info_queue_;
     ComPtr<IDXGIFactory4>             factory_;
@@ -1112,6 +1177,11 @@ private:
     float rain_override_ = -1.0f;
     float wet_override_ = -1.0f;
     void record_rain();
+    // The particles' TRANSLUCENT pass (docs/adr-013 phase 1), onto the lit
+    // scene after the sea: it applies its own haze and reads the depth
+    // COPY, so it owns the transitions those need rather than relying on
+    // the sea having run.
+    void record_translucent();
     float clouds_cam_[3] = {1e9f, 1e9f, 1e9f};
     void record_clouds();
     bool detail_on_ = true;
@@ -1366,6 +1436,10 @@ private:
     build::Ghost     ghost_copy_;
     bool             have_ghost_ = false;
     Particles        particles_;
+    SixWay           sixway_;   // docs/adr-013 phase 3, baked once at startup
+    bool             sixway_on_ = true;   // --no-sixway: phase 3's A/B
+    bool             trans_emit_light_ = true;  // --no-emit-light: decision 5's A/B
+    int              trans_emitters_ = 0;       // how many fires lit the plumes last frame
     bool             particles_on_ = true;
     bool             particle_lights_on_ = true;
     AmbientField     ambient_;

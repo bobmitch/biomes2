@@ -230,6 +230,8 @@ if(BIOMES2_ENGINE)
     engine/render/ocean_detail.cpp
     engine/render/clouds.cpp
     engine/render/rain.cpp
+    engine/render/dred.cpp
+    engine/particles/sixway.cpp
     engine/render/lightning.cpp
     engine/render/canopy.cpp
     engine/render/height_gi.cpp
@@ -269,6 +271,7 @@ if(BIOMES2_ENGINE)
     engine/particles/particle_table.cpp
     engine/particles/particles.cpp
     engine/particles/ambient.cpp
+    engine/particles/smoke.cpp
     engine/particles/particle_test.cpp
     engine/player/icons.cpp
     engine/character/character_model.cpp

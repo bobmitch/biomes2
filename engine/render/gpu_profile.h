@@ -19,6 +19,8 @@
 #ifndef ENGINE_GPU_PROFILE_H
 #define ENGINE_GPU_PROFILE_H
 
+#include "engine/render/dred.h"
+
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -86,6 +88,11 @@ public:
     }
 
     void mark(ID3D12GraphicsCommandList* cmd, const char* name) {
+        // ALWAYS, and before the switch below: this is what names the pass
+        // in build/device_removed.txt when the GPU dies (dred.h). The
+        // TIMING is opt-in -- a hang is not, and the first real hang report
+        // cost exactly this, a bare "Dispatch" with nothing to say which.
+        dred_marker(cmd, name);
         if (!enabled() || !in_frame_) return;
         Frame& f = frames_[cur_];
         if (!detail_ && !f.marks.empty() && std::strcmp(name, "(frame end)") != 0) return;

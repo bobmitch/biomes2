@@ -1007,4 +1007,41 @@ void NearField::constants(bool on, float out[4]) const {
     out[3] = (on && ready_) ? 1.0f + cam_dark_ : 0.0f;
 }
 
+// --- ADR-014 phase 2: the flood, asked at a point ---------------------------
+// The cache is keyed by BLOCK (8 m, SkyAccess::kBrick cells of 1 m), which
+// is the same key `plan` builds its marks from -- written out here rather
+// than shared with that lambda because the two walk opposite ways: that one
+// has a block and wants its cells, this one has a point and wants its block.
+namespace {
+int64_t nf_sky_key(int bx, int by, int bz) {
+    return (int64_t(bx + (1 << 20)) << 42) | (int64_t(by + (1 << 20)) << 21) | int64_t(bz + (1 << 20));
+}
+int nf_floor_div(int a, int b) { return (a >= 0 ? a : a - b + 1) / b; }
+}  // namespace
+
+uint8_t NearField::sky_dist_at(float x, float y, float z) const {
+    const int cx = int(std::floor(double(x)));
+    const int cy = int(std::floor(double(y)));
+    const int cz = int(std::floor(double(z)));
+    const int B = SkyAccess::kBrick;
+    const int bx = nf_floor_div(cx, B), by = nf_floor_div(cy, B), bz = nf_floor_div(cz, B);
+    auto it = sky_cache_.find(nf_sky_key(bx, by, bz));
+    if (it == sky_cache_.end()) return SkyAccess::kNoSky;
+    const int lx = cx - bx * B, ly = cy - by * B, lz = cz - bz * B;
+    const size_t at = size_t((lz * B + ly) * B + lx);
+    return at < it->second.size() ? it->second[at] : SkyAccess::kNoSky;
+}
+
+void NearField::request_blocks_near(const float p[3], float radius) {
+    const int B = SkyAccess::kBrick;
+    const int r = (std::max)(1, int(std::ceil(double(radius) / double(B))));
+    const int bx = nf_floor_div(int(std::floor(double(p[0]))), B);
+    const int by = nf_floor_div(int(std::floor(double(p[1]))), B);
+    const int bz = nf_floor_div(int(std::floor(double(p[2]))), B);
+    for (int dz = -r; dz <= r; ++dz)
+        for (int dy = -r; dy <= r; ++dy)
+            for (int dx = -r; dx <= r; ++dx)
+                sky_.request_block(bx + dx, by + dy, bz + dz);
+}
+
 }  // namespace engine

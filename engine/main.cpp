@@ -46,6 +46,7 @@
 #include "engine/camera.h"
 #include "engine/particles/env_probe.h"
 #include "engine/particles/particle_test.h"
+#include "engine/particles/smoke.h"
 #include "engine/physics/physics_world.h"
 #include "engine/trees/felling.h"
 #include "engine/ui/ui.h"
@@ -71,6 +72,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -230,6 +232,41 @@ void update_character(float dt, float t, float vx, float vz) {
 const float kPushRadius = 0.5f;
 const float kPushStrength = 1.4f;
 bool g_trample = true;           // --no-trample, for A/B
+// --translucent-test (docs/adr-013 phase 1): the guard that the TRANSLUCENT
+// pass draws at all, draws SOFTLY rather than as a cut-out, is cut by the
+// depth it tests against, and applies its OWN haze at the element's own
+// distance. Nothing else in the engine can see any of those.
+// --no-smoke: the A/B for ADR-014 phase 1. The fires keep their flames and
+// their sparks; only the plume goes.
+bool  g_smoke = true;
+bool  g_trans_test = false;
+float g_trans_near[3] = {0, 0, 0}, g_trans_far[3] = {0, 0, 0};
+float g_trans_ground[3] = {0, 0, 0}, g_trans_buried[3] = {0, 0, 0};
+int   g_trans_emit_near = 0, g_trans_emit_far = 0;
+int   g_trans_emit_ground = 0, g_trans_emit_buried = 0;
+bool  g_trans_ground_ok = false;
+// BIOMES_TRANS_BURIED_UP=1: the depth test's MUTANT. It puts the buried
+// subject the same distance ABOVE the ground instead of below, where it
+// must be drawn -- so the check that says "an element behind the ground is
+// not drawn" can be watched going red. Without it the check is only ever
+// seen passing, and a check that has never failed has never been tested;
+// this one spent two sessions reporting the drift in its own box.
+bool  g_trans_buried_up = std::getenv("BIOMES_TRANS_BURIED_UP") != nullptr;
+// ...and how far down, and how big. Both are env vars because the right
+// answer is a SWEEP: the box has to land where the frame is quiet AND
+// clear of three other subjects, and neither is predictable from the
+// camera -- the first three attempts at it were arithmetic on a
+// projection nothing printed.
+float g_trans_buried_m =
+    std::getenv("BIOMES_TRANS_BURIED_M") ? float(std::atof(std::getenv("BIOMES_TRANS_BURIED_M"))) : 24.0f;
+float g_trans_buried_scale =
+    std::getenv("BIOMES_TRANS_BURIED_SCALE") ? float(std::atof(std::getenv("BIOMES_TRANS_BURIED_SCALE"))) : 1.0f;
+float g_trans_near_d = 0.0f, g_trans_far_d = 0.0f, g_trans_far_size = 1.1f;
+// Phase 2's sorting pair: one ray, two depths, overlapping on screen.
+const float kTransPairNear = 5.0f, kTransPairFar = 13.0f;
+// The sort's cap, mirrored for the guard (engine/particles/particle_sort.h).
+const int kTransSortNCheck = 2048;
+float g_trans_pair_near[3] = {0, 0, 0}, g_trans_pair_far[3] = {0, 0, 0};
 // --particle-burst (ADR-008 phase 2): the guard that the particle layer
 // has something to draw. Nothing else in the engine can see it.
 bool  g_particle_burst = false;
@@ -369,6 +406,150 @@ void flame_frame(float dt) {
         // off the middle of the fire, the sparks off all of it.
         g_renderer.emit_particles("flame", at, up, 0.24f * scale, scale, n);
     }
+}
+
+// WHAT EACH FIRE ACTUALLY THREW, for --smoke-test alone (null otherwise,
+// so this costs a null check a fire a frame). The LIVE count is a sample
+// of a random rate and a ratio of two small samples cannot be asserted on:
+// at eight seconds two IDENTICAL campfires came out at 15 and 25 elements,
+// which is a 1.7x spread on a law whose whole claim is a 2.74x. Cumulative
+// emission over a longer run is the same law with a fraction of the noise.
+std::map<unsigned, int>* g_smoke_tally = nullptr;
+// Smoke's elements and its three rules, on the CPU (docs/adr-014
+// decision 1). Configured once the particle table has loaded.
+engine::SmokeField g_smoke_field;
+bool g_smoke_escape = true;   // --no-smoke-escape: phase 2's A/B and its MUTANT
+
+// SMOKE off a fire (docs/adr-014 phase 1; particles.json's `smoke`, drawn by
+// ADR-013's translucent layer). The first thing in the game to use that
+// layer -- until now its only rows were ones the guard threw.
+//
+// The same shape as flame_frame above and for the same reason: the rate and
+// the size come from the LIGHT'S OWN LUMENS, so a campfire plumes and a
+// torch wisps with one law and nothing to keep in step by hand. The gate is
+// `flicker > 0`, the engine's word for a flame, which is what keeps the cave
+// mushrooms (steady blue, 4 lumens) from smoking -- and it is `> 0` rather
+// than a threshold because of the recorded trap: the sparks' gate was
+// `flicker < 0.5`, which silently put out a candle authored at 0.45.
+//
+// LARGE AND FEW (ADR-014 decision 1): a couple of elements a second over an
+// eight-second life is twenty-odd per fire. That is the decision everything
+// else in ADR-013 rests on -- the one-workgroup sort, the O(n^2) shadow, a
+// volumetric bake per element.
+// THE WORLD, AS THE THREE RULES SEE IT (docs/adr-014 decision 2 and 3).
+// Three callbacks and nothing else, so `SmokeField` knows nothing about
+// the renderer, the near field or worldgen -- the line TreeFelling keeps
+// against engine/build, kept here for the same reason: phase 3 adds the
+// pieces by widening `solid`, and the rules do not change.
+// Set once the construction layer is up (below, where g_structures is):
+// smoke_env is declared above those globals and must not reach forward
+// into them.
+std::function<bool(const float[3], const float[3])> g_piece_blocked;
+
+engine::SmokeField::Env smoke_env() {
+    engine::SmokeField::Env env;
+    env.no_sky = engine::SkyAccess::kNoSky;
+    env.sky = [](float x, float y, float z) {
+        return g_renderer.near_field().sky_dist_at(x, y, z);
+    };
+    // The EDITED field: a tunnel the player dug is as real a ceiling as
+    // a cave's, and the flood labels the edits too.
+    env.solid = [](float x, float y, float z) {
+        return g_renderer.edited_density(x, y, z) > 0.0f;   // POSITIVE is rock
+    };
+    env.wind = [](float x, float y, float z, float out[3]) {
+        const engine::WeatherState& w = g_renderer.weather_state();
+        const float g = wind_gust_at(x, z, w.wind_dir[0], w.wind_dir[1], w.gust,
+                                     w.drift[0], w.drift[1],
+                                     float(g_renderer.weather_time()));
+        // ...AND SHELTERED BY WHAT IS OVER IT, which `pt_wind` does with
+        // `pt_cover` and this has to do for itself. Without it the open
+        // sky's wind blows down a tunnel: drag pulls every element
+        // towards a 7.6 m/s airstream while the escape rule's own
+        // terminal speed is kEscape / drag, about 2.9, so the plume is
+        // held against the wall and travels a METRE in thirty seconds.
+        // The flood's own label is the shelter: air with open sky above
+        // it reads 0, and nothing under rock does.
+        const unsigned char sky = g_renderer.near_field().sky_dist_at(x, y, z);
+        const float shelter = sky == 0 ? 1.0f : 0.0f;
+        const float s = w.wind_speed * g * shelter;
+        out[0] = w.wind_dir[0] * s; out[1] = 0.0f; out[2] = w.wind_dir[1] * s;
+    };
+    // WHAT THE PLAYER HAS BUILT (phase 3): the BVH every other ray in
+    // this engine already goes through. Null where nothing is built, so
+    // the shipping world pays one null check an element.
+    env.piece_blocked = g_piece_blocked;
+    if (!g_smoke_escape) {
+        // The MUTANT: no gradient and no room to find a way out of.
+        env.sky = nullptr;
+        env.piece_blocked = nullptr;
+    }
+    return env;
+}
+
+void smoke_frame(float dt) {
+    if (dt <= 0.0f || !g_smoke) return;
+    // Configured on the first tick, once the particle table is up. The
+    // kind and colour WORDS come from Particles, which packs them the way
+    // cs_spawn does, so a CPU-filled record cannot land in the wrong draw
+    // pass.
+    if (!g_smoke_field.ready()) {
+        const int sk = g_renderer.particle_kind_index("smoke");
+        if (sk < 0) return;
+        unsigned kw = 0, cw = 0;
+        g_renderer.particles().packed_words(sk, kw, cw);
+        g_smoke_field.configure(sk, g_renderer.particles().table().kinds[size_t(sk)], kw, cw);
+    }
+    static unsigned tick = 0;
+    ++tick;
+    // Further than the flames reach: a plume is tens of metres tall and is
+    // the thing you see across a valley long before the fire under it.
+    const float reach2 = 140.0f * 140.0f;
+    const float kRef = 1500.0f;        // a campfire, as everywhere else
+    // ELEMENTS A SECOND at a campfire's size. It was 2.4, and a player
+    // watching a plume said it read as blobs "being emitted one at a
+    // time" -- which at 2.4 a second against a six-to-eleven-second life
+    // is literally what it was: twenty elements, far enough apart in time
+    // to be counted. 4.2 is about thirty-five live, which is a column
+    // rather than a string of beads, and still LARGE AND FEW by ADR-014
+    // decision 1 -- the sort's cap is 2,048 and the cross-element shadow
+    // is 35 x 35 pair tests.
+    const float kRate = 4.2f;
+    const float kMinLumens = 100.0f;   // a torch and up, as the flames
+    int fires = 0;
+    for (const engine::LocalLight& l : g_renderer.lights()) {
+        if (l.flicker <= 0.0f || l.lumens < kMinLumens) continue;
+        const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
+                    dz = l.pos[2] - g_camera.z;
+        if (dx * dx + dy * dy + dz * dz > reach2) continue;
+        if (++fires > 24) break;   // the queue is shared; see flame_frame
+        const float s = std::sqrt(l.lumens / kRef);
+        const float scale = (std::min)(1.4f, (std::max)(0.35f, s));
+        const float want = kRate * scale * dt;
+        int n = int(want);
+        // The fractional part, rolled per fire per tick, so a rate under
+        // one a frame is still honoured on average rather than truncated.
+        const unsigned h = (l.id * 2246822519u) ^ (tick * 83492791u);
+        if (float((h >> 8) & 0xffffu) * (1.0f / 65536.0f) < want - float(n)) ++n;
+        if (n <= 0) continue;
+        // ABOVE the flames, which are thrown below the light: smoke leaves
+        // where the flame ends, not where it starts.
+        const float at[3] = {l.pos[0], l.pos[1] + 0.55f * scale, l.pos[2]};
+        // THE CPU OWNS THESE (docs/adr-014 decision 1), so the burst goes
+        // to the SmokeField and not through the GPU's spawn queue. A fire
+        // does not move, so the air round it is asked to be labelled once
+        // and kept -- decision 3's own words -- and a dig invalidates it
+        // like everything else.
+        g_smoke_field.emit(at, 0.20f * scale, scale, n, l.id * 2654435761u + tick);
+        g_renderer.near_field().request_blocks_near(at, 24.0f);
+        if (g_smoke_tally) (*g_smoke_tally)[l.id] += n;
+    }
+    // ...and then they THINK, and the finished records go over to be
+    // drawn. One handover a frame, whatever was emitted.
+    g_smoke_field.step(dt, smoke_env());
+    g_renderer.particles().write_cpu_slice(g_smoke_field.kind(),
+                                           g_smoke_field.elements().data(),
+                                           int(g_smoke_field.size()));
 }
 
 // A FOOTSTEP's grit (particles.json's `grit`): a few specks kicked up
@@ -595,6 +776,27 @@ void write_particle_light_report(FILE* f, float x, float y, float z) {
     for (size_t i = 0; i < pl.size(); ++i) total += pl[i].lumens;
     std::fprintf(f, "particle lights: %zu alight, %.0f lm in all%s\n", pl.size(), total,
                  g_renderer.particle_lights() ? "" : " (SUPPRESSED, --no-particle-lights)");
+    // SMOKE (docs/adr-014 phase 1), beside the lights because it comes off
+    // the same ones. A still runs no emitters unless --burn asks, so a zero
+    // here with fires in frame means --burn was not given -- which is worth
+    // printing rather than leaving someone to wonder why a campfire in shot
+    // has no plume.
+    {
+        int fires = 0;
+        for (const engine::LocalLight& l : g_renderer.lights())
+            if (l.flicker > 0.0f && l.lumens >= 100.0f) ++fires;
+        std::fprintf(f, "smoke: %d live off %d flame%s%s; %d fire%s lighting the plumes "
+                        "(ADR-013 decision 5)%s\n",
+                     int(g_smoke_field.size()), fires, fires == 1 ? "" : "s",
+                     g_smoke ? "" : " (SUPPRESSED, --no-smoke)",
+                     g_renderer.translucent_emitters(),
+                     g_renderer.translucent_emitters() == 1 ? "" : "s",
+                     g_renderer.translucent_emitters() ? "" : " -- lit by the KEY light alone");
+        std::fprintf(f, "smoke rules: %d of %d steering down the gradient, %d sealed under "
+                        "a ceiling with nowhere to go%s\n",
+                     g_smoke_field.blocked(), int(g_smoke_field.size()), g_smoke_field.sealed(),
+                     g_smoke_escape ? "" : " (MUTANT: --no-smoke-escape, the gradient ignored)");
+    }
     auto importance = [&](const engine::LocalLight& l) {
         const float dx = l.pos[0] - x, dy = l.pos[1] - y, dz = l.pos[2] - z;
         const float d2 = dx * dx + dy * dy + dz * dz;
@@ -822,6 +1024,23 @@ engine::build::Structures  g_structures;
 engine::build::Placement   g_placement;
 engine::build::Ghost       g_ghost;
 bool  g_build_ok = false;       // game/data/pieces.json loaded and the draw is up
+
+// SMOKE AGAINST WHAT IS BUILT (docs/adr-014 phase 3). Defined here
+// rather than in `smoke_env` because that sits above these globals;
+// null while nothing is built, so the shipping world pays one null
+// check an element and the BVH is never asked.
+struct SmokePieceHook {
+    SmokePieceHook() {
+        g_piece_blocked = [](const float a[3], const float b[3]) {
+            if (!g_build_ok || g_structures.pieces().empty()) return false;
+            float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            const float L = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (L < 1e-5f) return false;
+            for (int k = 0; k < 3; ++k) d[k] /= L;
+            return g_structures.gi_bvh().occluded(a, d, L);
+        };
+    }
+} g_smoke_piece_hook;
 // Which BUILD recipe is in hand, as a RECIPE INDEX and not a position in
 // the menu below: the menu is rebuilt whenever discovery moves, and a
 // position would quietly come to mean a different piece the moment a new
@@ -2175,6 +2394,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     build_lights_frame();
     spark_frame(dt);
     flame_frame(dt);
+    smoke_frame(dt);
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
@@ -5599,6 +5819,508 @@ int run_move_test() {
 // against the shipping creatures.json at the spawn. build/mob_test.txt, and
 // build/mob_test.bmp (the nearest creature from 5 m); the exit code is the
 // number of failures.
+// --smoke-test (docs/adr-014 phase 1): SMOKE RISES AND DRIFTS, and the
+// fire's own lumens say how much of it there is.
+//
+// ASSERT ON POSITIONS, NOT ON PIXELS. This is Layer D's most expensive
+// lesson carried in rather than rediscovered -- the ADR states it as the
+// rule for phases 1 to 3 -- and the smoke emitter was first checked with a
+// pixel count anyway, which is worth nothing: two captures of a
+// ground-level wood differ on 14,755 pixels by over 32 levels with the
+// layer DEAD, against 16,196 with a plume in frame.
+//
+// FOUR LIGHTS AT ONCE, which is what makes this cheap: one eight-second run
+// answers every question, because each light is its own subject and the
+// elements are attributed to the nearest one. Two campfires sixty metres
+// either side of the camera are the GUST pair; a torch and a STEADY light
+// are the other two.
+int run_smoke_test() {
+    std::remove("build/smoke_test.txt");
+    FILE* f = std::fopen("build/smoke_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const char* what) {
+        std::fprintf(f, "  %s %s\n", ok ? "ok  " : "FAIL", what);
+        if (!ok) ++fails;
+    };
+    std::fprintf(f, "--smoke-test: smoke off a fire (docs/adr-014 phase 1),\n"
+                    "drawn by ADR-013's translucent layer. Measured on POSITIONS.\n\n");
+
+    // --- the table ---------------------------------------------------------
+    const int kind = g_renderer.particle_kind_index("smoke");
+    check(kind >= 0, "particles.json has a `smoke` row");
+    if (kind < 0) { std::fclose(f); return 1; }
+    // The row itself, so every expectation below is the TABLE's and not a
+    // number typed twice. `tau` is the drag time constant.
+    const engine::particles::ParticleKind& row = g_renderer.particles().table().kinds[size_t(kind)];
+    const float tau = row.drag > 1e-4f ? 1.0f / row.drag : 1.0f;
+    check(row.buoyant && row.drag_on && row.wind && !row.gravity,
+          "...with buoyancy, drag and wind on it, and no gravity");
+
+    // THE WEATHER IS PINNED. The plume's drift is the measurement, so a
+    // wind that wandered would be measuring the weather -- and the gust
+    // check needs a gust to exist at all, which `set_storm` guarantees
+    // (gust is 0.3 + 0.35 x storm) where a bare `set_wind` leaves the storm
+    // dial automatic.
+    g_renderer.weather().set_storm(0.55f);
+    g_renderer.weather().set_heading(0.0f);
+    g_renderer.set_clouds(false);
+    g_renderer.set_particle_readback(true);
+
+    // Stand at the spawn, a little up, and let the world settle round it.
+    const engine::WorldGpu& wg = g_renderer.world();
+    g_walk = false;
+    g_camera.x = g_spawn.x;
+    g_camera.z = g_spawn.z;
+    g_camera.y = wg.height(g_camera.x, g_camera.z) + 3.0f;
+    g_camera.yaw = 0.0f;
+    g_camera.pitch = 0.0f;
+    float tt = 0.0f;
+    auto frame = [&](float dt) {
+        MSG m = {};
+        while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+        tt += dt;
+        engine::ViewConstants v = {};
+        fill_view(g_camera, g_res_w, g_res_h, tt, v);
+        g_renderer.render(v);
+    };
+    for (int i = 0; i < 120; ++i) frame(0.0f);
+
+    // --- the four subjects -------------------------------------------------
+    // Sixty metres out, which is inside smoke_frame's own 140 m reach and
+    // far enough apart that an element can never be mistaken for another
+    // fire's: a plume drifts under ten metres in the eight seconds here.
+    struct Site { const char* name; float p[3]; float lumens; float flicker; int live = 0; unsigned id = 0; };
+    const float R = 60.0f;
+    Site site[4] = {
+        {"campfire A", {g_camera.x - R, 0, g_camera.z}, 1500.0f, 1.0f},
+        {"campfire B", {g_camera.x + R, 0, g_camera.z}, 1500.0f, 1.0f},
+        {"torch",      {g_camera.x, 0, g_camera.z + R}, 200.0f,  1.0f},
+        {"steady",     {g_camera.x, 0, g_camera.z - R}, 1500.0f, 0.0f},
+    };
+    g_renderer.clear_lights();
+    for (Site& s : site) {
+        s.p[1] = wg.height(s.p[0], s.p[2]) + 0.6f;
+        engine::LocalLight l = engine::make_campfire();
+        l.pos[0] = s.p[0]; l.pos[1] = s.p[1]; l.pos[2] = s.p[2];
+        l.lumens = s.lumens;
+        l.flicker = s.flicker;
+        l.shadow = false;          // the subject is the smoke, not the light
+        s.id = g_renderer.add_light(l);
+    }
+    std::map<unsigned, int> tally;
+    g_smoke_tally = &tally;
+
+    // --- eight seconds of it ----------------------------------------------
+    // And the GUST FIELD sampled where each fire stands, every frame, from
+    // the SAME weather state the particles are given -- so what is compared
+    // with the plumes is the function the grass bends in, not a model of it.
+    const float kDt = 1.0f / 30.0f;
+    const int kSteps = 900;        // 30 s: the rate check's sample size
+    double gsum[4] = {0, 0, 0, 0};
+    int gn = 0;
+    for (int i = 0; i < kSteps; ++i) {
+        smoke_frame(kDt);
+        frame(kDt);
+        const engine::WeatherState& w = g_renderer.weather_state();
+        for (int s = 0; s < 4; ++s)
+            gsum[s] += double(wind_gust_at(site[s].p[0], site[s].p[2], w.wind_dir[0], w.wind_dir[1],
+                                           w.gust, w.drift[0], w.drift[1], float(g_renderer.weather_time())));
+        ++gn;
+    }
+    const engine::WeatherState& w = g_renderer.weather_state();
+    std::fprintf(f, "weather: wind %.1f m/s heading (%.2f, %.2f), gustiness %.2f\n",
+                 w.wind_speed, w.wind_dir[0], w.wind_dir[1], w.gust);
+
+    // --- what the pool holds ----------------------------------------------
+    unsigned pool_n = 0;
+    const engine::Particles::Readback* P = g_renderer.particle_pool(pool_n);
+    check(P != nullptr, "the pool came back");
+    if (!P) { std::fclose(f); return fails; }
+
+    double rise[4] = {0, 0, 0, 0}, along[4] = {0, 0, 0, 0}, size_sum[4] = {0, 0, 0, 0};
+    float top[4] = {0, 0, 0, 0};
+    // THE ARITHMETIC THE ROW ACTUALLY ASKS FOR. ADR-014 phase 1 says the
+    // positions are "asserted against the buoyancy-and-wind arithmetic",
+    // and until now only the WIND half was: the gust check compares two
+    // plumes' drift with `wind_gust_at`'s own prediction, while buoyancy
+    // got a bare "it rises more than a metre", which is a direction and
+    // not a number.
+    //
+    // Both terms have closed forms, because the integration is linear:
+    //   vel += (air - vel) * drag * dt   and   vel.y += buoyancy * dt
+    // with `air` horizontal, so the VERTICAL relaxes to buoyancy / drag
+    // and the HORIZONTAL relaxes to the air's own speed where it stands.
+    // 1/drag is the time constant; past three of them an element is
+    // within 5% of both, so only elements older than that are counted.
+    double vy_sum = 0.0, vh_err = 0.0, vh_want = 0.0, vh_err_mean = 0.0;
+    int settled = 0;
+    for (unsigned i = 0; i < pool_n; ++i) {
+        if (P[i].life <= 0.0f || int(P[i].kind & 0xffffu) != kind) continue;
+        // The nearest fire owns it.
+        int best = -1; float bd = 1e30f;
+        for (int s = 0; s < 4; ++s) {
+            const float dx = P[i].pos[0] - site[s].p[0], dz = P[i].pos[2] - site[s].p[2];
+            const float d = dx * dx + dz * dz;
+            if (d < bd) { bd = d; best = s; }
+        }
+        if (best < 0 || bd > 60.0f * 60.0f) continue;
+        Site& s = site[best];
+        ++s.live;
+        const float dy = P[i].pos[1] - s.p[1];
+        rise[best] += double(dy);
+        if (dy > top[best]) top[best] = dy;
+        along[best] += double((P[i].pos[0] - s.p[0]) * w.wind_dir[0] +
+                              (P[i].pos[2] - s.p[2]) * w.wind_dir[1]);
+        size_sum[best] += double(P[i].size);
+        // ...and, for the settled ones, what their VELOCITY should be.
+        // The wind is evaluated at THIS element's own position, not at its
+        // fire: it has drifted tens of metres by now and the gust field
+        // varies over ninety, so comparing it with the fire's own gust
+        // would be measuring the field's variation and calling it error.
+        if (P[i].life0 - P[i].life > 3.0f * tau) {
+            ++settled;
+            vy_sum += double(P[i].vel[1]);
+            const float g = wind_gust_at(P[i].pos[0], P[i].pos[2], w.wind_dir[0], w.wind_dir[1],
+                                         w.gust, w.drift[0], w.drift[1],
+                                         float(g_renderer.weather_time()));
+            const double want = double(w.wind_speed) * double(g);
+            const double got = std::sqrt(double(P[i].vel[0]) * double(P[i].vel[0]) +
+                                         double(P[i].vel[2]) * double(P[i].vel[2]));
+            vh_want += want;
+            vh_err += std::fabs(got - want);
+            // ...AND AGAINST THE MEAN WIND, which is the mutant written
+            // into the measurement rather than run as a separate binary:
+            // if the particles followed the weather's mean instead of the
+            // gust field at their own position, THIS error would be the
+            // small one. Asserting the ratio is what makes the check about
+            // the shared field and not about "it drifts roughly right".
+            vh_err_mean += std::fabs(got - double(w.wind_speed));
+        }
+    }
+    for (int s = 0; s < 4; ++s) {
+        const int n = site[s].live;
+        std::fprintf(f, "%-11s %4.0f lm flicker %.2f: %3d live, mean rise %5.2f m (top %5.2f), "
+                        "downwind %6.2f m, mean size %4.2f m; gust here %.2f\n",
+                     site[s].name, site[s].lumens, site[s].flicker, n,
+                     n ? rise[s] / n : 0.0, double(top[s]), n ? along[s] / n : 0.0,
+                     n ? size_sum[s] / n : 0.0, gn ? gsum[s] / gn : 0.0);
+    }
+
+    // --- 0. THE ROW'S OWN ARITHMETIC (ADR-014 phase 1) ---------------------
+    // Terminal rise is buoyancy / drag exactly, and terminal drift is the
+    // air's own speed exactly, because the integration is linear and the
+    // air has no vertical component. Nothing here is a fitted constant:
+    // both come out of particles.json, so retuning the row moves the
+    // expectation with it and this check cannot go stale.
+    {
+        const double want_vy = double(row.buoyancy) / double(row.drag);
+        const double got_vy = settled ? vy_sum / double(settled) : 0.0;
+        const double mean_err = settled ? vh_err / double(settled) : 0.0;
+        const double mean_want = settled ? vh_want / double(settled) : 0.0;
+        const double mean_err_flat = settled ? vh_err_mean / double(settled) : 0.0;
+        std::fprintf(f, "arithmetic: %d settled elements (older than %.1f s, which is 3 / drag)\n"
+                        "   rise %.3f m/s against buoyancy / drag = %.3f / %.3f = %.3f\n"
+                        "   drift %.3f m/s against the wind where each one stands, mean error "
+                        "%.3f m/s (%.0f%%); against the weather's MEAN wind instead, %.3f m/s\n",
+                     settled, 3.0f * tau,
+                     got_vy, double(row.buoyancy), double(row.drag), want_vy,
+                     mean_want, mean_err, mean_want > 1e-6 ? 100.0 * mean_err / mean_want : 0.0,
+                     mean_err_flat);
+        check(settled >= 10, "there are settled elements to measure at all");
+        // 3%, measured at 0.5%. Neither end of this needs a mutant run as
+        // a separate binary: with no buoyancy the rise relaxes to 0 and
+        // with no drag it grows without bound, and a band this tight
+        // excludes both by arithmetic.
+        check(settled && std::fabs(got_vy - want_vy) < 0.03 * want_vy,
+              "IT RISES AT buoyancy / drag, which is the row's own arithmetic");
+        // The drift's mutant IS run, and it is written into the
+        // measurement rather than into a second binary: "it drifts roughly
+        // right" is true of the weather's mean wind as well, so what is
+        // asserted is that the LOCAL gust fits better than the mean does.
+        check(settled && mean_want > 0.5 && mean_err < 0.15 * mean_want,
+              "...and DRIFTS at the wind where it stands");
+        check(settled && mean_err < 0.5 * mean_err_flat,
+              "...and that is the LOCAL gust, not the mean: nearer by far");
+    }
+
+    // --- 1. IT IS LARGE AND FEW (decision 1) -------------------------------
+    // The decision everything in ADR-013 rests on -- the one-workgroup
+    // sort, the O(n^2) shadow, a volumetric bake per element -- and the
+    // one thing that would drift silently if someone retuned the row. Both
+    // ends: a hundred small elements would pass a bare "some smoke".
+    const int a = site[0].live, b = site[1].live;
+    check(a >= 8 && a <= 60, "a campfire's plume is FEW: tens of elements, not hundreds");
+    check(a && size_sum[0] / a >= 1.0, "...and LARGE: a metre across and more");
+
+    // --- 2. IT RISES -------------------------------------------------------
+    check(a && rise[0] / a > 1.0, "the plume RISES: its mean element is well above the fire");
+    check(top[0] > 4.0f, "...and its head is metres up");
+
+    // --- 3. THE RATE IS THE FIRE'S OWN LUMENS ------------------------------
+    // smoke_frame takes it from sqrt(lumens / 1500), so a 200 lm torch is
+    // 0.37 of a campfire. Asserted as a BAND, not a floor: a check that
+    // only asked for "fewer" would pass with the torch emitting nothing,
+    // which is the failure mode the steady light below is about.
+    //
+    // ON WHAT WAS THROWN, not on what is alive: live counts are a sample
+    // of a random rate and the two identical campfires above differ by
+    // 1.7x on their own, which swamps the 2.74x this is trying to see.
+    // Over thirty seconds the cumulative counts are the same law with a
+    // fraction of the noise -- and BOTH campfires are summed against the
+    // torch, which halves it again.
+    const int ea = tally[site[0].id] + tally[site[1].id], et = tally[site[2].id];
+    const double ratio = et ? 0.5 * double(ea) / double(et) : 1e9;
+    std::fprintf(f, "rate: %d thrown by two campfires against %d by the torch = %.2fx a fire "
+                    "(sqrt(1500/200) = 2.74x)\n", ea, et, ratio);
+    check(et >= 10, "a torch smokes too, faintly");
+    check(ratio > 1.9 && ratio < 3.9, "the RATE is the fire's own lumens, both ends");
+
+    // --- 4. ONLY A FLAME SMOKES --------------------------------------------
+    // flicker > 0 is the engine's word for a flame. It is `> 0` and not a
+    // threshold because of the recorded trap: the sparks' gate was
+    // `flicker < 0.5` and silently put out a candle authored at 0.45.
+    std::fprintf(f, "steady: %d thrown and %d live at a 1500 lm light with flicker 0\n",
+                 tally[site[3].id], site[3].live);
+    check(site[3].live == 0 && tally[site[3].id] == 0,
+          "a STEADY light does not smoke, however bright");
+
+    // --- 5. THE WIND CARRIES IT, AND IT IS THE GUST FIELD ------------------
+    // The one claim that the shared field buys anything (ADR-014 phase 1).
+    // Two fires 120 m apart are in different gust cells (~90 x 45 m), so
+    // the field predicts their plumes drift by DIFFERENT amounts; the mean
+    // wind alone predicts the same amount. The test is which prediction
+    // the measurement is nearer -- and it can only be asked where the
+    // field itself says the two sites differ, so that is checked first.
+    const double ga = gn ? gsum[0] / gn : 1.0, gb = gn ? gsum[1] / gn : 1.0;
+    const double want = (ga > 1e-6 && gb > 1e-6) ? ga / gb : 1.0;
+    const double got = (b && along[1] / b > 1e-6) ? (along[0] / (a ? a : 1)) / (along[1] / b) : 0.0;
+    std::fprintf(f, "gust: A/B drift %.2f / %.2f m = %.3fx; the field predicts %.3fx "
+                    "(the mean wind alone predicts 1.000x)\n",
+                 a ? along[0] / a : 0.0, b ? along[1] / b : 0.0, got, want);
+    check(a && along[0] / a > 1.0 && b && along[1] / b > 1.0,
+          "both plumes are carried DOWNWIND");
+    const bool has_teeth = want < 0.88 || want > 1.14;
+    if (!has_teeth) {
+        std::fprintf(f, "  (the two sites' gusts are within 14%% of each other this run:\n"
+                        "   there is nothing here to tell the field from the mean, so the\n"
+                        "   claim is REPORTED and not asserted -- see main.cpp)\n");
+    } else {
+        // REPORTED, NOT ASSERTED, and superseded rather than dropped.
+        // This was phase 1's gust check: two plumes 120 m apart, their
+        // MEAN drifts compared. Section 0 now makes the same claim PER
+        // ELEMENT -- each one against the wind where it actually stands
+        // -- and gets 3% against the local gust where the mean is 20x
+        // worse, which is the same statement with a tenth of the noise.
+        // A ratio of two means over thirty-odd elements is not: it read
+        // 0.804 against the field's 0.837 on the GPU simulation and
+        // 1.048 on the CPU one, with nothing wrong in either -- which is
+        // a check that can fail by chance, and those are worse than none.
+        std::fprintf(f, "   (reported, not asserted: section 0 makes this claim per element\n"
+                        "    and far more tightly)\n");
+    }
+
+    g_smoke_tally = nullptr;
+
+    // --- 6. A FIRE IN A DUG TUNNEL (ADR-014 phase 2) ----------------------
+    // `pt_escape_dir`'s FIRST EXECUTION. It has been written, dual-compiled
+    // and called by nothing since 2026-11-28, which is why the ADR names
+    // this phase as its first run.
+    //
+    // A ramp in from the surface, a fire at the DEEP end, and the question
+    // is whether the plume gets OUT -- not whether it looks right, which no
+    // count of pixels could tell anyway (the rule this mode exists for).
+    // "Out" is the flood's own word: air with open sky straight above it
+    // reads 0, and nothing under the ground does.
+    {
+        g_smoke_field.clear();
+        g_renderer.clear_lights();
+        const float x0 = g_camera.x, z0 = g_camera.z;
+        const float h0 = wg.height(x0, z0);
+        const float fx = 0.0f, fz = 1.0f;          // straight along +z
+        const float floor_y = h0 - 6.0f, rad = 1.6f;
+        // SIZED TO THE RULES, not to --dig-tunnel's own scene. An element
+        // lives 6-11 s and its escape speed is kEscape / drag, about 2.9
+        // m/s, so it can cover some twenty metres in a life: the first
+        // version put the fire 42 m of tunnel and ramp from daylight and
+        // measured a plume that correctly never got there.
+        const float slope = (h0 - floor_y) / 12.0f;
+        for (int k = -12; k <= 0; ++k)
+            g_renderer.dig(x0 + fx * float(k), floor_y + rad * 0.65f - slope * float(k),
+                           z0 + fz * float(k), rad, -4.0f, 1);
+        for (int k = 0; k <= 8; ++k)
+            g_renderer.dig(x0 + fx * float(k), floor_y + rad * 0.65f, z0 + fz * float(k),
+                           rad, -4.0f, 1);
+        // The fire at the far end, so the only way out is back along the
+        // tunnel and up the ramp: a plume that merely rose would be stuck
+        // under the roof above it for ever.
+        const float fire[3] = {x0 + fx * 6.0f, floor_y + 0.6f, z0 + fz * 6.0f};
+        engine::LocalLight lf = engine::make_campfire();
+        for (int k = 0; k < 3; ++k) lf.pos[k] = fire[k];
+        lf.shadow = false;
+        g_renderer.add_light(lf);
+        // The flood has to have LABELLED the air before the rules can read
+        // it: the dig invalidates, the worker re-floods, and the frames
+        // below give it time to answer.
+        g_renderer.near_field().request_blocks_near(fire, 48.0f);
+        for (int i = 0; i < 240; ++i) frame(0.0f);
+
+        int out = 0, blocked_max = 0;
+        // How far back towards the mouth the plume got. The fire is at +6
+        // along the tunnel and the ramp runs from 0 to -12, so this is
+        // distance TRAVELLED against the only thing pushing it: the
+        // gradient. Buoyancy cannot do it -- there is rock overhead the
+        // whole way -- and the wind is not applied down here either.
+        float reached = 0.0f;
+        for (int i = 0; i < 900; ++i) {   // 30 s
+            smoke_frame(kDt);
+            frame(kDt);
+            if (g_smoke_field.blocked() > blocked_max) blocked_max = g_smoke_field.blocked();
+            for (const engine::SmokeField::Element& e : g_smoke_field.elements()) {
+                const float along = (e.pos[0] - x0) * fx + (e.pos[2] - z0) * fz;
+                if (6.0f - along > reached) reached = 6.0f - along;
+                if (e.pos[1] > h0 + 0.5f) ++out;
+            }
+        }
+        std::fprintf(f, "\ntunnel: a ramp from (%.1f, %.1f) down to %.1f, 8 m in, the fire at "
+                        "the deep end\n   %d element-frames reached open air above the ground; "
+                        "the furthest travelled %.1f m back toward the mouth\n   at most %d were steering "
+                        "down the gradient at once%s\n",
+                     x0, z0, floor_y, out, reached, blocked_max,
+                     g_smoke_escape ? "" : "   [MUTANT: --no-smoke-escape]");
+        check(blocked_max > 0,
+              "`pt_escape_dir` RAN and found a way out -- its first execution");
+        check(reached > 8.0f,
+              "the plume travels BACK ALONG the tunnel, on nothing but the gradient");
+        check(out > 0, "...and reaches open air above the ground");
+    }
+
+
+    // --- 7. A FIRE IN A SEALED HUT, THEN A DOORWAY (ADR-014 phase 3) ------
+    // The other half of the enclosure (decision 3): the flood never sees a
+    // building and must not -- a 1 m lattice cannot represent a doorway,
+    // which ADR-011 phase 4 measured and ADR-012 was written because of --
+    // so the pieces arrive as RAYS against their own oriented boxes, exact
+    // at any wall thickness and any angle.
+    //
+    // ASSERTED AS A COUNT OF ELEMENTS OUTSIDE THE BOX, which the ADR asks
+    // for by name. A hut stands in the OPEN, so the flood reads its inside
+    // as open sky straight above: the terrain rule would send the plume up
+    // through the roof and be right to, which is why the room rule is asked
+    // first and why this section cannot be done with phase 2's machinery.
+    {
+        g_smoke_field.clear();
+        g_renderer.clear_lights();
+        g_structures.clear();
+        const int wall = g_pieces.find("wood_wall_2x2");
+        const int floorp = g_pieces.find("wood_floor_2x2");
+        check(wall >= 0 && floorp >= 0, "the table has a 2x2 wall and floor to build with");
+        if (wall >= 0 && floorp >= 0) {
+            // A 4 x 4 m box of four walls, a deck and a lid, on open ground
+            // well clear of section 6's tunnel.
+            const float cx = g_spawn.x + 40.0f, cz = g_spawn.z + 40.0f;
+            const float gy = wg.height(cx, cz);
+            const float rot0[4] = {0, 0, 0, 1};
+            auto yaw = [](float a, float out[4]) {
+                out[0] = 0; out[1] = std::sin(a * 0.5f); out[2] = 0; out[3] = std::cos(a * 0.5f);
+            };
+            float ry[4];
+            uint32_t door_id = 0;
+            for (int k = 0; k < 2; ++k)
+                for (int j = 0; j < 2; ++j) {
+                    const float p0[3] = {cx - 1.0f + 2.0f * float(j), gy,
+                                         cz - 1.0f + 2.0f * float(k)};
+                    g_structures.place(floorp, p0, rot0, 0.0);          // the deck
+                    const float p1[3] = {p0[0], gy + 2.0f, p0[2]};
+                    g_structures.place(floorp, p1, rot0, 0.0);          // the lid
+                }
+            // EIGHT walls, TWO to a side. Four 2 m walls round a 4 m
+            // square leaves the corners open, which is how the first
+            // version of this measured 12,993 element-frames leaving a
+            // "sealed" hut -- a wrong SUBJECT, not a wrong rule.
+            for (int s = 0; s < 4; ++s) {
+                const float a = float(s) * 1.5707963f;
+                yaw(a, ry);
+                const float nx = std::sin(a), nz = std::cos(a);   // the side's normal
+                const float tx = nz, tz = -nx;                     // along it
+                for (int h = -1; h <= 1; h += 2) {
+                    const float p2[3] = {cx + nx * 2.0f + tx * float(h),
+                                         gy,
+                                         cz + nz * 2.0f + tz * float(h)};
+                    const uint32_t id = g_structures.place(wall, p2, ry, 0.0);
+                    if (s == 0 && h == -1) door_id = id;   // the one taken out below
+                }
+            }
+            build_world_changed();
+            const float fire[3] = {cx, gy + 0.6f, cz};
+            engine::LocalLight lf = engine::make_campfire();
+            for (int k = 0; k < 3; ++k) lf.pos[k] = fire[k];
+            lf.shadow = false;
+            g_renderer.add_light(lf);
+            for (int i = 0; i < 60; ++i) frame(0.0f);
+
+            // OUTSIDE is beyond the walls or above the lid, with half a
+            // metre of slack so an element grazing a wall from the inside
+            // is not counted as having left.
+            auto outside = [&](const engine::SmokeField::Element& e) {
+                return std::fabs(e.pos[0] - cx) > 2.5f || std::fabs(e.pos[2] - cz) > 2.5f ||
+                       e.pos[1] > gy + 2.5f;
+            };
+            int out_sealed = 0, roofed_max = 0;
+            for (int i = 0; i < 600; ++i) {
+                smoke_frame(kDt);
+                frame(kDt);
+                if (g_smoke_field.roofed() > roofed_max) roofed_max = g_smoke_field.roofed();
+                for (const engine::SmokeField::Element& e : g_smoke_field.elements())
+                    if (outside(e)) ++out_sealed;
+            }
+            std::fprintf(f, "\nhut: 4 m square at (%.1f, %.1f), walls, a deck and a lid, the fire "
+                            "in the middle\n   SEALED: %d element-frames outside the box; at most "
+                            "%d were under a built roof at once\n",
+                         cx, cz, out_sealed, roofed_max);
+            check(roofed_max > 0, "the room rule RAN: elements know they are under a roof");
+            check(out_sealed == 0, "SEALED: not one element leaves a hut with no way out");
+
+            // ...and now the doorway. One wall taken away is a 2 m gap, and
+            // the plume must find it -- the same assertion as --nav-report
+            // H's "crosses the ring of walls only at the doorway".
+            g_structures.remove(door_id);
+            build_world_changed();
+            g_smoke_field.clear();
+            for (int i = 0; i < 60; ++i) frame(0.0f);
+            int out_door = 0, through_wall = 0;
+            for (int i = 0; i < 600; ++i) {
+                smoke_frame(kDt);
+                frame(kDt);
+                for (const engine::SmokeField::Element& e : g_smoke_field.elements()) {
+                    if (!outside(e)) continue;
+                    ++out_door;
+                    // The doorway is the +z wall (s == 0: sin 0 = 0, cos 0 = 1).
+                    // Anything outside that did NOT leave by it left through
+                    // a wall or the lid, which is the failure this is for.
+                    if (e.pos[2] < cz + 1.5f) ++through_wall;
+                }
+            }
+            std::fprintf(f, "   DOORWAY: %d element-frames outside, of which %d did not come out "
+                            "by the doorway\n",
+                         out_door, through_wall);
+            check(out_door > 0, "...and they LEAVE once there is a doorway");
+            check(out_door == 0 || through_wall * 5 < out_door,
+                  "...and leave BY IT: almost none comes through a wall or the lid");
+            g_structures.clear();
+            build_world_changed();
+        }
+    }
+
+    std::fprintf(f, "\nNot covered here: what the player has BUILT. The terrain half of\n"
+                    "the enclosure is the flood, above; the other half is the piece BVH\n"
+                    "and that is phase 3. A fire in a hut still smokes through its roof.\n"
+                    "\nfailures: %d\n", fails);
+    std::fclose(f);
+    std::printf("--smoke-test: %d failures, build/smoke_test.txt\n", fails);
+    return fails;
+}
+
 int run_mob_test() {
     std::remove("build/mob_test.txt");
     FILE* f = std::fopen("build/mob_test.txt", "w");
@@ -6989,9 +7711,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool move_mode = hl.find("--move-test") != std::string::npos;
     const bool mimic_mode = hl.find("--mimic-test") != std::string::npos;
     const bool combat_mode = hl.find("--combat-test") != std::string::npos;
+    // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
+    // elements' own positions. Headless like every other *-test.
+    const bool smoke_mode = hl.find("--smoke-test") != std::string::npos;
     const bool headless = report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
-                          combat_mode ||
+                          combat_mode || smoke_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -7485,14 +8210,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // window loop's emitters, so without it a campfire is drawn as its
         // logs and its light and nothing in the air. Every captured frame
         // throws a thirtieth of a second's sparks and flames and flies
-        // them, over 45 frames (1.5 s, past a flame's longest life), so
+        // them, over 330 frames (11 s). It was 45 -- 1.5 s, past a flame's
+        // longest life -- and SMOKE lives up to eleven seconds and needs
+        // every one of them to build a plume: at 45 frames a campfire's
+        // column is three elements tall and reads as a smudge over the
+        // fire. A still has to hold the steady state of the SLOWEST thing
+        // in it, not of the fastest. Old comment follows:
+        // ...over 45 frames (1.5 s, past a flame's longest life), so
         // the still holds the steady state and not the first lick.
         if (c2.find("--burn") != std::string::npos) {
-            g_renderer.set_post_dt_override(1.0f / 30.0f);
+            // 1/15 s a tick and 180 of them: TWELVE SECONDS of simulated
+            // time, which is what smoke needs (it lives up to eleven), at
+            // half the FRAMES -- 330 renders of a full scene took minutes
+            // and never finished a still at all. The flames and the sparks
+            // are coarser at 1/15 and neither lives long enough to care.
+            g_renderer.set_post_dt_override(1.0f / 15.0f);
+            // The pool copied back, so the report's `smoke:` line is a
+            // count and not a zero: particle_live_kind reads that copy, and
+            // a still makes none unless it is asked to. It costs a copy per
+            // captured frame, which a still can afford and a frame cannot.
+            g_renderer.set_particle_readback(true);
             g_renderer.set_capture_tick([] {
-                spark_frame(1.0f / 30.0f);
-                flame_frame(1.0f / 30.0f);
-            }, 45);
+                spark_frame(1.0f / 15.0f);
+                flame_frame(1.0f / 15.0f);
+                smoke_frame(1.0f / 15.0f);
+            }, 180);
         }
         // --fire-ground x z (any number): a campfire on the edited ground
         // under (x, z) -- the floor of a pit, for a test.
@@ -7543,6 +8285,28 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // apart unless they can be switched apart.
         if (c2.find("--no-particle-lights") != std::string::npos)
             g_renderer.set_particle_lights(false);
+        // ADR-013's TRANSLUCENT pass alone, leaving the cutout and
+        // additive ones drawing. Same argument as the line above: three
+        // passes into one target, and a pixel count cannot tell them apart
+        // unless they can be switched apart.
+        // The SORT alone, leaving the pass drawing: the list keeps the
+        // pool's own order, which is phase 2's mutation. Tested BEFORE
+        // `--no-translucent`, which is a prefix of it -- CLAUDE.md's
+        // `--ground` trap, where find() matches inside a longer flag.
+        // Six-way lighting alone (docs/adr-013 phase 3), leaving the pass
+        // drawing with phase 1's flat stand-in: no self-shadowing at all.
+        if (c2.find("--no-smoke-escape") != std::string::npos) g_smoke_escape = false;
+        else if (c2.find("--no-smoke") != std::string::npos) g_smoke = false;
+        if (c2.find("--no-sixway") != std::string::npos) g_renderer.set_sixway(false);
+        if (c2.find("--no-emit-light") != std::string::npos)
+            g_renderer.set_translucent_emit_light(false);
+        // The shadow one element casts on ANOTHER (phase 4), alone.
+        if (c2.find("--no-group-shadow") != std::string::npos)
+            g_renderer.set_translucent_group(false);
+        if (c2.find("--no-translucent-sort") != std::string::npos)
+            g_renderer.set_translucent_sort(false);
+        else if (c2.find("--no-translucent") != std::string::npos)
+            g_renderer.set_particles_translucent(false);
         // Layer C (ADR-008 decision 5): the ambient fields.
         if (c2.find("--no-ambient") != std::string::npos) g_renderer.set_ambient_field(false);
         // The A/B for a body's light indoors: off, the character and the
@@ -7773,6 +8537,263 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::sscanf(cm.c_str() + ea + 13, "%f %f %f", &g_emitter_at[0],
                             &g_emitter_at[1], &g_emitter_at[2]) == 3)
                 g_emitter_at_set = true;
+        }
+        // --translucent-test (docs/adr-013 phase 1). FOUR subjects, because
+        // each claim needs one that is in shot and none of them can share
+        // -- the blend and the soft rim want an element in open air, the
+        // haze wants the SAME row far off, and the depth test wants one
+        // behind real ground. A guard can only see what is in shot.
+        if (std::string(cmdline ? cmdline : "").find("--translucent-test") != std::string::npos) {
+            g_trans_test = true;
+            // Layer C off, for --particle-burst's reason: the ambient field
+            // draws on the same target, moves on the weather's own clock
+            // (which a frozen simulation does not stop), and would land on
+            // the drift floor of every pair here.
+            g_renderer.set_ambient_field(false);
+            // THE WEATHER IS PINNED AND THE CLOUDS ARE OFF, or this mode
+            // measures them. The first run of it read a drift floor of
+            // 74,090 pixels over 8 levels between two captures of one
+            // scene with nothing changed -- swaying grass under moving
+            // cloud -- which is far more than the elements are worth, and
+            // every threshold here is a ratio against that floor. The same
+            // move --build-test 31c had to make, for the same reason.
+            g_renderer.set_clouds(false);
+            g_renderer.weather().set_wind(0.0f);
+            // AND THE EXPOSURE IS PINNED, which it was not and should have
+            // been from the first line of this mode. Every check here is a
+            // count of changed pixels against a drift floor, and a layer
+            // big enough to move the METER moves EVERY pixel -- so "the
+            // pass drew" and "an element behind the ground is not drawn"
+            // stop measuring the pass and start measuring auto-exposure.
+            // It bit the moment the elements grew: the buried box read
+            // 1,368 changed against a floor of 82 with nothing drawn
+            // anywhere near it, because entire 160-pixel rows at the top
+            // of the frame had shifted together. ADR-008's particle-light
+            // check records the same trap; this is the third time.
+            g_renderer.set_ev100_fixed(13.5f);
+            // The sorted list is copied back for the guard (phase 2). The
+            // pixels cannot see a sort: drift between two captures of one
+            // scene is far larger than two elements swapping order.
+            g_renderer.set_translucent_readback(true);
+            // AND THE FOG IS TURNED UP, which is the guard asking its
+            // question where the answer exists -- the same move
+            // --particle-burst makes when it shoots its additive pair at
+            // night. A pale grey element seen through a pale grey haze
+            // barely changes when the haze is switched off: at the
+            // authored density the far subject moved 1.84 levels against
+            // 3.77 of drift, which is no measurement at all. At 8x, the
+            // air over 242 m takes most of the element and the air over
+            // 7 m takes almost none, which is exactly the claim -- that
+            // the pass hazes each element at ITS OWN distance.
+            //
+            // 3x and not 8x: at 8 the far element is as foggy as the
+            // background it stands against, so it goes invisible and takes
+            // the measurement with it -- the scanline's peak fell from 99
+            // levels to 48 and the "drew" margin with it. Turning the
+            // subject up is right; turning it up until it drowns is not.
+            // The fog is NOT turned up. 8x and 3x were both tried, to give
+            // the haze check below a signal; neither did, and both cost
+            // the other three checks real contrast -- the soft scanline's
+            // peak fell from 99 levels to 63. Turning a subject up is
+            // right; turning it up for a measurement that still does not
+            // come out leaves only a distorted subject.
+            // FLOWN for the first capture, not frozen. An element fades IN
+            // over the first tenth of its life, so one emitted and never
+            // stepped has zero coverage: the pass would be measured drawing
+            // nothing and the measurement would be RIGHT. Sixteen frames at
+            // 1/60 is 0.27 s -- past the fade, and barely any travel at
+            // vapour's 0.5-1.2 m/s. The comparison captures freeze it.
+            // 1/10 AND NOT 1/60, and the premise is what changed rather
+            // than the threshold. Sixteen warm-up frames at 1/60 is 0.27 s,
+            // which WAS past the fade when the fade was a tenth of life and
+            // an element was born full size. It is neither now: the fade is
+            // a quarter and the card is born at 0.30x and takes 1.6 s to
+            // reach the growth curve, so at 0.27 s the subjects were drawn
+            // at a THIRD of their size -- a ninth of the area -- and "the
+            // pass drew" fell under its own drift floor. 1.6 s of warm-up
+            // puts them past both.
+            //
+            // The subjects can afford to age because `vapour` barely moves:
+            // its speed was dropped to 0.05-0.15 m/s for exactly this (it
+            // is a row the guard throws and nothing else uses). A subject
+            // that aged AND travelled would leave its measuring box, and
+            // the sorting pair -- two elements on one ray, overlapping on
+            // screen -- would come apart.
+            g_renderer.set_post_dt_override(1.0f / 10.0f);
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+            // How far the ground is straight ahead decides where every
+            // subject goes: one placed past the terrain would be measured
+            // as correctly invisible, which is a true answer to the wrong
+            // question.
+            float ahead[3] = {0, 0, 0}, ahead_d = 0.0f;
+            const bool got = g_renderer.aim_terrain(eye, fwd, 400.0f, ahead, ahead_d);
+            g_trans_near_d = got ? (ahead_d * 0.15f < 8.0f ? ahead_d * 0.15f : 8.0f) : 8.0f;
+            for (int k = 0; k < 3; ++k) g_trans_near[k] = eye[k] + fwd[k] * g_trans_near_d;
+            g_trans_emit_near = g_renderer.emit_particles("vapour", g_trans_near, up);
+            // THE FAR SUBJECT MUST STAND AGAINST TERRAIN, as the near
+            // one does. Walking the ray UP towards the horizon put it over
+            // the SKYLINE, and a pale grey element against pale grey sky
+            // contributes nothing a pixel count can see: measured at 242 m
+            // and again at 151 m, its own contribution came out BELOW the
+            // drift in its own box. The air pulls a thing towards the
+            // sky's colour, so a measurement of the air only exists where
+            // the thing is not already that colour. Scan DOWNWARD instead
+            // and take the FURTHEST real ground -- the longest sight line
+            // in the frame that still ends on something dark.
+            float far_dir[3] = {fwd[0], fwd[1], fwd[2]};
+            g_trans_far_d = 60.0f;
+            {
+                float best = 0.0f;
+                for (int s2 = 0; s2 < 10; ++s2) {
+                    const float ny = 0.04f - 0.06f * float(s2);
+                    float d2[3];
+                    // OFF TO THE RIGHT as well as down. Scaled 12x to be
+                    // measurable at all, this subject is 173 pixels across,
+                    // and in the middle of the frame it swallowed the
+                    // BURIED element's measuring box -- 86 pixels where the
+                    // bar is 40, with the depth test working perfectly. The
+                    // sorting pair has the left, so this takes the right
+                    // and the centre is left to the ground subjects.
+                    for (int k = 0; k < 3; ++k)
+                        d2[k] = fwd[k] + up[k] * ny * v.tan_half_fov +
+                                right[k] * 0.52f * v.tan_half_fov;
+                    const float dl = std::sqrt(d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]);
+                    for (int k = 0; k < 3; ++k) d2[k] /= dl;
+                    float h2[3]; float hd = 0.0f;
+                    if (g_renderer.aim_terrain(eye, d2, 600.0f, h2, hd) && hd > best && hd < 500.0f) {
+                        best = hd;
+                        for (int k = 0; k < 3; ++k) far_dir[k] = d2[k];
+                    }
+                }
+                if (best > 40.0f) g_trans_far_d = best * 0.75f;
+            }
+            for (int k = 0; k < 3; ++k)
+                g_trans_far[k] = eye[k] + far_dir[k] * g_trans_far_d + up[k] * 2.0f;
+            // ...AND SCALED UP, because a 1.4 m element at 242 m is under
+            // three pixels across and an honestly far subject would be an
+            // unmeasurable one. 12x makes it 10-17 m, which is some thirty
+            // pixels there -- enough to measure and not so big that it
+            // behaves like a different thing.
+            //
+            // SCALING IT BY THE FULL DISTANCE RATIO (35x) WAS WORSE, and
+            // the way it failed is the point: at 28-49 m across, an
+            // element lifted 2 m off the ground is mostly UNDERGROUND, so
+            // the depth test discarded it and the far subject's own
+            // contribution measured NEGATIVE -- below the drift in its own
+            // box. The lift has to go with the size.
+            // ...AND THE SCALE GOES WITH THE DISTANCE, because a constant
+            // one is a constant only in metres. 12x was chosen for a
+            // subject 242 m off, where it is some thirty pixels; the
+            // search only reaches ground as far as the vantage has ground,
+            // and at the default --shot camera that is 36 m, where the
+            // same 12x is 232 PIXELS OF RADIUS -- a third of the frame,
+            // with three other subjects in it. It swallowed the buried
+            // element's box and the depth-test check went red with the
+            // depth test working. Divided by the distance it is ~60 px
+            // wherever the ground turns out to be, which is what the 12x
+            // was for, and the frame has room for four subjects again.
+            const float fscale = (std::min)(12.0f, (std::max)(1.0f, g_trans_far_d / 12.0f));
+            g_trans_far_size = 1.1f * fscale;
+            for (int k = 0; k < 3; ++k) g_trans_far[k] += up[k] * (g_trans_far_size * 0.6f);
+            g_trans_emit_far =
+                g_renderer.emit_particles("vapour", g_trans_far, up, 0.15f * fscale, fscale);
+            // THE SORTING PAIR (phase 2), off to one side so it does not
+            // sit on the subjects above. Two elements on ONE ray at
+            // different depths, overlapping exactly on screen, the far one
+            // scaled to the same angular size -- and emitted NEAR FIRST,
+            // which is the order that makes pool order WRONG. The near one
+            // is dark and the far one pale, so the error has a direction:
+            // drawn correctly the dark one is on top and the overlap is
+            // darker, while pool order paints the pale one last.
+            {
+                float d3[3];
+                for (int k = 0; k < 3; ++k) d3[k] = fwd[k] - right[k] * 0.45f * v.tan_half_fov;
+                const float dl3 = std::sqrt(d3[0] * d3[0] + d3[1] * d3[1] + d3[2] * d3[2]);
+                for (int k = 0; k < 3; ++k) d3[k] /= dl3;
+                for (int k = 0; k < 3; ++k) {
+                    g_trans_pair_near[k] = eye[k] + d3[k] * kTransPairNear;
+                    g_trans_pair_far[k] = eye[k] + d3[k] * kTransPairFar;
+                }
+                const float ratio = kTransPairFar / kTransPairNear;
+                // NEAR FIRST: the ring hands out slots in emit order, so
+                // this is what puts the pool in the wrong order and gives
+                // the sort something to undo.
+                // TIGHT bursts: the two have to land on top of each other
+                // on screen, and the row's own 0.15 m scatter at 5 m is
+                // degrees of arc.
+                //
+                // PALE NEAR AND DARK FAR, and WHICH WAY ROUND IS NOT
+                // ARBITRARY -- it is what makes the unsorted order wrong,
+                // and the first version had it backwards. An unsorted list
+                // follows the GATHER, which walks the pool in index order,
+                // and a kind's slice position is its order in
+                // particles.json -- NOT the order the bursts were emitted
+                // in, which is what I assumed. `vapour` is declared first,
+                // so its entries come first either way; putting the pale
+                // `vapour` NEAR therefore makes pool order draw near-first,
+                // which is exactly wrong, and leaves the sort something to
+                // undo. With it the other way the unsorted list was already
+                // back to front by accident and the check could not fail:
+                // 9,099 pixels darker against the mutant's 8,579, which is
+                // drift and nothing else.
+                //
+                // So: correct (sorted) paints the pale near element LAST
+                // and the overlap is LIGHTER; pool order paints the dark
+                // far one last and it comes out darker.
+                g_renderer.emit_particles("vapour", g_trans_pair_near, up, 0.03f);
+                g_renderer.emit_particles("vapour_dark", g_trans_pair_far, up, 0.03f * ratio, ratio);
+            }
+            if (got) {
+                // Straddling the ground: the soft intersection's subject.
+                for (int k = 0; k < 3; ++k) g_trans_ground[k] = ahead[k];
+                g_trans_emit_ground = g_renderer.emit_particles("vapour", g_trans_ground, up);
+                // ...and one well BEHIND it, which must not be drawn at
+                // all. This is the depth test on its own, with no geometry
+                // to reason about: a subject that is simply not there.
+                // NINE METRES STRAIGHT DOWN, and the depth was never the
+                // problem. This check went red at 86 pixels against a
+                // threshold of 40 once elements grew with age (ADR-014's
+                // plume wants that), and two goes at moving the subject
+                // made it 351 and then 1222 -- because the contaminant was
+                // not near it, it was the FAR subject, scaled by a
+                // CONSTANT 12x and therefore 232 pixels of radius at a
+                // vantage whose ground is 36 m off. The fix is where the
+                // fault is, above: the far subject is sized by its own
+                // distance now. A SUBJECT HAS TO BE ALONE IN ITS BOX, and
+                // in a frame with four of them "alone" is arithmetic on
+                // their projected radii -- which is why the box is printed.
+                //
+                // EIGHTEEN metres, not nine, and that too is arithmetic
+                // rather than taste: nine put the box 122 pixels from the
+                // near subject's centre, and the near subject -- 1.4 m at
+                // 6.9 m -- has a radius of 154. The box needs 154 + its
+                // own 22 between the two centres, which at this vantage is
+                // about 13 m; 18 leaves a margin for a camera that is not
+                // this one.
+                for (int k = 0; k < 3; ++k)
+                    g_trans_buried[k] = ahead[k] - up[k] * g_trans_buried_m;
+                // THE MUTANT KEEPS THE SCREEN POSITION, which is the whole
+                // difference between a mutant with teeth and one without.
+                // It used to put the subject the same distance ABOVE the
+                // ground, which moves its box to the other side of the
+                // frame -- somewhere brighter, with its own drift floor --
+                // and a pale element over sunlit grass there changed 131
+                // pixels against a floor of 131. The check passed with the
+                // depth test mutated, which is no check at all.
+                //
+                // A quarter of the way along the SAME ray from the eye is
+                // the same pixel, the same drift floor, and unarguably in
+                // open air: if the pass draws at all it must be seen, and
+                // four times nearer it is four times across.
+                if (g_trans_buried_up)
+                    for (int k = 0; k < 3; ++k)
+                        g_trans_buried[k] = eye[k] + (g_trans_buried[k] - eye[k]) * 0.25f;
+                g_trans_emit_buried = g_renderer.emit_particles(
+                    "vapour", g_trans_buried, up, 0.15f * g_trans_buried_scale, g_trans_buried_scale);
+                g_trans_ground_ok = true;
+            }
         }
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
@@ -8206,6 +9227,685 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             g_particle_fail += okc ? 0 : 1;
         }
+        // --translucent-test's guard (docs/adr-013 phase 1). FOUR captures,
+        // compared in ADJACENT PAIRS, which is --particle-burst's hardest
+        // lesson carried in rather than relearned: successive captures of
+        // one scene drift, and the drift GROWS with how far apart two
+        // captures are, so a pair two apart is measured against a floor
+        // bigger than its own signal.
+        //
+        //   A  everything on        A vs B: the pass's OWN HAZE
+        //   B  its haze off         B vs C: that it DREW
+        //   C  the layer off        C vs D: the DRIFT FLOOR, measured
+        //   D  the layer off again
+        //
+        // D exists because every threshold below is a ratio against it. A
+        // guard that picks its floor by eye is a guard that passes with the
+        // draw deleted, which is what happened the first time this engine
+        // measured a blended pass.
+        if (g_trans_test) {
+            const std::string tp = shot_path + ".translucent.txt";
+            FILE* tf = std::fopen(tp.c_str(), "w");
+            int bad = 0;
+            auto say = [&](bool good, const char* what) {
+                if (!good) ++bad;
+                if (tf) std::fprintf(tf, "  %-4s %s\n", good ? "ok" : "FAIL", what);
+            };
+            auto slurp = [](const std::string& path, std::vector<unsigned char>& out) {
+                FILE* f3 = std::fopen(path.c_str(), "rb");
+                if (!f3) return false;
+                std::fseek(f3, 0, SEEK_END);
+                const long n = std::ftell(f3);
+                std::fseek(f3, 54, SEEK_SET);
+                if (n <= 54) { std::fclose(f3); return false; }
+                out.resize(size_t(n - 54));
+                const size_t g2 = std::fread(out.data(), 1, out.size(), f3);
+                std::fclose(f3);
+                return g2 == out.size();
+            };
+            // A world point to a BMP pixel. The rows of a BMP run BOTTOM
+            // UP, so screen +y is +row here and nothing is flipped.
+            auto project = [&](const float p[3], int& px, int& py) {
+                float d[3];
+                for (int k = 0; k < 3; ++k) d[k] = p[k] - v.cam_pos[k];
+                const float z = d[0] * v.cam_fwd[0] + d[1] * v.cam_fwd[1] + d[2] * v.cam_fwd[2];
+                if (z <= 0.1f) return false;
+                const float x = d[0] * v.cam_right[0] + d[1] * v.cam_right[1] + d[2] * v.cam_right[2];
+                const float y = d[0] * v.cam_up[0] + d[1] * v.cam_up[1] + d[2] * v.cam_up[2];
+                px = int((((x / z) / (v.tan_half_fov * v.aspect)) * 0.5f + 0.5f) * float(g_res_w));
+                py = int((((y / z) / v.tan_half_fov) * 0.5f + 0.5f) * float(g_res_h));
+                return px >= 0 && px < int(g_res_w) && py >= 0 && py < int(g_res_h);
+            };
+            // The pixels an element of `size` metres covers at `dist`, with
+            // room for the burst's own scatter and its drift.
+            // The pixels an element of `world` metres covers at `dist`,
+            // with room for the burst's own scatter. `world` is the SCALED
+            // size, not the row's: the far burst is emitted 12x bigger, and
+            // measuring it in a box sized for the row read three pixels.
+            auto radius_px = [&](float dist, float world) {
+                const float r = (world + 2.0f * 0.15f) / (dist > 0.1f ? dist : 0.1f);
+                const float px = (r / (2.0f * v.tan_half_fov)) * float(g_res_h);
+                return px < 3.0f ? 3.0f : px;
+            };
+
+            // FROZEN from here: each capture would otherwise fly the burst
+            // another 0.27 s, and B would hold the same elements somewhere
+            // else rather than the same elements without their haze.
+            g_renderer.set_post_dt_override(0.0f);
+            const std::string pb = shot_path + ".nohaze.bmp";
+            const std::string pc = shot_path + ".off.bmp";
+            const std::string pd = shot_path + ".off2.bmp";
+            std::string e1, e2, e3;
+            g_renderer.set_translucent_haze(false);
+            const bool okb = g_renderer.capture(v, pb.c_str(), e1);
+            g_renderer.set_particles_translucent(false);
+            const bool okc = g_renderer.capture(v, pc.c_str(), e2);
+            const bool okd = g_renderer.capture(v, pd.c_str(), e3);
+            g_renderer.set_particles_translucent(true);
+            g_renderer.set_translucent_haze(true);
+            // PHASE 2's own adjacent pair: the same scene with the sort on
+            // and with the list left in pool order. Nothing else differs,
+            // so every pixel between them is the order things were drawn
+            // in -- and the pair is adjacent, so its drift floor is the
+            // small one.
+            const std::string pe_path = shot_path + ".sorted.bmp";
+            const std::string pf_path = shot_path + ".unsorted.bmp";
+            std::string e4, e5;
+            // AND THE LIST IS READ AFTER EACH, not once at the end. The
+            // first version read it after the LAST capture -- which is the
+            // deliberately unsorted one -- and reported the sorted list as
+            // scrambled, 17 pairs out of order. The readback holds whatever
+            // the most recent frame wrote, and capture() waits for the GPU,
+            // so the place to read it is here.
+            //
+            // It also puts the MUTATION INSIDE THE RUN: the same list with
+            // the sort off must be out of order, or the subject is already
+            // sorted by luck and the check below proves nothing.
+            const bool oke = g_renderer.capture(v, pe_path.c_str(), e4);
+            std::vector<engine::Particles::SortEntry> sorted_list;
+            unsigned sorted_count = 0;
+            const bool got_sorted = g_renderer.read_translucent_list(sorted_list, sorted_count);
+            g_renderer.set_translucent_sort(false);
+            const bool okf = g_renderer.capture(v, pf_path.c_str(), e5);
+            std::vector<engine::Particles::SortEntry> pool_list;
+            unsigned pool_count = 0;
+            const bool got_pool = g_renderer.read_translucent_list(pool_list, pool_count);
+            g_renderer.set_translucent_sort(true);
+            // AND ONE MORE ADJACENT PAIR for phase 3: the same scene with
+            // six-way lighting and with phase 1's flat stand-in. The
+            // checks on the baked DATA above cannot see this -- the bake
+            // exists whether or not the shader reads it, so --no-sixway
+            // leaves them all green. This is the only thing that says the
+            // pass actually uses what was baked.
+            const std::string pg_path = shot_path + ".sixway.bmp";
+            const std::string ph_path = shot_path + ".flat.bmp";
+            std::string e6, e7;
+            const bool okg = g_renderer.capture(v, pg_path.c_str(), e6);
+            g_renderer.set_sixway(false);
+            const bool okh = g_renderer.capture(v, ph_path.c_str(), e7);
+            g_renderer.set_sixway(true);
+            auto out_of_order = [](const std::vector<engine::Particles::SortEntry>& l, float& worst) {
+                int n = 0;
+                worst = 0.0f;
+                for (size_t q = 1; q < l.size(); ++q)
+                    if (l[q].key > l[q - 1].key) {
+                        ++n;
+                        const float d = l[q].key - l[q - 1].key;
+                        if (d > worst) worst = d;
+                    }
+                return n;
+            };
+
+            std::vector<unsigned char> A, B, C, D;
+            const bool got_all = slurp(shot_path, A) && slurp(pb, B) && slurp(pc, C) &&
+                                 slurp(pd, D) && A.size() == B.size() && B.size() == C.size() &&
+                                 C.size() == D.size() && A.size() >= 3;
+            if (tf) {
+                std::fprintf(tf,
+                             "--translucent-test: the TRANSLUCENT pass (docs/adr-013 phase 1),\n"
+                             "drawn after the composite where the sea draws.\n\n");
+                std::fprintf(tf, "emitted: %d near at %.1f m, %d far at %.1f m, %d on the ground, %d behind it\n",
+                             g_trans_emit_near, g_trans_near_d, g_trans_emit_far, g_trans_far_d,
+                             g_trans_emit_ground, g_trans_emit_buried);
+                if (!g_trans_ground_ok)
+                    std::fprintf(tf, "no ground within 400 m ahead: the depth checks stand down\n");
+                std::fprintf(tf, "captures: %s %s %s\n\n", okb ? "nohaze" : "NOHAZE FAILED",
+                             okc ? "off" : "OFF FAILED", okd ? "off2" : "OFF2 FAILED");
+            }
+            say(g_trans_emit_near > 0 && g_trans_emit_far > 0, "the bursts were emitted");
+            say(got_all, "all four captures read back");
+
+            // The per-pixel change between two captures, over a box.
+            auto box_change = [&](const std::vector<unsigned char>& X,
+                                  const std::vector<unsigned char>& Y, int cx, int cy, int r,
+                                  int& over, double& mean, int cut = 8) {
+                over = 0; mean = 0.0; int n = 0;
+                for (int yy = cy - r; yy <= cy + r; ++yy) {
+                    if (yy < 0 || yy >= int(g_res_h)) continue;
+                    for (int xx = cx - r; xx <= cx + r; ++xx) {
+                        if (xx < 0 || xx >= int(g_res_w)) continue;
+                        const size_t i = (size_t(yy) * g_res_w + size_t(xx)) * 3;
+                        if (i + 2 >= X.size()) continue;
+                        int m = 0;
+                        for (int c = 0; c < 3; ++c) {
+                            const int e = int(X[i + c]) - int(Y[i + c]);
+                            const int ae = e < 0 ? -e : e;
+                            if (ae > m) m = ae;
+                        }
+                        if (m > cut) ++over;
+                        mean += double(m);
+                        ++n;
+                    }
+                }
+                if (n) mean /= double(n);
+            };
+
+            if (got_all) {
+                // --- 1. THE PASS DREW, against a MEASURED drift floor ----
+                // AT THREE THRESHOLDS, because at 8 levels everything
+                // drifts: two captures with the layer off in BOTH differ
+                // on 68,383 pixels there, 13% of the frame, which is more
+                // than the elements are worth. --particle-burst measures
+                // its own floor at 96 levels for exactly this reason. The
+                // assertion is on 32 and above, where drift is small and
+                // a translucent element is still worth tens of levels.
+                int drew[3] = {0, 0, 0}, drift[3] = {0, 0, 0};
+                {
+                    const int cut[3] = {8, 32, 96};
+                    for (size_t i = 0; i + 2 < B.size(); i += 3) {
+                        int m1 = 0, m2 = 0;
+                        for (int c = 0; c < 3; ++c) {
+                            int e = int(B[i + c]) - int(C[i + c]); if (e < 0) e = -e;
+                            if (e > m1) m1 = e;
+                            int f4 = int(C[i + c]) - int(D[i + c]); if (f4 < 0) f4 = -f4;
+                            if (f4 > m2) m2 = f4;
+                        }
+                        for (int t = 0; t < 3; ++t) {
+                            if (m1 > cut[t]) ++drew[t];
+                            if (m2 > cut[t]) ++drift[t];
+                        }
+                    }
+                }
+                if (tf) {
+                    std::fprintf(tf, "\ndrew, against the same shot with the layer off:\n");
+                    std::fprintf(tf, "  %7d pixels over 8 levels   (drift floor %7d)\n", drew[0], drift[0]);
+                    std::fprintf(tf, "  %7d over 32               (drift floor %7d)\n", drew[1], drift[1]);
+                    std::fprintf(tf, "  %7d over 96               (drift floor %7d)\n", drew[2], drift[2]);
+                }
+                // ...and the ASSERTION is local, in the near element's own
+                // box against the SAME BOX's drift. Over the whole frame
+                // the drift is the trees' and the grass's fade dither,
+                // which walks per frame by design and is spread
+                // everywhere; inside one element's box there is almost
+                // none, so the margin there is the honest one. The
+                // whole-frame figures above stay as the thing to read when
+                // this goes red.
+                {
+                    int bx2 = 0, by2 = 0;
+                    int drew_box = 0, drift_box = 0;
+                    double junk = 0.0;
+                    if (project(g_trans_near, bx2, by2)) {
+                        // AT 24 LEVELS, not 8. The drift is the trees' and
+                        // the grass's fade dither, which is everywhere and
+                        // small; an element worth seeing moves a pixel by
+                        // tens. At 8 the box reads 6666 against 2741 of
+                        // drift and the margin is 2.4x, which is a number
+                        // a deleted draw could get close to.
+                        const int r2 = int(radius_px(g_trans_near_d, 1.4f));
+                        box_change(B, C, bx2, by2, r2, drew_box, junk, 24);
+                        box_change(C, D, bx2, by2, r2, drift_box, junk, 24);
+                    }
+                    if (tf)
+                        std::fprintf(tf, "  in the near element's own box: %d changed, drift %d\n",
+                                     drew_box, drift_box);
+                    say(drew_box > 200 && drew_box > 4 * (drift_box + 1),
+                        "the pass drew, well over the drift in the same box");
+                }
+
+                // --- 2. SOFT, NOT A CUT-OUT ------------------------------
+                // The one property that separates this pass from the two
+                // in the scene. An alpha-TESTED card spends WHOLE pixels,
+                // so its edge is one or two pixels wide at any size; soft
+                // alpha's falls away over tens. Measured ON A SCANLINE
+                // through the near element, which keeps it LOCAL -- the
+                // drift above is spread over the whole frame and there is
+                // almost none inside one element's box.
+                int ramp = 0, peak = 0, nx0 = 0, ny0 = 0;
+                if (project(g_trans_near, nx0, ny0)) {
+                    const int r = int(radius_px(g_trans_near_d, 1.4f));
+                    std::vector<int> line;
+                    for (int xx = nx0 - r; xx <= nx0 + r; ++xx) {
+                        if (xx < 0 || xx >= int(g_res_w)) continue;
+                        const size_t i = (size_t(ny0) * g_res_w + size_t(xx)) * 3;
+                        if (i + 2 >= B.size()) continue;
+                        int m = 0;
+                        for (int c = 0; c < 3; ++c) {
+                            int e = int(B[i + c]) - int(C[i + c]); if (e < 0) e = -e;
+                            if (e > m) m = e;
+                        }
+                        line.push_back(m);
+                        if (m > peak) peak = m;
+                    }
+                    for (size_t q = 0; q < line.size(); ++q)
+                        if (line[q] > peak / 5 && line[q] < (peak * 4) / 5) ++ramp;
+                    if (tf)
+                        std::fprintf(tf, "soft: a scanline through the near element peaks at %d levels "
+                                         "and spends %d of %d pixels part way\n",
+                                     peak, ramp, int(line.size()));
+                }
+                // THE THRESHOLD IS SET FROM THE MUTANT, not from taste,
+                // and the first one was wrong: at `ramp >= 8` this check
+                // PASSED WITH THE PASS SWITCHED OFF (--no-translucent),
+                // where the scanline is pure drift and still spends 11 of
+                // its 231 pixels part way. Drawn it spends 70. 30 sits
+                // between the two with room on both sides.
+                //
+                // The PEAK is deliberately not part of the test: drift
+                // alone peaks at 71 levels somewhere on the line, so it
+                // separates nothing. The number of pixels part way is what
+                // a hard edge cannot have.
+                say(ramp >= 30,
+                    "it is SOFT: the element's edge falls away over many pixels");
+
+                // --- 3. THE DEPTH TEST -----------------------------------
+                if (g_trans_ground_ok) {
+                    int bx = 0, by = 0;
+                    const bool on_screen = project(g_trans_buried, bx, by);
+                    int o8 = 0, odrift = 0, brad = 0; double mn = 0.0, junk2 = 0.0;
+                    if (on_screen) {
+                        float dd[3];
+                        for (int k = 0; k < 3; ++k) dd[k] = g_trans_buried[k] - v.cam_pos[k];
+                        const float dist = std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
+                        brad = int(radius_px(dist, 1.4f * g_trans_buried_scale));
+                        box_change(B, C, bx, by, brad, o8, mn);
+                        // AGAINST THE DRIFT IN THE SAME BOX, which every
+                        // other count in this mode is measured against and
+                        // this one was not: it had a bare `< 40`. Two
+                        // captures of one scene differ anyway (TAA, the
+                        // meter), and in this box they differ by about a
+                        // hundred -- so the constant sat BELOW the floor
+                        // and the check was reporting the weather. That is
+                        // what made it read as a regression when elements
+                        // began to grow: the box moved, the floor moved
+                        // with it, and the threshold did not.
+                        box_change(C, D, bx, by, brad, odrift, junk2);
+                    }
+                    // WHERE THE BOX IS, printed. Three goes at this check
+                    // were spent reasoning about projected positions that
+                    // nothing printed; the subject it kept colliding with
+                    // is 232 pixels across and the collision is one
+                    // subtraction to see.
+                    if (tf)
+                        std::fprintf(tf, "buried (%.0f m under the ground, %s) at (%d, %d) r %d: "
+                                         "%d pixels changed in its box, drift %d%s\n",
+                                     g_trans_buried_m,
+                                     on_screen ? "in frame" : "OUT of frame", bx, by, brad,
+                                     o8, odrift, g_trans_buried_up ? "   [MUTANT: it is ABOVE the ground]" : "");
+                    // TWICE THE DRIFT, and BOTH ENDS ARE MEASURED. The
+                    // buried box reads 76 against a floor of 77 -- it IS
+                    // the floor -- and the MUTANT, the same subject a
+                    // quarter of the way along the SAME ray so it lands on
+                    // the same pixel in open air, reads 10,787 against 739.
+                    // 14.6x against 1.0x is a separation with nothing to
+                    // argue about.
+                    //
+                    // The mutant used to be placed the same distance ABOVE
+                    // the ground, which moved its box across the frame to
+                    // somewhere brighter with its own floor: 131 against
+                    // 131, passing with the depth test mutated. A mutant
+                    // that moves what it measures is not a mutant.
+                    //
+                    // 18 m put the box in the CANOPY, where the floor is a
+                    // fifth of the box: the two ends came out at 2.15 and
+                    // 2.58, which is no separation at all, and a bare
+                    // `o8 < 40` there was simply below the floor -- the
+                    // check had been reporting the weather, and read as a
+                    // regression the day the elements grew and the box
+                    // moved. Scaling the subject up does not help either
+                    // (1.93 against 2.58 at 4x): a bigger box takes in
+                    // proportionally more drift.
+                    say(!on_screen || o8 <= 2 * (odrift + 1),
+                        "an element behind the ground is not drawn (the depth test)");
+                }
+
+                // --- 4. ITS OWN HAZE, AT ITS OWN DISTANCE ----------------
+                // A vs B is the same elements with and without the air in
+                // front of them. The FAR one must move a great deal more
+                // than the near one: that ratio is the whole of what
+                // drawing after the composite buys, and the only number
+                // here that could not be had any other way.
+                int nx = 0, ny = 0, fx = 0, fy = 0;
+                const bool pn = project(g_trans_near, nx, ny);
+                const bool pf = project(g_trans_far, fx, fy);
+                // AS A SHARE OF THE ELEMENT'S OWN CONTRIBUTION, not in
+                // absolute levels, and that is the whole difficulty of
+                // measuring this. Haze pulls a thing towards the sky's
+                // colour, and a pale grey element is ALREADY near that
+                // colour, so switching the haze off moves it by a level or
+                // two however far away it is -- the first version read
+                // -0.62 near and -1.14 far, both under the drift, which is
+                // no measurement at all. What is scale-free is how much of
+                // the element's OWN contribution the air in front changes:
+                // |A-B| over |B-C|, in the same box, each with that box's
+                // drift taken off. A far element is faint and still has a
+                // large share; a near one is strong and has almost none.
+                int j0 = 0, j1 = 0, j2 = 0, j3 = 0;
+                double nhz = 0.0, nself = 0.0, ndrift = 0.0;
+                double fhz = 0.0, fself = 0.0, fdrift = 0.0;
+                const int rn = int(radius_px(g_trans_near_d, 1.4f)), rf = int(radius_px(g_trans_far_d, g_trans_far_size));
+                if (pn) {
+                    box_change(A, B, nx, ny, rn, j0, nhz);
+                    box_change(B, C, nx, ny, rn, j1, nself);
+                    box_change(C, D, nx, ny, rn, j2, ndrift);
+                }
+                if (pf) {
+                    box_change(A, B, fx, fy, rf, j3, fhz);
+                    box_change(B, C, fx, fy, rf, j3, fself);
+                    box_change(C, D, fx, fy, rf, j3, fdrift);
+                }
+                const double nnum = nhz - ndrift, nden = nself - ndrift;
+                const double fnum = fhz - fdrift, fden = fself - fdrift;
+                const double nshare = nden > 0.05 ? nnum / nden : 0.0;
+                const double fshare = fden > 0.05 ? fnum / fden : 0.0;
+                if (tf)
+                    std::fprintf(tf, "  near at (%d, %d) r %d raw %.2f/%.2f/%.2f; "
+                                     "far at (%d, %d) r %d raw %.2f/%.2f/%.2f\n",
+                                 nx, ny, rn, nhz, nself, ndrift, fx, fy, rf, fhz, fself, fdrift);
+                if (tf)
+                    std::fprintf(tf,
+                                 "haze: near (%.1f m, %s) the air changes %.2f of %.2f levels "
+                                 "the element is worth = %.1f%%; far (%.1f m, %s) %.2f of %.2f = %.1f%%\n",
+                                 g_trans_near_d, pn ? "in frame" : "OUT", nnum, nden, 100.0 * nshare,
+                                 g_trans_far_d, pf ? "in frame" : "OUT", fnum, fden, 100.0 * fshare);
+                // REPORTED, NOT ASSERTED, and that is the honest outcome
+                // rather than a concession. Three ways of measuring this
+                // were built and all three failed for the SAME structural
+                // reason: a translucent element is worth half a level to
+                // five levels of its own box's mean, and the air in front
+                // of it changes a FRACTION of that -- which is under the
+                // drift between two captures of one scene. Switching the
+                // pass's haze off moved the near box by -1.32 levels and
+                // the far box by -0.81, both below their own drift, at
+                // 36 m, 151 m and 242 m alike, at 1x, 3x and 8x fog.
+                //
+                // The haze is not absent; it is small and the instrument
+                // is coarse. What it would take is a subject whose colour
+                // is FAR from the sky's -- the air pulls everything
+                // towards that and a pale grey element starts there --
+                // standing against dark terrain several hundred metres
+                // off, which this vantage has nowhere to put: looking down
+                // from 22 m the furthest terrain-backed sight line in the
+                // frame is 36 m and everything past it is skyline.
+                //
+                // Tuning the threshold until this went green would have
+                // been a guard that passes with the haze deleted. This
+                // layer has shipped one of those already.
+                if (tf)
+                    std::fprintf(tf,
+                                 "  (reported, NOT asserted: the signal is under the drift at "
+                                 "every distance this vantage can reach -- main.cpp says what it "
+                                 "would take)\n");
+
+                // --- 5. SORTED, BACK TO FRONT (phase 2) ------------------
+                // Two overlapping elements on one ray, emitted NEAR FIRST
+                // so the pool's own order is wrong, the near one DARK and
+                // the far one pale. Drawn correctly the dark element is on
+                // top and the overlap is DARKER; in pool order the pale
+                // one is painted last and it comes out paler.
+                //
+                // A SIGNED assertion, not "the pixels differ": which way
+                // it goes is the whole claim, and a bare difference would
+                // pass with the sort replaced by any other permutation.
+                //
+                // TWO ELEMENTS OF THE SAME COLOUR WOULD NOT DO, and that
+                // is arithmetic rather than taste: a*c + (1-a)(b*c +
+                // (1-b)B) and b*c + (1-b)(a*c + (1-a)B) are the same
+                // expression. A same-colour test passes with the sort
+                // deleted, which is the whole reason vapour_dark exists.
+                {
+                    std::vector<unsigned char> E, F;
+                    int px2 = 0, py2 = 0;
+                    const bool pp = project(g_trans_pair_near, px2, py2);
+                    if (oke && okf && slurp(pe_path, E) && slurp(pf_path, F) &&
+                        E.size() == F.size() && pp) {
+                        const int r3 = int(radius_px(kTransPairNear, 1.4f));
+                        auto luma = [&](const std::vector<unsigned char>& X) {
+                            double sum = 0.0;
+                            int n = 0;
+                            for (int yy = py2 - r3; yy <= py2 + r3; ++yy) {
+                                if (yy < 0 || yy >= int(g_res_h)) continue;
+                                for (int xx = px2 - r3; xx <= px2 + r3; ++xx) {
+                                    if (xx < 0 || xx >= int(g_res_w)) continue;
+                                    const size_t i = (size_t(yy) * g_res_w + size_t(xx)) * 3;
+                                    if (i + 2 >= X.size()) continue;
+                                    // BGR, as a BMP stores it.
+                                    sum += 0.114 * X[i] + 0.587 * X[i + 1] + 0.299 * X[i + 2];
+                                    ++n;
+                                }
+                            }
+                            return n ? sum / double(n) : 0.0;
+                        };
+                        const double ls = luma(E), lu = luma(F);
+                        // A BOX MEAN IS TOO BLUNT HERE and the first
+                        // version used one: the box is most of a frame of
+                        // terrain and grass, the two elements cover a
+                        // fraction of it, and the overlap came out 0.36
+                        // levels darker against 5.35 of drift -- the right
+                        // SIGN and no margin at all.
+                        //
+                        // Counting pixels SIGNED fixes that without
+                        // shrinking the subject: where the sort matters a
+                        // pixel moves one way, and drift moves pixels both
+                        // ways about equally. So the claim is "far more
+                        // pixels got darker than got lighter", which is
+                        // the same statement about direction and does not
+                        // care how much background is in the box.
+                        int darker = 0, lighter = 0;
+                        for (int yy = py2 - r3; yy <= py2 + r3; ++yy) {
+                            if (yy < 0 || yy >= int(g_res_h)) continue;
+                            for (int xx = px2 - r3; xx <= px2 + r3; ++xx) {
+                                if (xx < 0 || xx >= int(g_res_w)) continue;
+                                const size_t i = (size_t(yy) * g_res_w + size_t(xx)) * 3;
+                                if (i + 2 >= E.size()) continue;
+                                const double a = 0.114 * E[i] + 0.587 * E[i + 1] + 0.299 * E[i + 2];
+                                const double b = 0.114 * F[i] + 0.587 * F[i + 1] + 0.299 * F[i + 2];
+                                if (b - a > 6.0) ++darker;
+                                if (a - b > 6.0) ++lighter;
+                            }
+                        }
+                        int fx2 = 0, fy2 = 0;
+                        project(g_trans_pair_far, fx2, fy2);
+                        // THE LIST ITSELF, not a photograph of it. The
+                        // pixel numbers above are kept as a reading and
+                        // asserted on NOTHING, because they cannot see
+                        // this: two adjacent captures of one scene differ
+                        // on 193,190 pixels by more than two levels on
+                        // their own, and two overlapping elements swapping
+                        // order is worth far less than that. Three
+                        // versions of a pixel test were built -- a box
+                        // mean, a signed pixel count, both ways round --
+                        // and all three measured drift.
+                        //
+                        // What the sort CLAIMS is exact and is in the
+                        // list: non-increasing view depth, farthest first.
+                        // So that is what is checked, and the mutant
+                        // (--no-translucent-sort) leaves the gather's own
+                        // order, which follows the pool.
+                        if (tf)
+                            std::fprintf(tf,
+                                         "sort: pair at (%d, %d) r %d and (%d, %d); the overlap "
+                                         "reads %.2f sorted against %.2f in pool order "
+                                         "(reported, not asserted -- drift is larger)\n"
+                                         "     %d pixels got darker, %d lighter\n",
+                                         px2, py2, r3, fx2, fy2, ls, lu, darker, lighter);
+                        float ws = 0.0f, wp = 0.0f;
+                        const int bad_sorted = out_of_order(sorted_list, ws);
+                        const int bad_pool = out_of_order(pool_list, wp);
+                        if (tf)
+                            std::fprintf(tf,
+                                         "sort: %u of %u gathered. SORTED: %d pairs out of order"
+                                         " (worst %.2f m). POOL ORDER: %d out of order (worst"
+                                         " %.2f m)\n",
+                                         unsigned(sorted_list.size()), sorted_count, bad_sorted,
+                                         ws, bad_pool, wp);
+                        say(got_sorted && sorted_list.size() >= 8,
+                            "the sorted list came back with the elements in it");
+                        say(got_sorted && !sorted_list.empty() && bad_sorted == 0,
+                            "SORTED back to front: every entry is at least as far as the next");
+                        // The mutation, in the same run: unsorted MUST be
+                        // out of order, or the subject was already sorted by
+                        // luck and the line above proves nothing.
+                        say(got_pool && bad_pool > 0,
+                            "...and the same elements in pool order are NOT, so that is a test");
+                        say(sorted_count <= unsigned(kTransSortNCheck),
+                            "nothing was dropped: the gather stayed inside the sort's cap");
+                        // --- 6. THE SIX-WAY BAKE (phase 3) --------------
+                        // ON THE BAKED DATA, not on pixels, for the reason
+                        // the sort had to learn: what six-way claims is
+                        // arithmetic over seven numbers a texel, and a
+                        // tonemapped frame cannot hold that against drift.
+                        const engine::SixWay& sw = g_renderer.sixway();
+                        const std::vector<engine::SixWay::Texel>& tx = sw.texels();
+                        int covered = 0;
+                        // THE MEAN COVERAGE, which is how SOLID a puff is and
+                        // is the number the count cannot give: eroding the bake
+                        // takes optical depth out of every texel it does not
+                        // delete, so the covered count can barely move while the
+                        // element goes half as thick. Tuning the shape against
+                        // the count alone sent the plume faint twice.
+                        double cov_sum = 0.0;
+                        double spread = 0.0, worst_sum = 0.0, worst_axis = 0.0;
+                        engine::SixWay::Texel ones;
+                        for (int k = 0; k < 6; ++k) ones.dir[k] = 1.0f;
+                        ones.coverage = 1.0f;
+                        // ENERGY: the weights are |l| per axis over their
+                        // sum, so a texel whose six are all 1 must blend to
+                        // 1 from ANY direction. Through the shipping blend.
+                        for (int d = 0; d < 97; ++d) {
+                            const float ang = float(d) * 0.8975f;
+                            float l[3] = {std::cos(ang), std::sin(ang * 1.7f),
+                                          std::sin(ang) * 0.6f};
+                            const double e =
+                                std::fabs(double(engine::SixWay::blend(ones, l)) - 1.0);
+                            if (e > worst_sum) worst_sum = e;
+                        }
+                        for (size_t q = 0; q < tx.size(); ++q) cov_sum += double(tx[q].coverage);
+                        for (size_t q = 0; q < tx.size(); ++q) {
+                            if (tx[q].coverage < 0.15f) continue;
+                            ++covered;
+                            float lo = tx[q].dir[0], hi = tx[q].dir[0];
+                            for (int k = 1; k < 6; ++k) {
+                                if (tx[q].dir[k] < lo) lo = tx[q].dir[k];
+                                if (tx[q].dir[k] > hi) hi = tx[q].dir[k];
+                            }
+                            spread += double(hi) - double(lo);
+                            // ...and exactly AT an axis the blend must
+                            // return that axis own channel, with no leak.
+                            for (int k = 0; k < 6; ++k) {
+                                float l[3] = {0, 0, 0};
+                                l[k / 2] = (k & 1) ? -1.0f : 1.0f;
+                                const double e =
+                                    std::fabs(double(engine::SixWay::blend(tx[q], l)) -
+                                              double(tx[q].dir[k]));
+                                if (e > worst_axis) worst_axis = e;
+                            }
+                        }
+                        const double mean_spread = covered ? spread / double(covered) : 0.0;
+                        const double mean_cov = tx.empty() ? 0.0 : cov_sum / double(tx.size());
+                        if (tf)
+                            std::fprintf(tf,
+                                         "six-way: %d of %u texels covered, mean coverage %.3f "
+                                         "over the whole card; the six differ by "
+                                         "%.3f on average (0 would be a flat bake)\n"
+                                         "six-way: energy worst %.6f off 1.0; at an axis worst "
+                                         "%.6f off that axis own channel\n",
+                                         covered, unsigned(tx.size()), mean_cov, mean_spread, worst_sum,
+                                         worst_axis);
+                        say(!tx.empty() && covered > 500,
+                            "the bake has an element in it (most of the card is covered)");
+                        say(worst_sum < 1e-5,
+                            "ENERGY CONSERVING: the weights sum to one from every direction");
+                        say(worst_axis < 1e-5,
+                            "...and at an axis the blend is exactly that axis own bake");
+                        // THE ONE THAT SAYS THE BAKE DID SOMETHING. A flat
+                        // bake -- six identical channels -- passes both
+                        // checks above perfectly and has no self-shadowing
+                        // at all, which is precisely what phase 3 is for.
+                        say(mean_spread > 0.10,
+                            "SELF-SHADOWED: the lit side and the far side really differ");
+
+                        // --- 7. THE SHADOW ONE ELEMENT CASTS ON ANOTHER --
+                        // (phase 4). On the SHADOW VALUES, for the reason
+                        // the sort and the bake both had to learn: this is
+                        // arithmetic about one float an element, and a
+                        // tonemapped frame cannot hold it against drift.
+                        //
+                        // The subject is already in shot: the sorting pair
+                        // is a TIGHT burst, so its elements stack on top of
+                        // each other and the ones behind must lose most of
+                        // the light, while the isolated subjects keep
+                        // nearly all of it. BOTH ENDS MATTER -- a pass that
+                        // shadowed everything equally would sail through a
+                        // check that only looked for darkening.
+                        std::vector<float> shade;
+                        const bool got_shade = g_renderer.read_translucent_shadow(shade);
+                        float dark = 1.0f, bright = 0.0f;
+                        int shaded = 0;
+                        if (got_shade)
+                            for (size_t q = 0; q < sorted_list.size() && q < shade.size(); ++q) {
+                                if (shade[q] < dark) dark = shade[q];
+                                if (shade[q] > bright) bright = shade[q];
+                                if (shade[q] < 0.85f) ++shaded;
+                            }
+                        if (tf)
+                            std::fprintf(tf,
+                                         "group: the darkest element keeps %.3f of the key light, "
+                                         "the brightest %.3f; %d of %u shaded below 0.85\n",
+                                         dark, bright, shaded, unsigned(sorted_list.size()));
+                        say(got_shade && !sorted_list.empty(), "the group shadows came back");
+                        say(got_shade && dark < 0.70f,
+                            "SHADOWED: an element behind others loses most of the key light");
+                        say(got_shade && bright > 0.97f,
+                            "...and one with nothing in front of it keeps nearly all of it");
+                        // ...AND THE SHADER READS IT. Everything above is
+                        // about the bake and stays green with --no-sixway,
+                        // because the data is baked either way.
+                        {
+                            std::vector<unsigned char> G, H;
+                            if (okg && okh && slurp(pg_path, G) && slurp(ph_path, H) &&
+                                G.size() == H.size() && pn) {
+                                int lit_px = 0, drift_px = 0;
+                                double junk2 = 0.0;
+                                box_change(G, H, nx, ny, rn, lit_px, junk2, 24);
+                                box_change(C, D, nx, ny, rn, drift_px, junk2, 24);
+                                if (tf)
+                                    std::fprintf(tf,
+                                                 "six-way: lit against flat, %d pixels changed in "
+                                                 "the near element's box (drift %d)\n",
+                                                 lit_px, drift_px);
+                                say(lit_px > 400 && lit_px > 3 * (drift_px + 1),
+                                    "...and the DRAW reads the bake: lighting it six-way moves it");
+                            }
+                        }
+
+                    } else if (tf) {
+                        std::fprintf(tf, "sort: the pair was not in frame; not measured\n");
+                    }
+                }
+            }
+            if (tf) {
+                std::fprintf(tf,
+                             "\nNot covered here: the shadow one element casts on ANOTHER\n"
+                             "(phase 4). Six-way gives each element its own insides; it\n"
+                             "cannot tell one that the elements above it are shading it,\n"
+                             "and in a plume that term is most of the form.\n");
+                std::fprintf(tf, "\nfailures: %d\n", bad);
+                std::fclose(tf);
+            }
+            if (bad) g_particle_fail = bad;
+            std::printf("--translucent-test: %d failures, %s\n", bad, tp.c_str());
+        }
+
         // --particle-burst's guard. Nothing else in the engine can see
         // whether a particle was drawn: every other check would stay green
         // with the draw deleted, which is exactly the silence this exists
@@ -9662,7 +11362,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(f);
         }
         if (!ok) {
-            MessageBoxA(nullptr, error.c_str(), "Capture failed", MB_OK | MB_ICONERROR);
+            // NEVER A MODAL BOX ON A HEADLESS PATH -- CLAUDE.md's own rule,
+            // and `--shot` is the headless path it was written for. This
+            // line boxed and wrote NOTHING, so a capture that failed left
+            // an exit code, no BMP and no reason anywhere: `--put campfire`
+            // failing was filed as "exits 1" for a day because the only
+            // copy of the error was on a dialog nobody could see.
+            //
+            // AND IT SAYS WHETHER THE DEVICE IS GONE, because that changes
+            // what the message means entirely: a failed allocation is the
+            // first call that NOTICED a removal that happened earlier in
+            // the frame, not the thing that went wrong. DRED's dump names
+            // the pass it really stopped on.
+            // The DEVICE question is asked where the HRESULT is -- in
+            // `Renderer::check_hr`, which has already written the DRED dump
+            // and said so in `error` if the device had gone. Asking it a
+            // second time here would be a second copy of that rule, free to
+            // drift from the first; this only has to report.
+            if (FILE* ef = std::fopen("build/engine_error.txt", "w")) {
+                std::fprintf(ef, "capture failed:\n%s\n", error.c_str());
+                std::fclose(ef);
+            }
+            std::fprintf(stderr, "capture failed: %s\n", error.c_str());
+            if (!headless) MessageBoxA(nullptr, error.c_str(), "Capture failed", MB_OK | MB_ICONERROR);
             return 1;
         }
         // --particle-burst is a guard, so it has to be able to fail the run.
@@ -12217,6 +13939,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (mob_mode) {
         const int r = run_mob_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (smoke_mode) {
+        const int r = run_smoke_test();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -16512,7 +18241,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // rule, learned the same way: look at the ambient target
                 // before concluding anything about a dark region.
                 g_renderer.set_post_debug(7.0f);
-                g_renderer.set_ev100_fixed(10.0f);
+                g_renderer.set_ev100_fixed(13.5f);
                 // AND NO CLOUDS, as 31c holds them off. A capture renders until
                 // the cache's queue drains, so toggling the cache -- which
                 // requeues every piece -- changes how many frames the next
@@ -16702,7 +18431,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_renderer.set_trees(false);
             g_renderer.set_foliage(false);
             g_renderer.set_post_debug(7.0f);
-            g_renderer.set_ev100_fixed(10.0f);
+            g_renderer.set_ev100_fixed(13.5f);
             RECT cr6;
             GetClientRect(hwnd, &cr6);
             const float vw6 = float(cr6.right - cr6.left), vh6 = float(cr6.bottom - cr6.top);
@@ -17266,7 +18995,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // that difference is spread over the wall's own face --
                     // right where this is looking for the hole.
                     g_renderer.set_build_trace(false);
-                    g_renderer.set_ev100_fixed(10.0f);
+                    g_renderer.set_ev100_fixed(13.5f);
                     RECT cr6;
                     GetClientRect(hwnd, &cr6);
                     const int iw = int(cr6.right - cr6.left), ih = int(cr6.bottom - cr6.top);
@@ -17666,6 +19395,67 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                           "every roof part's plate face is a face of the lightmap (%d not)",
                           bad_vol, unmapped);
             check(bad_vol == 0 && unmapped == 0, buf);
+        }
+
+        // --- 34. A BUILD OF PIECES THAT DO NOT OCCLUDE ------------------------
+        // A GPU HANG, REACHABLE FROM THE SHIPPING TABLE BY ONE PLACEMENT.
+        // `cs_lm_trace`'s traversal starts at node 0 unconditionally, and an
+        // EMPTY tree reads node 0 as zeros whose `next` is 0 -- so the ray
+        // never leaves node 0 and the dispatch never ends: DXGI_ERROR_DEVICE_
+        // HUNG, a TDR, the whole device gone. `campfire` is the piece that
+        // gets there: it is `occludes_light: false`, so `piece_boxes` skips
+        // it, and a build consisting of one campfire has PIECES BUT NO BOXES.
+        //
+        // The CPU's own four entry points (`BuildBvh::nearest`, `occluded`,
+        // `at_point`, `in_sphere`) all guard on `node_.empty()`. The GPU's
+        // three did not. One side of a dual implementation knowing about a
+        // case the other does not is the shape to look for.
+        //
+        // THIS TEST FAILS BY HANGING, which is worth saying plainly: before
+        // the fix it takes the device down rather than printing FAIL. That is
+        // a poor failure mode and it is still the right test -- the
+        // alternative is no coverage of the one input that does it.
+        {
+            const int cf = g_pieces.find("campfire");
+            check(cf >= 0, "34a the shipping table still has a `campfire`");
+            if (cf >= 0) {
+                check(!g_pieces[cf].occludes_light,
+                      "34b ...and it does NOT occlude light, which is what empties the tree");
+                // Its own ground, well clear of everything sections 2-33 built.
+                const float cx = site[0] + 60.0f, cz = site[2] + 60.0f;
+                const float pos[3] = {cx, wg.height(cx, cz), cz};
+                const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                engine::build::Structures lone;
+                lone.place(cf, pos, rot, 0.0);
+                engine::build::BuildBvh tree;
+                tree.rebuild(lone, true);
+                std::snprintf(buf, sizeof buf,
+                              "34c one campfire is 1 piece, %zu GI box(es) and %zu BVH node(s) "
+                              "-- an EMPTY tree with something standing in the world",
+                              tree.boxes().size(), tree.nodes().size());
+                check(tree.boxes().empty() && tree.nodes().empty(), buf);
+
+                // ...AND THE TRACE SURVIVES IT. Placed into the real map and
+                // rendered: before the guard this is where the device went.
+                const size_t before = g_structures.pieces().size();
+                const uint32_t id = g_structures.place(cf, pos, rot, 0.0);
+                build_world_changed();
+                int settled = 0;
+                for (int i = 0; i < 400; ++i) {
+                    frame(0.0f);
+                    if (g_renderer.build_lightmap().dirty() == 0) { settled = i + 1; break; }
+                }
+                const bool alive = SUCCEEDED(engine::dred_device_state(g_renderer.device()));
+                std::snprintf(buf, sizeof buf,
+                              "34d ...and the surface cache TRACED it without taking the device "
+                              "down: queue drained in %d frame(s), device %s",
+                              settled, alive ? "alive" : "GONE");
+                check(settled > 0 && alive, buf);
+                g_structures.remove(id);
+                build_world_changed();
+                check(g_structures.pieces().size() == before,
+                      "34e ...and it is taken back out again");
+            }
         }
 
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
@@ -20587,6 +22377,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     MSG msg = {};
     while (msg.message != WM_QUIT) {
+        // A GPU that died ends the session rather than freezing it. Before
+        // DRED the fence waits were INFINITE, so a TDR left the window
+        // alive and waiting on a device that would never answer -- which is
+        // what a player reports as a freeze, with nothing written down.
+        // build/device_removed.txt now says what it was doing.
+        if (g_renderer.device_is_lost()) {
+            MessageBoxA(hwnd,
+                        "The graphics device was lost (a driver reset).\n\n"
+                        "build/device_removed.txt has what the GPU was doing when it went.",
+                        "biomes", MB_OK | MB_ICONERROR);
+            break;
+        }
         if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageA(&msg);

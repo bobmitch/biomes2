@@ -260,7 +260,21 @@ void RenderD3D12::end_frame() { cmd_ = nullptr; }
 
 Rml::CompiledGeometryHandle RenderD3D12::CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
                                                          Rml::Span<const int> indices) {
-    if (vertices.empty() || indices.empty()) return 0;
+    // EMPTY IS NOT A FAILURE, and returning 0 for it said it was. RmlUi
+    // takes a 0 handle as "the backend could not compile this" and logs an
+    // ERROR -- so an element with nothing to draw (and there is at least
+    // one on screen at all times) wrote a line to build/ui_log.txt EVERY
+    // FRAME, with a flush behind it. A play session left 79,941 of them in
+    // a 2.8 MB file, starting at the first UI frame, and every one of them
+    // is a synchronous disk write in the middle of the frame.
+    //
+    // So an empty geometry gets a real handle that draws nothing. It owns
+    // no buffer, which ReleaseGeometry and RenderGeometry both allow for.
+    if (vertices.empty() || indices.empty()) {
+        Geometry* empty = new Geometry();
+        empty->index_count = 0;
+        return reinterpret_cast<Rml::CompiledGeometryHandle>(empty);
+    }
     const UINT64 vb = UINT64(vertices.size()) * sizeof(Rml::Vertex);
     const UINT64 ib = UINT64(indices.size()) * sizeof(int);
     Geometry* g = new Geometry();
@@ -291,7 +305,7 @@ Rml::CompiledGeometryHandle RenderD3D12::CompileGeometry(Rml::Span<const Rml::Ve
 void RenderD3D12::RenderGeometry(Rml::CompiledGeometryHandle handle, Rml::Vector2f translation,
                                  Rml::TextureHandle texture) {
     Geometry* g = reinterpret_cast<Geometry*>(handle);
-    if (!g || !cmd_) return;
+    if (!g || !cmd_ || g->index_count == 0) return;   // an empty element owns no buffer
     Texture* t = texture ? reinterpret_cast<Texture*>(texture) : white_;
     if (!t->uploaded) record_upload(t);
     float c[20];
@@ -312,7 +326,7 @@ void RenderD3D12::RenderGeometry(Rml::CompiledGeometryHandle handle, Rml::Vector
 void RenderD3D12::ReleaseGeometry(Rml::CompiledGeometryHandle handle) {
     Geometry* g = reinterpret_cast<Geometry*>(handle);
     if (!g) return;
-    retire(std::move(g->buf));
+    if (g->buf) retire(std::move(g->buf));   // an empty geometry has none
     delete g;
 }
 

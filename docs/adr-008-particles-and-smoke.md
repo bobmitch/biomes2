@@ -8,6 +8,16 @@ Everything below is the plan, with what building it changed marked **BUILT**
 in place. Tuning goes in data (decision 3), never in the golden hash:
 nothing here is upstream of it.
 
+**Two parts of this are SUPERSEDED, 2026-12-06.** Decision 13's foreclosure
+of soft alpha is now `docs/adr-013-translucency-layer.md`, which builds it;
+and Layer D -- decision 6, decision 9, and phases 6 and 7 -- is replaced for
+SMOKE by `docs/adr-014-smoke-behaviour.md`, which keeps the behaviour and
+drops the grid. Both are marked in place below. Everything either ADR rests
+on was learned here, so nothing in this document is deleted: decision 13 was
+right about the layer it described, and Layer D's findings are why ADR-014
+is shaped as it is. Decision 6's grid remains the answer for a medium that
+is not smoke, if one is ever wanted.
+
 Amended twice the same day, before any code. First after *"is this open
 ended enough to accommodate ideas we have not had yet?"* -- which it was
 not: the architecture held, but the INTERFACE had been written around the
@@ -593,7 +603,18 @@ here.
 
 So that it is a known cost rather than a discovery mid-playtest:
 
-- **Soft alpha.** Layers B and C sort nothing, which is only free because
+- **Soft alpha. SUPERSEDED by ADR-013** (2026-12-06), which builds it as a
+  sorted blended pass after the composite, where the sea draws. The rest of
+  this bullet is kept rather than deleted because ADR-013 rests on it: it
+  was RIGHT about the layer it described, and three things changed that it
+  could not have known. A post-composite blended slot now exists (the sea's,
+  ADR-004 L7), which solves haze and soft intersection by placement; four
+  effects want the capability rather than one; and ADR-014 makes a smoke
+  element LARGE AND FEW, so sorting is exact and nearly free at those
+  counts, where this bullet was reasoning about a pool of 40,000. The
+  arithmetic below about hard alpha spending whole pixels is unchanged and
+  is why ADR-013 shades an element as a volume rather than as a card.
+  Layers B and C sort nothing, which is only free because
   additive blending is order-independent and alpha-TESTED cutouts write
   depth. **What is excluded is soft, semi-transparent alpha** -- and it
   went unnoticed in the first draft precisely because all six founding
@@ -688,6 +709,13 @@ the test that the split in decision 1 was drawn in the right place.
    with `--cave-walk` and `--dig-tunnel`. **Built, and removed -- below.**
 
 ## Layer D: built and removed (git tag `smoke-last`)
+
+**SUPERSEDED FOR SMOKE by ADR-014** (2026-12-06), which keeps every finding
+below and drops the grid: a smoke element becomes large and few, its
+behaviour runs on the CPU against the sky-access flood and the building
+BVH, and nothing is advected, so the first finding below -- a cell under a
+ceiling can never be filled -- cannot arise. What is NOT superseded is
+decision 6's grid as an answer for a medium that is not smoke.
 
 Both phases were built and taken out again the same day. Everything is in
 the tag: `git show smoke-last:engine/particles/medium.cpp`,
@@ -807,8 +835,9 @@ already debugged against `--leak-test`.
 
 Medium pooling against a built ceiling (decision 11); smoke that puts the
 player off, stings, or is seen by creatures; wind shelter behind terrain
-and buildings; decals (decision 12); ribbons, beams and soft alpha
-(decision 13); particles writing motion vectors -- nothing in this engine
+and buildings; decals (decision 12); ribbons and beams (decision 13 --
+soft alpha is ADR-013 and smoke's own behaviour ADR-014, both since
+taken up); particles writing motion vectors -- nothing in this engine
 does, and fast particles will ghost under TAA, as the character already
 does; smoke casting a shadow; particles saved across a session (none are,
 by choice -- they are moments, as the felling debris is); audio, which

@@ -1,4 +1,5 @@
 #include "engine/meshing/chunk_mesher.h"
+#include "engine/render/dred.h"
 #include "engine/render/shader_compile.h"
 
 #include <cstring>
@@ -360,6 +361,11 @@ bool ChunkMesher::record_brick_upload(ID3D12GraphicsCommandList* cmd, UINT slot,
 void ChunkMesher::record_mesh(ID3D12GraphicsCommandList* cmd, UINT slot,
                               const float origin[3], float voxel,
                               UINT brick_first, UINT brick_count) {
+    // ONE MARKER A CHUNK, and the offset after it names the kernel: the six
+    // below are always in this order -- clear, density, heights, vertices,
+    // quads, args -- so "mesh chunk" plus a count is as good as naming each,
+    // at a sixth of the breadcrumb ops (dred.h).
+    dred_marker(cmd, "mesh chunk");
     ChunkConstants c = {};
     c.origin[0] = origin[0];
     c.origin[1] = origin[1];

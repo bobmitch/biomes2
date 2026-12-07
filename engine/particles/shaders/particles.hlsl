@@ -177,15 +177,17 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint g
     p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
     p.life0 = p.life;
     // The cut travels with the particle, in the kind word's spare bits,
-    // and so does the light group (particle_common.hlsli says why).
+    // and so do the light group, the opacity and the DRAW MODE
+    // (particle_common.hlsli has the word's whole bit map and says why).
     p.kind = kind | (uint(k.extra.z + 0.5f) << PT_CUT_SHIFT) |
              ((group & PT_GROUP_MASK) << PT_GROUP_SHIFT) |
              ((uint(saturate(k.colour.w) * float(PT_OPACITY_MASK) + 0.5f) &
-               PT_OPACITY_MASK) << PT_OPACITY_SHIFT);
+               PT_OPACITY_MASK) << PT_OPACITY_SHIFT) |
+             ((uint(k.bounce.w + 0.5f) & PT_MODE_MASK) << PT_MODE_SHIFT);
     p.seed = seed;
     // The kind colour travels with the particle: the draw has no root
     // slot to look it up (particle_common.hlsli says why).
-    p.colour = pt_pack_rgb(k.colour.rgb) | (uint(k.bounce.w + 0.5f) << PT_MODE_SHIFT);
+    p.colour = pt_pack_rgb(k.colour.rgb);
     u_pool[index] = p;
 }
 
@@ -233,6 +235,11 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
     if (id.x >= g_counts.z) return;
     Particle p = u_pool[id.x];
     if (p.life <= 0.0f) return;
+    // THE CPU OWNS THIS ONE (docs/adr-014 decision 1): it arrived already
+    // stepped, by a rule that can see the flood's labels and the piece
+    // BVH, neither of which this pass has. Stepping it again would be the
+    // second copy of one truth.
+    if (p.colour & PT_CPU_BIT) return;
 
     const float dt = g_dt_time.x;
     p.life -= dt;

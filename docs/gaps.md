@@ -1468,6 +1468,256 @@ pulls only from empty neighbours), and that "it dilutes before it reaches
 the roof" was an INFERENCE from probes with a two-metre gap in them that
 reached three documents before anyone probed the gap.
 
+**A GPU HANG WENT UNDIAGNOSED, AND THE INSTRUMENT ARRIVED AFTER IT**
+(2026-12-06). A play session froze placing a campfire; the Windows System
+log named it a TDR (display driver stopped responding and recovered,
+D3DDRED2 fault bucket) and the engine said nothing at all, because its
+fence waits were `INFINITE` and `Present`'s HRESULT was thrown away. DRED
+and bounded waits are in now (CLAUDE.md's gotcha on `DXGI_ERROR_DEVICE_HUNG`
+has the detail), so the next one writes `build/device_removed.txt`.
+
+**IT HAPPENED AGAIN AND THE INSTRUMENT CAUGHT IT** (the same day). The
+report: `DXGI_ERROR_DEVICE_HUNG` -- **our own commands did not finish**, so
+a genuine TDR inside this engine's work and not a reset from elsewhere --
+noticed by `Present`, with the frame's command list **40 of 333 ops
+completed** and the op it stopped on a **Dispatch**.
+
+- **IT IS NOT ADR-013's TRANSLUCENT PASS**, which was the prime suspect.
+  That pass is recorded in `record_post`, around op 300 of a 333-op frame;
+  the hang is at op 40, in the frame's opening. What surrounds it says
+  where: a run of alternating Dispatch and ResourceBarrier, then three
+  barriers, then the stall, then one more dispatch and a
+  `CopyBufferRegion` six ops later -- which is the shape of `record_frame`'s
+  head, the chunk mesher's kernels followed by `record_counter_copy`.
+  **That is a reading of the op pattern, not a name**, which is the whole
+  weakness the markers below remove.
+- **FOUND, FIXED, AND THE OP-PATTERN READING ABOVE WAS WRONG**
+  (2026-12-06, later the same day). `--shot ... --put campfire x z` turned
+  out to reproduce it from the command line every time -- it had been
+  filed as "exits 1 and writes no BMP, NOT investigated" for a day,
+  because the only copy of its error was on a modal dialog (see below).
+  The fault is **an EMPTY BVH**: `cs_lm_trace`'s three traversals start at
+  node 0 unconditionally, an empty node buffer reads node 0 as zeros whose
+  `next` is 0, and the ray never leaves it. `campfire` is
+  `occludes_light: false`, so a build of ONE campfire has pieces but no
+  boxes -- a campfire and a wall is fine, a wall alone is fine, a campfire
+  alone hangs the device. Guarded by a node count in `LmConstants`;
+  `--build-test` 34 is the regression. CLAUDE.md's BVH entry has the
+  detail, including that the CPU's own four entry points had carried
+  `if (node_.empty())` all along.
+- **THE READING OF THE OP PATTERN WAS WRONG, AND IT CONVICTED THE WRONG
+  PASS.** The entry above read the surrounding ops as "the chunk mesher's
+  kernels followed by `record_counter_copy`"; it is `cs_lm_trace`, which
+  has the same silhouette -- alternating Dispatch and ResourceBarrier with
+  a `CopyBufferRegion` a few ops later. It was offered as "a reading of
+  the op pattern, not a name" and it was still taken as a lead. **A
+  breadcrumb without a NAME narrows the frame and does not name the pass**,
+  and the markers that would have named it are still unexercised, because
+  this hang -- like the first -- had no marker in that stretch.
+- **WHAT ACTUALLY FOUND IT WAS A ONE-LINE BISECTION** over the switches
+  that already existed: `--no-build-lightmap`, `--no-build-trace`,
+  `--no-build-gi`, `--no-translucent`, `--no-particles`, six runs, and
+  `--no-build-trace` came back clean. The A/B switches this file asks for
+  on every feature paid for themselves here.
+- **Is it the play freeze?** Very likely the same fault -- same error,
+  same early Dispatch, and the player was placing a campfire -- but not
+  proven: their dump read 40 of 333 ops where this one reads 22 of 624,
+  and if they had other pieces standing the tree would not have been
+  empty. It is the only reproducible device hang this engine has, and it
+  is gone.
+- **The breadcrumb walk ran on real data and worked; the PASS NAMES have
+  not.** `dred_marker` now labels the frame's phases and every chunk the
+  mesher records, and the report prints the last name passed before the
+  stall. DRED 1.2 contexts are confirmed available here (the report says
+  `pass names on`), but a deliberate removal leaves no unfinished list, so
+  the naming itself has only been exercised by inspection. The next real
+  hang is its first test.
+  **AND THE NEXT REAL HANG CAME AND THE NAMES STILL DID NOT FIRE**: the
+  campfire hang above reported `<no marker before this point>`, because
+  `cs_lm_trace` runs in a stretch of the frame with no `dred_marker` in
+  it. The breadcrumbs gave the op INDEX and the op KIND, which was enough
+  to rule out the translucent pass and no more. **A marker belongs before
+  every dispatch-heavy pass, not only at the frame's phase boundaries** --
+  the surface cache's trace, the near field's live trace, the build
+  field's fills and the particle passes are all long compute with nothing
+  naming them.
+- **STILL NOT KNOWN: the modal box on the headless path was found by a
+  SIDE SESSION, not by a test.** `--shot`'s capture failure boxed and
+  wrote nothing, so an exit code was the whole report; it writes
+  `build/engine_error.txt` now and says when the device has gone. Nothing
+  checks that the other headless paths do not box -- the rule has now been
+  broken twice (`--band-report` in 2026-11, this in 2026-12) and both were
+  found by someone running into them.
+- **AN HRESULT ON A LIVE DEVICE NOW ASKS WHETHER THE DEVICE IS THE REASON**
+  (`Renderer::check_hr`), which is the general form of the campfire bug's
+  second half: `hr_text` can only say which call failed, and mid-session
+  that is usually the wrong half of the story. The capture's two readback
+  allocations go through it; **the other 54 `hr_text` sites do not**, and
+  most of them are init, where a device that was never created cannot be
+  lost. The ones that are not init have not been audited.
+- **`BIOMES_FAKE_DEVICE_LOSS` DOES NOT REACH THE CAPTURE PATH.** Set to
+  frame 5, a `--shot` still completes and writes its BMP, with no dump and
+  no error -- so the synthetic switch exercises the window loop's
+  detection and not the capture's. What exercised the capture's for real
+  was the campfire hang, which is better evidence than a synthetic one
+  and is not a thing anyone can ask for on demand. CLAUDE.md's "verified
+  that far, and no further" on this switch is still true, and now has a
+  second limit beside it.
+
+**ADR-013 PHASE 1 IS BUILT** (2026-12-06): the translucent pass draws after
+the composite where the sea draws, applies its own haze, and fades where it
+meets the ground. `--shot ... --translucent-test`, `--no-translucent` for
+the A/B. What is left of it, and what it could not measure:
+
+- ~~**IT DOES NOT SORT.**~~ **DONE** (phase 2, the same day): a gather and
+  a one-workgroup bitonic sort, back to front, asserted on the LIST rather
+  than on pixels -- 0 pairs out of order against 24 in pool order. It came
+  out CHEAPER than phase 1, because the gather took the draw from the whole
+  22,600-slot ring down to the 2,048 cap: 6.44 ms against 6.45 gated off,
+  where phase 1's full-pool walk cost +0.28 ms. **The pixels could not see
+  it** -- three forms of the ADR's own pixel test measured drift and
+  nothing else, since two adjacent captures of one scene differ on 193,190
+  pixels by more than two levels on their own.
+- ~~**An element is lit as a flat grey thing under the sky**~~ **DONE**
+  (phase 3): six-way lighting, baked procedurally at startup in 28 ms, so
+  an element is self-shadowed -- the six channels differ by 0.639 on
+  average, where 0 would be a flat bake. Energy conservation is exact
+  (0.000000 off 1.0 from any direction) because the weights are a convex
+  combination by construction. **What is left of it**: the bake is in the
+  CARD's frame, so it is view-dependent, and the escape (an octahedral set
+  of views, as the impostors use) is not built; one bake serves every
+  element, so two puffs side by side have identical insides.
+- ~~**An element does not know that the elements ABOVE it are shading
+  it**~~ **DONE** (phase 4), and **not with the volume the ADR decided
+  on**: because an element is large and few, they shadow each other
+  DIRECTLY -- one thread an element, the analytic chord through every ball
+  between it and the light. No grid, so no cell size to be wrong at, which
+  is the fault that killed three attempts at indoor light. The darkest
+  element in a tight clump keeps 0.000 of the key light and an isolated
+  one keeps 1.000; both ends are asserted, since a pass that shadowed
+  everything equally would pass a check that only looked for darkening.
+- **What is left of ADR-013 is users, not phases.** All four are built and
+  the layer costs nothing when nothing emits (6.44 ms held open against
+  6.45 gated off). **It has a user now: ADR-014 phase 1's `smoke`**, off
+  every flickering light, which is the first thing in the game to draw
+  through this layer; `vapour` and `vapour_dark` remain rows the guard
+  throws. Smaller things left in the layer itself: the sky's
+  share of the group shadow is a guessed 0.55 rather than a measurement;
+  nothing shadows an element against the WORLD, so terrain, trees and
+  buildings do not occlude a plume; the group shadow is computed at an
+  element's centre and applied across its whole card; one six-way bake
+  serves every element; the bake is view-dependent with the
+  octahedral-atlas escape unbuilt; and **how much an element WIDENS over
+  its life is a shader constant** (`kTransGrow`, 2.8x) where decision 3
+  says it should be the row's -- a puff at arm's length and a plume twenty
+  metres up do not widen alike, and the sparks' nits are the same gap in
+  the pass next door.
+- **THE HAZE IS UNTESTED, and the reason is worth keeping.** Decision 1's
+  headline claim -- that the pass hazes each element at ITS OWN distance,
+  which is the whole reason it draws where it does -- has no assertion
+  behind it. A translucent element is worth half a level to five levels of
+  its own box's mean in a tonemapped frame, and the air in front changes a
+  fraction of that, which is under the drift between two captures of one
+  scene: measured at 36 m, 151 m and 242 m, at 1x, 3x and 8x fog, the haze
+  toggle moved both the near and the far box LESS than their own drift.
+  The number is printed and not asserted. What it needs is a subject
+  coloured unlike the sky (the air pulls everything towards that colour,
+  and a pale grey element starts there) against dark terrain several
+  hundred metres off, which the default `--shot` vantage has nowhere to
+  put. [ADR-013 phase 1]
+- **An element casts no shadow and writes no motion vector**, both named
+  in ADR-013 decision 7. The second is what will bite first: smoke is slow
+  enough to get away with it, water spray is not.
+
+**SMOKE IS TAKEN UP AGAIN, 2026-12-06, and NOT as a grid**:
+docs/adr-014-smoke-behaviour.md keeps every one of Layer D's findings and
+drops the machinery, on one decision -- a smoke element is LARGE AND FEW
+(tens per fire, metres across), so its behaviour runs on the CPU against
+`pt_escape_dir`, the sky-access flood and the building BVH, with nothing
+advected and nothing stored. docs/adr-013-translucency-layer.md is how it
+is drawn. ADR-013 is built end to end and **ADR-014 PHASE 1 is built**
+(2026-12-06): a campfire smokes in the open, its rate and size from its
+own lumens, carried by the GUST field rather than the mean wind -- two
+fires 120 m apart drift 0.804x of each other where the field predicts
+0.837x and the mean wind alone predicts 1.000x. `--smoke-test`,
+`--no-smoke` for A/B. **Phases 2 to 4 are not built, so everything about
+smoke INDOORS below is still a gap**, and `pt_escape_dir` has still never
+been executed.
+
+- **THE RATE CHECK HAD TO BE MOVED OFF LIVE COUNTS, and that is a lesson
+  about every "few and large" layer.** A live count is a sample of a
+  random rate, and decision 1 deliberately makes the sample tiny: two
+  IDENTICAL campfires came out at 15 and 26 elements, a 1.7x spread on a
+  law whose whole claim is a 2.74x. `smoke_frame` tallies what it threw,
+  per light, for the test alone. Anything else that asserts on a count of
+  these elements has the same problem.
+- **THE FIRE UNDER THE PLUME HAS NO STANDING GUARD.** ADR-013 decision 5
+  is built (2026-12-06) and is worth **10,001 pixels over 8 levels against
+  a drift floor of 0** -- the capture is deterministic with the weather
+  pinned, so a guard here would be about as clean as this engine gets.
+  Nothing asserts it: `--smoke-test` takes no stills and
+  `--translucent-test`'s scene has no fire, and putting one in it would
+  move every other check's numbers. `--no-emit-light` re-measures it in
+  one command. It is exactly the shape of thing that broke silently for
+  four phases.
+- **ONE BAKE SERVES EVERY ELEMENT, and turning it per particle only helps
+  where they are SPARSE.** Many randomly-turned copies of one card, stacked,
+  tend back to radial symmetry, so the top of a plume reads torn and the
+  dense base still reads as a soft mass. Several bakes picked by the
+  particle's seed would fix it and are cheap -- one is 126 ms at 128^2, and
+  the atlas or array to hold four is a day's work at most. Not built.
+- **PHASE 2 IS BUILT: smoke finds its way out of a CAVE, not out of a
+  HUT** (2026-12-06). `pt_escape_dir` has run at last, the behaviour is
+  on the CPU where decision 1 puts it, and `--smoke-test` section 6
+  carries the ADR's own mutation test (38 steering / 17.6 m travelled /
+  98 element-frames out, against 0 / 0.4 m / 0 with the gradient
+  ignored). What is left is phase 3.
+- **THE THINK TICK IS WHAT SCALES, and it is CPU.** Six solidity probes
+  and six flood lookups an element, five times a second: a camp of
+  EIGHT fires at 1440p (277 live elements) costs about **0.8 ms of CPU**
+  a frame on top of +0.35 ms of GPU for the draw. One or two fires is
+  nothing; a village would want the probes cached per cell rather than
+  per element, which is the obvious next move and is not made.
+- **THE SHELTER IS A STEP, NOT A GRADIENT.** `pt_wind` thins the wind
+  with `pt_cover`; the CPU rule has no such map and uses the flood
+  instead -- full wind where the air has open sky above it, none where
+  it has not. So a plume crossing a cave MOUTH meets the wind in one
+  step rather than over a few metres. It is the same approximation
+  `pt_cover` exists to avoid, on the other side of the line.
+- **PHASE 3 IS BUILT: a sealed hut holds its smoke in** (2026-12-06),
+  and lets it out of a doorway and nothing else -- 0 element-frames
+  outside a sealed 4 m hut, and 0 of 11,875 leaving by anything but the
+  door once one is opened. ADR-014 is built end to end.
+- **CONTAINMENT IS RAYS, AND RAYS LEAK AT SEAMS.** Where two pieces
+  abut, their boxes share an edge exactly, and an element sliding along
+  that plane threads it -- which is not a freak case, it is what an
+  element pinned against a wall by buoyancy does every time. The step
+  now reaches 0.2 m PAST its destination, which closes it for a wall
+  thickness and is not a proof: a thinner piece, or two boxes meeting
+  at a shallow angle, could still thread. The honest fix is an
+  INFLATION parameter on `BuildBvh::occluded` so abutting boxes overlap
+  for containment queries. It is a small addition to the BVH and is not
+  made.
+- **A ROOM'S WAY OUT IS SIXTEEN RAYS FROM EACH ELEMENT**, which is
+  decision 3's "a handful" and is fine for a room. A long corridor or a
+  warren would want the room found once and shared, the way the flood
+  shares its labels -- the rays are per element per think tick and
+  nothing caches them.
+- **THE SHAPE'S DIALS ARE ENV VARS, NOT THE ROW'S** (`BIOMES_SIXWAY_ERODE`,
+  `_BITE`, `_THICK`): one card serves every translucent kind, so steam and
+  spray will want their own and cannot have them. That is decision 3's rule
+  arriving in a third place, beside the sparks' nits and `kTransGrow`.
+- **A plume is not shadowed by the world and casts no shadow of its own**
+  (ADR-013's gap above, now with a user): smoke drifts through a tree's
+  shade unchanged, and a fire under a canopy lights its own plume as
+  though it stood in a field.
+- **BUOYANCY DOES NOT FALL WITH AGE**, which ADR-014 decision 2 asks for:
+  smoke cools as it rises and should stop rising, and the table has no
+  curve for it. `drag` stands in -- buoyancy against drag gives a terminal
+  rise speed (about 2 m/s here) rather than a column that accelerates for
+  ever -- so a plume rises at a constant rate instead of levelling off.
+  It is a force module with an age term, not a new concept.
+
 What is recorded here because it constrains OTHER work:
 
 - **Buildings must be voxelisable, whoever owns them.** Smoke's fill and
@@ -1485,14 +1735,36 @@ What is recorded here because it constrains OTHER work:
   regardless**, or creatures path through walls; smoke is a second
   consumer of it. A building that MOVES re-floods, so moving structures
   are the case to settle first.
+  **BOTH HALVES HAVE SINCE BEEN ANSWERED, AND NEITHER BY VOXELISING.**
+  The navmesh's half is BUILT (ADR-009 phase 3): a building reaches it as
+  world hull TRIANGLES through Recast's own rasteriser, not as a stamp,
+  because a roof is a plate leaning over a room and a box stamped solid
+  fills the room. Smoke's half is ADR-014 decision 3: terrain and digs
+  from the flood as before, and what the player has BUILT from
+  `BuildBvh::occluded` -- one ray, exact at any wall thickness and any
+  angle. Pieces are deliberately NOT put back in the 1 m flood, because
+  ADR-012 measured what that costs: a one-metre doorway floods as sealed
+  and a two-metre one floods open, a 72x step with no falloff either
+  side, and no tuning reaches it because the lattice is the quantum.
 - **Decals do not exist.** "Blood splats" is two features: airborne
   droplets (particles) and a mark that stays. Nothing in the engine
   leaves a mark on a surface. The trample map is the shape to copy -- a
   toroidal camera-centred texture of world state with a decay, read by
   whichever shader already draws that surface, forgetting whatever
   scrolls past its edge. Blood, scorch and char all fit it. Undecided.
-- **Soft alpha is foreclosed, knowingly, and the fourth escape was
-  tried in anger and GAVE UP THE EFFECT.** Particles sort nothing,
+- **Soft alpha was foreclosed, knowingly, and the fourth escape was
+  tried in anger and GAVE UP THE EFFECT. SUPERSEDED by ADR-013**
+  (docs/adr-013-translucency-layer.md, proposed 2026-12-06, nothing
+  built): a sorted blended pass after the composite, where the sea
+  draws, with each element shaded as a VOLUME rather than as a lit
+  card. The reasoning below is kept because that ADR rests on it and
+  because it was right about the layer it described -- what changed is
+  that the sea's post-composite slot now exists (haze and soft
+  intersection fall out of placement), four effects want the capability
+  rather than one, and ADR-014 makes a smoke element large and few, so
+  sorting is exact at those counts. The arithmetic about hard alpha
+  spending whole pixels is unchanged, and is exactly why the new layer
+  does not try to win with coverage alone. Particles sort nothing,
   which is only free because additive blending is order-independent
   and alpha-TESTED cutouts write depth; semi-transparent soft alpha is
   the case that excludes. The first want of it was dust, exactly as
