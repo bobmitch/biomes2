@@ -1946,10 +1946,21 @@ What is recorded here because it constrains OTHER work:
     half float, which holds about four stops over daylight grey where a
     night fire sits seven over its own; at `--fire-day 1` the ember bed
     goes to one flat orange. 0.9 is the compromise, by eye.
-  - **The candle has no flame.** `flame_frame` skips anything under
-    100 lm, and the candle's `emissive` glows its whole 18 cm stick in
-    the mushroom lamp's cap pattern -- a white block by day as at night.
-    A wick-sized flame is its own piece of work.
+  - **The candle's flame (`wick_flame`, 2026-12-07) is judged on stills
+    only.** A still flies it through `--burn`'s 1/30 s frames; in the
+    window it runs at the frame's own dt and has not been watched. With
+    wind it sheds a tongue downwind now and then, which reads as a
+    candle in a breeze; in still air it should be one teardrop. Nothing
+    asserts it is thrown at all (as for the campfire's flames, below).
+  - **A candle's shaded side reads near-black against sunlit grass**
+    now that the stick no longer glows: it was so before, under a glow
+    worth nothing by day. Not looked into.
+  - **The candle's emitter is still its whole box** in the surface cache
+    (half its room's light) while only its top face is drawn glowing:
+    an 18 cm stick at 120 nits is a lamp the picture no longer shows.
+    `--leak-test`'s candle numbers were tuned with it in; taking it out
+    leaves an honest 13 lm candle at 4.8x its unlit room and turns
+    those checks red.
   - **Smoke reads as a dark smudge over a fire by day**, against a bright
     overcast sky. Not looked at.
   - **No standing guard.** `--shot ... --put campfire x z --burn --time 12`

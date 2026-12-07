@@ -509,16 +509,6 @@ static const float kLampR = 0.05f;
 static const float kLampMean = 3.14159265f * kLampR * kLampR * 0.6533f /
                                (kLampCell * kLampCell);
 
-// A BURNING piece's glow follows the eye into daylight as a flame does
-// (fire_glow); a lamp's stays its authored nits, since a panel of glowing
-// caps is bioluminescence and is honestly invisible at noon. The CPU says
-// which: a piece whose own light FLICKERS is a fire, and its emissive is
-// stored NEGATIVE (build_renderer.cpp) -- `emit` is nits and never below
-// zero otherwise, so the sign is free.
-float3 piece_glow(float3 emit) {
-    return emit.x < 0.0f ? fire_glow(-emit) : emit;
-}
-
 float lamp_face(float3 local, float3 dl) {
     const float2 c = floor(local.xy / kLampCell);
     const float h0 = grain_hash(c), h1 = grain_hash(c + 17.3f);
@@ -532,6 +522,24 @@ float lamp_face(float3 local, float3 dl) {
     const float w = max(max(dl.x, dl.y), 1.0e-4f);
     const float disc = 1.0f - smoothstep(r - w, r + w, d);
     return lerp(kLampMean, disc, saturate(kLampCell / (4.0f * w))) / kLampMean;
+}
+
+// A BURNING piece's glow follows the eye into daylight as a flame does
+// (fire_glow); a lamp's stays its authored nits, since a panel of glowing
+// caps is bioluminescence and is honestly invisible at noon. The CPU says
+// which: a piece whose own light FLICKERS is a fire, and its emissive is
+// stored NEGATIVE (build_renderer.cpp) -- `emit` is nits and never below
+// zero otherwise, so the sign is free.
+//
+// AND A BURNING PIECE GLOWS ON ITS TOP ALONE, evenly. Drawn as a lamp is --
+// every face, in the panel's cap pattern -- a candle was an 18 cm white
+// block with no flame anywhere; the flame is particles now (wick_flame) and
+// what glows is the pool of wax under it. The EMITTER is unchanged: the
+// surface cache still traces the whole box at the row's nits, which is
+// half of what lights a candle's room, so only the picture moves.
+float3 piece_glow(float3 emit, float3 lg, float3 local, float3 dl) {
+    if (emit.x < 0.0f) return lg.y > 0.5f ? fire_glow(-emit) : float3(0.0f, 0.0f, 0.0f);
+    return emit * lamp_face(local, dl);
 }
 
 // --- A CAMPFIRE ----------------------------------------------------------
@@ -1039,6 +1047,6 @@ SceneOut ps_build(VSOut i) {
     const float3 from_lamps = s.albedo * (1.0f - s.metal) * lm_emit;
     return scene_out(sun_light(s, sh),
                      ambient_light(s, i.world) * lm * scan_ao + from_lamps + local +
-                         flash_light(s, i.world) + piece_glow(i.emit) * lamp_face(i.local, dl),
+                         flash_light(s, i.world) + piece_glow(i.emit, lg, i.local, dl),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
 }

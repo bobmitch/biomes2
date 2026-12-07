@@ -369,9 +369,11 @@ void spark_frame(float dt) {
 // ONE RULE FOR EVERY FIRE, from the lumens the light already carries, as
 // the sparks take theirs: a campfire's 1500 is the reference, its flame
 // half a metre across; a torch's 200 is a flame a third of the size at a
-// third of the rate. A CANDLE gets none -- 13 lumens is a flame a couple of
-// centimetres high, which its own drawn emissive already is, and blobs
-// that small rising at a campfire's speed would be a fountain, not a wick.
+// third of the rate. A CANDLE is under that and gets the `wick_flame` row
+// instead -- the same look at a wick's size with a motion of its own, since
+// blobs that small rising at a campfire's speed would be a fountain, not a
+// wick. Its "drawn emissive" was the whole 18 cm stick glowing in the lamp
+// panel's cap pattern, which read as a white block and never as a flame.
 //
 // Emitted from BELOW the light, among the fuel: the light sits where the
 // flame is brightest, which is half way up it.
@@ -383,11 +385,39 @@ void flame_frame(float dt) {
     const float kRef = 1500.0f;      // a campfire: the size every number is relative to
     const float kRate = 130.0f;      // ...and the blobs a second it throws
     const float kMinLumens = 100.0f; // a torch and up
-    int fires = 0;
+    // A WICK: blobs a second for a candle's 13 lm, and the reach -- a flame
+    // a few centimetres high is under a pixel well before sixty metres.
+    const float kWickRef = 13.0f;
+    const float kWickRate = 80.0f;
+    const float wick_reach2 = 30.0f * 30.0f;
+    int fires = 0, wicks = 0;
     for (const engine::LocalLight& l : g_renderer.lights()) {
-        if (l.flicker <= 0.0f || l.lumens < kMinLumens) continue;
+        if (l.flicker <= 0.0f) continue;
         const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
                     dz = l.pos[2] - g_camera.z;
+        if (l.lumens < kMinLumens) {
+            if (dx * dx + dy * dy + dz * dz > wick_reach2) continue;
+            // The candles share the request queue with every fire, so the
+            // nearest few dozen are the ones with flames.
+            if (++wicks > 32) continue;
+            const float s = std::sqrt(l.lumens / kWickRef);
+            const float scale = (std::min)(2.0f, (std::max)(0.6f, s));
+            const float want = kWickRate * dt;
+            int n = int(want);
+            const unsigned h = (l.id * 2654435761u) ^ (tick * 40503u);
+            if (float((h >> 8) & 0xffffu) * (1.0f / 65536.0f) < want - float(n)) ++n;
+            if (n <= 0) continue;
+            // From under the light, which is the flame's bright middle: the
+            // wick's tip, where the flame stands, is the wax's top, and
+            // pieces.json puts a candle's light 3 cm over it. Slow rise and
+            // short lives (the row) keep a dozen blobs overlapping in one
+            // teardrop: at a terminal rise of a quarter metre a second they
+            // came apart into a stack of separate drops.
+            const float at[3] = {l.pos[0], l.pos[1] - 0.03f * scale, l.pos[2]};
+            const float up[3] = {0.0f, 1.0f, 0.0f};
+            g_renderer.emit_particles("wick_flame", at, up, 0.003f * scale, scale, n);
+            continue;
+        }
         if (dx * dx + dy * dy + dz * dz > reach2) continue;
         // A burst per fire per frame takes a request slot each, and the
         // queue is shared with every chip and drop of blood: the nearest
