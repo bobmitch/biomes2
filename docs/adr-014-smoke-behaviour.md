@@ -1,8 +1,8 @@
 # ADR-014: Smoke is few, large, and knows the way out
 
-Status: **PHASES 1, 2 AND 4 ARE BUILT**, 2026-12-06 (rise and drift in the
-open, and the way out of a cave). **Phase 3 -- what the player has BUILT --
-is not**, so a fire in a hut still smokes through its roof.
+Status: **BUILT, ALL FOUR PHASES**, 2026-12-06. Smoke rises and drifts in
+the open, finds its way out of a cave, and stays in a sealed hut until a
+doorway is opened -- then leaves by it.
 **Depends on ADR-013**
 for how a translucent element is drawn and lit; this document is about what
 smoke DOES and says as little as it can about pixels. It replaces ADR-008's
@@ -433,6 +433,82 @@ over thirty-odd elements can fail by chance, and a check that can do that
 is worse than none. It is printed and no longer asserted.
 
 
+## What phase 3 built
+
+**A fire in a hut no longer smokes through its roof.** Decision 3's other
+half: the pieces arrive as RAYS against their own oriented boxes
+(`BuildBvh::occluded`, the traversal every other ray in this engine already
+goes through), exact at any wall thickness and any angle. Null where
+nothing is built, so the shipping world pays one null check an element and
+the BVH is never asked -- walking it is 6.39 ms either way.
+
+**THE ROOM RULE IS ASKED FIRST, and it has to be.** A hut stands in the
+OPEN, so the flood reads the air inside it as 0 -- open sky straight above,
+which is true of the ground it is built on -- and phase 2's terrain rule
+would send the plume happily up through the roof and be RIGHT to. One ray
+up asks whether something built is overhead; only if nothing is does the
+flood get a say.
+
+**And the way out of a ROOM is a handful of rays**, as decision 3 says:
+sixteen directions, slightly downward (a doorway is below the roof that is
+holding the smoke in), and the ones that reach seven metres without meeting
+a piece are ways out. Their mean is where the plume goes.
+
+### Three faults, and two of them were the SUBJECT or the SEAMS
+
+- **FOUR 2 m WALLS ROUND A 4 m SQUARE LEAVES THE CORNERS OPEN.** The first
+  hut measured 12,993 element-frames leaving a "sealed" room because it was
+  not sealed. A wrong subject, not a wrong rule -- and the third time in
+  this ADR that a measurement was of the test rather than the engine.
+- **A WAY OUT IS WIDER THAN A SEAM.** Where two walls meet at a corner
+  their boxes share an edge exactly, and a ray along the diagonal threads
+  it: one direction in sixteen read as open from inside a sealed hut, and
+  the plume steered into the corner. A direction now counts only if a
+  NEIGHBOUR is clear too -- a doorway two metres wide at three metres
+  subtends three or four of sixteen, and a seam has no neighbours. The ray
+  set lost its alternating lift for this: neighbours have to be comparable
+  for the rule to mean anything.
+- **AND THE CONTAINMENT TEST HAD THE SAME PROBLEM, which the escape rule's
+  fix does not touch.** An element pinned against a wall and rising leaves
+  exactly where the lid's rim meets the wall's top, because it is sliding
+  along the very plane that contains the seam -- a measure-zero gap it
+  finds reliably. The step's segment now reaches 0.2 m PAST its
+  destination, which is under a piece's own thickness, so nothing is
+  stopped that was not about to be. That one line took the sealed hut from
+  12,988 element-frames outside to **0**.
+
+**A fourth was the WIND**, and it is phase 2's lesson arriving again from
+the other side: the flood shelters smoke from a cave roof by reading 0 only
+where there is sky straight above, and a hut's inside reads 0 because it
+really is under open sky. So 7.6 m/s of drag drove every element at the
+walls whatever the escape rule had decided. An element under something
+built is sheltered now, which is what `pt_cover` does for the terrain.
+
+### The guard, and its mutant
+
+`--smoke-test` section 7 builds a 4 m hut of eight walls, a deck and a lid,
+with the fire in the middle, and asserts what the ADR asks for by name -- a
+COUNT OF ELEMENTS OUTSIDE THE BOX:
+
+| | outside the hut | not by the doorway |
+| --- | --- | --- |
+| sealed | **0** of ~40 elements over 600 frames | -- |
+| one wall removed | 11,875 element-frames | **0** |
+| the mutant | 14,952 | 15,090 of 15,090 |
+
+`--no-smoke-escape` now takes the room rule away as well as the gradient,
+so one switch is the mutant for both phases.
+
+### What is left
+
+The containment is RAYS, and rays between abutting boxes leak at seams:
+0.2 m of reach past the step closes it for a wall's thickness and is not a
+proof. A piece thinner than that, or two boxes meeting at a shallow angle,
+could still thread. The honest fix is an inflation parameter on
+`BuildBvh::occluded` so abutting boxes overlap for containment queries,
+which is a small addition to the BVH and is not made.
+
+
 ## Phases, each with a headless test
 
 1. **Rise and drift in the open**, no enclosure at all. `--smoke-test`: a
@@ -450,7 +526,8 @@ is worse than none. It is printed and no longer asserted.
    BOX, which must be zero. Then the doorway opened: elements leave, and
    leave only through the doorway. That is the same shape of assertion as
    `--nav-report` H's "crosses the ring of walls only at the doorway", which
-   is a good sign it is the right shape.
+   is a good sign it is the right shape. **BUILT** (2026-12-06; "What
+   phase 3 built", above).
 4. **Handover to ADR-013** for how it is lit, and the first still anybody
    judges. **DONE OUT OF ORDER** (2026-12-06): ADR-013 was built first, so
    phase 1 connected to it immediately and the stills have been judged --

@@ -441,6 +441,11 @@ bool g_smoke_escape = true;   // --no-smoke-escape: phase 2's A/B and its MUTANT
 // the renderer, the near field or worldgen -- the line TreeFelling keeps
 // against engine/build, kept here for the same reason: phase 3 adds the
 // pieces by widening `solid`, and the rules do not change.
+// Set once the construction layer is up (below, where g_structures is):
+// smoke_env is declared above those globals and must not reach forward
+// into them.
+std::function<bool(const float[3], const float[3])> g_piece_blocked;
+
 engine::SmokeField::Env smoke_env() {
     engine::SmokeField::Env env;
     env.no_sky = engine::SkyAccess::kNoSky;
@@ -470,7 +475,15 @@ engine::SmokeField::Env smoke_env() {
         const float s = w.wind_speed * g * shelter;
         out[0] = w.wind_dir[0] * s; out[1] = 0.0f; out[2] = w.wind_dir[1] * s;
     };
-    if (!g_smoke_escape) env.sky = nullptr;   // the MUTANT: no gradient to follow
+    // WHAT THE PLAYER HAS BUILT (phase 3): the BVH every other ray in
+    // this engine already goes through. Null where nothing is built, so
+    // the shipping world pays one null check an element.
+    env.piece_blocked = g_piece_blocked;
+    if (!g_smoke_escape) {
+        // The MUTANT: no gradient and no room to find a way out of.
+        env.sky = nullptr;
+        env.piece_blocked = nullptr;
+    }
     return env;
 }
 
@@ -1011,6 +1024,23 @@ engine::build::Structures  g_structures;
 engine::build::Placement   g_placement;
 engine::build::Ghost       g_ghost;
 bool  g_build_ok = false;       // game/data/pieces.json loaded and the draw is up
+
+// SMOKE AGAINST WHAT IS BUILT (docs/adr-014 phase 3). Defined here
+// rather than in `smoke_env` because that sits above these globals;
+// null while nothing is built, so the shipping world pays one null
+// check an element and the BVH is never asked.
+struct SmokePieceHook {
+    SmokePieceHook() {
+        g_piece_blocked = [](const float a[3], const float b[3]) {
+            if (!g_build_ok || g_structures.pieces().empty()) return false;
+            float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            const float L = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (L < 1e-5f) return false;
+            for (int k = 0; k < 3; ++k) d[k] /= L;
+            return g_structures.gi_bvh().occluded(a, d, L);
+        };
+    }
+} g_smoke_piece_hook;
 // Which BUILD recipe is in hand, as a RECIPE INDEX and not a position in
 // the menu below: the menu is rebuilt whenever discovery moves, and a
 // position would quietly come to mean a different piece the moment a new
@@ -6163,6 +6193,123 @@ int run_smoke_test() {
         check(reached > 8.0f,
               "the plume travels BACK ALONG the tunnel, on nothing but the gradient");
         check(out > 0, "...and reaches open air above the ground");
+    }
+
+
+    // --- 7. A FIRE IN A SEALED HUT, THEN A DOORWAY (ADR-014 phase 3) ------
+    // The other half of the enclosure (decision 3): the flood never sees a
+    // building and must not -- a 1 m lattice cannot represent a doorway,
+    // which ADR-011 phase 4 measured and ADR-012 was written because of --
+    // so the pieces arrive as RAYS against their own oriented boxes, exact
+    // at any wall thickness and any angle.
+    //
+    // ASSERTED AS A COUNT OF ELEMENTS OUTSIDE THE BOX, which the ADR asks
+    // for by name. A hut stands in the OPEN, so the flood reads its inside
+    // as open sky straight above: the terrain rule would send the plume up
+    // through the roof and be right to, which is why the room rule is asked
+    // first and why this section cannot be done with phase 2's machinery.
+    {
+        g_smoke_field.clear();
+        g_renderer.clear_lights();
+        g_structures.clear();
+        const int wall = g_pieces.find("wood_wall_2x2");
+        const int floorp = g_pieces.find("wood_floor_2x2");
+        check(wall >= 0 && floorp >= 0, "the table has a 2x2 wall and floor to build with");
+        if (wall >= 0 && floorp >= 0) {
+            // A 4 x 4 m box of four walls, a deck and a lid, on open ground
+            // well clear of section 6's tunnel.
+            const float cx = g_spawn.x + 40.0f, cz = g_spawn.z + 40.0f;
+            const float gy = wg.height(cx, cz);
+            const float rot0[4] = {0, 0, 0, 1};
+            auto yaw = [](float a, float out[4]) {
+                out[0] = 0; out[1] = std::sin(a * 0.5f); out[2] = 0; out[3] = std::cos(a * 0.5f);
+            };
+            float ry[4];
+            uint32_t door_id = 0;
+            for (int k = 0; k < 2; ++k)
+                for (int j = 0; j < 2; ++j) {
+                    const float p0[3] = {cx - 1.0f + 2.0f * float(j), gy,
+                                         cz - 1.0f + 2.0f * float(k)};
+                    g_structures.place(floorp, p0, rot0, 0.0);          // the deck
+                    const float p1[3] = {p0[0], gy + 2.0f, p0[2]};
+                    g_structures.place(floorp, p1, rot0, 0.0);          // the lid
+                }
+            // EIGHT walls, TWO to a side. Four 2 m walls round a 4 m
+            // square leaves the corners open, which is how the first
+            // version of this measured 12,993 element-frames leaving a
+            // "sealed" hut -- a wrong SUBJECT, not a wrong rule.
+            for (int s = 0; s < 4; ++s) {
+                const float a = float(s) * 1.5707963f;
+                yaw(a, ry);
+                const float nx = std::sin(a), nz = std::cos(a);   // the side's normal
+                const float tx = nz, tz = -nx;                     // along it
+                for (int h = -1; h <= 1; h += 2) {
+                    const float p2[3] = {cx + nx * 2.0f + tx * float(h),
+                                         gy,
+                                         cz + nz * 2.0f + tz * float(h)};
+                    const uint32_t id = g_structures.place(wall, p2, ry, 0.0);
+                    if (s == 0 && h == -1) door_id = id;   // the one taken out below
+                }
+            }
+            build_world_changed();
+            const float fire[3] = {cx, gy + 0.6f, cz};
+            engine::LocalLight lf = engine::make_campfire();
+            for (int k = 0; k < 3; ++k) lf.pos[k] = fire[k];
+            lf.shadow = false;
+            g_renderer.add_light(lf);
+            for (int i = 0; i < 60; ++i) frame(0.0f);
+
+            // OUTSIDE is beyond the walls or above the lid, with half a
+            // metre of slack so an element grazing a wall from the inside
+            // is not counted as having left.
+            auto outside = [&](const engine::SmokeField::Element& e) {
+                return std::fabs(e.pos[0] - cx) > 2.5f || std::fabs(e.pos[2] - cz) > 2.5f ||
+                       e.pos[1] > gy + 2.5f;
+            };
+            int out_sealed = 0, roofed_max = 0;
+            for (int i = 0; i < 600; ++i) {
+                smoke_frame(kDt);
+                frame(kDt);
+                if (g_smoke_field.roofed() > roofed_max) roofed_max = g_smoke_field.roofed();
+                for (const engine::SmokeField::Element& e : g_smoke_field.elements())
+                    if (outside(e)) ++out_sealed;
+            }
+            std::fprintf(f, "\nhut: 4 m square at (%.1f, %.1f), walls, a deck and a lid, the fire "
+                            "in the middle\n   SEALED: %d element-frames outside the box; at most "
+                            "%d were under a built roof at once\n",
+                         cx, cz, out_sealed, roofed_max);
+            check(roofed_max > 0, "the room rule RAN: elements know they are under a roof");
+            check(out_sealed == 0, "SEALED: not one element leaves a hut with no way out");
+
+            // ...and now the doorway. One wall taken away is a 2 m gap, and
+            // the plume must find it -- the same assertion as --nav-report
+            // H's "crosses the ring of walls only at the doorway".
+            g_structures.remove(door_id);
+            build_world_changed();
+            g_smoke_field.clear();
+            for (int i = 0; i < 60; ++i) frame(0.0f);
+            int out_door = 0, through_wall = 0;
+            for (int i = 0; i < 600; ++i) {
+                smoke_frame(kDt);
+                frame(kDt);
+                for (const engine::SmokeField::Element& e : g_smoke_field.elements()) {
+                    if (!outside(e)) continue;
+                    ++out_door;
+                    // The doorway is the +z wall (s == 0: sin 0 = 0, cos 0 = 1).
+                    // Anything outside that did NOT leave by it left through
+                    // a wall or the lid, which is the failure this is for.
+                    if (e.pos[2] < cz + 1.5f) ++through_wall;
+                }
+            }
+            std::fprintf(f, "   DOORWAY: %d element-frames outside, of which %d did not come out "
+                            "by the doorway\n",
+                         out_door, through_wall);
+            check(out_door > 0, "...and they LEAVE once there is a doorway");
+            check(out_door == 0 || through_wall * 5 < out_door,
+                  "...and leave BY IT: almost none comes through a wall or the lid");
+            g_structures.clear();
+            build_world_changed();
+        }
     }
 
     std::fprintf(f, "\nNot covered here: what the player has BUILT. The terrain half of\n"

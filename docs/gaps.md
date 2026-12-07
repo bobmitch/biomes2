@@ -1684,23 +1684,25 @@ been executed.
   it has not. So a plume crossing a cave MOUTH meets the wind in one
   step rather than over a few metres. It is the same approximation
   `pt_cover` exists to avoid, on the other side of the line.
-- **A ROOF IS PHASE 3, NOT PHASE 2**, and it is worth being exact because
-  the two were conflated once already: phase 2 is TERRAIN enclosure (a
-  fire in a dug tunnel) and phase 3 is the BUILDING's half. Decision 3
-  makes the two sources independent -- the flood for terrain, the BVH for
-  pieces, both already built -- so phase 3 is not blocked by phase 2. What
-  phase 2 really builds is the shared BEHAVIOUR (decision 2's three rules
-  and `pt_escape_dir`'s first execution) against the cheaper subject, so
-  the ADR's order is about risk and not dependency.
-- **A BUILT ROOF DOES NOT STOP SMOKE** (a CAVE roof now does -- phase 2).
-  It is the first thing a player asked after the look pass. `smoke` is
-  `collide: "none"` and no force reads cover or enclosure, so a plume
-  rises through a built roof, a cave ceiling and a canopy alike. That is
-  ADR-014 phases 2 and 3 -- the enclosure from the sky-access flood and
-  `BuildBvh::occluded`, and `pt_escape_dir`, which has still never been
-  executed -- and it is the whole reason ADR-014 exists as a document
-  separate from ADR-013. Phase 1 is "rise and drift in the OPEN" and that
-  is all it is.
+- **PHASE 3 IS BUILT: a sealed hut holds its smoke in** (2026-12-06),
+  and lets it out of a doorway and nothing else -- 0 element-frames
+  outside a sealed 4 m hut, and 0 of 11,875 leaving by anything but the
+  door once one is opened. ADR-014 is built end to end.
+- **CONTAINMENT IS RAYS, AND RAYS LEAK AT SEAMS.** Where two pieces
+  abut, their boxes share an edge exactly, and an element sliding along
+  that plane threads it -- which is not a freak case, it is what an
+  element pinned against a wall by buoyancy does every time. The step
+  now reaches 0.2 m PAST its destination, which closes it for a wall
+  thickness and is not a proof: a thinner piece, or two boxes meeting
+  at a shallow angle, could still thread. The honest fix is an
+  INFLATION parameter on `BuildBvh::occluded` so abutting boxes overlap
+  for containment queries. It is a small addition to the BVH and is not
+  made.
+- **A ROOM'S WAY OUT IS SIXTEEN RAYS FROM EACH ELEMENT**, which is
+  decision 3's "a handful" and is fine for a room. A long corridor or a
+  warren would want the room found once and shared, the way the flood
+  shares its labels -- the rays are per element per think tick and
+  nothing caches them.
 - **THE SHAPE'S DIALS ARE ENV VARS, NOT THE ROW'S** (`BIOMES_SIXWAY_ERODE`,
   `_BITE`, `_THICK`): one card serves every translucent kind, so steam and
   spray will want their own and cannot have them. That is decision 3's rule
