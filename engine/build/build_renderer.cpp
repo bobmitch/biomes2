@@ -383,7 +383,10 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             g.mode = 0.0f;
             if (scans_on_ && m < scan_rows_.size() && scan_rows_[m] >= 0)
                 g.mode = -1.0f - float(scan_rows_[m]);
-            for (int k = 0; k < 3; ++k) g.emit[k] = d.emissive[k];
+            // A piece whose light FLICKERS burns, and its glow follows the
+            // eye into daylight (build.hlsl's piece_glow): the sign says so.
+            const bool burns = d.light_lumens > 0.0f && d.light_flicker > 0.0f && d.emits();
+            for (int k = 0; k < 3; ++k) g.emit[k] = burns ? -(std::max)(d.emissive[k], 1e-6f) : d.emissive[k];
             // Its own tile in the surface cache, or -1 if the atlas had no
             // room: the draw then falls back to the open-ground answer
             // rather than reading a stranger's texels.

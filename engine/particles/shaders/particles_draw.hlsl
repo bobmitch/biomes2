@@ -70,9 +70,10 @@ static const float kSparkCool = 0.75f;
 //
 // The nits are tuned for NIGHT, as the sparks' are and for the same reason
 // (their comment says it at length): beside a fire the meter settles near
-// 2.7 nits of middle grey, so a blob that clips every channel goes WHITE.
+// 0.13 nits of middle grey, so a blob that clips every channel goes WHITE.
 // The core is where many overlap, and is meant to clip towards
-// yellow-white; a single blob stays orange.
+// yellow-white; a single blob stays orange. BY DAY they follow the eye up
+// (shadow.hlsli's fire_glow), so a flame is as visible at noon as at night.
 static const float kFlameNitsLo = 4.0f;
 static const float kFlameNitsHi = 14.0f;
 static const float kFlameTall = 2.2f;     // height over width
@@ -429,7 +430,7 @@ SceneOut ps_particle_add(VSOut i) {
         const float nits = i.cloud.z * lerp(1.0f, 0.2f, age) * born * i.fade;
         SceneOut f;
         f.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        f.ambient = float4(min(tint * (nits * body), kSceneMaxNits), 0.0f);
+        f.ambient = float4(fire_glow(tint * (nits * body)), 0.0f);
         f.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return f;
     }
@@ -446,7 +447,7 @@ SceneOut ps_particle_add(VSOut i) {
     const float3 glow = tint * (nits * core * core * i.fade);
     SceneOut o;
     o.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    o.ambient = float4(min(glow, kSceneMaxNits), 0.0f);
+    o.ambient = float4(fire_glow(glow), 0.0f);
     o.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
     return o;
 }

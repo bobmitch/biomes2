@@ -382,6 +382,13 @@ public:
     // 0 takes it out, which is the A/B for anything that looks like a
     // second shadow round a campfire.
     void set_local_fill(float k) { local_fill_ = k; }
+    // FIRE BY DAY (renderer.cpp, fire_gain): how far a flame's, a spark's,
+    // an ember's and a burning piece's glow follow the eye up into daylight.
+    // 0 the authored night nits at every hour, 1 as bright against the scene
+    // at noon as at midnight; 0.9 ships. Live, the tuning panel's Lighting group.
+    void set_fire_day(float k) { fire_day_ = k < 0.0f ? 0.0f : k; }
+    float fire_day() const { return fire_day_; }
+    float fire_gain() const;
     float local_fill() const { return local_fill_; }
     // How far towards the light the fill's visibility is tested from. 0 is
     // the direct light's own shadow, which is what ships: any reach at all
@@ -1396,6 +1403,11 @@ private:
     bool build_lm_on_ = true;
     const build::Structures* structures_ = nullptr;
     float local_fill_ = 0.2f;        // kLocalFill (local_lights.hlsli), live
+    float fire_day_ = 0.9f;          // fire_gain's exponent, live
+    // Middle grey beside a campfire after dark, in nits: what every fire's
+    // authored nits were tuned against (measured: a still at 23:00 beside
+    // one meters exposure x1.35, so 0.18 / 1.35 = 0.133).
+    static constexpr float kFireNightGrey = 0.15f;
     float local_fill_reach_ = 0.0f;  // kFillReach: 0, the direct light's own shadow
     float shadow_normal_offset_ = 1.5f;   // texels (cascade_pcss)
     float shadow_bias_ = 0.03f;           // metres of constant depth bias
