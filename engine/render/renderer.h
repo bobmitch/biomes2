@@ -165,6 +165,32 @@ public:
     // is shader editing, so this stays reachable.
     bool reload_shaders(std::string& error);
 
+    // --- Reloading what is DATA (ADR-015 phase 0) --------------------------
+    // Both wait for the GPU before they touch anything: these rebuild
+    // buffers a frame in flight may still be reading.
+    //
+    // game/data/particles.json. The pool's per-kind ring slices come out of
+    // the table's budgets and a live particle carries its kind INDEX, so
+    // the only honest answer is to throw the pool away -- which costs
+    // nothing, since a particle is a moment and not a thing. On failure the
+    // OLD table is put back; if even that fails the layer goes off and says
+    // so, which is the one outcome this cannot make atomic.
+    bool reload_particles(std::string& error);
+    // game/data/pieces.json. The caller re-points Structures and Placement
+    // and restores the placed pieces by id; this does the GPU half -- the
+    // per-type meshes, the scan rows and the surface cache's atlas. A scan
+    // name the library has not got cannot arrive this way (the texture
+    // arrays are built once in init): `missing_scan` names the first such
+    // and the piece draws its procedural grain until a restart.
+    bool reload_builds(const build::PieceTable* table, std::string& missing_scan,
+                       std::string& error);
+
+private:
+    // The passes that hang off the particle table once its pool is up.
+    bool reload_particle_passes(const particles::ParticleTable& table, std::string& error);
+
+public:
+
     // Off for benchmarking: with vsync on, every measurement reads 60 and
     // says nothing about how much headroom there is.
     void set_vsync(bool on) { vsync_ = on; }

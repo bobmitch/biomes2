@@ -1,5 +1,5 @@
 {
-  "_note": "Gameplay data (engine/player/items.h): the player's numbers, the clock, what a new game starts with and every item. Never in the golden hash. Foods follow Valheim: health and stamina raise the MAXIMUM of each while the food lasts (its value is (time left / duration)^food_decay_power of the full amounts), regen is health a tick (every regen_interval_s), duration_s is seconds of play, and a food can be eaten again once below food_refresh_at of its time. A tool's `tool` block is what it does to a creature and when: damage a hit, reach_m from the eye along the swing (engine/mobs/combat.h), and the swing's timing (engine/player/swing.h) -- impact_s after the press the blow LANDS, at the point in the animation where the head meets the wood, and recover_s after that the next swing may start. A click arriving inside a swing is kept if the swing is within the player block's swing_buffer_s of ending, and swung as it frees up. anim is the clip the upper body plays and anim_s how much of it (0 for all): the axe takes 0.78 s of UAL's 1.533 s Sword_Attack, whose strike runs 0.33-0.50 s and which holds a second swing after it. Icons are shapes in a unit square, y down, painted in order: e [cx, cy, rx, ry] an ellipse, r [x0, y0, x1, y1] a rectangle turned rot degrees, p [x, y, ...] a polygon; c #rrggbb[aa], sRGB.",
+  "_note": "Gameplay data (engine/player/items.h): the player's numbers, the clock, what a new game starts with and every item. Never in the golden hash. Foods follow Valheim: health and stamina raise the MAXIMUM of each while the food lasts (its value is (time left / duration)^food_decay_power of the full amounts), regen is health a tick (every regen_interval_s), duration_s is seconds of play, and a food can be eaten again once below food_refresh_at of its time. A tool's `tool` block is what it does to a creature and when: damage a hit, reach_m from the eye along the swing (engine/mobs/combat.h), and the swing's timing (engine/player/swing.h) -- impact_s after the press the blow LANDS, at the point in the animation where the head meets the wood, and recover_s after that the next swing may start. A click arriving inside a swing is kept if the swing is within the player block's swing_buffer_s of ending, and swung as it frees up. anim is the clip the upper body plays and anim_s how much of it (0 for all): the axe takes 0.78 s of UAL's 1.533 s Sword_Attack, whose strike runs 0.33-0.50 s and which holds a second swing after it. `world: true` says the WORLD provides this item -- chopped, picked, mined -- which is what RecipeTable::reachable seeds its closure with: without it an item that is both gathered and crafted reads as a cycle and the whole table is refused. Icons are shapes in a unit square, y down, painted in order: e [cx, cy, rx, ry] an ellipse, r [x0, y0, x1, y1] a rectangle turned rot degrees, p [x, y, ...] a polygon; c #rrggbb[aa], sRGB.",
   "player": {
     "base_health": 25, "base_stamina": 50,
     "regen_interval_s": 10, "regen_base": 0,
@@ -63,7 +63,7 @@
     {"item": "jackhammer", "slot": 7}
   ],
   "items": [
-    {"id": "wood", "name": "Wood", "kind": "resource", "stack": 50,
+    {"id": "wood", "name": "Wood", "world": true, "kind": "resource", "stack": 50,
      "description": "Split from a felled trunk. Burns, and builds.",
      "icon": [
        {"r": [0.08, 0.30, 0.92, 0.46], "rot": -6, "c": "#6b4a2b"},
@@ -77,7 +77,7 @@
        {"r": [0.20, 0.80, 0.80, 0.93], "rot": -3, "c": "#6b4a2b"},
        {"e": [0.235, 0.865, 0.045, 0.068], "rot": -3, "c": "#c79a62"}
      ]},
-    {"id": "strawberry", "name": "Strawberries", "kind": "food", "stack": 50,
+    {"id": "strawberry", "name": "Strawberries", "world": true, "kind": "food", "stack": 50,
      "description": "Small, sweet and red. A little health, a good deal of stamina.",
      "food": {"health": 8, "stamina": 22, "regen": 1, "duration_s": 600},
      "icon": [
@@ -96,7 +96,7 @@
        {"e": [0.57, 0.81, 0.014, 0.018], "c": "#f6dc72"},
        {"p": [0.5, 0.27, 0.27, 0.22, 0.38, 0.33, 0.20, 0.37, 0.41, 0.40, 0.5, 0.37, 0.59, 0.40, 0.80, 0.37, 0.62, 0.33, 0.73, 0.22], "c": "#3f9a3a"}
      ]},
-    {"id": "glow_mushroom", "name": "Glowing mushroom", "kind": "food", "stack": 50,
+    {"id": "glow_mushroom", "name": "Glowing mushroom", "world": true, "kind": "food", "stack": 50,
      "description": "A pale blue cap that glows in the dark of the caves. Filling, and it lasts.",
      "food": {"health": 14, "stamina": 14, "regen": 1, "duration_s": 900},
      "icon": [

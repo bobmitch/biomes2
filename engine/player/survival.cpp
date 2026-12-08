@@ -504,6 +504,48 @@ bool Survival::save(const char* path, std::string& error) const {
     return true;
 }
 
+void Survival::remap_items(const ItemTable& previous) {
+    if (!table_) return;
+    // By id, through the table it used to be. An index the OLD table did
+    // not have either is a bug upstream; it is dropped rather than read.
+    auto carry = [&](int old_index) {
+        if (!previous.valid(old_index)) return -1;
+        return table_->find(previous[old_index].id);
+    };
+    Inventory moved;
+    moved.set_table(table_);
+    int equipped = -1;
+    for (int i = 0; i < Inventory::kSlots; ++i) {
+        const Slot& s = inv_.at(i);
+        if (s.empty()) continue;
+        const int now = carry(s.item);
+        if (now < 0) continue;              // the table no longer has it
+        // add_at, not a write: the item's stack size may have changed with
+        // it, and a slot holding more than the new stack allows is a bag
+        // that cannot be put down and picked up again. What a shrunken
+        // stack leaves over goes wherever it fits rather than evaporating.
+        const int over = moved.add_at(i, now, s.count);
+        if (over > 0) moved.add(now, over);
+        if (i == equipped_) equipped = i;
+    }
+    inv_ = moved;
+    equipped_ = equipped;
+    std::vector<ActiveFood> foods;
+    for (const ActiveFood& a : foods_) {
+        const int now = carry(a.item);
+        if (now < 0 || (*table_)[now].kind != ItemKind::Food) continue;
+        ActiveFood f = a;
+        f.item = now;
+        foods.push_back(f);
+    }
+    foods_.swap(foods);
+    if (Inventory::valid(equipped_) && (inv_.at(equipped_).empty() ||
+                                        (*table_)[inv_.at(equipped_).item].kind != ItemKind::Tool))
+        equipped_ = -1;
+    // The maxima are the foods' and the tuning's, both of which just moved.
+    clamp_to_max();
+}
+
 bool Survival::load(const char* path, std::string& error) {
     FILE* f = std::fopen(path, "r");
     if (!f) { error = std::string("no ") + path; return false; }

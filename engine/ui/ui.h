@@ -42,6 +42,15 @@ public:
     void shutdown();   // after the GPU is idle
     bool ready() const { return context_ != nullptr; }
 
+    // Run game/scripts and game/ui again (ADR-015 phase 0, F12). There is
+    // no finer unit: the Lua state holds the documents, their event
+    // listeners and every closure the scripts made, so dropping it is the
+    // only way to be sure none of the old ones is left. It is shutdown and
+    // init over again -- which picks up .rml and .rcss with the Lua -- and
+    // costs whatever was open: the reload lands on the HUD. Call it after
+    // the GPU is idle, as shutdown asks.
+    bool reload(std::string& error);
+
     // Win32 messages, before the game sees them. True: the UI consumed it.
     bool on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captured);
     void update(float dt);
@@ -58,6 +67,11 @@ private:
     std::unique_ptr<Impl> impl_;
     Rml::Context* context_ = nullptr;
     Host* host_ = nullptr;
+    // What init was given, so reload() can give it again: shutdown takes
+    // the Impl that was holding the window with it.
+    HWND hwnd_ = nullptr;
+    ID3D12Device* device_ = nullptr;
+    UINT width_ = 0, height_ = 0;
 };
 
 }  // namespace ui

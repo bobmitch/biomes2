@@ -187,6 +187,17 @@ public:
     bool save(const char* path, std::string& error) const;
     bool load(const char* path, std::string& error);
 
+    // THE ITEM TABLE CHANGED UNDER A LIVE PLAYER (the F12 reload). A slot
+    // and a food hold an INDEX, so every one of them has to be read back
+    // through the id it used to mean: `previous` is the table as it was,
+    // `table_` is already the new one. An item the new table has not got
+    // takes its slot with it, exactly as a save's load drops one -- the
+    // same rule, because it is the same problem.
+    //
+    // `held_` is ids and is untouched, so discovery survives a rename of
+    // everything else; `known_` is rebuilt by set_recipes.
+    void remap_items(const ItemTable& previous);
+
 private:
     void clamp_to_max();
     // Mark an item held, and announce whatever that unlocked. `announce`

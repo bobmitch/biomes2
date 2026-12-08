@@ -6,7 +6,8 @@ None of these blocks anything that works today. Ordered by area, not by
 priority.
 
 Last gathered: 2026-11-21, after the exploration fog; creatures added
-2026-11-27, combat the same day; particles and smoke (ADR-008) 2026-11-28.
+2026-11-27, combat the same day; particles and smoke (ADR-008) 2026-11-28;
+the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 ## Gameplay: survival, the inventory, forage
 
@@ -1321,6 +1322,50 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   per-biome mist map, which is baked once. [UI and scripting]
 - Keys are fixed: the controls screen is a table in `menu.lua`, not a
   binding table. The engine's own hotkeys stay in `wnd_proc`. [UI and scripting]
+
+## Reloading data and scripts (ADR-015 phase 0, built)
+
+- **Archetype hot reload is not done** (roadmap A6), and it is the one a
+  world-shape phase will want: fourteen engine files read
+  `archetypes.json`, it feeds the field function itself, and reloading it
+  means regenerating the world -- `g_arch` re-uploaded, every resident
+  chunk re-meshed, the forest (~380 ms) and fog maps re-baked, the scan
+  library's texture arrays rebuilt, flat sites, caves, trees, rocks and
+  forage re-placed, the navmesh thrown away, the golden hash moved.
+  [Reloading what is data]
+- **A reloaded `pieces.json` cannot introduce a NEW scan pack.** The
+  texture arrays are built once in `Renderer::init` from the names
+  `set_extra_scans` was given before it, so a row naming a pack that is
+  not loaded would silently draw layer 0 -- a real scan, the wrong one.
+  `reload_builds` names it instead and the piece keeps its procedural
+  grain until a restart. [Reloading what is data]
+- **A script or data file ADDED after startup is not watched.** The glob
+  runs once; its key still fires if a sibling moved, so a new module that
+  an existing script requires is picked up, and a brand-new one on its own
+  is not. [Reloading what is data]
+- **`tools/progression/validate.py` still reads `data.py`**, not the
+  shipping JSON (ADR-015 decision 9 says it moves when the JSON becomes
+  the source). So its REACHABILITY rule lives twice: in that script for
+  the catalogue, and in `RecipeTable::reachable` for the tables the engine
+  loads. CI runs both but over different data. [Reloading what is data]
+- **`RecipeTable::reachable` checks a cycle, not a GATE.** It asks whether
+  a recipe's cost and station can ever be reached; it does not ask whether
+  the tool to harvest a `world` item can be, which is what `validate.py`'s
+  tool tiers do. Those are ADR-015 decision 0's capabilities and do not
+  exist in the engine yet. [Reloading what is data]
+- **The UI reload loses whatever was open** (it lands on the HUD) and
+  recreates the UI's own D3D12 pipeline, because the Lua state owns the
+  documents and dropping it is the only way to be sure no old closure is
+  left. A finer unit would need the scripts to be reloadable module by
+  module. [Reloading what is data]
+- **A creature's per-tick session state is reset** by a script reload: the
+  tick phase and whether `on_wake` has run. Its behaviour's own `state`,
+  `state_t` and `mark` live on the `Mob` and come through. [Reloading what
+  is data]
+- **The reload is not reachable headlessly except through
+  `--reload-test`**, which drives `reload_data` directly. There is no
+  `--reload <key>` flag for a mode that wants to swap one table mid-run.
+  [Reloading what is data]
 
 ## Creatures (ADR-007)
 

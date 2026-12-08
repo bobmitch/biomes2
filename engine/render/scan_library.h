@@ -97,6 +97,14 @@ public:
     int add_row(const std::string& primary, const float primary_srgb[3], const std::string& secondary,
                 const float secondary_srgb[3], bool always = false);
     UINT rows_left() const { return table_ ? kExtraRows - extra_rows_ : 0u; }
+    // Is this pack in the arrays at all? They are built once at init, so a
+    // table reloaded later can name one that is not there (F12).
+    bool has(const std::string& name) const { return info_.find(name) != info_.end(); }
+    // Hand every extra row back. The rows are written in place in an upload
+    // heap, so re-adding them overwrites; the caller must have waited for
+    // the GPU first. Only the piece table claims extra rows, and only
+    // init_builds claims them, so this is that one reload's undo.
+    void reset_rows() { extra_rows_ = 0; }
     bool ready() const { return layers_ > 0; }
     // Each biome's authored rock albedo, linear, rgb per biome (the seabed
     // last): what the heightfield GI's top-down pass sees of a rock.

@@ -91,6 +91,10 @@ Ui::~Ui() { shutdown(); }
 bool Ui::init(HWND hwnd, ID3D12Device* device, UINT width, UINT height, Host* host, std::string& error) {
     impl_.reset(new Impl());
     host_ = host;
+    hwnd_ = hwnd;
+    device_ = device;
+    width_ = width;
+    height_ = height;
     impl_->hwnd = hwnd;
     impl_->system.SetWindow(hwnd);
     if (!impl_->render.init(device, DXGI_FORMAT_R8G8B8A8_UNORM, error)) {
@@ -133,6 +137,22 @@ bool Ui::init(HWND hwnd, ID3D12Device* device, UINT width, UINT height, Host* ho
     }
     Rml::Log::Message(Rml::Log::LT_INFO, "ui up: %ux%u, %d documents", width, height, context_->GetNumDocuments());
     return true;
+}
+
+bool Ui::reload(std::string& error) {
+    if (!device_) { error = "the ui was never up"; return false; }
+    // The size the CONTEXT has now, not the one init was given: the window
+    // may have been resized since, and coming back at the old size would
+    // put the HUD in the wrong corner until the next resize.
+    if (context_) {
+        const Rml::Vector2i dim = context_->GetDimensions();
+        if (dim.x > 0 && dim.y > 0) { width_ = UINT(dim.x); height_ = UINT(dim.y); }
+    }
+    shutdown();
+    // A script that no longer runs leaves the game with NO UI, which is the
+    // same state a bad script at startup leaves (Esc still quits). It is
+    // recoverable: fix the file and press the key again.
+    return init(hwnd_, device_, width_, height_, host_, error);
 }
 
 void Ui::shutdown() {

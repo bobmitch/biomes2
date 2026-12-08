@@ -181,6 +181,7 @@ bool ItemTable::load(const char* path, std::string& error) {
             d.id = e.string("id");
             d.name = e.string("name");
             if (e.has("description")) d.description = e.string("description");
+            if (e.has("world")) d.world = e.boolean("world");
             if (e.has("stack")) d.stack = int(e.number("stack"));
             if (d.stack < 1) throw std::runtime_error(d.id + ": stack must be at least 1");
             const std::string kind = e.has("kind") ? e.string("kind") : "resource";

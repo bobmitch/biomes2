@@ -363,6 +363,30 @@ bool Creatures::save(const char* path, std::string& error) const {
     return ok;
 }
 
+void Creatures::remap_kinds(const CreatureTable& previous) {
+    if (!table_) return;
+    std::vector<int> map(previous.kinds.size(), -1);
+    for (size_t k = 0; k < previous.kinds.size(); ++k) map[k] = table_->find(previous.kinds[k].id);
+    auto carry = [&](std::vector<Mob>& v) {
+        std::vector<Mob> keep;
+        keep.reserve(v.size());
+        for (Mob& m : v) {
+            if (m.kind < 0 || size_t(m.kind) >= map.size() || map[size_t(m.kind)] < 0) continue;
+            m.kind = map[size_t(m.kind)];
+            // Health is the KIND'S maximum and the row may have moved it.
+            const float max_h = table_->kinds[size_t(m.kind)].health;
+            if (m.health > max_h) m.health = max_h;
+            keep.push_back(m);
+        }
+        v.swap(keep);
+    };
+    carry(live_);
+    for (auto& z : zones_) {
+        carry(z.second.frozen);
+        if (z.second.wait.size() != table_->spawns.size()) z.second.wait.clear();
+    }
+}
+
 bool Creatures::load(const char* path, std::string& error) {
     if (!table_) { error = "creatures: no table"; return false; }
     FILE* f = std::fopen(path, "rb");
