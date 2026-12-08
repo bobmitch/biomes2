@@ -1773,13 +1773,21 @@ void build_caves(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
         for (int j = -n; j < n; ++j) {
             for (int i = -n; i < n; ++i) {
                 // The cell counts towards the biome's guarantee if its centre
-                // stands on the biome's dry land.
+                // stands on the biome's dry land -- and ADR-015's ring is not
+                // that. Its crest is high and dry and the dominant biome
+                // there is whatever the cell weights say, so a ring cell
+                // counted towards the guarantee and could never meet it:
+                // every spot it tries is inside the ring, which cave mouths
+                // keep off. Measured, that alone took forest from 1.80 to
+                // 1.57 per km2 against a 2.0 target. It changes only this
+                // COUNT, never which caves are placed.
                 const float ccx = (static_cast<float>(i) + 0.5f) * cell;
                 const float ccz = (static_cast<float>(j) + 0.5f) * cell;
                 bool candidate = false;
                 if (ccx * ccx + ccz * ccz <= 0.81f * R * R) {
                     float wt = 0.0f;
-                    if (dominant(ccx, ccz, wt) == b && height_at(ccx, ccz) > sea + ct.shore)
+                    if (dominant(ccx, ccz, wt) == b && height_at(ccx, ccz) > sea + ct.shore &&
+                        !wall_near(w, table, ccx, ccz, 0.0f))
                         candidate = true;
                 }
                 if (candidate) ++w.cave_cells[bi];

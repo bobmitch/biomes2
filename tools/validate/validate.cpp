@@ -661,6 +661,14 @@ static SeedResult eval_seed(uint64_t world_seed,
                 if (rr > 1.0f) continue;
                 if (layer0_height(x, z, rr, w.l0) < wp.sea_level - 0.05f) continue;
                 if (terrain_height(w, wp, table, x, z, rr) <= wp.sea_level + 0.25f) continue;
+                // ADR-015: not the ring. This check exists for land the world
+                // GREW with no biome cell in reach -- bare layer 0 with no
+                // profile, the seabed's material, nothing growing on it. The
+                // ring is built stone standing over the sea on purpose, it
+                // has no biome by design, and every placement layer already
+                // keeps off it. Measured: 10 samples in 534k, all of them
+                // here (0 with --no-wall).
+                if (wall_near(w, table, x, z, 0.0f)) continue;
                 ++dry;
                 int b[4]; float wt[4];
                 const int nm = biome_mix(w, wp, x, z, b, wt);
@@ -2170,6 +2178,7 @@ int main(int argc, char** argv) {
     uint64_t section_seed = 0;
     float section_width = 4000.0f;
     bool land_sweep = false;
+    bool no_wall = false;   // ADR-015 decision 3's A/B: the ring is not built
     float land_target = -1.0f;
     uint64_t closeup_seed = 0;
     int  tile = 192;
@@ -2244,6 +2253,7 @@ int main(int argc, char** argv) {
         // ADR-015 phase 1. Each is the A/B for one decision on its own, which
         // is how the inverted world was measured a piece at a time.
         else if (!std::strcmp(argv[i], "--invert"))                       wp.danger_invert = true;
+        else if (!std::strcmp(argv[i], "--no-wall"))                      no_wall = true;
         else if (!std::strcmp(argv[i], "--no-invert"))                    wp.danger_invert = false;
         else if (!std::strcmp(argv[i], "--r-land") && i + 1 < argc)       wp.r_land = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--centre-radius") && i + 1 < argc) wp.centre_radius = static_cast<float>(std::atof(argv[++i]));
@@ -2294,7 +2304,12 @@ int main(int argc, char** argv) {
         std::printf("FAILED to load archetypes: %s\n", e.what());
         return 1;
     }
-    std::printf("archetypes: %d biomes, invariants OK\n", static_cast<int>(table.size()));
+    // ADR-015 decision 3's A/B. Clearing `present` is the whole switch: the
+    // radius is not solved, the crest is not solved, wall_apply does nothing
+    // and every placement layer's wall_near returns false.
+    if (no_wall) table.wall.present = false;
+    std::printf("archetypes: %d biomes, invariants OK%s\n", static_cast<int>(table.size()),
+                no_wall ? " (wall OFF)" : "");
 
     if (cave_sites) {
         // Every placed cave of one seed, nearest the spawn first: for a --cam.

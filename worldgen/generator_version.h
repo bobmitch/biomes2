@@ -129,7 +129,34 @@ namespace worldgen {
 //      biome only what they hold: quota error max 8.3% -> 5.7%, Spearman
 //      min 0.92 -> 0.95. Land cells a seed 685 -> 1305; land, landmasses
 //      and the density per dry hectare unchanged.
-static const int kGeneratorVersion = 22;
+//  23  ADR-015 phase 1, the INVERTED world. Danger runs inward --
+//      D = saturate(1 - (r / r_land)^2 + w fbm), r_land 0.85 -- so the calm
+//      start is the outer land ring and Olympus is the centre. With it: a
+//      centre floor (0.20) and an additive DOME (0.70) blending out by
+//      r 0.20, which puts the world's highest point at the centre on every
+//      seed, deliberately (the design doc rejected exactly this dome for
+//      exactly that reason, and for Olympus it is the specification); a
+//      tenth biome row, `olympus`, placed by GEOMETRY rather than by quota
+//      (centre_radius 0.12), because its disc is a fixed 4.5 km2 while a
+//      seed's land runs 84-107 km2 and any fixed area_fraction misses the
+//      10% quota tolerance on both tails; and a WALL, one closed ring whose
+//      radius is solved per seed so the land outside it is the start tiers'
+//      quota plus a pocket (r 0.691, 0.663-0.721), with its crest solved per
+//      seed too. danger_preferred runs in tier order now, because layer 3
+//      orders by danger and nothing else, so tiers that disagreed with it
+//      took the start tiers' land.
+//
+//      AND THE GATE'S INSTANCE PINS MOVED, which is a change to what is
+//      SAMPLED and not to the world. Layers 8, 9 and 10 were pinned at "the
+//      first 24 land cells", and scatter_cells emits points centre-outward,
+//      so those sites sat at mean r 0.136 -- the calm middle, which was also
+//      the lush middle. Inverted, the same sites land in rift and glacier:
+//      1141 trees a seed became 99, and layer 10 pinned ZERO instances. The
+//      sites are 24 cells spread through the sorted danger range now. It was
+//      verified as a test-only change before the world moved: with the
+//      ADR-015 switches off, every reading validate prints was identical to
+//      the digit and only the hashes moved.
+static const int kGeneratorVersion = 23;
 
 }  // namespace worldgen
 
