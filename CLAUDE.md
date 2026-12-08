@@ -126,7 +126,7 @@ else; on seed 0 it is at r 6952 m with a 293 m crest. `danger_preferred`
 was retuned into tier order with it. **Every coordinate, `--cam` line
 and measured view in this file that predates v23 is somewhere else
 again**, and the spawn has moved from the middle of the disc to its rim:
-on seed 0 it is now (-848, 10.8, 8624), 8666 m from the centre, where
+on seed 0 it is now (4893, 6.5, -5646), 7471 m from the centre, where
 v18 put it at (736, 41.6, -288). `build/startup.txt` names the spawn,
 the wall's radius and crest, and a `--cam` that stands outside the ring
 looking in. The A/Bs are `validate --no-invert` / `--no-wall` /
