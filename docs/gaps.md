@@ -1237,31 +1237,15 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   so a site's level wanders a little more from seed to seed than it did.
   Unmeasured. [Micro-relief and flat sites]
 
-- **Land exists where no biome cell does, and it is the bare sand.** Layer 0
-  decides land by noise; layer 3 assigns biomes to CELLS. On v18's
-  archipelago the two come apart: at (1099, 26.9, -252) -- dry ground 365 m
-  from the spawn, reachable on foot -- `--pick` finds all FOUR nearest cells
-  are ocean, and the viewer's inspector agrees, printing `biome none (sea)`.
-  Everything downstream then defaults: `terrain_height`'s `layer4_blend` gets
-  no land weight, so the shape is pure layer 0 (smooth, featureless, no
-  profile and no micro-relief); `terrain_material` takes its `wl == 0` branch
-  and paints the seabed whatever `seabed.above_sea` says; and the foliage
-  bake returns early, so nothing grows. That is what the hundreds of metres
-  of empty sand on the spawn island ARE -- not a material bug, a hole in the
-  biome coverage. It was invisible until the seabed fade greened the land
-  round it, and now reads as a hard stepped line where the fourth cell stops
-  being land. The levers: scatter or assign cells so every land point has a
-  land cell in reach, or let the blend fall back to the nearest land cell
-  however far (both move the heights, so a generator version bump).
-  [Terrain surface materials; Micro-relief and flat sites]
-- **An hour went into the wrong diagnosis of that line.** It is straight and
-  quantised to the mesh, so it read as an iso-height contour being
-  rasterised, and a wander term was added to the seabed fade's threshold to
-  break it up. The line did not move (a 30 m wander only scattered sandy
-  blobs through the grass elsewhere, which is how the term was shown to be
-  live at all). `--pick` on the sand side, printing the four nearest cells,
-  was what settled it in one run. The wander was removed. Pick the pixel
-  before theorising about the shader. [Terrain surface materials]
+- **Beaches are thin since v22.** Land with no biome cell -- 3.4% of all
+  dry land, the wide bare sand round the spawn island -- is gone
+  (`land_cell_share`, validate's `land coverage`). What made those
+  stretches read as beach was the bug: sand now shows only where an
+  all-sea cell is among the blend's four, so most coasts are grass or wood
+  to a thin strip at the waterline. A deliberate beach wants a term of its
+  own -- a band over sea level by height and slope, in `terrain_material`
+  -- which is presentation and outside the hash. [Terrain surface
+  materials]
 
 ## Placed caves (v19)
 

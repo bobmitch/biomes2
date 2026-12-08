@@ -81,6 +81,8 @@ struct SeedResult {
     float seam_h = 0.0f;        // worst heightfield STEP where the nearest-4 cell set changes
     float seam_t = 0.0f;        // the same for the layer-6 3D term
     int   seam_crossings = 0;   // places measured
+    int   cover_dry = 0;        // dry-land samples tested for a land cell in reach
+    int   cover_bare = 0;       // ... with no land cell among the blend's four
     float cave_fraction = 0.0f;   // subsurface samples that are air
     float overhang_cols = 0.0f;   // land columns whose surface is crossed twice or more
     int   entrance_trunks = 0;      // shafts that reached cave air
@@ -229,10 +231,10 @@ static SeedResult eval_seed(uint64_t world_seed,
         }
         int best = -1;
         for (int i = 0; i < n; ++i) {
-            if (biome[i] != static_cast<int>(calmest) || !cells[i].is_land) continue;
+            if (biome[i] != static_cast<int>(calmest) || !cells[i].mostly_land()) continue;
             bool coastal = false;
             for (int k = graph.offset[i]; k < graph.offset[i + 1]; ++k) {
-                if (!cells[graph.list[k]].is_land) { coastal = true; break; }
+                if (!cells[graph.list[k]].mostly_land()) { coastal = true; break; }
             }
             if (!coastal) continue;
             if (best < 0) { best = i; continue; }
@@ -256,9 +258,9 @@ static SeedResult eval_seed(uint64_t world_seed,
         std::vector<int> comp(n, -1);
         std::vector<int> stack;
         int land_total = 0;
-        for (int i = 0; i < n; ++i) if (cells[i].is_land) ++land_total;
+        for (int i = 0; i < n; ++i) if (cells[i].mostly_land()) ++land_total;
         for (int i = 0; i < n; ++i) {
-            if (!cells[i].is_land || comp[i] >= 0) continue;
+            if (!cells[i].mostly_land() || comp[i] >= 0) continue;
             const int id = out.landmasses++;
             int size = 0;
             comp[i] = id;
@@ -268,7 +270,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                 ++size;
                 for (int k = graph.offset[c]; k < graph.offset[c + 1]; ++k) {
                     const int nb2 = graph.list[k];
-                    if (comp[nb2] >= 0 || !cells[nb2].is_land) continue;
+                    if (comp[nb2] >= 0 || !cells[nb2].mostly_land()) continue;
                     comp[nb2] = id;
                     stack.push_back(nb2);
                 }
@@ -548,6 +550,39 @@ static SeedResult eval_seed(uint64_t world_seed,
         out.seam_crossings = crossings;
     }
 
+    // --- land coverage ---
+    // Every point of dry land must have a LAND cell among the four the
+    // blend reads, or it has no biome: layer 4 gets no profile (the shape is
+    // bare layer 0), the material takes the seabed, nothing grows on it. Up
+    // to v21 a cell was land only when more than half of it was, and on the
+    // archipelago a coast's mostly-sea cells left whole beaches of it --
+    // 365 m from the spawn on seed 0. Sampled on the final height, so it is
+    // the ground a player stands on.
+    {
+        const float R = wp.radius;
+        const int   CG = 192;
+        const float cs = 2.0f * R / CG;
+        int dry = 0, bare = 0;
+        for (int gj = 0; gj < CG; ++gj) {
+            const float z = -R + (gj + 0.5f) * cs;
+            for (int gi = 0; gi < CG; ++gi) {
+                const float x = -R + (gi + 0.5f) * cs;
+                const float rr = std::sqrt(x * x + z * z) / R;
+                if (rr > 1.0f) continue;
+                if (layer0_height(x, z, rr, w.l0) < wp.sea_level - 0.05f) continue;
+                if (terrain_height(w, wp, table, x, z, rr) <= wp.sea_level + 0.25f) continue;
+                ++dry;
+                int b[4]; float wt[4];
+                const int nm = biome_mix(w, wp, x, z, b, wt);
+                float sum = 0.0f;
+                for (int k = 0; k < nm; ++k) sum += wt[k];
+                if (sum <= 0.0f) ++bare;
+            }
+        }
+        out.cover_dry = dry;
+        out.cover_bare = bare;
+    }
+
     // --- layer 6 volumetrics ---
     // A column with more than one sign change above the ground is an actual
     // overhang. Without this, overhang_strength could be doing nothing but
@@ -601,7 +636,7 @@ static SeedResult eval_seed(uint64_t world_seed,
         out.tree_area.assign(nb, 0.0);
         const float cell = table.trees.cell;
         for (int i = 0; i < n; ++i) {
-            if (biome[i] < 0) continue;
+            if (biome[i] < 0 || !cells[i].mostly_land()) continue;
             const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
             const int cj = static_cast<int>(std::floor(w.pts[i].second / cell));
             for (int jj = cj - 4; jj < cj + 4; ++jj) {
@@ -611,6 +646,9 @@ static SeedResult eval_seed(uint64_t world_seed,
                     float bw[4];
                     const int m = biome_mix(w, wp, cx, cz, bb, bw);
                     if (m == 0) continue;
+                    // Dry ground only (v22): a coastal cell's biome now reaches the sea
+                    // round it, which grows nothing and would dilute the density.
+                    if (layer0_height(cx, cz, std::sqrt(cx * cx + cz * cz) / wp.radius, w.l0) <= wp.sea_level) continue;
                     int dom = 0;
                     for (int k = 1; k < m; ++k) if (bw[k] > bw[dom]) dom = k;
                     TreeInstance t;
@@ -630,7 +668,7 @@ static SeedResult eval_seed(uint64_t world_seed,
             const float cell = kind == 0 ? table.rocks.boulder.cell : table.rocks.outcrop.cell;
             const int half = kind == 0 ? 4 : 1;
             for (int i = 0; i < n; ++i) {
-                if (biome[i] < 0) continue;
+                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
                 const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
                 const int cj = static_cast<int>(std::floor(w.pts[i].second / cell));
                 for (int jj = cj - half; jj < cj + half; ++jj) {
@@ -640,6 +678,9 @@ static SeedResult eval_seed(uint64_t world_seed,
                         float bw[4];
                         const int m = biome_mix(w, wp, cx, cz, bb, bw);
                         if (m == 0) continue;
+                        // Dry ground only (v22): a coastal cell's biome now reaches the sea
+                        // round it, which grows nothing and would dilute the density.
+                        if (layer0_height(cx, cz, std::sqrt(cx * cx + cz * cz) / wp.radius, w.l0) <= wp.sea_level) continue;
                         int dom = 0;
                         for (int k = 1; k < m; ++k) if (bw[k] > bw[dom]) dom = k;
                         RockInstance rk;
@@ -659,7 +700,7 @@ static SeedResult eval_seed(uint64_t world_seed,
         for (size_t s = 0; table.forage.present && s < table.forage.species.size(); ++s) {
             const float cell = table.forage.species[s].cell;
             for (int i = 0; i < n; ++i) {
-                if (biome[i] < 0) continue;
+                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
                 const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
                 const int cj = static_cast<int>(std::floor(w.pts[i].second / cell));
                 for (int jj = cj - 2; jj < cj + 2; ++jj) {
@@ -669,6 +710,9 @@ static SeedResult eval_seed(uint64_t world_seed,
                         float bw[4];
                         const int m = biome_mix(w, wp, cx, cz, bb, bw);
                         if (m == 0) continue;
+                        // Dry ground only (v22): a coastal cell's biome now reaches the sea
+                        // round it, which grows nothing and would dilute the density.
+                        if (layer0_height(cx, cz, std::sqrt(cx * cx + cz * cz) / wp.radius, w.l0) <= wp.sea_level) continue;
                         int dom = 0;
                         for (int k = 1; k < m; ++k) if (bw[k] > bw[dom]) dom = k;
                         fs.clear();
@@ -781,7 +825,7 @@ static SeedResult eval_seed(uint64_t world_seed,
             std::vector<TreeInstance> ts;
             int tiles = 0;
             for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0) continue;
+                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
                 ++tiles;
                 const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
                 const int cj = static_cast<int>(std::floor(w.pts[i].second / cell));
@@ -853,7 +897,7 @@ static SeedResult eval_seed(uint64_t world_seed,
             std::vector<RockInstance> rs;
             int tiles = 0;
             for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0) continue;
+                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
                 ++tiles;
                 for (int kind = 0; kind < 2; ++kind) {
                     const RockClass& rc = kind == 0 ? table.rocks.boulder : table.rocks.outcrop;
@@ -891,7 +935,7 @@ static SeedResult eval_seed(uint64_t world_seed,
             std::vector<ForageInstance> fs;
             int tiles = 0;
             for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0) continue;
+                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
                 ++tiles;
                 for (size_t sp = 0; sp < table.forage.species.size(); ++sp) {
                     const float cell = table.forage.species[sp].cell;
@@ -1052,6 +1096,9 @@ struct Summary {
     int   seam_failures = 0;     // a blend step over 5 cm anywhere measured
     float max_seam_h = 0.0f, max_seam_t = 0.0f;
     long  seam_crossings = 0;
+    int   cover_failures = 0;    // a seed with dry land no land cell reaches
+    long  cover_dry = 0, cover_bare = 0;
+    float max_cover_bare = 0.0f; // worst seed's share of dry land uncovered
     float mean_cave_fraction = 0.0f, mean_overhang_cols = 0.0f;
     int river_failures = 0;      // no rivers, or one that climbs or never reaches the sea
     float mean_river_segments = 0.0f;
@@ -1159,6 +1206,12 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.max_seam_h = std::max(sm.max_seam_h, r.seam_h);
         sm.max_seam_t = std::max(sm.max_seam_t, r.seam_t);
         sm.seam_crossings += r.seam_crossings;
+        if (r.cover_bare > 0) ++sm.cover_failures;
+        sm.cover_dry += r.cover_dry;
+        sm.cover_bare += r.cover_bare;
+        if (r.cover_dry > 0)
+            sm.max_cover_bare = std::max(sm.max_cover_bare,
+                                         static_cast<float>(r.cover_bare) / r.cover_dry);
         sm.mean_cave_fraction += r.cave_fraction;
         sm.mean_overhang_cols += r.overhang_cols;
         // 8 is a degeneracy guard, not a target: the measured spread over
@@ -1976,6 +2029,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--detail"))                 detail = true;
         else if (!std::strcmp(argv[i], "--mode") && i + 1 < argc)   ap.quota_mode = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--cellarea") && i + 1 < argc) wp.cell_area_target = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--land-cell-share") && i + 1 < argc) wp.land_cell_share = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--sweep-cells"))            sweep_cells = true;
         else if (!std::strcmp(argv[i], "--sweep-bands"))            sweep_bands = true;
         else if (!std::strcmp(argv[i], "--sweep-w"))                sweep_w = true;
@@ -2923,6 +2977,10 @@ int main(int argc, char** argv) {
                       "worst %.3f m base, %.3f m 3D, %ld crossings",
                       s.seam_failures, s.max_seam_h, s.max_seam_t, s.seam_crossings);
         line("blend seams", s.seam_failures == 0, d);
+        std::snprintf(d, sizeof(d), "%d seeds have dry land with no land cell in reach; "
+                      "%ld of %ld samples, worst seed %.2f%%",
+                      s.cover_failures, s.cover_bare, s.cover_dry, 100.0 * s.max_cover_bare);
+        line("land coverage", s.cover_failures == 0, d);
         std::snprintf(d, sizeof(d), "%.0f segments/seed, all descending and reaching the sea",
                       s.mean_river_segments);
         line("river sanity", s.river_failures == 0, d);
@@ -3043,7 +3101,8 @@ int main(int argc, char** argv) {
                          s.spawn_failures == 0 && s.slope_failures == 0 &&
                          land_mean_ok &&
                          s.river_failures == 0 && s.lod_failures == 0 &&
-                         s.seam_failures == 0 && s.tree_failures == 0 &&
+                         s.seam_failures == 0 && s.cover_failures == 0 &&
+                         s.tree_failures == 0 &&
                          s.rock_failures == 0 && s.flat_failures == 0 &&
                          s.forage_failures == 0 &&
                          // It printed FAIL and never failed the run: the

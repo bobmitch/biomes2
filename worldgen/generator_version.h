@@ -118,7 +118,18 @@ namespace worldgen {
 //      the two bands' amplitudes together, and v17 tuned the coarse one by
 //      eye. Its own feature seed (FEATURE_DETAIL_FINE), so no other layer
 //      moves, and g_arch grows to six rows.
-static const int kGeneratorVersion = 21;
+//  22  a cell is a LAND cell (given a biome by layer 3) when ANY of it is
+//      land, not more than half (WorldParams::land_cell_share 0.5 -> 0). On
+//      v18's archipelago a coast's mostly-sea cells left 3.4% of all dry
+//      land (5.3% on the worst seed, every one of 200) with no land cell
+//      among the four the blend reads: bare layer 0 with no profile or
+//      micro-relief, the seabed's sand, nothing grown -- 365 m from the
+//      spawn on seed 0. validate's `land coverage` now asserts none.
+//      Quotas were already counted in land area, so slivers cost their
+//      biome only what they hold: quota error max 8.3% -> 5.7%, Spearman
+//      min 0.92 -> 0.95. Land cells a seed 685 -> 1305; land, landmasses
+//      and the density per dry hectare unchanged.
+static const int kGeneratorVersion = 22;
 
 }  // namespace worldgen
 

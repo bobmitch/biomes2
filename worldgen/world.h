@@ -87,6 +87,14 @@ struct WorldParams {
     // at either figure.
     float cell_area_target  = 0.12e6f;
     int   grid              = 1024;       // sample grid per side
+    // A cell is a LAND cell -- given a biome by layer 3 -- when more than this
+    // share of its area is land. 0 since v22: any land at all. It was 0.5,
+    // and on v18's archipelago a coast's mostly-sea cells then left dry
+    // ground whose four nearest cells were all ocean: no profile, no detail,
+    // seabed sand, nothing grown (gaps.md, "land exists where no biome cell
+    // does"). Quotas are counted in land area, so a coastal sliver costs its
+    // biome only what it holds. 0.5 is the A/B (`land_cell_share=0.5`).
+    float land_cell_share   = 0.0f;
 
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
