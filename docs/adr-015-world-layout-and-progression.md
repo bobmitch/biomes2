@@ -197,6 +197,15 @@ approximating them:
   sites.
 - **Meteoric iron** only inside crater sites.
 
+**Built at phase 4 as a RULE and not a carrier**: a `site` field on the
+`RockKind` row, a kind name resolved to an index at load, beside
+`max_slope` and `slope_lo/hi`. Sites carry no ore list, because that would
+be a second placement mechanism for rocks -- a stored list the streamer
+must merge with its grid, identities that are not `rock_id(kind, i, j)` --
+where this is one more test on the one mechanism there is. Decision 5's own
+wording is the argument: these are *placement rules the rock layer does not
+have*, and a rule is a test.
+
 ### 6. A sites layer (layer 11)
 
 Shrines, temples, ruins, craters and fissures change the ground and must
@@ -261,6 +270,19 @@ new geometry: a curved floor, a polyline rather than a disc, and steps.
 balanced and can leave a lip on sloping ground; the second guarantees
 the floor is below everything around it, which is what something you are
 meant to find and walk into probably wants.
+
+**Settled at phase 4: `min`, SWEPT rather than argued, and it is DATA**
+(`stamp.from`), so the other stays one edit away. The thing to measure is
+the LIP the open question names, so validate counts it: over every sunken
+kind, how many points on the rim just outside the footprint sit BELOW the
+floor, and by how much. Over 60 seeds, **`min` leaves 13 of 23,104 rim
+points below the floor, worst 2.10 m; `mean` leaves 634 of 22,848, worst
+3.54 m** -- 49 times the lip. That is the difference between a pit you walk
+down into and a terrace you step off, and on a drowned kind it is also the
+difference between a stamp that is wet and one whose downhill half is dry
+while the mean says otherwise. The cost of `min` is unbalanced cut and
+fill, which nothing in this generator charges for. The craters keep
+`mean`, because a bowl's own raised rim IS its lip.
 
 **Four things phase 1's wall learnt that this layer inherits**, since it
 is the same kind of thing -- a per-seed terrain modifier applied by
@@ -755,6 +777,181 @@ read-only copies now; the repo is the source.
    no capability system, so each row's `harvest` block is parsed (so a
    typo is a load failure) and read by nobody. See docs/gaps.md.
 4. **Sites layer** (decision 6). Validate: counts, spread, spacing.
+
+   **Built 2026-12-08, generator_version 25.** `validate` ALL CHECKS PASSED
+   over 200 seeds with this decision's own acceptance list met: every kind
+   meets its count on every seed, boss kinds meet `spread` wherever no rung
+   was used, **0** overlaps and **0** sites over a channel or a flat site, and
+   a `pad` or `sunken_floor` level to **0.000 m** -- the same 2 cm layer 5b's
+   pads are held to. 93 sites a seed. docs/worldgen-design.md's new layer 11
+   has the mechanism; what follows is what this ADR got wrong or left open.
+
+   - **THE SHRINE GUARANTEE HAD TO BE MADE FROM THE PLACEMENT END, and phase
+     2's retrospective was right where phase 4's plan was not.** The plan
+     argued for the opposite -- place shrines by their own scatter and make
+     `near_site_kind` a spawn CRITERION -- on the grounds that the
+     circularity dissolves once the shrine is placed independently, and that
+     it avoids running find_spawn inside build_world. Both true, and the
+     measurement killed it: **105 of 200 seeds strict against a 95% bar**,
+     the shrine binding on 125 and dropped outright by 57. The archipelago is
+     why, and it is the reading this ADR has carried since phase 1 without
+     connecting it to site placement: on foot from spawn is **12.6%** of a
+     seed's land, the spawn landmass holds 14.6%, and there are 32 landmasses
+     a seed. Four shrines scattered over that are almost never on the
+     player's own island, and `spread` -- which exists to push boss sites
+     apart -- makes it worse. A shrine placed FROM the spawn is on its
+     landmass by construction. `build_world` calls `find_spawn` and caches
+     it; `near_site_kind` is live and un-faked, and the loader refuses it
+     naming an anchored kind.
+   - **A SITE IS NOT A FLAT SITE, and that is the tuning lesson.** The first
+     table authored `max_slope` at layer 5b's 0.08-0.14 out of habit, and it
+     was the binding test on every kind that came up short. A flat site hunts
+     ground that is ALREADY level because rare natural level ground is its
+     point; a site STAMPS the ground, so what it needs is somewhere that is
+     not a cliff. Found with a reject histogram (`validate --site-reasons`,
+     the caves' and trees' own instrument) rather than by sweeping numbers:
+     the drowned aqueduct had 183 candidates left after land and biome and
+     max_slope took 154 of them. **The histogram's PERCENTAGES hid it** --
+     rounded to integers they summed to 99% and said nothing -- so it prints
+     counts.
+   - **DECISION 6'S RUIN PAD CONTRADICTS A STANDING DESIGN VALUE and the ruin
+     ships without one.** "~1 per 2 km2 of land" over 96 km2 is 48 levelled
+     discs a world, against the 1.7 flat sites layer 5b hands out: 28x the
+     count and, even at a 6 m radius, 2.3x the level ground. Rare level
+     ground is what makes a flat site worth finding, and terraforming a
+     building site is the encouraged mechanic. A ruin is a record with no
+     stamp -- `stamp` is optional, and `radius_m` moved onto the ROW, because
+     a kind needs a footprint even when it changes no ground.
+   - **`pad` and `sunken_floor` being one verb extends to `trench`**, which
+     this decision did not notice: the new thing about a channel is the
+     POLYLINE it is measured to, not the profile across it. Three of the five
+     stamp kinds are `flat_apply` with a different level and a different
+     distance.
+   - **`on_ridge` is two shapes.** "On a pass or ridge" names two different
+     places -- a summit is a local maximum, a pass is a saddle -- and
+     gate-shaped content belongs on a route. Split into `on_high_ground` and
+     `on_saddle`; the war temple takes the saddle.
+   - **A relax ladder has to reach the test that BINDS.** Rungs that drop
+     `spread` and then the spacing cannot help a kind whose limit is
+     candidates: the war temple had 7.9 a seed against a count of 3-4 with
+     `on_saddle` taking 48 of the 51 that got that far. Rung 3 drops the
+     rarest NEED. And **`spread` is measured only on the seeds that used no
+     rung**, or a count met by dropping spread is a count check passing while
+     it defeats the spread check beside it.
+   - **A LAVA FISSURE OR A CRATER WHOSE FLOOR DIPS BELOW SEA LEVEL FILLS WITH
+     SEAWATER.** Water is a half-space (ADR-006) and nothing in the pipeline
+     would be wrong. The two sea tests are measured on the FLOOR the stamp
+     cuts, which is what both "drowned" and "does not flood" mean, and
+     coastal ashlands certainly sits under a 7 m bowl.
+   - **`outside_wall` ships as a `where` ENUM** (outside / inside / either) so
+     that decision 3's open question -- whether the ring carries story gates
+     -- is one more value and one more row later rather than a schema change.
+   - **The counts, and what is reported rather than asserted.** Decision 6
+     places by BIOME and never by landmass, so the report prints, per kind,
+     how many a seed, how many are on the SPAWN'S OWN landmass, and the
+     nearest on foot: satyr_shrine 4.0 (1.9 home, nearest 0.5 km on 198 of
+     200 seeds), ruin 47.3 (14.1), drowned_aqueduct 8.1 (3.1), drowned_temple
+     3.5 (1.5), meteor_crater 10.0 (2.5), lava_fissure 12.4 (3.3), cold_forge
+     3.5 (1.1), war_temple 3.5 (0.9), sky_temple 1.0 (0.1, on foot on 11 of
+     200). **Tiers 2 to 5 are mostly across water**, which is a progression
+     question for phases 5 and 6 and is visible now rather than discovered
+     then.
+   - **A shrine within 1.5 km on 198 of 200 seeds**, on the spawn's own
+     landmass on 198, worst 2040 m against a 3000 m bound. The two that miss
+     start on a landmass too small to hold one -- 47 seeds in 200 start on
+     fewer than sixteen cells -- and the pick widens past `max_m` and then
+     off the landmass in recorded rungs rather than failing silently. What is
+     ASSERTED is the bound; the 1.5 km is reported.
+   - **THE 3D RELIEF DECISION 6 CALLS UNMEASURED IS 24.25 m, AND THE CONTROL
+     IS THE MEASUREMENT.** `terrain_density` adds layer 6's overhang term on
+     top of a stamped height, so a pad level to 0.000 m in `terrain_height`
+     is not level where a player stands. A bare number says nothing, so the
+     same march runs over layer 5b's own pads -- shipping for eight versions,
+     level to 0.000 m -- and reads **4.50 m**. Layer 11's is larger because
+     its kinds sit in ashlands, olympus and badlands, whose overhang terms
+     dwarf the meadow and wetland flat sites grow in. Neither is suppressed
+     (gaps.md).
+   - **THE TWO ORE KINDS ARRIVE AS A RULE, NOT A CARRIER.** `site` on a
+     `RockKind`, resolved to an index at load, beside `max_slope` and
+     `slope_lo/hi` -- which keeps ONE placement mechanism for rocks, so
+     `rock_id`, the streamer, the colliders and `rocks_in_cells` are
+     untouched. Sites carry no ore list. Tin's `below_sea_m` is measured
+     where the node SITS and not on the 2.5D height: 72 nodes over 200 seeds
+     were above the waterline while `terrain_height` said otherwise, because
+     layer 6 lifts the real surface.
+   - **AND THE LAYER SHIPS VISIBLE.** Every stamp is a ground modification,
+     so without stone a shrine is a lawn and a fissure is a ditch -- while
+     decision 7 asks the player to find sites by exploring. The `site` field
+     built for tin and meteoric iron costs nothing more to point at a shrine,
+     so `shrine_stone`, `ruin_block` and `basalt_column` are three data rows
+     and no engine code, reusing layer 9's mesh families, tints, streaming,
+     colliders and draw. **It is rubble, not architecture**: a deliberate
+     stone ring wants either worldgen placing ADR-009 pieces (which it may
+     not -- structures are engine-side and saved) or a mesh family of its
+     own, and both wait until a site means something. Two rules were needed
+     and both would have failed silently: a site-bound kind is exempt from
+     its OWN site's claim, or the claim predicate excludes the furniture from
+     the site it furnishes; and it skips the rock patch noise, which exists
+     to clump loose rock into fields and would have left three shrines in
+     four bare.
+   - **The hash pin, and the estimate it corrected.** Layer 11 is pinned by
+     its BUFFER, for layer 5b's reason. The guess was that the samples would
+     mostly miss it; they do not -- `--no-site-stamp` moves the sampled half
+     on 8 of 8 seeds, because the trench kinds are 180 m long. The pin is
+     still load-bearing and this is what says so: with the stamp off, the
+     sampled half is IDENTICAL whether the records exist or not, and only the
+     buffer tells the two worlds apart.
+   - **Cost.** The harness is **80.2 s against v24's 51.3**, of which layer
+     11's own placement and stamps are **14.5 s** (`--no-sites`); the rest is
+     the five new rock kinds' candidate grids and the new checks. Per sample,
+     `terrain_height` carries one more bin lookup: **456 ns/sample against
+     447**. **0 of 200 spawns moved**, and that was mutated before it was
+     believed -- at a 500 m claim margin 130 of 200 move, so the test is live
+     and simply never binds at its shipping 2 m.
+   - `validate --site-reasons` is the reject histogram and `--no-sites` /
+     `--no-site-stamp` are the two A/Bs, deliberately separate: one places no
+     records (what the buffer pin must notice), the other keeps every record
+     and leaves the ground alone (what the sampled half must notice).
+
+   **The breach crater is NOT a site and the two share no mechanism.**
+   Decision 6's "plus the breach crater" is prose about what a world ends up
+   holding. A meteor crater is a `bowl` stamp inside `terrain_height` -- base
+   terrain, never stored -- while the breach is a runtime `dig_async` into the
+   EDIT OVERLAY, saved and anchored to the field id, driven by a boss kill.
+   Invariant 5 forbids the field reading world state, so the breach can never
+   be a site. The one consequence worth writing down: **meteoric iron is in
+   crater SITES only, so the breach crater holds none.**
+
+   **AND THE SITES ARE ON THE GPU, so the drawn and collided ground carries
+   them.** This was the one thing that stopped phase 4 being finished for a
+   player: `terrain_height` stamped on the CPU while the mesher evaluated its
+   own copy of the field, so every site was invisible in the game -- measured
+   at **2.27 m at a shrine, 7.98 m at a crater and 6.37 m at an aqueduct**
+   against the 0.000062 m the two sides normally agree to.
+
+   The records ride in the RIVER buffers after layer 5b's flat sites, since
+   the mesher's root signature is at 60 of 64 DWORDs. A site is not two
+   float4s like a flat site: a header entry, a parameter entry and one entry
+   per polyline segment, with only the header binned and a marker in the
+   second float4 saying which an entry is. **The hard half was already done**
+   -- `site_level`, `site_bowl`, `site_terraces` and `site_seg_distance` are
+   in `field.h` and so already compile as HLSL, which is ADR-001's line
+   paying off: only the RECORDS had to move. After, all five stamp kinds and
+   two controls agree to **0.000015-0.000353 m**, and the cost is not
+   measurable (walking 6.53 / 6.69 ms against 6.53 / 6.71 with the sites off;
+   a flight over the crater field 5.29 / 4.84 against 5.34 / 4.90).
+
+   **An A/B flag has to take BOTH sides.** `site_stamp=0` gates the CPU's
+   `terrain_height`, and until the upload was gated with it the flag made the
+   mesher stamp ground the CPU had left alone: 1.88 m of disagreement at the
+   cold forge, which is exactly the fault the flag exists to measure.
+
+   **And the residue that looks out of family is the terrain, not the
+   stamp.** The ashlands chunk reads 0.0014 m where the control reads
+   0.00005; with the stamps off on both sides the same chunk reads 0.0020,
+   so it is float error at a 35 m base and an 85 m amplitude.
+
+   Not done, and inherited: see docs/gaps.md.
 5. **The Lua API for progression** (decision 8's events and verbs) and
    `sites.json`, before any boss, so phase 6 is scripting. With it, the
    save split (decision 10): world state has to survive a quit before a

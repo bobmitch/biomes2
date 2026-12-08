@@ -357,6 +357,160 @@ What a plant yields and when it bears again are the engine's, outside the
 hash: a save records only which plants were picked and when, so the world
 the plants stand in is never stored.
 
+### Layer 11 -- sites (v25, ADR-015 decision 6)
+
+The places the world is ABOUT: shrines, ruins, drowned aqueducts and temples,
+meteor craters, lava fissures, cold forges, war temples and the sky-temple.
+Layer 5b's shape, widened to a LIST of kinds the way layer 9 was widened to a
+list of rock kinds -- records built once per seed on the CPU, binned on the
+river grid's geometry, applied by `terrain_height` as stamps after the flat
+sites and before the ring. What a site MEANS is `game/data/sites.json` and is
+outside the hash; nothing of it exists yet.
+
+A kind is a row in `archetypes.json`'s `sites` block: `radius_m` and its
+shoulder, `count [min, max]` a world or `per_km2`, `biomes` (name to the
+minimum blended weight it needs there), `where` (outside / inside / either the
+ring), `order` (`hash`, a deterministic random subset, or `highest`), a
+`needs` block from a closed set, a `stamp` block, and optionally an `anchor`.
+
+- **Three of the five stamp kinds are ONE verb.** `flat_apply` pulls the
+  ground to a level over a footprint and eases back across a shoulder, and
+  nothing in it requires the level to be the footprint's own mean or the
+  footprint to be a disc: a `pad` is that function with the mean, a
+  `sunken_floor` with `mean - depth` or `min - depth`, and a `trench` with the
+  distance measured to a wandering POLYLINE instead of to a point. Only
+  `bowl` (a paraboloid floor under a raised rim, one expression so the profile
+  is continuous at the lip by construction) and `terraces` (`floor()` on the
+  normalised radius) are new geometry.
+- **A SITE IS NOT A FLAT SITE.** Layer 5b hunts ground that is ALREADY level,
+  because rare natural level ground is its whole point; a site STAMPS the
+  ground, so what it needs is somewhere that is not a cliff. The first table
+  authored `max_slope` at layer 5b's 0.08-0.14 out of habit and it was the
+  binding test on every kind that came up short -- `validate --site-reasons`
+  put the drowned aqueduct at 183 candidates after land and biome with
+  max_slope taking 154 of them. At 0.22-0.70 every kind meets its count.
+- **A RUIN CHANGES NO GROUND.** Decision 6 gives ruins a pad at ~1 per 2 km2
+  of land, which is 48 levelled discs a world against layer 5b's 1.7 flat
+  sites -- 28x the count and, at a 6 m radius, 2.3x the level ground. Rare
+  level ground is what makes a flat site worth finding and terraforming a
+  building site is the encouraged mechanic, so a ruin is a record with no
+  stamp: it claims its ground, keeps trees off it and carries its rubble, and
+  leaves the terrain as it found it. `stamp` is optional for exactly this, and
+  `radius_m` is on the ROW rather than inside the stamp because a kind needs a
+  footprint even when it changes nothing.
+- **A COUNT is met by ranking candidates, not by searching.** A kind's
+  candidates are collected over its own grid, sorted by a key drawn from each
+  candidate's own hash -- a deterministic random subset with no positional
+  bias, where cell order would put every site of a kind in one corner -- and
+  taken greedily while `spacing_m` and `spread_cos` allow. The grid is sized
+  from the kind's OWN biomes' share of land: sized against the whole disc
+  first, a kind living in one biome got an effective oversample of two rather
+  than twenty-four, and the war temple came out 0.0 of 3 on every seed.
+- **`spread_cos`, not degrees.** The test is `dot(a, b) < spread_cos` on unit
+  directions; turning degrees into a cosine at load would be libm feeding an
+  ORDERED search, which is the precise shape of failure invariant 9 exists
+  for. 0.342 is 70 degrees.
+- **The relax ladder ends at the rarest NEED, not at another spacing.** Rung 1
+  drops `spread`, rung 2 the spacing between footprints (never the overlap),
+  rung 3 the `on_saddle` / `on_high_ground` test. A ladder that cannot reach
+  the test that binds is not a ladder: the war temple had 7.9 candidates a
+  seed against a count of 3-4 with `on_saddle` taking 48 of the 51 that got
+  that far. **`validate` measures `spread` only on the seeds that used no
+  rung**, because a count met by dropping spread is a count check passing
+  while it defeats the spread check standing beside it.
+- **`on_ridge` is two shapes and they are different places.** A summit is a
+  local maximum (`on_high_ground`: most of eight directions descend); a pass
+  is a saddle (`on_saddle`: one axis falls at BOTH ends while the axis square
+  to it rises at both). Written first with the opposite direction as `a + 2`,
+  which is ninety degrees round, so the test asked for a corner and the war
+  temple read 0.0 of 3 on every seed of 40.
+- **The two sea tests are measured on the FLOOR the stamp cuts**, which is
+  what both "drowned" and "does not fill with seawater" mean. Water is a
+  half-space (ADR-006): any air below sea level is water, by the depth test.
+  A lava fissure 4 m deep or a crater 7 m deep whose floor dipped under the
+  waterline would fill, with nothing in the pipeline wrong.
+- **NO TWO STAMPS ON ONE PIECE OF GROUND, exactly.** `terrain_height` applies
+  `site_at`, which returns the FIRST site in a bin whose footprint holds the
+  point, so an overlap is ground nobody designed with one of its two stamps
+  silently ignored. The predicate is the EXACT gap between two shapes -- point
+  to point, point to polyline, polyline to polyline -- shared by the take
+  loop, a sweep over the finished list, and validate. Sampling endpoints
+  instead let a disc sitting against the MIDDLE of a trench through, one pair
+  in sixty seeds, and worse made the guard agree with the rule by sharing its
+  mistake.
+
+**The shrine is ANCHORED to the spawn, and the guarantee is made from the
+placement end.** Decision 6 wants one satyr shrine within 1.5 km of spawn and
+`find_spawn` runs after the world is built, so one of the two has to move.
+Tried first as a spawn CRITERION -- `near_site_kind`, un-faked -- and measured
+**105 of 200 seeds strict against a 95% bar**, with the shrine binding on 125
+and dropped outright by 57. The archipelago is why: four shrines scattered
+over 32 landmasses a seed are almost never on the spawn's own, and `spread`
+pushes them further apart. So `build_world` calls `find_spawn` itself, caches
+it (an anchored stamp moves the ground, so asking again later would search a
+different world: one world, one spawn), and places the anchored kinds from it.
+The pick is the NEAREST candidate inside `[min_m, max_m]` on the spawn's own
+landmass, widening past `max_m` and then off the landmass in recorded rungs.
+`min_m` is not decoration: a pad laid over the spawn would move the ground the
+spawn was chosen on. `near_site_kind` stays live and un-faked, and the loader
+REFUSES it naming an anchored kind, because that circle would read as "no
+site" on every candidate in silence rather than failing.
+
+**Tin beds and meteoric iron ride the rocks layer**, which is decision 5's own
+two exceptions arriving: a `site` test on a `RockKind`, resolved from a name
+to an index at load, beside `max_slope` and `slope_lo/hi`. A rule, not a
+second placement mechanism -- a rock stays a pure function of `(kind, i, j)`
+on its own candidate grid, so `rock_id`, the tile streamer, the colliders and
+`rocks_in_cells` are untouched. Tin also carries `below_sea_m`, measured where
+the node SITS rather than on the 2.5D height: the two differ wherever layer
+6's overhang term lifts the real surface, and 72 nodes over 200 seeds were
+above the waterline while the heightfield said otherwise. **A site-bound kind
+is exempt from its own site's claim** -- it is that site's furniture -- and
+skips the rock patch noise, which exists to clump loose rock into fields and
+would have left three shrines in four with no stone at all.
+
+**ONE "this ground is claimed" predicate** (`claimed_distance`), because the
+wall needed telling in seven places and `ForestMap` was the one that was
+missed. A DISTANCE and not a bool: `ForestMap` re-derives layer 8 rather than
+calling `tree_at_cell` and takes the SHARE of a texel inside an exclusion, so
+a boolean would have made it re-derive the geometry a third time. Nine
+callers: trees, rocks, forage, the cave mouth test, **the cave layer's density
+guarantee** (which counted ring cells that could never hold a cave), the flat
+sites, `build_sites` itself, **`ForestMap`**, and `find_spawn`'s own ground
+test.
+
+**On the GPU, the sites ride in the RIVER buffers** after layer 5b's flat
+sites and for the same reason -- the mesher's root signature is at 60 of 64
+DWORDs, so three more root UAVs would not fit -- with a marker in the second
+float4 saying what an entry is: >= 0 a channel, -1 a flat site, -2 a site's
+header, -3 a site's continuation. A site spans a header, a parameter entry and
+one entry per polyline segment, and only the header is binned.
+`real_apply_sites` calls the SAME three stamp functions `terrain_height` does,
+because they are in `field.h` and so already compile as HLSL: the index
+question stays in the caller and every metre comes out of the dialect, which
+is ADR-001's line. `--probe-field --probe-at x z` is the check, and over all
+five stamp kinds the two sides agree to 0.000015-0.000353 m against a control
+of 0.000053.
+
+**Validation over 200 seeds**: every kind meets its count on every seed; no
+overlap, no site over a channel or a flat site; `spread` met wherever no rung
+was used; a pad or a sunken floor level to **0.000 m** (the same 2 cm layer
+5b's pads are held to); the two sea tests 0; tin and meteoric iron never
+outside their site; a shrine within 1.5 km of spawn on **198 of 200** seeds
+and on the spawn's own landmass on 198, worst 2040 m against a 3000 m bound.
+93 sites a seed.
+
+**And the one thing decision 6 called unmeasured: a stamped pad is NOT level
+in 3D.** `terrain_density` adds layer 6's overhang term on top of the stamped
+height, so a pad level to 0.000 m in `terrain_height` carries **24.25 m** of
+relief when the real surface is marched in 3D. The control is what makes that
+a measurement rather than a number: layer 5b's own pads, shipping for eight
+versions and level to 0.000 m in the heightfield, read **4.50 m** by the same
+march. Layer 11's figure is larger because its kinds sit in ashlands, olympus
+and badlands, whose overhang terms dwarf the meadow, forest and wetland the
+flat sites grow in. Neither is suppressed, and a site whose point is somewhere
+to build will want it to be (gaps.md).
+
 ## Area budget and the equal-measure problem
 
 Disc area grows as r², so radial bands of equal *width* have wildly unequal *area*. With five linear bands the innermost gets 4% of the world and the outermost 36% — a ninefold difference, and the calm starting biomes are the ones that lose.

@@ -2247,3 +2247,152 @@ half of it.
 Seen 2026-12-08, alongside the five `--build-test` failures that are red
 at generator_version 23 and 24 alike (verified by rebuilding at 23: the
 same five, at the same site).
+
+## ADR-015 phase 4: the sites' GPU path (BUILT; what it costs and what is left)
+
+The sites are on the GPU since 2026-12-08, so the drawn and collided ground
+carries them. The records ride in the RIVER buffers after layer 5b's flat
+sites -- the mesher's root signature is at 60 of 64 DWORDs, so there was no
+new root UAV to be had -- and `real_apply_sites` in
+`engine/field/real_field.hlsl` applies them where `terrain_height` does.
+
+What is worth knowing if this is touched again:
+
+- **A site is not two float4s.** It is a HEADER entry (marker -2) carrying the
+  middle, footprint, shoulder, level, floor and stamp kind, a PARAMETER entry
+  after it, and one entry per polyline segment, laid out consecutively. Only
+  the header goes in a bin; the rest is found from it by index.
+- **The three stamp verbs were already dual-compiled.** `site_level`,
+  `site_bowl`, `site_terraces` and `site_seg_distance` live in
+  `worldgen/shaders/field.h`, so the shader calls the same functions
+  `world.cpp` does and only the records had to be moved. That is ADR-001's
+  line doing its job: the index question stays in the caller, every metre
+  comes out of the dialect.
+- **`real_field.hlsl` HARD-CODES the SiteStamp values** (3 trench, 4 bowl, 5
+  terraces) because a shader cannot include `archetypes.h`. A `static_assert`
+  in `world_gpu.cpp` fails the build if the enum is reordered, rather than
+  letting the GPU draw a crater as a pad while the CPU draws a crater.
+- **The continuation marker (-3) is defensive and nothing reads it.** Only
+  headers are binned and `real_apply_sites` walks a site's run by index. It is
+  there so a stray entry in a dump says what it is, and so binning a
+  continuation later cannot quietly make it a river segment of width zero --
+  which could not carve but could win the nearest-channel search.
+
+**Measured** (`engine.exe --probe-field --probe-at x z`, the GPU's density
+against the CPU's over one chunk's 729 corners). Before: 2.27 m at a shrine,
+7.98 m at a crater, 6.37 m at an aqueduct. After, over all five stamp kinds
+and two controls:
+
+| | pad | sunken | trench | bowl | terraces | none | control |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| worst (m) | 0.000164 | 0.000082 | 0.000015 | 0.000162 | 0.000086 | 0.000353 | 0.000053 |
+
+Which is the tolerance the two sides have always had. **Cost: none
+measurable.** Walking the shipping world 6.53 / 6.69 ms against 6.53 / 6.71
+with `BIOMES_L0="sites=0"`; a flight over the crater field, which is where
+the bins actually hold sites, 5.29 ms mean / 4.84 median against 5.34 / 4.90.
+A bin holds at most one site, and a site is one header and up to eight
+segments.
+
+**What is left**: the ashlands chunk's residue is 0.0014 m where the control
+is 0.00005, and that is the TERRAIN's own float error at a 35 m base and an
+85 m amplitude, not the stamp -- measured by turning the stamps off on both
+sides, where the same chunk reads 0.0020. Nothing to do; it is noted because
+the number looks out of family until it is explained.
+
+## ADR-015 phase 4: a stamped pad is not level in 3D
+
+`terrain_density` adds layer 6's overhang term ON TOP of the height
+`terrain_height` returns, so a site pad level to **0.000 m** in the
+heightfield carries **24.25 m** of relief when the real surface is marched in
+3D. Decision 6 called this unmeasured and it is measured now, with a control
+that is the point of the reading: layer 5b's own flat sites, shipping for
+eight versions and level to 0.000 m by the same test, read **4.50 m**.
+
+So this is the generator's own behaviour and not something layer 11
+introduced; layer 11's figure is larger only because its kinds sit in
+ashlands, olympus and badlands, whose overhang terms dwarf the meadow, forest
+and wetland the flat sites grow in. Nothing suppresses layer 6 over a stamp
+and nothing should until someone decides what a terraced temple on a crag
+ought to look like -- but a site whose whole POINT is somewhere to build (the
+cold forge, the sky-temple) will want it suppressed, and the lever is a
+per-kind fade on `overhang_strength` inside the footprint, which is a field
+change and so a generator version.
+
+Measured by `validate`'s `sites` and `flat sites` lines, which both print it.
+
+## ADR-015 phase 4: the sites' two unassertable readings
+
+Both are printed per kind by the `sites` check and neither is a bar, because
+decision 6 places by BIOME and never by landmass:
+
+- **How many of a kind are on the SPAWN'S OWN landmass**, and the nearest on
+  foot. Tier 1 is fine by construction (the shrine is anchored to the spawn),
+  and tiers 2 to 5 are mostly across water: drowned_aqueduct 3.1 of 8.1 a
+  seed, drowned_temple 1.5 of 3.5, meteor_crater 2.5 of 10.0, cold_forge 1.1
+  of 3.5, war_temple 0.9 of 3.5, **sky_temple on foot on 11 of 200 seeds**.
+  That is a progression question for phases 5 and 6 rather than a placement
+  bug -- a boat is tier 2's own answer -- and it is visible now instead of
+  being discovered when a tier stalls.
+- **Which relax rung a kind used.** `spread` is measured only on the seeds
+  that used none, so a count met by dropping spread cannot pass the count
+  check while defeating the spread check beside it. The shipping table
+  relaxes the drowned temple on 139 seeds of 200 and the war temple on 151.
+
+## ADR-015 phase 4: a shrine on 198 of 200 seeds, not 200
+
+Decision 6 wants a satyr shrine within 1.5 km of spawn. The anchored pick
+takes the nearest candidate inside `[min_m, max_m]` on the spawn's own
+landmass, and widens past `max_m` and then off the landmass in RECORDED
+rungs rather than failing silently. Measured: within 1.5 km on **198 of 200**
+seeds and on the spawn's own landmass on 198, worst **2040 m** against the
+3000 m bound the check asserts.
+
+The two that miss start on a landmass too small to hold one -- 47 seeds in
+200 start on fewer than sixteen cells. The levers are all data (a wider
+`anchor.max_m`, a looser `max_slope` on the shrine, or a spawn criterion that
+refuses a bare islet) and none was pulled, because 2 km on foot is a fine
+opening and tuning the table to make a bar green is how a bar stops meaning
+anything.
+
+## ADR-015 phase 4: the site stone is rubble, not architecture
+
+`shrine_stone`, `ruin_block` and `basalt_column` make a site visible for three
+data rows and no engine code, by reusing layer 9's mesh families, tints,
+streaming, colliders and draw. What they are is a SCATTER ON A GRID inside the
+site's footprint -- so a shrine reads as a ring of pale stones only in the
+sense that stones are there, and a ruin as rubble rather than as walls.
+
+A deliberate arrangement (a stone circle, a standing lintel, a broken
+colonnade) wants one of two things, and neither is cheap: worldgen placing
+ADR-009 construction pieces, which it may not -- structures are engine-side,
+saved, and the field function may not read world state (invariant 5) -- or a
+mesh family of its own with a per-site layout. Both wait until a site MEANS
+something, which is phase 5.
+
+## ADR-015 phase 4: what else is not done
+
+- **`game/data/sites.json` does not exist.** Phase 4 places ground; who is
+  summoned where, what a ruin holds and which tablet stands in it are phase
+  5, and decision 6 says so.
+- **Nothing harvests tin or meteoric iron**, for the same reason nothing
+  harvests the other nine ore kinds: there is no pick, no tool tier and no
+  capability system, so each row's `harvest` block is parsed (a typo is a
+  load failure) and read by nobody. See the phase 3 entry above.
+- **A site does not keep caves off it, only the other way round.** Layer 11
+  runs after the caves and gives way to them, because the cave layer carries
+  a density GUARANTEE and the sites do not. A site rejects any footprint with
+  a cave capsule under it, which is conservative: a crater 7 m deep over a
+  tunnel 40 m down is refused for nothing.
+- **`per_km2` is a candidate GRID over the disc, not a realised density over
+  land.** The ruin's 1.5 realises as 47.3 a seed, which is decision 6's "~1
+  per 2 km2 of land" over 96 km2 -- but the two numbers are not the same
+  thing and the row has to be tuned against the measurement, as it was.
+- **The anchored pass costs every world a spawn search.** `build_world` now
+  calls `find_spawn` (about 91 ms a seed), which the metrics loop was paying
+  anyway but the adjacency check's 200 builds and the contact sheet's 64 were
+  not. It is part of why the harness is 80.2 s against v24's 51.3.
+- **`site_reject`, `site_cands` and `site_overlap_seen` are diagnostics on
+  `SeedWorld`** that the engine carries and never reads. They are small
+  (nine ints a kind) and they are what `--site-reasons` is; a leaner build
+  would drop them.
