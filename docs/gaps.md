@@ -2071,3 +2071,57 @@ What is recorded here because it constrains OTHER work:
 - **The ghost keeps the procedural grain**: it is washed green or red and
   half transparent, and a scan under that would cost the same and show
   little. One line in `build_renderer.cpp` gives it the row if wanted.
+
+## ADR-015 phase 1: `--build-test` 26b, the room's darkening ratio
+
+`--build-test` 26b reads RED since generator_version 23 and the surface
+cache is not the reason. The hut's room is 1.8x darker on its ambient
+target with the trace than without it, against a bar of 2x; before the
+inverted world it read 2.1x, which is how little headroom the bar had.
+
+What is established:
+
+- **The cache works.** The two captures side by side show the traced room
+  plainly darker, and the other half of the same check -- the OUTSIDE of
+  that wall, 2.1% apart -- passes, which is the assertion no volume could
+  make.
+- **The bar is in SQRT-SPACE.** `post_debug 7` writes `sqrt(ambient)/16`
+  with no exposure in it, so a ratio of means taken from it is the square
+  root of a ratio of light: 1.8x here is **3.25x in nits**, and the bar's
+  "half" is a quarter of the light.
+- **The site got brighter and more open.** The spawn moved from a closed
+  birch wood to a rim island, and the room has a DOORWAY by construction
+  (every other section needs one). The camera looks at the wall opposite
+  it, so a brighter outside puts more light on the subject. The room's
+  un-cached ambient mean went 136 -> 244 with the world.
+- Two plausible causes were measured and are NOT it: the stepped deck
+  (levelling it moved the mean 137.6 -> 135.4) and clipping (there is no
+  exposure to clip).
+
+Not fixed here, because the honest fixes are a change to ADR-012's guard
+rather than to ADR-015's world: give 26b a SEALED subject of its own so
+it measures the cache rather than the doorway, or state the bar in light
+rather than in the square root of it. Retuning the threshold to make a
+world change look green is the one thing not to do.
+
+## ADR-015 phase 1: `--leak-test`'s flame-wander check
+
+`--leak-test` reads RED since generator_version 23 on ONE sub-check,
+which the hut verdict then carries (`ok_dir`): "its shadows swing with
+it" counts 159,135 channels moving in 0.1 s against 138,658 with the
+wander pinned -- a signal 15% over its own drift floor.
+
+Every lighting number in the same report is strong: the sealed hut
+24,973x (the ADR's bar is 40x), a doorway 2,799x the sealed room, the
+hall 112x from its middle and 333x from one end, a storey 423x, the
+window 203x, the lamp 119x, the candle 7x and its bounce +11%, and the
+lamp and candle removals back to the floor to six figures.
+
+CLAUDE.md records this measurement being got wrong three times, always
+the same way: a count of moved pixels against a floor that is nearly as
+big as the signal. The spawn moving to a brighter, more open site raises
+the floor (the clouds, the sea and the ambient field all move between
+captures), and the margin was never large. It wants a measurement with
+more separation -- the report's own note says each pair must be run
+twice and the second kept, which is a workaround for the same
+narrowness -- not a looser threshold.

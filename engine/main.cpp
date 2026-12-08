@@ -15566,7 +15566,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const int t_roof = g_pieces.find("wood_roof_2x2");
         check(t_floor >= 0 && t_wall >= 0 && t_roof >= 0, "the hut's three piece types exist");
         const float hx = site[0] + 6.0f, hz = site[2];
-        const float hy = wg.height(hx, hz);
+        // ONE height for the whole hut, and the HIGHEST ground under its
+        // footprint. The deck was laid tile by tile at each tile's own ground
+        // while the walls stood at the middle's, so on uneven ground the wall
+        // feet hung over the steps. Taking the max rather than the middle
+        // also keeps terrain from standing through the deck, which is what
+        // --leak-test's BIOMES_LEAK_DECK exists to rule out.
+        //
+        // It is NOT what 26b was failing on, and the measurement says so: it
+        // moved the room's ambient mean 137.6 -> 135.4 against a 244 that
+        // needed halving. Kept because one deck is right, not because it
+        // fixed anything.
+        float hy = wg.height(hx, hz);
+        for (int i = 0; i < 4; ++i) {
+            const float gx = hx + ((i & 1) ? 1.0f : -1.0f), gz = hz + ((i & 2) ? 1.0f : -1.0f);
+            const float g = wg.height(gx, gz);
+            if (g > hy) hy = g;
+        }
         int placed = 0;
         auto yaw_q = [](float deg, float q[4]) {
             const float r = deg * 3.14159265f / 180.0f;
@@ -15577,7 +15593,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             yaw_q(0.0f, q0);
             for (int i = 0; i < 4; ++i) {
                 const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
-                const float p[3] = {px, wg.height(px, pz), pz};
+                const float p[3] = {px, hy, pz};   // one deck, not four steps
                 if (g_structures.place(t_floor, p, q0, 0.0)) ++placed;
             }
             // Eight walls round the edge, one left out for a doorway.
@@ -19675,6 +19691,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_renderer.set_trees(false);
             g_renderer.set_foliage(false);
             g_renderer.set_post_debug(7.0f);
+            // The exposure does NOT reach this measurement and setting it is
+            // very nearly a no-op here: post_debug 7 writes sqrt(ambient)/16
+            // straight out, with no exposure in it at all. That was worth
+            // finding out the hard way -- the un-cached image reads a mean of
+            // 244 of 255 and looked like clipping, so the obvious fix was to
+            // pin the exposure to the site; it moved the number by nothing,
+            // because there is no exposure to move.
+            //
+            // What the sqrt DOES mean is that the ratio below is in
+            // sqrt-space: the check's "half" is a QUARTER of the light, and
+            // 1.8x in this view is 3.25x in nits. See the report.
             g_renderer.set_ev100_fixed(13.5f);
             RECT cr6;
             GetClientRect(hwnd, &cr6);
