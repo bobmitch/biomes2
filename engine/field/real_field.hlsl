@@ -134,7 +134,12 @@ RWStructuredBuffer<float4> g_cells        : register(u11);   // xy position, z b
 RWStructuredBuffer<uint>   g_cell_off     : register(u12);
 RWStructuredBuffer<uint>   g_cell_item    : register(u13);
 RWStructuredBuffer<float4> g_arch         : register(u14);   // kArchRows per biome
-RWStructuredBuffer<float4> g_rivers       : register(u15);   // 2 per segment; flat sites after, width < 0
+// 2 float4 an entry. River segments first, then layer 5b's flat sites, then
+// layer 11's sites. The marker in b.x says which an entry is: >= 0 a channel
+// (it is the width), -1 a flat site, -2 a site's HEADER, -3 a site's
+// continuation (its parameter entry and its polyline). Everything negative is
+// skipped by the nearest-channel search on the sign it already tested.
+RWStructuredBuffer<float4> g_rivers       : register(u15);
 RWStructuredBuffer<uint>   g_river_off    : register(u16);
 RWStructuredBuffer<uint>   g_river_item   : register(u17);
 RWStructuredBuffer<float4> g_ent          : register(u18);   // 2 per segment
@@ -315,7 +320,7 @@ float real_nearest_river(float x, float z, out float out_w, out float out_d) {
                 const uint s = g_river_item[m];
                 const float4 a = g_rivers[s * 2u + 0u];
                 const float4 b = g_rivers[s * 2u + 1u];
-                if (b.x < 0.0f) continue;   // a flat site, not a channel
+                if (b.x < 0.0f) continue;   // a flat site or a layer-11 site, not a channel
                 const float d = river_segment_distance(x, z, a.x, a.y, a.z, a.w);
                 if (d < best) { best = d; out_w = b.x; out_d = b.y; }
             }
@@ -336,9 +341,63 @@ float real_apply_flats(float h, float x, float z) {
     for (uint m = o0; m < o1; ++m) {
         const uint s = g_river_item[m];
         const float4 b = g_rivers[s * 2u + 1u];
-        if (b.x >= 0.0f) continue;
+        if (b.x >= 0.0f || b.x < -1.5f) continue;   // a channel, or a layer-11 site
         const float4 a = g_rivers[s * 2u + 0u];
         h = flat_apply(h, x, z, a.x, a.y, a.z, a.w, b.y);
+    }
+    return h;
+}
+
+// Layer 11 over a height (ADR-015 decision 6), the caller's side of ADR-001's
+// line: which records are near a point is an index question and lives here,
+// while every metre comes out of the dialect -- `site_level`, `site_bowl`,
+// `site_terraces` and `site_seg_distance` are the same functions world.cpp
+// calls, from worldgen/shaders/field.h.
+//
+// A site is a HEADER entry (marker -2) carrying its middle, footprint,
+// shoulder, level, floor and stamp kind, a PARAMETER entry after it, and one
+// entry per polyline segment. Only the header is in a bin. Sites never
+// overlap -- the placement refuses it and a sweep guarantees it -- so at most
+// one moves the ground, and the loop could stop at the first; it does not,
+// because "at most one" is a property of the records and this is the half
+// that would be silently wrong if it ever stopped being true.
+float real_apply_sites(float h, float x, float z) {
+    const int N = w_river_grid;
+    if (N <= 0) return h;
+    const int gx = clamp((int)((x + w_radius) / w_river_bin_size), 0, N - 1);
+    const int gz = clamp((int)((z + w_radius) / w_river_bin_size), 0, N - 1);
+    const uint bin = (uint)(gz * N + gx);
+    const uint o0 = g_river_off[bin], o1 = g_river_off[bin + 1u];
+    for (uint m = o0; m < o1; ++m) {
+        const uint s = g_river_item[m];
+        const float4 b = g_rivers[s * 2u + 1u];
+        if (b.x > -1.5f || b.x < -2.5f) continue;   // not a site header
+        const float4 a = g_rivers[s * 2u + 0u];
+        const float4 p = g_rivers[(s + 1u) * 2u + 0u];
+        const float4 q = g_rivers[(s + 1u) * 2u + 1u];
+
+        // The shape: the middle for a disc, the polyline for a trench. The
+        // same minimum world.cpp takes, over the same segments.
+        const int nseg = (int)q.z;
+        float d;
+        if (nseg <= 0) {
+            d = sqrt((x - a.x) * (x - a.x) + (z - a.y) * (z - a.y));
+        } else {
+            d = 3.0e38f;
+            for (int e = 0; e < nseg; ++e) {
+                const float4 t = g_rivers[(s + 2u + (uint)e) * 2u + 0u];
+                const float dd = site_seg_distance(x, z, t.x, t.y, t.z, t.w);
+                if (dd < d) d = dd;
+            }
+        }
+
+        const float radius = a.z, shoulder = a.w;
+        const float level = b.y, floor_y = b.z;
+        const int   stamp = (int)b.w;
+        if (stamp == 3)        h = site_level(h, d, q.y, shoulder, floor_y);          // trench
+        else if (stamp == 4)   h = site_bowl(h, d, radius, shoulder, level, p.x, p.y);// bowl
+        else if (stamp == 5)   h = site_terraces(h, d, radius, shoulder, level, (int)p.z, p.w);
+        else if (stamp != 0)   h = site_level(h, d, radius, shoulder, floor_y);       // pad, sunken
     }
     return h;
 }
@@ -349,8 +408,9 @@ float real_terrain_height(float x, float z, float r, float voxel) {
     const float dist = real_nearest_river(x, z, rw, rd);
     if (dist < rw) h = river_carve(h, dist, rw, rd);
     h = real_apply_flats(h, x, z);
+    h = real_apply_sites(h, x, z);
     // ADR-015 decision 3, last of all, exactly as world.cpp's terrain_height
-    // applies it: after the carve and after the flat sites.
+    // applies it: after the carve, the flat sites and the sites.
     return wall_apply(h, r * w_radius, w_r_wall_m, w_wall_half_width,
                       w_wall_taper, w_wall_crest);
 }
