@@ -87,7 +87,7 @@ inline FootReach foot_reach(const SeedWorld& w, const WorldParams& wp,
         return ci >= 0 ? w.biome[ci] : -1;
     };
     // Biomes present on land: from the cells, which is what the assignment
-    // placed (a cell is land if most of it is).
+    // placed (a cell has a biome if any of it is land; v22).
     for (size_t c = 0; c < w.cells.size(); ++c) {
         const int b = w.biome[c];
         if (b >= 0 && b < 64 && w.cells[c].is_land) biome_any[b] = 1;
@@ -144,9 +144,9 @@ inline Landmasses landmasses(const SeedWorld& w, int home) {
     std::vector<int> comp(n, -1);
     std::vector<int> stack;
     int land_total = 0;
-    for (int i = 0; i < n; ++i) if (cells[i].is_land) ++land_total;
+    for (int i = 0; i < n; ++i) if (cells[i].mostly_land()) ++land_total;
     for (int i = 0; i < n; ++i) {
-        if (!cells[i].is_land || comp[i] >= 0) continue;
+        if (!cells[i].mostly_land() || comp[i] >= 0) continue;
         const int id = out.count++;
         int size = 0;
         comp[i] = id;
@@ -156,7 +156,7 @@ inline Landmasses landmasses(const SeedWorld& w, int home) {
             ++size;
             for (int k = graph.offset[c]; k < graph.offset[c + 1]; ++k) {
                 const int nb = graph.list[k];
-                if (comp[nb] >= 0 || !cells[nb].is_land) continue;
+                if (comp[nb] >= 0 || !cells[nb].mostly_land()) continue;
                 comp[nb] = id;
                 stack.push_back(nb);
             }

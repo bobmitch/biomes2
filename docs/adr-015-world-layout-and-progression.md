@@ -287,7 +287,41 @@ breach fires are all in the script and its data.
 | World shape: danger, wall, spawn criteria, site and ore placement | `worldgen/data/archetypes.json` |
 | What sites and ores mean | `game/data/sites.json`; harvest blocks on ore kinds |
 | Progression rules and boss behaviour | `game/scripts/progression.lua`, `game/scripts/creatures/*.lua` |
-| World state | `build/world_state.bin` (engine; contents written by the script) |
+| World state | `build/world_state.bin` (engine; contents written by the script) until decision 10's layout lands, then inside the world's folder |
+
+### 10. A character and a world are saved apart (Valheim's convention)
+
+Decided with Mitch, 2026-12-08. A save today is about eight files loose in
+`build/`, written on F6 only. They split along Valheim's line: a CHARACTER
+file that belongs to a person and goes with them into any world, and a
+WORLD folder that belongs to a seed and holds everything that happened in
+it. Any player can join any world with any character, which is the
+convention players already know and the one networking will want: the host
+owns the world, each client brings its character.
+
+| Saved with the CHARACTER | Saved with the WORLD |
+| --- | --- |
+| Inventory, equipped slot, health, stamina, foods and their time left | Seed, generator version, field id (the world's identity; a world from another version is refused, as edits are now) |
+| The held set (ADR-009: what recipes are known), and so every Gift held | The edit overlay (`edits.bin`), felled trees (`trees.bin`), structures, items on the ground, creatures, forage picks |
+| The journal | The game clock (it is in `player.txt` today, and moves out: two characters in one world share one day) |
+| Per-world records, keyed by field id: the bed (spawn point), map marks and explored area | World state (decision 8): bosses killed, the breach, tablets read |
+
+Layout: `build/saves/characters/<name>.txt` and
+`build/saves/worlds/<name>/`, with a `world.txt` naming its seed,
+generator version and field id. A world is saved on quit and on an
+autosave timer as well as on F6; a character is saved with the world it is
+in. Snapshots (F8) stay a copy of a WORLD plus the camera, and gain an
+optional copy of the character.
+
+**What this costs, said plainly**: items cross worlds. A character who has
+killed the Satyr Lord in one world carries Naiad's Breath into a fresh
+world and can dive for tin before that world's wall is breached, exactly as
+a Valheim player can carry iron into a new seed. The wall itself still
+holds, because the breach is world state and the Gift is not a key to it.
+If cross-world Gifts turn out to matter, the lever is an item flag
+(`world_bound`: the item carries the field id it was earned in and grants
+nothing elsewhere), which is a data change and a check in the capability
+test, not a change to this split.
 
 Design notes are `docs/olympus/design.md`, and `docs/olympus/catalogue.md`
 is generated from the catalogue data. The Claude Docs they came from are
@@ -311,7 +345,11 @@ read-only copies now; the repo is the source.
    seed; tin only below sea level.
 4. **Sites layer** (decision 6). Validate: counts, spread, spacing.
 5. **The Lua API for progression** (decision 8's events and verbs) and
-   `sites.json`, before any boss, so phase 6 is scripting.
+   `sites.json`, before any boss, so phase 6 is scripting. With it, the
+   save split (decision 10): world state has to survive a quit before a
+   boss kill can be recorded in it. Test: a character saved in one world
+   loads into a second with its inventory and held set, and the second
+   world's clock, edits and world state are its own.
 6. **Tier 0-1 gameplay**: items, recipes, the Satyr Lord, the tablet, the
    breach, world state, Gifts (decisions 7-8), written in Lua and data. Headless test: a scripted
    kill grants the Gift to players in radius and not outside it, and
@@ -325,6 +363,7 @@ read-only copies now; the repo is the source.
   proposed as the way to blast your own).
 - The spawn reach, the Gift radius and `pocket` are first guesses (all data).
 - How a tablet marks the map before there is a map UI.
+- Whether Gifts should be world-bound (decision 10).
 - When networking arrives, which side runs `progression.lua`. The events
   and verbs are written so a host can own them, but nothing here builds
   networking.

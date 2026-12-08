@@ -307,9 +307,10 @@ uint2 terrain_material(float x, float y, float z, out uint3 wts) {
     // contour was being quantised by the mesh. It was not: `--pick` on the
     // sand side found all FOUR nearest cells ocean, so the branch below
     // takes the seabed whatever this fade says, and the line is where the
-    // fourth cell stops being land. See gaps.md -- that land has no biome
-    // at all, and this fade only made it visible by greening everything
-    // round it. The wander moved nothing and was removed.
+    // fourth cell stops being land. That land had no biome at all, and this
+    // fade only made it visible by greening everything round it; v22 gave
+    // it one (a cell with any land is a land cell). The wander moved
+    // nothing and was removed.
     const float4 sea_h = g_arch[w_biome_count * kArchRows + 5];
     const float beach = 1.0f - wg_smoothstep(sea_h.x, max(sea_h.y, sea_h.x + 0.01f),
                                              y - w_sea_level);

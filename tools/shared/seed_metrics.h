@@ -85,10 +85,10 @@ inline void cell_islandness(const SeedWorld& w, int& landmasses, int& biggest_pc
     std::vector<int> comp(n, -1);
     std::vector<int> stack;
     int land_total = 0, biggest = 0;
-    for (int i = 0; i < n; ++i) if (cells[i].is_land) ++land_total;
+    for (int i = 0; i < n; ++i) if (cells[i].mostly_land()) ++land_total;
     landmasses = 0;
     for (int i = 0; i < n; ++i) {
-        if (!cells[i].is_land || comp[i] >= 0) continue;
+        if (!cells[i].mostly_land() || comp[i] >= 0) continue;
         const int id = landmasses++;
         int size = 0;
         comp[i] = id;
@@ -98,7 +98,7 @@ inline void cell_islandness(const SeedWorld& w, int& landmasses, int& biggest_pc
             ++size;
             for (int k = graph.offset[c]; k < graph.offset[c + 1]; ++k) {
                 const int nb = graph.list[k];
-                if (comp[nb] >= 0 || !cells[nb].is_land) continue;
+                if (comp[nb] >= 0 || !cells[nb].mostly_land()) continue;
                 comp[nb] = id;
                 stack.push_back(nb);
             }

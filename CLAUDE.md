@@ -5149,7 +5149,8 @@ Plants stand on the real ground (`real_ground`), clear of trunks (1.4 m:
 the root flare), rocks, rivers, flat sites and cave mouths, with no roof.
 `forage_id(species, plant, i, j)` is a plant's save identity. Rolls are
 keyed by plant and try, never by how many came before. `validate`'s
-`forage` check: configured biomes grow patches (meadows 103 /km2, ~2 plants
+`forage` check: configured biomes grow patches (meadows 140 /km2 of DRY land
+-- v22 stopped counting sea in the area; it read 103 before --, ~2 plants
 each), unconfigured ones no more than a trace, every pinned plant seated;
 the hash pins them by instances at the trees' 24 sites, 5 x 5 cells each.
 
@@ -7576,6 +7577,7 @@ engine's +x is WEST, so it is a mirror image of a north-up compass map.
 `tools/validate` runs 200 seeds and exits non-zero on any failure. It asserts
 presence, quota, radial ordering, land fraction, adjacency, edge taper,
 boat connectivity, spawn, slope budget, river sanity, LOD agreement, blend seams,
+land coverage (every dry point has a biome cell in reach, since v22),
 trees, cave entrances, throughput and the golden hashes, and emits a 64-seed contact
 sheet — look at it. Automated checks cannot tell you whether a world is
 interesting.

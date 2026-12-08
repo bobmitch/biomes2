@@ -18,7 +18,17 @@ struct CellRecord {
     float total_area = 0.0f;     // m^2 of disc covered by this cell
     float danger = 0.0f;         // D at the centroid, [0,1]
     float norm_area = 0.0f;      // (r/R)^2 at the centroid; diagnostics only
+    // Given a biome by layer 3: holds more than WorldParams::land_cell_share
+    // of land, which is ANY land since v22, so a coast's mostly-sea cells
+    // count and every dry point has a land cell in reach.
     bool  is_land = false;
+
+    // More than half land: what `is_land` meant before v22. The tools'
+    // cell-graph readings (landmasses, the spawn cell, the per-biome density
+    // samples and the hash's tile sites) keep this meaning, because a cell
+    // holding a sliver of beach joins islands across open water and puts its
+    // site out at sea.
+    bool mostly_land() const { return total_area > 0.0f && land_area > 0.5f * total_area; }
 };
 
 // Undirected neighbour graph over cells, CSR form.

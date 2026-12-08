@@ -210,6 +210,7 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "danger_w") p.danger_w = v;
         else if (k == "caves") p.placed_caves = v != 0.0f;
         else if (k == "danger_feat") p.danger_freq = 1.0f / size;
+        else if (k == "land_cell_share") p.land_cell_share = v;
         else continue;
         ++applied;
     }
@@ -1883,7 +1884,7 @@ SeedWorld build_world(uint64_t world_seed,
         const float rr = std::sqrt(c.cx * c.cx + c.cz * c.cz) / R;
         c.norm_area = rr * rr;
         c.danger    = layer1_danger(c.cx, c.cz, rr, wp, s_dang);
-        c.is_land   = c.total_area > 0.0f && c.land_area > 0.5f * c.total_area;
+        c.is_land   = c.total_area > 0.0f && c.land_area > wp.land_cell_share * c.total_area;
     }
 
     CellGraph& graph = w.graph;
