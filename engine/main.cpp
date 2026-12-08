@@ -9100,6 +9100,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             } else {
                 std::fprintf(sf, "           flat sites: none\n");
             }
+            // ADR-015 decision 3: this seed's ring, and a --cam that stands
+            // 600 m outside it on the spawn's own bearing looking in. The
+            // radius and the crest are both solved per seed, so they are
+            // worth printing rather than worked out from the table.
+            {
+                const worldgen::SeedWorld& sw = g_renderer.world().world();
+                if (sw.r_wall_m > 0.0f) {
+                    const float sr = std::sqrt(g_spawn.x * g_spawn.x + g_spawn.z * g_spawn.z);
+                    const float ux = sr > 1.0f ? g_spawn.x / sr : 1.0f;
+                    const float uz = sr > 1.0f ? g_spawn.z / sr : 0.0f;
+                    const float cr = sw.r_wall_m + 600.0f;
+                    // forward = (sin yaw, 0, cos yaw), so looking inward from
+                    // (ux, uz) * cr is yaw = atan2(-ux, -uz). Presentation,
+                    // on the far side of the hash: atan2 is allowed here.
+                    const float yaw = std::atan2(-ux, -uz);
+                    std::fprintf(sf, "           wall: r %.0f m (%.3f of R), crest %.0f m over sea, "
+                                     "ground under it up to %.0f m, %.0f m from spawn\n",
+                                 sw.r_wall_m, sw.r_wall, sw.wall_crest_m, sw.wall_ground_max,
+                                 sr - sw.r_wall_m);
+                    std::fprintf(sf, "             --cam %.0f %.0f %.0f %.3f -0.05\n",
+                                 ux * cr, sw.wall_crest_m * 0.45f, uz * cr, yaw);
+                }
+            }
             // Placed caves: the nearest few to spawn, each as a --cam that
             // stands 25 m behind its mouth looking in. Insert in the window
             // jumps from cave to cave.

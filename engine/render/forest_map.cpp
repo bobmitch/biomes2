@@ -124,6 +124,22 @@ bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks,
                     river_keep = std::clamp((river_d - edge) / (2.0f * e) + 0.5f, 0.0f, 1.0f);
                     if (river_keep <= 0.0f) continue;
                 }
+                // ADR-015's ring, for exactly the river's reason. This map
+                // re-derives layer 8's terms rather than calling
+                // tree_at_cell, so an exclusion added there does NOT arrive
+                // here: a shot down the ring showed its whole top under
+                // canopy, with the real trees correctly keeping off it in the
+                // foreground and the SHELL carrying a forest to the horizon.
+                // Second time this map has been caught re-deriving a rule it
+                // did not re-derive; the first was the rivers.
+                if (w.r_wall_m > 0.0f) {
+                    const float r_m = std::sqrt(x * x + z * z);
+                    const float d = r_m > w.r_wall_m ? r_m - w.r_wall_m : w.r_wall_m - r_m;
+                    const float edge = 0.5f * table.wall.width_m + table.flats.tree_clear;
+                    const float keep = std::clamp((d - edge) / (2.0f * e) + 0.5f, 0.0f, 1.0f);
+                    if (keep <= 0.0f) continue;
+                    river_keep *= keep;
+                }
                 float total = 0.0f, best_fit = 0.0f, hsum = 0.0f, csum = 0.0f, con = 0.0f;
                 float lsum[3] = {0.0f, 0.0f, 0.0f};
                 for (size_t s = 0; s < ns && s < 64; ++s) {
