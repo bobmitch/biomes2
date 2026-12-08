@@ -10,7 +10,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `worldgen/shaders/` | The field function. Ordinary C++ that also compiles as HLSL. |
 | `worldgen/world.{h,cpp}` | Cell scatter, per-feature seeding, world build, carved terrain. |
 | `worldgen/assign/` | Quota assignment (layer 3). Portable C++, no host deps. |
-| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. |
+| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. |
 | `worldgen/golden/` | Pinned seed hashes. Changes must be deliberate. |
 | `engine/trees/` | Tree meshes (procedural, made here), the CPU tile streamer over layer 8, GPU culling and impostors, and felling: the fall, the crown coming off, the trunk broken into firewood, and a falling tree knocking the next one down. |
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
@@ -79,17 +79,46 @@ never worked. To drive cmake directly:
 cmake -S . -B build/cmake -G Ninja && cmake --build build/cmake
 ```
 
-**Spawn** is `worldgen::find_spawn`: the point nearest the centre that
+**Spawn** is `worldgen::find_spawn`: since v23 the point nearest the RIM
+(the rings run inward when the danger field does) that
 stands well inside the CALMEST biome (lowest `danger_preferred`; weight
 >= 0.75 there and a majority on a 60 m ring), on dry, gentle ground, clear of
 rivers and trunks. The engine opens the window over it, and `--walk`,
 `--flight`, `--fell`, `--tab-test`, `--lights-report` and `--shot`'s default
 vantage (70 m behind it, 22 m up) all start from it; `build/startup.txt`
 names it. `validate --spawns` lists it per seed (v18: 200 of 200 strict,
-median 240 m from the centre, max 1.9 km, ~5 ms). It moves nothing in the
+median 240 m from the centre, max 1.9 km, ~5 ms). **Searching outward
+from the origin was not merely wrong after v23 but unaffordable**: the
+calmest biome is at the rim, the search is square rings at 16 m, and
+reaching r 0.75 is ring 469 -- 881k grid points a seed against ~1k, and
+find_spawn runs once per seed in validate's own metrics. Running the
+rings inward is the same rule with the radius reversed, and it is a
+PLACEHOLDER: ADR-015 decision 4 (phase 2) replaces the ordering with a
+per-seed bearing and a list of criteria, and deletes "nearest to
+anything" with it. It moves nothing in the
 golden hash. Before v16 every one of those started at a fixed (0, 0) or
 (10, -70), which on the default seed was wetland. On v18's default seed it
 is (736, 41.6, -288).
+
+**v23 INVERTED the world, and this file's coordinates with it AGAIN**
+(ADR-015 phase 1, docs/worldgen-design.md's layer 1 and the new layer
+1b). Danger runs INWARD now -- `D = saturate(1 - (r / r_land)^2 +
+w*fbm)`, r_land 0.85 -- so the calm start is the OUTER land ring and the
+hostile end is the centre, where a floored, domed **Olympus** massif
+stands on every seed inside r 0.12 as a tenth biome row placed by
+geometry rather than by quota. A **wall** -- one closed ring, radius and
+crest both solved per seed -- separates the start tiers from everything
+else; on seed 0 it is at r 6952 m with a 293 m crest. `danger_preferred`
+was retuned into tier order with it. **Every coordinate, `--cam` line
+and measured view in this file that predates v23 is somewhere else
+again**, and the spawn has moved from the middle of the disc to its rim:
+on seed 0 it is now (-848, 10.8, 8624), 8666 m from the centre, where
+v18 put it at (736, 41.6, -288). `build/startup.txt` names the spawn,
+the wall's radius and crest, and a `--cam` that stands outside the ring
+looking in. The A/Bs are `validate --no-invert` / `--no-wall` /
+`--dome <k>` / `--centre-radius <k>` / `--r-land <k>`, and
+`BIOMES_L0="danger_invert=0,centre_floor=0,centre_radius=0.40,dome_amp=0"`
+puts the engine back on the old field.
 
 **v18 moved the world, and this file's coordinates with it.** Layer 0 became
 an archipelago (below), so every position, `--cam` line, snapshot and
@@ -113,6 +142,14 @@ knee, draws); the engine builds a variant from
 One parser, `worldgen::apply_param_spec`, reads that string for the engine
 and the viewer (which starts from it if it is set); the viewer's Copy
 command writes it. Feature sizes are `*_feat` in metres.
+
+**ADR-015 phase 1's A/Bs**, each turning one decision off on its own,
+which is how the inverted world was measured a piece at a time:
+`validate --no-invert` (the old danger field, bit for bit),
+`--no-wall` (no radius solved, no crest, `wall_apply` inert and every
+`wall_near` false), `--dome <k>`, `--centre-radius <k>`, `--r-land <k>`.
+The engine and the viewer reach the same four through `BIOMES_L0`
+(`danger_invert`, `dome_amp`, `centre_radius`, `r_land`).
 
 `validate.exe`, `view.exe` and `engine.exe` all read data by paths relative to
 the repository root, so run them from there. `engine.exe --shot <path>` renders

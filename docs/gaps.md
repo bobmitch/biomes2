@@ -2125,3 +2125,33 @@ captures), and the margin was never large. It wants a measurement with
 more separation -- the report's own note says each pair must be run
 twice and the second kept, which is a workaround for the same
 narrowness -- not a looser threshold.
+
+## ADR-015 phase 1: `--nav-report` H2, the stair
+
+`--nav-report` reads RED since generator_version 23 on its stair check:
+the shallow stair's top tread is "0.16 m up against 1.00 asked" and no
+path reaches it. Everything else in the report is good and some of it is
+better than before -- 54 tiles all built, **100.0%** of dry ground under
+35 degrees on the mesh (97.8% before), the mesh 0.46 m clear of every
+trunk, the hut walked into through its doorway.
+
+**The tread is not buried, and the number that says so is that BOTH
+stairs read the same 0.16 m** -- the 1 m climb and the 2 m climb alike.
+Burial would show the taller stair standing proud of the shorter one;
+one height for both is the GROUND being measured, so the navmesh is not
+forming on the treads at all at this site.
+
+Placing the stair on the highest ground under its footprint, which is
+what --build-test's hut deck now does, was tried and moved it 0.21 ->
+0.16 m: neutral, so it was taken out again rather than left in as
+unexplained code.
+
+The pattern worth naming, because this is the third: **several engine
+guards stand a structure on whatever ground the spawn happens to give
+and assume it is flat.** The hut's deck was laid tile by tile at four
+different heights; 26b's ratio depends on how much light the doorway
+admits; this stair wants ground that does not fight Recast's ledge
+filter. They were all written against a spawn in a closed, level wood
+and the inverted world puts the spawn on a rim island. The fix is for
+those guards to level or choose their ground -- a flat site, or a dig --
+rather than for the world to keep providing it.

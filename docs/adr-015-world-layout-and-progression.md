@@ -477,6 +477,63 @@ read-only copies now; the repo is the source.
    Olympus centre, the solved wall radius and the tier-1 filter, the
    ring. Validate: quotas, the tier-1-outside rule on every seed, the
    pocket reading, the ring closed on every seed. Re-bless.
+
+   **Built 2026-12-08, generator_version 23.** ALL CHECKS PASSED over
+   200 seeds, and the four acceptance criteria above read: quota max
+   **5.3%** off (the old world's 5.7%), **0** start-tier cells inside
+   the ring on 200 of 200 seeds, the pocket **13.0%** (9.4-16.5) against
+   its 10-20% target, **0** gaps in the ring on 200 of 200. Beside them:
+   r_wall **0.691** (0.663-0.721, which is 0.81 of r_land -- this ADR's
+   own estimate), olympus 4.7% of land (min 3.8%), Spearman -0.98, land
+   30.6%, slope 63.9%. docs/worldgen-design.md's layer 1 note and its
+   new layer 1b have the arithmetic; what follows is what this ADR got
+   WRONG, since that is what the next phase should not inherit.
+
+   - **"A fixed 0.7 would leave 51% of the land outside" is of AREA, not
+     of land.** Measured, r 0.7 leaves **29.8%** of land outside, and
+     land is not uniform over the disc -- it ends at r 0.86, with 99.5%
+     of it inside r 0.85. The conclusion survives (solve per seed; the
+     spread is ~600 m of radius) but the number did not.
+   - **The bisection is over a radial land HISTOGRAM, not over land
+     cells.** A cell is ~360 m across, which is coarser than the spread
+     the solve exists to capture. The world-build raster already
+     computes every sample's radius and whether it is land, so the
+     histogram costs one add a sample and the solve costs no field
+     evaluation at all.
+   - **"A ridge term in layer 4 at r_wall" cannot be closed.** Over deep
+     water the seabed is 140 m down, so 120 m of ridge leaves it 20 m
+     UNDER the sea, and where the ring crosses ground above the crest it
+     does nothing. The ring is a lift of the EXCESS instead. And the
+     first version of that -- the local ground plus a rise -- is not
+     closed either, which the acceptance check caught: 2,759 places over
+     200 seeds where the crest sat below the ground beside it, 108.5 m
+     at worst. One height per seed is what closes it.
+   - **The ring is applied after the river carve**, where layer 5b is
+     applied. Inside `terrain_base` it dams the priority flood and the
+     whole interior fills to crest height.
+   - **Olympus cannot be a quota row.** Its disc is a fixed 4.5 km2
+     while a seed's land runs 84-107 km2, so its share swings +-13%
+     against a +-10% quota tolerance and fails on both tails. It is
+     placed by geometry and its land leaves the quota denominator.
+   - **THE TIER RETUNE WAS NOT OPTIONAL and this ADR does not mention
+     it.** Layer 3 orders by danger and nothing else, so tiers that
+     disagree with `danger_preferred` are not enforced at all: with
+     wetland at 0.28 and highland at 0.38 sitting in the band outside
+     the ring, they won the outer cells before the start tiers reached
+     them and quota missed by 80%. docs/olympus/design.md asked for
+     this; it belongs in phase 1, not after it.
+   - **The `pocket` allowance does not do what decision 3 says.** "The
+     room they have" has to be PROTECTED, not merely provided: a wider
+     outside band hands the higher tiers more to take, so raising
+     `pocket` moved the pocket reading (17.3% -> 26.2%) and barely moved
+     the quota error. `WallTable::inside_pull`, a cost and never a bar,
+     is what reserves it -- the pockets still happen where the wobble
+     earns them, which is what decision 1 says they are for.
+
+   Phase 2 inherits one placeholder: `find_spawn` runs its rings INWARD
+   from the rim, which is the same rule with the radius reversed.
+   Decision 4 deletes "nearest to anything" and replaces it with the
+   bearing and the criteria.
 2. **Spawn** (decision 4), first against today's rocks and rivers with
    copper and the shrine faked as "any outcrop" and "any flat site", then
    against the real kinds once 3 and 5 land. Validate: the 95% rule.
