@@ -337,6 +337,21 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.s_entrance = world_.s_entrance;
     constants_.cave_wall_amp = world_.cave_wall_amp;
     constants_.cave_wall_freq = world_.cave_wall_freq;
+    // ADR-015. The dome comes from the seed's own layer 0 (the knee may have
+    // moved the offset beside it); the ring is the seed's solved radius, in
+    // metres here because wall_apply works in metres.
+    constants_.centre_radius = world_.l0.centre_radius;
+    constants_.dome_amp = world_.l0.dome_amp;
+    constants_.r_wall_m = world_.r_wall * params_.radius;
+    constants_.wall_half_width = 0.5f * table_.wall.width_m;
+    constants_.wall_taper = table_.wall.taper;
+    constants_.wall_rise = table_.wall.rise_m;
+    constants_.wall_abs = table_.wall.abs_m;
+    constants_.danger_invert = params_.danger_invert ? 1 : 0;
+    constants_.r_land = params_.r_land;
+    constants_.world_spare0 = 0.0f;
+    constants_.world_spare1 = 0.0f;
+    constants_.world_spare2 = 0.0f;
     constants_.cell_buckets = world_.lookup.B;
     constants_.cell_bucket_size = world_.lookup.bucket;
     constants_.river_grid = world_.rgrid_n;

@@ -102,6 +102,23 @@ struct WorldConstants {
     unsigned s_regime;
     float    cave_wall_amp;    // placed caves' wall noise (layer 7), metres
     float    cave_wall_freq;
+
+    // ADR-015. The Olympus centre (decision 2) and this seed's solved ring
+    // (decision 3). r_wall_m 0 is no wall and costs one compare a sample.
+    float    centre_radius;
+    float    dome_amp;
+    float    r_wall_m;
+    float    wall_half_width;
+
+    float    wall_taper;
+    float    wall_rise;
+    float    wall_abs;
+    int      danger_invert;
+
+    float    r_land;
+    float    world_spare0;
+    float    world_spare1;
+    float    world_spare2;
 };
 
 class WorldGpu {

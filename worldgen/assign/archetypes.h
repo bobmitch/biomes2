@@ -18,6 +18,22 @@ struct BiomeArchetype {
     float    danger_preferred = 0.0f;   // target D; drives the assignment cost
     uint32_t adjacency_mask   = 0u;     // bitmask of biomes this one must not border
     bool     allow_island     = true;
+    // ADR-015: which progression tier this row belongs to, 1 (the start) to 5.
+    // 0 means untiered. Nothing in the engine branches on a tier NUMBER either;
+    // the one rule that reads it is "tier <= WallTable::outside_tier may only
+    // take cells outside the wall", and the wall's radius is sized from the
+    // same predicate -- one predicate, two callers, so they cannot disagree.
+    int      tier             = 0;
+    // ADR-015 decision 2: a row placed by GEOMETRY rather than by quota. When
+    // over 0, this biome takes every land cell whose centroid is inside this
+    // normalised radius and no other cell, its land is taken out of the quota
+    // denominator, and area_fraction is ignored.
+    //
+    // Why not a quota: the Olympus disc is a FIXED 4.5 km2 while a seed's
+    // total land runs 84-107 km2, so its share swings 4.2%-5.4% -- plus or
+    // minus 13% around any fixed area_fraction, against a quota tolerance of
+    // 10%. A fixed fraction fails the quota check on both tails.
+    float    centre_radius    = 0.0f;
 
     // --- height profile (layer 4) ---
     float    base_elevation = 0.0f;
@@ -154,6 +170,25 @@ struct FlatTable {
     bool  present      = false;
 };
 
+// ADR-015 decision 3: the wall. One closed ring whose radius is SOLVED per
+// seed (worldgen::solve_wall_radius) so that the land outside it equals the
+// outside tiers' own quota plus a pocket allowance. A fixed radius cannot: at
+// r 0.7 a seed holds 29.8% of its land outside, measured, and the per-seed
+// spread of the solved radius is about 600 m.
+struct WallTable {
+    // Rows with tier <= outside_tier may only take cells outside the ring.
+    int   outside_tier = 1;
+    // Room above those tiers' quota, as a share of it: what the higher tiers
+    // have to work with outside the wall, which is where the danger pockets
+    // near spawn come from. 0.15 gives 13% of outside land to them.
+    float pocket     = 0.15f;
+    float width_m    = 300.0f;   // the whole ring, across
+    float taper      = 0.15f;    // the share of the half width the skirt takes
+    float rise_m     = 90.0f;    // the crest over whatever ground is under it
+    float abs_m      = 110.0f;   // ... and over sea level, whichever is higher
+    bool  present    = false;    // the table had a wall block
+};
+
 struct RockTable {
     RockClass boulder, outcrop;
     float patch_freq    = 0.006f;  // cycles per metre of the rock patch noise
@@ -207,6 +242,7 @@ struct ArchetypeTable {
     FlatTable flats;
     CaveTable caves;
     ForageTable forage;
+    WallTable wall;
 
     size_t size() const { return biomes.size(); }
     const BiomeArchetype& operator[](size_t i) const { return biomes[i]; }

@@ -29,18 +29,31 @@
 // The floor is blended out across r rather than driven to zero, because
 // wg_smax(base, 0, k) is a soft ReLU and would clamp every ocean in the world
 // to a uniform shelf -- interior ocean depth collapses sevenfold if you do.
-// The radial half of layer 0: the centre floor and the edge taper, applied to
-// a base that already carries its offset. Split out so the land knee can
-// bisect the offset against precomputed noise and still run this exact code.
-WG_FN float layer0_shape(float base, float r, float centre_floor, float edge_drop) {
-    const float t = wg_smoothstep(0.0f, 0.40f, r);
-    const float lifted = wg_smax(base, centre_floor, 0.01f) * (1.0f - t) + base * t;
+// The radial half of layer 0: the centre floor, the Olympus dome and the edge
+// taper, applied to a base that already carries its offset. Split out so the
+// land knee can bisect the offset against precomputed noise and still run this
+// exact code.
+//
+// `centre_radius` is how far out the floor (and the dome) blend away; it was
+// the literal 0.40 until ADR-015 wanted a central massif inside r 0.12.
+//
+// `dome_amp` is the ADDITIVE dome the design doc rejected, and ADR-015
+// decision 2 brings back on purpose. The objection was exact and still holds:
+// an additive bias at the centre puts the world's highest point in the same
+// place on every seed. That is what Olympus IS. It is behind a branch rather
+// than multiplied by zero so that dome_amp 0 is bit-identical to the world
+// before it existed -- the same shape the regime switch has.
+WG_FN float layer0_shape(float base, float r, float centre_floor, float centre_radius,
+                         float dome_amp, float edge_drop) {
+    const float t = wg_smoothstep(0.0f, centre_radius, r);
+    float lifted = wg_smax(base, centre_floor, 0.01f) * (1.0f - t) + base * t;
+    if (dome_amp > 0.0f) lifted = lifted + dome_amp * (1.0f - t);
     return lifted - edge_drop * wg_smoothstep(0.80f, 1.0f, r);
 }
 
 WG_FN float layer0_height(float x, float z, float r, float freq, int octaves, float centre_floor, float edge_drop, float land_offset, uint seed, float voxel) {
     const float base = fbm_lod(x * freq, z * freq, octaves, 2.0f, 0.5f, seed, 1.0f / freq, voxel) + land_offset;
-    return layer0_shape(base, r, centre_floor, edge_drop);
+    return layer0_shape(base, r, centre_floor, 0.40f, 0.0f, edge_drop);
 }
 
 // --- layer 0, PROTOTYPE: land as a lottery with fences ----------------------
@@ -67,6 +80,8 @@ struct Layer0Params {
     float freq;            // coarse continent noise, 1 / feature size
     int   octaves;
     float centre_floor;
+    float centre_radius;   // how far out the floor and the dome blend away
+    float dome_amp;        // ADR-015's Olympus dome; 0 is the world without it
     float edge_drop;
     float land_offset;     // this SEED's offset: the knee may have lowered it
     float fine_freq;       // fine continent noise
@@ -117,7 +132,7 @@ WG_FN Layer0Noise layer0_noise(float x, float z, Layer0Params p, float voxel) {
 
 WG_FN float layer0_mask(float x, float z, float r, Layer0Params p, float voxel) {
     const Layer0Noise o = layer0_noise(x, z, p, voxel);
-    return layer0_shape(o.n + p.land_offset, r, p.centre_floor, p.edge_drop);
+    return layer0_shape(o.n + p.land_offset, r, p.centre_floor, p.centre_radius, p.dome_amp, p.edge_drop);
 }
 
 // The shelf's width where the regime reads `regime`. Never below a tenth of
@@ -145,9 +160,78 @@ WG_FN float shelf_depth_at(float u, float scale, float depth, float width) {
 // Layer 1 -- the danger field, defined on normalised AREA (r squared), never
 // on normalised radius. Disc area grows as r squared, so using radius here
 // silently skews every biome quota downstream.
-WG_FN float layer1_danger(float x, float z, float r, float w, float freq, int octaves, uint seed) {
+//
+// ADR-015 decision 1 runs it INWARD: `1 - (r / r_land)^2` is the area OUTSIDE
+// radius r, so the equal-area argument holds unchanged and only the sign of
+// the ordering moves. `r_land` normalises to where land actually ends rather
+// than to the rim, so the calm band is the outer land ring and not the
+// tapered sea -- measured, 99.5% of land lies inside r 0.85, so almost
+// nothing is clamped by the saturate at the calm end.
+//
+// The wobble `w` and its feature size are untouched: they are what puts a
+// hostile pocket within sight of spawn, which is the thing that makes seeds
+// worth comparing, and inverting the radial term does not change their job.
+//
+// Measured over land, 16 seeds: the inverted field saturates at 1.0 on 6.2%
+// of land where today's saturates at 0.0 on 12.8%. The pile-up changes ends
+// and gets SMALLER -- today's flat band is where meadows and forest live and
+// the assignment orders them fine, so the inner three biomes meeting a flat
+// band is the same situation mirrored, not a new problem.
+WG_FN float layer1_danger(float x, float z, float r, float w, float freq, int octaves, uint seed,
+                          int invert, float r_land) {
+    const float wobble = w * fbm(x * freq, z * freq, octaves, 2.0f, 0.5f, seed);
+    if (invert != 0) {
+        const float t = r / r_land;
+        return wg_saturate(1.0f - t * t + wobble);
+    }
     const float r2 = r * r;
-    return wg_saturate(r2 + w * fbm(x * freq, z * freq, octaves, 2.0f, 0.5f, seed));
+    return wg_saturate(r2 + wobble);
+}
+
+// --- ADR-015 decision 3: the wall ------------------------------------------
+//
+// One closed ring at r_wall, over land and sea alike. It is written as a lift
+// of the EXCESS above the ground rather than as a ridge added to the height,
+// and that is what makes it closed BY CONSTRUCTION rather than by hoping the
+// numbers work out:
+//
+//   top  = max(abs_m, h + rise_m)
+//   h'   = h + (top - h) * shape(u)
+//
+// so the crest is at least `rise_m` above whatever ground is there AND at
+// least `abs_m` above sea level, at every point of the ring, whatever the
+// seed. An additive ridge cannot promise either: over deep water the seabed
+// is 140 m down, so 120 m of ridge leaves it 20 m UNDER the sea, and where
+// the ring crosses highland above the crest it would do nothing at all.
+//
+// `shape` is a trapezoid in u = distance from the ring over its half width:
+// flat across the top, then a straight skirt over the last `taper` of it. A
+// parabola was the obvious profile and is not sheer enough -- its slope at
+// the foot is 2 * height / half_width, which at any width that reads as a
+// wall is a hillside. Rational and comparisons only (invariant 9).
+WG_FN float wall_shape(float d, float half_width, float taper) {
+    if (half_width <= 0.0f) return 0.0f;
+    const float u = d / half_width;
+    if (u >= 1.0f) return 0.0f;
+    const float flat = 1.0f - taper;
+    if (u <= flat) return 1.0f;
+    return (1.0f - u) / taper;   // taper > 0: the loader refuses 0
+}
+
+// r_m and r_wall_m are metres from the world centre. Applied AFTER the river
+// carve, where the flat sites are applied, and for the same kind of reason:
+// layer 5 traces its drainage on the finished heightfield, and a wall inside
+// that heightfield turns the whole interior into one filled basin at crest
+// height. Traced first and walled after, the ring simply dams what it crosses.
+WG_FN float wall_apply(float h, float r_m, float r_wall_m, float half_width,
+                       float taper, float rise_m, float abs_m) {
+    if (r_wall_m <= 0.0f) return h;
+    const float d = r_m > r_wall_m ? r_m - r_wall_m : r_wall_m - r_m;
+    const float s = wall_shape(d, half_width, taper);
+    if (s <= 0.0f) return h;
+    const float lifted = h + rise_m;
+    const float top = lifted > abs_m ? lifted : abs_m;
+    return h + (top - h) * s;
 }
 
 // --- layer 4: height composition -------------------------------------------

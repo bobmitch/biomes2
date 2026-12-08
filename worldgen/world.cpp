@@ -119,7 +119,7 @@ std::vector<std::pair<float, float> > scatter_cells(const WorldParams& wp, uint3
 float terrain_base(const SeedWorld& w, const WorldParams& wp,
                    const ArchetypeTable& table, float x, float z, float r, float voxel) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, voxel);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.edge_drop);
+    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop);
 
     const float wx = x + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wx);
     const float wz = z + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wz);
@@ -164,7 +164,7 @@ float terrain_base(const SeedWorld& w, const WorldParams& wp,
 
 float still_water_depth(const SeedWorld& w, const WorldParams& wp, float x, float z, float r) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, 0.0f);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.edge_drop);
+    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop);
     if (cont > wp.sea_level) return 0.0f;
     const float bed = layer4_height_shelf(cont, wp.continent_scale, 0.0f, wp.sea_level,
                                           w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime));
@@ -187,6 +187,10 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         const float v = static_cast<float>(std::atof(kv.c_str() + eq + 1));
         const float size = v > 1.0f ? v : 1.0f;
         if (k == "centre_floor") p.centre_floor = v;
+        else if (k == "centre_radius") p.centre_radius = v;
+        else if (k == "dome_amp") p.dome_amp = v;
+        else if (k == "danger_invert") p.danger_invert = v != 0.0f;
+        else if (k == "r_land") p.r_land = v;
         else if (k == "land_offset") p.land_offset = v;
         else if (k == "fine_feat") p.fine_freq = 1.0f / size;
         else if (k == "fine_weight") p.fine_weight = v;
@@ -227,6 +231,8 @@ Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed) {
     p.freq = wp.continent_freq;
     p.octaves = wp.continent_octaves;
     p.centre_floor = wp.centre_floor;
+    p.centre_radius = wp.centre_radius;
+    p.dome_amp = wp.dome_amp;
     p.edge_drop = wp.edge_drop;
     p.land_offset = wp.land_offset;
     p.fine_freq = wp.fine_freq;
@@ -259,6 +265,49 @@ Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed) {
     return p;
 }
 
+// --- ADR-015 decision 3: the wall's radius, solved per seed ----------------
+//
+// The share of land outside radius r, read off the radial histogram
+// build_world fills in the pass it already makes over the disc. No field
+// evaluation here at all: the raster has computed every sample's radius and
+// whether it is land, and this only adds them up.
+//
+// Not over land CELLS, which is where the ADR put it: a cell is about 360 m
+// across, and the per-seed spread of the answer is about 600 m, so a cell
+// solve would quantise away most of what solving per seed buys. The raster is
+// 19.5 m.
+float wall_land_outside(const float* bins, int nbins, double total, float r) {
+    if (total <= 0.0 || nbins <= 0) return 0.0f;
+    const float fb = r * static_cast<float>(nbins);
+    int k = static_cast<int>(std::floor(fb));
+    if (k < 0) k = 0;
+    double out = 0.0;
+    for (int i = (k < nbins ? k + 1 : nbins); i < nbins; ++i) out += bins[i];
+    if (k < nbins) {
+        // The part of bin k that lies outside r. Uniform within the bin:
+        // the bins are 19.5 m of radius wide, so this is interpolation, not
+        // a model.
+        const double frac = 1.0 - static_cast<double>(fb - static_cast<float>(k));
+        out += bins[k] * (frac > 0.0 ? (frac < 1.0 ? frac : 1.0) : 0.0);
+    }
+    return static_cast<float>(out / total);
+}
+
+// Bisection, 40 halvings of [0, 1]. Comparisons and + - * / only, which is
+// what invariant 9 requires of anything that feeds the golden hash -- and
+// this does, because it moves terrain.
+float solve_wall_radius(const float* bins, int nbins, double total, float target) {
+    if (total <= 0.0 || nbins <= 0 || target <= 0.0f || target >= 1.0f) return 0.0f;
+    float lo = 0.0f, hi = 1.0f;
+    for (int it = 0; it < 40; ++it) {
+        const float mid = (lo + hi) * 0.5f;
+        // Monotone decreasing in r, so the usual sense is reversed.
+        if (wall_land_outside(bins, nbins, total, mid) > target) lo = mid;
+        else hi = mid;
+    }
+    return (lo + hi) * 0.5f;
+}
+
 void apply_land_knee(Layer0Params& l0, const WorldParams& wp,
                      float& raw_land, float& knee_land, float& ms) {
     const std::chrono::high_resolution_clock::time_point t0 = std::chrono::high_resolution_clock::now();
@@ -284,7 +333,7 @@ void apply_land_knee(Layer0Params& l0, const WorldParams& wp,
     auto land_at = [&](float off) {
         long long land = 0;
         for (size_t k = 0; k < nn.size(); ++k) {
-            if (layer0_shape(nn[k] + off, rr[k], l0.centre_floor, l0.edge_drop) > wp.sea_level) ++land;
+            if (layer0_shape(nn[k] + off, rr[k], l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop) > wp.sea_level) ++land;
         }
         return land;
     };
@@ -356,6 +405,18 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
     if (fs >= 0) {
         const SeedWorld::FlatSite& f = w.flats[static_cast<size_t>(fs)];
         h = flat_apply(h, x, z, f.x, f.z, f.radius, f.shoulder, f.level);
+    }
+    // ADR-015 decision 3, last of all: the ring. After the river carve for
+    // the reason the carve comes after the base -- layer 5 traces its
+    // drainage on the finished heightfield, and a wall inside that
+    // heightfield turns the whole interior into one filled basin at crest
+    // height. Traced first and walled after, the ring dams what it crosses
+    // and layer 5 keeps "descends and reaches the sea" by construction.
+    // After the flat sites too, so a pad cannot cut a notch through it.
+    if (w.r_wall > 0.0f) {
+        const WallTable& wt = table.wall;
+        h = wall_apply(h, r * wp.radius, w.r_wall * wp.radius, 0.5f * wt.width_m,
+                       wt.taper, wt.rise_m, wt.abs_m);
     }
     return h;
 }
@@ -1823,6 +1884,10 @@ SeedWorld build_world(uint64_t world_seed,
 
     std::vector<double> acc_x(n, 0.0), acc_z(n, 0.0);
     std::vector<double> acc_total(n, 0.0), acc_land(n, 0.0);
+    // ADR-015 decision 3: the radial land histogram the wall's radius is
+    // solved against. Filled here because the loop below already has every
+    // sample's radius and whether it is land, so it costs one add a sample.
+    w.land_bins.assign(SeedWorld::kWallBins, 0.0f);
     std::vector<char> adj(static_cast<size_t>(n) * n, 0);
     std::vector<int> row_prev(G, -1), row_cur(G, -1);
 
@@ -1851,6 +1916,10 @@ SeedWorld build_world(uint64_t world_seed,
             if (h > wp.sea_level) {
                 acc_land[ci] += sample_area;
                 land_area += sample_area;
+                int wb = static_cast<int>(rr * static_cast<float>(SeedWorld::kWallBins));
+                if (wb < 0) wb = 0;
+                if (wb >= SeedWorld::kWallBins) wb = SeedWorld::kWallBins - 1;
+                w.land_bins[static_cast<size_t>(wb)] += sample_area;
             }
 
             if (gi > 0 && row_cur[gi - 1] >= 0 && row_cur[gi - 1] != ci) {
@@ -1887,6 +1956,20 @@ SeedWorld build_world(uint64_t world_seed,
         c.is_land   = c.total_area > 0.0f && c.land_area > wp.land_cell_share * c.total_area;
     }
 
+    // ADR-015 decision 3: the wall's radius, after layer 0 and before layer 3,
+    // because layer 3's tier filter is the first thing that reads it.
+    if (table.wall.present) {
+        double outside = 0.0;
+        for (size_t b = 0; b < table.size(); ++b) {
+            const BiomeArchetype& a = table[b];
+            if (a.centre_radius > 0.0f || a.tier <= 0 || a.tier > table.wall.outside_tier) continue;
+            outside += static_cast<double>(a.area_fraction);
+        }
+        w.wall_target = static_cast<float>(outside * (1.0 + static_cast<double>(table.wall.pocket)));
+        w.r_wall = solve_wall_radius(w.land_bins.data(), SeedWorld::kWallBins, land_area, w.wall_target);
+        w.wall_outside = wall_land_outside(w.land_bins.data(), SeedWorld::kWallBins, land_area, w.r_wall);
+    }
+
     CellGraph& graph = w.graph;
     graph.offset.resize(n + 1, 0);
     for (int i = 0; i < n; ++i) {
@@ -1896,7 +1979,13 @@ SeedWorld build_world(uint64_t world_seed,
     graph.offset[n] = static_cast<int>(graph.list.size());
 
     // --- the thing under test ---
-    assign_biomes(cells, graph, table, ap, w.biome, w.stats);
+    // The wall is per SEED, so it is handed to layer 3 here rather than set
+    // by the caller: a tuning knob and this seed's solved answer are
+    // different things, and only one of them is the caller's to choose.
+    AssignParams ap_seed = ap;
+    ap_seed.r_wall = w.r_wall;
+    ap_seed.outside_tier = table.wall.present ? table.wall.outside_tier : 0;
+    assign_biomes(cells, graph, table, ap_seed, w.biome, w.stats);
 
     // Layer 5 runs last: it needs the finished heightfield, which needs the
     // biome assignment.

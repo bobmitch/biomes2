@@ -84,6 +84,22 @@ cbuffer WorldConstants : register(b1) {
     uint  w_s_regime;
     float w_cave_wall_amp;    // placed caves' wall noise, metres (0 = none)
     float w_cave_wall_freq;
+
+    // ADR-015: the Olympus centre and this seed's solved ring.
+    float w_centre_radius;
+    float w_dome_amp;
+    float w_r_wall_m;
+    float w_wall_half_width;
+
+    float w_wall_taper;
+    float w_wall_rise;
+    float w_wall_abs;
+    int   w_danger_invert;
+
+    float w_r_land;
+    float w_world_spare0;
+    float w_world_spare1;
+    float w_world_spare2;
 };
 
 // The CPU's SeedWorld::l0, rebuilt from the constants.
@@ -92,6 +108,8 @@ Layer0Params real_layer0() {
     p.freq = w_continent_freq;
     p.octaves = w_continent_octaves;
     p.centre_floor = w_centre_floor;
+    p.centre_radius = w_centre_radius;
+    p.dome_amp = w_dome_amp;
     p.edge_drop = w_edge_drop;
     p.land_offset = w_land_offset;
     p.fine_freq = w_fine_freq;
@@ -233,7 +251,7 @@ int cell_nearest4(float x, float z, out int4 out_idx, out float4 out_dist, out f
 float real_terrain_base(float x, float z, float r, float voxel) {
     const Layer0Params l0 = real_layer0();
     const Layer0Noise l0n = layer0_noise(x, z, l0, voxel);
-    const float continent = layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.edge_drop);
+    const float continent = layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop);
     const float shelf_w = layer0_shelf_width(l0, l0n.regime);
 
     // The boundary warp is what makes cell edges read as coastlines.
@@ -330,7 +348,11 @@ float real_terrain_height(float x, float z, float r, float voxel) {
     float rw, rd;
     const float dist = real_nearest_river(x, z, rw, rd);
     if (dist < rw) h = river_carve(h, dist, rw, rd);
-    return real_apply_flats(h, x, z);
+    h = real_apply_flats(h, x, z);
+    // ADR-015 decision 3, last of all, exactly as world.cpp's terrain_height
+    // applies it: after the carve and after the flat sites.
+    return wall_apply(h, r * w_radius, w_r_wall_m, w_wall_half_width,
+                      w_wall_taper, w_wall_rise, w_wall_abs);
 }
 
 // Signed distance to the nearest entrance shaft wall.

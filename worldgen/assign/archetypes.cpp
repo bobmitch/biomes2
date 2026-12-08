@@ -16,12 +16,16 @@ void validate_archetypes(const ArchetypeTable& t) {
     if (n == 0) throw std::runtime_error("archetypes: table is empty");
     if (n > 32) errs.push_back("more than 32 biomes; adjacency_mask is a uint32");
 
-    // 1. area_fraction sums to 1.0 within 1e-4.
+    // 1. area_fraction sums to 1.0 within 1e-4, over the rows that HAVE a
+    //    quota. A row placed by geometry (centre_radius > 0, ADR-015
+    //    decision 2) is not one of them: its area is fixed by its radius, its
+    //    land comes out of the denominator before the quotas are computed,
+    //    and the nine that remain still share exactly 1.
     double sum = 0.0;
-    for (const auto& b : t.biomes) sum += b.area_fraction;
+    for (const auto& b : t.biomes) if (b.centre_radius <= 0.0f) sum += b.area_fraction;
     if (std::fabs(sum - 1.0) > 1e-4) {
         std::ostringstream o;
-        o << "area_fraction sums to " << sum << ", expected 1.0 +/- 1e-4";
+        o << "area_fraction over the quota rows sums to " << sum << ", expected 1.0 +/- 1e-4";
         errs.push_back(o.str());
     }
 
@@ -33,8 +37,47 @@ void validate_archetypes(const ArchetypeTable& t) {
         if (b.danger_preferred < b.danger_band_min || b.danger_preferred > b.danger_band_max) {
             errs.push_back(b.name + ": danger_preferred lies outside its danger_band");
         }
-        if (b.area_fraction <= 0.0f) {
+        if (b.centre_radius > 0.0f) {
+            // Geometric placement: a quota as well would be two rules for one
+            // row, and whichever ran second would silently win.
+            if (b.area_fraction != 0.0f) {
+                errs.push_back(b.name + ": centre_radius and area_fraction are alternatives, not both");
+            }
+            if (b.centre_radius >= 1.0f) {
+                errs.push_back(b.name + ": centre_radius is a normalised radius and must be under 1");
+            }
+        } else if (b.area_fraction <= 0.0f) {
             errs.push_back(b.name + ": area_fraction must be positive");
+        }
+        if (b.tier < 0 || b.tier > 9) {
+            errs.push_back(b.name + ": tier must be 0 (untiered) to 9");
+        }
+    }
+
+    // 2b. The wall's own arithmetic has to be solvable. The outside tiers'
+    //     quota plus its pocket allowance must leave land for everything
+    //     else, or solve_wall_radius has nothing to bisect towards.
+    if (t.wall.present) {
+        double outside = 0.0;
+        int    rows = 0;
+        for (const auto& b : t.biomes) {
+            if (b.centre_radius > 0.0f || b.tier <= 0 || b.tier > t.wall.outside_tier) continue;
+            outside += b.area_fraction;
+            ++rows;
+        }
+        if (rows == 0) {
+            errs.push_back("wall: no biome has a tier at or under outside_tier, so the ring has nothing to size to");
+        }
+        const double want = outside * (1.0 + t.wall.pocket);
+        if (want >= 1.0) {
+            std::ostringstream o;
+            o << "wall: the outside tiers want " << 100.0 * want
+              << "% of land outside the ring, which is all of it";
+            errs.push_back(o.str());
+        }
+        if (!(t.wall.width_m > 0.0f && t.wall.taper > 0.0f && t.wall.taper <= 1.0f &&
+              t.wall.rise_m > 0.0f && t.wall.pocket >= 0.0f)) {
+            errs.push_back("wall: needs width_m > 0, taper in (0, 1], rise_m > 0 and pocket >= 0");
         }
     }
 
@@ -253,6 +296,18 @@ ArchetypeTable load_archetypes(const std::string& path) {
                                      "radius + shoulder + tree_clear under 0.22 cell");
     }
 
+    if (root.has("wall")) {
+        const jsonlite::Value& wv = root.obj.at("wall");
+        WallTable& wt = t.wall;
+        wt.present      = true;
+        wt.outside_tier = static_cast<int>(wv.number("outside_tier"));
+        wt.pocket       = static_cast<float>(wv.number("pocket"));
+        wt.width_m      = static_cast<float>(wv.number("width_m"));
+        wt.taper        = static_cast<float>(wv.number("taper"));
+        wt.rise_m       = static_cast<float>(wv.number("rise_m"));
+        wt.abs_m        = static_cast<float>(wv.number("abs_m"));
+    }
+
     const jsonlite::Array& list = root.array("biomes");
     t.biomes.reserve(list.size());
 
@@ -261,7 +316,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
         BiomeArchetype b;
         b.name = e.string("name");
 
-        b.area_fraction = static_cast<float>(e.number("area_fraction"));
+        b.area_fraction = e.has("area_fraction") ? static_cast<float>(e.number("area_fraction")) : 0.0f;
 
         const jsonlite::Array& band = e.array("danger_band");
         if (band.size() != 2)
@@ -270,6 +325,8 @@ ArchetypeTable load_archetypes(const std::string& path) {
         b.danger_band_max  = static_cast<float>(band[1].num);
         b.danger_preferred = static_cast<float>(e.number("danger_preferred"));
         b.allow_island     = e.boolean("allow_island");
+        b.tier             = e.has("tier") ? static_cast<int>(e.number("tier")) : 0;
+        b.centre_radius    = e.has("centre_radius") ? static_cast<float>(e.number("centre_radius")) : 0.0f;
 
         b.base_elevation = static_cast<float>(e.number("base_elevation"));
         b.amplitude      = static_cast<float>(e.number("amplitude"));

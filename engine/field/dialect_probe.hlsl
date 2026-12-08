@@ -25,7 +25,9 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     // Layer 0 and 1: the continent mask and the danger field.
     float acc = layer0_height(x, z, r, 1.0f / 5200.0f, 5, 0.20f, 1.60f, -0.0248f,
                               0x12345678u, 0.0f);
-    acc += layer1_danger(x, z, r, 0.60f, 1.0f / 2000.0f, 3, 0x9E3779B1u);
+    acc += layer1_danger(x, z, r, 0.60f, 1.0f / 2000.0f, 3, 0x9E3779B1u, 1, 0.85f);
+    // ADR-015's ring, so the dialect check covers it too.
+    acc += wall_apply(acc, r * 10000.0f, 6886.0f, 150.0f, 0.15f, 90.0f, 110.0f);
 
     // Layer 4: a biome profile and the cross-boundary blend.
     BiomeProfile p;
@@ -50,6 +52,8 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     l0.freq = 1.0f / 5200.0f;
     l0.octaves = 5;
     l0.centre_floor = 0.0f;
+    l0.centre_radius = 0.12f;
+    l0.dome_amp = 0.7f;
     l0.edge_drop = 1.6f;
     l0.land_offset = -0.05f;
     l0.fine_freq = 1.0f / 1500.0f;

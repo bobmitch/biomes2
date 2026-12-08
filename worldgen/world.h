@@ -104,6 +104,13 @@ struct WorldParams {
     // proposal). The design doc's history of the floor still applies if it
     // ever comes back above 0.
     float centre_floor      = 0.0f;
+    // How far out the floor (and the dome below it) blend away. 0.40 is the
+    // literal layer0_shape carried from the start; ADR-015 decision 2 wants
+    // 0.12, a central massif rather than a central continent.
+    float centre_radius     = 0.40f;
+    // ADR-015 decision 2: the additive Olympus dome, in mask units
+    // (continent_scale metres each). 0 is the world without it, bit for bit.
+    float dome_amp          = 0.0f;
     float edge_drop         = 1.60f;      // B
     float sea_level         = 0.0f;
     // Shifts the continent mask, which sets how much of the disc is land.
@@ -149,6 +156,14 @@ struct WorldParams {
     float danger_w          = 0.60f;      // the feel parameter; see tools/validate/README.md
     float danger_freq       = 1.0f / 2000.0f;
     int   danger_octaves    = 3;
+    // ADR-015 decision 1: danger runs INWARD, D = 1 - (r / r_land)^2 + wobble.
+    // Off is the old world, bit for bit, and is what the A/B compares against.
+    bool  danger_invert     = false;
+    // Where land actually ends, which is what the inverted field normalises
+    // to so that the calm band is the outer land ring and not the tapered
+    // sea. Measured: 99.5% of land lies inside r 0.85 (max 1.05% past it on
+    // 40 seeds), so almost nothing is clamped at the calm end.
+    float r_land            = 0.85f;
 
     // layer 2
     float warp_amp          = 1300.0f;    // ~one cell radius
@@ -221,8 +236,20 @@ static inline float layer0_height(float x, float z, float r, const Layer0Params&
 }
 
 static inline float layer1_danger(float x, float z, float r, const WorldParams& wp, uint32_t seed) {
-    return ::layer1_danger(x, z, r, wp.danger_w, wp.danger_freq, wp.danger_octaves, seed);
+    return ::layer1_danger(x, z, r, wp.danger_w, wp.danger_freq, wp.danger_octaves, seed,
+                           wp.danger_invert ? 1 : 0, wp.r_land);
 }
+
+// ADR-015 decision 3. The land area outside radius r, as a share of all of
+// it, read off the radial histogram build_world fills while it rasterises the
+// disc -- so the solve costs no field evaluation at all. `bins` is
+// kWallBins wide, bin k covering r in [k/bins, (k+1)/bins).
+float wall_land_outside(const float* bins, int nbins, double total, float r);
+
+// The radius where that share equals `target`, by bisection: 40 halvings of
+// [0, 1], comparisons and + - * / only (invariant 9). Returns 0 when the
+// world has no land to solve against.
+float solve_wall_radius(const float* bins, int nbins, double total, float target);
 
 // --- cell lookup -----------------------------------------------------------
 // The design doc's bucket grid, sized for ~2 cells per bucket. Shared by the
@@ -351,6 +378,16 @@ struct SeedWorld {
     uint32_t s_detail = 0, s_detail_fine = 0, s_flats = 0, s_caves = 0;
     uint32_t s_forage = 0;
     float    land_fraction = 0.0f;
+    // --- ADR-015 decision 3: the wall ---
+    // Solved per seed between the raster and layer 3, so the engine, the
+    // viewer and validate all read one number rather than three guesses.
+    // Normalised radius; 0 when the table has no wall block.
+    float    r_wall = 0.0f;
+    float    wall_target = 0.0f;   // the share of land it was solved to leave outside
+    float    wall_outside = 0.0f;  // and the share actually outside it
+    // The radial land histogram the solve reads, kept for the readings.
+    static const int kWallBins = 512;
+    std::vector<float> land_bins;
     // Layer 0 as this seed uses it: draws made, knee applied.
     Layer0Params l0;
     float    knee_raw_land = 0.0f;   // knee grid's land fraction before the knee
