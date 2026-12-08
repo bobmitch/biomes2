@@ -300,6 +300,27 @@ row read 1,302 ms, 4,147 bricks, never drawn and 67 MB.
 | 90 m x 15 m | 121 + 159 | 131 ms | 0.18 s | 9.3 ms | 24-33 ms | to 96 m |
 | 100 m x 20 m | 148 + 184 | 169 ms | 0.18 s | 11.9 ms | 25-58 ms | to 113 m |
 
+**Next: plan the breach before the kill.** The breach is not random --
+the ring is solved per seed and the shrines are placed per seed, so a
+world has three or four possible breaches -- and `plan_sphere` only reads,
+so the plan can be made long before it is needed. Decision 8's API gets
+`prepare_crater(site)` and `commit_crater()`: `progression.lua` calls
+prepare when the Satyr Lord is SUMMONED, which runs the plan on its worker
+(130-170 ms, ~15 MB at 90 m: 937k points at 16 bytes) and picks the trees
+to blast; the kill then only commits -- `apply` (~10 ms) under the flash.
+If the store has changed since, commit falls back to `dig_async`. The
+brick store's `generation` is global, so "has anything changed since"
+needs one more question to be precise: whether any brick in the plan's box
+was written since (a per-brick stamp, or `bricks_in_box` against a list
+taken at prepare). Optionally the NAVMESH, whose ~9 tiles take ~2 s on
+workers after the crater: building them from the planned bricks during
+the fight would need the tile builder to take a hypothetical edit set, and
+holding creatures near the breach for two seconds is the cheaper answer.
+Not worth planning ahead: the remesh (31 frames under the flash), the
+sky-access flood (~50 ms on its own thread), and baking the breach into
+worldgen behind a flag, since the field may not read world state (ADR-001,
+invariant 5). Built with phase 5's API, not before.
+
 Every crater lands inside the first fifth of the bolt's 1.2 s flash, which
 covers the frame it lands in. Without the worker the same 90 m crater
 cost 145 ms in one frame; with it on every core the frame beside it took
