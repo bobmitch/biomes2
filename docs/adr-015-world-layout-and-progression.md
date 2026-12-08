@@ -600,6 +600,55 @@ read-only copies now; the repo is the source.
 2. **Spawn** (decision 4), first against today's rocks and rivers with
    copper and the shrine faked as "any outcrop" and "any flat site", then
    against the real kinds once 3 and 5 land. Validate: the 95% rule.
+
+   **Built 2026-12-08.** `validate` ALL CHECKS PASSED with this
+   decision's own bar met: **194 of 200 meet every criterion strictly
+   (97.0%, bar 95%) and 0 reach the last fallback (bar 0)**; the six
+   that relax use rung 1. The search costs 151 ms a seed. What the
+   measurements changed:
+
+   - **The bearing is a DIRECTION, not an angle.** `theta = hash * 2 pi`
+     and "sorted by angular distance" would need libm, and while
+     find_spawn is downstream of the golden hash so sin and atan2 are
+     formally allowed, the REASON for invariant 9 reaches here: this is
+     an ordered search, glibc and the MSVC CRT differ by an ULP, and one
+     ULP swapping two candidates moves the spawn -- two machines in one
+     world at different places, and a bed that is not where it was. So
+     the bearing is drawn by rejection sampling, normalised with sqrt,
+     and the sweep rotates it by its own tangent step.
+   - **The relax ladder is three verbs, not path expressions.**
+     `set_within`, `set_reach`, `drop`, so a rung is data. The example's
+     `"set": "require[4].within_m"` would have needed a little language.
+   - **`reach_m` 400 is a continental figure and this world is not one.**
+     A rim start is river-poor and docs/worldgen-design.md predicted it
+     ("small islands carry few rivers -- a river needs a catchment").
+     Measured over 200 seeds: 3000 m gives 93.0% strict, **4000 gives
+     97.0%**, 5000 gives 98.0%. This ADR calls the reach a first guess;
+     it is 4000.
+   - **THE SHRINE CRITERION INVERTS ITS OWN DEPENDENCY and is removed
+     from `require`.** Decision 6 PLACES a satyr shrine within 1.5 km of
+     spawn, so a spawn criterion that searches for one makes the two
+     circular -- the spawn needs a shrine, the shrine is placed near the
+     spawn. Faked as "any flat site" it was unmeetable besides: 1.7
+     sites a seed over 314 km2, binding on about 3,400 of 4,096
+     candidates. The other two fakes work and neither failed once:
+     copper as any layer-9 outcrop, and flint as shore-or-river.
+   - **`nearest_river` cannot answer "is there a river within 400 m".**
+     It searches the 3 x 3 bins round the point -- about 234 m at a
+     256-wide grid over 20 km -- and returns 3e38 beyond that, because
+     it is built for the per-sample CARVE. The criterion failed
+     identically at reach 400, 800, 1500 and 3000, four sweeps reading
+     the same to the digit, which is what said the distance was not what
+     was being tested.
+
+   The report names the criterion that BOUND most often over every
+   candidate: without it a seed that meets nothing prints a row of
+   unevaluated distances and says nothing about why.
+
+   Not done, and inherited by later phases: the two faked kinds point at
+   their real ones when decisions 5 and 6 land, and the shrine comes
+   back as decision 6's PLACEMENT guarantee rather than as a criterion
+   here.
 3. **Rock kinds for ores** (decision 5). Validate: counts per biome per
    seed; tin only below sea level.
 4. **Sites layer** (decision 6). Validate: counts, spread, spacing.

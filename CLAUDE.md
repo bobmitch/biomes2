@@ -79,8 +79,22 @@ never worked. To drive cmake directly:
 cmake -S . -B build/cmake -G Ninja && cmake --build build/cmake
 ```
 
-**Spawn** is `worldgen::find_spawn`: since v23 the point nearest the RIM
-(the rings run inward when the danger field does) that
+**Spawn** is `worldgen::find_spawn`, and since ADR-015 phase 2 it is a
+BEARING and a list of CRITERIA (`archetypes.json`'s `spawn` block): the
+seed draws a direction, and the first candidate along it that is outside
+the wall, passes the ground tests, and meets every criterion wins. The
+checks are a closed vocabulary -- `near_shore_or_river`, `near_river`
+(with `bank` or `min_depth_m`), `near_ore_kind`, `near_site_kind`,
+`same_landmass` -- all measured on foot on the spawn's own landmass, and
+nothing meeting them walks a RELAX LADDER of three verbs (`set_within`,
+`set_reach`, `drop`) a rung at a time, recording which rungs it used.
+Past the last rung the old rule picks the point. 194 of 200 seeds meet
+every criterion strictly; 151 ms a seed. **No libm in the search**: the
+bearing is a direction drawn by rejection sampling, not an angle,
+because an ULP of difference between two C runtimes in an ORDERED search
+moves the spawn, and two machines in one world must agree about where it
+is. The old rule survives only as the last fallback: the point nearest
+the RIM (the rings run inward when the danger field does) that
 stands well inside the CALMEST biome (lowest `danger_preferred`; weight
 >= 0.75 there and a majority on a 60 m ring), on dry, gentle ground, clear of
 rivers and trunks. The engine opens the window over it, and `--walk`,
