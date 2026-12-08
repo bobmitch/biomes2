@@ -182,7 +182,54 @@ namespace worldgen {
 //      field and two rocks would have shared an identity in silence. Nothing
 //      persists a rock, so it costs nothing now and is the save migration
 //      not taken later.
-static const int kGeneratorVersion = 24;
+//  25: ADR-015 phase 4, decision 6: THE SITES LAYER (layer 11). Shrines,
+//      ruins, aqueducts, temples, craters, fissures, forges and the
+//      sky-temple, as rows in archetypes.json's new `sites` block, placed on
+//      the CPU at world init and applied by terrain_height as stamps after
+//      the flat sites. Layer 5b's shape, widened to a LIST of kinds the way
+//      layer 9 was: a kind owns a candidate grid, its jitter and its rolls,
+//      and a candidate is a pure function of its cell.
+//
+//      THREE OF THE FIVE STAMP KINDS ARE ONE VERB. flat_apply pulls the
+//      ground to a level over a footprint and eases back across a shoulder,
+//      and nothing in it requires the level to be the footprint's own mean or
+//      the footprint to be a disc: pad, sunken_floor and trench are that one
+//      function with a different level and a different distance. Only `bowl`
+//      and `terraces` are new geometry.
+//
+//      The world moves for five reasons. The stamps themselves. The two
+//      ore kinds decision 5 deliberately left out -- tin beds, which want a
+//      drowned aqueduct and a floor below sea level, and meteoric iron, which
+//      wants a crater -- which arrive as a `site` test on a RockKind rather
+//      than as a second placement mechanism. Three more rock kinds that make
+//      a site visible (shrine_stone, ruin_block, basalt_column), since every
+//      stamp is a ground modification and without them a shrine is a lawn.
+//      The one shared "this ground is claimed" predicate, which replaces
+//      three separate calls in trees, rocks, forage and the caves and so
+//      moves them all by one more exclusion. And find_spawn, which now runs
+//      INSIDE build_world, because the satyr shrine is anchored to the spawn.
+//
+//      THE SHRINE GUARANTEE IS MADE FROM THE PLACEMENT END, and that was
+//      measured rather than assumed. Tried first as a spawn CRITERION --
+//      near_site_kind, un-faked, asking for a shrine within 1.5 km on foot --
+//      and it read 105 of 200 seeds strict against a 95% bar, binding on 125
+//      and dropped outright by 57. The archipelago is why: four shrines
+//      scattered over 32 landmasses a seed are almost never on the spawn's
+//      own, and `spread` pushes them further apart. A shrine PLACED from the
+//      spawn is on its landmass by construction. near_site_kind stays live
+//      and un-faked, and the loader REFUSES it naming an anchored kind,
+//      because that circle would read as "no site" on every candidate in
+//      silence rather than failing.
+//
+//      A SITE IS NOT A FLAT SITE, and the first table said it was. max_slope
+//      was authored at layer 5b's 0.08-0.14 out of habit, and it was the
+//      binding test on every kind that came up short -- a site STAMPS the
+//      ground, so what it needs is somewhere that is not a cliff, where layer
+//      5b needs ground that is already level because rare natural level
+//      ground is its whole point. The reject histogram (validate
+//      --site-reasons) is what said so: the drowned aqueduct had 183
+//      candidates left after land and biome and max_slope took 154 of them.
+static const int kGeneratorVersion = 25;
 
 }  // namespace worldgen
 

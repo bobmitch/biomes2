@@ -190,6 +190,15 @@ ArchetypeTable load_archetypes(const std::string& path) {
             throw std::runtime_error("archetypes: rocks holds at most 1024 kinds");
         for (size_t m = 0; m < ks.size(); ++m) {
             const jsonlite::Value& c = ks[m];
+            // A COMMENT ROW: `_note` and nothing else, so a list this long can
+            // say why a group of kinds is there. It must SAY it is a note --
+            // an entry that merely forgot its name is a kind that would be
+            // dropped in silence, which is the one thing this loader does not
+            // do anywhere else.
+            if (!c.has("name")) {
+                if (c.has("_note")) continue;
+                throw std::runtime_error("archetypes: a rocks.kinds entry has no name");
+            }
             RockKind k;
             k.name = c.string("name");
             k.form = c.has("form") ? c.string("form") : k.name;
@@ -203,6 +212,20 @@ ArchetypeTable load_archetypes(const std::string& path) {
             k.slope_lo  = c.has("slope_lo") ? static_cast<float>(c.number("slope_lo")) : 0.0f;
             k.slope_hi  = c.has("slope_hi") ? static_cast<float>(c.number("slope_hi")) : 0.0f;
             k.priority  = c.has("priority") ? static_cast<int>(c.number("priority")) : 0;
+            // ADR-015 decision 5's two exceptions and, since phase 4, the
+            // stone that makes a site visible. `site` is resolved to an index
+            // once the sites block is read, below.
+            if (c.has("site")) {
+                k.site_name = c.string("site");
+                if (c.has("site_margin_m")) k.site_margin_m = static_cast<float>(c.number("site_margin_m"));
+                if (k.site_margin_m < 0.0f)
+                    throw std::runtime_error("archetypes: rocks " + k.name + ".site_margin_m must be >= 0");
+            }
+            if (c.has("below_sea_m")) {
+                k.below_sea_m = static_cast<float>(c.number("below_sea_m"));
+                if (k.below_sea_m < 0.0f)
+                    throw std::runtime_error("archetypes: rocks " + k.name + ".below_sea_m must be >= 0");
+            }
             if (!(k.cell > 0.0f && k.size_min > 0.0f && k.size_min <= k.size_max &&
                   k.size_max * 0.5f < k.cell && k.sink >= 0.0f && k.sink < 1.0f && k.slope_lo <= k.slope_hi))
                 throw std::runtime_error("archetypes: rocks " + k.name +
@@ -324,6 +347,177 @@ ArchetypeTable load_archetypes(const std::string& path) {
         wt.inside_pull  = wv.has("inside_pull") ? static_cast<float>(wv.number("inside_pull")) : 0.0f;
     }
 
+    // --- ADR-015 decision 6: the sites layer (layer 11) ---------------------
+    // Before the spawn block, which resolves near_site_kind against it, and
+    // before the biomes, whose names the kinds' biome lists are resolved
+    // against once those are read.
+    if (root.has("sites")) {
+        const jsonlite::Value& sv = root.obj.at("sites");
+        SiteTable& st = t.sites;
+        st.present = true;
+        if (sv.has("spacing_m"))   st.spacing_m   = static_cast<float>(sv.number("spacing_m"));
+        if (sv.has("river_clear")) st.river_clear = static_cast<float>(sv.number("river_clear"));
+        if (sv.has("clear"))       st.clear       = static_cast<float>(sv.number("clear"));
+        if (sv.has("shore"))       st.shore       = static_cast<float>(sv.number("shore"));
+        if (sv.has("blend_sharpen")) st.blend_sharpen = static_cast<int>(sv.number("blend_sharpen"));
+        if (st.blend_sharpen < 1 || st.blend_sharpen > 16)
+            throw std::runtime_error("archetypes: sites.blend_sharpen must be 1..16");
+        const jsonlite::Array& ks = sv.array("kinds");
+        if (ks.size() == 0) throw std::runtime_error("archetypes: sites.kinds is empty");
+        if (ks.size() > static_cast<size_t>(kSiteKindMax))
+            throw std::runtime_error("archetypes: sites holds at most 64 kinds");
+        for (size_t m = 0; m < ks.size(); ++m) {
+            const jsonlite::Value& c = ks[m];
+            if (!c.has("name")) {
+                if (c.has("_note")) continue;
+                throw std::runtime_error("archetypes: a sites.kinds entry has no name");
+            }
+            SiteKind k;
+            k.name = c.string("name");
+            for (size_t q = 0; q < st.kinds.size(); ++q)
+                if (st.kinds[q].name == k.name)
+                    throw std::runtime_error("archetypes: sites " + k.name + " twice");
+            k.radius_m = static_cast<float>(c.number("radius_m"));
+            if (c.has("shoulder"))       k.shoulder       = static_cast<float>(c.number("shoulder"));
+            if (c.has("shoulder_min_m")) k.shoulder_min_m = static_cast<float>(c.number("shoulder_min_m"));
+            if (c.has("spacing_m"))      k.spacing_m      = static_cast<float>(c.number("spacing_m"));
+            if (c.has("spread_cos"))     k.spread_cos     = static_cast<float>(c.number("spread_cos"));
+
+            // How many a world: an absolute count drawn per seed, or a
+            // density over the land of the biomes it may sit in.
+            if (c.has("count")) {
+                const jsonlite::Array& cc = c.array("count");
+                if (cc.size() != 2) throw std::runtime_error("archetypes: sites " + k.name + ".count needs 2 entries");
+                k.count_min = static_cast<int>(cc[0].num);
+                k.count_max = static_cast<int>(cc[1].num);
+                if (!(k.count_min >= 1 && k.count_min <= k.count_max && k.count_max <= kSiteCountMax))
+                    throw std::runtime_error("archetypes: sites " + k.name + ".count needs 1 <= min <= max <= 64");
+            } else if (c.has("per_km2")) {
+                k.per_km2 = static_cast<float>(c.number("per_km2"));
+                if (!(k.per_km2 > 0.0f))
+                    throw std::runtime_error("archetypes: sites " + k.name + ".per_km2 must be > 0");
+            } else {
+                throw std::runtime_error("archetypes: sites " + k.name + " needs count or per_km2");
+            }
+
+            if (c.has("where")) {
+                const std::string wn = c.string("where");
+                if      (wn == "outside") k.where = SITE_OUTSIDE;
+                else if (wn == "inside")  k.where = SITE_INSIDE;
+                else if (wn == "either")  k.where = SITE_EITHER;
+                else throw std::runtime_error("archetypes: sites " + k.name + ".where is not outside, inside or either");
+            }
+            if (c.has("anchor")) {
+                const jsonlite::Value& av = c.obj.at("anchor");
+                const std::string to = av.string("to");
+                if (to != "spawn")
+                    throw std::runtime_error("archetypes: sites " + k.name + ".anchor.to is not spawn");
+                k.anchor_spawn = true;
+                k.anchor_min_m = static_cast<float>(av.number("min_m"));
+                k.anchor_max_m = static_cast<float>(av.number("max_m"));
+                if (!(k.anchor_min_m >= 0.0f && k.anchor_max_m > k.anchor_min_m))
+                    throw std::runtime_error("archetypes: sites " + k.name +
+                                             ".anchor needs 0 <= min_m < max_m");
+            }
+            if (c.has("order")) {
+                const std::string on = c.string("order");
+                if      (on == "hash")    k.order = SITE_ORDER_HASH;
+                else if (on == "highest") k.order = SITE_ORDER_HIGHEST;
+                else throw std::runtime_error("archetypes: sites " + k.name + ".order is not hash or highest");
+            }
+
+            if (c.has("needs")) {
+                const jsonlite::Value& nv = c.obj.at("needs");
+                if (nv.has("max_slope"))      k.needs.max_slope      = static_cast<float>(nv.number("max_slope"));
+                if (nv.has("above_sea_m"))    k.needs.above_sea_m    = static_cast<float>(nv.number("above_sea_m"));
+                if (nv.has("below_sea_m"))    k.needs.below_sea_m    = static_cast<float>(nv.number("below_sea_m"));
+                if (nv.has("near_river_m"))   k.needs.near_river_m   = static_cast<float>(nv.number("near_river_m"));
+                if (nv.has("on_high_ground")) k.needs.on_high_ground = nv.boolean("on_high_ground");
+                if (nv.has("on_saddle"))      k.needs.on_saddle      = nv.boolean("on_saddle");
+                if (k.needs.above_sea_m > -1.0e8f && k.needs.below_sea_m > -1.0e8f)
+                    throw std::runtime_error("archetypes: sites " + k.name +
+                                             " asks for above_sea_m and below_sea_m at once");
+                if (k.needs.on_high_ground && k.needs.on_saddle)
+                    throw std::runtime_error("archetypes: sites " + k.name +
+                                             " asks for on_high_ground and on_saddle at once");
+            }
+
+            // The stamp: a BLOCK rather than a bare enum, because the
+            // interesting cases carry numbers. A row without one places a
+            // record and leaves the ground exactly as it found it.
+            if (c.has("stamp")) {
+                const jsonlite::Value& pv = c.obj.at("stamp");
+                const std::string sn = pv.string("kind");
+                if      (sn == "none")         k.stamp = SITE_STAMP_NONE;
+                else if (sn == "pad")          k.stamp = SITE_STAMP_PAD;
+                else if (sn == "sunken_floor") k.stamp = SITE_STAMP_SUNKEN;
+                else if (sn == "trench")       k.stamp = SITE_STAMP_TRENCH;
+                else if (sn == "bowl")         k.stamp = SITE_STAMP_BOWL;
+                else if (sn == "terraces")     k.stamp = SITE_STAMP_TERRACES;
+                else throw std::runtime_error("archetypes: sites " + k.name + " has an unknown stamp");
+                if (pv.has("depth_m")) k.depth_m = static_cast<float>(pv.number("depth_m"));
+                if (pv.has("rim_m"))   k.rim_m   = static_cast<float>(pv.number("rim_m"));
+                if (pv.has("steps"))   k.steps   = static_cast<int>(pv.number("steps"));
+                if (pv.has("rise_m"))  k.rise_m  = static_cast<float>(pv.number("rise_m"));
+                if (pv.has("length_m"))     k.length_m     = static_cast<float>(pv.number("length_m"));
+                if (pv.has("half_width_m")) k.half_width_m = static_cast<float>(pv.number("half_width_m"));
+                if (pv.has("turn"))         k.turn         = static_cast<float>(pv.number("turn"));
+                if (pv.has("segments"))     k.segments     = static_cast<int>(pv.number("segments"));
+                if (pv.has("from")) {
+                    const std::string fn = pv.string("from");
+                    if      (fn == "mean") k.level_from = SITE_LEVEL_MEAN;
+                    else if (fn == "min")  k.level_from = SITE_LEVEL_MIN;
+                    else throw std::runtime_error("archetypes: sites " + k.name + " stamp.from is not mean or min");
+                }
+                if (k.stamp == SITE_STAMP_TRENCH) {
+                    if (!(k.length_m > 0.0f && k.half_width_m > 0.0f &&
+                          k.segments >= 1 && k.segments <= kSiteSegMax))
+                        throw std::runtime_error("archetypes: sites " + k.name +
+                                                 " trench needs length_m > 0, half_width_m > 0 and 1..32 segments");
+                    // The claim round a vertex has to cover the channel, or a
+                    // tree could stand in the water.
+                    if (k.radius_m < k.half_width_m)
+                        throw std::runtime_error("archetypes: sites " + k.name +
+                                                 " trench radius_m must cover half_width_m");
+                }
+                if (k.stamp == SITE_STAMP_TERRACES && !(k.steps >= 1 && k.steps <= 8))
+                    throw std::runtime_error("archetypes: sites " + k.name + " terraces needs 1..8 steps");
+                if ((k.stamp == SITE_STAMP_SUNKEN || k.stamp == SITE_STAMP_TRENCH ||
+                     k.stamp == SITE_STAMP_BOWL) && !(k.depth_m > 0.0f))
+                    throw std::runtime_error("archetypes: sites " + k.name + " needs stamp.depth_m > 0");
+            }
+            if (!(k.radius_m > 0.0f && k.shoulder >= 0.0f && k.shoulder_min_m >= 0.0f))
+                throw std::runtime_error("archetypes: sites " + k.name + " needs radius_m > 0");
+
+            const jsonlite::Value& bv = c.obj.at("biomes");
+            if (bv.obj.empty())
+                throw std::runtime_error("archetypes: sites " + k.name + " needs at least one biome");
+            for (jsonlite::Object::const_iterator it = bv.obj.begin();
+                 it != bv.obj.end(); ++it) {
+                k.biome_names.push_back(std::make_pair(it->first, static_cast<float>(it->second.num)));
+            }
+            st.kinds.push_back(k);
+        }
+
+        // A rock kind BOUND to a site: the name resolved to an index here, as
+        // near_ore_kind's is, so no placement rule ever compares a name.
+        for (size_t q = 0; q < t.rocks.kinds.size(); ++q) {
+            RockKind& rk = t.rocks.kinds[q];
+            if (rk.site_name.empty()) continue;
+            size_t m = 0;
+            for (; m < st.kinds.size(); ++m) if (st.kinds[m].name == rk.site_name) break;
+            if (m == st.kinds.size())
+                throw std::runtime_error("archetypes: rocks " + rk.name + " wants unknown site kind " + rk.site_name);
+            rk.site = static_cast<int>(m);
+        }
+    }
+    // A kind bound to a site in a table that has no sites block would grow
+    // nowhere, in silence. Refuse it, as an unknown name is refused.
+    for (size_t q = 0; q < t.rocks.kinds.size(); ++q)
+        if (!t.rocks.kinds[q].site_name.empty() && t.rocks.kinds[q].site < 0)
+            throw std::runtime_error("archetypes: rocks " + t.rocks.kinds[q].name +
+                                     " names a site but the table has no sites block");
+
     if (root.has("spawn")) {
         const jsonlite::Value& sv = root.obj.at("spawn");
         SpawnTable& st = t.spawn;
@@ -383,6 +577,27 @@ ArchetypeTable load_archetypes(const std::string& path) {
                     if (t.rocks.kinds[m].name == sc.kind) break;
                 if (m == t.rocks.kinds.size())
                     throw std::runtime_error("archetypes: spawn wants unknown rock kind " + sc.kind);
+                st.require[k].kind_index = static_cast<int>(m);
+            }
+            // UN-FAKED at v25. Phase 2 had no sites to look for, so this
+            // criterion matched any layer-5b flat site -- 1.7 a seed over the
+            // whole disc, which was unmeetable, and it was dropped from
+            // `require` rather than tuned. It names a real site kind now.
+            if (sc.check == SPAWN_NEAR_SITE_KIND) {
+                size_t m = 0;
+                for (; m < t.sites.kinds.size(); ++m)
+                    if (t.sites.kinds[m].name == sc.kind) break;
+                if (m == t.sites.kinds.size())
+                    throw std::runtime_error("archetypes: spawn wants unknown site kind " + sc.kind);
+                // AN ANCHORED KIND IS CIRCULAR HERE and the loader says so.
+                // That kind is placed FROM the spawn, so a spawn criterion
+                // searching for one would be asking the world for something
+                // that does not exist until the search has finished -- and it
+                // would not fail loudly, it would read "no site" on every
+                // candidate and walk the whole relax ladder in silence.
+                if (t.sites.kinds[m].anchor_spawn)
+                    throw std::runtime_error("archetypes: spawn near_site_kind names " + sc.kind +
+                                             ", which is anchored to the spawn: the two are circular");
                 st.require[k].kind_index = static_cast<int>(m);
             }
         }
@@ -540,6 +755,32 @@ ArchetypeTable load_archetypes(const std::string& path) {
             t.biomes[i].adjacency_mask |= (1u << j);
             t.biomes[j].adjacency_mask |= (1u << i);
         }
+    }
+
+    // ADR-015 decision 6: a site kind's biome list, resolved now that the
+    // biomes exist. The list is on the KIND rather than a `sites` map on each
+    // biome -- which is how trees, rocks and forage do it -- because a site
+    // kind names one or two biomes where a tree species is named by most of
+    // them, and ten rows edited to add one kind is how a table drifts. An
+    // unknown name is fatal for the rocks' reason: a typo is otherwise a kind
+    // that never grows anywhere, in silence.
+    for (size_t m = 0; m < t.sites.kinds.size(); ++m) {
+        SiteKind& k = t.sites.kinds[m];
+        k.biome_min.assign(t.size(), 0.0f);
+        for (size_t q = 0; q < k.biome_names.size(); ++q) {
+            size_t b = t.size();
+            for (size_t e = 0; e < t.size(); ++e)
+                if (t.biomes[e].name == k.biome_names[q].first) { b = e; break; }
+            if (b == t.size())
+                throw std::runtime_error("archetypes: sites " + k.name + " wants unknown biome " +
+                                         k.biome_names[q].first);
+            const float w = k.biome_names[q].second;
+            if (!(w > 0.0f && w <= 1.0f))
+                throw std::runtime_error("archetypes: sites " + k.name + " biome " +
+                                         k.biome_names[q].first + " needs a weight in (0, 1]");
+            k.biome_min[b] = w;
+        }
+        k.biome_names.clear();
     }
 
     validate_archetypes(t);

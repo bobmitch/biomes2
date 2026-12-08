@@ -364,6 +364,95 @@ WG_FN float flat_apply(float h, float x, float z, float cx, float cz,
     return h + (level - h) * t;
 }
 
+// --- layer 11: site stamps (ADR-015 decision 6) -----------------------------
+//
+// THREE OF THE FIVE STAMP KINDS ARE ONE VERB. `flat_apply` above pulls the
+// ground to a level over a footprint and eases back across a shoulder, and
+// nothing in it requires the level to be the footprint's own mean or the
+// footprint to be a disc. A `pad` is flat_apply with the mean; a
+// `sunken_floor` is flat_apply with `mean - depth` (or `min - depth`); a
+// `trench` is flat_apply with the distance measured to a POLYLINE instead of
+// to a point, which the caller does -- `site_level` is flat_apply written
+// against a distance that is already in hand.
+//
+// Only `bowl` and `terraces` are new geometry. Decision 6 said so and it is
+// right: a curved floor under a raised lip, and steps.
+
+// flat_apply, given the distance rather than the centre: the shared body of
+// pad, sunken_floor and trench. `d` is metres to the footprint -- to a point
+// for a disc, to the polyline for a channel.
+WG_FN float site_level(float h, float d, float inner, float shoulder, float level) {
+    const float outer = inner + shoulder;
+    if (d >= outer) return h;
+    float t = 1.0f;
+    if (d > inner) t = 1.0f - wg_smoothstep(inner, outer, d);
+    return h + (level - h) * t;
+}
+
+// A crater: a paraboloid floor `depth` below the reference level at the
+// middle, rising to `level + rim` at the footprint's edge, then eased back to
+// the ground across the shoulder.
+//
+// The floor and the lip are ONE expression rather than two blended terms, so
+// the profile is continuous at the rim by construction: at u = 0 it is
+// level - depth and at u = 1 it is level + rim, with no seam to tune. Past
+// the rim the TARGET holds at level + rim and the WEIGHT eases, which is the
+// pad's own rule and what keeps the join smooth.
+WG_FN float site_bowl(float h, float d, float radius, float shoulder,
+                      float level, float depth, float rim) {
+    const float outer = radius + shoulder;
+    if (d >= outer) return h;
+    float target = level + rim;
+    float t = 1.0f;
+    if (d <= radius) {
+        const float u = d / radius;
+        const float u2 = u * u;
+        target = level - depth * (1.0f - u2) + rim * u2;
+    } else {
+        t = 1.0f - wg_smoothstep(radius, outer, d);
+    }
+    return h + (target - h) * t;
+}
+
+// A terraced pad: `steps` level rings, each one `rise` lower than the one
+// inside it, so the middle is the platform and the ground is met at the rim.
+// `floor` is in the dialect (invariant 9 allows it); the quantisation is the
+// point, not an artefact -- a terrace is a step.
+WG_FN float site_terraces(float h, float d, float radius, float shoulder,
+                          float level, int steps, float rise) {
+    const float outer = radius + shoulder;
+    if (d >= outer) return h;
+    float band = 0.0f;
+    float t = 1.0f;
+    if (d <= radius) {
+        const float fs = float(steps);
+        band = floor(d / radius * fs);
+        if (band > fs - 1.0f) band = fs - 1.0f;
+    } else {
+        band = float(steps - 1);
+        t = 1.0f - wg_smoothstep(radius, outer, d);
+    }
+    return h + ((level - band * rise) - h) * t;
+}
+
+// Distance from (x, z) to the segment (ax, az)-(bx, bz). A trench's polyline
+// is walked by the caller, which takes the least of these: which segments are
+// near a sample is an index question and stays outside the dialect, exactly
+// as it does for the rivers and the cave capsules.
+WG_FN float site_seg_distance(float x, float z, float ax, float az, float bx, float bz) {
+    const float vx = bx - ax, vz = bz - az;
+    const float wx = x - ax,  wz = z - az;
+    const float vv = vx * vx + vz * vz;
+    float t = 0.0f;
+    if (vv > 0.0f) {
+        t = (wx * vx + wz * vz) / vv;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+    }
+    const float dx = wx - vx * t, dz = wz - vz * t;
+    return sqrt(dx * dx + dz * dz);
+}
+
 // A cell's blend weight, from its distance dk, the nearest cell's d0 and the
 // FIFTH nearest's d5. Shared by every caller on both backends.
 //
