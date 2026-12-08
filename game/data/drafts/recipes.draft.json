@@ -1,0 +1,4365 @@
+{
+ "_note": "Draft. requires_held = items that must be held but are not used up (boss Gifts).",
+ "recipes": [
+  {
+   "id": "cordage",
+   "item": "cordage",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "fibre",
+     "count": 3
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "flint_knife",
+   "item": "flint_knife",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "flint",
+     "count": 2
+    },
+    {
+     "item": "wood",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "flint_axe",
+   "item": "flint_axe",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "flint",
+     "count": 3
+    },
+    {
+     "item": "wood",
+     "count": 3
+    },
+    {
+     "item": "cordage",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "flint_pick",
+   "item": "flint_pick",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "flint",
+     "count": 4
+    },
+    {
+     "item": "wood",
+     "count": 3
+    },
+    {
+     "item": "cordage",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "club",
+   "item": "club",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 6
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "torch",
+   "item": "torch",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    },
+    {
+     "item": "resin",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "hammer",
+   "item": "hammer",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 3
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "digging_stick",
+   "item": "digging_stick",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 2
+    },
+    {
+     "item": "flint",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "workbench",
+   "item": "workbench",
+   "category": "station",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 10
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "campfire",
+   "item": "campfire",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 5
+    },
+    {
+     "item": "wood",
+     "count": 2
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "stake_spear",
+   "item": "stake_spear",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 5
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "rags",
+   "item": "rags",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "fibre",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "bed_straw",
+   "item": "bed_straw",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 6
+    },
+    {
+     "item": "fibre",
+     "count": 8
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "chest_wood",
+   "item": "chest_wood",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "raft",
+   "item": "raft",
+   "category": "boat",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 20
+    },
+    {
+     "item": "cordage",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "fishing_spear",
+   "item": "fishing_spear",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 3
+    },
+    {
+     "item": "flint",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "wood_wall",
+   "item": "wood_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "wood_floor",
+   "item": "wood_floor",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "wood_beam",
+   "item": "wood_beam",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "wood_stair",
+   "item": "wood_stair",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "thatch_roof",
+   "item": "thatch_roof",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    },
+    {
+     "item": "fibre",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "wood_door",
+   "item": "wood_door",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "wood_window",
+   "item": "wood_window",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "chopping_block",
+   "item": "chopping_block",
+   "category": "upgrade",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 4
+    },
+    {
+     "item": "flint",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "tanning_rack",
+   "item": "tanning_rack",
+   "category": "upgrade",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 4
+    },
+    {
+     "item": "cordage",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "leather",
+   "item": "leather",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "goat_hide",
+     "count": 2
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "linen",
+   "item": "linen",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "flax",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "loom",
+   "station_level": 1
+  },
+  {
+   "id": "loom",
+   "item": "loom",
+   "category": "station",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 8
+    },
+    {
+     "item": "cordage",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "charcoal_kiln",
+   "item": "charcoal_kiln",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 15
+    },
+    {
+     "item": "clay",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "charcoal",
+   "item": "charcoal",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "charcoal_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "pottery_kiln",
+   "item": "pottery_kiln",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 12
+    },
+    {
+     "item": "clay",
+     "count": 15
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "clay_brick",
+   "item": "clay_brick",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "clay",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "pottery_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "clay_tile",
+   "item": "clay_tile",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "clay",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "pottery_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "amphora",
+   "item": "amphora",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "clay",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "pottery_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "clay_pot",
+   "item": "clay_pot",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "clay",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "pottery_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "copper_smelter",
+   "item": "copper_smelter",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 20
+    },
+    {
+     "item": "clay",
+     "count": 10
+    },
+    {
+     "item": "copper_ore",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "copper",
+   "item": "copper",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "copper_ore",
+     "count": 2
+    },
+    {
+     "item": "charcoal",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "copper_smelter",
+   "station_level": 1
+  },
+  {
+   "id": "forge",
+   "item": "forge",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 10
+    },
+    {
+     "item": "clay",
+     "count": 6
+    },
+    {
+     "item": "copper",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "anvil_copper",
+   "item": "anvil_copper",
+   "category": "upgrade",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 6
+    },
+    {
+     "item": "hardwood",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "copper_axe",
+   "item": "copper_axe",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 4
+    },
+    {
+     "item": "wood",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "copper_pick",
+   "item": "copper_pick",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 6
+    },
+    {
+     "item": "wood",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "hoe",
+   "item": "hoe",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 2
+    },
+    {
+     "item": "hardwood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "shovel",
+   "item": "shovel",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 3
+    },
+    {
+     "item": "hardwood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "copper_spear",
+   "item": "copper_spear",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 4
+    },
+    {
+     "item": "hardwood",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "copper_knife",
+   "item": "copper_knife",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 3
+    },
+    {
+     "item": "leather",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "sling",
+   "item": "sling",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "leather_scraps",
+     "count": 3
+    },
+    {
+     "item": "cordage",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "sling_stone",
+   "item": "sling_stone",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 1
+    }
+   ],
+   "yield": 5
+  },
+  {
+   "id": "short_bow",
+   "item": "short_bow",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 6
+    },
+    {
+     "item": "horn",
+     "count": 2
+    },
+    {
+     "item": "cordage",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "flint_arrow",
+   "item": "flint_arrow",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    },
+    {
+     "item": "flint",
+     "count": 1
+    },
+    {
+     "item": "feathers",
+     "count": 1
+    }
+   ],
+   "yield": 10,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "copper_arrow",
+   "item": "copper_arrow",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    },
+    {
+     "item": "copper",
+     "count": 1
+    },
+    {
+     "item": "feathers",
+     "count": 1
+    }
+   ],
+   "yield": 20,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "round_shield",
+   "item": "round_shield",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 6
+    },
+    {
+     "item": "copper",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 1
+  },
+  {
+   "id": "goathide_cap",
+   "item": "goathide_cap",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "leather",
+     "count": 3
+    },
+    {
+     "item": "horn",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "goathide_tunic",
+   "item": "goathide_tunic",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "leather",
+     "count": 5
+    },
+    {
+     "item": "linen",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "goathide_leggings",
+   "item": "goathide_leggings",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "leather",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "linen_cloak",
+   "item": "linen_cloak",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "linen",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "loom",
+   "station_level": 1
+  },
+  {
+   "id": "olive_press",
+   "item": "olive_press",
+   "category": "station",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 8
+    },
+    {
+     "item": "stone",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "olive_oil",
+   "item": "olive_oil",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "olives",
+     "count": 5
+    },
+    {
+     "item": "amphora",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "olive_press",
+   "station_level": 1
+  },
+  {
+   "id": "hand_quern",
+   "item": "hand_quern",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "flour",
+   "item": "flour",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "barley_seeds",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "hand_quern",
+   "station_level": 1
+  },
+  {
+   "id": "clay_oven",
+   "item": "clay_oven",
+   "category": "station",
+   "cost": [
+    {
+     "item": "clay",
+     "count": 15
+    },
+    {
+     "item": "stone",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "evap_pan",
+   "item": "evap_pan",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 6
+    },
+    {
+     "item": "clay",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "beehive",
+   "item": "beehive",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 6
+    },
+    {
+     "item": "clay",
+     "count": 2
+    },
+    {
+     "item": "honey",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "waterwheel",
+   "item": "waterwheel",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 20
+    },
+    {
+     "item": "copper",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "sawmill",
+   "item": "sawmill",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 12
+    },
+    {
+     "item": "copper",
+     "count": 8
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 2
+  },
+  {
+   "id": "planks",
+   "item": "planks",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 1
+    }
+   ],
+   "yield": 3,
+   "station": "sawmill",
+   "station_level": 1
+  },
+  {
+   "id": "grain_mill",
+   "item": "grain_mill",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 20
+    },
+    {
+     "item": "hardwood",
+     "count": 10
+    },
+    {
+     "item": "copper",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 2
+  },
+  {
+   "id": "field",
+   "item": "field",
+   "category": "building",
+   "cost": [],
+   "yield": 1
+  },
+  {
+   "id": "wattle_wall",
+   "item": "wattle_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 2
+    },
+    {
+     "item": "clay",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "tile_roof",
+   "item": "tile_roof",
+   "category": "building",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 1
+    },
+    {
+     "item": "clay_tile",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "mudbrick_wall",
+   "item": "mudbrick_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "clay_brick",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "stone_footing",
+   "item": "stone_footing",
+   "category": "building",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "plank_floor",
+   "item": "plank_floor",
+   "category": "building",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "oil_lamp",
+   "item": "oil_lamp",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "clay",
+     "count": 1
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "pottery_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "candle",
+   "item": "candle",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "beeswax",
+     "count": 1
+    },
+    {
+     "item": "fibre",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "workbench",
+   "station_level": 1
+  },
+  {
+   "id": "bed_wood",
+   "item": "bed_wood",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 6
+    },
+    {
+     "item": "linen",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "table",
+   "item": "table",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "item_stand",
+   "item": "item_stand",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 4
+    },
+    {
+     "item": "copper",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 2
+  },
+  {
+   "id": "shipwright_slip",
+   "item": "shipwright_slip",
+   "category": "station",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 20
+    },
+    {
+     "item": "stone",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "reed_boat",
+   "item": "reed_boat",
+   "category": "boat",
+   "cost": [
+    {
+     "item": "reed",
+     "count": 40
+    },
+    {
+     "item": "cordage",
+     "count": 10
+    },
+    {
+     "item": "hardwood",
+     "count": 10
+    },
+    {
+     "item": "beeswax",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "shipwright_slip",
+   "station_level": 1
+  },
+  {
+   "id": "satyr_offering",
+   "item": "satyr_offering",
+   "category": "offering",
+   "cost": [
+    {
+     "item": "horn",
+     "count": 4
+    },
+    {
+     "item": "satyr_hoof",
+     "count": 2
+    },
+    {
+     "item": "honey",
+     "count": 2
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "bellows",
+   "item": "bellows",
+   "category": "upgrade",
+   "cost": [
+    {
+     "item": "leather",
+     "count": 6
+    },
+    {
+     "item": "hardwood",
+     "count": 4
+    },
+    {
+     "item": "copper",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 2
+  },
+  {
+   "id": "bronze",
+   "item": "bronze",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 2
+    },
+    {
+     "item": "tin_ore",
+     "count": 1
+    },
+    {
+     "item": "charcoal",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "bronze_pick",
+   "item": "bronze_pick",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 6
+    },
+    {
+     "item": "hardwood",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "bronze_axe",
+   "item": "bronze_axe",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 4
+    },
+    {
+     "item": "hardwood",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "chisel",
+   "item": "chisel",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 2
+    },
+    {
+     "item": "hardwood",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "sickle",
+   "item": "sickle",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 2
+    },
+    {
+     "item": "hardwood",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "dory",
+   "item": "dory",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 4
+    },
+    {
+     "item": "bogwood",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "xiphos",
+   "item": "xiphos",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 6
+    },
+    {
+     "item": "leather",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "aspis",
+   "item": "aspis",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 6
+    },
+    {
+     "item": "bogwood",
+     "count": 6
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "javelin",
+   "item": "javelin",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 1
+    },
+    {
+     "item": "bogwood",
+     "count": 1
+    }
+   ],
+   "yield": 4,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "poison_javelin",
+   "item": "poison_javelin",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "javelin",
+     "count": 4
+    },
+    {
+     "item": "nightshade",
+     "count": 2
+    },
+    {
+     "item": "leech",
+     "count": 1
+    }
+   ],
+   "yield": 4,
+   "station": "apothecary",
+   "station_level": 1
+  },
+  {
+   "id": "bronze_arrow",
+   "item": "bronze_arrow",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    },
+    {
+     "item": "bronze",
+     "count": 1
+    },
+    {
+     "item": "feathers",
+     "count": 1
+    }
+   ],
+   "yield": 20,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "fire_pot",
+   "item": "fire_pot",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "clay_pot",
+     "count": 1
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    },
+    {
+     "item": "cordage",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "composite_bow",
+   "item": "composite_bow",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "hardwood",
+     "count": 6
+    },
+    {
+     "item": "horn",
+     "count": 4
+    },
+    {
+     "item": "leather",
+     "count": 2
+    },
+    {
+     "item": "bogwood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "bronze_helmet",
+   "item": "bronze_helmet",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 6
+    },
+    {
+     "item": "linen",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "bronze_cuirass",
+   "item": "bronze_cuirass",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 10
+    },
+    {
+     "item": "leather",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "bronze_greaves",
+   "item": "bronze_greaves",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 6
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "lathe",
+   "item": "lathe",
+   "category": "upgrade",
+   "cost": [
+    {
+     "item": "bogwood",
+     "count": 8
+    },
+    {
+     "item": "bronze",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "stonecutter",
+   "item": "stonecutter",
+   "category": "station",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 20
+    },
+    {
+     "item": "bronze",
+     "count": 4
+    },
+    {
+     "item": "bogwood",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "stone_block",
+   "item": "stone_block",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "stone",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "marble_block",
+   "item": "marble_block",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "rough_marble",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "stone_wall",
+   "item": "stone_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "stone_block",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "stone_floor",
+   "item": "stone_floor",
+   "category": "building",
+   "cost": [
+    {
+     "item": "stone_block",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "stone_stair",
+   "item": "stone_stair",
+   "category": "building",
+   "cost": [
+    {
+     "item": "stone_block",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "stone_arch",
+   "item": "stone_arch",
+   "category": "building",
+   "cost": [
+    {
+     "item": "stone_block",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "marble_column",
+   "item": "marble_column",
+   "category": "building",
+   "cost": [
+    {
+     "item": "marble_block",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "marble_pediment",
+   "item": "marble_pediment",
+   "category": "building",
+   "cost": [
+    {
+     "item": "marble_block",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "stilt",
+   "item": "stilt",
+   "category": "building",
+   "cost": [
+    {
+     "item": "bogwood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "causeway",
+   "item": "causeway",
+   "category": "building",
+   "cost": [
+    {
+     "item": "bogwood",
+     "count": 1
+    },
+    {
+     "item": "planks",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "pier",
+   "item": "pier",
+   "category": "building",
+   "cost": [
+    {
+     "item": "bogwood",
+     "count": 3
+    },
+    {
+     "item": "planks",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "iron_door_bronze",
+   "item": "iron_door_bronze",
+   "category": "building",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 4
+    },
+    {
+     "item": "bronze",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "apothecary",
+   "item": "apothecary",
+   "category": "station",
+   "cost": [
+    {
+     "item": "bogwood",
+     "count": 6
+    },
+    {
+     "item": "clay_pot",
+     "count": 4
+    },
+    {
+     "item": "bronze",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "healing_salve",
+   "item": "healing_salve",
+   "category": "consumable",
+   "cost": [
+    {
+     "item": "leech",
+     "count": 1
+    },
+    {
+     "item": "honey",
+     "count": 1
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "apothecary",
+   "station_level": 1
+  },
+  {
+   "id": "antidote",
+   "item": "antidote",
+   "category": "consumable",
+   "cost": [
+    {
+     "item": "nightshade",
+     "count": 1
+    },
+    {
+     "item": "honey",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "apothecary",
+   "station_level": 1
+  },
+  {
+   "id": "fermenting_amphora",
+   "item": "fermenting_amphora",
+   "category": "station",
+   "cost": [
+    {
+     "item": "amphora",
+     "count": 2
+    },
+    {
+     "item": "beeswax",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "pottery_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "wine",
+   "item": "wine",
+   "category": "food",
+   "cost": [
+    {
+     "item": "grapes",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "fermenting_amphora",
+   "station_level": 1
+  },
+  {
+   "id": "mead",
+   "item": "mead",
+   "category": "food",
+   "cost": [
+    {
+     "item": "honey",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "fermenting_amphora",
+   "station_level": 1
+  },
+  {
+   "id": "smokehouse",
+   "item": "smokehouse",
+   "category": "station",
+   "cost": [
+    {
+     "item": "bogwood",
+     "count": 6
+    },
+    {
+     "item": "stone_block",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "cauldron",
+   "item": "cauldron",
+   "category": "station",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "dye_vat",
+   "item": "dye_vat",
+   "category": "station",
+   "cost": [
+    {
+     "item": "amphora",
+     "count": 2
+    },
+    {
+     "item": "salt",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "pottery_kiln",
+   "station_level": 1
+  },
+  {
+   "id": "purple_dye",
+   "item": "purple_dye",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "murex",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "dye_vat",
+   "station_level": 1
+  },
+  {
+   "id": "banner",
+   "item": "banner",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "linen",
+     "count": 4
+    },
+    {
+     "item": "purple_dye",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "loom",
+   "station_level": 1
+  },
+  {
+   "id": "bronze_lamp",
+   "item": "bronze_lamp",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 2
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "chest_bronze",
+   "item": "chest_bronze",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 6
+    },
+    {
+     "item": "bronze",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "fish_trap",
+   "item": "fish_trap",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "reed",
+     "count": 10
+    },
+    {
+     "item": "cordage",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "supply_cart",
+   "item": "supply_cart",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "planks",
+     "count": 10
+    },
+    {
+     "item": "bronze",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 3
+  },
+  {
+   "id": "galley",
+   "item": "galley",
+   "category": "boat",
+   "cost": [
+    {
+     "item": "bogwood",
+     "count": 30
+    },
+    {
+     "item": "planks",
+     "count": 20
+    },
+    {
+     "item": "bronze",
+     "count": 10
+    },
+    {
+     "item": "linen",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "shipwright_slip",
+   "station_level": 1
+  },
+  {
+   "id": "obol_minted",
+   "item": "obol_minted",
+   "category": "offering",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 1
+    }
+   ],
+   "yield": 4,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "ferryman_toll",
+   "item": "ferryman_toll",
+   "category": "offering",
+   "cost": [
+    {
+     "item": "obol",
+     "count": 6
+    },
+    {
+     "item": "obol_minted",
+     "count": 6
+    },
+    {
+     "item": "wine",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "quench_trough",
+   "item": "quench_trough",
+   "category": "upgrade",
+   "cost": [
+    {
+     "item": "stone_block",
+     "count": 6
+    },
+    {
+     "item": "bronze",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3,
+   "requires_held": [
+    "styx_quench"
+   ]
+  },
+  {
+   "id": "tongs",
+   "item": "tongs",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "bronze",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 4,
+   "requires_held": [
+    "styx_quench"
+   ]
+  },
+  {
+   "id": "crater_furnace",
+   "item": "crater_furnace",
+   "category": "station",
+   "cost": [
+    {
+     "item": "basalt",
+     "count": 20
+    },
+    {
+     "item": "cut_stone",
+     "count": 10
+    },
+    {
+     "item": "bronze",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "iron",
+   "item": "iron",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "meteoric_iron",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "crater_furnace",
+   "station_level": 1
+  },
+  {
+   "id": "scrap_iron",
+   "item": "scrap_iron",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "slag",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "crater_furnace",
+   "station_level": 1
+  },
+  {
+   "id": "slag_brick",
+   "item": "slag_brick",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "slag",
+     "count": 2
+    },
+    {
+     "item": "clay",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "crater_furnace",
+   "station_level": 1
+  },
+  {
+   "id": "hephaestus_anvil",
+   "item": "hephaestus_anvil",
+   "category": "station",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 10
+    },
+    {
+     "item": "basalt",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "crater_furnace",
+   "station_level": 1
+  },
+  {
+   "id": "iron_pick",
+   "item": "iron_pick",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 6
+    },
+    {
+     "item": "ash_cedar",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "iron_axe",
+   "item": "iron_axe",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 4
+    },
+    {
+     "item": "hardwood",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "glaive",
+   "item": "glaive",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 8
+    },
+    {
+     "item": "ash_cedar",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "iron_sword",
+   "item": "iron_sword",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 6
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "crossbow",
+   "item": "crossbow",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 6
+    },
+    {
+     "item": "ash_cedar",
+     "count": 4
+    },
+    {
+     "item": "spring",
+     "count": 2
+    },
+    {
+     "item": "gear",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "bolt",
+   "item": "bolt",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 1
+    },
+    {
+     "item": "ash_cedar",
+     "count": 1
+    }
+   ],
+   "yield": 20,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "obsidian_arrow",
+   "item": "obsidian_arrow",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    },
+    {
+     "item": "obsidian",
+     "count": 1
+    },
+    {
+     "item": "feathers",
+     "count": 1
+    }
+   ],
+   "yield": 20,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "sulphur_pot",
+   "item": "sulphur_pot",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "clay_pot",
+     "count": 1
+    },
+    {
+     "item": "sulphur",
+     "count": 2
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "apothecary",
+   "station_level": 1
+  },
+  {
+   "id": "iron_helmet",
+   "item": "iron_helmet",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 5
+    },
+    {
+     "item": "salamander_hide",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "iron_cuirass",
+   "item": "iron_cuirass",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 10
+    },
+    {
+     "item": "salamander_hide",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "iron_greaves",
+   "item": "iron_greaves",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 6
+    },
+    {
+     "item": "salamander_hide",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "salamander_cloak",
+   "item": "salamander_cloak",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "salamander_hide",
+     "count": 4
+    },
+    {
+     "item": "linen",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "clockwork_bench",
+   "item": "clockwork_bench",
+   "category": "station",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 6
+    },
+    {
+     "item": "ash_cedar",
+     "count": 6
+    },
+    {
+     "item": "automaton_scrap",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "gear",
+   "item": "gear",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "spring",
+   "item": "spring",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 1
+    }
+   ],
+   "yield": 2,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "clockwork_drill",
+   "item": "clockwork_drill",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 8
+    },
+    {
+     "item": "gear",
+     "count": 6
+    },
+    {
+     "item": "spring",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "piston_hammer",
+   "item": "piston_hammer",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 10
+    },
+    {
+     "item": "gear",
+     "count": 8
+    },
+    {
+     "item": "basalt",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "sentry_turret",
+   "item": "sentry_turret",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 8
+    },
+    {
+     "item": "gear",
+     "count": 6
+    },
+    {
+     "item": "spring",
+     "count": 4
+    },
+    {
+     "item": "crossbow",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "automaton_worker",
+   "item": "automaton_worker",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 12
+    },
+    {
+     "item": "gear",
+     "count": 10
+    },
+    {
+     "item": "spring",
+     "count": 6
+    },
+    {
+     "item": "automaton_scrap",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "automaton_heart",
+   "item": "automaton_heart",
+   "category": "offering",
+   "cost": [
+    {
+     "item": "gear",
+     "count": 6
+    },
+    {
+     "item": "spring",
+     "count": 6
+    },
+    {
+     "item": "garnet",
+     "count": 3
+    },
+    {
+     "item": "obsidian",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "spit_roast",
+   "item": "spit_roast",
+   "category": "station",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 2
+    },
+    {
+     "item": "stone",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "forge",
+   "station_level": 3
+  },
+  {
+   "id": "basalt_wall",
+   "item": "basalt_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "basalt",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "slag_brick_wall",
+   "item": "slag_brick_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "slag_brick",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "iron_gate",
+   "item": "iron_gate",
+   "category": "building",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 6
+    },
+    {
+     "item": "ash_cedar",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "iron_fittings",
+   "item": "iron_fittings",
+   "category": "building",
+   "cost": [
+    {
+     "item": "scrap_iron",
+     "count": 1
+    }
+   ],
+   "yield": 4,
+   "station": "crater_furnace",
+   "station_level": 1
+  },
+  {
+   "id": "lava_trench",
+   "item": "lava_trench",
+   "category": "building",
+   "cost": [],
+   "yield": 1
+  },
+  {
+   "id": "sulphur_lantern",
+   "item": "sulphur_lantern",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 2
+    },
+    {
+     "item": "sulphur",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "chest_iron",
+   "item": "chest_iron",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "iron",
+     "count": 4
+    },
+    {
+     "item": "ash_cedar",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "hephaestus_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "steel_forge",
+   "item": "steel_forge",
+   "category": "station",
+   "cost": [
+    {
+     "item": "fine_marble",
+     "count": 10
+    },
+    {
+     "item": "stone_block",
+     "count": 20
+    },
+    {
+     "item": "iron",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1,
+   "requires_held": [
+    "forge_hammer"
+   ]
+  },
+  {
+   "id": "steel",
+   "item": "steel",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "iron_ore",
+     "count": 2
+    },
+    {
+     "item": "coal",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "orichalcum",
+   "item": "orichalcum",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "orichalcum_ore",
+     "count": 2
+    },
+    {
+     "item": "coal",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "steel_axe",
+   "item": "steel_axe",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "steel",
+     "count": 4
+    },
+    {
+     "item": "ash_cedar",
+     "count": 2
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "orichalcum_drill",
+   "item": "orichalcum_drill",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "orichalcum",
+     "count": 6
+    },
+    {
+     "item": "gear",
+     "count": 6
+    },
+    {
+     "item": "spring",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1
+  },
+  {
+   "id": "grapple_plus",
+   "item": "grapple_plus",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "steel",
+     "count": 4
+    },
+    {
+     "item": "spring",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "clockwork_bench",
+   "station_level": 1,
+   "requires_held": [
+    "automaton_grapple"
+   ]
+  },
+  {
+   "id": "kopis",
+   "item": "kopis",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "steel",
+     "count": 8
+    },
+    {
+     "item": "onyx",
+     "count": 1
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "steel_spear",
+   "item": "steel_spear",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "steel",
+     "count": 4
+    },
+    {
+     "item": "cedar",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "war_bow",
+   "item": "war_bow",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 6
+    },
+    {
+     "item": "horn",
+     "count": 4
+    },
+    {
+     "item": "eagle_feather",
+     "count": 4
+    },
+    {
+     "item": "steel",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "steel_arrow",
+   "item": "steel_arrow",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "wood",
+     "count": 1
+    },
+    {
+     "item": "steel",
+     "count": 1
+    },
+    {
+     "item": "eagle_feather",
+     "count": 1
+    }
+   ],
+   "yield": 20,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "tower_shield",
+   "item": "tower_shield",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "steel",
+     "count": 8
+    },
+    {
+     "item": "cedar",
+     "count": 6
+    },
+    {
+     "item": "leather",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "ori_helmet",
+   "item": "ori_helmet",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "orichalcum",
+     "count": 5
+    },
+    {
+     "item": "fine_marble",
+     "count": 2
+    },
+    {
+     "item": "wool",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "ori_cuirass",
+   "item": "ori_cuirass",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "orichalcum",
+     "count": 10
+    },
+    {
+     "item": "fine_marble",
+     "count": 4
+    },
+    {
+     "item": "wool",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "ori_greaves",
+   "item": "ori_greaves",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "orichalcum",
+     "count": 6
+    },
+    {
+     "item": "fine_marble",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "wool_cloak",
+   "item": "wool_cloak",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "wool",
+     "count": 6
+    },
+    {
+     "item": "purple_dye",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "loom",
+   "station_level": 1
+  },
+  {
+   "id": "onyx_charm",
+   "item": "onyx_charm",
+   "category": "consumable",
+   "cost": [
+    {
+     "item": "onyx",
+     "count": 2
+    },
+    {
+     "item": "orichalcum",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "garnet_charm",
+   "item": "garnet_charm",
+   "category": "consumable",
+   "cost": [
+    {
+     "item": "garnet",
+     "count": 2
+    },
+    {
+     "item": "orichalcum",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "marble_works",
+   "item": "marble_works",
+   "category": "station",
+   "cost": [
+    {
+     "item": "fine_marble",
+     "count": 20
+    },
+    {
+     "item": "steel",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "stonecutter",
+   "station_level": 1
+  },
+  {
+   "id": "polished_marble",
+   "item": "polished_marble",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "fine_marble",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "fort_marble_wall",
+   "item": "fort_marble_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "polished_marble",
+     "count": 3
+    },
+    {
+     "item": "steel",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "marble_column_ionic",
+   "item": "marble_column_ionic",
+   "category": "building",
+   "cost": [
+    {
+     "item": "polished_marble",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "marble_statue",
+   "item": "marble_statue",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "polished_marble",
+     "count": 10
+    },
+    {
+     "item": "onyx",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "onyx_inlay_floor",
+   "item": "onyx_inlay_floor",
+   "category": "building",
+   "cost": [
+    {
+     "item": "polished_marble",
+     "count": 2
+    },
+    {
+     "item": "onyx",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "marble_brazier",
+   "item": "marble_brazier",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "polished_marble",
+     "count": 2
+    },
+    {
+     "item": "coal",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "siege_workshop",
+   "item": "siege_workshop",
+   "category": "station",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 20
+    },
+    {
+     "item": "steel",
+     "count": 10
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "ballista",
+   "item": "ballista",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 12
+    },
+    {
+     "item": "steel",
+     "count": 6
+    },
+    {
+     "item": "spring",
+     "count": 4
+    },
+    {
+     "item": "cordage",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "siege_workshop",
+   "station_level": 1
+  },
+  {
+   "id": "trebuchet",
+   "item": "trebuchet",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 30
+    },
+    {
+     "item": "steel",
+     "count": 8
+    },
+    {
+     "item": "stone_block",
+     "count": 20
+    }
+   ],
+   "yield": 1,
+   "station": "siege_workshop",
+   "station_level": 1
+  },
+  {
+   "id": "sapper_charge",
+   "item": "sapper_charge",
+   "category": "ammo",
+   "cost": [
+    {
+     "item": "clay_pot",
+     "count": 2
+    },
+    {
+     "item": "sulphur",
+     "count": 4
+    },
+    {
+     "item": "coal",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "siege_workshop",
+   "station_level": 1
+  },
+  {
+   "id": "windmill",
+   "item": "windmill",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 20
+    },
+    {
+     "item": "linen",
+     "count": 10
+    },
+    {
+     "item": "steel",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "cheese_press",
+   "item": "cheese_press",
+   "category": "station",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 6
+    },
+    {
+     "item": "stone_block",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "cheese",
+   "item": "cheese",
+   "category": "food",
+   "cost": [
+    {
+     "item": "milk",
+     "count": 3
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "cheese_press",
+   "station_level": 1
+  },
+  {
+   "id": "pen",
+   "item": "pen",
+   "category": "building",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 8
+    }
+   ],
+   "yield": 1,
+   "station": "workbench",
+   "station_level": 4
+  },
+  {
+   "id": "trireme",
+   "item": "trireme",
+   "category": "boat",
+   "cost": [
+    {
+     "item": "cedar",
+     "count": 40
+    },
+    {
+     "item": "planks",
+     "count": 30
+    },
+    {
+     "item": "steel",
+     "count": 10
+    },
+    {
+     "item": "bronze",
+     "count": 10
+    },
+    {
+     "item": "linen",
+     "count": 20
+    }
+   ],
+   "yield": 1,
+   "station": "shipwright_slip",
+   "station_level": 1
+  },
+  {
+   "id": "siege_trial",
+   "item": "siege_trial",
+   "category": "offering",
+   "cost": [
+    {
+     "item": "banner",
+     "count": 3
+    },
+    {
+     "item": "steel",
+     "count": 10
+    },
+    {
+     "item": "orichalcum",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "siege_workshop",
+   "station_level": 1
+  },
+  {
+   "id": "lightning_harvester",
+   "item": "lightning_harvester",
+   "category": "station",
+   "cost": [
+    {
+     "item": "copper",
+     "count": 30
+    },
+    {
+     "item": "steel",
+     "count": 10
+    },
+    {
+     "item": "storm_glass",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "steel_forge",
+   "station_level": 1
+  },
+  {
+   "id": "capacitor_jar",
+   "item": "capacitor_jar",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "storm_glass",
+     "count": 2
+    },
+    {
+     "item": "copper",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "lightning_harvester",
+   "station_level": 1
+  },
+  {
+   "id": "storm_anvil",
+   "item": "storm_anvil",
+   "category": "station",
+   "cost": [
+    {
+     "item": "celestial_bronze",
+     "count": 10
+    },
+    {
+     "item": "fulgurite",
+     "count": 6
+    },
+    {
+     "item": "orichalcum",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "aether_alloy",
+   "item": "aether_alloy",
+   "category": "intermediate",
+   "cost": [
+    {
+     "item": "aether_ore",
+     "count": 2
+    },
+    {
+     "item": "capacitor_jar",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "aether_pick",
+   "item": "aether_pick",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 6
+    },
+    {
+     "item": "struck_wood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "aether_axe",
+   "item": "aether_axe",
+   "category": "tool",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 4
+    },
+    {
+     "item": "struck_wood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "thunder_spear",
+   "item": "thunder_spear",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 8
+    },
+    {
+     "item": "fulgurite",
+     "count": 4
+    },
+    {
+     "item": "struck_wood",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "kinetic_hammer",
+   "item": "kinetic_hammer",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 10
+    },
+    {
+     "item": "celestial_bronze",
+     "count": 6
+    },
+    {
+     "item": "capacitor_jar",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "storm_shield",
+   "item": "storm_shield",
+   "category": "weapon",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 6
+    },
+    {
+     "item": "celestial_bronze",
+     "count": 6
+    },
+    {
+     "item": "fulgurite",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "aether_helm",
+   "item": "aether_helm",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 5
+    },
+    {
+     "item": "harpy_feather",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "aether_cuirass",
+   "item": "aether_cuirass",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 10
+    },
+    {
+     "item": "celestial_bronze",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "aether_greaves",
+   "item": "aether_greaves",
+   "category": "armour",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 6
+    },
+    {
+     "item": "frost_lichen",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "storm_glass_lamp",
+   "item": "storm_glass_lamp",
+   "category": "furniture",
+   "cost": [
+    {
+     "item": "storm_glass",
+     "count": 2
+    },
+    {
+     "item": "capacitor_jar",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "divine_anchor",
+   "item": "divine_anchor",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "celestial_bronze",
+     "count": 20
+    },
+    {
+     "item": "aether_alloy",
+     "count": 10
+    },
+    {
+     "item": "fulgurite",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "storm_engine",
+   "item": "storm_engine",
+   "category": "machine",
+   "cost": [
+    {
+     "item": "aether_alloy",
+     "count": 8
+    },
+    {
+     "item": "gear",
+     "count": 12
+    },
+    {
+     "item": "capacitor_jar",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "olympian_wall",
+   "item": "olympian_wall",
+   "category": "building",
+   "cost": [
+    {
+     "item": "olympian_marble",
+     "count": 3
+    },
+    {
+     "item": "celestial_bronze",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "sky_bridge",
+   "item": "sky_bridge",
+   "category": "building",
+   "cost": [
+    {
+     "item": "olympian_marble",
+     "count": 4
+    },
+    {
+     "item": "aether_alloy",
+     "count": 2
+    }
+   ],
+   "yield": 1,
+   "station": "storm_anvil",
+   "station_level": 1
+  },
+  {
+   "id": "nectar_altar",
+   "item": "nectar_altar",
+   "category": "station",
+   "cost": [
+    {
+     "item": "olympian_marble",
+     "count": 10
+    },
+    {
+     "item": "celestial_bronze",
+     "count": 6
+    }
+   ],
+   "yield": 1,
+   "station": "marble_works",
+   "station_level": 1
+  },
+  {
+   "id": "nectar",
+   "item": "nectar",
+   "category": "food",
+   "cost": [
+    {
+     "item": "honey",
+     "count": 4
+    },
+    {
+     "item": "wine",
+     "count": 2
+    },
+    {
+     "item": "storm_glass",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "nectar_altar",
+   "station_level": 1
+  },
+  {
+   "id": "ambrosia",
+   "item": "ambrosia",
+   "category": "food",
+   "cost": [
+    {
+     "item": "honey",
+     "count": 4
+    },
+    {
+     "item": "saffron",
+     "count": 2
+    },
+    {
+     "item": "frost_lichen",
+     "count": 2
+    },
+    {
+     "item": "figs",
+     "count": 4
+    }
+   ],
+   "yield": 1,
+   "station": "nectar_altar",
+   "station_level": 1
+  },
+  {
+   "id": "olympus_key",
+   "item": "olympus_key",
+   "category": "offering",
+   "cost": [
+    {
+     "item": "satyr_horns",
+     "count": 1
+    },
+    {
+     "item": "ferryman_oar",
+     "count": 1
+    },
+    {
+     "item": "forge_hammer",
+     "count": 1
+    },
+    {
+     "item": "aegis_shard",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "nectar_altar",
+   "station_level": 1
+  },
+  {
+   "id": "roast_fig",
+   "item": "roast_fig",
+   "category": "food",
+   "cost": [
+    {
+     "item": "figs",
+     "count": 3
+    }
+   ],
+   "yield": 1,
+   "station": "campfire",
+   "station_level": 1
+  },
+  {
+   "id": "berries_raw",
+   "item": "berries_raw",
+   "category": "food",
+   "cost": [
+    {
+     "item": "berries",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "cooked_goat",
+   "item": "cooked_goat",
+   "category": "food",
+   "cost": [
+    {
+     "item": "goat_meat",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "campfire",
+   "station_level": 1
+  },
+  {
+   "id": "cooked_boar",
+   "item": "cooked_boar",
+   "category": "food",
+   "cost": [
+    {
+     "item": "boar_meat",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "campfire",
+   "station_level": 1
+  },
+  {
+   "id": "grilled_fish",
+   "item": "grilled_fish",
+   "category": "food",
+   "cost": [
+    {
+     "item": "fish",
+     "count": 1
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "campfire",
+   "station_level": 1
+  },
+  {
+   "id": "flatbread",
+   "item": "flatbread",
+   "category": "food",
+   "cost": [
+    {
+     "item": "flour",
+     "count": 2
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "clay_oven",
+   "station_level": 1
+  },
+  {
+   "id": "olive_relish",
+   "item": "olive_relish",
+   "category": "food",
+   "cost": [
+    {
+     "item": "olives",
+     "count": 4
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1
+  },
+  {
+   "id": "honey_bread",
+   "item": "honey_bread",
+   "category": "food",
+   "cost": [
+    {
+     "item": "flour",
+     "count": 2
+    },
+    {
+     "item": "honey",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "clay_oven",
+   "station_level": 1
+  },
+  {
+   "id": "eel_stew",
+   "item": "eel_stew",
+   "category": "food",
+   "cost": [
+    {
+     "item": "eel",
+     "count": 2
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "cauldron",
+   "station_level": 1
+  },
+  {
+   "id": "barley_porridge",
+   "item": "barley_porridge",
+   "category": "food",
+   "cost": [
+    {
+     "item": "flour",
+     "count": 2
+    },
+    {
+     "item": "honey",
+     "count": 1
+    },
+    {
+     "item": "fowl",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "cauldron",
+   "station_level": 1
+  },
+  {
+   "id": "frog_skewers",
+   "item": "frog_skewers",
+   "category": "food",
+   "cost": [
+    {
+     "item": "frog_legs",
+     "count": 3
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "campfire",
+   "station_level": 1
+  },
+  {
+   "id": "smoked_eel",
+   "item": "smoked_eel",
+   "category": "food",
+   "cost": [
+    {
+     "item": "eel",
+     "count": 2
+    },
+    {
+     "item": "peat",
+     "count": 1
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "smokehouse",
+   "station_level": 1
+  },
+  {
+   "id": "fish_soup",
+   "item": "fish_soup",
+   "category": "food",
+   "cost": [
+    {
+     "item": "fish",
+     "count": 2
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    },
+    {
+     "item": "flax",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "cauldron",
+   "station_level": 1
+  },
+  {
+   "id": "roast_fire_boar",
+   "item": "roast_fire_boar",
+   "category": "food",
+   "cost": [
+    {
+     "item": "fire_boar_meat",
+     "count": 2
+    },
+    {
+     "item": "salt",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "spit_roast",
+   "station_level": 1
+  },
+  {
+   "id": "spiced_stew",
+   "item": "spiced_stew",
+   "category": "food",
+   "cost": [
+    {
+     "item": "fire_boar_meat",
+     "count": 1
+    },
+    {
+     "item": "peppers",
+     "count": 2
+    },
+    {
+     "item": "flour",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "cauldron",
+   "station_level": 1
+  },
+  {
+   "id": "pepper_bread",
+   "item": "pepper_bread",
+   "category": "food",
+   "cost": [
+    {
+     "item": "flour",
+     "count": 3
+    },
+    {
+     "item": "peppers",
+     "count": 1
+    },
+    {
+     "item": "olive_oil",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "clay_oven",
+   "station_level": 1
+  },
+  {
+   "id": "roast_lamb",
+   "item": "roast_lamb",
+   "category": "food",
+   "cost": [
+    {
+     "item": "lamb",
+     "count": 2
+    },
+    {
+     "item": "saffron",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "spit_roast",
+   "station_level": 1
+  },
+  {
+   "id": "honey_cakes",
+   "item": "honey_cakes",
+   "category": "food",
+   "cost": [
+    {
+     "item": "flour",
+     "count": 3
+    },
+    {
+     "item": "honey",
+     "count": 2
+    },
+    {
+     "item": "cheese",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "clay_oven",
+   "station_level": 1
+  },
+  {
+   "id": "saffron_stew",
+   "item": "saffron_stew",
+   "category": "food",
+   "cost": [
+    {
+     "item": "lamb",
+     "count": 1
+    },
+    {
+     "item": "saffron",
+     "count": 1
+    },
+    {
+     "item": "cheese",
+     "count": 1
+    },
+    {
+     "item": "flour",
+     "count": 1
+    }
+   ],
+   "yield": 1,
+   "station": "cauldron",
+   "station_level": 1
+  }
+ ]
+}
