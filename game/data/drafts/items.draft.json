@@ -1,0 +1,2790 @@
+{
+ "_note": "Draft catalogue for the Olympus redesign. Shape follows game/data items.json / recipes.json; requires_held, harvest, food and tier are NEW fields.",
+ "items": [
+  {
+   "id": "wood",
+   "name": "Wood",
+   "tier": 0,
+   "category": "material",
+   "biome": "T0",
+   "source": "Fallen branches and driftwood by hand; felled trees",
+   "harvest": {
+    "tool": "axe",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Exists in game; felling needs a flint axe"
+  },
+  {
+   "id": "stone",
+   "name": "Stone",
+   "tier": 0,
+   "category": "material",
+   "biome": "T0",
+   "source": "Loose stones; boulders",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Boulders need a flint pick"
+  },
+  {
+   "id": "flint",
+   "name": "Flint",
+   "tier": 0,
+   "category": "material",
+   "biome": "T0",
+   "source": "Riverbed and beach nodules",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "fibre",
+   "name": "Plant fibre",
+   "tier": 0,
+   "category": "material",
+   "biome": "T0",
+   "source": "Scrub and grass",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Cordage, thatch"
+  },
+  {
+   "id": "figs",
+   "name": "Figs",
+   "tier": 0,
+   "category": "material",
+   "biome": "T0",
+   "source": "Wild fig bushes (forage)",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Replaces strawberry"
+  },
+  {
+   "id": "berries",
+   "name": "Myrtle berries",
+   "tier": 0,
+   "category": "material",
+   "biome": "T0",
+   "source": "Forage",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "resin",
+   "name": "Resin",
+   "tier": 0,
+   "category": "material",
+   "biome": "T0",
+   "source": "Pine trees, with a felling chance",
+   "harvest": {
+    "tool": "axe",
+    "min_tier": 1,
+    "gift": null
+   },
+   "notes": "Torches, glue"
+  },
+  {
+   "id": "clay",
+   "name": "Clay",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "River banks and deltas, dug",
+   "harvest": {
+    "tool": "dig",
+    "min_tier": 1,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "hardwood",
+   "name": "Hardwood",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Oak and old olive trees",
+   "harvest": {
+    "tool": "axe",
+    "min_tier": 2,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "copper_ore",
+   "name": "Copper ore",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Green-streaked outcrops by streams",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 1,
+    "gift": null
+   },
+   "notes": "Loose nuggets lie on the surface"
+  },
+  {
+   "id": "goat_hide",
+   "name": "Goat hide",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Goats",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "goat_meat",
+   "name": "Goat meat",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Goats",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "horn",
+   "name": "Horn",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Goats, satyrs",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Bows, boss offering"
+  },
+  {
+   "id": "boar_meat",
+   "name": "Boar meat",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Wild boar",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "leather_scraps",
+   "name": "Leather scraps",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Boar",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "olives",
+   "name": "Olives",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Wild olive trees (forage)",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "honey",
+   "name": "Honey",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Wild hives (smoke them with a torch)",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "beeswax",
+   "name": "Beeswax",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Wild hives",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Candles, waterproofing"
+  },
+  {
+   "id": "barley_seeds",
+   "name": "Barley",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Wild barley; farmed",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Farmable"
+  },
+  {
+   "id": "flax",
+   "name": "Flax",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Wild flax; farmed",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Farmable"
+  },
+  {
+   "id": "reed",
+   "name": "Reed",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Deltas and marsh edges",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "feathers",
+   "name": "Feathers",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Birds",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "satyr_hoof",
+   "name": "Satyr hoof",
+   "tier": 1,
+   "category": "material",
+   "biome": "T1",
+   "source": "Satyrs",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Boss summon"
+  },
+  {
+   "id": "tin_ore",
+   "name": "Tin ore",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Drowned aqueduct beds below sea level",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 2,
+    "gift": "naiads_breath"
+   },
+   "notes": "Loose pebbles wash onto deltas"
+  },
+  {
+   "id": "bogwood",
+   "name": "Bogwood",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Black alder and bog oak",
+   "harvest": {
+    "tool": "axe",
+    "min_tier": 3,
+    "gift": null
+   },
+   "notes": "Rot-proof: piers, stilts, hulls"
+  },
+  {
+   "id": "peat",
+   "name": "Peat",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Bog ground, dug",
+   "harvest": {
+    "tool": "dig",
+    "min_tier": 1,
+    "gift": null
+   },
+   "notes": "Slow fuel"
+  },
+  {
+   "id": "cut_stone",
+   "name": "Cut stone",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Ruin rubble",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 3,
+    "gift": null
+   },
+   "notes": "Salvaged, pre-shaped"
+  },
+  {
+   "id": "rough_marble",
+   "name": "Rough marble",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Toppled ruin columns",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 3,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "eel",
+   "name": "Eel",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Marsh pools (fish trap or spear)",
+   "harvest": {
+    "tool": "fish",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "frog_legs",
+   "name": "Frog legs",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Giant frogs",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "fowl",
+   "name": "Marsh fowl",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Herons, ducks",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "leech",
+   "name": "Leech",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Swimming in the marsh",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Poisons, healing"
+  },
+  {
+   "id": "nightshade",
+   "name": "Nightshade",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Marsh forage",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Poison"
+  },
+  {
+   "id": "grapes",
+   "name": "Grapes",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Wild vines on ruins; farmed",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Farmable"
+  },
+  {
+   "id": "obol",
+   "name": "Drowned obol",
+   "tier": 2,
+   "category": "material",
+   "biome": "T2",
+   "source": "Sunken amphorae and graves",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Boss summon currency"
+  },
+  {
+   "id": "murex",
+   "name": "Murex shell",
+   "tier": 2,
+   "category": "material",
+   "biome": "Sea",
+   "source": "Rocky shallows",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Tyrian purple dye"
+  },
+  {
+   "id": "salt",
+   "name": "Sea salt",
+   "tier": 1,
+   "category": "material",
+   "biome": "Sea",
+   "source": "Evaporation pan",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Preserving, cooking"
+  },
+  {
+   "id": "fish",
+   "name": "Fish",
+   "tier": 1,
+   "category": "material",
+   "biome": "Sea",
+   "source": "Rod, spear or trap",
+   "harvest": {
+    "tool": "fish",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "meteoric_iron",
+   "name": "Meteoric iron",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Crater glass in impact sites",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 3,
+    "gift": "styx_quench"
+   },
+   "notes": "Too hot to carry without tongs"
+  },
+  {
+   "id": "obsidian",
+   "name": "Obsidian",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Lava flows",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 3,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "basalt",
+   "name": "Basalt",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Columns and flows",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 3,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "sulphur",
+   "name": "Sulphur",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Vents",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 2,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "slag",
+   "name": "Slag",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Slag heaps around the old forges",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 3,
+    "gift": null
+   },
+   "notes": "Gives some scrap iron"
+  },
+  {
+   "id": "ash_cedar",
+   "name": "Ash-cedar",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Fire-hardened trees",
+   "harvest": {
+    "tool": "axe",
+    "min_tier": 4,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "salamander_hide",
+   "name": "Salamander hide",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Salamanders",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Fire resistance"
+  },
+  {
+   "id": "fire_boar_meat",
+   "name": "Fire-boar meat",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Fire boars",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "peppers",
+   "name": "Fire peppers",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Volcanic soil; farmed",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Farmable"
+  },
+  {
+   "id": "garnet",
+   "name": "Garnet",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Obsidian flows",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 4,
+    "gift": null
+   },
+   "notes": "Gem"
+  },
+  {
+   "id": "automaton_scrap",
+   "name": "Automaton scrap",
+   "tier": 3,
+   "category": "material",
+   "biome": "T3",
+   "source": "Broken automata",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Gears, springs"
+  },
+  {
+   "id": "iron_ore",
+   "name": "Iron ore",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Highland mine seams",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 4,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "coal",
+   "name": "Coal",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Highland seams",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 4,
+    "gift": null
+   },
+   "notes": "Hot fuel; needed for steel"
+  },
+  {
+   "id": "fine_marble",
+   "name": "Fine marble",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "White quarry faces",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 4,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "onyx",
+   "name": "Onyx",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Banded canyon walls",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 4,
+    "gift": null
+   },
+   "notes": "Gem; inlay, charms"
+  },
+  {
+   "id": "orichalcum_ore",
+   "name": "Orichalcum ore",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Veins in sheer canyon walls",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 5,
+    "gift": "automaton_grapple"
+   },
+   "notes": "Clockwork drill counts as tier 5"
+  },
+  {
+   "id": "cedar",
+   "name": "Cedar",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Upland cedar forest",
+   "harvest": {
+    "tool": "axe",
+    "min_tier": 5,
+    "gift": null
+   },
+   "notes": "Long beams, masts"
+  },
+  {
+   "id": "eagle_feather",
+   "name": "Eagle feather",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Eagles, griffins",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "lamb",
+   "name": "Lamb",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Mountain sheep",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "wool",
+   "name": "Wool",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Mountain sheep",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "milk",
+   "name": "Milk",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Tamed goats and sheep",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "saffron",
+   "name": "Saffron",
+   "tier": 4,
+   "category": "material",
+   "biome": "T4",
+   "source": "Crocus meadows; farmed",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": "Farmable"
+  },
+  {
+   "id": "fulgurite",
+   "name": "Fulgurite",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "Where lightning has struck sand and stone",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 5,
+    "gift": "aegis_ward"
+   },
+   "notes": ""
+  },
+  {
+   "id": "storm_glass",
+   "name": "Storm-glass",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "Shattered sky-ridges",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 5,
+    "gift": "aegis_ward"
+   },
+   "notes": ""
+  },
+  {
+   "id": "aether_ore",
+   "name": "Aether ore",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "Rift seams that crackle",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 5,
+    "gift": "aegis_ward"
+   },
+   "notes": ""
+  },
+  {
+   "id": "celestial_bronze",
+   "name": "Celestial bronze",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "Fallen temple statues",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 5,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "struck_wood",
+   "name": "Lightning-struck wood",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "Trees hit by lightning",
+   "harvest": {
+    "tool": "axe",
+    "min_tier": 4,
+    "gift": "aegis_ward"
+   },
+   "notes": ""
+  },
+  {
+   "id": "harpy_feather",
+   "name": "Harpy feather",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "Harpies",
+   "harvest": {
+    "tool": "hunt",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "frost_lichen",
+   "name": "Frost lichen",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "Glacier rocks",
+   "harvest": {
+    "tool": "hand",
+    "min_tier": 0,
+    "gift": null
+   },
+   "notes": ""
+  },
+  {
+   "id": "olympian_marble",
+   "name": "Olympian marble",
+   "tier": 5,
+   "category": "material",
+   "biome": "T5",
+   "source": "The slopes of Olympus",
+   "harvest": {
+    "tool": "pick",
+    "min_tier": 6,
+    "gift": null
+   },
+   "notes": "Endgame building"
+  },
+  {
+   "id": "satyr_horns",
+   "name": "Satyr Lord's horns",
+   "tier": 1,
+   "category": "boss_drop",
+   "from": "Satyr Lord",
+   "notes": "Trophy"
+  },
+  {
+   "id": "naiads_breath",
+   "name": "Naiad's Breath",
+   "tier": 1,
+   "category": "boss_drop",
+   "from": "Satyr Lord",
+   "notes": "Gift: long dives, underwater mining"
+  },
+  {
+   "id": "ferryman_oar",
+   "name": "Ferryman's oar",
+   "tier": 2,
+   "category": "boss_drop",
+   "from": "River God",
+   "notes": "Trophy"
+  },
+  {
+   "id": "styx_quench",
+   "name": "Styx Quench",
+   "tier": 2,
+   "category": "boss_drop",
+   "from": "River God",
+   "notes": "Gift: quench trough and tongs; carry hot ore"
+  },
+  {
+   "id": "forge_hammer",
+   "name": "Forge-God's hammer",
+   "tier": 3,
+   "category": "boss_drop",
+   "from": "Forge-God",
+   "notes": "Trophy"
+  },
+  {
+   "id": "automaton_grapple",
+   "name": "Automaton Grapple",
+   "tier": 3,
+   "category": "boss_drop",
+   "from": "Forge-God",
+   "notes": "Gift: grapple; climb sheer walls"
+  },
+  {
+   "id": "aegis_shard",
+   "name": "Aegis shard",
+   "tier": 4,
+   "category": "boss_drop",
+   "from": "War Goddess",
+   "notes": "Trophy"
+  },
+  {
+   "id": "aegis_ward",
+   "name": "Aegis Ward",
+   "tier": 4,
+   "category": "boss_drop",
+   "from": "War Goddess",
+   "notes": "Gift: lightning grounding"
+  },
+  {
+   "id": "thunderbolt",
+   "name": "Zeus' thunderbolt",
+   "tier": 5,
+   "category": "boss_drop",
+   "from": "Zeus",
+   "notes": "Trophy; endgame"
+  },
+  {
+   "id": "cordage",
+   "name": "Cordage",
+   "tier": 0,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "flint_knife",
+   "name": "Flint knife",
+   "tier": 0,
+   "category": "tool",
+   "notes": "Skinning, harvest"
+  },
+  {
+   "id": "flint_axe",
+   "name": "Flint axe",
+   "tier": 0,
+   "category": "tool",
+   "notes": "Axe tier 1"
+  },
+  {
+   "id": "flint_pick",
+   "name": "Flint pick",
+   "tier": 0,
+   "category": "tool",
+   "notes": "Pick tier 1"
+  },
+  {
+   "id": "club",
+   "name": "Club",
+   "tier": 0,
+   "category": "weapon",
+   "notes": "Exists in game"
+  },
+  {
+   "id": "torch",
+   "name": "Torch",
+   "tier": 0,
+   "category": "tool",
+   "notes": "Exists in game"
+  },
+  {
+   "id": "hammer",
+   "name": "Hammer",
+   "tier": 0,
+   "category": "tool",
+   "notes": "Exists in game; build tool"
+  },
+  {
+   "id": "digging_stick",
+   "name": "Digging stick",
+   "tier": 0,
+   "category": "tool",
+   "notes": "Dig tier 1 (clay, peat)"
+  },
+  {
+   "id": "workbench",
+   "name": "Workbench",
+   "tier": 0,
+   "category": "station",
+   "notes": "Exists in game"
+  },
+  {
+   "id": "campfire",
+   "name": "Campfire",
+   "tier": 0,
+   "category": "station",
+   "notes": "Exists in game; cooking level 1"
+  },
+  {
+   "id": "stake_spear",
+   "name": "Sharpened stake",
+   "tier": 0,
+   "category": "weapon",
+   "notes": "Spear, thrown or thrust"
+  },
+  {
+   "id": "rags",
+   "name": "Rag wrap (set)",
+   "tier": 0,
+   "category": "armour",
+   "notes": "Starting armour"
+  },
+  {
+   "id": "bed_straw",
+   "name": "Straw bed",
+   "tier": 0,
+   "category": "furniture",
+   "notes": "Respawn point; one per recruit"
+  },
+  {
+   "id": "chest_wood",
+   "name": "Wooden chest",
+   "tier": 0,
+   "category": "furniture",
+   "notes": ""
+  },
+  {
+   "id": "raft",
+   "name": "Raft",
+   "tier": 0,
+   "category": "boat",
+   "notes": "Coastal only; wears fast in deep water"
+  },
+  {
+   "id": "fishing_spear",
+   "name": "Fishing spear",
+   "tier": 0,
+   "category": "tool",
+   "notes": ""
+  },
+  {
+   "id": "wood_wall",
+   "name": "Wood wall (1x1, 2x1, 2x2)",
+   "tier": 0,
+   "category": "building",
+   "notes": "Exists"
+  },
+  {
+   "id": "wood_floor",
+   "name": "Wood floor (1x1, 2x2)",
+   "tier": 0,
+   "category": "building",
+   "notes": "Exists"
+  },
+  {
+   "id": "wood_beam",
+   "name": "Wood beam and post",
+   "tier": 0,
+   "category": "building",
+   "notes": "Exists"
+  },
+  {
+   "id": "wood_stair",
+   "name": "Wood stair",
+   "tier": 0,
+   "category": "building",
+   "notes": "Exists"
+  },
+  {
+   "id": "thatch_roof",
+   "name": "Thatch roof (all shapes)",
+   "tier": 0,
+   "category": "building",
+   "notes": "Replaces wood roof as first roof"
+  },
+  {
+   "id": "wood_door",
+   "name": "Wood door",
+   "tier": 0,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "wood_window",
+   "name": "Wood window",
+   "tier": 0,
+   "category": "building",
+   "notes": "Exists"
+  },
+  {
+   "id": "chopping_block",
+   "name": "Chopping block",
+   "tier": 1,
+   "category": "upgrade",
+   "notes": "Workbench to level 2"
+  },
+  {
+   "id": "tanning_rack",
+   "name": "Tanning rack",
+   "tier": 1,
+   "category": "upgrade",
+   "notes": "Workbench to level 3"
+  },
+  {
+   "id": "leather",
+   "name": "Leather",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "linen",
+   "name": "Linen",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "loom",
+   "name": "Loom",
+   "tier": 1,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "charcoal_kiln",
+   "name": "Charcoal kiln",
+   "tier": 1,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "charcoal",
+   "name": "Charcoal",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "pottery_kiln",
+   "name": "Pottery kiln",
+   "tier": 1,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "clay_brick",
+   "name": "Fired brick",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "clay_tile",
+   "name": "Roof tile",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "amphora",
+   "name": "Amphora",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": "Storage, fermenting"
+  },
+  {
+   "id": "clay_pot",
+   "name": "Clay pot",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": "Fire pots, cooking"
+  },
+  {
+   "id": "copper_smelter",
+   "name": "Copper smelter",
+   "tier": 1,
+   "category": "station",
+   "notes": "Holding one nugget announces it"
+  },
+  {
+   "id": "copper",
+   "name": "Copper ingot",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "forge",
+   "name": "Forge",
+   "tier": 1,
+   "category": "station",
+   "notes": "Forge level 1"
+  },
+  {
+   "id": "anvil_copper",
+   "name": "Copper anvil",
+   "tier": 1,
+   "category": "upgrade",
+   "notes": "Forge to level 2"
+  },
+  {
+   "id": "copper_axe",
+   "name": "Copper axe",
+   "tier": 1,
+   "category": "tool",
+   "notes": "Axe tier 2"
+  },
+  {
+   "id": "copper_pick",
+   "name": "Copper pick",
+   "tier": 1,
+   "category": "tool",
+   "notes": "Pick tier 2"
+  },
+  {
+   "id": "hoe",
+   "name": "Hoe",
+   "tier": 1,
+   "category": "tool",
+   "notes": "Fields and paths"
+  },
+  {
+   "id": "shovel",
+   "name": "Copper shovel",
+   "tier": 1,
+   "category": "tool",
+   "notes": "Dig tier 2; terrain shaping"
+  },
+  {
+   "id": "copper_spear",
+   "name": "Copper spear",
+   "tier": 1,
+   "category": "weapon",
+   "notes": "Signature weapon"
+  },
+  {
+   "id": "copper_knife",
+   "name": "Copper knife",
+   "tier": 1,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "sling",
+   "name": "Sling",
+   "tier": 1,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "sling_stone",
+   "name": "Sling stone",
+   "tier": 1,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "short_bow",
+   "name": "Short bow",
+   "tier": 1,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "flint_arrow",
+   "name": "Flint arrow",
+   "tier": 1,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "copper_arrow",
+   "name": "Copper arrow",
+   "tier": 1,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "round_shield",
+   "name": "Round shield, copper rim",
+   "tier": 1,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "goathide_cap",
+   "name": "Goat-hide cap",
+   "tier": 1,
+   "category": "armour",
+   "notes": "Set: goat-hide"
+  },
+  {
+   "id": "goathide_tunic",
+   "name": "Goat-hide tunic",
+   "tier": 1,
+   "category": "armour",
+   "notes": "Set: goat-hide"
+  },
+  {
+   "id": "goathide_leggings",
+   "name": "Goat-hide leggings",
+   "tier": 1,
+   "category": "armour",
+   "notes": "Set: goat-hide"
+  },
+  {
+   "id": "linen_cloak",
+   "name": "Linen cloak",
+   "tier": 1,
+   "category": "armour",
+   "notes": "Cape slot"
+  },
+  {
+   "id": "olive_press",
+   "name": "Olive press",
+   "tier": 1,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "olive_oil",
+   "name": "Olive oil",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": "Cooking, lamps, fire pots"
+  },
+  {
+   "id": "hand_quern",
+   "name": "Hand quern",
+   "tier": 1,
+   "category": "station",
+   "notes": "Slow; the grain mill replaces it"
+  },
+  {
+   "id": "flour",
+   "name": "Barley flour",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": "Also made at the grain mill"
+  },
+  {
+   "id": "clay_oven",
+   "name": "Clay oven",
+   "tier": 1,
+   "category": "station",
+   "notes": "Cooking level 2: baking"
+  },
+  {
+   "id": "evap_pan",
+   "name": "Salt pan",
+   "tier": 1,
+   "category": "station",
+   "notes": "Placed on a beach"
+  },
+  {
+   "id": "beehive",
+   "name": "Beehive",
+   "tier": 1,
+   "category": "machine",
+   "notes": "Honey and wax over time"
+  },
+  {
+   "id": "waterwheel",
+   "name": "Waterwheel",
+   "tier": 1,
+   "category": "machine",
+   "notes": "Must stand in 1 m of water; full power on a river"
+  },
+  {
+   "id": "sawmill",
+   "name": "Sawmill",
+   "tier": 1,
+   "category": "machine",
+   "notes": "Powered by a waterwheel; logs to planks"
+  },
+  {
+   "id": "planks",
+   "name": "Planks",
+   "tier": 1,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "grain_mill",
+   "name": "Grain mill",
+   "tier": 1,
+   "category": "machine",
+   "notes": "Powered by a waterwheel"
+  },
+  {
+   "id": "field",
+   "name": "Tilled field",
+   "tier": 1,
+   "category": "building",
+   "notes": "Made with the hoe"
+  },
+  {
+   "id": "wattle_wall",
+   "name": "Wattle and daub wall",
+   "tier": 1,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "tile_roof",
+   "name": "Clay-tile roof (all shapes)",
+   "tier": 1,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "mudbrick_wall",
+   "name": "Fired-brick wall",
+   "tier": 1,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "stone_footing",
+   "name": "Stone footing",
+   "tier": 1,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "plank_floor",
+   "name": "Plank floor",
+   "tier": 1,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "oil_lamp",
+   "name": "Oil lamp",
+   "tier": 1,
+   "category": "furniture",
+   "notes": "Refilled with oil"
+  },
+  {
+   "id": "candle",
+   "name": "Beeswax candle",
+   "tier": 1,
+   "category": "furniture",
+   "notes": "Exists as candle"
+  },
+  {
+   "id": "bed_wood",
+   "name": "Wooden bed",
+   "tier": 1,
+   "category": "furniture",
+   "notes": "Better rest bonus"
+  },
+  {
+   "id": "table",
+   "name": "Table and bench",
+   "tier": 1,
+   "category": "furniture",
+   "notes": "Comfort"
+  },
+  {
+   "id": "item_stand",
+   "name": "Trophy stand",
+   "tier": 1,
+   "category": "furniture",
+   "notes": "Trophies grant settlement bonuses"
+  },
+  {
+   "id": "shipwright_slip",
+   "name": "Shipwright's slip",
+   "tier": 1,
+   "category": "station",
+   "notes": "Needed for every boat past the raft"
+  },
+  {
+   "id": "reed_boat",
+   "name": "Reed boat",
+   "tier": 1,
+   "category": "boat",
+   "notes": "Coast and short crossings"
+  },
+  {
+   "id": "satyr_offering",
+   "name": "Wine-and-horn offering",
+   "tier": 1,
+   "category": "offering",
+   "notes": "Summons the Satyr Lord at a shrine"
+  },
+  {
+   "id": "bellows",
+   "name": "Bellows",
+   "tier": 2,
+   "category": "upgrade",
+   "notes": "Forge to level 3: bronze"
+  },
+  {
+   "id": "bronze",
+   "name": "Bronze ingot",
+   "tier": 2,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "bronze_pick",
+   "name": "Bronze pick",
+   "tier": 2,
+   "category": "tool",
+   "notes": "Pick tier 3"
+  },
+  {
+   "id": "bronze_axe",
+   "name": "Bronze axe",
+   "tier": 2,
+   "category": "tool",
+   "notes": "Axe tier 3"
+  },
+  {
+   "id": "chisel",
+   "name": "Stone chisel",
+   "tier": 2,
+   "category": "tool",
+   "notes": "Salvages marble cleanly"
+  },
+  {
+   "id": "sickle",
+   "name": "Bronze sickle",
+   "tier": 2,
+   "category": "tool",
+   "notes": "Faster reed and grain"
+  },
+  {
+   "id": "dory",
+   "name": "Hoplite spear (dory)",
+   "tier": 2,
+   "category": "weapon",
+   "notes": "Signature weapon"
+  },
+  {
+   "id": "xiphos",
+   "name": "Bronze sword (xiphos)",
+   "tier": 2,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "aspis",
+   "name": "Hoplite shield (aspis)",
+   "tier": 2,
+   "category": "weapon",
+   "notes": "Heavy; block-focused"
+  },
+  {
+   "id": "javelin",
+   "name": "Javelin",
+   "tier": 2,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "poison_javelin",
+   "name": "Poison javelin",
+   "tier": 2,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "bronze_arrow",
+   "name": "Bronze arrow",
+   "tier": 2,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "fire_pot",
+   "name": "Lamp-oil fire bomb",
+   "tier": 2,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "composite_bow",
+   "name": "Composite bow",
+   "tier": 2,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "bronze_helmet",
+   "name": "Bronze Corinthian helmet",
+   "tier": 2,
+   "category": "armour",
+   "notes": "Set: hoplite"
+  },
+  {
+   "id": "bronze_cuirass",
+   "name": "Bronze cuirass",
+   "tier": 2,
+   "category": "armour",
+   "notes": "Set: hoplite"
+  },
+  {
+   "id": "bronze_greaves",
+   "name": "Bronze greaves",
+   "tier": 2,
+   "category": "armour",
+   "notes": "Set: hoplite"
+  },
+  {
+   "id": "lathe",
+   "name": "Lathe",
+   "tier": 2,
+   "category": "upgrade",
+   "notes": "Workbench to level 4"
+  },
+  {
+   "id": "stonecutter",
+   "name": "Stonecutter",
+   "tier": 2,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "stone_block",
+   "name": "Dressed stone",
+   "tier": 2,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "marble_block",
+   "name": "Rough marble block",
+   "tier": 2,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "stone_wall",
+   "name": "Stone wall",
+   "tier": 2,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "stone_floor",
+   "name": "Paving and stone floor",
+   "tier": 2,
+   "category": "building",
+   "notes": "Paved road gives a cart speed bonus"
+  },
+  {
+   "id": "stone_stair",
+   "name": "Stone stair",
+   "tier": 2,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "stone_arch",
+   "name": "Stone arch",
+   "tier": 2,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "marble_column",
+   "name": "Marble column (Doric)",
+   "tier": 2,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "marble_pediment",
+   "name": "Marble pediment",
+   "tier": 2,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "stilt",
+   "name": "Bogwood stilt",
+   "tier": 2,
+   "category": "building",
+   "notes": "Marsh villages"
+  },
+  {
+   "id": "causeway",
+   "name": "Plank causeway",
+   "tier": 2,
+   "category": "building",
+   "notes": "Crosses bog; replaces drainage"
+  },
+  {
+   "id": "pier",
+   "name": "Bogwood pier",
+   "tier": 2,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "iron_door_bronze",
+   "name": "Bronze-bound door",
+   "tier": 2,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "apothecary",
+   "name": "Apothecary table",
+   "tier": 2,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "healing_salve",
+   "name": "Healing salve",
+   "tier": 2,
+   "category": "consumable",
+   "notes": ""
+  },
+  {
+   "id": "antidote",
+   "name": "Antidote",
+   "tier": 2,
+   "category": "consumable",
+   "notes": ""
+  },
+  {
+   "id": "fermenting_amphora",
+   "name": "Fermenting amphora",
+   "tier": 2,
+   "category": "station",
+   "notes": "Wine and mead"
+  },
+  {
+   "id": "wine",
+   "name": "Wine",
+   "tier": 2,
+   "category": "food",
+   "notes": "Drink: health regen for 20 min; boss offering"
+  },
+  {
+   "id": "mead",
+   "name": "Mead",
+   "tier": 2,
+   "category": "food",
+   "notes": "Drink: stamina regen for 20 min"
+  },
+  {
+   "id": "smokehouse",
+   "name": "Smokehouse",
+   "tier": 2,
+   "category": "station",
+   "notes": "Burns peat; preserved food lasts longer"
+  },
+  {
+   "id": "cauldron",
+   "name": "Bronze cauldron",
+   "tier": 2,
+   "category": "station",
+   "notes": "Cooking level 3: stews"
+  },
+  {
+   "id": "dye_vat",
+   "name": "Dye vat",
+   "tier": 2,
+   "category": "station",
+   "notes": "Banners, cloaks"
+  },
+  {
+   "id": "purple_dye",
+   "name": "Tyrian purple dye",
+   "tier": 2,
+   "category": "intermediate",
+   "notes": "Status item; banners"
+  },
+  {
+   "id": "banner",
+   "name": "Banner",
+   "tier": 2,
+   "category": "furniture",
+   "notes": ""
+  },
+  {
+   "id": "bronze_lamp",
+   "name": "Bronze lamp",
+   "tier": 2,
+   "category": "furniture",
+   "notes": ""
+  },
+  {
+   "id": "chest_bronze",
+   "name": "Bronze-bound chest",
+   "tier": 2,
+   "category": "furniture",
+   "notes": "More slots"
+  },
+  {
+   "id": "fish_trap",
+   "name": "Fish trap",
+   "tier": 2,
+   "category": "machine",
+   "notes": "Eels and fish over time"
+  },
+  {
+   "id": "supply_cart",
+   "name": "Supply cart",
+   "tier": 2,
+   "category": "machine",
+   "notes": "Hauls cargo; recruit haulers drive it"
+  },
+  {
+   "id": "galley",
+   "name": "Galley",
+   "tier": 2,
+   "category": "boat",
+   "notes": "Open water in fair weather"
+  },
+  {
+   "id": "obol_minted",
+   "name": "Minted obol",
+   "tier": 2,
+   "category": "offering",
+   "notes": "Pays the Ferryman"
+  },
+  {
+   "id": "ferryman_toll",
+   "name": "Ferryman's toll",
+   "tier": 2,
+   "category": "offering",
+   "notes": "Summons the River God"
+  },
+  {
+   "id": "quench_trough",
+   "name": "Quench trough",
+   "tier": 3,
+   "category": "upgrade",
+   "notes": "Forge to level 4; tongs"
+  },
+  {
+   "id": "tongs",
+   "name": "Quench tongs",
+   "tier": 3,
+   "category": "tool",
+   "notes": "Carry hot ore"
+  },
+  {
+   "id": "crater_furnace",
+   "name": "Crater furnace",
+   "tier": 3,
+   "category": "station",
+   "notes": "Built over a lava fissure; no fuel"
+  },
+  {
+   "id": "iron",
+   "name": "Iron ingot",
+   "tier": 3,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "scrap_iron",
+   "name": "Scrap iron",
+   "tier": 3,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "slag_brick",
+   "name": "Slag brick",
+   "tier": 3,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "hephaestus_anvil",
+   "name": "Anvil of Hephaestus",
+   "tier": 3,
+   "category": "station",
+   "notes": "Iron and clockwork gear"
+  },
+  {
+   "id": "iron_pick",
+   "name": "Iron pick",
+   "tier": 3,
+   "category": "tool",
+   "notes": "Pick tier 4"
+  },
+  {
+   "id": "iron_axe",
+   "name": "Iron axe",
+   "tier": 3,
+   "category": "tool",
+   "notes": "Axe tier 4"
+  },
+  {
+   "id": "glaive",
+   "name": "Glaive",
+   "tier": 3,
+   "category": "weapon",
+   "notes": "Signature weapon; reach and sweep"
+  },
+  {
+   "id": "iron_sword",
+   "name": "Iron sword",
+   "tier": 3,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "crossbow",
+   "name": "Mechanical crossbow",
+   "tier": 3,
+   "category": "weapon",
+   "notes": "Slow; pierces armour"
+  },
+  {
+   "id": "bolt",
+   "name": "Iron bolt",
+   "tier": 3,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "obsidian_arrow",
+   "name": "Obsidian arrow",
+   "tier": 3,
+   "category": "ammo",
+   "notes": "Bleed"
+  },
+  {
+   "id": "sulphur_pot",
+   "name": "Sulphur fire pot",
+   "tier": 3,
+   "category": "ammo",
+   "notes": "Burns longer"
+  },
+  {
+   "id": "iron_helmet",
+   "name": "Iron scale helmet",
+   "tier": 3,
+   "category": "armour",
+   "notes": "Set: iron scale"
+  },
+  {
+   "id": "iron_cuirass",
+   "name": "Iron scale cuirass",
+   "tier": 3,
+   "category": "armour",
+   "notes": "Set: iron scale"
+  },
+  {
+   "id": "iron_greaves",
+   "name": "Iron scale greaves",
+   "tier": 3,
+   "category": "armour",
+   "notes": "Set: iron scale (fire resistance)"
+  },
+  {
+   "id": "salamander_cloak",
+   "name": "Salamander cloak",
+   "tier": 3,
+   "category": "armour",
+   "notes": "Cape; heat resistance"
+  },
+  {
+   "id": "clockwork_bench",
+   "name": "Clockwork bench",
+   "tier": 3,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "gear",
+   "name": "Gear",
+   "tier": 3,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "spring",
+   "name": "Spring",
+   "tier": 3,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "clockwork_drill",
+   "name": "Clockwork drill",
+   "tier": 3,
+   "category": "tool",
+   "notes": "Pick tier 5; the jackhammer, upgraded"
+  },
+  {
+   "id": "piston_hammer",
+   "name": "Piston hammer",
+   "tier": 3,
+   "category": "machine",
+   "notes": "Auto-smelts and refines while you are away"
+  },
+  {
+   "id": "sentry_turret",
+   "name": "Clockwork sentry",
+   "tier": 3,
+   "category": "machine",
+   "notes": "Base defence; needs bolts"
+  },
+  {
+   "id": "automaton_worker",
+   "name": "Automaton worker",
+   "tier": 3,
+   "category": "machine",
+   "notes": "A recruit that never sleeps; needs maintenance"
+  },
+  {
+   "id": "automaton_heart",
+   "name": "Automaton heart",
+   "tier": 3,
+   "category": "offering",
+   "notes": "Summons the Forge-God"
+  },
+  {
+   "id": "spit_roast",
+   "name": "Spit roast",
+   "tier": 3,
+   "category": "station",
+   "notes": "Cooking: roasts"
+  },
+  {
+   "id": "basalt_wall",
+   "name": "Basalt wall",
+   "tier": 3,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "slag_brick_wall",
+   "name": "Slag-brick wall",
+   "tier": 3,
+   "category": "building",
+   "notes": "Cheap and fireproof"
+  },
+  {
+   "id": "iron_gate",
+   "name": "Iron gate",
+   "tier": 3,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "iron_fittings",
+   "name": "Iron fittings",
+   "tier": 3,
+   "category": "building",
+   "notes": "Doubles a wood piece's strength"
+  },
+  {
+   "id": "lava_trench",
+   "name": "Lava channel",
+   "tier": 3,
+   "category": "building",
+   "notes": "Dug with the shovel to a fissure; heats furnaces"
+  },
+  {
+   "id": "sulphur_lantern",
+   "name": "Sulphur lantern",
+   "tier": 3,
+   "category": "furniture",
+   "notes": ""
+  },
+  {
+   "id": "chest_iron",
+   "name": "Iron chest",
+   "tier": 3,
+   "category": "furniture",
+   "notes": "Most slots"
+  },
+  {
+   "id": "steel_forge",
+   "name": "Steel forge",
+   "tier": 4,
+   "category": "station",
+   "notes": "Only the Forge-God's hammer can work steel; held, not used up"
+  },
+  {
+   "id": "steel",
+   "name": "Steel ingot",
+   "tier": 4,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "orichalcum",
+   "name": "Orichalcum ingot",
+   "tier": 4,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "steel_axe",
+   "name": "Steel axe",
+   "tier": 4,
+   "category": "tool",
+   "notes": "Axe tier 5"
+  },
+  {
+   "id": "orichalcum_drill",
+   "name": "Orichalcum drill",
+   "tier": 4,
+   "category": "tool",
+   "notes": "Pick tier 5, faster"
+  },
+  {
+   "id": "grapple_plus",
+   "name": "Long grapple",
+   "tier": 4,
+   "category": "tool",
+   "notes": "Longer reach; swing"
+  },
+  {
+   "id": "kopis",
+   "name": "Kopis",
+   "tier": 4,
+   "category": "weapon",
+   "notes": "Signature weapon; parry focus"
+  },
+  {
+   "id": "steel_spear",
+   "name": "Steel spear",
+   "tier": 4,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "war_bow",
+   "name": "War bow",
+   "tier": 4,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "steel_arrow",
+   "name": "Steel arrow",
+   "tier": 4,
+   "category": "ammo",
+   "notes": ""
+  },
+  {
+   "id": "tower_shield",
+   "name": "Tower shield",
+   "tier": 4,
+   "category": "weapon",
+   "notes": "Phalanx"
+  },
+  {
+   "id": "ori_helmet",
+   "name": "Orichalcum helm",
+   "tier": 4,
+   "category": "armour",
+   "notes": "Set: orichalcum-marble"
+  },
+  {
+   "id": "ori_cuirass",
+   "name": "Orichalcum-marble cuirass",
+   "tier": 4,
+   "category": "armour",
+   "notes": "Set: orichalcum-marble"
+  },
+  {
+   "id": "ori_greaves",
+   "name": "Orichalcum greaves",
+   "tier": 4,
+   "category": "armour",
+   "notes": "Set: orichalcum-marble (phalanx aura)"
+  },
+  {
+   "id": "wool_cloak",
+   "name": "Wool cloak",
+   "tier": 4,
+   "category": "armour",
+   "notes": "Cape; cold resistance for the peaks"
+  },
+  {
+   "id": "onyx_charm",
+   "name": "Onyx charm",
+   "tier": 4,
+   "category": "consumable",
+   "notes": "Trinket slot: stamina"
+  },
+  {
+   "id": "garnet_charm",
+   "name": "Garnet charm",
+   "tier": 4,
+   "category": "consumable",
+   "notes": "Trinket slot: health"
+  },
+  {
+   "id": "marble_works",
+   "name": "Marble works",
+   "tier": 4,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "polished_marble",
+   "name": "Polished marble",
+   "tier": 4,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "fort_marble_wall",
+   "name": "Fortified marble wall",
+   "tier": 4,
+   "category": "building",
+   "notes": "Siege-grade"
+  },
+  {
+   "id": "marble_column_ionic",
+   "name": "Marble column (Ionic)",
+   "tier": 4,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "marble_statue",
+   "name": "Marble statue",
+   "tier": 4,
+   "category": "furniture",
+   "notes": "Comfort; settlement morale"
+  },
+  {
+   "id": "onyx_inlay_floor",
+   "name": "Onyx-inlay floor",
+   "tier": 4,
+   "category": "building",
+   "notes": ""
+  },
+  {
+   "id": "marble_brazier",
+   "name": "Marble brazier",
+   "tier": 4,
+   "category": "furniture",
+   "notes": ""
+  },
+  {
+   "id": "siege_workshop",
+   "name": "Siege workshop",
+   "tier": 4,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "ballista",
+   "name": "Ballista",
+   "tier": 4,
+   "category": "machine",
+   "notes": "Recruit-crewed or automated"
+  },
+  {
+   "id": "trebuchet",
+   "name": "Trebuchet",
+   "tier": 4,
+   "category": "machine",
+   "notes": ""
+  },
+  {
+   "id": "sapper_charge",
+   "name": "Sapper charge",
+   "tier": 4,
+   "category": "ammo",
+   "notes": "Blasts terrain, and holes in the wall"
+  },
+  {
+   "id": "windmill",
+   "name": "Windmill",
+   "tier": 4,
+   "category": "machine",
+   "notes": "Wind canyons; stronger than a waterwheel, no water needed"
+  },
+  {
+   "id": "cheese_press",
+   "name": "Cheese press",
+   "tier": 4,
+   "category": "station",
+   "notes": ""
+  },
+  {
+   "id": "cheese",
+   "name": "Goat cheese",
+   "tier": 4,
+   "category": "food",
+   "notes": "Health 20, stamina 30, 30 min; also an ingredient"
+  },
+  {
+   "id": "pen",
+   "name": "Animal pen",
+   "tier": 4,
+   "category": "building",
+   "notes": "Tame goats and sheep"
+  },
+  {
+   "id": "trireme",
+   "name": "Trireme",
+   "tier": 4,
+   "category": "boat",
+   "notes": "Ram; crewed by recruits; storm-worthy"
+  },
+  {
+   "id": "siege_trial",
+   "name": "Siege trial banner",
+   "tier": 4,
+   "category": "offering",
+   "notes": "Starts the War Goddess's siege trial at her temple"
+  },
+  {
+   "id": "lightning_harvester",
+   "name": "Lightning harvester",
+   "tier": 5,
+   "category": "station",
+   "notes": "Copper spire; stores charge in jars"
+  },
+  {
+   "id": "capacitor_jar",
+   "name": "Capacitor jar",
+   "tier": 5,
+   "category": "intermediate",
+   "notes": "Stored charge; fuel"
+  },
+  {
+   "id": "storm_anvil",
+   "name": "Storm anvil",
+   "tier": 5,
+   "category": "station",
+   "notes": "Powered by capacitor jars"
+  },
+  {
+   "id": "aether_alloy",
+   "name": "Aether alloy",
+   "tier": 5,
+   "category": "intermediate",
+   "notes": ""
+  },
+  {
+   "id": "aether_pick",
+   "name": "Aether pick",
+   "tier": 5,
+   "category": "tool",
+   "notes": "Pick tier 6"
+  },
+  {
+   "id": "aether_axe",
+   "name": "Aether axe",
+   "tier": 5,
+   "category": "tool",
+   "notes": "Axe tier 6"
+  },
+  {
+   "id": "thunder_spear",
+   "name": "Thunder spear",
+   "tier": 5,
+   "category": "weapon",
+   "notes": "Thrown; returns; chains lightning"
+  },
+  {
+   "id": "kinetic_hammer",
+   "name": "Kinetic hammer",
+   "tier": 5,
+   "category": "weapon",
+   "notes": ""
+  },
+  {
+   "id": "storm_shield",
+   "name": "Storm shield",
+   "tier": 5,
+   "category": "weapon",
+   "notes": "Blocks and discharges"
+  },
+  {
+   "id": "aether_helm",
+   "name": "Aether helm",
+   "tier": 5,
+   "category": "armour",
+   "notes": "Set: aether panoply"
+  },
+  {
+   "id": "aether_cuirass",
+   "name": "Aether cuirass",
+   "tier": 5,
+   "category": "armour",
+   "notes": "Set: aether panoply"
+  },
+  {
+   "id": "aether_greaves",
+   "name": "Aether greaves",
+   "tier": 5,
+   "category": "armour",
+   "notes": "Set: aether panoply (lightning immunity, dash)"
+  },
+  {
+   "id": "storm_glass_lamp",
+   "name": "Storm-glass lamp",
+   "tier": 5,
+   "category": "furniture",
+   "notes": "Never needs fuel"
+  },
+  {
+   "id": "divine_anchor",
+   "name": "Divine anchor",
+   "tier": 5,
+   "category": "machine",
+   "notes": "Shields the base from Zeus' strikes"
+  },
+  {
+   "id": "storm_engine",
+   "name": "Storm engine",
+   "tier": 5,
+   "category": "machine",
+   "notes": "Powers machines from stored charge"
+  },
+  {
+   "id": "olympian_wall",
+   "name": "Olympian marble wall",
+   "tier": 5,
+   "category": "building",
+   "notes": "Strongest building piece"
+  },
+  {
+   "id": "sky_bridge",
+   "name": "Sky-path segment",
+   "tier": 5,
+   "category": "building",
+   "notes": "Builds the way to Olympus"
+  },
+  {
+   "id": "nectar_altar",
+   "name": "Altar of nectar",
+   "tier": 5,
+   "category": "station",
+   "notes": "Cooking level 5"
+  },
+  {
+   "id": "nectar",
+   "name": "Nectar",
+   "tier": 5,
+   "category": "food",
+   "notes": "Health 40, stamina 100, 60 min; best stamina food"
+  },
+  {
+   "id": "ambrosia",
+   "name": "Ambrosia",
+   "tier": 5,
+   "category": "food",
+   "notes": "Health 100, stamina 40, 60 min; best health food"
+  },
+  {
+   "id": "olympus_key",
+   "name": "Olympus gate key",
+   "tier": 5,
+   "category": "offering",
+   "notes": "Opens the gate of Olympus"
+  },
+  {
+   "id": "roast_fig",
+   "name": "Roasted figs",
+   "tier": 0,
+   "category": "food",
+   "food": {
+    "health": 10,
+    "stamina": 15,
+    "minutes": 10
+   },
+   "notes": ""
+  },
+  {
+   "id": "berries_raw",
+   "name": "Myrtle berries (raw)",
+   "tier": 0,
+   "category": "food",
+   "food": {
+    "health": 5,
+    "stamina": 15,
+    "minutes": 8
+   },
+   "notes": "Raw forage"
+  },
+  {
+   "id": "cooked_goat",
+   "name": "Grilled goat",
+   "tier": 1,
+   "category": "food",
+   "food": {
+    "health": 30,
+    "stamina": 10,
+    "minutes": 20
+   },
+   "notes": ""
+  },
+  {
+   "id": "cooked_boar",
+   "name": "Grilled boar",
+   "tier": 1,
+   "category": "food",
+   "food": {
+    "health": 30,
+    "stamina": 10,
+    "minutes": 20
+   },
+   "notes": ""
+  },
+  {
+   "id": "grilled_fish",
+   "name": "Grilled fish",
+   "tier": 1,
+   "category": "food",
+   "food": {
+    "health": 25,
+    "stamina": 15,
+    "minutes": 20
+   },
+   "notes": ""
+  },
+  {
+   "id": "flatbread",
+   "name": "Flatbread",
+   "tier": 1,
+   "category": "food",
+   "food": {
+    "health": 20,
+    "stamina": 35,
+    "minutes": 25
+   },
+   "notes": ""
+  },
+  {
+   "id": "olive_relish",
+   "name": "Olives and salt",
+   "tier": 1,
+   "category": "food",
+   "food": {
+    "health": 10,
+    "stamina": 25,
+    "minutes": 20
+   },
+   "notes": ""
+  },
+  {
+   "id": "honey_bread",
+   "name": "Honey bread",
+   "tier": 1,
+   "category": "food",
+   "food": {
+    "health": 25,
+    "stamina": 40,
+    "minutes": 30
+   },
+   "notes": ""
+  },
+  {
+   "id": "eel_stew",
+   "name": "Eel stew",
+   "tier": 2,
+   "category": "food",
+   "food": {
+    "health": 45,
+    "stamina": 20,
+    "minutes": 30
+   },
+   "notes": ""
+  },
+  {
+   "id": "barley_porridge",
+   "name": "Barley porridge",
+   "tier": 2,
+   "category": "food",
+   "food": {
+    "health": 25,
+    "stamina": 50,
+    "minutes": 30
+   },
+   "notes": ""
+  },
+  {
+   "id": "frog_skewers",
+   "name": "Frog skewers",
+   "tier": 2,
+   "category": "food",
+   "food": {
+    "health": 40,
+    "stamina": 15,
+    "minutes": 25
+   },
+   "notes": ""
+  },
+  {
+   "id": "smoked_eel",
+   "name": "Smoked eel",
+   "tier": 2,
+   "category": "food",
+   "food": {
+    "health": 40,
+    "stamina": 25,
+    "minutes": 45
+   },
+   "notes": "Lasts longer"
+  },
+  {
+   "id": "fish_soup",
+   "name": "Fish soup",
+   "tier": 2,
+   "category": "food",
+   "food": {
+    "health": 40,
+    "stamina": 30,
+    "minutes": 30
+   },
+   "notes": ""
+  },
+  {
+   "id": "roast_fire_boar",
+   "name": "Roast fire-boar",
+   "tier": 3,
+   "category": "food",
+   "food": {
+    "health": 60,
+    "stamina": 20,
+    "minutes": 35
+   },
+   "notes": ""
+  },
+  {
+   "id": "spiced_stew",
+   "name": "Spiced stew",
+   "tier": 3,
+   "category": "food",
+   "food": {
+    "health": 50,
+    "stamina": 40,
+    "minutes": 35
+   },
+   "notes": ""
+  },
+  {
+   "id": "pepper_bread",
+   "name": "Pepper bread",
+   "tier": 3,
+   "category": "food",
+   "food": {
+    "health": 30,
+    "stamina": 55,
+    "minutes": 35
+   },
+   "notes": ""
+  },
+  {
+   "id": "roast_lamb",
+   "name": "Roast lamb",
+   "tier": 4,
+   "category": "food",
+   "food": {
+    "health": 75,
+    "stamina": 25,
+    "minutes": 40
+   },
+   "notes": ""
+  },
+  {
+   "id": "honey_cakes",
+   "name": "Honey cakes",
+   "tier": 4,
+   "category": "food",
+   "food": {
+    "health": 35,
+    "stamina": 70,
+    "minutes": 40
+   },
+   "notes": ""
+  },
+  {
+   "id": "saffron_stew",
+   "name": "Saffron stew",
+   "tier": 4,
+   "category": "food",
+   "food": {
+    "health": 60,
+    "stamina": 55,
+    "minutes": 40
+   },
+   "notes": ""
+  }
+ ]
+}

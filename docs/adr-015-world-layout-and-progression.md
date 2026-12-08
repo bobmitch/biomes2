@@ -1,0 +1,330 @@
+# ADR-015: The Olympus world -- inverted danger, the wall, spawn, sites and boss progress
+
+Status: **proposed**, 2026-12-08. Nothing here is built. It turns the
+Olympus design (rim start, Zeus at the centre, Valheim-style boss tiers)
+into decisions the generator and the game can be built against. The item
+and recipe catalogue that goes with it is `game/data/drafts/items.draft.json` and
+`recipes.draft.json`, generated from `tools/progression/data.py` and checked by
+`tools/progression/validate.py` (design notes: `docs/olympus/`); this ADR
+says where the world puts the things those tables name.
+
+Decided with Mitch on 2026-12-08: the wall is the hard gate; the seed
+dictates one spawn point by fixed criteria; each boss has 3-4 candidate
+sites a world, revealed in play; every player near a boss when it dies
+gets its Gift; the design and data live in the repo.
+
+## Context
+
+Facts that shape the design (see `docs/worldgen-design.md`):
+
+- **Layer 1** is `D = saturate(r^2 + w * fbm)`, `w = 0.6`, 2 km feature,
+  `r` normalised. Layer 3 sorts land cells by `D` and fills per-biome
+  quotas; the danger bands and `danger_preferred` live in
+  `archetypes.json`.
+- **Spawn** is `worldgen::find_spawn`: the nearest point to the origin in
+  the calmest biome that passes calm, dry, grade, river and trunk tests.
+- **Land** is an archipelago, about 30% of the disc, tapering to ocean from
+  r 0.8 to 1.0. The spawn landmass holds about 22% of the land on v18
+  settings (`tools/shared/reach.h` measures it).
+- **Layer 5b, flat sites**, is the precedent for anything placed: records
+  built once per seed on the CPU, binned on a grid, applied by
+  `terrain_height` after the river carve.
+- **Water** is a half-space at sea level (ADR-006).
+- **Edits** are a sparse overlay; digging persists and is saved.
+- **Discovery** (ADR-009): a recipe is known once every item in its cost
+  has been held.
+- **Tier 1** is meadows (0.14 of land) and forest (0.14): 28%.
+
+## Decisions
+
+### 0. Data and scripts first; C++ provides verbs
+
+Everything in this ADR that might change is data or Lua. C++ provides the
+mechanisms ("place a site kind", "test a spawn criterion", "give an item
+to the players within r", "write a crater into the edit overlay") and never
+names a biome, boss, item or number of its own. That is the rule the
+generator already keeps (invariant 7: no biome named in engine code), and
+the forage layer already shows the split: placement under the golden
+hash, and the item, yield and regrow time outside it.
+
+| Layer | What lives there | Format | Golden hash |
+| --- | --- | --- | --- |
+| World shape | Danger inversion, `r_land`, the Olympus centre, the wall's `pocket` and profile, spawn criteria and their relax order, site kinds' placement, rock kinds' placement | `worldgen/data/archetypes.json` (new `world`, `spawn`, `sites` blocks; ore kinds in `rocks`) | Yes: a change moves the world, so it needs a generator version bump, as today |
+| World meaning | What a site kind is FOR (which boss an offering there summons, what a ruin holds, which tablet stands there); what an ore kind yields, its tool tier and capability | `game/data/sites.json` (new); a `harvest` block on ore kinds, read by the engine as forage's `item` and `yield` are | No |
+| Items, recipes, stations, food, armour sets, boss stats | Everything in the catalogue | `game/data/items.json`, `recipes.json`, `creatures.json` | No |
+| Rules and events | Summoning, the reveal, the breach, who gets a Gift, set bonuses and food effects beyond plain numbers | `game/scripts/progression.lua` (new), and one mind per boss in `game/scripts/creatures/` | No |
+| Mechanisms | The field, layer 3's filter, the sites layer, the spawn search, the edit overlay, world state, the Lua API | C++ | Code |
+
+**Why the world shape cannot be Lua.** The field function is ordinary C++
+that also compiles as HLSL, and everything under the golden hash must give
+the same bits on every machine and on the GPU (ADR-001). Lua runs on the
+CPU only and promises none of that. So the generator stays C++, but every
+number and every list it uses comes from `archetypes.json` (hot reload is
+roadmap row A6).
+
+**Closed vocabularies, open lists.** Where data has to describe behaviour,
+the engine offers a small fixed set of named checks or effects and the
+data composes them, as `particles.json` does with emit shapes and forces.
+Spawn criteria, site `needs` and stamps, item `grants` and effect names
+all work this way. A new kind of thing is a new row; only a new VERB is
+new code.
+
+**Gifts are capabilities, not item ids.** An item carries
+`"grants": ["dive"]`; an ore kind's harvest block asks for
+`"needs": "dive"`, never for `naiads_breath`. Moving a capability to a
+different boss, or also giving it to a potion, is a data edit. To start:
+`dive`, `carry_hot`, `grapple`, `ground_lightning`, `work_steel`.
+
+**Existing shapes are kept.** Items already carry `food`
+(`health`, `stamina`, `regen`, `duration_s`) and `tool` (`damage`,
+`reach_m`, ...) blocks; the catalogue's drafts are converted to those
+before merging (its food minutes become `duration_s`).
+
+### 1. Danger runs inward
+
+```
+D(p) = saturate(1 - (r / r_land)^2 + w * fbm(p))
+```
+
+`1 - r^2` is area outside radius `r`, so the equal-area argument in the
+worldgen design holds unchanged. `r_land` (start at 0.85) normalises to
+where land actually ends, so the calm band is the outer land ring and not
+the tapered sea. `w` and its feature size stay as they are: the wobble is
+what puts a tier-3 pocket near some spawns, which is what makes seeds
+worth comparing.
+
+A `danger_invert` flag in `WorldParams` keeps the old world reachable for
+comparison. Bumps `kGeneratorVersion`; the golden seeds are re-blessed.
+
+### 2. Olympus is a fixed centre
+
+`centre_floor` comes back inside r 0.12, plus a dome term, so every seed
+has a central massif. A tenth row, `olympus`, takes danger band
+[0.95, 1.0] and every cell whose centroid is inside r 0.12. The
+worldgen design rejected the dome because every seed grew the same
+mountain in the same place. For Olympus that is the point.
+
+### 3. The wall sits where tier 1's land runs out
+
+The wall's radius is **solved per seed**, not fixed: `r_wall` is the
+radius where the land area outside it equals the tier-1 share plus a
+pocket allowance:
+
+```
+land_outside(r_wall) = (sum of tier-1 area_fraction) * (1 + pocket) * total_land
+```
+
+With tier 1 at 28% and `pocket = 0.15`, that is about 32% of the land,
+which is roughly 0.82 of `r_land` on a uniform disc; a bisection over
+land cells, run after layer 0 and before layer 3, gets each seed's exact
+value. A fixed 0.7 would leave 51% of the land outside, nearly twice
+tier 1's quota.
+
+Assignment rules that follow:
+
+- **Tier-1 biomes may only take cells outside the wall.** A hard filter
+  in layer 3's candidate list, not a cost.
+- **Higher tiers may take cells outside the wall**: the danger pockets.
+  The `pocket` allowance is the room they have. A validate reading
+  reports the share of outside land that is not tier 1 (target 10-20%).
+- **The wall is one closed ring**, applied to land and sea alike: a ridge
+  term in layer 4 at `r_wall`, rising from the seabed where the ring
+  crosses water, sheer-faced, capped well above what a player can climb
+  or build to. A raft cannot sail round it.
+- **The breach** (decision 7) is the only opening.
+
+The ring's exact profile (width, height, a few gates carved into it as
+ruins for the story) is tuning; leave it to the sweep.
+
+### 4. Spawn: one point per seed, from criteria
+
+`find_spawn` becomes a scored search, deterministic in the seed.
+
+1. **Bearing.** `theta = hash(seed, "spawn") * 2 pi`. Candidates are
+   sorted by angular distance from `theta`, so the seed decides which side
+   of the world you start on.
+2. **Candidates.** Points on the existing 16 m grid, outside the wall,
+   in a tier-1 biome, passing today's tests (calm weight, dry ring,
+   grade, river clearance, trunk clearance).
+3. **Criteria** come from `archetypes.json`'s `spawn` block: a list of
+   checks from a closed vocabulary (`near_shore_or_river`, `near_river`,
+   `near_ore_kind`, `near_site_kind`, `same_landmass`), each with its
+   distance, plus the order to relax them in. The starting list:
+
+   ```json
+   "spawn": {
+     "reach_m": 400,
+     "require": [
+       {"check": "near_shore_or_river", "what": "flint"},
+       {"check": "near_ore_kind", "kind": "copper_outcrop"},
+       {"check": "near_river", "bank": true, "what": "clay"},
+       {"check": "near_river", "min_depth_m": 1.0, "what": "waterwheel"},
+       {"check": "near_site_kind", "kind": "satyr_shrine", "within_m": 1500}
+     ],
+     "relax": [
+       {"set": "require[4].within_m", "to": 3000},
+       {"set": "reach_m", "to": 800},
+       {"drop": "require[3]"}
+     ]
+   }
+   ```
+
+   All checks are on foot on the same landmass.
+4. **Pick** the first candidate in bearing order that meets all of them.
+   If none does, apply the relax steps in order and record which were
+   used. Past the last step, today's rule picks the point.
+5. **Every player** in a world starts here. Death returns you to your bed,
+   or here if you have none.
+
+Validation: over 200 seeds, at least 95% meet every criterion strictly,
+and no seed reaches the last fallback.
+
+### 5. Ore and nodes ride the rocks layer
+
+Copper outcrops, tin beds, sulphur vents, obsidian flows, iron and coal
+seams, onyx and garnet faces, fulgurite and aether seams are **rock
+kinds**, placed per biome by layer 9 the way boulders and outcrops are
+now. Placement is under the hash in `archetypes.json`; the harvest block
+(item, yield, tool kind, tool tier, needed capability) is outside it, as
+forage's item and yield are. That reuses the rock streamer, colliders and
+pick-up paths; nothing new in the field.
+
+Two need placement rules the rock layer does not have:
+
+- **Tin beds** only below sea level, in wetland, near drowned-aqueduct
+  sites.
+- **Meteoric iron** only inside crater sites.
+
+### 6. A sites layer (layer 11)
+
+Shrines, temples, ruins, craters and fissures change the ground and must
+appear on every machine identically, so the generator places them; what
+they MEAN (who is summoned there, what loot, which tablet) is
+`game/data/sites.json`, keyed by kind name. Same
+pattern as layer 5b: CPU at world init, records binned on a grid,
+applied by `terrain_height` as stamps after flat sites.
+
+A site kind is a row in `archetypes.json`'s new `sites` block:
+
+| field | meaning |
+| --- | --- |
+| `biomes` | biome names it may sit in, with a minimum blended weight |
+| `count` | `[min, max]` a world, or `per_km2` for scatter kinds |
+| `spread` | minimum angular separation round the centre, for boss sites |
+| `spacing_m` | minimum distance to another site |
+| `needs` | terrain tests from a closed vocabulary: `max_slope`, `below_sea_m`, `above_sea_m`, `near_river_m`, `on_ridge` |
+| `stamp` | one of a closed set of ground changes, with sizes: `pad`, `bowl`, `sunken_floor`, `trench`, `terraces` |
+| `outside_wall` | true, false, or either |
+
+Kinds for tiers 1 to 5:
+
+| Kind | Tier | Count a world | Where | Stamp |
+| --- | --- | --- | --- | --- |
+| Satyr shrine | 1 | 4 | Meadow or forest, outside the wall; one within 1.5 km of spawn | Stone ring on a levelled pad |
+| Ruin (small) | 1-4 | ~1 per 2 km^2 of land | Any biome | Pad, scattered rubble (cut stone, rough marble) |
+| Drowned aqueduct | 2 | 6-10 | Wetland, floor below sea level | Sunken channel; tin beds along it |
+| Drowned temple | 2 | 3-4 | Wetland, floor below sea level | Sunken pad |
+| Meteor crater | 3 | 8-12 | Badlands, ashlands; plus the breach crater | Bowl; meteoric iron in the glass |
+| Lava fissure | 3 | 10-15 | Badlands, ashlands | Trench; a crater furnace site |
+| Cold forge | 3 | 3-4 | Ashlands | Pad and walls |
+| War temple | 4 | 3-4 | Highland, on a pass or ridge | Terraced pad |
+| Sky-temple | 5 | 1 | Olympus summit | Pad |
+
+Validation: every kind meets its count on every seed of 200; boss-site
+kinds meet `spread`; none overlaps a river channel or flat site.
+
+### 7. Boss candidates and the reveal
+
+Each boss has **3-4 candidate sites a world** (the shrine, temple and
+forge kinds above), placed with `spread` 70-90 degrees so they lie round
+the ring rather than in a cluster. **Every candidate is real**: an
+offering placed at any of them summons the boss. They are found two ways:
+
+- **By exploring.** Sites are visible landmarks.
+- **By an oracle tablet**, the reveal mechanism (Valheim's Vegvisir by
+  another name). Tablets stand in ruins of the PREVIOUS tier. Reading one
+  marks the nearest candidate of the next boss on the map. Tier 1 has no previous tier,
+  so its first tablet stands at the spawn point and marks the shrine that
+  decision 4 guaranteed within 1.5 km. The opening loop never stalls.
+
+**The breach**: the first Satyr Lord kill in a world triggers Zeus' strike.
+It lands on the wall at the point nearest the killing shrine and writes a
+crater-and-gap into the edit overlay. Later kills do not strike again.
+The breach is the size test of the edit overlay (an 80-100 m crater at
+0.5 m voxels); spike it before phase 4.
+
+### 8. Progress is world state; Gifts are per player
+
+The rules below are `game/scripts/progression.lua`, not C++. The engine
+raises events (`on_offering_placed(site, item)`, `on_creature_killed(kind,
+pos)`, `on_tablet_read(site)`) and offers verbs (`world_state.get/set`,
+`players_within(pos, r)`, `give(player, item)`, `spawn_creature(kind,
+pos)`, `edit.crater(pos, radius, depth)`, `map.mark(pos, label)`). Which
+boss a site summons, what drops, how big the radius is and whether the
+breach fires are all in the script and its data.
+
+- **The world records** each boss defeated, the breach point and which
+  tablets have been read. One small saved record beside the creature
+  records (`build/world_state.bin`, under the field id). The field
+  function never reads it: the breach reaches the ground through the edit
+  overlay, as digging does.
+- **Each player within the Gift radius (data; start at 40 m) when the boss dies**
+  receives its Gift and trophy into their inventory. Holding is
+  permanent (ADR-009), so it survives dropping or death.
+- **A player who missed it** summons the boss again at any candidate. A
+  boss can be summoned any number of times.
+- **Gifts gate by holding.** A Gift in a recipe cost is `requires_held`:
+  carried, not used up. Harvest gates ask for a capability (decision 0),
+  which the harvesting player has if any item they hold grants it.
+
+### 9. Where it lives
+
+| What | Where |
+| --- | --- |
+| This ADR | `docs/adr-015-world-layout-and-progression.md` |
+| Item and recipe tables | `game/data/items.json`, `recipes.json`, merged a tier at a time from `game/data/drafts/` |
+| The catalogue checker | `tools/progression/validate.py`, run in CI beside `validate`; today it reads the Python source, and moves to reading the JSON once the JSON is the source |
+| World shape: danger, wall, spawn criteria, site and ore placement | `worldgen/data/archetypes.json` |
+| What sites and ores mean | `game/data/sites.json`; harvest blocks on ore kinds |
+| Progression rules and boss behaviour | `game/scripts/progression.lua`, `game/scripts/creatures/*.lua` |
+| World state | `build/world_state.bin` (engine; contents written by the script) |
+
+Design notes are `docs/olympus/design.md`, and `docs/olympus/catalogue.md`
+is generated from the catalogue data. The Claude Docs they came from are
+read-only copies now; the repo is the source.
+
+## Phases, each with a test
+
+0. **Reload what is data.** A key that reloads `game/data/*.json` and
+   `game/scripts/*.lua` in a running game, and the catalogue checker run
+   on load (refuse a table that fails, keep the old one). Archetype hot
+   reload (roadmap A6) follows for the world shape, regenerating the
+   world. This is what makes the data-first rule pay off day to day.
+1. **Inverted world** (decisions 1-3): `danger_invert`, `r_land`, the
+   Olympus centre, the solved wall radius and the tier-1 filter, the
+   ring. Validate: quotas, the tier-1-outside rule on every seed, the
+   pocket reading, the ring closed on every seed. Re-bless.
+2. **Spawn** (decision 4), first against today's rocks and rivers with
+   copper and the shrine faked as "any outcrop" and "any flat site", then
+   against the real kinds once 3 and 5 land. Validate: the 95% rule.
+3. **Rock kinds for ores** (decision 5). Validate: counts per biome per
+   seed; tin only below sea level.
+4. **Sites layer** (decision 6). Validate: counts, spread, spacing.
+5. **The Lua API for progression** (decision 8's events and verbs) and
+   `sites.json`, before any boss, so phase 6 is scripting.
+6. **Tier 0-1 gameplay**: items, recipes, the Satyr Lord, the tablet, the
+   breach, world state, Gifts (decisions 7-8), written in Lua and data. Headless test: a scripted
+   kill grants the Gift to players in radius and not outside it, and
+   writes the breach once.
+
+## Open questions
+
+- The ring's profile, and whether it carries story gates (sealed, opened
+  one per boss) or only the breach.
+- Whether a second breach is ever allowed (sapper charges in tier 4 are
+  proposed as the way to blast your own).
+- The spawn reach, the Gift radius and `pocket` are first guesses (all data).
+- How a tablet marks the map before there is a map UI.
+- When networking arrives, which side runs `progression.lua`. The events
+  and verbs are written so a host can own them, but nothing here builds
+  networking.
