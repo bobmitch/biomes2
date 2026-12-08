@@ -3536,6 +3536,78 @@ bool Renderer::reload_shaders(std::string& error) {
     return true;
 }
 
+bool Renderer::reload_particles(std::string& error) {
+    if (!device_ || !mesh_root_) { error = "renderer not initialised"; return false; }
+    // Everything below frees buffers a frame in flight may be reading.
+    wait_for_gpu();
+    particles::ParticleTable fresh;
+    if (!fresh.load("game/data/particles.json", error)) return false;   // nothing touched
+    // The table it was: `init` validates the budgets AFTER it has taken the
+    // new table, so a row over the global cap leaves the layer describing a
+    // pool it has not built. Putting the old one back is the undo.
+    const particles::ParticleTable previous = particles_.table();
+    const bool was_on = particles_on_;
+    std::string perr;
+    if (!particles_.init(device_.Get(), fresh, mesh_root_.Get(), perr)) {
+        std::string back;
+        if (!was_on || !particles_.init(device_.Get(), previous, mesh_root_.Get(), back)) {
+            particles_on_ = false;
+            error = perr + " -- and the old table did not come back (" + back + "): particles are off";
+            return false;
+        }
+        // The old pool is up again, so the passes that hang off it have to
+        // follow it back; whatever they say, the RELOAD failed.
+        std::string ignored;
+        reload_particle_passes(previous, ignored);
+        error = perr;
+        return false;
+    }
+    particles_on_ = true;
+    return reload_particle_passes(fresh, error);
+}
+
+// The passes that hang off the table once the pool is up: the translucent
+// draw and layer C's ambient fields. Shared by the success and the
+// put-it-back paths above, so the two cannot drift.
+bool Renderer::reload_particle_passes(const particles::ParticleTable& table, std::string& error) {
+    const UINT tslots[6] = {3, 10, 11, 32, kSixwaySrv, kSixwaySrv + 1};
+    std::string terr;
+    if (!particles_.init_translucent(kSceneFormat, tslots, terr)) {
+        error = "no translucent pass: " + terr;
+        return false;
+    }
+    std::string aerr;
+    if (!ambient_.init(device_.Get(), table, "worldgen/data/archetypes.json", mesh_root_.Get(), aerr)) {
+        ambient_on_ = false;
+        error = "no ambient fields: " + aerr;
+        return false;
+    }
+    return true;
+}
+
+bool Renderer::reload_builds(const build::PieceTable* table, std::string& missing_scan,
+                             std::string& error) {
+    if (!device_ || !queue_ || !mesh_root_) { error = "renderer not initialised"; return false; }
+    missing_scan.clear();
+    wait_for_gpu();
+    // A NAME THE LIBRARY HAS NOT GOT CANNOT ARRIVE HERE. The texture arrays
+    // are built once in init(), from the names `set_extra_scans` was given
+    // before it, so a row naming a new pack would silently draw layer 0 --
+    // a real scan, the wrong one. Said plainly instead; the piece falls
+    // back to its procedural grain, which is what a checkout with no packs
+    // already does.
+    for (int i = 0; i < table->size() && missing_scan.empty(); ++i) {
+        const build::PieceDef& d = (*table)[i];
+        const std::string* names[3] = {&d.scan_primary, &d.scan_secondary, &d.scan_detail};
+        for (int k = 0; k < 3; ++k)
+            if (!names[k]->empty() && !scans_.has(*names[k])) { missing_scan = *names[k]; break; }
+    }
+    // The extra rows are the piece table's alone, so handing them all back
+    // and claiming them again is exact -- they are written in place.
+    scans_.reset_rows();
+    return init_builds(table, error);
+}
+
 bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     double t0 = startup_now_ms();
     if (!create_device(error, debug_layer)) return false;

@@ -82,6 +82,10 @@ public:
     void emit(const float pos[3], float radius, float scale, int count, unsigned seed);
     void step(float dt, const Env& env);
     void clear() { el_.clear(); }
+    // ...and forget which kind it was, so the next tick configures itself
+    // against whatever particles.json now says. The F12 reload: the kind
+    // INDEX and the packed words both move when the table does.
+    void forget() { el_.clear(); kind_ = -1; }
 
     const std::vector<Element>& elements() const { return el_; }
     size_t size() const { return el_.size(); }

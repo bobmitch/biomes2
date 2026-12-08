@@ -127,6 +127,14 @@ public:
     bool save(const char* path, std::string& error) const;
     bool load(const char* path, std::string& error);
 
+    // THE TABLE CHANGED UNDER LIVE CREATURES (the F12 reload). `Mob::kind`
+    // is an index, so every live and frozen creature is read back through
+    // the id it used to mean; one whose kind has gone goes with it, as a
+    // save's load drops it. A zone whose per-rule waits no longer match
+    // the rule list forgets them and is re-staggered by record(), which is
+    // what the load does when the spawn rules move.
+    void remap_kinds(const CreatureTable& previous);
+
 private:
     struct ZoneRec {
         std::vector<Mob> frozen;

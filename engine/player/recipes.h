@@ -60,6 +60,31 @@ public:
     // `items` is checked against: every ingredient and every item output must
     // name a real item.
     bool load(const char* path, const ItemTable& items, std::string& error);
+
+    // CAN EVERY RECIPE EVER BE MADE? The one check validate.py has that the
+    // loader above does not, and the one a table only fails by accident:
+    // a cycle (the furnace needs bronze and bronze needs the furnace), or a
+    // station nothing can build before the recipes that need it.
+    //
+    // The closure seeds with three things and then adds a recipe's output
+    // once its whole cost and its station are reachable; anything never
+    // reached is named. The seeds are `items.start`, every item the table
+    // marks `world` (ItemDef::world: the world provides it), and every
+    // PRIMARY -- an item some cost names that no recipe outputs, so it has
+    // to come from the world whether or not anyone said so.
+    //
+    // THE PRIMARY RULE IS A GUESS AND THE FLAG IS WHY. It is right until an
+    // item is both gathered and crafted: the moment a recipe makes wood,
+    // wood stops being a primary and every row that costs wood reads as a
+    // cycle -- which is exactly what --craft-test's own fixture does, and
+    // what caught this. `world` says so in one key.
+    //
+    // It still does not ask whether the world really GROWS a flagged item,
+    // nor whether the tool to harvest it can be reached: those are harvest
+    // gates (ADR-015 decision 0's capabilities) and do not exist yet. What
+    // this finds is a CYCLE.
+    bool reachable(const ItemTable& items, std::string& error) const;
+
     int find(const std::string& id) const;   // -1 if none
     const RecipeDef& operator[](int i) const { return r_[size_t(i)]; }
     int size() const { return int(r_.size()); }

@@ -67,6 +67,15 @@ struct ItemDef {
     std::string id;            // stable: saves and the forage table name items by it
     std::string name;
     std::string description;
+    // THE WORLD PROVIDES THIS ONE: chopped, picked, mined or killed for.
+    // Nothing in the engine acts on it -- the forage table, the log block
+    // and the mushrooms each name their own item already. It is there for
+    // RecipeTable::reachable, which otherwise has to GUESS which items a
+    // player can get without making them, and guesses "anything no recipe
+    // outputs". That guess is right until an item is both gathered and
+    // crafted (charcoal from a kiln as well as from a seam), and then the
+    // whole table reads as a cycle. Saying so is one key.
+    bool world = false;
     int stack = 1;
     ItemKind kind = ItemKind::Resource;
     ToolUse use = ToolUse::None;

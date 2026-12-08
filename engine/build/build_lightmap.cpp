@@ -92,6 +92,23 @@ bool BuildLightmap::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT 
     table_ = table;
     heap_ = heap;
     uav_slot_ = uav_slot;
+    // CALLED AGAIN WHEN THE PIECE TABLE RELOADS (F12), so every piece of
+    // allocator state goes back to where a first call found it: the bands,
+    // the per-piece slots and the trace's queues all describe a table that
+    // no longer exists. `types_` below is reassigned whole, which hands
+    // back each type's free list with it.
+    slot_.clear();
+    queue_.clear();
+    next_.clear();
+    queued_.clear();
+    next_y_ = 0;
+    bands_ = 0;
+    overflow_ = 0;
+    traced_ = 0;
+    stamp_ = 0;
+    gen_ = ~0ull;
+    fill_due_ = true;
+    requeue_all_ = true;
     inc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     if (!table_ || table_->size() == 0) { error = "build lightmap: no piece table"; return false; }
 

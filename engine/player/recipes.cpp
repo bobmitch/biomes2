@@ -1,6 +1,7 @@
 #include "engine/player/recipes.h"
 #include "worldgen/assign/json_lite.h"
 
+#include <set>
 #include <stdexcept>
 
 namespace engine {
@@ -70,8 +71,66 @@ bool RecipeTable::load(const char* path, const ItemTable& items, std::string& er
                 if (o.piece == d.station) { made = true; break; }
             if (!made) throw std::runtime_error(d.id + ": station " + d.station + " is not built by any recipe");
         }
+        // ...and that every row can be reached at all. The check above says
+        // a station is built SOMEWHERE; this one says it is built in time.
+        {
+            std::string why;
+            if (!reachable(items, why)) throw std::runtime_error(why);
+        }
     } catch (const std::exception& e) {
         error = std::string(path) + ": " + e.what();
+        return false;
+    }
+    return true;
+}
+
+bool RecipeTable::reachable(const ItemTable& items, std::string& error) const {
+    // Seeded with the start inventory, with every item the table marks
+    // `world` (chopped, picked, mined), and with every PRIMARY: an item
+    // some cost names that no recipe makes, so it must come out of the
+    // world whether or not anyone said so.
+    std::set<std::string> have;
+    std::set<std::string> built;      // piece ids a recipe has reached
+    for (size_t i = 0; i < items.start.size(); ++i) have.insert(items.start[i].id);
+    for (int i = 0; i < items.size(); ++i)
+        if (items[i].world) have.insert(items[i].id);
+    for (const RecipeDef& d : r_)
+        for (const Ingredient& g : d.cost) {
+            bool made = false;
+            for (const RecipeDef& o : r_)
+                if (o.item == g.item) { made = true; break; }
+            if (!made) have.insert(g.item);
+        }
+    std::vector<char> done(r_.size(), 0);
+    for (;;) {
+        bool moved = false;
+        for (size_t i = 0; i < r_.size(); ++i) {
+            if (done[i]) continue;
+            const RecipeDef& d = r_[i];
+            if (!d.station.empty() && !built.count(d.station)) continue;
+            bool all = true;
+            for (const Ingredient& g : d.cost)
+                if (!have.count(g.item)) { all = false; break; }
+            if (!all) continue;
+            done[i] = 1;
+            moved = true;
+            if (!d.item.empty()) have.insert(d.item);
+            else built.insert(d.piece);
+        }
+        if (!moved) break;
+    }
+    // Name the first one that is stuck AND say what it is waiting for: a
+    // bare "unreachable" sends the reader through the whole table looking
+    // for the cycle by hand.
+    for (size_t i = 0; i < r_.size(); ++i) {
+        if (done[i]) continue;
+        const RecipeDef& d = r_[i];
+        std::string why;
+        if (!d.station.empty() && !built.count(d.station)) why = "its station " + d.station;
+        else
+            for (const Ingredient& g : d.cost)
+                if (!have.count(g.item)) { why = g.item; break; }
+        error = d.id + " can never be made: nothing reaches " + (why.empty() ? std::string("it") : why);
         return false;
     }
     return true;

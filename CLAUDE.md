@@ -133,6 +133,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--shot ... --translucent-test` (ADR-013's translucent layer: four subjects in one frame, the sort read back as a LIST, the six-way bake's arithmetic and the shadow one element casts on another),
 `--smoke-test` (ADR-014 phase 1: a campfire's plume, asserted on the elements' own POSITIONS -- a pixel count cannot see smoke),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
+`--reload-test` (ADR-015 phase 0: the F12 reload driven through `reload_data` itself -- live state carried across a table whose indices all moved, and a table that will not load refused with the old one still running),
 `--build-stress [n]` (a BIG build -- rooms by the hundred -- for what the surface cache's bake and its BVH cost when a player has built something nobody designed a test around),
 `--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself, -- section 25 -- the SURFACE CACHE's allocation, its caps counted out of pieces.json, and the picture it does not move, and -- section 26 -- its TRACE: the queue drains, a room's inside darkens while the outside of the same wall does not, and nothing shimmers, and -- section 30 -- the BVH every ray goes through, against a brute force scan over the same boxes),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
@@ -766,6 +767,94 @@ and validate do not see them.
   then quits) and says why in `build/engine_error.txt`.
 - Fonts are RmlUi's sample Lato and Roboto Mono (OFL), read from the
   submodule; the family is `LatoLatin`, not `Lato`.
+
+### Reloading what is data (F12), ADR-015 phase 0
+
+`game/data/*.json` and `game/scripts/*.lua` are re-read into the running
+game. "Everything that might change is data or Lua" (ADR-015 decision 0) is
+only worth anything if it can be changed without a restart, and a restart
+here is fifteen seconds of shader cache, world build and streaming.
+`engine/reload.h` is the watcher; `reload_data` in `main.cpp` is the
+orchestration, beside the globals it swaps. `build/reload.txt` is the
+report, one HUD line says whether anything failed.
+
+- **One key, but only what MOVED is reloaded** (modification time and size,
+  per key). The five tables cost wildly different things: recipes.json is a
+  parse, pieces.json is a GPU flush, a mesh rebuild, a scan-row rebuild and
+  a re-trace of every wall standing. A key you think twice about is not a
+  key you use while tuning a number. Six keys from a cold start: **107 ms**
+  for all of them.
+- **ITEMS AND RECIPES ARE ONE KEY**, because they are one load: a recipe
+  table is validated against an item table, so recipes carried over an item
+  reload would be a table nobody has checked against the items it now names.
+- **A TABLE THAT FAILS IS REFUSED AND THE OLD ONE STAYS.** Every loader in
+  the engine clears its table before it can throw, so calling one again on a
+  bad edit would leave the game with NO items rather than the ones it had.
+  Each reload loads into a temporary and only then copies it into the global
+  -- **into it, not over it**, so the object's ADDRESS does not move and
+  every `&g_items` the engine handed out stays good. What moves is the
+  INDICES. The two that cannot be made atomic say so: `reload_particles` and
+  `reload_builds` put the OLD table back if the GPU rebuild fails, and the
+  layer goes off only if that fails too.
+- **A RELOAD IS A SAVE-AND-RESTORE BY ID, and that machinery already
+  existed.** A slot holds an item index, a `Mob` a kind index, a `Placed` a
+  type index, a live particle its kind in a packed word -- and every one of
+  those systems' SAVES already writes the string id and remaps on load,
+  because a save under an edited table is the same problem.
+  `Survival::remap_items` and `Creatures::remap_kinds` are that rule applied
+  to live state; **the placed pieces go round through `Structures::save` and
+  `load` themselves** rather than through a second remap written for this.
+  Particles are simply thrown away: a particle is a moment, not a thing.
+- **A VALUE COPIED OUT OF A TABLE AT STARTUP GOES STALE IN SILENCE.** The
+  stealth tuning, the log tuning, the drops' tuning and tint and the minds'
+  light curve are copies, not pointers; they are re-pushed. This is the
+  class of fault the whole comment block in `reload_items` exists to stop.
+- **The scripts.** `Ui::reload` is shutdown-then-init, which is the only
+  honest unit: one Lua state owns the documents, their listeners and every
+  closure the scripts made. It picks up `.rml` and `.rcss` with the `.lua`
+  and costs whatever was open (the reload lands on the HUD). `Minds::init`
+  was already shutdown-then-init, so the creature scripts reload for free;
+  what goes is per-creature SESSION state (the tick phase, whether
+  `on_wake` has run), while the behaviour's own `state` and `mark` live on
+  the `Mob` and come through.
+- **`RecipeTable::reachable`**: the one check `tools/progression/validate.py`
+  has that the loader did not, and the one a table only fails by accident --
+  a cycle, or a station nothing can build before the recipes that need it.
+  It runs from `load`, so startup refuses an unreachable table too. **The
+  seeding rule needed a flag and `--craft-test` is what found it**: a
+  PRIMARY was "an item no recipe outputs", which is right until an item is
+  both gathered and crafted -- craft-test's own fixture has a `planks`
+  recipe that OUTPUTS wood, so wood stopped being a primary and the bench
+  that costs wood read as a cycle. `ItemDef::world` (items.json `"world":
+  true`, on wood, strawberries and glowing mushrooms) says the world
+  provides it, in one key. It still says nothing about whether the TOOL to
+  harvest one can be reached: that is ADR-015 decision 0's capabilities and
+  does not exist yet.
+- **What it does NOT do: `archetypes.json`.** Fourteen engine files read it,
+  it feeds the field function itself, and reloading it is regenerating the
+  world -- `g_arch` re-uploaded, every resident chunk re-meshed, the forest
+  map (~380 ms) and fog map re-baked, the scan library's texture arrays
+  (built ONCE in `Renderer::init`) rebuilt, flat sites, caves, trees, rocks
+  and forage re-placed, the navmesh thrown away and the golden hash moved.
+  That is roadmap A6 and a phase of its own. For the same reason a reloaded
+  `pieces.json` may not name a NEW scan pack: the arrays are built once, so
+  `reload_builds` reports the name and the piece draws its procedural grain
+  until a restart.
+- **`--reload-test` is the guard, and the half with teeth is section E and
+  F.** A reload feature usually ships with "press the key, nothing crashed".
+  Sections C and D are that plus the refusal; E and F insert a row at the
+  FRONT of items.json and pieces.json, so every index after it moves by one,
+  and assert the bag and the hut come back **by id**. **Mutation-tested, and
+  the result is the lesson**: with `remap_items` deleted, section C passes
+  (an unchanged table has unchanged indices, so there is nothing to remap)
+  and only E goes red; with the pieces' round trip skipped, "every placed
+  piece came back" passes -- the COUNT is right and the ids are wrong -- and
+  the one assertion that fires is "each the same piece in the same place, by
+  id". **A count is not the check.**
+- **Not done**: see gaps.md -- a script file ADDED after startup is not
+  watched; a reloaded `pieces.json` cannot introduce a scan pack; and
+  `validate.py` still reads `data.py` rather than the shipping JSON, so the
+  reachability rule is enforced in C++ and in CI only through the engine.
 
 ### Surface texture
 

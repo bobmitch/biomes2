@@ -377,7 +377,7 @@ breach fires are all in the script and its data.
 | --- | --- |
 | This ADR | `docs/adr-015-world-layout-and-progression.md` |
 | Item and recipe tables | `game/data/items.json`, `recipes.json`, merged a tier at a time from `game/data/drafts/` |
-| The catalogue checker | `tools/progression/validate.py`, run in CI beside `validate`; today it reads the Python source, and moves to reading the JSON once the JSON is the source |
+| The catalogue checker | `tools/progression/validate.py`, run in CI beside `validate`; it reads the Python source, and moves to reading the JSON once the JSON is the source. Its REACHABILITY rule is also `RecipeTable::reachable` in C++ since phase 0, run from `load` on the shipping tables and on every reload |
 | World shape: danger, wall, spawn criteria, site and ore placement | `worldgen/data/archetypes.json` |
 | What sites and ores mean | `game/data/sites.json`; harvest blocks on ore kinds |
 | Progression rules and boss behaviour | `game/scripts/progression.lua`, `game/scripts/creatures/*.lua` |
@@ -428,6 +428,51 @@ read-only copies now; the repo is the source.
    on load (refuse a table that fails, keep the old one). Archetype hot
    reload (roadmap A6) follows for the world shape, regenerating the
    world. This is what makes the data-first rule pay off day to day.
+
+   **Built 2026-12-07** (F12; `engine/reload.h`, `reload_data` in
+   `engine/main.cpp`, `--reload-test`; CLAUDE.md's "Reloading what is
+   data" has the detail). Six keys -- items+recipes, pieces, creatures,
+   particles, the UI's scripts and documents, the creature minds -- each
+   reloaded only when its own files have MOVED, all six in **107 ms**
+   from cold. What the phase turned out to be about is not the loading:
+
+   - **Live state holds INDICES into four of the five tables** (a slot's
+     item, a `Mob`'s kind, a `Placed`'s type, a particle's packed kind),
+     and every one of those systems' SAVES already remaps by string id,
+     because a save under an edited table is the same problem. So the
+     reload reuses those paths -- the placed pieces literally go round
+     through `Structures::save`/`load` -- rather than inventing a second
+     remap.
+   - **Every loader clears its table before it can fail**, so "keep the
+     old one" meant loading into a temporary and copying INTO the global
+     rather than replacing it: the address does not move, so every
+     `&g_items` the engine handed out survives. The two GPU rebuilds
+     (particles, pieces) put the old table back on failure.
+   - **The catalogue checker is `RecipeTable::reachable`, in C++**, not
+     `validate.py`: that script reads `data.py` (decision 9 says so), the
+     engine never loads it, and `python3` is not on every machine. The
+     check is the one thing the loader did not have -- a cycle, or a
+     station nothing can build in time -- and it runs from `load`, so
+     startup refuses an unreachable table too.
+   - **It needed `ItemDef::world` and `--craft-test` is what found it.**
+     Seeding the closure with "every item no recipe outputs" is right
+     until an item is both gathered and crafted, which craft-test's own
+     fixture does (a `planks` recipe that outputs wood): wood stopped
+     being a primary and the bench that costs wood read as a cycle. One
+     key, `"world": true`, says the world provides it. The harvest GATES
+     -- whether the tool to get it can be reached -- are decision 0's
+     capabilities and still do not exist.
+
+   **Archetype hot reload did NOT fall out cheaply and is not done.**
+   Fourteen engine files read `archetypes.json`, it feeds the field
+   function itself, and reloading it is regenerating the world: `g_arch`
+   re-uploaded, every chunk re-meshed, the forest (~380 ms) and fog maps
+   re-baked, the scan library's texture arrays (built once in
+   `Renderer::init`) rebuilt, flat sites, caves, trees, rocks and forage
+   re-placed, the navmesh thrown away, the golden hash moved. It is A6
+   and a phase of its own -- which also means a reloaded `pieces.json`
+   cannot introduce a NEW scan pack: the arrays are built once, so the
+   reload names the pack and the piece keeps its procedural grain.
 1. **Inverted world** (decisions 1-3): `danger_invert`, `r_land`, the
    Olympus centre, the solved wall radius and the tier-1 filter, the
    ring. Validate: quotas, the tier-1-outside rule on every seed, the
