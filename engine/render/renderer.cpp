@@ -7013,8 +7013,17 @@ bool Renderer::dig(float x, float y, float z, float radius, float strength,
             }
             for (std::thread& t : pool) t.join();
         };
-        if (!edits_.edit_sphere(x, y, z, radius, strength, material, base, lo, hi)) return false;
+        // Over this nothing the generator makes is rock, so a dig need not
+        // write the sky it passes through (edit_sphere, WorldGpu::air_above).
+        const std::function<float(float, float, float, float)> air_above =
+            [this](float x0, float z0, float x1, float z1) { return world_.air_above(x0, z0, x1, z1); };
+        // BIOMES_DIG_SKY=1 writes the sky as before: the A/B for the skip.
+        static const bool write_sky = std::getenv("BIOMES_DIG_SKY") != nullptr;
+        if (!edits_.edit_sphere(x, y, z, radius, strength, material, base, lo, hi,
+                                write_sky ? nullptr : air_above))
+            return false;
     }
+    for (int k = 0; k < 3; ++k) { last_dig_lo_[k] = lo[k]; last_dig_hi_[k] = hi[k]; }
     streamer_.invalidate_box(lo, hi);
     foliage_.invalidate_box(lo, hi);
     near_.invalidate_box(lo, hi);

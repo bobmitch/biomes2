@@ -51,7 +51,8 @@ Brick& BrickStore::touch(const BrickKey& k, bool& created) {
 bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
                              float strength, uint8_t material,
                              const std::function<void(const int*, size_t, float*)>& base,
-                             float out_min[3], float out_max[3]) {
+                             float out_min[3], float out_max[3],
+                             const std::function<float(float, float, float, float)>& air_above) {
     if (radius <= 0.0f) return false;
 
     // The band past the rim: the rock points beside the new surface carry
@@ -74,6 +75,23 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
     std::vector<Pt> pts;
     std::vector<int> need_xyz;
     std::vector<size_t> need_at;
+
+    // The open sky over the footprint, one bound per brick column (8 m):
+    // a dig need not write air that was already air (see the header).
+    const int b0x = floor_div(v0x, kBrickSide), b1x = floor_div(v1x, kBrickSide);
+    const int b0z = floor_div(v0z, kBrickSide), b1z = floor_div(v1z, kBrickSide);
+    const int nbx = b1x - b0x + 1;
+    std::vector<float> sky;
+    if (air_above && strength < 0.0f) {
+        sky.resize(size_t(nbx) * size_t(b1z - b0z + 1));
+        const float side = float(kBrickSide) * kEditVoxel;
+        for (int bz = b0z; bz <= b1z; ++bz)
+            for (int bx = b0x; bx <= b1x; ++bx)
+                sky[size_t(bz - b0z) * nbx + size_t(bx - b0x)] =
+                    air_above(float(bx) * side, float(bz) * side, float(bx + 1) * side, float(bz + 1) * side) +
+                    kEditBand;
+    }
+
     for (int vz = v0z; vz <= v1z; ++vz) {
         for (int vy = v0y; vy <= v1y; ++vy) {
             for (int vx = v0x; vx <= v1x; ++vx) {
@@ -91,6 +109,9 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
                 if (d >= reach) continue;
                 Pt p = {vx, vy, vz, d, 0.0f, false};
                 p.owned = edited_at(vx, vy, vz, p.old);
+                if (!p.owned && !sky.empty() &&
+                    wy > sky[size_t(floor_div(vz, kBrickSide) - b0z) * nbx + size_t(floor_div(vx, kBrickSide) - b0x)])
+                    continue;
                 if (!p.owned && d - radius > -kEditBand) {
                     need_at.push_back(pts.size());
                     need_xyz.push_back(vx);
@@ -141,6 +162,7 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
     };
 
     bool any = false;
+    int w0[3] = {v1x, v1y, v1z}, w1[3] = {v0x, v0y, v0z};   // what was written
     for (const Pt& p : pts) {
         const int vx = p.x, vy = p.y, vz = p.z;
         const float d = p.d;
@@ -193,15 +215,20 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
         // round every hole and over tunnels a metre deeper than before.
         if (v < 0.0f) mark_column(vx, vy, vz);
         any = true;
+        w0[0] = std::min(w0[0], vx); w0[1] = std::min(w0[1], vy); w0[2] = std::min(w0[2], vz);
+        w1[0] = std::max(w1[0], vx); w1[1] = std::max(w1[1], vy); w1[2] = std::max(w1[2], vz);
     }
     if (!any) return false;
     ++generation_;
 
-    // One voxel past the sphere: an edited point on a chunk's border is also
-    // its neighbour's ghost corner, and that neighbour must re-mesh too.
-    const float pad = reach + kEditVoxel;
-    out_min[0] = cx - pad; out_min[1] = cy - pad; out_min[2] = cz - pad;
-    out_max[0] = cx + pad; out_max[1] = cy + pad; out_max[2] = cz + pad;
+    // One voxel past what was WRITTEN: an edited point on a chunk's border is
+    // also its neighbour's ghost corner, and that neighbour must re-mesh too.
+    // It was the whole sphere, which for a crater is mostly sky nobody wrote:
+    // every chunk, nav tile and light face over it was told the ground moved.
+    for (int k = 0; k < 3; ++k) {
+        out_min[k] = float(w0[k]) * kEditVoxel - kEditVoxel;
+        out_max[k] = float(w1[k]) * kEditVoxel + kEditVoxel;
+    }
     return true;
 }
 

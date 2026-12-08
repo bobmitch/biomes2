@@ -3458,6 +3458,287 @@ float seg_dist(const float p[3], const float q[3], const float a[3], const float
 
 }  // namespace
 
+// --crater-test [diameter m] [depth m] (ADR-015 decision 7's spike): Zeus'
+// breach is an 80-100 m crater written into the edit overlay, an order of
+// magnitude past any player dig (8 m at most). Before a wall is built round
+// it, what does one cost? It is written as decision 8's `edit.crater` would
+// write it -- ONE dig sphere whose cap is the bowl, radius (R^2 + D^2) / 2D,
+// centred D under its own radius above the ground -- at the spawn by
+// default (--crater-at x z), with the player standing on the rim, and it
+// times every stage the window's own dig goes through: the edit itself, the
+// bricks and their GPU pool, the remesh, the navmesh, the sky-access flood,
+// the trees that settle into it, and a save and a load. It asserts nothing:
+// a spike's job is the numbers. build/crater_test.txt, crater_before.bmp,
+// crater_after.bmp.
+int run_crater_test(const char* cmdline) {
+    std::remove("build/crater_test.txt");
+    FILE* f = std::fopen("build/crater_test.txt", "w");
+    if (!f) return 1;
+    const std::string cl = cmdline ? cmdline : "";
+    float diam = 90.0f, depth = 15.0f;
+    {
+        const size_t at = cl.find("--crater-test");
+        if (at != std::string::npos) {
+            const char* p = cl.c_str() + at + 13;
+            char* e = nullptr;
+            const double a = std::strtod(p, &e);
+            if (e != p && a > 0.0) {
+                diam = float(a);
+                const char* p2 = e;
+                const double b = std::strtod(p2, &e);
+                if (e != p2 && b > 0.0) depth = float(b);
+            }
+        }
+    }
+    const engine::WorldGpu& wg = g_renderer.world();
+    float cx = g_spawn.x, cz = g_spawn.z;
+    {
+        const size_t at = cl.find("--crater-at ");
+        if (at != std::string::npos) std::sscanf(cl.c_str() + at + 12, "%f %f", &cx, &cz);
+    }
+    const float Rc = 0.5f * diam;
+    const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
+    const float ground = wg.height(cx, cz);
+    const float cy = ground - depth + r;
+    std::fprintf(f, "crater: %.0f m across, %.1f m deep, at (%.1f, %.1f, %.1f)\n", diam, depth, cx, ground, cz);
+    std::fprintf(f, "  written as one dig sphere of radius %.1f m centred %.1f m over the ground "
+                    "(%.0f%% of it above the ground)\n\n",
+                 r, cy - ground, 100.0 * (1.0 - (depth * depth * (3.0 * r - depth)) / (4.0 * r * r * r)));
+
+    // Stand the player on the rim, looking at the middle, and let the world,
+    // physics and the navmesh stream in round them.
+    const float rim_d = Rc + 15.0f;
+    const float px = cx + rim_d, pz = cz;
+    g_walk = true;
+    g_renderer.set_vsync(false);
+    g_physics.place_character(px, wg.height(px, pz) + 1.0f, pz);
+    LARGE_INTEGER fq;
+    QueryPerformanceFrequency(&fq);
+    auto now_ms = [&]() {
+        LARGE_INTEGER q;
+        QueryPerformanceCounter(&q);
+        return double(q.QuadPart) * 1000.0 / double(fq.QuadPart);
+    };
+    float t = 0.0f;
+    auto frame = [&]() {
+        MSG m = {};
+        while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+        step_window_physics(1.0f / 60.0f, t, 0.0f, 0.0f, false, 0.0f);
+        g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
+        g_camera.yaw = std::atan2(cx - g_camera.x, cz - g_camera.z);
+        g_camera.pitch = -0.25f;
+        engine::ViewConstants v = {};
+        fill_view(g_camera, g_res_w, g_res_h, t, v);
+        g_renderer.render(v);
+        if (g_nav_ok) g_nav.update(g_feet[0], g_feet[2], kNavRadius);
+        t += 1.0f / 60.0f;
+    };
+    {
+        const double a = now_ms();
+        int i = 0;
+        for (; i < 20000; ++i) {
+            frame();
+            if (i >= 120 && g_renderer.tree_field().settled() && g_renderer.rock_field().settled() &&
+                (!g_nav_ok || g_nav.settled()) && g_renderer.streamer().pending_count() == 0)
+                break;
+        }
+        std::fprintf(f, "settle before: %d frames, %.1f s\n", i, (now_ms() - a) / 1000.0);
+    }
+
+    // The overview still: from beside and above the rim.
+    auto still = [&](const char* path) {
+        engine::Camera c = g_camera;
+        c.x = cx + 1.1f * Rc + 25.0f; c.z = cz + 0.6f * Rc;
+        c.y = ground + 0.5f * Rc + 20.0f;
+        const float dx = cx - c.x, dz = cz - c.z, dy = (ground - 0.5f * depth) - c.y;
+        c.yaw = std::atan2(dx, dz);
+        c.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+        engine::ViewConstants cv = {};
+        fill_view(c, g_res_w, g_res_h, t, cv);
+        std::string e;
+        g_renderer.capture(cv, path, e);
+    };
+    still("build/crater_before.bmp");
+    for (int i = 0; i < 10; ++i) frame();
+
+    // The trees inside the rim, by id, and where they stood: one whose ground
+    // went drops to the new ground (Renderer::settle_trees).
+    std::unordered_map<uint32_t, float> tree_y0;
+    for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+        const float dx = tr.x - cx, dz = tr.z - cz;
+        if (dx * dx + dz * dz < Rc * Rc) tree_y0[tr.id] = tr.y;
+    }
+    auto trees_dropped = [&](float& deepest) {
+        int n = 0;
+        deepest = 0.0f;
+        for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+            const auto it = tree_y0.find(tr.id);
+            if (it == tree_y0.end() || it->second - tr.y < 0.1f) continue;
+            ++n;
+            deepest = (std::max)(deepest, it->second - tr.y);
+        }
+        return n;
+    };
+    // Physics' ground at the middle, straight down from well above.
+    auto floor_at_centre = [&]() {
+        int prop = 0;
+        const float from[3] = {cx, ground + 30.0f, cz}, down[3] = {0.0f, -1.0f, 0.0f};
+        const float h = g_physics.probe_ray(from, down, 80.0f, prop);
+        return h < 0.0f ? -1.0e9f : ground + 30.0f - h;
+    };
+    const engine::FrameStats s0 = g_renderer.stats();
+    const size_t vox0 = g_renderer.edits().edited_voxels();
+    const size_t bricks0 = g_renderer.edits().brick_count();
+    const engine::nav::NavWorld::Stats n0 = g_nav.stats();
+    const engine::SkyAccess& sa = g_renderer.near_field().sky_access();
+    const unsigned long long sa_s0 = sa.searches(), sa_c0 = sa.cells_searched(), sa_r0 = sa.cells_reset();
+    const double sa_ms0 = sa.ms();
+    const int trees0 = int(tree_y0.size());
+    const float floor0 = floor_at_centre();
+    std::fprintf(f, "before: %zu bricks, %zu edited voxels; %d trees standing inside the rim; "
+                    "physics' ground at the middle %.2f; nav %zu tiles built\n\n",
+                 bricks0, vox0, trees0, floor0, n0.built);
+
+    // THE EDIT, as the window's dig makes one: the overlay, then the navmesh.
+    const double e0 = now_ms();
+    const bool dug = g_renderer.dig(cx, cy, cz, r, -4.0f, 1);
+    const double e1 = now_ms();
+    float box_lo[3], box_hi[3];
+    g_renderer.last_dig_box(box_lo, box_hi);
+    if (g_nav_ok && dug) g_nav.invalidate_box(box_lo, box_hi);
+    const double e2 = now_ms();
+    const engine::FrameStats s1 = g_renderer.stats();
+    const size_t vox1 = g_renderer.edits().edited_voxels();
+    const size_t bricks1 = g_renderer.edits().brick_count();
+
+    // Bricks that hold nothing a player could ever see: every edited voxel
+    // in them was air before the edit (wholly above the generated ground,
+    // with layer 6's overhang reach as margin). A sphere writes its whole
+    // inside, sky included, which is the obvious place a crater wastes.
+    size_t sky_bricks = 0;
+    for (const auto& kv : g_renderer.edits().all()) {
+        const float bx = float(kv.first.x) * 8.0f, by = float(kv.first.y) * 8.0f, bz = float(kv.first.z) * 8.0f;
+        float top = -1.0e9f;
+        for (int k = 0; k < 9; ++k) {
+            const float x = bx + float(k % 3) * 4.0f, z = bz + float(k / 3) * 4.0f;
+            top = (std::max)(top, wg.height(x, z));
+        }
+        if (by > top + 6.0f) ++sky_bricks;
+    }
+    std::fprintf(f, "the edit: %s in %.1f ms (the overlay), the navmesh told in %.2f ms\n",
+                 dug ? "written" : "NOTHING WRITTEN", e1 - e0, e2 - e1);
+    std::fprintf(f, "  %zu edited voxels (+%zu), %zu bricks (+%zu, %.1f MB on the CPU); "
+                    "%zu of them wholly in the open sky (%.0f%%)\n",
+                 vox1, vox1 - vox0, bricks1, bricks1 - bricks0, double(bricks1) * sizeof(engine::Brick) / 1048576.0,
+                 sky_bricks, bricks1 ? 100.0 * double(sky_bricks) / double(bricks1) : 0.0);
+    {
+        float blo, bhi, clo, chi;
+        wg.column_band(cx - 4.0f, cz - 4.0f, cx + 4.0f, cz + 4.0f, blo, bhi, &clo, &chi);
+        std::fprintf(f, "  the column band over the middle: top %.1f m over the ground (the 2.5D core's top %.1f m over)\n",
+                     bhi - ground, chi - ground);
+    }
+    std::fprintf(f, "  %zu terrain chunks thrown away; the GPU brick pool holds %u; the box told it changed "
+                    "%.0f x %.0f x %.0f m\n\n",
+                 s1.chunks_invalidated, engine::kMaxBricks, box_hi[0] - box_lo[0], box_hi[1] - box_lo[1],
+                 box_hi[2] - box_lo[2]);
+
+    // Until everything has caught up: the remesh swapped in, nothing queued,
+    // the navmesh rebuilt, the trees settled into the bowl.
+    std::vector<double> ms;
+    int swapped_at = -1, meshed_at = -1, nav_at = -1, sky_at = -1;
+    size_t peak_resident = 0;
+    unsigned long long peak_frame_misses = 0, prev_misses = s1.brick_misses;
+    int frames_missing = 0;
+    const double l0 = now_ms();
+    double nav_ms = 0.0;
+    int i = 0;
+    for (; i < 6000; ++i) {
+        const double a = now_ms();
+        frame();
+        ms.push_back(now_ms() - a);
+        const engine::FrameStats s = g_renderer.stats();
+        peak_resident = (std::max)(peak_resident, s.bricks_resident);
+        if (s.brick_misses > prev_misses) {
+            ++frames_missing;
+            peak_frame_misses = (std::max)(peak_frame_misses, s.brick_misses - prev_misses);
+        }
+        prev_misses = s.brick_misses;
+        if (swapped_at < 0 && g_renderer.streamer().edit_swaps_pending() == 0) swapped_at = i + 1;
+        if (meshed_at < 0 && swapped_at >= 0 && g_renderer.streamer().pending_count() == 0) meshed_at = i + 1;
+        if (nav_at < 0 && (!g_nav_ok || g_nav.settled())) { nav_at = i + 1; nav_ms = now_ms() - l0; }
+        if (sky_at < 0 && sa.queued() == 0 && i > 2) sky_at = i + 1;
+        if (i >= 240 && swapped_at >= 0 && meshed_at >= 0 && nav_at >= 0 && sky_at >= 0 &&
+            g_renderer.tree_field().settled())
+            break;
+    }
+    std::vector<double> sorted = ms;
+    std::sort(sorted.begin(), sorted.end());
+    double sum = 0.0;
+    for (double x : ms) sum += x;
+    const engine::FrameStats s2 = g_renderer.stats();
+    const engine::nav::NavWorld::Stats n1 = g_nav.stats();
+    std::fprintf(f, "after it, %d frames (uncapped, a simulated 1/60 s each):\n", i + 1);
+    std::fprintf(f, "  frame: mean %.2f ms, 99th %.2f ms, worst %.2f ms, first %.2f ms\n", sum / double(ms.size()),
+                 sorted[(sorted.size() * 99) / 100], sorted.back(), ms.empty() ? 0.0 : ms[0]);
+    std::fprintf(f, "  remesh: every dug chunk swapped in after %d frames, the queue empty after %d\n", swapped_at,
+                 meshed_at);
+    std::fprintf(f, "  GPU bricks: peak %zu of %u leased; %llu evictions, %llu deferred uploads; "
+                    "%d frames could not page a brick in (worst %llu in one frame)\n",
+                 peak_resident, engine::kMaxBricks, s2.brick_evictions - s0.brick_evictions,
+                 s2.brick_upload_deferrals - s0.brick_upload_deferrals, frames_missing, peak_frame_misses);
+    std::fprintf(f, "  navmesh: settled after %d frames, %.0f ms; %zu tiles rebuilt, %.0f ms of worker time "
+                    "(worst tile %.0f ms)\n",
+                 nav_at, nav_ms, n1.built - n0.built, n1.ms_total - n0.ms_total, n1.ms_max);
+    std::fprintf(f, "  sky access: %llu searches, %llu cells searched, %llu forgotten, %.0f ms on its thread; "
+                    "its queue empty after %d frames\n",
+                 sa.searches() - sa_s0, sa.cells_searched() - sa_c0, sa.cells_reset() - sa_r0, sa.ms() - sa_ms0,
+                 sky_at);
+    {
+        const float fl = floor_at_centre();
+        const float want = g_renderer.ground_below(cx, cz, ground + 5.0f);
+        std::fprintf(f, "  physics: the ground at the middle %.2f (the edited field says %.2f, the bowl's design %.2f); "
+                        "%zu bodies (a bowl is still 2.5D: heightfields, not meshes)\n",
+                     fl, want, ground - depth, g_physics.body_count());
+        float deepest = 0.0f;
+        const int dropped = trees_dropped(deepest);
+        std::fprintf(f, "  trees: %d of the %d inside the rim dropped to the new ground, the deepest %.1f m\n\n",
+                     dropped, trees0, deepest);
+    }
+    still("build/crater_after.bmp");
+
+    // A save and a load: the size on disk, and what the round trip costs.
+    {
+        std::string err;
+        const double a = now_ms();
+        const bool sv = g_renderer.save_edits("build/crater_edits.bin", err);
+        const double b = now_ms();
+        long long bytes = -1;
+        if (FILE* bf = std::fopen("build/crater_edits.bin", "rb")) {
+            std::fseek(bf, 0, SEEK_END);
+            bytes = std::ftell(bf);
+            std::fclose(bf);
+        }
+        bool mismatch = false;
+        const double c = now_ms();
+        const bool ld = sv && g_renderer.load_edits("build/crater_edits.bin", err, mismatch);
+        const double d = now_ms();
+        std::fprintf(f, "save: %s, %.2f MB in %.0f ms; load %s in %.0f ms%s%s\n", sv ? "written" : "FAILED",
+                     double(bytes) / 1048576.0, b - a, ld ? "read back" : "FAILED", d - c, err.empty() ? "" : ": ",
+                     err.c_str());
+        const double r0 = now_ms();
+        int k = 0;
+        for (; k < 6000; ++k) {
+            frame();
+            if (k > 10 && g_renderer.streamer().pending_count() == 0 && g_renderer.streamer().edit_swaps_pending() == 0)
+                break;
+        }
+        std::fprintf(f, "  after the load (it invalidates everything): resident again after %d frames, %.1f s\n", k,
+                     (now_ms() - r0) / 1000.0);
+    }
+    std::fclose(f);
+    return 0;
+}
+
 int run_nav_report() {
     std::remove("build/nav_report.txt");
     FILE* f = std::fopen("build/nav_report.txt", "w");
@@ -7754,9 +8035,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
     // elements' own positions. Headless like every other *-test.
     const bool smoke_mode = hl.find("--smoke-test") != std::string::npos;
+    // --crater-test (ADR-015's breach spike): one crater-sized dig, timed.
+    const bool crater_mode = hl.find("--crater-test") != std::string::npos;
     const bool headless = report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
-                          combat_mode || smoke_mode ||
+                          combat_mode || smoke_mode || crater_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -13970,6 +14253,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     if (move_mode) {
         const int r = run_move_test();
         g_loco.clear();
+        g_nav.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (crater_mode) {
+        const int r = run_crater_test(cmdline);
         g_nav.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();

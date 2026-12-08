@@ -477,6 +477,33 @@ void WorldGpu::column_band(float x0, float z0, float x1, float z1,
     if (core_hi) *core_hi = mx + margin;
 }
 
+float WorldGpu::air_above(float x0, float z0, float x1, float z1) const {
+    // column_band's sampling and margin, without its world-wide overhang
+    // padding: layer 6 displaces the ground by the BLENDED overhang_strength
+    // times overhang_scale (ridged noise, at most 1), and a blend is never
+    // more than the largest strength among the cells it blends, so the
+    // biomes round the column bound it. Over a meadow (strength 0) that
+    // takes 30 m of sky off what a crater's dig has to write.
+    float mn = 1.0e9f, mx = -1.0e9f, strength = 0.0f;
+    for (int j = 0; j <= 4; ++j) {
+        for (int i = 0; i <= 4; ++i) {
+            const float x = x0 + (x1 - x0) * float(i) * 0.25f;
+            const float z = z0 + (z1 - z0) * float(j) * 0.25f;
+            const float h = height(x, z);
+            mn = (std::min)(mn, h);
+            mx = (std::max)(mx, h);
+            if ((i | j) & 1) continue;   // the biomes at the corners, the edge middles and the centre
+            int b[4];
+            float w[4];
+            const int n = worldgen::biome_mix(world_, params_, x, z, b, w);
+            for (int k = 0; k < n; ++k)
+                if (b[k] >= 0 && size_t(b[k]) < table_.size())
+                    strength = (std::max)(strength, table_[size_t(b[k])].overhang_strength);
+        }
+    }
+    return mx + 4.0f + 0.75f * (mx - mn) + strength * params_.overhang_scale;
+}
+
 void WorldGpu::band(float& lo, float& hi) const {
     // Conservative, from the pieces that set the height: the continent mask
     // scaled, plus the tallest biome profile, plus the overhang displacement.

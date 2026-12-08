@@ -1263,6 +1263,13 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   was what settled it in one run. The wander was removed. Pick the pixel
   before theorising about the shader. [Terrain surface materials]
 
+- **A dig walks its sphere's whole bounding box.** Since the crater spike
+  a dig writes nothing over `air_above`, but `edit_sphere` still visits
+  every lattice point of the box and indexes it in one array (27 million
+  at a 75 m radius, most of the 0.2 s a 90 m crater costs). Clamping each
+  column's loop to its sky bound would take it to the written volume.
+  ADR-015 decision 7 lists what else the breach still wants. [Digging]
+
 ## Placed caves (v19)
 
 - **Only meadows and forest have caves**, and nothing is in them yet: no

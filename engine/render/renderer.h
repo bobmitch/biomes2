@@ -970,6 +970,12 @@ public:
     }
     bool dig(float x, float y, float z, float radius, float strength,
              unsigned char material);
+    // The world box the last dig that wrote anything actually changed:
+    // what was written plus a voxel, not the sphere (a crater's sphere is
+    // mostly sky). The navmesh and anything else told after a dig wants it.
+    void last_dig_box(float lo[3], float hi[3]) const {
+        for (int k = 0; k < 3; ++k) { lo[k] = last_dig_lo_[k]; hi[k] = last_dig_hi_[k]; }
+    }
 
     // The terrain as LOD 0 meshes it, on the CPU: the player's value at each
     // lattice corner where one is stored, else the field at the 0.5 m voxel,
@@ -1043,6 +1049,7 @@ public:
     bool check_against_field(float& max_err, float& mean_err, UINT& checked);
 
 private:
+    float last_dig_lo_[3] = {0.0f, 0.0f, 0.0f}, last_dig_hi_[3] = {0.0f, 0.0f, 0.0f};
     bool create_device(std::string& error, bool debug_layer);
     bool create_swapchain(HWND hwnd, std::string& error);
     bool create_rtvs(std::string& error);

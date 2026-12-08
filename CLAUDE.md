@@ -164,7 +164,8 @@ nearly cleared the term that turned out to be the leak. A mode that
 configures the renderer must put back what the COMMAND LINE asked for, not
 a constant),
 `--lights-report` (ADR-004 L3: local lights at night, six
-configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle` and
+configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle`,
+`--crater-test [diameter] [depth]` (ADR-015's breach spike: one crater-sized dig, every stage timed; see Digging) and
 `--survival-test` (the player's rules and the forage layer; see Survival).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
 measured in this file is seed 0), `--character male|female` (which pack; male by default) and
@@ -5610,6 +5611,29 @@ only points written as air: the band's rock stays rock. Cost
 (`--dig-row`): 0.3 ms at 0.5 m, under 1 ms to 3 m, 1.2 ms at 4 m, 3.7 ms
 at 8 m (asking the field everywhere, single-threaded: 30 ms). Saves load
 as before; old edits keep their steps.
+
+**A dig does not write the sky** (2026-12-08, ADR-015's crater spike). A
+point the store does not own, lying `kEditBand` over
+`WorldGpu::air_above` -- the column's sampled height, `column_band`'s
+margin, and the overhang reach of the biomes actually blended there (0
+over a meadow, where `column_band` pads the world's whole 30 m) -- is air
+before a dig and air after, with every lattice neighbour air too, so it is
+neither asked about nor written. A dig sphere's inside was written whole,
+sky included, and a crater's sphere is ~95% sky: a 90 m crater was 4,147
+bricks against the GPU pool's 1,024, 89% of them nothing but air, and
+thrashed the pager until the remesh never finished. Now 446, and the edit
+reports the box it WROTE (plus a voxel) instead of the sphere's, so the
+streamer, the navmesh and the light faces are not told the sky moved.
+`Renderer::last_dig_box` hands it on. It also stops a dig baring the grass
+round its hole: sky points written as air marked their columns, which
+cleared a ring out to the sphere's radius over ground nobody touched.
+`BIOMES_DIG_SKY=1` is the A/B; an underwater dig row is pixel-identical
+either way. `--crater-test [diameter] [depth]` (`--crater-at x z`) is the
+instrument: one crater-sized dig at the spawn, timed through the overlay,
+the GPU bricks, the remesh, the navmesh, the sky-access flood, the trees
+that settle into it, and a save and load, into `build/crater_test.txt`
+with `crater_before.bmp` / `crater_after.bmp` (`--no-trees` to see the
+bowl). ADR-015 decision 7 has the table.
 
 **A dig keeps a roof thinner than the lattice.** A dig that stops 1-40 cm
 under the surface leaves rock no lattice point holds -- carved on one side,

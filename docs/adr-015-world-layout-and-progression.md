@@ -253,6 +253,51 @@ crater-and-gap into the edit overlay. Later kills do not strike again.
 The breach is the size test of the edit overlay (an 80-100 m crater at
 0.5 m voxels); spike it before phase 4.
 
+**Spiked 2026-12-08** (`engine.exe --crater-test [diameter] [depth]`,
+`build/crater_test.txt`): one dig sphere whose cap is the bowl, at the
+spawn, timed through every stage the window's own dig goes through. **As
+the overlay stood, it did not fit.** A crater's sphere is ~95% sky, and a
+dig wrote its whole inside, so a 90 m crater was 4,147 bricks -- 89% of
+them nothing but air -- against a GPU pool of 1,024: 40,899 evictions, the
+remesh never finishing, physics and the navmesh never seeing the new
+ground. A dig now skips what it does not own over `WorldGpu::air_above`
+(the sampled height, its margin, and the overhang reach of the biomes
+actually there), which makes it this:
+
+| crater | edit (CPU) | bricks | pool peak | drawn after | navmesh | save |
+| --- | --- | --- | --- | --- | --- | --- |
+| 30 m x 6 m | 16 ms | 71 | 71 | 4 frames | 1 tile, 0.7 s | 0.4 MB |
+| 60 m x 10 m | 79 ms | 217 | 217 | 14 frames | 9 tiles, 2.0 s | 1.9 MB |
+| 90 m x 15 m | 217 ms | 446 | 446 | 31 frames | 9 tiles, 2.0 s | 4.7 MB |
+| 100 m x 20 m | 231 ms | 561 | 561 | 35 frames | 9 tiles, 1.9 s | 6.4 MB |
+
+No evictions, physics' ground at the middle on the bowl's design to the
+centimetre, the worst frame after it 28-36 ms. Before the skip the 90 m
+row read 1,302 ms, 4,147 bricks, never drawn and 67 MB. What the breach
+still needs, none of it blocking:
+
+- **The edit is one 0.2 s hitch on the main thread.** The strike's flash
+  covers it, or it moves to a worker: `edit_sphere` still walks the
+  sphere's whole bounding box (27 million lattice points at a 75 m radius)
+  and indexes it in one array, when only the columns under `air_above`
+  can be written.
+- **The pool's headroom is half.** A 100 m crater holds 561 of 1,024
+  slots, and whatever the player has dug in view competes for the rest,
+  as will the gap cut through the wall itself. `kMaxBricks` 2048 costs
+  about 20 MB of GPU memory; nothing needs it yet.
+- **Trees drop into the bowl and stand there**, 113 of 121 at 90 m, upright
+  on a floor sixteen metres down (`settle_trees` does exactly what it was
+  built for). A blast should fell or strip them: the crater verb wants a
+  "and knock down everything inside r" half, from TreeFelling and the
+  rock field, not from the overlay.
+- **A crater is not yet a breach.** The gap through the ring is its own
+  cut -- a trench or capsules through a ridge tens of metres tall -- and
+  costs bricks in proportion to the rock it removes (a 40 x 40 x 30 m
+  gap is ~100 more), so the measurement above stands for it; its shape is
+  phase 1's wall profile and is not designed.
+- **It looks like a dig.** A lightning crater wants scorched, glassy
+  ground, which is presentation (a material written with the edit).
+
 ### 8. Progress is world state; Gifts are per player
 
 The rules below are `game/scripts/progression.lua`, not C++. The engine

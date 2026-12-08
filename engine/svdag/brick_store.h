@@ -96,10 +96,20 @@ public:
     // asked once per edit, for those it can matter at. Absolute, not
     // a subtraction from the base -- see invariant 5. A point the sphere
     // does not change is not written.
+    //
+    // `air_above`, when given, bounds the unedited field from above: for the
+    // world box [x0, x1) x [z0, z1) it returns a height over which nothing
+    // the generator makes is rock (WorldGpu::column_band's top). A DIG then
+    // skips every point it does not already own that lies kEditBand over
+    // that: air before, air after, and with all its lattice neighbours air
+    // too, so no surface can cross an edge it ends. Without it a crater's
+    // dig sphere -- 95% of it over the ground -- wrote its whole inside, and
+    // 85-89% of a 90 m crater's bricks held nothing but sky (--crater-test).
     bool edit_sphere(float cx, float cy, float cz, float radius,
                      float strength, uint8_t material,
                      const std::function<void(const int*, size_t, float*)>& base,
-                     float out_min[3], float out_max[3]);
+                     float out_min[3], float out_max[3],
+                     const std::function<float(float, float, float, float)>& air_above = nullptr);
 
     // Every brick overlapping a world box, by key. Turning those into GPU
     // slots is the pager's job.
