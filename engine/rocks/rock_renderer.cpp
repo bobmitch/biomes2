@@ -196,7 +196,8 @@ void RockRenderer::prepare(UINT frame, const std::vector<worldgen::RockInstance>
     main_idx.reserve(rocks.size());
     for (size_t i = 0; i < rocks.size(); ++i) {
         const worldgen::RockInstance& r = rocks[i];
-        const uint32_t m = rock_model(r.kind, r.variant);
+        const bool boulder = kind_is_boulder(r.kind);
+        const uint32_t m = rock_model(boulder, r.variant);
         const RockModel& rm = meshes_.models[m];
         const float hh = 0.5f * rm.height * r.size;
         const float c[3] = {r.x, r.y + hh, r.z};
@@ -206,7 +207,7 @@ void RockRenderer::prepare(UINT frame, const std::vector<worldgen::RockInstance>
         // Reach is horizontal, as the trees' and the shell's are; the level
         // (below) is by 3D distance, which is what sets the size on screen.
         const float dh = std::sqrt(dx * dx + dz * dz);
-        const float sreach = r.kind == 0 ? kShadowBoulders : kShadowOutcrops;
+        const float sreach = boulder ? kShadowBoulders : kShadowOutcrops;
         if (dh - br < sreach) shadow_idx.push_back(uint32_t(i) << 8 | (m * 2 + 1));
         if (dh - br > kDrawDist) continue;
         bool in = true;
@@ -232,6 +233,21 @@ void RockRenderer::prepare(UINT frame, const std::vector<worldgen::RockInstance>
             rock_rotation(r, g.rot);
             g.biome = r.biome;
             g.draw_dist = kDrawDist;
+            // The kind's tint, 8 bits a channel over [0, 2]: an ore node is
+            // the biome's own rock scan in another colour, so the one spare
+            // word in the instance carries it and no new buffer or root
+            // parameter is needed. Sulphur and aether want over 1, hence the
+            // doubled range.
+            {
+                const float* t = size_t(r.kind) < looks_.size() ? looks_[size_t(r.kind)].tint : nullptr;
+                uint32_t p = 0;
+                for (int c = 0; c < 3; ++c) {
+                    float v = (t ? t[c] : 1.0f) * 0.5f * 255.0f;
+                    v = v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v);
+                    p |= uint32_t(v + 0.5f) << (c * 8);
+                }
+                g.tint = p;
+            }
             out[k] = g;
         }
     };
@@ -310,7 +326,7 @@ void RockRenderer::sync_colliders(PhysicsWorld* physics, const std::vector<world
     if (dx * dx + dz * dz < 9.0f && version == seen_version_) return;
     last_x_ = x; last_z_ = z;
     seen_version_ = version;
-    std::unordered_map<uint32_t, uint32_t> keep;
+    std::unordered_map<uint64_t, uint32_t> keep;
     for (const worldgen::RockInstance& r : rocks) {
         const float ex = r.x - x, ez = r.z - z;
         const float reach = kColliderRadius + r.size;
@@ -328,7 +344,7 @@ void RockRenderer::sync_colliders(PhysicsWorld* physics, const std::vector<world
             physics->remove_body(it->second);
             colliders_.erase(it);
         }
-        const int pm = phys_mesh_[rock_model(r.kind, r.variant)];
+        const int pm = phys_mesh_[rock_model(kind_is_boulder(r.kind), r.variant)];
         if (pm < 0) continue;
         float q[4];
         rock_rotation(r, q);

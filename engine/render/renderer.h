@@ -1558,7 +1558,7 @@ private:
         float drop = 0.0f, v = 0.0f;
         uint64_t gen = 0;
     };
-    std::unordered_map<uint32_t, RockSink> rock_sink_;
+    std::unordered_map<uint64_t, RockSink> rock_sink_;
     uint64_t rock_gen_seen_ = ~0ull;
     unsigned long long rock_field_seen_ = ~0ull;
     bool tree_dirty_ = true;

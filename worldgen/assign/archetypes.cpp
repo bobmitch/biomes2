@@ -184,9 +184,17 @@ ArchetypeTable load_archetypes(const std::string& path) {
         rt.blend_sharpen = static_cast<int>(rr.number("blend_sharpen"));
         if (rt.blend_sharpen < 1 || rt.blend_sharpen > 16)
             throw std::runtime_error("archetypes: rocks.blend_sharpen must be 1..16");
-        auto read_class = [](const jsonlite::Value& c, RockClass& k, const char* what) {
+        const jsonlite::Array& ks = rr.array("kinds");
+        if (ks.size() == 0) throw std::runtime_error("archetypes: rocks.kinds is empty");
+        if (ks.size() > static_cast<size_t>(kRockKindMax))
+            throw std::runtime_error("archetypes: rocks holds at most 1024 kinds");
+        for (size_t m = 0; m < ks.size(); ++m) {
+            const jsonlite::Value& c = ks[m];
+            RockKind k;
+            k.name = c.string("name");
+            k.form = c.has("form") ? c.string("form") : k.name;
             const jsonlite::Array& sz = c.array("size");
-            if (sz.size() != 2) throw std::runtime_error(std::string("archetypes: rocks.") + what + ".size needs 2 entries");
+            if (sz.size() != 2) throw std::runtime_error("archetypes: rocks " + k.name + ".size needs 2 entries");
             k.cell      = static_cast<float>(c.number("cell"));
             k.size_min  = static_cast<float>(sz[0].num);
             k.size_max  = static_cast<float>(sz[1].num);
@@ -194,13 +202,20 @@ ArchetypeTable load_archetypes(const std::string& path) {
             k.max_slope = static_cast<float>(c.number("max_slope"));
             k.slope_lo  = c.has("slope_lo") ? static_cast<float>(c.number("slope_lo")) : 0.0f;
             k.slope_hi  = c.has("slope_hi") ? static_cast<float>(c.number("slope_hi")) : 0.0f;
+            k.priority  = c.has("priority") ? static_cast<int>(c.number("priority")) : 0;
             if (!(k.cell > 0.0f && k.size_min > 0.0f && k.size_min <= k.size_max &&
                   k.size_max * 0.5f < k.cell && k.sink >= 0.0f && k.sink < 1.0f && k.slope_lo <= k.slope_hi))
-                throw std::runtime_error(std::string("archetypes: rocks.") + what +
+                throw std::runtime_error("archetypes: rocks " + k.name +
                                          " needs cell > 0, 0 < size_min <= size_max < 2 cell, 0 <= sink < 1");
-        };
-        read_class(rr.obj.at("boulder"), rt.boulder, "boulder");
-        read_class(rr.obj.at("outcrop"), rt.outcrop, "outcrop");
+            if (k.priority < 0 || k.priority > 15)
+                throw std::runtime_error("archetypes: rocks " + k.name + ".priority must be 0..15");
+            // No cap may truncate in silence: see kRockCellMin.
+            if (k.cell < kRockCellMin)
+                throw std::runtime_error("archetypes: rocks " + k.name + ".cell is too small to index");
+            for (size_t q = 0; q < rt.kinds.size(); ++q)
+                if (rt.kinds[q].name == k.name) throw std::runtime_error("archetypes: rocks " + k.name + " twice");
+            rt.kinds.push_back(k);
+        }
     }
 
     // Layer 4's micro-relief and layer 5b's flat sites. Both optional: a table
@@ -362,6 +377,14 @@ ArchetypeTable load_archetypes(const std::string& path) {
             const SpawnCriterion& sc = st.require[k];
             if ((sc.check == SPAWN_NEAR_ORE_KIND || sc.check == SPAWN_NEAR_SITE_KIND) && sc.kind.empty())
                 throw std::runtime_error("archetypes: a spawn near_ore_kind / near_site_kind needs a kind");
+            if (sc.check == SPAWN_NEAR_ORE_KIND) {
+                size_t m = 0;
+                for (; m < t.rocks.kinds.size(); ++m)
+                    if (t.rocks.kinds[m].name == sc.kind) break;
+                if (m == t.rocks.kinds.size())
+                    throw std::runtime_error("archetypes: spawn wants unknown rock kind " + sc.kind);
+                st.require[k].kind_index = static_cast<int>(m);
+            }
         }
     }
 
@@ -441,6 +464,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
 
         b.tree_species.assign(t.trees.species.size(), 0.0f);
         b.forage.assign(t.forage.species.size(), 0.0f);
+        b.rock_density.assign(t.rocks.kinds.size(), 0.0f);
         if (e.has("forage")) {
             const jsonlite::Value& fb = e.obj.at("forage");
             for (jsonlite::Object::const_iterator it = fb.obj.begin(); it != fb.obj.end(); ++it) {
@@ -476,12 +500,23 @@ ArchetypeTable load_archetypes(const std::string& path) {
         }
         if (e.has("rocks")) {
             const jsonlite::Value& rb = e.obj.at("rocks");
-            b.rock_boulders = static_cast<float>(rb.number("boulders"));
-            b.rock_outcrops = static_cast<float>(rb.number("outcrops"));
-            b.rock_cover    = static_cast<float>(rb.number("cover"));
-            if (b.rock_boulders < 0.0f || b.rock_boulders > 1.0f || b.rock_outcrops < 0.0f ||
-                b.rock_outcrops > 1.0f || b.rock_cover < 0.0f || b.rock_cover > 1.0f)
-                throw std::runtime_error("archetypes: " + b.name + " rocks boulders, outcrops and cover must be in [0, 1]");
+            b.rock_cover = static_cast<float>(rb.number("cover"));
+            if (b.rock_cover < 0.0f || b.rock_cover > 1.0f)
+                throw std::runtime_error("archetypes: " + b.name + " rocks cover must be in [0, 1]");
+            const jsonlite::Value& kb = rb.obj.at("kinds");
+            for (jsonlite::Object::const_iterator it = kb.obj.begin(); it != kb.obj.end(); ++it) {
+                if (it->first.size() > 0 && it->first[0] == '_') continue;
+                size_t k = t.rocks.kinds.size();
+                for (size_t m = 0; m < t.rocks.kinds.size(); ++m)
+                    if (t.rocks.kinds[m].name == it->first) { k = m; break; }
+                // A typo would otherwise drop a density in silence, which is
+                // a kind that simply never grows anywhere.
+                if (k == t.rocks.kinds.size())
+                    throw std::runtime_error("archetypes: " + b.name + " grows unknown rock " + it->first);
+                if (it->second.num < 0.0 || it->second.num > 1.0)
+                    throw std::runtime_error("archetypes: " + b.name + " rocks " + it->first + " must be in [0, 1]");
+                b.rock_density[k] = static_cast<float>(it->second.num);
+            }
         }
 
         t.biomes.push_back(b);

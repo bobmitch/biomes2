@@ -2155,3 +2155,95 @@ filter. They were all written against a spawn in a closed, level wood
 and the inverted world puts the spawn on a rim island. The fix is for
 those guards to level or choose their ground -- a flat site, or a dig --
 rather than for the world to keep providing it.
+
+
+## ADR-015 phase 3: nothing harvests an ore node
+
+Layer 9 places nine ore kinds since generator_version 24 and nothing
+picks one up. Each row of `archetypes.json`'s `rocks.kinds` carries a
+`harvest` block -- `item`, `yield`, `tool`, `tool_tier`, `needs` -- and
+`engine/rocks/rock_look.cpp` PARSES it, so a typo is a load failure
+rather than a surprise, and then nobody reads it.
+
+What is missing is upstream of this layer and is ADR-015 decision 0's
+capabilities, which do not exist:
+
+- **There is no pick.** `ToolUse` has `axe`, `weapon`, `torch`, `dig` and
+  `hammer` and no mining verb; `items.json` has no pick.
+- **There is no tool TIER.** A tool has `damage` and a `tool` block, and
+  nothing compares a tool's tier with a node's.
+- **There is no capability.** `fulgurite` and `aether_seam` ask for
+  `aegis_ward`; nothing in the engine holds a set of capabilities, so
+  that string names nothing today.
+- **And no item exists for any of them.** `copper_ore`, `sulphur`,
+  `obsidian`, `garnet`, `iron_ore`, `coal`, `onyx`, `fulgurite` and
+  `aether_ore` are not rows of `items.json`, so even a working pick
+  would have nowhere to put what it took. `RecipeTable::reachable` does
+  not see them either, because no recipe names them.
+
+The one thing that IS there is the path a harvest would take: a node is
+a `RockInstance` with a stable 64-bit `rock_id`, a static collider
+within `kColliderRadius`, and `engine/props/drops.h` already turns a
+destroyed thing into a bundle on the ground. A pick would aim as the axe
+does and spend through the drop layer, which is why decision 5 says the
+rock layer reuses the pick-up paths.
+
+## ADR-015 phase 3: the trace bar has 20% of headroom
+
+`validate`'s rocks check allows a kind a trace of up to 5% of its own
+busiest biome in a biome that does not grow it, and the shipping table's
+worst is **fulgurite into taiga at 4.0%**. That is a pass with a fifth of
+the bar to spare, and it is the number to look at first when a rarer kind
+is added or `rocks.blend_sharpen` is touched.
+
+Two things were measured and neither explains the leak:
+
+- **It is not mostly the density blend.** Dropping `blend_sharpen` from 2
+  to 1 -- which widens every kind's reach across a border -- left the
+  check passing over 200 seeds.
+- **It is not small-sample noise at 200 seeds.** The check withholds
+  judgement on a reading inside two of its own standard errors and
+  withheld none at 200 seeds, so every figure there has power behind it.
+
+The likely remainder is the CREDITING, not the placement: validate
+samples a cell and credits the instance to the dominant biome at the
+cell's CENTRE, while `rock_at_cell` places it at a jittered point and
+credits `RockInstance::biome` to the dominant biome THERE. Near a border
+those differ, and the coarser a kind's grid the further the jitter
+reaches. Nobody has measured that split.
+
+## ADR-015 phase 3: ore reads as tinted rock, not as ore
+
+An ore node is drawn as an outcrop in its kind's `look.tint` -- the
+biome's own rock scan multiplied by a colour, eight bits a channel in the
+instance's one spare word. It is enough to tell copper from bedrock at a
+few metres and it is not a mineral: no veins, no crystal faces, no
+glitter, no emissive on the aether seam, and nothing that says at a
+distance "that rock is worth walking to". The mesh family is a row's
+`form`, so a real ore mesh is a new form and new code in `rock_mesh.cpp`,
+which is the shape the layer was given for exactly this.
+
+Measured, the tint does reach the shader: boulders tinted blue move 218
+pixels by up to 80 levels in a frame with three rocks drawn.
+
+
+## `--build-test` 31c is intermittent
+
+31c -- "the drawn hole is where the GI's is", the window check -- failed
+once in four runs of the same binary on the same commit, with nothing
+changed between them. The failing run reported **112,602 pixels differing
+from the same wall solid, of which 95,179 moved between two IDENTICAL
+captures**: the drift is most of the signal, so the check is measuring
+the weather as much as the window.
+
+31c already holds the clouds and the ambient field off, for exactly this
+reason, and it is not enough -- the sea, the grass and the sun's own
+clock still move at this site. The fix is the one the other three guards
+in this section want: a subject whose surroundings the test chooses,
+rather than whatever the spawn happens to provide. Pinning the weather
+(`--sea-state`, `--wind`) and the clock for the pair would be the cheap
+half of it.
+
+Seen 2026-12-08, alongside the five `--build-test` failures that are red
+at generator_version 23 and 24 alike (verified by rebuilding at 23: the
+same five, at the same site).

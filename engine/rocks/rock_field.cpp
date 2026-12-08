@@ -22,7 +22,16 @@ void rock_rotation(const worldgen::RockInstance& r, float q[4]) {
 RockField::RockField() {}
 RockField::~RockField() { shutdown(); }
 
-float RockField::tile_m() const { return kRockTileCells * world_->table().rocks.boulder.cell; }
+// A tile is kRockTileCells of the FINEST kind's grid, whichever row that is.
+// Every other kind has a coarser grid, so its cells are owned by origin
+// rather than tiled (see worker).
+float RockField::tile_m() const {
+    const worldgen::RockTable& rt = world_->table().rocks;
+    float c = 0.0f;
+    for (size_t i = 0; i < rt.kinds.size(); ++i)
+        if (c <= 0.0f || rt.kinds[i].cell < c) c = rt.kinds[i].cell;
+    return kRockTileCells * (c > 0.0f ? c : 8.0f);
+}
 
 void RockField::init(const WorldGpu* world, int threads) {
     world_ = world;
@@ -54,19 +63,21 @@ void RockField::worker() {
         }
         Tile t;
         const worldgen::RockTable& rt = world_->table().rocks;
-        const int n = kRockTileCells;
-        worldgen::rocks_in_cells(world_->world(), world_->params(), world_->table(), 0,
-                                 k.x * n, k.z * n, k.x * n + n, k.z * n + n, t.rocks);
-        // Outcrops whose cell origin (oi * cell) lies in [x0, x1): exactly one
-        // tile owns each.
+        // ONE rule for every kind: a cell belongs to the tile its ORIGIN
+        // (i * cell) lies in, so exactly one tile owns each. For the finest
+        // kind, whose cells tile the tile exactly, that is the old cell-range
+        // loop written another way -- so the special case is gone rather than
+        // repeated per kind.
         const float tm = tile_m();
         const float x0 = k.x * tm, x1 = x0 + tm, z0 = k.z * tm, z1 = z0 + tm;
-        const float oc = rt.outcrop.cell;
-        const int oi0 = int(std::ceil(x0 / oc)), oi1 = int(std::ceil(x1 / oc));
-        const int oj0 = int(std::ceil(z0 / oc)), oj1 = int(std::ceil(z1 / oc));
-        if (oi1 > oi0 && oj1 > oj0)
-            worldgen::rocks_in_cells(world_->world(), world_->params(), world_->table(), 1,
-                                     oi0, oj0, oi1, oj1, t.rocks);
+        for (size_t ki = 0; ki < rt.kinds.size(); ++ki) {
+            const float oc = rt.kinds[ki].cell;
+            const int oi0 = int(std::ceil(x0 / oc)), oi1 = int(std::ceil(x1 / oc));
+            const int oj0 = int(std::ceil(z0 / oc)), oj1 = int(std::ceil(z1 / oc));
+            if (oi1 > oi0 && oj1 > oj0)
+                worldgen::rocks_in_cells(world_->world(), world_->params(), world_->table(),
+                                         int(ki), oi0, oj0, oi1, oj1, t.rocks);
+        }
         {
             std::lock_guard<std::mutex> lk(mu_);
             in_flight_.erase(k);
@@ -138,7 +149,7 @@ void RockField::rebuild() {
         rocks_.insert(rocks_.end(), it->second.rocks.begin(), it->second.rocks.end());
     if (!drops_.empty()) {
         for (worldgen::RockInstance& r : rocks_) {
-            std::unordered_map<uint32_t, float>::const_iterator d = drops_.find(r.id);
+            std::unordered_map<uint64_t, float>::const_iterator d = drops_.find(r.id);
             if (d != drops_.end()) { r.y -= d->second; r.ground -= d->second; }
         }
     }

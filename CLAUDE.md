@@ -10,7 +10,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `worldgen/shaders/` | The field function. Ordinary C++ that also compiles as HLSL. |
 | `worldgen/world.{h,cpp}` | Cell scatter, per-feature seeding, world build, carved terrain. |
 | `worldgen/assign/` | Quota assignment (layer 3). Portable C++, no host deps. |
-| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. |
+| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. |
 | `worldgen/golden/` | Pinned seed hashes. Changes must be deliberate. |
 | `engine/trees/` | Tree meshes (procedural, made here), the CPU tile streamer over layer 8, GPU culling and impostors, and felling: the fall, the crown coming off, the trunk broken into firewood, and a falling tree knocking the next one down. |
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
@@ -18,7 +18,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `game/` | What the UI and scripts ARE: `scripts/*.lua` (entry `main.lua`) and `ui/*.rml`, `*.rcss`. |
 | `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw. |
 | `tools/models/` | `pack_character.py`: the rigged glTF characters and the animation library in `assets/models/` (not in git) to `assets/models/packed/` (`*.chr`, `ual.anim`). |
-| `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders. |
+| `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders, and `rock_look.h` -- the half of a rock KIND worldgen never reads (its tint, and the dormant harvest block). |
 | `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), layer 10's forage plants (`forage.h`) -- streaming in 64 m zones, picks and regrowth, drawing, picking with E -- and items lying on the GROUND (`drops.h`), which is where a billeted log's wood goes and, later, a destroyed building piece's refund. |
 | `engine/player/` | The player's survival: items (`items.h`), the 8 x 4 inventory, health / stamina / food / the game clock (`survival.h`), item icons painted from data (`icons.h`), the player as heard and seen (`stealth.h`), what can be made (`recipes.h`) and the log of what has happened (`journal.h`). No GPU. |
 | `engine/nav/` | The navmesh (ADR-007): `nav_tile.h` builds one Recast/Detour tile from the field's solid spans, the water and the obstacles; `nav_world.h` streams tiles round the player on workers and answers queries. Recast/Detour is the `third_party/recastnavigation` submodule (v1.6.0, zlib). |
@@ -88,8 +88,17 @@ checks are a closed vocabulary -- `near_shore_or_river`, `near_river`
 `same_landmass` -- all measured on foot on the spawn's own landmass, and
 nothing meeting them walks a RELAX LADDER of three verbs (`set_within`,
 `set_reach`, `drop`) a rung at a time, recording which rungs it used.
-Past the last rung the old rule picks the point. 194 of 200 seeds meet
-every criterion strictly; 151 ms a seed. **No libm in the search**: the
+Past the last rung the old rule picks the point. **195 of 200 seeds meet
+every criterion strictly** (97.5%, bar 95%), 0 past the last rung. Since
+v24 `near_ore_kind` names a REAL kind -- phase 2 faked copper as any
+layer-9 outcrop, which ADR-015 said to do until decision 5's kinds
+existed -- and that did NOT cost the rate (v23: 194, and copper bound on
+22 seeds either way). A number that does not move when the code does is
+usually a check that is not being exercised, so it was mutated: with
+copper's density set to 0 in both its biomes, **0 of 200 are strict and
+all 200 walk past the last rung**. The criterion is live; copper is
+simply seeded at a density that makes it as findable as the fake was,
+and the spawn is in a tier-1 biome by construction. **No libm in the search**: the
 bearing is a direction drawn by rejection sampling, not an angle,
 because an ULP of difference between two C runtimes in an ORDERED search
 moves the spawn, and two machines in one world must agree about where it
@@ -126,8 +135,10 @@ else; on seed 0 it is at r 6952 m with a 293 m crest. `danger_preferred`
 was retuned into tier order with it. **Every coordinate, `--cam` line
 and measured view in this file that predates v23 is somewhere else
 again**, and the spawn has moved from the middle of the disc to its rim:
-on seed 0 it is now (4893, 6.5, -5646), 7471 m from the centre, where
-v18 put it at (736, 41.6, -288). `build/startup.txt` names the spawn,
+on seed 0 it is (4893, 6.5, -5646), where v18 put it at (736, 41.6, -288).
+**v24 moved it on 38 of 200 seeds** -- un-faking `near_ore_kind` changes
+which candidates pass -- and seed 0 is not one of them, so the coordinates
+below still stand. `build/startup.txt` names the spawn,
 the wall's radius and crest, and a `--cam` that stands outside the ring
 looking in. The A/Bs are `validate --no-invert` / `--no-wall` /
 `--dome <k>` / `--centre-radius <k>` / `--r-land <k>`, and
@@ -1901,28 +1912,88 @@ the median.
 ### Rocks
 
 **Placement is layer 9, in `worldgen/`, under the golden hash (v14, set
-into the ground in v15)**, in
-layer 8's shape: two classes on their own candidate grids -- boulders on
-8 m cells (0.4-4 m across) and outcrops on 48 m cells (4-10 m) -- each a
-pure function of its cell, `rock_id(kind, i, j)` its save identity. A
-biome's `rocks` block in archetypes.json gives boulders and outcrops
-(chance a cell holds one inside a rock patch) and cover (share of the
-biome that is patch); the top-level `rocks` block the classes. Sizes are
-skewed to the small end by a cube (invariant 9: no pow). Outcrops are kept
-with a chance rising with slope, so they stand in hillsides. A rock stands
+into the ground in v15, AN OPEN LIST OF KINDS in v24)**, in
+layer 8's shape: a candidate grid per KIND -- boulders on 8 m cells
+(0.4-4 m across), outcrops on 48 m cells (4-10 m), and since v24 nine ORE
+kinds on 120-240 m cells (ADR-015 decision 5) -- each rock a pure function
+of its cell, `rock_id(kind, i, j)` its save identity. The top-level
+`rocks` block holds the `kinds` list and a biome's `rocks` block is
+`cover` (the share of the biome inside a rock patch) and a `kinds` map of
+per-kind chances; **a name no kind has is REFUSED**, because a typo would
+otherwise drop a density in silence, which is a kind that never grows
+anywhere (forage's own guard). Sizes are
+skewed to the small end by a cube (invariant 9: no pow). A kind with
+`slope_lo < slope_hi` is kept with a chance rising between them, so
+outcrops and seams stand in hillsides. A rock stands
 on the real surface -- layer 8's bisection, moved into `real_ground` and
 proved bit-identical by the golden gate before any rock existed -- and is
 set `sink` x its size below the LOWEST of four heights at its footprint's
 edge, not below its centre (v15): set from the centre, an outcrop on a
 slope or a crest showed its whole face where the ground fell away and read
-as a block standing on the hill. It keeps clear of rivers, the shore, every tree trunk
-(trees are pinned, so rocks give way) and, for a boulder, every outcrop. Its
+as a block standing on the hill. It keeps clear of rivers, the shore, flat
+sites, the wall, cave mouths, every tree trunk
+(trees are pinned, so rocks give way) and **every kind of strictly HIGHER
+PRIORITY** -- boulder 0, outcrop 1, every ore 2, so the small loose thing
+gives way to the big fixed one and the rare thing wins. Its
 `biome` is the dominant one where it stands, which picks its rock scan.
 
-**Engine** (`engine/rocks/`): `RockField` streams 64 m tiles of boulder
-cells on two workers, each tile also owning the outcrops whose CELL ORIGIN
-falls in it, so none is in two tiles. `rock_mesh` builds 8 boulder and 4
-outcrop models at startup, in unit size with the origin at the base, two
+- **A PRIORITY NUMBER, NOT THE LIST'S ORDER.** The order of rows in a file
+  is presentation -- you will want the ores grouped by tier for reading --
+  and a world-shaping rule may not move when someone regroups them. Nor a
+  per-kind `clear_of` name list: that is N^2 entries to maintain for what
+  is one axis. Two kinds of equal priority never scan each other, so the
+  recursion stays one level deep and only boulders pay for the ores.
+- **NOTHING TESTS A KIND'S NAME**, which is invariant 7's rule one level
+  down. `kind` is an INDEX everywhere it is compared; `form` says which
+  mesh family draws it and worldgen ignores it, as `TreeSpecies::form`
+  does; `look` (the tint) and `harvest` (item, yield, tool, tool tier,
+  capability) are the ENGINE's own half of a row, read by
+  `engine/rocks/rock_look.h` out of the same file, as forage's `item` and
+  `yield` are. `find_spawn`'s `near_ore_kind` was the last place a name
+  survived and the loader resolves it to an index.
+- **`rock_id` IS 64 BITS** (kind 16, i and j 24 signed each), and the
+  reason is not the kind count: a kind's CELL is data, so a legal table
+  with a small cell would overflow a tight i/j field and two rocks would
+  share an identity in silence -- the loader refuses a cell under
+  `kRockCellMin` for the same reason. Nothing persists a rock, so it costs
+  nothing now and is the save migration not taken later. No GPU struct,
+  shader or root signature moved: the instance never carried an id.
+- **TIN BEDS AND METEORIC IRON ARE NOT IN THE TABLE.** They are decision
+  5's own two exceptions -- tin wants drowned-aqueduct sites below sea
+  level, meteoric iron wants crater sites -- so they belong to the sites
+  layer (decision 6, phase 4) and the table does not approximate them.
+- **Cost**: layer 9's share of the 200-seed harness is **6.9 s of 52.0
+  (13.3%)** against v23's two classes at 4.3 s of 49.0 (8.8%) -- 5.5x the
+  candidate grids for 1.6x the cost, because an ore grid is 120-240 m
+  where a boulder's is 8 and a cell in a biome that does not grow that
+  kind rejects before it touches the field. The full harness is 50.8 s
+  against 49.6. **Measure that pair with the copper criterion removed from
+  BOTH arms**: with it in and no rocks, `build_ores` returns nothing,
+  every seed walks the whole relax ladder, and layer 9 measures SLOWER
+  than it costs (62.6 s against a 49.6 s baseline, which is how the first
+  attempt read).
+- **`validate --rock-sites <seed>`** lists the nearest node of every kind
+  to a seed's spawn with a `--cam` for each: an ore node is a thing a
+  player walks to and has to be findable from outside the engine, as the
+  trees' and caves' own site listings are. Like them it takes the RAW
+  seed, where the checks' own listings salt it, so `--rock-sites 0` and
+  `--spawns`' "seed 0" are different worlds. On the raw seed 0 the ladder
+  is in the geography -- copper 939 m, garnet 1.1 km, obsidian 1.6 km, sulphur 1.8
+  km, iron 3.0 km, coal 3.4 km, onyx 3.5 km, fulgurite 3.9 km, aether
+  5.7 km.
+- **Not done**: nothing HARVESTS a node. There is no pick, no tool tier
+  and no capability, so a row's `harvest` block is parsed (a typo is a
+  load failure) and read by nobody. gaps.md.
+
+**Engine** (`engine/rocks/`): `RockField` streams 64 m tiles (the FINEST
+kind's cell x 8) on two workers, every kind owned by the tile its CELL
+ORIGIN falls in, so none is in two tiles -- ONE rule for every kind, which
+for the finest is the old cell-range loop written another way, so the
+special case is gone rather than repeated nine times. `rock_mesh` builds 8
+boulder and 4 outcrop models at startup, chosen by the kind's `form` (an
+ore node is drawn as an outcrop, in its own `look.tint`: eight bits a
+channel over [0, 2] in the instance's one spare word, so no new buffer and
+no root parameter -- sulphur and aether want over 1, hence the range), in unit size with the origin at the base, two
 levels each, absolute indices. Boulders are icospheres cut by random planes
 into facets, flattened. **Outcrops are bedrock**: a wide, low rounded box
 (superellipse), cut by vertical joints, its top pressed flat, and banded
@@ -1960,11 +2031,29 @@ level's top.
   nearest outcrop and boulder over 2 m, for a `--cam`. The badlands
   hillside draws 368 rocks, 119k triangles. **Cost: within noise**, walking
   and on a badlands flight (median 2.36 / 2.37 ms with and without).
-- `validate`'s `rocks` check: each configured biome grows each class it is
+- `validate`'s `rocks` check: each configured biome grows each KIND it is
   configured for, unconfigured ones no more than a trace, and every pinned
-  rock's ground is air over rock. Measured per hectare (boulders/outcrops):
-  highland 14.7 / 0.48, rift 9.0 / 0.50, ashlands 9.9 / 0.28, badlands 7.5 /
-  0.17, meadows 1.4 / 0.01.
+  rock's ground is air over rock. Measured per hectare over 200 seeds,
+  boulders / outcrops: highland 14.5 / 0.57, ashlands 10.9 / 0.36, rift
+  9.2 / 0.60, badlands 7.4 / 0.25, meadows 1.4 / 0.009. Ore, in its own
+  biomes: copper meadows 0.015 forest 0.014; sulphur ashlands 0.071
+  badlands 0.054; obsidian ashlands 0.047 badlands 0.027; iron highland
+  0.066 taiga 0.013; coal highland 0.057 taiga 0.018; onyx highland
+  0.014; garnet badlands 0.0059; fulgurite glacier 0.0145 rift 0.0126
+  olympus 0.0094; aether olympus 0.028 rift 0.022.
+- **THE TRACE HALF IS AN ESTIMATE AND IS JUDGED AS ONE.** It failed at 8
+  seeds and passed at 200 with nothing between them but seeds: an ore
+  node is a hundredth of a boulder's density, so on a short run a biome's
+  leak is a handful of instances and the "no more than 5% of the kind's
+  own busiest biome" comparison reads NOISE -- garnet in highland is 3.1%
+  of badlands' at 200 seeds and 6.9% at 8. A trace fails only if it
+  clears the bar by more than two of its own standard errors
+  (`kRockTraceSigma`), which on a short run has no POWER rather than a
+  wrong answer, and the report says how many readings it withheld
+  judgement on. Mutation-tested from the other side: at a 3% bar the
+  shipping table FAILS, so the rule discriminates. The biggest real leak
+  is fulgurite into taiga at 4.0% against the 5% bar -- not much
+  headroom, and worth knowing before anyone adds a rarer kind.
 - **In every lighting system but one.** The sun's list also draws into
   every local light's shadow faces (the GPU culls it per face; +0.03-0.07
   ms in `--lights-report`) and the heightfield GI's top-down pass, with

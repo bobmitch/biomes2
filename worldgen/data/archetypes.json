@@ -20,10 +20,50 @@
       {"name": "snag",   "form": "snag",      "height": [6.0, 14.0],  "altitude": [-100.0, 900.0], "shape": {"roots": 0.90, "bend": 0.25, "bark_scan": "Bark012", "bark": [0.13, 0.12, 0.11], "leaf": [0.00, 0.00, 0.00], "crown_start": 0.45, "crown_radius": 0.15, "trunk": 0.024, "leaf_size": 0.00, "leaf_density": 0.00, "limbs": 4}}
     ]
   },
-  "_note_rocks": "Layer 9, under the golden hash like layer 8. Two classes on their own candidate grids: boulders and outcrops. A biome's rocks block is boulders and outcrops (chance a candidate cell holds one, inside a rock patch) and cover (share of the biome inside a patch). size is metres across, skewed to the small end by a cube; sink is the share of the size set below the lowest ground under the rock (the lowest of four heights at its edge); a rock wants no steeper ground than max_slope (rise over run), and an outcrop is kept with a chance rising from 0 at slope_lo to 1 at slope_hi, so outcrops stand in slopes. Rocks keep clear of rivers, the shore, every tree trunk and (boulders) every outcrop. The engine textures each with its biome's rock_scan.",
-  "rocks": {"patch_freq": 0.006, "patch_edge": 0.12, "shore": 0.3, "blend_sharpen": 2,
-            "boulder": {"cell": 8.0, "size": [0.4, 4.0], "sink": 0.25, "max_slope": 1.5},
-            "outcrop": {"cell": 48.0, "size": [4.0, 10.0], "sink": 0.30, "max_slope": 3.0, "slope_lo": 0.15, "slope_hi": 0.6}},
+  "_note_rocks": "Layer 9, under the golden hash like layer 8. An open LIST of KINDS, each on a candidate grid of its own: the plain boulder and outcrop, and since v24 ADR-015 decision 5 ore nodes. A biome rocks block is cover (the share of the biome inside a rock patch) and kinds (per kind, the chance a candidate cell inside a patch holds one; a kind the biome does not name grows none there, and a name no kind has is refused). size is metres across, skewed to the small end by a cube; sink is the share of the size set below the lowest ground under the rock (the lowest of four heights at its edge); a rock wants no steeper ground than max_slope (rise over run), and a kind with slope_lo < slope_hi is kept with a chance rising from 0 to 1 between them, so outcrops and seams stand in slopes. Every kind keeps clear of rivers, the shore, flat sites, the wall, cave mouths and every tree trunk, and of every kind of strictly HIGHER priority -- so a boulder gives way to an outcrop and both give way to an ore node. form says which mesh family draws it and worldgen ignores it; look and harvest are the ENGINE own, outside the hash: tint multiplies the biome rock scan, and harvest is what a node gives (item, yield), what it takes (tool, tool_tier) and what capability unlocks it. TIN BEDS and METEORIC IRON are deliberately absent: they want drowned-aqueduct and crater SITES (decision 6), which is phase 4.",
+  "rocks": {"patch_freq": 0.006, "patch_edge": 0.12, "shore": 0.3, "blend_sharpen": 2, "kinds": [
+    {"name": "boulder", "form": "boulder", "priority": 0,
+     "cell": 8.0, "size": [0.4, 4.0], "sink": 0.25, "max_slope": 1.5},
+    {"name": "outcrop", "form": "outcrop", "priority": 1,
+     "cell": 48.0, "size": [4.0, 10.0], "sink": 0.30, "max_slope": 3.0, "slope_lo": 0.15, "slope_hi": 0.6},
+
+    {"name": "copper_outcrop", "form": "outcrop", "priority": 2,
+     "cell": 120.0, "size": [2.0, 4.5], "sink": 0.30, "max_slope": 2.0, "slope_lo": 0.08, "slope_hi": 0.50,
+     "look": {"tint": [0.55, 0.95, 0.70]},
+     "harvest": {"item": "copper_ore", "yield": [2, 4], "tool": "pick", "tool_tier": 1, "needs": ""}},
+    {"name": "sulphur_vent", "form": "outcrop", "priority": 2,
+     "cell": 150.0, "size": [1.5, 3.5], "sink": 0.25, "max_slope": 1.2,
+     "look": {"tint": [1.25, 1.10, 0.35]},
+     "harvest": {"item": "sulphur", "yield": [2, 3], "tool": "pick", "tool_tier": 2, "needs": ""}},
+    {"name": "obsidian_flow", "form": "outcrop", "priority": 2,
+     "cell": 160.0, "size": [3.0, 7.0], "sink": 0.35, "max_slope": 2.4, "slope_lo": 0.10, "slope_hi": 0.50,
+     "look": {"tint": [0.25, 0.25, 0.30]},
+     "harvest": {"item": "obsidian", "yield": [2, 4], "tool": "pick", "tool_tier": 3, "needs": ""}},
+    {"name": "garnet_face", "form": "outcrop", "priority": 2,
+     "cell": 220.0, "size": [1.5, 3.0], "sink": 0.30, "max_slope": 2.8, "slope_lo": 0.20, "slope_hi": 0.70,
+     "look": {"tint": [0.95, 0.35, 0.38]},
+     "harvest": {"item": "garnet", "yield": [1, 2], "tool": "pick", "tool_tier": 4, "needs": ""}},
+    {"name": "iron_seam", "form": "outcrop", "priority": 2,
+     "cell": 150.0, "size": [2.5, 5.5], "sink": 0.32, "max_slope": 2.8, "slope_lo": 0.15, "slope_hi": 0.60,
+     "look": {"tint": [1.00, 0.62, 0.42]},
+     "harvest": {"item": "iron_ore", "yield": [2, 4], "tool": "pick", "tool_tier": 4, "needs": ""}},
+    {"name": "coal_seam", "form": "outcrop", "priority": 2,
+     "cell": 150.0, "size": [2.0, 5.0], "sink": 0.32, "max_slope": 2.8, "slope_lo": 0.15, "slope_hi": 0.60,
+     "look": {"tint": [0.30, 0.29, 0.28]},
+     "harvest": {"item": "coal", "yield": [3, 5], "tool": "pick", "tool_tier": 4, "needs": ""}},
+    {"name": "onyx_face", "form": "outcrop", "priority": 2,
+     "cell": 220.0, "size": [1.5, 3.5], "sink": 0.30, "max_slope": 3.0, "slope_lo": 0.25, "slope_hi": 0.80,
+     "look": {"tint": [0.45, 0.42, 0.48]},
+     "harvest": {"item": "onyx", "yield": [1, 2], "tool": "pick", "tool_tier": 4, "needs": ""}},
+    {"name": "fulgurite", "form": "outcrop", "priority": 2,
+     "cell": 200.0, "size": [1.2, 2.8], "sink": 0.25, "max_slope": 0.9,
+     "look": {"tint": [0.90, 0.88, 1.05]},
+     "harvest": {"item": "fulgurite", "yield": [1, 3], "tool": "pick", "tool_tier": 5, "needs": "aegis_ward"}},
+    {"name": "aether_seam", "form": "outcrop", "priority": 2,
+     "cell": 240.0, "size": [2.0, 4.5], "sink": 0.30, "max_slope": 2.8, "slope_lo": 0.20, "slope_hi": 0.70,
+     "look": {"tint": [0.70, 0.55, 1.20]},
+     "harvest": {"item": "aether_ore", "yield": [1, 2], "tool": "pick", "tool_tier": 5, "needs": "aegis_ward"}}
+  ]},
   "_note_forage": "Layer 10, under the golden hash like layers 8 and 9: plants to pick. Per species a grid of candidate cells (cell metres), each holding at most one PATCH of plants [min, max] plants within patch_radius metres of its middle, spacing metres apart, on the real ground, clear of trunks, rocks, rivers, flat sites and cave mouths, shore metres over the sea. A biome's forage block gives each species' chance a cell holds a patch (absent is 0), blended across borders with the weights sharpened to blend_sharpen like the trees; a patch on a slope is kept with that chance times (1 - slope / max_slope). item, yield and regrow_days are the ENGINE's, outside the hash: the item a plant gives (game/data/items.json), how many [min, max] (per plant, from its hash), and in-game days until it bears again; look is how the engine draws it (size metres across, leaf / berry / flower sRGB).",
   "forage": {"blend_sharpen": 4, "species": [
     {"name": "strawberry", "cell": 40.0, "plants": [1, 3], "patch_radius": 2.5, "spacing": 0.8, "max_slope": 0.45, "shore": 1.0,
@@ -89,7 +129,7 @@
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.5,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [8.0, 120.0],
       "fog": {"density": 0.0012, "height": 90.0}, "detail_fine": 0.75, "material_id": 0, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.04, "outcrops": 0.05, "cover": 0.25},
+      "rocks": {"cover": 0.25, "kinds": {"boulder": 0.04, "outcrop": 0.05, "copper_outcrop": 0.30}},
       "forage": {"strawberry": 0.5},
       "ambient": {"pollen": 1.0},
       "ground": {"grass": 1.00, "cover": 0.85, "height": [0.25, 0.60], "color": [0.28, 0.44, 0.11], "dry_color": [0.58, 0.52, 0.26], "dry": 0.15, "narrow": 0, "flowers": 0.10, "bushes": 0.012},
@@ -103,7 +143,7 @@
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [10.0, 160.0],
       "fog": {"density": 0.0009, "height": 60.0}, "detail_fine": 0.70, "material_id": 1, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.06, "outcrops": 0.05, "cover": 0.35},
+      "rocks": {"cover": 0.35, "kinds": {"boulder": 0.06, "outcrop": 0.05, "copper_outcrop": 0.25}},
       "ambient": {"pollen": 0.45},
       "ground": {"grass": 0.55, "cover": 0.70, "height": [0.15, 0.40], "color": [0.20, 0.35, 0.09], "dry_color": [0.45, 0.42, 0.20], "dry": 0.10, "narrow": 0, "flowers": 0.015, "bushes": 0.09},
       "trees": {"density": 0.55, "cover": 0.80, "species": {"oak": 3, "maple": 2.5, "beech": 2.5, "birch": 2, "pine": 0.6, "fir": 0.4}},
@@ -116,7 +156,7 @@
       "base_elevation": 3.0, "amplitude": 8.0, "octaves": 4, "lacunarity": 2.1, "gain": 0.45, "ridge_blend": 0.00, "flatness": 1.80, "detail": 2.8, "flats": 0.3,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [6.0, 60.0],
       "fog": {"density": 0.0025, "height": 60.0}, "detail_fine": 0.85, "material_id": 2, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.02, "outcrops": 0.00, "cover": 0.20},
+      "rocks": {"cover": 0.20, "kinds": {"boulder": 0.02, "outcrop": 0.00}},
       "ground": {"grass": 0.95, "cover": 0.80, "height": [0.55, 1.15], "color": [0.30, 0.42, 0.15], "dry_color": [0.55, 0.50, 0.28], "dry": 0.25, "narrow": 1, "flowers": 0.02, "bushes": 0.03},
       "trees": {"density": 0.35, "cover": 0.60, "species": {"willow": 3, "alder": 3, "birch": 2}}
     },
@@ -127,7 +167,7 @@
       "base_elevation": 90.0, "amplitude": 140.0, "octaves": 6, "lacunarity": 2.0, "gain": 0.52, "ridge_blend": 0.70, "flatness": 0.85,
       "overhang_strength": 0.35, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
       "fog": {"density": 0.0005, "height": 150.0}, "detail_fine": 1.10, "material_id": 3, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.20, "outcrops": 0.35, "cover": 0.60},
+      "rocks": {"cover": 0.60, "kinds": {"boulder": 0.20, "outcrop": 0.35, "iron_seam": 0.40, "coal_seam": 0.35, "onyx_face": 0.25}},
       "ground": {"grass": 0.65, "cover": 0.65, "height": [0.10, 0.30], "color": [0.34, 0.42, 0.16], "dry_color": [0.55, 0.48, 0.26], "dry": 0.45, "narrow": 0, "flowers": 0.04, "bushes": 0.05},
       "trees": {"density": 0.22, "cover": 0.40, "species": {"pine": 3, "fir": 2, "birch": 1}}
     },
@@ -138,7 +178,7 @@
       "base_elevation": 45.0, "amplitude": 70.0, "octaves": 5, "lacunarity": 2.2, "gain": 0.48, "ridge_blend": 0.55, "flatness": 1.10,
       "overhang_strength": 0.45, "cave_density": 0.00, "cave_depth_band": [12.0, 180.0],
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.40, "material_id": 4, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.12, "outcrops": 0.30, "cover": 0.50},
+      "rocks": {"cover": 0.50, "kinds": {"boulder": 0.12, "outcrop": 0.30, "sulphur_vent": 0.35, "obsidian_flow": 0.30, "garnet_face": 0.20}},
       "ground": {"grass": 0.18, "cover": 0.30, "height": [0.15, 0.35], "color": [0.42, 0.42, 0.20], "dry_color": [0.62, 0.54, 0.30], "dry": 0.80, "narrow": 0, "flowers": 0.0, "bushes": 0.02},
       "trees": {"density": 0.08, "cover": 0.25, "species": {"scrub": 3, "snag": 1}}
     },
@@ -149,7 +189,7 @@
       "base_elevation": 55.0, "amplitude": 60.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.30, "flatness": 1.20,
       "overhang_strength": 0.15, "cave_density": 0.00, "cave_depth_band": [10.0, 150.0],
       "fog": {"density": 0.0007, "height": 90.0}, "detail_fine": 0.90, "material_id": 5, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.10, "outcrops": 0.15, "cover": 0.50},
+      "rocks": {"cover": 0.50, "kinds": {"boulder": 0.10, "outcrop": 0.15, "iron_seam": 0.20, "coal_seam": 0.25}},
       "ground": {"grass": 0.35, "cover": 0.50, "height": [0.12, 0.30], "color": [0.24, 0.34, 0.14], "dry_color": [0.48, 0.44, 0.26], "dry": 0.30, "narrow": 0, "flowers": 0.01, "bushes": 0.08},
       "trees": {"density": 0.55, "cover": 0.75, "species": {"spruce": 4, "fir": 3, "pine": 1.5, "birch": 0.5}}
     },
@@ -160,7 +200,7 @@
       "base_elevation": 35.0, "amplitude": 85.0, "octaves": 5, "lacunarity": 2.3, "gain": 0.55, "ridge_blend": 0.80, "flatness": 0.95,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [15.0, 220.0],
       "fog": {"density": 0.0012, "height": 120.0}, "detail_fine": 1.20, "material_id": 6, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.15, "outcrops": 0.25, "cover": 0.55},
+      "rocks": {"cover": 0.55, "kinds": {"boulder": 0.15, "outcrop": 0.25, "sulphur_vent": 0.40, "obsidian_flow": 0.35}},
       "trees": {"density": 0.08, "cover": 0.35, "species": {"snag": 1}}
     },
     {
@@ -170,7 +210,7 @@
       "base_elevation": 110.0, "amplitude": 95.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.48, "ridge_blend": 0.45, "flatness": 1.05,
       "overhang_strength": 0.25, "cave_density": 0.00, "cave_depth_band": [18.0, 200.0],
       "fog": {"density": 0.0008, "height": 100.0}, "detail_fine": 0.35, "material_id": 7, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.08, "outcrops": 0.20, "cover": 0.40}
+      "rocks": {"cover": 0.40, "kinds": {"boulder": 0.08, "outcrop": 0.20, "fulgurite": 0.20}}
     },
     {
       "name": "rift", "tier": 5,
@@ -179,7 +219,7 @@
       "base_elevation": 70.0, "amplitude": 165.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.56, "ridge_blend": 0.90, "flatness": 0.75,
       "overhang_strength": 0.70, "cave_density": 0.00, "cave_depth_band": [25.0, 320.0],
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.20, "material_id": 8, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.15, "outcrops": 0.30, "cover": 0.60},
+      "rocks": {"cover": 0.60, "kinds": {"boulder": 0.15, "outcrop": 0.30, "fulgurite": 0.25, "aether_seam": 0.30}},
       "ground": {"grass": 0.05, "cover": 0.20, "height": [0.10, 0.25], "color": [0.40, 0.40, 0.22], "dry_color": [0.58, 0.52, 0.32], "dry": 0.90, "narrow": 0, "flowers": 0.0, "bushes": 0.0}
     },
     {
@@ -190,7 +230,7 @@
       "base_elevation": 240.0, "amplitude": 210.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.55, "ridge_blend": 0.95, "flatness": 0.70,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [30.0, 400.0],
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.10, "material_id": 7, "water_level_offset": 0.0,
-      "rocks": {"boulders": 0.12, "outcrops": 0.35, "cover": 0.55},
+      "rocks": {"cover": 0.55, "kinds": {"boulder": 0.12, "outcrop": 0.35, "fulgurite": 0.25, "aether_seam": 0.35}},
       "ground": {"grass": 0.0, "cover": 0.0, "height": [0.05, 0.15], "color": [0.55, 0.56, 0.52], "dry_color": [0.62, 0.62, 0.60], "dry": 0.80, "narrow": 0, "flowers": 0.0, "bushes": 0.0}
     }
   ]

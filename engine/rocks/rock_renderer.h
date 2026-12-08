@@ -16,6 +16,7 @@
 #ifndef ENGINE_ROCK_RENDERER_H
 #define ENGINE_ROCK_RENDERER_H
 
+#include "engine/rocks/rock_look.h"
 #include "engine/rocks/rock_mesh.h"
 #include "worldgen/world.h"
 
@@ -37,7 +38,8 @@ struct RockGpu {
     float    rot[4];
     uint32_t biome;
     float    draw_dist;
-    float    pad[2];
+    uint32_t tint;        // the kind's look.tint, 8 bits a channel over [0, 2]
+    float    pad;
 };
 static_assert(sizeof(RockGpu) == 48, "RockInst in rocks.hlsl");
 
@@ -53,6 +55,14 @@ public:
     bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
               std::string& error);
     bool ready() const { return ready_; }
+
+    // What each KIND looks like, indexed as worldgen::RockTable::kinds is.
+    // Set once after init, from archetypes.json; a kind with no entry draws
+    // as an untinted outcrop.
+    void set_looks(const std::vector<RockKindLook>& looks) { looks_ = looks; }
+    bool kind_is_boulder(int kind) const {
+        return kind >= 0 && size_t(kind) < looks_.size() && looks_[size_t(kind)].boulder;
+    }
 
     // Cull `rocks` into this frame's lists.
     void prepare(UINT frame, const std::vector<worldgen::RockInstance>& rocks, const float cam[3],
@@ -88,6 +98,7 @@ private:
 
     bool ready_ = false;
     RockMeshes meshes_;
+    std::vector<RockKindLook> looks_;
     ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
     RockGpu* inst_cpu_[kFrames] = {};
     D3D12_VERTEX_BUFFER_VIEW vbv_ = {};
@@ -99,8 +110,8 @@ private:
     // Physics: one shape per model, bodies by rock id.
     std::vector<int> phys_mesh_;
     PhysicsWorld* phys_ = nullptr;
-    std::unordered_map<uint32_t, uint32_t> colliders_;
-    std::unordered_map<uint32_t, float>    collider_y_;   // the height each was built at
+    std::unordered_map<uint64_t, uint32_t> colliders_;
+    std::unordered_map<uint64_t, float>    collider_y_;   // the height each was built at
     float last_x_ = 1e30f, last_z_ = 1e30f;
     unsigned long long seen_version_ = ~0ull;
 };

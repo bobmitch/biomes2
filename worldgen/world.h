@@ -655,9 +655,12 @@ bool tree_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
                   int i, int j, TreeInstance& out, int* reason = nullptr);
 
 // --- layer 9: rocks -------------------------------------------------------------
-// Boulders and outcrops, each a pure function of its candidate cell like a
-// tree, and pinned the same way. Two classes on their own grids: boulders
-// (kind 0) on small cells, outcrops (kind 1) on large ones that want a slope.
+// Rocks of any KIND, each a pure function of its candidate cell like a tree,
+// and pinned the same way. Each kind has a grid of its own: boulders on small
+// cells, outcrops on large ones that want a slope, and since v24 ADR-015
+// decision 5's ore nodes on larger ones still. `kind` indexes
+// ArchetypeTable::rocks.kinds -- the table's order, never a name, so no
+// placement rule can test for "copper".
 // The engine draws, textures (by `biome`'s rock scan) and collides them.
 struct RockInstance {
     float    x, y, z;        // the rock's origin: centre of its base, set `sink` below its footprint's lowest ground
@@ -665,21 +668,27 @@ struct RockInstance {
     float    size;           // metres across
     float    yaw01;          // [0, 1) of a full turn
     float    tilt01;         // [0, 1), the engine's to interpret
-    uint32_t id;             // rock_id(kind, i, j)
-    uint8_t  kind;           // 0 boulder, 1 outcrop
+    uint64_t id;             // rock_id(kind, i, j)
+    uint16_t kind;           // which row of ArchetypeTable::rocks.kinds
     uint8_t  variant;        // which of the engine's meshes, 0..255
     uint16_t biome;          // the dominant biome where it stands: its material
 };
 
-inline uint32_t rock_id(int kind, int i, int j) {
-    return (static_cast<uint32_t>(kind & 1) << 31) |
-           ((static_cast<uint32_t>(i + 16384) & 0x7FFFu) << 16) |
-           (static_cast<uint32_t>(j + 32768) & 0xFFFFu);
+// A rock's save identity. 64 bits, not 32, and the reason is not the kind
+// count: a kind's CELL is data, so a legal table with a small cell would
+// overflow a tight i/j field and two rocks would quietly share an identity.
+// 24 signed bits each is the whole shipping world at any cell the loader
+// allows (see kRockCellMin). Nothing persists a rock today, so widening it
+// costs nothing now and is the save migration not taken later.
+inline uint64_t rock_id(int kind, int i, int j) {
+    return (static_cast<uint64_t>(kind & 0xFFFF) << 48) |
+           ((static_cast<uint64_t>(i + 8388608) & 0xFFFFFFull) << 24) |
+           (static_cast<uint64_t>(j + 8388608) & 0xFFFFFFull);
 }
 
 enum RockReject {
     ROCK_KEPT = 0, ROCK_OUTSIDE, ROCK_NO_LAND, ROCK_CLEARING, ROCK_ROLL, ROCK_SHORE,
-    ROCK_SLOPE, ROCK_RIVER, ROCK_SURFACE, ROCK_TREE, ROCK_OUTCROP, ROCK_FLAT,
+    ROCK_SLOPE, ROCK_RIVER, ROCK_SURFACE, ROCK_TREE, ROCK_GIVE_WAY, ROCK_FLAT,
     ROCK_REJECT_COUNT
 };
 

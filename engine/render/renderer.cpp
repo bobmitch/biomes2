@@ -3745,6 +3745,14 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         // Layer 9's rocks: the meshes, on the terrain's root signature, and
         // two placement workers.
         if (!rocks_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), error)) return false;
+        {
+            // What each KIND looks like and gives: the half of a layer 9 row
+            // worldgen never reads (rock_look.h), parsed from the same file.
+            std::vector<RockKindLook> looks;
+            if (!load_rock_looks("worldgen/data/archetypes.json", world_.table().rocks, looks, error))
+                return false;
+            rocks_.set_looks(looks);
+        }
         rock_field_.init(&world_, 2);
         if (!mushrooms_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
             return false;
@@ -7458,7 +7466,7 @@ void Renderer::settle_rocks(float dt, bool settle) {
     if (gen != rock_gen_seen_ || rock_field_.version() != rock_field_seen_) {
         rock_gen_seen_ = gen;
         for (const worldgen::RockInstance& r : rock_field_.rocks()) {
-            std::unordered_map<uint32_t, RockSink>::iterator e = rock_sink_.find(r.id);
+            std::unordered_map<uint64_t, RockSink>::iterator e = rock_sink_.find(r.id);
             if (e != rock_sink_.end() && e->second.gen == gen) continue;
             const float drop_now = e != rock_sink_.end() ? e->second.drop : 0.0f;
             const float g0 = r.ground + drop_now;   // the generated ground at its middle
@@ -7502,7 +7510,7 @@ void Renderer::settle_rocks(float dt, bool settle) {
             }
         }
     }
-    for (std::unordered_map<uint32_t, RockSink>::iterator it = rock_sink_.begin(); it != rock_sink_.end();) {
+    for (std::unordered_map<uint64_t, RockSink>::iterator it = rock_sink_.begin(); it != rock_sink_.end();) {
         RockSink& k = it->second;
         if (k.drop < k.target) {
             if (settle) k.drop = k.target;
