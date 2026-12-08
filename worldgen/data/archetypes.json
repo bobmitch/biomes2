@@ -34,6 +34,21 @@
   "detail": {"period": 72.0, "octaves": 3, "gain": 0.5, "fine_period": 16.0, "fine_octaves": 3},
   "_note_flats": "Layer 5b, flat sites, under the golden hash: rare level ground to build on. One candidate per cell (metres), jittered inside its middle 56% so no two touch; a biome's 'flats' is the chance its candidate holds a site (absent is 0). A site's pad radius is drawn from radius; its shoulder, where the ground eases back to the terrain, is shoulder x radius but never under shoulder_min. Kept only where the land is already gentle -- no steeper than max_grade (rise over run) across the pad and out to the shoulder -- dry (shore metres above sea), and river_clear metres from any channel. The pad is pulled level to the mean of its own heights. Trees and rocks keep tree_clear metres past the shoulder, so each site is a glade.",
   "_note_wall": "ADR-015 decision 3: the wall. One closed ring over land and sea alike, at a radius SOLVED PER SEED so that the land outside it is the outside tiers' own quota plus a pocket allowance -- outside_tier 1 and pocket 0.15 make that 28% x 1.15 = 32.2% of land, which lands near r 0.69 (measured 0.656-0.715 over 40 seeds, 0.81 of r_land). A fixed radius cannot do it: r 0.7 leaves 29.8% of land outside on average and the per-seed spread is about 600 m. The profile is a trapezoid, flat across the top and sheer down the last `taper` of its half width; the crest is lifted to max(abs_m over sea level, rise_m over the ground under it), which is what makes the ring closed by construction rather than by hoping. Tuning: ADR-015 leaves width, height and any story gates to the sweep; this is the first setting, chosen to be closed and sheer.",
+  "_note_spawn": "ADR-015 decision 4: the one spawn a seed has. A CLOSED VOCABULARY of checks the data composes -- near_shore_or_river, near_river, near_ore_kind, near_site_kind, same_landmass -- each measured from the spawn, within reach_m unless it names its own within_m, and all of them ON FOOT on the spawn's own landmass. The seed draws a BEARING (a direction, not an angle: rejection sampling normalised with sqrt, so there is no libm anywhere in the search and the spawn is the same point on every machine) and the first candidate in bearing order that meets every check wins. Nothing meets them, and the relax ladder is applied a step at a time and which steps were used is recorded: three verbs, set_within / set_reach / drop, so a step is data rather than a path expression. Past the last step the old rule picks the point. PHASE 2 FAKES TWO KINDS, as the ADR says to: copper_outcrop is any layer-9 outcrop and satyr_shrine is any flat site, until layers 11 and the ore kinds land.",
+  "spawn": {
+    "reach_m": 4000.0,
+    "require": [
+      {"check": "near_shore_or_river", "what": "flint"},
+      {"check": "near_ore_kind", "kind": "copper_outcrop", "what": "copper"},
+      {"check": "near_river", "bank": true, "what": "clay"},
+      {"check": "near_river", "min_depth_m": 1.0, "what": "a waterwheel"}
+    ],
+    "relax": [
+      {"set_reach": 6000.0},
+      {"drop": 3},
+      {"drop": 2}
+    ]
+  },
   "wall": {"outside_tier": 1, "pocket": 0.15, "width_m": 300.0, "taper": 0.15, "rise_m": 90.0, "abs_m": 110.0, "inside_pull": 0.30},
   "flats": {"cell": 320.0, "radius": [14.0, 36.0], "shoulder": 0.6, "shoulder_min": 10.0, "max_grade": 0.08, "river_clear": 15.0, "shore": 2.0, "tree_clear": 3.0},
   "_note_ground": "Ground cover -- grass, flowers, bushes -- drawn by the engine on the GPU from the seed. Presentation only: nothing here reaches the golden hash or a save, and a missing block means bare ground. grass is blade density at full patch (1 = the engine's maximum), cover the share of the biome inside a grass patch, dry how far the colour leans to dry_color, narrow 1 for reeds; flowers and bushes are chances per 1 m cell. Grass thins under a tree canopy by the same patch noise layer 8 plants trees with.",

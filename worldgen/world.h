@@ -49,7 +49,8 @@ enum FeatureId : uint32_t {
     FEATURE_REGIME_AMP   = 20u,    // per-seed draw: regime amplitude
     FEATURE_CAVES        = 21u,    // placed caves: which spot in a cell, and the shape's rolls
     FEATURE_FORAGE       = 22u,    // layer 10: which cells hold a patch of foragables, and its rolls
-    FEATURE_DETAIL_FINE  = 23u     // layer 4's fine micro-relief, the 4-16 m band
+    FEATURE_DETAIL_FINE  = 23u,    // layer 4's fine micro-relief, the 4-16 m band
+    FEATURE_SPAWN        = 24u     // ADR-015 decision 4: the seed's own bearing
 };
 
 inline uint64_t hash64(uint64_t x) {
@@ -398,6 +399,7 @@ struct SeedWorld {
     uint32_t s_rocks = 0, s_rock_patch = 0;
     uint32_t s_detail = 0, s_detail_fine = 0, s_flats = 0, s_caves = 0;
     uint32_t s_forage = 0;
+    uint32_t s_spawn = 0;
     float    land_fraction = 0.0f;
     // --- ADR-015 decision 3: the wall ---
     // Solved per seed between the raster and layer 3, so the engine, the
@@ -755,7 +757,34 @@ struct SpawnPoint {
     float weight = 0.0f;     // the calmest biome's blend weight there
     int   biome = -1;        // the calmest biome's index
     bool  strict = false;    // true when every test passed; false is the fallback
+    // --- ADR-015 decision 4 ---
+    float dirx = 1.0f, dirz = 0.0f;  // the seed's bearing, as a direction
+    // How far down the relax ladder the search had to go: 0 is every
+    // criterion met strictly, N is after N steps, and `relaxed_out` is past
+    // the last step, where the old rule picked the point.
+    int   relax_used = 0;
+    bool  relaxed_out = false;
+    // Per criterion, whether it was met at the point chosen, and what it
+    // measured. Indexed like SpawnTable::require; -1 is "not asked".
+    bool  met[8] = {false, false, false, false, false, false, false, false};
+    float measured[8] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+    int   criteria = 0;
+    int   tested = 0;        // grid points the sweep looked at
+    int   candidates = 0;    // ... of them, those that passed the ground tests
+    // Over every candidate, how often each criterion was the one that failed.
+    // Without it a seed that meets nothing reports a row of unevaluated -1s
+    // and says nothing about which criterion binds.
+    int   failed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 };
+
+// Which connected landmass each CELL belongs to, over the cell graph, and -1
+// for a cell that is not land. ADR-015 decision 4 wants every criterion met
+// "on foot on the same landmass", and the cell graph is the same
+// approximation validate's islandness reading already uses.
+void land_components(const SeedWorld& w, std::vector<int>& comp, int& count);
+
+// The landmass at a point, or -1. Its cell's component.
+int landmass_at(const SeedWorld& w, const std::vector<int>& comp, float x, float z);
 SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
 
 }  // namespace worldgen

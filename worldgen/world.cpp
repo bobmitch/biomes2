@@ -1925,6 +1925,7 @@ SeedWorld build_world(uint64_t world_seed,
     w.s_rocks = feature_seed(world_seed, FEATURE_ROCKS);
     w.s_rock_patch = feature_seed(world_seed, FEATURE_ROCK_PATCH);
     w.s_forage = feature_seed(world_seed, FEATURE_FORAGE);
+    w.s_spawn  = feature_seed(world_seed, FEATURE_SPAWN);
     w.s_detail = feature_seed(world_seed, FEATURE_DETAIL);
     w.s_detail_fine = feature_seed(world_seed, FEATURE_DETAIL_FINE);
     w.s_flats = feature_seed(world_seed, FEATURE_FLATS);
@@ -2239,6 +2240,53 @@ float calm_weight(const SeedWorld& w, const WorldParams& wp, int calm, float x, 
 
 }  // namespace
 
+void land_components(const SeedWorld& w, std::vector<int>& comp, int& count) {
+    const int n = static_cast<int>(w.cells.size());
+    comp.assign(n, -1);
+    count = 0;
+    std::vector<int> stack;
+    for (int i = 0; i < n; ++i) {
+        if (comp[i] >= 0 || !w.cells[i].mostly_land()) continue;
+        const int id = count++;
+        comp[i] = id;
+        stack.push_back(i);
+        while (!stack.empty()) {
+            const int c = stack.back(); stack.pop_back();
+            for (int k = w.graph.offset[c]; k < w.graph.offset[c + 1]; ++k) {
+                const int nb = w.graph.list[k];
+                if (comp[nb] >= 0 || !w.cells[nb].mostly_land()) continue;
+                comp[nb] = id;
+                stack.push_back(nb);
+            }
+        }
+    }
+}
+
+int landmass_at(const SeedWorld& w, const std::vector<int>& comp, float x, float z) {
+    if (comp.empty()) return -1;
+    const int ci = w.lookup.nearest(w.pts, x, z);
+    if (ci < 0 || ci >= static_cast<int>(comp.size())) return -1;
+    return comp[ci];
+}
+
+// ADR-015 decision 4: one spawn per seed, from criteria.
+//
+// The seed draws a BEARING and the first candidate along it that meets every
+// criterion wins, so which side of the world you start on is the seed's and
+// not the geometry's. Before this it was "the passing point nearest the
+// centre", which the inverted world turned into "nearest the rim" -- a rule
+// about the shape of the disc rather than about the start.
+//
+// NO LIBM ANYWHERE IN HERE, and the reason is not invariant 9. find_spawn is
+// downstream of the golden hash, so sin, cos and atan2 are formally allowed.
+// They are still not used, because the REASON for invariant 9 reaches here:
+// glibc and the MSVC CRT differ by an ULP, this is an ordered search, and one
+// ULP can swap two candidates and move the spawn -- which would put two
+// machines in one world at different places and invalidate a save's bed. So
+// the bearing is a DIRECTION drawn by rejection sampling and normalised with
+// sqrt (the house pattern), and the sweep rotates it by its own tangent step
+// and renormalises, which is what the cave tunnels and the wall's ring walk
+// already do.
 SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table) {
     const float kStep      = 16.0f;   // search grid, metres
     const float kSpawnCore = 0.75f;   // calmest weight at the point
@@ -2248,6 +2296,7 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     const float kRingDry   = 0.5f;    // ... and on the ring
     const float kMaxGrade  = 0.25f;   // rise over run, point to each ring point
     const float kTrunk     = 2.5f;    // metres clear of any trunk
+    const float kWallClear = 120.0f;  // metres clear of the ring's footprint
 
     SpawnPoint out;
     if (table.size() == 0) return out;
@@ -2259,7 +2308,6 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
 
     const float R  = wp.radius;
     const float sea = table.sea_level;
-    // Eight ring directions without trigonometry: the axes and the diagonals.
     const float d = 0.70710678f;
     const float rx[8] = {1.0f, d, 0.0f, -d, -1.0f, -d, 0.0f, d};
     const float rz[8] = {0.0f, d, 1.0f, d, 0.0f, -d, -1.0f, -d};
@@ -2268,6 +2316,8 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
         const float r = std::sqrt(x * x + z * z) / R;
         return terrain_height(w, wp, table, x, z, r);
     };
+    // Today's tests, unchanged: the point is well inside the calmest biome,
+    // dry, gentle over a 60 m ring, clear of channels and of trunks.
     auto passes = [&](float x, float z, float& ground) {
         if (calm_weight(w, wp, calm, x, z) < kSpawnCore) return false;
         ground = height_at(x, z);
@@ -2297,25 +2347,322 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
         return true;
     };
 
-    // Square rings of grid points outward from the origin. A point found in
-    // ring k may not be the nearest -- ring k + 1's middle is nearer than
-    // ring k's corner -- so the search carries on until a ring cannot hold
-    // anything nearer. Ties go to the first point visited.
+    // --- the criteria -------------------------------------------------------
+    const SpawnTable& st = table.spawn;
+    std::vector<int> comp;
+    int ncomp = 0;
+    if (st.present) land_components(w, comp, ncomp);
+    out.criteria = static_cast<int>(st.require.size());
+    if (out.criteria > 8) out.criteria = 8;
+
+    // The sea's edge, by marching outward in eight directions until the
+    // ground drops under sea level. Only asked when no river is near, since
+    // near_shore_or_river is satisfied by either and the river is a lookup.
+    // The nearest river WITHIN a radius, walking as many river bins as that
+    // radius covers.
     //
-    // ADR-015 reverses the order with the field. With danger running inward
-    // the calmest biome is the OUTER land ring, so "the passing point nearest
-    // the centre" would hand the player the innermost meadow -- the one
-    // pressed against the wall, the most dangerous edge of the safe zone --
-    // and would walk a million grid points to find it: the search is square
-    // rings at 16 m, and reaching r 0.75 is ring 469, which is 881k points
-    // against today's ~1k. Measured in validate as 46 s a run becoming
-    // minutes, since find_spawn runs once per seed in the metrics.
+    // nearest_river cannot answer this and silently says "no river" when
+    // asked: it searches the 3 x 3 bins round the point, which at a 256-wide
+    // grid over 20 km is about 234 m, and returns 3e38 beyond that. It is
+    // built for the CARVE, where only segments that could touch the sample
+    // matter. Using it for "is there a river within 400 m" made the criterion
+    // fail identically at reach 400, 800, 1500 and 3000 -- four sweeps that
+    // read the same to the digit, which is what said the distance was not
+    // what was being tested.
+    auto river_within = [&](float x, float z, float max_r, float& out_w, float& out_d) {
+        (void)max_r;
+        out_w = 0.0f; out_d = 0.0f;
+        float best = 3.4e38f;
+        // THE WHOLE LIST, not the bin grid. A seed has about a hundred river
+        // segments, so the scan is a hundred distances; walking the bins a
+        // 3 km radius covers is 78 x 78 of them, and at 4096 candidates and
+        // three criteria that came to 25 million bin visits -- 700 ms of the
+        // 705 ms a seed. The bin grid exists for the per-sample CARVE, where
+        // a hundred segments is not affordable and 3 x 3 bins is.
+        for (size_t m = 0; m < w.rivers.size(); ++m) {
+            const SeedWorld::RiverSeg& sg = w.rivers[m];
+            const float dd = river_segment_distance(x, z, sg.ax, sg.az, sg.bx, sg.bz);
+            if (dd < best) { best = dd; out_w = sg.width; out_d = sg.depth; }
+        }
+        return best;
+    };
+
+    auto land_mask = [&](float x, float z) {
+        const float r = std::sqrt(x * x + z * z) / R;
+        return layer0_mask(x, z, r, w.l0, 0.0f) > wp.sea_level;
+    };
+    auto shore_distance = [&](float x, float z, float reach) {
+        float best = 3.4e38f;
+        const float step = 20.0f;
+        for (int k = 0; k < 8; ++k) {
+            for (float t = step; t <= reach; t += step) {
+                // LAYER 0, not terrain_height: it is the same definition of
+                // land the cell records, the quotas and validate all use, and
+                // it is one noise stack against a full field evaluation.
+                if (!land_mask(x + rx[k] * t, z + rz[k] * t)) { if (t < best) best = t; break; }
+            }
+        }
+        return best;
+    };
+    // The nearest rock of a kind, over the cells its class could occupy.
+    // PHASE 2 FAKES THE KIND: ADR-015 says to, until decision 5's ore kinds
+    // exist, so copper_outcrop is any layer-9 OUTCROP.
+    // ONCE per seed, not per candidate. Scanning the reach round each point
+    // meant rocks_in_cells over ~360 cells for every candidate that got this
+    // far, which is a few hundred full field evaluations apiece -- 12 seeds
+    // did not finish in ten minutes. The outcrops in the search band do not
+    // move, so they are collected once and the check is a loop over a list.
+    // Built lazily: a table with no near_ore_kind criterion never pays.
+    std::vector<float> ore_x, ore_z;
+    std::vector<int>   ore_home;
+    bool ore_built = false;
+    auto build_ores = [&](float r_lo, float r_hi) {
+        ore_built = true;
+        if (!table.rocks.present) return;
+        const RockClass& rc = table.rocks.outcrop;
+        if (rc.cell <= 0.0f) return;
+        const int n = static_cast<int>(std::ceil(r_hi / rc.cell)) + 1;
+        std::vector<RockInstance> rs;
+        for (int j = -n; j < n; ++j) {
+            for (int i = -n; i < n; ++i) {
+                // The cell's own corner is enough to reject the whole annulus
+                // miss: a cell is 48 m and the band is kilometres deep.
+                const float cx = (static_cast<float>(i) + 0.5f) * rc.cell;
+                const float cz = (static_cast<float>(j) + 0.5f) * rc.cell;
+                const float cr = std::sqrt(cx * cx + cz * cz);
+                if (cr < r_lo - rc.cell || cr > r_hi + rc.cell) continue;
+                RockInstance one;
+                if (!rock_at_cell(w, wp, table, 1, i, j, one)) continue;
+                ore_x.push_back(one.x);
+                ore_z.push_back(one.z);
+                ore_home.push_back(landmass_at(w, comp, one.x, one.z));
+            }
+        }
+    };
+    auto ore_distance = [&](float x, float z) {
+        float best = 3.4e38f;
+        const int home = landmass_at(w, comp, x, z);
+        for (size_t m = 0; m < ore_x.size(); ++m) {
+            if (ore_home[m] != home) continue;
+            const float dx = ore_x[m] - x, dz = ore_z[m] - z;
+            const float dd = dx * dx + dz * dz;
+            if (dd < best) best = dd;
+        }
+        return best < 3.0e38f ? std::sqrt(best) : 3.4e38f;
+    };
+    // ... and the nearest site. PHASE 2 FAKES THIS ONE TOO: satyr_shrine is
+    // any layer-5b FLAT SITE until the sites layer lands.
+    auto site_distance = [&](float x, float z) {
+        float best = 3.4e38f;
+        const int home = landmass_at(w, comp, x, z);
+        for (size_t m = 0; m < w.flats.size(); ++m) {
+            const float dx = w.flats[m].x - x, dz = w.flats[m].z - z;
+            const float dd = std::sqrt(dx * dx + dz * dz);
+            if (dd < best && landmass_at(w, comp, w.flats[m].x, w.flats[m].z) == home) best = dd;
+        }
+        return best;
+    };
+    // One criterion at a point. `measured` is what it found, for the report.
+    auto meets = [&](const SpawnCriterion& sc, float reach, float x, float z, float& measured) {
+        const float within = sc.within_m > 0.0f ? sc.within_m : reach;
+        float rw = 0.0f, rd = 0.0f;
+        const float dr = river_within(x, z, within, rw, rd);
+        if (sc.check == SPAWN_NEAR_SHORE_OR_RIVER) {
+            if (dr <= within) { measured = dr; return true; }
+            measured = shore_distance(x, z, within);
+            return measured <= within;
+        }
+        if (sc.check == SPAWN_NEAR_RIVER) {
+            measured = dr;
+            if (dr > within) return false;
+            if (sc.min_depth_m > 0.0f && rd < sc.min_depth_m) return false;
+            // `bank` wants the bank rather than the water: outside the
+            // channel, which the spawn always is (passes() keeps 10 m clear
+            // of one), so it is the clearance that matters.
+            if (sc.bank && dr < rw) return false;
+            return true;
+        }
+        if (sc.check == SPAWN_NEAR_ORE_KIND) {
+            measured = ore_distance(x, z);
+            return measured <= within;
+        }
+        if (sc.check == SPAWN_NEAR_SITE_KIND) {
+            measured = site_distance(x, z);
+            return measured <= within;
+        }
+        measured = 0.0f;
+        return landmass_at(w, comp, x, z) >= 0;
+    };
+
+    // --- the bearing --------------------------------------------------------
+    // A DIRECTION, not an angle: rejection sampling on the unit disc,
+    // normalised with sqrt. Invariant 9's own recipe, used here for invariant
+    // 9's own reason even though it does not formally reach this far.
+    float bx = 1.0f, bz = 0.0f;
+    {
+        uint32_t h = w.s_spawn;
+        for (int t = 0; t < 64; ++t) {
+            const float ux = tree_unit(h) * 2.0f - 1.0f;
+            h = h * 1664525u + 1013904223u;
+            const float uz = tree_unit(h) * 2.0f - 1.0f;
+            h = h * 1664525u + 1013904223u;
+            const float q = ux * ux + uz * uz;
+            if (q > 0.05f && q <= 1.0f) {
+                const float inv = 1.0f / std::sqrt(q);
+                bx = ux * inv; bz = uz * inv;
+                break;
+            }
+        }
+    }
+    out.dirx = bx; out.dirz = bz;
+
+    // The band a start may sit in: outside the ring, inside the land's edge.
+    const float r_lo = (w.r_wall_m > 0.0f ? w.r_wall_m + 0.5f * table.wall.width_m + kWallClear
+                                          : 0.0f);
+    const float r_hi = 0.9f * R;
+
+    // One sweep, at one rung of the relax ladder. Bearings outward from the
+    // seed's own, alternating sides, and radii across the band; the first
+    // point that passes everything wins.
+    // The order the criteria are TESTED in: a lookup first, a list scan next,
+    // a march last.
+    std::vector<size_t> order;
+    {
+        const int cost[SPAWN_CHECK_COUNT] = {2, 0, 3, 1, 0};
+        for (size_t c = 0; c < st.require.size() && c < 8; ++c) order.push_back(c);
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            const int ca = cost[st.require[a].check], cb = cost[st.require[b].check];
+            return ca != cb ? ca < cb : a < b;
+        });
+    }
+
+    // ONE sweep collects the candidates, in bearing order; the relax ladder
+    // then walks that list. passes() does not depend on which rung we are on,
+    // so sweeping again per rung re-evaluated the same ten field calls per
+    // point four times over -- 1.5 M points and seven seconds a seed.
     //
-    // So the rings run INWARD from the rim instead, which is the same rule
-    // with the radius reversed: the passing point nearest the edge of the
-    // world. This is a PLACEHOLDER. ADR-015 decision 4 (phase 2) replaces the
-    // ordering entirely with a per-seed bearing and a list of criteria, and
-    // deletes "nearest to anything" along with it.
+    // The list is CAPPED, and the cap is an approximation stated out loud: a
+    // criterion met only by the 4097th candidate in bearing order is missed.
+    // In exchange the cost is bounded by how fast candidates are found rather
+    // than by the size of the disc.
+    const size_t kMaxCandidates = 4096;
+    std::vector<float> cand_x, cand_z, cand_g;
+
+    // Rung 0 is tested AS THE SWEEP RUNS, which is both faster and more
+    // faithful to "the first candidate in bearing order that meets all of
+    // them": collecting 4096 first and testing after gives the same answer
+    // and pays for every candidate even when the first one wins. Measured,
+    // the collection is the whole cost -- passes() is ten field evaluations
+    // and runs on every land point until the cap is reached.
+    bool have_rung0 = false;
+    std::vector<char> want0(st.require.size(), 1);
+    if (st.present && !st.require.empty()) {
+        bool needs_ore = false;
+        for (size_t c = 0; c < st.require.size(); ++c)
+            if (st.require[c].check == SPAWN_NEAR_ORE_KIND) needs_ore = true;
+        if (needs_ore && !ore_built) build_ores(r_lo, r_hi);
+        have_rung0 = true;
+    }
+    auto try_criteria = [&](const std::vector<SpawnCriterion>& req, float reach,
+                            const std::vector<char>& want, bool count_fail,
+                            float x, float z, float g) {
+        bool all = true;
+        float meas[8] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+        bool  hit[8]  = {false, false, false, false, false, false, false, false};
+        // CHEAPEST FIRST, and short-circuit. The data's order is what the
+        // player is told; which order they are TESTED in is the engine's
+        // business, and an ore scan ahead of a river lookup pays for the dear
+        // one on every candidate.
+        for (size_t oc = 0; oc < order.size(); ++oc) {
+            const size_t c = order[oc];
+            if (!want[c]) continue;
+            hit[c] = meets(req[c], reach, x, z, meas[c]);
+            if (!hit[c]) {
+                all = false;
+                // WHICH criterion binds, over every candidate: without it a
+                // failing seed reports a row of unevaluated -1s and says
+                // nothing about why.
+                if (count_fail && c < 8) ++out.failed[c];
+                break;
+            }
+        }
+        if (!all) return false;
+        out.x = x; out.z = z; out.ground = g;
+        out.weight = calm_weight(w, wp, calm, x, z);
+        for (int c = 0; c < 8; ++c) { out.met[c] = hit[c]; out.measured[c] = meas[c]; }
+        return true;
+    };
+
+    {
+        float px = bx, pz = bz;   // rotating one way ...
+        float qx = bx, qz = bz;   // ... and the other
+        const float arc = kStep / ((r_lo + r_hi) * 0.5f);   // one grid step of arc
+        const int kMaxBearings = static_cast<int>(3.14159265f / arc) + 1;
+        for (int b = 0; b <= kMaxBearings && cand_x.size() < kMaxCandidates; ++b) {
+            for (int side = 0; side < (b == 0 ? 1 : 2); ++side) {
+                const float dx = side == 0 ? px : qx, dz = side == 0 ? pz : qz;
+                for (float r = r_lo; r <= r_hi; r += kStep) {
+                    const float x = dx * r, z = dz * r;
+                    ++out.tested;
+                    // Most of the band is sea and passes() costs ten full
+                    // field evaluations. Layer 0 rejects a sea point for one
+                    // noise stack, and it is the same definition of land the
+                    // cell records and the quotas use.
+                    if (!land_mask(x, z)) continue;
+                    float g = 0.0f;
+                    if (!passes(x, z, g)) continue;
+                    if (have_rung0 && try_criteria(st.require, st.reach_m, want0, true, x, z, g)) {
+                        out.strict = true;
+                        out.relax_used = 0;
+                        out.candidates = static_cast<int>(cand_x.size()) + 1;
+                        return out;
+                    }
+                    cand_x.push_back(x); cand_z.push_back(z); cand_g.push_back(g);
+                    if (cand_x.size() >= kMaxCandidates) break;
+                }
+                if (cand_x.size() >= kMaxCandidates) break;
+            }
+            // Rotate both bearings one grid step of arc, renormalising with
+            // sqrt so neither drifts off the unit circle.
+            {
+                const float nx = px - pz * arc, nz = pz + px * arc;
+                const float inv = 1.0f / std::sqrt(nx * nx + nz * nz);
+                px = nx * inv; pz = nz * inv;
+            }
+            {
+                const float nx = qx + qz * arc, nz = qz - qx * arc;
+                const float inv = 1.0f / std::sqrt(nx * nx + nz * nz);
+                qx = nx * inv; qz = nz * inv;
+            }
+        }
+    }
+    out.candidates = static_cast<int>(cand_x.size());
+
+    if (st.present && !st.require.empty() && !cand_x.empty()) {
+        std::vector<char> want(st.require.size(), 1);
+        std::vector<SpawnCriterion> req = st.require;
+        float reach = st.reach_m;
+        for (size_t step = 1; step <= st.relax.size(); ++step) {
+            {
+                const SpawnRelaxStep& rs = st.relax[step - 1];
+                if (rs.verb == RELAX_SET_REACH) reach = rs.to;
+                else if (rs.verb == RELAX_SET_WITHIN) req[static_cast<size_t>(rs.index)].within_m = rs.to;
+                else want[static_cast<size_t>(rs.index)] = 0;
+            }
+            for (size_t m = 0; m < cand_x.size(); ++m) {
+                if (!try_criteria(req, reach, want, false, cand_x[m], cand_z[m], cand_g[m])) continue;
+                out.strict = false;
+                out.relax_used = static_cast<int>(step);
+                return out;
+            }
+        }
+        out.relaxed_out = true;
+        out.relax_used = static_cast<int>(st.relax.size()) + 1;
+    }
+
+    // Past the last rung, the old rule: the passing point nearest the rim
+    // (or the centre, with the field the other way up), and the driest,
+    // calmest point found if nothing passes at all.
     float best_d2 = 3.4e38f;
     bool  found = false;
     float fb_w = -1.0f, fb_d2 = 3.4e38f;
@@ -2326,8 +2673,6 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
         const int k = wp.danger_invert ? kstart + kstep_dir * kk : kk;
         if (k < 0) break;
         const float inner = static_cast<float>(k) * kStep;
-        // Inward, "nearest the rim" means the LARGEST radius that passes, so
-        // a ring further in can never beat one already found.
         if (found && wp.danger_invert) break;
         if (found && !wp.danger_invert && inner * inner > best_d2) break;
         for (int j = -k; j <= k; ++j) {
@@ -2342,7 +2687,7 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
                 float g = 0.0f;
                 if (passes(x, z, g)) {
                     best_d2 = d2; found = true;
-                    out.x = x; out.z = z; out.ground = g; out.strict = true;
+                    out.x = x; out.z = z; out.ground = g; out.strict = !st.present;
                     out.weight = calm_weight(w, wp, calm, x, z);
                 } else if (!found) {
                     const float cw = calm_weight(w, wp, calm, x, z);

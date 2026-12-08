@@ -65,6 +65,12 @@ struct SeedResult {
     // old >= 75% foot-connectivity assertion was retired.
     // --- ADR-015 phase 1 ---
     float centre_share = 0.0f;  // the geometric row's share of land (a reading)
+    // ADR-015 decision 4: the spawn, as the criteria search found it.
+    bool  spawn_strict = false;     // every criterion met, no relax step used
+    bool  spawn_relaxed_out = false; // past the last rung: the old rule picked it
+    int   spawn_relax = 0;
+    int   spawn_fail_worst = -1;    // the criterion that bound most often
+    float spawn_dist = 0.0f;
     float r_wall = 0.0f;        // this seed's solved ring, normalised
     float wall_outside = 0.0f;  // share of land outside it
     float wall_pocket = 0.0f;   // of that, the share NOT in an outside tier
@@ -380,6 +386,15 @@ static SeedResult eval_seed(uint64_t world_seed,
         out.regime_mean = w.l0.regime_mean;
         out.regime_amp = w.l0.regime_amp;
         const SpawnPoint sp = find_spawn(w, wp, table);
+        out.spawn_strict = sp.strict;
+        out.spawn_relaxed_out = sp.relaxed_out;
+        out.spawn_relax = sp.relax_used;
+        out.spawn_dist = std::sqrt(sp.x * sp.x + sp.z * sp.z);
+        {
+            int most = 0;
+            for (int c = 0; c < sp.criteria && c < 8; ++c)
+                if (sp.failed[c] > most) { most = sp.failed[c]; out.spawn_fail_worst = c; }
+        }
         const FootReach fr = foot_reach(w, wp, sp.x, sp.z, 384);
         out.reach_share = fr.reach_share;
         out.reach_biomes = fr.biomes_reached;
@@ -1217,6 +1232,10 @@ struct Summary {
     int home_failures = 0;       // spawn landmass too small to be playable
     int boat_failures = 0;       // a biome unreachable even by sea
     // --- ADR-015 phase 1 ---
+    int   spawn_strict_n = 0, spawn_relaxed_out_n = 0;
+    int   spawn_relax_hist[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int   spawn_bind[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    float mean_spawn_dist = 0.0f;
     int   wall_failures = 0;       // a gap in the ring, or an outside tier inside it
     int   wall_tier_breaks = 0;
     int   wall_gaps = 0;
@@ -1342,6 +1361,11 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         // by the spawn check.
         if (r.home_cells < kHomeMinCells) ++sm.home_failures;
         if (!r.boat_all_biomes) ++sm.boat_failures;
+        if (r.spawn_strict) ++sm.spawn_strict_n;
+        if (r.spawn_relaxed_out) ++sm.spawn_relaxed_out_n;
+        if (r.spawn_relax >= 0 && r.spawn_relax < 8) ++sm.spawn_relax_hist[r.spawn_relax];
+        if (r.spawn_fail_worst >= 0 && r.spawn_fail_worst < 8) ++sm.spawn_bind[r.spawn_fail_worst];
+        sm.mean_spawn_dist += r.spawn_dist;
         if (r.wall_gaps > 0 || r.wall_tier_breaks > 0) ++sm.wall_failures;
         sm.wall_gaps += r.wall_gaps;
         sm.wall_tier_breaks += r.wall_tier_breaks;
@@ -1512,6 +1536,7 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
     }
     if (!lands.empty()) sm.sd_land_frac = std::sqrt(sm.sd_land_frac / lands.size());
     sm.mean_quota_err *= inv; sm.mean_spearman *= inv;
+    sm.mean_spawn_dist *= inv;
     sm.mean_r_wall *= inv; sm.mean_wall_outside *= inv; sm.mean_wall_pocket *= inv;
     sm.mean_centre_share *= inv;
     sm.mean_patch_cells *= inv; sm.mean_patch_km2 *= inv;
@@ -2578,8 +2603,22 @@ int main(int argc, char** argv) {
             const float d = std::sqrt(sp.x * sp.x + sp.z * sp.z);
             dist.push_back(d);
             if (sp.strict) ++strict;
-            std::printf("  seed %3d  (%7.0f, %7.0f)  %5.0f m from centre, ground %5.1f m, calm weight %.2f%s\n",
-                        s, sp.x, sp.z, d, sp.ground, sp.weight, sp.strict ? "" : "  FALLBACK");
+            // ADR-015 decision 4: which rung of the relax ladder it needed,
+            // and what each criterion measured at the point it chose.
+            std::string crit;
+            for (int c = 0; c < sp.criteria; ++c) {
+                char one[48];
+                std::snprintf(one, sizeof one, " %s%s%.0f/%d",
+                              c < static_cast<int>(table.spawn.require.size())
+                                  ? table.spawn.require[c].what.c_str() : "?",
+                              sp.met[c] ? " " : " X", sp.measured[c], sp.failed[c]);
+                crit += one;
+            }
+            std::printf("  seed %3d  (%7.0f, %7.0f)  %5.0f m from centre, ground %5.1f m, calm weight %.2f"
+                        "  relax %d%s  [%s] %d cand of %d tested%s\n",
+                        s, sp.x, sp.z, d, sp.ground, sp.weight, sp.relax_used,
+                        sp.relaxed_out ? "!" : "", crit.c_str(), sp.candidates, sp.tested,
+                        sp.strict ? "" : "  RELAXED");
         }
         std::sort(dist.begin(), dist.end());
         std::printf("start point over %d seeds: %d strict; distance from centre median %.0f m, max %.0f m; "
@@ -3073,6 +3112,13 @@ int main(int argc, char** argv) {
 
         std::printf("\nchecks over %d seeds\n", nseeds);
         char d[512];
+        // ADR-015's two new verdicts, computed here so the conjunction at the
+        // bottom can see them. The file already records what happens when it
+        // cannot: "It printed FAIL and never failed the run."
+        const bool wall_ok = !table.wall.present || s.wall_failures == 0;
+        const bool spawn_crit_ok = !table.spawn.present ||
+            ((s.seeds > 0 && double(s.spawn_strict_n) / s.seeds >= 0.95) &&
+             s.spawn_relaxed_out_n == 0);
 
         std::snprintf(d, sizeof(d), "%d seeds missing a biome", s.presence_failures);
         line("presence", s.presence_failures == 0, d);
@@ -3116,7 +3162,7 @@ int main(int argc, char** argv) {
             std::snprintf(d, sizeof(d), "%d gaps and %d start-tier cells inside, over %d seeds; "
                           "crest clears the ground by %.1f m at worst and the sea by %.1f m",
                           s.wall_gaps, s.wall_tier_breaks, s.seeds, s.min_wall_rise, s.min_wall_abs);
-            line("wall closed", s.wall_failures == 0, d);
+            line("wall closed", wall_ok, d);
             // The pocket: what the allowance in r_wall is actually spent on.
             // A reading with a stated target rather than an assertion -- the
             // ADR calls 10-20% the aim and `pocket` is the lever, and which
@@ -3178,6 +3224,36 @@ int main(int argc, char** argv) {
                       s.min_rsize, s.max_rsize, s.min_rmean, s.max_rmean, s.min_ramp, s.max_ramp,
                       wp.regime_draw ? " (drawn per seed)" : " (fixed)");
         std::printf("  %-18s %-6s %s\n", "", "", d);
+        // ADR-015 decision 4's own bar: at least 95% meet every criterion
+        // strictly, and no seed reaches the last fallback.
+        if (table.spawn.present) {
+            const double strict_share = s.seeds > 0 ? double(s.spawn_strict_n) / s.seeds : 0.0;
+            std::string hist;
+            for (int k = 0; k < 8; ++k) {
+                if (!s.spawn_relax_hist[k]) continue;
+                char t[32];
+                std::snprintf(t, sizeof t, "  %d:%d", k, s.spawn_relax_hist[k]);
+                hist += t;
+            }
+            std::snprintf(d, sizeof(d), "%d of %d meet every criterion strictly (%.1f%%, bar 95%%), "
+                          "%d past the last rung (bar 0); relax used ->%s; mean %.0f m from the centre",
+                          s.spawn_strict_n, s.seeds, 100.0 * strict_share,
+                          s.spawn_relaxed_out_n, hist.c_str(), s.mean_spawn_dist);
+            line("spawn criteria", spawn_crit_ok, d);
+            {
+                std::string bind;
+                for (int k = 0; k < 8 && k < int(table.spawn.require.size()); ++k) {
+                    if (!s.spawn_bind[k]) continue;
+                    char t[64];
+                    std::snprintf(t, sizeof t, "  %s:%d", table.spawn.require[k].what.c_str(),
+                                  s.spawn_bind[k]);
+                    bind += t;
+                }
+                std::snprintf(d, sizeof(d), "the criterion that bound most often, per seed:%s",
+                              bind.empty() ? "  none" : bind.c_str());
+                std::printf("  %-18s %-6s %s\n", "", "", d);
+            }
+        }
         std::snprintf(d, sizeof(d), "%d seeds without a coastal spawn in the calmest biome",
                       s.spawn_failures);
         line("spawn", s.spawn_failures == 0, d);
@@ -3330,6 +3406,8 @@ int main(int argc, char** argv) {
                          // It printed FAIL and never failed the run: the
                          // entrance check was missing from this conjunction.
                          s.entrance_failures == 0 &&
+                         // ... and ADR-015's, for the same reason.
+                         wall_ok && spawn_crit_ok &&
                          ns <= 1600.0 && golden_ok && sheet_ok;
         std::printf("\n%s\n", all ? "ALL CHECKS PASSED" : "FAILED");
         return all ? 0 : 1;

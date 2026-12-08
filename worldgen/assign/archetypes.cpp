@@ -309,6 +309,62 @@ ArchetypeTable load_archetypes(const std::string& path) {
         wt.inside_pull  = wv.has("inside_pull") ? static_cast<float>(wv.number("inside_pull")) : 0.0f;
     }
 
+    if (root.has("spawn")) {
+        const jsonlite::Value& sv = root.obj.at("spawn");
+        SpawnTable& st = t.spawn;
+        st.present = true;
+        st.reach_m = static_cast<float>(sv.number("reach_m"));
+        const jsonlite::Array& req = sv.array("require");
+        for (size_t k = 0; k < req.size(); ++k) {
+            const jsonlite::Value& c = req[k];
+            SpawnCriterion sc;
+            const std::string nm = c.string("check");
+            if      (nm == "near_shore_or_river") sc.check = SPAWN_NEAR_SHORE_OR_RIVER;
+            else if (nm == "near_river")          sc.check = SPAWN_NEAR_RIVER;
+            else if (nm == "near_ore_kind")       sc.check = SPAWN_NEAR_ORE_KIND;
+            else if (nm == "near_site_kind")      sc.check = SPAWN_NEAR_SITE_KIND;
+            else if (nm == "same_landmass")       sc.check = SPAWN_SAME_LANDMASS;
+            else throw std::runtime_error("archetypes: spawn.require has an unknown check '" + nm + "'");
+            sc.what        = c.has("what") ? c.string("what") : std::string();
+            sc.kind        = c.has("kind") ? c.string("kind") : std::string();
+            sc.within_m    = c.has("within_m") ? static_cast<float>(c.number("within_m")) : 0.0f;
+            sc.min_depth_m = c.has("min_depth_m") ? static_cast<float>(c.number("min_depth_m")) : 0.0f;
+            sc.bank        = c.has("bank") && c.boolean("bank");
+            st.require.push_back(sc);
+        }
+        if (sv.has("relax")) {
+            const jsonlite::Array& rx = sv.array("relax");
+            for (size_t k = 0; k < rx.size(); ++k) {
+                const jsonlite::Value& c = rx[k];
+                SpawnRelaxStep rs;
+                if (c.has("drop")) {
+                    rs.verb = RELAX_DROP;
+                    rs.index = static_cast<int>(c.number("drop"));
+                } else if (c.has("set_reach")) {
+                    rs.verb = RELAX_SET_REACH;
+                    rs.to = static_cast<float>(c.number("set_reach"));
+                } else if (c.has("set_within")) {
+                    rs.verb = RELAX_SET_WITHIN;
+                    rs.index = static_cast<int>(c.number("set_within"));
+                    rs.to = static_cast<float>(c.number("to"));
+                } else {
+                    throw std::runtime_error("archetypes: a spawn.relax step needs drop, set_reach or set_within");
+                }
+                if (rs.verb != RELAX_SET_REACH &&
+                    (rs.index < 0 || rs.index >= static_cast<int>(st.require.size())))
+                    throw std::runtime_error("archetypes: a spawn.relax step names a criterion that is not there");
+                st.relax.push_back(rs);
+            }
+        }
+        if (!(st.reach_m > 0.0f) || st.require.empty())
+            throw std::runtime_error("archetypes: spawn needs reach_m > 0 and at least one require");
+        for (size_t k = 0; k < st.require.size(); ++k) {
+            const SpawnCriterion& sc = st.require[k];
+            if ((sc.check == SPAWN_NEAR_ORE_KIND || sc.check == SPAWN_NEAR_SITE_KIND) && sc.kind.empty())
+                throw std::runtime_error("archetypes: a spawn near_ore_kind / near_site_kind needs a kind");
+        }
+    }
+
     const jsonlite::Array& list = root.array("biomes");
     t.biomes.reserve(list.size());
 

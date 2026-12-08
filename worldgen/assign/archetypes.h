@@ -250,6 +250,48 @@ struct CaveTable {
     bool  present     = false;
 };
 
+// ADR-015 decision 4: where a seed puts its one spawn point.
+//
+// A CLOSED VOCABULARY of checks that the data composes, which is decision 0's
+// rule -- a new kind of thing is a new row, and only a new VERB is new code.
+// Every check is measured from the spawn and, since a start you cannot walk
+// out of is no start, on the same landmass as it.
+enum SpawnCheck {
+    SPAWN_NEAR_SHORE_OR_RIVER = 0,  // flint: a beach or a gravel bank
+    SPAWN_NEAR_RIVER          = 1,  // clay on a bank, or depth for a waterwheel
+    SPAWN_NEAR_ORE_KIND       = 2,  // an ore node of a named kind
+    SPAWN_NEAR_SITE_KIND      = 3,  // a site of a named kind (the first shrine)
+    SPAWN_SAME_LANDMASS       = 4,  // explicit, for a check that wants only that
+    SPAWN_CHECK_COUNT         = 5
+};
+
+struct SpawnCriterion {
+    int         check = SPAWN_NEAR_SHORE_OR_RIVER;
+    std::string what;        // diagnostics: what the player is meant to find
+    std::string kind;        // the ore or site kind, for the two that take one
+    float       within_m = 0.0f;   // 0 means "the spawn block's reach_m"
+    float       min_depth_m = 0.0f;
+    bool        bank = false;
+};
+
+// One step of the relax ladder, applied in order when nothing meets the full
+// list. Three verbs, so that a step is data rather than a path expression:
+// widen one criterion, widen the global reach, or stop requiring a criterion.
+enum SpawnRelax { RELAX_SET_WITHIN = 0, RELAX_SET_REACH = 1, RELAX_DROP = 2 };
+
+struct SpawnRelaxStep {
+    int   verb = RELAX_DROP;
+    int   index = 0;      // which criterion, for SET_WITHIN and DROP
+    float to = 0.0f;      // the new distance, for the two SET verbs
+};
+
+struct SpawnTable {
+    float reach_m = 400.0f;        // how far "near" is, unless a criterion says
+    std::vector<SpawnCriterion> require;
+    std::vector<SpawnRelaxStep> relax;
+    bool  present = false;
+};
+
 struct ArchetypeTable {
     std::vector<BiomeArchetype> biomes;
     float sea_level = 0.0f;
@@ -260,6 +302,7 @@ struct ArchetypeTable {
     CaveTable caves;
     ForageTable forage;
     WallTable wall;
+    SpawnTable spawn;
 
     size_t size() const { return biomes.size(); }
     const BiomeArchetype& operator[](size_t i) const { return biomes[i]; }
