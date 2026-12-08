@@ -213,7 +213,7 @@ A site kind is a row in `archetypes.json`'s new `sites` block:
 | `spread` | minimum angular separation round the centre, for boss sites |
 | `spacing_m` | minimum distance to another site |
 | `needs` | terrain tests from a closed vocabulary: `max_slope`, `below_sea_m`, `above_sea_m`, `near_river_m`, `on_ridge` |
-| `stamp` | one of a closed set of ground changes, with sizes: `pad`, `bowl`, `sunken_floor`, `trench`, `terraces` |
+| `stamp` | a BLOCK: a `kind` from a closed set -- `pad`, `bowl`, `sunken_floor`, `trench`, `terraces` -- and its numbers. See below |
 | `outside_wall` | true, false, or either |
 
 Kinds for tiers 1 to 5:
@@ -230,8 +230,71 @@ Kinds for tiers 1 to 5:
 | War temple | 4 | 3-4 | Highland, on a pass or ridge | Terraced pad |
 | Sky-temple | 5 | 1 | Olympus summit | Pad |
 
+**The stamp is per KIND, not a flag, and two of the five are already
+built.** Asked on 2026-12-08 whether a preset structure could dig itself
+a flat area and whether that should be a flag: it should not, because a
+boolean can only say "level or don't" and the kinds want genuinely
+different ground changes -- a crater wants a bowl, a drowned aqueduct a
+trench, a war temple terraces. That is decision 0's rule, that a new
+kind of CHANGE is a new verb in C++ while a new SITE is a new row in
+data.
+
+It is a BLOCK rather than a bare enum because the interesting cases
+carry numbers, the way `shape` does in `pieces.json`:
+
+```json
+"stamp": {"kind": "sunken_floor", "depth_m": 2.5, "radius_m": 9, "shoulder": 0.4}
+```
+
+**`pad` and `sunken_floor` are ONE verb with a different number.** Layer
+5b's `flat_apply(h, x, z, cx, cz, radius, shoulder, level)` pulls the
+ground to `level` with an eased shoulder, and nothing in it requires
+`level` to be the pad's own mean -- `build_flats` passes that so cut and
+fill balance, which is a caller's choice. Pass `mean - depth` and the
+same function sinks the site. Only `bowl`, `trench` and `terraces` want
+new geometry: a curved floor, a polyline rather than a disc, and steps.
+
+**Open, and a look call for the sweep**: whether a sunken site levels to
+`mean - depth` or to `min - depth`. The first keeps cut and fill
+balanced and can leave a lip on sloping ground; the second guarantees
+the floor is below everything around it, which is what something you are
+meant to find and walk into probably wants.
+
+**Four things phase 1's wall learnt that this layer inherits**, since it
+is the same kind of thing -- a per-seed terrain modifier applied by
+`terrain_height`:
+
+- **After the river carve**, where layer 5b is applied. Inside
+  `terrain_base` a terrain modifier dams the priority flood and the
+  interior fills to its own height. Measured on the ring.
+- **Every placement layer has to be told, separately, and one of them
+  does not call the others.** The ring needed `wall_near` in trees,
+  rocks, forage, cave mouths and flat sites -- and then `ForestMap` had
+  grown a canopy along the whole top of it, because it RE-DERIVES layer
+  8's terms rather than calling `tree_at_cell`; and then the cave
+  layer's density guarantee was counting candidate cells on the ring
+  that could never hold a cave. Seven call sites for one obstacle. Nine
+  site kinds want ONE shared "this ground is claimed" predicate built
+  once, not seven more calls apiece.
+- **A sunken rim trips the flat-sites check on purpose.** `build_flats`
+  tests its shoulder END TO END while validate measures the gradient
+  ALONG it; that is how the ring's skirt slipped through and read 26.4
+  rise/run. A `sunken_floor` is near-vertical at the rim by definition,
+  so that check will fire and should be told about sites deliberately
+  rather than quietly relaxed.
+- **A height stamp does not suppress layer 6.** `terrain_density` adds
+  the overhang term ON TOP of the stamped height, so a pad level to 2 cm
+  in `terrain_height` can still be lumpy in 3D. Among the biomes that
+  grow flat sites that is meadows 0.00, wetland 0.00 and forest 0.10,
+  which at `overhang_scale` 30 m permits about 3 m of relief on a
+  nominally flat forest pad. Unmeasured -- it is what the arithmetic
+  allows, not a finding -- but a site whose whole point is somewhere to
+  build should check it.
+
 Validation: every kind meets its count on every seed of 200; boss-site
-kinds meet `spread`; none overlaps a river channel or flat site.
+kinds meet `spread`; none overlaps a river channel or flat site; and a
+`pad` or `sunken_floor` site is level to the same 2 cm layer 5b's pads
+are asserted to.
 
 ### 7. Boss candidates and the reveal
 
