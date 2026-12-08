@@ -814,19 +814,52 @@ static SeedResult eval_seed(uint64_t world_seed,
                 static_cast<uint64_t>(static_cast<int64_t>(f.level * 64.0f))};
             for (int k = 0; k < 5; ++k) { h = fnv1a(h, q[k]); lh[2] = fnv1a(lh[2], q[k]); }
         }
+        // The sites layers 8, 9 and 10 are pinned at: 24 land cells SPREAD
+        // THROUGH THE DANGER RANGE, which is what makes the pin see the whole
+        // world rather than one ring of it.
+        //
+        // It was the first 24 land cells by index, and scatter_cells emits
+        // points centre-outward, so those sites sat at mean r 0.136 -- the
+        // calm middle, measured. That was invisible while the calm middle was
+        // also where things grow: 1141 trees and 99 plants a seed went into
+        // the hash. Run the danger field the other way (ADR-015) and the same
+        // sites land in rift and glacier, which plant almost nothing: 99
+        // trees, and for layer 10, ZERO. A pin holding no instances pins
+        // nothing, and the gate would have gone on saying PASS.
+        //
+        // Sorted by danger and sampled evenly, every band is represented
+        // whichever way the field runs. This changes WHAT IS SAMPLED, not the
+        // world: with the ADR-015 switches off, every reading validate prints
+        // is identical to before it and only the hashes move.
+        std::vector<int> pin_sites;
+        {
+            std::vector<int> cand;
+            for (int i = 0; i < n; ++i) {
+                if (biome[i] >= 0 && cells[i].mostly_land()) cand.push_back(i);
+            }
+            std::sort(cand.begin(), cand.end(), [&](int a, int b2) {
+                if (cells[a].danger != cells[b2].danger) return cells[a].danger < cells[b2].danger;
+                return a < b2;   // ties on index, so the order is the sort's and not the sorter's
+            });
+            const int want = 24;
+            const int have = static_cast<int>(cand.size());
+            for (int k = 0; k < want && have > 0; ++k) {
+                const int at = have >= want ? (k * have) / want : (k % have);
+                pin_sites.push_back(cand[at]);
+            }
+        }
+
         // Layer 8 by its instances, like layer 7: a tree is a few metres
         // across and the grid above samples every 156 m, so sampling would
-        // be blind to it. A 64 m tile at each of the first 24 land cells'
-        // sites, every tree's cell, species, variant and placement. A flipped
-        // keep test shows up as a tree appearing or vanishing, which moves
-        // the count and the sequence alike.
+        // be blind to it. A 64 m tile at each pin site, every tree's cell,
+        // species, variant and placement. A flipped keep test shows up as a
+        // tree appearing or vanishing, which moves the count and the
+        // sequence alike.
         {
             const float cell = table.trees.cell;
             std::vector<TreeInstance> ts;
-            int tiles = 0;
-            for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
-                ++tiles;
+            for (size_t ps = 0; ps < pin_sites.size(); ++ps) {
+                const int i = pin_sites[ps];
                 const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
                 const int cj = static_cast<int>(std::floor(w.pts[i].second / cell));
                 ts.clear();
@@ -856,7 +889,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                         std::memcpy(&bz, &t.z, 4); std::memcpy(&bh, &t.height, 4);
                         char line[160];
                         std::snprintf(line, sizeof line, "      tile %d tree %08x sp %u var %u x %08x y %08x z %08x h %08x\n",
-                                      tiles, t.id, unsigned(t.species), unsigned(t.variant), bx, by, bz, bh);
+                                      int(ps), t.id, unsigned(t.species), unsigned(t.variant), bx, by, bz, bh);
                         out.tree_dump += line;
                     }
                     h = fnv1a(h, static_cast<uint64_t>(t.id));
@@ -881,7 +914,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                     }
                     char line[256];
                     int at = std::snprintf(line, sizeof line, "      tile %2d at cell (%d, %d): %3zu trees, %016llx, by outcome",
-                                           tiles, ci, cj, ts.size(), static_cast<unsigned long long>(th));
+                                           int(ps), ci, cj, ts.size(), static_cast<unsigned long long>(th));
                     for (int r = 0; r < TREE_REJECT_COUNT && at < 240; ++r)
                         at += std::snprintf(line + at, sizeof line - at, " %d", why_count[r]);
                     out.tile_dump += line;
@@ -889,16 +922,14 @@ static SeedResult eval_seed(uint64_t world_seed,
                 }
             }
         }
-        // Layer 9 by its instances, as layer 8: at the same first 24 land
-        // sites, boulders over a 64 m tile and outcrops over 3 x 3 of their
+        // Layer 9 by its instances, as layer 8: at the same pin sites,
+        // boulders over a 64 m tile and outcrops over 3 x 3 of their
         // cells. Each pinned rock's ground must also be air over rock: the
         // bisection put it there, and a sign error would bury or float it.
         if (table.rocks.present) {
             std::vector<RockInstance> rs;
-            int tiles = 0;
-            for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
-                ++tiles;
+            for (size_t ps = 0; ps < pin_sites.size(); ++ps) {
+                const int i = pin_sites[ps];
                 for (int kind = 0; kind < 2; ++kind) {
                     const RockClass& rc = kind == 0 ? table.rocks.boulder : table.rocks.outcrop;
                     const int half = kind == 0 ? 4 : 1;
@@ -927,16 +958,14 @@ static SeedResult eval_seed(uint64_t world_seed,
                 }
             }
         }
-        // Layer 10 by its instances, as layers 8 and 9: at the same first 24
-        // land sites, 5 x 5 cells of each species. A plant is a few
+        // Layer 10 by its instances, as layers 8 and 9: at the same pin
+        // sites, 5 x 5 cells of each species. A plant is a few
         // decimetres across; the hash grid can never see one. Each pinned
         // plant's ground must be air over rock, as a rock's must.
         if (table.forage.present) {
             std::vector<ForageInstance> fs;
-            int tiles = 0;
-            for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
-                ++tiles;
+            for (size_t ps = 0; ps < pin_sites.size(); ++ps) {
+                const int i = pin_sites[ps];
                 for (size_t sp = 0; sp < table.forage.species.size(); ++sp) {
                     const float cell = table.forage.species[sp].cell;
                     const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
@@ -1083,7 +1112,7 @@ struct Summary {
     int seeds = 0;
     int presence_failures = 0;
     int quota_failures = 0;      // max rel err > 0.10
-    int radial_failures = 0;     // spearman < 0.8
+    int radial_failures = 0;     // the ordering does not run the configured way
     int land_failures = 0;       // |land - 0.55| > 0.05
     int adjacency_failures = 0;  // seeds with >= 1 authored-rule violation
     int taper_failures = 0;      // land past r = 0.95, or a rim above the void
@@ -1149,7 +1178,7 @@ struct Summary {
     float mean_cells = 0, mean_land_cells = 0, mean_land_frac = 0;
     float min_land_frac = 2.0f, max_land_frac = -1.0f, sd_land_frac = 0.0f;
     float mean_quota_err = 0, max_quota_err = 0, p95_quota_err = 0;
-    float mean_spearman = 0, min_spearman = 2.0f;
+    float mean_spearman = 0, min_spearman = 2.0f, max_spearman = -2.0f;
     float mean_patch_cells = 0, mean_patch_km2 = 0;
     float mean_relaxed = 0, mean_overflow = 0;
     float mean_candidates = 0;
@@ -1179,7 +1208,15 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         const SeedResult& r = results[s];
         if (r.missing_biomes > 0) ++sm.presence_failures;
         if (r.max_quota_err > 0.10f) ++sm.quota_failures;
-        if (r.spearman < 0.8f) ++sm.radial_failures;
+        // The Spearman correlates each biome's danger_preferred against the
+        // mean normalised AREA of the cells it got, so it measures whether
+        // the assignment is radially ordered AND which way round. ADR-015
+        // decision 1 reverses the field, so the correlation reverses with it:
+        // the magnitude is the check and the sign is the configuration. An
+        // unsigned test would pass either world and stop saying anything
+        // about the one thing this check exists for.
+        const float want = wp.danger_invert ? -r.spearman : r.spearman;
+        if (want < 0.8f) ++sm.radial_failures;
         // v18: a 29.4% mean, seeds 25.5-33.3% over 200 (32% and 26% before).
         if (r.land_fraction < kLandSeedMin || r.land_fraction > 0.45f) ++sm.land_failures;
         if (r.adj_violations > 0) ++sm.adjacency_failures;
@@ -1327,6 +1364,7 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.max_quota_err = std::max(sm.max_quota_err, r.max_quota_err);
         sm.mean_spearman += r.spearman;
         sm.min_spearman = std::min(sm.min_spearman, r.spearman);
+        sm.max_spearman = std::max(sm.max_spearman, r.spearman);
         sm.mean_patch_cells += r.mean_patch_cells;
         sm.mean_patch_km2 += r.mean_patch_km2;
         sm.mean_relaxed += r.relaxed;
@@ -2080,6 +2118,13 @@ int main(int argc, char** argv) {
         // Every default is today's world; any of these moves the golden
         // hashes, which is the gate working, not a reason to --bless.
         else if (!std::strcmp(argv[i], "--centre-floor") && i + 1 < argc) wp.centre_floor = static_cast<float>(std::atof(argv[++i]));
+        // ADR-015 phase 1. Each is the A/B for one decision on its own, which
+        // is how the inverted world was measured a piece at a time.
+        else if (!std::strcmp(argv[i], "--invert"))                       wp.danger_invert = true;
+        else if (!std::strcmp(argv[i], "--no-invert"))                    wp.danger_invert = false;
+        else if (!std::strcmp(argv[i], "--r-land") && i + 1 < argc)       wp.r_land = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--centre-radius") && i + 1 < argc) wp.centre_radius = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--dome") && i + 1 < argc)         wp.dome_amp = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--fine-feat") && i + 1 < argc)    wp.fine_freq = 1.0f / static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--fine-octaves") && i + 1 < argc) wp.fine_octaves = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--fine-weight") && i + 1 < argc)  wp.fine_weight = static_cast<float>(std::atof(argv[++i]));
@@ -2895,7 +2940,10 @@ int main(int argc, char** argv) {
         line("presence", s.presence_failures == 0, d);
         std::snprintf(d, sizeof(d), "max %.1f%% off target, tolerance 10%%", 100.0 * s.max_quota_err);
         line("quota", s.quota_failures == 0, d);
-        std::snprintf(d, sizeof(d), "Spearman min %.2f, threshold 0.80", s.min_spearman);
+        std::snprintf(d, sizeof(d), "Spearman %s %.2f, threshold %s0.80 (danger runs %s)",
+                      wp.danger_invert ? "max" : "min",
+                      wp.danger_invert ? s.max_spearman : s.min_spearman,
+                      wp.danger_invert ? "-" : "", wp.danger_invert ? "INWARD" : "outward");
         line("radial order", s.radial_failures == 0, d);
         // A mean target plus a per-seed band, not a tight per-seed target.
         // The spread IS the islandness, so squeezing every seed onto the
