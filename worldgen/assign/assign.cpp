@@ -16,8 +16,16 @@ float placement_cost(size_t b,
                      const CellGraph& graph,
                      const ArchetypeTable& table,
                      const AssignParams& params,
-                     const std::vector<int>& biome) {
+                     const std::vector<int>& biome,
+                     bool outside_wall) {
     float cost = std::fabs(rec.danger - table[b].danger_preferred);
+
+    // ADR-015: a row above outside_tier pays to sit outside the ring. See
+    // WallTable::inside_pull for why this is a cost and not a bar.
+    if (outside_wall && params.inside_pull > 0.0f && table[b].centre_radius <= 0.0f &&
+        table[b].tier > params.outside_tier) {
+        cost += params.inside_pull;
+    }
 
     const int begin = graph.offset[cell];
     const int end   = graph.offset[cell + 1];
@@ -308,7 +316,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
             if (rec.danger < table[b].danger_band_min || rec.danger > table[b].danger_band_max) continue;
             if (params.quota_mode != QUOTA_SOFT_FILL && quota[b] <= floor_area) continue;
             ++candidates;
-            float c = placement_cost(b, cell, rec, graph, table, params, out_biome);
+            float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
             if (params.quota_mode == QUOTA_SOFT_FILL && target[b] > 0.0) {
                 // Being ahead of schedule costs. A biome at 0% fill is always
                 // cheapest, which is what keeps presence guaranteed.
@@ -327,7 +335,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
             for (size_t b = 0; b < nb_biomes; ++b) {
                 if (inside_wall && outside_only[b]) continue;
                 if (quota[b] <= floor_area) continue;
-                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome);
+                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
                 if (c < best_cost) { best_cost = c; best = static_cast<int>(b); }
             }
             if (best >= 0) ++stats.relaxed_cells;
@@ -346,7 +354,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
                 // deadlock: the higher tiers are never filtered, so every
                 // cell inside the wall keeps a candidate.
                 if (inside_wall && outside_only[b]) continue;
-                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome);
+                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
                 if (c < best_cost) { best_cost = c; best = static_cast<int>(b); }
             }
             ++stats.overflow_cells;

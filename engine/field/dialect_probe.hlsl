@@ -27,7 +27,7 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
                               0x12345678u, 0.0f);
     acc += layer1_danger(x, z, r, 0.60f, 1.0f / 2000.0f, 3, 0x9E3779B1u, 1, 0.85f);
     // ADR-015's ring, so the dialect check covers it too.
-    acc += wall_apply(acc, r * 10000.0f, 6886.0f, 150.0f, 0.15f, 90.0f, 110.0f);
+    acc += wall_apply(acc, r * 10000.0f, 6886.0f, 150.0f, 0.15f, 300.0f);
 
     // Layer 4: a biome profile and the cross-boundary blend.
     BiomeProfile p;

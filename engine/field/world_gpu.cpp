@@ -345,8 +345,8 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.r_wall_m = world_.r_wall * params_.radius;
     constants_.wall_half_width = 0.5f * table_.wall.width_m;
     constants_.wall_taper = table_.wall.taper;
-    constants_.wall_rise = table_.wall.rise_m;
-    constants_.wall_abs = table_.wall.abs_m;
+    constants_.wall_crest = world_.wall_crest_m;
+    constants_.wall_spare = 0.0f;
     constants_.danger_invert = params_.danger_invert ? 1 : 0;
     constants_.r_land = params_.r_land;
     constants_.world_spare0 = 0.0f;

@@ -111,8 +111,8 @@ struct WorldConstants {
     float    wall_half_width;
 
     float    wall_taper;
-    float    wall_rise;
-    float    wall_abs;
+    float    wall_crest;   // the seed's solved crest, metres above sea level
+    float    wall_spare;
     int      danger_invert;
 
     float    r_land;

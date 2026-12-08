@@ -79,6 +79,8 @@ struct AssignParams {
     // allowance in the ring's radius is the room they have outside it, and
     // the danger wobble is what puts them there.
     int   outside_tier = 0;
+    // WallTable::inside_pull, copied in by build_world beside r_wall.
+    float inside_pull = 0.0f;
 
     // --- patch repair (post-pass) ---
     // The contiguity bonus in the assignment cost does nothing, because cells

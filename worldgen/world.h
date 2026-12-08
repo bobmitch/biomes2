@@ -99,18 +99,38 @@ struct WorldParams {
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
     int   continent_octaves = 5;
-    // The home-landmass floor, not a lift. 0 since v18: a start may be a
-    // bare islet or a mainland, and finding the second is luck (the layer 0
-    // proposal). The design doc's history of the floor still applies if it
-    // ever comes back above 0.
-    float centre_floor      = 0.0f;
+    // The home-landmass floor, not a lift. 0 from v18 to v22: a start may be
+    // a bare islet or a mainland, and finding the second is luck (the layer 0
+    // proposal). ADR-015 brings it back at 0.20 -- NOT as a home landmass,
+    // which is now at the RIM, but as the skirt of the Olympus massif, which
+    // is the endgame and is meant to be in the same place on every seed. The
+    // islandness the design cares about is the rim's, and the lift reaches
+    // nowhere near it.
+    float centre_floor      = 0.20f;
     // How far out the floor (and the dome below it) blend away. 0.40 is the
-    // literal layer0_shape carried from the start; ADR-015 decision 2 wants
-    // 0.12, a central massif rather than a central continent.
-    float centre_radius     = 0.40f;
+    // literal layer0_shape carried from the start.
+    //
+    // 0.20, NOT the 0.12 the olympus row claims, and the difference is the
+    // whole of why the first setting was wrong. The lift fades to nothing AT
+    // this radius, so blending out at the claim radius leaves the claimed
+    // disc's own rim unlifted: measured, 73% land inside r 0.12 with a
+    // minimum of 55%. Blending out at 0.20 puts the claim well inside the
+    // lifted region -- 99.7% land, minimum 98.2%. Further out buys the last
+    // 0.3% and costs the world's land fraction: 0.24 reads 31.3%, past the
+    // check's band.
+    float centre_radius     = 0.20f;
     // ADR-015 decision 2: the additive Olympus dome, in mask units
-    // (continent_scale metres each). 0 is the world without it, bit for bit.
-    float dome_amp          = 0.0f;
+    // (continent_scale metres each, so 0.70 is about 98 m of continental
+    // lift at the centre, with the biome profile on top). 0 is the world
+    // without it, bit for bit.
+    //
+    // This is the dome the design doc rejected, and its objection was right
+    // and still is: an additive bias at the centre puts the world's highest
+    // point in the same place on every seed. Measured here, 24 of 24. For
+    // Olympus that is the specification. 0.50 leaves the claimed disc at
+    // 98.4% land and 1.00 at 100.0%; 0.70 reaches 99.7% and is where it
+    // sits, with the look to be judged in the viewer.
+    float dome_amp          = 0.70f;
     float edge_drop         = 1.60f;      // B
     float sea_level         = 0.0f;
     // Shifts the continent mask, which sets how much of the disc is land.
@@ -157,8 +177,9 @@ struct WorldParams {
     float danger_freq       = 1.0f / 2000.0f;
     int   danger_octaves    = 3;
     // ADR-015 decision 1: danger runs INWARD, D = 1 - (r / r_land)^2 + wobble.
-    // Off is the old world, bit for bit, and is what the A/B compares against.
-    bool  danger_invert     = false;
+    // Off is the old world, bit for bit, and is what --no-invert compares
+    // against.
+    bool  danger_invert     = true;
     // Where land actually ends, which is what the inverted field normalises
     // to so that the calm band is the outer land ring and not the tapered
     // sea. Measured: 99.5% of land lies inside r 0.85 (max 1.05% past it on
@@ -383,6 +404,13 @@ struct SeedWorld {
     // viewer and validate all read one number rather than three guesses.
     // Normalised radius; 0 when the table has no wall block.
     float    r_wall = 0.0f;
+    float    r_wall_m = 0.0f;      // ... and in metres, so no caller re-derives it
+    // The crest, ONE height for the whole ring, solved per seed against the
+    // ground the ring actually crosses. 0 until solve_wall_crest has run,
+    // and wall_apply does nothing until then -- which is what lets the
+    // rivers, the flat sites and the scan itself see the world without it.
+    float    wall_crest_m = 0.0f;
+    float    wall_ground_max = 0.0f;   // the highest ground within its reach
     float    wall_target = 0.0f;   // the share of land it was solved to leave outside
     float    wall_outside = 0.0f;  // and the share actually outside it
     // The radial land histogram the solve reads, kept for the readings.
@@ -507,6 +535,11 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
 
 void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
 
+// ADR-015 decision 3: the ring's crest, ONE height per seed, solved after the
+// rivers and the flat sites -- it walks the world WITHOUT the wall, which is
+// only true before it has run -- and before anything reads the ring's height.
+void solve_wall_crest(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
+
 // Layer 5b. After the rivers (a site keeps clear of every channel) and before
 // the entrances. Tests the ground with terrain_height while w.flats is still
 // empty, so a site never sees another.
@@ -515,6 +548,14 @@ void build_flats(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
 // The flat site whose pad or shoulder holds (x, z), or -1. `margin` widens
 // the test past the shoulder (trees and rocks keep clear by tree_clear).
 int flat_site_at(const SeedWorld& w, float x, float z, float margin);
+
+// ADR-015 decision 3: whether (x, z) is on the ring, plus margin. Every
+// placement layer keeps off it for the same reason it keeps off a flat site
+// or a cave mouth -- the ring is not ground the world grew. The TOP matters
+// as much as the face: the profile is a trapezoid, so 255 m of the 300 m
+// width is dead level, and a slope test alone would let a forest grow along
+// the top of the wall.
+bool wall_near(const SeedWorld& w, const ArchetypeTable& table, float x, float z, float margin);
 
 // Whether (x, z) is within a placed cave's mouth bowl (1.6 x its radius,
 // which covers the bowl's reach along the heading) plus margin. Trees and

@@ -306,6 +306,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
         wt.taper        = static_cast<float>(wv.number("taper"));
         wt.rise_m       = static_cast<float>(wv.number("rise_m"));
         wt.abs_m        = static_cast<float>(wv.number("abs_m"));
+        wt.inside_pull  = wv.has("inside_pull") ? static_cast<float>(wv.number("inside_pull")) : 0.0f;
     }
 
     const jsonlite::Array& list = root.array("biomes");

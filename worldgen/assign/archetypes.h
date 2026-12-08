@@ -182,6 +182,23 @@ struct WallTable {
     // have to work with outside the wall, which is where the danger pockets
     // near spawn come from. 0.15 gives 13% of outside land to them.
     float pocket     = 0.15f;
+    // What a row ABOVE outside_tier pays to take a cell outside the ring.
+    //
+    // A COST, never a bar: the higher tiers are meant to reach outside, and
+    // those reaches are the danger pockets the wobble puts near spawn, which
+    // ADR-015 decision 1 says are what make seeds worth comparing. What they
+    // are not meant to do is take outside land by SORT ORDER. Cells are
+    // assigned in ascending danger, so without this the rows whose preferred
+    // danger sits just inside the ring's own band win the cells just outside
+    // it before the start tiers reach them -- measured, forest came out 20%
+    // under its quota and glacier and rift absorbed it, with 25 cells a seed
+    // falling through to the overflow pass.
+    //
+    // Raising `pocket` does not fix that and the sweep says why: a wider
+    // outside band hands the same rows more to take, so the pocket reading
+    // climbed with it (17.3% at 0.15, 26.2% at 0.35) while the quota error
+    // barely moved. The room has to be protected, not merely provided.
+    float inside_pull = 0.0f;
     float width_m    = 300.0f;   // the whole ring, across
     float taper      = 0.15f;    // the share of the half width the skirt takes
     float rise_m     = 90.0f;    // the crest over whatever ground is under it

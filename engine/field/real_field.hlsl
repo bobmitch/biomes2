@@ -92,8 +92,8 @@ cbuffer WorldConstants : register(b1) {
     float w_wall_half_width;
 
     float w_wall_taper;
-    float w_wall_rise;
-    float w_wall_abs;
+    float w_wall_crest;    // the seed's solved crest, metres above sea level
+    float w_wall_spare;
     int   w_danger_invert;
 
     float w_r_land;
@@ -352,7 +352,7 @@ float real_terrain_height(float x, float z, float r, float voxel) {
     // ADR-015 decision 3, last of all, exactly as world.cpp's terrain_height
     // applies it: after the carve and after the flat sites.
     return wall_apply(h, r * w_radius, w_r_wall_m, w_wall_half_width,
-                      w_wall_taper, w_wall_rise, w_wall_abs);
+                      w_wall_taper, w_wall_crest);
 }
 
 // Signed distance to the nearest entrance shaft wall.

@@ -218,20 +218,30 @@ WG_FN float wall_shape(float d, float half_width, float taper) {
     return (1.0f - u) / taper;   // taper > 0: the loader refuses 0
 }
 
-// r_m and r_wall_m are metres from the world centre. Applied AFTER the river
-// carve, where the flat sites are applied, and for the same kind of reason:
-// layer 5 traces its drainage on the finished heightfield, and a wall inside
-// that heightfield turns the whole interior into one filled basin at crest
-// height. Traced first and walled after, the ring simply dams what it crosses.
+// r_m, r_wall_m and crest_m are metres; the crest is ONE height for the whole
+// ring, solved per seed (worldgen::solve_wall_crest) against the ground the
+// ring actually crosses.
+//
+// A crest written as "the local ground plus a rise" is NOT closed, and that
+// cost a measurement: wall_apply lifts by the crest where the shape is 1 and
+// leaves the ground alone at the skirt's foot, so a relative crest climbs
+// with any hillside the ring crosses and a player walks in over the top and
+// DOWN onto ground that was already higher. 2759 such places over 200 seeds,
+// the crest 108.5 m below the ground beside it at worst.
+//
+// Applied AFTER the river carve, where the flat sites are applied, and for
+// the same kind of reason: layer 5 traces its drainage on the finished
+// heightfield, and a wall inside that heightfield turns the whole interior
+// into one filled basin at crest height. Traced first and walled after, the
+// ring simply dams what it crosses.
 WG_FN float wall_apply(float h, float r_m, float r_wall_m, float half_width,
-                       float taper, float rise_m, float abs_m) {
-    if (r_wall_m <= 0.0f) return h;
+                       float taper, float crest_m) {
+    if (r_wall_m <= 0.0f || crest_m <= 0.0f) return h;
     const float d = r_m > r_wall_m ? r_m - r_wall_m : r_wall_m - r_m;
     const float s = wall_shape(d, half_width, taper);
     if (s <= 0.0f) return h;
-    const float lifted = h + rise_m;
-    const float top = lifted > abs_m ? lifted : abs_m;
-    return h + (top - h) * s;
+    if (crest_m <= h) return h;   // never LOWER the ground
+    return h + (crest_m - h) * s;
 }
 
 // --- layer 4: height composition -------------------------------------------

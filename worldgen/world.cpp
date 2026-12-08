@@ -308,6 +308,58 @@ float solve_wall_radius(const float* bins, int nbins, double total, float target
     return (lo + hi) * 0.5f;
 }
 
+// ADR-015 decision 3: the crest, ONE height for the whole ring.
+//
+// It has to clear the ground on BOTH SIDES of the ring, not merely the ground
+// under it, and that distinction is the whole of this function. wall_apply
+// lifts terrain by the crest where the shape is 1 and leaves it alone at the
+// skirt's foot, so a crest written as "the local ground plus rise" moves UP
+// with a hillside the ring crosses -- and a player walking in from the low
+// side climbs the face, crosses the top, and steps DOWN onto ground that was
+// already higher. Measured on the first version: the crest came out 108.5 m
+// BELOW the ground beside it, 2759 times over 200 seeds. Closed under the
+// ring is not closed.
+//
+// One height for the ring fixes it by construction and costs nothing on the
+// GPU: a float in the constants rather than a profile buffer, a root
+// parameter and a way to index it by angle -- which would need atan, which
+// invariant 9 forbids upstream of the hash.
+//
+// It also reads better than the alternative. A ring that follows the hills
+// is a mountain range; a ring at one height is a wall somebody built, which
+// is what it is.
+void solve_wall_crest(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table) {
+    w.wall_crest_m = 0.0f;
+    w.wall_ground_max = 0.0f;
+    if (!table.wall.present || w.r_wall_m <= 0.0f) return;
+    // Round the ring without trigonometry: march a unit vector by its own
+    // tangent step and renormalise with sqrt, which is what the cave tunnels
+    // already do for the same reason (invariant 9).
+    const int   N = 2048;
+    const float dth = 2.0f * 3.14159265f / static_cast<float>(N);
+    const float reach = 0.5f * table.wall.width_m;
+    float ux = 1.0f, uz = 0.0f;
+    float ground_max = -1.0e9f;
+    for (int k = 0; k < N; ++k) {
+        const float nx = ux - uz * dth, nz = uz + ux * dth;
+        const float inv = 1.0f / std::sqrt(nx * nx + nz * nz);
+        ux = nx * inv; uz = nz * inv;
+        // The band across the ring, and a margin either side: the crest has
+        // to beat what a player can stand on next to it, not only what is
+        // under the middle of it.
+        for (int o = -3; o <= 3; ++o) {
+            const float rm = w.r_wall_m + static_cast<float>(o) * (reach / 2.0f);
+            const float x = ux * rm, z = uz * rm;
+            const float rr = std::sqrt(x * x + z * z) / wp.radius;
+            const float g = terrain_height(w, wp, table, x, z, rr);   // the wall is still off
+            if (g > ground_max) ground_max = g;
+        }
+    }
+    w.wall_ground_max = ground_max;
+    const float want = ground_max + table.wall.rise_m;
+    w.wall_crest_m = want > table.wall.abs_m ? want : table.wall.abs_m;
+}
+
 void apply_land_knee(Layer0Params& l0, const WorldParams& wp,
                      float& raw_land, float& knee_land, float& ms) {
     const std::chrono::high_resolution_clock::time_point t0 = std::chrono::high_resolution_clock::now();
@@ -413,12 +465,19 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
     // height. Traced first and walled after, the ring dams what it crosses
     // and layer 5 keeps "descends and reaches the sea" by construction.
     // After the flat sites too, so a pad cannot cut a notch through it.
-    if (w.r_wall > 0.0f) {
+    if (w.wall_crest_m > 0.0f) {
         const WallTable& wt = table.wall;
-        h = wall_apply(h, r * wp.radius, w.r_wall * wp.radius, 0.5f * wt.width_m,
-                       wt.taper, wt.rise_m, wt.abs_m);
+        h = wall_apply(h, r * wp.radius, w.r_wall_m, 0.5f * wt.width_m,
+                       wt.taper, w.wall_crest_m);
     }
     return h;
+}
+
+bool wall_near(const SeedWorld& w, const ArchetypeTable& table, float x, float z, float margin) {
+    if (w.r_wall_m <= 0.0f || !table.wall.present) return false;
+    const float r_m = std::sqrt(x * x + z * z);
+    const float d = r_m > w.r_wall_m ? r_m - w.r_wall_m : w.r_wall_m - r_m;
+    return d < 0.5f * table.wall.width_m + margin;
 }
 
 bool cave_mouth_near(const SeedWorld& w, float x, float z, float margin) {
@@ -643,6 +702,7 @@ bool tree_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     if (u_keep >= density) TREE_NO(TREE_ROLL);
     // A flat site is a glade: kept clear, with room past its shoulder.
     if (flat_site_at(w, x, z, table.flats.tree_clear) >= 0) TREE_NO(TREE_FLAT);
+    if (wall_near(w, table, x, z, table.flats.tree_clear)) TREE_NO(TREE_FLAT);
     // A cave mouth is kept clear like a glade (counted with them): a tree in
     // the bowl hid it, and a meadows mouth is meant to be seen from afar.
     if (cave_mouth_near(w, x, z, 4.0f)) TREE_NO(TREE_FLAT);
@@ -794,6 +854,7 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     const float rad = 0.45f * size;
 
     if (flat_site_at(w, x, z, table.flats.tree_clear + rad) >= 0) ROCK_NO(ROCK_FLAT);
+    if (wall_near(w, table, x, z, table.flats.tree_clear + rad)) ROCK_NO(ROCK_FLAT);
     if (cave_mouth_near(w, x, z, 2.0f + rad)) ROCK_NO(ROCK_FLAT);
     const float r = std::sqrt(x * x + z * z) / wp.radius;
     const float h = terrain_height(w, wp, table, x, z, r);
@@ -944,6 +1005,7 @@ bool forage_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
     if (u_keep >= density) FORAGE_NO(FORAGE_ROLL);
     // Glades and cave mouths stay clear, as they do of trees.
     if (flat_site_at(w, cx, cz, table.flats.tree_clear + sp.patch_radius) >= 0) FORAGE_NO(FORAGE_CLEAR);
+    if (wall_near(w, table, cx, cz, table.flats.tree_clear + sp.patch_radius)) FORAGE_NO(FORAGE_CLEAR);
     if (cave_mouth_near(w, cx, cz, 4.0f + sp.patch_radius)) FORAGE_NO(FORAGE_CLEAR);
 
     // The ground under the patch: shore, then slope over the patch's width.
@@ -1769,6 +1831,7 @@ void build_caves(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                     const float river_d = nearest_river(w, wp, x, z, rw, rd);
                     if (river_d < rw + ct.river_clear + a.cave_mouth[1]) { ++why[4]; continue; }
                     if (flat_site_at(w, x, z, a.cave_mouth[1] + 5.0f) >= 0) { ++why[5]; continue; }
+                    if (wall_near(w, table, x, z, a.cave_mouth[1] + 5.0f)) { ++why[5]; continue; }
 
                     Rng rng(static_cast<uint64_t>(tree_hash(i, j, seed, k0 + 2u)) |
                             (static_cast<uint64_t>(tree_hash(i, j, seed, k0 + 3u)) << 32));
@@ -1965,8 +2028,24 @@ SeedWorld build_world(uint64_t world_seed,
             if (a.centre_radius > 0.0f || a.tier <= 0 || a.tier > table.wall.outside_tier) continue;
             outside += static_cast<double>(a.area_fraction);
         }
-        w.wall_target = static_cast<float>(outside * (1.0 + static_cast<double>(table.wall.pocket)));
+        // area_fraction is a share of the QUOTA land -- what is left once the
+        // geometric rows have taken theirs (decision 2) -- and the solve
+        // below works in shares of ALL land. Without this the ring is sized
+        // about 5% small, which is the whole of the tier-1 margin: measured,
+        // forest came out 26% under its quota and rift 47% over, because
+        // what tier 1 could not fit outside the ring fell through to
+        // whichever row sorts last.
+        double centre = 0.0;
+        for (size_t b = 0; b < table.size(); ++b) {
+            if (table[b].centre_radius <= 0.0f) continue;
+            centre += 1.0 - static_cast<double>(wall_land_outside(
+                w.land_bins.data(), SeedWorld::kWallBins, land_area, table[b].centre_radius));
+        }
+        if (centre > 0.5) centre = 0.5;
+        w.wall_target = static_cast<float>(outside * (1.0 + static_cast<double>(table.wall.pocket)) *
+                                           (1.0 - centre));
         w.r_wall = solve_wall_radius(w.land_bins.data(), SeedWorld::kWallBins, land_area, w.wall_target);
+        w.r_wall_m = w.r_wall * R;
         w.wall_outside = wall_land_outside(w.land_bins.data(), SeedWorld::kWallBins, land_area, w.r_wall);
     }
 
@@ -1985,14 +2064,22 @@ SeedWorld build_world(uint64_t world_seed,
     AssignParams ap_seed = ap;
     ap_seed.r_wall = w.r_wall;
     ap_seed.outside_tier = table.wall.present ? table.wall.outside_tier : 0;
+    ap_seed.inside_pull = table.wall.present ? table.wall.inside_pull : 0.0f;
     assign_biomes(cells, graph, table, ap_seed, w.biome, w.stats);
 
     // Layer 5 runs last: it needs the finished heightfield, which needs the
     // biome assignment.
     build_rivers(w, wp, table);
 
-    // Layer 5b: level sites, clear of the channels just traced.
+    // Layer 5b: level sites, clear of the channels just traced. The ring's
+    // footprint is already known (r_wall_m), so a site keeps off it, but its
+    // HEIGHT is not solved yet -- so the sites are placed on the world
+    // without it, which is what they should be placed on.
     build_flats(w, wp, table);
+
+    // ADR-015 decision 3: the crest, last of the things that read the ground
+    // and first of the things the ground reads.
+    solve_wall_crest(w, wp, table);
 
     // Layer 7 after that again: the descent walks against the finished
     // density, which needs the carved heightfield under it.
@@ -2061,6 +2148,16 @@ void build_flats(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
             float rw = 0.0f, rd = 0.0f;
             const float river_d = nearest_river(w, wp, x, z, rw, rd);
             if (river_d < rw + outer + ft.river_clear) continue;
+            // ADR-015: and clear of the ring, the same way and for the same
+            // reason. river_clear rather than a knob of its own: it is the
+            // same question -- how far a pad's eased shoulder must stay from
+            // something that cuts the ground -- and two numbers for one rule
+            // is how they drift apart. The gate has to be here rather than in
+            // the grade test below, because that test compares the shoulder's
+            // FAR END against the level and says nothing about the gradient
+            // along it: the ring's skirt crosses the middle of a shoulder,
+            // passes the endpoint test, and validate measured 26.4 rise/run.
+            if (wall_near(w, table, x, z, outer + ft.river_clear)) continue;
 
             // The pad: centre, half radius, radius. Its mean is the level.
             const float hc = height_at(x, z);
@@ -2196,20 +2293,44 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     // ring k may not be the nearest -- ring k + 1's middle is nearer than
     // ring k's corner -- so the search carries on until a ring cannot hold
     // anything nearer. Ties go to the first point visited.
+    //
+    // ADR-015 reverses the order with the field. With danger running inward
+    // the calmest biome is the OUTER land ring, so "the passing point nearest
+    // the centre" would hand the player the innermost meadow -- the one
+    // pressed against the wall, the most dangerous edge of the safe zone --
+    // and would walk a million grid points to find it: the search is square
+    // rings at 16 m, and reaching r 0.75 is ring 469, which is 881k points
+    // against today's ~1k. Measured in validate as 46 s a run becoming
+    // minutes, since find_spawn runs once per seed in the metrics.
+    //
+    // So the rings run INWARD from the rim instead, which is the same rule
+    // with the radius reversed: the passing point nearest the edge of the
+    // world. This is a PLACEHOLDER. ADR-015 decision 4 (phase 2) replaces the
+    // ordering entirely with a per-seed bearing and a list of criteria, and
+    // deletes "nearest to anything" along with it.
     float best_d2 = 3.4e38f;
     bool  found = false;
     float fb_w = -1.0f, fb_d2 = 3.4e38f;
     const int kmax = static_cast<int>(R / kStep);
-    for (int k = 0; k <= kmax; ++k) {
+    const int kstart = wp.danger_invert ? static_cast<int>(0.9f * R / kStep) : 0;
+    const int kstep_dir = wp.danger_invert ? -1 : 1;
+    for (int kk = 0; kk <= kmax; ++kk) {
+        const int k = wp.danger_invert ? kstart + kstep_dir * kk : kk;
+        if (k < 0) break;
         const float inner = static_cast<float>(k) * kStep;
-        if (found && inner * inner > best_d2) break;
+        // Inward, "nearest the rim" means the LARGEST radius that passes, so
+        // a ring further in can never beat one already found.
+        if (found && wp.danger_invert) break;
+        if (found && !wp.danger_invert && inner * inner > best_d2) break;
         for (int j = -k; j <= k; ++j) {
             for (int i = -k; i <= k; ++i) {
                 if (i != -k && i != k && j != -k && j != k) continue;   // the ring only
                 const float x = static_cast<float>(i) * kStep;
                 const float z = static_cast<float>(j) * kStep;
                 const float d2 = x * x + z * z;
-                if (d2 > 0.9f * 0.9f * R * R || d2 >= best_d2) continue;
+                if (d2 > 0.9f * 0.9f * R * R) continue;
+                if (!wp.danger_invert && d2 >= best_d2) continue;
+                if (wp.danger_invert && found && d2 <= best_d2) continue;
                 float g = 0.0f;
                 if (passes(x, z, g)) {
                     best_d2 = d2; found = true;
