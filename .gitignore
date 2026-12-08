@@ -55,3 +55,4 @@ assets/textures/packed/
 # unlike assets/textures/ above, which tracks scans.json and so ignores only
 # its subfolders.
 assets/models/
+__pycache__/
