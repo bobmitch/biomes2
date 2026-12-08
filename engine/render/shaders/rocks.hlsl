@@ -27,8 +27,15 @@ cbuffer MeshConstants : register(b0) {
 struct RockInst {
     float3 pos;  float scale;
     float4 rot;               // quaternion
-    uint   biome;  float draw_dist;  float2 pad;
+    uint   biome;  float draw_dist;  uint tint;  float pad;
 };
+
+// The kind's look.tint, 8 bits a channel over [0, 2] (rock_renderer.cpp).
+// An ore node is the biome's own rock scan in another colour: the whole of
+// what makes copper read as copper and not as grey bedrock.
+float3 rock_tint(uint t) {
+    return float3(float(t & 0xFFu), float((t >> 8) & 0xFFu), float((t >> 16) & 0xFFu)) * (2.0f / 255.0f);
+}
 StructuredBuffer<RockInst> g_rocks : register(t0);
 
 struct VSIn {
@@ -42,6 +49,7 @@ struct VSOut {
     float3 nrm   : TEXCOORD1;
     nointerpolation uint  biome : TEXCOORD2;
     nointerpolation float draw_dist : TEXCOORD3;
+    nointerpolation float3 tint : TEXCOORD4;
 };
 
 float3 qrot(float4 q, float3 v) {
@@ -57,6 +65,7 @@ VSOut vs_rock(VSIn v, uint iid : SV_InstanceID) {
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.biome = r.biome;
     o.draw_dist = r.draw_dist;
+    o.tint = rock_tint(r.tint);
     return o;
 }
 
@@ -79,7 +88,7 @@ float4 ps_rock_top(VSOut i) : SV_Target0 {
     float3 albedo = float3(0.16f, 0.15f, 0.13f);
     if (M.rock_layer >= 0.0f)
         albedo = g_scan_a.SampleLevel(g_scan_samp, float3(0.5f, 0.5f, M.rock_layer), 16.0f).rgb * M.rock_tint;
-    return float4(albedo, 1.0f);
+    return float4(albedo * i.tint, 1.0f);
 }
 
 SceneOut ps_rock(VSOut i) {
@@ -111,6 +120,8 @@ SceneOut ps_rock(VSOut i) {
         ns = normalize(s.n);
         ao = s.ao;
     }
+    albedo *= i.tint;
+
     // Rain on rock (ADR-005 C4): a sealed surface, so a glossy film more than
     // a darkening.
     wet_surface(albedo, rough, ns, n, 0.3f, wet_at(i.world, n));

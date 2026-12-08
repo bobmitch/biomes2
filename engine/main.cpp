@@ -751,31 +751,49 @@ void chop_origin(float eye[3]) {
 // not the terrain under it, and not nothing.
 void write_rock_report(FILE* f, float x, float z, bool probe) {
     const std::vector<worldgen::RockInstance>& rs = g_renderer.rock_field().rocks();
-    size_t outcrops = 0;
+    const worldgen::RockTable& rt = g_renderer.world().table().rocks;
+    const size_t nk = rt.kinds.size();
+    std::vector<size_t> per(nk, 0);
     double big = 0.0;
-    for (const worldgen::RockInstance& r : rs) { outcrops += r.kind; big = (std::max)(big, double(r.size)); }
-    std::fprintf(f, "rocks: %zu resident (%zu outcrops, largest %.1f m), %zu drawn, %zu triangles, %zu colliders\n",
-                 rs.size(), outcrops, big, g_renderer.rocks().drawn(), g_renderer.rocks().triangles(),
-                 g_renderer.rocks().colliders());
-    const worldgen::RockInstance* lg = nullptr;
-    for (const worldgen::RockInstance& r : rs)
-        if (r.kind == 1 && (!lg || r.size > lg->size)) lg = &r;
-    if (lg) std::fprintf(f, "  largest outcrop: (%.1f, %.1f, %.1f) %.1f m across\n", lg->x, lg->y, lg->z, lg->size);
-    for (int kind = 0; kind < 2; ++kind) {
+    for (const worldgen::RockInstance& r : rs) {
+        if (r.kind < nk) ++per[r.kind];
+        big = (std::max)(big, double(r.size));
+    }
+    std::string counts;
+    for (size_t k = 0; k < nk; ++k) {
+        if (!per[k]) continue;
+        char one[80];
+        std::snprintf(one, sizeof(one), "%s%zu %s", counts.empty() ? "" : ", ", per[k], rt.kinds[k].name.c_str());
+        counts += one;
+    }
+    std::fprintf(f, "rocks: %zu resident (%s; largest %.1f m), %zu drawn, %zu triangles, %zu colliders\n",
+                 rs.size(), counts.empty() ? "none" : counts.c_str(), big, g_renderer.rocks().drawn(),
+                 g_renderer.rocks().triangles(), g_renderer.rocks().colliders());
+    // The nearest of every kind that is resident at all: with nine ore kinds
+    // beside the two plain ones, "the nearest outcrop" is no longer the
+    // interesting line -- which ORE is within walking distance is.
+    for (size_t kind = 0; kind < nk; ++kind) {
+        const bool boulder = g_renderer.rocks().kind_is_boulder(int(kind));
         const worldgen::RockInstance* best = nullptr;
+        const worldgen::RockInstance* lg = nullptr;
         float bd = 1e30f;
         for (const worldgen::RockInstance& r : rs) {
-            if (r.kind != kind || (kind == 0 && r.size < 2.0f)) continue;
+            if (size_t(r.kind) != kind) continue;
+            if (!lg || r.size > lg->size) lg = &r;
+            if (boulder && r.size < 2.0f) continue;
             const float dx = r.x - x, dz = r.z - z;
             if (dx * dx + dz * dz < bd) { bd = dx * dx + dz * dz; best = &r; }
         }
+        if (lg) std::fprintf(f, "  largest %s: (%.1f, %.1f, %.1f) %.1f m across\n",
+                             rt.kinds[kind].name.c_str(), lg->x, lg->y, lg->z, lg->size);
         if (!best) continue;
-        std::fprintf(f, "  nearest %s: (%.1f, %.1f, %.1f) %.1f m across, %.0f m away\n",
-                     kind ? "outcrop" : "boulder >2 m", best->x, best->y, best->z, best->size, std::sqrt(bd));
+        std::fprintf(f, "  nearest %s%s: (%.1f, %.1f, %.1f) %.1f m across, %.0f m away\n",
+                     rt.kinds[kind].name.c_str(), boulder ? " >2 m" : "",
+                     best->x, best->y, best->z, best->size, std::sqrt(bd));
         if (!probe) continue;
         g_renderer.rocks().sync_colliders(&g_physics, rs, g_renderer.rock_field().version() + 1000u + kind,
                                           best->x, best->z);
-        const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(best->kind, best->variant));
+        const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_is_boulder(best->kind), best->variant));
         const float top = best->y + rm.height * best->size;
         const float from[3] = {best->x, top + 30.0f, best->z};
         const float down[3] = {0.0f, -1.0f, 0.0f};
@@ -1685,8 +1703,8 @@ void gather_nav(engine::nav::TileInput& in) {
         o.a[0] = o.b[0] = rk.x;
         o.a[2] = o.b[2] = rk.z;
         o.a[1] = rk.ground - 0.5f;
-        // Boulders are flattened balls, outcrops wide low boxes.
-        o.b[1] = rk.y + rk.size * (rk.kind == 0 ? 0.6f : 0.45f);
+        // Boulders are flattened balls, every other form a wide low box.
+        o.b[1] = rk.y + rk.size * (g_renderer.rocks().kind_is_boulder(rk.kind) ? 0.6f : 0.45f);
         o.r = rk.size * 0.5f;
         in.obstacles.push_back(o);
     }
@@ -20901,7 +20919,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const worldgen::RockInstance* bp = nullptr;
             float bd = 1e30f;
             for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks()) {
-                if (rk.kind != 0 || rk.size < 1.5f) continue;
+                if (!g_renderer.rocks().kind_is_boulder(rk.kind) || rk.size < 1.5f) continue;
                 const float tx = rk.x - tree.x, tz = rk.z - tree.z;
                 if (tx * tx + tz * tz < 15.0f * 15.0f) continue;
                 const float dx = rk.x - g_spawn.x, dz = rk.z - g_spawn.z;
@@ -20911,9 +20929,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fprintf(f, "rock: VOID, no boulder over 1.5 m resident near spawn\n");
             } else {
                 const worldgen::RockInstance rock = *bp;
-                const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(rock.kind, rock.variant));
-                std::fprintf(f, "boulder %08x, %.2f m across, origin y %.2f, ground %.2f, %.0f m from spawn\n",
-                             rock.id, rock.size, rock.y, rock.ground, std::sqrt(bd));
+                const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_is_boulder(rock.kind), rock.variant));
+                std::fprintf(f, "boulder %016llx, %.2f m across, origin y %.2f, ground %.2f, %.0f m from spawn\n",
+                             (unsigned long long)rock.id, rock.size, rock.y, rock.ground, std::sqrt(bd));
                 const float R = 0.6f * rock.size + 1.5f;
                 g_renderer.dig(rock.x, rock.ground - 0.5f, rock.z, R, -4.0f, 1);
                 auto rock_y = [&](float& ry) -> bool {

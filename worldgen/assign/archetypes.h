@@ -89,12 +89,10 @@ struct BiomeArchetype {
     std::vector<float> tree_species;
 
     // --- rocks (layer 9) ---
-    // Chance a candidate cell holds a boulder / an outcrop inside a rock
-    // patch, and the share of the biome that is patch. All 0 when the biome
-    // has no rocks block.
-    float    rock_boulders = 0.0f;
-    float    rock_outcrops = 0.0f;
-    float    rock_cover    = 0.0f;
+    // The chance a candidate cell inside a rock patch holds one, per kind,
+    // indexed like RockTable::kinds. All 0 when the biome has no rocks block.
+    std::vector<float> rock_density;
+    float    rock_cover    = 0.0f;  // the share of the biome that is rock patch
 
     // --- forage (layer 10) ---
     // Chance a candidate cell holds a patch, per species, indexed like
@@ -123,7 +121,25 @@ struct TreeTable {
 };
 
 // One class of rock (layer 9): boulders, or outcrops set into slopes.
-struct RockClass {
+// worldgen::rock_id packs a kind in 16 bits and each cell index in 24 SIGNED
+// bits. The CELL IS DATA now, so a legal table could reach past that and two
+// rocks would share an identity with nothing said: the loader refuses a cell
+// too small to index. 0.125 m keeps the index inside its field out to a
+// 1,000 km world, a hundred times the shipping radius.
+const int   kRockKindMax = 1024;
+const float kRockCellMin = 0.125f;
+
+// One KIND of rock (layer 9): the plain boulder and outcrop, and since v24
+// ADR-015 decision 5's ore nodes. An open LIST, layer 10's shape exactly -- a
+// new kind of thing is a new row, and only a new VERB is new code.
+//
+// Placement reads every field down to `priority`. `form` says which mesh
+// family draws it and worldgen ignores it, as TreeSpecies::form does; what a
+// kind YIELDS and what it looks like are the engine's own (archetypes.json's
+// "look" and "harvest" per row), never the hash's.
+struct RockKind {
+    std::string name;          // diagnostics, and the key biomes refer to it by
+    std::string form;          // which mesh family draws it; worldgen ignores it
     float cell      = 8.0f;    // candidate spacing, metres
     float size_min  = 0.4f;    // metres across; skewed to the small end (cubic)
     float size_max  = 4.0f;
@@ -133,6 +149,14 @@ struct RockClass {
     // slope_hi. Boulders leave both 0, which keeps every slope.
     float slope_lo  = 0.0f;
     float slope_hi  = 0.0f;
+    // A kind keeps clear of every kind of STRICTLY HIGHER priority, which is
+    // what "a boulder keeps clear of every outcrop" was before there were
+    // kinds. A number rather than the list's order, because the order of rows
+    // in a file is presentation and a world-shaping rule may not move when
+    // someone groups the ores by tier; and not a per-kind `clear_of` name
+    // list, which is N^2 entries to maintain for what is one axis -- the
+    // small loose thing gives way to the big fixed one.
+    int   priority  = 0;
 };
 
 // Layer 4's micro-relief: ONE noise field shared by every biome, scaled by
@@ -207,7 +231,7 @@ struct WallTable {
 };
 
 struct RockTable {
-    RockClass boulder, outcrop;
+    std::vector<RockKind> kinds;
     float patch_freq    = 0.006f;  // cycles per metre of the rock patch noise
     float patch_edge    = 0.12f;
     float shore         = 0.3f;    // metres above sea level a rock's base needs
@@ -269,6 +293,11 @@ struct SpawnCriterion {
     int         check = SPAWN_NEAR_SHORE_OR_RIVER;
     std::string what;        // diagnostics: what the player is meant to find
     std::string kind;        // the ore or site kind, for the two that take one
+    // near_ore_kind's `kind` resolved to a row of RockTable::kinds at load,
+    // so the search never compares a name and invariant 7's rule -- no kind
+    // name in a placement rule -- holds inside find_spawn too. Sites have no
+    // table yet, so near_site_kind keeps its string (and its fake).
+    int         kind_index = -1;
     float       within_m = 0.0f;   // 0 means "the spawn block's reach_m"
     float       min_depth_m = 0.0f;
     bool        bank = false;

@@ -322,8 +322,9 @@ void compute_props() {
     pool.clear();
 
     if (g.table.rocks.present) {
-        for (int kind = 0; kind < 2; ++kind) {
-            const float rc = kind == 0 ? g.table.rocks.boulder.cell : g.table.rocks.outcrop.cell;
+        for (size_t ki = 0; ki < g.table.rocks.kinds.size(); ++ki) {
+            const int kind = static_cast<int>(ki);
+            const float rc = g.table.rocks.kinds[ki].cell;
             // An outcrop's cell origin can lie outside the view while the
             // rock reaches into it: one cell of margin.
             const int i0 = static_cast<int>(std::floor(x0 / rc)) - 1, i1 = static_cast<int>(std::floor(x1 / rc)) + 2;

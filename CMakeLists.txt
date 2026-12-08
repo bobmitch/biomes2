@@ -243,6 +243,7 @@ if(BIOMES2_ENGINE)
     engine/render/forest_map.cpp
     engine/render/foam_pattern.cpp
     engine/rocks/rock_mesh.cpp
+    engine/rocks/rock_look.cpp
     engine/rocks/rock_field.cpp
     engine/rocks/rock_renderer.cpp
     engine/props/glow_mushrooms.cpp

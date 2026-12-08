@@ -43,9 +43,12 @@ struct RockMeshes {
 
 void build_rock_meshes(RockMeshes& out);
 
-// Which model a rock is drawn with.
-inline uint32_t rock_model(int kind, int variant) {
-    return kind == 0 ? uint32_t(variant) % kBoulderModels : kBoulderModels + uint32_t(variant) % kOutcropModels;
+// Which model a rock is drawn with. By the kind's MESH FAMILY -- the row's
+// `form` -- not by its index: layer 9 is an open list of kinds now and every
+// ore node is drawn as an outcrop.
+inline uint32_t rock_model(bool boulder_form, int variant) {
+    return boulder_form ? uint32_t(variant) % kBoulderModels
+                        : kBoulderModels + uint32_t(variant) % kOutcropModels;
 }
 
 }  // namespace engine

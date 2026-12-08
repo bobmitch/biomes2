@@ -802,14 +802,15 @@ void trees_in_cells(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
 // Layer 8's shape: hashed rolls per cell, biome properties blended across a
 // border, the real surface. Then two exclusions the trees do not need: a
 // rock keeps clear of every trunk (trees are pinned, so rocks give way), and
-// a boulder keeps clear of every outcrop.
+// a kind keeps clear of every kind of HIGHER priority -- which is what "a
+// boulder keeps clear of every outcrop" became once rocks were a list.
 bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
                   int kind, int i, int j, RockInstance& out, int* reason) {
 #define ROCK_NO(r) do { if (reason) *reason = (r); return false; } while (0)
     const RockTable& rt = table.rocks;
-    if (!rt.present) ROCK_NO(ROCK_NO_LAND);
-    const RockClass& rc = kind == 0 ? rt.boulder : rt.outcrop;
-    const uint32_t k0 = kind == 0 ? 0u : 16u;   // each class its own rolls
+    if (!rt.present || kind < 0 || static_cast<size_t>(kind) >= rt.kinds.size()) ROCK_NO(ROCK_NO_LAND);
+    const RockKind& rc = rt.kinds[static_cast<size_t>(kind)];
+    const uint32_t k0 = static_cast<uint32_t>(kind) * 16u;   // each kind its own rolls
 
     const float u_x = tree_unit(tree_hash(i, j, w.s_rocks, k0 + 0u));
     const float u_z = tree_unit(tree_hash(i, j, w.s_rocks, k0 + 1u));
@@ -840,7 +841,8 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     for (int k = 0; k < nb; ++k) {
         if (bw[k] > bw[dom]) dom = k;
         const BiomeArchetype& a = table[bio[k]];
-        const float d = kind == 0 ? a.rock_boulders : a.rock_outcrops;
+        const float d = static_cast<size_t>(kind) < a.rock_density.size()
+                        ? a.rock_density[static_cast<size_t>(kind)] : 0.0f;
         if (d <= 0.0f) continue;
         const float patch = tree_patch(x, z, rt.patch_freq, a.rock_cover, rt.patch_edge, w.s_rock_patch);
         density = density + bw[k] * d * patch;
@@ -906,9 +908,17 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
             }
         }
     }
-    // A boulder clear of every outcrop.
-    if (kind == 0) {
-        const RockClass& oc = rt.outcrop;
+    // Clear of every kind of HIGHER priority. One axis, stated per kind: the
+    // small loose thing gives way to the big fixed one, so a boulder gives
+    // way to an outcrop and to an ore node and nothing gives way to a
+    // boulder. The comparison is STRICT, so two kinds of equal priority
+    // never scan each other and the recursion terminates -- but note it is
+    // as deep as there are distinct priority LEVELS, not one: a boulder
+    // scans the outcrop grid, and resolving an outcrop scans every ore
+    // grid in turn. Three levels is what the shipping table costs.
+    for (size_t q = 0; q < rt.kinds.size(); ++q) {
+        const RockKind& oc = rt.kinds[q];
+        if (oc.priority <= rc.priority) continue;
         const float reach = rad + 0.45f * oc.size_max;
         const int oi0 = static_cast<int>(std::floor((x - reach) / oc.cell));
         const int oi1 = static_cast<int>(std::floor((x + reach) / oc.cell));
@@ -917,10 +927,10 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
         for (int oj = oj0; oj <= oj1; ++oj) {
             for (int oi = oi0; oi <= oi1; ++oi) {
                 RockInstance o;
-                if (!rock_at_cell(w, wp, table, 1, oi, oj, o)) continue;
+                if (!rock_at_cell(w, wp, table, static_cast<int>(q), oi, oj, o)) continue;
                 const float dx = o.x - x, dz = o.z - z;
                 const float lim = rad + 0.45f * o.size;
-                if (dx * dx + dz * dz < lim * lim) ROCK_NO(ROCK_OUTCROP);
+                if (dx * dx + dz * dz < lim * lim) ROCK_NO(ROCK_GIVE_WAY);
             }
         }
     }
@@ -937,7 +947,7 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     out.yaw01 = tree_unit(tree_hash(i, j, w.s_rocks, k0 + 5u));
     out.tilt01 = tree_unit(tree_hash(i, j, w.s_rocks, k0 + 6u));
     out.id = rock_id(kind, i, j);
-    out.kind = static_cast<uint8_t>(kind);
+    out.kind = static_cast<uint16_t>(kind);
     out.variant = static_cast<uint8_t>(tree_hash(i, j, w.s_rocks, k0 + 7u) & 0xFFu);
     out.biome = static_cast<uint16_t>(bio[dom]);
     if (reason) *reason = ROCK_KEPT;
@@ -1048,8 +1058,8 @@ bool forage_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
         }
     }
     if (table.rocks.present) {
-        for (int kind = 0; kind < 2; ++kind) {
-            const RockClass& rc = kind == 0 ? table.rocks.boulder : table.rocks.outcrop;
+        for (size_t kind = 0; kind < table.rocks.kinds.size(); ++kind) {
+            const RockKind& rc = table.rocks.kinds[kind];
             const float rr = reach + 0.45f * rc.size_max;
             const int ri0 = static_cast<int>(std::floor((cx - rr) / rc.cell));
             const int ri1 = static_cast<int>(std::floor((cx + rr) / rc.cell));
@@ -1058,7 +1068,7 @@ bool forage_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
             for (int rj = rj0; rj <= rj1; ++rj) {
                 for (int ri = ri0; ri <= ri1; ++ri) {
                     RockInstance rk;
-                    if (!rock_at_cell(w, wp, table, kind, ri, rj, rk)) continue;
+                    if (!rock_at_cell(w, wp, table, static_cast<int>(kind), ri, rj, rk)) continue;
                     clear.push_back(rk.x); clear.push_back(rk.z); clear.push_back(0.5f * rk.size + 0.2f);
                 }
             }
@@ -2404,47 +2414,60 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
         }
         return best;
     };
-    // The nearest rock of a kind, over the cells its class could occupy.
-    // PHASE 2 FAKES THE KIND: ADR-015 says to, until decision 5's ore kinds
-    // exist, so copper_outcrop is any layer-9 OUTCROP.
-    // ONCE per seed, not per candidate. Scanning the reach round each point
-    // meant rocks_in_cells over ~360 cells for every candidate that got this
-    // far, which is a few hundred full field evaluations apiece -- 12 seeds
-    // did not finish in ten minutes. The outcrops in the search band do not
-    // move, so they are collected once and the check is a loop over a list.
-    // Built lazily: a table with no near_ore_kind criterion never pays.
-    std::vector<float> ore_x, ore_z;
-    std::vector<int>   ore_home;
-    bool ore_built = false;
-    auto build_ores = [&](float r_lo, float r_hi) {
-        ore_built = true;
-        if (!table.rocks.present) return;
-        const RockClass& rc = table.rocks.outcrop;
+    // The nearest rock of a NAMED kind, over the cells that kind could
+    // occupy. Phase 2 faked this -- copper_outcrop was any layer-9 outcrop,
+    // because decision 5's ore kinds did not exist; since v24 they do and the
+    // criterion walks the kind's own grid. The kind arrives as an INDEX,
+    // resolved from the name by the loader, so nothing here compares a name.
+    //
+    // ONCE per seed per kind, not per candidate. Scanning the reach round
+    // each point meant rocks_in_cells over ~360 cells for every candidate
+    // that got this far, which is a few hundred full field evaluations
+    // apiece -- 12 seeds did not finish in ten minutes. The nodes in the
+    // search band do not move, so they are collected once and the check is a
+    // loop over a list. Built lazily, per kind: a table with no
+    // near_ore_kind criterion never pays, and one that names two does not
+    // pay for a third.
+    std::vector<std::vector<float> > ore_x(table.rocks.kinds.size()), ore_z(table.rocks.kinds.size());
+    std::vector<std::vector<int> >   ore_home(table.rocks.kinds.size());
+    std::vector<char> ore_built(table.rocks.kinds.size(), 0);
+    auto build_ores = [&](int kind, float r_lo, float r_hi) {
+        if (!table.rocks.present || kind < 0 || static_cast<size_t>(kind) >= table.rocks.kinds.size()) return;
+        if (ore_built[static_cast<size_t>(kind)]) return;
+        ore_built[static_cast<size_t>(kind)] = 1;
+        const RockKind& rc = table.rocks.kinds[static_cast<size_t>(kind)];
         if (rc.cell <= 0.0f) return;
+        std::vector<float>& ox = ore_x[static_cast<size_t>(kind)];
+        std::vector<float>& oz = ore_z[static_cast<size_t>(kind)];
+        std::vector<int>&   oh = ore_home[static_cast<size_t>(kind)];
         const int n = static_cast<int>(std::ceil(r_hi / rc.cell)) + 1;
-        std::vector<RockInstance> rs;
         for (int j = -n; j < n; ++j) {
             for (int i = -n; i < n; ++i) {
                 // The cell's own corner is enough to reject the whole annulus
-                // miss: a cell is 48 m and the band is kilometres deep.
+                // miss: a cell is tens or hundreds of metres and the band is
+                // kilometres deep.
                 const float cx = (static_cast<float>(i) + 0.5f) * rc.cell;
                 const float cz = (static_cast<float>(j) + 0.5f) * rc.cell;
                 const float cr = std::sqrt(cx * cx + cz * cz);
                 if (cr < r_lo - rc.cell || cr > r_hi + rc.cell) continue;
                 RockInstance one;
-                if (!rock_at_cell(w, wp, table, 1, i, j, one)) continue;
-                ore_x.push_back(one.x);
-                ore_z.push_back(one.z);
-                ore_home.push_back(landmass_at(w, comp, one.x, one.z));
+                if (!rock_at_cell(w, wp, table, kind, i, j, one)) continue;
+                ox.push_back(one.x);
+                oz.push_back(one.z);
+                oh.push_back(landmass_at(w, comp, one.x, one.z));
             }
         }
     };
-    auto ore_distance = [&](float x, float z) {
+    auto ore_distance = [&](int kind, float x, float z) {
+        if (kind < 0 || static_cast<size_t>(kind) >= ore_x.size()) return 3.4e38f;
+        const std::vector<float>& ox = ore_x[static_cast<size_t>(kind)];
+        const std::vector<float>& oz = ore_z[static_cast<size_t>(kind)];
+        const std::vector<int>&   oh = ore_home[static_cast<size_t>(kind)];
         float best = 3.4e38f;
         const int home = landmass_at(w, comp, x, z);
-        for (size_t m = 0; m < ore_x.size(); ++m) {
-            if (ore_home[m] != home) continue;
-            const float dx = ore_x[m] - x, dz = ore_z[m] - z;
+        for (size_t m = 0; m < ox.size(); ++m) {
+            if (oh[m] != home) continue;
+            const float dx = ox[m] - x, dz = oz[m] - z;
             const float dd = dx * dx + dz * dz;
             if (dd < best) best = dd;
         }
@@ -2483,7 +2506,7 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
             return true;
         }
         if (sc.check == SPAWN_NEAR_ORE_KIND) {
-            measured = ore_distance(x, z);
+            measured = ore_distance(sc.kind_index, x, z);
             return measured <= within;
         }
         if (sc.check == SPAWN_NEAR_SITE_KIND) {
@@ -2557,10 +2580,9 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     bool have_rung0 = false;
     std::vector<char> want0(st.require.size(), 1);
     if (st.present && !st.require.empty()) {
-        bool needs_ore = false;
         for (size_t c = 0; c < st.require.size(); ++c)
-            if (st.require[c].check == SPAWN_NEAR_ORE_KIND) needs_ore = true;
-        if (needs_ore && !ore_built) build_ores(r_lo, r_hi);
+            if (st.require[c].check == SPAWN_NEAR_ORE_KIND)
+                build_ores(st.require[c].kind_index, r_lo, r_hi);
         have_rung0 = true;
     }
     auto try_criteria = [&](const std::vector<SpawnCriterion>& req, float reach,

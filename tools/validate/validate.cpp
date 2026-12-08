@@ -121,8 +121,8 @@ struct SeedResult {
     std::vector<double> tree_area;    // m^2 sampled per biome
     int   golden_trees = 0;           // trees that went into the hash
     // Layer 9, sampled the same way per class (0 boulders, 1 outcrops).
-    std::vector<double> rock_count[2];
-    std::vector<double> rock_area[2];
+    std::vector<std::vector<double> > rock_count;  // per kind, then per biome
+    std::vector<std::vector<double> > rock_area;
     int   golden_rocks = 0;           // rocks that went into the hash
     int   rocks_unseated = 0;         // pinned rocks whose ground is not air over rock
     // Layer 10, sampled the same way: patches per biome (all species), and
@@ -774,12 +774,18 @@ static SeedResult eval_seed(uint64_t world_seed,
 
     // --- layer 9: rocks, sampled per biome, as the trees are ---
     {
-        for (int kind = 0; kind < 2; ++kind) {
+        const size_t nk = table.rocks.present ? table.rocks.kinds.size() : 0;
+        out.rock_count.assign(nk, std::vector<double>());
+        out.rock_area.assign(nk, std::vector<double>());
+        for (size_t kind = 0; kind < nk; ++kind) {
             out.rock_count[kind].assign(nb, 0.0);
             out.rock_area[kind].assign(nb, 0.0);
-            if (!table.rocks.present) continue;
-            const float cell = kind == 0 ? table.rocks.boulder.cell : table.rocks.outcrop.cell;
-            const int half = kind == 0 ? 4 : 1;
+            const float cell = table.rocks.kinds[kind].cell;
+            // A fixed ~64 m window whatever the cell, so a kind on a 240 m
+            // grid is sampled over the same ground a boulder is rather than
+            // over a fixed COUNT of its own much larger cells. 8 m gives 4
+            // and 48 m and up give 1, which is what the two classes had.
+            const int half = cell >= 32.0f ? 1 : static_cast<int>(std::ceil(32.0f / cell));
             for (int i = 0; i < n; ++i) {
                 if (biome[i] < 0 || !cells[i].mostly_land()) continue;
                 const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
@@ -797,7 +803,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                         int dom = 0;
                         for (int k = 1; k < m; ++k) if (bw[k] > bw[dom]) dom = k;
                         RockInstance rk;
-                        if (rock_at_cell(w, wp, table, kind, ii, jj, rk)) out.rock_count[kind][bb[dom]] += 1.0;
+                        if (rock_at_cell(w, wp, table, static_cast<int>(kind), ii, jj, rk)) out.rock_count[kind][bb[dom]] += 1.0;
                         out.rock_area[kind][bb[dom]] += cell * cell;
                     }
                 }
@@ -1043,13 +1049,13 @@ static SeedResult eval_seed(uint64_t world_seed,
             std::vector<RockInstance> rs;
             for (size_t ps = 0; ps < pin_sites.size(); ++ps) {
                 const int i = pin_sites[ps];
-                for (int kind = 0; kind < 2; ++kind) {
-                    const RockClass& rc = kind == 0 ? table.rocks.boulder : table.rocks.outcrop;
-                    const int half = kind == 0 ? 4 : 1;
+                for (size_t kind = 0; kind < table.rocks.kinds.size(); ++kind) {
+                    const RockKind& rc = table.rocks.kinds[kind];
+                    const int half = rc.cell >= 32.0f ? 1 : static_cast<int>(std::ceil(32.0f / rc.cell));
                     const int ci = static_cast<int>(std::floor(w.pts[i].first / rc.cell));
                     const int cj = static_cast<int>(std::floor(w.pts[i].second / rc.cell));
                     rs.clear();
-                    rocks_in_cells(w, wp, table, kind, ci - half, cj - half, ci + half, cj + half, rs);
+                    rocks_in_cells(w, wp, table, static_cast<int>(kind), ci - half, cj - half, ci + half, cj + half, rs);
                     h = fnv1a(h, static_cast<uint64_t>(rs.size()));
                     lh[4] = fnv1a(lh[4], static_cast<uint64_t>(rs.size()));
                     for (size_t m = 0; m < rs.size(); ++m) {
@@ -1272,8 +1278,10 @@ struct Summary {
     float tree_spearman = 0.0f;
     int   tree_bare_seeds = 0;        // seeds where a treed biome grew nothing
     float mean_golden_trees = 0.0f;
-    std::vector<double> rock_per_ha[2];  // per biome and class, mean over seeds that have it
-    std::vector<int>    rock_seeds[2];
+    std::vector<std::vector<double> > rock_per_ha;  // per kind and biome, mean over seeds that have it
+    std::vector<std::vector<int> >    rock_seeds;
+    std::vector<std::vector<double> > rock_total;   // per kind and biome, instances over every seed
+    int   rock_thin = 0;              // traces too thinly sampled to judge
     int   rock_failures = 0;
     int   rocks_unseated = 0;
     float mean_golden_rocks = 0.0f;
@@ -1450,7 +1458,17 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
                 r.tree_area[b] >= 20000.0 && r.tree_count[b] == 0.0) ++sm.tree_bare_seeds;
         }
         sm.mean_golden_trees += r.golden_trees;
-        for (int kind = 0; kind < 2; ++kind) {
+        if (sm.rock_per_ha.size() < r.rock_area.size()) {
+            sm.rock_per_ha.resize(r.rock_area.size());
+            sm.rock_seeds.resize(r.rock_area.size());
+            sm.rock_total.resize(r.rock_area.size());
+        }
+        for (size_t kind = 0; kind < r.rock_count.size(); ++kind) {
+            if (sm.rock_total[kind].empty()) sm.rock_total[kind].assign(table.size(), 0.0);
+            for (size_t b = 0; b < r.rock_count[kind].size() && b < sm.rock_total[kind].size(); ++b)
+                sm.rock_total[kind][b] += r.rock_count[kind][b];
+        }
+        for (size_t kind = 0; kind < r.rock_area.size(); ++kind) {
             if (sm.rock_per_ha[kind].empty()) {
                 sm.rock_per_ha[kind].assign(table.size(), 0.0);
                 sm.rock_seeds[kind].assign(table.size(), 0);
@@ -1565,23 +1583,48 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         }
         sm.flat_failures = fails;
     }
-    // Rocks: every biome configured with a class grows some of it (mean over
+    // How far over the trace bar a reading must sit, in its own standard errors,
+// before it is a leak rather than a short run.
+static const double kRockTraceSigma = 2.0;
+
+// Rocks: every biome configured with a KIND grows some of it (mean over
     // the seeds it appeared in), none configured without grows more than a
-    // trace from a neighbour's blend, and every pinned rock is seated.
+    // trace from a neighbour's blend, and every pinned rock is seated. The
+    // rule is the two classes' own, widened to the list -- each kind judged
+    // against its OWN busiest biome, since an ore node is a hundredth of a
+    // boulder's density and one shared maximum would excuse every trace.
     if (table.rocks.present) {
         int fails = 0;
-        for (int kind = 0; kind < 2; ++kind) {
+        for (size_t kind = 0; kind < sm.rock_per_ha.size(); ++kind) {
             double max_ha = 0.0;
             for (size_t b = 0; b < sm.rock_per_ha[kind].size(); ++b) {
                 if (sm.rock_seeds[kind][b] > 0) sm.rock_per_ha[kind][b] /= sm.rock_seeds[kind][b];
                 if (sm.rock_per_ha[kind][b] > max_ha) max_ha = sm.rock_per_ha[kind][b];
             }
+            // THE TRACE HALF IS AN ESTIMATE AND IS JUDGED AS ONE. A kind's
+            // leak into a biome that does not grow it is a COUNT, so its
+            // standard error is 1 / sqrt(count) of itself; an ore node is a
+            // hundredth of a boulder's density, so on a short run that leak
+            // is a handful of instances and the 5% comparison reads noise.
+            // Measured: this check failed at 8 seeds and passed at 200 with
+            // nothing between them but seeds, and the one it called a leak
+            // (garnet in highland) is 3.1% of badlands' at 200 against 6.9%
+            // at 8. So a trace fails only when it clears the bar by more
+            // than kRockTraceSigma standard errors -- which has no power on
+            // a short run, correctly, rather than an answer. The
+            // grows-where-configured half needs one instance and still runs.
             for (size_t b = 0; b < sm.rock_per_ha[kind].size(); ++b) {
                 if (sm.rock_seeds[kind][b] == 0) continue;
-                const float d = kind == 0 ? table[b].rock_boulders : table[b].rock_outcrops;
+                const float d = kind < table[b].rock_density.size()
+                                ? table[b].rock_density[kind] : 0.0f;
                 const double cfg = d * table[b].rock_cover;
                 if (cfg > 0.0 && sm.rock_per_ha[kind][b] <= 0.0) ++fails;
-                if (cfg <= 0.0 && sm.rock_per_ha[kind][b] > 0.05 * max_ha) ++fails;
+                if (cfg > 0.0 || sm.rock_per_ha[kind][b] <= 0.05 * max_ha) continue;
+                const double seen = kind < sm.rock_total.size() && b < sm.rock_total[kind].size()
+                                    ? sm.rock_total[kind][b] : 0.0;
+                const double se = seen > 0.0 ? sm.rock_per_ha[kind][b] / std::sqrt(seen) : 1e30;
+                if (sm.rock_per_ha[kind][b] - 0.05 * max_ha > kRockTraceSigma * se) ++fails;
+                else ++sm.rock_thin;
             }
         }
         if (sm.rocks_unseated > 0) ++fails;
@@ -2198,6 +2241,8 @@ int main(int argc, char** argv) {
     uint64_t tree_sites_seed = 0;
     bool entrance_section = false;
     bool cave_sites = false;
+    bool rock_sites = false;
+    unsigned long long rock_sites_seed = 0;
     unsigned long long cave_sites_seed = 0;
     bool section = false;
     uint64_t section_seed = 0;
@@ -2316,6 +2361,10 @@ int main(int argc, char** argv) {
             cave_sites = true;
             cave_sites_seed = std::strtoull(argv[++i], nullptr, 10);
         }
+        else if (!std::strcmp(argv[i], "--rock-sites") && i + 1 < argc) {
+            rock_sites = true;
+            rock_sites_seed = std::strtoull(argv[++i], nullptr, 10);
+        }
         else if (!std::strcmp(argv[i], "--dump-seeds") && i + 1 < argc) {
             dump_world_seed = std::strtoull(argv[++i], nullptr, 10);
             dump = true;
@@ -2335,6 +2384,46 @@ int main(int argc, char** argv) {
     if (no_wall) table.wall.present = false;
     std::printf("archetypes: %d biomes, invariants OK%s\n", static_cast<int>(table.size()),
                 no_wall ? " (wall OFF)" : "");
+
+    if (rock_sites) {
+        // The nearest rock of every KIND to one seed's spawn: for a --cam.
+        // An ore node is a thing a player walks to, so it has to be findable
+        // from outside the engine -- the trees have --tree-sites and the
+        // caves --cave-sites for the same reason. Walked outward in rings of
+        // the kind's own cells, so a rare kind costs its own search and not
+        // the others'.
+        const SeedWorld rw = build_world(rock_sites_seed, wp, table, ap);
+        const SpawnPoint sp = find_spawn(rw, wp, table);
+        std::printf("seed %llu: spawn (%.0f, %.0f), %d rock kinds\n", (unsigned long long)rock_sites_seed,
+                    sp.x, sp.z, static_cast<int>(table.rocks.kinds.size()));
+        for (size_t k = 0; k < table.rocks.kinds.size(); ++k) {
+            const RockKind& rk = table.rocks.kinds[k];
+            const int ci = static_cast<int>(std::floor(sp.x / rk.cell));
+            const int cj = static_cast<int>(std::floor(sp.z / rk.cell));
+            const int reach = static_cast<int>(std::ceil(6000.0f / rk.cell));
+            RockInstance best;
+            float bd = 1.0e30f;
+            for (int ring = 0; ring <= reach && bd > 1.0e29f; ++ring) {
+                for (int j = cj - ring; j <= cj + ring; ++j) {
+                    for (int i = ci - ring; i <= ci + ring; ++i) {
+                        if (ring > 0 && std::abs(i - ci) != ring && std::abs(j - cj) != ring) continue;
+                        RockInstance one;
+                        if (!rock_at_cell(rw, wp, table, static_cast<int>(k), i, j, one)) continue;
+                        const float dx = one.x - sp.x, dz = one.z - sp.z;
+                        const float dd = dx * dx + dz * dz;
+                        if (dd < bd) { bd = dd; best = one; }
+                    }
+                }
+            }
+            if (bd > 1.0e29f) { std::printf("  %-16s none within 6 km\n", rk.name.c_str()); continue; }
+            std::printf("  %-16s (%.1f, %.1f, %.1f) %.1f m across, %s, %.0f m from spawn"
+                        "  --cam %.1f %.1f %.1f 0 -0.25\n",
+                        rk.name.c_str(), best.x, best.y, best.z, best.size,
+                        table[best.biome].name.c_str(), std::sqrt(bd),
+                        best.x, best.y + 6.0f, best.z + 14.0f);
+        }
+        return 0;
+    }
 
     if (cave_sites) {
         // Every placed cave of one seed, nearest the spawn first: for a --cam.
@@ -3111,7 +3200,7 @@ int main(int argc, char** argv) {
                                g.generator_version == kGeneratorVersion;
 
         std::printf("\nchecks over %d seeds\n", nseeds);
-        char d[512];
+        char d[2048];
         // ADR-015's two new verdicts, computed here so the conjunction at the
         // bottom can see them. The file already records what happens when it
         // cannot: "It printed FAIL and never failed the run."
@@ -3296,15 +3385,28 @@ int main(int argc, char** argv) {
             line("trees", s.tree_failures == 0, d);
         }
         if (table.rocks.present) {
+            // One clause per KIND, naming only the biomes it actually grows
+            // in: eleven kinds across ten biomes is a hundred numbers, and
+            // the ones worth reading are the ones that are not zero.
             std::string per;
-            for (size_t b = 0; b < table.size() && b < s.rock_per_ha[0].size(); ++b) {
-                char one[80];
-                std::snprintf(one, sizeof(one), "%s%s %.1f/%.2f", b ? ", " : "", table[b].name.c_str(),
-                              s.rock_per_ha[0][b], s.rock_per_ha[1][b]);
-                per += one;
+            for (size_t kind = 0; kind < s.rock_per_ha.size() && kind < table.rocks.kinds.size(); ++kind) {
+                std::string one;
+                for (size_t b = 0; b < table.size() && b < s.rock_per_ha[kind].size(); ++b) {
+                    if (s.rock_per_ha[kind][b] <= 0.0) continue;
+                    char q[80];
+                    std::snprintf(q, sizeof(q), "%s%s %.3g", one.empty() ? "" : " ", table[b].name.c_str(),
+                                  s.rock_per_ha[kind][b]);
+                    one += q;
+                }
+                if (one.empty()) one = "nowhere";
+                per += (per.empty() ? "" : "; ") + table.rocks.kinds[kind].name + " " + one;
             }
-            std::snprintf(d, sizeof(d), "boulders/outcrops per ha %s; %d unseated, %.0f rocks hashed/seed",
-                          per.c_str(), s.rocks_unseated, s.mean_golden_rocks);
+            char thin[112] = "";
+            if (s.rock_thin > 0)
+                std::snprintf(thin, sizeof(thin), "; %d trace(s) over the bar but inside their own sampling error",
+                              s.rock_thin);
+            std::snprintf(d, sizeof(d), "per ha: %s; %d unseated, %.0f rocks hashed/seed%s",
+                          per.c_str(), s.rocks_unseated, s.mean_golden_rocks, thin);
             line("rocks", s.rock_failures == 0, d);
         }
         if (table.forage.present) {

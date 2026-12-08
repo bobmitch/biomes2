@@ -156,7 +156,33 @@ namespace worldgen {
 //      verified as a test-only change before the world moved: with the
 //      ADR-015 switches off, every reading validate prints was identical to
 //      the digit and only the hashes moved.
-static const int kGeneratorVersion = 23;
+//  24: ADR-015 phase 2, decision 5: ORE AND NODES ARE ROCK KINDS. Layer 9's
+//      two fixed classes became an open LIST of kinds in archetypes.json --
+//      layer 10's shape exactly -- each on a candidate grid of its own,
+//      hashed from its own key base (kind * 16). Nine ore kinds join the
+//      plain boulder and outcrop: copper outcrops, sulphur vents, obsidian
+//      flows, garnet and onyx faces, iron and coal seams, fulgurite and
+//      aether seams. TIN BEDS and METEORIC IRON are deliberately out: they
+//      want decision 6's drowned-aqueduct and crater SITES, which is phase 4.
+//
+//      The world moves for three reasons and only three. Boulder and outcrop
+//      keep their key bases (0 and 16) and every placement number, so what
+//      moved in them is the new EXCLUSION: a kind keeps clear of every kind
+//      of strictly higher priority, so boulders now give way to ore nodes as
+//      well as to outcrops, and outcrops give way to ore. Forage keeps clear
+//      of every kind rather than of two. And find_spawn's `near_ore_kind`
+//      was FAKED at v23 -- copper_outcrop was any layer-9 outcrop, which
+//      ADR-015 said to do until the kinds existed -- and now walks copper's
+//      own grid, which moves the spawn on 38 of 200 seeds. Fewer than
+//      expected, and measured rather than assumed: see ADR-015 phase 3.
+//
+//      rock_id is 64 bits (kind 16, i and j 24 signed each) where it was 32
+//      with ONE bit of kind. Not for the kind count: a kind's CELL is data,
+//      so a legal table with a small cell would have overflowed a tight i/j
+//      field and two rocks would have shared an identity in silence. Nothing
+//      persists a rock, so it costs nothing now and is the save migration
+//      not taken later.
+static const int kGeneratorVersion = 24;
 
 }  // namespace worldgen
 

@@ -189,7 +189,9 @@ now. Placement is under the hash in `archetypes.json`; the harvest block
 forage's item and yield are. That reuses the rock streamer, colliders and
 pick-up paths; nothing new in the field.
 
-Two need placement rules the rock layer does not have:
+Two need placement rules the rock layer does not have, and they are
+phase 4's, not phase 3's -- the table ships without them rather than
+approximating them:
 
 - **Tin beds** only below sea level, in wetland, near drowned-aqueduct
   sites.
@@ -649,8 +651,109 @@ read-only copies now; the repo is the source.
    their real ones when decisions 5 and 6 land, and the shrine comes
    back as decision 6's PLACEMENT guarantee rather than as a criterion
    here.
-3. **Rock kinds for ores** (decision 5). Validate: counts per biome per
-   seed; tin only below sea level.
+3. **Rock kinds for ores** (decision 5). **BUILT**, v24. Layer 9's two
+   fixed classes became an open LIST of kinds in `archetypes.json`, which
+   is layer 10's shape and not a new one: a kind is a row with a `cell`,
+   a size range, a sink, slope limits and a `priority`, each on a
+   candidate grid of its own and hashed from its own key base
+   (`kind * 16`). A biome's `rocks` block is `cover` and a `kinds` map,
+   and a name no kind has is REFUSED -- a typo would otherwise drop a
+   density in silence, which is a kind that never grows anywhere. Nine
+   ore kinds ship beside the plain boulder and outcrop: copper outcrops,
+   sulphur vents, obsidian flows, garnet and onyx faces, iron and coal
+   seams, fulgurite and aether seams. **Tin beds and meteoric iron are
+   deliberately out**: they want this decision's own two exceptions, the
+   drowned-aqueduct and crater SITES of decision 6, so they belong to
+   phase 4 and the table does not pretend otherwise.
+
+   **No placement rule may name a kind, which is invariant 7's rule one
+   level down.** `form` says which mesh family draws a kind and worldgen
+   ignores it, exactly as `TreeSpecies::form` does; `look` and `harvest`
+   are the engine's own and never reach the hash, exactly as forage's
+   `item` and `yield` are. `kind` is an INDEX everywhere it is compared.
+   `find_spawn`'s `near_ore_kind` was the one place a name survived, and
+   the loader resolves it to an index so the search never compares one.
+
+   **A kind keeps clear of every kind of strictly HIGHER priority**, which
+   is what "a boulder keeps clear of every outcrop" becomes once rocks are
+   a list: boulder 0, outcrop 1, every ore 2, so the small loose thing
+   gives way to the big fixed one and the rare thing wins. A number rather
+   than the list's ORDER, because the order of rows in a file is
+   presentation and a world-shaping rule may not move when someone groups
+   the ores by tier; and not a per-kind `clear_of` list, which is N^2
+   entries to maintain for what is one axis. Two kinds of equal priority
+   never scan each other, so the recursion stays one level deep.
+
+   **`rock_id` is 64 bits now** (kind 16, i and j 24 signed each) where it
+   was 32 with ONE bit of kind. The reason is not the kind count: a kind's
+   CELL is data, so a legal table with a small cell would have overflowed
+   a tight i/j field and two rocks would have shared an identity in
+   silence -- the loader refuses a cell under `kRockCellMin` for the same
+   reason. Nothing persists a rock, so it costs nothing now and is the
+   save migration not taken later; no GPU struct, shader or root signature
+   moved, since the instance never carried an id.
+
+   **Measured over 200 seeds.** Every kind grows in every biome configured
+   for it and no unconfigured biome gets more than a trace; 0 unseated;
+   ALL CHECKS PASSED. The harness is 50.8 s against v23's 49.6 s, +2.4%,
+   and layer 9's own share is **6.9 s of 52.0 (13.3%) against v23's 4.3 s
+   of 49.0 (8.8%)** -- 5.5x the candidate grids for 1.6x the cost, because
+   an ore kind's grid is 120-240 m where a boulder's is 8 and a cell in a
+   biome that does not grow that kind rejects before it touches the field.
+   Both figures are from the pair with the copper criterion removed from
+   BOTH arms: with it in and no rocks, `build_ores` returns nothing, every
+   seed walks the whole relax ladder, and the layer measures SLOWER than
+   it costs.
+
+   **THE PREDICTED REGRESSION DID NOT HAPPEN.** Un-faking `near_ore_kind`
+   was expected to shrink the candidate set and cost strict seeds: copper
+   is tier 1, so meadows and forest only, where outcrops run 0.01/ha
+   against highland's 0.57. Measured, the strict rate went **194 of 200
+   (97.0%) UP to 195 of 200 (97.5%)**, copper still binds on 22 seeds, and
+   the search got faster (91.5 ms a seed against 129.2, since copper's own
+   grid is 120 m where the outcrop grid walked was 48). The spawn itself
+   moved on **38 of 200 seeds**, not on most of them, and seed 0 is not
+   one of the 38.
+
+   **A reading that does not move when the code does is usually a check
+   that is not being exercised**, so it was mutated: with copper's density
+   set to 0 in both its biomes the rate is **0 of 200, all 200 past the
+   last rung**, and copper binds on 151. The criterion is live. The real
+   kind is simply about as findable as the fake was -- copper is seeded to
+   make it so, and the spawn is in a tier-1 biome by construction, so the
+   two sets largely coincide. On seed 0 the fake measured 939 m and the
+   real kind measures 52.
+
+   **The spawn comparison itself cost a mistake worth recording**: the
+   first attempt captured v23's listing through a `head -4` and compared
+   three rows, all unchanged, and concluded the spawn had not moved at
+   all. Three rows is not 200.
+
+   **The trace half of the rocks check is an ESTIMATE and is judged as
+   one.** It failed at 8 seeds and passed at 200 with nothing between them
+   but seeds: an ore node is a hundredth of a boulder's density, so on a
+   short run a biome's leak is a handful of instances and the 5%
+   comparison reads noise -- garnet in highland is 3.1% of badlands' at
+   200 seeds and 6.9% at 8. A trace now fails only when it clears the bar
+   by more than two of its own standard errors, which has NO POWER on a
+   short run rather than a wrong answer, and the report says how many
+   readings it withheld judgement on. Mutation-tested from the other side:
+   at a 3% bar the shipping table FAILS, so the rule discriminates. The
+   biggest real leak is fulgurite into taiga at 4.0% against the 5% bar,
+   which is not much headroom and is worth knowing.
+
+   `validate --rock-sites <seed>` lists the nearest node of every kind to
+   a seed's spawn with a `--cam` for each, because an ore node is a thing
+   a player walks to and has to be findable from outside the engine -- the
+   trees and the caves have the same. Like them it takes the RAW seed,
+   which `--spawns` salts, so the two mean different worlds. On the raw
+   seed 0 the ladder is in the geography: copper 939 m, garnet 1.1 km, obsidian 1.6 km, sulphur 1.8
+   km, iron 3.0 km, coal 3.4 km, onyx 3.5 km, fulgurite 3.9 km, aether
+   5.7 km.
+
+   Not done: nothing HARVESTS a node. There is no pick, no tool tier and
+   no capability system, so each row's `harvest` block is parsed (so a
+   typo is a load failure) and read by nobody. See docs/gaps.md.
 4. **Sites layer** (decision 6). Validate: counts, spread, spacing.
 5. **The Lua API for progression** (decision 8's events and verbs) and
    `sites.json`, before any boss, so phase 6 is scripting. With it, the
