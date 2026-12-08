@@ -281,6 +281,18 @@ public:
     // chain test, which needs a tree to go a particular way.
     bool fell_toward(uint32_t id, const float dir[3]);
 
+    // A BLAST at c (ADR-015's breach, Zeus' bolt): every standing tree within
+    // `uproot_r` (horizontally) is torn out WHOLE -- no stump, since the
+    // ground it stood in is about to go -- and thrown up and out at up to
+    // `speed` m/s, hardest at the middle, tumbling away from it; every one
+    // out to `knock_r` is knocked over outward, a free body as a tree struck
+    // by another is, and keeps its stump. Everything after that is the
+    // ordinary felling: the crown comes off where it meets the ground, the
+    // logs hurt what they land on (the player included), and they lie there
+    // to be chopped into firewood.
+    struct BlastResult { int uprooted = 0, knocked = 0; };
+    BlastResult blast(const float c[3], float uproot_r, float knock_r, float speed);
+
 private:
     // One section of a felled trunk: the band [lo, hi] of the species' mesh,
     // in model metres, as a dynamic capsule. Stage 0 is the whole bole, 1 a
@@ -357,8 +369,10 @@ private:
     // goes over slowly on a hinge at its stump, down its own lean; a
     // knocked one is being shoved sideways, so it gets a free body and a
     // real kick -- which is what being hit by three tonnes of oak is.
-    void   fell(uint32_t id, uint32_t model, float scale, const float base[3],
-                const float stand_rot[4], const float away[3], bool knocked);
+    // `uprooted` (a blast): no stump, and the log runs from the root.
+    // Returns the falling piece, or null.
+    Piece* fell(uint32_t id, uint32_t model, float scale, const float base[3],
+                const float stand_rot[4], const float away[3], bool knocked, bool uprooted = false);
     bool   crown_touched(const Piece& p) const;
     void   shed_crown(Piece& p);
     void   release_hinge(Piece& p);

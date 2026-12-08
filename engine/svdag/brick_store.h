@@ -111,6 +111,25 @@ public:
                      float out_min[3], float out_max[3],
                      const std::function<float(float, float, float, float)>& air_above = nullptr);
 
+    // edit_sphere in two halves, so a big one can be worked out OFF the main
+    // thread. `plan_sphere` only reads the store -- what each point is now,
+    // the field where it matters, the roof test -- and lists what to write;
+    // `apply` writes it. Nothing may write the store between the two (the
+    // plan's "what is there now" would be stale): Renderer::dig_async holds
+    // every other dig back until its plan is applied.
+    struct SpherePlan {
+        std::vector<int>   xyz;       // lattice points to write, x fastest
+        std::vector<float> v;         // their values
+        std::vector<int>   columns;   // (vx, top vy, vz) for the column map
+        uint8_t material = 0;
+        float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // what changes, plus a voxel
+    };
+    bool plan_sphere(float cx, float cy, float cz, float radius, float strength, uint8_t material,
+                     const std::function<void(const int*, size_t, float*)>& base,
+                     const std::function<float(float, float, float, float)>& air_above,
+                     SpherePlan& out) const;
+    void apply(const SpherePlan& plan);
+
     // Every brick overlapping a world box, by key. Turning those into GPU
     // slots is the pager's job.
     void bricks_in_box(const float lo[3], const float hi[3],

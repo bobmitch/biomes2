@@ -273,30 +273,58 @@ actually there), which makes it this:
 
 No evictions, physics' ground at the middle on the bowl's design to the
 centimetre, the worst frame after it 28-36 ms. Before the skip the 90 m
-row read 1,302 ms, 4,147 bricks, never drawn and 67 MB. What the breach
-still needs, none of it blocking:
+row read 1,302 ms, 4,147 bricks, never drawn and 67 MB.
 
-- **The edit is one 0.2 s hitch on the main thread.** The strike's flash
-  covers it, or it moves to a worker: `edit_sphere` still walks the
-  sphere's whole bounding box (27 million lattice points at a 75 m radius)
-  and indexes it in one array, when only the columns under `air_above`
-  can be written.
-- **The pool's headroom is half.** A 100 m crater holds 561 of 1,024
-  slots, and whatever the player has dug in view competes for the rest,
-  as will the gap cut through the wall itself. `kMaxBricks` 2048 costs
-  about 20 MB of GPU memory; nothing needs it yet.
-- **Trees drop into the bowl and stand there**, 113 of 121 at 90 m, upright
-  on a floor sixteen metres down (`settle_trees` does exactly what it was
-  built for). A blast should fell or strip them: the crater verb wants a
-  "and knock down everything inside r" half, from TreeFelling and the
-  rock field, not from the overlay.
+**And then the strike itself was built on it** (`breach_strike` in
+`engine/main.cpp`, F11 in the window as a debug key): on ONE frame,
+
+- **the bolt** -- `Renderer::summon_strike`, a strike at a world point on
+  the frame clock, three times a natural stroke, needing no storm or
+  clouds; the light, the bolt, the exposure hold and the mist's flash are
+  the weather's own;
+- **the blast** -- `TreeFelling::blast`: every tree inside the rim torn
+  out WHOLE (no stump, since its ground is about to go) and thrown up and
+  out at up to 18 m/s, hardest at the middle, tumbling away from it; every
+  one out to 1.6 x the rim knocked over outward as a tree struck by
+  another is. After that it is the ordinary felling: crowns come off where
+  they land, the logs hurt what they hit, the player included, and lie
+  there to be chopped. From above it reads as Tunguska: the bowl bare,
+  ringed by trunks all pointing away from it;
+- **the crater** -- worked out on a WORKER (`Renderer::dig_async`:
+  `BrickStore::plan_sphere` reads, on a quarter of the cores) and written
+  on the main thread the frame it is ready (`apply`, then the navmesh).
+
+| crater | felled | plan (worker) | lands | write (main) | worst frame | wood thrown |
+| --- | --- | --- | --- | --- | --- | --- |
+| 60 m x 10 m | 50 + 90 | 68 ms | 0.22 s | 3.4 ms | 10.5 ms | to 93 m |
+| 90 m x 15 m | 121 + 159 | 131 ms | 0.18 s | 9.3 ms | 24-33 ms | to 96 m |
+| 100 m x 20 m | 148 + 184 | 169 ms | 0.18 s | 11.9 ms | 25-58 ms | to 113 m |
+
+Every crater lands inside the first fifth of the bolt's 1.2 s flash, which
+covers the frame it lands in. Without the worker the same 90 m crater
+cost 145 ms in one frame; with it on every core the frame beside it took
+50-63 ms, and on half of them it still did one run in two -- hence a
+quarter. The pool is 2,048 bricks now (32 MB), so a 100 m crater takes a
+quarter of it. What is left, none of it blocking:
+
+- **The first frame after a big strike can reach 58 ms**, one run in three
+  at 100 m: 332 trees felled at once (15-17 ms of the blast itself, before
+  the frame). Under the flash; spreading the blast over a few frames is
+  the lever if it shows.
 - **A crater is not yet a breach.** The gap through the ring is its own
   cut -- a trench or capsules through a ridge tens of metres tall -- and
   costs bricks in proportion to the rock it removes (a 40 x 40 x 30 m
   gap is ~100 more), so the measurement above stands for it; its shape is
   phase 1's wall profile and is not designed.
+- **Rocks are untouched.** A boulder inside the rim drops to the new floor
+  (`settle_rocks`); the blast does not throw them.
 - **It looks like a dig.** A lightning crater wants scorched, glassy
   ground, which is presentation (a material written with the edit).
+- **Thousands of bricks in one place still break the overlay** (gaps.md):
+  the old sky-writing crater (`BIOMES_DIG_SKY=1 --crater-test 100 20
+  --crater-sync`, 3,773 bricks) never finishes meshing and Present fails,
+  with the pool far from full. A crater no longer gets near it; a player
+  digging for long enough in one region could.
 
 ### 8. Progress is world state; Gifts are per player
 

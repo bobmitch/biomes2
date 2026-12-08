@@ -4944,7 +4944,10 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     update_weather(view.time);
     // Lightning (ADR-005 C5): this frame's strike, from the clock and the
     // storm. Needs the clouds -- it is their light.
-    if (lightning_on_ && clouds_on_ && clouds_.ready() && mode_ != Mode::Wireframe && !flash_suppress_) {
+    // A SUMMONED strike (Renderer::summon_strike) needs no clouds: it is the
+    // game's, not the weather's.
+    if (lightning_on_ && mode_ != Mode::Wireframe && !flash_suppress_ &&
+        ((clouds_on_ && clouds_.ready()) || lightning_.summoned_active(view.time))) {
         lightning_.set_view_basis(view.cam_fwd, view.cam_right);
         strike_ = lightning_.at(view.time, view.cam_pos, clouds_.settings().base_alt,
                                 [this](double t) { return weather_.storm_at(t); },
@@ -6969,6 +6972,7 @@ bool Renderer::save_edits(const char* path, std::string& error) const {
 }
 
 bool Renderer::load_edits(const char* path, std::string& error, bool& field_mismatch) {
+    finish_async_dig(true);   // a crater in flight lands first, and is then replaced
     {
         auto lock = near_.sky_edit_lock();   // the flood's worker reads the edits
         if (!edits_.load(path, world_.field_id(), error, field_mismatch)) return false;
@@ -6984,51 +6988,104 @@ bool Renderer::load_edits(const char* path, std::string& error, bool& field_mism
     return true;
 }
 
-bool Renderer::dig(float x, float y, float z, float radius, float strength,
-                   unsigned char material) {
-    float lo[3], hi[3];
-    {
-        auto lock = near_.sky_edit_lock();   // the flood's worker reads the edits
-        // The field at the lattice points the edit asks about: on every core
-        // for a big dig (an 8 m one asks ~13 thousand), in place for a small
-        // one, where starting threads would cost more than it saves.
-        const std::function<void(const int*, size_t, float*)> base = [this](const int* xyz, size_t n,
-                                                                            float* out) {
-            auto run = [this, xyz, out](size_t a, size_t b) {
-                for (size_t k = a; k < b; ++k)
-                    out[k] = world_.density(float(xyz[3 * k]) * kEditVoxel, float(xyz[3 * k + 1]) * kEditVoxel,
-                                            float(xyz[3 * k + 2]) * kEditVoxel, kEditVoxel);
-            };
-            unsigned nt = std::thread::hardware_concurrency();
-            nt = nt ? nt : 4;
-            if (n < 256 || nt < 2) {
-                run(0, n);
-                return;
-            }
-            std::vector<std::thread> pool;
-            const size_t per = (n + nt - 1) / nt;
-            for (unsigned t = 0; t < nt; ++t) {
-                const size_t a = size_t(t) * per, b = (std::min)(n, a + per);
-                if (a < b) pool.emplace_back(run, a, b);
-            }
-            for (std::thread& t : pool) t.join();
+// The field at the lattice points an edit asks about: on every core for a
+// big dig (an 8 m one asks ~13 thousand), in place for a small one, where
+// starting threads would cost more than it saves. Safe off the main thread:
+// the field is a pure function of the world, which never changes.
+std::function<void(const int*, size_t, float*)> Renderer::edit_base(bool background) const {
+    return [this, background](const int* xyz, size_t n, float* out) {
+        auto run = [this, xyz, out](size_t a, size_t b) {
+            for (size_t k = a; k < b; ++k)
+                out[k] = world_.density(float(xyz[3 * k]) * kEditVoxel, float(xyz[3 * k + 1]) * kEditVoxel,
+                                        float(xyz[3 * k + 2]) * kEditVoxel, kEditVoxel);
         };
-        // Over this nothing the generator makes is rock, so a dig need not
-        // write the sky it passes through (edit_sphere, WorldGpu::air_above).
-        const std::function<float(float, float, float, float)> air_above =
-            [this](float x0, float z0, float x1, float z1) { return world_.air_above(x0, z0, x1, z1); };
-        // BIOMES_DIG_SKY=1 writes the sky as before: the A/B for the skip.
-        static const bool write_sky = std::getenv("BIOMES_DIG_SKY") != nullptr;
-        if (!edits_.edit_sphere(x, y, z, radius, strength, material, base, lo, hi,
-                                write_sky ? nullptr : air_above))
-            return false;
-    }
+        unsigned nt = std::thread::hardware_concurrency();
+        nt = nt ? nt : 4;
+        // In the background, a quarter of the cores: on every one of them
+        // the plan starved the frame it ran beside -- 50-63 ms where the
+        // frames round it took 8 (--crater-test) -- and on half it still did,
+        // one run in two. The render thread, the driver and the navmesh's,
+        // trees' and flood's workers want the rest, and the plan has the
+        // whole of the bolt's flash (1.2 s) to land in.
+        if (background) nt = (std::max)(1u, nt / 4u);
+        if (n < 256 || nt < 2) {
+            run(0, n);
+            return;
+        }
+        std::vector<std::thread> pool;
+        const size_t per = (n + nt - 1) / nt;
+        for (unsigned t = 0; t < nt; ++t) {
+            const size_t a = size_t(t) * per, b = (std::min)(n, a + per);
+            if (a < b) pool.emplace_back(run, a, b);
+        }
+        for (std::thread& t : pool) t.join();
+    };
+}
+
+// Over this nothing the generator makes is rock, so a dig need not write the
+// sky it passes through (edit_sphere, WorldGpu::air_above). BIOMES_DIG_SKY=1
+// writes the sky as before: the A/B for the skip.
+std::function<float(float, float, float, float)> Renderer::edit_air_above() const {
+    static const bool write_sky = std::getenv("BIOMES_DIG_SKY") != nullptr;
+    if (write_sky) return nullptr;
+    return [this](float x0, float z0, float x1, float z1) { return world_.air_above(x0, z0, x1, z1); };
+}
+
+void Renderer::dig_done(const float lo[3], const float hi[3]) {
     for (int k = 0; k < 3; ++k) { last_dig_lo_[k] = lo[k]; last_dig_hi_[k] = hi[k]; }
+    ++dig_serial_;
     streamer_.invalidate_box(lo, hi);
     foliage_.invalidate_box(lo, hi);
     near_.invalidate_box(lo, hi);
     shadows_changed(lo, hi);
     stats_.chunks_invalidated = streamer_.last_invalidated();
+}
+
+bool Renderer::dig(float x, float y, float z, float radius, float strength,
+                   unsigned char material) {
+    // A plan worked out against the store as it was must land before anything
+    // else writes it, or its "what is there now" is stale.
+    finish_async_dig(true);
+    float lo[3], hi[3];
+    {
+        auto lock = near_.sky_edit_lock();   // the flood's worker reads the edits
+        if (!edits_.edit_sphere(x, y, z, radius, strength, material, edit_base(), lo, hi, edit_air_above()))
+            return false;
+    }
+    dig_done(lo, hi);
+    return true;
+}
+
+bool Renderer::dig_async(float x, float y, float z, float radius, float strength, unsigned char material) {
+    if (async_dig_.joinable()) return false;   // one at a time
+    async_ready_ = false;
+    async_ok_ = false;
+    async_ms_ = 0.0;
+    async_dig_ = std::thread([this, x, y, z, radius, strength, material]() {
+        const auto t0 = std::chrono::steady_clock::now();
+        // Reads only: the main thread writes nothing while this runs (dig()
+        // and load_edits() wait for it), and the flood's worker only reads.
+        async_ok_ = edits_.plan_sphere(x, y, z, radius, strength, material, edit_base(true), edit_air_above(),
+                                       async_plan_);
+        async_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        async_ready_ = true;
+    });
+    return true;
+}
+
+bool Renderer::finish_async_dig(bool wait) {
+    if (!async_dig_.joinable()) return false;
+    if (!wait && !async_ready_.load()) return false;
+    async_dig_.join();
+    if (!async_ok_) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+        auto lock = near_.sky_edit_lock();
+        edits_.apply(async_plan_);
+    }
+    async_apply_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    dig_done(async_plan_.lo, async_plan_.hi);
+    async_plan_ = BrickStore::SpherePlan();
     return true;
 }
 
@@ -7527,6 +7584,7 @@ void Renderer::slot_report(const char* path) {
 }
 
 void Renderer::shutdown() {
+    if (async_dig_.joinable()) async_dig_.join();
     if (ready_) wait_for_gpu();
     near_.shutdown();   // the flood's worker, before the world it reads
     forage_.shutdown();

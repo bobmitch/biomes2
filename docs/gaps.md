@@ -1263,12 +1263,21 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   was what settled it in one run. The wander was removed. Pick the pixel
   before theorising about the shader. [Terrain surface materials]
 
-- **A dig walks its sphere's whole bounding box.** Since the crater spike
-  a dig writes nothing over `air_above`, but `edit_sphere` still visits
-  every lattice point of the box and indexes it in one array (27 million
-  at a 75 m radius, most of the 0.2 s a 90 m crater costs). Clamping each
-  column's loop to its sky bound would take it to the written volume.
-  ADR-015 decision 7 lists what else the breach still wants. [Digging]
+- **Thousands of edit bricks in one place break the overlay, and the
+  device with it.** `BIOMES_DIG_SKY=1 --crater-test 100 20 --crater-sync`
+  writes 3,773 bricks in one bowl: no dug chunk ever swaps in, physics never
+  gets the new ground, and Present fails (`DXGI_ERROR_INVALID_CALL`;
+  `device_removed.txt` finds no unfinished command list) -- with only 369
+  of the pool's 2,048 slots leased, so it is not the pool. Untested guess:
+  a coarse chunk over the edit needs more brick headers or resident bricks
+  than a frame can give (`kMaxBrickHeaders` 4096) and is held for ever. A
+  crater no longer gets near it (561 bricks at 100 m, since a dig stopped
+  writing the sky); a player who digs long enough in one region could.
+  [Digging]
+- **The first frame after a 100 m strike can reach 58 ms**: 332 trees
+  felled at once (15-17 ms of the blast before it). Under the bolt's flash;
+  spreading the blast over a few frames is the lever. ADR-015 decision 7
+  lists what else the breach still wants. [Digging, Felling]
 
 ## Placed caves (v19)
 

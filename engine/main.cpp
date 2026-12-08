@@ -108,6 +108,8 @@ const float kPickReach = 2.5f;
 const float kDigRepeat = 0.2f;
 int   g_dig_size = 0;
 bool  g_want_dig = false, g_dig_held = false;
+// F11: Zeus' bolt where the crosshair meets the ground (ADR-015's breach, a debug key for now).
+bool  g_want_breach = false;
 // Which half of the jackhammer is held down: left carves, right fills
 // (ADR-009 decision 13). Recorded at the press, so a held button repeats
 // the same verb.
@@ -2689,6 +2691,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == VK_F6) { g_want_save = true; return 0; }
             if (wp == VK_F8) { g_want_snapshot = true; return 0; }
             if (wp == VK_F9) { g_want_load = true; return 0; }
+            if (wp == VK_F11) { g_want_breach = true; return 0; }
             if (wp == VK_F5) {
                 std::string err;
                 if (!g_renderer.reload_shaders(err)) {
@@ -3470,6 +3473,62 @@ float seg_dist(const float p[3], const float q[3], const float a[3], const float
 // the trees that settle into it, and a save and a load. It asserts nothing:
 // a spike's job is the numbers. build/crater_test.txt, crater_before.bmp,
 // crater_after.bmp.
+// ZEUS' BOLT (ADR-015 decision 7, the breach), as the game makes it: on
+// one frame, the strike summoned at (x, z) (three times a natural stroke),
+// the BLAST -- every tree within the rim torn out whole and thrown up and
+// out, every one out to 1.6 x the rim knocked over outward -- and a crater
+// `diam` across and `depth` deep, worked out on a worker and written when
+// it lands (Renderer::dig_async; the window's frame and --crater-test both
+// call finish_async_dig and tell the navmesh). `sync` digs on the main
+// thread instead, the A/B. The crater is one dig sphere whose cap is the
+// bowl: radius (R^2 + D^2) / 2D, centred D under its own radius above the
+// ground. Returns false if a crater is already in flight.
+struct Breach {
+    bool started = false;
+    engine::TreeFelling::BlastResult blast;
+    double blast_ms = 0.0, dig_ms = 0.0;
+};
+Breach breach_strike(float x, float z, float diam, float depth, bool sync, bool bolt = true, bool trees = true) {
+    Breach b;
+    if (g_renderer.dig_in_flight()) return b;
+    const engine::WorldGpu& wg = g_renderer.world();
+    const float Rc = 0.5f * diam;
+    const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
+    const float ground = wg.height(x, z);
+    LARGE_INTEGER fq, q0, q1, q2;
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&q0);
+    if (bolt) g_renderer.summon_strike(x, z, 3.0f);
+    const float centre[3] = {x, ground, z};
+    if (trees) b.blast = g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
+    QueryPerformanceCounter(&q1);
+    if (sync) {
+        b.started = g_renderer.dig(x, ground - depth + r, z, r, -4.0f, 1);
+        if (b.started && g_nav_ok) {
+            float lo[3], hi[3];
+            g_renderer.last_dig_box(lo, hi);
+            g_nav.invalidate_box(lo, hi);
+        }
+    } else {
+        b.started = g_renderer.dig_async(x, ground - depth + r, z, r, -4.0f, 1);
+    }
+    QueryPerformanceCounter(&q2);
+    b.blast_ms = double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(fq.QuadPart);
+    b.dig_ms = double(q2.QuadPart - q1.QuadPart) * 1000.0 / double(fq.QuadPart);
+    return b;
+}
+
+// A crater worked out on a worker lands on the frame it is ready; whatever
+// lives outside the renderer is told then. Every frame, beside the dig.
+void breach_frame() {
+    if (!g_renderer.finish_async_dig(false)) return;
+    if (g_nav_ok) {
+        float lo[3], hi[3];
+        g_renderer.last_dig_box(lo, hi);
+        g_nav.invalidate_box(lo, hi);
+    }
+}
+
 int run_crater_test(const char* cmdline) {
     std::remove("build/crater_test.txt");
     FILE* f = std::fopen("build/crater_test.txt", "w");
@@ -3520,18 +3579,43 @@ int run_crater_test(const char* cmdline) {
         return double(q.QuadPart) * 1000.0 / double(fq.QuadPart);
     };
     float t = 0.0f;
+    // The window's own per-frame order for what this touches: physics, the
+    // felled wood, a dig landing from its worker (and the navmesh told), the
+    // frame, the navmesh's tiles. Returns true on the frame a dig landed.
+    // Where a frame's time goes, for the frames after the strike.
+    double part_phys = 0.0, part_fell = 0.0, part_dig = 0.0, part_render = 0.0;
+    double worst_phys = 0.0, worst_fell = 0.0, worst_render = 0.0;
     auto frame = [&]() {
         MSG m = {};
         while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+        const double q0 = now_ms();
         step_window_physics(1.0f / 60.0f, t, 0.0f, 0.0f, false, 0.0f);
+        const double q1 = now_ms();
+        g_felling.update(g_feet[0], g_feet[2], 1.0f / 60.0f);
+        const double q2 = now_ms();
+        const bool landed = g_renderer.finish_async_dig(false);
+        const double q3 = now_ms();
+        part_phys += q1 - q0; part_fell += q2 - q1; part_dig += q3 - q2;
+        worst_phys = (std::max)(worst_phys, q1 - q0);
+        worst_fell = (std::max)(worst_fell, q2 - q1);
+        if (landed && g_nav_ok) {
+            float lo[3], hi[3];
+            g_renderer.last_dig_box(lo, hi);
+            g_nav.invalidate_box(lo, hi);
+        }
         g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
         g_camera.yaw = std::atan2(cx - g_camera.x, cz - g_camera.z);
         g_camera.pitch = -0.25f;
         engine::ViewConstants v = {};
         fill_view(g_camera, g_res_w, g_res_h, t, v);
+        const double q4 = now_ms();
         g_renderer.render(v);
+        const double q5 = now_ms();
+        part_render += q5 - q4;
+        worst_render = (std::max)(worst_render, q5 - q4);
         if (g_nav_ok) g_nav.update(g_feet[0], g_feet[2], kNavRadius);
         t += 1.0f / 60.0f;
+        return landed;
     };
     {
         const double a = now_ms();
@@ -3558,7 +3642,21 @@ int run_crater_test(const char* cmdline) {
         std::string e;
         g_renderer.capture(cv, path, e);
     };
+    // Straight down over the middle, for what the rim camera's foreground
+    // hides: where the wood went.
+    auto still_top = [&](const char* path) {
+        engine::Camera c = g_camera;
+        c.x = cx; c.z = cz - 1.0f;
+        c.y = ground + 1.5f * Rc + 30.0f;
+        c.yaw = 0.0f;
+        c.pitch = -1.50f;
+        engine::ViewConstants cv = {};
+        fill_view(c, g_res_w, g_res_h, t, cv);
+        std::string e;
+        g_renderer.capture(cv, path, e);
+    };
     still("build/crater_before.bmp");
+    if (cl.find("--crater-stills") != std::string::npos) still_top("build/crater_before_top.bmp");
     for (int i = 0; i < 10; ++i) frame();
 
     // The trees inside the rim, by id, and where they stood: one whose ground
@@ -3599,14 +3697,90 @@ int run_crater_test(const char* cmdline) {
                     "physics' ground at the middle %.2f; nav %zu tiles built\n\n",
                  bricks0, vox0, trees0, floor0, n0.built);
 
-    // THE EDIT, as the window's dig makes one: the overlay, then the navmesh.
-    const double e0 = now_ms();
-    const bool dug = g_renderer.dig(cx, cy, cz, r, -4.0f, 1);
-    const double e1 = now_ms();
+    // THE STRIKE, all on one frame, as the game will make it: Zeus' bolt
+    // (Renderer::summon_strike, three times a natural stroke), the BLAST --
+    // every tree inside the rim torn out whole and thrown up and out, every
+    // one out to 1.6 x the rim knocked over outward (TreeFelling::blast) --
+    // and the crater, worked out on a worker (Renderer::dig_async) and
+    // written on the main thread the frame it is ready, under the flash.
+    // --crater-sync digs on the main thread instead, the A/B.
+    const bool sync = cl.find("--crater-sync") != std::string::npos;
+    // --crater-no-bolt and --crater-no-blast: the A/Bs for what the flash and
+    // the wood cost the frames after the strike.
+    const Breach br = breach_strike(cx, cz, diam, depth, sync, cl.find("--crater-no-bolt") == std::string::npos,
+                                    cl.find("--crater-no-blast") == std::string::npos);
+    const engine::TreeFelling::BlastResult blast = br.blast;
+    const bool dug = br.started;
+    const double e0 = 0.0, e1 = br.blast_ms, e2 = br.blast_ms + br.dig_ms;
+    part_phys = part_fell = part_dig = part_render = 0.0;
+    worst_phys = worst_fell = worst_render = 0.0;
+    std::fprintf(f, "the strike: a bolt summoned, %d trees torn out and %d knocked over in %.1f ms; "
+                    "the dig %s in %.1f ms on the main thread\n",
+                 blast.uprooted, blast.knocked, e1 - e0, sync ? "written" : "handed to a worker", e2 - e1);
+
+    // Frames until it lands (at once, if sync), every one timed: the hitch
+    // the player would see is the worst of these.
+    std::vector<double> ms;
+    int landed_at = sync ? 0 : -1;
+    bool shot_strike = false, shot_blast = false;
+    const bool stills_mid = cl.find("--crater-stills") != std::string::npos;
+    // The throw, measured on the wood itself: how high the highest piece got
+    // over the ground it left, and how far from the middle any came down.
+    float throw_up = 0.0f, throw_out = 0.0f;
+    auto watch_wood = [&]() {
+        std::vector<engine::TreeFelling::Shape> sh;
+        g_felling.shapes(sh);
+        for (const engine::TreeFelling::Shape& w : sh) {
+            if (!w.capsule) continue;
+            // The LOW end: a tree's capsule top is twenty metres up standing.
+            throw_up = (std::max)(throw_up, (std::min)(w.a[1], w.b[1]) - ground);
+            const float mx = 0.5f * (w.a[0] + w.b[0]) - cx, mz = 0.5f * (w.a[2] + w.b[2]) - cz;
+            throw_out = (std::max)(throw_out, std::sqrt(mx * mx + mz * mz));
+        }
+    };
+    watch_wood();
+    const float out_before = throw_out;
+    throw_up = 0.0f;
+    for (int k = 0; k < 1200 && (landed_at < 0 || k < 45); ++k) {
+        const double a = now_ms();
+        const bool landed = frame();
+        ms.push_back(now_ms() - a);
+        watch_wood();
+        if (landed && landed_at < 0) landed_at = k + 1;
+        // Two stills from the rim camera as it happens: the bolt, and the
+        // wood in the air three quarters of a second later.
+        // Only with --crater-stills: a capture renders dozens of frames of
+        // its own, which disturbs every frame time after it.
+        if (stills_mid && !shot_strike && k == 1) { still("build/crater_strike.bmp"); shot_strike = true; }
+        if (stills_mid && !shot_blast && k == 44) {
+            still("build/crater_blast.bmp");
+            still_top("build/crater_blast_top.bmp");
+            shot_blast = true;
+        }
+    }
+    if (!sync)
+        std::fprintf(f, "  the plan took %.0f ms on its worker and landed %d frames after the strike (%.2f s; "
+                        "the flash lasts 1.2 s); writing it took %.1f ms on the main thread\n",
+                     g_renderer.async_dig_ms(), landed_at, double(landed_at) / 60.0, g_renderer.async_apply_ms());
+    {
+        double worst = 0.0, sum0 = 0.0;
+        int at = 0;
+        for (size_t k = 0; k < ms.size(); ++k) {
+            sum0 += ms[k];
+            if (ms[k] > worst) { worst = ms[k]; at = int(k) + 1; }
+        }
+        const double n = double(ms.size());
+        std::fprintf(f, "  the %zu frames from the strike: mean %.1f ms, worst %.1f ms (frame %d)\n", ms.size(),
+                     sum0 / n, worst, at);
+        std::fprintf(f, "    each:");
+        for (size_t k = 0; k < ms.size(); ++k) std::fprintf(f, " %.0f", ms[k]);
+        std::fprintf(f, "\n");
+        std::fprintf(f, "    of a frame on average: physics %.1f ms, felling %.1f, the dig landing %.1f, the render "
+                        "%.1f; worst physics %.1f, felling %.1f, render %.1f\n",
+                     part_phys / n, part_fell / n, part_dig / n, part_render / n, worst_phys, worst_fell, worst_render);
+    }
     float box_lo[3], box_hi[3];
     g_renderer.last_dig_box(box_lo, box_hi);
-    if (g_nav_ok && dug) g_nav.invalidate_box(box_lo, box_hi);
-    const double e2 = now_ms();
     const engine::FrameStats s1 = g_renderer.stats();
     const size_t vox1 = g_renderer.edits().edited_voxels();
     const size_t bricks1 = g_renderer.edits().brick_count();
@@ -3625,18 +3799,11 @@ int run_crater_test(const char* cmdline) {
         }
         if (by > top + 6.0f) ++sky_bricks;
     }
-    std::fprintf(f, "the edit: %s in %.1f ms (the overlay), the navmesh told in %.2f ms\n",
-                 dug ? "written" : "NOTHING WRITTEN", e1 - e0, e2 - e1);
+    std::fprintf(f, "the crater: %s\n", dug && landed_at >= 0 ? "written" : "NOTHING WRITTEN");
     std::fprintf(f, "  %zu edited voxels (+%zu), %zu bricks (+%zu, %.1f MB on the CPU); "
                     "%zu of them wholly in the open sky (%.0f%%)\n",
                  vox1, vox1 - vox0, bricks1, bricks1 - bricks0, double(bricks1) * sizeof(engine::Brick) / 1048576.0,
                  sky_bricks, bricks1 ? 100.0 * double(sky_bricks) / double(bricks1) : 0.0);
-    {
-        float blo, bhi, clo, chi;
-        wg.column_band(cx - 4.0f, cz - 4.0f, cx + 4.0f, cz + 4.0f, blo, bhi, &clo, &chi);
-        std::fprintf(f, "  the column band over the middle: top %.1f m over the ground (the 2.5D core's top %.1f m over)\n",
-                     bhi - ground, chi - ground);
-    }
     std::fprintf(f, "  %zu terrain chunks thrown away; the GPU brick pool holds %u; the box told it changed "
                     "%.0f x %.0f x %.0f m\n\n",
                  s1.chunks_invalidated, engine::kMaxBricks, box_hi[0] - box_lo[0], box_hi[1] - box_lo[1],
@@ -3644,7 +3811,6 @@ int run_crater_test(const char* cmdline) {
 
     // Until everything has caught up: the remesh swapped in, nothing queued,
     // the navmesh rebuilt, the trees settled into the bowl.
-    std::vector<double> ms;
     int swapped_at = -1, meshed_at = -1, nav_at = -1, sky_at = -1;
     size_t peak_resident = 0;
     unsigned long long peak_frame_misses = 0, prev_misses = s1.brick_misses;
@@ -3656,6 +3822,7 @@ int run_crater_test(const char* cmdline) {
         const double a = now_ms();
         frame();
         ms.push_back(now_ms() - a);
+        if (i < 600) watch_wood();
         const engine::FrameStats s = g_renderer.stats();
         peak_resident = (std::max)(peak_resident, s.bricks_resident);
         if (s.brick_misses > prev_misses) {
@@ -3677,7 +3844,7 @@ int run_crater_test(const char* cmdline) {
     for (double x : ms) sum += x;
     const engine::FrameStats s2 = g_renderer.stats();
     const engine::nav::NavWorld::Stats n1 = g_nav.stats();
-    std::fprintf(f, "after it, %d frames (uncapped, a simulated 1/60 s each):\n", i + 1);
+    std::fprintf(f, "after it, %d frames more (uncapped, a simulated 1/60 s each; the times from the strike on):\n", i + 1);
     std::fprintf(f, "  frame: mean %.2f ms, 99th %.2f ms, worst %.2f ms, first %.2f ms\n", sum / double(ms.size()),
                  sorted[(sorted.size() * 99) / 100], sorted.back(), ms.empty() ? 0.0 : ms[0]);
     std::fprintf(f, "  remesh: every dug chunk swapped in after %d frames, the queue empty after %d\n", swapped_at,
@@ -3701,10 +3868,22 @@ int run_crater_test(const char* cmdline) {
                      fl, want, ground - depth, g_physics.body_count());
         float deepest = 0.0f;
         const int dropped = trees_dropped(deepest);
-        std::fprintf(f, "  trees: %d of the %d inside the rim dropped to the new ground, the deepest %.1f m\n\n",
-                     dropped, trees0, deepest);
+        int still_in = 0;
+        for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+            const float dx = tr.x - cx, dz = tr.z - cz;
+            if (dx * dx + dz * dz < Rc * Rc) ++still_in;
+        }
+        std::vector<engine::TreeFelling::Shape> sh;
+        g_felling.shapes(sh);
+        std::fprintf(f, "  trees: %d of the %d inside the rim still stand (%d dropped to the new ground, the deepest "
+                        "%.1f m); %zu pieces of felled wood in the world\n",
+                     still_in, trees0, dropped, deepest, sh.size());
+        std::fprintf(f, "  the throw: the highest any piece's LOW end got, %.1f m over the ground; the furthest %.0f m from the "
+                        "middle (%.0f before the strike, the rim at %.0f)\n\n",
+                     throw_up, throw_out, out_before, Rc);
     }
     still("build/crater_after.bmp");
+    if (stills_mid) still_top("build/crater_after_top.bmp");
 
     // A save and a load: the size on disk, and what the round trip costs.
     {
@@ -22938,6 +23117,32 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                                g_dig_fill ? "filled" : "dug",
                                kDigRadii[g_dig_size], d.dist, d.voxels, d.ms);
         }
+        // F11: Zeus' bolt where the crosshair meets the generated ground, up
+        // to 1.5 km off (marched against the field's height, since physics
+        // only holds the ground near the player). A debug key until the
+        // progression script calls it (ADR-015 decision 8's edit.crater).
+        if (g_want_breach) {
+            g_want_breach = false;
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            const engine::WorldGpu& wg = g_renderer.world();
+            float hit = -1.0f;
+            for (float s2 = 5.0f; s2 < 1500.0f; s2 += 2.0f) {
+                const float x = g_camera.x + fwd[0] * s2, y = g_camera.y + fwd[1] * s2, z = g_camera.z + fwd[2] * s2;
+                if (y < wg.height(x, z)) { hit = s2; break; }
+            }
+            if (hit < 0.0f) {
+                std::snprintf(g_tree_msg, sizeof g_tree_msg, "Zeus: no ground within 1.5 km");
+            } else {
+                const float bx = g_camera.x + fwd[0] * hit, bz = g_camera.z + fwd[2] * hit;
+                const Breach b = breach_strike(bx, bz, 90.0f, 15.0f, false);
+                std::snprintf(g_tree_msg, sizeof g_tree_msg,
+                              b.started ? "Zeus strikes %.0f m away: %d trees torn out, %d knocked over"
+                                        : "Zeus: a crater is still landing",
+                              hit, b.blast.uprooted, b.blast.knocked);
+            }
+        }
+        breach_frame();
         stealth_frame(float(dt));
         nav_frame();
         creatures_frame(float(dt), g_paused, w / h);
