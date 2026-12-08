@@ -95,13 +95,10 @@ cbuffer ShadowConstants : register(b2) {
     // rough ground against light LEAKING along the foot of anything
     // vertical, and the second is what a building is made of.
     float4 l_shadow2;
-    // ADR-011 phases 1 and 2 (BIOMES_NF_PIECES, off by default): x > 0.5
-    // when the near field traces the player's pieces, which is also what
-    // widens the READER's gate below -- see hfgi.hlsli.
-    float4 l_nf2;   // DEAD since docs/adr-012: the building's own lighting is gone.
-                 // Kept as a hole rather than closed up, because this layout is
-                 // written twice (renderer.cpp's ShadowConstants) and a silent
-                 // mismatch is worse than 16 unused bytes.
+    // FIRE BY DAY: x the gain on what a fire gives off (fire_glow, below;
+    // Renderer::fire_gain). The rest is spare. It was ADR-011's l_nf2,
+    // dead since docs/adr-012.
+    float4 l_fire;
     // ADR-011 phase 3: the 0.5 m analytic cascade. xyz its origin (its own
     // min probe index, in half-metre units), w 1 when it is being filled.
     float4 l_cas;   // DEAD since docs/adr-012: the building's own lighting is gone.
@@ -109,6 +106,24 @@ cbuffer ShadowConstants : register(b2) {
                  // written twice (renderer.cpp's ShadowConstants) and a silent
                  // mismatch is worse than 16 unused bytes.
 };
+
+// WHAT A FIRE GIVES OFF, at this hour. Every flame, spark and ember is
+// authored in NIGHT nits, and by day they sit eight stops under the
+// exposure and a lit campfire reads as a cold one. `l_fire.x` follows the
+// eye up into daylight (Renderer::fire_gain), so a fire keeps its night
+// look against the scene at any hour.
+//
+// CAPPED BY ITS BRIGHTEST CHANNEL, NOT PER CHANNEL. At noon a flame wants
+// hundreds of thousands of nits, which a half-float target cannot hold
+// (65,504), and clamping each channel to a ceiling turns an orange flame
+// WHITE. Scaled down as a whole it keeps its hue: the core of a daylight
+// flame clips towards yellow-white exactly as it does at night.
+static const float kFireMaxNits = 60000.0f;   // kSceneMaxNits: the half-float target's ceiling, less a margin
+float3 fire_glow(float3 nits) {
+    const float3 c = nits * max(l_fire.x, 1.0f);
+    const float m = max(max(c.r, c.g), c.b);
+    return m > kFireMaxNits ? c * (kFireMaxNits / m) : c;
+}
 
 Texture2DArray<float>  g_shadow     : register(t8);
 SamplerComparisonState g_shadow_cmp : register(s1);

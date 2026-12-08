@@ -1828,7 +1828,10 @@ What is recorded here because it constrains OTHER work:
   the day (an ember reads as an ember only near where the exposure
   clips, and that is tens of nits beside a fire and thousands at noon).
   A second additive kind meant to be seen in daylight is what breaks
-  it, and the kind word has bits left. [ADR-008 decision 3]
+  it, and the kind word has bits left. [ADR-008 decision 3] **Since
+  2026-12-06 both additive kinds follow the eye by day** (`fire_glow`,
+  the entry on fire by day below), so the pair stays a night tuning and
+  daylight is a gain on it rather than a second range.
 - **Most of the game's own emitters are still tested by nobody.**
   `--fell` swings through `land_swing`, so the axe's chips and the
   dust of a falling tree are asserted, and `--walk` asserts the
@@ -1953,18 +1956,43 @@ What is recorded here because it constrains OTHER work:
 - **Smoke past the near field's 128 m volume has no walls and no
   escape route** and falls back to a drifting plume with no grid. A fire
   seen across a valley is a column, not a volume. By design, unmeasured.
-- **Flames are a NIGHT number, and by day a campfire has none**
-  (2026-12-05). The `flame` draw mode is tuned in nits for an eye
-  adapted to a fire at night (4-14 nits a blob, the core clipping
-  towards yellow-white where dozens overlap), as the sparks are; at
-  noon the meter is thousands of nits and the flames, the sparks and
-  the embers' glow are all invisible -- only the logs and stones show.
-  A real wood flame is of the order of a thousand nits and DOES show by
-  day, pale. Fixing it honestly means one nits figure that reads at both
-  ends, which the sparks' entry above says one constant cannot do; the
-  alternative is an emissive scale that knows the exposure (the CPU
-  reads it back every frame, `live_exposure()`), which no particle or
-  piece shader is given today.
+- **Fire by day: what is left** (the fault itself is fixed, 2026-12-06).
+  Flames, sparks, the campfire's embers and a burning piece's glow
+  (a piece whose own light flickers: the candle) were NIGHT nits and
+  vanished at noon; they now follow the eye through
+  `Renderer::fire_gain` -- middle grey over the fireside night's 0.15
+  nits, to the power "Fire by day" (`--fire-day`, 0.9 ships, 0 the old
+  behaviour) -- applied by `fire_glow` (shadow.hlsli) and capped by the
+  brightest channel at 60,000 nits so the hue survives. What it does
+  not do:
+  - **A noon fire cannot clip like a night one.** The scene targets are
+    half float, which holds about four stops over daylight grey where a
+    night fire sits seven over its own; at `--fire-day 1` the ember bed
+    goes to one flat orange. 0.9 is the compromise, by eye.
+  - **The candle's flame (`wick_flame`, 2026-12-07) is judged on stills
+    only.** A still flies it through `--burn`'s 1/30 s frames; in the
+    window it runs at the frame's own dt and has not been watched. With
+    wind it sheds a tongue downwind now and then, which reads as a
+    candle in a breeze; in still air it should be one teardrop. Nothing
+    asserts it is thrown at all (as for the campfire's flames, below).
+  - **A candle's shaded side reads near-black against sunlit grass**
+    now that the stick no longer glows: it was so before, under a glow
+    worth nothing by day. Not looked into.
+  - **The candle's emitter is still its whole box** in the surface cache
+    (half its room's light) while only its top face is drawn glowing:
+    an 18 cm stick at 120 nits is a lamp the picture no longer shows.
+    `--leak-test`'s candle numbers were tuned with it in; taking it out
+    leaves an honest 13 lm candle at 4.8x its unlit room and turns
+    those checks red.
+  - **Smoke reads as a dark smudge over a fire by day**, against a bright
+    overcast sky. Not looked at.
+  - **No standing guard.** `--shot ... --put campfire x z --burn --time 12`
+    against `--fire-day 0` is the A/B, by eye; the shot report's
+    `fire by day:` line prints the gain. The lamp panel is deliberately
+    NOT scaled (bioluminescence is invisible at noon).
+  - The gain is a feedback loop through the meter (a fire lifts the
+    exposure that lifts the fire); weak, since a fire is a small share of
+    the 10-90% band, and unmeasured in a frame a fire fills.
 - **`flame_frame` is in the WINDOW loop alone**, as `spark_frame` is: a
   capture runs neither unless `--burn` is given (which hooks both into
   the still's own frames), so nothing headless asserts that a placed

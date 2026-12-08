@@ -173,11 +173,11 @@ struct ShadowConstants {
     float build[4];
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
     float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
-    // ADR-011 phases 1 and 2, on since phase 4 (BIOMES_NF_PIECES sets the
-    // gate's radius): x > 0.5 when the near field is tracing the player's
-    // pieces, which is what lets the READER consult it indoors as well.
-    // The rest is spare.
-    float nf2[4];
+    // FIRE BY DAY (shadow.hlsli's `fire_glow`): x the gain on what a flame,
+    // a spark, an ember or a burning piece's glow gives off, from the live
+    // exposure (Renderer::fire_gain). The rest is spare. It was ADR-011's
+    // `nf2`, dead since ADR-012.
+    float fire[4];
     // ADR-011 phase 3: the 0.5 m analytic cascade's origin (its own min
     // probe index, in half-metre units) and whether it is being filled.
     float cas[4];
@@ -1638,6 +1638,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
     sc.cluster[2][3] = 0.0f;   // l_cam_fwd.w: was "RT shadows on" (shadow.hlsli)
     sc.fill[0] = local_fill_;
     sc.fill[1] = local_fill_reach_;
+    sc.fire[0] = fire_gain();
     sc.shadow2[0] = shadow_normal_offset_;
     sc.shadow2[1] = shadow_bias_;
     // What the player has built darkens the sky term AND the bounce, through
@@ -3183,6 +3184,39 @@ void Renderer::height_fog_constants(float out[3][4], bool on) const {
     out[2][1] = storm_dim();
     out[2][2] = fs.albedo;
     out[2][3] = camera_sky_lit();
+}
+
+// FIRE BY DAY. Every flame, spark and ember in the engine is authored in
+// nits for NIGHT (particles_draw.hlsl and build.hlsl say why at length):
+// beside a fire after dark the meter keys middle grey near 0.13 nits, and a
+// 14-nit flame blob is a hundred times over it -- an orange flame with a
+// clipped core. At noon middle grey is ~3,600 nits and the same blob is
+// eight stops UNDER it, so a campfire and a candle read as unlit. That is
+// physically honest only up to a point (a real flame is thousands of nits
+// and is plainly visible by day), and it is not what a player wants to see.
+//
+// So what a fire gives off follows the eye: the gain is how far middle
+// grey has risen above the fireside night's, to the power `fire_day_` --
+// 0 is the authored nits at every hour (the old behaviour, the A/B), 1 keeps
+// a flame exactly as bright AGAINST THE SCENE at noon as at midnight, and
+// 0.9 ships: at 1 a noon fire's ember bed clips to a flat orange, because a
+// half-float target holds about four stops over daylight grey where a fire
+// at night sits seven over its own (fire_glow's cap). Measured on a placed
+// campfire at noon: grey 3,677 nits, gain x24,560 at 1, ~x8,900 at 0.9. It
+// never dims a fire (floored at 1), and it reads the exposure the frame
+// before last actually used (`live_exposure`), so a still that snaps its
+// exposure and a session adapting over seconds both follow it.
+//
+// It is a feedback loop -- a fire in view lifts the meter that lifts the
+// fire -- but a weak one: a flame is a few hundred pixels of a 10th-to-90th
+// percentile band, and the loop's gain is that share of the frame.
+float Renderer::fire_gain() const {
+    const float exposure = live_expo_[1];
+    if (!(exposure > 0.0f) || fire_day_ <= 0.0f) return 1.0f;
+    const float grey = 0.18f / exposure;          // scene nits that land on middle grey
+    const float ratio = grey / kFireNightGrey;
+    if (ratio <= 1.0f) return 1.0f;
+    return std::pow(ratio, fire_day_);
 }
 
 float Renderer::outdoor_ev100() const {
@@ -6077,6 +6111,9 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
             ID3D12CommandList* wl[] = {cmd_.Get()};
             queue_->ExecuteCommandLists(1, wl);
             wait_for_gpu();
+            // What the frame metered, for whatever follows the eye
+            // (fire_gain): a still's warm-up is the only place it adapts.
+            read_live_exposure(frame_);
         }
     }
 

@@ -524,6 +524,24 @@ float lamp_face(float3 local, float3 dl) {
     return lerp(kLampMean, disc, saturate(kLampCell / (4.0f * w))) / kLampMean;
 }
 
+// A BURNING piece's glow follows the eye into daylight as a flame does
+// (fire_glow); a lamp's stays its authored nits, since a panel of glowing
+// caps is bioluminescence and is honestly invisible at noon. The CPU says
+// which: a piece whose own light FLICKERS is a fire, and its emissive is
+// stored NEGATIVE (build_renderer.cpp) -- `emit` is nits and never below
+// zero otherwise, so the sign is free.
+//
+// AND A BURNING PIECE GLOWS ON ITS TOP ALONE, evenly. Drawn as a lamp is --
+// every face, in the panel's cap pattern -- a candle was an 18 cm white
+// block with no flame anywhere; the flame is particles now (wick_flame) and
+// what glows is the pool of wax under it. The EMITTER is unchanged: the
+// surface cache still traces the whole box at the row's nits, which is
+// half of what lights a candle's room, so only the picture moves.
+float3 piece_glow(float3 emit, float3 lg, float3 local, float3 dl) {
+    if (emit.x < 0.0f) return lg.y > 0.5f ? fire_glow(-emit) : float3(0.0f, 0.0f, 0.0f);
+    return emit * lamp_face(local, dl);
+}
+
 // --- A CAMPFIRE ----------------------------------------------------------
 // Three materials in one draw, told apart by the vertex's `mat`. Shaded
 // with the INTERPOLATED normal -- the stones and logs are smooth meshes,
@@ -544,8 +562,8 @@ float fire_noise(float3 p) {
 // The fire's look: an albedo, a roughness and what it gives off, from the
 // material and the MODEL-space position. Soot and char gather towards the
 // middle, which is where the heat is; embers glow in the char's cracks.
-// The glow's nits are a NIGHT number, as the flames' are -- by day an
-// ember is invisible beside the sun, as it is.
+// The glow's nits are a NIGHT number, as the flames' are, and follow the
+// eye up into daylight through fire_glow (shadow.hlsli), as they do.
 static const float kEmberNits = 9.0f;
 static const float3 kEmberColour = float3(1.0f, 0.28f, 0.04f);
 void fire_look(float mat, float3 p, float3 dl, out float3 albedo, out float rough, out float3 glow) {
@@ -925,7 +943,7 @@ SceneOut ps_build(VSOut i) {
             flm = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f).a;
         return scene_out(sun_light(fs, fsh),
                          ambient_light(fs, i.world) * flm * fao + local_lights(fs, i.world, i.clip) +
-                             flash_light(fs, i.world) + fglow,
+                             flash_light(fs, i.world) + fire_glow(fglow),
                          i.world, cam_pos, far_plane, 1.0f, 1.0f);
     }
     // The grain bends the normal as well as shading it: a groove between
@@ -1029,6 +1047,6 @@ SceneOut ps_build(VSOut i) {
     const float3 from_lamps = s.albedo * (1.0f - s.metal) * lm_emit;
     return scene_out(sun_light(s, sh),
                      ambient_light(s, i.world) * lm * scan_ao + from_lamps + local +
-                         flash_light(s, i.world) + i.emit * lamp_face(i.local, dl),
+                         flash_light(s, i.world) + piece_glow(i.emit, lg, i.local, dl),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
 }

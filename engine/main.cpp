@@ -369,9 +369,11 @@ void spark_frame(float dt) {
 // ONE RULE FOR EVERY FIRE, from the lumens the light already carries, as
 // the sparks take theirs: a campfire's 1500 is the reference, its flame
 // half a metre across; a torch's 200 is a flame a third of the size at a
-// third of the rate. A CANDLE gets none -- 13 lumens is a flame a couple of
-// centimetres high, which its own drawn emissive already is, and blobs
-// that small rising at a campfire's speed would be a fountain, not a wick.
+// third of the rate. A CANDLE is under that and gets the `wick_flame` row
+// instead -- the same look at a wick's size with a motion of its own, since
+// blobs that small rising at a campfire's speed would be a fountain, not a
+// wick. Its "drawn emissive" was the whole 18 cm stick glowing in the lamp
+// panel's cap pattern, which read as a white block and never as a flame.
 //
 // Emitted from BELOW the light, among the fuel: the light sits where the
 // flame is brightest, which is half way up it.
@@ -383,11 +385,39 @@ void flame_frame(float dt) {
     const float kRef = 1500.0f;      // a campfire: the size every number is relative to
     const float kRate = 130.0f;      // ...and the blobs a second it throws
     const float kMinLumens = 100.0f; // a torch and up
-    int fires = 0;
+    // A WICK: blobs a second for a candle's 13 lm, and the reach -- a flame
+    // a few centimetres high is under a pixel well before sixty metres.
+    const float kWickRef = 13.0f;
+    const float kWickRate = 80.0f;
+    const float wick_reach2 = 30.0f * 30.0f;
+    int fires = 0, wicks = 0;
     for (const engine::LocalLight& l : g_renderer.lights()) {
-        if (l.flicker <= 0.0f || l.lumens < kMinLumens) continue;
+        if (l.flicker <= 0.0f) continue;
         const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
                     dz = l.pos[2] - g_camera.z;
+        if (l.lumens < kMinLumens) {
+            if (dx * dx + dy * dy + dz * dz > wick_reach2) continue;
+            // The candles share the request queue with every fire, so the
+            // nearest few dozen are the ones with flames.
+            if (++wicks > 32) continue;
+            const float s = std::sqrt(l.lumens / kWickRef);
+            const float scale = (std::min)(2.0f, (std::max)(0.6f, s));
+            const float want = kWickRate * dt;
+            int n = int(want);
+            const unsigned h = (l.id * 2654435761u) ^ (tick * 40503u);
+            if (float((h >> 8) & 0xffffu) * (1.0f / 65536.0f) < want - float(n)) ++n;
+            if (n <= 0) continue;
+            // From under the light, which is the flame's bright middle: the
+            // wick's tip, where the flame stands, is the wax's top, and
+            // pieces.json puts a candle's light 3 cm over it. Slow rise and
+            // short lives (the row) keep a dozen blobs overlapping in one
+            // teardrop: at a terminal rise of a quarter metre a second they
+            // came apart into a stack of separate drops.
+            const float at[3] = {l.pos[0], l.pos[1] - 0.03f * scale, l.pos[2]};
+            const float up[3] = {0.0f, 1.0f, 0.0f};
+            g_renderer.emit_particles("wick_flame", at, up, 0.003f * scale, scale, n);
+            continue;
+        }
         if (dx * dx + dy * dy + dz * dz > reach2) continue;
         // A burst per fire per frame takes a request slot each, and the
         // queue is shared with every chip and drop of blood: the nearest
@@ -3104,6 +3134,16 @@ void register_tunables() {
     // shadows it throws. 0 pins it and they stand still: the A/B.
     range("flame_wander", "Lighting", "Flame wander", 0.0f, 3.0f, 0.1f, "",
           [&] { return R.flame_wander_gain(); }, [&](float v) { R.set_flame_wander(v); });
+    // FIRE BY DAY: how far flames, sparks, embers and a burning piece's
+    // glow follow the eye up into daylight (Renderer::fire_gain). 1 keeps a
+    // fire as bright against the scene at noon as at midnight, and at noon
+    // that clips the ember bed to a flat orange (a half-float target holds
+    // four stops over daylight grey, not the seven a night fire sits at);
+    // 0.9 ships, three stops shy of it, with the flames plain at 20 m and
+    // the bed still textured. 0 is the authored night nits at every hour --
+    // invisible by day -- and the A/B.
+    range("fire_day", "Lighting", "Fire by day", 0.0f, 1.0f, 0.05f, "",
+          [&] { return R.fire_day(); }, [&](float v) { R.set_fire_day(v); });
     range("fill_reach", "Lighting", "Bounce fill reach", 0.0f, 2.0f, 0.1f, "m",
           [&] { return R.local_fill_reach(); }, [&](float v) { R.set_local_fill_reach(v); });
     // The cascades' normal offset, in texels. It trades acne on rough
@@ -8179,6 +8219,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (bd != std::string::npos) g_renderer.set_build_dir(float(std::atof(c2.c_str() + bd + 12)));
             const size_t lf = c2.find("--local-fill ");
             if (lf != std::string::npos) g_renderer.set_local_fill(float(std::atof(c2.c_str() + lf + 13)));
+            // --fire-day <k>: how far fires follow the eye into daylight,
+            // 0 for the authored night nits at every hour (the A/B).
+            const size_t fd = c2.find("--fire-day ");
+            if (fd != std::string::npos) g_renderer.set_fire_day(float(std::atof(c2.c_str() + fd + 11)));
             const size_t fr = c2.find("--fill-reach ");
             if (fr != std::string::npos)
                 g_renderer.set_local_fill_reach(float(std::atof(c2.c_str() + fr + 13)));
@@ -11322,6 +11366,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  g_renderer.outdoor_ev100(), g_renderer.build_cam_enclosure(),
                                  g_renderer.outdoor_ev100() - g_renderer.dark_vision().indoor_stops,
                                  g_renderer.dark_vision().indoor_stops);
+                    std::fprintf(f, "fire by day: x%.4g on every flame, spark, ember and burning piece "
+                                    "(--fire-day %.2f; 1 is as bright against the scene as beside a fire at night)\n",
+                                 g_renderer.fire_gain(), g_renderer.fire_day());
                     std::fprintf(f, "exposure: %.0f pixels metered; 10th percentile %.3g nits, 90th %.3g nits "
                                     "(%.1f stops apart)\n",
                                  er.metered, er.lo_nits, er.hi_nits,

@@ -468,7 +468,7 @@
       "category": "furniture",
       "colour": "#e8ddc0",
       "health": 20,
-      "_note": "ADR-010 decision 7: a flame is a LOCAL LIGHT with its own shadow, not a face in the surface cache -- a centimetre of wick is noise to any ray budget and wants hard shadows anyway. 13 lumens is a real wax candle (the unit is named after it), the range is short because the light is, and the flicker is light: 1.0 is a campfire's guttering and a candle is steadier than that. It is placed on a SURFACE rather than the build lattice -- it stands on things, it is not part of the frame.",
+      "_note": "ADR-010 decision 7: a flame is a LOCAL LIGHT with its own shadow, not a face in the surface cache -- a centimetre of wick is noise to any ray budget and wants hard shadows anyway. 13 lumens is a real wax candle (the unit is named after it), the range is short because the light is, and the flicker is light: 1.0 is a campfire's guttering and a candle is steadier than that. It is placed on a SURFACE rather than the build lattice -- it stands on things, it is not part of the frame. Its FLAME is particles (main.cpp's flame_frame throws particles.json's `wick_flame` off its light); its `emissive` is the wax under it, DRAWN on the top face alone (build.hlsl's piece_glow) and traced by the surface cache over the whole box, which is half of what lights its room.",
       "light": {
         "lumens": 13.0,
         "range": 4.5,

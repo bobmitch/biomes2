@@ -452,8 +452,13 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
     if (id.x >= width || id.y >= height) return;
     const int2 p = int2(id.xy);
     const float z = g_depth[p];
-    const float3 dir = g_direct[p].rgb;
-    const float3 amb = g_ambient[p].rgb;
+    // NO HALF-FLOAT INFINITY GETS PAST HERE. The additive pass sums
+    // flames, each capped (fire_glow), but a deep enough stack of daylight
+    // flames can still overflow the target's 65,504 -- and an infinity
+    // times an AO of zero is a NaN that TAA would spread. min() maps +inf
+    // to the ceiling and costs nothing.
+    const float3 dir = min(g_direct[p].rgb, kSceneMaxNits);
+    const float3 amb = min(g_ambient[p].rgb, kSceneMaxNits);
     // A debug colour (scene_flat): as is, marked for the final pass.
     if (g_ambient[p].a < -0.5f) { u_scene[p] = float4(amb, 0.0f); return; }
     const float2 uv = (float2(p) + 0.5f) * inv_size;
