@@ -171,6 +171,12 @@ public:
                      float& lo, float& hi,
                      float* core_lo = nullptr, float* core_hi = nullptr) const;
 
+    // A height over which nothing the GENERATOR makes in the box is rock:
+    // column_band's top, but padded by the overhang reach of the biomes
+    // actually blended there rather than the world's largest. Not cached;
+    // what a dig asks so it need not write the sky (BrickStore::edit_sphere).
+    float air_above(float x0, float z0, float x1, float z1) const;
+
     ID3D12Resource* cells() const { return cells_.Get(); }
     ID3D12Resource* cell_offsets() const { return cell_offsets_.Get(); }
     ID3D12Resource* cell_items() const { return cell_items_.Get(); }

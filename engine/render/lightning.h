@@ -79,6 +79,16 @@ public:
         forced_ = true; forced_dist_ = dist; forced_bearing_ = bearing; forced_cloud_ = in_cloud;
     }
     bool forced() const { return forced_; }
+    // A strike SUMMONED by the game (ADR-015's breach: Zeus' bolt): at a
+    // world point, beginning at time t0 on the frame's clock, `brightness`
+    // times a natural stroke's peak. It needs no storm and takes the place
+    // of the schedule for its life. The light, the bolt, the exposure hold
+    // and the mist's flash are all the ordinary strike's.
+    void summon(float x, float z, double t0, float brightness = 1.0f) {
+        summoned_ = true; summon_x_ = x; summon_z_ = z; summon_t0_ = t0; summon_gain_ = brightness;
+        ++summon_n_;
+    }
+    bool summoned_active(double t) const;
     void set_view_basis(const float fwd[3], const float right[3]);
 
     // The channel for a strike (regenerated when its id changes).
@@ -104,6 +114,10 @@ private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     LightningSettings settings_;
     uint32_t seed_ = 0;
+    bool summoned_ = false;
+    float summon_x_ = 0.0f, summon_z_ = 0.0f, summon_gain_ = 1.0f;
+    double summon_t0_ = 0.0;
+    uint32_t summon_n_ = 0;
     bool forced_ = false;
     float forced_dist_ = 0.0f, forced_bearing_ = 0.0f;
     bool forced_cloud_ = false;

@@ -1247,6 +1247,22 @@ Last gathered: 2026-11-21, after the exploration fog; creatures added
   -- which is presentation and outside the hash. [Terrain surface
   materials]
 
+- **Thousands of edit bricks in one place break the overlay, and the
+  device with it.** `BIOMES_DIG_SKY=1 --crater-test 100 20 --crater-sync`
+  writes 3,773 bricks in one bowl: no dug chunk ever swaps in, physics never
+  gets the new ground, and Present fails (`DXGI_ERROR_INVALID_CALL`;
+  `device_removed.txt` finds no unfinished command list) -- with only 369
+  of the pool's 2,048 slots leased, so it is not the pool. Untested guess:
+  a coarse chunk over the edit needs more brick headers or resident bricks
+  than a frame can give (`kMaxBrickHeaders` 4096) and is held for ever. A
+  crater no longer gets near it (561 bricks at 100 m, since a dig stopped
+  writing the sky); a player who digs long enough in one region could.
+  [Digging]
+- **The first frame after a 100 m strike can reach 58 ms**: 332 trees
+  felled at once (15-17 ms of the blast before it). Under the bolt's flash;
+  spreading the blast over a few frames is the lever. ADR-015 decision 7
+  lists what else the breach still wants. [Digging, Felling]
+
 ## Placed caves (v19)
 
 - **Only meadows and forest have caves**, and nothing is in them yet: no

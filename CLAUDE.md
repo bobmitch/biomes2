@@ -164,7 +164,8 @@ nearly cleared the term that turned out to be the leak. A mode that
 configures the renderer must put back what the COMMAND LINE asked for, not
 a constant),
 `--lights-report` (ADR-004 L3: local lights at night, six
-configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle` and
+configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle`,
+`--crater-test [diameter] [depth]` (ADR-015's breach: Zeus' bolt, the blast and the crater, every stage timed; see Digging) and
 `--survival-test` (the player's rules and the forage layer; see Survival).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
 measured in this file is seed 0), `--character male|female` (which pack; male by default) and
@@ -1197,6 +1198,19 @@ replaces its base, and the rest becomes a chain of things:
   go. The axe no longer steers it at all: being able to aim a fall by
   walking round the trunk was most of what made it read as a shove.
   `topple_heading` is the fallback for a tree that stands too straight.
+- **A BLASTED tree is torn out, not cut** (`TreeFelling::blast`, ADR-015's
+  breach). Inside the rim, `fell(..., uprooted)` leaves NO stump -- the
+  ground it stood in is about to be dug away, and a static stump would hang
+  in the air over the crater -- and the log runs from the root; the body is
+  then given a velocity up and out (up to 18 m/s, hardest at the middle,
+  a per-tree share so a wood does not leave in one sheet) and a tumble away
+  from the middle. Out to 1.6 x the rim a tree is KNOCKED over outward.
+  Everything after is the ordinary felling. **`set_body_velocity` wakes the
+  body now**: Jolt does not, and the first blast's trees stood where they
+  were with a velocity nobody integrated. Measured (`--crater-test 90 15`):
+  121 torn out and 159 knocked over in 14 ms, low ends 12.5 m up, wood out
+  to 96 m from the middle against a 45 m rim; `--fell` and `--fell-chain`
+  pass.
 - **A KNOCKED tree is thrown, not hinged** (`fell`'s `knocked`). A tree
   brought down by another is being driven somewhere it may not want to go,
   and a one-axis hinge simply refuses to go against the lean: forced across
@@ -5611,6 +5625,55 @@ only points written as air: the band's rock stays rock. Cost
 (`--dig-row`): 0.3 ms at 0.5 m, under 1 ms to 3 m, 1.2 ms at 4 m, 3.7 ms
 at 8 m (asking the field everywhere, single-threaded: 30 ms). Saves load
 as before; old edits keep their steps.
+
+**A dig does not write the sky** (2026-12-08, ADR-015's crater spike). A
+point the store does not own, lying `kEditBand` over
+`WorldGpu::air_above` -- the column's sampled height, `column_band`'s
+margin, and the overhang reach of the biomes actually blended there (0
+over a meadow, where `column_band` pads the world's whole 30 m) -- is air
+before a dig and air after, with every lattice neighbour air too, so it is
+neither asked about nor written. A dig sphere's inside was written whole,
+sky included, and a crater's sphere is ~95% sky: a 90 m crater was 4,147
+bricks against the GPU pool's 1,024, 89% of them nothing but air, and
+thrashed the pager until the remesh never finished. Now 446, and the edit
+reports the box it WROTE (plus a voxel) instead of the sphere's, so the
+streamer, the navmesh and the light faces are not told the sky moved.
+`Renderer::last_dig_box` hands it on. It also stops a dig baring the grass
+round its hole: sky points written as air marked their columns, which
+cleared a ring out to the sphere's radius over ground nobody touched.
+`BIOMES_DIG_SKY=1` is the A/B; an underwater dig row is pixel-identical
+either way. `--crater-test [diameter] [depth]` (`--crater-at x z`) is the
+instrument: one crater-sized dig at the spawn, timed through the overlay,
+the GPU bricks, the remesh, the navmesh, the sky-access flood, the trees
+that settle into it, and a save and load, into `build/crater_test.txt`
+with `crater_before.bmp` / `crater_after.bmp` (`--no-trees` to see the
+bowl). ADR-015 decision 7 has the table.
+
+**A big dig is planned on a WORKER and written on the main thread**
+(`Renderer::dig_async`, `finish_async_dig`). `edit_sphere` is two halves
+now: `BrickStore::plan_sphere` only reads -- what is there, the field where
+it matters, the roof test -- and lists what to write; `apply` writes it,
+looking each brick up once per run of sixteen and the grass's column map
+up once per column, where it was four hash updates a carved voxel. Nothing
+may write the store between the two, so `dig()` and `load_edits()` finish a
+plan in flight first. The plan's field batch runs on a QUARTER of the cores:
+on every one it starved the frame beside it (50-63 ms against 8), on half
+still one run in two. The plan's walk also stops at the sky bound (or the
+top of any brick the player already owns there), so a 75 m sphere no longer
+visits 27 million lattice points to write one. A 90 m crater: 131 ms on the
+worker, 9 ms of writing on the main thread, against 145 ms in one frame
+synchronous. Whatever lives outside the renderer is told when it LANDS
+(`breach_frame` in main.cpp: the navmesh from `last_dig_box`).
+
+**ZEUS' BOLT, F11** (ADR-015's breach; a debug key until the progression
+script calls it): `breach_strike` puts, on one frame, a summoned lightning
+strike where the crosshair meets the ground (`Renderer::summon_strike`, no
+storm needed), `TreeFelling::blast` (see Felling) and a 90 m x 15 m crater
+on the worker, which lands under the flash. `--crater-test` drives the same
+function; `--crater-sync`, `--crater-no-bolt` and `--crater-no-blast` are
+its A/Bs, and `--crater-stills` adds the bolt, the blast at 0.75 s and
+top-down views (a capture renders dozens of frames, so the stills are off
+when the times matter).
 
 **A dig keeps a roof thinner than the lattice.** A dig that stops 1-40 cm
 under the surface leaves rock no lattice point holds -- carved on one side,

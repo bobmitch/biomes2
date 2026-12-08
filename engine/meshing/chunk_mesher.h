@@ -87,11 +87,13 @@ struct MeshVertex {
     float nrm[3];
 };
 
-// The edit overlay's pool. 1024 bricks of 16^3 is 16 MB of density and half a
+// The edit overlay's pool. 2048 bricks of 16^3 is 32 MB of density and a
 // megabyte of mask -- the "few tens of megabytes" the design document expects
 // a heavily played world to need, and the figure a DAG would have to beat
-// before it earns its complexity.
-static const UINT kMaxBricks = 1024;
+// before it earns its complexity. 1024 until ADR-015's crater spike: a 100 m
+// breach takes 561 slots on its own (--crater-test), half the old pool,
+// with every dig the player has made in view competing for the rest.
+static const UINT kMaxBricks = 2048;
 static const UINT kBrickVoxelsGpu = 16 * 16 * 16;
 static const UINT kBrickMaskWordsGpu = kBrickVoxelsGpu / 32;
 // Per-dispatch brick lists, one run per chunk meshed this frame.

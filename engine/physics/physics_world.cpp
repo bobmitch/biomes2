@@ -707,6 +707,11 @@ void PhysicsWorld::set_body_velocity(uint32_t handle, const float lin[3], const 
     JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
     bi.SetLinearAndAngularVelocity(it->second, JPH::Vec3(lin[0], lin[1], lin[2]),
                                    JPH::Vec3(ang[0], ang[1], ang[2]));
+    // Jolt does not wake a body for this, and a velocity on a sleeping body
+    // is simply not integrated: a blast's thrown trees stood where they were.
+    const bool moving = lin[0] != 0.0f || lin[1] != 0.0f || lin[2] != 0.0f ||
+                        ang[0] != 0.0f || ang[1] != 0.0f || ang[2] != 0.0f;
+    if (moving) bi.ActivateBody(it->second);
 }
 
 void PhysicsWorld::remove_chunk(const ChunkKey& key) {

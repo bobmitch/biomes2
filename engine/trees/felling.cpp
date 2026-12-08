@@ -586,8 +586,9 @@ void TreeFelling::shed_crown(Piece& p) {
     }
 }
 
-void TreeFelling::fell(uint32_t id, uint32_t model, float scale, const float base[3],
-                       const float stand_rot[4], const float away[3], bool knocked) {
+TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, const float base[3],
+                                      const float stand_rot[4], const float away[3], bool knocked,
+                                      bool uprooted) {
     const TreeRenderer& tr = renderer_->trees();
     const TreeModel& m = tr.model(model / kTreeVariants, model % kTreeVariants);
     const float s = scale;
@@ -608,7 +609,9 @@ void TreeFelling::fell(uint32_t id, uint32_t model, float scale, const float bas
     for (int k = 0; k < 4; ++k) st.rot[k] = stand_rot[k];
     st.r = r;
     st.top = kCutHeight * s;
-    if (!stumps_.count(id)) {
+    // Uprooted (a blast): nothing is left standing in the ground, which is
+    // about to be dug out from under where a stump would be.
+    if (!uprooted && !stumps_.count(id)) {
         const float a[3] = {base[0], base[1] - 0.4f, base[2]};
         const float b[3] = {base[0], base[1] + kCutHeight * s - r, base[2]};
         st.body = physics_->add_static_capsule(a, b, r);
@@ -622,7 +625,7 @@ void TreeFelling::fell(uint32_t id, uint32_t model, float scale, const float bas
     seed.tree = id;
     seed.model = model;
     seed.scale = s;
-    const float y0 = kCutHeight + (r + 0.02f) / (std::max)(0.05f, s);
+    const float y0 = (uprooted ? 0.0f : kCutHeight) + (r + 0.02f) / (std::max)(0.05f, s);
     const float y1 = (std::max)((std::max)(m.crown_base, 0.5f * m.top), y0 + 0.5f / (std::max)(0.05f, s));
     // The axis it goes over about: up x away, horizontal, square to the
     // way it is falling. The nudge is tiny -- just enough to break an
@@ -641,7 +644,7 @@ void TreeFelling::fell(uint32_t id, uint32_t model, float scale, const float bas
     const float spin[3] = {axis[0] * k, 0.0f, axis[2] * k};
     const float none[3] = {0, 0, 0};
     Piece* p = make_piece(seed, y0, y1, 0, base, stand_rot, none, none, true);
-    if (!p) return;
+    if (!p) return nullptr;
     // Mid-fall it is still a whole tree, so its body is the WHOLE TRUNK,
     // cut to top -- which is also exactly what is drawn until the crown
     // sheds. It used to be the bole plus a sphere for the crown, and that
@@ -677,6 +680,46 @@ void TreeFelling::fell(uint32_t id, uint32_t model, float scale, const float bas
         // ten seconds. `release_hinge` puts it back.
         if (p->hinge) physics_->set_body_damping(p->body, 0.05f, 0.02f);
     }
+    return p;
+}
+
+TreeFelling::BlastResult TreeFelling::blast(const float c[3], float uproot_r, float knock_r, float speed) {
+    BlastResult out;
+    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return out;
+    const TreeRenderer& tr = renderer_->trees();
+    // A copy: felling takes each tree out of the field's standing list.
+    const std::vector<worldgen::TreeInstance> st = renderer_->tree_field().standing();
+    for (const worldgen::TreeInstance& t : st) {
+        const float dx = t.x - c[0], dz = t.z - c[2];
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (d > knock_r) continue;
+        float away[3] = {1.0f, 0.0f, 0.0f};
+        if (d > 1e-3f) { away[0] = dx / d; away[2] = dz / d; }
+        const float s = t.height / tr.look(t.species).nominal_height;
+        float rot[4];
+        tree_standing_rotation(t, rot);
+        const float base[3] = {t.x, t.y, t.z};
+        const uint32_t model = t.species * kTreeVariants + (t.variant % kTreeVariants);
+        if (d > uproot_r) {
+            if (fell(t.id, model, s, base, rot, away, true)) ++out.knocked;
+            continue;
+        }
+        Piece* p = fell(t.id, model, s, base, rot, away, true, true);
+        if (!p || !p->body) continue;
+        // Hardest at the middle, half that at the rim; a little more up
+        // than out, so nothing near the centre is driven into the ground
+        // before it goes; and a per-tree share, so a wood does not leave in
+        // one sheet. The tumble is about the axis square to `away`, top
+        // first outward.
+        const float u = float((t.id * 2654435761u) >> 8) / 16777216.0f;
+        const float f = speed * (1.0f - 0.5f * d / (std::max)(uproot_r, 1.0f)) * (0.75f + 0.5f * u);
+        const float lin[3] = {away[0] * f * 0.8f, f, away[2] * f * 0.8f};
+        const float w = 0.6f + 1.2f * u;
+        const float ang[3] = {away[2] * w, 0.0f, -away[0] * w};
+        physics_->set_body_velocity(p->body, lin, ang);
+        ++out.uprooted;
+    }
+    return out;
 }
 
 bool TreeFelling::fell_toward(uint32_t id, const float dir[3]) {

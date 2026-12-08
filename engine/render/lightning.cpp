@@ -72,13 +72,28 @@ void Lightning::set_view_basis(const float fwd[3], const float right[3]) {
     }
 }
 
+bool Lightning::summoned_active(double t) const {
+    return summoned_ && t >= summon_t0_ && t - summon_t0_ <= double(kLife);
+}
+
 Strike Lightning::at(double t, const float cam[3], float base_alt, const std::function<float(double)>& storm_at,
                      const std::function<float(float, float)>& ground_h) const {
     Strike s;
     uint64_t key = 0;
     float age = 0.0f;
     float x = 0.0f, z = 0.0f;
-    if (forced_) {
+    float gain = 1.0f;
+    if (summoned_active(t)) {
+        // Summoned: its own point and start, a ground strike, its own key
+        // (so its own strokes and channel), ids out of the schedule's range.
+        x = summon_x_;
+        z = summon_z_;
+        key = (uint64_t(seed_) << 32) ^ (uint64_t(summon_n_) * 0x9E3779B97F4A7C15ull) ^ 0x2E05ull;
+        s.id = 0xFFFFFE00u | (summon_n_ & 0xFFu);
+        s.ground = true;
+        age = float(t - summon_t0_);
+        gain = summon_gain_;
+    } else if (forced_) {
         // Straight at the bearing, on the ground, at its first stroke's peak.
         float fx = fwd_[0], fz = fwd_[2];
         const float fl = std::sqrt(fx * fx + fz * fz);
@@ -146,7 +161,7 @@ Strike Lightning::at(double t, const float cam[3], float base_alt, const std::fu
         if (age >= tk) pulse += (i == 0 ? 1.0f : 0.6f) * std::exp(-(age - tk) / kPulse);
     }
     const float glow = 0.08f * std::exp(-age / 0.25f);
-    const float peak = s.ground ? settings_.candela : 0.5f * settings_.candela;
+    const float peak = (s.ground ? settings_.candela : 0.5f * settings_.candela) * gain;
     s.candela = peak * (pulse + glow);
     s.channel = s.ground ? (pulse > 1.0f ? 1.0f : pulse) + 2.0f * glow : 0.0f;
     if (s.channel > 1.0f) s.channel = 1.0f;

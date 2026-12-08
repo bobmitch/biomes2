@@ -9,7 +9,10 @@
 #ifndef ENGINE_RENDERER_H
 #define ENGINE_RENDERER_H
 
+#include <atomic>
 #include <cstdlib>
+#include <functional>
+#include <thread>
 
 #include "engine/meshing/chunk_mesher.h"
 #include "engine/streaming/streamer.h"
@@ -258,6 +261,12 @@ public:
     unsigned ground_strikes_seen() const { return ground_strikes_seen_; }
     unsigned long long flash_frames() const { return flash_frames_; }
     Lightning& lightning() { return lightning_; }
+    // A bolt the GAME calls down at (x, z), from the next frame: Lightning::
+    // summon on the frame clock. Returns the strike's life in seconds.
+    float summon_strike(float x, float z, float brightness = 1.0f) {
+        lightning_.summon(x, z, weather_t_ + 1.0e-4, brightness);
+        return 1.2f;
+    }
     void set_lightning(bool on) { lightning_on_ = on; }
     bool lightning_on() const { return lightning_on_; }
     void  set_wave_detail(bool on) { detail_on_ = on; }
@@ -970,6 +979,27 @@ public:
     }
     bool dig(float x, float y, float z, float radius, float strength,
              unsigned char material);
+    // A dig worked out on a WORKER: the plan (the gather, the field, the
+    // roof test -- 0.2 s for a 90 m crater) off the main thread, and the
+    // write, which is the cheap half, on it. False if one is in flight.
+    // `finish_async_dig` applies it once it is ready (or waits for it, with
+    // `wait`) and returns true on the frame it lands -- the caller then tells
+    // whatever lives outside the renderer (the navmesh) from last_dig_box.
+    // Every other write of the store waits for a plan in flight: dig() and
+    // load_edits() finish it first, so edits stay in order.
+    bool dig_async(float x, float y, float z, float radius, float strength, unsigned char material);
+    bool finish_async_dig(bool wait = false);
+    bool dig_in_flight() const { return async_dig_.joinable(); }
+    double async_dig_ms() const { return async_ms_; }         // the plan, on its worker
+    double async_apply_ms() const { return async_apply_ms_; } // the write, on the main thread
+    // Bumped by every dig that wrote anything, sync or not.
+    uint64_t dig_serial() const { return dig_serial_; }
+    // The world box the last dig that wrote anything actually changed:
+    // what was written plus a voxel, not the sphere (a crater's sphere is
+    // mostly sky). The navmesh and anything else told after a dig wants it.
+    void last_dig_box(float lo[3], float hi[3]) const {
+        for (int k = 0; k < 3; ++k) { lo[k] = last_dig_lo_[k]; hi[k] = last_dig_hi_[k]; }
+    }
 
     // The terrain as LOD 0 meshes it, on the CPU: the player's value at each
     // lattice corner where one is stored, else the field at the 0.5 m voxel,
@@ -1043,6 +1073,16 @@ public:
     bool check_against_field(float& max_err, float& mean_err, UINT& checked);
 
 private:
+    float last_dig_lo_[3] = {0.0f, 0.0f, 0.0f}, last_dig_hi_[3] = {0.0f, 0.0f, 0.0f};
+    uint64_t dig_serial_ = 0;
+    std::thread async_dig_;
+    std::atomic<bool> async_ready_{false};
+    bool async_ok_ = false;
+    double async_ms_ = 0.0, async_apply_ms_ = 0.0;
+    BrickStore::SpherePlan async_plan_;
+    std::function<void(const int*, size_t, float*)> edit_base(bool background = false) const;
+    std::function<float(float, float, float, float)> edit_air_above() const;
+    void dig_done(const float lo[3], const float hi[3]);
     bool create_device(std::string& error, bool debug_layer);
     bool create_swapchain(HWND hwnd, std::string& error);
     bool create_rtvs(std::string& error);

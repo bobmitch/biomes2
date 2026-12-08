@@ -45,6 +45,7 @@ local KEYS = {
 	{"Shift + , / .", "Exposure -/+ half a stop"},
 	{"U", "Tonemap: AgX / ACES / raw"},
 	{"F6 / F9", "Save / load edits, felled trees, picked plants and the player"},
+	{"F11", "Debug: Zeus' bolt where you look -- a 90 m crater and a blast"},
 	{"F2", "Screenshot to build/shot.bmp"},
 	{"F5", "Reload shaders"},
 	{"L G Y O J N B Z P", "A/B: shadows, grass, TAA, AO, contact, mist, canopy, GI, parallax"},

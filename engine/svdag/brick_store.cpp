@@ -1,6 +1,7 @@
 #include "engine/svdag/brick_store.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -51,7 +52,22 @@ Brick& BrickStore::touch(const BrickKey& k, bool& created) {
 bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
                              float strength, uint8_t material,
                              const std::function<void(const int*, size_t, float*)>& base,
-                             float out_min[3], float out_max[3]) {
+                             float out_min[3], float out_max[3],
+                             const std::function<float(float, float, float, float)>& air_above) {
+    SpherePlan plan;
+    if (!plan_sphere(cx, cy, cz, radius, strength, material, base, air_above, plan)) return false;
+    apply(plan);
+    for (int k = 0; k < 3; ++k) { out_min[k] = plan.lo[k]; out_max[k] = plan.hi[k]; }
+    return true;
+}
+
+bool BrickStore::plan_sphere(float cx, float cy, float cz, float radius,
+                             float strength, uint8_t material,
+                             const std::function<void(const int*, size_t, float*)>& base,
+                             const std::function<float(float, float, float, float)>& air_above,
+                             SpherePlan& out) const {
+    out = SpherePlan();
+    out.material = material;
     if (radius <= 0.0f) return false;
 
     // The band past the rim: the rock points beside the new surface carry
@@ -61,8 +77,39 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
     // steps, a jagged waterline wherever one crossed the sea.
     const float reach = radius + kEditBand;
     const int v0x = voxel_of(cx - reach), v1x = voxel_of(cx + reach);
-    const int v0y = voxel_of(cy - reach), v1y = voxel_of(cy + reach);
+    const int v0y = voxel_of(cy - reach);
+    int v1y = voxel_of(cy + reach);
     const int v0z = voxel_of(cz - reach), v1z = voxel_of(cz + reach);
+
+    // The open sky over the footprint, one bound per brick column (8 m):
+    // a dig need not write air that was already air (see the header).
+    const int b0x = floor_div(v0x, kBrickSide), b1x = floor_div(v1x, kBrickSide);
+    const int b0z = floor_div(v0z, kBrickSide), b1z = floor_div(v1z, kBrickSide);
+    const int nbx = b1x - b0x + 1;
+    std::vector<float> sky;
+    if (air_above && strength < 0.0f) {
+        sky.resize(size_t(nbx) * size_t(b1z - b0z + 1));
+        const float side = float(kBrickSide) * kEditVoxel;
+        float top = -1.0e30f;
+        for (int bz = b0z; bz <= b1z; ++bz)
+            for (int bx = b0x; bx <= b1x; ++bx) {
+                const float a = air_above(float(bx) * side, float(bz) * side, float(bx + 1) * side,
+                                          float(bz + 1) * side) + kEditBand;
+                sky[size_t(bz - b0z) * nbx + size_t(bx - b0x)] = a;
+                top = std::max(top, a);
+            }
+        // Nothing over the sky is written but what the player already owns,
+        // so the walk (and the index below) stops at the higher of the two.
+        // A crater's sphere reaches 60 m over the ground; this is what keeps
+        // a 90 m one from visiting 27 million lattice points to write one.
+        const float lo3[3] = {cx - reach, cy - reach, cz - reach}, hi3[3] = {cx + reach, cy + reach, cz + reach};
+        std::vector<BrickKey> owned;
+        bricks_in_box(lo3, hi3, owned);
+        int ytop = voxel_of(top) + 1;
+        for (const BrickKey& k : owned) ytop = std::max(ytop, (k.y + 1) * kBrickSide);
+        v1y = std::min(v1y, ytop);
+    }
+    if (v1y < v0y) return false;
 
     // Gather first: the field is asked only where it can matter, all at
     // once (`base` may spread a big batch over threads). A point more than
@@ -91,6 +138,9 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
                 if (d >= reach) continue;
                 Pt p = {vx, vy, vz, d, 0.0f, false};
                 p.owned = edited_at(vx, vy, vz, p.old);
+                if (!p.owned && !sky.empty() &&
+                    wy > sky[size_t(floor_div(vz, kBrickSide) - b0z) * nbx + size_t(floor_div(vx, kBrickSide) - b0x)])
+                    continue;
                 if (!p.owned && d - radius > -kEditBand) {
                     need_at.push_back(pts.size());
                     need_xyz.push_back(vx);
@@ -140,7 +190,10 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
         return false;
     };
 
-    bool any = false;
+    // The column map's top for every column carved, found here once a
+    // column rather than four hash updates a voxel in apply().
+    std::vector<int> col_top(size_t(nx) * nz, INT32_MIN);
+    int w0[3] = {v1x, v1y, v1z}, w1[3] = {v0x, v0y, v0z};   // what will be written
     for (const Pt& p : pts) {
         const int vx = p.x, vy = p.y, vz = p.z;
         const float d = p.d;
@@ -168,41 +221,70 @@ bool BrickStore::edit_sphere(float cx, float cy, float cz, float radius,
             v = -sd;
             if (d < radius) v = std::max(v, kRim);
         }
+        out.xyz.push_back(vx);
+        out.xyz.push_back(vy);
+        out.xyz.push_back(vz);
+        out.v.push_back(v);
+        // The column map is for ground that MOVED (grass, settling trees):
+        // the band's rock stays rock, and marking it bared grass a metre
+        // round every hole and over tunnels a metre deeper than before.
+        if (v < 0.0f) {
+            int& t = col_top[size_t(vz - v0z) * nx + size_t(vx - v0x)];
+            t = std::max(t, vy);
+        }
+        w0[0] = std::min(w0[0], vx); w0[1] = std::min(w0[1], vy); w0[2] = std::min(w0[2], vz);
+        w1[0] = std::max(w1[0], vx); w1[1] = std::max(w1[1], vy); w1[2] = std::max(w1[2], vz);
+    }
+    if (out.v.empty()) return false;
+    for (int vz = v0z; vz <= v1z; ++vz)
+        for (int vx = v0x; vx <= v1x; ++vx) {
+            const int t = col_top[size_t(vz - v0z) * nx + size_t(vx - v0x)];
+            if (t == INT32_MIN) continue;
+            out.columns.push_back(vx);
+            out.columns.push_back(t);
+            out.columns.push_back(vz);
+        }
 
+    // One voxel past what is WRITTEN: an edited point on a chunk's border is
+    // also its neighbour's ghost corner, and that neighbour must re-mesh too.
+    // It was the whole sphere, which for a crater is mostly sky nobody wrote:
+    // every chunk, nav tile and light face over it was told the ground moved.
+    for (int k = 0; k < 3; ++k) {
+        out.lo[k] = float(w0[k]) * kEditVoxel - kEditVoxel;
+        out.hi[k] = float(w1[k]) * kEditVoxel + kEditVoxel;
+    }
+    return true;
+}
+
+void BrickStore::apply(const SpherePlan& plan) {
+    if (plan.v.empty()) return;
+    // Points come in lattice order, x fastest, so a run of sixteen shares a
+    // brick: look it up once per run, not once per point.
+    Brick* b = nullptr;
+    BrickKey cur = {INT32_MIN, INT32_MIN, INT32_MIN};
+    for (size_t i = 0; i < plan.v.size(); ++i) {
+        const int vx = plan.xyz[3 * i], vy = plan.xyz[3 * i + 1], vz = plan.xyz[3 * i + 2];
         BrickKey key;
         key.x = floor_div(vx, kBrickSide);
         key.y = floor_div(vy, kBrickSide);
         key.z = floor_div(vz, kBrickSide);
-        bool created = false;
-        Brick& b = touch(key, created);
-        if (!created) {
-            // Re-edited: the pool's copy is stale either way, and the
-            // list is deduplicated when it is drained.
-            dirty_.push_back(key);
+        if (!b || !(key == cur)) {
+            bool created = false;
+            b = &touch(key, created);   // node-based map: the reference survives later inserts
+            // Re-edited: the pool's copy is stale either way, and the list
+            // is deduplicated when it is drained.
+            if (!created) dirty_.push_back(key);
+            cur = key;
         }
-
-        const int lx = floor_mod(vx, kBrickSide);
-        const int ly = floor_mod(vy, kBrickSide);
-        const int lz = floor_mod(vz, kBrickSide);
-        const int li = (lz * kBrickSide + ly) * kBrickSide + lx;
-        b.density[li] = v;
-        b.material[li] = material;
-        b.edited[li >> 5] |= (1u << (li & 31));
-        // The column map is for ground that MOVED (grass, settling trees):
-        // the band's rock stays rock, and marking it bared grass a metre
-        // round every hole and over tunnels a metre deeper than before.
-        if (v < 0.0f) mark_column(vx, vy, vz);
-        any = true;
+        const int li = (floor_mod(vz, kBrickSide) * kBrickSide + floor_mod(vy, kBrickSide)) * kBrickSide +
+                       floor_mod(vx, kBrickSide);
+        b->density[li] = plan.v[i];
+        b->material[li] = plan.material;
+        b->edited[li >> 5] |= (1u << (li & 31));
     }
-    if (!any) return false;
+    for (size_t i = 0; i + 2 < plan.columns.size(); i += 3)
+        mark_column(plan.columns[i], plan.columns[i + 1], plan.columns[i + 2]);
     ++generation_;
-
-    // One voxel past the sphere: an edited point on a chunk's border is also
-    // its neighbour's ghost corner, and that neighbour must re-mesh too.
-    const float pad = reach + kEditVoxel;
-    out_min[0] = cx - pad; out_min[1] = cy - pad; out_min[2] = cz - pad;
-    out_max[0] = cx + pad; out_max[1] = cy + pad; out_max[2] = cz + pad;
-    return true;
 }
 
 bool BrickStore::edited_at(int vx, int vy, int vz, float& out_d) const {
