@@ -213,7 +213,7 @@ A site kind is a row in `archetypes.json`'s new `sites` block:
 | `spread` | minimum angular separation round the centre, for boss sites |
 | `spacing_m` | minimum distance to another site |
 | `needs` | terrain tests from a closed vocabulary: `max_slope`, `below_sea_m`, `above_sea_m`, `near_river_m`, `on_ridge` |
-| `stamp` | one of a closed set of ground changes, with sizes: `pad`, `bowl`, `sunken_floor`, `trench`, `terraces` |
+| `stamp` | a BLOCK: a `kind` from a closed set -- `pad`, `bowl`, `sunken_floor`, `trench`, `terraces` -- and its numbers. See below |
 | `outside_wall` | true, false, or either |
 
 Kinds for tiers 1 to 5:
@@ -230,8 +230,71 @@ Kinds for tiers 1 to 5:
 | War temple | 4 | 3-4 | Highland, on a pass or ridge | Terraced pad |
 | Sky-temple | 5 | 1 | Olympus summit | Pad |
 
+**The stamp is per KIND, not a flag, and two of the five are already
+built.** Asked on 2026-12-08 whether a preset structure could dig itself
+a flat area and whether that should be a flag: it should not, because a
+boolean can only say "level or don't" and the kinds want genuinely
+different ground changes -- a crater wants a bowl, a drowned aqueduct a
+trench, a war temple terraces. That is decision 0's rule, that a new
+kind of CHANGE is a new verb in C++ while a new SITE is a new row in
+data.
+
+It is a BLOCK rather than a bare enum because the interesting cases
+carry numbers, the way `shape` does in `pieces.json`:
+
+```json
+"stamp": {"kind": "sunken_floor", "depth_m": 2.5, "radius_m": 9, "shoulder": 0.4}
+```
+
+**`pad` and `sunken_floor` are ONE verb with a different number.** Layer
+5b's `flat_apply(h, x, z, cx, cz, radius, shoulder, level)` pulls the
+ground to `level` with an eased shoulder, and nothing in it requires
+`level` to be the pad's own mean -- `build_flats` passes that so cut and
+fill balance, which is a caller's choice. Pass `mean - depth` and the
+same function sinks the site. Only `bowl`, `trench` and `terraces` want
+new geometry: a curved floor, a polyline rather than a disc, and steps.
+
+**Open, and a look call for the sweep**: whether a sunken site levels to
+`mean - depth` or to `min - depth`. The first keeps cut and fill
+balanced and can leave a lip on sloping ground; the second guarantees
+the floor is below everything around it, which is what something you are
+meant to find and walk into probably wants.
+
+**Four things phase 1's wall learnt that this layer inherits**, since it
+is the same kind of thing -- a per-seed terrain modifier applied by
+`terrain_height`:
+
+- **After the river carve**, where layer 5b is applied. Inside
+  `terrain_base` a terrain modifier dams the priority flood and the
+  interior fills to its own height. Measured on the ring.
+- **Every placement layer has to be told, separately, and one of them
+  does not call the others.** The ring needed `wall_near` in trees,
+  rocks, forage, cave mouths and flat sites -- and then `ForestMap` had
+  grown a canopy along the whole top of it, because it RE-DERIVES layer
+  8's terms rather than calling `tree_at_cell`; and then the cave
+  layer's density guarantee was counting candidate cells on the ring
+  that could never hold a cave. Seven call sites for one obstacle. Nine
+  site kinds want ONE shared "this ground is claimed" predicate built
+  once, not seven more calls apiece.
+- **A sunken rim trips the flat-sites check on purpose.** `build_flats`
+  tests its shoulder END TO END while validate measures the gradient
+  ALONG it; that is how the ring's skirt slipped through and read 26.4
+  rise/run. A `sunken_floor` is near-vertical at the rim by definition,
+  so that check will fire and should be told about sites deliberately
+  rather than quietly relaxed.
+- **A height stamp does not suppress layer 6.** `terrain_density` adds
+  the overhang term ON TOP of the stamped height, so a pad level to 2 cm
+  in `terrain_height` can still be lumpy in 3D. Among the biomes that
+  grow flat sites that is meadows 0.00, wetland 0.00 and forest 0.10,
+  which at `overhang_scale` 30 m permits about 3 m of relief on a
+  nominally flat forest pad. Unmeasured -- it is what the arithmetic
+  allows, not a finding -- but a site whose whole point is somewhere to
+  build should check it.
+
 Validation: every kind meets its count on every seed of 200; boss-site
-kinds meet `spread`; none overlaps a river channel or flat site.
+kinds meet `spread`; none overlaps a river channel or flat site; and a
+`pad` or `sunken_floor` site is level to the same 2 cm layer 5b's pads
+are asserted to.
 
 ### 7. Boss candidates and the reveal
 
@@ -477,9 +540,115 @@ read-only copies now; the repo is the source.
    Olympus centre, the solved wall radius and the tier-1 filter, the
    ring. Validate: quotas, the tier-1-outside rule on every seed, the
    pocket reading, the ring closed on every seed. Re-bless.
+
+   **Built 2026-12-08, generator_version 23.** ALL CHECKS PASSED over
+   200 seeds, and the four acceptance criteria above read: quota max
+   **5.3%** off (the old world's 5.7%), **0** start-tier cells inside
+   the ring on 200 of 200 seeds, the pocket **13.0%** (9.4-16.5) against
+   its 10-20% target, **0** gaps in the ring on 200 of 200. Beside them:
+   r_wall **0.691** (0.663-0.721, which is 0.81 of r_land -- this ADR's
+   own estimate), olympus 4.7% of land (min 3.8%), Spearman -0.98, land
+   30.6%, slope 63.9%. docs/worldgen-design.md's layer 1 note and its
+   new layer 1b have the arithmetic; what follows is what this ADR got
+   WRONG, since that is what the next phase should not inherit.
+
+   - **"A fixed 0.7 would leave 51% of the land outside" is of AREA, not
+     of land.** Measured, r 0.7 leaves **29.8%** of land outside, and
+     land is not uniform over the disc -- it ends at r 0.86, with 99.5%
+     of it inside r 0.85. The conclusion survives (solve per seed; the
+     spread is ~600 m of radius) but the number did not.
+   - **The bisection is over a radial land HISTOGRAM, not over land
+     cells.** A cell is ~360 m across, which is coarser than the spread
+     the solve exists to capture. The world-build raster already
+     computes every sample's radius and whether it is land, so the
+     histogram costs one add a sample and the solve costs no field
+     evaluation at all.
+   - **"A ridge term in layer 4 at r_wall" cannot be closed.** Over deep
+     water the seabed is 140 m down, so 120 m of ridge leaves it 20 m
+     UNDER the sea, and where the ring crosses ground above the crest it
+     does nothing. The ring is a lift of the EXCESS instead. And the
+     first version of that -- the local ground plus a rise -- is not
+     closed either, which the acceptance check caught: 2,759 places over
+     200 seeds where the crest sat below the ground beside it, 108.5 m
+     at worst. One height per seed is what closes it.
+   - **The ring is applied after the river carve**, where layer 5b is
+     applied. Inside `terrain_base` it dams the priority flood and the
+     whole interior fills to crest height.
+   - **Olympus cannot be a quota row.** Its disc is a fixed 4.5 km2
+     while a seed's land runs 84-107 km2, so its share swings +-13%
+     against a +-10% quota tolerance and fails on both tails. It is
+     placed by geometry and its land leaves the quota denominator.
+   - **THE TIER RETUNE WAS NOT OPTIONAL and this ADR does not mention
+     it.** Layer 3 orders by danger and nothing else, so tiers that
+     disagree with `danger_preferred` are not enforced at all: with
+     wetland at 0.28 and highland at 0.38 sitting in the band outside
+     the ring, they won the outer cells before the start tiers reached
+     them and quota missed by 80%. docs/olympus/design.md asked for
+     this; it belongs in phase 1, not after it.
+   - **The `pocket` allowance does not do what decision 3 says.** "The
+     room they have" has to be PROTECTED, not merely provided: a wider
+     outside band hands the higher tiers more to take, so raising
+     `pocket` moved the pocket reading (17.3% -> 26.2%) and barely moved
+     the quota error. `WallTable::inside_pull`, a cost and never a bar,
+     is what reserves it -- the pockets still happen where the wobble
+     earns them, which is what decision 1 says they are for.
+
+   Phase 2 inherits one placeholder: `find_spawn` runs its rings INWARD
+   from the rim, which is the same rule with the radius reversed.
+   Decision 4 deletes "nearest to anything" and replaces it with the
+   bearing and the criteria.
 2. **Spawn** (decision 4), first against today's rocks and rivers with
    copper and the shrine faked as "any outcrop" and "any flat site", then
    against the real kinds once 3 and 5 land. Validate: the 95% rule.
+
+   **Built 2026-12-08.** `validate` ALL CHECKS PASSED with this
+   decision's own bar met: **194 of 200 meet every criterion strictly
+   (97.0%, bar 95%) and 0 reach the last fallback (bar 0)**; the six
+   that relax use rung 1. The search costs 151 ms a seed. What the
+   measurements changed:
+
+   - **The bearing is a DIRECTION, not an angle.** `theta = hash * 2 pi`
+     and "sorted by angular distance" would need libm, and while
+     find_spawn is downstream of the golden hash so sin and atan2 are
+     formally allowed, the REASON for invariant 9 reaches here: this is
+     an ordered search, glibc and the MSVC CRT differ by an ULP, and one
+     ULP swapping two candidates moves the spawn -- two machines in one
+     world at different places, and a bed that is not where it was. So
+     the bearing is drawn by rejection sampling, normalised with sqrt,
+     and the sweep rotates it by its own tangent step.
+   - **The relax ladder is three verbs, not path expressions.**
+     `set_within`, `set_reach`, `drop`, so a rung is data. The example's
+     `"set": "require[4].within_m"` would have needed a little language.
+   - **`reach_m` 400 is a continental figure and this world is not one.**
+     A rim start is river-poor and docs/worldgen-design.md predicted it
+     ("small islands carry few rivers -- a river needs a catchment").
+     Measured over 200 seeds: 3000 m gives 93.0% strict, **4000 gives
+     97.0%**, 5000 gives 98.0%. This ADR calls the reach a first guess;
+     it is 4000.
+   - **THE SHRINE CRITERION INVERTS ITS OWN DEPENDENCY and is removed
+     from `require`.** Decision 6 PLACES a satyr shrine within 1.5 km of
+     spawn, so a spawn criterion that searches for one makes the two
+     circular -- the spawn needs a shrine, the shrine is placed near the
+     spawn. Faked as "any flat site" it was unmeetable besides: 1.7
+     sites a seed over 314 km2, binding on about 3,400 of 4,096
+     candidates. The other two fakes work and neither failed once:
+     copper as any layer-9 outcrop, and flint as shore-or-river.
+   - **`nearest_river` cannot answer "is there a river within 400 m".**
+     It searches the 3 x 3 bins round the point -- about 234 m at a
+     256-wide grid over 20 km -- and returns 3e38 beyond that, because
+     it is built for the per-sample CARVE. The criterion failed
+     identically at reach 400, 800, 1500 and 3000, four sweeps reading
+     the same to the digit, which is what said the distance was not what
+     was being tested.
+
+   The report names the criterion that BOUND most often over every
+   candidate: without it a seed that meets nothing prints a row of
+   unevaluated distances and says nothing about why.
+
+   Not done, and inherited by later phases: the two faked kinds point at
+   their real ones when decisions 5 and 6 land, and the shrine comes
+   back as decision 6's PLACEMENT guarantee rather than as a criterion
+   here.
 3. **Rock kinds for ores** (decision 5). Validate: counts per biome per
    seed; tin only below sea level.
 4. **Sites layer** (decision 6). Validate: counts, spread, spacing.

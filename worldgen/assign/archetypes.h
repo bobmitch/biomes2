@@ -18,6 +18,22 @@ struct BiomeArchetype {
     float    danger_preferred = 0.0f;   // target D; drives the assignment cost
     uint32_t adjacency_mask   = 0u;     // bitmask of biomes this one must not border
     bool     allow_island     = true;
+    // ADR-015: which progression tier this row belongs to, 1 (the start) to 5.
+    // 0 means untiered. Nothing in the engine branches on a tier NUMBER either;
+    // the one rule that reads it is "tier <= WallTable::outside_tier may only
+    // take cells outside the wall", and the wall's radius is sized from the
+    // same predicate -- one predicate, two callers, so they cannot disagree.
+    int      tier             = 0;
+    // ADR-015 decision 2: a row placed by GEOMETRY rather than by quota. When
+    // over 0, this biome takes every land cell whose centroid is inside this
+    // normalised radius and no other cell, its land is taken out of the quota
+    // denominator, and area_fraction is ignored.
+    //
+    // Why not a quota: the Olympus disc is a FIXED 4.5 km2 while a seed's
+    // total land runs 84-107 km2, so its share swings 4.2%-5.4% -- plus or
+    // minus 13% around any fixed area_fraction, against a quota tolerance of
+    // 10%. A fixed fraction fails the quota check on both tails.
+    float    centre_radius    = 0.0f;
 
     // --- height profile (layer 4) ---
     float    base_elevation = 0.0f;
@@ -154,6 +170,42 @@ struct FlatTable {
     bool  present      = false;
 };
 
+// ADR-015 decision 3: the wall. One closed ring whose radius is SOLVED per
+// seed (worldgen::solve_wall_radius) so that the land outside it equals the
+// outside tiers' own quota plus a pocket allowance. A fixed radius cannot: at
+// r 0.7 a seed holds 29.8% of its land outside, measured, and the per-seed
+// spread of the solved radius is about 600 m.
+struct WallTable {
+    // Rows with tier <= outside_tier may only take cells outside the ring.
+    int   outside_tier = 1;
+    // Room above those tiers' quota, as a share of it: what the higher tiers
+    // have to work with outside the wall, which is where the danger pockets
+    // near spawn come from. 0.15 gives 13% of outside land to them.
+    float pocket     = 0.15f;
+    // What a row ABOVE outside_tier pays to take a cell outside the ring.
+    //
+    // A COST, never a bar: the higher tiers are meant to reach outside, and
+    // those reaches are the danger pockets the wobble puts near spawn, which
+    // ADR-015 decision 1 says are what make seeds worth comparing. What they
+    // are not meant to do is take outside land by SORT ORDER. Cells are
+    // assigned in ascending danger, so without this the rows whose preferred
+    // danger sits just inside the ring's own band win the cells just outside
+    // it before the start tiers reach them -- measured, forest came out 20%
+    // under its quota and glacier and rift absorbed it, with 25 cells a seed
+    // falling through to the overflow pass.
+    //
+    // Raising `pocket` does not fix that and the sweep says why: a wider
+    // outside band hands the same rows more to take, so the pocket reading
+    // climbed with it (17.3% at 0.15, 26.2% at 0.35) while the quota error
+    // barely moved. The room has to be protected, not merely provided.
+    float inside_pull = 0.0f;
+    float width_m    = 300.0f;   // the whole ring, across
+    float taper      = 0.15f;    // the share of the half width the skirt takes
+    float rise_m     = 90.0f;    // the crest over whatever ground is under it
+    float abs_m      = 110.0f;   // ... and over sea level, whichever is higher
+    bool  present    = false;    // the table had a wall block
+};
+
 struct RockTable {
     RockClass boulder, outcrop;
     float patch_freq    = 0.006f;  // cycles per metre of the rock patch noise
@@ -198,6 +250,48 @@ struct CaveTable {
     bool  present     = false;
 };
 
+// ADR-015 decision 4: where a seed puts its one spawn point.
+//
+// A CLOSED VOCABULARY of checks that the data composes, which is decision 0's
+// rule -- a new kind of thing is a new row, and only a new VERB is new code.
+// Every check is measured from the spawn and, since a start you cannot walk
+// out of is no start, on the same landmass as it.
+enum SpawnCheck {
+    SPAWN_NEAR_SHORE_OR_RIVER = 0,  // flint: a beach or a gravel bank
+    SPAWN_NEAR_RIVER          = 1,  // clay on a bank, or depth for a waterwheel
+    SPAWN_NEAR_ORE_KIND       = 2,  // an ore node of a named kind
+    SPAWN_NEAR_SITE_KIND      = 3,  // a site of a named kind (the first shrine)
+    SPAWN_SAME_LANDMASS       = 4,  // explicit, for a check that wants only that
+    SPAWN_CHECK_COUNT         = 5
+};
+
+struct SpawnCriterion {
+    int         check = SPAWN_NEAR_SHORE_OR_RIVER;
+    std::string what;        // diagnostics: what the player is meant to find
+    std::string kind;        // the ore or site kind, for the two that take one
+    float       within_m = 0.0f;   // 0 means "the spawn block's reach_m"
+    float       min_depth_m = 0.0f;
+    bool        bank = false;
+};
+
+// One step of the relax ladder, applied in order when nothing meets the full
+// list. Three verbs, so that a step is data rather than a path expression:
+// widen one criterion, widen the global reach, or stop requiring a criterion.
+enum SpawnRelax { RELAX_SET_WITHIN = 0, RELAX_SET_REACH = 1, RELAX_DROP = 2 };
+
+struct SpawnRelaxStep {
+    int   verb = RELAX_DROP;
+    int   index = 0;      // which criterion, for SET_WITHIN and DROP
+    float to = 0.0f;      // the new distance, for the two SET verbs
+};
+
+struct SpawnTable {
+    float reach_m = 400.0f;        // how far "near" is, unless a criterion says
+    std::vector<SpawnCriterion> require;
+    std::vector<SpawnRelaxStep> relax;
+    bool  present = false;
+};
+
 struct ArchetypeTable {
     std::vector<BiomeArchetype> biomes;
     float sea_level = 0.0f;
@@ -207,6 +301,8 @@ struct ArchetypeTable {
     FlatTable flats;
     CaveTable caves;
     ForageTable forage;
+    WallTable wall;
+    SpawnTable spawn;
 
     size_t size() const { return biomes.size(); }
     const BiomeArchetype& operator[](size_t i) const { return biomes[i]; }

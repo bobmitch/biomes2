@@ -49,7 +49,8 @@ enum FeatureId : uint32_t {
     FEATURE_REGIME_AMP   = 20u,    // per-seed draw: regime amplitude
     FEATURE_CAVES        = 21u,    // placed caves: which spot in a cell, and the shape's rolls
     FEATURE_FORAGE       = 22u,    // layer 10: which cells hold a patch of foragables, and its rolls
-    FEATURE_DETAIL_FINE  = 23u     // layer 4's fine micro-relief, the 4-16 m band
+    FEATURE_DETAIL_FINE  = 23u,    // layer 4's fine micro-relief, the 4-16 m band
+    FEATURE_SPAWN        = 24u     // ADR-015 decision 4: the seed's own bearing
 };
 
 inline uint64_t hash64(uint64_t x) {
@@ -99,11 +100,38 @@ struct WorldParams {
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
     int   continent_octaves = 5;
-    // The home-landmass floor, not a lift. 0 since v18: a start may be a
-    // bare islet or a mainland, and finding the second is luck (the layer 0
-    // proposal). The design doc's history of the floor still applies if it
-    // ever comes back above 0.
-    float centre_floor      = 0.0f;
+    // The home-landmass floor, not a lift. 0 from v18 to v22: a start may be
+    // a bare islet or a mainland, and finding the second is luck (the layer 0
+    // proposal). ADR-015 brings it back at 0.20 -- NOT as a home landmass,
+    // which is now at the RIM, but as the skirt of the Olympus massif, which
+    // is the endgame and is meant to be in the same place on every seed. The
+    // islandness the design cares about is the rim's, and the lift reaches
+    // nowhere near it.
+    float centre_floor      = 0.20f;
+    // How far out the floor (and the dome below it) blend away. 0.40 is the
+    // literal layer0_shape carried from the start.
+    //
+    // 0.20, NOT the 0.12 the olympus row claims, and the difference is the
+    // whole of why the first setting was wrong. The lift fades to nothing AT
+    // this radius, so blending out at the claim radius leaves the claimed
+    // disc's own rim unlifted: measured, 73% land inside r 0.12 with a
+    // minimum of 55%. Blending out at 0.20 puts the claim well inside the
+    // lifted region -- 99.7% land, minimum 98.2%. Further out buys the last
+    // 0.3% and costs the world's land fraction: 0.24 reads 31.3%, past the
+    // check's band.
+    float centre_radius     = 0.20f;
+    // ADR-015 decision 2: the additive Olympus dome, in mask units
+    // (continent_scale metres each, so 0.70 is about 98 m of continental
+    // lift at the centre, with the biome profile on top). 0 is the world
+    // without it, bit for bit.
+    //
+    // This is the dome the design doc rejected, and its objection was right
+    // and still is: an additive bias at the centre puts the world's highest
+    // point in the same place on every seed. Measured here, 24 of 24. For
+    // Olympus that is the specification. 0.50 leaves the claimed disc at
+    // 98.4% land and 1.00 at 100.0%; 0.70 reaches 99.7% and is where it
+    // sits, with the look to be judged in the viewer.
+    float dome_amp          = 0.70f;
     float edge_drop         = 1.60f;      // B
     float sea_level         = 0.0f;
     // Shifts the continent mask, which sets how much of the disc is land.
@@ -149,6 +177,15 @@ struct WorldParams {
     float danger_w          = 0.60f;      // the feel parameter; see tools/validate/README.md
     float danger_freq       = 1.0f / 2000.0f;
     int   danger_octaves    = 3;
+    // ADR-015 decision 1: danger runs INWARD, D = 1 - (r / r_land)^2 + wobble.
+    // Off is the old world, bit for bit, and is what --no-invert compares
+    // against.
+    bool  danger_invert     = true;
+    // Where land actually ends, which is what the inverted field normalises
+    // to so that the calm band is the outer land ring and not the tapered
+    // sea. Measured: 99.5% of land lies inside r 0.85 (max 1.05% past it on
+    // 40 seeds), so almost nothing is clamped at the calm end.
+    float r_land            = 0.85f;
 
     // layer 2
     float warp_amp          = 1300.0f;    // ~one cell radius
@@ -221,8 +258,20 @@ static inline float layer0_height(float x, float z, float r, const Layer0Params&
 }
 
 static inline float layer1_danger(float x, float z, float r, const WorldParams& wp, uint32_t seed) {
-    return ::layer1_danger(x, z, r, wp.danger_w, wp.danger_freq, wp.danger_octaves, seed);
+    return ::layer1_danger(x, z, r, wp.danger_w, wp.danger_freq, wp.danger_octaves, seed,
+                           wp.danger_invert ? 1 : 0, wp.r_land);
 }
+
+// ADR-015 decision 3. The land area outside radius r, as a share of all of
+// it, read off the radial histogram build_world fills while it rasterises the
+// disc -- so the solve costs no field evaluation at all. `bins` is
+// kWallBins wide, bin k covering r in [k/bins, (k+1)/bins).
+float wall_land_outside(const float* bins, int nbins, double total, float r);
+
+// The radius where that share equals `target`, by bisection: 40 halvings of
+// [0, 1], comparisons and + - * / only (invariant 9). Returns 0 when the
+// world has no land to solve against.
+float solve_wall_radius(const float* bins, int nbins, double total, float target);
 
 // --- cell lookup -----------------------------------------------------------
 // The design doc's bucket grid, sized for ~2 cells per bucket. Shared by the
@@ -350,7 +399,25 @@ struct SeedWorld {
     uint32_t s_rocks = 0, s_rock_patch = 0;
     uint32_t s_detail = 0, s_detail_fine = 0, s_flats = 0, s_caves = 0;
     uint32_t s_forage = 0;
+    uint32_t s_spawn = 0;
     float    land_fraction = 0.0f;
+    // --- ADR-015 decision 3: the wall ---
+    // Solved per seed between the raster and layer 3, so the engine, the
+    // viewer and validate all read one number rather than three guesses.
+    // Normalised radius; 0 when the table has no wall block.
+    float    r_wall = 0.0f;
+    float    r_wall_m = 0.0f;      // ... and in metres, so no caller re-derives it
+    // The crest, ONE height for the whole ring, solved per seed against the
+    // ground the ring actually crosses. 0 until solve_wall_crest has run,
+    // and wall_apply does nothing until then -- which is what lets the
+    // rivers, the flat sites and the scan itself see the world without it.
+    float    wall_crest_m = 0.0f;
+    float    wall_ground_max = 0.0f;   // the highest ground within its reach
+    float    wall_target = 0.0f;   // the share of land it was solved to leave outside
+    float    wall_outside = 0.0f;  // and the share actually outside it
+    // The radial land histogram the solve reads, kept for the readings.
+    static const int kWallBins = 512;
+    std::vector<float> land_bins;
     // Layer 0 as this seed uses it: draws made, knee applied.
     Layer0Params l0;
     float    knee_raw_land = 0.0f;   // knee grid's land fraction before the knee
@@ -470,6 +537,11 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
 
 void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
 
+// ADR-015 decision 3: the ring's crest, ONE height per seed, solved after the
+// rivers and the flat sites -- it walks the world WITHOUT the wall, which is
+// only true before it has run -- and before anything reads the ring's height.
+void solve_wall_crest(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
+
 // Layer 5b. After the rivers (a site keeps clear of every channel) and before
 // the entrances. Tests the ground with terrain_height while w.flats is still
 // empty, so a site never sees another.
@@ -478,6 +550,14 @@ void build_flats(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
 // The flat site whose pad or shoulder holds (x, z), or -1. `margin` widens
 // the test past the shoulder (trees and rocks keep clear by tree_clear).
 int flat_site_at(const SeedWorld& w, float x, float z, float margin);
+
+// ADR-015 decision 3: whether (x, z) is on the ring, plus margin. Every
+// placement layer keeps off it for the same reason it keeps off a flat site
+// or a cave mouth -- the ring is not ground the world grew. The TOP matters
+// as much as the face: the profile is a trapezoid, so 255 m of the 300 m
+// width is dead level, and a slope test alone would let a forest grow along
+// the top of the wall.
+bool wall_near(const SeedWorld& w, const ArchetypeTable& table, float x, float z, float margin);
 
 // Whether (x, z) is within a placed cave's mouth bowl (1.6 x its radius,
 // which covers the bowl's reach along the heading) plus margin. Trees and
@@ -677,7 +757,34 @@ struct SpawnPoint {
     float weight = 0.0f;     // the calmest biome's blend weight there
     int   biome = -1;        // the calmest biome's index
     bool  strict = false;    // true when every test passed; false is the fallback
+    // --- ADR-015 decision 4 ---
+    float dirx = 1.0f, dirz = 0.0f;  // the seed's bearing, as a direction
+    // How far down the relax ladder the search had to go: 0 is every
+    // criterion met strictly, N is after N steps, and `relaxed_out` is past
+    // the last step, where the old rule picked the point.
+    int   relax_used = 0;
+    bool  relaxed_out = false;
+    // Per criterion, whether it was met at the point chosen, and what it
+    // measured. Indexed like SpawnTable::require; -1 is "not asked".
+    bool  met[8] = {false, false, false, false, false, false, false, false};
+    float measured[8] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+    int   criteria = 0;
+    int   tested = 0;        // grid points the sweep looked at
+    int   candidates = 0;    // ... of them, those that passed the ground tests
+    // Over every candidate, how often each criterion was the one that failed.
+    // Without it a seed that meets nothing reports a row of unevaluated -1s
+    // and says nothing about which criterion binds.
+    int   failed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 };
+
+// Which connected landmass each CELL belongs to, over the cell graph, and -1
+// for a cell that is not land. ADR-015 decision 4 wants every criterion met
+// "on foot on the same landmass", and the cell graph is the same
+// approximation validate's islandness reading already uses.
+void land_components(const SeedWorld& w, std::vector<int>& comp, int& count);
+
+// The landmass at a point, or -1. Its cell's component.
+int landmass_at(const SeedWorld& w, const std::vector<int>& comp, float x, float z);
 SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
 
 }  // namespace worldgen

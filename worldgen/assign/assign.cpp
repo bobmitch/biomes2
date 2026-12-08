@@ -16,8 +16,16 @@ float placement_cost(size_t b,
                      const CellGraph& graph,
                      const ArchetypeTable& table,
                      const AssignParams& params,
-                     const std::vector<int>& biome) {
+                     const std::vector<int>& biome,
+                     bool outside_wall) {
     float cost = std::fabs(rec.danger - table[b].danger_preferred);
+
+    // ADR-015: a row above outside_tier pays to sit outside the ring. See
+    // WallTable::inside_pull for why this is a cost and not a bar.
+    if (outside_wall && params.inside_pull > 0.0f && table[b].centre_radius <= 0.0f &&
+        table[b].tier > params.outside_tier) {
+        cost += params.inside_pull;
+    }
 
     const int begin = graph.offset[cell];
     const int end   = graph.offset[cell + 1];
@@ -85,6 +93,20 @@ void repair_patches(const std::vector<CellRecord>& cells,
     const int    n  = static_cast<int>(cells.size());
     const size_t nb = table.size();
 
+    // The two ADR-015 rules this pass could otherwise undo, since it moves
+    // biome LABELS between cells after the main loop has placed them: a
+    // geometric row's cells are geometry and may not be swapped at all, and
+    // an outside-tier row may not land inside the ring however much
+    // contiguity it would buy.
+    std::vector<char> frozen(nb, 0), outside_only(nb, 0);
+    for (size_t b = 0; b < nb; ++b) {
+        frozen[b] = table[b].centre_radius > 0.0f ? 1 : 0;
+        outside_only[b] = (!frozen[b] && params.r_wall > 0.0f && params.outside_tier > 0 &&
+                           table[b].tier > 0 && table[b].tier <= params.outside_tier) ? 1 : 0;
+    }
+    const float wall_na = params.r_wall * params.r_wall;
+    const bool  inside_of = wall_na > 0.0f;
+
     double total_land = 0.0;
     int    land_n = 0;
     for (int i = 0; i < n; ++i) {
@@ -101,17 +123,19 @@ void repair_patches(const std::vector<CellRecord>& cells,
     for (int pass = 0; pass < params.repair_passes; ++pass) {
         for (size_t b = 0; b < nb; ++b) members[b].clear();
         for (int i = 0; i < n; ++i) {
-            if (biome[i] >= 0) members[biome[i]].push_back(i);
+            if (biome[i] >= 0 && !frozen[biome[i]]) members[biome[i]].push_back(i);
         }
 
         int swapped = 0;
         for (int i = 0; i < n; ++i) {
             const int bi = biome[i];
-            if (bi < 0) continue;
+            if (bi < 0 || frozen[bi]) continue;
+            const bool i_inside = inside_of && cells[i].norm_area < wall_na;
 
             for (int k = graph.offset[i]; k < graph.offset[i + 1]; ++k) {
                 const int bp = biome[graph.list[k]];
-                if (bp < 0 || bp == bi) continue;
+                if (bp < 0 || bp == bi || frozen[bp]) continue;
+                if (i_inside && outside_only[bp]) continue;
 
                 // consider each neighbouring biome once
                 bool seen = false;
@@ -131,6 +155,7 @@ void repair_patches(const std::vector<CellRecord>& cells,
                     if (j == i || biome[j] != bp) continue;   // membership may be stale
                     if (cells[j].danger < table[bi].danger_band_min ||
                         cells[j].danger > table[bi].danger_band_max) continue;
+                    if (outside_only[bi] && inside_of && cells[j].norm_area < wall_na) continue;
 
                     const double ai = cells[i].land_area, aj = cells[j].land_area;
                     if (std::fabs(drift[bi] - ai + aj) > budget) continue;
@@ -191,17 +216,58 @@ void assign_biomes(const std::vector<CellRecord>& cells,
     out_biome.assign(n, -1);
     stats = AssignStats();
 
+    // --- ADR-015 decision 2: the rows placed by GEOMETRY, before anything else.
+    //
+    // A row with centre_radius > 0 takes every land cell whose centroid lies
+    // inside that normalised radius and nothing else, and its land comes out
+    // of the quota denominator. It is not a quota row: the Olympus disc is a
+    // fixed 4.5 km2 while a seed's total land runs 84-107 km2, so its share
+    // swings plus or minus 13% around any fixed area_fraction and would fail
+    // the 10% quota check on both tails. Fixed geometry is what the design
+    // actually asks for -- "every seed grows the same mountain in the same
+    // place" is the POINT here -- so it is stated as geometry.
+    //
+    // Ocean cells are left alone, as everywhere else in this layer: the dome
+    // is what makes the centre land, and if it has not, the centre is sea and
+    // honestly so.
+    std::vector<char> claimed(n, 0);
+    for (size_t b = 0; b < nb_biomes; ++b) {
+        const float cr = table[b].centre_radius;
+        if (cr <= 0.0f) continue;
+        for (size_t i = 0; i < n; ++i) {
+            if (!cells[i].is_land || claimed[i]) continue;
+            // norm_area is (r/R)^2 at the centroid, so this is r <= cr with
+            // no square root: comparisons only.
+            if (cells[i].norm_area > cr * cr) continue;
+            out_biome[i] = static_cast<int>(b);
+            claimed[i] = 1;
+            ++stats.centre_cells;
+            stats.centre_area += static_cast<double>(cells[i].land_area);
+        }
+    }
+
     // land_cells = cells where the layer-0 height clears sea level.
     std::vector<int> land;
     land.reserve(n);
     double total_land_area = 0.0;
     for (size_t i = 0; i < n; ++i) {
-        if (!cells[i].is_land) continue;
+        if (!cells[i].is_land || claimed[i]) continue;
         land.push_back(static_cast<int>(i));
         total_land_area += cells[i].land_area;
     }
     stats.land_cells = static_cast<int>(land.size());
     if (land.empty()) return;
+
+    // ADR-015 decision 3. True for a row the wall keeps outside; it may then
+    // take no cell inside the ring.
+    std::vector<char> outside_only(nb_biomes, 0);
+    if (params.r_wall > 0.0f && params.outside_tier > 0) {
+        for (size_t b = 0; b < nb_biomes; ++b) {
+            outside_only[b] = (table[b].centre_radius <= 0.0f && table[b].tier > 0 &&
+                               table[b].tier <= params.outside_tier) ? 1 : 0;
+        }
+    }
+    const float wall_na = params.r_wall * params.r_wall;   // compare on (r/R)^2
 
     // quota[b] = b.area_fraction * total_land_area.
     // Quotas are fractions of LAND area, never world area -- mixing them means
@@ -209,7 +275,12 @@ void assign_biomes(const std::vector<CellRecord>& cells,
     std::vector<double> quota(nb_biomes, 0.0);
     std::vector<double> target(nb_biomes, 0.0);
     for (size_t b = 0; b < nb_biomes; ++b) {
-        target[b] = static_cast<double>(table[b].area_fraction) * total_land_area;
+        // A geometric row has no quota: it has already taken what it takes,
+        // and total_land_area above no longer counts that land, so the rows
+        // that DO have quotas still share exactly all of what is left.
+        target[b] = table[b].centre_radius > 0.0f
+                  ? 0.0
+                  : static_cast<double>(table[b].area_fraction) * total_land_area;
         quota[b]  = target[b];
     }
 
@@ -237,12 +308,15 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         }
 
         // Pass 1: in band, quota remaining.
+        const bool inside_wall = wall_na > 0.0f && rec.norm_area < wall_na;
+
         int candidates = 0;
         for (size_t b = 0; b < nb_biomes; ++b) {
+            if (inside_wall && outside_only[b]) continue;
             if (rec.danger < table[b].danger_band_min || rec.danger > table[b].danger_band_max) continue;
             if (params.quota_mode != QUOTA_SOFT_FILL && quota[b] <= floor_area) continue;
             ++candidates;
-            float c = placement_cost(b, cell, rec, graph, table, params, out_biome);
+            float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
             if (params.quota_mode == QUOTA_SOFT_FILL && target[b] > 0.0) {
                 // Being ahead of schedule costs. A biome at 0% fill is always
                 // cheapest, which is what keeps presence guaranteed.
@@ -259,8 +333,9 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         // are wrong rather than the seed being unusual.
         if (best < 0) {
             for (size_t b = 0; b < nb_biomes; ++b) {
+                if (inside_wall && outside_only[b]) continue;
                 if (quota[b] <= floor_area) continue;
-                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome);
+                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
                 if (c < best_cost) { best_cost = c; best = static_cast<int>(b); }
             }
             if (best >= 0) ++stats.relaxed_cells;
@@ -271,7 +346,15 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         // can overshoot its biome by at most one cell.
         if (best < 0) {
             for (size_t b = 0; b < nb_biomes; ++b) {
-                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome);
+                // The filter holds even here. Everything else in this layer
+                // is a cost so the solver can never deadlock; this one is a
+                // bar, because a start-tier cell inside the ring is the one
+                // thing the ring exists to prevent, and a seed where that
+                // happened would look fine and play wrong. It cannot
+                // deadlock: the higher tiers are never filtered, so every
+                // cell inside the wall keeps a candidate.
+                if (inside_wall && outside_only[b]) continue;
+                const float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
                 if (c < best_cost) { best_cost = c; best = static_cast<int>(b); }
             }
             ++stats.overflow_cells;
@@ -279,6 +362,10 @@ void assign_biomes(const std::vector<CellRecord>& cells,
 
         out_biome[cell] = best;
         quota[best] -= static_cast<double>(rec.land_area);
+        if (wall_na > 0.0f && !inside_wall) {
+            stats.outside_area += static_cast<double>(rec.land_area);
+            if (!outside_only[best]) stats.outside_other_area += static_cast<double>(rec.land_area);
+        }
     }
 
     if (!land.empty()) {

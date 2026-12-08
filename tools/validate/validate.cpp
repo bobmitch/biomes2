@@ -49,6 +49,8 @@ struct SeedResult {
     int   cells = 0, land_cells = 0;
     float land_fraction = 0.0f;
     float max_quota_err = 0.0f;   // max |relative error| over biomes
+    int   worst_quota_biome = -1; // ... and which row it was, and which way
+    float worst_quota_signed = 0.0f;
     float spearman = 0.0f;
     int   missing_biomes = 0;
     int   relaxed = 0, overflow = 0;
@@ -61,6 +63,22 @@ struct SeedResult {
     // Islandness. These are MEASURED and printed; only the degeneracy guard
     // below is asserted. See tools/validate/README.md section 8 for why the
     // old >= 75% foot-connectivity assertion was retired.
+    // --- ADR-015 phase 1 ---
+    float centre_share = 0.0f;  // the geometric row's share of land (a reading)
+    // ADR-015 decision 4: the spawn, as the criteria search found it.
+    bool  spawn_strict = false;     // every criterion met, no relax step used
+    bool  spawn_relaxed_out = false; // past the last rung: the old rule picked it
+    int   spawn_relax = 0;
+    int   spawn_fail_worst = -1;    // the criterion that bound most often
+    float spawn_dist = 0.0f;
+    float r_wall = 0.0f;        // this seed's solved ring, normalised
+    float wall_outside = 0.0f;  // share of land outside it
+    float wall_pocket = 0.0f;   // of that, the share NOT in an outside tier
+    float wall_target = 0.0f;   // what the solve aimed for
+    int   wall_tier_breaks = 0; // outside-tier land cells inside the ring: must be 0
+    int   wall_gaps = 0;        // places round the ring the crest fails to clear
+    float wall_worst_rise = 0.0f;   // the least it cleared the ground by, metres
+    float wall_worst_abs = 0.0f;    // ... and sea level
     float home_share = 0.0f;    // share of land cells on the spawn landmass
     int   home_cells = 0;       // cells on the spawn landmass
     int   landmasses = 0;       // connected land components on the cell graph
@@ -174,17 +192,35 @@ static SeedResult eval_seed(uint64_t world_seed,
         total_land += cells[i].land_area;
     }
 
+    // ADR-015 decision 2: a row placed by GEOMETRY has no quota, and its land
+    // is out of the denominator -- layer 3 computes the nine quotas over what
+    // is left, so measuring them against all of it would read every one of
+    // them short by the Olympus disc's share. It is still asserted PRESENT
+    // (count == 0 is a failure for every row), and its area is a reading.
+    double quota_land = total_land;
+    for (size_t b = 0; b < nb; ++b)
+        if (table[b].centre_radius > 0.0f) quota_land -= got[b];
+
     out.biome_cells.assign(nb, 0);
     out.biome_share.assign(nb, 0.0f);
     for (size_t b = 0; b < nb; ++b) {
-        const double actual = total_land > 0.0 ? got[b] / total_land : 0.0;
+        const bool geometric = table[b].centre_radius > 0.0f;
+        const double denom = geometric ? total_land : quota_land;
+        const double actual = denom > 0.0 ? got[b] / denom : 0.0;
         out.biome_cells[b] = count[b];
         out.biome_share[b] = static_cast<float>(actual);
         if (count[b] == 0) { out.missing_biomes += 1; }
         else { mean_na[b] /= count[b]; }
+        if (geometric) { out.centre_share = static_cast<float>(actual); continue; }
         const double target = table[b].area_fraction;
         const double rel = std::fabs(actual - target) / target;
-        out.max_quota_err = std::max(out.max_quota_err, static_cast<float>(rel));
+        if (rel > out.max_quota_err) {
+            out.max_quota_err = static_cast<float>(rel);
+            // WHICH row misses, and which way. "max 46.9% off target" on its
+            // own sends you looking at all nine.
+            out.worst_quota_biome = static_cast<int>(b);
+            out.worst_quota_signed = static_cast<float>((actual - target) / target);
+        }
     }
 
     // Violations of the adjacency rules actually authored in archetypes.json.
@@ -281,6 +317,66 @@ static SeedResult eval_seed(uint64_t world_seed,
                        ? static_cast<float>(out.home_cells) / land_total : 0.0f;
     }
 
+    // --- ADR-015 decision 3: is the ring CLOSED, and who is outside it? ---
+    //
+    // Closure is the acceptance test, and the profile is written so that it
+    // holds by construction: the crest is lifted to max(abs_m over sea level,
+    // rise_m over the ground under it), so it clears both at every point.
+    // This walks the ring and verifies the implementation rather than hoping
+    // for the property -- every 100 m round it, which at r 0.69 is about 430
+    // samples, comparing the crest against the ground 20 m either side of the
+    // ring and against sea level.
+    out.r_wall = w.r_wall;
+    out.wall_target = w.wall_target;
+    if (w.r_wall_m > 0.0f) {
+        out.wall_outside = w.wall_outside;
+        if (stats.outside_area > 0.0)
+            out.wall_pocket = static_cast<float>(stats.outside_other_area / stats.outside_area);
+        // No outside-tier cell may sit inside the ring. The whole point.
+        const float wall_na = w.r_wall * w.r_wall;
+        for (int i = 0; i < n; ++i) {
+            const int b = biome[i];
+            if (b < 0 || cells[i].norm_area >= wall_na) continue;
+            if (table[b].centre_radius > 0.0f) continue;
+            if (table[b].tier > 0 && table[b].tier <= table.wall.outside_tier) ++out.wall_tier_breaks;
+        }
+        out.wall_worst_rise = 1.0e9f;
+        out.wall_worst_abs = 1.0e9f;
+        const float step_m = 100.0f;
+        const int   nstep = static_cast<int>(2.0f * 3.14159265f * w.r_wall_m / step_m);
+        // Points round a circle without trigonometry: march a unit vector by
+        // a small rotation written as its own tangent step and renormalise
+        // with sqrt, which is the trick the cave tunnels already use.
+        const float dth = 2.0f * 3.14159265f / static_cast<float>(nstep > 8 ? nstep : 8);
+        float ux = 1.0f, uz = 0.0f;
+        for (int k = 0; k < (nstep > 8 ? nstep : 8); ++k) {
+            const float nx = ux - uz * dth, nz = uz + ux * dth;
+            const float inv = 1.0f / std::sqrt(nx * nx + nz * nz);
+            ux = nx * inv; uz = nz * inv;
+            const float cx = ux * w.r_wall_m, cz = uz * w.r_wall_m;
+            const float rc = std::sqrt(cx * cx + cz * cz) / wp.radius;
+            const float crest = terrain_height(w, wp, table, cx, cz, rc);
+            // The ground the ring has to clear is what is there outside its
+            // own footprint, both sides: a crest that merely matches the hill
+            // it crosses is a ramp, not a wall.
+            float worst_ground = -1.0e9f;
+            for (int sdir = -1; sdir <= 1; sdir += 2) {
+                const float off = static_cast<float>(sdir) * (0.5f * table.wall.width_m + 20.0f);
+                const float gx = ux * (w.r_wall_m + off), gz = uz * (w.r_wall_m + off);
+                const float gr = std::sqrt(gx * gx + gz * gz) / wp.radius;
+                const float g = terrain_height(w, wp, table, gx, gz, gr);
+                if (g > worst_ground) worst_ground = g;
+            }
+            const float over_ground = crest - worst_ground;
+            const float over_sea = crest - table.sea_level;
+            if (over_ground < out.wall_worst_rise) out.wall_worst_rise = over_ground;
+            if (over_sea < out.wall_worst_abs) out.wall_worst_abs = over_sea;
+            // A gap is a place a player or a raft gets through: the crest
+            // level with what is beside it, or not clear of the water.
+            if (over_ground <= 0.0f || over_sea <= 0.0f) ++out.wall_gaps;
+        }
+    }
+
     // --- layer 0 prototype readings ---
     {
         out.raw_land = w.knee_raw_land;
@@ -290,6 +386,15 @@ static SeedResult eval_seed(uint64_t world_seed,
         out.regime_mean = w.l0.regime_mean;
         out.regime_amp = w.l0.regime_amp;
         const SpawnPoint sp = find_spawn(w, wp, table);
+        out.spawn_strict = sp.strict;
+        out.spawn_relaxed_out = sp.relaxed_out;
+        out.spawn_relax = sp.relax_used;
+        out.spawn_dist = std::sqrt(sp.x * sp.x + sp.z * sp.z);
+        {
+            int most = 0;
+            for (int c = 0; c < sp.criteria && c < 8; ++c)
+                if (sp.failed[c] > most) { most = sp.failed[c]; out.spawn_fail_worst = c; }
+        }
         const FootReach fr = foot_reach(w, wp, sp.x, sp.z, 384);
         out.reach_share = fr.reach_share;
         out.reach_biomes = fr.biomes_reached;
@@ -571,6 +676,14 @@ static SeedResult eval_seed(uint64_t world_seed,
                 if (rr > 1.0f) continue;
                 if (layer0_height(x, z, rr, w.l0) < wp.sea_level - 0.05f) continue;
                 if (terrain_height(w, wp, table, x, z, rr) <= wp.sea_level + 0.25f) continue;
+                // ADR-015: not the ring. This check exists for land the world
+                // GREW with no biome cell in reach -- bare layer 0 with no
+                // profile, the seabed's material, nothing growing on it. The
+                // ring is built stone standing over the sea on purpose, it
+                // has no biome by design, and every placement layer already
+                // keeps off it. Measured: 10 samples in 534k, all of them
+                // here (0 with --no-wall).
+                if (wall_near(w, table, x, z, 0.0f)) continue;
                 ++dry;
                 int b[4]; float wt[4];
                 const int nm = biome_mix(w, wp, x, z, b, wt);
@@ -814,19 +927,52 @@ static SeedResult eval_seed(uint64_t world_seed,
                 static_cast<uint64_t>(static_cast<int64_t>(f.level * 64.0f))};
             for (int k = 0; k < 5; ++k) { h = fnv1a(h, q[k]); lh[2] = fnv1a(lh[2], q[k]); }
         }
+        // The sites layers 8, 9 and 10 are pinned at: 24 land cells SPREAD
+        // THROUGH THE DANGER RANGE, which is what makes the pin see the whole
+        // world rather than one ring of it.
+        //
+        // It was the first 24 land cells by index, and scatter_cells emits
+        // points centre-outward, so those sites sat at mean r 0.136 -- the
+        // calm middle, measured. That was invisible while the calm middle was
+        // also where things grow: 1141 trees and 99 plants a seed went into
+        // the hash. Run the danger field the other way (ADR-015) and the same
+        // sites land in rift and glacier, which plant almost nothing: 99
+        // trees, and for layer 10, ZERO. A pin holding no instances pins
+        // nothing, and the gate would have gone on saying PASS.
+        //
+        // Sorted by danger and sampled evenly, every band is represented
+        // whichever way the field runs. This changes WHAT IS SAMPLED, not the
+        // world: with the ADR-015 switches off, every reading validate prints
+        // is identical to before it and only the hashes move.
+        std::vector<int> pin_sites;
+        {
+            std::vector<int> cand;
+            for (int i = 0; i < n; ++i) {
+                if (biome[i] >= 0 && cells[i].mostly_land()) cand.push_back(i);
+            }
+            std::sort(cand.begin(), cand.end(), [&](int a, int b2) {
+                if (cells[a].danger != cells[b2].danger) return cells[a].danger < cells[b2].danger;
+                return a < b2;   // ties on index, so the order is the sort's and not the sorter's
+            });
+            const int want = 24;
+            const int have = static_cast<int>(cand.size());
+            for (int k = 0; k < want && have > 0; ++k) {
+                const int at = have >= want ? (k * have) / want : (k % have);
+                pin_sites.push_back(cand[at]);
+            }
+        }
+
         // Layer 8 by its instances, like layer 7: a tree is a few metres
         // across and the grid above samples every 156 m, so sampling would
-        // be blind to it. A 64 m tile at each of the first 24 land cells'
-        // sites, every tree's cell, species, variant and placement. A flipped
-        // keep test shows up as a tree appearing or vanishing, which moves
-        // the count and the sequence alike.
+        // be blind to it. A 64 m tile at each pin site, every tree's cell,
+        // species, variant and placement. A flipped keep test shows up as a
+        // tree appearing or vanishing, which moves the count and the
+        // sequence alike.
         {
             const float cell = table.trees.cell;
             std::vector<TreeInstance> ts;
-            int tiles = 0;
-            for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
-                ++tiles;
+            for (size_t ps = 0; ps < pin_sites.size(); ++ps) {
+                const int i = pin_sites[ps];
                 const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
                 const int cj = static_cast<int>(std::floor(w.pts[i].second / cell));
                 ts.clear();
@@ -856,7 +1002,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                         std::memcpy(&bz, &t.z, 4); std::memcpy(&bh, &t.height, 4);
                         char line[160];
                         std::snprintf(line, sizeof line, "      tile %d tree %08x sp %u var %u x %08x y %08x z %08x h %08x\n",
-                                      tiles, t.id, unsigned(t.species), unsigned(t.variant), bx, by, bz, bh);
+                                      int(ps), t.id, unsigned(t.species), unsigned(t.variant), bx, by, bz, bh);
                         out.tree_dump += line;
                     }
                     h = fnv1a(h, static_cast<uint64_t>(t.id));
@@ -881,7 +1027,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                     }
                     char line[256];
                     int at = std::snprintf(line, sizeof line, "      tile %2d at cell (%d, %d): %3zu trees, %016llx, by outcome",
-                                           tiles, ci, cj, ts.size(), static_cast<unsigned long long>(th));
+                                           int(ps), ci, cj, ts.size(), static_cast<unsigned long long>(th));
                     for (int r = 0; r < TREE_REJECT_COUNT && at < 240; ++r)
                         at += std::snprintf(line + at, sizeof line - at, " %d", why_count[r]);
                     out.tile_dump += line;
@@ -889,16 +1035,14 @@ static SeedResult eval_seed(uint64_t world_seed,
                 }
             }
         }
-        // Layer 9 by its instances, as layer 8: at the same first 24 land
-        // sites, boulders over a 64 m tile and outcrops over 3 x 3 of their
+        // Layer 9 by its instances, as layer 8: at the same pin sites,
+        // boulders over a 64 m tile and outcrops over 3 x 3 of their
         // cells. Each pinned rock's ground must also be air over rock: the
         // bisection put it there, and a sign error would bury or float it.
         if (table.rocks.present) {
             std::vector<RockInstance> rs;
-            int tiles = 0;
-            for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
-                ++tiles;
+            for (size_t ps = 0; ps < pin_sites.size(); ++ps) {
+                const int i = pin_sites[ps];
                 for (int kind = 0; kind < 2; ++kind) {
                     const RockClass& rc = kind == 0 ? table.rocks.boulder : table.rocks.outcrop;
                     const int half = kind == 0 ? 4 : 1;
@@ -927,16 +1071,14 @@ static SeedResult eval_seed(uint64_t world_seed,
                 }
             }
         }
-        // Layer 10 by its instances, as layers 8 and 9: at the same first 24
-        // land sites, 5 x 5 cells of each species. A plant is a few
+        // Layer 10 by its instances, as layers 8 and 9: at the same pin
+        // sites, 5 x 5 cells of each species. A plant is a few
         // decimetres across; the hash grid can never see one. Each pinned
         // plant's ground must be air over rock, as a rock's must.
         if (table.forage.present) {
             std::vector<ForageInstance> fs;
-            int tiles = 0;
-            for (int i = 0; i < n && tiles < 24; ++i) {
-                if (biome[i] < 0 || !cells[i].mostly_land()) continue;
-                ++tiles;
+            for (size_t ps = 0; ps < pin_sites.size(); ++ps) {
+                const int i = pin_sites[ps];
                 for (size_t sp = 0; sp < table.forage.species.size(); ++sp) {
                     const float cell = table.forage.species[sp].cell;
                     const int ci = static_cast<int>(std::floor(w.pts[i].first / cell));
@@ -1083,12 +1225,26 @@ struct Summary {
     int seeds = 0;
     int presence_failures = 0;
     int quota_failures = 0;      // max rel err > 0.10
-    int radial_failures = 0;     // spearman < 0.8
+    int radial_failures = 0;     // the ordering does not run the configured way
     int land_failures = 0;       // |land - 0.55| > 0.05
     int adjacency_failures = 0;  // seeds with >= 1 authored-rule violation
     int taper_failures = 0;      // land past r = 0.95, or a rim above the void
     int home_failures = 0;       // spawn landmass too small to be playable
     int boat_failures = 0;       // a biome unreachable even by sea
+    // --- ADR-015 phase 1 ---
+    int   spawn_strict_n = 0, spawn_relaxed_out_n = 0;
+    int   spawn_relax_hist[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int   spawn_bind[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    float mean_spawn_dist = 0.0f;
+    int   wall_failures = 0;       // a gap in the ring, or an outside tier inside it
+    int   wall_tier_breaks = 0;
+    int   wall_gaps = 0;
+    float mean_r_wall = 0.0f, min_r_wall = 2.0f, max_r_wall = 0.0f;
+    float mean_wall_outside = 0.0f;
+    float mean_wall_pocket = 0.0f, min_wall_pocket = 2.0f, max_wall_pocket = 0.0f;
+    float min_wall_rise = 1.0e9f, min_wall_abs = 1.0e9f;
+    float mean_centre_share = 0.0f, min_centre_share = 2.0f;
+    float wall_target = 0.0f;      // the share of land the solve aimed to leave outside
     int spawn_failures = 0;      // no spawn, not coastal, or not calmest
     int slope_failures = 0;      // under 60% of land walkable
     int lod_failures = 0;        // a LOD disagreeing by more than its voxel
@@ -1149,7 +1305,9 @@ struct Summary {
     float mean_cells = 0, mean_land_cells = 0, mean_land_frac = 0;
     float min_land_frac = 2.0f, max_land_frac = -1.0f, sd_land_frac = 0.0f;
     float mean_quota_err = 0, max_quota_err = 0, p95_quota_err = 0;
-    float mean_spearman = 0, min_spearman = 2.0f;
+    int   worst_quota_biome = -1;
+    float worst_quota_signed = 0.0f;
+    float mean_spearman = 0, min_spearman = 2.0f, max_spearman = -2.0f;
     float mean_patch_cells = 0, mean_patch_km2 = 0;
     float mean_relaxed = 0, mean_overflow = 0;
     float mean_candidates = 0;
@@ -1179,7 +1337,15 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         const SeedResult& r = results[s];
         if (r.missing_biomes > 0) ++sm.presence_failures;
         if (r.max_quota_err > 0.10f) ++sm.quota_failures;
-        if (r.spearman < 0.8f) ++sm.radial_failures;
+        // The Spearman correlates each biome's danger_preferred against the
+        // mean normalised AREA of the cells it got, so it measures whether
+        // the assignment is radially ordered AND which way round. ADR-015
+        // decision 1 reverses the field, so the correlation reverses with it:
+        // the magnitude is the check and the sign is the configuration. An
+        // unsigned test would pass either world and stop saying anything
+        // about the one thing this check exists for.
+        const float want = wp.danger_invert ? -r.spearman : r.spearman;
+        if (want < 0.8f) ++sm.radial_failures;
         // v18: a 29.4% mean, seeds 25.5-33.3% over 200 (32% and 26% before).
         if (r.land_fraction < kLandSeedMin || r.land_fraction > 0.45f) ++sm.land_failures;
         if (r.adj_violations > 0) ++sm.adjacency_failures;
@@ -1195,6 +1361,26 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         // by the spawn check.
         if (r.home_cells < kHomeMinCells) ++sm.home_failures;
         if (!r.boat_all_biomes) ++sm.boat_failures;
+        if (r.spawn_strict) ++sm.spawn_strict_n;
+        if (r.spawn_relaxed_out) ++sm.spawn_relaxed_out_n;
+        if (r.spawn_relax >= 0 && r.spawn_relax < 8) ++sm.spawn_relax_hist[r.spawn_relax];
+        if (r.spawn_fail_worst >= 0 && r.spawn_fail_worst < 8) ++sm.spawn_bind[r.spawn_fail_worst];
+        sm.mean_spawn_dist += r.spawn_dist;
+        if (r.wall_gaps > 0 || r.wall_tier_breaks > 0) ++sm.wall_failures;
+        sm.wall_gaps += r.wall_gaps;
+        sm.wall_tier_breaks += r.wall_tier_breaks;
+        sm.mean_r_wall += r.r_wall;
+        sm.min_r_wall = std::min(sm.min_r_wall, r.r_wall);
+        sm.max_r_wall = std::max(sm.max_r_wall, r.r_wall);
+        sm.mean_wall_outside += r.wall_outside;
+        sm.mean_wall_pocket += r.wall_pocket;
+        sm.min_wall_pocket = std::min(sm.min_wall_pocket, r.wall_pocket);
+        sm.max_wall_pocket = std::max(sm.max_wall_pocket, r.wall_pocket);
+        sm.min_wall_rise = std::min(sm.min_wall_rise, r.wall_worst_rise);
+        sm.min_wall_abs = std::min(sm.min_wall_abs, r.wall_worst_abs);
+        sm.mean_centre_share += r.centre_share;
+        sm.min_centre_share = std::min(sm.min_centre_share, r.centre_share);
+        sm.wall_target = r.wall_target;
         if (r.spawn_cell < 0 || !r.spawn_coastal || !r.spawn_calmest) ++sm.spawn_failures;
         if (r.slope_gentle < 0.60f) ++sm.slope_failures;
         if (r.lod_worst > 1.0f) ++sm.lod_failures;
@@ -1324,9 +1510,14 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.mean_land_cells += r.land_cells;
         sm.mean_land_frac += r.land_fraction;
         sm.mean_quota_err += r.max_quota_err;
+        if (r.max_quota_err > sm.max_quota_err) {
+            sm.worst_quota_biome = r.worst_quota_biome;
+            sm.worst_quota_signed = r.worst_quota_signed;
+        }
         sm.max_quota_err = std::max(sm.max_quota_err, r.max_quota_err);
         sm.mean_spearman += r.spearman;
         sm.min_spearman = std::min(sm.min_spearman, r.spearman);
+        sm.max_spearman = std::max(sm.max_spearman, r.spearman);
         sm.mean_patch_cells += r.mean_patch_cells;
         sm.mean_patch_km2 += r.mean_patch_km2;
         sm.mean_relaxed += r.relaxed;
@@ -1345,6 +1536,9 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
     }
     if (!lands.empty()) sm.sd_land_frac = std::sqrt(sm.sd_land_frac / lands.size());
     sm.mean_quota_err *= inv; sm.mean_spearman *= inv;
+    sm.mean_spawn_dist *= inv;
+    sm.mean_r_wall *= inv; sm.mean_wall_outside *= inv; sm.mean_wall_pocket *= inv;
+    sm.mean_centre_share *= inv;
     sm.mean_patch_cells *= inv; sm.mean_patch_km2 *= inv;
     sm.mean_relaxed *= inv; sm.mean_overflow *= inv; sm.mean_candidates *= inv;
     sm.mean_river_segments *= inv;
@@ -2009,6 +2203,7 @@ int main(int argc, char** argv) {
     uint64_t section_seed = 0;
     float section_width = 4000.0f;
     bool land_sweep = false;
+    bool no_wall = false;   // ADR-015 decision 3's A/B: the ring is not built
     float land_target = -1.0f;
     uint64_t closeup_seed = 0;
     int  tile = 192;
@@ -2080,6 +2275,14 @@ int main(int argc, char** argv) {
         // Every default is today's world; any of these moves the golden
         // hashes, which is the gate working, not a reason to --bless.
         else if (!std::strcmp(argv[i], "--centre-floor") && i + 1 < argc) wp.centre_floor = static_cast<float>(std::atof(argv[++i]));
+        // ADR-015 phase 1. Each is the A/B for one decision on its own, which
+        // is how the inverted world was measured a piece at a time.
+        else if (!std::strcmp(argv[i], "--invert"))                       wp.danger_invert = true;
+        else if (!std::strcmp(argv[i], "--no-wall"))                      no_wall = true;
+        else if (!std::strcmp(argv[i], "--no-invert"))                    wp.danger_invert = false;
+        else if (!std::strcmp(argv[i], "--r-land") && i + 1 < argc)       wp.r_land = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--centre-radius") && i + 1 < argc) wp.centre_radius = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--dome") && i + 1 < argc)         wp.dome_amp = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--fine-feat") && i + 1 < argc)    wp.fine_freq = 1.0f / static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--fine-octaves") && i + 1 < argc) wp.fine_octaves = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--fine-weight") && i + 1 < argc)  wp.fine_weight = static_cast<float>(std::atof(argv[++i]));
@@ -2126,7 +2329,12 @@ int main(int argc, char** argv) {
         std::printf("FAILED to load archetypes: %s\n", e.what());
         return 1;
     }
-    std::printf("archetypes: %d biomes, invariants OK\n", static_cast<int>(table.size()));
+    // ADR-015 decision 3's A/B. Clearing `present` is the whole switch: the
+    // radius is not solved, the crest is not solved, wall_apply does nothing
+    // and every placement layer's wall_near returns false.
+    if (no_wall) table.wall.present = false;
+    std::printf("archetypes: %d biomes, invariants OK%s\n", static_cast<int>(table.size()),
+                no_wall ? " (wall OFF)" : "");
 
     if (cave_sites) {
         // Every placed cave of one seed, nearest the spawn first: for a --cam.
@@ -2395,8 +2603,22 @@ int main(int argc, char** argv) {
             const float d = std::sqrt(sp.x * sp.x + sp.z * sp.z);
             dist.push_back(d);
             if (sp.strict) ++strict;
-            std::printf("  seed %3d  (%7.0f, %7.0f)  %5.0f m from centre, ground %5.1f m, calm weight %.2f%s\n",
-                        s, sp.x, sp.z, d, sp.ground, sp.weight, sp.strict ? "" : "  FALLBACK");
+            // ADR-015 decision 4: which rung of the relax ladder it needed,
+            // and what each criterion measured at the point it chose.
+            std::string crit;
+            for (int c = 0; c < sp.criteria; ++c) {
+                char one[48];
+                std::snprintf(one, sizeof one, " %s%s%.0f/%d",
+                              c < static_cast<int>(table.spawn.require.size())
+                                  ? table.spawn.require[c].what.c_str() : "?",
+                              sp.met[c] ? " " : " X", sp.measured[c], sp.failed[c]);
+                crit += one;
+            }
+            std::printf("  seed %3d  (%7.0f, %7.0f)  %5.0f m from centre, ground %5.1f m, calm weight %.2f"
+                        "  relax %d%s  [%s] %d cand of %d tested%s\n",
+                        s, sp.x, sp.z, d, sp.ground, sp.weight, sp.relax_used,
+                        sp.relaxed_out ? "!" : "", crit.c_str(), sp.candidates, sp.tested,
+                        sp.strict ? "" : "  RELAXED");
         }
         std::sort(dist.begin(), dist.end());
         std::printf("start point over %d seeds: %d strict; distance from centre median %.0f m, max %.0f m; "
@@ -2890,12 +3112,25 @@ int main(int argc, char** argv) {
 
         std::printf("\nchecks over %d seeds\n", nseeds);
         char d[512];
+        // ADR-015's two new verdicts, computed here so the conjunction at the
+        // bottom can see them. The file already records what happens when it
+        // cannot: "It printed FAIL and never failed the run."
+        const bool wall_ok = !table.wall.present || s.wall_failures == 0;
+        const bool spawn_crit_ok = !table.spawn.present ||
+            ((s.seeds > 0 && double(s.spawn_strict_n) / s.seeds >= 0.95) &&
+             s.spawn_relaxed_out_n == 0);
 
         std::snprintf(d, sizeof(d), "%d seeds missing a biome", s.presence_failures);
         line("presence", s.presence_failures == 0, d);
-        std::snprintf(d, sizeof(d), "max %.1f%% off target, tolerance 10%%", 100.0 * s.max_quota_err);
+        std::snprintf(d, sizeof(d), "max %.1f%% off target, tolerance 10%% (worst: %s, %+.1f%%)",
+                      100.0 * s.max_quota_err,
+                      s.worst_quota_biome >= 0 ? table[s.worst_quota_biome].name.c_str() : "-",
+                      100.0 * s.worst_quota_signed);
         line("quota", s.quota_failures == 0, d);
-        std::snprintf(d, sizeof(d), "Spearman min %.2f, threshold 0.80", s.min_spearman);
+        std::snprintf(d, sizeof(d), "Spearman %s %.2f, threshold %s0.80 (danger runs %s)",
+                      wp.danger_invert ? "max" : "min",
+                      wp.danger_invert ? s.max_spearman : s.min_spearman,
+                      wp.danger_invert ? "-" : "", wp.danger_invert ? "INWARD" : "outward");
         line("radial order", s.radial_failures == 0, d);
         // A mean target plus a per-seed band, not a tight per-seed target.
         // The spread IS the islandness, so squeezing every seed onto the
@@ -2918,6 +3153,39 @@ int main(int argc, char** argv) {
         std::printf("  %-18s %-6s %s\n", "home landmass", "n/a", d);
         std::snprintf(d, sizeof(d), "%d seeds with a biome unreachable by sea", s.boat_failures);
         line("boat connect", s.boat_failures == 0, d);
+        // ADR-015 decision 3. Closure is the acceptance test, and the profile
+        // makes it true by construction (the crest is lifted to clear both
+        // the local ground and sea level), so this verifies the
+        // implementation. The tier rule is the other half: no outside-tier
+        // land cell may be inside the ring, on any seed.
+        if (table.wall.present) {
+            std::snprintf(d, sizeof(d), "%d gaps and %d start-tier cells inside, over %d seeds; "
+                          "crest clears the ground by %.1f m at worst and the sea by %.1f m",
+                          s.wall_gaps, s.wall_tier_breaks, s.seeds, s.min_wall_rise, s.min_wall_abs);
+            line("wall closed", wall_ok, d);
+            // The pocket: what the allowance in r_wall is actually spent on.
+            // A reading with a stated target rather than an assertion -- the
+            // ADR calls 10-20% the aim and `pocket` is the lever, and which
+            // end of it a world wants is a feel call like w was.
+            std::snprintf(d, sizeof(d), "r_wall %.3f (%.3f-%.3f), %.1f%% of land outside it "
+                          "(wanted %.1f%%); of that, %.1f%% is not a start tier "
+                          "(%.1f-%.1f, target 10-20)",
+                          s.mean_r_wall, s.min_r_wall, s.max_r_wall,
+                          100.0 * s.mean_wall_outside, 100.0 * s.wall_target,
+                          100.0 * s.mean_wall_pocket, 100.0 * s.min_wall_pocket,
+                          100.0 * s.max_wall_pocket);
+            std::printf("  %-18s %-6s %s\n", "wall", "n/a", d);
+        }
+        {
+            bool geom = false;
+            for (size_t b = 0; b < table.size(); ++b) if (table[b].centre_radius > 0.0f) geom = true;
+            if (geom) {
+                std::snprintf(d, sizeof(d), "the centre takes %.1f%% of land (min %.1f%%); placed by "
+                              "geometry, so it has no quota and its land is out of the others'",
+                              100.0 * s.mean_centre_share, 100.0 * s.min_centre_share);
+                std::printf("  %-18s %-6s %s\n", "olympus", "n/a", d);
+            }
+        }
         // Measured, never asserted. Whether a world should read as one
         // continent or as an archipelago is a design decision taken by eye on
         // the contact sheet, exactly as w was -- see README section 8.
@@ -2956,6 +3224,36 @@ int main(int argc, char** argv) {
                       s.min_rsize, s.max_rsize, s.min_rmean, s.max_rmean, s.min_ramp, s.max_ramp,
                       wp.regime_draw ? " (drawn per seed)" : " (fixed)");
         std::printf("  %-18s %-6s %s\n", "", "", d);
+        // ADR-015 decision 4's own bar: at least 95% meet every criterion
+        // strictly, and no seed reaches the last fallback.
+        if (table.spawn.present) {
+            const double strict_share = s.seeds > 0 ? double(s.spawn_strict_n) / s.seeds : 0.0;
+            std::string hist;
+            for (int k = 0; k < 8; ++k) {
+                if (!s.spawn_relax_hist[k]) continue;
+                char t[32];
+                std::snprintf(t, sizeof t, "  %d:%d", k, s.spawn_relax_hist[k]);
+                hist += t;
+            }
+            std::snprintf(d, sizeof(d), "%d of %d meet every criterion strictly (%.1f%%, bar 95%%), "
+                          "%d past the last rung (bar 0); relax used ->%s; mean %.0f m from the centre",
+                          s.spawn_strict_n, s.seeds, 100.0 * strict_share,
+                          s.spawn_relaxed_out_n, hist.c_str(), s.mean_spawn_dist);
+            line("spawn criteria", spawn_crit_ok, d);
+            {
+                std::string bind;
+                for (int k = 0; k < 8 && k < int(table.spawn.require.size()); ++k) {
+                    if (!s.spawn_bind[k]) continue;
+                    char t[64];
+                    std::snprintf(t, sizeof t, "  %s:%d", table.spawn.require[k].what.c_str(),
+                                  s.spawn_bind[k]);
+                    bind += t;
+                }
+                std::snprintf(d, sizeof(d), "the criterion that bound most often, per seed:%s",
+                              bind.empty() ? "  none" : bind.c_str());
+                std::printf("  %-18s %-6s %s\n", "", "", d);
+            }
+        }
         std::snprintf(d, sizeof(d), "%d seeds without a coastal spawn in the calmest biome",
                       s.spawn_failures);
         line("spawn", s.spawn_failures == 0, d);
@@ -3108,6 +3406,8 @@ int main(int argc, char** argv) {
                          // It printed FAIL and never failed the run: the
                          // entrance check was missing from this conjunction.
                          s.entrance_failures == 0 &&
+                         // ... and ADR-015's, for the same reason.
+                         wall_ok && spawn_crit_ok &&
                          ns <= 1600.0 && golden_ok && sheet_ok;
         std::printf("\n%s\n", all ? "ALL CHECKS PASSED" : "FAILED");
         return all ? 0 : 1;

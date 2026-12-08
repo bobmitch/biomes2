@@ -9100,6 +9100,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             } else {
                 std::fprintf(sf, "           flat sites: none\n");
             }
+            // ADR-015 decision 3: this seed's ring, and a --cam that stands
+            // 600 m outside it on the spawn's own bearing looking in. The
+            // radius and the crest are both solved per seed, so they are
+            // worth printing rather than worked out from the table.
+            {
+                const worldgen::SeedWorld& sw = g_renderer.world().world();
+                if (sw.r_wall_m > 0.0f) {
+                    const float sr = std::sqrt(g_spawn.x * g_spawn.x + g_spawn.z * g_spawn.z);
+                    const float ux = sr > 1.0f ? g_spawn.x / sr : 1.0f;
+                    const float uz = sr > 1.0f ? g_spawn.z / sr : 0.0f;
+                    const float cr = sw.r_wall_m + 600.0f;
+                    // forward = (sin yaw, 0, cos yaw), so looking inward from
+                    // (ux, uz) * cr is yaw = atan2(-ux, -uz). Presentation,
+                    // on the far side of the hash: atan2 is allowed here.
+                    const float yaw = std::atan2(-ux, -uz);
+                    std::fprintf(sf, "           wall: r %.0f m (%.3f of R), crest %.0f m over sea, "
+                                     "ground under it up to %.0f m, %.0f m from spawn\n",
+                                 sw.r_wall_m, sw.r_wall, sw.wall_crest_m, sw.wall_ground_max,
+                                 sr - sw.r_wall_m);
+                    std::fprintf(sf, "             --cam %.0f %.0f %.0f %.3f -0.05\n",
+                                 ux * cr, sw.wall_crest_m * 0.45f, uz * cr, yaw);
+                }
+            }
             // Placed caves: the nearest few to spawn, each as a --cam that
             // stands 25 m behind its mouth looking in. Insert in the window
             // jumps from cave to cave.
@@ -15543,7 +15566,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const int t_roof = g_pieces.find("wood_roof_2x2");
         check(t_floor >= 0 && t_wall >= 0 && t_roof >= 0, "the hut's three piece types exist");
         const float hx = site[0] + 6.0f, hz = site[2];
-        const float hy = wg.height(hx, hz);
+        // ONE height for the whole hut, and the HIGHEST ground under its
+        // footprint. The deck was laid tile by tile at each tile's own ground
+        // while the walls stood at the middle's, so on uneven ground the wall
+        // feet hung over the steps. Taking the max rather than the middle
+        // also keeps terrain from standing through the deck, which is what
+        // --leak-test's BIOMES_LEAK_DECK exists to rule out.
+        //
+        // It is NOT what 26b was failing on, and the measurement says so: it
+        // moved the room's ambient mean 137.6 -> 135.4 against a 244 that
+        // needed halving. Kept because one deck is right, not because it
+        // fixed anything.
+        float hy = wg.height(hx, hz);
+        for (int i = 0; i < 4; ++i) {
+            const float gx = hx + ((i & 1) ? 1.0f : -1.0f), gz = hz + ((i & 2) ? 1.0f : -1.0f);
+            const float g = wg.height(gx, gz);
+            if (g > hy) hy = g;
+        }
         int placed = 0;
         auto yaw_q = [](float deg, float q[4]) {
             const float r = deg * 3.14159265f / 180.0f;
@@ -15554,7 +15593,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             yaw_q(0.0f, q0);
             for (int i = 0; i < 4; ++i) {
                 const float px = hx + ((i & 1) ? 1.0f : -1.0f), pz = hz + ((i & 2) ? 1.0f : -1.0f);
-                const float p[3] = {px, wg.height(px, pz), pz};
+                const float p[3] = {px, hy, pz};   // one deck, not four steps
                 if (g_structures.place(t_floor, p, q0, 0.0)) ++placed;
             }
             // Eight walls round the edge, one left out for a doorway.
@@ -19652,6 +19691,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_renderer.set_trees(false);
             g_renderer.set_foliage(false);
             g_renderer.set_post_debug(7.0f);
+            // The exposure does NOT reach this measurement and setting it is
+            // very nearly a no-op here: post_debug 7 writes sqrt(ambient)/16
+            // straight out, with no exposure in it at all. That was worth
+            // finding out the hard way -- the un-cached image reads a mean of
+            // 244 of 255 and looked like clipping, so the obvious fix was to
+            // pin the exposure to the site; it moved the number by nothing,
+            // because there is no exposure to move.
+            //
+            // What the sqrt DOES mean is that the ratio below is in
+            // sqrt-space: the check's "half" is a QUARTER of the light, and
+            // 1.8x in this view is 3.25x in nits. See the report.
             g_renderer.set_ev100_fixed(13.5f);
             RECT cr6;
             GetClientRect(hwnd, &cr6);

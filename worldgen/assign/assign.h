@@ -66,6 +66,22 @@ struct AssignParams {
     int   quota_mode  = QUOTA_HALF_CELL;
     float fill_weight = 2.0f;   // QUOTA_SOFT_FILL only
 
+    // --- ADR-015 decision 3: the wall ---
+    // This seed's solved ring, as a NORMALISED radius; 0 means no wall and no
+    // filter, which is the world before it. Set by build_world from
+    // SeedWorld::r_wall -- it is per seed, not a tuning knob, and it rides
+    // here because this is what layer 3 is handed.
+    float r_wall = 0.0f;
+    // Rows with 0 < tier <= outside_tier may only take cells whose centroid
+    // lies OUTSIDE the ring. A hard filter, not a cost: the point of the wall
+    // is that the start tier is on one side of it, and a cost can always be
+    // outvoted. Higher tiers are not filtered either way -- the pocket
+    // allowance in the ring's radius is the room they have outside it, and
+    // the danger wobble is what puts them there.
+    int   outside_tier = 0;
+    // WallTable::inside_pull, copied in by build_world beside r_wall.
+    float inside_pull = 0.0f;
+
     // --- patch repair (post-pass) ---
     // The contiguity bonus in the assignment cost does nothing, because cells
     // are assigned in danger order: a cell's already-assigned neighbours are
@@ -89,6 +105,14 @@ struct AssignParams {
 struct AssignStats {
     int   land_cells     = 0;
     int   relaxed_cells  = 0;  // no in-band candidate had quota left
+    // ADR-015 decision 2: cells claimed by a geometric row before the main
+    // loop, and the land area taken out of the quota denominator with them.
+    int    centre_cells  = 0;
+    double centre_area   = 0.0;
+    // Cells outside the ring that an outside-tier row did NOT take: the
+    // pocket reading, which is what the allowance in r_wall is spent on.
+    double outside_area  = 0.0;        // land outside the ring that was assigned
+    double outside_other_area = 0.0;   // ... of it, what went to a higher tier
     int   overflow_cells = 0;  // every quota exhausted; band ignored too
     // Mean size of the candidate set in pass 1. If this is ~1 the cost
     // function is inert and quota exhaustion is deciding everything.
