@@ -9,6 +9,8 @@
 
 namespace engine {
 
+float FogMap::wall_mist_scale = 1.0f;
+
 bool FogMap::build(const WorldGpu& world, const char* archetypes_path, std::string& error) {
     std::vector<float> dens, height;
     try {
@@ -32,6 +34,12 @@ bool FogMap::build(const WorldGpu& world, const char* archetypes_path, std::stri
             settings_.patch = float(g.number("patch"));
             settings_.phase_g = float(g.number("phase_g"));
             settings_.albedo = float(g.number("albedo"));
+            if (g.has("wall")) {
+                const jsonlite::Value& wv = g.at("wall");
+                if (wv.has("density")) settings_.wall_density = float(wv.number("density"));
+                if (wv.has("height"))  settings_.wall_height  = float(wv.number("height"));
+                if (wv.has("drop"))    settings_.wall_drop    = float(wv.number("drop"));
+            }
             if (g.has("layers")) {
                 const jsonlite::Value& l = g.at("layers");
                 auto pair = [&](const char* k, float out[2]) {
@@ -60,6 +68,11 @@ bool FogMap::build(const WorldGpu& world, const char* archetypes_path, std::stri
     // A little past the rim, so the sea beyond the land is misty too.
     extent_ = 2.0f * R * 1.1f;
     const float sea = wp.sea_level;
+    // The ring, for the mist that clings to its top. wall_params is the one
+    // place its geometry is assembled, so this cannot drift from the shape
+    // the terrain actually has.
+    const WallParams wpar = worldgen::wall_params(world.world(), world.table());
+    const float crest = world.world().wall_crest_m;
     texels_.assign(size_t(kSize) * kSize * 4, 0.0f);
     for (int j = 0; j < kSize; ++j) {
         for (int i = 0; i < kSize; ++i) {
@@ -91,6 +104,24 @@ bool FogMap::build(const WorldGpu& world, const char* archetypes_path, std::stri
             t[1] = d > 1e-7f ? dh / d : 50.0f;
             t[2] = std::fmax(ground, sea);
             t[3] = 0.0f;
+            // The ring's own mist, over whatever the biomes asked for. The
+            // weight is wall_shape -- the same trapezoid the wall itself is
+            // built from -- so the mist is thickest over the flat top and
+            // gone at the skirt's foot, and it cannot draw an edge the wall
+            // does not have.
+            const float wall_d = settings_.wall_density * wall_mist_scale;
+            if (crest > 0.0f && wall_d > 0.0f) {
+                const float rm = std::sqrt(x * x + z * z);
+                const float rw = wall_ring_radius(x, z, rm, wpar);
+                const float dd = rm > rw ? rm - rw : rw - rm;
+                const float s = wall_shape(dd, wpar.half_width, wpar.taper);
+                if (s > 0.0f) {
+                    t[0] = d + s * wall_d;
+                    t[1] = (d * t[1] + s * wall_d * settings_.wall_height) /
+                           std::fmax(t[0], 1e-7f);
+                    t[2] = std::fmax(t[2], crest - settings_.wall_drop);
+                }
+            }
         }
     }
     return true;

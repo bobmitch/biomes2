@@ -45,9 +45,28 @@ struct FogSettings {
     // easing back to 1 by low_sun[2] degrees.
     float low_sun[3] = {0.5f, 5.0f, 15.0f};
     float mist_top[2] = {80.0f, 250.0f};  // the froxel mist thins above this altitude, e-folding this
+
+    // v27: MIST ON THE RING'S TOP, so the crest is a thing you cannot quite
+    // make out from the ground. The height-fog layers are the wrong lever
+    // for it -- they are global by ALTITUDE, so thickening them to hide a
+    // 314 m crest hides every hill at 314 m with it, and at 20 m above sea
+    // their own 2% contrast distance is 1.8 km at noon, which is six times
+    // the walk to the wall. This instead rides the map FogMap already bakes
+    // per seed: inside the ring's band the mist's base is lifted to just
+    // under the crest and given its own density, so it wraps the top and
+    // thins upward from there, and it fades out across the band with the
+    // ring's own shape rather than ending at a circle of fog.
+    float wall_density = 0.010f;   // extinction at the crest, 1/m
+    float wall_height  = 55.0f;    // ... thinning by e over this
+    float wall_drop    = 40.0f;    // the mist's base, this far under the crest
 };
 
 class FogMap {
+  public:
+    // The A/B, and a test's way of holding the ring's mist off as it already
+    // holds the clouds and the ambient field off: set before build().
+    static float wall_mist_scale;
+
 public:
     static const int kSize = 256;   // ~78 m a texel over a 20 km disc
 

@@ -173,6 +173,9 @@ bool ItemTable::load(const char* path, std::string& error) {
             const jsonlite::Value& c = root.at("clock");
             if (c.has("day_length_min")) day_length_s = float(c.number("day_length_min")) * 60.0f;
             if (day_length_s < 10.0f) throw std::runtime_error("clock.day_length_min is under 10 s");
+            if (c.has("start_hour")) start_hour = float(c.number("start_hour"));
+            if (start_hour < 0.0f || start_hour >= 24.0f)
+                throw std::runtime_error("clock.start_hour must be in [0, 24)");
         }
         const jsonlite::Array& list = root.array("items");
         for (size_t i = 0; i < list.size(); ++i) {
