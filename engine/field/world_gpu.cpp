@@ -421,7 +421,21 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.wall_half_width = 0.5f * table_.wall.width_m;
     constants_.wall_taper = table_.wall.taper;
     constants_.wall_crest = world_.wall_crest_m;
-    constants_.wall_spare = 0.0f;
+    // v27. These come from the SAME table the CPU's worldgen::wall_params
+    // reads, so the two sides cannot disagree about where the ring is -- and
+    // --probe-field is what says so, since a wander on one side only would
+    // show as the full crest of disagreement across the face.
+    // Through wall_params, so the A/B switch and the table reach the GPU by
+    // the SAME path the CPU reads them on. Set from the table directly, a
+    // BIOMES_L0 of wall_noise=0 would have stamped a wandering ring on the
+    // GPU while the CPU drew a circle -- which is the exact fault
+    // --probe-field exists to catch and the one site_stamp=0 shipped with.
+    const WallParams wpar = worldgen::wall_params(world_, table_);
+    constants_.wall_wander        = wpar.wander_m;
+    constants_.wall_wander_period = wpar.wander_period;
+    constants_.wall_crest_noise   = wpar.crest_noise_m;
+    constants_.wall_crest_period  = wpar.crest_period;
+    constants_.s_wall             = wpar.seed;
     constants_.danger_invert = params_.danger_invert ? 1 : 0;
     constants_.r_land = params_.r_land;
     constants_.world_spare0 = 0.0f;

@@ -51,7 +51,8 @@ enum FeatureId : uint32_t {
     FEATURE_FORAGE       = 22u,    // layer 10: which cells hold a patch of foragables, and its rolls
     FEATURE_DETAIL_FINE  = 23u,    // layer 4's fine micro-relief, the 4-16 m band
     FEATURE_SPAWN        = 24u,    // ADR-015 decision 4: the seed's own bearing
-    FEATURE_SITES        = 25u     // ADR-015 decision 6: layer 11's placement rolls
+    FEATURE_SITES        = 25u,    // ADR-015 decision 6: layer 11's placement rolls
+    FEATURE_WALL         = 26u     // v27: the ring's plan wander and its crest noise
 };
 
 inline uint64_t hash64(uint64_t x) {
@@ -105,6 +106,15 @@ struct WorldParams {
     // the samples, so which half sees what is measured rather than assumed.
     bool  sites = true;
     bool  site_stamp = true;
+
+    // v27 A/Bs, and they are separate on purpose: the ring moved inward AND
+    // the start moved outward, and a single switch could not say which of the
+    // two bought the walk. `shore_spawn` off puts the start back where the
+    // radial sweep first found it, nearest the ring; `wall_noise` off makes
+    // the ring a true circle with a flat top again, which is what every
+    // measurement before v27 was taken against.
+    bool  shore_spawn = true;
+    bool  wall_noise  = true;
 
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
@@ -408,6 +418,10 @@ struct SpawnPoint {
     // the last step, where the old rule picked the point.
     int   relax_used = 0;
     bool  relaxed_out = false;
+    // v27: how far out along its own radial the winning candidate was
+    // marched to reach the shore. A diagnostic, so the projection can be
+    // read rather than inferred from where the spawn ended up.
+    float shore_move = 0.0f;
     // Per criterion, whether it was met at the point chosen, and what it
     // measured. Indexed like SpawnTable::require; -1 is "not asked".
     bool  met[8] = {false, false, false, false, false, false, false, false};
@@ -436,6 +450,10 @@ struct SeedWorld {
     uint32_t s_sites = 0;
     uint32_t s_forage = 0;
     uint32_t s_spawn = 0;
+    uint32_t s_wall = 0;
+    // The A/B, carried on the world rather than passed: wall_near has no
+    // WorldParams and three other callers would have had to thread one.
+    bool wall_noise_on = true;
     float    land_fraction = 0.0f;
     // --- ADR-015 decision 3: the wall ---
     // Solved per seed between the raster and layer 3, so the engine, the
@@ -638,6 +656,13 @@ int flat_site_at(const SeedWorld& w, float x, float z, float margin);
 // width is dead level, and a slope test alone would let a forest grow along
 // the top of the wall.
 bool wall_near(const SeedWorld& w, const ArchetypeTable& table, float x, float z, float margin);
+
+// ONE place the ring's parameters are assembled, because three things ask
+// where the wall is -- terrain_height, wall_near and solve_wall_crest -- and
+// a fourth (the GPU's constants) mirrors it. They disagreed about nothing
+// while the ring was a circle; since v27 it wanders, and a caller that built
+// its own params would put the exclusion zone somewhere the face is not.
+WallParams wall_params(const SeedWorld& w, const ArchetypeTable& table);
 
 // Whether (x, z) is within a placed cave's mouth bowl (1.6 x its radius,
 // which covers the bowl's reach along the heading) plus margin. Trees and

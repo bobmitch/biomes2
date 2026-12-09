@@ -249,6 +249,36 @@ struct WallTable {
     float taper      = 0.15f;    // the share of the half width the skirt takes
     float rise_m     = 90.0f;    // the crest over whatever ground is under it
     float abs_m      = 110.0f;   // ... and over sea level, whichever is higher
+
+    // v27: the ring is not a circle and its top is not a plane. TWO noises,
+    // and what separates them is LOD AGREEMENT rather than taste.
+    //
+    // The PLAN wander moves the ring's RADIUS, and a radius moved by d moves
+    // the height by d times the skirt's gradient -- crest / (taper *
+    // half_width), about 13 m of height per metre of radius at the shipping
+    // numbers. So it may NOT fade with the voxel: faded, a coarse LOD would
+    // put the face somewhere else and disagree with LOD 0 by the whole crest.
+    // It is instead kept long enough to be resolved at the coarsest voxel and
+    // never faded (wall_ring_radius passes voxel 0, which octave_weight reads
+    // as "no fade").
+    //
+    // The CREST noise is a HEIGHT, so it fades like every other octave in
+    // layer 4 and at worst disagrees by its own amplitude. That bounds it:
+    // every octave of base period P has faded by a voxel of about P/2, so
+    // crest_noise_m must stay under crest_period_m / 2 or a mid LOD
+    // disagrees with LOD 0 by more than its own voxel.
+    //
+    // ONE-SIDED, and that is not a style choice. wall_apply lifts towards the
+    // crest, and the crest is solved to beat the highest ground the ring
+    // crosses; noise that only ADDS leaves that minimum intact, so the ring
+    // stays closed by construction. Subtractive noise anywhere on the top
+    // reopens the failure a relative crest was measured into: 2759 places
+    // over 200 seeds where a player walks over the top and DOWN.
+    float wander_m        = 0.0f;    // plan: how far the ring's radius wanders
+    float wander_period_m = 600.0f;
+    float crest_noise_m   = 0.0f;    // the top and the upper face, one-sided
+    float crest_period_m  = 120.0f;
+
     bool  present    = false;    // the table had a wall block
 };
 

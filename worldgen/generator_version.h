@@ -256,7 +256,64 @@ namespace worldgen {
 //      rather than re-pinned because the gate refuses to re-bless moved
 //      hashes under an unchanged version, and that refusal is the whole
 //      point of having two places to look.
-static const int kGeneratorVersion = 26;
+//  27: THE RING IS NOT A CIRCLE, ITS TOP IS NOT A PLANE, AND THE START IS ON
+//      THE SHORE. Four changes, three of them shaping the wall and one the
+//      spawn, taken together because since v26 they are coupled: the spawn
+//      must be outside the ring and the satyr shrine is anchored to the
+//      spawn, so moving either moves the other and a separate bump for each
+//      would have re-pinned the same world twice.
+//
+//      THE RING MOVED INWARD. `pocket` 0.15 -> 0.35, which is a share of
+//      land left outside the ring rather than a radius, so it sits at a tier
+//      boundary per seed as it always has. 0.35 is where it stops rather
+//      than where it looked right: at 0.5 the sites check goes short on a
+//      seed and forest cave density falls to 1.79/km2 against its 1.8 floor,
+//      so this is the largest value every other check survives.
+//
+//      THE PLAN WANDERS and the top is noisy, by two noises that are
+//      separated by LOD AGREEMENT and not by taste. The wander moves the
+//      ring's RADIUS, and the skirt turns one metre of radius into about
+//      thirteen of height, so it may not fade with the voxel -- it is long
+//      enough (600 m) to be resolved at the coarsest one instead and is
+//      passed a voxel of 0. The crest noise is a HEIGHT, so it fades like
+//      every other octave and disagrees by its own amplitude at worst; the
+//      loader refuses an amplitude over half its period, which is where that
+//      bound sits. Measured: LOD agreement 0.65 of a voxel against a limit
+//      of 1.00.
+//
+//      THE CREST NOISE IS ONE-SIDED, and that is what keeps the ring CLOSED.
+//      wall_apply lifts towards a crest solved to beat the highest ground
+//      the ring crosses; noise that only adds leaves that minimum intact.
+//      Two-sided noise reopens the failure a relative crest was measured
+//      into at v23 -- 2759 places over 200 seeds where a player walks over
+//      the top and down. Measured after: 0 gaps, and the crest clears the
+//      ground beside it by 33.6 m at worst.
+//
+//      EVERY CALLER ASKS ONE FUNCTION where the ring is (wall_params and
+//      wall_ring_radius), because wall_near is what keeps trees, rocks,
+//      forage, the flat sites, layer 11's sites and the spawn off it: a ring
+//      that wandered out from under its own exclusion would grow trees on
+//      its face. solve_wall_crest marches the wandered ring too. The old
+//      march happened to span a 60 m wander, but only by luck of two numbers
+//      that are both data.
+//
+//      THE START IS PROJECTED OUT TO ITS OWN SHORE, inside the candidate
+//      sweep and BEFORE the criteria are tested -- every criterion is a
+//      distance measured on foot within reach_m, so projecting afterwards
+//      would qualify a point on what is near somewhere the player never
+//      stands. What stops the march is leaving the land or leaving the
+//      landmass, NOT failing to be a good start: stopping on passes() read
+//      as a projection while doing nothing, six of twelve seeds moving 0 m,
+//      because one hill or stream on the radial ended it.
+//
+//      Measured over 60 seeds, the walk from the start to the ring: median
+//      1061 m before, 1385 m after, of which the pocket is about 220 m and
+//      the projection about 105. The complaint that started this was a
+//      one-minute walk, and the median was never the problem -- the LOW TAIL
+//      was, and the minimum went 280 m -> 291 m, which the pocket moves
+//      hardly at all. Strict spawns 195/200 -> 193/200 (96.5%, bar 95%);
+//      throughput 456 -> 461 ns/sample.
+static const int kGeneratorVersion = 27;
 
 }  // namespace worldgen
 
