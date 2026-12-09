@@ -549,12 +549,25 @@ ArchetypeTable load_archetypes(const std::string& path) {
             else if (nm == "near_ore_kind")       sc.check = SPAWN_NEAR_ORE_KIND;
             else if (nm == "near_site_kind")      sc.check = SPAWN_NEAR_SITE_KIND;
             else if (nm == "same_landmass")       sc.check = SPAWN_SAME_LANDMASS;
+            else if (nm == "far_from_wall")       sc.check = SPAWN_FAR_FROM_WALL;
             else throw std::runtime_error("archetypes: spawn.require has an unknown check '" + nm + "'");
             sc.what        = c.has("what") ? c.string("what") : std::string();
             sc.kind        = c.has("kind") ? c.string("kind") : std::string();
             sc.within_m    = c.has("within_m") ? static_cast<float>(c.number("within_m")) : 0.0f;
             sc.min_depth_m = c.has("min_depth_m") ? static_cast<float>(c.number("min_depth_m")) : 0.0f;
             sc.bank        = c.has("bank") && c.boolean("bank");
+            // far_from_wall reads `min_m` into the same field the near
+            // checks read `within_m` into, so the relax ladder's set_within
+            // loosens every check with one verb. It is REFUSED without one:
+            // the near checks fall back to reach_m when it is 0, and a
+            // minimum of "the reach" would be a criterion nothing meets.
+            if (sc.check == SPAWN_FAR_FROM_WALL) {
+                if (!c.has("min_m"))
+                    throw std::runtime_error("archetypes: a spawn far_from_wall needs min_m");
+                sc.within_m = static_cast<float>(c.number("min_m"));
+                if (!(sc.within_m > 0.0f))
+                    throw std::runtime_error("archetypes: a spawn far_from_wall needs min_m > 0");
+            }
             st.require.push_back(sc);
         }
         if (sv.has("relax")) {

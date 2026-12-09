@@ -488,7 +488,13 @@ enum SpawnCheck {
     SPAWN_NEAR_ORE_KIND       = 2,  // an ore node of a named kind
     SPAWN_NEAR_SITE_KIND      = 3,  // a site of a named kind (the first shrine)
     SPAWN_SAME_LANDMASS       = 4,  // explicit, for a check that wants only that
-    SPAWN_CHECK_COUNT         = 5
+    // v28: NOT within this far of the ring. Every other check is "near
+    // something"; this is the one that is "clear of something", and it
+    // exists because v27 moved the walk to the ring's MEDIAN and barely
+    // touched its tail -- `pocket` widens the band and cannot lift the
+    // floor, so a seed that started a minute from the wall still did.
+    SPAWN_FAR_FROM_WALL       = 5,
+    SPAWN_CHECK_COUNT         = 6
 };
 
 struct SpawnCriterion {
@@ -502,7 +508,12 @@ struct SpawnCriterion {
     // (copper as any outcrop, the shrine as any flat site) and neither is
     // now: the ore kinds landed at v24, the site kinds at v25.
     int         kind_index = -1;
-    float       within_m = 0.0f;   // 0 means "the spawn block's reach_m"
+    // For the "near" checks: how far away still counts, 0 meaning the spawn
+    // block's reach_m. For SPAWN_FAR_FROM_WALL it is the MINIMUM instead --
+    // the same field on purpose, so the relax ladder's `set_within` loosens
+    // that check by lowering the distance it demands, exactly as it loosens
+    // the others by raising theirs, and the ladder needs no fourth verb.
+    float       within_m = 0.0f;
     float       min_depth_m = 0.0f;
     bool        bank = false;
 };

@@ -85,7 +85,8 @@ seed draws a direction, and the first candidate along it that is outside
 the wall, passes the ground tests, and meets every criterion wins. The
 checks are a closed vocabulary -- `near_shore_or_river`, `near_river`
 (with `bank` or `min_depth_m`), `near_ore_kind`, `near_site_kind`,
-`same_landmass` -- all measured on foot on the spawn's own landmass, and
+`same_landmass`, and since v28 `far_from_wall` (with `min_m`) -- all
+measured on foot on the spawn's own landmass, and
 nothing meeting them walks a RELAX LADDER of three verbs (`set_within`,
 `set_reach`, `drop`) a rung at a time, recording which rungs it used.
 Past the last rung the old rule picks the point. **195 of 200 seeds meet
@@ -150,7 +151,7 @@ else; on seed 0 it is at r 6674 m with a 314 m crest. `danger_preferred`
 was retuned into tier order with it. **Every coordinate, `--cam` line
 and measured view in this file that predates v23 is somewhere else
 again**, and the spawn has moved from the middle of the disc to its rim:
-the ENGINE's seed 0 spawns at (6283, 7.4, 3581), where v18 put it near
+the ENGINE's seed 0 spawns at (7149, 21.2, 3868), where v18 put it near
 (736, 41.6, -288). **`validate --spawns` SALTS the seed**
 (`0x5EED * 1000003 + s`), as every per-seed listing in the checks does, so
 its "seed 0" is a different world and reads (4893, 6.5, -5646) -- which
@@ -238,6 +239,37 @@ moves the other.
   and viewer's `BIOMES_L0="shore_spawn=0,wall_noise=0"`, and the engine's
   `--no-wall-mist`. `validate --spawns` prints the walk to the ring per
   seed and how far the shore march moved the point.
+**v28 KEEPS THE START CLEAR OF THE RING BY ASKING, not by widening the
+band.** `pocket` is a share of land outside the ring, so it moves the
+walk's MEDIAN and can promise nothing about the seed that starts closest:
+v27 took the median 1061 -> 1385 m and the minimum only 280 -> 291. So the
+floor is a CRITERION now, `far_from_wall` with `min_m` 800.
+
+- **The first "clear of" check in a vocabulary of "near" ones**, and it
+  reuses `within_m` as a MINIMUM on purpose, so the ladder's `set_within`
+  loosens it by lowering what it demands exactly as it loosens the others
+  by raising theirs -- no fourth verb. The loader REFUSES it without
+  `min_m`: the near checks read 0 as "the block's reach_m", and a minimum
+  of the reach is a criterion nothing could meet.
+- **Tested FIRST**, before `meets()` takes its river lookup, which it needs
+  nothing from -- one normalise and one fbm against a bin walk. It rejects
+  hard, which is where a cheap test earns most: **throughput came back
+  DOWN to 456 ns/sample from v27's 460**, because a candidate near the ring
+  now falls out before anything dear is asked of it.
+- **800 m is where it stops being free**, and the sweep says so: at 400,
+  600 and 800 the minimum walk over 100 seeds comes out AT the threshold
+  (400, 605, 803) with the strict rate unmoved; at 1000 it falls to 844,
+  because the seeds that cannot meet it strictly were already relaxing for
+  RESOURCES. Over 200: **193 of 200 strict (96.5%)**, exactly v27's rate,
+  6 seeds on rung 1, ONE dropping this check at the last rung, 0 past the
+  ladder.
+- **THE THRESHOLD IS NOT A SMOOTH DIAL on any one seed**, which is worth
+  knowing before anyone tunes it by eye: candidates along a bearing are
+  DISCRETE, so on the engine's seed 0 the next one past 558 m is at
+  1454 m and nothing in between. 400 leaves that seed at 558 and 600 or
+  800 put it at 1454. The number sets a FLOOR over the population; where
+  one seed lands is the first candidate past it.
+
 - **THE GUARDS BUILT AT THE SPAWN ALL MOVED, and none of it was a fix.**
   `--build-test` went 5 failures to 2 (21a, 21b and 32c now pass on
   different ground), `--nav-report`'s H2 stair now PASSES while its
@@ -305,7 +337,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
 `--reload-test` (ADR-015 phase 0: the F12 reload driven through `reload_data` itself -- live state carried across a table whose indices all moved, and a table that will not load refused with the old one still running),
 `--build-stress [n]` (a BIG build -- rooms by the hundred -- for what the surface cache's bake and its BVH cost when a player has built something nobody designed a test around),
-`--build-test` (the construction layer: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself, -- section 25 -- the SURFACE CACHE's allocation, its caps counted out of pieces.json, and the picture it does not move, and -- section 26 -- its TRACE: the queue drains, a room's inside darkens while the outside of the same wall does not, and nothing shimmers, and -- section 30 -- the BVH every ray goes through, against a brute force scan over the same boxes),
+`--build-test` (the construction layer, **on ground it DIGS ITSELF**: `level_pad` cuts each group of subjects a pad -- the lowest ground over its own footprint, spheres of 6 m on a 2 m grid so the residue between two is 3.5 cm, then 240 frames so the cut reaches the mesher and physics -- because the old rule took the flattest of 24 points on one 9 m ring HOWEVER BAD, which at v28's spawn was 0.73 m over 5 m and made the mode a weathervane for wherever the start landed (5 failures, then 2, then 5 with a different set, over three world moves in one session). Seed 0 went 5 -> 1, seed 1 to 0, seed 7 4 -> 2, and `BIOMES_BUILD_PAD=0` is the A/B. Two things came with it: every `wg.height` in the mode became the EDIT STORE's ground, since the generated 2.5D height goes on answering with the hillside that was cut away -- a terrain ray landed 3.09 m from where it was aimed and a run of walls on a dead level pad 'failed' to climb the 0.86 m the generated hill still claimed; and the weather is pinned, as the clouds and the wall's mist already were. **The first wall's facing was never broken**: it compared a piece's horizontal `face` against the 3D aim of a player looking DOWN at the ground 3 m ahead, which caps the dot at cos(24 deg) = 0.912 against a bound of 0.9 -- so it was measuring the camera's pitch, and read 0.883, 0.887 and 0.865 on three worlds while the facing was right in all three. By HEADING it is 1.000, and the bound is half the wheel's own 22.5 degree snap. Also: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself, -- section 25 -- the SURFACE CACHE's allocation, its caps counted out of pieces.json, and the picture it does not move, and -- section 26 -- its TRACE: the queue drains, a room's inside darkens while the outside of the same wall does not, and nothing shimmers, and -- section 30 -- the BVH every ray goes through, against a brute force scan over the same boxes),
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
