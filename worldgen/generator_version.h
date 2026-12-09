@@ -229,7 +229,34 @@ namespace worldgen {
 //      ground is its whole point. The reject histogram (validate
 //      --site-reasons) is what said so: the drowned aqueduct had 183
 //      candidates left after land and biome and max_slope took 154 of them.
-static const int kGeneratorVersion = 25;
+//  26: v25's PIN WAS A WINDOWS-ONLY ARTEFACT, and the two-OS matrix is the
+//      only thing that could have said so. The world is v25's; what changed
+//      is that both compilers now agree about it.
+//
+//      build_sites tested a trench vertex against the channels with
+//      `nearest_river(w, wp, g.bx, g.bz, rw2, rd2) < rw2 + outer +
+//      river_clear` -- reading the out-parameter rw2 in the SAME expression
+//      that writes it, whose operand order C++ leaves unspecified. MSVC read
+//      rw2 first (still 0) and GCC called first (the channel's real width),
+//      so the two builds rejected different aqueduct candidates. This is
+//      CLAUDE.md's own documented gotcha, the same function and the same
+//      shape as the v12 tree bug, and the comment at the `trees` call site
+//      twelve hundred lines up spells out why it must be two statements.
+//
+//      It moved ONE of eight golden seeds, which is the tell: a parameter
+//      change moves most seeds, an unsequenced read moves the seed that
+//      happens to straddle it. On seed 0, grid, entrances (where the sites
+//      are pinned), trees and rocks all differed between the OSes while
+//      biomes and forage agreed -- the ground moved and everything standing
+//      on it followed. With the call sequenced first, Windows now reproduces
+//      Linux's six layer hashes exactly, so GCC had been computing the right
+//      answer all along and v25's hashes were the wrong ones.
+//
+//      v25 never reached main, so no save is anchored to it. It is spent
+//      rather than re-pinned because the gate refuses to re-bless moved
+//      hashes under an unchanged version, and that refusal is the whole
+//      point of having two places to look.
+static const int kGeneratorVersion = 26;
 
 }  // namespace worldgen
 

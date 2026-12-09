@@ -2838,8 +2838,20 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                         if (g.bx * g.bx + g.bz * g.bz > 0.81f * R * R) bad = true;
                         if (!bad && ground_claimed(w, table, g.bx, g.bz, claim)) bad = true;
                         if (!bad) {
+                            // TWO STATEMENTS, not one, for the reason the
+                            // comment at `trees` spells out and this line
+                            // ignored: `nearest_river(...) < rw2 + ...` reads
+                            // rw2 beside the call that WRITES it, and C++
+                            // leaves the operands' order unspecified. MSVC
+                            // read it first (still 0) and GCC called first,
+                            // so seed 0 placed a different aqueduct on each
+                            // OS -- every layer that stands on the ground
+                            // moved with it, and the two-OS matrix is the
+                            // only thing that sees it.
                             float rw2 = 0.0f, rd2 = 0.0f;
-                            if (nearest_river(w, wp, g.bx, g.bz, rw2, rd2) < rw2 + outer + st.river_clear)
+                            const float river_d2 =
+                                nearest_river(w, wp, g.bx, g.bz, rw2, rd2);
+                            if (river_d2 < rw2 + outer + st.river_clear)
                                 bad = true;
                         }
                     }

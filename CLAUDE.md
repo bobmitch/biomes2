@@ -10,7 +10,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `worldgen/shaders/` | The field function. Ordinary C++ that also compiles as HLSL. |
 | `worldgen/world.{h,cpp}` | Cell scatter, per-feature seeding, world build, carved terrain. |
 | `worldgen/assign/` | Quota assignment (layer 3). Portable C++, no host deps. |
-| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. Since v25 a top-level `sites` block holds layer 11's nine kinds (ADR-015 decision 6), the rocks list holds five more kinds bound to a site by a `site` field, and a `_note` row inside a `kinds` list is a comment (an entry with no `name` and no `_note` is refused, never skipped). |
+| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. Since v26 a top-level `sites` block holds layer 11's nine kinds (ADR-015 decision 6), the rocks list holds five more kinds bound to a site by a `site` field, and a `_note` row inside a `kinds` list is a comment (an entry with no `name` and no `_note` is refused, never skipped). |
 | `worldgen/golden/` | Pinned seed hashes. Changes must be deliberate. |
 | `engine/trees/` | Tree meshes (procedural, made here), the CPU tile streamer over layer 8, GPU culling and impostors, and felling: the fall, the crown coming off, the trunk broken into firewood, and a falling tree knocking the next one down. |
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
@@ -93,7 +93,7 @@ every criterion strictly** (97.5%, bar 95%), 0 past the last rung. Since
 v24 `near_ore_kind` names a REAL kind -- phase 2 faked copper as any
 layer-9 outcrop, which ADR-015 said to do until decision 5's kinds
 existed -- and that did NOT cost the rate (v23: 194, and copper bound on
-22 seeds either way). **Since v25 `find_spawn` runs INSIDE `build_world`
+22 seeds either way). **Since v26 `find_spawn` runs INSIDE `build_world`
 and its answer is cached on the world**, because the satyr shrine is
 ANCHORED to the spawn (ADR-015 decision 6) and an anchored stamp moves the
 ground: asking again after the world is built would search a different
@@ -152,7 +152,7 @@ its "seed 0" is a different world and reads (4893, 6.5, -5646) -- which
 this file quoted as the engine's for two versions. Take a coordinate meant
 for a `--cam` from `build/startup.txt` or `--rock-sites`, which are raw,
 never from a check's listing. **v24 moved the spawn on 38 of 200 seeds**
--- un-faking `near_ore_kind` changes which candidates pass -- and v25's
+-- un-faking `near_ore_kind` changes which candidates pass -- and v26's
 sites moved none, measured on the engine's own seed 0 against
 `BIOMES_L0="sites=0"` and `site_stamp=0` alike. `build/startup.txt` names the spawn,
 the wall's radius and crest, and a `--cam` that stands outside the ring
@@ -448,6 +448,16 @@ last run's.
   report now prints per-layer hashes, per-tile tree counts with reject
   reasons, and the river buffer's hash; one CI run each took it from
   "8 of 8 moved" to the line. Fixed in v13.
+  **It happened again in v26, same function, same shape**: layer 11's trench
+  test wrote `nearest_river(w, wp, g.bx, g.bz, rw2, rd2) < rw2 + outer +
+  st.river_clear`. It moved ONE of eight golden seeds, which is the tell --
+  a parameter change moves most seeds, an unsequenced read moves the one that
+  happens to straddle it -- and on that seed grid, entrances, trees and rocks
+  all differed between the OSes while biomes and forage agreed. Sequenced,
+  Windows reproduced Linux's six layer hashes exactly, so GCC had been right
+  throughout. **Grep `nearest_river` before adding a caller**: every other
+  call site in `world.cpp` uses two statements and one carries the comment
+  saying why.
 - **`SV_VertexID` does NOT include `BaseVertexLocation` on this driver.**
   Every tree model was drawn with its own base vertex and every one read
   model 0's vertices through its own indices. LOD 0 trunks lined up by
@@ -2094,7 +2104,7 @@ level's top.
 
 ### Sites (layer 11)
 
-**Placement is layer 11, in `worldgen/`, under the golden hash (v25)**,
+**Placement is layer 11, in `worldgen/`, under the golden hash (v26)**,
 ADR-015 decision 6: the places the world is about -- a satyr shrine, ruins,
 drowned aqueducts and temples, meteor craters, lava fissures, a cold forge, a
 war temple and the sky-temple. Layer 5b's shape widened to a LIST of kinds, as

@@ -357,7 +357,7 @@ What a plant yields and when it bears again are the engine's, outside the
 hash: a save records only which plants were picked and when, so the world
 the plants stand in is never stored.
 
-### Layer 11 -- sites (v25, ADR-015 decision 6)
+### Layer 11 -- sites (v26, ADR-015 decision 6)
 
 The places the world is ABOUT: shrines, ruins, drowned aqueducts and temples,
 meteor craters, lava fissures, cold forges, war temples and the sky-temple.

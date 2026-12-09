@@ -778,7 +778,7 @@ read-only copies now; the repo is the source.
    typo is a load failure) and read by nobody. See docs/gaps.md.
 4. **Sites layer** (decision 6). Validate: counts, spread, spacing.
 
-   **Built 2026-12-08, generator_version 25.** `validate` ALL CHECKS PASSED
+   **Built 2026-12-08, generator_version 26.** `validate` ALL CHECKS PASSED
    over 200 seeds with this decision's own acceptance list met: every kind
    meets its count on every seed, boss kinds meet `spread` wherever no rung
    was used, **0** overlaps and **0** sites over a channel or a flat site, and
