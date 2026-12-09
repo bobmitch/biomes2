@@ -10,7 +10,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `worldgen/shaders/` | The field function. Ordinary C++ that also compiles as HLSL. |
 | `worldgen/world.{h,cpp}` | Cell scatter, per-feature seeding, world build, carved terrain. |
 | `worldgen/assign/` | Quota assignment (layer 3). Portable C++, no host deps. |
-| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. |
+| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. Since v26 a top-level `sites` block holds layer 11's nine kinds (ADR-015 decision 6), the rocks list holds five more kinds bound to a site by a `site` field, and a `_note` row inside a `kinds` list is a comment (an entry with no `name` and no `_note` is refused, never skipped). |
 | `worldgen/golden/` | Pinned seed hashes. Changes must be deliberate. |
 | `engine/trees/` | Tree meshes (procedural, made here), the CPU tile streamer over layer 8, GPU culling and impostors, and felling: the fall, the crown coming off, the trunk broken into firewood, and a falling tree knocking the next one down. |
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
@@ -93,7 +93,17 @@ every criterion strictly** (97.5%, bar 95%), 0 past the last rung. Since
 v24 `near_ore_kind` names a REAL kind -- phase 2 faked copper as any
 layer-9 outcrop, which ADR-015 said to do until decision 5's kinds
 existed -- and that did NOT cost the rate (v23: 194, and copper bound on
-22 seeds either way). A number that does not move when the code does is
+22 seeds either way). **Since v26 `find_spawn` runs INSIDE `build_world`
+and its answer is cached on the world**, because the satyr shrine is
+ANCHORED to the spawn (ADR-015 decision 6) and an anchored stamp moves the
+ground: asking again after the world is built would search a different
+world and could answer differently. One world, one spawn.
+`near_site_kind` is un-faked too and names a real site kind, but it is not
+in the shipping `require` -- naming an ANCHORED kind there is circular and
+the loader refuses it. Measured the other way round first, with the shrine
+as a criterion: **105 of 200 seeds strict against a 95% bar**, because four
+shrines over 32 landmasses a seed are almost never on the spawn's own.
+A number that does not move when the code does is
 usually a check that is not being exercised, so it was mutated: with
 copper's density set to 0 in both its biomes, **0 of 200 are strict and
 all 200 walk past the last rung**. The criterion is live; copper is
@@ -135,10 +145,16 @@ else; on seed 0 it is at r 6952 m with a 293 m crest. `danger_preferred`
 was retuned into tier order with it. **Every coordinate, `--cam` line
 and measured view in this file that predates v23 is somewhere else
 again**, and the spawn has moved from the middle of the disc to its rim:
-on seed 0 it is (4893, 6.5, -5646), where v18 put it at (736, 41.6, -288).
-**v24 moved it on 38 of 200 seeds** -- un-faking `near_ore_kind` changes
-which candidates pass -- and seed 0 is not one of them, so the coordinates
-below still stand. `build/startup.txt` names the spawn,
+the ENGINE's seed 0 spawns at (6290, 7.7, 3580), where v18 put it near
+(736, 41.6, -288). **`validate --spawns` SALTS the seed**
+(`0x5EED * 1000003 + s`), as every per-seed listing in the checks does, so
+its "seed 0" is a different world and reads (4893, 6.5, -5646) -- which
+this file quoted as the engine's for two versions. Take a coordinate meant
+for a `--cam` from `build/startup.txt` or `--rock-sites`, which are raw,
+never from a check's listing. **v24 moved the spawn on 38 of 200 seeds**
+-- un-faking `near_ore_kind` changes which candidates pass -- and v26's
+sites moved none, measured on the engine's own seed 0 against
+`BIOMES_L0="sites=0"` and `site_stamp=0` alike. `build/startup.txt` names the spawn,
 the wall's radius and crest, and a `--cam` that stands outside the ring
 looking in. The A/Bs are `validate --no-invert` / `--no-wall` /
 `--dome <k>` / `--centre-radius <k>` / `--r-land <k>`, and
@@ -432,6 +448,16 @@ last run's.
   report now prints per-layer hashes, per-tile tree counts with reject
   reasons, and the river buffer's hash; one CI run each took it from
   "8 of 8 moved" to the line. Fixed in v13.
+  **It happened again in v26, same function, same shape**: layer 11's trench
+  test wrote `nearest_river(w, wp, g.bx, g.bz, rw2, rd2) < rw2 + outer +
+  st.river_clear`. It moved ONE of eight golden seeds, which is the tell --
+  a parameter change moves most seeds, an unsequenced read moves the one that
+  happens to straddle it -- and on that seed grid, entrances, trees and rocks
+  all differed between the OSes while biomes and forage agreed. Sequenced,
+  Windows reproduced Linux's six layer hashes exactly, so GCC had been right
+  throughout. **Grep `nearest_river` before adding a caller**: every other
+  call site in `world.cpp` uses two statements and one carries the comment
+  saying why.
 - **`SV_VertexID` does NOT include `BaseVertexLocation` on this driver.**
   Every tree model was drawn with its own base vertex and every one read
   model 0's vertices through its own indices. LOD 0 trunks lined up by
@@ -1972,7 +1998,11 @@ gives way to the big fixed one and the rare thing wins. Its
   every seed walks the whole relax ladder, and layer 9 measures SLOWER
   than it costs (62.6 s against a 49.6 s baseline, which is how the first
   attempt read).
-- **`validate --rock-sites <seed>`** lists the nearest node of every kind
+- **`validate --site-reasons`** is layer 11's reject histogram, the caves' and
+trees' own instrument: per kind, how many candidates were kept, how many
+survived every test, and what took the rest -- in COUNTS, because rounded
+percentages summed to 99% and hid the test that was binding.
+**`validate --rock-sites <seed>`** lists the nearest node of every kind
   to a seed's spawn with a `--cam` for each: an ore node is a thing a
   player walks to and has to be findable from outside the engine, as the
   trees' and caves' own site listings are. Like them it takes the RAW
@@ -2071,6 +2101,119 @@ level's top.
   `--no-hfgi`, `--no-foliage` and `--no-ao` left it; `--no-contact` removed
   it. Fixed in the post chain's `contact_shadow` (see the frame section).
   Turn things off one at a time before believing which pass a pattern is.
+
+### Sites (layer 11)
+
+**Placement is layer 11, in `worldgen/`, under the golden hash (v26)**,
+ADR-015 decision 6: the places the world is about -- a satyr shrine, ruins,
+drowned aqueducts and temples, meteor craters, lava fissures, a cold forge, a
+war temple and the sky-temple. Layer 5b's shape widened to a LIST of kinds, as
+layer 9 was: records built once per seed, binned on the river grid's geometry,
+applied by `terrain_height` as stamps after the flat sites and before the
+ring. What a site MEANS is `game/data/sites.json` and does not exist yet.
+docs/worldgen-design.md's layer 11 is the authority; the short version:
+
+- **Three of the five stamp kinds are ONE verb.** `flat_apply` pulls the
+  ground to a level and eases back across a shoulder, and nothing in it
+  requires the level to be the footprint's own mean or the footprint to be a
+  disc: `pad`, `sunken_floor` and `trench` are that function with a different
+  level and a different distance. Only `bowl` and `terraces` are new geometry.
+- **A SITE IS NOT A FLAT SITE.** Layer 5b hunts ground that is ALREADY level;
+  a site STAMPS the ground, so what it needs is somewhere that is not a cliff.
+  `max_slope` authored at layer 5b's 0.08-0.14 was the binding test on every
+  kind that came up short -- `validate --site-reasons` is the reject
+  histogram that said so, and it prints COUNTS because rounded percentages
+  summed to 99% and hid it.
+- **A RUIN CHANGES NO GROUND.** 48 levelled pads a world is 28x the count of
+  level ground layer 5b hands out, and rare level ground is layer 5b's point.
+  `stamp` is optional; `radius_m` is on the row, because a kind needs a
+  footprint even when it changes nothing.
+- **The shrine is ANCHORED to the spawn**, so `build_world` calls
+  `find_spawn` itself and caches it (an anchored stamp moves the ground, so
+  asking again later would search a different world). Measured the other way
+  round first -- the shrine as a spawn CRITERION -- and it read 105 of 200
+  seeds strict against a 95% bar, because four shrines over 32 landmasses a
+  seed are almost never on the spawn's own. `near_site_kind` stays live and
+  un-faked, and the loader REFUSES it naming an anchored kind.
+- **`spread_cos`, not degrees**: the test is a dot product, and turning
+  degrees into a cosine at load would be libm feeding an ordered search.
+- **NO TWO STAMPS ON ONE PIECE OF GROUND**, by an EXACT gap between two
+  shapes (point to point, point to polyline, polyline to polyline) shared by
+  the take loop, a sweep over the finished list and validate. Sampling
+  endpoints let a disc against the MIDDLE of a trench through -- one pair in
+  sixty seeds -- and made the guard agree with the rule by sharing its
+  mistake.
+- **Tin beds and meteoric iron** are decision 5's own two exceptions: a `site`
+  test on a `RockKind`, not a second placement mechanism. Tin's `below_sea_m`
+  is measured where the node SITS, because layer 6 lifts the real surface
+  above `terrain_height` and 72 nodes over 200 seeds were dry while the
+  heightfield said otherwise.
+- **`shrine_stone`, `ruin_block` and `basalt_column`** make a site visible for
+  three data rows and no engine code. **It is rubble, not architecture.** Two
+  rules, both of which would have failed silently: a site-bound kind is exempt
+  from its OWN site's claim, and it skips the rock patch noise (which would
+  have left three shrines in four bare).
+- **ONE "this ground is claimed" predicate**, `claimed_distance` -- a DISTANCE
+  and not a bool, because `ForestMap` takes the SHARE of a texel inside an
+  exclusion. Nine callers: trees, rocks, forage, the cave mouth test, the cave
+  layer's DENSITY GUARANTEE, the flat sites, `build_sites`, `ForestMap` and
+  `find_spawn`'s ground test -- the last two being the two that bit when the
+  wall needed telling in seven places.
+- **Measured over 200 seeds**: 93 sites a seed, every kind meeting its count
+  on every seed, 0 overlaps, 0 over a channel or a flat site, pads level to
+  0.000 m, a shrine within 1.5 km of spawn on 198 of 200 (on its landmass on
+  198, worst 2040 m against a 3000 m bound). The harness is 80.2 s against
+  v24's 51.3, of which layer 11's own placement is 14.5 s (`--no-sites`);
+  `terrain_height` carries one more bin lookup, 456 ns/sample against 447.
+  **0 of 200 spawns moved, and that was mutated before it was believed**: at
+  a 500 m claim margin 130 of 200 move, so the test is live and simply never
+  binds at its shipping 2 m.
+- **A STAMPED PAD IS NOT LEVEL IN 3D, and the control is the measurement.**
+  `terrain_density` adds layer 6's overhang term on top of the stamped height,
+  so a pad level to 0.000 m in `terrain_height` carries **24.25 m** of relief
+  when the real surface is marched. Layer 5b's own pads, shipping for eight
+  versions, read **4.50 m** by the same march -- so this is the generator's
+  own behaviour and not layer 11's, and layer 11's is larger only because its
+  kinds sit in ashlands, olympus and badlands rather than meadow and wetland.
+- **`mean` versus `min` for a sunken floor was SWEPT, not argued**: over 60
+  seeds `min` leaves 13 of 23,104 rim points below the floor (worst 2.10 m)
+  and `mean` leaves 634 of 22,848 (worst 3.54 m), 49x the lip. `min` ships for
+  the sunken kinds and `mean` for the bowl, whose raised rim IS its lip. It is
+  `stamp.from`, so the other is one edit away.
+- **The breach crater is NOT a site.** A meteor crater is a `bowl` inside
+  `terrain_height` -- base terrain, never stored -- where decision 7's breach
+  is a runtime dig into the EDIT OVERLAY, saved and anchored to the field id.
+  Invariant 5 forbids the field reading world state. So the breach crater
+  holds no meteoric iron.
+- **Flags**: `validate --no-sites` (no records at all) and `--no-site-stamp`
+  (records kept, ground untouched) are the two A/Bs, deliberately separate --
+  the first is what the layer's BUFFER pin must notice and the second what the
+  SAMPLED half must; `--site-reasons` is the reject histogram. The engine and
+  the viewer reach both through `BIOMES_L0="sites=0,site_stamp=0"`.
+- **ON THE GPU, so the drawn and collided ground carries them.** The records
+  ride in the RIVER buffers after layer 5b's flat sites -- the mesher's root
+  signature is at 60 of 64 DWORDs, so there is no new root UAV to be had --
+  and `real_apply_sites` applies them where `terrain_height` does. A site is
+  not two float4s like a flat site: a HEADER entry (marker -2), a PARAMETER
+  entry, then one entry per polyline segment, with only the header in a bin.
+  **The three stamp verbs were already dual-compiled** (`site_level`,
+  `site_bowl`, `site_terraces`, `site_seg_distance` are in `field.h`), so the
+  shader calls the same functions `world.cpp` does and only the RECORDS had to
+  move -- which is ADR-001's line doing its job. `real_field.hlsl` hard-codes
+  the stamp enum's values because a shader cannot include `archetypes.h`, and
+  a `static_assert` in `world_gpu.cpp` fails the build if they are reordered.
+  **Measured** (`--probe-field --probe-at x z`, the GPU's density against the
+  CPU's over a chunk's 729 corners): before, 2.27 m at a shrine, 7.98 m at a
+  crater, 6.37 m at an aqueduct; after, **0.000015 to 0.000353 m over all five
+  stamp kinds**, against a control of 0.000053 -- the tolerance the two sides
+  have always had. Cost none measurable: walking 6.53 / 6.69 ms against 6.53 /
+  6.71 with `sites=0`, and a flight over the crater field 5.29 / 4.84 against
+  5.34 / 4.90.
+- **AN A/B FLAG HAS TO TAKE BOTH SIDES.** `site_stamp=0` gates the CPU's
+  `terrain_height`, and until the upload was gated with it the flag made the
+  mesher stamp ground the CPU had left alone -- 1.88 m of CPU/GPU disagreement
+  at the cold forge, which is the very fault the flag exists to measure. The
+  rest of what is open is in gaps.md.
 
 ### Glowing mushrooms: the first thing to pick up
 

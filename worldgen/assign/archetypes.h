@@ -3,6 +3,7 @@
 // a biome's name or identity -- `name` exists for diagnostics only.
 #pragma once
 #include <string>
+#include <utility>
 #include <vector>
 #include <cstdint>
 
@@ -157,6 +158,27 @@ struct RockKind {
     // list, which is N^2 entries to maintain for what is one axis -- the
     // small loose thing gives way to the big fixed one.
     int   priority  = 0;
+    // --- ADR-015 decision 5's two exceptions, phase 4 ---------------------
+    // Tin beds and meteoric iron are not placed by a biome density: they are
+    // placed by a SITE. Two more tests from the same closed set `max_slope`
+    // and `slope_lo/hi` belong to, not a second placement mechanism -- a rock
+    // stays a pure function of (kind, i, j) on its own candidate grid, so
+    // rock_id, the tile streamer, the colliders and rocks_in_cells are
+    // untouched. Decision 5 calls these "placement RULES the rock layer does
+    // not have", and a rule is a test.
+    //
+    // `site` is a SiteTable::kinds index, resolved from a name at load, so no
+    // placement rule ever compares a name (invariant 7's rule one level
+    // down); -1 is "not bound to a site". A name no site kind has is refused
+    // rather than ignored, because a typo would otherwise be a kind that
+    // never grows anywhere, in silence.
+    std::string site_name;     // diagnostics, and what the loader resolves
+    int   site       = -1;
+    float site_margin_m = 0.0f;   // how far outside the stamp it may still sit
+    // Metres BELOW sea level the base needs. RockTable::shore only ever says
+    // "above", and "tin beds only below sea level" is the other half of the
+    // rule the site test does not carry. 0 means the kind does not ask.
+    float below_sea_m = 0.0f;
 };
 
 // Layer 4's micro-relief: ONE noise field shared by every biome, scaled by
@@ -274,6 +296,156 @@ struct CaveTable {
     bool  present     = false;
 };
 
+// Caps on the sites table. NOTHING MAY TRUNCATE IN SILENCE: each of these is
+// a refusal in the loader, never a clamp, because a site quietly dropped is a
+// world that differs between two tables nobody can tell apart.
+//   kSiteKindMax  -- site_id packs the kind in 6 bits
+//   kSiteCountMax -- a kind's count a world
+//   kSiteSegMax   -- segments in one trench's polyline
+const int kSiteKindMax  = 64;
+const int kSiteCountMax = 64;
+const int kSiteSegMax   = 32;
+
+// --- ADR-015 decision 6: the sites layer (layer 11) ------------------------
+//
+// Shrines, ruins, aqueducts, temples, craters, fissures, forges and the
+// sky-temple. Layer 5b's shape exactly: records built once per seed on the
+// CPU, binned on a grid, applied by terrain_height as stamps after the flat
+// sites. What a site MEANS -- who is summoned there, what it holds, which
+// tablet stands in it -- is game/data/sites.json and is not phase 4's.
+
+// What a site does to the ground. A CLOSED VOCABULARY the data composes,
+// which is decision 0's rule: a new kind of SITE is a row, and only a new
+// kind of CHANGE is new code.
+//
+// Three of the five are ONE verb. `flat_apply` pulls the ground to a level
+// over a footprint and eases back across a shoulder, and nothing in it
+// requires the level to be the pad's own mean or the footprint to be a disc:
+// pass `mean - depth` and it sinks the site, measure the distance to a
+// polyline instead of to a point and it cuts a channel. Only `bowl` (a
+// curved floor under a raised rim) and `terraces` (steps) are new geometry.
+enum SiteStamp {
+    SITE_STAMP_NONE     = 0,   // a record that changes no ground at all
+    SITE_STAMP_PAD      = 1,
+    SITE_STAMP_SUNKEN   = 2,   // a pad whose level is `depth_m` under the ground
+    SITE_STAMP_TRENCH   = 3,   // a sunken channel along a wandering polyline
+    SITE_STAMP_BOWL     = 4,
+    SITE_STAMP_TERRACES = 5
+};
+
+// Where a sunken stamp takes its floor from. Decision 6 leaves this open and
+// calls it a look call, so it is DATA and the other stays reachable: `mean`
+// balances cut and fill and can leave a lip on sloping ground, `min` puts the
+// floor under everything the footprint sampled.
+enum SiteLevelFrom { SITE_LEVEL_MEAN = 0, SITE_LEVEL_MIN = 1 };
+
+// Terrain tests a kind may ask for, from a closed set. `on_ridge` is split in
+// two because "a pass or ridge" is two different shapes: a summit is a local
+// maximum, a pass is a saddle -- descending along one axis and rising across
+// it -- and gate-shaped content belongs on a route rather than on a peak.
+struct SiteNeeds {
+    float max_slope   = 1.0e9f;   // rise over run across the footprint
+    float above_sea_m = -1.0e9f;  // the FLOOR this far above sea level
+    float below_sea_m = -1.0e9f;  // ... or this far below it
+    float near_river_m = 0.0f;    // within this of a channel's edge; 0 = no ask
+    bool  on_high_ground = false; // a local maximum: most directions descend
+    bool  on_saddle      = false; // a pass: one axis descends, the other rises
+};
+
+// Which side of the ring a kind may sit on. An ENUM rather than a bool so
+// that a story gate standing AT the wall (decision 3 leaves that open) is one
+// more value and one more row, not a schema change and a save migration.
+enum SiteWhere { SITE_OUTSIDE = 0, SITE_INSIDE = 1, SITE_EITHER = 2 };
+
+// Which candidate wins when more offer themselves than the count wants.
+// `hash` is a deterministic random subset with no positional bias; `highest`
+// takes the highest ground, which is what makes "the Olympus summit" true
+// rather than approximated.
+enum SiteOrder { SITE_ORDER_HASH = 0, SITE_ORDER_HIGHEST = 1 };
+
+struct SiteKind {
+    std::string name;            // diagnostics, and the key other rows name it by
+    // The footprint, metres: what the stamp works over, what the claim
+    // covers, and what spacing is measured between. It is on the ROW and not
+    // inside `stamp` because a kind needs a footprint even when it changes no
+    // ground -- a ruin claims its ground, keeps trees off it and holds its
+    // rubble without levelling anything.
+    float radius_m   = 10.0f;
+    float shoulder   = 0.6f;     // the eased ring, as a share of the radius ...
+    float shoulder_min_m = 6.0f; // ... never under this
+
+    int   stamp      = SITE_STAMP_NONE;
+    int   level_from = SITE_LEVEL_MEAN;
+    float depth_m    = 0.0f;     // sunken, trench, bowl: under the reference level
+    float rim_m      = 0.0f;     // bowl: the lip thrown up round it
+    int   steps      = 3;        // terraces
+    float rise_m     = 1.5f;     // terraces: the drop per step
+    // Trench: a wandering polyline rather than a disc. `half_width_m` is the
+    // channel's own half width; radius_m is the claim round each vertex.
+    float length_m     = 0.0f;
+    float half_width_m = 0.0f;
+    float turn         = 0.25f;  // how far a segment may swing from the last
+    int   segments     = 8;
+
+    SiteNeeds needs;
+    int   where = SITE_OUTSIDE;
+    int   order = SITE_ORDER_HASH;
+
+    // ANCHORED TO THE SPAWN (ADR-015 decision 6's "one within 1.5 km of
+    // spawn", and decision 7's opening loop, which stalls without it).
+    //
+    // The guarantee has to be made from THIS end, and the measurement is what
+    // settled it. Tried the other way round first -- a spawn CRITERION,
+    // near_site_kind, asking for a shrine within 1.5 km on foot -- and it
+    // read 105 of 200 seeds strict against a 95% bar, with the shrine binding
+    // on 125 and 57 seeds dropping it altogether. The reason is the
+    // archipelago: four shrines scattered over 32 landmasses a seed are
+    // almost never on the spawn's own, and `spread` pushing them apart makes
+    // that worse rather than better. A shrine PLACED from the spawn is on the
+    // spawn's landmass by construction, which is the kind of argument the
+    // river flood and the cave walk are built on.
+    //
+    // The cost is that part of layer 11 runs after find_spawn, so build_world
+    // calls it and caches the answer -- which is also what stops two callers
+    // getting two different spawns once a stamp has moved the ground.
+    bool  anchor_spawn = false;
+    float anchor_min_m = 0.0f;    // never nearer than this: a pad over the
+    float anchor_max_m = 0.0f;    // spawn would move the ground under it
+
+    // How many a world. Either an absolute count drawn per seed from
+    // [count_min, count_max], or a density over the kind's own biomes' land.
+    int   count_min = 0, count_max = 0;
+    float per_km2   = 0.0f;
+
+    // The minimum angular separation between two sites of this kind, as the
+    // COSINE of the angle rather than the angle. Not a convenience: the test
+    // is `dot(a, b) < spread_cos` and turning degrees into a cosine at load
+    // is libm feeding an ORDERED search, which is the precise shape of
+    // failure invariant 9 exists for -- glibc and the MSVC CRT disagree by an
+    // ULP and a borderline pair swaps. 1.0 means no spread is asked.
+    float spread_cos = 1.0f;
+    float spacing_m  = 0.0f;     // to any other site; 0 takes SiteTable's
+
+    // Per biome, the minimum blended weight this kind needs there. Indexed
+    // like ArchetypeTable::biomes; 0 means the kind does not grow in it.
+    std::vector<float> biome_min;
+    // Load time only: the names the row listed, resolved into biome_min once
+    // the biomes are read (they are parsed after this block, because the
+    // biomes refer to tree, rock and forage kinds by name and those have to
+    // exist first). Cleared when resolved; a name no biome has is refused.
+    std::vector<std::pair<std::string, float> > biome_names;
+};
+
+struct SiteTable {
+    std::vector<SiteKind> kinds;
+    float spacing_m   = 150.0f;  // between any two sites, unless a kind says
+    float river_clear = 15.0f;   // metres a footprint keeps from a channel's edge
+    float clear       = 4.0f;    // metres past a footprint nothing else is placed
+    float shore       = 1.0f;    // metres above sea level a dry site's ground needs
+    int   blend_sharpen = 2;     // biome blend weights to this power, as rocks
+    bool  present     = false;
+};
+
 // ADR-015 decision 4: where a seed puts its one spawn point.
 //
 // A CLOSED VOCABULARY of checks that the data composes, which is decision 0's
@@ -293,10 +465,12 @@ struct SpawnCriterion {
     int         check = SPAWN_NEAR_SHORE_OR_RIVER;
     std::string what;        // diagnostics: what the player is meant to find
     std::string kind;        // the ore or site kind, for the two that take one
-    // near_ore_kind's `kind` resolved to a row of RockTable::kinds at load,
-    // so the search never compares a name and invariant 7's rule -- no kind
-    // name in a placement rule -- holds inside find_spawn too. Sites have no
-    // table yet, so near_site_kind keeps its string (and its fake).
+    // `kind` resolved to an INDEX at load -- a row of RockTable::kinds for
+    // near_ore_kind, of SiteTable::kinds for near_site_kind -- so the search
+    // never compares a name and invariant 7's rule, no kind name in a
+    // placement rule, holds inside find_spawn too. Both were faked at phase 2
+    // (copper as any outcrop, the shrine as any flat site) and neither is
+    // now: the ore kinds landed at v24, the site kinds at v25.
     int         kind_index = -1;
     float       within_m = 0.0f;   // 0 means "the spawn block's reach_m"
     float       min_depth_m = 0.0f;
@@ -331,6 +505,7 @@ struct ArchetypeTable {
     CaveTable caves;
     ForageTable forage;
     WallTable wall;
+    SiteTable sites;
     SpawnTable spawn;
 
     size_t size() const { return biomes.size(); }

@@ -138,6 +138,31 @@ struct SeedResult {
     float flat_worst_pad = 0.0f;      // metres of height range over any pad
     float flat_worst_rim = 0.0f;      // steepest rise over run across any shoulder
     float flat_mean_radius = 0.0f;
+    float flat_worst_3d = 0.0f;       // the same pad measured in 3D: the control
+    // Layer 11: per kind, and what the sites came out as.
+    std::vector<int>   site_by_kind, site_relax, site_on_home;
+    std::vector<float> site_nearest_foot;   // metres from spawn, on foot, per kind
+    int   site_count = 0;
+    int   site_overlaps = 0;        // two stamps on one piece of ground
+    int   site_spacing_fails = 0;   // two footprints closer than spacing_m
+    int   site_spread_fails = 0;    // two of a kind inside spread_cos, no rung used
+    int   site_river_fails = 0;     // a footprint over a channel
+    int   site_flat_fails = 0;      // a footprint over a layer-5b pad
+    int   site_wet_fails = 0;       // a dry kind's floor under the sea
+    int   site_drowned_fails = 0;   // a drowned kind's floor above it
+    int   site_shrine_far = 0;      // no shrine within its anchor of the spawn
+    int   site_shrine_none = 0;     // ... or none anywhere
+    int   site_shrine_offshore = 0; // ... or none on the spawn's own landmass
+    int   site_shrine_wild = 0;     // ... or one past twice the anchor
+    float site_shrine_m = -1.0f;    // ... and how far the nearest one was
+    float site_worst_pad = 0.0f;    // metres of range over any pad or sunken floor
+    float site_worst_3d = 0.0f;     // ... and the same measured in 3D, through
+                                    // terrain_density, which layer 6 can lump
+    int   site_ore_fails = 0;       // tin or meteoric iron outside its site
+    std::string site_overlap_pair;  // ... and which two, because a count is not a diagnosis
+    float site_lip_m = 0.0f;        // worst metres of ground BELOW a sunken floor
+    int   site_lip_n = 0, site_lip_of = 0;
+    std::vector<int> site_short_seed;   // per kind: this seed came up short
     uint64_t hash = 0;
     // The same hash, split by layer, computed alongside it: grid (layers 0,
     // 1, 4-6 sampled), biomes (layer 3), entrances (7), trees (8), rocks (9),
@@ -933,6 +958,48 @@ static SeedResult eval_seed(uint64_t world_seed,
                 static_cast<uint64_t>(static_cast<int64_t>(f.level * 64.0f))};
             for (int k = 0; k < 5; ++k) { h = fnv1a(h, q[k]); lh[2] = fnv1a(lh[2], q[k]); }
         }
+        // Layer 11 by its buffer, for layer 5b's reason -- and the measurement
+        // is sharper than the estimate was. A site is tens of metres across
+        // against a sample every 156 m, so the guess was that the samples
+        // would mostly miss the layer. They do not: `--no-site-stamp` moves
+        // the SAMPLED half on 8 of 8 seeds, because the trench kinds are
+        // 180 m long and the craters 44 m across, which is a hundred thousand
+        // square metres of moved ground a seed.
+        //
+        // The pin is still load-bearing, and this is the measurement that
+        // says so: with the stamp off, the sampled half is IDENTICAL whether
+        // the records exist or not (`--no-sites` against `--no-site-stamp`,
+        // layer 0 the same on all 8 seeds) and only this buffer tells the two
+        // worlds apart. What the samples cannot see is a site moving inside
+        // its own footprint, changing kind, or ceasing to be placed at all --
+        // which is the drift layer 7 was left open to before it was pinned.
+        //
+        // In the entrances' and flat sites' per-layer slot (2), "the buffers
+        // of small features". Quantised at 1/64 m like the rest: the failure
+        // this guards is a site moving to another cell or another kind, which
+        // shows in metres, not a position creeping by an ULP.
+        h = fnv1a(h, static_cast<uint64_t>(w.sites.size()));
+        lh[2] = fnv1a(lh[2], static_cast<uint64_t>(w.sites.size()));
+        for (size_t m = 0; m < w.sites.size(); ++m) {
+            const SeedWorld::Site& st_s = w.sites[m];
+            const uint64_t q[6] = {
+                static_cast<uint64_t>(st_s.id),
+                static_cast<uint64_t>(st_s.kind + 1),
+                static_cast<uint64_t>(static_cast<int64_t>(st_s.x * 64.0f)),
+                static_cast<uint64_t>(static_cast<int64_t>(st_s.z * 64.0f)),
+                static_cast<uint64_t>(static_cast<int64_t>(st_s.level * 64.0f)),
+                static_cast<uint64_t>(static_cast<int64_t>(st_s.floor_y * 64.0f))};
+            for (int k = 0; k < 6; ++k) { h = fnv1a(h, q[k]); lh[2] = fnv1a(lh[2], q[k]); }
+        }
+        // A trench is a polyline and its vertices are the shape: two sites
+        // with the same middle and different wanders are different ground.
+        for (size_t m = 0; m < w.site_segs.size(); ++m) {
+            const SeedWorld::SiteSeg& g = w.site_segs[m];
+            const uint64_t q[2] = {
+                static_cast<uint64_t>(static_cast<int64_t>(g.bx * 64.0f)),
+                static_cast<uint64_t>(static_cast<int64_t>(g.bz * 64.0f))};
+            for (int k = 0; k < 2; ++k) { h = fnv1a(h, q[k]); lh[2] = fnv1a(lh[2], q[k]); }
+        }
         // The sites layers 8, 9 and 10 are pinned at: 24 land cells SPREAD
         // THROUGH THE DANGER RANGE, which is what makes the pin see the whole
         // world rather than one ring of it.
@@ -1168,8 +1235,256 @@ static SeedResult eval_seed(uint64_t world_seed,
                 }
             }
             if (hi - lo > out.flat_worst_pad) out.flat_worst_pad = hi - lo;
+            {
+                float lo3 = 1.0e9f, hi3 = -1.0e9f;
+                for (int a = 0; a < 16; a += 2) {
+                    for (int ring = 0; ring <= 2; ++ring) {
+                        const float rr = f.radius * 0.49f * static_cast<float>(ring);
+                        const float px = f.x + dx16[a] * rr, pz = f.z + dz16[a] * rr;
+                        const float base = hat(px, pz);
+                        float found = base;
+                        float prev = terrain_density(w, wp, table, px, base + 40.0f, pz);
+                        for (int st2 = 1; st2 <= 240; ++st2) {
+                            const float y = base + 40.0f - 60.0f * static_cast<float>(st2) / 240.0f;
+                            const float dv = terrain_density(w, wp, table, px, y, pz);
+                            if (prev <= 0.0f && dv > 0.0f) { found = y; break; }
+                            prev = dv;
+                        }
+                        lo3 = std::min(lo3, found);
+                        hi3 = std::max(hi3, found);
+                    }
+                }
+                if (hi3 > -1.0e8f && hi3 - lo3 > out.flat_worst_3d) out.flat_worst_3d = hi3 - lo3;
+            }
         }
         out.flat_mean_radius = w.flats.empty() ? 0.0f : static_cast<float>(rsum / w.flats.size());
+    }
+
+    // --- layer 11 (ADR-015 decision 6) --------------------------------------
+    // Every kind meets its count; boss kinds meet their spread; nothing
+    // overlaps a channel, a flat site or another site; a pad or a sunken
+    // floor is level to the same 2 cm layer 5b's pads are asserted to; and
+    // the two sea tests hold, because water is a half-space and a crater
+    // whose floor dips under sea level fills with seawater.
+    {
+        const worldgen::SiteTable& sit = table.sites;
+        const size_t nk = sit.kinds.size();
+        out.site_by_kind.assign(nk, 0);
+        out.site_relax.assign(nk, 0);
+        out.site_on_home.assign(nk, 0);
+        out.site_nearest_foot.assign(nk, -1.0f);
+        out.site_count = static_cast<int>(w.sites.size());
+        const float R = wp.radius;
+        const float sea = table.sea_level;
+        const float c1 = 0.92387953f, s1 = 0.38268343f, dg = 0.70710678f;
+        const float dx16[16] = {1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1, 0.0f, s1, dg, c1};
+        const float dz16[16] = {0.0f, s1, dg, c1, 1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1};
+        auto hat = [&](float x, float z) {
+            return terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / R);
+        };
+        out.site_short_seed.assign(nk, 0);
+        for (size_t k = 0; k < nk; ++k) out.site_relax[k] = k < w.site_relax.size() ? w.site_relax[k] : 0;
+
+        std::vector<int> comp;
+        int comp_n = 0;
+        land_components(w, comp, comp_n);
+        const SpawnPoint sp = find_spawn(w, wp, table);
+        const int home = landmass_at(w, comp, sp.x, sp.z);
+
+        for (size_t m = 0; m < w.sites.size(); ++m) {
+            const SeedWorld::Site& si = w.sites[m];
+            const worldgen::SiteKind& kd = sit.kinds[static_cast<size_t>(si.kind)];
+            ++out.site_by_kind[static_cast<size_t>(si.kind)];
+            const float shoulder = (kd.radius_m * kd.shoulder > kd.shoulder_min_m)
+                                 ? kd.radius_m * kd.shoulder : kd.shoulder_min_m;
+            const float outer = kd.radius_m + shoulder;
+
+            // ON FOOT from the spawn: a reading, not an assertion. Decision 6
+            // places by BIOME and never by landmass, and `spread` actively
+            // pushes a kind's sites apart -- which over 32 landmasses a seed
+            // means pushing them onto different islands. If a tier-2 kind
+            // comes out at a fraction of a site a seed within walking
+            // distance, that is a progression stall and it should be visible
+            // here rather than discovered in phase 6.
+            if (landmass_at(w, comp, si.x, si.z) == home) {
+                ++out.site_on_home[static_cast<size_t>(si.kind)];
+                const float dx = si.x - sp.x, dz = si.z - sp.z;
+                const float d = std::sqrt(dx * dx + dz * dz);
+                float& best = out.site_nearest_foot[static_cast<size_t>(si.kind)];
+                if (best < 0.0f || d < best) best = d;
+            }
+
+            // Nothing overlaps a channel or a flat site.
+            float rw = 0.0f, rd = 0.0f;
+            if (nearest_river(w, wp, si.x, si.z, rw, rd) < rw + outer) ++out.site_river_fails;
+            if (flat_site_at(w, si.x, si.z, outer) >= 0) ++out.site_flat_fails;
+
+            // ... nor another site. Measured between FOOTPRINTS, which is
+            // what the placement rule means by spacing.
+            for (size_t q = m + 1; q < w.sites.size(); ++q) {
+                const SeedWorld::Site& o = w.sites[q];
+                const worldgen::SiteKind& ok = sit.kinds[static_cast<size_t>(o.kind)];
+                const float osh = (ok.radius_m * ok.shoulder > ok.shoulder_min_m)
+                                ? ok.radius_m * ok.shoulder : ok.shoulder_min_m;
+                // The EXACT gap between the two shapes, the same predicate
+                // the placement refuses on. Measured by sampling endpoints
+                // first, which let a disc against the middle of a trench
+                // through -- and worse, made this guard agree with the rule
+                // by sharing its mistake.
+                const float d = site_gap(w, si, o);
+                if (d < outer + ok.radius_m + osh) {
+                    ++out.site_overlaps;
+                    if (out.site_overlap_pair.empty()) {
+                        char q[96];
+                        std::snprintf(q, sizeof(q), "%s(%.0f,%.0f,seg %d)/%s(%.0f,%.0f,seg %d) %.1f m apart, need %.1f",
+                                      sit.kinds[static_cast<size_t>(si.kind)].name.c_str(),
+                                      si.x, si.z, si.seg_count,
+                                      ok.name.c_str(), o.x, o.z, o.seg_count,
+                                      d, outer + ok.radius_m + osh);
+                        out.site_overlap_pair = q;
+                    }
+                }
+            }
+
+            // THE LIP. `mean - depth` balances cut and fill and can leave
+            // the downhill rim of a sunken site standing ABOVE its floor --
+            // a terrace you step down off rather than a pit you walk into,
+            // and on a drowned kind part of the stamp can be dry while the
+            // mean says it is wet. `min - depth` puts the floor under
+            // everything the footprint sampled. This measures the claim:
+            // how far the ground just outside the footprint sits BELOW the
+            // floor, over every sunken kind.
+            if (kd.stamp == worldgen::SITE_STAMP_SUNKEN ||
+                kd.stamp == worldgen::SITE_STAMP_TRENCH) {
+                for (int a = 0; a < 16; ++a) {
+                    const float h = hat(si.x + dx16[a] * outer, si.z + dz16[a] * outer);
+                    const float below = si.floor_y - h;
+                    if (below > out.site_lip_m) out.site_lip_m = below;
+                    if (below > 0.05f) ++out.site_lip_n;
+                    ++out.site_lip_of;
+                }
+            }
+
+            // The sea tests, on the FLOOR the stamp cuts.
+            if (kd.needs.above_sea_m > -1.0e8f && si.floor_y < sea + kd.needs.above_sea_m)
+                ++out.site_wet_fails;
+            if (kd.needs.below_sea_m > -1.0e8f && si.floor_y > sea - kd.needs.below_sea_m)
+                ++out.site_drowned_fails;
+
+            // Level to 2 cm, through terrain_height -- the function everything
+            // else reads -- and then AGAIN in 3D, which decision 6 calls
+            // unmeasured: terrain_density adds layer 6's overhang term ON TOP
+            // of a stamped height, so a pad level in the heightfield can still
+            // be lumpy where a player would stand on it.
+            if (kd.stamp == worldgen::SITE_STAMP_PAD || kd.stamp == worldgen::SITE_STAMP_SUNKEN) {
+                const float hc = hat(si.x, si.z);
+                float lo = hc, hi = hc;
+                for (int a = 0; a < 16; ++a) {
+                    for (int ring = 1; ring <= 2; ++ring) {
+                        const float rr = kd.radius_m * (ring == 1 ? 0.5f : 0.98f);
+                        const float h = hat(si.x + dx16[a] * rr, si.z + dz16[a] * rr);
+                        lo = std::min(lo, h);
+                        hi = std::max(hi, h);
+                    }
+                }
+                if (hi - lo > out.site_worst_pad) out.site_worst_pad = hi - lo;
+
+                // The 3D surface over the same pad: march down from well
+                // above and take the first sign change in terrain_density.
+                float lo3 = 1.0e9f, hi3 = -1.0e9f;
+                for (int a = 0; a < 16; a += 2) {
+                    for (int ring = 0; ring <= 2; ++ring) {
+                        const float rr = kd.radius_m * 0.49f * static_cast<float>(ring);
+                        const float px = si.x + dx16[a] * rr, pz = si.z + dz16[a] * rr;
+                        const float base = hat(px, pz);
+                        float found = base;
+                        float prev = terrain_density(w, wp, table, px, base + 40.0f, pz);
+                        for (int st2 = 1; st2 <= 240; ++st2) {
+                            const float y = base + 40.0f - 60.0f * static_cast<float>(st2) / 240.0f;
+                            const float dv = terrain_density(w, wp, table, px, y, pz);
+                            if (prev <= 0.0f && dv > 0.0f) { found = y; break; }
+                            prev = dv;
+                        }
+                        lo3 = std::min(lo3, found);
+                        hi3 = std::max(hi3, found);
+                    }
+                }
+                if (hi3 > -1.0e8f && hi3 - lo3 > out.site_worst_3d) out.site_worst_3d = hi3 - lo3;
+            }
+        }
+
+        for (size_t k = 0; k < nk; ++k)
+            if (sit.kinds[k].per_km2 <= 0.0f && out.site_by_kind[k] < sit.kinds[k].count_min)
+                out.site_short_seed[k] = 1;
+
+        // The spread, measured ONLY where the placement did not relax it: a
+        // count met by dropping `spread` is a count check passing while it
+        // defeats the spread check standing beside it.
+        for (size_t k = 0; k < nk; ++k) {
+            if (sit.kinds[k].spread_cos >= 1.0f || out.site_relax[k] >= 1) continue;
+            for (size_t m = 0; m < w.sites.size(); ++m) {
+                if (w.sites[m].kind != static_cast<int>(k)) continue;
+                const float ra = std::sqrt(w.sites[m].x * w.sites[m].x + w.sites[m].z * w.sites[m].z);
+                if (ra <= 0.0f) continue;
+                for (size_t q = m + 1; q < w.sites.size(); ++q) {
+                    if (w.sites[q].kind != static_cast<int>(k)) continue;
+                    const float rb = std::sqrt(w.sites[q].x * w.sites[q].x + w.sites[q].z * w.sites[q].z);
+                    if (rb <= 0.0f) continue;
+                    const float dot = (w.sites[m].x * w.sites[q].x + w.sites[m].z * w.sites[q].z) / (ra * rb);
+                    if (dot > sit.kinds[k].spread_cos) ++out.site_spread_fails;
+                }
+            }
+        }
+
+        // Decision 6's own guarantee: a satyr shrine within its anchor of the
+        // spawn, on the spawn's landmass. The kinds that ask for it say so.
+        for (size_t k = 0; k < nk; ++k) {
+            if (!sit.kinds[k].anchor_spawn) continue;
+            float best = -1.0f, best_home = -1.0f;
+            for (size_t m = 0; m < w.sites.size(); ++m) {
+                if (w.sites[m].kind != static_cast<int>(k)) continue;
+                const float dx = w.sites[m].x - sp.x, dz = w.sites[m].z - sp.z;
+                const float d = std::sqrt(dx * dx + dz * dz);
+                if (best < 0.0f || d < best) best = d;
+                if (landmass_at(w, comp, w.sites[m].x, w.sites[m].z) != home) continue;
+                if (best_home < 0.0f || d < best_home) best_home = d;
+            }
+            if (best_home < 0.0f) ++out.site_shrine_offshore;
+            // WHAT THE MECHANISM GUARANTEES is a shrine on the spawn's OWN
+            // LANDMASS, because it is picked from the spawn: that is by
+            // construction and is asserted. The 1.5 km is decision 6's
+            // target, and the pick widens past it when the ground near the
+            // spawn holds no candidate -- so the distance is reported, with a
+            // bound at twice the anchor that a regression would break.
+            out.site_shrine_m = best;
+            if (best < 0.0f) ++out.site_shrine_none;
+            if (best < 0.0f || best > sit.kinds[k].anchor_max_m) ++out.site_shrine_far;
+            if (best > 2.0f * sit.kinds[k].anchor_max_m) ++out.site_shrine_wild;
+        }
+
+        // The two site-bound ore kinds: inside their site, and tin below the
+        // sea. Decision 5's own exceptions, and the whole reason they waited
+        // for this phase rather than being approximated.
+        for (size_t kind = 0; kind < table.rocks.kinds.size(); ++kind) {
+            const worldgen::RockKind& rc = table.rocks.kinds[kind];
+            if (rc.site < 0) continue;
+            std::vector<RockInstance> rocks;
+            for (size_t m = 0; m < w.sites.size(); ++m) {
+                if (w.sites[m].kind != rc.site) continue;
+                const int ci = static_cast<int>(std::floor(w.sites[m].x / rc.cell));
+                const int cj = static_cast<int>(std::floor(w.sites[m].z / rc.cell));
+                const int reach = static_cast<int>(std::ceil(60.0f / rc.cell)) + 1;
+                for (int j = cj - reach; j <= cj + reach; ++j) {
+                    for (int i = ci - reach; i <= ci + reach; ++i) {
+                        RockInstance one;
+                        if (!rock_at_cell(w, wp, table, static_cast<int>(kind), i, j, one)) continue;
+                        if (site_distance_at(w, table, one.x, one.z, rc.site, -3.4e38f) > rc.site_margin_m + 0.01f)
+                            ++out.site_ore_fails;
+                        if (rc.below_sea_m > 0.0f && one.y > sea - rc.below_sea_m) ++out.site_ore_fails;
+                    }
+                }
+            }
+        }
     }
 
     // Spearman over biomes that got cells.
@@ -1294,6 +1609,21 @@ struct Summary {
     std::vector<double> flat_per_seed;  // per biome, mean sites a seed
     double mean_flats = 0.0;
     float  flat_worst_pad = 0.0f, flat_worst_rim = 0.0f, flat_mean_radius = 0.0f;
+    float  flat_worst_3d = 0.0f;
+    // Layer 11.
+    std::vector<double> site_per_seed, site_home_per_seed, site_relaxed;
+    std::vector<float>  site_foot_near;      // nearest on foot, over the seeds that had one
+    std::vector<int>    site_foot_seeds, site_short;
+    double mean_sites = 0.0;
+    int    site_failures = 0;
+    int    site_overlaps = 0, site_spacing_fails = 0, site_spread_fails = 0;
+    int    site_river_fails = 0, site_flat_fails = 0;
+    int    site_wet_fails = 0, site_drowned_fails = 0, site_ore_fails = 0;
+    int    site_shrine_far = 0, site_shrine_none = 0, site_shrine_wild = 0, site_shrine_offshore = 0;
+    std::string site_overlap_pair;
+    float  site_shrine_max = 0.0f;
+    float  site_worst_pad = 0.0f, site_worst_3d = 0.0f, site_lip_m = 0.0f;
+    long   site_lip_n = 0, site_lip_of = 0;
     int    flat_failures = 0;
     // Layer 0 prototype readings, all measured and none asserted.
     float mean_raw_land = 0.0f, max_raw_land = 0.0f, mean_knee_land = 0.0f, max_knee_land = 0.0f;
@@ -1496,8 +1826,48 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         if (sm.flat_per_seed.size() < table.size()) sm.flat_per_seed.assign(table.size(), 0.0);
         for (size_t b = 0; b < r.flat_by_biome.size() && b < table.size(); ++b) sm.flat_per_seed[b] += r.flat_by_biome[b];
         sm.mean_flats += r.flat_count;
+        if (sm.site_per_seed.size() < r.site_by_kind.size()) {
+            sm.site_per_seed.assign(r.site_by_kind.size(), 0.0);
+            sm.site_home_per_seed.assign(r.site_by_kind.size(), 0.0);
+            sm.site_relaxed.assign(r.site_by_kind.size(), 0.0);
+            sm.site_foot_near.assign(r.site_by_kind.size(), 0.0f);
+            sm.site_foot_seeds.assign(r.site_by_kind.size(), 0);
+            if (sm.site_short.size() < r.site_by_kind.size())
+                sm.site_short.assign(r.site_by_kind.size(), 0);
+        }
+        for (size_t k = 0; k < r.site_by_kind.size(); ++k) {
+            sm.site_per_seed[k] += r.site_by_kind[k];
+            sm.site_home_per_seed[k] += r.site_on_home[k];
+            if (r.site_relax[k] > 0) sm.site_relaxed[k] += 1.0;
+            if (k < r.site_short_seed.size() && r.site_short_seed[k]) sm.site_short[k] += 1;
+            if (r.site_nearest_foot[k] >= 0.0f) {
+                sm.site_foot_near[k] += r.site_nearest_foot[k];
+                ++sm.site_foot_seeds[k];
+            }
+        }
+        sm.mean_sites += r.site_count;
+        sm.site_overlaps += r.site_overlaps;
+        if (sm.site_overlap_pair.empty()) sm.site_overlap_pair = r.site_overlap_pair;
+        sm.site_spacing_fails += r.site_spacing_fails;
+        sm.site_spread_fails += r.site_spread_fails;
+        sm.site_river_fails += r.site_river_fails;
+        sm.site_flat_fails += r.site_flat_fails;
+        sm.site_wet_fails += r.site_wet_fails;
+        sm.site_drowned_fails += r.site_drowned_fails;
+        sm.site_ore_fails += r.site_ore_fails;
+        sm.site_shrine_far += r.site_shrine_far;
+        sm.site_shrine_none += r.site_shrine_none;
+        sm.site_shrine_offshore += r.site_shrine_offshore;
+        sm.site_lip_m = std::max(sm.site_lip_m, r.site_lip_m);
+        sm.site_lip_n += r.site_lip_n;
+        sm.site_lip_of += r.site_lip_of;
+        sm.site_shrine_wild += r.site_shrine_wild;
+        if (r.site_shrine_m > sm.site_shrine_max) sm.site_shrine_max = r.site_shrine_m;
+        sm.site_worst_pad = std::max(sm.site_worst_pad, r.site_worst_pad);
+        sm.site_worst_3d = std::max(sm.site_worst_3d, r.site_worst_3d);
         sm.flat_mean_radius += r.flat_mean_radius;
         sm.flat_worst_pad = std::max(sm.flat_worst_pad, r.flat_worst_pad);
+        sm.flat_worst_3d = std::max(sm.flat_worst_3d, r.flat_worst_3d);
         sm.flat_worst_rim = std::max(sm.flat_worst_rim, r.flat_worst_rim);
         sm.min_home_share = std::min(sm.min_home_share, r.home_share);
         sm.mean_raw_land += r.raw_land;
@@ -1571,6 +1941,40 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
     sm.mean_flats *= inv;
     sm.flat_mean_radius = static_cast<float>(sm.flat_mean_radius * inv);
     for (size_t b = 0; b < sm.flat_per_seed.size(); ++b) sm.flat_per_seed[b] *= inv;
+    // Layer 11: decision 6's own acceptance list, plus the three readings
+    // that are deliberately NOT assertions (count on the spawn landmass, the
+    // nearest on foot, and the 3D relief over a pad).
+    if (table.sites.present) {
+        int fails = 0;
+        sm.mean_sites *= inv;
+        for (size_t k = 0; k < sm.site_per_seed.size(); ++k) {
+            const worldgen::SiteKind& kd = table.sites.kinds[k];
+            sm.site_per_seed[k] *= inv;
+            sm.site_home_per_seed[k] *= inv;
+            if (sm.site_foot_seeds[k] > 0) sm.site_foot_near[k] /= sm.site_foot_seeds[k];
+            // Every kind meets its count on every seed. A per_km2 kind has
+            // no count to meet, so what is asserted of it is that it grows
+            // at all -- a density that came out zero is a kind nobody would
+            // ever see and is the same fault one level down.
+            if (kd.per_km2 > 0.0f) {
+                if (sm.site_per_seed[k] <= 0.0) ++fails;
+            } else if (sm.site_short[k] > 0) {
+                ++fails;
+            }
+        }
+        if (sm.site_overlaps > 0) ++fails;
+        if (sm.site_spread_fails > 0) ++fails;
+        if (sm.site_river_fails > 0) ++fails;
+        if (sm.site_flat_fails > 0) ++fails;
+        if (sm.site_wet_fails > 0) ++fails;
+        if (sm.site_drowned_fails > 0) ++fails;
+        if (sm.site_ore_fails > 0) ++fails;
+        if (sm.site_shrine_none > 0) ++fails;
+        if (sm.site_shrine_wild > 0) ++fails;
+        // The same 2 cm layer 5b's pads are held to.
+        if (sm.site_worst_pad > 0.02f) ++fails;
+        sm.site_failures = fails;
+    }
     if (table.flats.present) {
         int fails = 0;
         if (sm.flat_worst_pad > 0.02f) ++fails;
@@ -2249,6 +2653,7 @@ int main(int argc, char** argv) {
     float section_width = 4000.0f;
     bool land_sweep = false;
     bool no_wall = false;   // ADR-015 decision 3's A/B: the ring is not built
+    bool site_reasons = false;
     float land_target = -1.0f;
     uint64_t closeup_seed = 0;
     int  tile = 192;
@@ -2324,6 +2729,13 @@ int main(int argc, char** argv) {
         // is how the inverted world was measured a piece at a time.
         else if (!std::strcmp(argv[i], "--invert"))                       wp.danger_invert = true;
         else if (!std::strcmp(argv[i], "--no-wall"))                      no_wall = true;
+        // ADR-015 decision 6's two A/Bs, deliberately separate: --no-sites
+        // places no records at all (what the BUFFER pin must notice) and
+        // --no-site-stamp keeps every record and leaves the ground alone
+        // (what the SAMPLED half must notice, and mostly does not).
+        else if (!std::strcmp(argv[i], "--site-reasons"))                 site_reasons = true;
+        else if (!std::strcmp(argv[i], "--no-sites"))                     wp.sites = false;
+        else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
         else if (!std::strcmp(argv[i], "--no-invert"))                    wp.danger_invert = false;
         else if (!std::strcmp(argv[i], "--r-land") && i + 1 < argc)       wp.r_land = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--centre-radius") && i + 1 < argc) wp.centre_radius = static_cast<float>(std::atof(argv[++i]));
@@ -2382,6 +2794,7 @@ int main(int argc, char** argv) {
     // radius is not solved, the crest is not solved, wall_apply does nothing
     // and every placement layer's wall_near returns false.
     if (no_wall) table.wall.present = false;
+    if (!wp.sites) table.sites.present = false;
     std::printf("archetypes: %d biomes, invariants OK%s\n", static_cast<int>(table.size()),
                 no_wall ? " (wall OFF)" : "");
 
@@ -2518,6 +2931,45 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::printf("wrote %s\n", sheet_path);
+        return 0;
+    }
+
+    if (site_reasons) {
+        // Where layer 11's candidates go, per kind. The caves and the trees
+        // have the same, and for the same reason: a count that comes up
+        // short says nothing about which test took it.
+        const char* names[SeedWorld::kSiteRejects] =
+            {"where", "no land", "claimed", "biome", "river", "cave", "slope", "sea", "ridge"};
+        const int ns = std::min(nseeds, 24);
+        std::vector<long> hist(table.sites.kinds.size() * SeedWorld::kSiteRejects, 0);
+        std::vector<long> kept(table.sites.kinds.size(), 0);
+        std::vector<long> cands(table.sites.kinds.size(), 0);
+        long seen = 0;
+        for (int sd = 0; sd < ns; ++sd) {
+            const SeedWorld w = build_world(0x5EEDull * 1000003ull + static_cast<uint64_t>(sd), wp, table, ap);
+            for (size_t k = 0; k < table.sites.kinds.size(); ++k) {
+                kept[k] += k < w.site_count.size() ? w.site_count[k] : 0;
+                cands[k] += k < w.site_cands.size() ? w.site_cands[k] : 0;
+                if (k == 0) seen += w.site_overlap_seen;
+                for (int r = 0; r < SeedWorld::kSiteRejects; ++r)
+                    hist[k * SeedWorld::kSiteRejects + r] +=
+                        w.site_reject[k * SeedWorld::kSiteRejects + r];
+            }
+        }
+        std::printf("site candidates over %d seeds, per kind (kept, then why the rest went)\n", ns);
+        for (size_t k = 0; k < table.sites.kinds.size(); ++k) {
+            long tot = kept[k];
+            for (int r = 0; r < SeedWorld::kSiteRejects; ++r) tot += hist[k * SeedWorld::kSiteRejects + r];
+            std::printf("  %-18s %5.1f kept of %6.1f candidates of %7.1f tried: ",
+                        table.sites.kinds[k].name.c_str(),
+                        double(kept[k]) / ns, double(cands[k]) / ns, double(tot) / ns);
+            for (int r = 0; r < SeedWorld::kSiteRejects; ++r) {
+                const long v = hist[k * SeedWorld::kSiteRejects + r];
+                if (v > 0) std::printf("%s %.1f  ", names[r], double(v) / ns);
+            }
+            std::printf("\n");
+        }
+        std::printf("  overlaps seen inside build_sites, summed over both passes: %ld\n", seen);
         return 0;
     }
 
@@ -3200,7 +3652,7 @@ int main(int argc, char** argv) {
                                g.generator_version == kGeneratorVersion;
 
         std::printf("\nchecks over %d seeds\n", nseeds);
-        char d[2048];
+        char d[8192];
         // ADR-015's two new verdicts, computed here so the conjunction at the
         // bottom can see them. The file already records what happens when it
         // cannot: "It printed FAIL and never failed the run."
@@ -3433,9 +3885,62 @@ int main(int argc, char** argv) {
                 per += one;
             }
             std::snprintf(d, sizeof(d), "%.1f sites/seed (%s), mean radius %.0f m; worst pad range "
-                          "%.3f m (limit 0.02), steepest shoulder %.2f rise/run (limit 0.6)",
-                          s.mean_flats, per.c_str(), s.flat_mean_radius, s.flat_worst_pad, s.flat_worst_rim);
+                          "%.3f m (limit 0.02), steepest shoulder %.2f rise/run (limit 0.6), "
+                          "and %.2f m of relief over the same pad in 3D, where layer 6 lumps on top",
+                          s.mean_flats, per.c_str(), s.flat_mean_radius, s.flat_worst_pad, s.flat_worst_rim,
+                          s.flat_worst_3d);
             line("flat sites", s.flat_failures == 0, d);
+        }
+        if (table.sites.present) {
+            // One clause per kind: how many a seed, how many of them are on
+            // the SPAWN'S OWN landmass, and the nearest on foot. The last two
+            // are readings and not bars -- decision 6 places by biome and
+            // never by landmass, and `spread` pushes a kind's sites apart,
+            // which over 32 landmasses a seed means pushing them onto
+            // different islands. A tier whose sites are never walkable is a
+            // progression stall, and it should be legible here rather than
+            // found in phase 6.
+            std::string per;
+            for (size_t k = 0; k < s.site_per_seed.size() && k < table.sites.kinds.size(); ++k) {
+                char q[192];
+                const float nf = s.site_foot_seeds[k] > 0 ? s.site_foot_near[k] : -1.0f;
+                std::snprintf(q, sizeof(q), "%s%s %.1f/%.1f home", per.empty() ? "" : ", ",
+                              table.sites.kinds[k].name.c_str(),
+                              s.site_per_seed[k], s.site_home_per_seed[k]);
+                per += q;
+                if (nf >= 0.0f) {
+                    std::snprintf(q, sizeof(q), " (nearest on foot %.1f km on %d/%d seeds)",
+                                  nf / 1000.0f, s.site_foot_seeds[k], nseeds);
+                    per += q;
+                }
+                if (s.site_relaxed[k] > 0.0) {
+                    std::snprintf(q, sizeof(q), " [relaxed on %.0f]", s.site_relaxed[k]);
+                    per += q;
+                }
+                if (s.site_short[k]) {
+                    std::snprintf(q, sizeof(q), " SHORT ON %d SEEDS", s.site_short[k]);
+                    per += q;
+                }
+            }
+            std::snprintf(d, sizeof(d),
+                          "%.0f sites/seed: %s; overlaps %d%s, river %d, flat-site %d, "
+                          "spread %d (measured only where no rung was used), dry-floor-wet %d, "
+                          "drowned-floor-dry %d, ore outside its site %d; shrine within its anchor on "
+                          "%d of %d seeds, on its landmass on %d (worst %.0f m, bound %.0f); pad level "
+                          "to %.3f m, and %.2f m in 3D "
+                          "(lip: %ld of %ld rim points below the floor, worst %.2f m) "
+                          "through terrain_density, which layer 6 lumps on top",
+                          s.mean_sites, per.c_str(), s.site_overlaps,
+                          s.site_overlap_pair.empty() ? "" : (" (" + s.site_overlap_pair + ")").c_str(),
+                          s.site_river_fails,
+                          s.site_flat_fails, s.site_spread_fails, s.site_wet_fails,
+                          s.site_drowned_fails, s.site_ore_fails,
+                          nseeds - s.site_shrine_far, nseeds, nseeds - s.site_shrine_offshore,
+                          s.site_shrine_max,
+                          2.0f * (table.sites.kinds.empty() ? 0.0f : table.sites.kinds[0].anchor_max_m),
+                          s.site_worst_pad, s.site_worst_3d,
+                          s.site_lip_n, s.site_lip_of, s.site_lip_m);
+            line("sites", s.site_failures == 0, d);
         }
         if (s.placed_caves) {
             // The guarantee: of the cells whose centre stands on a biome's
@@ -3503,7 +4008,7 @@ int main(int argc, char** argv) {
                          s.river_failures == 0 && s.lod_failures == 0 &&
                          s.seam_failures == 0 && s.cover_failures == 0 &&
                          s.tree_failures == 0 &&
-                         s.rock_failures == 0 && s.flat_failures == 0 &&
+                         s.rock_failures == 0 && s.flat_failures == 0 && s.site_failures == 0 &&
                          s.forage_failures == 0 &&
                          // It printed FAIL and never failed the run: the
                          // entrance check was missing from this conjunction.

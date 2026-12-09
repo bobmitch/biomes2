@@ -9118,6 +9118,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             } else {
                 std::fprintf(sf, "           flat sites: none\n");
             }
+            // ADR-015 decision 6: layer 11's sites, and the nearest of each
+            // kind, because a site is a thing a player walks to and has to be
+            // findable from outside the generator -- the flat sites, the
+            // caves and the ore nodes all have the same line.
+            {
+                const std::vector<worldgen::SeedWorld::Site>& si = wg.world().sites;
+                const worldgen::SiteTable& stt = wg.table().sites;
+                std::fprintf(sf, "           sites: %zu", si.size());
+                for (size_t k = 0; k < stt.kinds.size(); ++k) {
+                    size_t at = si.size();
+                    float bd = 3.4e38f;
+                    for (size_t m = 0; m < si.size(); ++m) {
+                        if (si[m].kind != static_cast<int>(k)) continue;
+                        const float ax = si[m].x - g_spawn.x, az = si[m].z - g_spawn.z;
+                        const float d = std::sqrt(ax * ax + az * az);
+                        if (d < bd) { bd = d; at = m; }
+                    }
+                    if (at < si.size())
+                        std::fprintf(sf, "; %s (%.0f, %.0f) %.0f m", stt.kinds[k].name.c_str(),
+                                     si[at].x, si[at].z, bd);
+                }
+                std::fprintf(sf, "\n");
+            }
             // ADR-015 decision 3: this seed's ring, and a --cam that stands
             // 600 m outside it on the spawn's own bearing looking in. The
             // radius and the crest are both solved per seed, so they are

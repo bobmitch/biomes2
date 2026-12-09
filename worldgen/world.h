@@ -50,7 +50,8 @@ enum FeatureId : uint32_t {
     FEATURE_CAVES        = 21u,    // placed caves: which spot in a cell, and the shape's rolls
     FEATURE_FORAGE       = 22u,    // layer 10: which cells hold a patch of foragables, and its rolls
     FEATURE_DETAIL_FINE  = 23u,    // layer 4's fine micro-relief, the 4-16 m band
-    FEATURE_SPAWN        = 24u     // ADR-015 decision 4: the seed's own bearing
+    FEATURE_SPAWN        = 24u,    // ADR-015 decision 4: the seed's own bearing
+    FEATURE_SITES        = 25u     // ADR-015 decision 6: layer 11's placement rolls
 };
 
 inline uint64_t hash64(uint64_t x) {
@@ -96,6 +97,14 @@ struct WorldParams {
     // does"). Quotas are counted in land area, so a coastal sliver costs its
     // biome only what it holds. 0.5 is the A/B (`land_cell_share=0.5`).
     float land_cell_share   = 0.0f;
+    // ADR-015 decision 6's two A/Bs, and they are deliberately separate.
+    // `sites` off places no records at all, which is what the layer's BUFFER
+    // pin has to notice; `site_stamp` off keeps every record and leaves the
+    // ground alone, which is what the SAMPLED half of the hash has to notice.
+    // A layer whose features are smaller than the hash grid is invisible to
+    // the samples, so which half sees what is measured rather than assumed.
+    bool  sites = true;
+    bool  site_stamp = true;
 
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
@@ -386,6 +395,32 @@ struct CellLookup {
 // Everything one seed produces, up to and including the assignment. The
 // metrics, the contact sheet and the adjacency test all read this rather than
 // rebuilding the world three different ways.
+struct SpawnPoint {
+    float x = 0.0f, z = 0.0f;
+    float ground = 0.0f;     // terrain height there
+    float weight = 0.0f;     // the calmest biome's blend weight there
+    int   biome = -1;        // the calmest biome's index
+    bool  strict = false;    // true when every test passed; false is the fallback
+    // --- ADR-015 decision 4 ---
+    float dirx = 1.0f, dirz = 0.0f;  // the seed's bearing, as a direction
+    // How far down the relax ladder the search had to go: 0 is every
+    // criterion met strictly, N is after N steps, and `relaxed_out` is past
+    // the last step, where the old rule picked the point.
+    int   relax_used = 0;
+    bool  relaxed_out = false;
+    // Per criterion, whether it was met at the point chosen, and what it
+    // measured. Indexed like SpawnTable::require; -1 is "not asked".
+    bool  met[8] = {false, false, false, false, false, false, false, false};
+    float measured[8] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+    int   criteria = 0;
+    int   tested = 0;        // grid points the sweep looked at
+    int   candidates = 0;    // ... of them, those that passed the ground tests
+    // Over every candidate, how often each criterion was the one that failed.
+    // Without it a seed that meets nothing reports a row of unevaluated -1s
+    // and says nothing about which criterion binds.
+    int   failed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+};
+
 struct SeedWorld {
     std::vector<std::pair<float, float> > pts;
     CellLookup              lookup;
@@ -398,6 +433,7 @@ struct SeedWorld {
     uint32_t s_trees = 0, s_tree_patch = 0;
     uint32_t s_rocks = 0, s_rock_patch = 0;
     uint32_t s_detail = 0, s_detail_fine = 0, s_flats = 0, s_caves = 0;
+    uint32_t s_sites = 0;
     uint32_t s_forage = 0;
     uint32_t s_spawn = 0;
     float    land_fraction = 0.0f;
@@ -452,6 +488,50 @@ struct SeedWorld {
     };
     std::vector<FlatSite> flats;
     std::vector<std::vector<int> > fgrid;
+    // --- layer 11 (ADR-015 decision 6) ---
+    // Sites: shrines, ruins, aqueducts, temples, craters, fissures, forges
+    // and the sky-temple. Layer 5b's shape -- records built once per seed,
+    // binned on the river grid's geometry, applied by terrain_height as
+    // stamps after the flat sites and before the ring.
+    //
+    // What varies per SITE is here; what is the same for every site of a
+    // KIND stays in the table (SiteKind), so the two cannot drift and the
+    // record that goes into the golden hash is as small as the layer's
+    // identity needs.
+    struct Site {
+        uint32_t id;          // site_id(kind, i, j): a pure function of its cell
+        int   kind;           // a SiteTable::kinds INDEX, never a name
+        int   biome;          // the dominant biome where it stands
+        float x, z;           // the middle; for a trench, the first vertex
+        float level;          // the reference height the stamp works from
+        float floor_y;        // the stamped floor: level - depth (level for a pad)
+        int   seg_begin, seg_count;   // its run in site_segs; 0 for a disc
+    };
+    struct SiteSeg { float ax, az, bx, bz; };
+    std::vector<Site>    sites;
+    std::vector<SiteSeg> site_segs;
+    std::vector<std::vector<int> > sgrid;
+    // Per kind: how many were placed, and which relax rung the placement
+    // reached. A count met by RELAXING `spread` is a count check passing
+    // while it defeats the spread check beside it, so the rung is reported
+    // and the spread reading is taken only over the kinds that used none.
+    std::vector<int> site_count, site_relax;
+    // Why candidates were turned away, per kind: where, land, claimed, biome,
+    // river, cave, slope, sea, ridge. A count that comes up short says
+    // nothing about which test took it, and nine kinds tuned by guess is how
+    // a table grows numbers nobody can explain.
+    static const int kSiteRejects = 9;
+    std::vector<int> site_reject;   // kinds * kSiteRejects
+    std::vector<int> site_cands;    // ... and how many candidates survived every test
+    int site_overlap_seen = 0;      // a belt: overlaps counted at the end of each pass
+    // ADR-015 decision 6: the spawn, computed by build_world because the
+    // anchored site kinds are placed FROM it. Cached and not merely passed,
+    // and that is load-bearing rather than tidy: an anchored shrine's pad
+    // changes terrain_height, so a second call to find_spawn after the world
+    // is built would search a different world and could answer differently.
+    // One world, one spawn.
+    SpawnPoint spawn;
+    bool       spawn_valid = false;
     // --- layer 7 ---
     // Shafts from the surface into the cave system, as 3D polylines with a
     // radius at each vertex, binned in XZ the way the rivers are. A trunk is
@@ -563,6 +643,81 @@ bool wall_near(const SeedWorld& w, const ArchetypeTable& table, float x, float z
 // which covers the bowl's reach along the heading) plus margin. Trees and
 // rocks keep clear.
 bool cave_mouth_near(const SeedWorld& w, float x, float z, float margin);
+
+// --- layer 11 ----------------------------------------------------------------
+
+// A site's identity: its kind (6 bits, kSiteKindMax) and its candidate cell.
+// Nothing persists a site today, so this costs nothing now and is the save
+// migration not taken later -- rock_id's own argument.
+inline uint32_t site_id(int kind, int i, int j) {
+    return (static_cast<uint32_t>(kind & 63) << 26) |
+           ((static_cast<uint32_t>(i + 4096) & 0x1FFFu) << 13) |
+           (static_cast<uint32_t>(j + 4096) & 0x1FFFu);
+}
+
+// Layer 11. After the caves -- a site keeps off a cave the way it keeps off a
+// river, and the cave layer's density guarantee is the harder of the two to
+// satisfy, so the sites give way. Tests the ground with terrain_height while
+// w.sgrid is still empty, so a site never sees another's stamp; the grid is
+// built at the end, which is build_flats' own trick.
+// `spawn` null places only the kinds that are not anchored to it; non-null
+// places only the anchored ones, which is the second pass build_world makes
+// once find_spawn has run.
+void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                 const SpawnPoint* spawn);
+
+// The site whose footprint (plus `margin`) holds (x, z), or -1. `kind` picks
+// one kind; -1 is any.
+int site_at(const SeedWorld& w, const ArchetypeTable& table, float x, float z,
+            float margin, int kind = -1);
+
+// How wide a kind's eased shoulder is: a share of the footprint, never under
+// shoulder_min_m. One expression for the stamp, the claim, the placement and
+// the GPU upload.
+float site_shoulder(const SiteKind& k);
+
+// The exact gap between two placed sites' shapes: point to point, point to
+// polyline, polyline to polyline.
+float site_gap(const SeedWorld& w, const SeedWorld::Site& a, const SeedWorld::Site& b);
+
+// Metres to the nearest site's footprint edge, negative inside one.
+float site_distance_at(const SeedWorld& w, const ArchetypeTable& table,
+                       float x, float z, int kind, float want);
+
+// THE ONE "THIS GROUND IS CLAIMED" QUESTION (ADR-015 decision 6).
+//
+// Metres to the edge of the nearest ground another layer has claimed -- a
+// flat site's pad and shoulder, the wall's ring, a cave mouth's bowl, a
+// layer-11 site's footprint -- NEGATIVE inside one.
+//
+// A DISTANCE and not a bool, because one caller does not want a bool:
+// ForestMap re-derives layer 8 rather than calling tree_at_cell, and it takes
+// the SHARE of a texel inside an exclusion so a wood's edge does not step at
+// a 20 m texel. A boolean predicate would have made it re-derive the geometry
+// a third time, which is the failure this function exists to end -- the ring
+// needed telling in seven places and ForestMap was the one that was missed.
+//
+// `want` is an early-out: the result is exact while it is under `want`, and
+// past that it only promises to be at least `want`. Callers asking a yes/no
+// pass their own margin and pay for nothing further.
+//
+// `ignore_site_kind` is for the one caller that belongs TO a site: a rock
+// kind bound to a site is that site's own furniture and must not be excluded
+// by its claim. It is exempt from THAT kind and from no other.
+float claimed_distance(const SeedWorld& w, const ArchetypeTable& table,
+                       float x, float z, float want = -3.4e38f,
+                       int ignore_site_kind = -1);
+
+// What a site does to the ground at (x, z): terrain_height's own call, after
+// the flat sites and before the ring.
+float site_apply(const SeedWorld& w, const ArchetypeTable& table,
+                 float x, float z, float h, int si);
+
+inline bool ground_claimed(const SeedWorld& w, const ArchetypeTable& table,
+                           float x, float z, float margin,
+                           int ignore_site_kind = -1) {
+    return claimed_distance(w, table, x, z, margin, ignore_site_kind) < margin;
+}
 
 // A site's identity, a pure function of its candidate cell.
 inline uint32_t flat_id(int i, int j) {
@@ -760,31 +915,8 @@ SeedWorld build_world(uint64_t world_seed, const WorldParams& wp,
 // function of the seed. Downstream of the golden hash -- it moves nothing --
 // but it uses only + - * / and sqrt anyway, so every OS starts in one place.
 // If no point qualifies, the land point where the calmest biome weighs most.
-struct SpawnPoint {
-    float x = 0.0f, z = 0.0f;
-    float ground = 0.0f;     // terrain height there
-    float weight = 0.0f;     // the calmest biome's blend weight there
-    int   biome = -1;        // the calmest biome's index
-    bool  strict = false;    // true when every test passed; false is the fallback
-    // --- ADR-015 decision 4 ---
-    float dirx = 1.0f, dirz = 0.0f;  // the seed's bearing, as a direction
-    // How far down the relax ladder the search had to go: 0 is every
-    // criterion met strictly, N is after N steps, and `relaxed_out` is past
-    // the last step, where the old rule picked the point.
-    int   relax_used = 0;
-    bool  relaxed_out = false;
-    // Per criterion, whether it was met at the point chosen, and what it
-    // measured. Indexed like SpawnTable::require; -1 is "not asked".
-    bool  met[8] = {false, false, false, false, false, false, false, false};
-    float measured[8] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
-    int   criteria = 0;
-    int   tested = 0;        // grid points the sweep looked at
-    int   candidates = 0;    // ... of them, those that passed the ground tests
-    // Over every candidate, how often each criterion was the one that failed.
-    // Without it a seed that meets nothing reports a row of unevaluated -1s
-    // and says nothing about which criterion binds.
-    int   failed[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-};
+// The struct itself is declared above SeedWorld, which caches one: part of
+// layer 11 is placed FROM the spawn, so build_world computes it.
 
 // Which connected landmass each CELL belongs to, over the cell graph, and -1
 // for a cell that is not land. ADR-015 decision 4 wants every criterion met

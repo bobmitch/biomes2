@@ -232,17 +232,56 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
         UPLOAD(archetypes_, a.data(), a.size() * 4, "archetype buffer");
     }
 
-    // --- rivers, flat sites, and their bins ------------------------------
+    // --- rivers, flat sites, layer 11's sites, and their bins -------------
     // Layer 5b's flat sites ride in the river buffers, after the segments, as
     // entries with a NEGATIVE width: (x, z, radius, shoulder) and (-1, level).
     // The mesher's root signature has 60 of its 64 DWORDs spent, so three
     // more root UAVs would not fit, and the sites are binned on the river
     // grid's geometry anyway. real_nearest_river skips them; real_terrain_
     // height applies the ones in the point's own bin, as world.cpp does.
+    //
+    // ADR-015 decision 6's SITES ride after those, the same way and for the
+    // same reason, and the one new thing is that a site is not two float4s:
+    // it is a HEADER entry, a PARAMETER entry and one entry per polyline
+    // segment, laid out consecutively, with only the header in the bin lists.
+    // The marker in b.x says which an entry is -- -1 a flat site, -2 a site's
+    // header, -3 a site's continuation -- so `real_nearest_river` skips all
+    // of them on the sign it already tests, and the two appliers each take
+    // only their own.
+    //
+    // The continuation marker is DEFENSIVE and nothing reads it today: only
+    // headers go in the bin lists, and `real_apply_sites` walks a site's own
+    // run by index from its header. It is there so that a stray entry in a
+    // buffer dump says what it is, and so that binning a continuation later
+    // cannot quietly make it a river segment of width zero -- which could not
+    // carve, but could win the nearest-channel search and hand the caller a
+    // width of zero for a channel that is really there.
     {
+        // real_field.hlsl's real_apply_sites branches on these numbers
+        // directly -- a shader cannot include archetypes.h -- so a reorder of
+        // the enum has to fail HERE rather than silently draw a crater as a
+        // pad on the GPU and as a crater on the CPU.
+        static_assert(worldgen::SITE_STAMP_TRENCH == 3 && worldgen::SITE_STAMP_BOWL == 4 &&
+                      worldgen::SITE_STAMP_TERRACES == 5,
+                      "real_field.hlsl hard-codes the SiteStamp values");
         const size_t nr = world_.rivers.size();
         const size_t nf = world_.flats.size();
-        std::vector<float> seg((nr + nf) * 8, 0.0f);
+        // Where each site's header lands, and how long its run is.
+        // `site_stamp=0` is the A/B for what the stamps are worth, and it
+        // has to take BOTH sides or it is not an A/B: it gates the CPU's
+        // terrain_height, so the GPU must not upload what the CPU is not
+        // applying. Measured before this line existed, the flag made the
+        // cold forge's chunk disagree by 1.88 m -- the mesher stamping ground
+        // the CPU had left alone, which is the very fault the flag is for
+        // measuring.
+        const size_t nsites = params_.site_stamp ? world_.sites.size() : 0;
+        std::vector<size_t> site_at(nsites, 0);
+        size_t nsite_entries = 0;
+        for (size_t i = 0; i < nsites; ++i) {
+            site_at[i] = nr + nf + nsite_entries;
+            nsite_entries += 2 + static_cast<size_t>(world_.sites[i].seg_count);
+        }
+        std::vector<float> seg((nr + nf + nsite_entries) * 8, 0.0f);
         for (size_t i = 0; i < nr; ++i) {
             float* p = &seg[i * 8];
             p[0] = world_.rivers[i].ax; p[1] = world_.rivers[i].az;
@@ -255,6 +294,33 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             p[2] = world_.flats[i].radius; p[3] = world_.flats[i].shoulder;
             p[4] = -1.0f; p[5] = world_.flats[i].level;
         }
+        for (size_t i = 0; i < nsites; ++i) {
+            const worldgen::SeedWorld::Site& si = world_.sites[i];
+            const worldgen::SiteKind& k = table_.sites.kinds[static_cast<size_t>(si.kind)];
+            // Every number the stamp needs, worked out HERE rather than on
+            // the GPU: the shoulder comes from worldgen::site_shoulder, the
+            // one expression the placement and the claim also read, so the
+            // mesher cannot disagree with terrain_height about how wide a
+            // site is.
+            float* p = &seg[site_at[i] * 8];
+            p[0] = si.x;            p[1] = si.z;
+            p[2] = k.radius_m;      p[3] = worldgen::site_shoulder(k);
+            p[4] = -2.0f;           p[5] = si.level;
+            p[6] = si.floor_y;      p[7] = static_cast<float>(k.stamp);
+            float* q = &seg[(site_at[i] + 1) * 8];
+            q[0] = k.depth_m;       q[1] = k.rim_m;
+            q[2] = static_cast<float>(k.steps);
+            q[3] = k.rise_m;
+            q[4] = -3.0f;           q[5] = k.half_width_m;
+            q[6] = static_cast<float>(si.seg_count);
+            for (int e = 0; e < si.seg_count; ++e) {
+                const worldgen::SeedWorld::SiteSeg& g =
+                    world_.site_segs[static_cast<size_t>(si.seg_begin + e)];
+                float* t = &seg[(site_at[i] + 2 + static_cast<size_t>(e)) * 8];
+                t[0] = g.ax; t[1] = g.az; t[2] = g.bx; t[3] = g.bz;
+                t[4] = -3.0f;
+            }
+        }
         if (seg.empty()) seg.assign(8, 0.0f);
         UPLOAD(rivers_, seg.data(), seg.size() * 4, "river buffer");
 
@@ -262,6 +328,7 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
         std::vector<unsigned> offsets(static_cast<size_t>(N) * N + 1, 0u);
         std::vector<unsigned> items;
         const bool have_fgrid = world_.fgrid.size() == static_cast<size_t>(N) * N;
+        const bool have_sgrid = nsites > 0 && world_.sgrid.size() == static_cast<size_t>(N) * N;
         for (size_t i = 0; i < static_cast<size_t>(N) * N; ++i) {
             size_t count = world_.rgrid[i].size();
             for (size_t j = 0; j < world_.rgrid[i].size(); ++j) {
@@ -272,6 +339,14 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
                     items.push_back(static_cast<unsigned>(nr + static_cast<size_t>(world_.fgrid[i][j])));
                 }
                 count += world_.fgrid[i].size();
+            }
+            if (have_sgrid) {
+                // Only the HEADER goes in a bin: the parameter entry and the
+                // segments are found from it.
+                for (size_t j = 0; j < world_.sgrid[i].size(); ++j) {
+                    items.push_back(static_cast<unsigned>(site_at[static_cast<size_t>(world_.sgrid[i][j])]));
+                }
+                count += world_.sgrid[i].size();
             }
             offsets[i + 1] = offsets[i] + static_cast<unsigned>(count);
         }

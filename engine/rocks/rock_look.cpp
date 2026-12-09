@@ -2,6 +2,7 @@
 #include "worldgen/assign/json_lite.h"
 
 #include <stdexcept>
+#include <vector>
 
 namespace engine {
 
@@ -14,13 +15,28 @@ bool load_rock_looks(const char* path, const worldgen::RockTable& rt,
         const jsonlite::Value root = jsonlite::parse_file(path);
         if (!root.has("rocks")) return true;
         const jsonlite::Array& ks = root.at("rocks").array("kinds");
-        // The loader has already read this array, so the order and the count
-        // are the table's; anything else means two parses of one file have
-        // disagreed, which is worth saying rather than silently indexing.
-        if (ks.size() != rt.kinds.size()) throw std::runtime_error("rocks.kinds moved between parses");
+        // BY NAME, not by position. This is the SECOND parse of one file --
+        // worldgen's loader read the same array to build `rt` -- and matching
+        // by index makes the engine's half depend on the two walks agreeing
+        // about what an entry IS. They stopped agreeing the moment the list
+        // grew `_note` comment rows (v25): the engine refused to start with
+        // "rocks.kinds moved between parses", which was the right noise for
+        // the wrong reason. A name is what the two parses actually share.
+        std::vector<int> seen(rt.kinds.size(), 0);
         for (size_t i = 0; i < ks.size(); ++i) {
             const jsonlite::Value& e = ks[i];
-            RockKindLook& k = out[i];
+            if (!e.has("name")) {
+                if (e.has("_note")) continue;
+                throw std::runtime_error("a rocks.kinds entry has no name");
+            }
+            const std::string nm = e.string("name");
+            size_t at = rt.kinds.size();
+            for (size_t q = 0; q < rt.kinds.size(); ++q)
+                if (rt.kinds[q].name == nm) { at = q; break; }
+            if (at == rt.kinds.size())
+                throw std::runtime_error("rocks.kinds has " + nm + ", which the table does not");
+            seen[at] = 1;
+            RockKindLook& k = out[at];
             if (e.has("look")) {
                 const jsonlite::Value& l = e.at("look");
                 if (l.has("tint")) {
@@ -45,6 +61,8 @@ bool load_rock_looks(const char* path, const worldgen::RockTable& rt,
                 }
             }
         }
+        for (size_t q = 0; q < rt.kinds.size(); ++q)
+            if (!seen[q]) throw std::runtime_error(rt.kinds[q].name + " is in the table and not in the file");
     } catch (const std::exception& e) {
         error = std::string("archetypes.json rocks: ") + e.what();
         return false;
