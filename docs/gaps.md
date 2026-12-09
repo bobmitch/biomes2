@@ -2396,3 +2396,51 @@ something, which is phase 5.
   `SeedWorld`** that the engine carries and never reads. They are small
   (nine ints a kind) and they are what `--site-reasons` is; a leaner build
   would drop them.
+
+## v27: the ring, the start, and the guards that moved with them
+
+**The guards built at the spawn all moved, and none of it was a fix.**
+`--build-test` reads 2 failures where the brief's known-red baseline is 5
+(21a, 21b and 32c now pass), `--nav-report`'s H2 stair now PASSES while its
+DOORWAY check fails instead, and `--leak-test` reads 2 reds where v26's own
+world -- reproduced with `pocket` 0.15 and
+`BIOMES_L0="wall_noise=0,shore_spawn=0"` -- reads 3. Every one of those
+subjects is built at the start, and v27 moved the ground under it. They
+still want subjects of their own rather than numbers retuned to suit each
+new world, which is the same thing phase 1 recorded about them.
+
+**What IS v27's own**: `--build-test` 31c's drift floor went 96,733 ->
+104,232 pixels, because the ring's mist drifts on the weather's clock and
+the wall is in that frame. The mode holds it off now
+(`FogMap::wall_mist_scale`, thrown before the map bakes), as it already
+holds the clouds and the ambient field off. Any other still with the ring
+in frame has the same confound and nobody has looked.
+
+**What is left**
+
+- **The crest noise is ONE BAND**, 22 m over a 120 m period with four
+  octaves, so the finest thing on the top is about 15 m. Below that the
+  scans' normal maps and POM carry it, as they do on any terrain. A second
+  finer band would want the same treatment layer 4 gives `detail_fine` --
+  its own period and amplitude, bounded by the same half-period rule the
+  loader now enforces.
+- **"Following the biome's own rules" was simplified to the wall's own
+  fbm.** The ask was for a top that reads like the terrain around it, and
+  reusing the blended biome profile would have meant a RELATIVE crest,
+  which is the closure failure v23 measured (2759 places, 108.5 m at
+  worst). A one-sided fbm is closed by construction; matching the local
+  biome's character would need its profile threaded into `wall_apply` and
+  a proof that it can only add.
+- **The minimum walk to the ring moved hardly at all**: 280 -> 291 m over
+  60 seeds, where the median went 1061 -> 1385. `pocket` moves the median
+  and barely touches the tail, so a seed that starts close still does.
+  Making the TAIL the thing that is tuned means a spawn criterion on the
+  distance to the ring, which is a rung on the relax ladder and a
+  different change.
+- **The ring's mist is baked, so it cannot follow the weather.** It is in
+  the per-seed `FogMap`, so it does not thicken in rain or thin in a gale
+  the way the valley layer does; and the switch is read at bake time, so
+  nothing can turn it off mid-session.
+- **`--leak-test` has no A/B for the ring's mist in its own report**, and
+  the two reds above were diagnosed by hand with `--no-wall-mist` and a
+  restored world rather than by anything the mode prints.

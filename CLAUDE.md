@@ -98,6 +98,11 @@ and its answer is cached on the world**, because the satyr shrine is
 ANCHORED to the spawn (ADR-015 decision 6) and an anchored stamp moves the
 ground: asking again after the world is built would search a different
 world and could answer differently. One world, one spawn.
+**Since v27 the chosen point is then marched OUT to its own shore** along
+its own radial -- while it is still land and still the same landmass,
+keeping the furthest point that still passes the ground tests -- and the
+criteria are tested THERE. Projecting after the test would qualify a point
+on what is near somewhere the player never stands.
 `near_site_kind` is un-faked too and names a real site kind, but it is not
 in the shipping `require` -- naming an ANCHORED kind there is circular and
 the loader refuses it. Measured the other way round first, with the shrine
@@ -141,11 +146,11 @@ hostile end is the centre, where a floored, domed **Olympus** massif
 stands on every seed inside r 0.12 as a tenth biome row placed by
 geometry rather than by quota. A **wall** -- one closed ring, radius and
 crest both solved per seed -- separates the start tiers from everything
-else; on seed 0 it is at r 6952 m with a 293 m crest. `danger_preferred`
+else; on seed 0 it is at r 6674 m with a 314 m crest. `danger_preferred`
 was retuned into tier order with it. **Every coordinate, `--cam` line
 and measured view in this file that predates v23 is somewhere else
 again**, and the spawn has moved from the middle of the disc to its rim:
-the ENGINE's seed 0 spawns at (6290, 7.7, 3580), where v18 put it near
+the ENGINE's seed 0 spawns at (6283, 7.4, 3581), where v18 put it near
 (736, 41.6, -288). **`validate --spawns` SALTS the seed**
 (`0x5EED * 1000003 + s`), as every per-seed listing in the checks does, so
 its "seed 0" is a different world and reads (4893, 6.5, -5646) -- which
@@ -160,6 +165,89 @@ looking in. The A/Bs are `validate --no-invert` / `--no-wall` /
 `--dome <k>` / `--centre-radius <k>` / `--r-land <k>`, and
 `BIOMES_L0="danger_invert=0,centre_floor=0,centre_radius=0.40,dome_amp=0"`
 puts the engine back on the old field.
+
+**v27 MOVED THE RING INWARD, MADE IT ORGANIC, AND PUT THE START ON THE
+SHORE** (generator_version.h has the full history). On seed 0 the ring is
+at r 6674 m with a 314 m crest where v23 put it at 6952 and 293, and the
+walk from the start to it went **286 m -> 558 m**. Four changes, taken in
+one bump because since v26 they are coupled -- the start must be outside
+the ring and the satyr shrine is anchored to the start, so moving either
+moves the other.
+
+- **`pocket` 0.15 -> 0.35**, a share of land left OUTSIDE the ring rather
+  than a radius, so the ring still sits at a tier boundary per seed. 0.35
+  is where it stops rather than where it looked right: at **0.5** the
+  sites check goes short on a seed and forest cave density falls to
+  1.79/km2 against its 1.8 floor.
+- **The plan WANDERS and the top is NOISY**, and the two are separated by
+  LOD AGREEMENT rather than by taste. The wander moves the ring's RADIUS
+  and the skirt turns one metre of radius into about thirteen of height,
+  so it may not fade with the voxel: it is long enough (600 m) to be
+  resolved at the coarsest one and is passed a voxel of 0, which
+  `octave_weight` reads as "no fade". The crest noise is a HEIGHT, fades
+  like any octave, and the loader REFUSES an amplitude over half its
+  period -- the bound that would otherwise have turned up as a red LOD
+  agreement. Measured 0.65 of a voxel against a limit of 1.00.
+- **The crest noise is ONE-SIDED** (`0.5 * (1 + n)`), which is what keeps
+  the ring CLOSED: the solved crest stays the top's minimum, so v23's
+  measured failure -- 2759 places over 200 seeds where a player walks over
+  the top and DOWN -- cannot come back. After: **0 gaps, and the crest
+  clears the ground beside it by 33.6 m at worst.**
+- **Every caller asks ONE function where the ring is** (`wall_params` and
+  `wall_ring_radius`, the noise sampled at the point PROJECTED onto the
+  nominal ring so it needs no angle and so no `atan`). `wall_near` is what
+  keeps trees, rocks, forage, the flat sites, layer 11's sites and the
+  spawn off the ring: a ring that wandered out from under its own
+  exclusion would grow trees on its face. `solve_wall_crest` marches the
+  wandered ring too -- the old march happened to span a 60 m wander, but
+  only by luck of two numbers that are both data.
+- **The START is projected out to its own shore**, inside the candidate
+  sweep and BEFORE the criteria are tested: every criterion is a distance
+  measured on foot within `reach_m`, so projecting afterwards would
+  qualify a point on what is near somewhere the player never stands.
+  **What stops the march is leaving the land or the landmass, NOT failing
+  to be a good start** -- stopping on `passes()` read as a projection
+  while doing nothing, six of twelve seeds moving 0 m, because one hill or
+  stream on the radial ended it.
+- **The median was never the problem; the LOW TAIL was.** Over 60 seeds
+  the walk to the ring went median 1061 -> 1385 m (the pocket about 220 m
+  of it, the projection about 105), but the minimum went only 280 -> 291 m
+  -- and 286 m is what started this. Strict spawns 195/200 -> 193/200
+  (96.5%, bar 95%); throughput 456 -> 460 ns/sample.
+- **Cost**: walking the shipping world 6.03 ms against 6.02 with the noise
+  off -- null, because the radial reject rejects before any fbm and the
+  start is 558 m away. Flying over the ring, where it does run, 4.18
+  against 4.12 ms. CPU/GPU parity ON the ring 0.0003-0.0013 m at four
+  bearings, against a control of 0.000054.
+- **Mist on the crest** (`fog.wall` in archetypes.json: density, height,
+  drop), so the top is not quite readable from the ground. The height-fog
+  LAYERS are the wrong lever and that is worth knowing: they are global by
+  ALTITUDE, so thickening them to hide a 314 m crest hides every hill at
+  314 m with it. This rides the map `FogMap` already bakes per seed --
+  inside the band the mist's base is lifted to just under the crest and
+  given its own density, weighted by `wall_shape` so it cannot draw an
+  edge the wall does not have. Worth 1.6-2.0% of a frame at 07:00.
+- **A FRESH GAME STARTS AT 04:30 FACING THE SUNRISE** (items.json's
+  `clock.start_hour`, and the yaw from `Sky::light_dirs` at that hour
+  rather than a hard-coded east -- declination +15 at latitude 40 puts
+  sunrise north of east). **`--time`'s default stays 14**, because every
+  headless mode takes it and every measured view in this file was shot at
+  it. One game hour is 75 real seconds at a 30-minute day, so 04:30 is 47
+  real seconds before sunrise at 05:08; 05:00 would have been ten.
+- **A/Bs**: `validate --no-shore-spawn` / `--no-wall-noise`, the engine
+  and viewer's `BIOMES_L0="shore_spawn=0,wall_noise=0"`, and the engine's
+  `--no-wall-mist`. `validate --spawns` prints the walk to the ring per
+  seed and how far the shore march moved the point.
+- **THE GUARDS BUILT AT THE SPAWN ALL MOVED, and none of it was a fix.**
+  `--build-test` went 5 failures to 2 (21a, 21b and 32c now pass on
+  different ground), `--nav-report`'s H2 stair now PASSES while its
+  doorway check fails instead, and `--leak-test` reads 2 reds where v26's
+  own world reads 3. Every one of those subjects is built at the start
+  and the ground under it changed. The one that WAS mine: 31c's drift
+  floor went 96,733 -> 104,232 pixels because the ring's mist drifts on
+  the weather's clock and the wall is in its frame, so `--build-test`
+  holds the mist off as it already holds the clouds and the ambient
+  field off.
 
 **v18 moved the world, and this file's coordinates with it.** Layer 0 became
 an archipelago (below), so every position, `--cam` line, snapshot and
@@ -190,7 +278,11 @@ which is how the inverted world was measured a piece at a time:
 `--no-wall` (no radius solved, no crest, `wall_apply` inert and every
 `wall_near` false), `--dome <k>`, `--centre-radius <k>`, `--r-land <k>`.
 The engine and the viewer reach the same four through `BIOMES_L0`
-(`danger_invert`, `dome_amp`, `centre_radius`, `r_land`).
+(`danger_invert`, `dome_amp`, `centre_radius`, `r_land`). **v27 adds two
+more**, deliberately separate because the ring moved inward AND the start
+moved outward and one switch could not say which bought the walk:
+`validate --no-shore-spawn` / `--no-wall-noise`, or
+`BIOMES_L0="shore_spawn=0,wall_noise=0"`.
 
 `validate.exe`, `view.exe` and `engine.exe` all read data by paths relative to
 the repository root, so run them from there. `engine.exe --shot <path>` renders
@@ -269,6 +361,8 @@ and sparks), `--no-translucent` (ADR-013's whole soft-alpha pass),
 `--no-emit-light` (its four terms, one at a time: the sort, the six-way
 bake, the shadow one element casts on another, and the FIRE under the
 plume),
+`--no-wall-mist` (v27's mist on the ring's crest, which `--build-test` holds
+off for every section because it drifts on the weather's clock),
 `--no-forest-shell`, `--no-clouds`, `--no-rain`, `--rain <0..1>`, `--wet <0..1>`,
 `--no-lightning`, `--no-height-fog` and `--height-fog <k>` (scales the
 exploration fog, on by default, and turns it on); `--shot` also
