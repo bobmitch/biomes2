@@ -199,6 +199,12 @@ public:
     LogTuning logs;                 // the `logs` block: felled trees, and the wood in them
     DropTuning drops;               // the `drops` block: items lying on the ground
     float day_length_s = 1800.0f;   // real seconds of play for 24 game hours
+    // The hour a FRESH game starts at, and deliberately not --time's default
+    // of 14, which every headless mode takes and which every measured view,
+    // still and A/B baseline in CLAUDE.md was taken at. 4.5 is 47 real
+    // seconds before sunrise (05:08) at a 30-minute day: one game hour is
+    // 75 real seconds, so a start hour is a short wait, not a long one.
+    float start_hour = 14.0f;
     std::vector<StartItem> start;
 
 private:

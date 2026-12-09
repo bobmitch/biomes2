@@ -112,10 +112,15 @@ struct WorldConstants {
 
     float    wall_taper;
     float    wall_crest;   // the seed's solved crest, metres above sea level
-    float    wall_spare;
+    float    wall_wander;  // v27: plan wander amplitude, 0 = a true circle
     int      danger_invert;
 
     float    r_land;
+    float    wall_wander_period;
+    float    wall_crest_noise;
+    float    wall_crest_period;
+
+    uint32_t s_wall;
     float    world_spare0;
     float    world_spare1;
     float    world_spare2;

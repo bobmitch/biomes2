@@ -345,6 +345,22 @@ ArchetypeTable load_archetypes(const std::string& path) {
         wt.rise_m       = static_cast<float>(wv.number("rise_m"));
         wt.abs_m        = static_cast<float>(wv.number("abs_m"));
         wt.inside_pull  = wv.has("inside_pull") ? static_cast<float>(wv.number("inside_pull")) : 0.0f;
+        // Optional, and 0 is off: a table written before v27 means exactly
+        // what it meant, which is the rule every other added key here follows.
+        if (wv.has("wander_m"))        wt.wander_m        = static_cast<float>(wv.number("wander_m"));
+        if (wv.has("wander_period_m")) wt.wander_period_m = static_cast<float>(wv.number("wander_period_m"));
+        if (wv.has("crest_noise_m"))   wt.crest_noise_m   = static_cast<float>(wv.number("crest_noise_m"));
+        if (wv.has("crest_period_m"))  wt.crest_period_m  = static_cast<float>(wv.number("crest_period_m"));
+        if (wt.wander_m < 0.0f || wt.crest_noise_m < 0.0f ||
+            wt.wander_period_m <= 0.0f || wt.crest_period_m <= 0.0f) {
+            throw std::runtime_error("archetypes: wall wander_m and crest_noise_m need >= 0, both periods > 0");
+        }
+        // The bound the LOD agreement check would otherwise find for us, as a
+        // refusal rather than a silent red: see WallTable's comment.
+        if (wt.crest_noise_m > 0.5f * wt.crest_period_m) {
+            throw std::runtime_error("archetypes: wall crest_noise_m must stay under half crest_period_m, "
+                                     "or a mid LOD disagrees with LOD 0 by more than its own voxel");
+        }
     }
 
     // --- ADR-015 decision 6: the sites layer (layer 11) ---------------------

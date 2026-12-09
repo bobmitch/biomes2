@@ -2736,6 +2736,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--site-reasons"))                 site_reasons = true;
         else if (!std::strcmp(argv[i], "--no-sites"))                     wp.sites = false;
         else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
+        else if (!std::strcmp(argv[i], "--no-shore-spawn"))               wp.shore_spawn = false;
+        else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
         else if (!std::strcmp(argv[i], "--no-invert"))                    wp.danger_invert = false;
         else if (!std::strcmp(argv[i], "--r-land") && i + 1 < argc)       wp.r_land = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--centre-radius") && i + 1 < argc) wp.centre_radius = static_cast<float>(std::atof(argv[++i]));
@@ -3133,6 +3135,7 @@ int main(int argc, char** argv) {
     if (spawns) {
         // Where find_spawn puts the player, per seed: the engine's start.
         std::vector<float> dist;
+        std::vector<float> gap;   // v27: spawn to the ring's face
         int strict = 0;
         double ms = 0.0;
         for (int s = 0; s < nseeds; ++s) {
@@ -3155,15 +3158,34 @@ int main(int argc, char** argv) {
                               sp.met[c] ? " " : " X", sp.measured[c], sp.failed[c]);
                 crit += one;
             }
+            // v27: HOW FAR THE START IS FROM THE RING, which is what the
+            // walk to the wall is made of and which nothing printed. Against
+            // the WANDERED radius on the spawn's own bearing, not the nominal
+            // one, because that is the face the player walks up to.
+            float wall_gap = -1.0f;
+            if (sw.r_wall_m > 0.0f) {
+                const float rs = std::sqrt(sp.x * sp.x + sp.z * sp.z);
+                const float rw = wall_ring_radius(sp.x, sp.z, rs,
+                                                            worldgen::wall_params(sw, table));
+                wall_gap = rs > rw ? rs - rw : rw - rs;
+                gap.push_back(wall_gap);
+            }
             std::printf("  seed %3d  (%7.0f, %7.0f)  %5.0f m from centre, ground %5.1f m, calm weight %.2f"
-                        "  relax %d%s  [%s] %d cand of %d tested%s\n",
-                        s, sp.x, sp.z, d, sp.ground, sp.weight, sp.relax_used,
+                        "  wall %5.0f m away  shore +%4.0f m  relax %d%s  [%s] %d cand of %d tested%s\n",
+                        s, sp.x, sp.z, d, sp.ground, sp.weight, wall_gap, sp.shore_move, sp.relax_used,
                         sp.relaxed_out ? "!" : "", crit.c_str(), sp.candidates, sp.tested,
                         sp.strict ? "" : "  RELAXED");
         }
         std::sort(dist.begin(), dist.end());
         std::printf("start point over %d seeds: %d strict; distance from centre median %.0f m, max %.0f m; "
                     "search %.1f ms a seed\n", nseeds, strict, dist[dist.size() / 2], dist.back(), ms / nseeds);
+        if (!gap.empty()) {
+            std::sort(gap.begin(), gap.end());
+            std::printf("walk to the ring: median %.0f m, min %.0f m, max %.0f m"
+                        " (a jog is 5 m/s, so the median is %.0f s)\n",
+                        gap[gap.size() / 2], gap.front(), gap.back(),
+                        gap[gap.size() / 2] / 5.0f);
+        }
         return 0;
     }
 

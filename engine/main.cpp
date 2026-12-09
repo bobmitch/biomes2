@@ -8980,6 +8980,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (pre.load("game/data/pieces.json", pe)) g_renderer.set_extra_scans(pre.scan_names());
         const std::string cl(cmdline ? cmdline : "");
         if (cl.find("--no-build-scans") != std::string::npos) g_renderer.set_build_scans(false);
+        // v27: the ring's own mist, baked into the fog map inside init, so
+        // the switch has to be thrown here and not where the test runs.
+        // --build-test holds it off for every section, which is one scene
+        // for all of them rather than a confound in whichever one happens
+        // to have the wall in frame: 31c already holds the clouds and the
+        // ambient field off and this is the same kind of thing.
+        if (cl.find("--no-wall-mist") != std::string::npos ||
+            cl.find("--build-test") != std::string::npos)
+            engine::FogMap::wall_mist_scale = 0.0f;
     }
     const double init_t0 = engine::startup_now_ms();
     const bool init_ok = g_renderer.init(hwnd, error, debug_layer);
@@ -9089,10 +9098,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::fclose(sf);
             }
         }
-        // The window opens over the start, 40 m up, looking along +z at it.
+        // The window opens over the start, 40 m up, FACING THE SUNRISE.
+        //
+        // The sun's own azimuth at the hour a fresh game starts, not a
+        // hard-coded east: declination +15 at latitude 40 puts sunrise north
+        // of due east, and taking it from Sky means the facing follows if the
+        // start hour, the latitude or the declination ever move. Below the
+        // horizon at 04:30, which is fine -- only the azimuth is wanted.
+        //
+        // atan2 is allowed here and nowhere in worldgen: this is downstream
+        // of the hash. The convention is Camera's own, forward = (sin yaw,
+        // cos yaw), and it is read from the same expression cave_jump uses
+        // rather than written out again -- CLAUDE.md's standing warning is
+        // that a hand-rolled sin/cos pair here comes out mirrored.
         g_camera.x = g_spawn.x;
         g_camera.z = g_spawn.z - 60.0f;
         g_camera.y = g_spawn.ground + 40.0f;
+        {
+            float sun[3] = {0.0f, 1.0f, 0.0f}, moon[3] = {0.0f, -1.0f, 0.0f};
+            engine::Sky::light_dirs(g_items.start_hour, sun, moon);
+            const float hx = sun[0], hz = sun[2];
+            if (hx * hx + hz * hz > 1.0e-6f) {
+                g_camera.yaw = std::atan2(hx, hz);
+                g_char_yaw = g_camera.yaw;
+            }
+        }
         if (FILE* sf = std::fopen("build/startup.txt", "a")) {
             std::fprintf(sf, "%9.0f ms  seed %llu: spawn at (%.0f, %.1f, %.0f), %.0f m from the centre, "
                              "calmest biome %d at weight %.2f%s\n",
@@ -9196,7 +9226,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // items held, and what they unlock is known from second one.
             g_recipes_ok = g_recipes.load("game/data/recipes.json", g_items, rerr);
             if (g_recipes_ok) g_surv.set_recipes(&g_recipes);
-            g_surv.new_game(14.0f);
+            // The clock block's hour, not --time's: a fresh game starts
+            // before dawn so the world is travelled inwards from a lit
+            // shore, while every headless mode keeps 14 and every measured
+            // baseline in CLAUDE.md with it.
+            g_surv.new_game(g_items.start_hour);
             g_stealth.set_tuning(g_items.stealth);
         }
         // What a felled tree is worth and what it takes to break up, even
@@ -20301,6 +20335,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // --particle-burst holds layer C off for exactly this.
                     g_renderer.set_clouds(false);
                     g_renderer.set_ambient_field(false);
+                    // The RING'S OWN MIST is held off for the whole mode,
+                    // where the fog map is baked -- it is the same kind of
+                    // confound arriving from a new place, and it took this
+                    // check's drift floor from 96,733 pixels to 104,232,
+                    // within a whisker of what the hole itself is worth.
                     // THE TRACE OFF, so the two captures differ by the HOLE
                     // and by nothing else: a window's four GI parts and a
                     // solid panel's one box trace to different texels, and

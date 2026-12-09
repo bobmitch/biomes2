@@ -93,14 +93,35 @@ cbuffer WorldConstants : register(b1) {
 
     float w_wall_taper;
     float w_wall_crest;    // the seed's solved crest, metres above sea level
-    float w_wall_spare;
+    float w_wall_wander;   // v27: plan wander amplitude, 0 = a true circle
     int   w_danger_invert;
 
     float w_r_land;
+    float w_wall_wander_period;
+    float w_wall_crest_noise;
+    float w_wall_crest_period;
+
+    uint  w_s_wall;
     float w_world_spare0;
     float w_world_spare1;
     float w_world_spare2;
 };
+
+// The CPU's worldgen::wall_params, rebuilt from the constants. One place on
+// this side too, for the same reason it is one place on the other.
+WallParams real_wall_params() {
+    WallParams p;
+    p.r_wall_m      = w_r_wall_m;
+    p.half_width    = w_wall_half_width;
+    p.taper         = w_wall_taper;
+    p.crest_m       = w_wall_crest;
+    p.wander_m      = w_wall_wander;
+    p.wander_period = w_wall_wander_period;
+    p.crest_noise_m = w_wall_crest_noise;
+    p.crest_period  = w_wall_crest_period;
+    p.seed          = w_s_wall;
+    return p;
+}
 
 // The CPU's SeedWorld::l0, rebuilt from the constants.
 Layer0Params real_layer0() {
@@ -411,8 +432,7 @@ float real_terrain_height(float x, float z, float r, float voxel) {
     h = real_apply_sites(h, x, z);
     // ADR-015 decision 3, last of all, exactly as world.cpp's terrain_height
     // applies it: after the carve, the flat sites and the sites.
-    return wall_apply(h, r * w_radius, w_r_wall_m, w_wall_half_width,
-                      w_wall_taper, w_wall_crest);
+    return wall_apply(h, x, z, r * w_radius, real_wall_params(), voxel);
 }
 
 // Signed distance to the nearest entrance shaft wall.

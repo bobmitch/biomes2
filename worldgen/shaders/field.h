@@ -234,14 +234,96 @@ WG_FN float wall_shape(float d, float half_width, float taper) {
 // heightfield, and a wall inside that heightfield turns the whole interior
 // into one filled basin at crest height. Traced first and walled after, the
 // ring simply dams what it crosses.
-WG_FN float wall_apply(float h, float r_m, float r_wall_m, float half_width,
-                       float taper, float crest_m) {
-    if (r_wall_m <= 0.0f || crest_m <= 0.0f) return h;
-    const float d = r_m > r_wall_m ? r_m - r_wall_m : r_wall_m - r_m;
-    const float s = wall_shape(d, half_width, taper);
+struct WallParams {
+    float r_wall_m;        // the solved nominal radius
+    float half_width;
+    float taper;
+    float crest_m;         // the seed's solved crest, metres above sea level
+    float wander_m;        // plan wander amplitude, 0 = a true circle
+    float wander_period;
+    float crest_noise_m;   // one-sided noise on the top, 0 = a plane
+    float crest_period;
+    uint  seed;
+};
+
+// WHERE THE RING IS at a point, which since v27 is not one radius.
+//
+// The noise is sampled at the point PROJECTED ONTO THE NOMINAL RING, so it
+// varies along the ring with no angle anywhere -- x and z scaled by
+// r_wall_m / r_m, which is one divide and the sqrt the caller already has.
+// solve_wall_crest's own comment rules out indexing a crest profile BY ANGLE
+// because that needs atan, which invariant 9 forbids upstream of the hash;
+// projecting the point instead needs no angle, no table and no index.
+//
+// VOXEL 0 ON PURPOSE. octave_weight reads a voxel of 0 as "no fade", and this
+// one must not fade: it moves the ring's RADIUS, and the skirt turns a metre
+// of radius into about 13 m of height, so a faded wander would put the face
+// somewhere else at a coarse LOD and disagree with LOD 0 by the whole crest.
+// The period is kept long enough to be resolved at the coarsest voxel
+// instead. Anything that wants fine detail on this wall adds a HEIGHT, which
+// fades safely, and that is what crest_noise_m is.
+//
+// EVERY caller that asks where the wall is must come through here, or the
+// exclusion zones drift away from the geometry: worldgen::wall_near is what
+// keeps trees, rocks, forage, the flat sites, layer 11's sites and the spawn
+// off the ring, and a wall that wanders out from under its own exclusion
+// grows trees on its face.
+WG_FN float wall_ring_radius(float x, float z, float r_m, WallParams p) {
+    if (p.wander_m <= 0.0f || r_m <= 1.0f) return p.r_wall_m;
+    const float k = p.r_wall_m / r_m;
+    const float f = 1.0f / p.wander_period;
+    const float n = fbm_lod(x * k * f, z * k * f, 3, 2.0f, 0.5f,
+                            p.seed, p.wander_period, 0.0f);
+    return p.r_wall_m + p.wander_m * n;
+}
+
+// r_m and the params are metres. The crest is ONE height for the whole ring,
+// solved per seed (worldgen::solve_wall_crest) against the ground the ring
+// actually crosses, and v27's noise only ever ADDS to it.
+//
+// A crest written as "the local ground plus a rise" is NOT closed, and that
+// cost a measurement: wall_apply lifts by the crest where the shape is 1 and
+// leaves the ground alone at the skirt's foot, so a relative crest climbs
+// with any hillside the ring crosses and a player walks in over the top and
+// DOWN onto ground that was already higher. 2759 such places over 200 seeds,
+// the crest 108.5 m below the ground beside it at worst. One-sided noise
+// keeps the solved crest as the top's MINIMUM, so that failure cannot come
+// back; two-sided noise anywhere on the top reopens it exactly.
+//
+// Applied AFTER the river carve, where the flat sites are applied, and for
+// the same kind of reason: layer 5 traces its drainage on the finished
+// heightfield, and a wall inside that heightfield turns the whole interior
+// into one filled basin at crest height. Traced first and walled after, the
+// ring simply dams what it crosses.
+WG_FN float wall_apply(float h, float x, float z, float r_m, WallParams p, float voxel) {
+    if (p.r_wall_m <= 0.0f || p.crest_m <= 0.0f) return h;
+    // A CHEAP RADIAL REJECT BEFORE ANY NOISE. This runs on every terrain
+    // sample in the world, and the world must not pay an fbm for a ring it is
+    // nowhere near: reject on the nominal radius widened by the wander, which
+    // is a subtract and a compare, and only then sample.
+    const float reach = p.half_width + p.wander_m;
+    const float d0 = r_m > p.r_wall_m ? r_m - p.r_wall_m : p.r_wall_m - r_m;
+    if (d0 >= reach) return h;
+
+    const float rw = wall_ring_radius(x, z, r_m, p);
+    const float d = r_m > rw ? r_m - rw : rw - r_m;
+    const float s = wall_shape(d, p.half_width, p.taper);
     if (s <= 0.0f) return h;
-    if (crest_m <= h) return h;   // never LOWER the ground
-    return h + (crest_m - h) * s;
+
+    float crest = p.crest_m;
+    if (p.crest_noise_m > 0.0f) {
+        // Sampled in WORLD space, not along the ring, so the top picks up
+        // whatever the field says where it stands and the detail follows the
+        // meander for free. 0.5 * (1 + n) is the one-sided remap: the mean
+        // lifts the ring by half the amplitude, which solve_wall_crest does
+        // not need to know about because adding to the crest cannot open it.
+        const float f = 1.0f / p.crest_period;
+        const float n = fbm_lod(x * f, z * f, 4, 2.0f, 0.5f,
+                                p.seed + 0x9E3779B1u, p.crest_period, voxel);
+        crest = crest + p.crest_noise_m * 0.5f * (1.0f + n);
+    }
+    if (crest <= h) return h;   // never LOWER the ground
+    return h + (crest - h) * s;
 }
 
 // --- layer 4: height composition -------------------------------------------
