@@ -105,12 +105,19 @@
       {"check": "near_shore_or_river", "what": "flint"},
       {"check": "near_ore_kind", "kind": "copper_outcrop", "what": "copper"},
       {"check": "near_river", "bank": true, "what": "clay"},
-      {"check": "near_river", "min_depth_m": 1.0, "what": "a waterwheel"}
+      {"check": "near_river", "min_depth_m": 1.0, "what": "a waterwheel"},
+  {
+   "check": "far_from_wall",
+   "min_m": 800.0,
+   "what": "room to walk inward"
+  }
     ],
     "relax": [
       {"set_reach": 6000.0},
+      {"set_within": 4, "to": 300.0},
       {"drop": 3},
-      {"drop": 2}
+      {"drop": 2},
+      {"drop": 4}
     ]
   },
   "wall": {"outside_tier": 1, "pocket": 0.35, "width_m": 300.0, "taper": 0.15, "rise_m": 90.0, "abs_m": 110.0, "inside_pull": 0.3,

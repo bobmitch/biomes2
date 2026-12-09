@@ -85,7 +85,8 @@ seed draws a direction, and the first candidate along it that is outside
 the wall, passes the ground tests, and meets every criterion wins. The
 checks are a closed vocabulary -- `near_shore_or_river`, `near_river`
 (with `bank` or `min_depth_m`), `near_ore_kind`, `near_site_kind`,
-`same_landmass` -- all measured on foot on the spawn's own landmass, and
+`same_landmass`, and since v28 `far_from_wall` (with `min_m`) -- all
+measured on foot on the spawn's own landmass, and
 nothing meeting them walks a RELAX LADDER of three verbs (`set_within`,
 `set_reach`, `drop`) a rung at a time, recording which rungs it used.
 Past the last rung the old rule picks the point. **195 of 200 seeds meet
@@ -150,7 +151,7 @@ else; on seed 0 it is at r 6674 m with a 314 m crest. `danger_preferred`
 was retuned into tier order with it. **Every coordinate, `--cam` line
 and measured view in this file that predates v23 is somewhere else
 again**, and the spawn has moved from the middle of the disc to its rim:
-the ENGINE's seed 0 spawns at (6283, 7.4, 3581), where v18 put it near
+the ENGINE's seed 0 spawns at (7149, 21.2, 3868), where v18 put it near
 (736, 41.6, -288). **`validate --spawns` SALTS the seed**
 (`0x5EED * 1000003 + s`), as every per-seed listing in the checks does, so
 its "seed 0" is a different world and reads (4893, 6.5, -5646) -- which
@@ -238,6 +239,37 @@ moves the other.
   and viewer's `BIOMES_L0="shore_spawn=0,wall_noise=0"`, and the engine's
   `--no-wall-mist`. `validate --spawns` prints the walk to the ring per
   seed and how far the shore march moved the point.
+**v28 KEEPS THE START CLEAR OF THE RING BY ASKING, not by widening the
+band.** `pocket` is a share of land outside the ring, so it moves the
+walk's MEDIAN and can promise nothing about the seed that starts closest:
+v27 took the median 1061 -> 1385 m and the minimum only 280 -> 291. So the
+floor is a CRITERION now, `far_from_wall` with `min_m` 800.
+
+- **The first "clear of" check in a vocabulary of "near" ones**, and it
+  reuses `within_m` as a MINIMUM on purpose, so the ladder's `set_within`
+  loosens it by lowering what it demands exactly as it loosens the others
+  by raising theirs -- no fourth verb. The loader REFUSES it without
+  `min_m`: the near checks read 0 as "the block's reach_m", and a minimum
+  of the reach is a criterion nothing could meet.
+- **Tested FIRST**, before `meets()` takes its river lookup, which it needs
+  nothing from -- one normalise and one fbm against a bin walk. It rejects
+  hard, which is where a cheap test earns most: **throughput came back
+  DOWN to 456 ns/sample from v27's 460**, because a candidate near the ring
+  now falls out before anything dear is asked of it.
+- **800 m is where it stops being free**, and the sweep says so: at 400,
+  600 and 800 the minimum walk over 100 seeds comes out AT the threshold
+  (400, 605, 803) with the strict rate unmoved; at 1000 it falls to 844,
+  because the seeds that cannot meet it strictly were already relaxing for
+  RESOURCES. Over 200: **193 of 200 strict (96.5%)**, exactly v27's rate,
+  6 seeds on rung 1, ONE dropping this check at the last rung, 0 past the
+  ladder.
+- **THE THRESHOLD IS NOT A SMOOTH DIAL on any one seed**, which is worth
+  knowing before anyone tunes it by eye: candidates along a bearing are
+  DISCRETE, so on the engine's seed 0 the next one past 558 m is at
+  1454 m and nothing in between. 400 leaves that seed at 558 and 600 or
+  800 put it at 1454. The number sets a FLOOR over the population; where
+  one seed lands is the first candidate past it.
+
 - **THE GUARDS BUILT AT THE SPAWN ALL MOVED, and none of it was a fix.**
   `--build-test` went 5 failures to 2 (21a, 21b and 32c now pass on
   different ground), `--nav-report`'s H2 stair now PASSES while its

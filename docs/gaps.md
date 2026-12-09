@@ -2444,3 +2444,34 @@ in frame has the same confound and nobody has looked.
 - **`--leak-test` has no A/B for the ring's mist in its own report**, and
   the two reds above were diagnosed by hand with `--no-wall-mist` and a
   restored world rather than by anything the mode prints.
+
+## v28: the start's clearance from the ring
+
+`far_from_wall` with `min_m` 800 puts a FLOOR under the walk to the ring,
+which `pocket` could not: a share of land outside the ring moves the
+median and promises nothing about the seed that starts closest.
+
+**What it does not do: tune one seed.** The candidates along a bearing are
+DISCRETE, so the threshold chooses a floor over the population and the
+seed itself lands on the first candidate past it. On the engine's seed 0
+that is 558 m at a threshold of 400 and 1454 m at 600 or 800, with nothing
+between -- so raising the number by 200 m moved that seed by 900. Anyone
+tuning this by eye on one seed will conclude the dial is broken.
+
+**`--build-test`'s hut subjects are a weathervane for wherever the spawn
+lands.** Three world moves in one session each reshuffled which of them
+pass: 5 failures before v27, 2 after it (21a, 21b and 32c passing), and 5
+again after v28 with a THIRD set (21c and both 32c stairs, where the ones
+that had been failing now pass). They are built at the start, the start
+moves, and the ground under them is different each time. Nothing here was
+retuned, and the five are no more "the known-red five" than the two were:
+the subjects want ground of their own -- dug flat, or placed at a fixed
+offset from something that does not move -- rather than a number chosen to
+suit whichever world is current.
+
+**The one-seed cost of the floor is not recorded anywhere a player sees.**
+A seed whose bearing is sparse can be pushed a kilometre further out than
+the floor asks for, which is a longer first walk than the criterion
+intends; `validate --spawns` prints the walk per seed, but nothing reports
+how far the criterion MOVED the point, as `shore_move` does for v27's
+projection.

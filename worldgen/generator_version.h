@@ -313,7 +313,36 @@ namespace worldgen {
 //      was, and the minimum went 280 m -> 291 m, which the pocket moves
 //      hardly at all. Strict spawns 195/200 -> 193/200 (96.5%, bar 95%);
 //      throughput 456 -> 461 ns/sample.
-static const int kGeneratorVersion = 27;
+//  28: THE START IS KEPT CLEAR OF THE RING, by a criterion rather than by a
+//      wider band. v27 moved the walk to the ring's MEDIAN (1061 -> 1385 m
+//      over 60 seeds) and barely touched its TAIL (280 -> 291): `pocket` is
+//      a share of land outside the ring, so it widens the band everywhere
+//      and cannot promise anything about the seed that starts closest. The
+//      floor has to be asked for, and `far_from_wall` asks for it.
+//
+//      IT IS THE FIRST "CLEAR OF" CHECK in a vocabulary of "near" ones, and
+//      it reuses `within_m` as a MINIMUM on purpose: the relax ladder's
+//      set_within then loosens it by lowering what it demands, exactly as
+//      it loosens the others by raising theirs, and the ladder needs no
+//      fourth verb. The loader REFUSES it without `min_m`, because the near
+//      checks read 0 as "the spawn block's reach" and a minimum of the
+//      reach is a criterion nothing could meet.
+//
+//      TESTED FIRST, before meets() takes its river lookup, which it needs
+//      nothing from: one normalise and one fbm against a bin walk. It also
+//      rejects hard, which is where a cheap test earns most -- throughput
+//      came back DOWN to 456 ns/sample from v27's 460, because candidates
+//      near the ring now fall out before anything dear is asked of them.
+//
+//      800 m is where it stops being free, and the sweep is what says so.
+//      At 400, 600 and 800 the minimum walk over 100 seeds comes out at the
+//      threshold itself (400, 605, 803) with the strict rate unmoved; at
+//      1000 the minimum falls to 844, because the seeds that cannot meet it
+//      strictly were already relaxing for RESOURCES and land where they
+//      land. Measured over 200: 193 of 200 strict (96.5%, bar 95%), exactly
+//      v27's rate, with 6 seeds on rung 1 and ONE dropping this check at
+//      the last rung, and 0 past the ladder.
+static const int kGeneratorVersion = 28;
 
 }  // namespace worldgen
 

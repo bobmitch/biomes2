@@ -3428,6 +3428,15 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     };
     // One criterion at a point. `measured` is what it found, for the report.
     auto meets = [&](const SpawnCriterion& sc, float reach, float x, float z, float& measured) {
+        // FIRST, and before the river lookup below, which it needs nothing
+        // from: this is one normalise and one fbm where that is a bin walk.
+        if (sc.check == SPAWN_FAR_FROM_WALL) {
+            if (w.r_wall_m <= 0.0f) { measured = 1.0e9f; return true; }  // no ring to be near
+            const float rm = std::sqrt(x * x + z * z);
+            const float rw = wall_ring_radius(x, z, rm, wall_params(w, table));
+            measured = rm > rw ? rm - rw : rw - rm;
+            return measured >= sc.within_m;
+        }
         const float within = sc.within_m > 0.0f ? sc.within_m : reach;
         float rw = 0.0f, rd = 0.0f;
         const float dr = river_within(x, z, within, rw, rd);
@@ -3539,7 +3548,12 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     // a march last.
     std::vector<size_t> order;
     {
-        const int cost[SPAWN_CHECK_COUNT] = {2, 0, 3, 1, 0};
+        // What each check costs, so the sweep pays for the dear ones only
+        // on candidates the cheap ones already let through. far_from_wall is
+        // a 1: one fbm, dearer than a lookup and far cheaper than an ore
+        // scan -- and it rejects hard, which is where a cheap test earns
+        // most.
+        const int cost[SPAWN_CHECK_COUNT] = {2, 0, 3, 1, 0, 1};
         for (size_t c = 0; c < st.require.size() && c < 8; ++c) order.push_back(c);
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
             const int ca = cost[st.require[a].check], cb = cost[st.require[b].check];
