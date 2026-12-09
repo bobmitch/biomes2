@@ -15510,7 +15510,31 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // assertions are about the map, the cells and the collision, and
         // aiming a camera at twelve exact poses proves nothing more.
         const engine::WorldGpu& wg = g_renderer.world();
+        // THE GROUND IN THIS MODE IS THE EDIT STORE'S, not wg.height()'s.
+        // wg.height is the 2.5D GENERATED surface and goes on answering
+        // with the hillside that was there before a pad was cut, so a
+        // check that aimed at it was aiming metres over the ground its own
+        // subject stands on -- the terrain ray landing 3.09 m from where
+        // it was pointed, and a run of walls on a dead level pad "failing"
+        // to climb the 0.86 m the generated hill still claims. It is also
+        // the truer answer where nothing is dug: ground_below marches the
+        // real surface, layer 6's overhang displacement and all, which is
+        // what a piece is placed on.
+        auto gnd = [&](float x, float z) {
+            return g_renderer.ground_below(x, z, wg.height(x, z) + 30.0f);
+        };
         g_renderer.set_vsync(true);
+        // AND THE WEATHER IS PINNED, for the reason the wall's mist and the
+        // clouds already are: every section here compares two captures of
+        // one scene, so anything moving on the weather's own clock is a
+        // drift floor rather than a measurement. On automatic weather that
+        // depends on the SEED -- seed 7 came up wet and read 917,756 of
+        // 921,600 pixels moving between two IDENTICAL captures, the whole
+        // frame, taking 31c and 26b down with it. Pinning the storm dial
+        // also takes the weather off automatic and leaves the wind at the
+        // 0.5 m/s a calm is.
+        g_renderer.set_sea_state(0.0f);
+        g_renderer.set_rain_on(false);
         g_walk = true;
         std::remove("build/build_test.txt");
         auto frame = [&](float tt) -> bool {
@@ -15527,7 +15551,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             return true;
         };
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
-        g_camera.y = wg.height(g_camera.x, g_camera.z) + 2.0f;
+        g_camera.y = gnd(g_camera.x, g_camera.z) + 2.0f;
         for (int i = 0; i < 600 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
         for (int i = 0; i < 8; ++i) frame(0.0f);
 
@@ -15547,6 +15571,62 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         std::fprintf(f, "build test at the spawn (%.1f, %.1f), %d piece types\n\n",
                      g_spawn.x, g_spawn.z, g_pieces.size());
 
+        // THE SUBJECTS GET GROUND OF THEIR OWN, DUG, rather than the
+        // flattest the world happens to offer within nine metres.
+        //
+        // Hunting for it was the old rule and it is a weathervane: the
+        // search took whatever was flattest however bad, and at v28's spawn
+        // that was 0.73 m of relief over 5 m -- a 15% grade, which is why
+        // the stair walks and the post-and-beam lattice failed. Three world
+        // moves in one session each reshuffled WHICH of these sections
+        // passed -- 5 failures, then 2, then 5 with a different set --
+        // because every one is built on whatever the start happens to sit
+        // on. --overhang phase B settled this argument already: it digs its
+        // own ceiling so the verdict cannot depend on the world.
+        //
+        // IT IS A CUT, NEVER A FILL. The target is the LOWEST ground over
+        // the pad, so the pad is carved out of what is there; a fill would
+        // have to invent material under the subjects, and a sphere fill
+        // leaves a dome where a cut leaves the plane it cuts to.
+        //
+        // Spheres of kR centred kR ABOVE the plane, on a grid of kS: each
+        // one's bottom touches the plane, so their union takes everything
+        // over it, and what is left between two neighbours is
+        // kR - sqrt(kR^2 - (kS/2)^2) -- 8 cm here, a ripple at a 2 m period
+        // that Jolt's 0.4 m step does not notice.
+        //
+        // AFTERWARDS THE GROUND IS THE EDIT STORE'S, NOT gnd()'s,
+        // which still answers with the generated terrain. Every subject on
+        // a pad takes the pad's own height from here instead -- and that
+        // alone fixes 21c, whose posts each stood at their own wg.height
+        // while the beams spanned from the middle one's.
+        // BIOMES_BUILD_PAD=0 leaves the ground as the world made it, which
+        // is the A/B: it says whether a failure is the subject's or the
+        // hillside's, and it is the only way to ask that question of a
+        // seed whose ground has already been cut.
+        const bool pad_on = [] { const char* e = std::getenv("BIOMES_BUILD_PAD");
+                                 return !(e && e[0] == '0'); }();
+        auto level_pad = [&](float cx, float cz, float hx, float hz) -> float {
+            const float kR = 6.0f, kS = 2.0f;
+            float lo = 1e30f;
+            for (float z = cz - hz; z <= cz + hz + 0.01f; z += 2.0f)
+                for (float x = cx - hx; x <= cx + hx + 0.01f; x += 2.0f)
+                    lo = (std::min)(lo, gnd(x, z));
+            if (!pad_on) return gnd(cx, cz);
+            for (float z = cz - hz; z <= cz + hz + 0.01f; z += kS)
+                for (float x = cx - hx; x <= cx + hx + 0.01f; x += kS)
+                    g_renderer.dig(x, lo + kR, z, kR, -4.0f, 1);   // NEGATIVE strength is the cut
+            // A CUT IS NOT GROUND UNTIL IT HAS BEEN MESHED AND HANDED TO
+            // PHYSICS, and the pad is scores of chunks against a budget of
+            // a handful a frame. Eight frames left every ghost refusing to
+            // stand on ground that was no longer there and the aim ray
+            // going through the hole to whatever was 124 m behind it, so
+            // the settle is the helper's own business rather than each
+            // caller's to remember.
+            for (int i = 0; i < 240; ++i) frame(0.0f);
+            return lo;
+        };
+
         // Open ground a little way from the spawn, so the hut is not in a
         // tree. Flattest of a few tries.
         float site[3] = {g_spawn.x, 0.0f, g_spawn.z};
@@ -15558,15 +15638,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 float lo = 1e30f, hi = -1e30f;
                 for (int k = 0; k < 4; ++k) {
                     const float ox = (k & 1) ? 2.5f : -2.5f, oz = (k & 2) ? 2.5f : -2.5f;
-                    const float y = wg.height(cx + ox, cz + oz);
+                    const float y = gnd(cx + ox, cz + oz);
                     lo = (std::min)(lo, y);
                     hi = (std::max)(hi, y);
                 }
                 if (hi - lo < best) { best = hi - lo; site[0] = cx; site[2] = cz; }
             }
-            site[1] = wg.height(site[0], site[2]);
-            std::fprintf(f, "site (%.1f, %.2f, %.1f), %.2f m of relief over 5 m\n\n", site[0], site[1],
-                         site[2], best);
+            const double t_lvl = engine::startup_now_ms();
+            site[1] = level_pad(site[0], site[2], 16.0f, 16.0f);
+            std::fprintf(f, "site (%.1f, %.2f, %.1f): %.2f m of relief over 5 m before a 32 m "
+                            "pad was cut under it, in %.0f ms\n\n", site[0], site[1], site[2],
+                         best, engine::startup_now_ms() - t_lvl);
         }
 
         // Stand the player beside it and give them timber.
@@ -15652,10 +15734,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // moved the room's ambient mean 137.6 -> 135.4 against a 244 that
         // needed halving. Kept because one deck is right, not because it
         // fixed anything.
-        float hy = wg.height(hx, hz);
+        float hy = gnd(hx, hz);
         for (int i = 0; i < 4; ++i) {
             const float gx = hx + ((i & 1) ? 1.0f : -1.0f), gz = hz + ((i & 2) ? 1.0f : -1.0f);
-            const float g = wg.height(gx, gz);
+            const float g = gnd(gx, gz);
             if (g > hy) hy = g;
         }
         int placed = 0;
@@ -15780,7 +15862,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             check(!g2.ok, std::string("a wall in mid air: ") + (g2.ok ? "ALLOWED" : g2.why));
             // On the ground but far outside the workbench's 50 m.
             a.ground[0] = bench_at[0] + 120.0f; a.ground[2] = bench_at[2];
-            a.ground[1] = wg.height(a.ground[0], a.ground[2]);
+            a.ground[1] = gnd(a.ground[0], a.ground[2]);
             for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
             a.eye[1] += 3.0f;
             engine::build::Ghost g3 = g_placement.solve(a);
@@ -15928,7 +16010,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // only tuning number snapping has; a test that never goes
             // past its edge is not testing it.
             a.ground[0] = hx + 40.0f; a.ground[2] = hz + 40.0f;
-            a.ground[1] = wg.height(a.ground[0], a.ground[2]);
+            a.ground[1] = gnd(a.ground[0], a.ground[2]);
             for (int k = 0; k < 3; ++k) { a.eye[k] = a.ground[k]; a.hand[k] = a.ground[k]; }
             a.eye[1] += 3.0f;
             a.dir[0] = 0.0f; a.dir[1] = -1.0f; a.dir[2] = 0.0f;
@@ -15954,7 +16036,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         std::fprintf(f, "\n6b. a 2x2 deck, extended by pointing at it\n");
         {
             const float dx = site[0] - 10.0f, dz = site[2] + 9.0f;
-            const float dy = wg.height(dx, dz);
+            const float dy = gnd(dx, dz);
             const float dpos[3] = {dx, dy, dz};
             const float drot[4] = {0, 0, 0, 1};
             const uint32_t d0 = g_structures.place(t_floor, dpos, drot, g_surv.game_seconds());
@@ -16083,7 +16165,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // upper half so the terrain ray finds nothing: the piece ray
             // is the whole of the question.
             const float wx = head[0], wz = head[2] + 3.0f;
-            const float wy = wg.height(wx, wz);
+            const float wy = gnd(wx, wz);
             const float wpos[3] = {wx, wy, wz};
             const float wrot[4] = {0, 0, 0, 1};
             const uint32_t wid = g_structures.place(t_wall, wpos, wrot, g_surv.game_seconds(), true);
@@ -16153,7 +16235,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 float head2[3];
                 chop_origin(head2);
                 const float gx = head2[0], gz = head2[2] + 3.5f;
-                const float gy = wg.height(gx, gz);
+                const float gy = gnd(gx, gz);
                 float dir2[3] = {gx - head2[0], gy - head2[1], gz - head2[2]};
                 const float dl2 = std::sqrt(dir2[0] * dir2[0] + dir2[1] * dir2[1] + dir2[2] * dir2[2]);
                 for (int k = 0; k < 3; ++k) dir2[k] /= dl2;
@@ -16305,14 +16387,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // Section 4 ran the character at the hut's wall and left
                 // them there; stand them back by the bench, on the far
                 // side from the hut, so the ray cannot find a hut piece.
-                g_physics.place_character(site[0] - 5.0f, wg.height(site[0] - 5.0f, site[2] - 5.0f) + 1.0f,
+                g_physics.place_character(site[0] - 5.0f, gnd(site[0] - 5.0f, site[2] - 5.0f) + 1.0f,
                                           site[2] - 5.0f);
                 for (int i = 0; i < 40; ++i) {
                     g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
                     g_physics.character_position(g_feet);
                     frame(0.0f);
                 }
-                const float target[3] = {site[0] - 2.5f, wg.height(site[0] - 2.5f, site[2] - 2.5f),
+                const float target[3] = {site[0] - 2.5f, gnd(site[0] - 2.5f, site[2] - 2.5f),
                                          site[2] - 2.5f};
                 float head[3];
                 chop_origin(head);
@@ -16421,7 +16503,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // is what "a run of walls" means; stepping across it
                 // instead lays six parallel panels that cannot join.
                 const float tx = sx + float(i) * 2.0f, tz = sz;
-                const float ty = wg.height(tx, tz);
+                const float ty = gnd(tx, tz);
                 g_physics.place_character(tx, ty + 1.0f, tz - 3.0f);
                 for (int k = 0; k < 30; ++k) {
                     g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
@@ -16457,10 +16539,28 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     const float fwd_local[3] = {0.0f, 0.0f, 1.0f};
                     float face[3];
                     engine::build::piece_dir(q.rot, fwd_local, face);
-                    const float d2 = -(face[0] * dir[0] + face[1] * dir[1] + face[2] * dir[2]);
+                    // COMPARE HEADINGS, NOT THE 3D AIM. A piece's pose is
+                    // a YAW, so `face` is horizontal -- while the player is
+                    // looking DOWN at the ground three metres ahead, about
+                    // 24 degrees, which caps the 3D dot at cos(24) = 0.912
+                    // however perfectly the wall faces them. The old bound
+                    // of 0.9 sat a hundredth under that ceiling, so what
+                    // this measured was how steeply the test's own camera
+                    // happened to be looking -- which is the GROUND, and it
+                    // read 0.883, 0.887 and 0.865 on three worlds in a row
+                    // while the facing was right in all three. Flattened,
+                    // the only error left is the facing's own snap to the
+                    // wheel's 22.5 degrees, so half a step is the bound:
+                    // cos(11.25) = 0.981.
+                    const float fh = std::sqrt(face[0] * face[0] + face[2] * face[2]);
+                    const float dh = std::sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
+                    const float d2 = (fh > 1e-4f && dh > 1e-4f)
+                                         ? -(face[0] * dir[0] + face[2] * dir[2]) / (fh * dh)
+                                         : 0.0f;
                     std::snprintf(buf, sizeof buf,
-                                  "the first wall faces the player who put it down (%.3f)", d2);
-                    check(d2 > 0.9f, buf);
+                                  "the first wall faces the player who put it down, by HEADING "
+                                  "(%.3f; half a 22.5 deg step is 0.981)", d2);
+                    check(d2 > 0.975f, buf);
                 }
                 const float yaw = std::atan2(2.0f * (q.rot[3] * q.rot[1] + q.rot[0] * q.rot[2]),
                                              1.0f - 2.0f * (q.rot[1] * q.rot[1] + q.rot[0] * q.rot[0]));
@@ -16487,7 +16587,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     if (std::fabs(ys[i] - ys[0]) < 0.01f) ++level;
                 }
                 const float climb = ys.back() - ys[0];
-                const float slope = wg.height(sx + 10.0f, sz) - wg.height(sx, sz);
+                const float slope = gnd(sx + 10.0f, sz) - gnd(sx, sz);
                 std::snprintf(buf, sizeof buf,
                               "%zu of 6 stand, collinear to %.3f m, square to %.2f deg, on the "
                               "module to %.3f m; %d on the level, and the run climbs %.2f m "
@@ -16519,7 +16619,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 uint32_t made[2] = {0, 0};
                 for (int c = 0; c < 2; ++c) {
                     const float tx = spot[c][0], tz = spot[c][1];
-                    const float ty = wg.height(tx, tz);
+                    const float ty = gnd(tx, tz);
                     g_build_turn = c == 0 ? 2 : 0;    // 45 degrees on the first only
                     g_physics.place_character(tx + from[c][0], ty + 1.0f, tz + from[c][1]);
                     for (int k = 0; k < 30; ++k) {
@@ -16575,7 +16675,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         std::fprintf(f, "\n10. a wall on each of a floor's four edges\n");
         {
             const float fx = site[0] - 4.0f, fz = site[2] + 7.0f;
-            const float fy = wg.height(fx, fz);
+            const float fy = gnd(fx, fz);
             const float fpos[3] = {fx, fy, fz};
             const float frot[4] = {0, 0, 0, 1};
             const uint32_t fid = g_structures.place(t_floor, fpos, frot, g_surv.game_seconds());
@@ -16689,9 +16789,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const engine::build::PieceDef& w2 = g_pieces[t_wall];
             const engine::build::PieceDef& f2 = g_pieces[t_floor];
             const float bx = site[0] + 6.0f, bz = site[2] + 7.0f;
-            const float by = wg.height(bx, bz);
+            const float by = gnd(bx, bz);
             const float wpos[3] = {bx, by, bz};
-            const float fpos2[3] = {bx + 5.0f, wg.height(bx + 5.0f, bz), bz};
+            const float fpos2[3] = {bx + 5.0f, gnd(bx + 5.0f, bz), bz};
             const float ident[4] = {0, 0, 0, 1};
             const uint32_t wid = g_structures.place(t_wall, wpos, ident, g_surv.game_seconds());
             const uint32_t f2id = g_structures.place(t_floor, fpos2, ident, g_surv.game_seconds());
@@ -16784,7 +16884,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                           bd.hi[0] - bd.lo[0] > 1.5f && bd.hi[1] - bd.lo[1] < 0.5f, buf);
 
                 const float px = site[0] + 6.0f, pz = site[2] + 12.0f;
-                const float py = wg.height(px, pz);
+                const float py = gnd(px, pz);
                 const float ppos[3] = {px, py, pz};
                 const float ident[4] = {0, 0, 0, 1};
                 const uint32_t pid = g_structures.place(t_post, ppos, ident, g_surv.game_seconds());
@@ -16819,7 +16919,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // And the post itself STANDS when it is put on a floor.
                 {
                     const float fx = px + 4.0f, fz = pz;
-                    const float fy = wg.height(fx, fz);
+                    const float fy = gnd(fx, fz);
                     const float fp[3] = {fx, fy, fz};
                     const uint32_t fid2 =
                         g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
@@ -16889,11 +16989,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float out_local[3] = {0.0f, 0.0f, -2.6f};
                 float stand[3];
                 engine::build::piece_point(tw->pos, tw->rot, out_local, stand);
-                stand[1] = wg.height(stand[0], stand[2]);
+                stand[1] = gnd(stand[0], stand[2]);
                 const float back_local[3] = {0.0f, 0.0f, -6.0f};
                 float from[3];
                 engine::build::piece_point(tw->pos, tw->rot, back_local, from);
-                from[1] = wg.height(from[0], from[2]) + 1.6f;
+                from[1] = gnd(from[0], from[2]) + 1.6f;
                 const float look2[3] = {stand[0] - from[0],
                                         stand[1] + wh2 * 0.5f - from[1],
                                         stand[2] - from[2]};
@@ -17014,7 +17114,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // through it and the 2.30 m one could not.
             if (t_post3 >= 0 && t_beam3 >= 0) {
                 const float dx = site[0] + 14.0f, dz = site[2] + 4.0f;
-                const float dy = wg.height(dx, dz);
+                const float dy = gnd(dx, dz);
                 const float fp[3] = {dx, dy, dz};
                 const float ft = g_pieces[t_floor].thickness;
                 const uint32_t fid = g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
@@ -17059,11 +17159,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // radius short of the eave, with the mesh they walk in.
             if (t_roof3 >= 0) {
                 const float rx = site[0] + 14.0f, rz = site[2] + 10.0f;
-                const float ry = wg.height(rx, rz) + 1.4f;
+                const float ry = gnd(rx, rz) + 1.4f;
                 const float rp[3] = {rx, ry, rz};
                 const uint32_t rid = g_structures.place(t_roof3, rp, ident, g_surv.game_seconds());
                 check(rid != 0, "a roof, its eave 1.4 m up and its ridge 3.4 m");
-                g_physics.place_character(rx, wg.height(rx, rz + 3.5f) + 1.0f, rz + 3.5f);
+                g_physics.place_character(rx, gnd(rx, rz + 3.5f) + 1.0f, rz + 3.5f);
                 for (int i = 0; i < 30; ++i) {
                     g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
                     g_physics.character_position(g_feet);
@@ -17106,7 +17206,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const int t_wall3 = g_pieces.find("wood_wall_2x2");
             if (t_wall3 >= 0 && t_roof3 >= 0) {
                 const float ex = site[0] + 20.0f, ez = site[2] + 4.0f;
-                const float ey = wg.height(ex, ez) + 0.3f;
+                const float ey = gnd(ex, ez) + 0.3f;
                 const float ft = g_pieces[t_floor].thickness;
                 const float yaw90[4] = {0.0f, std::sin(0.25f * 3.14159265f), 0.0f,
                                         std::cos(0.25f * 3.14159265f)};
@@ -17140,7 +17240,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // and can once they are clear.
             if (t_beam3 >= 0) {
                 const float cx = site[0] + 26.0f, cz = site[2] + 4.0f;
-                const float cy = wg.height(cx, cz) + 0.3f;
+                const float cy = gnd(cx, cz) + 0.3f;
                 const float ft = g_pieces[t_floor].thickness;
                 const float fp[3] = {cx, cy, cz}, fp2[3] = {cx, cy, cz + 2.0f}, fp0[3] = {cx, cy, cz - 2.0f};
                 const float bp[3] = {cx, cy + ft + 1.35f, cz};
@@ -17210,7 +17310,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
             if (t_r1 >= 0 && t_r2 >= 0) {
                 const float bx = site[0] - 16.0f, bz = site[2] - 10.0f;
-                const float by = wg.height(bx, bz) + 3.0f;
+                const float by = gnd(bx, bz) + 3.0f;
                 // ONE 2 x 2, as the thing to match -- WORKED OUT, NOT
                 // PLACED. A roof standing in the same space is the
                 // nearest box to every aim point the four are built
@@ -17325,7 +17425,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // between them is eight notches and where the player points.
             if (t_r1 >= 0) {
                 const float cx2 = site[0] - 34.0f, cz2 = site[2] - 10.0f;
-                const float cy2 = wg.height(cx2, cz2) + 3.0f;
+                const float cy2 = gnd(cx2, cz2) + 3.0f;
                 const float cp[3] = {cx2, cy2, cz2};
                 const uint32_t c1 = g_structures.place(t_r1, cp, ident, g_surv.game_seconds());
                 const engine::build::PieceDef& cd2 = g_pieces[t_r1];
@@ -17393,7 +17493,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // it compounds.
             if (t_r1 >= 0 && t_r2 >= 0) {
                 const float px = site[0] - 30.0f, pz = site[2] - 16.0f;
-                const float py = wg.height(px, pz) + 3.0f;
+                const float py = gnd(px, pz) + 3.0f;
                 const float pp[3] = {px, py, pz};
                 const uint32_t pid = g_structures.place(t_r2, pp, ident, g_surv.game_seconds());
                 float big4[4][3];
@@ -17483,7 +17583,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // this check read that metre as a failure.
             if (t_r1 >= 0 && t_p12 >= 0) {
                 const float gx = site[0] - 26.0f, gz = site[2] - 10.0f;
-                const float gy = wg.height(gx, gz);
+                const float gy = gnd(gx, gz);
                 const float half[4] = {0, 1, 0, 0};     // a half turn about y
                 const float wa[3] = {gx, gy, gz - 1.0f};
                 const float wb[3] = {gx, gy, gz + 1.0f};
@@ -17550,7 +17650,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // meet exactly, and their plate is 26.6 degrees, not 45.
             if (t_r27 >= 0) {
                 const float sx = site[0] - 16.0f, sz = site[2] - 16.0f;
-                const float sy = wg.height(sx, sz) + 3.0f;
+                const float sy = gnd(sx, sz) + 3.0f;
                 const float sp[3] = {sx, sy, sz};
                 const uint32_t s1 = g_structures.place(t_r27, sp, ident, g_surv.game_seconds());
                 const engine::build::PieceDef& sd = g_pieces[t_r27];
@@ -17624,7 +17724,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             for (int c = 0; c < 3; ++c) {
                 if (t_f1 < 0 || cases[c].type < 0) { check(false, "the pieces are in the table"); continue; }
                 const float ox = site[0] - 20.0f + float(c) * 6.0f, oz = site[2] - 22.0f;
-                const float oy = wg.height(ox, oz);
+                const float oy = gnd(ox, oz);
                 const float op[3] = {ox, oy, oz};
                 const uint32_t sid = g_structures.place(cases[c].type, op, ident,
                                                         g_surv.game_seconds());
@@ -17680,7 +17780,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // and both through a save.
             if (t_p12b >= 0) {
                 const float gx2 = site[0] - 20.0f, gz2 = site[2] - 28.0f;
-                const float gy2 = wg.height(gx2, gz2);
+                const float gy2 = gnd(gx2, gz2);
                 const float lo_p[3] = {gx2, gy2, gz2};
                 const float ident2[4] = {0, 0, 0, 1};
                 const uint32_t low = g_structures.place(t_p12b, lo_p, ident2,
@@ -18017,7 +18117,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         {
             // Open meadow well clear of the hut and of every test piece.
             const float gx = site[0] - 40.0f, gz = site[2] - 40.0f;
-            const float gy = wg.height(gx, gz);
+            const float gy = gnd(gx, gz);
             const bool had_grass = g_renderer.foliage_on();
             const bool had_trees2 = g_renderer.trees_on();
             g_renderer.set_foliage(true);
@@ -18044,7 +18144,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 yaw_q(0.0f, q0);
                 for (int i = 0; i < 4; ++i) {
                     const float px = gx + ((i & 1) ? 1.0f : -1.0f), pz = gz + ((i & 2) ? 1.0f : -1.0f);
-                    const float p[3] = {px, wg.height(px, pz), pz};
+                    const float p[3] = {px, gnd(px, pz), pz};
                     deck.push_back(g_structures.place(t_floor, p, q0, 0.0));
                 }
             }
@@ -18120,7 +18220,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // can be told apart in the same picture.
             {
                 const float cx = hx - 14.0f, cz = hz + 10.0f;
-                const float cy = wg.height(cx, cz);
+                const float cy = gnd(cx, cz);
                 const float ident[4] = {0, 0, 0, 1};
                 const float wp[3] = {cx, cy, cz};
                 uint32_t sw = g_structures.place(t_wall, wp, ident, g_surv.game_seconds());
@@ -18131,7 +18231,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     float top = 0.0f;
                     for (int k = 0; k < 2; ++k) {
                         const float ox = cx + 3.0f + float(k) * 2.0f;
-                        top = (std::max)(top, wg.height(ox, cz));
+                        top = (std::max)(top, gnd(ox, cz));
                     }
                     for (int k = 0; k < 2; ++k) {
                         const float pp[3] = {cx + 3.0f + float(k) * 2.0f, top, cz};
@@ -18309,16 +18409,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // Integer coordinates, so the pieces land on the 1 m module and
             // the probe lattice meets them in the phase that starves it.
             const float bx = std::floor(site[0]) - 60.0f, bz = std::floor(site[2]) - 60.0f;
+            // A pad each: these three stand 60 m off the site and 20 m
+            // apart, so one pad covering them would be a 56 m strip of
+            // cut for three subjects a few metres across.
+            const float y21a = level_pad(bx,          bz, 8.0f, 8.0f);
+            const float y21b = level_pad(bx + 20.0f,  bz, 8.0f, 8.0f);
+            const float y21c = level_pad(bx + 40.0f,  bz, 9.0f, 9.0f);
+            settle3();
 
             // 21a. a corridor ONE MODULE wide, open to the sky.
             {
                 const float cx = bx, cz = bz;
-                const float gy = wg.height(cx, cz);
+                const float gy = y21a;
                 const size_t a0 = shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f,
                                          "build/nf_corridor_before.bmp");
                 for (int k = -1; k <= 1; ++k) {
-                    put(t_wall, cx - 0.5f, wg.height(cx - 0.5f, cz + 2.0f * float(k)), cz + 2.0f * float(k), 90.0f);
-                    put(t_wall, cx + 0.5f, wg.height(cx + 0.5f, cz + 2.0f * float(k)), cz + 2.0f * float(k), 90.0f);
+                    put(t_wall, cx - 0.5f, gy, cz + 2.0f * float(k), 90.0f);
+                    put(t_wall, cx + 0.5f, gy, cz + 2.0f * float(k), 90.0f);
                 }
                 settle3();
                 const size_t a1 = shoot3(cx, gy + 1.0f, cz - 4.0f, 0.0f, 0.0f, "build/nf_corridor.bmp");
@@ -18333,7 +18440,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // 21b. a crawlspace: a deck one metre up, three sides closed.
             {
                 const float cx = bx + 20.0f, cz = bz;
-                const float gy = wg.height(cx, cz);
+                const float gy = y21b;
                 const size_t b0 = shoot3(cx, gy + 0.45f, cz + 1.5f, 3.14159265f, 0.0f,
                                          "build/nf_crawl_before.bmp");
                 for (int i = 0; i < 4; ++i)
@@ -18357,14 +18464,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // 21c. posts and beams: thin pieces, air everywhere, no room.
             {
                 const float cx = bx + 40.0f, cz = bz;
-                const float gy = wg.height(cx, cz);
+                const float gy = y21c;
                 const size_t c0 = shoot3(cx, gy + 1.6f, cz - 5.0f, 0.0f, -0.05f,
                                          "build/nf_lattice_before.bmp");
                 const float ph = (t_post3 >= 0) ? g_pieces[t_post3].h : 2.0f;
                 for (int i = -1; i <= 1; ++i)
                     for (int k = -1; k <= 1; ++k)
-                        put(t_post3, cx + 2.0f * float(i), wg.height(cx + 2.0f * float(i), cz + 2.0f * float(k)),
-                            cz + 2.0f * float(k), 0.0f);
+                        put(t_post3, cx + 2.0f * float(i), gy, cz + 2.0f * float(k), 0.0f);
                 for (int k = -1; k <= 1; ++k) {
                     put(t_beam3, cx, gy + ph, cz + 2.0f * float(k), 0.0f);
                     put(t_beam3, cx + 2.0f * float(k), gy + ph, cz, 90.0f);
@@ -18385,7 +18491,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // interior is a leak rather than a lighting choice.
             {
                 const float cx = bx + 60.0f, cz = bz;
-                const float cy = wg.height(cx, cz) + 3.5f;
+                const float cy = gnd(cx, cz) + 3.5f;
                 const float ft = (t_floor >= 0) ? g_pieces[t_floor].thickness : 0.12f;
                 // The cavity is cy .. cy + 1: the panels stand in it, the
                 // lower floor's TOP is its base and the upper floor's foot
@@ -18441,7 +18547,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // no camera, so nothing about the grid's phase can hide it.
             {
                 const float cx = bx + 80.0f, cz = bz;
-                const float gy = wg.height(cx, cz);
+                const float gy = gnd(cx, cz);
                 // Three heights up the crossing column, which is the
                 // 0.12 x 0.12 m of plan where both walls hold the point.
                 auto worst_at = [&]() {
@@ -19964,7 +20070,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 };
                 for (int rm = 0; rm < 4; ++rm) {
                     const float cx = bx30 + float(rm % 2) * 6.0f, cz = bz30 + float(rm / 2) * 6.0f;
-                    const float gy = wg.height(cx, cz);
+                    const float gy = gnd(cx, cz);
                     float qa[4], qb[4];
                     yq30(rm == 3 ? 22.5f : 0.0f, qa);
                     yq30(rm == 3 ? 112.5f : 90.0f, qb);
@@ -19997,7 +20103,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // gathering cannot disagree about what a box IS.
                 std::vector<engine::build::Structures::Box> ref30(4096);
                 size_t tot30 = 0;
-                const float mid30[3] = {bx30 + 3.0f, wg.height(bx30, bz30) + 2.0f, bz30 + 3.0f};
+                const float mid30[3] = {bx30 + 3.0f, gnd(bx30, bz30) + 2.0f, bz30 + 3.0f};
                 const size_t ng = g_structures.boxes_near(mid30, 400.0f, ref30.size(),
                                                           ref30.data(), &tot30);
                 std::snprintf(buf, sizeof buf,
@@ -20053,7 +20159,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                         const float fv = v - std::floor(v);
                         const float ox = bx30 - 3.0f + fu * 14.0f;
                         const float oz = bz30 - 3.0f + fv * 14.0f;
-                        const float oy = wg.height(ox, oz) + 0.4f + 4.2f * float(i % 3);
+                        const float oy = gnd(ox, oz) + 0.4f + 4.2f * float(i % 3);
                         const float org[3] = {ox, oy, oz};
                         const float a = float(i) * 2.39996323f;
                         const float c = -1.0f + 2.0f * (float(i) + 0.5f) / 4000.0f;
@@ -20091,7 +20197,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                         const float fu = u - std::floor(u);
                         const float ox = bx30 - 2.0f + fu * 12.0f;
                         const float oz = bz30 + 3.0f;
-                        const float oy = wg.height(ox, oz) + 1.0f;
+                        const float oy = gnd(ox, oz) + 1.0f;
                         const float org[3] = {ox, oy, oz};
                         const float a = float(i) * 2.39996323f;
                         const float c = -1.0f + 2.0f * (float(i) + 0.5f) / 2000.0f;
@@ -20520,13 +20626,19 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // inside its slope limit and nowhere near the navmesh's.
             {
                 const float ident[4] = {0, 0, 0, 1};
+                // Both stairs and the run-up at them, on one pad. A stair
+                // walk is the section most sensitive to the ground there
+                // is: the subject's foot, its head and the approach all
+                // have to be on one plane, or the 0.25 m the check allows
+                // is spent on the hillside before the first tread.
+                const float y32 = level_pad(site[0] + 18.0f, site[2] + 16.0f, 10.0f, 8.0f);
                 for (int q = 0; q < 2; ++q) {
                     const int si = g_pieces.find(ids[q]);
                     if (si < 0) continue;
                     const engine::build::PieceDef& sd = g_pieces[si];
                     const float climb = sd.rise > 0.0f ? sd.rise : sd.h;
                     const float sx = site[0] + 14.0f + 8.0f * float(q), sz = site[2] + 16.0f;
-                    const float gy = wg.height(sx, sz);
+                    const float gy = y32;
                     const float sp[3] = {sx, gy, sz};
                     const uint32_t sid = g_structures.place(si, sp, ident, g_surv.game_seconds());
                     build_world_changed();
@@ -20774,7 +20886,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                       "34b ...and it does NOT occlude light, which is what empties the tree");
                 // Its own ground, well clear of everything sections 2-33 built.
                 const float cx = site[0] + 60.0f, cz = site[2] + 60.0f;
-                const float pos[3] = {cx, wg.height(cx, cz), cz};
+                const float pos[3] = {cx, gnd(cx, cz), cz};
                 const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
                 engine::build::Structures lone;
                 lone.place(cf, pos, rot, 0.0);

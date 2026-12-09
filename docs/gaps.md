@@ -2458,16 +2458,49 @@ that is 558 m at a threshold of 400 and 1454 m at 600 or 800, with nothing
 between -- so raising the number by 200 m moved that seed by 900. Anyone
 tuning this by eye on one seed will conclude the dial is broken.
 
-**`--build-test`'s hut subjects are a weathervane for wherever the spawn
-lands.** Three world moves in one session each reshuffled which of them
-pass: 5 failures before v27, 2 after it (21a, 21b and 32c passing), and 5
-again after v28 with a THIRD set (21c and both 32c stairs, where the ones
-that had been failing now pass). They are built at the start, the start
-moves, and the ground under them is different each time. Nothing here was
-retuned, and the five are no more "the known-red five" than the two were:
-the subjects want ground of their own -- dug flat, or placed at a fixed
-offset from something that does not move -- rather than a number chosen to
-suit whichever world is current.
+**`--build-test`'s subjects HAVE ground of their own now, and what was
+left is three genuine faults.** They had been a weathervane for wherever
+the spawn landed: three world moves in one session each reshuffled which
+of them passed -- 5 failures before v27, 2 after it, 5 again after v28
+with a THIRD set -- because every subject was built on whatever the start
+happened to sit on, and the site search took the flattest of 24 points on
+one 9 m ring however bad it was (0.73 m of relief over 5 m at v28's
+spawn, a 15% grade). `level_pad` cuts them a pad instead, as `--overhang`
+phase B digs its own ceiling, and the ground-dependent failures are gone
+on every seed tried: seed 0 **5 -> 1**, seed 1 **0**, seed 7 **4 -> 2**
+(`BIOMES_BUILD_PAD=0` is the A/B). What survives is world-independent and
+NOT retuned:
+
+- **25f** (seed 0, 816,691 of 921,600 pixels bit-identical, worst 7
+  levels against a bound of 2). The drift floor is 0, so the two captures
+  are exact, and `cs_lm_fill` writes `float4(0, 0, 0, lm_fill)` -- rgb
+  zero -- so at the flat 1.0 the shading arithmetic either side really is
+  `ambient * 1 + albedo * 0`. Something other than the multiply differs
+  between reading the atlas and not reading it. It passes on seed 1, so
+  it is scene-dependent rather than constant.
+- **26b and 31c** (seed 7). Both fail with the pad and WITHOUT it, so
+  they are not the pad's. 31c's own drift floor is **917,756 of 921,600
+  pixels** -- the whole frame moving between two IDENTICAL captures --
+  which makes the check VOID there rather than red: it excludes drifting
+  pixels, so all of them are excluded and it measures nothing. The
+  exposure is pinned at EV100 13.5 and the clouds, the ambient field, the
+  wall mist and (since this change) the weather are all held off, so
+  whatever is unsettled on that seed is none of those. A check whose
+  exclusion can swallow its own subject should say VOID, as the engine's
+  other reports do, instead of FAIL.
+
+**The pad is a CUT to the lowest ground over its own footprint**, so a
+32 m pad on 4 m of relief leaves a shelf with a 6 m fillet round it
+rather than a flat world. Nothing has looked at whether that lip is close
+enough to any subject to matter; it is 6 m of rounded slope outside the
+pad's own edge, and every subject sits well inside.
+
+**It costs about 7.5 s a pad** (841 digs for the 32 m one, then 240
+frames of settling so the cut reaches the mesher and physics), and the
+mode runs five of them: `--build-test` went from 80 s to about 95.
+Nothing bounds the settle by asking whether the chunks have landed -- it
+is a fixed frame count, chosen because 8 frames left every ghost refusing
+to stand on ground that was no longer there.
 
 **The one-seed cost of the floor is not recorded anywhere a player sees.**
 A seed whose bearing is sparse can be pushed a kilometre further out than
