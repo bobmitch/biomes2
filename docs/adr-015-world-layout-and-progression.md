@@ -1010,7 +1010,9 @@ read-only copies now; the repo is the source.
 6. **Tier 0-1 gameplay**: items, recipes, the Satyr Lord, the tablet, the
    breach, world state, Gifts (decisions 7-8), written in Lua and data. Headless test: a scripted
    kill grants the Gift to players in radius and not outside it, and
-   writes the breach once.
+   writes the breach once. **Waits on ADR-016** (the map and the
+   minimap): a tablet's reveal is a map mark, and until something draws
+   one the loop ends on a mark nobody can see.
 
 ## Open questions
 
@@ -1019,7 +1021,8 @@ read-only copies now; the repo is the source.
 - Whether a second breach is ever allowed (sapper charges in tier 4 are
   proposed as the way to blast your own).
 - The spawn reach, the Gift radius and `pocket` are first guesses (all data).
-- How a tablet marks the map before there is a map UI.
+- How a tablet marks the map before there is a map UI. **Answered by
+  ADR-016**: build the map first.
 - Whether Gifts should be world-bound (decision 10).
 - When networking arrives, which side runs `progression.lua`. The events
   and verbs are written so a host can own them, but nothing here builds

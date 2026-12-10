@@ -70,9 +70,14 @@
 #include "engine/progress/site_meanings.h"
 #include "engine/progress/world_state.h"
 #include "engine/save/saves.h"
+#include "engine/map/map_paint.h"
+#include "engine/map/map_renderer.h"
+#include "engine/map/map_view.h"
 #include "worldgen/generator_version.h"
 #include <array>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include "DetourNavMesh.h"
 
 #include <windows.h>
@@ -2733,9 +2738,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_renderer.set_texture_mode(m);
                 return 0;
             }
-            if (wp == 'M') {
+            if (wp == 'M' && ((GetKeyState(VK_SHIFT) & 0x8000) || !g_ui.ready())) {
                 // Wireframe over the same camera: where the chunk boundaries
-                // are, and which LOD a piece of ground came from.
+                // are, and which LOD a piece of ground came from. SHIFT + M
+                // since ADR-016: M alone is the map, the script's (ui.cpp);
+                // with no UI there is no map and M is the wireframe as before.
                 const engine::Mode m = g_renderer.mode();
                 g_renderer.set_mode(m == engine::Mode::Mesh ? engine::Mode::Wireframe
                                                             : engine::Mode::Mesh);
@@ -3588,6 +3595,142 @@ void register_tunables() {
 // Brings the UI up over the window loop. Failure leaves the engine as it was
 // before the UI existed (Esc releases the mouse, then quits); the reason is
 // in build/ui_log.txt.
+// --- The map (ADR-016) -------------------------------------------------------
+// The picture is painted from the seed on a WORKER (map_paint.h), started the
+// first time the UI comes up -- a headless mode that never shows a map never
+// pays for one -- and handed to the draw pass on the main thread when it is
+// done. Nothing about it is saved: it is a pure function of the seed.
+struct MapPaintJob {
+    std::thread thread;
+    std::atomic<bool> done{false}, cancel{false};
+    bool started = false, ok = false, handed = false;
+    engine::map::MapImage image;
+    std::string error;
+    // A std::thread still joinable at static destruction is std::terminate.
+    ~MapPaintJob() {
+        cancel = true;
+        if (thread.joinable()) thread.join();
+    }
+};
+MapPaintJob g_map_job;
+engine::map::MapRenderer g_map_draw;
+bool g_map_draw_ok = false;
+const int kMapSize = 2048;
+
+void start_map_paint() {
+    if (g_map_job.started) return;
+    g_map_job.started = true;
+    g_map_job.thread = std::thread([] {
+        const engine::WorldGpu& wg = g_renderer.world();
+        std::vector<float> rgb;
+        std::string err;
+        bool ok = engine::map::load_map_colours(wg.table(), "worldgen/data/archetypes.json", rgb, err);
+        // Half the cores: the paint overlaps the streaming's first seconds,
+        // and a window that stutters on its first frames to save a quarter
+        // of a second on a map nobody has opened yet is the wrong trade.
+        const unsigned hw = std::thread::hardware_concurrency();
+        if (ok) ok = engine::map::paint_map(wg.world(), wg.params(), wg.table(), rgb, kMapSize,
+                                            int(hw > 2 ? hw / 2 : 1), g_map_job.image, &g_map_job.cancel);
+        if (!ok && err.empty()) err = "the paint was cancelled";
+        g_map_job.error = err;
+        g_map_job.ok = ok;
+        g_map_job.done = true;
+    });
+}
+
+// For a still and the test: the map has to be there before it is shot.
+bool wait_map_paint() {
+    start_map_paint();
+    if (g_map_job.thread.joinable()) g_map_job.thread.join();
+    return g_map_job.ok;
+}
+
+// Where the player is, for the arrow and for map(): the body's feet on foot,
+// the camera flying. Facing is the camera's (Camera: forward = sin, cos yaw).
+void map_player(float& x, float& z, float& fx, float& fz) {
+    x = g_camera.x;
+    z = g_camera.z;
+    if (g_walk) {
+        float f[3];
+        g_physics.character_position(f);
+        x = f[0];
+        z = f[2];
+    }
+    fx = std::sin(g_camera.yaw);
+    fz = std::cos(g_camera.yaw);
+}
+
+// The finished paint, to the draw pass (main thread: it makes resources; the
+// copy itself is recorded by the next draw). Asked from map() as well as from
+// the overlay, so a script that opens the map sees it ready the frame the
+// paint finishes rather than a frame later.
+void map_hand_over() {
+    if (!g_map_draw_ok) return;
+    if (g_map_job.done && g_map_job.ok && !g_map_job.handed) {
+        std::string err;
+        g_map_job.handed = true;
+        if (!g_map_draw.set_image(g_map_job.image, err)) {
+            g_map_job.ok = false;
+            g_map_job.error = err;
+        }
+        g_map_job.image.rgba.clear();
+        g_map_job.image.rgba.shrink_to_fit();
+    }
+}
+
+// Drawn first in the overlay, so RmlUi's chrome lands on top of it.
+void map_overlay(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT w, UINT h) {
+    if (!g_map_draw_ok) return;
+    map_hand_over();
+    float x, z, fx, fz;
+    map_player(x, z, fx, fz);
+    g_map_draw.set_player(x, z, fx, fz);
+    g_map_draw.draw(cmd, rtv, w, h);
+}
+
+void setup_map_host() {
+    if (!g_map_draw_ok) {
+        std::string err;
+        g_map_draw_ok = g_map_draw.init(g_renderer.device(), DXGI_FORMAT_R8G8B8A8_UNORM, err);
+        if (!g_map_draw_ok) {
+            if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+                std::fprintf(ef, "map init failed (running without it):\n%s\n", err.c_str());
+                std::fclose(ef);
+            }
+        }
+        g_map_draw.set_radius(g_renderer.world().params().radius);
+    }
+    g_map_draw.set_target(g_renderer.width(), g_renderer.height());
+    start_map_paint();
+    g_host.map_info = [] {
+        map_hand_over();
+        engine::ui::MapInfo m;
+        // Ready only once the IMAGE is on the draw pass: a paint that is
+        // done but not yet handed over would show an empty rect for a frame.
+        m.ready = g_map_draw_ok && g_map_draw.has_image();
+        m.extent = g_map_draw.extent();
+        m.radius = g_renderer.world().params().radius;
+        m.width = int(g_map_draw.target_width());
+        m.height = int(g_map_draw.target_height());
+        map_player(m.x, m.z, m.fx, m.fz);
+        m.spawn_x = g_spawn.x;
+        m.spawn_z = g_spawn.z;
+        return m;
+    };
+    g_host.map_show = [](const engine::ui::MapShow& s) {
+        engine::map::MapView v;
+        v.x = s.x; v.y = s.y; v.w = s.w; v.h = s.h;
+        v.cx = s.cx; v.cz = s.cz; v.mpp = s.mpp;
+        g_map_draw.set_view(s.on, v);
+    };
+    g_host.map_to_screen = [](float x, float z, float& px, float& py) {
+        engine::map::world_to_screen(g_map_draw.resolved(), x, z, px, py);
+    };
+    g_host.map_to_world = [](float px, float py, float& x, float& z) {
+        engine::map::screen_to_world(g_map_draw.resolved(), px, py, x, z);
+    };
+}
+
 void setup_ui(HWND hwnd) {
     register_tunables();
     g_host.quit = [] { PostQuitMessage(0); };
@@ -3701,6 +3844,7 @@ void setup_ui(HWND hwnd) {
             return true;
         };
     }
+    setup_map_host();
     std::string err;
     if (!g_ui.init(hwnd, g_renderer.device(), g_renderer.width(), g_renderer.height(), &g_host, err)) {
         if (FILE* ef = std::fopen("build/engine_error.txt", "w")) {
@@ -3710,6 +3854,7 @@ void setup_ui(HWND hwnd) {
         return;
     }
     g_renderer.set_overlay([](ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT w, UINT h) {
+        map_overlay(cmd, rtv, w, h);
         g_ui.draw(cmd, rtv, w, h);
     });
 }
@@ -9081,6 +9226,227 @@ int run_craft_test() {
     return fails;
 }
 
+// --map-test (ADR-016 phase 1): the map's picture, which way it is up, and
+// a still of it. build/map_test.txt, exit code = failures. Sections C and D
+// (exploring, marks) arrive with ADR-016's phases 2 and 4.
+//
+// THE ORIENTATION IS CHECKED TWICE, and the second time is the one with
+// teeth: the C++ arithmetic (map_view.h) can be right while the shader's
+// copy of it is mirrored, so the still is read back and compared, point by
+// point, against the painted image looked up through that arithmetic -- and
+// against the same image MIRRORED, which must agree far worse.
+bool read_bmp24(const char* path, int& w, int& h, std::vector<uint8_t>& rgb) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    uint8_t hd[54];
+    if (std::fread(hd, 1, 54, f) != 54 || hd[0] != 'B' || hd[1] != 'M' || hd[28] != 24) {
+        std::fclose(f);
+        return false;
+    }
+    auto get32 = [&](int at) { uint32_t v = 0; for (int k = 0; k < 4; ++k) v |= uint32_t(hd[at + k]) << (8 * k); return v; };
+    const uint32_t off = get32(10);
+    w = int(get32(18));
+    const int32_t sh = int32_t(get32(22));
+    h = sh < 0 ? -sh : sh;
+    const int row = (w * 3 + 3) & ~3;
+    rgb.assign(size_t(w) * h * 3, 0);
+    std::fseek(f, long(off), SEEK_SET);
+    std::vector<uint8_t> line(static_cast<size_t>(row), uint8_t(0));
+    for (int r = 0; r < h; ++r) {
+        if (std::fread(line.data(), 1, line.size(), f) != line.size()) break;
+        const int y = sh < 0 ? r : h - 1 - r;
+        for (int x = 0; x < w; ++x) {
+            uint8_t* c = &rgb[(size_t(y) * w + x) * 3];
+            c[0] = line[size_t(x) * 3 + 2]; c[1] = line[size_t(x) * 3 + 1]; c[2] = line[size_t(x) * 3];
+        }
+    }
+    std::fclose(f);
+    return true;
+}
+
+int run_map_test(HWND hwnd) {
+    namespace mp = engine::map;
+    std::remove("build/map_test.txt");
+    FILE* f = std::fopen("build/map_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto num = [](const char* fmt, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+        char buf[240];
+        std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
+        return std::string(buf);
+    };
+    const engine::WorldGpu& wg = g_renderer.world();
+    std::fprintf(f, "map test: seed world, spawn (%.0f, %.0f), radius %.0f m\n\n", g_spawn.x, g_spawn.z,
+                 wg.params().radius);
+
+    // --- A. the paint ------------------------------------------------------
+    std::fprintf(f, "A. the paint\n");
+    std::vector<float> rgb;
+    std::string err;
+    check(mp::load_map_colours(wg.table(), "worldgen/data/archetypes.json", rgb, err),
+          "every biome has a map colour " + err);
+    mp::MapImage a, b;
+    const int hw = int((std::max)(1u, std::thread::hardware_concurrency()));
+    const bool pa = mp::paint_map(wg.world(), wg.params(), wg.table(), rgb, kMapSize, hw, a);
+    const bool pb = mp::paint_map(wg.world(), wg.params(), wg.table(), rgb, kMapSize, (std::max)(1, hw / 3), b);
+    check(pa && pb, num("painted twice: %.0f ms on %.0f threads, %.0f ms on %.0f", a.ms, a.threads, b.ms, b.threads));
+    check(a.rgba == b.rgba, "the same bytes both times, on different thread counts: a pure function of the seed");
+    const int N = a.size;
+    auto texel = [&](float x, float z) -> const uint8_t* {
+        int i = int((x / a.extent + 0.5f) * N), j = int((z / a.extent + 0.5f) * N);
+        i = std::clamp(i, 0, N - 1);
+        j = std::clamp(j, 0, N - 1);
+        return &a.rgba[(size_t(j) * N + i) * 4];
+    };
+    {
+        const uint8_t* c = texel(g_spawn.x, g_spawn.z);
+        check(c[1] > c[2], num("the spawn's texel is land-coloured: rgb (%.0f, %.0f, %.0f)", c[0], c[1], c[2]));
+        // Water: march out along the spawn's own bearing to deep sea.
+        const worldgen::SeedWorld& w = wg.world();
+        const worldgen::WorldParams& wp = wg.params();
+        float sx = 0.0f, sz = 0.0f;
+        bool found = false;
+        const float len = std::sqrt(g_spawn.x * g_spawn.x + g_spawn.z * g_spawn.z);
+        const float ux = len > 1.0f ? g_spawn.x / len : 1.0f, uz = len > 1.0f ? g_spawn.z / len : 0.0f;
+        for (float r = len; r < wp.radius * 0.995f && !found; r += 20.0f) {
+            const float x = ux * r, z = uz * r;
+            if (worldgen::terrain_height(w, wp, wg.table(), x, z, r / wp.radius) < wg.table().sea_level - 30.0f) {
+                sx = x; sz = z; found = true;
+            }
+        }
+        const uint8_t* d = texel(sx, sz);
+        check(found && d[2] > d[1] && d[1] > d[0],
+              num("deep water %.0f m out along the spawn's bearing is sea-coloured: rgb (%.0f, %.0f, %.0f)",
+                  std::sqrt(sx * sx + sz * sz), d[0], d[1], d[2]));
+        // North-up for looking at, the raw paint (not the draw pass).
+        std::vector<uint8_t> out(size_t(N) * N * 3);
+        for (int row = 0; row < N; ++row)
+            for (int col = 0; col < N; ++col) {
+                const uint8_t* t = &a.rgba[(size_t(row) * N + (N - 1 - col)) * 4];   // east (-x) right
+                for (int q = 0; q < 3; ++q) out[(size_t(row) * N + col) * 3 + q] = t[q];
+            }
+        write_bmp24("build/map_paint.bmp", N, N, out);
+        std::fprintf(f, "      build/map_paint.bmp: the whole paint, north-up, %d px\n", N);
+    }
+
+    // --- B. orientation, the arithmetic --------------------------------------
+    std::fprintf(f, "\nB. orientation (map_view.h)\n");
+    {
+        mp::MapView v;
+        v.x = 100; v.y = 50; v.w = 1280; v.h = 720;
+        v.cx = g_spawn.x; v.cz = g_spawn.z; v.mpp = 5.0f;
+        float px0, py0, pe, qe, pn, qn;
+        mp::world_to_screen(v, g_spawn.x, g_spawn.z, px0, py0);
+        mp::world_to_screen(v, g_spawn.x - 1000.0f, g_spawn.z, pe, qe);   // east is -x
+        mp::world_to_screen(v, g_spawn.x, g_spawn.z - 1000.0f, pn, qn);   // north is -z
+        check(std::fabs(px0 - 740.0f) < 1e-3f && std::fabs(py0 - 410.0f) < 1e-3f,
+              num("the centre lands at the rect's middle: (%.2f, %.2f)", px0, py0));
+        check(pe > px0 + 199.0f && std::fabs(qe - py0) < 1e-3f, num("1 km EAST is 200 px to the RIGHT: %+.1f px", pe - px0));
+        check(qn < py0 - 199.0f && std::fabs(pn - px0) < 1e-3f, num("1 km NORTH is 200 px UP: %+.1f px", qn - py0));
+        float worst = 0.0f;
+        for (int k = 0; k < 64; ++k) {
+            const float x = g_spawn.x + float((k * 37) % 400 - 200) * 7.0f, z = g_spawn.z + float((k * 53) % 400 - 200) * 7.0f;
+            float px, py, bx, bz;
+            mp::world_to_screen(v, x, z, px, py);
+            mp::screen_to_world(v, px, py, bx, bz);
+            worst = (std::max)(worst, (std::max)(std::fabs(bx - x), std::fabs(bz - z)));
+        }
+        check(worst < 0.01f, num("screen_to_world inverts world_to_screen: worst %.4f m over 64 points", worst));
+    }
+
+    // --- E. the still -----------------------------------------------------
+    std::fprintf(f, "\nE. the still\n");
+    {
+        g_walk = false;
+        g_camera.x = g_spawn.x;
+        g_camera.z = g_spawn.z;
+        g_camera.y = g_spawn.ground + 40.0f;
+        g_camera.yaw = 1.5707963f;   // facing +x, WEST: the arrow must point LEFT
+        g_camera.pitch = -0.4f;
+        g_display.forced = true;
+        setup_ui(hwnd);
+        const bool painted = wait_map_paint();
+        check(painted, "the window's own paint finished " + g_map_job.error);
+        check(g_ui.ready(), "the UI came up (build/ui_log.txt)");
+        if (g_ui.ready() && painted) {
+            g_ui.run("map.open()");
+            for (int k = 0; k < 4; ++k) g_ui.update(0.25f);
+            const engine::ui::MapInfo info = g_host.map_info();
+            check(info.ready && g_map_draw.shown(), "map.open() shows the map");
+            g_renderer.set_capture_overlay(true);
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+            const double t0 = engine::startup_now_ms();
+            const bool ok = g_renderer.capture(v, "build/map_full.bmp", err);
+            check(ok, num("build/map_full.bmp (%.0f ms) ", engine::startup_now_ms() - t0) + err);
+            int W = 0, H = 0;
+            std::vector<uint8_t> px;
+            if (ok && read_bmp24("build/map_full.bmp", W, H, px)) {
+                const mp::MapView mv = g_map_draw.resolved();
+                // Compare the still to the paint, through the arithmetic and
+                // through its mirror image. Away from the chrome and the arrow.
+                double good = 0.0, bad = 0.0;
+                int n = 0;
+                for (int gy = 0; gy < 24; ++gy)
+                    for (int gx = 0; gx < 32; ++gx) {
+                        const float sx = float(W) * (0.12f + 0.76f * (gx + 0.5f) / 32.0f);
+                        const float sy = float(H) * (0.18f + 0.66f * (gy + 0.5f) / 24.0f);
+                        if (std::fabs(sx - W * 0.5f) < 40.0f && std::fabs(sy - H * 0.5f) < 40.0f) continue;
+                        float wx, wz;
+                        mp::screen_to_world(mv, sx, sy, wx, wz);
+                        const float mx = 2.0f * mv.cx - wx;   // the mirror: east and west swapped
+                        const uint8_t* s0 = &px[(size_t(int(sy)) * W + int(sx)) * 3];
+                        const uint8_t* t = texel(wx, wz);
+                        const uint8_t* m = texel(mx, wz);
+                        for (int q = 0; q < 3; ++q) {
+                            good += std::fabs(double(s0[q]) - double(t[q]));
+                            bad += std::fabs(double(s0[q]) - double(m[q]));
+                        }
+                        ++n;
+                    }
+                good /= (std::max)(1, n * 3);
+                bad /= (std::max)(1, n * 3);
+                check(n > 500 && good < 12.0 && bad > 2.0 * good,
+                      num("the still IS the paint, north-up: %.1f levels off it against %.1f off its mirror image, %.0f points",
+                          good, bad, n));
+                // The arrow, facing west: its yellow reaches further LEFT of the
+                // player's pixel than right.
+                float ax, ay;
+                mp::world_to_screen(mv, info.x, info.z, ax, ay);
+                int left = 0, right = 0, yellow = 0;
+                for (int y = int(ay) - 20; y <= int(ay) + 20; ++y)
+                    for (int x = int(ax) - 20; x <= int(ax) + 20; ++x) {
+                        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                        const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                        if (c[0] > 220 && c[1] > 180 && c[2] < 130) {
+                            ++yellow;
+                            left = (std::max)(left, int(ax) - x);
+                            right = (std::max)(right, x - int(ax));
+                        }
+                    }
+                check(yellow > 40 && left > right + 2,
+                      num("the arrow points WEST (left) for a camera facing +x: %.0f px of it, reaching %.0f px left and %.0f right",
+                          yellow, left, right));
+                std::fprintf(f, "      view: centre (%.0f, %.0f), %.2f m a pixel, %d x %d\n", mv.cx, mv.cz, mv.mpp, W, H);
+            } else if (ok) {
+                check(false, "read build/map_full.bmp back");
+            }
+            g_ui.run("map.close()");
+            g_renderer.flush();
+            g_renderer.set_overlay(nullptr);
+            g_ui.shutdown();
+        }
+    }
+    std::fprintf(f, "\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
 int run_survival_test(HWND hwnd) {
     using namespace engine::player;
     std::remove("build/survival_test.txt");
@@ -10051,8 +10417,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // the save split; it starts a second process, --progress-carry, on the
     // next seed for the cross-world half.
     const bool progress_mode = hl.find("--progress-test") != std::string::npos;
+    // --map-test (ADR-016 phase 1): the map's paint, its orientation, a still.
+    const bool map_mode = hl.find("--map-test") != std::string::npos;
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
-    const bool headless = progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
+    const bool headless = map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
@@ -10935,6 +11303,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
                 g_display.forced = true;   // the still's size is the command line's
                 setup_ui(hwnd);
+                // A still is ONE capture: a map still painting when it is
+                // taken is a still of no map. The paint is the map's own
+                // worker, so this is its wait (a second or so, once).
+                if (code.find("map.") != std::string::npos) wait_map_paint();
                 if (g_ui.ready()) {
                     g_ui.run(code);
                     for (int k = 0; k < 4; ++k) g_ui.update(0.25f);   // past the panel's refresh
@@ -13499,6 +13871,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_renderer.set_overlay(nullptr);
             g_ui.shutdown();
         }
+        g_map_draw.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
 
@@ -16400,6 +16773,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (reload_mode) {
         const int r = run_reload_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (map_mode) {
+        const int r = run_map_test(hwnd);
+        g_map_draw.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -25336,6 +25717,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     g_renderer.flush();
     g_renderer.set_overlay(nullptr);
     g_ui.shutdown();
+    g_map_draw.shutdown();
     g_renderer.shutdown();
     g_physics.shutdown();
     return 0;

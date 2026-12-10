@@ -186,11 +186,14 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
 
     // The keys the script owns, whatever else is going on.
     if (msg == WM_KEYDOWN) {
-        // Tab, J and 1-8 too: the inventory, the journal and the hotbar are
-        // the script's.
+        // Tab, J, M and 1-8 too: the inventory, the journal, the map and the
+        // hotbar are the script's.
         static const char* kDigits[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
         const char* name = wp == VK_ESCAPE ? "escape" : wp == VK_F1 ? "f1" : wp == VK_OEM_3 ? "grave"
                          : wp == VK_TAB ? "tab" : wp == 'J' ? "j"
+                         // M is the map (ADR-016); Shift + M stays the
+                         // window's wireframe toggle and never reaches here.
+                         : (wp == 'M' && !(GetKeyState(VK_SHIFT) & 0x8000)) ? "m"
                          : (wp >= '1' && wp <= '9') ? kDigits[wp - '1'] : nullptr;
         if (name && !(lp & (1 << 30)) && call_on_key(name)) return true;   // not on auto-repeat
     }

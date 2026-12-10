@@ -1,0 +1,68 @@
+<rml>
+<!--
+  The full map (M). docs/adr-016-map-and-minimap.md, decision 5.
+
+  The map itself is NOT drawn by this document: the engine draws the painted
+  image and the player's arrow into the whole target, under the UI
+  (engine/map/map_renderer.cpp). This is the chrome over it -- the title,
+  where the cursor is, the buttons -- and the surface the mouse lands on, so
+  the wheel and a drag reach game/scripts/map.lua.
+-->
+<head>
+	<title>Map</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			width: 100%;
+			height: 100%;
+		}
+		#bar {
+			position: absolute;
+			left: 0; right: 0; top: 0;
+			display: flex;
+			flex-direction: row;
+			align-items: center;
+			padding: 8dp 16dp;
+			background-color: #0c1016d8;
+			border-bottom: 1dp #ffffff25;
+		}
+		h1 { font-size: 22dp; margin-right: 20dp; }
+		#where { flex: 1; font-size: 15dp; color: #e4e8ee; }
+		#hint {
+			position: absolute;
+			left: 16dp; bottom: 12dp;
+			font-size: 13dp;
+			color: #ffffffb0;
+			padding: 4dp 8dp;
+			background-color: #0c1016b0;
+			border-radius: 3dp;
+		}
+		#scale {
+			position: absolute;
+			right: 16dp; bottom: 12dp;
+			font-size: 13dp;
+			color: #ffffffd0;
+			padding: 4dp 8dp;
+			background-color: #0c1016b0;
+			border-radius: 3dp;
+		}
+		#north {
+			position: absolute;
+			right: 22dp; top: 60dp;
+			font-size: 20dp;
+			color: #ffffffe0;
+		}
+	</style>
+</head>
+<body onmousescroll="map.wheel(event)" onmousedown="map.down(event)" onmousemove="map.move(event)"
+      onmouseup="map.up(event)">
+	<div id="bar">
+		<h1>Map</h1>
+		<div id="where"></div>
+		<button class="small" onclick="map.centre()">Centre on me</button>
+	</div>
+	<div id="north">N</div>
+	<div id="hint">M or Esc: close &#183; wheel: zoom &#183; drag: pan</div>
+	<div id="scale"></div>
+</body>
+</rml>

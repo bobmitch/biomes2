@@ -388,6 +388,67 @@ int l_toasts(lua_State* L) {
     return 1;
 }
 
+float field_or(lua_State* L, int idx, const char* k, float def) {
+    lua_getfield(L, idx, k);
+    const float v = lua_isnumber(L, -1) ? float(lua_tonumber(L, -1)) : def;
+    lua_pop(L, 1);
+    return v;
+}
+
+int l_map(lua_State* L) {
+    Host* h = host_of(L);
+    const MapInfo m = h && h->map_info ? h->map_info() : MapInfo();
+    lua_newtable(L);
+    lua_pushboolean(L, m.ready);      lua_setfield(L, -2, "ready");
+    lua_pushnumber(L, m.extent);      lua_setfield(L, -2, "extent");
+    lua_pushnumber(L, m.radius);      lua_setfield(L, -2, "radius");
+    lua_pushinteger(L, m.width);      lua_setfield(L, -2, "width");
+    lua_pushinteger(L, m.height);     lua_setfield(L, -2, "height");
+    lua_pushnumber(L, m.x);           lua_setfield(L, -2, "x");
+    lua_pushnumber(L, m.z);           lua_setfield(L, -2, "z");
+    lua_pushnumber(L, m.fx);          lua_setfield(L, -2, "fx");
+    lua_pushnumber(L, m.fz);          lua_setfield(L, -2, "fz");
+    lua_pushnumber(L, m.spawn_x);     lua_setfield(L, -2, "spawn_x");
+    lua_pushnumber(L, m.spawn_z);     lua_setfield(L, -2, "spawn_z");
+    return 1;
+}
+
+int l_map_show(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->map_show) return 0;
+    MapShow s;
+    if (lua_istable(L, 1)) {
+        s.on = true;
+        s.x = field_or(L, 1, "x", 0.0f);
+        s.y = field_or(L, 1, "y", 0.0f);
+        s.w = field_or(L, 1, "w", 0.0f);
+        s.h = field_or(L, 1, "h", 0.0f);
+        s.cx = field_or(L, 1, "cx", 0.0f);
+        s.cz = field_or(L, 1, "cz", 0.0f);
+        s.mpp = field_or(L, 1, "mpp", 10.0f);
+    }
+    h->map_show(s);
+    return 0;
+}
+
+int l_map_to_screen(lua_State* L) {
+    Host* h = host_of(L);
+    float a = 0.0f, b = 0.0f;
+    if (h && h->map_to_screen) h->map_to_screen(float(luaL_checknumber(L, 1)), float(luaL_checknumber(L, 2)), a, b);
+    lua_pushnumber(L, a);
+    lua_pushnumber(L, b);
+    return 2;
+}
+
+int l_map_to_world(lua_State* L) {
+    Host* h = host_of(L);
+    float a = 0.0f, b = 0.0f;
+    if (h && h->map_to_world) h->map_to_world(float(luaL_checknumber(L, 1)), float(luaL_checknumber(L, 2)), a, b);
+    lua_pushnumber(L, a);
+    lua_pushnumber(L, b);
+    return 2;
+}
+
 }  // namespace
 
 void open_engine_module(lua_State* L, Host* host) {
@@ -421,6 +482,10 @@ void open_engine_module(lua_State* L, Host* host) {
         {"build_select", l_build_select},
         {"journal", l_journal},
         {"toasts", l_toasts},
+        {"map", l_map},
+        {"map_show", l_map_show},
+        {"map_to_screen", l_map_to_screen},
+        {"map_to_world", l_map_to_world},
         {nullptr, nullptr},
     };
     luaL_newlib(L, fns);

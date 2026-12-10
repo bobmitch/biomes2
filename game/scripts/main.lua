@@ -23,6 +23,7 @@ require("craft")        -- before the inventory: its document holds the craft li
 require("inventory")
 require("journal")
 require("build")        -- the hammer's menu: what is PLACED, never made
+require("map")          -- M: the full map (ADR-016)
 require("menu")
 require("tuning")
 
@@ -30,12 +31,13 @@ local ctx = rmlui.contexts["main"]
 
 game = {}
 
--- Esc, F1, `, Tab, J, 1-9 and the right and middle mouse buttons reach here
+-- Esc, F1, `, Tab, J, M, 1-9 and the right and middle mouse buttons reach here
 -- before anything else sees them (engine/ui/ui.cpp). Return true to consume
 -- the key; the buttons then never reach the window's own bindings.
 function game.on_key(name)
 	if name == "escape" then
-		if build.is_open() then build.close()
+		if map.is_open() then map.close()
+		elseif build.is_open() then build.close()
 		elseif journal.is_open() then journal.close()
 		elseif inventory.is_open() then inventory.close()
 		elseif menu.is_open() then menu.back()
@@ -63,13 +65,22 @@ function game.on_key(name)
 	-- Middle mouse takes a built piece back, which is the window's job; it
 	-- is consumed only while the menu has the mouse.
 	if name == "mmb" then return build.is_open() end
+	if name == "m" then
+		if inventory.is_open() then inventory.close(false) end
+		if journal.is_open() then journal.close(false) end
+		if build.is_open() then build.close(false) end
+		map.toggle()
+		return true
+	end
 	if name == "tab" then
+		if map.is_open() then map.close(false) end
 		if journal.is_open() then journal.close() end
 		if build.is_open() then build.close(false) end
 		inventory.toggle()
 		return true
 	end
 	if name == "j" then
+		if map.is_open() then map.close(false) end
 		if inventory.is_open() then inventory.close(false) end
 		if build.is_open() then build.close(false) end
 		journal.toggle()
@@ -91,10 +102,13 @@ function game.on_update(dt)
 	if menu.is_open() and inventory.is_open() then inventory.close(false) end
 	if menu.is_open() and journal.is_open() then journal.close(false) end
 	if menu.is_open() and build.is_open() then build.close(false) end
+	if menu.is_open() and map.is_open() then map.close(false) end
 	inventory.update()
 	journal.update()
 	build.update()
-	hud.update(menu.is_open())
+	map.update()
+	-- The HUD would draw over the map's chrome; the map has the player.
+	hud.update(menu.is_open() or map.is_open())
 end
 
 -- First, so the menu and the panel draw over it.
@@ -102,6 +116,7 @@ hud.init(ctx)
 inventory.init(ctx)
 journal.init(ctx)
 build.init(ctx)
+map.init(ctx)
 if not menu.init(ctx) then error("the pause menu did not load") end
 tuning.init(ctx)
 settings.apply(settings.load())

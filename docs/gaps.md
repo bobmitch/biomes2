@@ -2414,6 +2414,8 @@ CLAUDE.md's "Saves and progression" has what was built. What it leaves:
 - **No map UI**, so `map.mark` records a mark, saves it, lists it for the
   script and writes a journal line, and nothing draws it (ADR-015's open
   question on how a tablet marks the map before there is a map).
+  docs/adr-016-map-and-minimap.md is the plan (proposed), and it also
+  covers the explored area above.
 - **One player.** Every verb takes a player id and `players_within` answers
   rather than assumes, but the engine has one, id 1, and a character name
   given on the command line.

@@ -1,0 +1,80 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// The map, drawn (ADR-016 decision 4).
+//
+// The painted image (map_paint.h) and the player's arrow, into a RECT the UI
+// reserves, on the back buffer after the scene and BEFORE RmlUi's overlay --
+// so the document's frame, labels and buttons draw over it. Its own root
+// signature, pipeline and descriptor heap, like the UI renderer's: nothing
+// it binds can disturb the scene's.
+//
+// Why not an RmlUi <img>: RmlUi's renderer has no clip masks and builds
+// textures only from icon: sources painted on the CPU, and a map that zooms
+// and pans is an image transformed in a clipped rect, which is exactly the
+// trap CLAUDE.md records for the options list. Phase 2's explored mask makes
+// it worse -- a texture changing every half second.
+//
+// The view is one MapView (map_view.h) per frame, set by the script through
+// the host; a view with w <= 0 draws nothing.
+// ---------------------------------------------------------------------------
+#include "engine/map/map_view.h"
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace engine {
+namespace map {
+
+struct MapImage;
+
+class MapRenderer {
+public:
+    bool init(ID3D12Device* device, DXGI_FORMAT target_format, std::string& error);
+    void shutdown();   // after the GPU is idle
+
+    // Hands over the painted image (copied, with its mip chain built here);
+    // it is uploaded on the next draw. Call on the main thread.
+    bool set_image(const MapImage& img, std::string& error);
+    bool has_image() const { return tex_ != nullptr; }
+    float extent() const { return extent_; }
+    void set_radius(float r) { radius_ = r; }
+
+    // The full map's view; `on` false hides it.
+    void set_view(bool on, const MapView& v) { on_ = on; view_ = v; }
+    bool shown() const { return on_; }
+    // The view with its rect resolved against the last target (w or h of 0
+    // means the whole target).
+    MapView resolved() const;
+    // Where the player is and which way they face (world xz, unit).
+    void set_player(float x, float z, float fx, float fz) { px_ = x; pz_ = z; fx_ = fx; fz_ = fz; }
+
+    void draw(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT width, UINT height);
+    // The target's size before the first draw has said it (a still's first
+    // frame is also its only one).
+    void set_target(UINT w, UINT h) { tw_ = w ? w : 1; th_ = h ? h : 1; }
+    UINT target_width() const { return tw_; }
+    UINT target_height() const { return th_; }
+
+private:
+    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+    ID3D12Device* device_ = nullptr;
+    ComPtr<ID3D12RootSignature> root_;
+    ComPtr<ID3D12PipelineState> pso_;
+    ComPtr<ID3D12DescriptorHeap> heap_;
+    ComPtr<ID3D12Resource> tex_, upload_;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> foot_;
+    bool uploaded_ = false;
+    int upload_age_ = 0;   // frames since the copy, to retire the upload heap
+    float extent_ = 20000.0f, radius_ = 10000.0f;
+    bool on_ = false;
+    MapView view_;
+    float px_ = 0.0f, pz_ = 0.0f, fx_ = 0.0f, fz_ = -1.0f;
+    UINT tw_ = 1280, th_ = 720;
+};
+
+}  // namespace map
+}  // namespace engine
