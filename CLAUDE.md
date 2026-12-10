@@ -26,7 +26,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/mobs/` | Creatures (ADR-007, being built): `perception.h`, the arithmetic of hearing (dB) and sight (cone, range, light); `creature_table.h` (`game/data/creatures.json`); `creatures.h`, the zones that spawn, freeze, save and thaw them; `locomotion.h`, how they move; `minds.h`, what they notice (perception on a think tick) and the Lua host for their behaviours (`game/scripts/creatures/*.lua`); `combat.h`, blows both ways. No GPU. |
 | `engine/build/` | What the player builds (ADR-009 phase 2): `piece_table.h` (`game/data/pieces.json`, where a piece is a SHAPE and its numbers and the mesh, the hull, the snap points AND the lightmap's faces are all derived from them), `structures.h` (the placed pieces, the 8 m BUILD CELL and one merged static mesh per cell), `placement.h` (the ghost, snapping, what may go where), `build_renderer.h` (one instanced draw per piece type), `build_lightmap.h` (ADR-012: the surface cache's atlas, its tile allocator, the trace and its schedule) and `build_bvh.h` (every GI box in the world in one binned-SAH tree, which the bake and the CPU's own casts both traverse). |
 | `game/data/` | `items.json`: every item, the player's numbers, the clock, the start inventory, and the `logs` block (what a felled tree is worth and what it takes to break up). `recipes.json`: what can be made, from what, and where. `pieces.json`: what a construction piece is, including whether it gives light off. `sites.json` (ADR-015 phase 5): what a layer 11 site kind MEANS -- its name, and what E does there (`offer` / `read`) -- with every other key the progression script's. Gameplay data, outside the hash. |
-| `engine/map/` | ADR-016, the map: `map_paint.h` (the picture, painted from the seed on the CPU), `map_view.h` (world to screen and back, NORTH-UP: one function each way), `map_renderer.h` (its own small pass, under RmlUi). The UI is `game/ui/map.rml` and `game/scripts/map.lua`. |
+| `engine/map/` | ADR-016, the map: `map_paint.h` (the picture, painted from the seed on the CPU), `map_view.h` (world to screen and back, north-up, +x RIGHT -- the view's handedness, not the sky's: one function each way), `map_renderer.h` (its own small pass, under RmlUi). The UI is `game/ui/map.rml` and `game/scripts/map.lua`. |
 | `engine/progress/` | ADR-015 phase 5: `world_state.h` (what has happened in a world, saved with it), `site_meanings.h` (`sites.json`), `progression.h` (the Lua host for `game/scripts/progression.lua`: decision 8's events and verbs). No GPU. |
 | `engine/save/` | ADR-015 decision 10: where a CHARACTER and a WORLD are saved (`saves.h`: paths and `world.txt`). The orchestration is `save_world` / `load_world` / `save_character` / `load_character` in `main.cpp`. |
 | `tools/validate/` | Headless N-seed harness. CI entry point. |
@@ -1392,14 +1392,22 @@ ADR-015's phase 6 waits on it. `--map-test` is the guard.
   until the image is on the draw pass. A `--shot ... --ui "map..."` waits for
   it. The job joins in its destructor: a joinable `std::thread` at static
   destruction is `std::terminate`.
-- **NORTH-UP, EAST RIGHT, and the world is neither**: world +x is west and
-  +z south, so screen right is world -x and screen up is world -z.
+- **THE MAP FOLLOWS THE 3D VIEW, NOT THE SKY'S NAMING**: screen up is
+  world -z and screen RIGHT IS WORLD +x, because `Camera::basis` puts +x on
+  the right facing -z. The first build put +x on the LEFT -- the sky calls
+  +x west and a compass map has east on the right -- its test was written
+  against the same naming and passed, and a player saw the arrow turn the
+  wrong way within a minute: the view and the sky disagree about
+  handedness (gaps.md), and a map that obeys the sky is a mirror image of
+  the world being walked through. **`--map-test` B now asserts against
+  `Camera::basis` itself**: facing -z, the view's right lands on the map's
+  right, and a turn to the right swings the heading clockwise.
   `map_view.h` is the only arithmetic (C++, the Lua API, the test); the
-  shader holds the one other copy. **`--map-test` reads the still back and
-  compares it point by point to the paint through that arithmetic AND
-  through its mirror image**: 0.7 levels off against 39.3, so a shader that
-  flipped east and west goes red even with the C++ right. The arrow is
-  checked the same way, facing west.
+  shader holds the one other copy, and **the still is read back and
+  compared point by point to the paint through that arithmetic AND through
+  its mirror image** (0.5 levels against 38.7), so the two copies cannot
+  drift apart. The drawn arrow is checked facing +x: it must point right,
+  its wide base behind its centre (44 px against 18 ahead).
 - **Its own pass, drawn first in the overlay** (`map_overlay`, then
   `g_ui.draw`), so RmlUi's title bar, readout and buttons land on top. Not
   an RmlUi image: no clip masks, and phase 2's mask changes every half
@@ -8586,8 +8594,10 @@ prototype's) go to the engine with Open in engine, as `BIOMES_L0`.
   [--grid] [--no-props] [--l0-window]` writes the window to a BMP and its panels' text to
   `<bmp>.txt`, and exits. Run it with `Start-Process -Wait`.
 
-The view is drawn +x right and +z down, like the contact sheets; the
-engine's +x is WEST, so it is a mirror image of a north-up compass map.
+The view is drawn +x right and +z down, like the contact sheets -- the
+same handedness as the game's own map (ADR-016) and the 3D view. The sky
+calls +x WEST, so by the sky's naming this is a mirror image of a compass
+map; by the player's eyes it is the right way round.
 
 ## Testing
 

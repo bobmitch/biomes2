@@ -2,9 +2,10 @@
 --
 -- The engine draws the painted image and the player into the whole target;
 -- this decides whether it is shown, where it is centred and how far it is
--- zoomed, and handles the mouse. The map is NORTH-UP with east on the right,
--- and engine.map_to_world / map_to_screen are the only arithmetic for it --
--- nothing here works out which way is up on its own.
+-- zoomed, and handles the mouse. The map is north-up and FOLLOWS THE 3D
+-- VIEW: world +x is on the right (engine/map/map_view.h). engine.map_to_world
+-- and map_to_screen are the arithmetic for it; the two lines below that pan
+-- and zoom are its inverse, and say so.
 --
 -- The game does not pause behind it (Valheim's choice): the mouse is
 -- released, as the inventory releases it.
@@ -35,10 +36,11 @@ local function set(id, text)
 	if e and e.inner_rml ~= text then e.inner_rml = text end
 end
 
--- A distance and a compass bearing from the spawn -- what a player can use.
--- World +x is WEST and +z SOUTH, so east is -x and north is -z.
+-- A distance and a bearing from the spawn -- what a player can use. In the
+-- MAP's frame: north up (-z), east right (+x). The sky calls +x west, and
+-- the map follows the view rather than the sky (map_view.h).
 local function from_spawn(m, x, z)
-	local east, north = -(x - m.spawn_x), -(z - m.spawn_z)
+	local east, north = (x - m.spawn_x), -(z - m.spawn_z)
 	local d = math.sqrt(east * east + north * north)
 	if d < 10 then return "at the start" end
 	local deg = math.deg(math.atan(east, north)) % 360
@@ -151,7 +153,7 @@ function map.wheel(event)
 	local px, py = mouse_x or m.width / 2, mouse_y or m.height / 2
 	local wx, wz = engine.map_to_world(px, py)
 	mpp = math.max(MIN_MPP, math.min(max_mpp(m), mpp * (1.25 ^ dy)))
-	cx = wx + (px - m.width / 2) * mpp
+	cx = wx - (px - m.width / 2) * mpp
 	cz = wz - (py - m.height / 2) * mpp
 	follow = false
 	show(m)
@@ -168,8 +170,8 @@ function map.move(event)
 	if not x or not y then return end
 	if dragging and mouse_x then
 		-- The map follows the hand: a world point under the cursor stays
-		-- under it (map_view.h: px grows with cx, py falls with cz).
-		cx = cx + (x - mouse_x) * mpp
+		-- under it (map_view.h: px falls as cx grows, and so does py with cz).
+		cx = cx - (x - mouse_x) * mpp
 		cz = cz - (y - mouse_y) * mpp
 		follow = false
 	end

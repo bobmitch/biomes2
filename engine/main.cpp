@@ -9419,7 +9419,7 @@ int run_map_test(HWND hwnd) {
         std::vector<uint8_t> out(size_t(N) * N * 3);
         for (int row = 0; row < N; ++row)
             for (int col = 0; col < N; ++col) {
-                const uint8_t* t = &a.rgba[(size_t(row) * N + (N - 1 - col)) * 4];   // east (-x) right
+                const uint8_t* t = &a.rgba[(size_t(row) * N + col) * 4];   // +x right, as the map reads
                 for (int q = 0; q < 3; ++q) out[(size_t(row) * N + col) * 3 + q] = t[q];
             }
         write_bmp24("build/map_paint.bmp", N, N, out);
@@ -9427,19 +9427,43 @@ int run_map_test(HWND hwnd) {
     }
 
     // --- B. orientation, the arithmetic --------------------------------------
-    std::fprintf(f, "\nB. orientation (map_view.h)\n");
+    std::fprintf(f, "\nB. orientation: the map follows the 3D view\n");
     {
+        // NOT against a naming. The first version asserted "east is right"
+        // with east taken as -x from the sky's naming, passed, and was the
+        // mirror image of the game: a player saw the arrow turn the wrong
+        // way. The truth is Camera::basis -- what is on the player's right in
+        // the view must be on the right of the arrow on the map.
         mp::MapView v;
         v.x = 100; v.y = 50; v.w = 1280; v.h = 720;
         v.cx = g_spawn.x; v.cz = g_spawn.z; v.mpp = 5.0f;
-        float px0, py0, pe, qe, pn, qn;
+        float px0, py0;
         mp::world_to_screen(v, g_spawn.x, g_spawn.z, px0, py0);
-        mp::world_to_screen(v, g_spawn.x - 1000.0f, g_spawn.z, pe, qe);   // east is -x
-        mp::world_to_screen(v, g_spawn.x, g_spawn.z - 1000.0f, pn, qn);   // north is -z
         check(std::fabs(px0 - 740.0f) < 1e-3f && std::fabs(py0 - 410.0f) < 1e-3f,
               num("the centre lands at the rect's middle: (%.2f, %.2f)", px0, py0));
-        check(pe > px0 + 199.0f && std::fabs(qe - py0) < 1e-3f, num("1 km EAST is 200 px to the RIGHT: %+.1f px", pe - px0));
-        check(qn < py0 - 199.0f && std::fabs(pn - px0) < 1e-3f, num("1 km NORTH is 200 px UP: %+.1f px", qn - py0));
+        engine::Camera cam;
+        cam.pitch = 0.0f;
+        cam.yaw = 3.14159265f;   // facing -z: the arrow points UP
+        float fwd[3], right[3], up[3];
+        cam.basis(fwd, right, up);
+        float fx, fy, rx, ry;
+        mp::world_to_screen(v, g_spawn.x + fwd[0] * 1000.0f, g_spawn.z + fwd[2] * 1000.0f, fx, fy);
+        mp::world_to_screen(v, g_spawn.x + right[0] * 1000.0f, g_spawn.z + right[2] * 1000.0f, rx, ry);
+        check(fy < py0 - 199.0f && std::fabs(fx - px0) < 1e-2f,
+              num("facing -z, 1 km AHEAD is 200 px UP: %+.1f px", fy - py0));
+        check(rx > px0 + 199.0f && std::fabs(ry - py0) < 1e-2f,
+              num("and 1 km to the VIEW's RIGHT (Camera::basis) is 200 px to the MAP's right: %+.1f px", rx - px0));
+        // Turning right with the mouse: CLAUDE.md, +yaw turns LEFT on
+        // screen, so a turn to the right LOWERS the yaw -- and the arrow
+        // must go clockwise, its tip moving right from straight up.
+        engine::Camera turned = cam;
+        turned.yaw -= 0.3f;
+        float tf[3], tr[3], tu[3];
+        turned.basis(tf, tr, tu);
+        float tx, ty;
+        mp::world_to_screen(v, g_spawn.x + tf[0] * 1000.0f, g_spawn.z + tf[2] * 1000.0f, tx, ty);
+        check(tx > px0 + 50.0f && ty < py0,
+              num("turning right (yaw - 0.3) swings the heading CLOCKWISE: its tip %+.0f px right of up", tx - px0));
         float worst = 0.0f;
         for (int k = 0; k < 64; ++k) {
             const float x = g_spawn.x + float((k * 37) % 400 - 200) * 7.0f, z = g_spawn.z + float((k * 53) % 400 - 200) * 7.0f;
@@ -9558,7 +9582,7 @@ int run_map_test(HWND hwnd) {
         g_camera.x = g_spawn.x;
         g_camera.z = g_spawn.z;
         g_camera.y = g_spawn.ground + 40.0f;
-        g_camera.yaw = 1.5707963f;   // facing +x, WEST: the arrow must point LEFT
+        g_camera.yaw = 1.5707963f;   // facing +x: the arrow must point RIGHT (B says why)
         g_camera.pitch = -0.4f;
         g_display.forced = true;
         setup_ui(hwnd);
@@ -9641,20 +9665,30 @@ int run_map_test(HWND hwnd) {
                 // player's pixel than right.
                 float ax, ay;
                 mp::world_to_screen(mv, info.x, info.z, ax, ay);
-                int left = 0, right = 0, yellow = 0;
+                // Measured from PIXEL CENTRES (x + 0.5): truncating the
+                // arrow's centre to a whole pixel biased one side by a pixel,
+                // which the first margin happened to absorb one way round
+                // and not the other. Tip 11 px out, base 7 px back.
+                float left = 0.0f, right = 0.0f;
+                int yellow = 0, ahead = 0, behind = 0;   // more than 3 px either side
                 for (int y = int(ay) - 20; y <= int(ay) + 20; ++y)
                     for (int x = int(ax) - 20; x <= int(ax) + 20; ++x) {
                         if (x < 0 || y < 0 || x >= W || y >= H) continue;
                         const uint8_t* c = &px[(size_t(y) * W + x) * 3];
                         if (c[0] > 220 && c[1] > 180 && c[2] < 130) {
                             ++yellow;
-                            left = (std::max)(left, int(ax) - x);
-                            right = (std::max)(right, x - int(ax));
+                            left = (std::max)(left, ax - (float(x) + 0.5f));
+                            right = (std::max)(right, (float(x) + 0.5f) - ax);
+                            if ((float(x) + 0.5f) - ax > 3.0f) ++ahead;
+                            if (ax - (float(x) + 0.5f) > 3.0f) ++behind;
                         }
                     }
-                check(yellow > 40 && left > right + 2,
-                      num("the arrow points WEST (left) for a camera facing +x: %.0f px of it, reaching %.0f px left and %.0f right",
-                          yellow, left, right));
+                // A triangle's tip is narrow and its base wide: pointing
+                // right, it reaches further right AND holds about twice as
+                // many pixels on its left (its base) as on its right.
+                check(yellow > 40 && right > left + 1.0f && behind > ahead + ahead / 3,
+                      num("the DRAWN arrow points RIGHT for a camera facing +x: reaches %.1f px right, %.1f left; %.0f px behind its centre, %.0f ahead",
+                          right, left, behind, ahead));
                 std::fprintf(f, "      view: centre (%.0f, %.0f), %.2f m a pixel, %d x %d\n", mv.cx, mv.cz, mv.mpp, W, H);
             } else if (ok) {
                 check(false, "read build/map_full.bmp back");

@@ -4,14 +4,14 @@
 //
 // 2048^2 RGBA8, display-encoded sRGB, over the square the disc sits in:
 // texel (i, j) covers world x = -extent/2 + (i + 0.5) * extent / N, and z
-// the same with j -- WORLD-aligned, exactly as ForestMap is. The draw pass
-// turns it to north-up (map_view.h); nothing here knows which way the
-// player reads it.
+// the same with j -- WORLD-aligned, exactly as ForestMap is, which is also
+// how the map is read: +x right, -z up (map_view.h). Only the hillshade's
+// light knows that, so it comes from the reader's upper left.
 //
 // PLAIN ON PURPOSE (decided 2026-12-10): a flat colour per biome (each
 // biome's `map_colour` in archetypes.json, else its material's ground
 // colour), blended across borders by worldgen::biome_mix's own weights, a
-// hillshade from the north-west, water by depth, rivers at their width. The
+// hillshade from the upper left, water by depth, rivers at their width. The
 // biomes and the disc's size are still moving and a plain painter follows
 // them for free. Every colour decision is in map_paint.cpp and nowhere
 // else, so a later look is a change there.

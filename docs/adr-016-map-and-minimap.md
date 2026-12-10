@@ -43,9 +43,11 @@ radius is a fixed 100 m; everything unexplored is hidden, the sea included.
   painted on the CPU; it has no notion of a texture that changes every few
   frames.
 - **M is the wireframe toggle**, a debug key from M0.
-- **World +x is WEST and +z is SOUTH.** The viewer draws +x right and +z
-  down, which is a mirror image of a compass map. A map a player reads must
-  be north-up with east on the right.
+- **The sky calls world +x WEST and +z SOUTH, and the 3D view disagrees.**
+  `Camera::basis` puts +x on the screen's right when the camera faces -z,
+  so in the game the sun rises on the player's LEFT as they face "north".
+  A map has to match the view the player is walking through, not the
+  sky's naming -- see decision 4, which got this backwards first.
 
 ## Decisions
 
@@ -184,9 +186,17 @@ LABELS, positioned by Lua from `engine.map_to_screen`.
   `engine.map_to_world(px, py)`, `engine.map_marks()`, `engine.map_pin(...)`
   and `engine.map_unpin(id)` are the API. A new kind of mark is a data row
   and maybe a line of Lua, never a renderer change.
-- **North-up, east-right**: screen right is world -x and screen up is
-  world -z. Written once, in the pass's constants, and asserted by the test
-  (decision 7), because the viewer's mirror image is one line of habit away.
+- **North-up, and THE MAP FOLLOWS THE VIEW**: screen up is world -z and
+  screen right is world +x, so what is on the player's right in the game is
+  on the right of their arrow, and turning right with the mouse turns it
+  clockwise. Written once (`map_view.h`), in the pass's constants, and
+  asserted by the test (decision 7) against `Camera::basis` itself.
+  **The first build had it backwards** -- east on the right with east taken
+  as -x from the sky's naming -- and its test, written against the same
+  naming, passed. A player saw the arrow turn the wrong way within a
+  minute. The readout calls the map's right "east"; the sky's sunrise
+  lands on the map's west side, which is the sky's problem (gaps.md), not
+  the map's.
 
 ### 5. The full map: M, and the game keeps running
 
@@ -228,10 +238,10 @@ headless as far as it can be:
   twice, the same bytes); a known land point and a known sea point come out
   land- and sea-coloured; the spawn's texel carries its biome's colour;
   the paint's time.
-- **B. orientation** -- a point 1 km EAST of the player (world -x) maps to
-  the right of the player's pixel and one 1 km NORTH (world -z) above it,
-  through `map_to_screen`, and `map_to_world` inverts it to under a texel.
-  This is the check the viewer's mirror image exists to fail.
+- **B. orientation** -- against `Camera::basis`: facing -z, a point 1 km
+  ahead maps 200 px UP and one 1 km to the view's right 200 px RIGHT; a
+  turn to the right (yaw lowered, CLAUDE.md) swings the heading clockwise;
+  `map_to_world` inverts `map_to_screen` to under a texel.
 - **C. exploring** -- a fresh character has nothing revealed; walking 200 m
   through `update_character`'s own path reveals a band the explore radius
   wide and nothing further; flying reveals nothing; the mask saves and

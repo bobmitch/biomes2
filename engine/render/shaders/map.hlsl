@@ -1,9 +1,10 @@
 // The map (ADR-016, engine/map/map_renderer.cpp): the painted image and the
 // player's arrow, into a rect on the back buffer, before RmlUi's overlay.
 //
-// NORTH-UP, EAST RIGHT: screen right is world -x, screen up is world -z.
-// The arithmetic is map_view.h's world_to_screen / screen_to_world, written
-// once more here; --map-test asserts the C++ half and the still shows this.
+// The map follows the 3D VIEW: screen right is world +x, screen up is world
+// -z (map_view.h says why, and why the sky's "+x is west" does not decide
+// it). The arithmetic is map_view.h's, written once more here; --map-test
+// reads the still back and checks this copy against that one.
 //
 // The target is the back buffer after the tonemap, display-encoded, and the
 // image is display-encoded sRGB, so it is written as it is read.
@@ -54,7 +55,7 @@ float tri_sd(float2 p, float2 a, float2 b, float2 c) {
 float4 ps_map(MapOut i) : SV_Target {
     const float2 mid = m_rect.xy + 0.5 * m_rect.zw;
     // screen_to_world
-    const float wx = m_view.x - (i.px.x - mid.x) * m_view.z;
+    const float wx = m_view.x + (i.px.x - mid.x) * m_view.z;
     const float wz = m_view.y + (i.px.y - mid.y) * m_view.z;
     const float ext = m_view.w;
     const float2 uv = float2(wx, wz) / ext + 0.5;
@@ -64,9 +65,9 @@ float4 ps_map(MapOut i) : SV_Target {
     if (m_misc.w > 0.5) col = lerp(m_fog.rgb, col, g_mask.Sample(g_smp, uv));
 
     // The player: an arrow pointing along their facing, a fixed size on
-    // screen. world_to_screen of a direction: x flips, z does not.
-    const float2 pp = mid + float2(m_view.x - m_player.x, m_player.y - m_view.y) / m_view.z;
-    float2 f = float2(-m_player.z, m_player.w);
+    // screen. world_to_screen of a direction is the direction itself.
+    const float2 pp = mid + float2(m_player.x - m_view.x, m_player.y - m_view.y) / m_view.z;
+    float2 f = float2(m_player.z, m_player.w);
     f = length(f) > 1e-4 ? normalize(f) : float2(0.0, -1.0);
     const float2 side = float2(-f.y, f.x);
     const float s = m_fog.w > 0.0 ? m_fog.w : 11.0;

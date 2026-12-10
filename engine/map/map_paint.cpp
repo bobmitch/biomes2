@@ -149,8 +149,9 @@ bool paint_map(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp,
                 }
                 if (sum > 0.0f) for (int q = 0; q < 3; ++q) c[q] /= sum;
                 else c[0] = c[1] = c[2] = lin(0.45f);
-                // Hillshade, lit from the NORTH-WEST as maps are: north is
-                // -z, west is +x. Central differences over two texels.
+                // Hillshade, lit from the map's UPPER LEFT as maps are: up
+                // is -z and left is -x (the map follows the view, map_view.h).
+                // Central differences over two texels.
                 auto at = [&](int ii, int jj) {
                     ii = std::clamp(ii, 0, N - 1);
                     jj = std::clamp(jj, 0, N - 1);
@@ -158,7 +159,7 @@ bool paint_map(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp,
                 };
                 const float gx = (at(i + 1, j) - at(i - 1, j)) / (2.0f * texel);
                 const float gz = (at(i, j + 1) - at(i, j - 1)) / (2.0f * texel);
-                const float lx = 0.55f, lz = -0.55f, ly = 0.63f;   // towards the light
+                const float lx = -0.55f, lz = -0.55f, ly = 0.63f;   // towards the light
                 const float inv = 1.0f / std::sqrt(gx * gx + gz * gz + 1.0f);
                 const float shade = std::clamp((-gx * lx - gz * lz + ly) * inv / ly, 0.0f, 1.6f);
                 const float lift = 1.0f + 0.35f * std::clamp(h / 300.0f, 0.0f, 1.0f);   // high ground paler
