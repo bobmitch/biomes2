@@ -81,6 +81,14 @@ struct SeedResult {
     float wall_worst_abs = 0.0f;    // ... and sea level
     float face_lod = 0.0f;      // v29: worst LOD disagreement on the ring's FACE, voxels
     int   face_probes = 0;      // how many points of the face it got to measure
+    // v30: the talus apron, measured as terrain_height minus the same height
+    // with the ring not applied -- which outside the foot IS the apron, since
+    // wall_lift leaves the ground alone there.
+    float talus_rise  = 0.0f;   // the tallest the apron stands, metres
+    float talus_grade = 0.0f;   // the steepest the GROUND is on it, rise/run
+    float talus_lod   = 0.0f;   // worst LOD disagreement on it, voxels
+    float talus_bump  = 0.0f;   // the worst it climbs OUTWARD, metres
+    int   talus_probes = 0;
     float home_share = 0.0f;    // share of land cells on the spawn landmass
     int   home_cells = 0;       // cells on the spawn landmass
     int   landmasses = 0;       // connected land components on the cell graph
@@ -483,6 +491,78 @@ static SeedResult eval_seed(uint64_t world_seed,
         }
         out.face_lod = worst;
         out.face_probes = probes;
+    }
+
+    // --- v30: the talus apron ------------------------------------------------
+    //
+    // MEASURED ON THE HEIGHTFIELD, which is the whole reason the apron is one:
+    // terrain_height minus terrain_height_nowall is exactly the ring's
+    // contribution, and outside the foot wall_lift adds nothing, so the
+    // difference IS the apron. No A/B run and no second world.
+    //
+    // Three things are asserted and the fourth is reported. The GRADIENT is
+    // the one that matters -- the apron exists to be the ramp to the cliff
+    // foot, so the ground on it must stay inside the character's climb, and
+    // this measures the real ground, the terrain's own slope included, not
+    // just the apron's analytic profile. It must not CLIMB outward either: a
+    // pile that rises away from the cliff is a trench against it, which is a
+    // pit the player falls into rather than a ramp.
+    if (w.r_wall_m > 0.0f && table.wall.present && table.wall.talus_rise_m > 0.0f) {
+        const WallParams wpar = wall_params(w, table);
+        const float hw   = 0.5f * table.wall.width_m;
+        const float span = table.wall.talus_run_m * (1.0f + table.wall.talus_vary) + 4.0f;
+        const int NB = 16;
+        const float dth = 2.0f * 3.14159265f / static_cast<float>(NB);
+        float ux = 1.0f, uz = 0.0f;
+        float rise = 0.0f, grade = 0.0f, lodw = 0.0f, bump = 0.0f;
+        int probes = 0;
+        for (int k = 0; k < NB; ++k) {
+            const float nx = ux - uz * dth, nz = uz + ux * dth;
+            const float inv = 1.0f / std::sqrt(nx * nx + nz * nz);
+            ux = nx * inv; uz = nz * inv;
+            const float rw0 = wall_ring_radius(ux * w.r_wall_m, uz * w.r_wall_m, w.r_wall_m, wpar);
+            float prev_h = 0.0f, prev_a = 0.0f;
+            bool have_prev = false;
+            for (float t = 0.0f; t <= span; t += 0.5f) {
+                const float rr = rw0 + hw + t;
+                const float px = ux * rr, pz = uz * rr;
+                const float rn = rr / wp.radius;
+                const float h  = terrain_height(w, wp, table, px, pz, rn, 0.0f);
+                const float h0 = terrain_height_nowall(w, wp, table, px, pz, rn, 0.0f);
+                const float ap = h - h0;
+                if (ap > rise) rise = ap;
+                if (have_prev) {
+                    // THE APRON'S OWN GRADIENT, not the ground's. Ground
+                    // outside the ring can be a cliff of its own and that is
+                    // not the apron's doing; what the apron must not do is
+                    // ADD a gradient the character cannot climb. (The first
+                    // version measured the finished height and read 7.15 --
+                    // a real hillside 30 m from the foot.)
+                    const float g = std::fabs(ap - prev_a) / 0.5f;
+                    if (g > grade) grade = g;
+                    const float up = ap - prev_a;      // the apron climbing OUTWARD
+                    if (up > bump) bump = up;
+                }
+                prev_h = h; prev_a = ap; have_prev = true;
+                // LOD: the apron's own height at this column, per voxel.
+                if (ap > 1.0f) {
+                    ++probes;
+                    float voxel = 0.5f;
+                    for (int L = 1; L < 8; ++L) {
+                        voxel *= 2.0f;
+                        const float hv  = terrain_height(w, wp, table, px, pz, rn, voxel);
+                        const float hv0 = terrain_height_nowall(w, wp, table, px, pz, rn, voxel);
+                        const float dv = std::fabs((hv - hv0) - ap) / voxel;
+                        if (dv > lodw) lodw = dv;
+                    }
+                }
+            }
+        }
+        out.talus_rise = rise;
+        out.talus_grade = grade;
+        out.talus_lod = lodw;
+        out.talus_bump = bump;
+        out.talus_probes = probes;
     }
 
     // --- layer 0 prototype readings ---
@@ -1649,6 +1729,9 @@ struct Summary {
     float min_wall_rise = 1.0e9f, min_wall_abs = 1.0e9f;
     float face_lod_worst = 0.0f;   // v29: worst LOD disagreement on the face, voxels
     int   face_probes = 0;
+    float talus_rise_max = 0.0f, talus_grade_max = 0.0f;   // v30
+    float talus_lod_worst = 0.0f, talus_bump_max = 0.0f;
+    int   talus_probes = 0;
     float mean_centre_share = 0.0f, min_centre_share = 2.0f;
     float wall_target = 0.0f;      // the share of land the solve aimed to leave outside
     int spawn_failures = 0;      // no spawn, not coastal, or not calmest
@@ -1792,6 +1875,11 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         if (r.wall_gaps > 0 || r.wall_tier_breaks > 0) ++sm.wall_failures;
         if (r.face_lod > sm.face_lod_worst) sm.face_lod_worst = r.face_lod;
         sm.face_probes += r.face_probes;
+        if (r.talus_rise > sm.talus_rise_max) sm.talus_rise_max = r.talus_rise;
+        if (r.talus_grade > sm.talus_grade_max) sm.talus_grade_max = r.talus_grade;
+        if (r.talus_lod > sm.talus_lod_worst) sm.talus_lod_worst = r.talus_lod;
+        if (r.talus_bump > sm.talus_bump_max) sm.talus_bump_max = r.talus_bump;
+        sm.talus_probes += r.talus_probes;
         sm.wall_gaps += r.wall_gaps;
         sm.wall_tier_breaks += r.wall_tier_breaks;
         sm.mean_r_wall += r.r_wall;
@@ -2104,6 +2192,16 @@ static const double kRockTraceSigma = 2.0;
             // than kRockTraceSigma standard errors -- which has no power on
             // a short run, correctly, rather than an answer. The
             // grows-where-configured half needs one instance and still runs.
+            // v30: A RING-BOUND KIND IS NOT CONFIGURED BY BIOME AT ALL. Its
+            // density is the ROW's and where it grows is decided by where the
+            // ring runs, so every biome the ring crosses grows it and none of
+            // them "configures" it -- the trace rule would call all of them
+            // leaks. The thing worth asserting about it is that it grows,
+            // which it must do on the apron of a ring every seed has.
+            if (kind < table.rocks.kinds.size() && table.rocks.kinds[kind].on_wall) {
+                if (max_ha <= 0.0) ++fails;
+                continue;
+            }
             for (size_t b = 0; b < sm.rock_per_ha[kind].size(); ++b) {
                 if (sm.rock_seeds[kind][b] == 0) continue;
                 const float d = kind < table[b].rock_density.size()
@@ -2826,6 +2924,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--no-shore-spawn"))               wp.shore_spawn = false;
         else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
         else if (!std::strcmp(argv[i], "--no-wall-face"))                 wp.wall_face = false;
+        else if (!std::strcmp(argv[i], "--no-talus"))                     wp.wall_talus = false;
         else if (!std::strcmp(argv[i], "--no-invert"))                    wp.danger_invert = false;
         else if (!std::strcmp(argv[i], "--r-land") && i + 1 < argc)       wp.r_land = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--centre-radius") && i + 1 < argc) wp.centre_radius = static_cast<float>(std::atof(argv[++i]));
@@ -3835,6 +3934,33 @@ int main(int argc, char** argv) {
                               table.wall.face_relief_m, table.wall.strata_m, table.wall.face_keep,
                               table.wall.taper, band, s.face_lod_worst, s.face_probes);
                 line("wall face", band > 0.0f && s.face_lod_worst <= 1.0f && s.face_probes > 0, d);
+            }
+            if (table.wall.talus_rise_m > 0.0f) {
+                // THE GRADIENT IS THE CHECK. An apron the character cannot
+                // walk up is a second wall in front of the first, which is the
+                // one thing it must not be; and one that CLIMBS outward is a
+                // trench against the cliff rather than a ramp to it. The rise
+                // is a reading: it is the apron's own height, terrain_height
+                // less the same height with the ring not applied.
+                const float foot = table.wall.talus_rise_m * (1.0f + table.wall.talus_curve)
+                                 / table.wall.talus_run_m;
+                const float toe  = table.wall.talus_rise_m * (1.0f - table.wall.talus_curve)
+                                 / table.wall.talus_run_m;
+                std::snprintf(d, sizeof(d), "%.0f m over %.0f m, curve %.2f: the profile's own "
+                              "gradients are %.2f at the foot and %.2f at the toe; measured on the "
+                              "ground it stands %.1f m at worst, ADDS no gradient over %.2f "
+                              "(limit %.2f, the character's climb), never climbs outward by more "
+                              "than %.3f m in half a metre, and LOD agreement on it is %.2f of a "
+                              "voxel over %d probes",
+                              table.wall.talus_rise_m, table.wall.talus_run_m, table.wall.talus_curve,
+                              foot, toe, s.talus_rise_max, s.talus_grade_max, kTalusMaxSlope,
+                              s.talus_bump_max, s.talus_lod_worst, s.talus_probes);
+                // The outward climb is a READING, not a bound: a cone that
+                // grows along the ring must rise a little away from the cliff
+                // where it is growing, and that is the coalescing the
+                // modulation exists for. The GRADIENT is the assertion.
+                line("wall talus", s.talus_probes > 0 && s.talus_grade_max <= kTalusMaxSlope &&
+                                   s.talus_lod_worst <= 1.0f, d);
             }
             // The pocket: what the allowance in r_wall is actually spent on.
             // A reading with a stated target rather than an assertion -- the

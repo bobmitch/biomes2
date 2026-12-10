@@ -85,8 +85,10 @@ RWStructuredBuffer<uint2>  g_vertex_mat  : register(u21);
 // COLOURS, which lighting reads.
 RWStructuredBuffer<uint3>  g_vertex_wts  : register(u22);
 static const uint kMaxMaterials = 12u;
-// How far past the ring's foot its own rock spills, metres: a skirt of scree
-// rather than a line where the cliff meets the plain.
+// How far past the ring's foot its own rock spills, metres, when there is no
+// talus apron: a skirt of scree rather than a line where the cliff meets the
+// plain. With v30's apron the share runs the APRON's own length instead --
+// the rubble pile IS the scree, and it should wear it.
 static const float kWallScree = 7.0f;
 
 // A column with no surface in it. Jolt spells its equivalent
@@ -343,12 +345,15 @@ uint2 terrain_material(float x, float y, float z, out uint3 wts) {
         if (wpar.r_wall_m > 0.0f && wpar.crest_m > 0.0f) {
             const float r_m = sqrt(x * x + z * z);
             const float dn = abs(r_m - wpar.r_wall_m);
-            if (dn < wpar.half_width + wpar.wander_m + kWallScree) {
+            const float scree = (wpar.talus_rise_m > 0.0f && wpar.talus_run_m > 0.0f)
+                              ? wpar.talus_run_m * (1.0f + wpar.talus_vary)
+                              : kWallScree;
+            if (dn < wpar.half_width + wpar.wander_m + scree) {
                 const float rw = wall_ring_radius(x, z, r_m, wpar);
                 const float dist = abs(r_m - rw);
                 const float rim = (1.0f - wpar.taper) * wpar.half_width;
                 cliff = wg_smoothstep(rim - kFaceRim, rim + kFaceRim, dist) *
-                        (1.0f - wg_smoothstep(wpar.half_width, wpar.half_width + kWallScree, dist));
+                        (1.0f - wg_smoothstep(wpar.half_width, wpar.half_width + scree, dist));
             }
         }
     }

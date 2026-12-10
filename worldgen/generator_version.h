@@ -471,7 +471,111 @@ namespace worldgen {
 //      The ring also has its OWN ROCK now, which is presentation and is not
 //      in this hash at all: see CLAUDE.md. It is one more materials row the
 //      ENGINE reads out of archetypes.json's wall block, after the seabed's.
-static const int kGeneratorVersion = 29;
+//  30: TALUS AT THE RING'S FOOT. v29 gave the ring a craggy 3D face and left
+//      it meeting the grass along a clean line; every real cliff meets its
+//      ground in a cone of its own debris. The apron is a HEIGHTFIELD term in
+//      wall_apply, NOT a density carve, and that is the whole design: a pile
+//      is SINGLE-VALUED, so putting it in the height hands it to physics, the
+//      navmesh, real_ground, the terrain's own ground-versus-rock slope rule
+//      and the residency band for nothing -- column_band samples
+//      terrain_height, so the apron is already inside its margin where v29's
+//      face had to be told. It is also the only part of the talus that
+//      survives past the rocks' ~700 m streaming reach, and the ring is seen
+//      from kilometres: the far forest shell's own argument, applied to
+//      rubble.
+//
+//      THE JOIN IS A max(), and that is what makes it safe: continuous, it
+//      cannot lower the ground, and it cannot open a notch in the ring. The
+//      skirt climbs at crest / (taper * half_width), about 12.6 m per metre,
+//      so it overtakes an 18 m apron within 1.4 m of half_width -- the break
+//      of slope where the two cross IS the junction, with nothing having to
+//      place it.
+//
+//      THE PROFILE IS CONCAVE, which is what a debris cone is: steepest at
+//      the cliff, where the fall delivers material, easing to the toe, where
+//      it has run out of energy. H(s) = rise * (curve * s^2 + (1 - curve) * s)
+//      with s = 1 at the foot, so the gradients are DERIVED -- 0.71 at the
+//      foot and 0.15 at the toe at 18 m over 42 m -- and the loader refuses a
+//      foot gradient over kTalusMaxSlope, because the apron exists to be the
+//      RAMP to the cliff foot and one the character cannot climb is a second
+//      wall in front of the first.
+//
+//      EVERY OCTAVE OF AN fbm ADDS THE SAME GRADIENT, and that is what sized
+//      the modulation. The cone is scaled by the FACE's own noise at the
+//      column's ground height -- thick under a gully, thin under a buttress,
+//      which is coalescing cones and is what makes the apron read as this
+//      cliff's debris rather than a ring stuck round it. But in an fbm of
+//      gain 0.5 and lacunarity 2 each octave halves its amplitude AND its
+//      period, so each contributes equally to the slope, and the modulation
+//      scales the cone's RUN, which moves the toe and swings the whole
+//      profile. Measured, the apron's added gradient was a clean
+//      0.71 + 1.42 * vary at the face's five octaves (0.85 / 0.99 / 1.14 /
+//      1.42 at vary 0.1 / 0.2 / 0.3 / 0.5). Two octaves at twice the period
+//      halve it to 0.71 + 0.71 * vary and take the apron's outward climb from
+//      0.458 m to 0.000; vary 0.35 lands at 0.96 against the 1.00 limit, and
+//      a cone 240 m across is the scale real debris cones coalesce at anyway.
+//
+//      AND THE CLIFF'S OWN DEBRIS IS NOT CARVED. Running v29's face cut down
+//      through the apron undercut it -- a row of shadowed alcoves the length
+//      of the junction, 28,129 dark pixels at the foot of one view against
+//      8,178 with the face off. The cut now fades out at the highest the
+//      apron can reach in that column and back in over kFaceFoot above it:
+//      11,418. It uses the UNMODULATED maximum so it costs two compares
+//      rather than a second fbm, and gating a little high only means the
+//      lowest metres of a cliff above a small cone keep less relief, where
+//      nothing can see past the rubble anyway.
+//
+//      THE RING'S CLAIM IS THE APRON'S LARGEST REACH, and that is a
+//      correctness bound rather than a taste: wall_apply runs AFTER the site
+//      stamps and the flat sites, so anything stamped under the apron has the
+//      apron added on top of it. At half that width a site pad that had been
+//      level to 0.000 m came out 2.938 m out of level and a sliver of new dry
+//      land appeared outside every biome cell's reach.
+//
+//      THAT FORCED A STANDING GAP CLOSED. claimed_distance -- the predicate
+//      nine callers go through -- tested a CIRCLE at the nominal radius while
+//      wall_near has used the wandered one since v27, so the two disagreed by
+//      up to 60 m in both directions. Widening a claim already that far out
+//      cost the sites layer real candidate ground. It follows wall_ring_radius
+//      now, with the cheap nominal circle still the reject, so the fbm is
+//      never paid away from the ring.
+//
+//      The ground the apron does take is still real: drowned_temple places 3
+//      or 4 sites out of ten surviving candidates and came up short on 3
+//      seeds in 200. Its wetland threshold goes 0.30 -> 0.15, which widens
+//      the pool it chooses from and leaves its count, its share on the home
+//      landmass and its distance on foot unmoved (3.5 / 1.3 / 6.3 km).
+//
+//      THE BLOCKS ARE A ROCK KIND BOUND TO THE RING, exactly the shape
+//      shrine_stone and tin_bed are bound to a site: same candidate grid,
+//      same rock_id, exempt from the ring's own claim, and skipping the rock
+//      patch noise, which exists to clump loose rock into fields and leave a
+//      biome bare -- an apron is already clumped, by the cliff. Its density is
+//      the ROW's rather than a per-biome one, because the ring crosses every
+//      biome and rubble under a cliff does not care which; validate's rocks
+//      check exempts such a kind from the grows-where-configured rule for the
+//      same reason and asserts only that it grows. Size is graded from
+//      wall_grade at the foot to 1 at the toe: big blocks roll further, which
+//      is what sorts a real talus slope.
+//
+//      Measured: 200 seeds PASS with the ring's closure, spawn, trees,
+//      forage, sites, caves and LOD agreement (0.65) unmoved; the new `wall
+//      talus` check reads 22.9 m of apron at worst, no added gradient over
+//      0.96 against a 1.00 limit, no outward climb, and LOD agreement on the
+//      apron itself. 86 static rock bodies within the 40 m prop radius
+//      against the terrain's own 133; the navmesh on the apron covers 96.8%
+//      of walkable dry ground over 55 tiles with none failed, so the talus
+//      does NOT wall the ring off from creatures; cracks 0; flight holes 0;
+//      flying over the ring 3.75 ms against 3.76 with the apron off, and the
+//      terrain's own triangles slightly FEWER with it (2.298 M against
+//      2.307 M -- the apron smooths the foot); walking the apron 6.97 ms with
+//      1,865 rocks resident; throughput 462 ns/sample.
+//
+//      A/B: validate --no-talus, BIOMES_L0="wall_talus=0". --walk-from x z
+//      and --nav-from x z are new, because every other mode could be aimed
+//      at a place and these two could not, so nothing away from the spawn
+//      could be walked over or pathed on at all.
+static const int kGeneratorVersion = 30;
 
 }  // namespace worldgen
 

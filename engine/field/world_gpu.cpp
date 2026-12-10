@@ -463,6 +463,10 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.wall_strata_m      = wpar.strata_m;
     constants_.wall_strata_period = wpar.strata_period;
     constants_.wall_strata_tilt   = wpar.strata_tilt;
+    constants_.wall_talus_rise    = wpar.talus_rise_m;
+    constants_.wall_talus_run     = wpar.talus_run_m;
+    constants_.wall_talus_curve   = wpar.talus_curve;
+    constants_.wall_talus_vary    = wpar.talus_vary;
     constants_.s_wall             = wpar.seed;
     constants_.danger_invert = params_.danger_invert ? 1 : 0;
     constants_.r_land = params_.r_land;

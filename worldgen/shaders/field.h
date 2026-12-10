@@ -254,6 +254,12 @@ struct WallParams {
     float strata_m;        // radial, metres of bedding; 0 = none
     float strata_period;   // bed spacing, in metres of ALTITUDE
     float strata_tilt;     // how fast a bed wanders in plan, 0 = dead level
+    // v30: the TALUS apron. A HEIGHTFIELD term, read by wall_apply, so unlike
+    // the face above it every caller of terrain_height gets it for nothing.
+    float talus_rise_m;    // how high it banks against the cliff; 0 = none
+    float talus_run_m;     // how far out it reaches from the foot
+    float talus_curve;     // 0 a straight cone, -> 1 concave
+    float talus_vary;      // how much the FACE's own noise thickens it
     uint  seed;
 };
 
@@ -335,20 +341,10 @@ WG_FN float wall_lift(float h, float x, float z, float d, WallParams p, float vo
 // heightfield, and a wall inside that heightfield turns the whole interior
 // into one filled basin at crest height. Traced first and walled after, the
 // ring simply dams what it crosses.
-WG_FN float wall_apply(float h, float x, float z, float r_m, WallParams p, float voxel) {
-    if (p.r_wall_m <= 0.0f || p.crest_m <= 0.0f) return h;
-    // A CHEAP RADIAL REJECT BEFORE ANY NOISE. This runs on every terrain
-    // sample in the world, and the world must not pay an fbm for a ring it is
-    // nowhere near: reject on the nominal radius widened by the wander, which
-    // is a subtract and a compare, and only then sample.
-    const float reach = p.half_width + p.wander_m;
-    const float d0 = r_m > p.r_wall_m ? r_m - p.r_wall_m : p.r_wall_m - r_m;
-    if (d0 >= reach) return h;
-
-    const float rw = wall_ring_radius(x, z, r_m, p);
-    const float d = r_m > rw ? r_m - rw : rw - r_m;
-    return wall_lift(h, x, z, d, p, voxel);
-}
+// wall_talus and wall_apply are FURTHER DOWN, past wall_face_cut: v30's
+// apron is modulated by the face's own noise, so wall_apply now depends on
+// ridged3, and ridged3 lives with layer 6. One definition of that noise is
+// worth more than keeping the ring's code in one place.
 
 // --- layer 4: height composition -------------------------------------------
 //
@@ -789,11 +785,114 @@ WG_FN float wall_face_cut(float x, float y, float z, WallParams p, float voxel) 
     return c;
 }
 
+// How a talus cone is sized out of the face's own noise: two octaves of it,
+// at this multiple of the face's period. BOTH numbers are gradient arguments
+// and both were measured. In an fbm of gain 0.5 and lacunarity 2 every octave
+// halves its amplitude AND its period, so every octave adds the SAME
+// gradient; and the modulation scales the cone's RUN, so changing it moves
+// the toe and swings the whole profile -- the radial gradient the apron adds
+// came out as a clean 1.42 * vary with five octaves at the face's own period
+// (0.85 / 0.99 / 1.14 / 1.42 at vary 0.1 / 0.2 / 0.3 / 0.5), against the
+// profile's own 0.71 at the foot. Two octaves at twice the period halves it,
+// and a cone 240 m across is the scale real debris cones coalesce at anyway.
+static const int   kTalusOctaves = 2;
+static const float kTalusPeriod  = 2.0f;
+
+// v30: THE TALUS APRON, and it is a HEIGHTFIELD term ON PURPOSE.
+//
+// A pile of debris is SINGLE-VALUED -- that is what a pile is -- so putting
+// it in the height instead of carving it out of the density hands it to
+// everything for nothing: physics, the navmesh, real_ground, the terrain's
+// own ground-versus-rock slope rule, and the residency band, which samples
+// terrain_height and so already carries the apron in its margin where v29's
+// 3D face had to be told about separately. It is also the only part of the
+// talus that survives past the rocks' ~700 m streaming reach, and the ring is
+// seen from kilometres: that is the far forest shell's own argument, applied
+// to rubble.
+//
+// THE PROFILE IS CONCAVE, which is what a debris cone is -- steepest at the
+// cliff, where the fall delivers material, easing to the toe, where it has
+// run out of energy. With s = 1 at the foot and 0 at the toe,
+//
+//     H(s) = rise * (curve * s^2 + (1 - curve) * s)
+//
+// so the end gradients are rise * (1 + curve) / run at the foot and
+// rise * (1 - curve) / run at the toe. Both are authored indirectly, both are
+// reported by validate, and the loader refuses a foot gradient over
+// kTalusMaxSlope -- the apron may never be steeper than the character can
+// climb, because the whole point of it is to be the RAMP to the cliff foot
+// rather than a second wall in front of the first.
+//
+// INSIDE THE FOOT IT IS FLAT AT `rise`, and the max() in wall_apply is what
+// makes that safe: the skirt climbs at crest / (taper * half_width), about
+// 12.6 m per metre, so it overtakes an 18 m apron within 1.4 m of half_width
+// and the apron is never what the ring is made of. The break of slope where
+// the two cross IS the junction, with nothing having to place it.
+//
+// MODULATED BY THE FACE'S OWN NOISE, sampled at this column's ground height
+// -- one fbm per column, which is what keeps the whole thing 2.5D. Both the
+// rise and the run scale together, so the end gradients do not move and what
+// varies is the SIZE of the cone: thick under a gully, thin under a
+// buttress. That is coalescing cones, and it is what makes the apron read as
+// this cliff's own debris rather than a ring stuck on round it.
+WG_FN float wall_talus(float h, float x, float z, float d, WallParams p, float voxel) {
+    if (p.talus_rise_m <= 0.0f || p.talus_run_m <= 0.0f) return h;
+    float rise = p.talus_rise_m;
+    float run  = p.talus_run_m;
+    if (p.talus_vary > 0.0f && p.face_relief_m > 0.0f) {
+        // THE GULLIES, NOT THE GRAIN: kTalusOctaves and kTalusPeriod have
+        // the measurement, and the bedding has no business here at all,
+        // being a thing the face has and a rubble pile does not.
+        WallParams q = p;
+        q.face_octaves = kTalusOctaves;
+        q.face_period  = p.face_period * kTalusPeriod;
+        q.strata_m     = 0.0f;
+        float n = wall_face_cut(x, h, z, q, voxel) / p.face_relief_m;
+        if (n > 1.0f) n = 1.0f;
+        const float m = 1.0f - p.talus_vary + 2.0f * p.talus_vary * n;
+        rise = rise * m;
+        run  = run * m;
+    }
+    if (run <= 0.0f) return h;
+    float s = 1.0f - (d - p.half_width) / run;   // 1 at the foot, 0 at the toe
+    if (s <= 0.0f) return h;
+    if (s > 1.0f) s = 1.0f;                      // inside the foot: the full pile
+    return h + rise * (p.talus_curve * s * s + (1.0f - p.talus_curve) * s);
+}
+
+WG_FN float wall_apply(float h, float x, float z, float r_m, WallParams p, float voxel) {
+    if (p.r_wall_m <= 0.0f || p.crest_m <= 0.0f) return h;
+    // A CHEAP RADIAL REJECT BEFORE ANY NOISE. This runs on every terrain
+    // sample in the world, and the world must not pay an fbm for a ring it is
+    // nowhere near: reject on the nominal radius widened by the wander, which
+    // is a subtract and a compare, and only then sample.
+    // v30 widens it by the apron's own reach, at the largest the modulation
+    // can make it, or the toe would be cut off by the reject it never knew
+    // about.
+    const float reach = p.half_width + p.wander_m
+                      + p.talus_run_m * (1.0f + p.talus_vary);
+    const float d0 = r_m > p.r_wall_m ? r_m - p.r_wall_m : p.r_wall_m - r_m;
+    if (d0 >= reach) return h;
+
+    const float rw = wall_ring_radius(x, z, r_m, p);
+    const float d = r_m > rw ? r_m - rw : rw - r_m;
+    // THE MAX IS THE WHOLE JOIN. It is continuous, it cannot lower the ground
+    // and it cannot open a notch in the ring, which no additive apron could
+    // promise -- and where the two cross is exactly the break of slope a real
+    // cliff and its own debris meet at.
+    const float lift = wall_lift(h, x, z, d, p, voxel);
+    const float heap = wall_talus(h, x, z, d, p, voxel);
+    return lift > heap ? lift : heap;
+}
+
 // How much of the face's relief applies at a plan distance d from the ring's
 // centre line: 0 across the plateau, 1 down the skirt, crossing over the rim
 // itself so the rim is broken while the top is not. kFaceRim is in metres of
 // plan distance either side of the rim.
 static const float kFaceRim = 4.0f;
+// ... and metres of ALTITUDE above the talus apron's reach over which the
+// same cut fades back in, so the face is not carved into its own debris.
+static const float kFaceFoot = 12.0f;
 
 // The 3D face, as a CUT IN THE DENSITY. Called by terrain_density where
 // terrain_height calls wall_apply, on the density the 2.5D ring already made,
@@ -816,7 +915,24 @@ WG_FN float wall_face_carve(float d, float h_ground, float x, float y, float z,
 
     // The plateau keeps its own top: see kFaceRim.
     const float rim = (1.0f - p.taper) * p.half_width;
-    const float fw = wg_smoothstep(rim - kFaceRim, rim + kFaceRim, dist);
+    float fw = wg_smoothstep(rim - kFaceRim, rim + kFaceRim, dist);
+    // v30: AND THE CLIFF'S OWN DEBRIS IS NOT CARVED. A face is carved; a
+    // talus pile is what the carving produced, and running the cut down
+    // through the apron undercuts it -- a row of shadowed alcoves all along
+    // the junction, 28,129 dark pixels at the foot of one view against 8,178
+    // with the face off. So the cut fades out at the highest the apron can
+    // reach in this column and fades back in over kFaceFoot above it.
+    //
+    // THE UNMODULATED MAXIMUM, which is what makes this cost two compares
+    // rather than a second fbm: wall_talus's own modulation needs
+    // wall_face_cut at a different y, and the carve is paying for one
+    // evaluation already. Gating a little high only means the lowest metres
+    // of a cliff above a small cone keep less relief, where nothing can see
+    // past the rubble anyway.
+    if (p.talus_rise_m > 0.0f) {
+        const float top = h_ground + p.talus_rise_m * (1.0f + p.talus_vary);
+        fw = fw * wg_smoothstep(top, top + kFaceFoot, y);
+    }
     if (fw <= 0.0f) return d;
 
     // THE FACE'S OWN GRADIENT, which is what turns metres of surface into

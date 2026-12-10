@@ -132,6 +132,10 @@ struct WorldConstants {
     float    wall_strata_period;
 
     float    wall_strata_tilt;
+    float    wall_talus_rise;
+    float    wall_talus_run;
+    float    wall_talus_curve;
+    float    wall_talus_vary;
     float    world_spare0;
     float    world_spare1;
     float    world_spare2;

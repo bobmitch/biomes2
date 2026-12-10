@@ -2511,13 +2511,36 @@ projection.
 
 ## ADR-015 layer 1b: the ring's 3D face (v29)
 
-**No talus at the foot.** All three of the reference cliffs this was
-judged against meet the ground in a cone of rubble, and the ring still
-meets the meadow along a clean line. It is a HEIGHT term, so it is cheap
-and safe where the face itself was neither -- the awkward part is that
-layer 9 keeps rocks off the whole ring (`claimed_distance`), so an apron
-with boulders on it needs that exclusion to learn the difference between
-the face and the skirt's toe.
+**The apron is 18 m under a 284 m cliff, where real talus runs a third to
+a half of the height.** v30 built it and two things cap its size, both
+deliberate. `kTalusMaxSlope` keeps the foot at or under 1.0 so the apron
+stays the RAMP to the cliff foot -- at 0.71 a 100 m apron needs 170 m of
+run -- and the ring's claim grows by the apron's whole reach, which has to
+cover it (a site stamped under the apron is un-levelled by it), so every
+metre of run is a metre of candidate ground taken from trees, rocks,
+forage, the flat sites and layer 11. The sites layer already paid for 42 m
+of it. A taller apron wants either a looser claim with a per-caller width
+-- which breaks `claimed_distance` being ONE predicate for nine callers --
+or the apron applied BEFORE the stamps, so a pad cuts into the rubble
+instead of floating on it. The second is the better idea and is a change
+to `terrain_height`'s ordering, which `wall_apply`'s own comment explains
+is there so the ring dams what it crosses rather than filling the interior.
+
+**The blocks are the plain `boulder` mesh.** A shattered cliff drops
+slabs: flatter, with fewer and deeper cuts, and lying on their broad
+faces. `rock_mesh` already makes boulders by cutting icospheres with
+random planes, so a slabbier aspect and a lower cut count is a parameter
+on that family rather than a third one -- but it would need a `form` of
+its own, and nothing yet varies a form by its row.
+
+**At a few hundred metres the apron reads as a smooth gravel ramp.** The
+blocks are sub-pixel past ~300 m and only the material carries it, so the
+thing that says "rubble" close up says "sand" from the far side of the
+lake. The ring's own `ground_scan` (Gravel040) is doing all the work
+there; what it wants is either a coarser far scan of its own through
+`rock_look`'s far layer, or relief in the apron itself at the 5-20 m band,
+which the modulation deliberately does not have (two octaves, for the
+gradient reason above).
 
 **The plan-scale form is bounded by the taper's 22.5 m run.** The cut
 moves the face within the skirt and no further, so the ring cannot have a
@@ -2552,19 +2575,13 @@ wants is a cap that tapers over the last few metres before the foot, as
 `kFaceRim` does at the rim -- one more smoothstep in `wall_face_carve`,
 and another hash move.
 
-**`claimed_distance` tests the NOMINAL ring radius where `wall_near` tests
-the wandered one.** v27 made `wall_near` use `wall_ring_radius` precisely
-so that "a ring that wandered out from under its own exclusion would grow
-trees on its face" could not happen -- but the predicate nine callers
-actually go through (trees, rocks, forage, the cave mouth test, the cave
-density guarantee, the flat sites, `build_sites`, `ForestMap` and
-`find_spawn`) is `claimed_distance`, and its wall term is a circle at
-`w.r_wall_m`. The two disagree by the wander, up to 60 m. It predates v29
-and shows up in its A/B as ONE rock in 200 seeds (wetland boulders 0.893
--> 0.892 per hectare): a rock standing in the band where the ring wandered
-inward, whose ground the face now moves. Nothing is unseated either way.
-Fixing it means an fbm per candidate on the world's commonest test, or
-caching the wandered radius per bin.
+**FIXED in v30: `claimed_distance` follows the wandered ring.** It tested
+a CIRCLE at the nominal radius where `wall_near` has used
+`wall_ring_radius` since v27, so the two disagreed by up to 60 m in both
+directions. v30's apron forced it: widening a claim already that far out
+cost the sites layer real candidate ground. The cheap nominal circle is
+still the reject, so the fbm is never paid away from the ring, and
+throughput came back to 462 ns/sample.
 
 **The face has no guard in the ENGINE, only in validate.** `wall face`
 measures the LOD agreement in radius on the CPU; nothing checks that the

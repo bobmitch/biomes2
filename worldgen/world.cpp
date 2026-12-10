@@ -219,6 +219,7 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "shore_spawn") p.shore_spawn = v != 0.0f;
         else if (k == "wall_noise") p.wall_noise = v != 0.0f;
         else if (k == "wall_face") p.wall_face = v != 0.0f;
+        else if (k == "wall_talus") p.wall_talus = v != 0.0f;
         else if (k == "site_stamp") p.site_stamp = v != 0.0f;
         else continue;
         ++applied;
@@ -522,6 +523,13 @@ WallParams wall_params(const SeedWorld& w, const ArchetypeTable& table) {
     p.strata_m      = w.wall_face_on ? table.wall.strata_m : 0.0f;
     p.strata_period = table.wall.strata_period_m;
     p.strata_tilt   = table.wall.strata_tilt;
+    // v30's apron. Unlike the face this IS in terrain_height, so switching it
+    // off moves the golden hash -- which is what makes --no-talus a real A/B
+    // of the world rather than of the picture.
+    p.talus_rise_m  = w.wall_talus_on ? table.wall.talus_rise_m : 0.0f;
+    p.talus_run_m   = table.wall.talus_run_m;
+    p.talus_curve   = table.wall.talus_curve;
+    p.talus_vary    = w.wall_face_on ? table.wall.talus_vary : 0.0f;
     p.seed          = w.s_wall;
     return p;
 }
@@ -535,7 +543,28 @@ bool wall_near(const SeedWorld& w, const ArchetypeTable& table, float x, float z
     // wherever it bulged out from under its own clearance.
     const float rw = wall_ring_radius(x, z, r_m, wall_params(w, table));
     const float d = r_m > rw ? r_m - rw : rw - r_m;
-    return d < 0.5f * table.wall.width_m + margin;
+    return d < wall_clearance(w, table) + margin;
+}
+
+// How far from the ring's centre line its ground is ITS OWN, and since v30
+// that is the half width PLUS the apron's longest reach. Everything the ring
+// excludes -- trees, rocks, forage, the flat sites, layer 11's sites, the
+// spawn's ground test -- has to keep off the talus too, or a wood grows on
+// the rubble pile. One function, so the geometry and the exclusion cannot
+// drift apart, which is the lesson wall_ring_radius was factored out for.
+float wall_clearance(const SeedWorld& w, const ArchetypeTable& table) {
+    float c = 0.5f * table.wall.width_m;
+    // THE LARGEST THE MODULATION CAN MAKE THE CONE, and that is a
+    // correctness bound rather than a taste. wall_apply runs AFTER the site
+    // stamps and the flat sites, so anything stamped under the apron has the
+    // apron added on top of it: at half this width a site pad that had been
+    // level to 0.000 m came out 2.938 m out of level, and a sliver of new
+    // dry land appeared outside every biome cell's reach. The apron is the
+    // last thing the heightfield does, so the ground it can reach is the
+    // ground nothing else may claim.
+    if (w.wall_talus_on && table.wall.talus_rise_m > 0.0f)
+        c = c + table.wall.talus_run_m * (1.0f + table.wall.talus_vary);
+    return c;
 }
 
 bool cave_mouth_near(const SeedWorld& w, float x, float z, float margin) {
@@ -729,14 +758,36 @@ int site_at(const SeedWorld& w, const ArchetypeTable& table, float x, float z,
 // operations, the flat sites and the sites are one bin lookup each, and the
 // cave mouths are a walk of every cave in the world.
 float claimed_distance(const SeedWorld& w, const ArchetypeTable& table,
-                       float x, float z, float want, int ignore_site_kind) {
+                       float x, float z, float want, int ignore_site_kind,
+                       bool ignore_wall) {
     float best = 3.4e38f;
-    if (w.r_wall_m > 0.0f && table.wall.present) {
+    if (w.r_wall_m > 0.0f && table.wall.present && !ignore_wall) {
+        // THE WANDERED RADIUS, as wall_near has used since v27 and this has
+        // not. The two disagreed by the wander, up to 60 m, which was a
+        // standing gap: the predicate nine callers actually go through was a
+        // CIRCLE while the ring is not one, so it claimed ground the ring had
+        // wandered away from and left ground the ring had wandered onto.
+        //
+        // v30 is what forced it. The apron widens this claim by its own run,
+        // and widening a claim that is already up to 60 m off in both
+        // directions cost the sites layer real candidate ground -- a kind
+        // placing 3 or 4 sites out of ten surviving candidates came up short
+        // on 3 seeds in 200. Measured exactly, the claim is tighter than the
+        // circle was even with the apron inside it.
+        //
+        // THE CHEAP CIRCLE IS STILL THE REJECT, which is what makes an fbm
+        // affordable on the world's commonest test: outside the nominal band
+        // widened by the wander the ring cannot be the claimant at all, and
+        // that is a subtract and a compare, exactly as wall_apply does it.
         const float r_m = std::sqrt(x * x + z * z);
-        const float d = (r_m > w.r_wall_m ? r_m - w.r_wall_m : w.r_wall_m - r_m)
-                        - 0.5f * table.wall.width_m;
-        if (d < best) best = d;
-        if (best < want) return best;
+        const float clear = wall_clearance(w, table);
+        const float d0 = r_m > w.r_wall_m ? r_m - w.r_wall_m : w.r_wall_m - r_m;
+        if (d0 < clear + table.wall.wander_m) {
+            const float rw = wall_ring_radius(x, z, r_m, wall_params(w, table));
+            const float d = (r_m > rw ? r_m - rw : rw - r_m) - clear;
+            if (d < best) best = d;
+            if (best < want) return best;
+        }
     }
     if (!w.flats.empty() && !w.fgrid.empty()) {
         const float R = 0.5f * w.rgrid_cell * static_cast<float>(w.rgrid_n);
@@ -1143,6 +1194,35 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
             ROCK_NO(ROCK_CLEARING);
     }
 
+    // v30: a kind BOUND TO THE RING grows on the talus apron and nowhere
+    // else, which is the same shape as `site` above and tested in the same
+    // place and for the same reason -- a bin-free arithmetic test before
+    // anything that costs a field evaluation. `talus_t` is how far out the
+    // apron it stands, 0 at the foot and 1 at the toe, and it is what grades
+    // the blocks: big ones roll further.
+    float talus_t = 0.0f;
+    if (rc.on_wall) {
+        if (w.r_wall_m <= 0.0f || !table.wall.present) ROCK_NO(ROCK_CLEARING);
+        const WallParams wpar = wall_params(w, table);
+        if (wpar.talus_rise_m <= 0.0f) ROCK_NO(ROCK_CLEARING);
+        const float r_m = std::sqrt(x * x + z * z);
+        const float hw  = wpar.half_width;
+        const float rch = wpar.talus_run_m * (1.0f + wpar.talus_vary);
+        const float d0 = r_m > wpar.r_wall_m ? r_m - wpar.r_wall_m : wpar.r_wall_m - r_m;
+        if (d0 >= hw + wpar.wander_m + rch) ROCK_NO(ROCK_CLEARING);
+        const float rw = wall_ring_radius(x, z, r_m, wpar);
+        const float d = r_m > rw ? r_m - rw : rw - r_m;
+        // OUTSIDE the ring only: the apron is at its outer foot, and the
+        // inner face is a different cliff with its own ground.
+        if (r_m < rw || d < hw) ROCK_NO(ROCK_CLEARING);
+        // The apron's OWN reach in this column, modulation and all, so a
+        // block never stands on bare meadow past a small cone's toe.
+        const float ap = wall_talus(0.0f, x, z, d, wpar, 0.0f);
+        if (ap <= 0.25f) ROCK_NO(ROCK_CLEARING);
+        talus_t = (d - hw) / rch;
+        if (talus_t > 1.0f) talus_t = 1.0f;
+    }
+
     int   bio[4];
     float bw[4];
     const int nb = biome_mix(w, wp, x, z, bio, bw);
@@ -1175,24 +1255,34 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
         // already clumped, by the site. Left in, three shrines in four would
         // have had no stone at all and the row would have read as tuning
         // rather than as a rule.
-        const float patch = rc.site >= 0
+        const float patch = (rc.site >= 0 || rc.on_wall)
             ? 1.0f
             : tree_patch(x, z, rt.patch_freq, a.rock_cover, rt.patch_edge, w.s_rock_patch);
         density = density + bw[k] * d * patch;
     }
+    // A RING-BOUND kind takes the ROW's density, not the biomes'. The ring
+    // crosses whatever it crosses and rubble under a cliff does not care
+    // which, so ten identical per-biome entries would be ten chances to
+    // disagree; `dom` above is still the biome, which is what picks the
+    // rock's material.
+    if (rc.on_wall) density = rc.wall_density;
     if (density <= 0.0f) ROCK_NO(ROCK_CLEARING);
     if (tree_unit(tree_hash(i, j, w.s_rocks, k0 + 2u)) >= density) ROCK_NO(ROCK_ROLL);
 
     // Sizes skewed to the small end: a cube of a uniform.
     const float u_s = tree_unit(tree_hash(i, j, w.s_rocks, k0 + 3u));
-    const float size = rc.size_min + (rc.size_max - rc.size_min) * (u_s * u_s * u_s);
+    float size = rc.size_min + (rc.size_max - rc.size_min) * (u_s * u_s * u_s);
+    // BIG BLOCKS ROLL FURTHER, which is what sorts a real talus slope: the
+    // fines stay against the cliff and the boulders end up at the toe.
+    if (rc.on_wall) size = size * (rc.wall_grade + (1.0f - rc.wall_grade) * talus_t);
     const float rad = 0.45f * size;
 
     // A kind BOUND to a site is that site's own furniture -- the stone that
     // makes a shrine a shrine -- so it is exempt from THAT kind's claim and
     // from no other. Without the exemption a site-bound kind is excluded by
     // the very site it belongs to and grows nothing at all, in silence.
-    if (ground_claimed(w, table, x, z, table.flats.tree_clear + rad, rc.site)) ROCK_NO(ROCK_FLAT);
+    if (ground_claimed(w, table, x, z, table.flats.tree_clear + rad, rc.site, rc.on_wall))
+        ROCK_NO(ROCK_FLAT);
     const float r = std::sqrt(x * x + z * z) / wp.radius;
     const float h = terrain_height(w, wp, table, x, z, r);
     // RockTable::shore only ever says "above". "Tin beds only below sea
@@ -2289,6 +2379,7 @@ SeedWorld build_world(uint64_t world_seed,
     w.s_wall  = feature_seed(world_seed, FEATURE_WALL);
     w.wall_noise_on = wp.wall_noise;
     w.wall_face_on  = wp.wall_face;
+    w.wall_talus_on = wp.wall_talus;
     const uint32_t s_dang = w.s_dang, s_wx = w.s_wx, s_wz = w.s_wz;
 
     // Layer 0 first: the knee moves the offset, and everything from the

@@ -179,6 +179,23 @@ struct RockKind {
     // "above", and "tin beds only below sea level" is the other half of the
     // rule the site test does not carry. 0 means the kind does not ask.
     float below_sea_m = 0.0f;
+    // --- v30: BOUND TO THE RING, the same shape as `site` above -----------
+    // The ring's apron is the ring's own furniture, exactly as a shrine's
+    // stone is the shrine's: a kind with this set grows ONLY on the talus,
+    // is exempt from the ring's own claim (nothing else may stand there, and
+    // the rubble must not be excluded by the rubble), and skips the rock
+    // patch noise, which exists to clump loose rock into fields and leave
+    // the rest of a biome bare -- an apron is already clumped, by the cliff.
+    //
+    // Its density is the ROW'S, not a per-biome one: the ring crosses
+    // whatever biomes it crosses and the rubble under a cliff does not care
+    // which, so authoring ten identical entries would be ten chances to
+    // disagree. The loader refuses on_wall without one.
+    bool  on_wall    = false;
+    float wall_density = 0.0f;   // chance a candidate cell on the apron holds one
+    // The size multiplier AT THE FOOT, rising to 1 at the toe: big blocks
+    // roll further, which is what sorts a real talus slope.
+    float wall_grade = 0.45f;
 };
 
 // Layer 4's micro-relief: ONE noise field shared by every biome, scaled by
@@ -221,6 +238,10 @@ struct FlatTable {
 // outside tiers' own quota plus a pocket allowance. A fixed radius cannot: at
 // r 0.7 a seed holds 29.8% of its land outside, measured, and the per-seed
 // spread of the solved radius is about 600 m.
+// The steepest a talus apron's foot may be, rise over run. The character
+// climbs tan(50 deg) = 1.19, and the apron exists to be walkable.
+static const float kTalusMaxSlope = 1.0f;
+
 struct WallTable {
     // Rows with tier <= outside_tier may only take cells outside the ring.
     int   outside_tier = 1;
@@ -298,6 +319,21 @@ struct WallTable {
     float strata_m        = 0.0f;    // radial metres of bedding; 0 = none
     float strata_period_m = 24.0f;   // bed spacing, in metres of ALTITUDE
     float strata_tilt     = 0.22f;   // how fast a bed wanders in plan; 0 = dead level
+
+    // v30: THE TALUS APRON at the foot, a HEIGHTFIELD term where the face is
+    // a density carve -- see wall_talus in field.h for why a pile of debris
+    // belongs in the height and a cliff does not.
+    //
+    // The two gradients are DERIVED, not authored: rise * (1 + curve) / run
+    // at the foot and rise * (1 - curve) / run at the toe. The loader refuses
+    // a foot gradient over kTalusMaxSlope, which is what keeps the apron a
+    // RAMP -- the character climbs 50 degrees (tan 1.19) and an apron it
+    // cannot climb is a second wall in front of the first, which is the one
+    // thing this must not be.
+    float talus_rise_m = 0.0f;    // 0 = no apron, as v29 shipped
+    float talus_run_m  = 42.0f;   // out from the foot
+    float talus_curve  = 0.65f;   // 0 a straight cone, -> 1 concave
+    float talus_vary   = 0.0f;    // how much the FACE's noise sizes the cone
 
     bool  present    = false;    // the table had a wall block
 };

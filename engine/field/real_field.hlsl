@@ -113,6 +113,11 @@ cbuffer WorldConstants : register(b1) {
     float w_wall_strata_period;
 
     float w_wall_strata_tilt;
+    float w_wall_talus_rise;
+    float w_wall_talus_run;
+    float w_wall_talus_curve;
+
+    float w_wall_talus_vary;
     float w_world_spare0;
     float w_world_spare1;
     float w_world_spare2;
@@ -138,6 +143,10 @@ WallParams real_wall_params() {
     p.strata_m      = w_wall_strata_m;
     p.strata_period = w_wall_strata_period;
     p.strata_tilt   = w_wall_strata_tilt;
+    p.talus_rise_m  = w_wall_talus_rise;
+    p.talus_run_m   = w_wall_talus_run;
+    p.talus_curve   = w_wall_talus_curve;
+    p.talus_vary    = w_wall_talus_vary;
     p.seed          = w_s_wall;
     return p;
 }

@@ -226,6 +226,22 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (k.below_sea_m < 0.0f)
                     throw std::runtime_error("archetypes: rocks " + k.name + ".below_sea_m must be >= 0");
             }
+            // v30: bound to the RING instead of to a site.
+            if (c.has("on_wall")) k.on_wall = c.number("on_wall") > 0.5;
+            if (c.has("wall_density")) k.wall_density = static_cast<float>(c.number("wall_density"));
+            if (c.has("wall_grade"))   k.wall_grade   = static_cast<float>(c.number("wall_grade"));
+            if (k.on_wall) {
+                if (!(k.wall_density > 0.0f && k.wall_density <= 1.0f))
+                    throw std::runtime_error("archetypes: rocks " + k.name + " is on_wall and so takes its "
+                                             "density from the ROW rather than from the biomes: "
+                                             "wall_density must be in (0, 1]");
+                if (!(k.wall_grade > 0.0f && k.wall_grade <= 1.0f))
+                    throw std::runtime_error("archetypes: rocks " + k.name + ".wall_grade must be in (0, 1]: "
+                                             "it is the size multiplier at the apron's foot");
+                if (!k.site_name.empty())
+                    throw std::runtime_error("archetypes: rocks " + k.name + " cannot be bound to a site AND "
+                                             "to the ring");
+            }
             if (!(k.cell > 0.0f && k.size_min > 0.0f && k.size_min <= k.size_max &&
                   k.size_max * 0.5f < k.cell && k.sink >= 0.0f && k.sink < 1.0f && k.slope_lo <= k.slope_hi))
                 throw std::runtime_error("archetypes: rocks " + k.name +
@@ -430,6 +446,37 @@ ArchetypeTable load_archetypes(const std::string& path) {
                                      "the ring's centre line and notch it through: keep > taper is what leaves "
                                      "a band of full crest half_width * (1 - taper / keep) wide");
         }
+
+        // v30's talus apron, optional and 0-is-off like the face above it.
+        if (wv.has("talus")) {
+            const jsonlite::Value& tv = wv.obj.at("talus");
+            if (tv.has("rise_m")) wt.talus_rise_m = static_cast<float>(tv.number("rise_m"));
+            if (tv.has("run_m"))  wt.talus_run_m  = static_cast<float>(tv.number("run_m"));
+            if (tv.has("curve"))  wt.talus_curve  = static_cast<float>(tv.number("curve"));
+            if (tv.has("vary"))   wt.talus_vary   = static_cast<float>(tv.number("vary"));
+        }
+        if (wt.talus_rise_m < 0.0f || wt.talus_curve < 0.0f || wt.talus_curve > 1.0f ||
+            wt.talus_vary < 0.0f || wt.talus_vary >= 1.0f) {
+            throw std::runtime_error("archetypes: wall talus wants rise_m >= 0, curve in [0, 1] and "
+                                     "vary in [0, 1)");
+        }
+        if (wt.talus_rise_m > 0.0f) {
+            if (wt.talus_run_m <= 0.0f) {
+                throw std::runtime_error("archetypes: wall talus rise_m without a run_m is a cliff, not an "
+                                         "apron");
+            }
+            // THE GRADIENT IS DERIVED AND IS THE THING THAT MATTERS. An apron
+            // steeper than the character can climb is a second wall in front
+            // of the first, which is the one thing it must not be -- and the
+            // modulation scales rise and run TOGETHER, so this bound holds at
+            // every size the noise can make the cone.
+            const float foot = wt.talus_rise_m * (1.0f + wt.talus_curve) / wt.talus_run_m;
+            if (foot > kTalusMaxSlope) {
+                throw std::runtime_error("archetypes: wall talus foot gradient rise_m * (1 + curve) / run_m "
+                                         "is over 1.0, which is steeper than the character climbs: the apron "
+                                         "is meant to be the ramp to the cliff foot, not a second wall");
+            }
+        }
     }
 
     // --- ADR-015 decision 6: the sites layer (layer 11) ---------------------
@@ -598,10 +645,17 @@ ArchetypeTable load_archetypes(const std::string& path) {
     }
     // A kind bound to a site in a table that has no sites block would grow
     // nowhere, in silence. Refuse it, as an unknown name is refused.
-    for (size_t q = 0; q < t.rocks.kinds.size(); ++q)
+    for (size_t q = 0; q < t.rocks.kinds.size(); ++q) {
+        // v30: a ring-bound kind needs a ring with an apron on it, and the
+        // wall block is read after the rocks are, so the check lives here
+        // with the site names' resolution rather than in the row's loader.
+        if (t.rocks.kinds[q].on_wall && (!t.wall.present || t.wall.talus_rise_m <= 0.0f))
+            throw std::runtime_error("archetypes: rocks " + t.rocks.kinds[q].name + " is on_wall, but there "
+                                     "is no wall with a talus apron for it to stand on");
         if (!t.rocks.kinds[q].site_name.empty() && t.rocks.kinds[q].site < 0)
             throw std::runtime_error("archetypes: rocks " + t.rocks.kinds[q].name +
                                      " names a site but the table has no sites block");
+    }
 
     if (root.has("spawn")) {
         const jsonlite::Value& sv = root.obj.at("spawn");
