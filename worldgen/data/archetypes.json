@@ -124,7 +124,27 @@
     "wander_m": 60.0,
     "wander_period_m": 600.0,
     "crest_noise_m": 22.0,
-    "crest_period_m": 120.00},
+    "crest_period_m": 120.0,
+    "material": {
+      "_note": "The ring's own rock, read by the ENGINE as one more materials row after the seabed's (scan_library.cpp, world_gpu.cpp, surface_nets.hlsl's terrain_material). The ring crosses whatever biomes it crosses and wore their rock, which in the start tiers is a pale soil-coloured sandstone; a 280 m cliff wants to be made of something harder than the meadow it stands in, and no biome can carry that without changing every cliff in it. ground is the SCREE on its ledges and at its foot, rock is the face.",
+      "ground": [0.40, 0.38, 0.36],
+      "ground_roughness": 0.90,
+      "rock": [0.30, 0.30, 0.32],
+      "rock_roughness": 0.62,
+      "ground_scan": "Gravel040",
+      "rock_scan": "Rock060"
+    },
+    "face": {
+      "relief_m": 14.0,
+      "period_m": 120.0,
+      "stretch": 2.8,
+      "keep": 0.45,
+      "octaves": 5,
+      "strata_m": 5.0,
+      "strata_period_m": 55.0,
+      "strata_tilt": 0.3
+    }
+  },
   "flats": {"cell": 320.0, "radius": [14.0, 36.0], "shoulder": 0.6, "shoulder_min": 10.0, "max_grade": 0.08, "river_clear": 15.0, "shore": 2.0, "tree_clear": 3.0},
   "_note_sites": "ADR-015 decision 6, LAYER 11, under the golden hash: the places the world is about -- shrines, ruins, aqueducts, temples, craters, fissures, forges and the sky-temple. A kind is a ROW, so a new kind of site is data and only a new kind of ground CHANGE is code. count [min, max] a world, or per_km2 for scatter kinds; biomes maps a name to the minimum blended weight the kind needs there (an unknown name is refused, as the rocks refuse one); where is outside / inside / either the ring -- an enum and not a bool, so a story gate standing AT the wall is one more value later rather than a schema change; order is hash (a deterministic random subset, no positional bias) or highest (what makes \"the Olympus summit\" true rather than approximated); spread_cos is the minimum angular separation between two sites of a kind as the COSINE of the angle -- 0.342 is 70 degrees -- because turning degrees into a cosine at load would be libm feeding an ordered search, which is exactly what invariant 9 forbids. needs is the closed set max_slope / above_sea_m / below_sea_m / near_river_m / on_high_ground / on_saddle; the two sea tests are measured on the FLOOR the stamp cuts, which is what both \"drowned\" and \"does not fill with seawater\" mean, since water is a half-space (ADR-006). on_ridge is split in two because a summit and a pass are different places and gate-shaped content belongs on a route. stamp is a BLOCK from none / pad / sunken_floor / trench / bowl / terraces, and a row without one places a record and leaves the ground alone -- which is what a RUIN does, because 48 levelled pads a world would be 28x the count of level ground layer 5b hands out and rare level ground is the whole point of layer 5b. from is mean or min: where a sunken floor takes its level.",
   "sites": {

@@ -10,7 +10,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `worldgen/shaders/` | The field function. Ordinary C++ that also compiles as HLSL. |
 | `worldgen/world.{h,cpp}` | Cell scatter, per-feature seeding, world build, carved terrain. |
 | `worldgen/assign/` | Quota assignment (layer 3). Portable C++, no host deps. |
-| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. Since v26 a top-level `sites` block holds layer 11's nine kinds (ADR-015 decision 6), the rocks list holds five more kinds bound to a site by a `site` field, and a `_note` row inside a `kinds` list is a comment (an entry with no `name` and no `_note` is refused, never skipped). |
+| `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`, and since v29 a `face` block (`relief_m`, `period_m`, `stretch`, `keep`, `octaves`, `strata_m`, `strata_period_m`, `strata_tilt`) read by the 3D DENSITY alone and a `material` block -- the ring's OWN rock and scree, which only the ENGINE reads, as it reads `seabed`. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. Since v26 a top-level `sites` block holds layer 11's nine kinds (ADR-015 decision 6), the rocks list holds five more kinds bound to a site by a `site` field, and a `_note` row inside a `kinds` list is a comment (an entry with no `name` and no `_note` is refused, never skipped). |
 | `worldgen/golden/` | Pinned seed hashes. Changes must be deliberate. |
 | `engine/trees/` | Tree meshes (procedural, made here), the CPU tile streamer over layer 8, GPU culling and impostors, and felling: the fall, the crown coming off, the trunk broken into firewood, and a falling tree knocking the next one down. |
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
@@ -281,6 +281,176 @@ floor is a CRITERION now, `far_from_wall` with `min_m` 800.
   holds the mist off as it already holds the clouds and the ambient
   field off.
 
+**v29 GIVES THE RING A 3D FACE AND ITS OWN ROCK, because a heightfield can
+have neither.** From outside, the wall read as a smooth unnatural slab, and
+more noise was never going to fix it: `wall_apply` builds the ring out of a
+HEIGHTFIELD, which has ONE sample per column, while the cliff IS a column up
+to 284 m tall. Everything the 2.5D ring says about its own face it must say
+once for the whole height of it -- so the face can carry nothing that varies
+with ALTITUDE (no bedding, no ledges, no overhangs) and nothing that does not
+run straight down the fall line. On top of that the skirt is 22.5 m of run
+under 284 m of rise, which makes the face a CONE: developable, one normal,
+the same light on every part of it, and shading is what the eye reads a cliff
+by at any distance.
+
+- **THE NOISE ALREADY THERE CANNOT REACH IT**, and that is the part to keep
+  because "raise `crest_noise_m`" is the obvious lever. A vertical lift of H
+  moves a surface at angle t perpendicular to itself by H x cos(t), which at
+  this gradient is H / 12.6: v27's 22 m of crest noise is 1.8 m of relief at
+  the rim and tapers to nothing down the face. That is exactly the picture it
+  made -- a crenellated top over a dead flat wall -- so the lever buys a
+  twelfth of what it costs, and the loader refuses it past half its period.
+- **So the face is CARVED OUT OF THE 3D DENSITY**, where the noise may be a
+  function of y. `terrain_height` is split (`terrain_height_nowall` plus the
+  ring) and `terrain_density` subtracts `wall_face_carve` from layer 6's
+  output: ridged 3D noise with y sampled 2.8x slower, for the vertical fluting
+  every weathered cliff reads by, plus a BEDDING term whose sheets lie nearly
+  normal to y -- the one thing a heightfield cannot have at any price.
+  `wall_crest_at` and `wall_lift` are the profile, factored out so the 2.5D
+  and 3D halves cannot drift apart. `terrain_height` is untouched, so
+  placement, the rivers, the navmesh and the spawn see v28's ring; what moves
+  is what is MESHED.
+- **THE FIRST VERSION DISPLACED THE DISTANCE AT WHICH THE PROFILE IS READ,
+  AND THAT FOLDED THE FIELD.** It looked like the cheap way -- the surface
+  stays `wall_lift`'s own output, so it is between the local ground and the
+  crest BY CONSTRUCTION and no bound in the engine has to learn anything.
+  What it does not bound is the GRADIENT. The density is `d = h(x,y,z) - y`,
+  so `dd/dy = slope * dcut/dy - 1`, and the slope on this skirt is **12.6**:
+  bedding of 6 m over a 55 m vertical period makes `|dcut/dy|` about 0.7, so
+  `|dh/dy|` is about **9** -- the field stops falling with height and climbs
+  again above the surface. **Rock over air over rock, whose undersides are
+  lit by nothing**, which is how a player found it: large dark mottled
+  regions with hard sawtooth edges on the face at dusk. I had proved the
+  VALUE stayed between the ground and the crest and **never once checked the
+  derivative** -- and in daylight I had read the same regions as ledge
+  shadows in my own stills.
+- **CARVING THE DENSITY IS THE SAME NOISE WITH A FACTOR OF 12.6 OF
+  HEADROOM**: there the fold condition is `|grad cut| < 1` rather than
+  `slope x |dcut/dy| < 1`, and the field's SIGN is never in doubt, so where
+  the carve does win it is an honest overhang and not an inverted sheet. The
+  loader refuses an amplitude over an EIGHTH of its own period, which is what
+  keeps `|grad cut|` well under 1 on both terms.
+- **AND THE CARVE CANNOT LEAVE DETACHED SHELLS, by arithmetic rather than by
+  sampling.** With `q = grad x cut` the perturbation is `q (1 - |d| / 2q)`,
+  which is smaller than `|d|` itself once `|d| > 2q/3` -- so every zero of
+  the carved field lies within `2q/3` of a zero of the old one, and there is
+  one surface, not a cave system hanging in the cliff.
+- **A CUT, NEVER A BULGE**, and both halves of that were measured. A ridged
+  field has a POSITIVE mean -- its ridges are its +1 and the deep cuts are
+  rare -- so a two-sided relief pushed the whole face OUT by about a third of
+  its amplitude, and wherever that reached the rim it stood shelves of
+  PLATEAU over the cliff: grass, hanging halfway down a 284 m face, which is
+  what the first version drew. Cutting into the nominal cone makes it the
+  ENVELOPE instead, so no column is ever lifted higher than the 2.5D ring
+  would lift it and every bound in the engine stays the crest.
+- **THE PLATEAU IS PROTECTED BY A RIM BAND, and that is what keeps the ring
+  CLOSED.** The carve is weighted by a smoothstep `kFaceRim` (4 m) either
+  side of the rim, so the 255 m of dead level top is untouched: a band
+  `2 x ((1 - taper) x half_width - kFaceRim)` = **247 m** wide keeps the FULL
+  crest at every height. It HAS to be arithmetic, because validate's `wall
+  closed` check samples `terrain_height` ON THE CENTRE LINE, so it cannot see
+  the 3D face at all, and a notch through the ring is the one thing the ring
+  must never have.
+- **AND THE CUT IS CAPPED BY THE LIFT IT HAS TO WORK WITH.** Left alone, the
+  natural scale of this relief is the taper's RUN -- 22.5 m, not the 284 m of
+  height it carries -- so 15 m of it cut slots clean through to the meadow,
+  and the terrain's ground-versus-rock split was right to draw them green. A
+  gully now leaves `keep` of the distance to the foot; `wall_shape` is linear
+  in d on the skirt, so it leaves exactly `keep` of the lift, anywhere on any
+  seed's ring, and the loader refuses `keep <= taper`. **The green comb at
+  the foot was the material being right about geometry that was wrong.**
+- **`keep` IS 0.45 AND IT WAS SWEPT, not chosen.** At 0.22 the gullies ate
+  far enough toward the foot to leave little shadowed hollows round the base
+  -- real geometry, correctly lit (the A/Bs cleared both the heightfield GI
+  and the near field, and cracks stayed 0), but they read as flat black blobs
+  with hard silhouettes. Dark pixels along the foot of one view: **4089 at
+  0.22, 1331 at 0.45, 342 at 0.65** -- and the FACE's own relief is
+  indistinguishable between 0.22 and 0.45 and visibly flatter at 0.65. 0.45
+  buys 3x the foot for nothing.
+- **RADIAL METRES ARE THE HONEST UNIT on a near-vertical surface**: that is
+  how far the face moves perpendicular to itself, which is what the
+  silhouette and the shading follow. The same relief written as a height
+  would be 12.6 times larger. So validate's `wall face` check measures the
+  LOD agreement IN RADIUS -- march in along the radial at a fixed height,
+  find where the density changes sign, compare that radius at each voxel
+  against LOD 0's. **0.17 of a voxel against a limit of 1.00** over 4760
+  probes, where the main height-domain check reads 0.65 and is blind to this
+  surface; with the face off the same probe reads **0.11**, which is what
+  says it is live.
+- **THE RING HAS ITS OWN ROCK**, one more materials row the ENGINE reads out
+  of `archetypes.json`'s `wall.material`, after the seabed's -- presentation,
+  outside the golden hash, and the seabed's own pattern throughout
+  (`world_gpu.cpp` fills the `g_arch` row set at `nbiomes + 1`,
+  `scan_library.cpp` pushes the matching scan row, and
+  `surface_nets.hlsl`'s `terrain_material` gives it weight slot
+  `w_biome_count + 1`). The ring crosses whatever biomes it crosses and wore
+  THEIR rock, which in the start tiers is a pale soil-coloured sandstone; a
+  280 m cliff should not be made of the meadow it stands in, and no biome can
+  be changed to say so without changing every cliff in it.
+  - **ONLY ON THE SKIRT**, and that is the whole of why the share is shaped
+    the way it is: 255 m of the ring's 300 m width is dead level plateau with
+    the biome's own meadow on it, so the share crosses from 0 to 1 over the
+    RIM -- `wall_face_carve`'s own weight, for its own reason -- and runs
+    `kWallScree` (7 m) PAST the foot, where the terrain's slope rule picks
+    the GROUND half: scree at the bottom of the cliff, and on its ledges. So
+    the row carries a gravel as well as a rock (Gravel040 and Rock060).
+  - **TWELVE SLOTS AND NO MORE.** The weights ride in a `uint3`, one byte a
+    slot, so with the seabed and the ring there is room for ten biomes
+    exactly. `world_gpu.cpp` REFUSES a bigger table rather than wrapping the
+    ring onto a biome's slot.
+  - **It was 2.5 hours of debugging a STALE BINARY.** The first build after
+    the material landed returned exit 1 and I read it as a compile error from
+    the filtered output; it was the GOLDEN GATE, red because the density
+    carve had moved the hashes and they were not re-blessed -- and the gate
+    aborts the build before the engine links. So the shader was live and the
+    binary was not, which reads exactly like "the feature does nothing":
+    a probe colour of pure blue in the data changed nothing at all. **Clear
+    the gate before debugging anything else**, and treat `build.bat` exit 1
+    as "nothing you built is new" until you have read which step failed.
+- **Measured**: 200 seeds PASS with the ring's closure, spawn, trees, rocks,
+  forage, sites and caves unmoved; cracks 0; flight holes 0 at every LOD;
+  CPU/GPU parity on the face **6.9 mm of density against a control of 7.1 mm**
+  at the same chunk with the face off -- the carve costs parity nothing,
+  where the height formulation cost 21 mm. **Cost**: walking the shipping
+  world **7.53 ms against 7.52** with the face off, which is null because the
+  start is 1.4 km from the ring and the radial reject is a subtract and a
+  compare; flying over the ring, where it does run, median **3.73 against
+  3.74 ms** for 0.2% more triangles. Throughput 462 ns/sample. The
+  `volumetrics` reading moves and that IS the feature -- it counts air under
+  the 2.5D height, and every gully the face cuts is exactly that: subsurface
+  cave air 0.01% -> 0.17%, columns that overhang 2.4% -> 2.6%.
+- **The numbers are `wall.face` in archetypes.json** (`relief_m`, `period_m`,
+  `stretch`, `keep`, `octaves`, `strata_m`, `strata_period_m`, `strata_tilt`)
+  and 0 relief is v28's bare cone, bit for bit. **A/Bs**: `validate
+  --no-wall-face`, and `BIOMES_L0="wall_face=0"` for the engine and the
+  viewer. There is no A/B for the material: it is a row in the table.
+- **TUNE IT THROUGH THE `face` BLOCK, NOT BY KEY NAME.** A sweep script that
+  replaced the file's first `"octaves"` took layer 4's `detail.octaves` from
+  3 to 5 and every shot after it was of a different world, with nothing
+  saying so. `archetypes.json` has many keys by those names; anchor inside
+  the block. **And never open the file for writing in the same expression
+  that computes what to write** -- `open(p, "w")` truncates first, so a
+  helper that raised while computing left archetypes.json EMPTY. Build the
+  text, write a temp, rename.
+- **THE DARK CLIFF WAS TWO FAULTS, and only one was the geometry.** With the
+  fold fixed, the dusk still still read 46,879 dark pixels; `--no-hfgi` took
+  it to 9 and `--no-near-field` changed nothing, which named the heightfield
+  GI exactly. Its covered branch read `if (dh < -4.0f) k = 0.0f;` -- "more
+  than 4 m under the top surface is a tunnel" -- and **on a 12.6:1 face a
+  point need recede only 0.32 m horizontally to sit 4 m under its own
+  column**, so every gully was classified as a sealed chamber and given zero
+  sky. The near field would normally answer for a real tunnel, but its volume
+  is 64 m tall and the wall is 284. The branch now asks for a STEEP way out
+  (`hq < world.y - rad`, 45 degrees) instead of a deep one, and the depth
+  rule is gone: **11 dark pixels**, matching the `--no-hfgi` control of 9,
+  with `--leak-test`'s sealed chamber still 0.001014 nits and the dug tunnels
+  still at the exposure floor.
+- **Not done**: see gaps.md -- no talus at the foot, so the cliff still meets
+  the grass along a clean line; the plan-scale form is bounded by the taper's
+  22.5 m, so the ring cannot have a 100 m promontory; a few shadowed hollows
+  remain at the foot at `keep` 0.45; and `claimed_distance` still tests the
+  NOMINAL ring radius where `wall_near` tests the wandered one.
+
 **v18 moved the world, and this file's coordinates with it.** Layer 0 became
 an archipelago (below), so every position, `--cam` line, snapshot and
 measured view in this file that predates v18 -- the badlands hillside, the
@@ -314,7 +484,9 @@ The engine and the viewer reach the same four through `BIOMES_L0`
 more**, deliberately separate because the ring moved inward AND the start
 moved outward and one switch could not say which bought the walk:
 `validate --no-shore-spawn` / `--no-wall-noise`, or
-`BIOMES_L0="shore_spawn=0,wall_noise=0"`.
+`BIOMES_L0="shore_spawn=0,wall_noise=0"`. **v29 adds one more**, separate
+again because the ring's 3D FACE is a different layer from its plan and its
+top: `validate --no-wall-face`, or `BIOMES_L0="wall_face=0"`.
 
 `validate.exe`, `view.exe` and `engine.exe` all read data by paths relative to
 the repository root, so run them from there. `engine.exe --shot <path>` renders
@@ -1082,8 +1254,9 @@ packed by `tools/textures/fetch_scans.py` (1K, mips built in linear light,
 normals renormalised). `engine/render/scan_library.{h,cpp}` uploads them as
 two Texture2DArrays (heap [67..68]) with a per-biome table at [69].
 archetypes.json chooses them: each material's `ground_scan` and `rock_scan`,
-each species' `shape.bark_scan`, and since 2026-12-05 pieces.json's
-material `scans` (the built wood: see Building). Presentation only; the
+each species' `shape.bark_scan`, since v29 `wall.material`'s own pair (the
+ring's cliff and the scree at its foot: see v29 above), and since 2026-12-05
+pieces.json's material `scans` (the built wood: see Building). Presentation only; the
 golden gate confirmed it twice.
 
 - **The authored colour stays.** A scan's albedo is RETINTED by authored /

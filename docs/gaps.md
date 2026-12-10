@@ -2508,3 +2508,66 @@ the floor asks for, which is a longer first walk than the criterion
 intends; `validate --spawns` prints the walk per seed, but nothing reports
 how far the criterion MOVED the point, as `shore_move` does for v27's
 projection.
+
+## ADR-015 layer 1b: the ring's 3D face (v29)
+
+**No talus at the foot.** All three of the reference cliffs this was
+judged against meet the ground in a cone of rubble, and the ring still
+meets the meadow along a clean line. It is a HEIGHT term, so it is cheap
+and safe where the face itself was neither -- the awkward part is that
+layer 9 keeps rocks off the whole ring (`claimed_distance`), so an apron
+with boulders on it needs that exclusion to learn the difference between
+the face and the skirt's toe.
+
+**The plan-scale form is bounded by the taper's 22.5 m run.** The cut
+moves the face within the skirt and no further, so the ring cannot have a
+100 m promontory or a bay: at any height the cliff line stays inside
+`half_width`. That bound is what keeps every exclusion exact and is worth
+the trade, but it means the big in-and-out of a real coastline can only
+come from `wander_m`, which may not fade with the voxel (it moves the
+RADIUS, and the skirt turns a metre of radius into 12.6 m of height) and
+so is stuck at a 600 m period.
+
+**Strata are FORM but not COLOUR.** The ring has its own rock since v29
+(`wall.material`: a hard grey cliff over a gravel scree, one more
+materials row the engine reads after the seabed's), so "the rock reads
+sandy" is fixed -- but the bedding the 3D carve cuts has no colour
+following it. A real layered cliff reads by its bands as much as by its
+ledges, and `rock_look`'s own "strata and streaking as procedural colour
+over a cliff" has been on this list since the hex-tiling pass; the ring is
+now the place that most wants it, and it would be unique per cliff by
+construction. The material is also ONE row at every distance: the hex
+tiling and the far rock layer vary it with the pixel footprint, which is
+what carries it from 20 m to 1.4 km, and nothing switches to a different
+photograph for the far view.
+
+**A few shadowed hollows remain at the foot of the face.** At `keep` 0.45
+the gullies no longer eat to the base over most of the ring, but where the
+ground under it falls away they still cut small pockets whose insides are
+in the cliff's own shade: real geometry, correctly lit (both the
+heightfield GI and the near field were cleared by A/B, and cracks stay 0),
+and they read as flat dark blobs with hard silhouettes. Raising `keep`
+further flattens the face itself (visibly so by 0.65). What it really
+wants is a cap that tapers over the last few metres before the foot, as
+`kFaceRim` does at the rim -- one more smoothstep in `wall_face_carve`,
+and another hash move.
+
+**`claimed_distance` tests the NOMINAL ring radius where `wall_near` tests
+the wandered one.** v27 made `wall_near` use `wall_ring_radius` precisely
+so that "a ring that wandered out from under its own exclusion would grow
+trees on its face" could not happen -- but the predicate nine callers
+actually go through (trees, rocks, forage, the cave mouth test, the cave
+density guarantee, the flat sites, `build_sites`, `ForestMap` and
+`find_spawn`) is `claimed_distance`, and its wall term is a circle at
+`w.r_wall_m`. The two disagree by the wander, up to 60 m. It predates v29
+and shows up in its A/B as ONE rock in 200 seeds (wetland boulders 0.893
+-> 0.892 per hectare): a rock standing in the band where the ring wandered
+inward, whose ground the face now moves. Nothing is unseated either way.
+Fixing it means an fbm per candidate on the world's commonest test, or
+caching the wandered radius per bin.
+
+**The face has no guard in the ENGINE, only in validate.** `wall face`
+measures the LOD agreement in radius on the CPU; nothing checks that the
+GPU's meshed face agrees beyond `--probe-field` at one hand-placed chunk,
+and nothing takes a still of the ring on a schedule. A `--wall-shot` mode
+that stands outside the ring at a fixed bearing would be the cheap version.

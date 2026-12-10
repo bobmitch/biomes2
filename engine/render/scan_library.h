@@ -30,7 +30,7 @@
 
 namespace engine {
 
-// One row per biome (and one for the seabed): matches ScanMaterial in
+// One row per biome, one for the seabed and one for v29's ring: matches ScanMaterial in
 // scan.hlsli, 80 bytes.
 struct ScanMaterialGpu {
     float ground_layer, rock_layer, ground_inv_tile, rock_inv_tile;

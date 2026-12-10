@@ -290,7 +290,12 @@ void hfgi_sample(float3 world, float3 n, out float vis_e, out float3 bounce, out
                 const float2 quv = float2((q.x - l_hf.x) / kHfExtent, 1.0f - (q.y - l_hf.y) / kHfExtent);
                 if (any(quv < 0.0f) || any(quv > 1.0f)) continue;
                 const float hq = g_hf_height.SampleLevel(g_gi_linear, quv, 0.0f).x;
-                if (hq > kHfNone * 0.5f && hq < world.y - 0.5f && rad < best) {
+                // A STEEP way out, not merely a lower one. The neighbour's
+                // surface has to lie below this point by at least the
+                // distance walked to reach it -- 45 degrees -- which is what
+                // tells an overhang on a cliff from a tunnel in a hillside.
+                // See the depth rule below for what that replaced.
+                if (hq > kHfNone * 0.5f && hq < world.y - rad && rad < best) {
                     best = rad;
                     suv = quv;
                 }
@@ -298,12 +303,25 @@ void hfgi_sample(float3 world, float3 n, out float vis_e, out float3 bounce, out
             if (best < 1e8f) break;
         }
         k = saturate(1.0f - best / 12.0f) * (best < 1e8f ? 1.0f : 0.0f);
-        // The search is for an overhang's underside, open to the side. More
-        // than 4 m under the top surface it is a tunnel or a chamber, and a
-        // column whose surface lies below the point -- any slope nearby --
-        // lit a sealed tunnel 12 m down to EV100 5 where the near field does
-        // not reach (or is not ready yet). Enclosed: nothing.
-        if (dh < -4.0f) k = 0.0f;
+        // THE DEPTH RULE THAT WAS HERE WAS FALSE ON A CLIFF (fixed 2026-12-09,
+        // from a player standing at the ring at dusk). It read "more than 4 m
+        // under the top surface is a tunnel or a chamber, so give it nothing",
+        // and it was put in because a column whose surface lies below the
+        // point -- ANY SLOPE NEARBY -- lit a sealed tunnel 12 m down to
+        // EV100 5. The discriminator was the wrong one: on the ring's face,
+        // whose gradient is 12.6, a point need recede only 0.32 m
+        // HORIZONTALLY to sit 4 m under its own column, so every gully and
+        // every overhang on it was classified as a sealed chamber and given
+        // no sky at all -- flat black regions down a cliff that is open to
+        // the whole sky, and a tall one is the first thing in this world
+        // steep enough to show it. (The near field would have answered
+        // instead, and cannot: its volume is 64 m tall and the wall is 284.)
+        //
+        // What separates the two is not DEPTH but whether the way out is
+        // STEEP, which the search above now requires. A sealed tunnel's
+        // neighbours are above it or barely below; a cliff's are fifty metres
+        // down. --leak-test is the guard that found the original leak and is
+        // what says this keeps it shut.
     }
     vis_e = hf_irradiance(g_hf_vis.SampleLevel(g_gi_linear, suv, 0.0f), n) * k;
     bounce = float3(hf_irradiance(g_hf_r.SampleLevel(g_gi_linear, suv, 0.0f), n),

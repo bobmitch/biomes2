@@ -361,6 +361,75 @@ ArchetypeTable load_archetypes(const std::string& path) {
             throw std::runtime_error("archetypes: wall crest_noise_m must stay under half crest_period_m, "
                                      "or a mid LOD disagrees with LOD 0 by more than its own voxel");
         }
+        // v29's face, all optional and all 0-is-off, so a table written
+        // before it means exactly what it meant.
+        if (wv.has("face")) {
+            const jsonlite::Value& fv = wv.obj.at("face");
+            if (fv.has("relief_m"))   wt.face_relief_m   = static_cast<float>(fv.number("relief_m"));
+            if (fv.has("period_m"))   wt.face_period_m   = static_cast<float>(fv.number("period_m"));
+            if (fv.has("stretch"))    wt.face_stretch    = static_cast<float>(fv.number("stretch"));
+            if (fv.has("keep"))       wt.face_keep       = static_cast<float>(fv.number("keep"));
+            if (fv.has("octaves"))    wt.face_octaves    = static_cast<int>(fv.number("octaves"));
+            if (fv.has("strata_m"))   wt.strata_m        = static_cast<float>(fv.number("strata_m"));
+            if (fv.has("strata_period_m")) wt.strata_period_m = static_cast<float>(fv.number("strata_period_m"));
+            if (fv.has("strata_tilt")) wt.strata_tilt    = static_cast<float>(fv.number("strata_tilt"));
+        }
+        if (wt.face_relief_m < 0.0f || wt.strata_m < 0.0f ||
+            wt.face_period_m <= 0.0f || wt.strata_period_m <= 0.0f ||
+            wt.face_stretch <= 0.0f || wt.strata_tilt < 0.0f ||
+            wt.face_octaves < 1 || wt.face_octaves > 8) {
+            throw std::runtime_error("archetypes: wall face relief_m and strata_m need >= 0, "
+                                     "both periods and stretch > 0, octaves 1..8");
+        }
+        // face_keep is the share of its own lift a gully must leave
+        // standing, and 0 lets one cut clean through to the plain -- a notch
+        // through the ring, which is the one thing the ring must never have.
+        // 1 leaves no relief at all.
+        if (wt.face_keep <= 0.0f || wt.face_keep >= 1.0f) {
+            throw std::runtime_error("archetypes: wall face keep must be in (0, 1): it is the share of its "
+                                     "lift a gully leaves standing, and 0 cuts a notch through the ring");
+        }
+        // THE DISPLACEMENT-MAPPING BOUND, which is the one that keeps the
+        // carved surface a SURFACE. wall_face_carve subtracts grad * cut from
+        // the density, so the perturbation's gradient is grad * |grad cut|
+        // against the field's own grad: past |grad cut| = 1 the surface folds
+        // back on itself, and far past it the folds break into detached
+        // pieces. An fbm of n octaves at gain 0.5 and lacunarity 2 has the
+        // SAME gradient in every octave, A * pi / period, so the rms over the
+        // octaves is about sqrt(n) * A * pi / period -- under 1 for five
+        // octaves at A = period / 8, which is the bound taken here for both
+        // terms. It is also the LOD bound: a radial displacement moves the
+        // face by its own octave's amplitude when that octave fades, where
+        // the same relief written as a HEIGHT moved it 12.6 times as far.
+        if (wt.face_relief_m > 0.125f * wt.face_period_m) {
+            throw std::runtime_error("archetypes: wall face relief_m must stay under an eighth of period_m, "
+                                     "or the carved face folds into detached pieces");
+        }
+        if (wt.strata_m > 0.125f * wt.strata_period_m) {
+            throw std::runtime_error("archetypes: wall face strata_m must stay under an eighth of "
+                                     "strata_period_m");
+        }
+        // THE RING STAYS CLOSED BY ARITHMETIC, and this is where it is paid
+        // for. The cut leaves at least keep of the distance to the foot, so
+        // the shape is still 1 -- full crest -- wherever
+        //
+        //     keep * (half_width - d) >= taper * half_width,
+        //
+        // that is, for every column within half_width * (1 - taper / keep) of
+        // the ring's centre line. That band is non-empty exactly when
+        // keep > taper, and it is what guarantees an unbroken full-height
+        // ring at EVERY y, on every seed, without measuring anything: at the
+        // shipping 0.22 against a taper of 0.15 it is 96 m wide.
+        //
+        // The gate needs saying because validate's own wall check samples
+        // terrain_height ON THE CENTRE LINE and so is blind to the 3D face --
+        // it could not catch a notch the face cut, and a notch through the
+        // ring is the one thing the ring must never have.
+        if ((wt.face_relief_m > 0.0f || wt.strata_m > 0.0f) && wt.face_keep <= wt.taper) {
+            throw std::runtime_error("archetypes: wall face keep must EXCEED taper, or the face's cut can reach "
+                                     "the ring's centre line and notch it through: keep > taper is what leaves "
+                                     "a band of full crest half_width * (1 - taper / keep) wide");
+        }
     }
 
     // --- ADR-015 decision 6: the sites layer (layer 11) ---------------------

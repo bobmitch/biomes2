@@ -95,6 +95,11 @@ bool ScanLibrary::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12De
             if (!found) throw std::runtime_error("no material with id " + std::to_string(id));
         }
         rows.push_back(row_of(root.at("seabed")));
+        // v29: the ring's own rock, the row after the seabed's, so a material
+        // slot and a scan row are the same index all the way through. Absent,
+        // the seabed's row stands in and nothing ever weighs it.
+        rows.push_back(row_of((root.has("wall") && root.at("wall").has("material"))
+                                  ? root.at("wall").at("material") : root.at("seabed")));
         if (root.has("ground_look")) {
             const jsonlite::Value& l = root.at("ground_look");
             if (l.has("variation")) look_.variation = float(l.number("variation"));

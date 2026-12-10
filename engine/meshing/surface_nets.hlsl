@@ -78,11 +78,16 @@ RWStructuredBuffer<uint>   g_brick_mask  : register(u10);  // kBrickMaskWords pe
 // readbacks -- changes stride.
 RWStructuredBuffer<uint2>  g_vertex_mat  : register(u21);
 // Each vertex's share of every biome's material, 8 bits each, biome index
-// order, the seabed after the last biome: 12 in all. The terrain shader
+// order, the seabed after the last biome and v29's RING after that: 12 in
+// all, which is what a uint3 holds and why world_gpu.cpp refuses a table
+// with more than ten biomes. The terrain shader
 // texture-blends by them (scan_library.h); g_vertex_mat keeps the blended
 // COLOURS, which lighting reads.
 RWStructuredBuffer<uint3>  g_vertex_wts  : register(u22);
 static const uint kMaxMaterials = 12u;
+// How far past the ring's foot its own rock spills, metres: a skirt of scree
+// rather than a line where the cliff meets the plain.
+static const float kWallScree = 7.0f;
 
 // A column with no surface in it. Jolt spells its equivalent
 // HeightFieldShapeConstants::cNoCollisionValue; the conversion happens on the
@@ -317,13 +322,49 @@ uint2 terrain_material(float x, float y, float z, out uint3 wts) {
     const float ocean = (wall > 0.0f ? saturate(1.0f - wl / wall) : 1.0f) * beach;
     if (wl > 0.0f) { ground /= wl; rock /= wl; } else { ground = sea_g; rock = sea_r; }
     const float land = wl > 0.0f ? (1.0f - ocean) / wl : 0.0f;
-    const uint sea = min(uint(w_biome_count), kMaxMaterials - 1u);
+
+    // v29: THE RING IS MADE OF ITS OWN ROCK, one material row past the
+    // seabed's and taken the same way -- a share of the blend rather than a
+    // biome anybody stands in. The ring crosses whatever biomes it crosses
+    // and wore their rock, which in the start tiers is a pale soil-coloured
+    // sandstone; a 280 m cliff should not be made of the meadow it stands
+    // in, and no biome can be changed to say so without changing every
+    // cliff in it.
+    //
+    // ONLY ON THE SKIRT, and that is the whole of why the share is shaped
+    // this way: 255 m of the ring's 300 m width is dead level plateau, with
+    // the biome's own meadow on it, so the share crosses from 0 to 1 over
+    // the RIM -- wall_face_carve's own weight, for its own reason. It runs
+    // a little PAST the foot, where the terrain's slope rule picks the
+    // ground half: scree at the bottom of the cliff, and on its ledges.
+    float cliff = 0.0f;
+    {
+        const WallParams wpar = real_wall_params();
+        if (wpar.r_wall_m > 0.0f && wpar.crest_m > 0.0f) {
+            const float r_m = sqrt(x * x + z * z);
+            const float dn = abs(r_m - wpar.r_wall_m);
+            if (dn < wpar.half_width + wpar.wander_m + kWallScree) {
+                const float rw = wall_ring_radius(x, z, r_m, wpar);
+                const float dist = abs(r_m - rw);
+                const float rim = (1.0f - wpar.taper) * wpar.half_width;
+                cliff = wg_smoothstep(rim - kFaceRim, rim + kFaceRim, dist) *
+                        (1.0f - wg_smoothstep(wpar.half_width, wpar.half_width + kWallScree, dist));
+            }
+        }
+    }
+    const float4 cliff_g = g_arch[(w_biome_count + 1) * kArchRows + 3];
+    const float4 cliff_r = g_arch[(w_biome_count + 1) * kArchRows + 4];
+
+    const uint sea   = min(uint(w_biome_count),      kMaxMaterials - 2u);
+    const uint stone = min(uint(w_biome_count + 1),  kMaxMaterials - 1u);
     wts = uint3(0u, 0u, 0u);
     [unroll] for (uint m = 0u; m < kMaxMaterials; ++m) {
-        const float w = acc[m] * land + (m == sea ? ocean : 0.0f);
+        float w = acc[m] * land + (m == sea ? ocean : 0.0f);
+        w = (m == stone) ? cliff : w * (1.0f - cliff);
         wts[m >> 2] |= uint(saturate(w) * 255.0f + 0.5f) << ((m & 3u) * 8u);
     }
-    return uint2(pack_material(lerp(ground, sea_g, ocean)), pack_material(lerp(rock, sea_r, ocean)));
+    return uint2(pack_material(lerp(lerp(ground, sea_g, ocean), cliff_g, cliff)),
+                 pack_material(lerp(lerp(rock, sea_r, ocean), cliff_r, cliff)));
 }
 
 // ---------------------------------------------------------------------------

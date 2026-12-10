@@ -218,6 +218,7 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "sites") p.sites = v != 0.0f;
         else if (k == "shore_spawn") p.shore_spawn = v != 0.0f;
         else if (k == "wall_noise") p.wall_noise = v != 0.0f;
+        else if (k == "wall_face") p.wall_face = v != 0.0f;
         else if (k == "site_stamp") p.site_stamp = v != 0.0f;
         else continue;
         ++applied;
@@ -458,8 +459,12 @@ float nearest_river(const SeedWorld& w, const WorldParams& wp,
 // Ground height with the drainage carved in. The tracing in build_rivers runs
 // against terrain_base, so this is the one place the two must not be confused:
 // carving the surface the rivers were traced on would feed back on itself.
-float terrain_height(const SeedWorld& w, const WorldParams& wp,
-                     const ArchetypeTable& table, float x, float z, float r, float voxel) {
+// Everything that makes the ground EXCEPT the ring, which the 2.5D height and
+// the 3D density then apply differently: see wall_face_carve. Split so that
+// both read the same pre-wall ground -- recovering it from the walled height
+// means dividing by (1 - shape), which is singular on the ring's flat top.
+float terrain_height_nowall(const SeedWorld& w, const WorldParams& wp,
+                            const ArchetypeTable& table, float x, float z, float r, float voxel) {
     float h = terrain_base(w, wp, table, x, z, r, voxel);
     float rw = 0.0f, rd = 0.0f;
     const float dist = nearest_river(w, wp, x, z, rw, rd);
@@ -487,10 +492,14 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
     // height. Traced first and walled after, the ring dams what it crosses
     // and layer 5 keeps "descends and reaches the sea" by construction.
     // After the flat sites too, so a pad cannot cut a notch through it.
-    if (w.wall_crest_m > 0.0f) {
-        h = wall_apply(h, x, z, r * wp.radius, wall_params(w, table), voxel);
-    }
     return h;
+}
+
+float terrain_height(const SeedWorld& w, const WorldParams& wp,
+                     const ArchetypeTable& table, float x, float z, float r, float voxel) {
+    const float h = terrain_height_nowall(w, wp, table, x, z, r, voxel);
+    if (w.wall_crest_m <= 0.0f) return h;
+    return wall_apply(h, x, z, r * wp.radius, wall_params(w, table), voxel);
 }
 
 WallParams wall_params(const SeedWorld& w, const ArchetypeTable& table) {
@@ -503,6 +512,16 @@ WallParams wall_params(const SeedWorld& w, const ArchetypeTable& table) {
     p.wander_period = table.wall.wander_period_m;
     p.crest_noise_m = w.wall_noise_on ? table.wall.crest_noise_m : 0.0f;
     p.crest_period  = table.wall.crest_period_m;
+    // v29's face. Read by wall_face_carve alone, so switching it off cannot
+    // move terrain_height and cannot move the golden hash.
+    p.face_relief_m = w.wall_face_on ? table.wall.face_relief_m : 0.0f;
+    p.face_period   = table.wall.face_period_m;
+    p.face_stretch  = table.wall.face_stretch;
+    p.face_keep     = table.wall.face_keep;
+    p.face_octaves  = table.wall.face_octaves;
+    p.strata_m      = w.wall_face_on ? table.wall.strata_m : 0.0f;
+    p.strata_period = table.wall.strata_period_m;
+    p.strata_tilt   = table.wall.strata_tilt;
     p.seed          = w.s_wall;
     return p;
 }
@@ -798,7 +817,14 @@ float site_apply(const SeedWorld& w, const ArchetypeTable& table,
 float terrain_density(const SeedWorld& w, const WorldParams& wp,
                       const ArchetypeTable& table, float x, float y, float z, float voxel) {
     const float r = std::sqrt(x * x + z * z) / wp.radius;
-    const float h = terrain_height(w, wp, table, x, z, r, voxel);
+    // The ring in 2.5D, exactly as terrain_height has it. Its 3D FACE is cut
+    // out of the finished DENSITY further down (wall_face_carve), because a
+    // cut in the HEIGHT folds the field: see that function's comment.
+    const float h_ground = terrain_height_nowall(w, wp, table, x, z, r, voxel);
+    float h = h_ground;
+    if (w.wall_crest_m > 0.0f) {
+        h = wall_apply(h, x, z, r * wp.radius, wall_params(w, table), voxel);
+    }
 
     const float wx = x + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wx);
     const float wz = z + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wz);
@@ -847,6 +873,14 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
 
     float d = layer6_density(x, y, z, h, p, wp.overhang_freq, wp.overhang_scale,
                              wp.cave_freq, wp.cave_carve, w.s_overhang, w.s_cave, voxel);
+
+    // v29, ADR-015 layer 1b: the ring's face, as a cut in the density. After
+    // layer 6 so the band is measured against the surface a player actually
+    // meets, which is layer 6's and not the heightfield's.
+    if (w.wall_crest_m > 0.0f) {
+        d = wall_face_carve(d, h_ground, x, y, z, r * wp.radius,
+                            wall_params(w, table), voxel);
+    }
 
     // Layer 7 last, and outside cave_depth_mask entirely. Every other carve in
     // this function is forbidden to reach the surface; this one exists to.
@@ -2254,6 +2288,7 @@ SeedWorld build_world(uint64_t world_seed,
     w.s_sites = feature_seed(world_seed, FEATURE_SITES);
     w.s_wall  = feature_seed(world_seed, FEATURE_WALL);
     w.wall_noise_on = wp.wall_noise;
+    w.wall_face_on  = wp.wall_face;
     const uint32_t s_dang = w.s_dang, s_wx = w.s_wx, s_wz = w.s_wz;
 
     // Layer 0 first: the knee moves the offset, and everything from the

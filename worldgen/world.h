@@ -115,6 +115,8 @@ struct WorldParams {
     // measurement before v27 was taken against.
     bool  shore_spawn = true;
     bool  wall_noise  = true;
+    // v29: the ring's 3D face. Off is v28's bare cone, bit for bit.
+    bool  wall_face   = true;
 
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
@@ -454,6 +456,7 @@ struct SeedWorld {
     // The A/B, carried on the world rather than passed: wall_near has no
     // WorldParams and three other callers would have had to thread one.
     bool wall_noise_on = true;
+    bool wall_face_on  = true;
     float    land_fraction = 0.0f;
     // --- ADR-015 decision 3: the wall ---
     // Solved per seed between the raster and layer 3, so the engine, the
@@ -632,6 +635,13 @@ float nearest_river(const SeedWorld& w, const WorldParams& wp,
 float terrain_height(const SeedWorld& w, const WorldParams& wp,
                      const ArchetypeTable& table, float x, float z, float r,
                      float voxel = 0.0f);
+
+// terrain_height without the ring: what the 2.5D height and the 3D density
+// both start from, so that wall_apply and wall_face_carve read the same
+// ground. See wall_face_carve in field.h for why the ring has two halves.
+float terrain_height_nowall(const SeedWorld& w, const WorldParams& wp,
+                            const ArchetypeTable& table, float x, float z, float r,
+                            float voxel = 0.0f);
 
 void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
 

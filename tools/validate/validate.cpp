@@ -79,6 +79,8 @@ struct SeedResult {
     int   wall_gaps = 0;        // places round the ring the crest fails to clear
     float wall_worst_rise = 0.0f;   // the least it cleared the ground by, metres
     float wall_worst_abs = 0.0f;    // ... and sea level
+    float face_lod = 0.0f;      // v29: worst LOD disagreement on the ring's FACE, voxels
+    int   face_probes = 0;      // how many points of the face it got to measure
     float home_share = 0.0f;    // share of land cells on the spawn landmass
     int   home_cells = 0;       // cells on the spawn landmass
     int   landmasses = 0;       // connected land components on the cell graph
@@ -400,6 +402,87 @@ static SeedResult eval_seed(uint64_t world_seed,
             // level with what is beside it, or not clear of the water.
             if (over_ground <= 0.0f || over_sea <= 0.0f) ++out.wall_gaps;
         }
+    }
+
+    // --- v29: LOD agreement ON THE RING'S FACE ------------------------------
+    //
+    // HEIGHT IS THE WRONG MEASURE ON A NEAR-VERTICAL SURFACE, and the main
+    // LOD check above is in height: it compares terrain_height at each voxel
+    // against LOD 0, which on this face reports 12.6 m for a surface the eye
+    // sees move 1 m. It is also sampled on a 22 x 22 grid over the whole
+    // disc, about one point per 740 m, so the 300 m band lands in it rarely
+    // and the 3D face -- which is in the DENSITY, not the height -- does not
+    // land in it at all.
+    //
+    // So the face is measured in the unit it is authored in: RADIAL METRES,
+    // how far the face moves perpendicular to itself. March in along the
+    // radial at a fixed height, find where the density changes sign, and
+    // compare that radius at each voxel against LOD 0's. The limit is the
+    // voxel, as it is for the height check, and it means the same thing
+    // there as here: a player walking towards the ring must not see the face
+    // shift by more than the detail the level is carrying.
+    if (table.wall.present && w.r_wall_m > 0.0f && w.wall_crest_m > 0.0f &&
+        (table.wall.face_relief_m > 0.0f || table.wall.strata_m > 0.0f)) {
+        const float hw = 0.5f * table.wall.width_m;
+        const WallParams wpar = wall_params(w, table);
+        // The bearings are marched as the closure check marches them: a unit
+        // vector turned by its own tangent step and renormalised, because
+        // invariant 9 has no trigonometry to offer and this runs beside the
+        // generator.
+        const int NB = 12;
+        const float dth = 2.0f * 3.14159265f / static_cast<float>(NB);
+        float ux = 1.0f, uz = 0.0f;
+        float worst = 0.0f;
+        int probes = 0;
+        for (int k = 0; k < NB; ++k) {
+            const float nx = ux - uz * dth, nz = uz + ux * dth;
+            const float inv = 1.0f / std::sqrt(nx * nx + nz * nz);
+            ux = nx * inv; uz = nz * inv;
+            for (int hs = 0; hs < 2; ++hs) {
+                // Two heights up the face, as a share of the crest over the
+                // sea: low enough to be on the skirt and high enough to be
+                // under the rim on any seed.
+                const float y = table.sea_level + (hs == 0 ? 0.45f : 0.75f) *
+                                                  (w.wall_crest_m - table.sea_level);
+                // The face's radius at this height and voxel, or -1 where the
+                // radial never crosses the surface in the ring's own band.
+                float at[9];
+                int   have = 0;
+                float voxel = 0.5f;
+                for (int L = 0; L < 8; ++L, voxel *= 2.0f) {
+                    const float rw0 = wall_ring_radius(ux * w.r_wall_m, uz * w.r_wall_m,
+                                                       w.r_wall_m, wpar);
+                    float prev = -1.0f, found = -1.0f;
+                    for (float rr = rw0 + hw; rr >= rw0; rr -= 0.5f) {
+                        const float d = terrain_density(w, wp, table, ux * rr, y, uz * rr, voxel);
+                        if (d > 0.0f) {          // into rock: the face is between here and the last step
+                            if (prev > 0.0f) {
+                                float lo = rr, hi = prev;   // lo in rock, hi in air
+                                for (int b = 0; b < 14; ++b) {
+                                    const float mid = 0.5f * (lo + hi);
+                                    if (terrain_density(w, wp, table, ux * mid, y, uz * mid, voxel) > 0.0f) lo = mid;
+                                    else hi = mid;
+                                }
+                                found = 0.5f * (lo + hi);
+                            }
+                            break;
+                        }
+                        prev = rr;
+                    }
+                    at[L] = found;
+                    if (found > 0.0f) ++have;
+                }
+                if (at[0] < 0.0f || have < 8) continue;   // no face here at every level: nothing to compare
+                ++probes;
+                voxel = 0.5f;
+                for (int L = 0; L < 8; ++L, voxel *= 2.0f) {
+                    const float dr = std::fabs(at[L] - at[0]) / voxel;
+                    if (dr > worst) worst = dr;
+                }
+            }
+        }
+        out.face_lod = worst;
+        out.face_probes = probes;
     }
 
     // --- layer 0 prototype readings ---
@@ -1564,6 +1647,8 @@ struct Summary {
     float mean_wall_outside = 0.0f;
     float mean_wall_pocket = 0.0f, min_wall_pocket = 2.0f, max_wall_pocket = 0.0f;
     float min_wall_rise = 1.0e9f, min_wall_abs = 1.0e9f;
+    float face_lod_worst = 0.0f;   // v29: worst LOD disagreement on the face, voxels
+    int   face_probes = 0;
     float mean_centre_share = 0.0f, min_centre_share = 2.0f;
     float wall_target = 0.0f;      // the share of land the solve aimed to leave outside
     int spawn_failures = 0;      // no spawn, not coastal, or not calmest
@@ -1705,6 +1790,8 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         if (r.spawn_fail_worst >= 0 && r.spawn_fail_worst < 8) ++sm.spawn_bind[r.spawn_fail_worst];
         sm.mean_spawn_dist += r.spawn_dist;
         if (r.wall_gaps > 0 || r.wall_tier_breaks > 0) ++sm.wall_failures;
+        if (r.face_lod > sm.face_lod_worst) sm.face_lod_worst = r.face_lod;
+        sm.face_probes += r.face_probes;
         sm.wall_gaps += r.wall_gaps;
         sm.wall_tier_breaks += r.wall_tier_breaks;
         sm.mean_r_wall += r.r_wall;
@@ -2738,6 +2825,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
         else if (!std::strcmp(argv[i], "--no-shore-spawn"))               wp.shore_spawn = false;
         else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
+        else if (!std::strcmp(argv[i], "--no-wall-face"))                 wp.wall_face = false;
         else if (!std::strcmp(argv[i], "--no-invert"))                    wp.danger_invert = false;
         else if (!std::strcmp(argv[i], "--r-land") && i + 1 < argc)       wp.r_land = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--centre-radius") && i + 1 < argc) wp.centre_radius = static_cast<float>(std::atof(argv[++i]));
@@ -3726,6 +3814,28 @@ int main(int argc, char** argv) {
                           "crest clears the ground by %.1f m at worst and the sea by %.1f m",
                           s.wall_gaps, s.wall_tier_breaks, s.seeds, s.min_wall_rise, s.min_wall_abs);
             line("wall closed", wall_ok, d);
+            // v29's 3D face cuts gullies into the skirt, and this check cannot
+            // see them: it samples terrain_height ON THE CENTRE LINE. What
+            // keeps the ring closed there is arithmetic rather than sampling
+            // -- the cut leaves `keep` of the distance to the foot, so the
+            // shape is still 1 wherever keep * (half_width - d) >= taper *
+            // half_width -- and the loader refuses keep <= taper, which is
+            // exactly the condition for that band to exist. Printed, because
+            // a guarantee nobody can read is one nobody checks.
+            if (table.wall.face_relief_m > 0.0f || table.wall.strata_m > 0.0f) {
+                const float hw = 0.5f * table.wall.width_m;
+                // v29: the carve is weighted to zero across the plateau and
+                // crosses over the rim, so what keeps the full crest at every
+                // height is the plateau inside that crossing -- not the
+                // keep/taper ratio the height-domain version relied on.
+                const float band = 2.0f * ((1.0f - table.wall.taper) * hw - kFaceRim);
+                std::snprintf(d, sizeof(d), "relief %.0f m + strata %.0f m cut into the skirt, keeping %.2f of "
+                              "the lift (taper %.2f): a band %.0f m wide keeps the FULL crest at every height; "
+                              "LOD agreement ON THE FACE %.2f of a voxel (limit 1.00) over %d probes",
+                              table.wall.face_relief_m, table.wall.strata_m, table.wall.face_keep,
+                              table.wall.taper, band, s.face_lod_worst, s.face_probes);
+                line("wall face", band > 0.0f && s.face_lod_worst <= 1.0f && s.face_probes > 0, d);
+            }
             // The pocket: what the allowance in r_wall is actually spent on.
             // A reading with a stated target rather than an assertion -- the
             // ADR calls 10-20% the aim and `pocket` is the lever, and which

@@ -279,6 +279,26 @@ struct WallTable {
     float crest_noise_m   = 0.0f;    // the top and the upper face, one-sided
     float crest_period_m  = 120.0f;
 
+    // v29: THE FACE. Read by the 3D density alone (wall_face_carve), which is
+    // the only place it CAN be read -- the comment on that function has the
+    // arithmetic, and the short version is that a heightfield has one sample
+    // per column while this cliff is a column 280 m tall, so the 2.5D ring
+    // cannot put a ledge, a bed or an overhang on its own face at any price.
+    //
+    // These are RADIAL metres, which is the honest unit for a near-vertical
+    // surface: it is how far the face moves perpendicular to itself, and so
+    // what the silhouette and the shading actually follow. The same relief
+    // written as a height would be face_relief_m * 12.6, which is why the
+    // height-domain bound crest_noise_m is held to does not apply.
+    float face_relief_m   = 0.0f;    // 0 = a bare cone, as v27 and v28 shipped
+    float face_period_m   = 180.0f;  // horizontally, along the face
+    float face_stretch    = 4.0f;    // y sampled this much slower: vertical flutes
+    float face_keep       = 0.25f;   // share of its lift a gully must leave standing
+    int   face_octaves    = 4;
+    float strata_m        = 0.0f;    // radial metres of bedding; 0 = none
+    float strata_period_m = 24.0f;   // bed spacing, in metres of ALTITUDE
+    float strata_tilt     = 0.22f;   // how fast a bed wanders in plan; 0 = dead level
+
     bool  present    = false;    // the table had a wall block
 };
 

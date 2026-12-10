@@ -120,7 +120,18 @@ struct WorldConstants {
     float    wall_crest_noise;
     float    wall_crest_period;
 
+    // v29: the ring's 3D face, read by wall_face_carve in the density alone.
     uint32_t s_wall;
+    float    wall_face_relief;
+    float    wall_face_period;
+    float    wall_face_stretch;
+
+    float    wall_face_keep;
+    int      wall_face_octaves;
+    float    wall_strata_m;
+    float    wall_strata_period;
+
+    float    wall_strata_tilt;
     float    world_spare0;
     float    world_spare1;
     float    world_spare2;

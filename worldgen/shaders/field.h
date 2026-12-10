@@ -243,6 +243,17 @@ struct WallParams {
     float wander_period;
     float crest_noise_m;   // one-sided noise on the top, 0 = a plane
     float crest_period;
+    // v29: the FACE, and these are the only numbers in this struct that are
+    // read by the 3D density alone (wall_face_carve). See its comment for why
+    // the face cannot be shaped from here.
+    float face_relief_m;   // radial, metres CUT BACK; 0 = a bare cone
+    float face_period;     // along the face
+    float face_stretch;    // y sampled this many times slower: vertical flutes
+    float face_keep;       // the share of its lift a gully must leave standing
+    int   face_octaves;
+    float strata_m;        // radial, metres of bedding; 0 = none
+    float strata_period;   // bed spacing, in metres of ALTITUDE
+    float strata_tilt;     // how fast a bed wanders in plan, 0 = dead level
     uint  seed;
 };
 
@@ -277,6 +288,35 @@ WG_FN float wall_ring_radius(float x, float z, float r_m, WallParams p) {
     return p.r_wall_m + p.wander_m * n;
 }
 
+// The crest at a point: the solved minimum, plus v27's one-sided noise.
+//
+// Sampled in WORLD space, not along the ring, so the top picks up whatever the
+// field says where it stands and the detail follows the meander for free.
+// 0.5 * (1 + n) is the one-sided remap: the mean lifts the ring by half the
+// amplitude, which solve_wall_crest does not need to know about because adding
+// to the crest cannot open it.
+WG_FN float wall_crest_at(float x, float z, WallParams p, float voxel) {
+    if (p.crest_noise_m <= 0.0f) return p.crest_m;
+    const float f = 1.0f / p.crest_period;
+    const float n = fbm_lod(x * f, z * f, 4, 2.0f, 0.5f,
+                            p.seed + 0x9E3779B1u, p.crest_period, voxel);
+    return p.crest_m + p.crest_noise_m * 0.5f * (1.0f + n);
+}
+
+// The ring's lift, given the distance from the ring at which its profile
+// should be read. ONE definition of the profile with TWO callers: wall_apply
+// passes the plan distance, and v29's wall_face_carve passes that distance
+// displaced by the face's relief, which is the whole of how a 3D cliff is
+// made out of a 2.5D ring. A second copy of these five lines would be a
+// second place for the two to drift apart.
+WG_FN float wall_lift(float h, float x, float z, float d, WallParams p, float voxel) {
+    const float s = wall_shape(d, p.half_width, p.taper);
+    if (s <= 0.0f) return h;
+    const float crest = wall_crest_at(x, z, p, voxel);
+    if (crest <= h) return h;   // never LOWER the ground
+    return h + (crest - h) * s;
+}
+
 // r_m and the params are metres. The crest is ONE height for the whole ring,
 // solved per seed (worldgen::solve_wall_crest) against the ground the ring
 // actually crosses, and v27's noise only ever ADDS to it.
@@ -307,23 +347,7 @@ WG_FN float wall_apply(float h, float x, float z, float r_m, WallParams p, float
 
     const float rw = wall_ring_radius(x, z, r_m, p);
     const float d = r_m > rw ? r_m - rw : rw - r_m;
-    const float s = wall_shape(d, p.half_width, p.taper);
-    if (s <= 0.0f) return h;
-
-    float crest = p.crest_m;
-    if (p.crest_noise_m > 0.0f) {
-        // Sampled in WORLD space, not along the ring, so the top picks up
-        // whatever the field says where it stands and the detail follows the
-        // meander for free. 0.5 * (1 + n) is the one-sided remap: the mean
-        // lifts the ring by half the amplitude, which solve_wall_crest does
-        // not need to know about because adding to the crest cannot open it.
-        const float f = 1.0f / p.crest_period;
-        const float n = fbm_lod(x * f, z * f, 4, 2.0f, 0.5f,
-                                p.seed + 0x9E3779B1u, p.crest_period, voxel);
-        crest = crest + p.crest_noise_m * 0.5f * (1.0f + n);
-    }
-    if (crest <= h) return h;   // never LOWER the ground
-    return h + (crest - h) * s;
+    return wall_lift(h, x, z, d, p, voxel);
 }
 
 // --- layer 4: height composition -------------------------------------------
@@ -658,6 +682,181 @@ WG_FN float river_carve(float h, float d, float width, float depth) {
 WG_FN float ridged3(float x, float y, float z, int octaves, float lacunarity, float gain, uint seed, float base_period, float voxel, float crest) {
     const float n = fbm3_lod(x, y, z, octaves, lacunarity, gain, seed, base_period, voxel);
     return 1.0f - 2.0f * crest_abs(n, crest);
+}
+
+// --- v29: THE RING'S FACE IS 3D, AND IT HAS TO BE ---------------------------
+//
+// wall_apply builds the ring out of a HEIGHTFIELD, and a heightfield has ONE
+// sample per column while this cliff IS a column up to 284 m tall. Whatever
+// the 2.5D ring says about its own face it must say once for the whole height
+// of it, so the face can carry no feature that varies with ALTITUDE: no
+// bedding, no ledges, no overhangs, nothing that does not run straight down
+// the fall line. That is why it reads as a cone. It is one.
+//
+// It is worse than that. The skirt is 22.5 m of run under up to 284 m of
+// rise, so its gradient is about 12.6 and the surface stands 85 degrees from
+// level -- and a cone is DEVELOPABLE, so every point of it has the same
+// normal and takes the same light. Shading is what the eye reads a cliff by
+// at any distance, and there is none to read.
+//
+// No amount of the noise already there reaches it, which is the part worth
+// keeping. A vertical lift of H moves a surface at angle t perpendicular to
+// itself by H * cos(t), and here that is H / 12.6: v27's 22 m of crest noise
+// is 1.8 m of relief at the rim and tapers to nothing down the face. That is
+// exactly the picture -- a crenellated top over a dead flat wall -- so the
+// obvious lever, more crest_noise_m, is the wrong one twice over. It buys a
+// twelfth of what it costs, and the loader refuses it past half its period.
+//
+// So the face is displaced RADIALLY, by noise that may depend on y.
+//
+// IT IS A CUT IN THE DENSITY AND NOT IN THE HEIGHT, AND THAT COST A BUG.
+// v29 first displaced the DISTANCE AT WHICH THE RING'S PROFILE IS READ --
+// still wall_lift's own output, so the surface provably stayed between the
+// local ground and the crest, which is what the VALUE needed. Nobody checked
+// the GRADIENT. The density was h(x, y, z) - y, so
+//
+//     d(d)/dy  =  dh/dy - 1  =  -slope * dcut/dy - 1,
+//
+// and slope is 12.6: bedding of 6 m over a 55 m vertical period has
+// |dcut/dy| about 0.7, so |dh/dy| is nine. Wherever that passes 1 the field
+// STOPS FALLING WITH HEIGHT and rises again above the surface -- rock over
+// air over rock, a stack of sandwiches whose undersides are lit by nothing.
+// A player found it at dusk, where the sun no longer hides it: huge flat
+// black regions down the face with hard sawtooth rims. Worse, in daylight
+// they had read to me as ledge shadows, which is the one reading this
+// project's own notes say to distrust. **A bound on the value of an implicit
+// field says nothing about whether its zero set is a surface.**
+//
+// A heightfield cannot be rescued here. The fold condition is
+// slope * |dcut/dy| < 1, so at this gradient bedding would have to be 6 m
+// over a 151 m period -- which is no bedding.
+//
+// So the cut is applied to the DENSITY, where the same noise is bounded by
+// |grad cut| < 1 instead: a factor of 12.6 of headroom, and the SIGN of the
+// field is never in doubt, so a fold is an honest overhang rather than an
+// inside-out slab. Three rules make that safe, and each is paid for:
+//
+//   * the cut is scaled by the face's own GRADIENT (sqrt(slope^2 + 1)), so
+//     face_relief_m stays what it always meant -- metres the face moves
+//     PERPENDICULAR to itself, the unit a silhouette and a shading normal
+//     actually follow.
+//   * it acts only in a BAND round the nominal surface, two cuts thick. A
+//     density offset of grad * cut is up to 220 m, which applied through the
+//     volume would hollow the ring out from the inside; inside a band of
+//     width 2 * grad * cut the perturbation is strictly under |d| beyond
+//     two thirds of it, so the zero set stays one surface near the old one
+//     and no detached shell can appear anywhere.
+//   * it is ZERO ON THE PLATEAU. 255 m of the ring's 300 m width is dead
+//     level, and a cut there is not a cliff being eroded, it is a pit being
+//     dug in the top. The weight crosses from 0 to 1 over the rim, so the
+//     rim LINE is cut and broken while the ring's middle is untouched -- a
+//     band 247 m wide that keeps the full crest at every height, which is
+//     what keeps the ring closed by arithmetic rather than by sampling.
+//
+// terrain_height is untouched throughout, so placement, the navmesh, the
+// rivers, the spawn and the golden hash all see the ring they saw at v28.
+WG_FN float wall_face_cut(float x, float y, float z, WallParams p, float voxel) {
+    float c = 0.0f;
+    if (p.face_relief_m > 0.0f) {
+        // RIDGED, for the reason layer 6's overhang term is: a plain fbm only
+        // makes the face wobble, and what a cliff is made of is creases --
+        // buttresses standing proud with gullies cut between them. Rounded at
+        // kCrestRound for the reason layer 4's ridges are, too: a voxel grid
+        // samples a knife-edge arete as zigzag teeth.
+        //
+        // y is sampled face_stretch times slower, so a feature as wide as the
+        // period is that many times TALLER than it is wide -- the vertical
+        // fluting every weathered cliff reads by. base_period is the
+        // HORIZONTAL one, which is the shorter of the two and therefore the
+        // one a voxel has to resolve.
+        const float f = 1.0f / p.face_period;
+        const float rg = ridged3(x * f, y * f / p.face_stretch, z * f,
+                                 p.face_octaves, 2.0f, 0.5f,
+                                 p.seed + 0x85EBCA6Bu, p.face_period, voxel, kCrestRound);
+        c = c + p.face_relief_m * 0.5f * (1.0f - rg);
+    }
+    if (p.strata_m > 0.0f) {
+        // BEDDING, which is the thing a heightfield cannot have at all: x and
+        // z are sampled strata_tilt times SLOWER than y, so the sheets lie
+        // nearly normal to y and wander slowly in plan -- beds that are
+        // neither dead level nor at one height all the way round the ring.
+        const float fy = 1.0f / p.strata_period;
+        const float ft = fy * p.strata_tilt;
+        const float rg = ridged3(x * ft, y * fy, z * ft, 3, 2.0f, 0.5f,
+                                 p.seed + 0xC2B2AE35u, p.strata_period, voxel, kCrestRound);
+        c = c + p.strata_m * 0.5f * (1.0f - rg);
+    }
+    return c;
+}
+
+// How much of the face's relief applies at a plan distance d from the ring's
+// centre line: 0 across the plateau, 1 down the skirt, crossing over the rim
+// itself so the rim is broken while the top is not. kFaceRim is in metres of
+// plan distance either side of the rim.
+static const float kFaceRim = 4.0f;
+
+// The 3D face, as a CUT IN THE DENSITY. Called by terrain_density where
+// terrain_height calls wall_apply, on the density the 2.5D ring already made,
+// so with no face authored it returns its argument untouched and the ring is
+// v28's bit for bit.
+WG_FN float wall_face_carve(float d, float h_ground, float x, float y, float z,
+                            float r_m, WallParams p, float voxel) {
+    if (p.r_wall_m <= 0.0f || p.crest_m <= 0.0f) return d;
+    if (p.face_relief_m <= 0.0f && p.strata_m <= 0.0f) return d;
+    // wall_apply's own cheap radial reject, and for its reason: this runs on
+    // every density sample in the world and the world must not pay two fbm3
+    // calls for a ring it is nowhere near.
+    const float reach = p.half_width + p.wander_m;
+    const float d0 = r_m > p.r_wall_m ? r_m - p.r_wall_m : p.r_wall_m - r_m;
+    if (d0 >= reach) return d;
+
+    const float rw = wall_ring_radius(x, z, r_m, p);
+    const float dist = r_m > rw ? r_m - rw : rw - r_m;
+    if (dist >= p.half_width) return d;
+
+    // The plateau keeps its own top: see kFaceRim.
+    const float rim = (1.0f - p.taper) * p.half_width;
+    const float fw = wg_smoothstep(rim - kFaceRim, rim + kFaceRim, dist);
+    if (fw <= 0.0f) return d;
+
+    // THE FACE'S OWN GRADIENT, which is what turns metres of surface into
+    // metres of density. wall_shape is linear in dist on the skirt, so the
+    // skirt's rise over its run is exactly this, and no difference of the
+    // field is needed to find it.
+    const float crest = wall_crest_at(x, z, p, voxel);
+    if (crest <= h_ground) return d;
+    const float slope = (crest - h_ground) / (p.taper * p.half_width);
+    const float grad = sqrt(slope * slope + 1.0f);
+
+    // A CUT, NEVER A BULGE, and both halves of that were measured. The ring's
+    // nominal cone is the ENVELOPE and the relief erodes gullies into it, so
+    // no column is ever lifted higher than the 2.5D ring would lift it, which
+    // is what keeps every bound in the engine the crest. A ridged field has a
+    // POSITIVE mean (its ridges are its +1 and the deep cuts are rare), so a
+    // two-sided relief pushed the whole face OUT by about a third of its
+    // amplitude and stood shelves of PLATEAU over the face wherever that
+    // reached the rim -- grass, hanging halfway down a cliff, which is what
+    // the first version drew.
+    //
+    // The cut is capped by the PLAN room left to the foot, so a gully keeps
+    // face_keep of it and the face can never reach past the nominal foot --
+    // which is what lets worldgen::wall_near, and so every exclusion the ring
+    // has, stay exact with no margin for the face at all.
+    float cut = wall_face_cut(x, y, z, p, voxel);
+    const float room = (1.0f - p.face_keep) * (p.half_width - dist);
+    if (cut > room) cut = room;
+    cut = cut * fw;
+    if (cut <= 0.0f) return d;
+
+    // THE BAND, and the proof it leaves one surface. Let q = grad * cut. The
+    // perturbation is q * (1 - |d| / 2q), which is under |d| as soon as
+    // |d| > 2q/3, so every zero of the perturbed field lies within 2q/3 of a
+    // zero of the old one: the surface moves, and nothing detaches from it.
+    const float q = grad * cut;
+    const float ad = d < 0.0f ? -d : d;
+    const float band = 1.0f - ad / (2.0f * q);
+    if (band <= 0.0f) return d;
+    return d - q * band;
 }
 
 // Tunnels, as the intersection of two ridged fields. Each field's crest is a
