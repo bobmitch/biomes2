@@ -24,6 +24,11 @@
   "rocks": {"patch_freq": 0.006, "patch_edge": 0.12, "shore": 0.3, "blend_sharpen": 2, "kinds": [
     {"name": "boulder", "form": "boulder", "priority": 0,
      "cell": 8.0, "size": [0.4, 4.0], "sink": 0.25, "max_slope": 1.5},
+    {"_note": "v30: the ring's own rubble. BOUND TO THE RING the way shrine_stone is bound to its site -- same candidate grid, same rock_id, exempt from the ring's own claim, and it skips the rock patch noise because an apron is already clumped, by the cliff. Its density is the ROW's: the ring crosses every biome and the rubble under a cliff does not care which. wall_grade is the size at the foot rising to 1 at the toe, because big blocks roll further. The tint takes meadows' tan rock to the ring's own grey."},
+    {"name": "talus_block", "form": "boulder", "priority": 0,
+     "cell": 4.5, "size": [0.4, 3.2], "sink": 0.30, "max_slope": 3.0,
+     "on_wall": 1, "wall_density": 0.75, "wall_grade": 0.45,
+     "look": {"tint": [0.60, 0.65, 0.80]}},
     {"name": "outcrop", "form": "outcrop", "priority": 1,
      "cell": 48.0, "size": [4.0, 10.0], "sink": 0.30, "max_slope": 3.0, "slope_lo": 0.15, "slope_hi": 0.6},
 
@@ -124,7 +129,34 @@
     "wander_m": 60.0,
     "wander_period_m": 600.0,
     "crest_noise_m": 22.0,
-    "crest_period_m": 120.00},
+    "crest_period_m": 120.0,
+    "material": {
+      "_note": "The ring's own rock, read by the ENGINE as one more materials row after the seabed's (scan_library.cpp, world_gpu.cpp, surface_nets.hlsl's terrain_material). The ring crosses whatever biomes it crosses and wore their rock, which in the start tiers is a pale soil-coloured sandstone; a 280 m cliff wants to be made of something harder than the meadow it stands in, and no biome can carry that without changing every cliff in it. ground is the SCREE on its ledges and at its foot, rock is the face.",
+      "ground": [0.40, 0.38, 0.36],
+      "ground_roughness": 0.90,
+      "rock": [0.30, 0.30, 0.32],
+      "rock_roughness": 0.62,
+      "ground_scan": "Gravel040",
+      "rock_scan": "Rock060"
+    },
+    "face": {
+      "relief_m": 14.0,
+      "period_m": 120.0,
+      "stretch": 2.8,
+      "keep": 0.45,
+      "octaves": 5,
+      "strata_m": 5.0,
+      "strata_period_m": 55.0,
+      "strata_tilt": 0.3
+    },
+    "talus": {
+      "_note": "v30's apron at the foot: a HEIGHTFIELD term, so physics, the navmesh, real_ground and residency all get it free. rise_m and run_m set the cone; the two gradients are DERIVED, rise*(1+curve)/run at the foot (0.71 here) and rise*(1-curve)/run at the toe (0.15), and the loader refuses a foot over 1.0 because the apron is meant to be the RAMP to the cliff foot. vary is how much the FACE's own noise sizes each cone: thick under a gully, thin under a buttress.",
+      "rise_m": 18.0,
+      "run_m": 42.0,
+      "curve": 0.65,
+      "vary": 0.35
+    }
+  },
   "flats": {"cell": 320.0, "radius": [14.0, 36.0], "shoulder": 0.6, "shoulder_min": 10.0, "max_grade": 0.08, "river_clear": 15.0, "shore": 2.0, "tree_clear": 3.0},
   "_note_sites": "ADR-015 decision 6, LAYER 11, under the golden hash: the places the world is about -- shrines, ruins, aqueducts, temples, craters, fissures, forges and the sky-temple. A kind is a ROW, so a new kind of site is data and only a new kind of ground CHANGE is code. count [min, max] a world, or per_km2 for scatter kinds; biomes maps a name to the minimum blended weight the kind needs there (an unknown name is refused, as the rocks refuse one); where is outside / inside / either the ring -- an enum and not a bool, so a story gate standing AT the wall is one more value later rather than a schema change; order is hash (a deterministic random subset, no positional bias) or highest (what makes \"the Olympus summit\" true rather than approximated); spread_cos is the minimum angular separation between two sites of a kind as the COSINE of the angle -- 0.342 is 70 degrees -- because turning degrees into a cosine at load would be libm feeding an ordered search, which is exactly what invariant 9 forbids. needs is the closed set max_slope / above_sea_m / below_sea_m / near_river_m / on_high_ground / on_saddle; the two sea tests are measured on the FLOOR the stamp cuts, which is what both \"drowned\" and \"does not fill with seawater\" mean, since water is a half-space (ADR-006). on_ridge is split in two because a summit and a pass are different places and gate-shaped content belongs on a route. stamp is a BLOCK from none / pad / sunken_floor / trench / bowl / terraces, and a row without one places a record and leaves the ground alone -- which is what a RUIN does, because 48 levelled pads a world would be 28x the count of level ground layer 5b hands out and rare level ground is the whole point of layer 5b. from is mean or min: where a sunken floor takes its level.",
   "sites": {
@@ -145,7 +177,7 @@
        "stamp": {"kind": "trench", "from": "min", "depth_m": 3.0, "half_width_m": 6.0,
                  "length_m": 180.0, "segments": 8, "turn": 0.18}},
       {"name": "drowned_temple", "radius_m": 14.0, "count": [3, 4], "spread_cos": 0.342,
-       "where": "either", "biomes": {"wetland": 0.30},
+       "where": "either", "biomes": {"wetland": 0.15},
        "needs": {"max_slope": 0.22, "below_sea_m": 0.4},
        "stamp": {"kind": "sunken_floor", "from": "min", "depth_m": 2.5}},
       {"name": "meteor_crater", "radius_m": 22.0, "shoulder_min_m": 8.0, "count": [8, 12],

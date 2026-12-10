@@ -2508,3 +2508,90 @@ the floor asks for, which is a longer first walk than the criterion
 intends; `validate --spawns` prints the walk per seed, but nothing reports
 how far the criterion MOVED the point, as `shore_move` does for v27's
 projection.
+
+## ADR-015 layer 1b: the ring's 3D face (v29)
+
+**NOT A GAP: the apron is 18 m under a 284 m cliff ON PURPOSE.** Real
+talus runs a third to a half of the cliff's height, and v30 shipped a
+twelfth of it. That was first written down here as something to unlock
+later; it is a DECISION, and the reason is narrative rather than
+geological -- a cliff with too little debris at its foot reads as a thing
+that was PUT there rather than one that weathered into being, and as one
+that has been standing a long time without shedding much. The ring is
+exactly that: ADR-015's wall is artificial, and the apron is the quietest
+way the ground says so. Anyone enlarging it should know they are trading
+that away.
+
+What it costs, so the trade is visible: `kTalusMaxSlope` keeps the foot at
+or under 1.0 (at 0.71 a 100 m apron needs 170 m of run), and the ring's
+claim grows by the apron's whole reach, so every metre of run is a metre
+of candidate ground taken from trees, rocks, forage, the flat sites and
+layer 11 -- the sites layer already paid for 42 m of it. If a taller apron
+is ever wanted, the route is the apron applied BEFORE the site stamps so a
+pad cuts into the rubble instead of floating on it, which is a change to
+`terrain_height`'s ordering (`wall_apply`'s own comment explains the
+ordering is there so the ring dams what it crosses rather than filling the
+interior).
+
+**The blocks are the plain `boulder` mesh.** A shattered cliff drops
+slabs: flatter, with fewer and deeper cuts, and lying on their broad
+faces. `rock_mesh` already makes boulders by cutting icospheres with
+random planes, so a slabbier aspect and a lower cut count is a parameter
+on that family rather than a third one -- but it would need a `form` of
+its own, and nothing yet varies a form by its row.
+
+**At a few hundred metres the apron reads as a smooth gravel ramp.** The
+blocks are sub-pixel past ~300 m and only the material carries it, so the
+thing that says "rubble" close up says "sand" from the far side of the
+lake. The ring's own `ground_scan` (Gravel040) is doing all the work
+there; what it wants is either a coarser far scan of its own through
+`rock_look`'s far layer, or relief in the apron itself at the 5-20 m band,
+which the modulation deliberately does not have (two octaves, for the
+gradient reason above).
+
+**The plan-scale form is bounded by the taper's 22.5 m run.** The cut
+moves the face within the skirt and no further, so the ring cannot have a
+100 m promontory or a bay: at any height the cliff line stays inside
+`half_width`. That bound is what keeps every exclusion exact and is worth
+the trade, but it means the big in-and-out of a real coastline can only
+come from `wander_m`, which may not fade with the voxel (it moves the
+RADIUS, and the skirt turns a metre of radius into 12.6 m of height) and
+so is stuck at a 600 m period.
+
+**Strata are FORM but not COLOUR.** The ring has its own rock since v29
+(`wall.material`: a hard grey cliff over a gravel scree, one more
+materials row the engine reads after the seabed's), so "the rock reads
+sandy" is fixed -- but the bedding the 3D carve cuts has no colour
+following it. A real layered cliff reads by its bands as much as by its
+ledges, and `rock_look`'s own "strata and streaking as procedural colour
+over a cliff" has been on this list since the hex-tiling pass; the ring is
+now the place that most wants it, and it would be unique per cliff by
+construction. The material is also ONE row at every distance: the hex
+tiling and the far rock layer vary it with the pixel footprint, which is
+what carries it from 20 m to 1.4 km, and nothing switches to a different
+photograph for the far view.
+
+**A few shadowed hollows remain at the foot of the face.** At `keep` 0.45
+the gullies no longer eat to the base over most of the ring, but where the
+ground under it falls away they still cut small pockets whose insides are
+in the cliff's own shade: real geometry, correctly lit (both the
+heightfield GI and the near field were cleared by A/B, and cracks stay 0),
+and they read as flat dark blobs with hard silhouettes. Raising `keep`
+further flattens the face itself (visibly so by 0.65). What it really
+wants is a cap that tapers over the last few metres before the foot, as
+`kFaceRim` does at the rim -- one more smoothstep in `wall_face_carve`,
+and another hash move.
+
+**FIXED in v30: `claimed_distance` follows the wandered ring.** It tested
+a CIRCLE at the nominal radius where `wall_near` has used
+`wall_ring_radius` since v27, so the two disagreed by up to 60 m in both
+directions. v30's apron forced it: widening a claim already that far out
+cost the sites layer real candidate ground. The cheap nominal circle is
+still the reject, so the fbm is never paid away from the ring, and
+throughput came back to 462 ns/sample.
+
+**The face has no guard in the ENGINE, only in validate.** `wall face`
+measures the LOD agreement in radius on the CPU; nothing checks that the
+GPU's meshed face agrees beyond `--probe-field` at one hand-placed chunk,
+and nothing takes a still of the ring on a schedule. A `--wall-shot` mode
+that stands outside the ring at a fixed bearing would be the cheap version.

@@ -226,6 +226,22 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (k.below_sea_m < 0.0f)
                     throw std::runtime_error("archetypes: rocks " + k.name + ".below_sea_m must be >= 0");
             }
+            // v30: bound to the RING instead of to a site.
+            if (c.has("on_wall")) k.on_wall = c.number("on_wall") > 0.5;
+            if (c.has("wall_density")) k.wall_density = static_cast<float>(c.number("wall_density"));
+            if (c.has("wall_grade"))   k.wall_grade   = static_cast<float>(c.number("wall_grade"));
+            if (k.on_wall) {
+                if (!(k.wall_density > 0.0f && k.wall_density <= 1.0f))
+                    throw std::runtime_error("archetypes: rocks " + k.name + " is on_wall and so takes its "
+                                             "density from the ROW rather than from the biomes: "
+                                             "wall_density must be in (0, 1]");
+                if (!(k.wall_grade > 0.0f && k.wall_grade <= 1.0f))
+                    throw std::runtime_error("archetypes: rocks " + k.name + ".wall_grade must be in (0, 1]: "
+                                             "it is the size multiplier at the apron's foot");
+                if (!k.site_name.empty())
+                    throw std::runtime_error("archetypes: rocks " + k.name + " cannot be bound to a site AND "
+                                             "to the ring");
+            }
             if (!(k.cell > 0.0f && k.size_min > 0.0f && k.size_min <= k.size_max &&
                   k.size_max * 0.5f < k.cell && k.sink >= 0.0f && k.sink < 1.0f && k.slope_lo <= k.slope_hi))
                 throw std::runtime_error("archetypes: rocks " + k.name +
@@ -360,6 +376,106 @@ ArchetypeTable load_archetypes(const std::string& path) {
         if (wt.crest_noise_m > 0.5f * wt.crest_period_m) {
             throw std::runtime_error("archetypes: wall crest_noise_m must stay under half crest_period_m, "
                                      "or a mid LOD disagrees with LOD 0 by more than its own voxel");
+        }
+        // v29's face, all optional and all 0-is-off, so a table written
+        // before it means exactly what it meant.
+        if (wv.has("face")) {
+            const jsonlite::Value& fv = wv.obj.at("face");
+            if (fv.has("relief_m"))   wt.face_relief_m   = static_cast<float>(fv.number("relief_m"));
+            if (fv.has("period_m"))   wt.face_period_m   = static_cast<float>(fv.number("period_m"));
+            if (fv.has("stretch"))    wt.face_stretch    = static_cast<float>(fv.number("stretch"));
+            if (fv.has("keep"))       wt.face_keep       = static_cast<float>(fv.number("keep"));
+            if (fv.has("octaves"))    wt.face_octaves    = static_cast<int>(fv.number("octaves"));
+            if (fv.has("strata_m"))   wt.strata_m        = static_cast<float>(fv.number("strata_m"));
+            if (fv.has("strata_period_m")) wt.strata_period_m = static_cast<float>(fv.number("strata_period_m"));
+            if (fv.has("strata_tilt")) wt.strata_tilt    = static_cast<float>(fv.number("strata_tilt"));
+        }
+        if (wt.face_relief_m < 0.0f || wt.strata_m < 0.0f ||
+            wt.face_period_m <= 0.0f || wt.strata_period_m <= 0.0f ||
+            wt.face_stretch <= 0.0f || wt.strata_tilt < 0.0f ||
+            wt.face_octaves < 1 || wt.face_octaves > 8) {
+            throw std::runtime_error("archetypes: wall face relief_m and strata_m need >= 0, "
+                                     "both periods and stretch > 0, octaves 1..8");
+        }
+        // face_keep is the share of its own lift a gully must leave
+        // standing, and 0 lets one cut clean through to the plain -- a notch
+        // through the ring, which is the one thing the ring must never have.
+        // 1 leaves no relief at all.
+        if (wt.face_keep <= 0.0f || wt.face_keep >= 1.0f) {
+            throw std::runtime_error("archetypes: wall face keep must be in (0, 1): it is the share of its "
+                                     "lift a gully leaves standing, and 0 cuts a notch through the ring");
+        }
+        // THE DISPLACEMENT-MAPPING BOUND, which is the one that keeps the
+        // carved surface a SURFACE. wall_face_carve subtracts grad * cut from
+        // the density, so the perturbation's gradient is grad * |grad cut|
+        // against the field's own grad: past |grad cut| = 1 the surface folds
+        // back on itself, and far past it the folds break into detached
+        // pieces. An fbm of n octaves at gain 0.5 and lacunarity 2 has the
+        // SAME gradient in every octave, A * pi / period, so the rms over the
+        // octaves is about sqrt(n) * A * pi / period -- under 1 for five
+        // octaves at A = period / 8, which is the bound taken here for both
+        // terms. It is also the LOD bound: a radial displacement moves the
+        // face by its own octave's amplitude when that octave fades, where
+        // the same relief written as a HEIGHT moved it 12.6 times as far.
+        if (wt.face_relief_m > 0.125f * wt.face_period_m) {
+            throw std::runtime_error("archetypes: wall face relief_m must stay under an eighth of period_m, "
+                                     "or the carved face folds into detached pieces");
+        }
+        if (wt.strata_m > 0.125f * wt.strata_period_m) {
+            throw std::runtime_error("archetypes: wall face strata_m must stay under an eighth of "
+                                     "strata_period_m");
+        }
+        // THE RING STAYS CLOSED BY ARITHMETIC, and this is where it is paid
+        // for. The cut leaves at least keep of the distance to the foot, so
+        // the shape is still 1 -- full crest -- wherever
+        //
+        //     keep * (half_width - d) >= taper * half_width,
+        //
+        // that is, for every column within half_width * (1 - taper / keep) of
+        // the ring's centre line. That band is non-empty exactly when
+        // keep > taper, and it is what guarantees an unbroken full-height
+        // ring at EVERY y, on every seed, without measuring anything: at the
+        // shipping 0.22 against a taper of 0.15 it is 96 m wide.
+        //
+        // The gate needs saying because validate's own wall check samples
+        // terrain_height ON THE CENTRE LINE and so is blind to the 3D face --
+        // it could not catch a notch the face cut, and a notch through the
+        // ring is the one thing the ring must never have.
+        if ((wt.face_relief_m > 0.0f || wt.strata_m > 0.0f) && wt.face_keep <= wt.taper) {
+            throw std::runtime_error("archetypes: wall face keep must EXCEED taper, or the face's cut can reach "
+                                     "the ring's centre line and notch it through: keep > taper is what leaves "
+                                     "a band of full crest half_width * (1 - taper / keep) wide");
+        }
+
+        // v30's talus apron, optional and 0-is-off like the face above it.
+        if (wv.has("talus")) {
+            const jsonlite::Value& tv = wv.obj.at("talus");
+            if (tv.has("rise_m")) wt.talus_rise_m = static_cast<float>(tv.number("rise_m"));
+            if (tv.has("run_m"))  wt.talus_run_m  = static_cast<float>(tv.number("run_m"));
+            if (tv.has("curve"))  wt.talus_curve  = static_cast<float>(tv.number("curve"));
+            if (tv.has("vary"))   wt.talus_vary   = static_cast<float>(tv.number("vary"));
+        }
+        if (wt.talus_rise_m < 0.0f || wt.talus_curve < 0.0f || wt.talus_curve > 1.0f ||
+            wt.talus_vary < 0.0f || wt.talus_vary >= 1.0f) {
+            throw std::runtime_error("archetypes: wall talus wants rise_m >= 0, curve in [0, 1] and "
+                                     "vary in [0, 1)");
+        }
+        if (wt.talus_rise_m > 0.0f) {
+            if (wt.talus_run_m <= 0.0f) {
+                throw std::runtime_error("archetypes: wall talus rise_m without a run_m is a cliff, not an "
+                                         "apron");
+            }
+            // THE GRADIENT IS DERIVED AND IS THE THING THAT MATTERS. An apron
+            // steeper than the character can climb is a second wall in front
+            // of the first, which is the one thing it must not be -- and the
+            // modulation scales rise and run TOGETHER, so this bound holds at
+            // every size the noise can make the cone.
+            const float foot = wt.talus_rise_m * (1.0f + wt.talus_curve) / wt.talus_run_m;
+            if (foot > kTalusMaxSlope) {
+                throw std::runtime_error("archetypes: wall talus foot gradient rise_m * (1 + curve) / run_m "
+                                         "is over 1.0, which is steeper than the character climbs: the apron "
+                                         "is meant to be the ramp to the cliff foot, not a second wall");
+            }
         }
     }
 
@@ -529,10 +645,17 @@ ArchetypeTable load_archetypes(const std::string& path) {
     }
     // A kind bound to a site in a table that has no sites block would grow
     // nowhere, in silence. Refuse it, as an unknown name is refused.
-    for (size_t q = 0; q < t.rocks.kinds.size(); ++q)
+    for (size_t q = 0; q < t.rocks.kinds.size(); ++q) {
+        // v30: a ring-bound kind needs a ring with an apron on it, and the
+        // wall block is read after the rocks are, so the check lives here
+        // with the site names' resolution rather than in the row's loader.
+        if (t.rocks.kinds[q].on_wall && (!t.wall.present || t.wall.talus_rise_m <= 0.0f))
+            throw std::runtime_error("archetypes: rocks " + t.rocks.kinds[q].name + " is on_wall, but there "
+                                     "is no wall with a talus apron for it to stand on");
         if (!t.rocks.kinds[q].site_name.empty() && t.rocks.kinds[q].site < 0)
             throw std::runtime_error("archetypes: rocks " + t.rocks.kinds[q].name +
                                      " names a site but the table has no sites block");
+    }
 
     if (root.has("spawn")) {
         const jsonlite::Value& sv = root.obj.at("spawn");

@@ -115,6 +115,9 @@ struct WorldParams {
     // measurement before v27 was taken against.
     bool  shore_spawn = true;
     bool  wall_noise  = true;
+    // v29: the ring's 3D face. Off is v28's bare cone, bit for bit.
+    bool  wall_face   = true;
+    bool  wall_talus  = true;
 
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
@@ -454,6 +457,8 @@ struct SeedWorld {
     // The A/B, carried on the world rather than passed: wall_near has no
     // WorldParams and three other callers would have had to thread one.
     bool wall_noise_on = true;
+    bool wall_face_on  = true;
+    bool wall_talus_on = true;
     float    land_fraction = 0.0f;
     // --- ADR-015 decision 3: the wall ---
     // Solved per seed between the raster and layer 3, so the engine, the
@@ -633,6 +638,13 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
                      const ArchetypeTable& table, float x, float z, float r,
                      float voxel = 0.0f);
 
+// terrain_height without the ring: what the 2.5D height and the 3D density
+// both start from, so that wall_apply and wall_face_carve read the same
+// ground. See wall_face_carve in field.h for why the ring has two halves.
+float terrain_height_nowall(const SeedWorld& w, const WorldParams& wp,
+                            const ArchetypeTable& table, float x, float z, float r,
+                            float voxel = 0.0f);
+
 void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
 
 // ADR-015 decision 3: the ring's crest, ONE height per seed, solved after the
@@ -656,6 +668,8 @@ int flat_site_at(const SeedWorld& w, float x, float z, float margin);
 // width is dead level, and a slope test alone would let a forest grow along
 // the top of the wall.
 bool wall_near(const SeedWorld& w, const ArchetypeTable& table, float x, float z, float margin);
+// Half the ring's width plus v30's apron: how far its own ground reaches.
+float wall_clearance(const SeedWorld& w, const ArchetypeTable& table);
 
 // ONE place the ring's parameters are assembled, because three things ask
 // where the wall is -- terrain_height, wall_near and solve_wall_crest -- and
@@ -729,9 +743,12 @@ float site_distance_at(const SeedWorld& w, const ArchetypeTable& table,
 // `ignore_site_kind` is for the one caller that belongs TO a site: a rock
 // kind bound to a site is that site's own furniture and must not be excluded
 // by its claim. It is exempt from THAT kind and from no other.
+// `ignore_wall` is the same exemption for v30's talus: the ring's own rubble
+// is the ring's furniture, exactly as a shrine's stone is the shrine's, and a
+// kind that grows ONLY on the apron cannot be excluded by the apron.
 float claimed_distance(const SeedWorld& w, const ArchetypeTable& table,
                        float x, float z, float want = -3.4e38f,
-                       int ignore_site_kind = -1);
+                       int ignore_site_kind = -1, bool ignore_wall = false);
 
 // What a site does to the ground at (x, z): terrain_height's own call, after
 // the flat sites and before the ring.
@@ -740,8 +757,8 @@ float site_apply(const SeedWorld& w, const ArchetypeTable& table,
 
 inline bool ground_claimed(const SeedWorld& w, const ArchetypeTable& table,
                            float x, float z, float margin,
-                           int ignore_site_kind = -1) {
-    return claimed_distance(w, table, x, z, margin, ignore_site_kind) < margin;
+                           int ignore_site_kind = -1, bool ignore_wall = false) {
+    return claimed_distance(w, table, x, z, margin, ignore_site_kind, ignore_wall) < margin;
 }
 
 // A site's identity, a pure function of its candidate cell.

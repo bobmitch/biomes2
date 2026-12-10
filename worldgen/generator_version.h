@@ -342,7 +342,240 @@ namespace worldgen {
 //      land. Measured over 200: 193 of 200 strict (96.5%, bar 95%), exactly
 //      v27's rate, with 6 seeds on rung 1 and ONE dropping this check at
 //      the last rung, and 0 past the ladder.
-static const int kGeneratorVersion = 28;
+//  29: THE RING'S FACE IS 3D. From the outside the wall read as a smooth
+//      unnatural slab, and the reason is structural rather than a want of
+//      noise: wall_apply builds the ring out of a HEIGHTFIELD, which has ONE
+//      sample per column, while the cliff IS a column up to 284 m tall. Every
+//      feature the 2.5D ring can put on its own face it must put there once
+//      for the whole height of it, so the face can carry nothing that varies
+//      with ALTITUDE -- no bedding, no ledges, no overhangs -- and nothing
+//      that does not run straight down the fall line. On top of that the
+//      skirt is 22.5 m of run under up to 284 m of rise, so the face is a
+//      CONE: developable, one normal, the same light on every part of it,
+//      and shading is what the eye reads a cliff by.
+//
+//      THE NOISE ALREADY THERE CANNOT REACH IT, and that is worth keeping
+//      because more of it is the obvious lever. A vertical lift of H moves a
+//      surface at angle t perpendicular to itself by H * cos(t), and at this
+//      gradient that is H / 12.6: v27's 22 m of crest noise is 1.8 m of
+//      relief at the rim and tapers to nothing down the face -- which is
+//      exactly the picture it made, a crenellated top over a dead flat wall.
+//
+//      So the face is CARVED OUT OF THE 3D DENSITY, where the noise may be a
+//      function of y. terrain_height is split (terrain_height_nowall plus the
+//      ring) and terrain_density subtracts wall_face_carve from layer 6's
+//      output: ridged 3D noise with y sampled face_stretch times slower, for
+//      the vertical fluting every weathered cliff reads by, plus a BEDDING
+//      term whose sheets lie nearly normal to y -- the one thing a
+//      heightfield cannot have at any price. terrain_height is untouched, so
+//      placement, the rivers, the navmesh and the spawn see the ring they saw
+//      at v28; what moves is what is MESHED, and only inside the band.
+//
+//      THE FIRST VERSION DISPLACED THE DISTANCE AT WHICH THE RING'S PROFILE
+//      IS READ, AND THAT FOLDED THE FIELD. It looked like the cheap way: the
+//      surface stays wall_lift's own output, so it is between the local
+//      ground and the crest BY CONSTRUCTION, and no bound in the engine has
+//      to learn anything. What it does not bound is the GRADIENT. The density
+//      is d = h(x, y, z) - y, so dd/dy = slope * dcut/dy - 1, and `slope` on
+//      this skirt is 12.6: bedding of 6 m over a 55 m vertical period makes
+//      |dcut/dy| about 0.7, so |dh/dy| is about 9 -- the field stops falling
+//      with height and climbs again above the surface. Rock over air over
+//      rock, whose undersides are lit by nothing, which is how a player found
+//      it: large dark mottled regions with hard sawtooth edges on the face at
+//      dusk. I had proved the VALUE stayed between the ground and the crest
+//      and never once checked the derivative. In daylight I had read the same
+//      regions as ledge shadows in my own stills.
+//
+//      CARVING THE DENSITY IS THE SAME NOISE WITH A FACTOR OF 12.6 OF
+//      HEADROOM. There the fold condition is |grad cut| < 1 rather than
+//      slope * |dcut/dy| < 1, and the field's SIGN is never in doubt, so
+//      where the carve does win it is an honest overhang and not an inverted
+//      sheet. The loader refuses an amplitude over an eighth of its own
+//      period, which is what keeps |grad cut| well under 1 on both terms.
+//
+//      AND THE CARVE IS BOUNDED SO IT CANNOT LEAVE DETACHED SHELLS, by
+//      arithmetic rather than by sampling. With q = grad * cut the
+//      perturbation is q * (1 - |d| / 2q), which is smaller than |d| itself
+//      once |d| > 2q/3 -- so every zero of the carved field lies within 2q/3
+//      of a zero of the old one, and there is one surface, not a cave system
+//      hanging in the cliff.
+//
+//      A CUT, NEVER A BULGE, and both halves of that were measured. A ridged
+//      field has a POSITIVE mean -- its ridges are its +1 and the deep cuts
+//      are rare -- so a two-sided relief pushed the whole face OUT by about a
+//      third of its amplitude, and wherever that reached the rim it stood
+//      shelves of plateau over the cliff: grass, hanging halfway down a 284 m
+//      face, which is what the first version drew. Cutting into the nominal
+//      cone instead makes it the envelope, so no column is ever lifted higher
+//      than the 2.5D ring would lift it and every bound in the engine stays
+//      the crest.
+//
+//      THE PLATEAU IS PROTECTED BY A RIM BAND, not by hoping. The carve is
+//      weighted by a smoothstep kFaceRim (4 m) either side of the rim, so the
+//      255 m of dead level top is untouched: a band 2 * ((1 - taper) *
+//      half_width - kFaceRim) = 247 m wide keeps the FULL crest at every
+//      height, which is what keeps the ring CLOSED. It has to be arithmetic,
+//      because validate's `wall closed` check samples terrain_height ON THE
+//      CENTRE LINE and so cannot see the 3D face at all, and a notch through
+//      the ring is the one thing the ring must never have.
+//
+//      AND THE CUT IS CAPPED BY THE LIFT IT HAS TO WORK WITH. Left alone, the
+//      natural scale of this relief is the taper's RUN -- 22.5 m, not the
+//      284 m of height it carries -- so 15 m of it cut slots clean through to
+//      the meadow and the material was right to draw them green. A gully now
+//      leaves face_keep of the distance to the foot, and wall_shape is linear
+//      in d on the skirt, so it leaves exactly face_keep of the lift, at any
+//      point of any seed's ring. The loader refuses keep <= taper.
+//
+//      face_keep IS 0.45 AND IT WAS SWEPT, not chosen. At 0.22 the gullies
+//      ate far enough toward the foot to leave little shadowed hollows round
+//      the base -- real geometry, correctly lit (the A/Bs cleared both the
+//      heightfield GI and the near field, and cracks stayed 0), but they read
+//      as flat black blobs with hard silhouettes. Dark pixels along the foot
+//      of one view: 4089 at 0.22, 1331 at 0.45, 342 at 0.65 -- and the FACE's
+//      own relief is indistinguishable between 0.22 and 0.45 and visibly
+//      flatter at 0.65. 0.45 buys 3x the foot for nothing.
+//
+//      RADIAL METRES ARE THE HONEST UNIT on a near-vertical surface: that is
+//      how far the face moves perpendicular to itself, which is what the
+//      silhouette and the shading follow. The same relief written as a height
+//      would be 12.6 times larger, so validate measures the face's LOD
+//      agreement IN RADIUS -- march in along the radial at a fixed height,
+//      find where the density changes sign, compare that radius at each voxel
+//      against LOD 0's. 0.17 of a voxel against a limit of 1.00 over 4760
+//      probes, where the height check reads 0.65 and cannot see this surface;
+//      with the face off the same probe reads 0.11, which is what says it is
+//      live.
+//
+//      Measured: 200 seeds PASS with the wall's closure, spawn, trees, rocks,
+//      forage, sites and caves unmoved; cracks 0; flight holes 0 at every
+//      LOD; CPU/GPU parity on the face 6.9 mm of density against a control of
+//      7.1 mm at the same chunk with the face off -- the carve costs parity
+//      nothing, where the height formulation cost 21 mm. Walking the shipping
+//      world 7.53 ms against 7.52 with the face off, null because the start
+//      is 1.4 km from the ring and the radial reject is a subtract and a
+//      compare; flying over the ring, where it does run, median 3.73 against
+//      3.74 ms for 0.2% more triangles. Throughput 462 ns/sample. The
+//      volumetrics reading moves (subsurface cave air 0.01% -> 0.17%,
+//      columns that overhang 2.4% -> 2.6%) and that IS the feature: it counts
+//      air under the 2.5D height, and every gully the face cuts is exactly
+//      that.
+//
+//      The hash moves because it samples terrain_density -- layer 6 at every
+//      64th column, two depths each -- and about 67 of those samples land in
+//      the ring's band. With face.relief_m and strata_m at 0 all eight golden
+//      hashes come back to v28's exactly, which is what says the split of
+//      terrain_height and the factoring of wall_apply into wall_lift moved
+//      nothing on their own.
+//
+//      The ring also has its OWN ROCK now, which is presentation and is not
+//      in this hash at all: see CLAUDE.md. It is one more materials row the
+//      ENGINE reads out of archetypes.json's wall block, after the seabed's.
+//  30: TALUS AT THE RING'S FOOT. v29 gave the ring a craggy 3D face and left
+//      it meeting the grass along a clean line; every real cliff meets its
+//      ground in a cone of its own debris. The apron is a HEIGHTFIELD term in
+//      wall_apply, NOT a density carve, and that is the whole design: a pile
+//      is SINGLE-VALUED, so putting it in the height hands it to physics, the
+//      navmesh, real_ground, the terrain's own ground-versus-rock slope rule
+//      and the residency band for nothing -- column_band samples
+//      terrain_height, so the apron is already inside its margin where v29's
+//      face had to be told. It is also the only part of the talus that
+//      survives past the rocks' ~700 m streaming reach, and the ring is seen
+//      from kilometres: the far forest shell's own argument, applied to
+//      rubble.
+//
+//      THE JOIN IS A max(), and that is what makes it safe: continuous, it
+//      cannot lower the ground, and it cannot open a notch in the ring. The
+//      skirt climbs at crest / (taper * half_width), about 12.6 m per metre,
+//      so it overtakes an 18 m apron within 1.4 m of half_width -- the break
+//      of slope where the two cross IS the junction, with nothing having to
+//      place it.
+//
+//      THE PROFILE IS CONCAVE, which is what a debris cone is: steepest at
+//      the cliff, where the fall delivers material, easing to the toe, where
+//      it has run out of energy. H(s) = rise * (curve * s^2 + (1 - curve) * s)
+//      with s = 1 at the foot, so the gradients are DERIVED -- 0.71 at the
+//      foot and 0.15 at the toe at 18 m over 42 m -- and the loader refuses a
+//      foot gradient over kTalusMaxSlope, because the apron exists to be the
+//      RAMP to the cliff foot and one the character cannot climb is a second
+//      wall in front of the first.
+//
+//      EVERY OCTAVE OF AN fbm ADDS THE SAME GRADIENT, and that is what sized
+//      the modulation. The cone is scaled by the FACE's own noise at the
+//      column's ground height -- thick under a gully, thin under a buttress,
+//      which is coalescing cones and is what makes the apron read as this
+//      cliff's debris rather than a ring stuck round it. But in an fbm of
+//      gain 0.5 and lacunarity 2 each octave halves its amplitude AND its
+//      period, so each contributes equally to the slope, and the modulation
+//      scales the cone's RUN, which moves the toe and swings the whole
+//      profile. Measured, the apron's added gradient was a clean
+//      0.71 + 1.42 * vary at the face's five octaves (0.85 / 0.99 / 1.14 /
+//      1.42 at vary 0.1 / 0.2 / 0.3 / 0.5). Two octaves at twice the period
+//      halve it to 0.71 + 0.71 * vary and take the apron's outward climb from
+//      0.458 m to 0.000; vary 0.35 lands at 0.96 against the 1.00 limit, and
+//      a cone 240 m across is the scale real debris cones coalesce at anyway.
+//
+//      AND THE CLIFF'S OWN DEBRIS IS NOT CARVED. Running v29's face cut down
+//      through the apron undercut it -- a row of shadowed alcoves the length
+//      of the junction, 28,129 dark pixels at the foot of one view against
+//      8,178 with the face off. The cut now fades out at the highest the
+//      apron can reach in that column and back in over kFaceFoot above it:
+//      11,418. It uses the UNMODULATED maximum so it costs two compares
+//      rather than a second fbm, and gating a little high only means the
+//      lowest metres of a cliff above a small cone keep less relief, where
+//      nothing can see past the rubble anyway.
+//
+//      THE RING'S CLAIM IS THE APRON'S LARGEST REACH, and that is a
+//      correctness bound rather than a taste: wall_apply runs AFTER the site
+//      stamps and the flat sites, so anything stamped under the apron has the
+//      apron added on top of it. At half that width a site pad that had been
+//      level to 0.000 m came out 2.938 m out of level and a sliver of new dry
+//      land appeared outside every biome cell's reach.
+//
+//      THAT FORCED A STANDING GAP CLOSED. claimed_distance -- the predicate
+//      nine callers go through -- tested a CIRCLE at the nominal radius while
+//      wall_near has used the wandered one since v27, so the two disagreed by
+//      up to 60 m in both directions. Widening a claim already that far out
+//      cost the sites layer real candidate ground. It follows wall_ring_radius
+//      now, with the cheap nominal circle still the reject, so the fbm is
+//      never paid away from the ring.
+//
+//      The ground the apron does take is still real: drowned_temple places 3
+//      or 4 sites out of ten surviving candidates and came up short on 3
+//      seeds in 200. Its wetland threshold goes 0.30 -> 0.15, which widens
+//      the pool it chooses from and leaves its count, its share on the home
+//      landmass and its distance on foot unmoved (3.5 / 1.3 / 6.3 km).
+//
+//      THE BLOCKS ARE A ROCK KIND BOUND TO THE RING, exactly the shape
+//      shrine_stone and tin_bed are bound to a site: same candidate grid,
+//      same rock_id, exempt from the ring's own claim, and skipping the rock
+//      patch noise, which exists to clump loose rock into fields and leave a
+//      biome bare -- an apron is already clumped, by the cliff. Its density is
+//      the ROW's rather than a per-biome one, because the ring crosses every
+//      biome and rubble under a cliff does not care which; validate's rocks
+//      check exempts such a kind from the grows-where-configured rule for the
+//      same reason and asserts only that it grows. Size is graded from
+//      wall_grade at the foot to 1 at the toe: big blocks roll further, which
+//      is what sorts a real talus slope.
+//
+//      Measured: 200 seeds PASS with the ring's closure, spawn, trees,
+//      forage, sites, caves and LOD agreement (0.65) unmoved; the new `wall
+//      talus` check reads 22.9 m of apron at worst, no added gradient over
+//      0.96 against a 1.00 limit, no outward climb, and LOD agreement on the
+//      apron itself. 86 static rock bodies within the 40 m prop radius
+//      against the terrain's own 133; the navmesh on the apron covers 96.8%
+//      of walkable dry ground over 55 tiles with none failed, so the talus
+//      does NOT wall the ring off from creatures; cracks 0; flight holes 0;
+//      flying over the ring 3.75 ms against 3.76 with the apron off, and the
+//      terrain's own triangles slightly FEWER with it (2.298 M against
+//      2.307 M -- the apron smooths the foot); walking the apron 6.97 ms with
+//      1,865 rocks resident; throughput 462 ns/sample.
+//
+//      A/B: validate --no-talus, BIOMES_L0="wall_talus=0". --walk-from x z
+//      and --nav-from x z are new, because every other mode could be aimed
+//      at a place and these two could not, so nothing away from the spawn
+//      could be walked over or pathed on at all.
+static const int kGeneratorVersion = 30;
 
 }  // namespace worldgen
 

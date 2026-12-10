@@ -173,7 +173,22 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     // The materials are presentation and come from archetypes.json's
     // "materials" block, which worldgen never reads.
     {
-        std::vector<float> a(static_cast<size_t>(nbiomes + 1) * kArchFloats, 0.0f);
+        // ONE ROW SET PER BIOME, then the SEABED, then v29's RING. Both of
+        // the extras are a material a share of the blend becomes rather than
+        // a biome anybody is standing in, and both are read by
+        // surface_nets.hlsl's terrain_material at a fixed offset from
+        // w_biome_count.
+        //
+        // The weights ride in a uint3 -- twelve slots, and no more -- so a
+        // world with more than ten biomes has nowhere to put the ring's.
+        // Refused rather than silently wrapped onto a biome's slot.
+        if (nbiomes + 2 > 12) {
+            error = "archetypes.json: " + std::to_string(nbiomes) +
+                    " biomes leaves no material slot for the seabed and the ring "
+                    "(surface_nets.hlsl packs twelve in a uint3)";
+            return false;
+        }
+        std::vector<float> a(static_cast<size_t>(nbiomes + 2) * kArchFloats, 0.0f);
         auto lin = [](double c) {
             const float x = c < 0.0 ? 0.0f : float(c);
             return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
@@ -194,6 +209,11 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
                     if (uint32_t(mats[m].number("id")) == id) put_material(&a[size_t(i) * kArchFloats], mats[m]);
             }
             put_material(&a[size_t(nbiomes) * kArchFloats], root.at("seabed"));
+            // The ring's own rock. Absent, the seabed's row stands in and the
+            // mesher's share of it is zero either way.
+            put_material(&a[size_t(nbiomes + 1) * kArchFloats],
+                         (root.has("wall") && root.at("wall").has("material"))
+                             ? root.at("wall").at("material") : root.at("seabed"));
             // The seabed's row 5: how far over sea level its share of the
             // blend survives (surface_nets.hlsl terrain_material). Without
             // it an island smaller than the blend width is sand all over,
@@ -435,6 +455,18 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.wall_wander_period = wpar.wander_period;
     constants_.wall_crest_noise   = wpar.crest_noise_m;
     constants_.wall_crest_period  = wpar.crest_period;
+    constants_.wall_face_relief   = wpar.face_relief_m;
+    constants_.wall_face_period   = wpar.face_period;
+    constants_.wall_face_stretch  = wpar.face_stretch;
+    constants_.wall_face_keep     = wpar.face_keep;
+    constants_.wall_face_octaves  = wpar.face_octaves;
+    constants_.wall_strata_m      = wpar.strata_m;
+    constants_.wall_strata_period = wpar.strata_period;
+    constants_.wall_strata_tilt   = wpar.strata_tilt;
+    constants_.wall_talus_rise    = wpar.talus_rise_m;
+    constants_.wall_talus_run     = wpar.talus_run_m;
+    constants_.wall_talus_curve   = wpar.talus_curve;
+    constants_.wall_talus_vary    = wpar.talus_vary;
     constants_.s_wall             = wpar.seed;
     constants_.danger_invert = params_.danger_invert ? 1 : 0;
     constants_.r_land = params_.r_land;
@@ -546,6 +578,14 @@ void WorldGpu::column_band(float x0, float z0, float x1, float z1,
                 const float h = height(x, z);
                 if (h < mn) mn = h;
                 if (h > mx) mx = h;
+                // v29's face needs NOTHING here, and that is worth a line
+                // because the first version did. A cut in the HEIGHT lifted a
+                // column anywhere up to the crest, so the band had to reach
+                // it; a cut in the DENSITY only ever removes rock, so
+                // terrain_height is already the upper bound -- and the cut is
+                // capped at (1 - keep) of the plan room to the foot, which
+                // leaves the surface at least 48% of the ring's lift above
+                // the pre-wall ground, so mn is already the lower one.
             }
         }
         // Bounded: a long flight visits columns without end. 200k is ~5 MB.

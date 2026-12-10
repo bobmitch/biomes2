@@ -101,7 +101,23 @@ cbuffer WorldConstants : register(b1) {
     float w_wall_crest_noise;
     float w_wall_crest_period;
 
+    // v29: the ring's 3D face, read by wall_face_carve in the density alone.
     uint  w_s_wall;
+    float w_wall_face_relief;
+    float w_wall_face_period;
+    float w_wall_face_stretch;
+
+    float w_wall_face_keep;
+    int   w_wall_face_octaves;
+    float w_wall_strata_m;
+    float w_wall_strata_period;
+
+    float w_wall_strata_tilt;
+    float w_wall_talus_rise;
+    float w_wall_talus_run;
+    float w_wall_talus_curve;
+
+    float w_wall_talus_vary;
     float w_world_spare0;
     float w_world_spare1;
     float w_world_spare2;
@@ -119,6 +135,18 @@ WallParams real_wall_params() {
     p.wander_period = w_wall_wander_period;
     p.crest_noise_m = w_wall_crest_noise;
     p.crest_period  = w_wall_crest_period;
+    p.face_relief_m = w_wall_face_relief;
+    p.face_period   = w_wall_face_period;
+    p.face_stretch  = w_wall_face_stretch;
+    p.face_keep     = w_wall_face_keep;
+    p.face_octaves  = w_wall_face_octaves;
+    p.strata_m      = w_wall_strata_m;
+    p.strata_period = w_wall_strata_period;
+    p.strata_tilt   = w_wall_strata_tilt;
+    p.talus_rise_m  = w_wall_talus_rise;
+    p.talus_run_m   = w_wall_talus_run;
+    p.talus_curve   = w_wall_talus_curve;
+    p.talus_vary    = w_wall_talus_vary;
     p.seed          = w_s_wall;
     return p;
 }
@@ -423,13 +451,20 @@ float real_apply_sites(float h, float x, float z) {
     return h;
 }
 
-float real_terrain_height(float x, float z, float r, float voxel) {
+// worldgen::terrain_height_nowall: everything but the ring, which the 2.5D
+// height and the 3D density then apply differently. See wall_face_carve.
+float real_terrain_height_nowall(float x, float z, float r, float voxel) {
     float h = real_terrain_base(x, z, r, voxel);
     float rw, rd;
     const float dist = real_nearest_river(x, z, rw, rd);
     if (dist < rw) h = river_carve(h, dist, rw, rd);
     h = real_apply_flats(h, x, z);
     h = real_apply_sites(h, x, z);
+    return h;
+}
+
+float real_terrain_height(float x, float z, float r, float voxel) {
+    const float h = real_terrain_height_nowall(x, z, r, voxel);
     // ADR-015 decision 3, last of all, exactly as world.cpp's terrain_height
     // applies it: after the carve, the flat sites and the sites.
     return wall_apply(h, x, z, r * w_radius, real_wall_params(), voxel);
@@ -467,7 +502,10 @@ float real_nearest_entrance(float x, float y, float z) {
 // a shared noise field, not parameters that change what the noise looks like.
 float real_terrain_density(float x, float y, float z, float voxel) {
     const float r = sqrt(x * x + z * z) / w_radius;
-    const float h = real_terrain_height(x, z, r, voxel);
+    // v29, exactly as world.cpp's terrain_density does it: the ring in 2.5D
+    // here and its 3D FACE cut out of the finished density below.
+    const float h_ground = real_terrain_height_nowall(x, z, r, voxel);
+    const float h = wall_apply(h_ground, x, z, r * w_radius, real_wall_params(), voxel);
 
     const float wx = x + w_warp_amp * fbm(x * w_warp_freq, z * w_warp_freq, 2, 2.0f, 0.5f, w_s_wx);
     const float wz = z + w_warp_amp * fbm(x * w_warp_freq, z * w_warp_freq, 2, 2.0f, 0.5f, w_s_wz);
@@ -503,6 +541,9 @@ float real_terrain_density(float x, float y, float z, float voxel) {
 
     float d = layer6_density(x, y, z, h, p, w_overhang_freq, w_overhang_scale,
                              w_cave_freq, w_cave_carve, w_s_overhang, w_s_cave, voxel);
+
+    // v29's face, where world.cpp's terrain_density cuts it.
+    d = wall_face_carve(d, h_ground, x, y, z, r * w_radius, real_wall_params(), voxel);
 
     // Layer 7 last and outside the depth mask: the shaft is the one thing
     // allowed to reach daylight.

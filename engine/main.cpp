@@ -4203,10 +4203,23 @@ int run_crater_test(const char* cmdline) {
     return 0;
 }
 
-int run_nav_report() {
+int run_nav_report(const char* cmdline) {
     std::remove("build/nav_report.txt");
     FILE* f = std::fopen("build/nav_report.txt", "w");
     if (!f) return 1;
+    // --nav-from x z: run the whole report somewhere other than the spawn,
+    // as --walk-from walks there. The mode reads g_spawn in a dozen places
+    // and all of them mean "where this report is centred", so aiming the
+    // global is the change rather than threading a point through each.
+    {
+        const std::string ncl = cmdline ? cmdline : "";
+        const size_t nf = ncl.find("--nav-from");
+        float ax = 0.0f, az = 0.0f;
+        if (nf != std::string::npos && std::sscanf(ncl.c_str() + nf + 10, "%f %f", &ax, &az) == 2) {
+            g_spawn.x = ax; g_spawn.z = az;
+            g_spawn.ground = g_renderer.world().height(ax, az);
+        }
+    }
     int fails = 0;
     auto check = [&](bool ok, const std::string& what) {
         std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
@@ -15242,7 +15255,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     }
 
     if (nav_mode) {
-        const int r = run_nav_report();
+        const int r = run_nav_report(cmdline);
         g_nav.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
@@ -23347,7 +23360,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.set_vsync(!walk_uncapped);
         std::vector<double> walk_ms;
         g_walk = true;
-        g_physics.place_character(g_spawn.x, Spawn::above(g_spawn.x, g_spawn.z), g_spawn.z);
+        // --walk-from x z: start somewhere other than the spawn, the way
+        // --flight-from aims a flight. Every other mode can be pointed at a
+        // place and this one could not, so nothing that happens away from the
+        // start -- the ring's talus, a far biome -- could be walked over and
+        // measured at all.
+        float wx = g_spawn.x, wz = g_spawn.z;
+        {
+            const std::string wcl = cmdline ? cmdline : "";
+            const size_t wf = wcl.find("--walk-from");
+            float ax = 0.0f, az = 0.0f;
+            if (wf != std::string::npos &&
+                std::sscanf(wcl.c_str() + wf + 11, "%f %f", &ax, &az) == 2) { wx = ax; wz = az; }
+        }
+        g_physics.place_character(wx, Spawn::above(wx, wz), wz);
         g_physics.character_position(g_feet);
         g_camera.pitch = -0.2f;
         // --cam-dist <m>: the third-person camera's distance; 0 is the old
