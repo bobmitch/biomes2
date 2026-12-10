@@ -2511,20 +2511,27 @@ projection.
 
 ## ADR-015 layer 1b: the ring's 3D face (v29)
 
-**The apron is 18 m under a 284 m cliff, where real talus runs a third to
-a half of the height.** v30 built it and two things cap its size, both
-deliberate. `kTalusMaxSlope` keeps the foot at or under 1.0 so the apron
-stays the RAMP to the cliff foot -- at 0.71 a 100 m apron needs 170 m of
-run -- and the ring's claim grows by the apron's whole reach, which has to
-cover it (a site stamped under the apron is un-levelled by it), so every
-metre of run is a metre of candidate ground taken from trees, rocks,
-forage, the flat sites and layer 11. The sites layer already paid for 42 m
-of it. A taller apron wants either a looser claim with a per-caller width
--- which breaks `claimed_distance` being ONE predicate for nine callers --
-or the apron applied BEFORE the stamps, so a pad cuts into the rubble
-instead of floating on it. The second is the better idea and is a change
-to `terrain_height`'s ordering, which `wall_apply`'s own comment explains
-is there so the ring dams what it crosses rather than filling the interior.
+**NOT A GAP: the apron is 18 m under a 284 m cliff ON PURPOSE.** Real
+talus runs a third to a half of the cliff's height, and v30 shipped a
+twelfth of it. That was first written down here as something to unlock
+later; it is a DECISION, and the reason is narrative rather than
+geological -- a cliff with too little debris at its foot reads as a thing
+that was PUT there rather than one that weathered into being, and as one
+that has been standing a long time without shedding much. The ring is
+exactly that: ADR-015's wall is artificial, and the apron is the quietest
+way the ground says so. Anyone enlarging it should know they are trading
+that away.
+
+What it costs, so the trade is visible: `kTalusMaxSlope` keeps the foot at
+or under 1.0 (at 0.71 a 100 m apron needs 170 m of run), and the ring's
+claim grows by the apron's whole reach, so every metre of run is a metre
+of candidate ground taken from trees, rocks, forage, the flat sites and
+layer 11 -- the sites layer already paid for 42 m of it. If a taller apron
+is ever wanted, the route is the apron applied BEFORE the site stamps so a
+pad cuts into the rubble instead of floating on it, which is a change to
+`terrain_height`'s ordering (`wall_apply`'s own comment explains the
+ordering is there so the ring dams what it crosses rather than filling the
+interior).
 
 **The blocks are the plain `boulder` mesh.** A shattered cliff drops
 slabs: flatter, with fewer and deeper cuts, and lying on their broad

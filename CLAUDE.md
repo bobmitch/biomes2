@@ -548,9 +548,13 @@ own argument, applied to rubble.
   away -- the ring, its apron, a far biome -- could be walked over, collided
   with or pathed on at all. `--nav-from` aims the report by moving `g_spawn`,
   which is what the mode's dozen references all mean.
-- **Not done**: see gaps.md -- the apron is 18 m under a 284 m cliff where
-  real talus runs a third to a half of the height, and both `kTalusMaxSlope`
-  and the claim's width cap it; the blocks are the plain `boulder` mesh
+- **THE APRON IS DELIBERATELY SMALL.** Real talus runs a third to a half of
+  the cliff's height and this is a twelfth of it, which is a DECISION and not
+  a budget: too little debris at a cliff's foot reads as a thing that was PUT
+  there rather than one that weathered into being, and as one that has stood
+  a long time without shedding much. The ring is artificial, and the apron is
+  the quietest way the ground says so.
+- **Not done**: see gaps.md -- the blocks are the plain `boulder` mesh
   rather than the slabbier, deeper-cut shape a shattered cliff drops; and at
   a few hundred metres the apron reads as a smooth gravel ramp, because the
   blocks are sub-pixel there and only the material carries it.
