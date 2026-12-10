@@ -12,11 +12,15 @@ cbuffer MapConstants : register(b0) {
     float4 m_rect;       // x, y, w, h in pixels
     float4 m_view;       // centre x, centre z, metres per pixel, image extent
     float4 m_player;     // x, z, facing x, facing z (world)
-    float4 m_misc;       // 1/target w, 1/target h, disc radius, 0
-    float4 m_spare;
+    float4 m_misc;       // 1/target w, 1/target h, disc radius, 1 if the mask is bound
+    float4 m_fog;        // what unexplored ground is drawn as, display-encoded rgb
 };
 
 Texture2D<float4> g_map : register(t0);
+// Where the player has been (engine/map/explored.h), 0..1, filtered so the
+// edge of the known is soft. Everything unseen -- the SEA included, or the
+// fog's edge would draw every coastline -- is one flat colour.
+Texture2D<float> g_mask : register(t1);
 SamplerState g_smp : register(s0);
 
 struct MapOut {
@@ -57,6 +61,7 @@ float4 ps_map(MapOut i) : SV_Target {
     // Past the image the sampler CLAMPS to its edge, which is open sea
     // outside the disc: a constant here drew a seam where the two differed.
     float3 col = g_map.Sample(g_smp, uv).rgb;
+    if (m_misc.w > 0.5) col = lerp(m_fog.rgb, col, g_mask.Sample(g_smp, uv));
 
     // The player: an arrow pointing along their facing, a fixed size on
     // screen. world_to_screen of a direction: x flips, z does not.

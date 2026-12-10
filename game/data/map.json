@@ -1,0 +1,8 @@
+{
+  "_note": "The map (docs/adr-016-map-and-minimap.md). Gameplay data, outside the golden hash. explore_radius_m is how far round the player the map is revealed as they move -- FIXED, with no bonus for height or clear weather (decided 2026-12-10). explore_fade_m is how wide the soft edge of a reveal is; explore_step_m how far they move between reveals. reveal_all shows the whole map (for testing; --map-reveal on the command line does the same). fog_colour is unexplored ground AND sea, display-encoded sRGB 0..1.",
+  "explore_radius_m": 100.0,
+  "explore_fade_m": 20.0,
+  "explore_step_m": 4.0,
+  "reveal_all": false,
+  "fog_colour": [0.34, 0.36, 0.38]
+}

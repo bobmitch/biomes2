@@ -73,6 +73,8 @@
 #include "engine/map/map_paint.h"
 #include "engine/map/map_renderer.h"
 #include "engine/map/map_view.h"
+#include "engine/map/explored.h"
+#include "engine/map/map_tuning.h"
 #include "worldgen/generator_version.h"
 #include <array>
 #include <atomic>
@@ -668,12 +670,21 @@ void footstep_frame() {
 }
 
 // Hand the renderer this frame's pose (or nothing), and the torch's hand.
+// The map's explored mask (ADR-016 phase 2), defined with the rest of the
+// map further down: publish_character reveals from it, the character's save
+// carries it.
+void explore_frame();
+bool explored_save(const std::string& character_path, std::string& err);
+void explored_load(const std::string& character_path);
+
 void publish_character() {
     // What is standing in the ground cover, pressed into the trample map
     // (trample.h): the player, the creatures near them, and every felled log
     // and stump. In that order, because the map takes 64 capsules a frame
     // and the player's own trail is the one nobody will forgive missing.
     if (g_trample) stamp_trample();
+    // ...and the map round them, revealed as they go (ADR-016 phase 2).
+    explore_frame();
     // ...and the grit off the boot, from the same two positions.
     footstep_frame();
     // ... and where they are standing for a tree to come down ON. Only on
@@ -3024,7 +3035,10 @@ bool save_character(const std::string& path, std::string& err) {
         err = "cannot make " + path.substr(0, slash);
         return false;
     }
-    return g_surv.save(path.c_str(), err);
+    if (!g_surv.save(path.c_str(), err)) return false;
+    // ...and the map this character has explored of THIS world, beside the
+    // text file: the other worlds' masks there are left as they are.
+    return explored_save(path, err);
 }
 
 // `legacy_clock` gets a pre-split save's clock (or < 0); it is NOT applied
@@ -3032,6 +3046,7 @@ bool save_character(const std::string& path, std::string& err) {
 bool load_character(const std::string& path, std::string& err, double* legacy_clock = nullptr) {
     if (!g_surv_ok) { err = "no item table, so no character"; return false; }
     if (!g_surv.load(path.c_str(), err, legacy_clock)) return false;
+    explored_load(path);
     g_surv.reset_fall();
     g_jump_window = 0.0f;
     return true;
@@ -3617,6 +3632,72 @@ engine::map::MapRenderer g_map_draw;
 bool g_map_draw_ok = false;
 const int kMapSize = 2048;
 
+// What the character has explored of this world (explored.h), and the
+// numbers that reveal it (game/data/map.json). Made the first time anything
+// asks, since the extent is the world's.
+engine::map::ExploredMask g_explored;
+engine::map::MapTuning g_map_tuning;
+bool g_map_reveal_cmdline = false;   // --map-reveal
+float g_explore_last[2] = {0.0f, 0.0f};
+bool g_explore_have_last = false;
+
+void ensure_explored() {
+    if (g_explored.size() > 0) return;
+    std::string err;
+    if (!engine::map::load_map_tuning("game/data/map.json", g_map_tuning, err)) {
+        if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+            std::fprintf(ef, "map tuning not loaded (defaults used):\n%s\n", err.c_str());
+            std::fclose(ef);
+        }
+    }
+    g_explored.init(kMapSize, 2.0f * g_renderer.world().params().radius);
+    if (g_map_tuning.reveal_all || g_map_reveal_cmdline) g_explored.fill();
+    g_map_draw.set_fog(g_map_tuning.fog[0], g_map_tuning.fog[1], g_map_tuning.fog[2]);
+}
+
+// Reveals round the player's feet whenever they have moved a step -- on
+// foot or swimming, never flying: the debug camera is not anybody.
+void explore_frame() {
+    if (!g_walk) {
+        g_explore_have_last = false;
+        return;
+    }
+    ensure_explored();
+    const float dx = g_feet[0] - g_explore_last[0], dz = g_feet[2] - g_explore_last[1];
+    const float step = g_map_tuning.explore_step_m;
+    if (g_explore_have_last && dx * dx + dz * dz < step * step) return;
+    g_explored.reveal(g_feet[0], g_feet[2], g_map_tuning.explore_radius_m, g_map_tuning.explore_fade_m);
+    g_explore_last[0] = g_feet[0];
+    g_explore_last[1] = g_feet[2];
+    g_explore_have_last = true;
+}
+
+bool explored_save(const std::string& character_path, std::string& err) {
+    ensure_explored();
+    const std::string dir = engine::map::explored_dir_for(character_path);
+    if (!engine::saves::make_dirs(dir)) {
+        err = "cannot make " + dir;
+        return false;
+    }
+    return g_explored.save(dir, g_renderer.world().field_id(), err);
+}
+
+// A mask that will not load is not a reason to refuse the character: the
+// map starts unexplored and the file is left for someone to look at.
+void explored_load(const std::string& character_path) {
+    ensure_explored();
+    std::string err;
+    if (!g_explored.load(engine::map::explored_dir_for(character_path), g_renderer.world().field_id(), err)) {
+        g_explored.clear();
+        if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+            std::fprintf(ef, "explored map not loaded (starting unexplored):\n%s\n", err.c_str());
+            std::fclose(ef);
+        }
+    }
+    if (g_map_tuning.reveal_all || g_map_reveal_cmdline) g_explored.fill();
+    g_explore_have_last = false;   // reveal where they stand next frame
+}
+
 void start_map_paint() {
     if (g_map_job.started) return;
     g_map_job.started = true;
@@ -3699,6 +3780,8 @@ void setup_map_host() {
             }
         }
         g_map_draw.set_radius(g_renderer.world().params().radius);
+        ensure_explored();
+        g_map_draw.set_mask(&g_explored);
     }
     g_map_draw.set_target(g_renderer.width(), g_renderer.height());
     start_map_paint();
@@ -9359,6 +9442,106 @@ int run_map_test(HWND hwnd) {
         check(worst < 0.01f, num("screen_to_world inverts world_to_screen: worst %.4f m over 64 points", worst));
     }
 
+    // --- C. exploring ------------------------------------------------------
+    // Through publish_character, which is the frame's own path; ADR-016 says
+    // "through update_character's own path", and update_character publishes.
+    std::fprintf(f, "\nC. exploring\n");
+    float dirx = g_spawn.dirx, dirz = g_spawn.dirz;
+    {
+        const float l = std::sqrt(dirx * dirx + dirz * dirz);
+        if (l > 1e-3f) { dirx /= l; dirz /= l; } else { dirx = 1.0f; dirz = 0.0f; }
+    }
+    const float perpx = -dirz, perpz = dirx;
+    const float R = g_map_tuning.explore_radius_m;
+    {
+        const bool saved_reveal = g_map_reveal_cmdline;
+        g_map_reveal_cmdline = false;
+        ensure_explored();
+        g_map_tuning.reveal_all = false;
+        g_explored.clear();
+        check(g_explored.seen_share(wg.params().radius) == 0.0, "a fresh character has seen nothing");
+        g_walk = true;
+        g_explore_have_last = false;
+        for (int k = 0; k <= 200; ++k) {
+            g_feet[0] = g_spawn.x + dirx * float(k);
+            g_feet[2] = g_spawn.z + dirz * float(k);
+            g_feet[1] = g_spawn.ground;
+            publish_character();
+        }
+        auto at = [&](float along, float side) {
+            return g_explored.at(g_spawn.x + dirx * along + perpx * side, g_spawn.z + dirz * along + perpz * side);
+        };
+        bool path = true;
+        for (int k = 0; k <= 200; k += 10) path = path && at(float(k), 0.0f) >= 1.0f;
+        check(path, "walking 200 m reveals every point of the path");
+        const float in = R - 0.5f * g_map_tuning.explore_fade_m - 6.0f;
+        const float out = R + 0.5f * g_map_tuning.explore_fade_m + 6.0f;
+        check(at(100.0f, in) >= 1.0f && at(100.0f, -in) >= 1.0f,
+              num("%.0f m either side of it is revealed: %.2f and %.2f", in, at(100.0f, in), at(100.0f, -in)));
+        check(at(100.0f, out) == 0.0f && at(100.0f, -out) == 0.0f && at(200.0f + out, 0.0f) == 0.0f &&
+                  at(-out, 0.0f) == 0.0f,
+              num("%.0f m to the side, past the end and behind the start is not", out));
+        const double share = g_explored.seen_share(wg.params().radius);
+        std::fprintf(f, "      revealed: %.4f%% of the disc (a %.0f m band 200 m long is %.4f%%)\n", 100.0 * share,
+                     2.0 * R, 100.0 * (2.0 * R * 200.0 + 3.14159 * R * R) / (3.14159 * wg.params().radius * wg.params().radius));
+        // Flying is not anybody.
+        g_walk = false;
+        g_feet[0] = g_spawn.x - dirx * 1000.0f;
+        g_feet[2] = g_spawn.z - dirz * 1000.0f;
+        g_camera.x = g_feet[0];
+        g_camera.z = g_feet[2];
+        for (int k = 0; k < 10; ++k) publish_character();
+        check(g_explored.at(g_feet[0], g_feet[2]) == 0.0f && g_explored.seen_share(wg.params().radius) == share,
+              "flying 1 km away reveals nothing");
+        // The save: beside the character, one file per world.
+        const std::string cp = "build/map_test_save/tester.txt";
+        const std::string dir = engine::map::explored_dir_for(cp);
+        const uint32_t fid = wg.field_id();
+        std::remove(engine::map::ExploredMask::file_for(dir, fid).c_str());
+        std::remove(engine::map::ExploredMask::file_for(dir, fid ^ 0x5A5A5A5Au).c_str());
+        std::string serr;
+        const std::vector<uint8_t> before(g_explored.data(), g_explored.data() + size_t(kMapSize) * kMapSize);
+        // Two statements: never read an out-parameter beside the call that
+        // sets it (CLAUDE.md) -- the reason printed empty the first time.
+        const bool saved = explored_save(cp, serr);
+        check(saved, "the mask saves beside the character: " + dir + " " + serr);
+        FILE* sz = std::fopen(engine::map::ExploredMask::file_for(dir, fid).c_str(), "rb");
+        long bytes = 0;
+        if (sz) { std::fseek(sz, 0, SEEK_END); bytes = std::ftell(sz); std::fclose(sz); }
+        std::fprintf(f, "      the file is %ld bytes (the mask is %d KB raw)\n", bytes, kMapSize * kMapSize / 1024);
+        g_explored.clear();
+        explored_load(cp);
+        const std::vector<uint8_t> after(g_explored.data(), g_explored.data() + size_t(kMapSize) * kMapSize);
+        check(before == after, "and loads back to the byte");
+        // Another world's mask: written under another field id, it is not
+        // this world's, and loading this world leaves it on disk.
+        {
+            engine::map::ExploredMask other;
+            other.init(kMapSize, g_explored.extent());
+            other.fill();
+            std::string oerr;
+            const bool osaved = other.save(dir, fid ^ 0x5A5A5A5Au, oerr);
+            check(osaved, "another world's mask saved beside it " + oerr);
+            explored_load(cp);
+            const std::vector<uint8_t> again(g_explored.data(), g_explored.data() + size_t(kMapSize) * kMapSize);
+            check(again == before && engine::saves::file_exists(engine::map::ExploredMask::file_for(dir, fid ^ 0x5A5A5A5Au)),
+                  "loading this world shows this world's, and the other world's file is kept");
+            // A file named for this world that holds another is refused.
+            std::rename(engine::map::ExploredMask::file_for(dir, fid).c_str(),
+                        (dir + "/keep.bin").c_str());
+            std::rename(engine::map::ExploredMask::file_for(dir, fid ^ 0x5A5A5A5Au).c_str(),
+                        engine::map::ExploredMask::file_for(dir, fid).c_str());
+            engine::map::ExploredMask probe;
+            probe.init(kMapSize, g_explored.extent());
+            std::string perr;
+            const bool loaded = probe.load(dir, fid, perr);
+            check(!loaded, "a file holding another world's mask is refused: " + perr);
+            std::remove(engine::map::ExploredMask::file_for(dir, fid).c_str());
+            std::rename((dir + "/keep.bin").c_str(), engine::map::ExploredMask::file_for(dir, fid).c_str());
+        }
+        g_map_reveal_cmdline = saved_reveal;
+    }
+
     // --- E. the still -----------------------------------------------------
     std::fprintf(f, "\nE. the still\n");
     {
@@ -9381,6 +9564,37 @@ int run_map_test(HWND hwnd) {
             g_renderer.set_capture_overlay(true);
             engine::ViewConstants v = {};
             fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+            // C's still: what section C revealed, from the spawn, the rest fog.
+            {
+                const bool ok = g_renderer.capture(v, "build/map_explored.bmp", err);
+                int W = 0, H = 0;
+                std::vector<uint8_t> px;
+                if (ok && read_bmp24("build/map_explored.bmp", W, H, px)) {
+                    const mp::MapView mv = g_map_draw.resolved();
+                    auto is_fog = [&](float wx, float wz) {
+                        float sx, sy;
+                        mp::world_to_screen(mv, wx, wz, sx, sy);
+                        const int x = std::clamp(int(sx), 0, W - 1), y = std::clamp(int(sy), 0, H - 1);
+                        const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                        bool fog = true;
+                        for (int q = 0; q < 3; ++q)
+                            fog = fog && std::fabs(float(c[q]) - g_map_tuning.fog[q] * 255.0f) < 3.0f;
+                        return fog;
+                    };
+                    int path_fog = 0, far_fog = 0;
+                    for (int k = 20; k <= 200; k += 20)
+                        if (is_fog(g_spawn.x + dirx * float(k) + perpx * 30.0f, g_spawn.z + dirz * float(k) + perpz * 30.0f)) ++path_fog;
+                    for (int k = 0; k < 10; ++k)
+                        if (is_fog(g_spawn.x + perpx * (300.0f + 60.0f * k), g_spawn.z + perpz * (300.0f + 60.0f * k))) ++far_fog;
+                    check(path_fog == 0 && far_fog == 10,
+                          num("build/map_explored.bmp: the walked band is drawn (%.0f of 10 points fogged), 300-840 m off it is fog (%.0f of 10)",
+                              path_fog, far_fog));
+                } else {
+                    check(false, "build/map_explored.bmp " + err);
+                }
+            }
+            // The rest of E sees the whole map.
+            g_explored.fill();
             const double t0 = engine::startup_now_ms();
             const bool ok = g_renderer.capture(v, "build/map_full.bmp", err);
             check(ok, num("build/map_full.bmp (%.0f ms) ", engine::startup_now_ms() - t0) + err);
@@ -10419,6 +10633,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool progress_mode = hl.find("--progress-test") != std::string::npos;
     // --map-test (ADR-016 phase 1): the map's paint, its orientation, a still.
     const bool map_mode = hl.find("--map-test") != std::string::npos;
+    // --map-reveal: the whole map shown, as map.json's reveal_all does.
+    g_map_reveal_cmdline = hl.find("--map-reveal") != std::string::npos;
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
     const bool headless = map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||

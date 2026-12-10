@@ -3,6 +3,7 @@
 #endif
 #include "engine/map/map_renderer.h"
 #include "engine/map/map_paint.h"
+#include "engine/map/explored.h"
 #include "engine/render/shader_compile.h"
 
 #include <algorithm>
@@ -27,7 +28,7 @@ bool MapRenderer::init(ID3D12Device* device, DXGI_FORMAT target_format, std::str
     device_ = device;
     D3D12_DESCRIPTOR_RANGE range = {};
     range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    range.NumDescriptors = 1;
+    range.NumDescriptors = 2;   // t0 the paint, t1 the explored mask
     D3D12_ROOT_PARAMETER params[2] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
@@ -79,7 +80,7 @@ bool MapRenderer::init(ID3D12Device* device, DXGI_FORMAT target_format, std::str
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    hd.NumDescriptors = 1;
+    hd.NumDescriptors = 2;
     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap_)))) {
         error = "map descriptor heap";
@@ -89,6 +90,13 @@ bool MapRenderer::init(ID3D12Device* device, DXGI_FORMAT target_format, std::str
 }
 
 void MapRenderer::shutdown() {
+    for (int k = 0; k < 3; ++k) {
+        if (mask_up_[k] && mask_up_cpu_[k]) mask_up_[k]->Unmap(0, nullptr);
+        mask_up_cpu_[k] = nullptr;
+        mask_up_[k].Reset();
+    }
+    mask_tex_.Reset();
+    mask_ready_ = false;
     tex_.Reset();
     upload_.Reset();
     heap_.Reset();
@@ -178,6 +186,93 @@ bool MapRenderer::set_image(const MapImage& img, std::string& error) {
     return true;
 }
 
+bool MapRenderer::upload_mask(ID3D12GraphicsCommandList* cmd) {
+    if (!mask_ || mask_->size() <= 0) return false;
+    const int n = mask_->size();
+    // Rows of a 2048-wide R8 texture are already 256-byte aligned; each
+    // buffer holds the whole mask, so a load or a fill is one copy.
+    const UINT pitch = (UINT(n) + 255u) & ~255u;
+    int i0 = 0, j0 = 0, i1 = n, j1 = n;
+    const bool fresh = !mask_tex_;
+    if (fresh) {
+        D3D12_RESOURCE_DESC td = {};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = UINT64(n);
+        td.Height = UINT(n);
+        td.DepthOrArraySize = 1;
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R8_UNORM;
+        td.SampleDesc.Count = 1;
+        D3D12_HEAP_PROPERTIES dh = heap_props(D3D12_HEAP_TYPE_DEFAULT);
+        if (FAILED(device_->CreateCommittedResource(&dh, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                    nullptr, IID_PPV_ARGS(&mask_tex_))))
+            return false;
+        D3D12_HEAP_PROPERTIES uh = heap_props(D3D12_HEAP_TYPE_UPLOAD);
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = UINT64(pitch) * UINT64(n);
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        for (int k = 0; k < 3; ++k) {
+            if (FAILED(device_->CreateCommittedResource(&uh, D3D12_HEAP_FLAG_NONE, &bd,
+                                                        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                                        IID_PPV_ARGS(&mask_up_[k])))) {
+                mask_tex_.Reset();
+                return false;
+            }
+            D3D12_RANGE none = {0, 0};
+            mask_up_[k]->Map(0, &none, reinterpret_cast<void**>(&mask_up_cpu_[k]));
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv = {};
+        sv.Format = DXGI_FORMAT_R8_UNORM;
+        sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sv.Texture2D.MipLevels = 1;
+        D3D12_CPU_DESCRIPTOR_HANDLE h = heap_->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        device_->CreateShaderResourceView(mask_tex_.Get(), &sv, h);
+        // A fresh texture holds nothing: its first upload is all of it,
+        // whatever was dirty.
+        int a, b, c, d;
+        mask_->take_dirty(a, b, c, d);
+    } else if (!mask_->take_dirty(i0, j0, i1, j1)) {
+        return mask_ready_;
+    }
+    D3D12_RESOURCE_BARRIER br = {};
+    br.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    br.Transition.pResource = mask_tex_.Get();
+    br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    if (!fresh) {
+        br.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        br.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        cmd->ResourceBarrier(1, &br);
+    }
+    uint8_t* dst = mask_up_cpu_[mask_ring_];
+    for (int j = j0; j < j1; ++j)
+        std::memcpy(dst + size_t(j - j0) * pitch, mask_->data() + size_t(j) * n + i0, size_t(i1 - i0));
+    D3D12_TEXTURE_COPY_LOCATION dl = {};
+    dl.pResource = mask_tex_.Get();
+    dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION sl = {};
+    sl.pResource = mask_up_[mask_ring_].Get();
+    sl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    sl.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UNORM;
+    sl.PlacedFootprint.Footprint.Width = UINT(i1 - i0);
+    sl.PlacedFootprint.Footprint.Height = UINT(j1 - j0);
+    sl.PlacedFootprint.Footprint.Depth = 1;
+    sl.PlacedFootprint.Footprint.RowPitch = pitch;
+    cmd->CopyTextureRegion(&dl, UINT(i0), UINT(j0), 0, &sl, nullptr);
+    br.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    br.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    cmd->ResourceBarrier(1, &br);
+    mask_ring_ = (mask_ring_ + 1) % 3;
+    mask_ready_ = true;
+    return true;
+}
+
 MapView MapRenderer::resolved() const {
     MapView v = view_;
     if (v.w <= 0.0f || v.h <= 0.0f) {
@@ -217,14 +312,17 @@ void MapRenderer::draw(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HAND
     } else if (uploaded_ && upload_ && ++upload_age_ > 4) {
         upload_.Reset();   // no frame in flight can still be copying from it
     }
+    // The mask is kept current whether or not the map is open: its changes
+    // are small, and a map opened later must not wait on a full upload.
+    const bool masked = upload_mask(cmd);
     if (!on_ || !tex_) return;
     const MapView v = resolved();
     const float c[kConstants] = {
         v.x, v.y, v.w, v.h,
         v.cx, v.cz, v.mpp, extent_,
         px_, pz_, fx_, fz_,
-        1.0f / float(tw_), 1.0f / float(th_), radius_, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f,
+        1.0f / float(tw_), 1.0f / float(th_), radius_, masked ? 1.0f : 0.0f,
+        fog_[0], fog_[1], fog_[2], 0.0f,
     };
     D3D12_VIEWPORT vp = {0.0f, 0.0f, float(tw_), float(th_), 0.0f, 1.0f};
     D3D12_RECT sc = {LONG(std::max(0.0f, v.x)), LONG(std::max(0.0f, v.y)),

@@ -30,6 +30,7 @@ namespace engine {
 namespace map {
 
 struct MapImage;
+class ExploredMask;
 
 class MapRenderer {
 public:
@@ -42,6 +43,11 @@ public:
     bool has_image() const { return tex_ != nullptr; }
     float extent() const { return extent_; }
     void set_radius(float r) { radius_ = r; }
+
+    // The explored mask (phase 2): what is not in it is drawn as fog. Its
+    // changes are uploaded by dirty rectangle on each draw. Null: no fog.
+    void set_mask(ExploredMask* m) { mask_ = m; }
+    void set_fog(float r, float g, float b) { fog_[0] = r; fog_[1] = g; fog_[2] = b; }
 
     // The full map's view; `on` false hides it.
     void set_view(bool on, const MapView& v) { on_ = on; view_ = v; }
@@ -73,6 +79,17 @@ private:
     bool on_ = false;
     MapView view_;
     float px_ = 0.0f, pz_ = 0.0f, fx_ = 0.0f, fz_ = -1.0f;
+    // The mask's texture and a ring of upload buffers, one per frame that
+    // may be in flight (CLAUDE.md: an upload heap the GPU reads when the
+    // frame RUNS needs one per frame in flight).
+    bool upload_mask(ID3D12GraphicsCommandList* cmd);
+    ExploredMask* mask_ = nullptr;
+    ComPtr<ID3D12Resource> mask_tex_;
+    ComPtr<ID3D12Resource> mask_up_[3];
+    uint8_t* mask_up_cpu_[3] = {nullptr, nullptr, nullptr};
+    int mask_ring_ = 0;
+    bool mask_ready_ = false;   // written at least once, in PIXEL_SHADER_RESOURCE
+    float fog_[3] = {0.34f, 0.36f, 0.38f};
     UINT tw_ = 1280, th_ = 720;
 };
 

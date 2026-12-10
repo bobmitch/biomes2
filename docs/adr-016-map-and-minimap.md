@@ -1,6 +1,6 @@
 # ADR-016: The map and the minimap
 
-Status: **proposed**, 2026-12-10. **Phase 1 is built** (2026-12-10); phases 2-4 are not. It is an
+Status: **proposed**, 2026-12-10. **Phases 1 and 2 are built** (2026-12-10); phases 3-4 are not. It is an
 interstitial ADR: it comes before ADR-015 phase 6, which needs it, and it
 answers ADR-015's open question "how a tablet marks the map before there is
 a map UI".
@@ -275,6 +275,19 @@ headless as far as it can be:
    when the UI comes up rather than at world build, so headless modes pay
    nothing. Wireframe is Shift + M.
 2. **Explore** (decision 2): the mask, its save, the fog. Section C.
+   **BUILT 2026-12-10.** `engine/map/explored.{h,cpp}`: a byte a texel on
+   the paint's own grid, uploaded as an R8 texture by dirty rectangle
+   (three upload buffers, one per frame that may be in flight), the edge
+   graded over `explore_fade_m` so the fog's edge is soft. Revealed from
+   `publish_character`, every `explore_step_m` (4 m) walked, never while
+   flying. Saved as `characters/<name>.explored/<fieldid>.bin`,
+   run-length: a 200 m walk is **1,439 bytes** against 4 MB raw. A file
+   named for one world that holds another is refused, and a mask that
+   will not load leaves the map unexplored rather than refusing the
+   character. `game/data/map.json` holds the numbers and the fog colour;
+   `reveal_all` there or `--map-reveal` shows everything. `--map-test`
+   section C: 9 checks, and a still (`build/map_explored.bmp`) asserting
+   the walked band is drawn and 300-840 m off it is fog.
 3. **Minimap** (decision 6): section E's second still and its cost.
 4. **Marks** (decision 3): the icons, pins from the map, the death marker,
    the edge pip, discovery within 100 m, `sites.reveal` and clue items, and

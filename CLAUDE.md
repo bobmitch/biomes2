@@ -1368,10 +1368,11 @@ report, one HUD line says whether anything failed.
 
 ### The map (ADR-016)
 
-`docs/adr-016-map-and-minimap.md` is the plan; **phase 1 is built**: the
-picture, the draw, and **M** opening a full map with everything shown.
-Exploring (the mask), the minimap and marks are phases 2-4, and ADR-015's
-phase 6 waits on phase 4. `--map-test` is the guard.
+`docs/adr-016-map-and-minimap.md` is the plan; **phases 1 and 2 are
+built**: the picture, the draw, **M** opening a full map, and the map
+showing only where the character has been. The minimap and marks are
+phases 3-4, and ADR-015's phase 6 waits on phase 4. `--map-test` is the
+guard.
 
 - **The picture is PAINTED from the seed on the CPU** (`map_paint.cpp`):
   2048^2, 9.77 m a texel, world-aligned like `ForestMap`, two passes (every
@@ -1409,8 +1410,21 @@ phase 6 waits on phase 4. `--map-test` is the guard.
   to the whole disc a pixel), a drag pans, "Centre on me" follows the
   player again. The game does not pause behind it, the HUD hides, and the
   readout is a distance and compass bearing from the start, not raw x / z.
-- **Not done** (the ADR's later phases): the explored mask, the minimap,
-  marks and pins. Played only through scripted calls: the wheel and a drag
+- **The explored mask** (`explored.{h,cpp}`, phase 2): a byte a texel on
+  the paint's grid, revealed round the FEET every 4 m walked by
+  `explore_frame` in `publish_character` -- on foot and swimming, never
+  flying -- within a FIXED 100 m, edge graded over 20 m (`game/data/
+  map.json`). No bonus for height, on purpose: the exploration fog exists
+  so a summit does not show the island. Unseen ground AND sea are one flat
+  fog colour, or the fog's edge would draw every coastline. Uploaded as an
+  R8 texture by dirty rectangle, kept current whether or not the map is
+  open. **Saved with the CHARACTER** beside its text file
+  (`<name>.explored/<fieldid>.bin`, run-length: 1.4 KB for a 200 m walk),
+  one file per world, the others left alone; `save_character` /
+  `load_character` carry it, so F6, F9 and F8 snapshots do. `--map-reveal`
+  or `reveal_all` shows everything.
+- **Not done** (the ADR's later phases): the minimap, marks and pins; and
+  `map.json` is not on F12's reload. Played only through scripted calls: the wheel and a drag
   were exercised by calling the handlers in a still, not by a hand.
 
 ### Saves and progression (ADR-015 phase 5)
