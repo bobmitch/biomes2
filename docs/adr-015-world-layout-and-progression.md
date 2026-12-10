@@ -468,7 +468,7 @@ breach fires are all in the script and its data.
 | World shape: danger, wall, spawn criteria, site and ore placement | `worldgen/data/archetypes.json` |
 | What sites and ores mean | `game/data/sites.json`; harvest blocks on ore kinds |
 | Progression rules and boss behaviour | `game/scripts/progression.lua`, `game/scripts/creatures/*.lua` |
-| World state | `build/world_state.bin` (engine; contents written by the script) until decision 10's layout lands, then inside the world's folder |
+| World state | `world_state.txt` inside the world's folder (`build/saves/worlds/<name>/`, decision 10; built in phase 5) -- the engine keeps it, the script writes it |
 
 ### 10. A character and a world are saved apart (Valheim's convention)
 
@@ -958,6 +958,55 @@ read-only copies now; the repo is the source.
    boss kill can be recorded in it. Test: a character saved in one world
    loads into a second with its inventory and held set, and the second
    world's clock, edits and world state are its own.
+
+   **Built 2026-12-10.** `--progress-test` PASSES, 86 checks: 76 in the
+   first process (seed 0) and 10 in a second it starts itself on seed 1
+   (`--progress-carry`), so the acceptance test is run ACROSS SEEDS and not
+   only across two folders of one world. CLAUDE.md's "Saves and
+   progression" has the mechanism; what follows is what this ADR got wrong
+   or left open.
+
+   - **The save split, as decision 10 laid it out, held without a change.**
+     `build/saves/characters/<name>.txt` and `build/saves/worlds/<name>/`
+     with a `world.txt` naming seed, generator version and field id -- and
+     the clock, which moved out of the character file exactly as the table
+     said. F6/F9 and the snapshot path go through one pair of functions per
+     side, so the two cannot drift; a snapshot is a world plus a character,
+     as the decision says.
+   - **The default world is one folder PER SEED.** Decision 10 names worlds
+     but nothing picks one yet, and a seed is the only identity a run has.
+     That choice is also what makes "one character, two worlds" the
+     ordinary case: `--seed 1` and F9.
+   - **A world folder naming another field id is refused WHOLE**, where every
+     file already refused itself: the per-file refusals would have left a
+     half-loaded world with a clock from nowhere.
+   - **Decision 8's verbs needed three more to be scriptable**:
+     `player_pos`, `sites.list/nearest/get/meaning` (a script cannot find
+     "the nearest candidate of the next boss" without a site query), and
+     `say` / `journal` / `clock` / `log`. And `map.mark` goes on the
+     CHARACTER, keyed by the field id -- decision 10's fourth row -- which
+     decision 8's signature (`map.mark(pos, label)`) does not say; it takes
+     an optional player and marks every player present otherwise.
+   - **"Placing an offering" needed a mechanism, and it is a VERB in the
+     data.** Nothing in the engine could place an item at a site, so
+     `sites.json`'s `interact` block is a closed vocabulary (`offer` with
+     its `accepts`, or `read`) and E at a site you stand in raises the
+     event. A site is tens of metres of ground with nothing to aim at, so
+     standing within its reach is the aim.
+   - **`prepare_crater` / `commit_crater` are built** (decision 7 said "with
+     phase 5's API"), as a HELD `dig_async` plan that any write to the store
+     discards and commit then digs afresh. Staleness is "anything wrote",
+     coarser than the per-brick test decision 7 suggested; it costs only
+     speed (gaps.md).
+   - **Mutation-tested both ways**: the clock carried by the character turns
+     4 checks red here and 1 in the second process; `load_world` not reading
+     `world_state.txt` turns 5 red -- and "B's state" passed that mutant
+     until the test changed the live state before loading B, because it
+     already WAS B's. A check that can pass by standing still is not one.
+
+   Not done, and inherited: no save on quit or on a timer (it needs a world
+   picker at start, or it overwrites the last F6 with a fresh world), no bed,
+   no map UI, one player -- see docs/gaps.md.
 6. **Tier 0-1 gameplay**: items, recipes, the Satyr Lord, the tablet, the
    breach, world state, Gifts (decisions 7-8), written in Lua and data. Headless test: a scripted
    kill grants the Gift to players in radius and not outside it, and

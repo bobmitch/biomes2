@@ -1,0 +1,417 @@
+#include "engine/progress/progression.h"
+
+#include "lauxlib.h"
+#include "lua.h"
+#include "lualib.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace engine {
+namespace progress {
+
+namespace {
+
+const char* kLogPath = "build/progression_log.txt";
+const char* kHooks = "biomes.progression";
+
+int traceback(lua_State* L) {
+    luaL_traceback(L, L, lua_tostring(L, 1), 1);
+    return 1;
+}
+
+Progression* self(lua_State* L) { return static_cast<Progression*>(lua_touserdata(L, lua_upvalueindex(1))); }
+
+void push_pos(lua_State* L, const float p[3]) {
+    lua_createtable(L, 0, 3);
+    lua_pushnumber(L, p[0]); lua_setfield(L, -2, "x");
+    lua_pushnumber(L, p[1]); lua_setfield(L, -2, "y");
+    lua_pushnumber(L, p[2]); lua_setfield(L, -2, "z");
+}
+
+// A position: any table with x, y and z, or {x, y, z}.
+void read_pos(lua_State* L, int idx, float out[3]) {
+    luaL_checktype(L, idx, LUA_TTABLE);
+    static const char* kNames[3] = {"x", "y", "z"};
+    for (int k = 0; k < 3; ++k) {
+        lua_getfield(L, idx, kNames[k]);
+        if (lua_isnil(L, -1)) {
+            lua_pop(L, 1);
+            lua_rawgeti(L, idx, k + 1);
+        }
+        if (!lua_isnumber(L, -1)) luaL_error(L, "a position is a table with x, y and z");
+        out[k] = float(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+    }
+}
+
+void push_site(lua_State* L, const SiteInfo& s, const SiteMeanings* m) {
+    lua_createtable(L, 0, 8);
+    lua_pushinteger(L, lua_Integer(s.id)); lua_setfield(L, -2, "id");
+    lua_pushstring(L, s.kind_name.c_str()); lua_setfield(L, -2, "kind");
+    const SiteMeaning* sm = m ? m->of(s.kind) : nullptr;
+    lua_pushstring(L, sm ? sm->name.c_str() : s.kind_name.c_str()); lua_setfield(L, -2, "name");
+    lua_pushnumber(L, s.x); lua_setfield(L, -2, "x");
+    lua_pushnumber(L, s.y); lua_setfield(L, -2, "y");
+    lua_pushnumber(L, s.z); lua_setfield(L, -2, "z");
+    lua_pushnumber(L, s.radius); lua_setfield(L, -2, "radius");
+}
+
+void push_json(lua_State* L, const jsonlite::Value& v) {
+    switch (v.type) {
+        case jsonlite::Value::Bool: lua_pushboolean(L, v.b); break;
+        case jsonlite::Value::Number: lua_pushnumber(L, v.num); break;
+        case jsonlite::Value::String: lua_pushstring(L, v.str.c_str()); break;
+        case jsonlite::Value::Arr:
+            lua_createtable(L, int(v.arr.size()), 0);
+            for (size_t i = 0; i < v.arr.size(); ++i) {
+                push_json(L, v.arr[i]);
+                lua_rawseti(L, -2, lua_Integer(i + 1));
+            }
+            break;
+        case jsonlite::Value::Obj:
+            lua_createtable(L, 0, int(v.obj.size()));
+            for (const auto& kv : v.obj) {
+                push_json(L, kv.second);
+                lua_setfield(L, -2, kv.first.c_str());
+            }
+            break;
+        default: lua_pushnil(L); break;
+    }
+}
+
+// --- world_state ---------------------------------------------------------
+int ws_get(lua_State* L) {
+    WorldState* ws = self(L)->state();
+    const WorldState::Value* v = ws ? ws->get(luaL_checkstring(L, 1)) : nullptr;
+    if (!v) lua_pushnil(L);
+    else if (v->type == WorldState::Value::Number) lua_pushnumber(L, v->num);
+    else if (v->type == WorldState::Value::Bool) lua_pushboolean(L, v->b);
+    else lua_pushstring(L, v->str.c_str());
+    return 1;
+}
+int ws_set(lua_State* L) {
+    WorldState* ws = self(L)->state();
+    const std::string key = luaL_checkstring(L, 1);
+    if (!ws) { lua_pushboolean(L, 0); return 1; }
+    if (lua_isnoneornil(L, 2)) { ws->erase(key); lua_pushboolean(L, 1); return 1; }
+    WorldState::Value v;
+    if (lua_type(L, 2) == LUA_TBOOLEAN) { v.type = WorldState::Value::Bool; v.b = lua_toboolean(L, 2) != 0; }
+    else if (lua_type(L, 2) == LUA_TNUMBER) { v.type = WorldState::Value::Number; v.num = lua_tonumber(L, 2); }
+    else if (lua_type(L, 2) == LUA_TSTRING) { v.type = WorldState::Value::String; v.str = lua_tostring(L, 2); }
+    else return luaL_error(L, "world_state.set: a number, a string, a boolean or nil");
+    if (!ws->set(key, v))
+        return luaL_error(L, "world_state.set: '%s' is not one word, or the string has a newline", key.c_str());
+    lua_pushboolean(L, 1);
+    return 1;
+}
+int ws_keys(lua_State* L) {
+    WorldState* ws = self(L)->state();
+    lua_newtable(L);
+    if (!ws) return 1;
+    lua_Integer i = 1;
+    for (const auto& kv : ws->all()) {   // a std::map: sorted
+        lua_pushstring(L, kv.first.c_str());
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
+// --- the world's people ----------------------------------------------------
+int v_players_within(lua_State* L) {
+    float p[3];
+    read_pos(L, 1, p);
+    const float r = float(luaL_checknumber(L, 2));
+    lua_newtable(L);
+    const Verbs& V = self(L)->verbs();
+    if (!V.players_within) return 1;
+    const std::vector<int> ids = V.players_within(p, r);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        lua_pushinteger(L, ids[i]);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+int v_player_pos(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const Verbs& V = self(L)->verbs();
+    float p[3];
+    if (!V.player_pos || !V.player_pos(who, p)) { lua_pushnil(L); return 1; }
+    push_pos(L, p);
+    return 1;
+}
+int v_give(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const std::string item = luaL_checkstring(L, 2);
+    const int count = int(luaL_optinteger(L, 3, 1));
+    const Verbs& V = self(L)->verbs();
+    std::string why = "no inventory";
+    const int n = V.give ? V.give(who, item, count, why) : -1;
+    if (n < 0) { lua_pushnil(L); lua_pushstring(L, why.c_str()); return 2; }
+    lua_pushinteger(L, n);
+    return 1;
+}
+int v_spawn_creature(lua_State* L) {
+    const std::string kind = luaL_checkstring(L, 1);
+    float p[3];
+    read_pos(L, 2, p);
+    const Verbs& V = self(L)->verbs();
+    const uint32_t id = V.spawn_creature ? V.spawn_creature(kind, p) : 0;
+    if (!id) { lua_pushnil(L); return 1; }
+    lua_pushinteger(L, lua_Integer(id));
+    return 1;
+}
+
+bool opt_flag(lua_State* L, int idx, const char* name) {
+    if (!lua_istable(L, idx)) return false;
+    lua_getfield(L, idx, name);
+    const bool b = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    return b;
+}
+
+// --- edit ---------------------------------------------------------------------
+int e_crater(lua_State* L) {
+    float p[3];
+    read_pos(L, 1, p);
+    const float r = float(luaL_checknumber(L, 2)), d = float(luaL_checknumber(L, 3));
+    if (r <= 0.0f || d <= 0.0f) return luaL_error(L, "edit.crater: radius and depth > 0");
+    const Verbs& V = self(L)->verbs();
+    lua_pushboolean(L, V.crater && V.crater(p, r, d, opt_flag(L, 4, "bolt"), opt_flag(L, 4, "blast")));
+    return 1;
+}
+int e_prepare(lua_State* L) {
+    float p[3];
+    read_pos(L, 1, p);
+    const float r = float(luaL_checknumber(L, 2)), d = float(luaL_checknumber(L, 3));
+    if (r <= 0.0f || d <= 0.0f) return luaL_error(L, "edit.prepare_crater: radius and depth > 0");
+    const Verbs& V = self(L)->verbs();
+    lua_pushboolean(L, V.prepare_crater && V.prepare_crater(p, r, d));
+    return 1;
+}
+int e_commit(lua_State* L) {
+    const Verbs& V = self(L)->verbs();
+    lua_pushboolean(L, V.commit_crater && V.commit_crater(opt_flag(L, 1, "bolt"), opt_flag(L, 1, "blast")));
+    return 1;
+}
+
+// --- map ---------------------------------------------------------------------
+int m_mark(lua_State* L) {
+    float p[3];
+    read_pos(L, 1, p);
+    const std::string label = luaL_checkstring(L, 2);
+    const Verbs& V = self(L)->verbs();
+    if (!V.mark) return 0;
+    if (!lua_isnoneornil(L, 3)) {
+        V.mark(int(luaL_checkinteger(L, 3)), p, label);
+        return 0;
+    }
+    // Every player in the world: far enough to be everyone.
+    const std::vector<int> all = V.players_within ? V.players_within(p, 1.0e9f) : std::vector<int>{1};
+    for (int who : all) V.mark(who, p, label);
+    return 0;
+}
+
+// --- sites -------------------------------------------------------------------
+int s_list(lua_State* L) {
+    Progression* P = self(L);
+    const char* kind = luaL_optstring(L, 1, nullptr);
+    lua_newtable(L);
+    if (!P->sites()) return 1;
+    lua_Integer i = 1;
+    for (const SiteInfo& s : *P->sites()) {
+        if (kind && s.kind_name != kind) continue;
+        push_site(L, s, P->meanings());
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+int s_nearest(lua_State* L) {
+    Progression* P = self(L);
+    const std::string kind = luaL_checkstring(L, 1);
+    float p[3];
+    read_pos(L, 2, p);
+    const SiteInfo* best = nullptr;
+    float bd = 1e30f;
+    if (P->sites())
+        for (const SiteInfo& s : *P->sites()) {
+            if (s.kind_name != kind) continue;
+            const float dx = s.x - p[0], dz = s.z - p[2], d = dx * dx + dz * dz;
+            if (d < bd) { bd = d; best = &s; }
+        }
+    if (!best) { lua_pushnil(L); return 1; }
+    push_site(L, *best, P->meanings());
+    return 1;
+}
+int s_get(lua_State* L) {
+    Progression* P = self(L);
+    const uint32_t id = uint32_t(luaL_checkinteger(L, 1));
+    if (P->sites())
+        for (const SiteInfo& s : *P->sites())
+            if (s.id == id) { push_site(L, s, P->meanings()); return 1; }
+    lua_pushnil(L);
+    return 1;
+}
+int s_meaning(lua_State* L) {
+    Progression* P = self(L);
+    const std::string kind = luaL_checkstring(L, 1);
+    if (P->meanings())
+        for (const SiteMeaning& m : P->meanings()->rows())
+            if (m.kind == kind) { push_json(L, m.row); return 1; }
+    lua_pushnil(L);
+    return 1;
+}
+
+// --- the rest ------------------------------------------------------------------
+int v_say(lua_State* L) {
+    const Verbs& V = self(L)->verbs();
+    const int who = int(luaL_checkinteger(L, 1));
+    if (V.say) V.say(who, luaL_checkstring(L, 2));
+    return 0;
+}
+int v_journal(lua_State* L) {
+    const Verbs& V = self(L)->verbs();
+    const int who = int(luaL_checkinteger(L, 1));
+    if (V.journal) V.journal(who, luaL_checkstring(L, 2));
+    return 0;
+}
+int v_clock(lua_State* L) {
+    const Verbs& V = self(L)->verbs();
+    lua_pushnumber(L, V.clock ? V.clock() : 0.0);
+    return 1;
+}
+int v_log(lua_State* L) {
+    self(L)->log(std::string("script: ") + luaL_checkstring(L, 1));
+    return 0;
+}
+
+void set_funcs(lua_State* L, Progression* P, const luaL_Reg* fns) {
+    lua_pushlightuserdata(L, P);
+    luaL_setfuncs(L, fns, 1);
+}
+
+}  // namespace
+
+Progression::~Progression() { shutdown(); }
+
+void Progression::shutdown() {
+    if (L_) lua_close(L_);
+    L_ = nullptr;
+}
+
+void Progression::log(const std::string& s) {
+    if (FILE* f = std::fopen(kLogPath, "a")) {
+        std::fprintf(f, "%s\n", s.c_str());
+        std::fclose(f);
+    }
+}
+
+bool Progression::init(const std::string& script_path, const SiteMeanings* meanings,
+                       const std::vector<SiteInfo>* sites, WorldState* state, const Verbs& verbs,
+                       std::string& error) {
+    shutdown();
+    meanings_ = meanings;
+    sites_ = sites;
+    state_ = state;
+    verbs_ = verbs;
+    events_ = errors_ = 0;
+    last_error_.clear();
+    std::remove(kLogPath);
+    L_ = luaL_newstate();
+    luaL_openlibs(L_);
+    lua_pushstring(L_, "game/scripts/?.lua");
+    lua_setglobal(L_, "PROGRESSION_PATH");
+    luaL_dostring(L_, "package.path = PROGRESSION_PATH .. ';' .. package.path");
+
+    static const luaL_Reg kWorldState[] = {{"get", ws_get}, {"set", ws_set}, {"keys", ws_keys}, {nullptr, nullptr}};
+    static const luaL_Reg kEdit[] = {
+        {"crater", e_crater}, {"prepare_crater", e_prepare}, {"commit_crater", e_commit}, {nullptr, nullptr}};
+    static const luaL_Reg kMap[] = {{"mark", m_mark}, {nullptr, nullptr}};
+    static const luaL_Reg kSites[] = {
+        {"list", s_list}, {"nearest", s_nearest}, {"get", s_get}, {"meaning", s_meaning}, {nullptr, nullptr}};
+    static const luaL_Reg kGlobals[] = {
+        {"players_within", v_players_within}, {"player_pos", v_player_pos}, {"give", v_give},
+        {"spawn_creature", v_spawn_creature}, {"say", v_say}, {"journal", v_journal},
+        {"clock", v_clock}, {"log", v_log}, {nullptr, nullptr}};
+    struct Lib { const char* name; const luaL_Reg* fns; };
+    const Lib libs[] = {{"world_state", kWorldState}, {"edit", kEdit}, {"map", kMap}, {"sites", kSites}};
+    for (const Lib& lib : libs) {
+        lua_newtable(L_);
+        set_funcs(L_, this, lib.fns);
+        lua_setglobal(L_, lib.name);
+    }
+    lua_pushglobaltable(L_);
+    set_funcs(L_, this, kGlobals);
+    lua_pop(L_, 1);
+
+    lua_pushcfunction(L_, traceback);
+    if (luaL_loadfile(L_, script_path.c_str()) != LUA_OK || lua_pcall(L_, 0, 1, -2) != LUA_OK) {
+        error = script_path + ": " + (lua_tostring(L_, -1) ? lua_tostring(L_, -1) : "?");
+        log(error);
+        shutdown();
+        return false;
+    }
+    if (!lua_istable(L_, -1)) {
+        error = script_path + ": does not return a table of hooks";
+        log(error);
+        shutdown();
+        return false;
+    }
+    lua_setfield(L_, LUA_REGISTRYINDEX, kHooks);
+    lua_pop(L_, 1);   // the traceback
+    return true;
+}
+
+bool Progression::push_hook(const char* name) {
+    if (!L_) return false;
+    lua_getfield(L_, LUA_REGISTRYINDEX, kHooks);
+    lua_getfield(L_, -1, name);
+    lua_remove(L_, -2);
+    if (lua_isfunction(L_, -1)) return true;
+    lua_pop(L_, 1);
+    return false;
+}
+
+// The hook and its `nargs` arguments are on the stack.
+void Progression::call(int nargs, const char* hook) {
+    const int fn = lua_gettop(L_) - nargs;
+    lua_pushcfunction(L_, traceback);
+    lua_insert(L_, fn);
+    ++events_;
+    if (lua_pcall(L_, nargs, 0, fn) != LUA_OK) {
+        ++errors_;
+        last_error_ = std::string(hook) + ": " + (lua_tostring(L_, -1) ? lua_tostring(L_, -1) : "?");
+        log(last_error_);
+        lua_pop(L_, 1);
+    }
+    lua_pop(L_, 1);   // the traceback
+}
+
+void Progression::offering_placed(const SiteInfo& s, const std::string& item, int player) {
+    if (!push_hook("on_offering_placed")) return;
+    push_site(L_, s, meanings_);
+    lua_pushstring(L_, item.c_str());
+    lua_pushinteger(L_, player);
+    call(3, "on_offering_placed");
+}
+
+void Progression::creature_killed(const std::string& kind, const float pos[3], uint32_t id, int killer) {
+    if (!push_hook("on_creature_killed")) return;
+    lua_pushstring(L_, kind.c_str());
+    push_pos(L_, pos);
+    lua_createtable(L_, 0, 2);
+    lua_pushinteger(L_, lua_Integer(id)); lua_setfield(L_, -2, "id");
+    lua_pushinteger(L_, killer); lua_setfield(L_, -2, "killer");
+    call(3, "on_creature_killed");
+}
+
+void Progression::tablet_read(const SiteInfo& s, int player) {
+    if (!push_hook("on_tablet_read")) return;
+    push_site(L_, s, meanings_);
+    lua_pushinteger(L_, player);
+    call(2, "on_tablet_read");
+}
+
+}  // namespace progress
+}  // namespace engine
