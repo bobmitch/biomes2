@@ -1368,11 +1368,10 @@ report, one HUD line says whether anything failed.
 
 ### The map (ADR-016)
 
-`docs/adr-016-map-and-minimap.md` is the plan; **phases 1 and 2 are
-built**: the picture, the draw, **M** opening a full map, and the map
-showing only where the character has been. The minimap and marks are
-phases 3-4, and ADR-015's phase 6 waits on phase 4. `--map-test` is the
-guard.
+`docs/adr-016-map-and-minimap.md` is the plan; **phases 1-3 are built**:
+the picture, the draw, **M** opening a full map, the map showing only
+where the character has been, and the minimap. Marks are phase 4, and
+ADR-015's phase 6 waits on it. `--map-test` is the guard.
 
 - **The picture is PAINTED from the seed on the CPU** (`map_paint.cpp`):
   2048^2, 9.77 m a texel, world-aligned like `ForestMap`, two passes (every
@@ -1423,7 +1422,14 @@ guard.
   one file per world, the others left alone; `save_character` /
   `load_character` carry it, so F6, F9 and F8 snapshots do. `--map-reveal`
   or `reveal_all` shows everything.
-- **Not done** (the ADR's later phases): the minimap, marks and pins; and
+- **The minimap** (phase 3) is the same pass into a second rect: the client
+  box of `#mm` in `game/ui/minimap.rml`, read by `map.lua` each frame
+  (`offset_left + client_left`, ...), so the markup decides where the map
+  goes. North-up, 300 m across by default, numpad + and - step
+  `map.json`'s spans; hidden whenever anything covers the play view. It
+  magnifies the 9.77 m paint ~5.5x and so reads soft. **Lato has no arrow
+  glyphs**: U+2191 drew as a box.
+- **Not done** (phase 4): marks, pins and the minimap's edge pip; and
   `map.json` is not on F12's reload. Played only through scripted calls: the wheel and a drag
   were exercised by calling the handlers in a still, not by a hand.
 

@@ -194,6 +194,8 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
                          // M is the map (ADR-016); Shift + M stays the
                          // window's wireframe toggle and never reaches here.
                          : (wp == 'M' && !(GetKeyState(VK_SHIFT) & 0x8000)) ? "m"
+                         // The minimap's zoom (ADR-016 phase 3).
+                         : wp == VK_ADD ? "kp_plus" : wp == VK_SUBTRACT ? "kp_minus"
                          : (wp >= '1' && wp <= '9') ? kDigits[wp - '1'] : nullptr;
         if (name && !(lp & (1 << 30)) && call_on_key(name)) return true;   // not on auto-repeat
     }

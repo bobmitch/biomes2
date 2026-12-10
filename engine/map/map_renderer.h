@@ -52,6 +52,11 @@ public:
     // The full map's view; `on` false hides it.
     void set_view(bool on, const MapView& v) { on_ = on; view_ = v; }
     bool shown() const { return on_; }
+    // The minimap (phase 3): the same pass into a second, smaller rect. Its
+    // rect is always explicit; it draws after the full map.
+    void set_mini(bool on, const MapView& v) { mini_on_ = on; mini_ = v; }
+    bool mini_shown() const { return mini_on_; }
+    const MapView& mini() const { return mini_; }
     // The view with its rect resolved against the last target (w or h of 0
     // means the whole target).
     MapView resolved() const;
@@ -78,6 +83,9 @@ private:
     float extent_ = 20000.0f, radius_ = 10000.0f;
     bool on_ = false;
     MapView view_;
+    bool mini_on_ = false;
+    MapView mini_;
+    void draw_view(ID3D12GraphicsCommandList* cmd, const MapView& v, float arrow_px, bool masked);
     float px_ = 0.0f, pz_ = 0.0f, fx_ = 0.0f, fz_ = -1.0f;
     // The mask's texture and a ring of upload buffers, one per frame that
     // may be in flight (CLAUDE.md: an upload heap the GPU reads when the

@@ -65,6 +65,9 @@
 //   engine.map_show{x=, y=, w=, h=, cx=, cz=, mpp=}   pixels, world centre,
 //                    metres per pixel; w or h 0 is the whole target
 //   engine.map_show(nil)                               hides it
+//   engine.map_mini{x=, y=, w=, h=, cx=, cz=, mpp=}   the minimap's rect (all
+//                    explicit), or nil to hide it; map().spans are its zoom
+//                    steps in metres across and map().span the first
 //   engine.map_to_screen(x, z) -> px, py   through the view last shown
 //   engine.map_to_world(px, py) -> x, z
 // ---------------------------------------------------------------------------
@@ -181,6 +184,8 @@ struct MapInfo {
     int width = 0, height = 0;
     float x = 0.0f, z = 0.0f, fx = 0.0f, fz = -1.0f;
     float spawn_x = 0.0f, spawn_z = 0.0f;
+    std::vector<float> spans;   // the minimap's zoom steps, metres across (map.json)
+    int span = 0;               // the one it starts at
 };
 
 // An image the UI asks for by name ("icon:<id>"): RGBA8, premultiplied sRGB.
@@ -218,6 +223,7 @@ struct Host {
     // The map. Unset: map() says not ready and the rest do nothing.
     std::function<MapInfo()> map_info;
     std::function<void(const MapShow&)> map_show;
+    std::function<void(const MapShow&)> map_mini;
     std::function<void(float, float, float&, float&)> map_to_screen;
     std::function<void(float, float, float&, float&)> map_to_world;
 

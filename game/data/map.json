@@ -4,5 +4,8 @@
   "explore_fade_m": 20.0,
   "explore_step_m": 4.0,
   "reveal_all": false,
-  "fog_colour": [0.34, 0.36, 0.38]
+  "fog_colour": [0.34, 0.36, 0.38],
+  "_note_minimap": "The minimap (top right, north-up): minimap_spans_m are its zoom steps in metres across, stepped by numpad + and -, and minimap_span the one it starts at (0-based).",
+  "minimap_spans_m": [150.0, 300.0, 600.0],
+  "minimap_span": 1
 }

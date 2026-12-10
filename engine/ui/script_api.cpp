@@ -410,7 +410,35 @@ int l_map(lua_State* L) {
     lua_pushnumber(L, m.fz);          lua_setfield(L, -2, "fz");
     lua_pushnumber(L, m.spawn_x);     lua_setfield(L, -2, "spawn_x");
     lua_pushnumber(L, m.spawn_z);     lua_setfield(L, -2, "spawn_z");
+    lua_newtable(L);
+    for (size_t k = 0; k < m.spans.size(); ++k) {
+        lua_pushnumber(L, m.spans[k]);
+        lua_rawseti(L, -2, lua_Integer(k + 1));
+    }
+    lua_setfield(L, -2, "spans");
+    lua_pushinteger(L, m.span + 1);   lua_setfield(L, -2, "span");
     return 1;
+}
+
+MapShow read_show(lua_State* L) {
+    MapShow s;
+    if (lua_istable(L, 1)) {
+        s.on = true;
+        s.x = field_or(L, 1, "x", 0.0f);
+        s.y = field_or(L, 1, "y", 0.0f);
+        s.w = field_or(L, 1, "w", 0.0f);
+        s.h = field_or(L, 1, "h", 0.0f);
+        s.cx = field_or(L, 1, "cx", 0.0f);
+        s.cz = field_or(L, 1, "cz", 0.0f);
+        s.mpp = field_or(L, 1, "mpp", 10.0f);
+    }
+    return s;
+}
+
+int l_map_mini(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->map_mini) h->map_mini(read_show(L));
+    return 0;
 }
 
 int l_map_show(lua_State* L) {
@@ -484,6 +512,7 @@ void open_engine_module(lua_State* L, Host* host) {
         {"toasts", l_toasts},
         {"map", l_map},
         {"map_show", l_map_show},
+        {"map_mini", l_map_mini},
         {"map_to_screen", l_map_to_screen},
         {"map_to_world", l_map_to_world},
         {nullptr, nullptr},

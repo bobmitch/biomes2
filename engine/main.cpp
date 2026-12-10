@@ -3798,6 +3798,9 @@ void setup_map_host() {
         map_player(m.x, m.z, m.fx, m.fz);
         m.spawn_x = g_spawn.x;
         m.spawn_z = g_spawn.z;
+        ensure_explored();
+        m.spans = g_map_tuning.minimap_spans_m;
+        m.span = g_map_tuning.minimap_span;
         return m;
     };
     g_host.map_show = [](const engine::ui::MapShow& s) {
@@ -3805,6 +3808,12 @@ void setup_map_host() {
         v.x = s.x; v.y = s.y; v.w = s.w; v.h = s.h;
         v.cx = s.cx; v.cz = s.cz; v.mpp = s.mpp;
         g_map_draw.set_view(s.on, v);
+    };
+    g_host.map_mini = [](const engine::ui::MapShow& s) {
+        engine::map::MapView v;
+        v.x = s.x; v.y = s.y; v.w = s.w; v.h = s.h;
+        v.cx = s.cx; v.cz = s.cz; v.mpp = s.mpp;
+        g_map_draw.set_mini(s.on, v);
     };
     g_host.map_to_screen = [](float x, float z, float& px, float& py) {
         engine::map::world_to_screen(g_map_draw.resolved(), x, z, px, py);
@@ -9650,7 +9659,60 @@ int run_map_test(HWND hwnd) {
             } else if (ok) {
                 check(false, "read build/map_full.bmp back");
             }
+            // The minimap (phase 3): the full map closed and nothing over the
+            // play view, so the HUD's corner shows it. The same comparison,
+            // over its own rect.
             g_ui.run("map.close()");
+            for (int k = 0; k < 4; ++k) g_ui.update(0.25f);
+            check(g_map_draw.mini_shown() && !g_map_draw.shown(),
+                  "with the map closed the minimap is shown, and the full map is not");
+            {
+                const mp::MapView mm = g_map_draw.mini();
+                const bool ok = g_renderer.capture(v, "build/map_mini.bmp", err);
+                int W = 0, H = 0;
+                std::vector<uint8_t> px;
+                if (ok && read_bmp24("build/map_mini.bmp", W, H, px)) {
+                    double good = 0.0, bad = 0.0;
+                    int n = 0;
+                    for (int gy = 0; gy < 16; ++gy)
+                        for (int gx = 0; gx < 16; ++gx) {
+                            const float sx = mm.x + mm.w * (0.06f + 0.88f * (gx + 0.5f) / 16.0f);
+                            const float sy = mm.y + mm.h * (0.06f + 0.88f * (gy + 0.5f) / 16.0f);
+                            if (std::fabs(sx - (mm.x + 0.5f * mm.w)) < 14.0f && std::fabs(sy - (mm.y + 0.5f * mm.h)) < 14.0f)
+                                continue;   // the arrow
+                            float wx, wz;
+                            mp::screen_to_world(mm, sx, sy, wx, wz);
+                            const uint8_t* s0 = &px[(size_t(int(sy)) * W + int(sx)) * 3];
+                            const uint8_t* t = texel(wx, wz);
+                            const uint8_t* m = texel(2.0f * mm.cx - wx, wz);
+                            for (int q = 0; q < 3; ++q) {
+                                good += std::fabs(double(s0[q]) - double(t[q]));
+                                bad += std::fabs(double(s0[q]) - double(m[q]));
+                            }
+                            ++n;
+                        }
+                    good /= (std::max)(1, n * 3);
+                    bad /= (std::max)(1, n * 3);
+                    check(n > 200 && good < 12.0 && bad > 2.0 * good,
+                          num("build/map_mini.bmp: the minimap IS the paint, north-up: %.1f levels off against %.1f off its mirror, %.0f points",
+                              good, bad, n));
+                    std::fprintf(f, "      minimap: %.0f x %.0f px at (%.0f, %.0f), %.0f m across, centre (%.0f, %.0f)\n",
+                                 mm.w, mm.h, mm.x, mm.y, mm.w * mm.mpp, mm.cx, mm.cz);
+                } else {
+                    check(false, "build/map_mini.bmp " + err);
+                }
+            }
+            g_ui.run("map.mini_zoom(1)");
+            for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
+            const float span_in = g_map_draw.mini().w * g_map_draw.mini().mpp;
+            g_ui.run("map.mini_zoom(-1) map.mini_zoom(-1)");
+            for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
+            const float span_out = g_map_draw.mini().w * g_map_draw.mini().mpp;
+            check(span_in < span_out, num("numpad + and - step its span: %.0f m in, %.0f m out", span_in, span_out));
+            g_ui.run("inventory.open()");
+            for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
+            check(!g_map_draw.mini_shown(), "the inventory hides it");
+            g_ui.run("inventory.close()");
             g_renderer.flush();
             g_renderer.set_overlay(nullptr);
             g_ui.shutdown();

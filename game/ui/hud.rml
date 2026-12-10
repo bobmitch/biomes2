@@ -211,7 +211,7 @@
 		#toasts {
 			position: absolute;
 			right: 18dp;
-			top: 56dp;
+			top: 284dp;   /* under the minimap (minimap.rml) */
 			width: 380dp;
 			display: flex;
 			flex-direction: column;

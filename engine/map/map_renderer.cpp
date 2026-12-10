@@ -315,28 +315,35 @@ void MapRenderer::draw(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HAND
     // The mask is kept current whether or not the map is open: its changes
     // are small, and a map opened later must not wait on a full upload.
     const bool masked = upload_mask(cmd);
-    if (!on_ || !tex_) return;
-    const MapView v = resolved();
-    const float c[kConstants] = {
-        v.x, v.y, v.w, v.h,
-        v.cx, v.cz, v.mpp, extent_,
-        px_, pz_, fx_, fz_,
-        1.0f / float(tw_), 1.0f / float(th_), radius_, masked ? 1.0f : 0.0f,
-        fog_[0], fog_[1], fog_[2], 0.0f,
-    };
-    D3D12_VIEWPORT vp = {0.0f, 0.0f, float(tw_), float(th_), 0.0f, 1.0f};
-    D3D12_RECT sc = {LONG(std::max(0.0f, v.x)), LONG(std::max(0.0f, v.y)),
-                     LONG(std::min(float(tw_), v.x + v.w)), LONG(std::min(float(th_), v.y + v.h))};
-    cmd->RSSetViewports(1, &vp);
-    cmd->RSSetScissorRects(1, &sc);
+    if (!tex_ || (!on_ && !mini_on_)) return;
     cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     cmd->SetDescriptorHeaps(1, heaps);
     cmd->SetGraphicsRootSignature(root_.Get());
     cmd->SetPipelineState(pso_.Get());
-    cmd->SetGraphicsRoot32BitConstants(0, kConstants, c, 0);
     cmd->SetGraphicsRootDescriptorTable(1, heap_->GetGPUDescriptorHandleForHeapStart());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    D3D12_VIEWPORT vp = {0.0f, 0.0f, float(tw_), float(th_), 0.0f, 1.0f};
+    cmd->RSSetViewports(1, &vp);
+    if (on_) draw_view(cmd, resolved(), 11.0f, masked);
+    if (mini_on_ && mini_.w > 0.0f && mini_.h > 0.0f) draw_view(cmd, mini_, 7.0f, masked);
+}
+
+void MapRenderer::draw_view(ID3D12GraphicsCommandList* cmd, const MapView& v0, float arrow_px, bool masked) {
+    MapView v = v0;
+    if (v.mpp <= 0.0f) v.mpp = 1.0f;
+    const float c[kConstants] = {
+        v.x, v.y, v.w, v.h,
+        v.cx, v.cz, v.mpp, extent_,
+        px_, pz_, fx_, fz_,
+        1.0f / float(tw_), 1.0f / float(th_), radius_, masked ? 1.0f : 0.0f,
+        fog_[0], fog_[1], fog_[2], arrow_px,
+    };
+    D3D12_RECT sc = {LONG(std::max(0.0f, v.x)), LONG(std::max(0.0f, v.y)),
+                     LONG(std::min(float(tw_), v.x + v.w)), LONG(std::min(float(th_), v.y + v.h))};
+    if (sc.right <= sc.left || sc.bottom <= sc.top) return;
+    cmd->RSSetScissorRects(1, &sc);
+    cmd->SetGraphicsRoot32BitConstants(0, kConstants, c, 0);
     cmd->DrawInstanced(6, 1, 0, 0);
 }
 

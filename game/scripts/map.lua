@@ -15,6 +15,9 @@
 map = {}
 
 local doc
+local mini_doc
+local mini_shown = false
+local mini_span = nil      -- index into engine.map().spans; nil until the map says
 local open = false
 local follow = true         -- the centre follows the player until they pan
 local cx, cz = 0, 0         -- the world point at the middle of the screen
@@ -62,7 +65,50 @@ function map.init(ctx)
 		engine.log("map: could not load game/ui/map.rml")
 		return false
 	end
+	mini_doc = ctx:LoadDocument("game/ui/minimap.rml")
+	if not mini_doc then engine.log("map: could not load game/ui/minimap.rml") end
 	return true
+end
+
+-- The minimap's zoom: numpad + closer, - further (map.json's steps).
+function map.mini_zoom(d)
+	local m = engine.map()
+	local n = #m.spans
+	if n == 0 then return end
+	mini_span = math.max(1, math.min(n, (mini_span or m.span) - d))
+end
+
+local function hide_mini()
+	if mini_shown then
+		mini_shown = false
+		if mini_doc then mini_doc:Hide() end
+	end
+	engine.map_mini(nil)
+end
+
+-- The minimap: north-up like the full map, centred on the player, its
+-- rect the frame's client box in minimap.rml. `show` is false whenever
+-- anything covers the HUD (the full map, the inventory, a menu).
+local function update_mini(show)
+	local m = engine.map()
+	if not show or not mini_doc or not m.ready then
+		hide_mini()
+		return
+	end
+	if not mini_shown then
+		mini_shown = true
+		mini_doc:Show()
+	end
+	local e = mini_doc:GetElementById("mm")
+	if not e or e.client_width <= 0 then return end
+	local spans = m.spans
+	mini_span = mini_span or m.span
+	local span = spans[mini_span] or 300
+	engine.map_mini{
+		x = e.offset_left + e.client_left, y = e.offset_top + e.client_top,
+		w = e.client_width, h = e.client_height,
+		cx = m.x, cz = m.z, mpp = span / e.client_width,
+	}
 end
 
 function map.is_open() return open end
@@ -134,7 +180,8 @@ function map.up(event)
 	dragging = false
 end
 
-function map.update()
+function map.update(show_mini)
+	update_mini(show_mini and not open)
 	if not open then return end
 	local m = engine.map()
 	if not m.ready then

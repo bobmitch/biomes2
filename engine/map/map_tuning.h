@@ -8,6 +8,7 @@
 
 #include <exception>
 #include <string>
+#include <vector>
 
 namespace engine {
 namespace map {
@@ -18,6 +19,9 @@ struct MapTuning {
     float explore_step_m = 4.0f;
     bool reveal_all = false;
     float fog[3] = {0.34f, 0.36f, 0.38f};
+    // The minimap's zoom steps, metres across, and which one it opens at.
+    std::vector<float> minimap_spans_m = {150.0f, 300.0f, 600.0f};
+    int minimap_span = 1;
 };
 
 inline bool load_map_tuning(const char* path, MapTuning& t, std::string& error) {
@@ -33,6 +37,18 @@ inline bool load_map_tuning(const char* path, MapTuning& t, std::string& error) 
             if (c.size() < 3) throw std::runtime_error("fog_colour needs three numbers");
             for (int k = 0; k < 3; ++k) out.fog[k] = float(c[k].num);
         }
+        if (root.has("minimap_spans_m")) {
+            const jsonlite::Array& a = root.array("minimap_spans_m");
+            out.minimap_spans_m.clear();
+            for (size_t k = 0; k < a.size(); ++k) {
+                if (a[k].num <= 0.0) throw std::runtime_error("minimap_spans_m must be positive");
+                out.minimap_spans_m.push_back(float(a[k].num));
+            }
+            if (out.minimap_spans_m.empty()) throw std::runtime_error("minimap_spans_m is empty");
+        }
+        if (root.has("minimap_span")) out.minimap_span = int(root.number("minimap_span"));
+        if (out.minimap_span < 0 || out.minimap_span >= int(out.minimap_spans_m.size()))
+            throw std::runtime_error("minimap_span must index minimap_spans_m");
         if (out.explore_radius_m <= 0.0f || out.explore_step_m <= 0.0f || out.explore_fade_m < 0.0f)
             throw std::runtime_error("explore_radius_m and explore_step_m must be positive, explore_fade_m not negative");
     } catch (const std::exception& e) {

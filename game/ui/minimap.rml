@@ -1,0 +1,44 @@
+<rml>
+<!--
+  The minimap's frame (ADR-016 decision 6), top right under the clock. The
+  map inside it is drawn by the engine into #mm's client box, under the UI
+  (engine/map/map_renderer.cpp); game/scripts/map.lua reads that box each
+  frame and hands it over, so moving or resizing the frame here moves the
+  map with it. Takes no mouse, as the HUD takes none. Lato has no arrow
+  glyphs (U+2191 drew as a box): keep the label to plain text.
+-->
+<head>
+	<title>Minimap</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			width: 100%;
+			height: 100%;
+			pointer-events: none;
+		}
+		div { pointer-events: none; }
+		#mm {
+			position: absolute;
+			right: 18dp;
+			top: 56dp;
+			width: 200dp;
+			height: 200dp;
+			border: 2dp #10141ad0;
+			border-radius: 2dp;
+		}
+		#mm-n {
+			position: absolute;
+			right: 18dp;
+			top: 258dp;
+			width: 200dp;
+			font-size: 13dp;
+			color: #ffffffc0;
+			text-align: center;
+		}
+	</style>
+</head>
+<body>
+	<div id="mm"></div>
+	<div id="mm-n">north up &#183; numpad + / -</div>
+</body>
+</rml>

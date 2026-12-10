@@ -1,6 +1,6 @@
 # ADR-016: The map and the minimap
 
-Status: **proposed**, 2026-12-10. **Phases 1 and 2 are built** (2026-12-10); phases 3-4 are not. It is an
+Status: **proposed**, 2026-12-10. **Phases 1-3 are built** (2026-12-10); phase 4 (marks) is not. It is an
 interstitial ADR: it comes before ADR-015 phase 6, which needs it, and it
 answers ADR-015's open question "how a tablet marks the map before there is
 a map UI".
@@ -289,6 +289,21 @@ headless as far as it can be:
    section C: 9 checks, and a still (`build/map_explored.bmp`) asserting
    the walked band is drawn and 300-840 m off it is fog.
 3. **Minimap** (decision 6): section E's second still and its cost.
+   **BUILT 2026-12-10.** The same pass draws a second rect, the client box
+   of `#mm` in `game/ui/minimap.rml` (top right, 200 dp), which
+   `map.lua` reads each frame and hands over -- so the frame's markup
+   decides where the map goes. North-up, centred on the player, 300 m
+   across by default; numpad + and - step `map.json`'s
+   `minimap_spans_m` (150 / 300 / 600). Hidden behind the full map, the
+   inventory, the journal, the build menu and the pause menu; the toasts
+   moved below it. `--map-test`: the minimap still matches the paint to
+   2.0 levels against 30.6 off its mirror, the spans step, the inventory
+   hides it. **Its cost was not measured on its own**: one quad of about
+   28,000 pixels with two texture reads each, inside the overlay, which no
+   profiler mark covers. **At 300 m across a 167-pixel frame is magnifying
+   the 9.77 m paint about 5.5 times**, so it reads soft; a 4096 paint
+   (64 MB with mips, ~3 s on 16 threads) is the lever if that matters. The
+   edge pip for a mark outside it arrives with phase 4's marks.
 4. **Marks** (decision 3): the icons, pins from the map, the death marker,
    the edge pip, discovery within 100 m, `sites.reveal` and clue items, and
    ADR-015's tablet drawing its mark. Section D. ADR-015

@@ -65,6 +65,10 @@ function game.on_key(name)
 	-- Middle mouse takes a built piece back, which is the window's job; it
 	-- is consumed only while the menu has the mouse.
 	if name == "mmb" then return build.is_open() end
+	if name == "kp_plus" or name == "kp_minus" then
+		map.mini_zoom(name == "kp_plus" and 1 or -1)
+		return true
+	end
 	if name == "m" then
 		if inventory.is_open() then inventory.close(false) end
 		if journal.is_open() then journal.close(false) end
@@ -106,7 +110,8 @@ function game.on_update(dt)
 	inventory.update()
 	journal.update()
 	build.update()
-	map.update()
+	-- The minimap shows whenever nothing covers the play view.
+	map.update(not (menu.is_open() or inventory.is_open() or journal.is_open() or build.is_open()))
 	-- The HUD would draw over the map's chrome; the map has the player.
 	hud.update(menu.is_open() or map.is_open())
 end

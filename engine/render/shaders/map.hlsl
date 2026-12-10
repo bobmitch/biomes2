@@ -13,7 +13,7 @@ cbuffer MapConstants : register(b0) {
     float4 m_view;       // centre x, centre z, metres per pixel, image extent
     float4 m_player;     // x, z, facing x, facing z (world)
     float4 m_misc;       // 1/target w, 1/target h, disc radius, 1 if the mask is bound
-    float4 m_fog;        // what unexplored ground is drawn as, display-encoded rgb
+    float4 m_fog;        // unexplored ground, display-encoded rgb; w the arrow's size in px
 };
 
 Texture2D<float4> g_map : register(t0);
@@ -69,7 +69,7 @@ float4 ps_map(MapOut i) : SV_Target {
     float2 f = float2(-m_player.z, m_player.w);
     f = length(f) > 1e-4 ? normalize(f) : float2(0.0, -1.0);
     const float2 side = float2(-f.y, f.x);
-    const float s = 11.0;
+    const float s = m_fog.w > 0.0 ? m_fog.w : 11.0;
     const float2 tip = pp + f * s;
     const float2 bl = pp - f * (0.65 * s) + side * (0.6 * s);
     const float2 br = pp - f * (0.65 * s) - side * (0.6 * s);
