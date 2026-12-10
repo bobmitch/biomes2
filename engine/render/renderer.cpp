@@ -7153,8 +7153,30 @@ bool Renderer::dig_async(float x, float y, float z, float radius, float strength
     return true;
 }
 
+bool Renderer::prepare_dig(float x, float y, float z, float radius, float strength, unsigned char material) {
+    if (!dig_async(x, y, z, radius, strength, material)) return false;
+    async_hold_ = true;
+    return true;
+}
+
+bool Renderer::commit_prepared_dig() {
+    if (!async_hold_ || !async_dig_.joinable()) return false;
+    async_hold_ = false;   // lands on the next finish_async_dig
+    return true;
+}
+
 bool Renderer::finish_async_dig(bool wait) {
     if (!async_dig_.joinable()) return false;
+    if (async_hold_) {
+        if (!wait) return false;
+        // A write is about to happen under a HELD plan: the plan describes
+        // the store as it was, so it is thrown away, not landed (renderer.h).
+        async_dig_.join();
+        async_hold_ = false;
+        async_plan_ = BrickStore::SpherePlan();
+        ++held_discarded_;
+        return false;
+    }
     if (!wait && !async_ready_.load()) return false;
     async_dig_.join();
     if (!async_ok_) return false;

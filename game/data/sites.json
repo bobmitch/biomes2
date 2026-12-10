@@ -1,0 +1,44 @@
+{
+  "_note": "What a site MEANS (ADR-015 decisions 0 and 6). Worldgen places a kind under the golden hash (archetypes.json's `sites`); this says what it is FOR, outside the hash. Keyed by the archetypes.json kind name -- a name that is not one is REFUSED. The engine reads `name` and `interact` and hands the WHOLE row to game/scripts/progression.lua as sites.meaning(kind), so every other key (tier, boss, gift, tablet_marks, ...) is the script's and means nothing to C++. `interact.verb` is a closed vocabulary: `offer` (E with an item from `accepts` in the bag takes one and raises on_offering_placed) or `read` (E raises on_tablet_read). `reach_m` is how close to the site's middle E works; the kind's own radius when absent. A kind with no row is a landmark and E does nothing there. Phase 6 fills in the boss rows as their offerings reach items.json; until then only the shrine offers.",
+  "kinds": {
+    "satyr_shrine": {
+      "name": "Satyr shrine",
+      "tier": 1,
+      "boss": "satyr_lord",
+      "interact": {"verb": "offer", "prompt": "Make an offering", "accepts": ["satyr_offering"]}
+    },
+    "ruin": {
+      "name": "Ruin",
+      "tier": 1,
+      "_tablet": "Phase 6: tablets stand in ruins of the PREVIOUS tier (decision 7). A ruin that holds one will `read`."
+    },
+    "drowned_aqueduct": {
+      "name": "Drowned aqueduct",
+      "tier": 2
+    },
+    "drowned_temple": {
+      "name": "Drowned temple",
+      "tier": 2
+    },
+    "meteor_crater": {
+      "name": "Meteor crater",
+      "tier": 3
+    },
+    "lava_fissure": {
+      "name": "Lava fissure",
+      "tier": 3
+    },
+    "cold_forge": {
+      "name": "Cold forge",
+      "tier": 3
+    },
+    "war_temple": {
+      "name": "War temple",
+      "tier": 4
+    },
+    "sky_temple": {
+      "name": "Sky-temple",
+      "tier": 5
+    }
+  }
+}

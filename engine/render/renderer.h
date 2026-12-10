@@ -1016,6 +1016,20 @@ public:
     bool dig_async(float x, float y, float z, float radius, float strength, unsigned char material);
     bool finish_async_dig(bool wait = false);
     bool dig_in_flight() const { return async_dig_.joinable(); }
+    // A crater PLANNED BEFORE IT IS NEEDED (ADR-015 decision 7: the breach is
+    // prepared when the boss is summoned and committed when it dies, so the
+    // kill only pays the write). `prepare_dig` is dig_async with the plan
+    // HELD: finish_async_dig(false) will not apply it. `commit_prepared_dig`
+    // releases it, and it lands on the next finish_async_dig. The plan is a
+    // CACHE and never a promise: anything that writes the store meanwhile --
+    // dig(), load_edits() -- makes it stale, so they DISCARD a held plan
+    // rather than land it (a crater arriving because the player swung a
+    // pick would be worse than a slow one), and commit then returns false
+    // and the caller digs afresh. False from prepare if a dig is in flight.
+    bool prepare_dig(float x, float y, float z, float radius, float strength, unsigned char material);
+    bool commit_prepared_dig();
+    bool dig_prepared() const { return async_hold_; }
+    uint64_t prepared_discarded() const { return held_discarded_; }
     double async_dig_ms() const { return async_ms_; }         // the plan, on its worker
     double async_apply_ms() const { return async_apply_ms_; } // the write, on the main thread
     // Bumped by every dig that wrote anything, sync or not.
@@ -1103,6 +1117,8 @@ private:
     uint64_t dig_serial_ = 0;
     std::thread async_dig_;
     std::atomic<bool> async_ready_{false};
+    bool async_hold_ = false;          // prepare_dig: planned, not to be applied yet
+    uint64_t held_discarded_ = 0;      // held plans a write made stale
     bool async_ok_ = false;
     double async_ms_ = 0.0, async_apply_ms_ = 0.0;
     BrickStore::SpherePlan async_plan_;

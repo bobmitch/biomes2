@@ -2372,9 +2372,9 @@ something, which is phase 5.
 
 ## ADR-015 phase 4: what else is not done
 
-- **`game/data/sites.json` does not exist.** Phase 4 places ground; who is
-  summoned where, what a ruin holds and which tablet stands in it are phase
-  5, and decision 6 says so.
+- ~~`game/data/sites.json` does not exist.~~ **Built in phase 5** (below):
+  the table, the `offer` / `read` verbs at a site, and the script that hears
+  them. Who is SUMMONED where is still phase 6.
 - **Nothing harvests tin or meteoric iron**, for the same reason nothing
   harvests the other nine ore kinds: there is no pick, no tool tier and no
   capability system, so each row's `harvest` block is parsed (a typo is a
@@ -2396,6 +2396,52 @@ something, which is phase 5.
   `SeedWorld`** that the engine carries and never reads. They are small
   (nine ints a kind) and they are what `--site-reasons` is; a leaner build
   would drop them.
+
+## ADR-015 phase 5: the save split and the progression API (BUILT; what is left)
+
+CLAUDE.md's "Saves and progression" has what was built. What it leaves:
+
+- **No save on quit and no autosave**, which decision 10 asks for. The engine
+  always starts a FRESH world and only F9 reads a save, so an automatic save
+  on quit would overwrite the last F6 with whatever the session was -- a
+  fresh world, if the player never pressed F9. It wants a world and
+  character PICKER at start (load-at-start), and then the timer and the quit
+  are a few lines.
+- **No bed and no explored area.** The per-world records on the character
+  are map marks only; the bed (the spawn point decision 4 says death returns
+  you to) and the explored area are the same shape -- keyed by the field id
+  on the character -- and nothing creates either yet.
+- **No map UI**, so `map.mark` records a mark, saves it, lists it for the
+  script and writes a journal line, and nothing draws it (ADR-015's open
+  question on how a tablet marks the map before there is a map).
+- **One player.** Every verb takes a player id and `players_within` answers
+  rather than assumes, but the engine has one, id 1, and a character name
+  given on the command line.
+- **Only the player's swing raises `on_creature_killed`.** It is the only
+  thing that kills a creature today; a falling tree that kills one, or a
+  creature that dies some other way, will need the same call where it
+  happens.
+- **`Survival::new_game` sets the clock**, because it is a new GAME. A new
+  character joining an EXISTING world (the multiplayer case) must not use it
+  as it stands, or it puts that world back at the start hour. Found by the
+  carry test's own ordering, not by a player.
+- **Journal timestamps are in the clock of the world they were written in**,
+  so a character carried to a second world has entries dated by the first
+  world's day. Harmless while the journal shows them as a log; worth knowing
+  before anything sorts or compares them across worlds.
+- **A prepared crater's staleness is "anything wrote the store"**, coarser
+  than decision 7's per-brick test: a jackhammer bite a kilometre away
+  during the fight throws the plan away and the kill pays the full dig
+  (~130-170 ms on the worker at 90 m, which lands under the flash anyway).
+  Exact staleness is a per-brick stamp compared against the plan's box.
+- **Only the shrine interacts.** The other boss sites' offerings, and which
+  ruins hold a tablet, arrive with phase 6's items; `satyr_offering` is in
+  items.json with no recipe, so `--give satyr_offering` is the only way to
+  hold one.
+- **The legacy fallback reads the old flat save only while `build/saves/`
+  holds nothing for this world and character**, and never deletes or
+  migrates it. Once F6 has written the new layout the old files are simply
+  never read again.
 
 ## v27: the ring, the start, and the guards that moved with them
 

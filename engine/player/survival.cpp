@@ -35,6 +35,7 @@ void Survival::new_game(float hour) {
     clock_ = double(hour) * 3600.0;
     held_.clear();
     journal_.clear();
+    marks_.clear();
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     for (const StartItem& s : table_->start) {
         const int it = table_->find(s.id);
@@ -482,7 +483,7 @@ bool Survival::save(const char* path, std::string& error) const {
     FILE* f = std::fopen(path, "w");
     if (!f) { error = std::string("cannot write ") + path; return false; }
     std::fprintf(f, "player 1\n");
-    std::fprintf(f, "clock %.3f\n", clock_);
+    // No clock: the world's (ADR-015 decision 10). See survival.h.
     std::fprintf(f, "health %.4f\nstamina %.4f\nequipped %d\n", health_, stamina_, equipped_);
     for (const ActiveFood& a : foods_) std::fprintf(f, "food %s %.3f\n", (*table_)[a.item].id.c_str(), a.time_left);
     for (int i = 0; i < Inventory::kSlots; ++i) {
@@ -500,8 +501,29 @@ bool Survival::save(const char* path, std::string& error) const {
     for (const JournalEntry& e : journal_.entries())
         std::fprintf(f, "log %.3f %s %d %s %s\n", e.game_seconds, journal_cat_name(e.cat),
                      e.toast ? 1 : 0, e.subject.empty() ? "-" : e.subject.c_str(), e.text.c_str());
+    // Per-world records: the world's field id in hex, the place, then the
+    // label to the end of the line.
+    for (const MapMark& m : marks_)
+        std::fprintf(f, "mark %08x %.3f %.3f %.3f %s\n", m.world, m.pos[0], m.pos[1], m.pos[2], m.label.c_str());
     std::fclose(f);
     return true;
+}
+
+void Survival::add_mark(uint32_t world, const float pos[3], const std::string& label) {
+    MapMark m;
+    m.world = world;
+    for (int k = 0; k < 3; ++k) m.pos[k] = pos[k];
+    // One line in the save: a newline in a label would end the record.
+    for (char c : label) m.label += (c == '\n' || c == '\r') ? ' ' : c;
+    if (m.label.empty()) m.label = "-";
+    marks_.push_back(m);
+}
+
+std::vector<Survival::MapMark> Survival::marks(uint32_t world) const {
+    std::vector<MapMark> out;
+    for (const MapMark& m : marks_)
+        if (m.world == world) out.push_back(m);
+    return out;
 }
 
 void Survival::remap_items(const ItemTable& previous) {
@@ -546,7 +568,8 @@ void Survival::remap_items(const ItemTable& previous) {
     clamp_to_max();
 }
 
-bool Survival::load(const char* path, std::string& error) {
+bool Survival::load(const char* path, std::string& error, double* legacy_clock) {
+    if (legacy_clock) *legacy_clock = -1.0;
     FILE* f = std::fopen(path, "r");
     if (!f) { error = std::string("no ") + path; return false; }
     char line[256];
@@ -562,6 +585,7 @@ bool Survival::load(const char* path, std::string& error) {
     airborne_ = false;
     held_.clear();
     journal_.clear();
+    marks_.clear();
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     while (std::fgets(line, sizeof line, f)) {
         char key[32] = "", id[96] = "";
@@ -569,7 +593,8 @@ bool Survival::load(const char* path, std::string& error) {
         int a = 0, b = 0;
         if (std::sscanf(line, "%31s", key) != 1) continue;
         const std::string k = key;
-        if (k == "clock" && std::sscanf(line, "%*s %lf", &v) == 1) clock_ = v;
+        // A pre-split save's clock: reported, never applied (survival.h).
+        if (k == "clock" && std::sscanf(line, "%*s %lf", &v) == 1) { if (legacy_clock) *legacy_clock = v; }
         else if (k == "health" && std::sscanf(line, "%*s %lf", &v) == 1) health_ = float(v);
         else if (k == "stamina" && std::sscanf(line, "%*s %lf", &v) == 1) stamina_ = float(v);
         else if (k == "equipped" && std::sscanf(line, "%*s %d", &a) == 1) equipped_ = a;
@@ -589,6 +614,15 @@ bool Survival::load(const char* path, std::string& error) {
             // renamed under a save should not silently forget the recipes
             // it taught, and an id nobody asks about costs a string.
             held_.insert(id);
+        } else if (k == "mark") {
+            unsigned int wid = 0;
+            float p[3] = {0, 0, 0};
+            int used = 0;
+            if (std::sscanf(line, "%*s %x %f %f %f %n", &wid, &p[0], &p[1], &p[2], &used) >= 4 && used > 0) {
+                std::string label = line + used;
+                while (!label.empty() && (label.back() == '\n' || label.back() == '\r')) label.pop_back();
+                add_mark(uint32_t(wid), p, label);
+            }
         } else if (k == "log") {
             char cat[32] = "", subj[96] = "";
             int toast = 0, used = 0;

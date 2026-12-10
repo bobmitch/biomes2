@@ -266,6 +266,10 @@ if(BIOMES2_ENGINE)
     engine/mobs/creatures.cpp
     engine/mobs/locomotion.cpp
     engine/mobs/minds.cpp
+    engine/progress/world_state.cpp
+    engine/progress/site_meanings.cpp
+    engine/progress/progression.cpp
+    engine/save/saves.cpp
     engine/nav/nav_tile.cpp
     engine/nav/nav_world.cpp
     engine/particles/env_probe.cpp

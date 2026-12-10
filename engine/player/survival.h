@@ -31,6 +31,7 @@
 #include "engine/player/journal.h"
 #include "engine/player/recipes.h"
 
+#include <cstdint>
 #include <set>
 #include <string>
 #include <utility>
@@ -183,9 +184,37 @@ public:
     std::vector<std::string> take_messages();
     void say(const std::string& m) { msgs_.push_back(m); }
 
-    // Text, items by id, so the item table can change under a save.
+    // THE CHARACTER'S SAVE (ADR-015 decision 10): text, items by id, so
+    // the item table can change under a save. Inventory, equipped slot,
+    // health, stamina, foods, the held set, the journal and the per-world
+    // records -- everything that goes WITH A PERSON into any world.
+    //
+    // NOT THE CLOCK. Two characters in one world share one day, so the
+    // clock is the world's (saves.h writes it into world.txt) and a
+    // character carried into a second world takes that world's hour, not
+    // the one it left. `clock_` still lives here because this is what
+    // advances it; only where it is SAVED moved. A save from before the
+    // split has a `clock` line, which `load` does not apply and reports
+    // through `legacy_clock` (negative when there is none) so the caller
+    // reading an old flat build/ save can hand it to the world.
     bool save(const char* path, std::string& error) const;
-    bool load(const char* path, std::string& error);
+    bool load(const char* path, std::string& error, double* legacy_clock = nullptr);
+
+    // PER-WORLD RECORDS ON THE CHARACTER (decision 10's fourth row): what a
+    // person knows ABOUT a world is theirs, keyed by its field id, so a
+    // character who marked a shrine in one world does not see that mark in
+    // another and finds it again on coming back. Map marks are the first;
+    // the bed and the explored area will be the same shape. There is no
+    // map UI yet (ADR-015's open question), so a mark is recorded, saved,
+    // listed for the scripts, and written to the journal.
+    struct MapMark {
+        uint32_t world = 0;
+        float pos[3] = {0, 0, 0};
+        std::string label;
+    };
+    void add_mark(uint32_t world, const float pos[3], const std::string& label);
+    std::vector<MapMark> marks(uint32_t world) const;
+    size_t mark_count() const { return marks_.size(); }
 
     // THE ITEM TABLE CHANGED UNDER A LIVE PLAYER (the F12 reload). A slot
     // and a food hold an INDEX, so every one of them has to be read back
@@ -231,6 +260,7 @@ private:
     float peak_y_ = 0.0f;
     float last_fall_ = 0.0f, last_fall_damage_ = 0.0f;
     double clock_ = 14.0 * 3600.0;
+    std::vector<MapMark> marks_;                 // every world's, saved together
     std::vector<std::string> msgs_;
 };
 

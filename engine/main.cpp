@@ -66,6 +66,11 @@
 #include "engine/mobs/locomotion.h"
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
+#include "engine/progress/progression.h"
+#include "engine/progress/site_meanings.h"
+#include "engine/progress/world_state.h"
+#include "engine/save/saves.h"
+#include "worldgen/generator_version.h"
 #include <array>
 #include <memory>
 #include "DetourNavMesh.h"
@@ -75,6 +80,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <string>
@@ -1122,6 +1128,27 @@ bool  g_surv_run = false;       // the window loop is running it
 float g_tree_hit_quiet = 10.0f; // seconds since a log last hit the player
 std::vector<std::string> g_hud_msgs;   // the HUD's message line, drained by the script
 std::string g_prompt;           // what E would do now
+// --- Progression and the save split (ADR-015 phase 5) ---------------------------
+// What has happened in THIS world (decision 8), saved with the world; what a
+// site means (game/data/sites.json); the sites layer 11 placed, as the
+// script sees them; and the script itself (game/scripts/progression.lua).
+engine::progress::WorldState   g_world_state;
+engine::progress::SiteMeanings g_site_meanings;
+std::vector<engine::progress::SiteInfo> g_site_info;
+engine::progress::Progression  g_progress;
+bool g_sites_ok = false, g_progress_ok = false;
+std::string g_site_err, g_progress_err;
+// Decision 10: who is playing and in which world. The character goes with a
+// person; the world defaults to one folder per seed, so running --seed 1
+// after --seed 0 is a different world and F9 there carries the character
+// across. --char-name / --world-name to pick others.
+std::string g_char_name = "player";
+std::string g_world_name;               // "seed<N>" unless named
+// A crater planned before it is needed (decision 7): what prepare_crater
+// was asked for, so commit can dig afresh if the plan went stale.
+struct PreparedCrater { bool have = false; float x = 0, z = 0, diam = 0, depth = 0; } g_prepared;
+bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err);
+engine::progress::Verbs progression_verbs();
 bool  g_jump_was_down = false;
 float g_jump_window = 0.0f;     // seconds a paid-for jump stays asked for
 bool  g_torch_in_hand = false;  // the equipped torch, as last handed to the renderer
@@ -1508,6 +1535,95 @@ void build_remove() {
     hud_say("Took back the " + lower_case(name));
 }
 
+// --- Sites that mean something (ADR-015 phase 5) --------------------------------
+// Where the player is, for the world's own questions ("who is within 40 m of
+// the boss"): the body on foot, the camera otherwise.
+void player_at(float p[3]) {
+    if (g_walk) { p[0] = g_feet[0]; p[1] = g_feet[1]; p[2] = g_feet[2]; }
+    else { p[0] = g_camera.x; p[1] = g_camera.y; p[2] = g_camera.z; }
+}
+
+// The site the player stands at whose sites.json row has an `interact` verb:
+// within its reach of the middle (the kind's own radius unless the row says),
+// in plan, nearest first. Null if none. A site is tens of metres across and
+// the crosshair has nothing to aim at, so standing IN it is the test.
+const engine::progress::SiteInfo* site_in_reach(const engine::progress::SiteMeaning** out) {
+    if (!g_sites_ok) return nullptr;
+    float me[3];
+    player_at(me);
+    const engine::progress::SiteInfo* best = nullptr;
+    float bd = 1e30f;
+    for (const engine::progress::SiteInfo& si : g_site_info) {
+        const engine::progress::SiteMeaning* m = g_site_meanings.of(si.kind);
+        if (!m || m->verb == engine::progress::SiteVerb::None) continue;
+        const float reach = m->reach_m > 0.0f ? m->reach_m : si.radius;
+        const float dx = me[0] - si.x, dz = me[2] - si.z, d2 = dx * dx + dz * dz;
+        if (d2 > reach * reach || d2 >= bd) continue;
+        bd = d2;
+        best = &si;
+        if (out) *out = m;
+    }
+    return best;
+}
+
+// The first item the row accepts that the bag holds, or -1.
+int offering_in_bag(const engine::progress::SiteMeaning& m) {
+    if (!g_surv_ok) return -1;
+    for (const std::string& id : m.accepts) {
+        const int it = g_items.find(id);
+        if (it >= 0 && g_surv.inventory().count_of(it) > 0) return it;
+    }
+    return -1;
+}
+
+std::string offering_names(const engine::progress::SiteMeaning& m) {
+    std::string out;
+    for (size_t i = 0; i < m.accepts.size(); ++i) {
+        const int it = g_items.find(m.accepts[i]);
+        if (i) out += i + 1 == m.accepts.size() ? " or " : ", ";
+        out += lower_case(it >= 0 ? g_items[it].name : m.accepts[i]);
+    }
+    return out;
+}
+
+// What E would say at a site, or "" if the player is at none.
+std::string site_prompt() {
+    const engine::progress::SiteMeaning* m = nullptr;
+    const engine::progress::SiteInfo* si = site_in_reach(&m);
+    if (!si) return std::string();
+    if (m->verb == engine::progress::SiteVerb::Read) return "[E] " + m->prompt + " -- " + m->name;
+    const int it = offering_in_bag(*m);
+    if (it < 0) return m->name + " -- it wants a " + offering_names(*m);
+    return "[E] " + m->prompt + " (" + lower_case(g_items[it].name) + ") -- " + m->name;
+}
+
+// E at a site: an offering (one accepted item out of the bag, then the
+// script's on_offering_placed) or a reading (on_tablet_read). True if the
+// player was at one, whatever came of it.
+bool interact_site() {
+    const engine::progress::SiteMeaning* m = nullptr;
+    const engine::progress::SiteInfo* si = site_in_reach(&m);
+    if (!si) return false;
+    if (!g_progress_ok) {
+        // Nothing would answer: the item stays in the bag.
+        hud_say("Nothing here answers (game/scripts/progression.lua did not load)");
+        return true;
+    }
+    if (m->verb == engine::progress::SiteVerb::Read) {
+        g_progress.tablet_read(*si, 1);
+        return true;
+    }
+    const int it = offering_in_bag(*m);
+    if (it < 0) {
+        hud_say("The " + lower_case(m->name) + " wants a " + offering_names(*m));
+        return true;
+    }
+    if (g_surv.inventory().remove(it, 1) != 1) return true;
+    hud_say("You lay a " + lower_case(g_items[it].name) + " at the " + lower_case(m->name));
+    g_progress.offering_placed(*si, g_items[it].id, 1);
+    return true;
+}
+
 // E: a bundle of wood under the crosshair, else a round of firewood, else
 // the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
@@ -1555,6 +1671,9 @@ void pick_up() {
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name + (left > 0 ? " (inventory full)" : ""));
         return;
     }
+    // A site that means something (sites.json): after anything the
+    // crosshair is on, since a site is the ground under the player.
+    if (interact_site()) return;
     const int item = g_items.find(g_renderer.mushrooms().config().item);
     if (item >= 0 && g_surv.inventory().room_for(item) <= 0) { hud_say("Your inventory is full"); return; }
     if (g_renderer.pick_mushroom(eye, fwd, hand, kPickReach)) {
@@ -1617,7 +1736,9 @@ void update_prompt() {
         const engine::Forage::Species& sp = g_renderer.forage().species(fh.species);
         const int item = g_items.find(sp.item);
         g_prompt = "[E] Pick " + lower_case(item >= 0 ? g_items[item].name : sp.name);
+        return;
     }
+    g_prompt = site_prompt();
 }
 
 // A frame of the player as creatures perceive them: what the body did, this
@@ -2058,6 +2179,16 @@ bool swing_at_creature(const float eye[3], const float dir[3], const engine::pla
     if (died) {
         // The hook first, while it is still live and can be found by id.
         if (g_minds_ok) g_minds.hurt(*m, tool.damage, from);
+        // ...and the world's (ADR-015 decision 8): progression.lua hears
+        // every death, by kind id, where it fell and who struck it. Taken
+        // before kill(), which takes the record with it.
+        if (g_progress_ok) {
+            const std::string kid = g_creature_table.kinds[size_t(m->kind)].id;
+            const float at[3] = {m->pos[0], m->pos[1], m->pos[2]};
+            g_progress.creature_killed(kid, at, id, 1);
+            m = g_creatures.find_live(id);   // the script may have spawned something
+            if (!m) return true;
+        }
         g_creatures.kill(id);
         ++g_killed;
         hud_say(name + " dies");
@@ -2783,10 +2914,166 @@ void fill_view(const engine::Camera& cam, float w, float h, float t,
     v.cap_half = g_physics.character_half_height();
 }
 
+// --- THE SAVE SPLIT (ADR-015 decision 10) ------------------------------------
+// One pair of functions per side, and EVERY caller goes through them: F6/F9,
+// the snapshot (F8, --write-snapshot) and --snapshot's load, and the phase 5
+// test. engine/save/saves.h says which side each thing is on and why.
+
+std::string world_name() {
+    if (!g_world_name.empty()) return g_world_name;
+    return "seed" + std::to_string(static_cast<unsigned long long>(engine::WorldGpu::world_seed));
+}
+
+// Every file the WORLD owns, into `dir`, with world.txt naming the world and
+// holding its clock. False at the first that fails.
+bool save_world(const std::string& dir, std::string& err) {
+    if (!engine::saves::make_dirs(dir)) { err = "cannot make " + dir; return false; }
+    const uint32_t fid = g_renderer.world().field_id();
+    engine::saves::WorldMeta m;
+    m.name = world_name();
+    m.seed = engine::WorldGpu::world_seed;
+    m.generator = worldgen::kGeneratorVersion;
+    m.field_id = fid;
+    m.clock = g_surv_ok ? g_surv.game_seconds() : double(g_renderer.game_time());
+    m.has_clock = true;
+    return engine::saves::write_world_meta(dir, m, err) &&
+           g_renderer.save_edits((dir + "/edits.bin").c_str(), err) &&
+           g_felling.save((dir + "/trees.bin").c_str(), fid, err) &&
+           g_renderer.forage().save((dir + "/forage.bin").c_str(), fid, err) &&
+           g_renderer.drops().save((dir + "/drops.bin").c_str(), fid, err) &&
+           (!g_build_ok || g_structures.save((dir + "/structures.bin").c_str(), fid, err)) &&
+           (!g_creatures_ok || g_creatures.save((dir + "/mobs.bin").c_str(), err)) &&
+           g_world_state.save((dir + "/world_state.txt").c_str(), fid, err);
+}
+
+struct WorldLoad {
+    bool any = false;          // something was read
+    bool mismatch = false;     // a file (or world.txt) belongs to another world
+    bool meta = false;         // world.txt was there
+    std::string err;
+};
+
+// Every file the WORLD owns, out of `dir`. A file that is not there is left
+// alone (an older snapshot holds three of the eight); a world.txt naming
+// ANOTHER field id refuses the whole folder, because each file would refuse
+// itself anyway and the one honest message is "that is another world".
+WorldLoad load_world(const std::string& dir) {
+    WorldLoad r;
+    const uint32_t fid = g_renderer.world().field_id();
+    engine::saves::WorldMeta m;
+    std::string merr;
+    if (engine::saves::read_world_meta(dir, m, merr)) {
+        r.meta = true;
+        if (m.field_id != fid) {
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "%s is world %08x (seed %llu, generator %d), this is %08x",
+                          dir.c_str(), m.field_id, static_cast<unsigned long long>(m.seed), m.generator, fid);
+            r.err = buf;
+            r.mismatch = true;
+            return r;
+        }
+        if (m.has_clock) {
+            if (g_surv_ok) g_surv.set_game_seconds(m.clock);
+            g_renderer.set_game_time(m.clock);
+            r.any = true;
+        }
+    }
+    std::string err;
+    bool mis = false;
+    const bool ok1 = g_renderer.load_edits((dir + "/edits.bin").c_str(), err, mis);
+    r.mismatch = r.mismatch || mis;
+    mis = false;
+    const bool ok2 = g_felling.load((dir + "/trees.bin").c_str(), fid, err, mis);
+    r.mismatch = r.mismatch || mis;
+    const bool ok3 = g_renderer.forage().load((dir + "/forage.bin").c_str(), fid, err);
+    mis = false;
+    const bool ok4 = g_renderer.drops().load((dir + "/drops.bin").c_str(), fid, err, mis);
+    r.mismatch = r.mismatch || mis;
+    mis = false;
+    const bool ok5 = g_build_ok && g_structures.load((dir + "/structures.bin").c_str(), fid, err, mis);
+    r.mismatch = r.mismatch || mis;
+    const bool ok6 = g_creatures_ok && g_creatures.load((dir + "/mobs.bin").c_str(), err);
+    if (ok6) { g_mob_anim.clear(); g_loco.clear(); g_minds.clear(); g_combat.clear(); }
+    mis = false;
+    // A world with no world_state.txt is a world where nothing has happened
+    // yet: WorldState::load clears and says true, which is what keeps the
+    // state of the world LEFT from leaking into the one arrived in.
+    const bool ok7 = g_world_state.load((dir + "/world_state.txt").c_str(), fid, err, mis);
+    r.mismatch = r.mismatch || mis;
+    if (g_nav_ok) g_nav.invalidate_all();
+    r.any = r.any || ok1 || ok2 || ok3 || ok4 || ok5 || ok6 ||
+            engine::saves::file_exists(dir + "/world_state.txt");
+    (void)ok7;
+    if (r.err.empty()) r.err = err;
+    return r;
+}
+
+// The CHARACTER: Survival's own save (inventory, health, stamina, foods, the
+// held set, the journal and its per-world marks), and never the clock.
+bool save_character(const std::string& path, std::string& err) {
+    if (!g_surv_ok) { err = "no item table, so no character"; return false; }
+    const size_t slash = path.find_last_of('/');
+    if (slash != std::string::npos && !engine::saves::make_dirs(path.substr(0, slash))) {
+        err = "cannot make " + path.substr(0, slash);
+        return false;
+    }
+    return g_surv.save(path.c_str(), err);
+}
+
+// `legacy_clock` gets a pre-split save's clock (or < 0); it is NOT applied
+// here, since a character carried into a world takes that world's hour.
+bool load_character(const std::string& path, std::string& err, double* legacy_clock = nullptr) {
+    if (!g_surv_ok) { err = "no item table, so no character"; return false; }
+    if (!g_surv.load(path.c_str(), err, legacy_clock)) return false;
+    g_surv.reset_fall();
+    g_jump_window = 0.0f;
+    return true;
+}
+
+// F6: this world into its folder and this character into its file.
+void save_game() {
+    std::string err;
+    const std::string wd = engine::saves::world_dir(world_name());
+    const std::string cp = engine::saves::character_path(g_char_name);
+    const bool w = save_world(wd, err);
+    const bool c = w && (!g_surv_ok || save_character(cp, err));
+    hud_say(w && c ? "Saved " + world_name() + " and " + engine::saves::clean_name(g_char_name)
+                   : "Save FAILED: " + err);
+}
+
+// F9: the world first (it sets the clock), then the character (which does
+// not touch it). With nothing in build/saves/ yet, the flat pre-split save
+// in build/ is read instead -- its player.txt clock handed to the world.
+void load_game() {
+    const std::string wd = engine::saves::world_dir(world_name());
+    const std::string cp = engine::saves::character_path(g_char_name);
+    const bool split = engine::saves::file_exists(wd + "/world.txt") || engine::saves::file_exists(cp);
+    std::string cerr;
+    if (split) {
+        const WorldLoad w = load_world(wd);
+        if (w.mismatch && w.meta) { hud_say("Load REFUSED: " + w.err); return; }
+        const bool c = load_character(cp, cerr);
+        if (!w.any && !c) { hud_say("Nothing to load"); return; }
+        hud_say(std::string("Loaded ") + (w.any ? world_name() : std::string("no world")) + " and " +
+                (c ? engine::saves::clean_name(g_char_name) : std::string("no character")) +
+                (w.mismatch ? " (some files were made in another world)" : ""));
+        return;
+    }
+    const WorldLoad w = load_world("build");
+    double legacy_clock = -1.0;
+    const bool c = load_character("build/player.txt", cerr, &legacy_clock);
+    if (c && legacy_clock >= 0.0) {
+        g_surv.set_game_seconds(legacy_clock);
+        g_renderer.set_game_time(legacy_clock);
+    }
+    hud_say(w.any || c ? "Loaded the old flat save in build/ (F6 now writes build/saves/)" : "Nothing to load");
+}
+
 // F8: a folder that stands someone else exactly here. snapshot.txt's "args:"
 // line is command-line flags (camera, time, fixed weather, exposure, torch,
-// walking), which --snapshot <dir> appends to the command line; edits.bin,
-// trees.bin and structures.bin are F6's saves; shot.bmp and shot.bmp.txt
+// walking), which --snapshot <dir> appends to the command line; the rest of
+// the folder is a WORLD save and a character (save_world, save_character --
+// F6's own); shot.bmp and shot.bmp.txt
 // are this view as a still, its exposure report included (the meter, the
 // histogram), so what the screen showed can be compared with what a rerun
 // shows. Returns the folder, or "" if it could not be written.
@@ -2800,14 +3087,14 @@ std::string write_snapshot(const engine::ViewConstants& view) {
     const std::string dir = std::string("build/snapshots/") + name;
     if (!CreateDirectoryA(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return "";
     std::string err;
-    g_renderer.save_edits((dir + "/edits.bin").c_str(), err);
-    g_felling.save((dir + "/trees.bin").c_str(), g_renderer.world().field_id(), err);
-    // What the player has BUILT. A snapshot is for standing exactly where
-    // someone was, and since ADR-009 phase 2 that is as likely to be a hut
-    // as a hillside -- without it a snapshot reproduces the view with the
-    // building gone, which is what makes a report about one impossible to
-    // follow up. F6 writes build/structures.bin; this is its own copy.
-    if (g_build_ok) g_structures.save((dir + "/structures.bin").c_str(), g_renderer.world().field_id(), err);
+    // A COPY OF THE WORLD (ADR-015 decision 10): every file F6 writes for
+    // the world -- the edits, the felled trees, what is BUILT (a snapshot is
+    // for standing exactly where someone was, and that is as likely to be a
+    // hut as a hillside), the creatures, the drops, the picks, the clock and
+    // the world state -- through the same save_world F6 uses, so the two
+    // cannot drift. And, optionally per the decision, the character.
+    save_world(dir, err);
+    if (g_surv_ok) save_character(dir + "/character.txt", err);
     FILE* f = std::fopen((dir + "/snapshot.txt").c_str(), "w");
     if (!f) return "";
     const engine::WeatherState& ws = g_renderer.weather_state();
@@ -2842,8 +3129,8 @@ std::string write_snapshot(const engine::ViewConstants& view) {
                  g_renderer.edits().edited_voxels(), g_renderer.edits().brick_count());
     std::fprintf(f, "# near field: %s, %s; heightfield GI %s\n", g_renderer.near_field_on() ? "on" : "off",
                  g_renderer.near_field().ready() ? "ready" : "not ready", g_renderer.hfgi() ? "on" : "off");
-    std::fprintf(f, "# campfires: %zu; pieces built: %zu; not kept: logs' poses beyond trees.bin, "
-                    "the clock's own weather\n",
+    std::fprintf(f, "# campfires: %zu; pieces built: %zu; a world (world.txt and its files) and a character "
+                    "(character.txt); not kept: logs' poses beyond trees.bin, the clock's own weather\n",
                  g_renderer.lights().size(), g_build_ok ? g_structures.pieces().size() : size_t(0));
     std::fclose(f);
     g_renderer.capture(view, (dir + "/shot.bmp").c_str(), err);
@@ -3491,6 +3778,10 @@ void watch_data_files() {
     g_watch.watch("pieces", "game/data/pieces.json");
     g_watch.watch("creatures", "game/data/creatures.json");
     g_watch.watch("particles", "game/data/particles.json");
+    // ADR-015 phase 5: what a site means and the rules of progress, one key
+    // -- the script reads the table, so the two go in together.
+    g_watch.watch("progression", "game/data/sites.json");
+    g_watch.watch("progression", "game/scripts/progression.lua");
     // The UI's scripts and its documents are one reload (one Lua state
     // owns the documents); the creature minds are another. The shared
     // modules under game/scripts are watched by both, since either side
@@ -3652,6 +3943,32 @@ int reload_data(std::vector<std::string>& lines) {
         else if (key == "pieces") ok = reload_pieces(note);
         else if (key == "creatures") ok = reload_creatures(note);
         else if (key == "particles") ok = reload_particle_table(note);
+        else if (key == "progression") {
+            // Phase 0's rule: what will not load is refused and the old one
+            // stays. The table into a temporary, and the script tried in a
+            // state of its own, before either touches what is running. The
+            // WORLD STATE is not reloaded: it is the world's, not a table.
+            engine::progress::SiteMeanings trial_m;
+            std::string merr;
+            if (!load_site_meanings(trial_m, merr)) { ok = false; note = merr; }
+            else {
+                engine::progress::Progression trial_p;
+                std::string perr;
+                if (!trial_p.init("game/scripts/progression.lua", &trial_m, &g_site_info, &g_world_state,
+                                  progression_verbs(), perr)) {
+                    ok = false;
+                    note = perr;
+                } else {
+                    trial_p.shutdown();
+                    g_site_meanings = trial_m;   // into it, not over it: the address stays
+                    g_sites_ok = true;
+                    g_progress_ok = g_progress.init("game/scripts/progression.lua", &g_site_meanings, &g_site_info,
+                                                    &g_world_state, progression_verbs(), perr);
+                    ok = g_progress_ok;
+                    note = ok ? std::to_string(g_site_meanings.size()) + " site kinds, progression.lua" : perr;
+                }
+            }
+        }
         else if (key == "ui") {
             // THE GPU FIRST. Ui::shutdown frees the overlay's own pipeline
             // and descriptor heap, and a frame in flight may still be
@@ -3801,6 +4118,146 @@ Breach breach_strike(float x, float z, float diam, float depth, bool sync, bool 
     b.blast_ms = double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(fq.QuadPart);
     b.dig_ms = double(q2.QuadPart - q1.QuadPart) * 1000.0 / double(fq.QuadPart);
     return b;
+}
+
+// DECISION 7'S PREPARED BREACH: the crater planned when the boss is
+// SUMMONED (its 130-170 ms on the worker while the fight is on) and landed
+// at the kill, which then pays only the write under the flash. The plan is
+// a cache (Renderer::prepare_dig): anything that writes the store meanwhile
+// discards it and commit digs afresh, so the crater always lands and is
+// only sometimes slow. One prepared at a time; a crater in flight refuses.
+bool prepare_crater(float x, float z, float diam, float depth) {
+    if (g_renderer.dig_in_flight()) return false;
+    const float Rc = 0.5f * diam;
+    const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
+    const float ground = g_renderer.world().height(x, z);
+    if (!g_renderer.prepare_dig(x, ground - depth + r, z, r, -4.0f, 1)) return false;
+    g_prepared.have = true;
+    g_prepared.x = x; g_prepared.z = z; g_prepared.diam = diam; g_prepared.depth = depth;
+    return true;
+}
+
+bool commit_crater(bool bolt, bool blast) {
+    if (!g_prepared.have) return false;
+    g_prepared.have = false;
+    if (g_renderer.commit_prepared_dig()) {
+        // The plan lands on the next breach_frame; the bolt and the blast
+        // are this frame's, exactly as breach_strike does them.
+        const float Rc = 0.5f * g_prepared.diam;
+        if (bolt) g_renderer.summon_strike(g_prepared.x, g_prepared.z, 3.0f);
+        const float centre[3] = {g_prepared.x, g_renderer.world().height(g_prepared.x, g_prepared.z), g_prepared.z};
+        if (blast) g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
+        return true;
+    }
+    // Stale: a write since threw the plan away. Dig it now, the slow way.
+    return breach_strike(g_prepared.x, g_prepared.z, g_prepared.diam, g_prepared.depth, false, bolt, blast).started;
+}
+
+// --- ADR-015 phase 5: the sites as the script sees them, sites.json, and
+// progression.lua with its verbs. After the world, the items and the
+// creatures; F12 calls it again when sites.json or the script moves.
+bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err) {
+    const worldgen::SiteTable& st = g_renderer.world().table().sites;
+    std::vector<std::string> names;
+    for (const worldgen::SiteKind& k : st.kinds) names.push_back(k.name);
+    return into.load("game/data/sites.json", names, g_surv_ok ? &g_items : nullptr, err);
+}
+
+engine::progress::Verbs progression_verbs() {
+    engine::progress::Verbs v;
+    v.players_within = [](const float pos[3], float r) {
+        std::vector<int> out;
+        float me[3];
+        player_at(me);
+        const float dx = me[0] - pos[0], dy = me[1] - pos[1], dz = me[2] - pos[2];
+        if (dx * dx + dy * dy + dz * dz <= r * r) out.push_back(1);
+        return out;
+    };
+    v.player_pos = [](int who, float out[3]) {
+        if (who != 1) return false;
+        player_at(out);
+        return true;
+    };
+    // THROUGH Survival::give, the one place a player comes to have held a
+    // thing -- so a Gift is held, and teaches whatever it unlocks. What does
+    // not fit is set down at their feet rather than lost.
+    v.give = [](int who, const std::string& item, int count, std::string& why) {
+        if (who != 1) { why = "no such player"; return -1; }
+        if (!g_surv_ok) { why = "no item table"; return -1; }
+        const int it = g_items.find(item);
+        if (it < 0) { why = "items.json does not list '" + item + "'"; return -1; }
+        if (count <= 0) return 0;
+        const int left = g_surv.give(it, count);
+        if (left > 0) {
+            float at[3];
+            player_at(at);
+            g_renderer.drops().add(item, left, at, g_surv.game_seconds());
+        }
+        return count - left;
+    };
+    v.spawn_creature = [](const std::string& kind, const float pos[3]) -> uint32_t {
+        if (!g_creatures_ok) return 0;
+        const int k = g_creature_table.find(kind);
+        if (k < 0) return 0;
+        return g_creatures.spawn_at(k, pos, 0.0f, g_surv_ok ? g_surv.game_seconds() : 0.0);
+    };
+    v.crater = [](const float pos[3], float radius, float depth, bool bolt, bool blast) {
+        return breach_strike(pos[0], pos[2], 2.0f * radius, depth, false, bolt, blast).started;
+    };
+    v.prepare_crater = [](const float pos[3], float radius, float depth) {
+        return prepare_crater(pos[0], pos[2], 2.0f * radius, depth);
+    };
+    v.commit_crater = [](bool bolt, bool blast) { return commit_crater(bolt, blast); };
+    // On the CHARACTER, keyed by this world (decision 10's fourth row).
+    v.mark = [](int who, const float pos[3], const std::string& label) {
+        if (who != 1 || !g_surv_ok) return;
+        g_surv.add_mark(g_renderer.world().field_id(), pos, label);
+        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Discovery,
+                             "Marked on your map: " + label, std::string(), true);
+    };
+    v.say = [](int who, const std::string& text) { if (who == 1) hud_say(text); };
+    v.journal = [](int who, const std::string& text) {
+        if (who != 1 || !g_surv_ok) return;
+        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Milestone, text, std::string(),
+                             true);
+    };
+    v.clock = []() { return g_surv_ok ? g_surv.game_seconds() : double(g_renderer.game_time()); };
+    return v;
+}
+
+void init_progression() {
+    const engine::WorldGpu& wg = g_renderer.world();
+    const worldgen::SiteTable& st = wg.table().sites;
+    g_site_info.clear();
+    for (const worldgen::SeedWorld::Site& s : wg.world().sites) {
+        engine::progress::SiteInfo si;
+        si.id = s.id;
+        si.kind = s.kind;
+        si.kind_name = st.kinds[size_t(s.kind)].name;
+        si.x = s.x;
+        si.z = s.z;
+        si.y = s.floor_y;
+        si.radius = st.kinds[size_t(s.kind)].radius_m;
+        g_site_info.push_back(si);
+    }
+    g_site_err.clear();
+    g_sites_ok = load_site_meanings(g_site_meanings, g_site_err);
+    g_progress_err.clear();
+    g_progress_ok = g_progress.init("game/scripts/progression.lua", g_sites_ok ? &g_site_meanings : nullptr,
+                                    &g_site_info, &g_world_state, progression_verbs(), g_progress_err);
+    if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+        int interactive = 0;
+        for (const engine::progress::SiteMeaning& m : g_site_meanings.rows())
+            interactive += m.verb != engine::progress::SiteVerb::None ? 1 : 0;
+        std::fprintf(sf, "           sites: %zu placed; sites.json %s (%zu kinds mean something, %d interact)\n",
+                     g_site_info.size(), g_sites_ok ? "loaded" : g_site_err.c_str(), g_site_meanings.size(),
+                     interactive);
+        std::fprintf(sf, "     progression: %s; saves go to %s and %s\n",
+                     g_progress_ok ? "game/scripts/progression.lua loaded" : g_progress_err.c_str(),
+                     engine::saves::world_dir(world_name()).c_str(),
+                     engine::saves::character_path(g_char_name).c_str());
+        std::fclose(sf);
+    }
 }
 
 // A crater worked out on a worker lands on the frame it is ready; whatever
@@ -6677,6 +7134,633 @@ struct SwappedFile {
     }
 };
 
+// --progress-test (ADR-015 phase 5): the progression API, sites.json and the
+// save split, headless. build/progress_test.txt says PASS or FAIL per check;
+// the exit code is the number of failures. Five parts:
+//   A. sites.json's loader and its refusals, on tables it writes itself;
+//   B. the world state: types, refusals, a round trip, another world refused;
+//   C. the Lua host through THE WINDOW'S OWN PATH -- a fixture script and
+//      fixture table, the player stood at a real shrine and a real ruin,
+//      update_prompt and pick_up as E calls them, a creature killed by
+//      swing_at_creature, every verb answered, a prepared crater committed
+//      by the script, a stale one dug afresh, a hook that errors;
+//   D. the SHIPPING sites.json and progression.lua end to end;
+//   E. the save split, which is the phase's own acceptance test: a character
+//      saved in world A loads into world B with its inventory and held set,
+//      and B's clock, edits and world state are B's own -- in this process
+//      (two worlds of one seed, two folders) and then ACROSS SEEDS, in a
+//      second process this one starts (--progress-carry --seed 1), whose
+//      character comes back with both worlds' marks.
+namespace {
+struct ProgressCheck {
+    FILE* f;
+    int fails = 0;
+    void operator()(bool ok, const std::string& what) {
+        std::fprintf(f, "  [%s] %s\n", ok ? "ok" : "FAIL", what.c_str());
+        if (!ok) ++fails;
+    }
+};
+
+std::string ws_text(const char* key) {
+    const engine::progress::WorldState::Value* v = g_world_state.get(key);
+    if (!v) return "(nil)";
+    if (v->type == engine::progress::WorldState::Value::String) return v->str;
+    if (v->type == engine::progress::WorldState::Value::Bool) return v->b ? "true" : "false";
+    char b[64];
+    std::snprintf(b, sizeof b, "%g", v->num);
+    return b;
+}
+
+void write_text(const std::string& path, const std::string& text) {
+    if (FILE* w = std::fopen(path.c_str(), "w")) {
+        std::fputs(text.c_str(), w);
+        std::fclose(w);
+    }
+}
+
+std::string read_text(const std::string& path) {
+    std::string out;
+    if (FILE* r = std::fopen(path.c_str(), "r")) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, r)) > 0) out.append(buf, n);
+        std::fclose(r);
+    }
+    return out;
+}
+
+// Stand the player at (x, z) on the ground, looking up at the sky so the
+// crosshair is on nothing a pick could take first.
+void stand_at(float x, float z) {
+    g_walk = true;
+    g_feet[0] = x;
+    g_feet[2] = z;
+    g_feet[1] = g_renderer.ground_below(x, z, g_renderer.world().height(x, z) + 30.0f);
+    g_camera.x = x;
+    g_camera.y = g_feet[1] + 1.6f;
+    g_camera.z = z;
+    g_camera.pitch = 1.4f;
+}
+
+const engine::progress::SiteInfo* nearest_site(const char* kind, float x, float z) {
+    const engine::progress::SiteInfo* best = nullptr;
+    float bd = 1e30f;
+    for (const engine::progress::SiteInfo& s : g_site_info) {
+        if (s.kind_name != kind) continue;
+        const float d = (s.x - x) * (s.x - x) + (s.z - z) * (s.z - z);
+        if (d < bd) { bd = d; best = &s; }
+    }
+    return best;
+}
+
+// Is the point `below` metres under the generated ground dug out (air)?
+bool dug_at(float x, float z, float below) {
+    const float y = g_renderer.world().height(x, z) - below;
+    return g_renderer.edited_density(x, y, z) <= 0.0f;
+}
+
+int item_count(const char* id) {
+    const int it = g_items.find(id);
+    return it < 0 ? -1 : g_surv.inventory().count_of(it);
+}
+}  // namespace
+
+int run_progress_test(const char* cmdline) {
+    FILE* f = std::fopen("build/progress_test.txt", "w");
+    if (!f) return 1;
+    ProgressCheck check{f};
+    char buf[512];
+    const uint32_t fid = g_renderer.world().field_id();
+    const std::string root = "build/progress_test";
+    engine::saves::make_dirs(root + "/worlds");
+    engine::saves::make_dirs(root + "/characters");
+    std::fprintf(f, "--progress-test: ADR-015 phase 5 -- the progression API, sites.json, the save split\n");
+    std::fprintf(f, "world %08x (seed %llu), %zu sites placed\n", fid,
+                 static_cast<unsigned long long>(engine::WorldGpu::world_seed), g_site_info.size());
+    if (!g_surv_ok) {
+        std::fprintf(f, "VOID: items.json did not load, so there is no character\n");
+        std::fclose(f);
+        return 1;
+    }
+    // The world as it starts, to come back to between parts.
+    std::string err;
+    const std::string pristine = root + "/worlds/pristine";
+    g_world_state.clear();
+    const bool saved0 = save_world(pristine, err);
+    check(saved0, "the starting world saves " + err);
+
+    // --- A. sites.json -------------------------------------------------------
+    std::fprintf(f, "\nA. sites.json: the shipping table, and what the loader refuses\n");
+    {
+        check(g_sites_ok, "the shipping game/data/sites.json loads " + g_site_err);
+        const worldgen::SiteTable& st = g_renderer.world().table().sites;
+        int shrine = -1;
+        for (size_t k = 0; k < st.kinds.size(); ++k)
+            if (st.kinds[k].name == "satyr_shrine") shrine = int(k);
+        const engine::progress::SiteMeaning* sm = g_site_meanings.of(shrine);
+        check(sm && sm->verb == engine::progress::SiteVerb::Offer && !sm->accepts.empty() &&
+                  sm->accepts[0] == "satyr_offering",
+              "the shrine OFFERs and accepts satyr_offering");
+        std::vector<std::string> names;
+        for (const worldgen::SiteKind& k : st.kinds) names.push_back(k.name);
+        auto attempt = [&](const char* json, std::string& why) {
+            const std::string p = root + "/sites_fixture.json";
+            write_text(p, json);
+            engine::progress::SiteMeanings m;
+            why.clear();
+            return m.load(p.c_str(), names, &g_items, why);
+        };
+        std::string why;
+        bool ok = !attempt("{\"kinds\": {\"satyr_shrin\": {}}}", why) && why.find("satyr_shrin") != std::string::npos;
+        check(ok, "a kind archetypes.json has not got is REFUSED by name: " + why);
+        ok = !attempt("{\"kinds\": {\"ruin\": {\"interact\": {\"verb\": \"dance\"}}}}", why) &&
+             why.find("dance") != std::string::npos;
+        check(ok, "a verb outside the vocabulary is refused: " + why);
+        ok = !attempt("{\"kinds\": {\"ruin\": {\"interact\": {\"verb\": \"offer\", \"accepts\": [\"no_such\"]}}}}",
+                      why) && why.find("no_such") != std::string::npos;
+        check(ok, "an offering items.json does not list is refused: " + why);
+        ok = !attempt("{\"kinds\": {\"ruin\": {\"interact\": {\"verb\": \"offer\", \"accepts\": []}}}}", why);
+        check(ok, "an offer that accepts nothing is refused: " + why);
+        ok = attempt("{\"_note\": \"x\", \"kinds\": {\"_c\": 1, \"ruin\": {\"name\": \"R\"}}}", why);
+        check(ok, "a key starting with '_' is a comment " + why);
+    }
+
+    // --- B. the world state --------------------------------------------------
+    std::fprintf(f, "\nB. the world state\n");
+    {
+        using V = engine::progress::WorldState::Value;
+        engine::progress::WorldState ws;
+        V n; n.type = V::Number; n.num = 3.5;
+        V s; s.type = V::String; s.str = "a string with spaces";
+        V b; b.type = V::Bool; b.b = true;
+        check(ws.set("boss.satyr_lord", n) && ws.set("breach.site", s) && ws.set("tablet.1", b),
+              "a number, a string and a boolean go in");
+        check(!ws.set("two words", n) && !ws.set("", n), "a key that is not one word is refused");
+        V nl; nl.type = V::String; nl.str = "line\nbreak";
+        check(!ws.set("x", nl), "a string with a newline is refused, not mangled");
+        const std::string p = root + "/ws.txt";
+        std::string e;
+        bool mis = false;
+        engine::progress::WorldState back;
+        check(ws.save(p.c_str(), fid, e) && back.load(p.c_str(), fid, e, mis) && back.size() == 3 &&
+                  back.get("boss.satyr_lord")->num == 3.5 && back.get("breach.site")->str == s.str &&
+                  back.get("tablet.1")->b,
+              "it comes back through a save, typed");
+        engine::progress::WorldState other;
+        other.set("keep", n);
+        check(!other.load(p.c_str(), fid ^ 1u, e, mis) && mis && other.get("keep"),
+              "another world's is refused, and what was there stays");
+        check(other.load((root + "/no_such_file.txt").c_str(), fid, e, mis) && other.size() == 0,
+              "no file is a world where nothing has happened: empty, and true");
+    }
+
+    // --- C. the Lua host, through the window's own path ---------------------
+    std::fprintf(f, "\nC. events and verbs, through E and the swing (a fixture script and table)\n");
+    const engine::progress::SiteInfo* shrine = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+    const engine::progress::SiteInfo* ruin = nearest_site("ruin", g_spawn.x, g_spawn.z);
+    if (!shrine || !ruin) {
+        check(false, "this world has a shrine and a ruin to stand at");
+    } else {
+        std::snprintf(buf, sizeof buf, "nearest shrine %u at (%.0f, %.0f), %.0f m from spawn; ruin %u at (%.0f, %.0f)",
+                      shrine->id, shrine->x, shrine->z, std::hypot(shrine->x - g_spawn.x, shrine->z - g_spawn.z),
+                      ruin->id, ruin->x, ruin->z);
+        std::fprintf(f, "  %s\n", buf);
+        const std::string tp = root + "/sites_fixture.json";
+        write_text(tp, "{\"kinds\": {\n"
+                       " \"satyr_shrine\": {\"name\": \"Test shrine\", \"tier\": 7, \"reach_m\": 30,\n"
+                       "   \"interact\": {\"verb\": \"offer\", \"prompt\": \"Offer it\", \"accepts\": [\"strawberry\"]}},\n"
+                       " \"ruin\": {\"name\": \"Test ruin\", \"reach_m\": 20,\n"
+                       "   \"interact\": {\"verb\": \"read\", \"prompt\": \"Read the stone\"}}}}\n");
+        const std::string sp = root + "/progress_fixture.lua";
+        write_text(sp,
+                   "local P = {}\n"
+                   "local function note(k, v) world_state.set('t.' .. k, v) end\n"
+                   "function P.on_offering_placed(site, item, player)\n"
+                   "  note('offer', site.kind .. '/' .. item .. '/' .. player)\n"
+                   "  note('site_name', site.name)\n"
+                   "  note('give', give(player, 'wood', 3) or -1)\n"
+                   "  local bad, why = give(player, 'no_such_item', 1)\n"
+                   "  note('give_bad', bad == nil and why or 'accepted')\n"
+                   "  note('within', #players_within(site, 1000))\n"
+                   "  note('within_far', #players_within({x = site.x + 5000, y = site.y, z = site.z}, 10))\n"
+                   "  local me = player_pos(player)\n"
+                   "  note('pos_ok', me ~= nil and math.abs(me.x - site.x) < 40)\n"
+                   "  map.mark(site, 'fixture mark')\n"
+                   "  local m = sites.meaning(site.kind)\n"
+                   "  note('meaning_tier', m and m.tier or -1)\n"
+                   "  local n = sites.nearest(site.kind, site)\n"
+                   "  note('nearest_is_it', n ~= nil and n.id == site.id)\n"
+                   "  note('list_n', #sites.list(site.kind))\n"
+                   "  note('get_ok', sites.get(site.id) ~= nil)\n"
+                   "  note('clock_ok', clock() > 0)\n"
+                   "  journal(player, 'fixture journal line')\n"
+                   "end\n"
+                   "function P.on_tablet_read(site, player)\n"
+                   "  note('tablet', site.kind .. '/' .. player)\n"
+                   "  note('prepared', edit.prepare_crater({x = site.x + 45, y = site.y, z = site.z}, 5, 2))\n"
+                   "end\n"
+                   "function P.on_creature_killed(kind, pos, ev)\n"
+                   "  note('kill', kind .. '/' .. ev.killer)\n"
+                   "  note('committed', edit.commit_crater({}))\n"
+                   "  note('respawn', spawn_creature(kind, pos) ~= nil)\n"
+                   "  error('a hook that fails')\n"
+                   "end\n"
+                   "return P\n");
+        engine::progress::SiteMeanings fixture;
+        std::vector<std::string> names;
+        for (const worldgen::SiteKind& k : g_renderer.world().table().sites.kinds) names.push_back(k.name);
+        std::string e;
+        const bool floaded = fixture.load(tp.c_str(), names, &g_items, e);
+        check(floaded, "the fixture table loads " + e);
+        g_site_meanings = fixture;
+        g_sites_ok = true;
+        g_progress_ok = g_progress.init(sp, &g_site_meanings, &g_site_info, &g_world_state, progression_verbs(), e);
+        check(g_progress_ok, "the fixture script loads " + e);
+        g_world_state.clear();
+        g_surv.new_game(14.0f);
+        g_surv.set_game_seconds(2.0 * 86400.0 + 10.0 * 3600.0);
+        const int berry = g_items.find("strawberry");
+        g_surv.give(berry, 2);
+        const bool was_captured = g_captured, was_paused = g_paused;
+        g_captured = true;
+        g_paused = false;
+
+        // C1. An offering, as E makes it.
+        stand_at(shrine->x + 4.0f, shrine->z);
+        update_prompt();
+        check(g_prompt.find("[E] Offer it (strawberries) -- Test shrine") == 0, "the prompt at the shrine: " + g_prompt);
+        const size_t ev0 = g_progress.events();
+        pick_up();
+        check(item_count("strawberry") == 1, "E took ONE strawberry out of the bag");
+        check(g_progress.events() == ev0 + 1, "and raised on_offering_placed once");
+        check(ws_text("t.offer") == "satyr_shrine/strawberry/1",
+              "the hook saw the site, the item, the player: " + ws_text("t.offer"));
+        check(ws_text("t.site_name") == "Test shrine", "a site's name is the table's");
+        check(ws_text("t.give") == "3" && item_count("wood") == 3 && g_surv.held("wood"),
+              "give() put 3 wood in the bag THROUGH DISCOVERY (wood is held)");
+        check(ws_text("t.give_bad").find("items.json") != std::string::npos,
+              "give() of an unknown item is nil and why: " + ws_text("t.give_bad"));
+        check(ws_text("t.within") == "1" && ws_text("t.within_far") == "0",
+              "players_within: the player near the shrine, nobody 5 km off");
+        check(ws_text("t.pos_ok") == "true", "player_pos stands where the player stands");
+        check(g_surv.marks(fid).size() == 1 && g_surv.marks(fid)[0].label == "fixture mark",
+              "map.mark went on the CHARACTER, keyed by this world");
+        check(ws_text("t.meaning_tier") == "7", "sites.meaning hands the script the whole row (tier 7)");
+        int nshrines = 0;
+        for (const engine::progress::SiteInfo& s : g_site_info) nshrines += s.kind_name == "satyr_shrine" ? 1 : 0;
+        check(ws_text("t.nearest_is_it") == "true" && ws_text("t.get_ok") == "true" &&
+                  ws_text("t.list_n") == std::to_string(nshrines),
+              "sites.nearest, sites.get and sites.list (" + ws_text("t.list_n") + " shrines)");
+        check(ws_text("t.clock_ok") == "true", "clock() is the game's");
+        check(!g_surv.journal().entries().empty() &&
+                  g_surv.journal().entries().back().text == "fixture journal line",
+              "journal() wrote the player's journal");
+
+        // C2. No offering in the bag: the prompt says what it wants, E does nothing.
+        g_surv.inventory().remove(berry, 1);
+        update_prompt();
+        check(g_prompt.find("Test shrine -- it wants a strawberries") == 0, "with none: " + g_prompt);
+        const size_t ev1 = g_progress.events();
+        pick_up();
+        check(g_progress.events() == ev1, "and E there raises nothing");
+
+        // C3. Far from every site: nothing in reach.
+        stand_at(g_spawn.x + 3000.0f, g_spawn.z + 3000.0f);
+        const engine::progress::SiteMeaning* none = nullptr;
+        check(!site_in_reach(&none), "3 km off, no site is in reach");
+
+        // C4. A tablet, and a crater the script PREPARES there.
+        stand_at(ruin->x + 2.0f, ruin->z);
+        update_prompt();
+        check(g_prompt.find("[E] Read the stone -- Test ruin") == 0, "the prompt at the ruin: " + g_prompt);
+        const uint64_t serial0 = g_renderer.dig_serial();
+        pick_up();
+        check(ws_text("t.tablet") == "ruin/1", "E raised on_tablet_read: " + ws_text("t.tablet"));
+        check(ws_text("t.prepared") == "true" && g_renderer.dig_prepared(),
+              "edit.prepare_crater planned a crater on its worker and HELD it");
+        for (int i = 0; i < 200 && !g_renderer.finish_async_dig(false); ++i) Sleep(5);
+        check(g_renderer.dig_serial() == serial0 && g_renderer.dig_prepared(),
+              "however long it waits, a held plan does not land");
+
+        // C5. A kill, by the player's own swing.
+        const int kind = g_creature_table.find("mimic");
+        if (kind < 0 || !g_creatures_ok) {
+            check(false, "creatures.json has a mimic to kill");
+        } else {
+            const float at[3] = {g_feet[0], g_feet[1], g_feet[2] + 1.6f};
+            const uint32_t id = g_creatures.spawn_at(kind, at, 3.14159f, g_surv.game_seconds());
+            const size_t live0 = g_creatures.live().size();
+            engine::mobs::Mob* m = g_creatures.find_live(id);
+            float eye[3] = {g_feet[0], g_feet[1] + 1.6f, g_feet[2]};
+            float dir[3] = {m->pos[0] - eye[0], m->pos[1] + 0.9f - eye[1], m->pos[2] - eye[2]};
+            const float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            for (int c = 0; c < 3; ++c) dir[c] /= len;
+            engine::player::ToolStats tool;
+            tool.damage = 1.0e6f;
+            tool.reach_m = 3.0f;
+            const size_t err0 = g_progress.errors();
+            const bool hit = swing_at_creature(eye, dir, tool);
+            check(hit && !g_creatures.find_live(id), "swing_at_creature killed it");
+            check(ws_text("t.kill") == "mimic/1", "on_creature_killed: the kind and the killer: " + ws_text("t.kill"));
+            check(ws_text("t.committed") == "true" && !g_renderer.dig_prepared(),
+                  "the script's edit.commit_crater released the held plan");
+            g_renderer.finish_async_dig(true);
+            check(g_renderer.dig_serial() == serial0 + 1, "and it LANDED (one dig written)");
+            check(ws_text("t.respawn") == "true" && g_creatures.live().size() == live0,
+                  "spawn_creature put one back (live count as before the kill)");
+            check(g_progress.errors() == err0 + 1 &&
+                      g_progress.last_error().find("a hook that fails") != std::string::npos,
+                  "a hook that errors is counted and logged, and the game goes on");
+            g_creatures.clear();
+        }
+
+        // C6. A STALE plan is thrown away by a write, and commit digs afresh.
+        {
+            const float cx = shrine->x + 60.0f, cz = shrine->z;
+            check(prepare_crater(cx, cz, 10.0f, 3.0f), "a crater prepared from C++");
+            const uint64_t s0 = g_renderer.dig_serial(), d0 = g_renderer.prepared_discarded();
+            const float gx = shrine->x - 60.0f, gz = shrine->z;
+            g_renderer.dig(gx, g_renderer.world().height(gx, gz), gz, 1.5f, -4.0f, 1);
+            check(g_renderer.prepared_discarded() == d0 + 1 && !g_renderer.dig_prepared() &&
+                      g_renderer.dig_serial() == s0 + 1,
+                  "a dig meanwhile DISCARDS the held plan rather than landing it");
+            check(commit_crater(false, false), "commit still succeeds ...");
+            g_renderer.finish_async_dig(true);
+            check(g_renderer.dig_serial() == s0 + 2 && dug_at(cx, cz, 1.0f),
+                  "... by digging afresh: the crater is there");
+        }
+        g_captured = was_captured;
+        g_paused = was_paused;
+    }
+
+    // --- D. the shipping table and script --------------------------------------
+    std::fprintf(f, "\nD. the shipping sites.json and progression.lua\n");
+    {
+        init_progression();
+        check(g_sites_ok && g_progress_ok, "they load " + g_site_err + g_progress_err);
+        g_world_state.clear();
+        g_surv.new_game(14.0f);
+        const int off = g_items.find("satyr_offering");
+        if (shrine && off >= 0) {
+            g_surv.give(off, 1);
+            const bool was_captured = g_captured;
+            g_captured = true;
+            stand_at(shrine->x + 3.0f, shrine->z);
+            update_prompt();
+            check(g_prompt.find("[E] Make an offering (wine-and-horn offering) -- Satyr shrine") == 0,
+                  "the prompt: " + g_prompt);
+            pick_up();
+            g_captured = was_captured;
+            check(item_count("satyr_offering") == 0, "the offering left the bag");
+            check(ws_text("offerings.satyr_shrine") == "1",
+                  "the world records it: offerings.satyr_shrine = " + ws_text("offerings.satyr_shrine"));
+            check(!g_surv.journal().entries().empty() &&
+                      g_surv.journal().entries().back().text.find("Nothing answers") != std::string::npos,
+                  "and says nothing answers yet (phase 6 summons)");
+        } else {
+            check(false, "a shrine and items.json's satyr_offering");
+        }
+        const float at[3] = {g_spawn.x, g_spawn.ground, g_spawn.z};
+        g_progress.creature_killed("mimic", at, 77, 1);
+        g_progress.creature_killed("mimic", at, 78, 0);
+        check(ws_text("killed.mimic") == "2", "every kill is counted by kind: killed.mimic = " + ws_text("killed.mimic"));
+        check(g_progress.errors() == 0, "no script errors " + g_progress.last_error());
+    }
+
+    // --- E. the save split ----------------------------------------------------------
+    std::fprintf(f, "\nE. a character and a world are saved apart (decision 10)\n");
+    const std::string wa = root + "/worlds/A", wb = root + "/worlds/B";
+    const std::string hero = root + "/characters/hero.txt";
+    const float pax = g_spawn.x + 30.0f, paz = g_spawn.z, pbx = g_spawn.x - 30.0f, pbz = g_spawn.z;
+    const double clock_a = 1.0 * 86400.0 + 9.0 * 3600.0, clock_b = 5.0 * 86400.0 + 21.0 * 3600.0;
+    using V = engine::progress::WorldState::Value;
+    auto name_state = [](const char* n) {
+        V v;
+        v.type = V::String;
+        v.str = n;
+        g_world_state.set("w.name", v);
+    };
+    {
+        // World A, and the character made in it.
+        WorldLoad r = load_world(pristine);
+        check(r.meta && !r.mismatch && g_world_state.size() == 0 && !dug_at(pax, paz, 1.0f),
+              "back to the starting world: no state, nothing dug " + r.err);
+        g_renderer.dig(pax, g_renderer.world().height(pax, paz) - 1.0f, paz, 2.5f, -4.0f, 1);
+        name_state("A");
+        g_surv.new_game(14.0f);
+        g_surv.set_game_seconds(clock_a);
+        g_surv.give(g_items.find("strawberry"), 7);
+        g_surv.give(g_items.find("satyr_offering"), 2);
+        const float mk[3] = {pax, 0.0f, paz};
+        g_surv.add_mark(fid, mk, "A's mark");
+        const bool saved_a = save_world(wa, err) && save_character(hero, err);
+        check(saved_a, "world A and the character save " + err);
+        const std::string ct = read_text(hero);
+        check(ct.find("\nclock ") == std::string::npos && ct.find("held satyr_offering") != std::string::npos,
+              "the CHARACTER file holds the held set and no clock");
+        check(read_text(wa + "/world.txt").find("clock ") != std::string::npos,
+              "the WORLD's world.txt holds the clock");
+
+        // World B: the same seed, its own folder, its own history.
+        load_world(pristine);
+        g_renderer.dig(pbx, g_renderer.world().height(pbx, pbz) - 1.0f, pbz, 2.5f, -4.0f, 1);
+        g_surv.set_game_seconds(clock_b);
+        name_state("B");
+        const bool saved_b = save_world(wb, err);
+        check(saved_b, "world B saves " + err);
+
+        // A different person is playing somewhere else, then the character
+        // comes back into B. The live state is made something that is
+        // neither A's nor B's first, or "B's state" would pass by standing
+        // still (it did, against a mutant that never read world_state.txt).
+        name_state("elsewhere");
+        g_surv.new_game(14.0f);
+        check(item_count("strawberry") == 0, "(a fresh character holds no strawberries)");
+        r = load_world(wb);
+        std::string cerr;
+        const bool c = load_character(hero, cerr);
+        check(r.meta && !r.mismatch && c, "world B, then the character from A, load " + r.err + cerr);
+        check(item_count("strawberry") == 7 && item_count("satyr_offering") == 2,
+              "the character's INVENTORY came with it (7 strawberries, 2 offerings)");
+        check(g_surv.held("satyr_offering") && g_surv.held("strawberry"), "and its HELD SET");
+        std::snprintf(buf, sizeof buf, "the CLOCK is B's (day %.0f, %.1f h), not A's and not the character's",
+                      std::floor(g_surv.game_seconds() / 86400.0),
+                      std::fmod(g_surv.game_seconds(), 86400.0) / 3600.0);
+        check(std::fabs(g_surv.game_seconds() - clock_b) < 1.0, buf);
+        check(ws_text("w.name") == "B", "the WORLD STATE is B's: w.name = " + ws_text("w.name"));
+        check(dug_at(pbx, pbz, 1.0f) && !dug_at(pax, paz, 1.0f), "the EDITS are B's: its hole, not A's");
+
+        // Back to A: the world moves, the character does not.
+        r = load_world(wa);
+        check(std::fabs(g_surv.game_seconds() - clock_a) < 1.0 && ws_text("w.name") == "A" &&
+                  dug_at(pax, paz, 1.0f) && !dug_at(pbx, pbz, 1.0f),
+              "world A comes back as A: its clock, its state, its hole");
+        check(item_count("strawberry") == 7, "and loading a world leaves the character alone");
+
+        // Another world's folder is refused whole.
+        const std::string alien = root + "/worlds/alien";
+        engine::saves::make_dirs(alien);
+        engine::saves::WorldMeta am;
+        am.name = "alien";
+        am.field_id = fid ^ 0x55u;
+        am.has_clock = true;
+        am.clock = 123.0;
+        engine::saves::write_world_meta(alien, am, err);
+        r = load_world(alien);
+        check(r.mismatch && r.meta && ws_text("w.name") == "A" && std::fabs(g_surv.game_seconds() - clock_a) < 1.0,
+              "a world.txt naming another field id is REFUSED, nothing changed: " + r.err);
+
+        // A pre-split save's clock is reported, never applied.
+        const std::string legacy = root + "/legacy_player.txt";
+        write_text(legacy, "player 1\nclock 1234.5\nhealth 20\n");
+        double lc = -1.0;
+        engine::player::Survival probe;
+        probe.init(&g_items);
+        probe.new_game(3.0f);
+        check(probe.load(legacy.c_str(), cerr, &lc) && std::fabs(lc - 1234.5) < 1e-3 &&
+                  std::fabs(probe.game_seconds() - 3.0 * 3600.0) < 1e-3,
+              "an old player.txt's clock is reported (for the world), not applied");
+    }
+    {
+        // F6 and F9 themselves.
+        const std::string was_w = g_world_name, was_c = g_char_name;
+        g_world_name = "progress_test_w";
+        g_char_name = "progress_test_c";
+        name_state("F6");
+        save_game();
+        const std::string wd = engine::saves::world_dir(world_name());
+        bool all = true;
+        std::string missing;
+        const char* files[] = {"world.txt", "edits.bin", "trees.bin", "forage.bin", "drops.bin", "world_state.txt"};
+        for (const char* fl : files)
+            if (!engine::saves::file_exists(wd + "/" + fl)) { all = false; missing += std::string(" missing ") + fl; }
+        if (g_build_ok && !engine::saves::file_exists(wd + "/structures.bin")) { all = false; missing += " structures.bin"; }
+        if (g_creatures_ok && !engine::saves::file_exists(wd + "/mobs.bin")) { all = false; missing += " mobs.bin"; }
+        check(all && engine::saves::file_exists(engine::saves::character_path(g_char_name)),
+              "F6 wrote " + wd + "/ and " + engine::saves::character_path(g_char_name) + missing);
+        name_state("changed");
+        g_surv.new_game(14.0f);
+        load_game();
+        check(ws_text("w.name") == "F6" && item_count("strawberry") == 7, "F9 read both back");
+        g_world_name = was_w;
+        g_char_name = was_c;
+    }
+    {
+        // The snapshot: a copy of a world, and a character.
+        engine::ViewConstants v = {};
+        fill_view(g_camera, float(g_res_w), float(g_res_h), 0.0f, v);
+        name_state("snap");
+        const std::string dir = write_snapshot(v);
+        check(!dir.empty() && engine::saves::file_exists(dir + "/world.txt") &&
+                  engine::saves::file_exists(dir + "/world_state.txt") &&
+                  engine::saves::file_exists(dir + "/character.txt") &&
+                  engine::saves::file_exists(dir + "/edits.bin"),
+              "F8's snapshot is a world (world.txt, world_state.txt, edits.bin) and a character: " + dir);
+        name_state("other");
+        const WorldLoad r = load_world(dir);
+        check(r.meta && ws_text("w.name") == "snap", "and --snapshot's load_world reads it back");
+    }
+
+    // --- E2. across seeds, in a second process --------------------------------------
+    std::fprintf(f, "\nE2. the same character into ANOTHER SEED (a second process: --progress-carry)\n");
+    {
+        char exe[MAX_PATH] = {0};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        const std::string cl = std::string("\"") + exe + "\" --progress-carry --seed " +
+                               std::to_string(static_cast<unsigned long long>(engine::WorldGpu::world_seed + 1));
+        std::remove("build/progress_carry.txt");
+        STARTUPINFOA si = {};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi = {};
+        std::vector<char> line(cl.begin(), cl.end());
+        line.push_back('\0');
+        DWORD code = 999;
+        if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 600000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        const std::string rep = read_text("build/progress_carry.txt");
+        std::fprintf(f, "%s", rep.c_str());
+        check(code == 0 && !rep.empty(), "the second process passed (exit " + std::to_string(code) + ")");
+        // ... and the character comes back from that world with both worlds' marks.
+        g_surv.new_game(14.0f);
+        std::string cerr;
+        const bool c = load_character(root + "/characters/hero_back.txt", cerr);
+        const std::vector<engine::player::Survival::MapMark> here = g_surv.marks(fid);
+        check(c && item_count("strawberry") == 7 && g_surv.mark_count() == 2 && here.size() == 1 &&
+                  here[0].label == "A's mark",
+              "back from the other seed: the bag as it was, and of its two marks only THIS world's shows here");
+    }
+
+    std::fprintf(f, "\n%s: %d failure%s\n", check.fails ? "FAIL" : "PASS", check.fails, check.fails == 1 ? "" : "s");
+    std::fclose(f);
+    (void)cmdline;
+    return check.fails;
+}
+
+// --progress-carry: the second half of E2, in a world of ANOTHER seed. Makes
+// this world's own history, saves it, then loads the character the first
+// process saved and checks it brought its bag and held set and nothing of
+// its world. build/progress_carry.txt; the exit code is the failures.
+int run_progress_carry(const char* cmdline) {
+    FILE* f = std::fopen("build/progress_carry.txt", "w");
+    if (!f) return 1;
+    ProgressCheck check{f};
+    const std::string root = "build/progress_test";
+    const uint32_t fid = g_renderer.world().field_id();
+    engine::saves::WorldMeta am;
+    std::string err;
+    const bool have_a = engine::saves::read_world_meta(root + "/worlds/A", am, err);
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "this is world %08x (seed %llu); world A is %08x (seed %llu)", fid,
+                  static_cast<unsigned long long>(engine::WorldGpu::world_seed), am.field_id,
+                  static_cast<unsigned long long>(am.seed));
+    check(have_a && am.field_id != fid, buf);
+    if (!g_surv_ok) {
+        check(false, "items.json loads");
+        std::fclose(f);
+        return check.fails;
+    }
+    // This world's own history -- after new_game, which is a fresh GAME and
+    // so sets the clock too.
+    g_surv.new_game(14.0f);
+    const float px = g_spawn.x + 20.0f, pz = g_spawn.z;
+    g_renderer.dig(px, g_renderer.world().height(px, pz) - 1.0f, pz, 2.5f, -4.0f, 1);
+    const double clock_c = 3.0 * 86400.0 + 6.0 * 3600.0;
+    g_surv.set_game_seconds(clock_c);
+    engine::progress::WorldState::Value v;
+    v.type = engine::progress::WorldState::Value::String;
+    v.str = "C";
+    g_world_state.set("w.name", v);
+    const bool saved_c = save_world(root + "/worlds/C", err);
+    check(saved_c, "world C (this seed) saves " + err);
+    // The character from the first seed, into a session whose bag is empty.
+    g_surv.inventory().clear();
+    check(item_count("strawberry") == 0, "(the bag is empty before it loads)");
+    std::string cerr;
+    const bool loaded = load_character(root + "/characters/hero.txt", cerr);
+    check(loaded, "the character from the first seed loads " + cerr);
+    check(item_count("strawberry") == 7 && item_count("satyr_offering") == 2 && g_surv.held("satyr_offering"),
+          "with its inventory and its held set");
+    check(std::fabs(g_surv.game_seconds() - clock_c) < 1.0, "and THIS world's clock, untouched");
+    check(ws_text("w.name") == "C" && dug_at(px, pz, 1.0f), "and this world's state and edits, untouched");
+    check(g_surv.marks(fid).empty() && g_surv.mark_count() == 1,
+          "world A's mark is kept on the character and not shown in this world");
+    const WorldLoad r = load_world(root + "/worlds/A");
+    check(r.mismatch && r.meta && ws_text("w.name") == "C", "world A's folder is refused here: " + r.err);
+    const float mk[3] = {px, 0.0f, pz};
+    g_surv.add_mark(fid, mk, "C's mark");
+    const bool saved_back = save_character(root + "/characters/hero_back.txt", err);
+    check(saved_back, "the character saves again here " + err);
+    std::fprintf(f, "  carry: %s, %d failure%s\n", check.fails ? "FAIL" : "PASS", check.fails,
+                 check.fails == 1 ? "" : "s");
+    std::fclose(f);
+    (void)cmdline;
+    return check.fails;
+}
+
 int run_reload_test() {
     FILE* f = std::fopen("build/reload_test.txt", "w");
     if (!f) return 1;
@@ -8179,10 +9263,14 @@ int run_survival_test(HWND hwnd) {
             r.new_game(0.0f);
             const bool loaded2 = r.load("build/survival_test_player.txt", e2);
             bool same = saved && loaded2 && close_to(r.health(), s.health(), 1e-3) && close_to(r.stamina(), s.stamina(), 1e-3) &&
-                        r.foods().size() == s.foods().size() && close_to(r.game_seconds(), s.game_seconds(), 1e-2);
+                        r.foods().size() == s.foods().size();
             for (int i = 0; i < Inventory::kSlots && same; ++i)
                 same = r.inventory().at(i).item == s.inventory().at(i).item && r.inventory().at(i).count == s.inventory().at(i).count;
             check(same, "a player save loads back as it was " + e2);
+            // ...and WITHOUT the clock, which is the world's since ADR-015
+            // decision 10: the reader keeps the hour it had (new_game's 0).
+            check(close_to(r.game_seconds(), 0.0, 1e-2) && std::fabs(s.game_seconds()) > 1.0,
+                  "the character save does not carry the clock (the world's)");
         }
     }
 
@@ -8804,6 +9892,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (sd != std::string::npos)
                 engine::WorldGpu::world_seed = std::strtoull(cl.c_str() + sd + 7, nullptr, 10);
         }
+        // --char-name <name> / --world-name <name> (ADR-015 decision 10):
+        // which character F6/F9 write and read, and which world folder. The
+        // world defaults to one per seed ("seed0"), the character to "player".
+        {
+            auto word_after = [&](const char* flag) {
+                const size_t at = cl.find(flag);
+                if (at == std::string::npos) return std::string();
+                std::string v = cl.substr(at + std::strlen(flag));
+                return v.substr(0, v.find(' '));
+            };
+            const std::string cn = word_after("--char-name ");
+            if (!cn.empty()) g_char_name = engine::saves::clean_name(cn);
+            const std::string wn = word_after("--world-name ");
+            if (!wn.empty()) g_world_name = engine::saves::clean_name(wn);
+        }
         start_overlay = cl.find("--wire") != std::string::npos;
         debug_layer = cl.find("--debuglayer") != std::string::npos;
     }
@@ -8944,7 +10047,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // reload_data itself. Needs the device and the world: the particle
     // pool and the build layer are half of what it swaps.
     const bool reload_mode = hl.find("--reload-test") != std::string::npos;
-    const bool headless = report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
+    // --progress-test (ADR-015 phase 5): the progression API, sites.json and
+    // the save split; it starts a second process, --progress-carry, on the
+    // next seed for the cross-world half.
+    const bool progress_mode = hl.find("--progress-test") != std::string::npos;
+    const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
+    const bool headless = progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
@@ -9309,6 +10417,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(sf);
         }
     }
+    // What the sites mean and the rules of progress (ADR-015 phase 5): after
+    // the items (sites.json's offerings are item ids) and the creatures
+    // (spawn_creature), before a snapshot's world state is read into it.
+    init_progression();
     // A snapshot: its camera (the window opens there; --shot re-applies it),
     // its edits and felled trees, and -- in the window -- the character back
     // at its feet once the ground round them has streamed in.
@@ -9317,15 +10429,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         g_camera.yaw = cam_arg[3]; g_camera.pitch = cam_arg[4];
     }
     if (!g_snapshot_dir.empty()) {
-        std::string err;
-        bool mismatch = false;
-        g_renderer.load_edits((g_snapshot_dir + "/edits.bin").c_str(), err, mismatch);
-        g_felling.load((g_snapshot_dir + "/trees.bin").c_str(), g_renderer.world().field_id(), err, mismatch);
-        if (g_build_ok) {
-            bool bmis = false;
-            g_structures.load((g_snapshot_dir + "/structures.bin").c_str(), g_renderer.world().field_id(),
-                              err, bmis);
-            mismatch = mismatch || bmis;
+        // The snapshot's WORLD (and its character, if it kept one) through
+        // the same load_world F9 uses. An older snapshot holds edits, trees
+        // and structures only, and the rest is left as a fresh start has it.
+        const WorldLoad wl = load_world(g_snapshot_dir);
+        const bool mismatch = wl.mismatch;
+        if (!wl.mismatch && engine::saves::file_exists(g_snapshot_dir + "/character.txt")) {
+            std::string cerr;
+            load_character(g_snapshot_dir + "/character.txt", cerr);
         }
         const std::string cl = cmdline;
         const size_t sw = cl.find("--snap-walk ");
@@ -15271,6 +16382,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (smoke_mode) {
         const int r = run_smoke_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (progress_mode || carry_mode) {
+        const int r = progress_mode ? run_progress_test(cmdline) : run_progress_carry(cmdline);
+        g_progress.shutdown();
+        g_minds.shutdown();
+        g_loco.clear();
+        g_nav.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -24156,38 +25278,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                           dir.c_str());
         }
         if (g_want_save || g_want_load) {
-            std::string err;
-            bool ok = true, mismatch = false;
-            if (g_want_save) {
-                ok = g_renderer.save_edits("build/edits.bin", err) &&
-                     g_felling.save("build/trees.bin", g_renderer.world().field_id(), err) &&
-                     g_renderer.forage().save("build/forage.bin", g_renderer.world().field_id(), err) &&
-                     g_renderer.drops().save("build/drops.bin", g_renderer.world().field_id(), err) &&
-                     (!g_build_ok || g_structures.save("build/structures.bin",
-                                                       g_renderer.world().field_id(), err)) &&
-                     (!g_surv_ok || g_surv.save("build/player.txt", err)) &&
-                     (!g_creatures_ok || g_creatures.save("build/mobs.bin", err));
-                hud_say(ok ? "Saved" : "Save FAILED: " + err);
-            } else {
-                ok = g_renderer.load_edits("build/edits.bin", err, mismatch);
-                const bool ok2 = g_felling.load("build/trees.bin", g_renderer.world().field_id(), err, mismatch);
-                const bool ok3 = g_renderer.forage().load("build/forage.bin", g_renderer.world().field_id(), err);
-                bool dmis = false;
-                const bool ok3b = g_renderer.drops().load("build/drops.bin", g_renderer.world().field_id(),
-                                                          err, dmis);
-                mismatch = mismatch || dmis;
-                bool bmis = false;
-                const bool ok3c = g_build_ok &&
-                                  g_structures.load("build/structures.bin",
-                                                    g_renderer.world().field_id(), err, bmis);
-                mismatch = mismatch || bmis;
-                const bool ok4 = g_surv_ok && g_surv.load("build/player.txt", err);
-                if (ok4) { g_surv.reset_fall(); g_jump_window = 0.0f; }
-                const bool ok5 = g_creatures_ok && g_creatures.load("build/mobs.bin", err);
-                if (ok5) { g_mob_anim.clear(); g_loco.clear(); g_minds.clear(); g_combat.clear(); }
-                if (g_nav_ok) g_nav.invalidate_all();
-                hud_say((ok || ok2 || ok3 || ok3b || ok3c || ok4 || ok5) ? "Loaded" : "Nothing to load");
-            }
+            // ADR-015 decision 10: a world folder and a character file.
+            if (g_want_save) save_game();
+            else load_game();
             g_want_save = g_want_load = false;
         }
 

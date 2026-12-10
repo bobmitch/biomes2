@@ -150,6 +150,14 @@
        {"e": [0.50, 0.33, 0.028, 0.028], "c": "#4e3620"},
        {"r": [0.425, 0.86, 0.575, 0.90], "c": "#4e3620"}
      ]},
+    {"id": "satyr_offering", "name": "Wine-and-horn offering", "kind": "resource", "stack": 10,
+     "description": "Wine poured into a satyr's horn. Laid at a satyr shrine, something answers.",
+     "icon": [
+       {"p": [0.22, 0.30, 0.40, 0.22, 0.62, 0.40, 0.78, 0.78, 0.66, 0.84, 0.50, 0.52, 0.30, 0.40], "c": "#d8c9a4"},
+       {"p": [0.26, 0.31, 0.40, 0.26, 0.58, 0.42, 0.72, 0.76, 0.66, 0.79, 0.52, 0.50, 0.32, 0.38], "c": "#eadcb8"},
+       {"e": [0.31, 0.31, 0.10, 0.07], "rot": -30, "c": "#6e1f3a"},
+       {"e": [0.31, 0.31, 0.07, 0.045], "rot": -30, "c": "#8f2a4c"}
+     ]},
     {"id": "jackhammer", "name": "Jackhammer", "kind": "tool", "use": "dig",
      "description": "A testing tool. Equip it to dig (left click) and to fill (right click); , and . size the bite.",
      "tool": {"damage": 0, "reach_m": 2.0, "impact_s": 0.0, "recover_s": 0.18,
