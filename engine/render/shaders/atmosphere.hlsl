@@ -17,7 +17,7 @@
 #include "engine/render/atmosphere.h"
 
 cbuffer AtmosphereConstants : register(b0) {
-    row_major float4x4 inv_view_proj;
+    row_major float4x4 inv_view_proj;   // camera-relative: clip to a point relative to cam_pos
     float3 cam_pos;   float cam_alt_km;
     float3 sun_dir;   float far_plane;
     float3 sun_lux;   float pad0;     // at the top of the atmosphere
@@ -70,7 +70,7 @@ void cs_aerial(uint3 id : SV_DispatchThreadID) {
     const float2 uv = (float2(id.xy) + 0.5f) / float(kApSize);
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 h = mul(float4(ndc, 1.0f, 1.0f), inv_view_proj);
-    const float3 d = normalize(h.xyz / h.w - cam_pos);
+    const float3 d = normalize(h.xyz / h.w);
     const float r = kAtmGround + cam_alt_km;
     const float3 o = float3(0.0f, r, 0.0f);
     const AtmLights lights = frame_lights();

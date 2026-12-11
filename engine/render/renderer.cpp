@@ -3494,7 +3494,7 @@ void Renderer::record_atmosphere() {
     }
 
     AtmosphereConstants ac = {};
-    invert4(view_proj_, ac.inv_view_proj);
+    std::memcpy(ac.inv_view_proj, inv_rel_, sizeof ac.inv_view_proj);   // camera-relative
     for (int k = 0; k < 3; ++k) {
         ac.cam_pos[k] = cur_cam_[k];
         ac.sun_dir[k] = sky_frame_.sun_dir[k];
@@ -4510,7 +4510,7 @@ void Renderer::record_translucent() {
 void Renderer::record_rain() {
     Rain::Frame f = {};
     std::memcpy(f.view_proj, view_proj_, sizeof f.view_proj);
-    invert4(view_proj_, f.inv_view_proj);
+    std::memcpy(f.inv_view_proj, inv_rel_, sizeof f.inv_view_proj);   // camera-relative
     for (int k = 0; k < 3; ++k) f.cam_pos[k] = cur_cam_[k];
     f.time = cur_time_;
     f.intensity = rain_intensity();
@@ -4573,7 +4573,7 @@ void Renderer::record_lightning() {
 // last; the key light; the sky; the weather.
 void Renderer::record_clouds() {
     Clouds::Frame f = {};
-    invert4(view_proj_nj_, f.inv_view_proj);
+    std::memcpy(f.inv_view_proj, inv_rel_nj_, sizeof f.inv_view_proj);   // camera-relative
     std::memcpy(f.prev_view_proj, prev_vp_, sizeof f.prev_view_proj);
     float jump = 0.0f;
     for (int k = 0; k < 3; ++k) {
@@ -4631,7 +4631,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     if (jx * jx + jy * jy + jz * jz > 400.0f) hist_valid_ = false;
 
     PostConstants pc = {};
-    invert4(view_proj_, pc.inv_view_proj);
+    std::memcpy(pc.inv_view_proj, inv_rel_, sizeof pc.inv_view_proj);   // camera-relative
     std::memcpy(pc.view_proj, view_proj_, sizeof pc.view_proj);
     // TAA's reprojection as ONE matrix, this frame's unjittered clip space
     // to last frame's, composed in double. In float, inverting a view-
@@ -5308,6 +5308,24 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         }
     }
     std::memcpy(view_proj_, mc.view_proj, sizeof view_proj_);
+    // The camera-relative inverses (renderer.h's inv_rel_): the same view and
+    // lens with the camera at the origin, jittered the same way, inverted in
+    // double. No translation in it means nothing kilometres long to lose
+    // precision against.
+    {
+        ViewConstants vr = view;
+        vr.cam_pos[0] = vr.cam_pos[1] = vr.cam_pos[2] = 0.0f;
+        double rel[16], inv[16];
+        build_view_proj(vr, rel);
+        if (invert4(rel, inv))
+            for (int i = 0; i < 16; ++i) inv_rel_nj_[i] = float(inv[i]);
+        for (int r = 0; r < 4; ++r) {
+            rel[r * 4 + 0] += double(jitter_[0]) * rel[r * 4 + 3];
+            rel[r * 4 + 1] += double(jitter_[1]) * rel[r * 4 + 3];
+        }
+        if (invert4(rel, inv))
+            for (int i = 0; i < 16; ++i) inv_rel_[i] = float(inv[i]);
+    }
     for (int k = 0; k < 3; ++k) {
         cur_cam_[k] = view.cam_pos[k];
         cur_fwd_[k] = view.cam_fwd[k];

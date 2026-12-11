@@ -23,7 +23,7 @@
 #include "engine/render/wind.h"
 
 cbuffer CloudConstants : register(b0) {
-    row_major float4x4 inv_view_proj;   // this frame, unjittered
+    row_major float4x4 inv_view_proj;   // this frame, unjittered, CAMERA-RELATIVE (renderer.h's inv_rel_nj_)
     row_major float4x4 prev_view_proj;  // last frame, unjittered, world -> clip
     float3 cam_pos;     float time;
     float3 key_dir;     float cam_alt_km;   // towards the key light (sun or moon)
@@ -305,7 +305,7 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
     }
     const float4 hp = mul(float4(ndc, 1.0f, 1.0f), inv_view_proj);
     float3 ro = cam_pos;
-    float3 d = normalize(hp.xyz / hp.w - cam_pos);
+    float3 d = normalize(hp.xyz / hp.w);
     // BIOMES_CLOUDS_DBG=2: a top-down chart of the sky's real cover -- a ray
     // straight up from the ground under every pixel, over +-10 km, its
     // transmittance painted (bright clear, dark cloud). What share of the sky
@@ -490,7 +490,7 @@ void cs_temporal(uint3 id : SV_DispatchThreadID) {
         const float2 uv = (float2(p) + 0.5f) * inv_res;
         const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
         const float4 hp = mul(float4(ndc, 1.0f, 1.0f), inv_view_proj);
-        const float3 d = normalize(hp.xyz / hp.w - cam_pos);
+        const float3 d = normalize(hp.xyz / hp.w);
         const float3 wp = cam_pos + d * (dist > 0.0f ? dist * 1000.0f : 30000.0f);
         const float4 pc = mul(float4(wp, 1.0f), prev_view_proj);
         if (pc.w > 0.0f) {

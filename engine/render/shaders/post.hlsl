@@ -28,7 +28,7 @@
 // ---------------------------------------------------------------------------
 
 cbuffer PostConstants : register(b0) {
-    row_major float4x4 inv_view_proj;    // this frame, jittered
+    row_major float4x4 inv_view_proj;    // this frame, jittered, CAMERA-RELATIVE (clip to a point minus cam_pos)
     row_major float4x4 view_proj;        // this frame, jittered
     row_major float4x4 prev_view_proj;   // TAA: this frame's UNJITTERED clip space to last frame's (composed in double)
     float3 cam_pos;   float time;
@@ -112,7 +112,7 @@ float ign(float2 p) {
 float3 world_at(float2 uv, float z) {
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 h = mul(float4(ndc, z, 1.0f), inv_view_proj);
-    return h.xyz / h.w;
+    return cam_pos + h.xyz / h.w;
 }
 
 // View distance from a stored depth: D3D's 0..1 with near and far planes.

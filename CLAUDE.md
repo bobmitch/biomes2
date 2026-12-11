@@ -1171,6 +1171,18 @@ last run's.
   now at most 0.014 px there and at spawn. The mist's own reprojection
   (`fog.hlsl`) still goes through float world space; it is low-frequency
   and has not shown it.
+  **The same float inverse made the CLOUDS swim** (fixed 2026-12-11): the
+  cloud march, the sky's aerial table, the composite's `world_at` and the
+  rain each rebuilt rays from `invert4` of the WORLD view-projection in
+  float. At v23's spawn, 8 km out, a ray's direction was off by up to 0.34
+  degrees and by a different amount at every camera position, so walking
+  made the clouds jump 3-8 px a frame in no particular direction (eight
+  stills 8 cm apart, tiles block-matched) -- and the error varying per
+  quarter-res pixel drew 4x4 stair-steps along every cloud edge. They take
+  `inv_rel_` / `inv_rel_nj_` now: the inverse WITHOUT the translation, made
+  in double, mapping clip space to a point relative to the camera; shaders
+  add `cam_pos`. After: 0 px on every tile. **Never invert a matrix that
+  carries the camera's world translation in float.**
 
 ### Startup, shaders and the cache
 

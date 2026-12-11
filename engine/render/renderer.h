@@ -1438,6 +1438,15 @@ private:
     float view_proj_nj_[16] = {};   // this frame, unjittered
     float prev_vp_[16] = {};        // last frame, unjittered
     double vp_nj_d_[16] = {}, prev_vp_d_[16] = {};   // the same in double, for TAA's reprojection
+    // The inverse of the view-projection WITHOUT the camera's translation,
+    // made in double: clip space to a point RELATIVE TO THE CAMERA. Every
+    // pass that turns a pixel into a ray or a position takes this and adds
+    // cam_pos itself. Inverting the world matrix in float, 8 km from the
+    // origin, left the rays' directions out by up to 0.34 degrees, a
+    // different amount every time the camera moved: clouds 8 cm apart
+    // jumped 3-8 px between stills ("the clouds move erratically").
+    float inv_rel_[16] = {};        // this frame, jittered
+    float inv_rel_nj_[16] = {};     // this frame, unjittered
     float prev_cam_[3] = {0, 0, 0};
     float cur_cam_[3] = {0, 0, 0};
     // The camera's basis this frame, for the mist's froxels (L4).
