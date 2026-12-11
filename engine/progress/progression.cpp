@@ -196,6 +196,18 @@ int e_commit(lua_State* L) {
     return 1;
 }
 
+int e_breach(lua_State* L) {
+    const Verbs& V = self(L)->verbs();
+    float p[3], out[3];
+    read_pos(L, 1, p);
+    if (!V.breach || !V.breach(p, opt_flag(L, 2, "bolt"), opt_flag(L, 2, "blast"), out)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_pos(L, out);
+    return 1;
+}
+
 // --- map ---------------------------------------------------------------------
 int m_mark(lua_State* L) {
     float p[3];
@@ -414,7 +426,8 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
 
     static const luaL_Reg kWorldState[] = {{"get", ws_get}, {"set", ws_set}, {"keys", ws_keys}, {nullptr, nullptr}};
     static const luaL_Reg kEdit[] = {
-        {"crater", e_crater}, {"prepare_crater", e_prepare}, {"commit_crater", e_commit}, {nullptr, nullptr}};
+        {"crater", e_crater}, {"prepare_crater", e_prepare}, {"commit_crater", e_commit},
+        {"breach", e_breach}, {nullptr, nullptr}};
     static const luaL_Reg kMap[] = {{"mark", m_mark}, {nullptr, nullptr}};
     static const luaL_Reg kSites[] = {
         {"list", s_list}, {"nearest", s_nearest}, {"get", s_get}, {"meaning", s_meaning},

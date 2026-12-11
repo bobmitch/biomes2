@@ -29,6 +29,11 @@ struct CreatureKind {
     float tint[3] = {1.0f, 1.0f, 1.0f};  // multiplies the body's albedo (linear)
     Move move = Move::Ground;
     Size size = Size::Human;
+    // How much bigger than the player's own body it is DRAWN (ADR-015 phase
+    // 6: the Satyr Lord is the player's mesh, scaled). Match it to the size
+    // class's capsule -- `large` is 2.4 m against the player's 1.7 -- or the
+    // drawn head goes through what the body walks under.
+    float scale = 1.0f;
     float health = 40.0f;
     float walk_speed = 1.4f, run_speed = 5.0f;
     // Perception (engine/mobs/perception.h).

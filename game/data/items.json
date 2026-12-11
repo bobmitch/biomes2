@@ -168,6 +168,22 @@
        {"r": [0.26, 0.44, 0.52, 0.48], "c": "#7a6440"},
        {"p": [0.58, 0.56, 0.62, 0.52, 0.68, 0.58, 0.74, 0.52, 0.78, 0.56, 0.72, 0.62, 0.78, 0.68, 0.74, 0.72, 0.68, 0.66, 0.62, 0.72, 0.58, 0.68, 0.64, 0.62], "c": "#b02a1a"}
      ]},
+    {"id": "naiads_breath", "name": "Naiad's Breath", "kind": "resource", "stack": 1,
+     "description": "The Satyr Lord's gift, a breath of the river nymphs. A Gift is HELD, never spent: it is what lets you dive long and mine under water.",
+     "icon": [
+       {"e": [0.5, 0.5, 0.40, 0.40], "c": "#1e5a7a"},
+       {"e": [0.5, 0.5, 0.31, 0.31], "c": "#3c9cc0"},
+       {"e": [0.42, 0.40, 0.10, 0.10], "c": "#bfeaf6"},
+       {"e": [0.60, 0.56, 0.07, 0.07], "c": "#bfeaf6"},
+       {"e": [0.48, 0.66, 0.05, 0.05], "c": "#bfeaf6"}
+     ]},
+    {"id": "satyr_horns", "name": "Satyr Lord's horns", "kind": "resource", "stack": 1,
+     "description": "A trophy. The horns of the Satyr Lord, still warm.",
+     "icon": [
+       {"p": [0.20, 0.80, 0.12, 0.44, 0.26, 0.16, 0.36, 0.20, 0.28, 0.46, 0.34, 0.80], "c": "#d8c9a4"},
+       {"p": [0.80, 0.80, 0.88, 0.44, 0.74, 0.16, 0.64, 0.20, 0.72, 0.46, 0.66, 0.80], "c": "#d8c9a4"},
+       {"r": [0.18, 0.78, 0.82, 0.88], "c": "#5a3c1a"}
+     ]},
     {"id": "jackhammer", "name": "Jackhammer", "kind": "tool", "use": "dig",
      "description": "A testing tool. Equip it to dig (left click) and to fill (right click); , and . size the bite.",
      "tool": {"damage": 0, "reach_m": 2.0, "impact_s": 0.0, "recover_s": 0.18,

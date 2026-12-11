@@ -1,10 +1,10 @@
 {
-  "_note": "map_icon (ADR-016 phase 4) is the icon a kind is PINNED with when the player first comes within map.json's discover_m of one -- progression.lua reads it; a kind without one is discovered and not pinned. What a site MEANS (ADR-015 decisions 0 and 6). Worldgen places a kind under the golden hash (archetypes.json's `sites`); this says what it is FOR, outside the hash. Keyed by the archetypes.json kind name -- a name that is not one is REFUSED. The engine reads `name` and `interact` and hands the WHOLE row to game/scripts/progression.lua as sites.meaning(kind), so every other key (tier, boss, gift, tablet_marks, ...) is the script's and means nothing to C++. `interact.verb` is a closed vocabulary: `offer` (E with an item from `accepts` in the bag takes one and raises on_offering_placed) or `read` (E raises on_tablet_read). `reach_m` is how close to the site's middle E works; the kind's own radius when absent. A kind with no row is a landmark and E does nothing there. Phase 6 fills in the boss rows as their offerings reach items.json; until then only the shrine offers.",
+  "_note": "ADR-015 phase 6: a boss shrine names its boss (a creatures.json kind), the Gift and the trophy its death hands to every player within gift_radius_m, and whether its FIRST kill in a world breaches the ring; a tablet names the site kind it reveals. All read by progression.lua. map_icon (ADR-016 phase 4) is the icon a kind is PINNED with when the player first comes within map.json's discover_m of one -- progression.lua reads it; a kind without one is discovered and not pinned. What a site MEANS (ADR-015 decisions 0 and 6). Worldgen places a kind under the golden hash (archetypes.json's `sites`); this says what it is FOR, outside the hash. Keyed by the archetypes.json kind name -- a name that is not one is REFUSED. The engine reads `name` and `interact` and hands the WHOLE row to game/scripts/progression.lua as sites.meaning(kind), so every other key (tier, boss, gift, tablet_marks, ...) is the script's and means nothing to C++. `interact.verb` is a closed vocabulary: `offer` (E with an item from `accepts` in the bag takes one and raises on_offering_placed) or `read` (E raises on_tablet_read). `reach_m` is how close to the site's middle E works; the kind's own radius when absent. A kind with no row is a landmark and E does nothing there. Phase 6 fills in the boss rows as their offerings reach items.json; until then only the shrine offers.",
   "kinds": {
     "satyr_shrine": {
       "name": "Satyr shrine", "map_icon": "shrine",
       "tier": 1,
-      "boss": "satyr_lord",
+      "boss": "satyr_lord", "gift": "naiads_breath", "trophy": "satyr_horns", "gift_radius_m": 40.0, "breach": true,
       "interact": {"verb": "offer", "prompt": "Make an offering", "accepts": ["satyr_offering"]}
     },
     "ruin": {
@@ -39,6 +39,12 @@
     "sky_temple": {
       "name": "Sky-temple", "map_icon": "temple",
       "tier": 5
+    },
+    "oracle_tablet": {
+      "name": "Oracle tablet", "map_icon": "tablet",
+      "tier": 1,
+      "reveals": "satyr_shrine",
+      "interact": {"verb": "read", "prompt": "Read the tablet"}
     }
   }
 }

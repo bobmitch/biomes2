@@ -2429,6 +2429,15 @@ CLAUDE.md's "Saves and progression" has what was built. What it leaves:
   reset. The check it hosts passes regardless -- the sparks over it are
   7,504 pixels against 250 -- but a still is lying about the night, and
   anything else that jumps the hour may be too. Not investigated.
+- **ADR-015 phase 6 leaves four things** (2026-12-10). The Gift (Naiad's
+  Breath, `dive`) is held and does NOTHING: there is no breath limit to
+  lift and no tin under the sea to dive for. A large creature's PHYSICS
+  body is the player's own capsule -- `Locomotion` calls `add_walker` with
+  no size -- so the Satyr Lord is drawn and struck at 2.4 m and collides
+  at 1.7. Where the ring meets the ground near sea level the bolt's outer
+  crater floods (water is every bit of air under sea level) into a pool in
+  front of the passage's mouth. And the offering's recipe is temporary,
+  wood and strawberries, until something provides horn, hoof and honey.
 - **A map pin cannot be renamed or given another kind** (ADR-016 phase 4).
   Right click places "Pin n"; typing a label needs the UI to take the
   keyboard, which it only does while the game is paused, and the map does
