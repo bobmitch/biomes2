@@ -2429,11 +2429,10 @@ CLAUDE.md's "Saves and progression" has what was built. What it leaves:
   reset. The check it hosts passes regardless -- the sparks over it are
   7,504 pixels against 250 -- but a still is lying about the night, and
   anything else that jumps the hour may be too. Not investigated.
-- **No map UI**, so `map.mark` records a mark, saves it, lists it for the
-  script and writes a journal line, and nothing draws it (ADR-015's open
-  question on how a tablet marks the map before there is a map).
-  docs/adr-016-map-and-minimap.md is the plan (proposed), and it also
-  covers the explored area above.
+- **A map pin cannot be renamed or given another kind** (ADR-016 phase 4).
+  Right click places "Pin n"; typing a label needs the UI to take the
+  keyboard, which it only does while the game is paused, and the map does
+  not pause. `discover_m` is one number for every site kind.
 - **One player.** Every verb takes a player id and `players_within` answers
   rather than assumes, but the engine has one, id 1, and a character name
   given on the command line.

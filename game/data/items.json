@@ -158,6 +158,16 @@
        {"e": [0.31, 0.31, 0.10, 0.07], "rot": -30, "c": "#6e1f3a"},
        {"e": [0.31, 0.31, 0.07, 0.045], "rot": -30, "c": "#8f2a4c"}
      ]},
+    {"id": "shrine_map_scrap", "name": "Scrap of an old map", "kind": "resource", "stack": 10,
+     "description": "A torn corner of a map, a shrine inked on it. Holding it marks a satyr shrine on your own.",
+     "clue": {"kind": "satyr_shrine", "pick": "seeded"},
+     "icon": [
+       {"r": [0.16, 0.14, 0.84, 0.86], "c": "#c8b48a"},
+       {"p": [0.84, 0.14, 0.84, 0.60, 0.62, 0.86, 0.16, 0.86, 0.16, 0.14], "c": "#dccaa0"},
+       {"r": [0.26, 0.30, 0.60, 0.34], "c": "#7a6440"},
+       {"r": [0.26, 0.44, 0.52, 0.48], "c": "#7a6440"},
+       {"p": [0.58, 0.56, 0.62, 0.52, 0.68, 0.58, 0.74, 0.52, 0.78, 0.56, 0.72, 0.62, 0.78, 0.68, 0.74, 0.72, 0.68, 0.66, 0.62, 0.72, 0.58, 0.68, 0.64, 0.62], "c": "#b02a1a"}
+     ]},
     {"id": "jackhammer", "name": "Jackhammer", "kind": "tool", "use": "dig",
      "description": "A testing tool. Equip it to dig (left click) and to fill (right click); , and . size the bite.",
      "tool": {"damage": 0, "reach_m": 2.0, "impact_s": 0.0, "recover_s": 0.18,

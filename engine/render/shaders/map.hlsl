@@ -51,6 +51,33 @@ float tri_sd(float2 p, float2 a, float2 b, float2 c) {
     return -sqrt(d.x) * sign(d.y);
 }
 
+// The player's arrow alone, ALPHA-BLENDED and drawn AFTER RmlUi (map_renderer
+// .cpp's draw_arrows): a mark is an RmlUi element over the map, and drawn in
+// the map's own pass the arrow went UNDER the death mark you respawn beside.
+// Returns how much of the pixel it covers and its colour.
+float4 arrow_at(float2 px) {
+    const float2 mid = m_rect.xy + 0.5 * m_rect.zw;
+    const float2 pp = mid + float2(m_player.x - m_view.x, m_player.y - m_view.y) / m_view.z;
+    float2 f = float2(m_player.z, m_player.w);
+    f = length(f) > 1e-4 ? normalize(f) : float2(0.0, -1.0);
+    const float2 side = float2(-f.y, f.x);
+    const float s = abs(m_fog.w) > 0.0 ? abs(m_fog.w) : 11.0;
+    const float2 tip = pp + f * s;
+    const float2 bl = pp - f * (0.65 * s) + side * (0.6 * s);
+    const float2 br = pp - f * (0.65 * s) - side * (0.6 * s);
+    const float d = tri_sd(px, tip, bl, br);
+    const float outline = 1.0 - saturate(d - 2.0);
+    const float fill = 1.0 - saturate(d + 0.5);
+    float3 col = lerp(float3(0.05, 0.05, 0.06), float3(1.0, 0.86, 0.35), fill / max(outline, 1e-4));
+    return float4(col, outline);
+}
+
+float4 ps_arrow(MapOut i) : SV_Target {
+    const float4 a = arrow_at(i.px);
+    if (a.a <= 0.0) discard;
+    return a;
+}
+
 float4 ps_map(MapOut i) : SV_Target {
     const float2 mid = m_rect.xy + 0.5 * m_rect.zw;
     // screen_to_world
@@ -63,20 +90,6 @@ float4 ps_map(MapOut i) : SV_Target {
     float3 col = g_map.Sample(g_smp, uv).rgb;
     if (m_misc.w > 0.5) col = lerp(m_fog.rgb, col, g_mask.Sample(g_smp, uv));
 
-    // The player: an arrow pointing along their facing, a fixed size on
-    // screen. world_to_screen of a direction is the direction itself.
-    const float2 pp = mid + float2(m_player.x - m_view.x, m_player.y - m_view.y) / m_view.z;
-    float2 f = float2(m_player.z, m_player.w);
-    f = length(f) > 1e-4 ? normalize(f) : float2(0.0, -1.0);
-    const float2 side = float2(-f.y, f.x);
-    const float s = m_fog.w > 0.0 ? m_fog.w : 11.0;
-    const float2 tip = pp + f * s;
-    const float2 bl = pp - f * (0.65 * s) + side * (0.6 * s);
-    const float2 br = pp - f * (0.65 * s) - side * (0.6 * s);
-    const float d = tri_sd(i.px, tip, bl, br);
-    const float outline = 1.0 - saturate(d - 2.0);          // the dark rim, 2 px
-    const float fill = 1.0 - saturate(d + 0.5);
-    col = lerp(col, float3(0.05, 0.05, 0.06), outline);
-    col = lerp(col, float3(1.0, 0.86, 0.35), fill);
+    // The player's arrow is NOT drawn here but over the UI (ps_arrow).
     return float4(col, 1.0);
 }

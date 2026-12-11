@@ -462,7 +462,9 @@ int l_map_show(lua_State* L) {
 int l_map_to_screen(lua_State* L) {
     Host* h = host_of(L);
     float a = 0.0f, b = 0.0f;
-    if (h && h->map_to_screen) h->map_to_screen(float(luaL_checknumber(L, 1)), float(luaL_checknumber(L, 2)), a, b);
+    const bool mini = lua_isstring(L, 3) && std::string(lua_tostring(L, 3)) == "mini";
+    if (h && h->map_to_screen)
+        h->map_to_screen(float(luaL_checknumber(L, 1)), float(luaL_checknumber(L, 2)), mini, a, b);
     lua_pushnumber(L, a);
     lua_pushnumber(L, b);
     return 2;
@@ -475,6 +477,39 @@ int l_map_to_world(lua_State* L) {
     lua_pushnumber(L, a);
     lua_pushnumber(L, b);
     return 2;
+}
+
+int l_map_marks(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->map_marks) return 1;
+    const std::vector<MapMarkView> v = h->map_marks();
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_createtable(L, 0, 7);
+        lua_pushinteger(L, lua_Integer(v[i].id)); lua_setfield(L, -2, "id");
+        lua_pushnumber(L, v[i].x);                lua_setfield(L, -2, "x");
+        lua_pushnumber(L, v[i].z);                lua_setfield(L, -2, "z");
+        lua_pushstring(L, v[i].label.c_str());    lua_setfield(L, -2, "label");
+        lua_pushstring(L, v[i].kind.c_str());     lua_setfield(L, -2, "kind");
+        lua_pushboolean(L, v[i].mine);            lua_setfield(L, -2, "mine");
+        lua_pushinteger(L, lua_Integer(v[i].site)); lua_setfield(L, -2, "site");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+int l_map_pin(lua_State* L) {
+    Host* h = host_of(L);
+    const float x = float(luaL_checknumber(L, 1)), z = float(luaL_checknumber(L, 2));
+    lua_pushinteger(L, lua_Integer(h && h->map_pin ? h->map_pin(x, z) : 0));
+    return 1;
+}
+
+int l_map_unpin(lua_State* L) {
+    Host* h = host_of(L);
+    const uint32_t id = uint32_t(luaL_checkinteger(L, 1));
+    lua_pushboolean(L, h && h->map_unpin && h->map_unpin(id));
+    return 1;
 }
 
 }  // namespace
@@ -515,6 +550,9 @@ void open_engine_module(lua_State* L, Host* host) {
         {"map_mini", l_map_mini},
         {"map_to_screen", l_map_to_screen},
         {"map_to_world", l_map_to_world},
+        {"map_marks", l_map_marks},
+        {"map_pin", l_map_pin},
+        {"map_unpin", l_map_unpin},
         {nullptr, nullptr},
     };
     luaL_newlib(L, fns);

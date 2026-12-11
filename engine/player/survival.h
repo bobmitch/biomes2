@@ -32,6 +32,7 @@
 #include "engine/player/recipes.h"
 
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <string>
 #include <utility>
@@ -207,14 +208,40 @@ public:
     // the bed and the explored area will be the same shape. There is no
     // map UI yet (ADR-015's open question), so a mark is recorded, saved,
     // listed for the scripts, and written to the journal.
+    //
+    // ADR-016 phase 4 gave a mark a KIND (the icon it is drawn with, a name
+    // from game/data/map.json), an OWNER and the SITE it marks, and an id a
+    // player's pin is removed by. A script's mark and the engine's cannot be
+    // removed by the player: a tablet's reveal is not a note they wrote.
+    enum class MarkBy { Script = 0, Player = 1, Engine = 2 };
     struct MapMark {
         uint32_t world = 0;
+        uint32_t id = 0;              // unique on this character
         float pos[3] = {0, 0, 0};
         std::string label;
+        std::string kind = "mark";    // the icon; one word
+        MarkBy by = MarkBy::Script;
+        uint32_t site = 0;            // the layer 11 site it marks, 0 for none
     };
-    void add_mark(uint32_t world, const float pos[3], const std::string& label);
+    uint32_t add_mark(uint32_t world, const float pos[3], const std::string& label,
+                      const std::string& kind = "mark", MarkBy by = MarkBy::Script, uint32_t site = 0);
+    // False if there is no such mark or it is not the player's to remove.
+    bool remove_player_mark(uint32_t world, uint32_t id);
+    // Every mark of `kind` in `world` by `by` (the engine's death mark, which
+    // is one, replaced each death).
+    void remove_marks(uint32_t world, const std::string& kind, MarkBy by);
+    bool site_marked(uint32_t world, uint32_t site) const;
     std::vector<MapMark> marks(uint32_t world) const;
     size_t mark_count() const { return marks_.size(); }
+    // Sites this character has come near, per world: on_site_discovered is
+    // raised ONCE for each, so a pin the player deletes does not come back.
+    // Returns true the first time.
+    bool discover(uint32_t world, uint32_t site);
+    bool discovered(uint32_t world, uint32_t site) const;
+    // Something entered the bag through give() -- found, crafted, a Gift
+    // or a boss's drop alike -- which is what makes a CLUE item reveal
+    // (ADR-016 decision 3). Called with the item and how many went in.
+    void set_on_given(std::function<void(int item, int count)> fn) { on_given_ = std::move(fn); }
 
     // THE ITEM TABLE CHANGED UNDER A LIVE PLAYER (the F12 reload). A slot
     // and a food hold an INDEX, so every one of them has to be read back
@@ -261,6 +288,9 @@ private:
     float last_fall_ = 0.0f, last_fall_damage_ = 0.0f;
     double clock_ = 14.0 * 3600.0;
     std::vector<MapMark> marks_;                 // every world's, saved together
+    uint32_t next_mark_ = 1;
+    std::set<std::pair<uint32_t, uint32_t>> discovered_;   // (world, site), every world's
+    std::function<void(int, int)> on_given_;
     std::vector<std::string> msgs_;
 };
 

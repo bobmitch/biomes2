@@ -80,6 +80,87 @@ function map.mini_zoom(d)
 	mini_span = math.max(1, math.min(n, (mini_span or m.span) - d))
 end
 
+-- MARKS (ADR-016 phase 4). engine.map_marks() is this character's marks in
+-- this world; each is an element placed every frame through the engine's
+-- own arithmetic (map_to_screen), so the icons can never disagree with the
+-- map under them. The element set is rebuilt only when the marks change.
+local function marks_key(list)
+	local t = {}
+	for _, m in ipairs(list) do t[#t + 1] = m.id .. m.kind end
+	return table.concat(t, ",")
+end
+
+local function place(e, x, y)
+	if not e then return end
+	local w, h = e.offset_width, e.offset_height
+	e.style.left = string.format("%dpx", math.floor(x - w / 2 + 0.5))
+	e.style.top = string.format("%dpx", math.floor(y - h / 2 + 0.5))
+end
+
+local full_key, mini_key = nil, nil
+
+local function update_full_marks(list)
+	local box = doc and doc:GetElementById("marks")
+	if not box then return end
+	local key = marks_key(list)
+	if key ~= full_key then
+		full_key = key
+		local out = {}
+		for _, m in ipairs(list) do
+			out[#out + 1] = string.format('<div class="mk" id="mk%d"><img src="icon:map.%s"/><span>%s</span></div>',
+				m.id, m.kind, esc(m.label))
+		end
+		box.inner_rml = table.concat(out)
+	end
+	for _, m in ipairs(list) do
+		local x, y = engine.map_to_screen(m.x, m.z)
+		place(doc:GetElementById("mk" .. m.id), x, y)
+	end
+end
+
+-- On the minimap: inside its rect an icon; outside it a PIP on the edge,
+-- turned to point at the mark, so a tablet's reveal shows the way without
+-- opening the map.
+local function update_mini_marks(list, e)
+	local box = mini_doc and mini_doc:GetElementById("mm")
+	if not box then return end
+	local key = marks_key(list)
+	if key ~= mini_key then
+		mini_key = key
+		local out = {}
+		for _, m in ipairs(list) do
+			out[#out + 1] = string.format('<div class="mm-mk" id="mm%d"><img id="mmi%d" src="icon:map.%s"/></div>',
+				m.id, m.id, m.kind)
+		end
+		box.inner_rml = table.concat(out)
+	end
+	local x0, y0 = e.offset_left + e.client_left, e.offset_top + e.client_top
+	local w, h = e.client_width, e.client_height
+	local cx, cy = w / 2, h / 2
+	local pad = 8
+	for _, m in ipairs(list) do
+		local sx, sy = engine.map_to_screen(m.x, m.z, "mini")
+		local lx, ly = sx - x0, sy - y0      -- in the frame's client box
+		local el = mini_doc:GetElementById("mm" .. m.id)
+		local img = mini_doc:GetElementById("mmi" .. m.id)
+		if el and img then
+			local inside = lx >= pad and lx <= w - pad and ly >= pad and ly <= h - pad
+			if inside then
+				if img:GetAttribute("src") ~= "icon:map." .. m.kind then img:SetAttribute("src", "icon:map." .. m.kind) end
+				img.style.transform = "none"
+				place(el, lx, ly)
+			else
+				-- Clamp along the ray from the middle to the mark.
+				local dx, dy = lx - cx, ly - cy
+				local s = math.min((cx - pad) / math.max(math.abs(dx), 1e-3), (cy - pad) / math.max(math.abs(dy), 1e-3))
+				if img:GetAttribute("src") ~= "icon:map.pip" then img:SetAttribute("src", "icon:map.pip") end
+				img.style.transform = string.format("rotate(%ddeg)", math.floor(math.deg(math.atan(dy, dx)) + 0.5))
+				place(el, cx + dx * s, cy + dy * s)
+			end
+		end
+	end
+end
+
 local function hide_mini()
 	if mini_shown then
 		mini_shown = false
@@ -111,6 +192,7 @@ local function update_mini(show)
 		w = e.client_width, h = e.client_height,
 		cx = m.x, cz = m.z, mpp = span / e.client_width,
 	}
+	update_mini_marks(engine.map_marks(), e)
 end
 
 function map.is_open() return open end
@@ -159,9 +241,31 @@ function map.wheel(event)
 	show(m)
 end
 
+-- Right click: a pin of the player's own where the cursor is, or -- on one
+-- of their own pins -- it goes. A script's mark (a tablet's reveal) and the
+-- engine's (where they fell) are not theirs to remove.
+function map.right_click(px, py)
+	for _, m in ipairs(engine.map_marks()) do
+		if m.mine then
+			local x, y = engine.map_to_screen(m.x, m.z)
+			if (x - px) ^ 2 + (y - py) ^ 2 < 14 * 14 then
+				engine.map_unpin(m.id)
+				return "unpinned", m.id
+			end
+		end
+	end
+	local wx, wz = engine.map_to_world(px, py)
+	return "pinned", engine.map_pin(wx, wz)
+end
+
 function map.down(event)
 	local b = tonumber(event.parameters["button"]) or 0
 	if b == 0 then dragging = true end
+	if b == 1 and open and engine.map().ready then
+		local x = tonumber(event.parameters["mouse_x"]) or mouse_x
+		local y = tonumber(event.parameters["mouse_y"]) or mouse_y
+		if x and y then map.right_click(x, y) end
+	end
 end
 
 function map.move(event)
@@ -193,6 +297,7 @@ function map.update(show_mini)
 	end
 	if follow then cx, cz = m.x, m.z end
 	show(m)
+	update_full_marks(engine.map_marks())
 	local here = "You: " .. esc(from_spawn(m, m.x, m.z))
 	if mouse_x then
 		local wx, wz = engine.map_to_world(mouse_x, mouse_y)

@@ -26,6 +26,10 @@
 			border: 2dp #10141ad0;
 			border-radius: 2dp;
 		}
+		/* Marks inside the minimap's frame; one outside it is a PIP on the
+		   edge, turned to point at it (map.lua). */
+		.mm-mk { position: absolute; width: 16dp; height: 16dp; }
+		.mm-mk img { position: absolute; left: 0; top: 0; width: 16dp; height: 16dp; }
 		#mm-n {
 			position: absolute;
 			right: 18dp;

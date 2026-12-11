@@ -13,6 +13,12 @@
 //   on_creature_killed(kind, pos, ev)        any creature dies: ev.id, ev.killer
 //                                            (a player id, or 0 for none)
 //   on_tablet_read(site, player)             E at a site that `read`s
+//   on_site_discovered(site, player)         the player came within map.json's
+//                                            discover_m of a site: ONCE per
+//                                            character per site (ADR-016)
+//   on_item_received(item, count, player)    something entered their bag --
+//                                            found, made, given -- which is how
+//                                            a CLUE item reveals (ADR-016)
 //
 // The verbs (globals in the script's own Lua state):
 //   world_state.get(key)              a number, string, boolean, or nil
@@ -33,8 +39,20 @@
 //   edit.commit_crater([{bolt=, blast=}])     ... and land it at the kill.
 //                                     A write in between makes the plan stale
 //                                     and commit digs afresh, so it always lands
-//   map.mark(pos, label[, player])    a mark on the CHARACTER, keyed by this
-//                                     world (every player present if omitted)
+//   map.mark(pos, label[, player | {player=, kind=, site=, own=}])
+//                                     a mark on the CHARACTER, keyed by this
+//                                     world (every player present if no
+//                                     player); `kind` is its icon (map.json's
+//                                     icons), `site` the site it marks, `own`
+//                                     makes it the player's to remove
+//   sites.reveal(kind[, {player=, pick=, clue=, from=}])
+//                                     a site of `kind` this player has NOT got
+//                                     on their map, or nil: "seeded" (the
+//                                     default) picks by the world and `clue`,
+//                                     so one clue is one site for everyone;
+//                                     "nearest" by distance from `from` (the
+//                                     player). It marks nothing: the script does
+//   items.clue(item)                  {kind, pick} for a clue item, or nil
 //   sites.list([kind]), sites.nearest(kind, pos), sites.get(id)
 //                                     placed sites: {id, kind, name, x, y, z, radius}
 //   sites.meaning(kind)               that kind's whole sites.json row, or nil
@@ -89,7 +107,16 @@ struct Verbs {
     std::function<bool(const float pos[3], float radius, float depth, bool bolt, bool blast)> crater;
     std::function<bool(const float pos[3], float radius, float depth)> prepare_crater;
     std::function<bool(bool bolt, bool blast)> commit_crater;
-    std::function<void(int player, const float pos[3], const std::string& label)> mark;
+    // `own`: the mark is the PLAYER's, theirs to remove (a site they found
+    // themselves); otherwise the script's, which they cannot (a reveal).
+    std::function<void(int player, const float pos[3], const std::string& label, const std::string& kind,
+                       uint32_t site, bool own)> mark;
+    // Whether this player's map already marks that site (sites.reveal skips it).
+    std::function<bool(int player, uint32_t site)> marked_site;
+    // The world's field id: what "seeded" picks by.
+    std::function<uint32_t()> field_id;
+    // An items.json row's clue block: false if the item is no clue.
+    std::function<bool(const std::string& item, std::string& kind, std::string& pick)> item_clue;
     std::function<void(int player, const std::string& text)> say;
     std::function<void(int player, const std::string& text)> journal;
     std::function<double()> clock;
@@ -109,6 +136,8 @@ public:
     void offering_placed(const SiteInfo& s, const std::string& item, int player);
     void creature_killed(const std::string& kind, const float pos[3], uint32_t id, int killer);
     void tablet_read(const SiteInfo& s, int player);
+    void site_discovered(const SiteInfo& s, int player);
+    void item_received(const std::string& item, int count, int player);
 
     size_t events() const { return events_; }     // hooks actually called
     size_t errors() const { return errors_; }

@@ -1,6 +1,6 @@
 # ADR-016: The map and the minimap
 
-Status: **proposed**, 2026-12-10. **Phases 1-3 are built** (2026-12-10); phase 4 (marks) is not. It is an
+Status: **proposed**, 2026-12-10. **All four phases are built** (2026-12-10). It is an
 interstitial ADR: it comes before ADR-015 phase 6, which needs it, and it
 answers ADR-015's open question "how a tablet marks the map before there is
 a map UI".
@@ -317,7 +317,35 @@ headless as far as it can be:
    edge pip for a mark outside it arrives with phase 4's marks.
 4. **Marks** (decision 3): the icons, pins from the map, the death marker,
    the edge pip, discovery within 100 m, `sites.reveal` and clue items, and
-   ADR-015's tablet drawing its mark. Section D. ADR-015
+   ADR-015's tablet drawing its mark. Section D.
+   **BUILT 2026-12-10**, with three departures from the text above, each
+   for a reason found building it:
+   - **A discovery pin is the PLAYER's own** (`map.mark(..., {own =
+     true})`), not the script's. The decision asked for both "a pin the
+     player deletes does not come back" and "script marks cannot be removed",
+     which cannot both hold of one mark; a site you walked up to is your
+     note, a tablet's or a clue's reveal is not, and discovery being raised
+     once is what keeps a deleted one gone.
+   - **Icons are RmlUi images** (`icon:map.<kind>`, painted from
+     `map.json`'s `icons` by the items' own painter), placed each frame
+     through `engine.map_to_screen`, rather than drawn by the map pass --
+     so a new mark kind is one row of data and the labels sit beside them
+     for free.
+   - **The player's arrow is drawn AFTER the UI** (`draw_arrows`, a blended
+     PSO of its own), because a mark is an element over the map and the
+     death mark you respawn beside covered it. `--map-test` found it: the
+     arrow check went red with the icon 10 px away.
+   Measured: `--map-test` D, 10 checks -- discovery at 90 m and not 110,
+   a removed pin staying gone, a clue (`shrine_map_scrap`, the first clue
+   item) marking a shrine as the script's and exploring nothing, the same
+   clue giving the same shrine and a second clue another, eight clue names
+   over three shrines, `nearest`, a kind with no sites, the marks and the
+   discovery through a save, one death mark after two deaths -- and E's
+   stills: the death icon where it is, a pip on the minimap's edge for a
+   shrine 13.8 km off. **Not done**: a pin cannot be renamed or given
+   another kind from the map (typing needs the UI to take the keyboard,
+   which it only does paused), and `discover_m` is one number, not per
+   site kind. ADR-015
    phase 6 starts after this one.
 
 ## What this does NOT do
@@ -332,10 +360,10 @@ headless as far as it can be:
 
 ## Open questions
 
-- **Which kinds the shipping script pins on discovery.** The engine
-  raises the event for every site; whether ruins (1.5 a km2) and drowned
-  aqueducts earn a pin, or only boss candidates and tablets, is a line of
-  `progression.lua` and wants playing to decide.
+- **Which kinds the shipping script pins on discovery.** It is a
+  `map_icon` on a `sites.json` row: the satyr shrine, the three temples and
+  the cold forge have one; ruins, aqueducts, craters and fissures do not.
+  Whether they should wants playing to decide.
 - **A stylised look** (parchment, ink coastlines, hatched relief) once the
   biomes and the disc's size stop moving. Deferred, not rejected.
 - **An explore radius that follows visibility** (the fog map at the

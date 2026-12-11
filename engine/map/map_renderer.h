@@ -64,6 +64,9 @@ public:
     void set_player(float x, float z, float fx, float fz) { px_ = x; pz_ = z; fx_ = fx; fz_ = fz; }
 
     void draw(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT width, UINT height);
+    // The player's arrow on each map shown, blended, AFTER RmlUi has drawn
+    // (so no mark's icon can cover it). Call after draw() in the same frame.
+    void draw_arrows(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv);
     // The target's size before the first draw has said it (a still's first
     // frame is also its only one).
     void set_target(UINT w, UINT h) { tw_ = w ? w : 1; th_ = h ? h : 1; }
@@ -74,7 +77,7 @@ private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     ID3D12Device* device_ = nullptr;
     ComPtr<ID3D12RootSignature> root_;
-    ComPtr<ID3D12PipelineState> pso_;
+    ComPtr<ID3D12PipelineState> pso_, arrow_pso_;
     ComPtr<ID3D12DescriptorHeap> heap_;
     ComPtr<ID3D12Resource> tex_, upload_;
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> foot_;
@@ -86,6 +89,8 @@ private:
     bool mini_on_ = false;
     MapView mini_;
     void draw_view(ID3D12GraphicsCommandList* cmd, const MapView& v, float arrow_px, bool masked);
+    void bind(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, ID3D12PipelineState* pso);
+    bool masked_ = false;
     float px_ = 0.0f, pz_ = 0.0f, fx_ = 0.0f, fz_ = -1.0f;
     // The mask's texture and a ring of upload buffers, one per frame that
     // may be in flight (CLAUDE.md: an upload heap the GPU reads when the

@@ -1010,9 +1010,10 @@ read-only copies now; the repo is the source.
 6. **Tier 0-1 gameplay**: items, recipes, the Satyr Lord, the tablet, the
    breach, world state, Gifts (decisions 7-8), written in Lua and data. Headless test: a scripted
    kill grants the Gift to players in radius and not outside it, and
-   writes the breach once. **Waits on ADR-016** (the map and the
-   minimap): a tablet's reveal is a map mark, and until something draws
-   one the loop ends on a mark nobody can see.
+   writes the breach once. **ADR-016 is built** (2026-12-10): a tablet's
+   reveal is `sites.reveal` plus `map.mark`, and a clue item reveals the
+   same way through `on_item_received`, so the tier 1 tablet needs only its
+   script.
 
 ## Open questions
 

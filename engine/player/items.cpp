@@ -47,6 +47,8 @@ IconShape parse_shape(const jsonlite::Value& v) {
 
 }  // namespace
 
+IconShape parse_icon_shape(const jsonlite::Value& v) { return parse_shape(v); }
+
 bool ItemTable::load(const char* path, std::string& error) {
     items_.clear();
     start.clear();
@@ -222,6 +224,14 @@ bool ItemTable::load(const char* path, std::string& error) {
                     if (d.tool.impact_s < 0.0f || d.tool.recover_s < 0.0f)
                         throw std::runtime_error(d.id + ": tool impact_s and recover_s >= 0");
                 }
+            }
+            if (e.has("clue")) {
+                const jsonlite::Value& c = e.at("clue");
+                d.clue_kind = c.string("kind");
+                d.clue_pick = c.has("pick") ? c.string("pick") : std::string("seeded");
+                if (d.clue_kind.empty()) throw std::runtime_error(d.id + ": a clue names a site kind");
+                if (d.clue_pick != "seeded" && d.clue_pick != "nearest")
+                    throw std::runtime_error(d.id + ": a clue's pick is \"seeded\" or \"nearest\"");
             }
             if (e.has("icon")) {
                 const jsonlite::Array& ic = e.array("icon");

@@ -46,6 +46,18 @@
 			background-color: #0c1016b0;
 			border-radius: 3dp;
 		}
+		/* Marks (phase 4): placed by map.lua each frame, through
+		   engine.map_to_screen. They take no mouse, so the map under
+		   them still pans and pins. */
+		#marks { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; }
+		#marks div { pointer-events: none; }
+		.mk { position: absolute; width: 26dp; height: 26dp; }
+		.mk img { position: absolute; left: 0; top: 0; width: 26dp; height: 26dp; }
+		.mk span {
+			position: absolute; left: 28dp; top: 3dp; white-space: nowrap;
+			font-size: 13dp; color: #ffffff; padding: 1dp 5dp;
+			background-color: #0c1016b0; border-radius: 3dp;
+		}
 		#north {
 			position: absolute;
 			right: 22dp; top: 60dp;
@@ -56,13 +68,14 @@
 </head>
 <body onmousescroll="map.wheel(event)" onmousedown="map.down(event)" onmousemove="map.move(event)"
       onmouseup="map.up(event)">
+	<div id="marks"></div>
 	<div id="bar">
 		<h1>Map</h1>
 		<div id="where"></div>
 		<button class="small" onclick="map.centre()">Centre on me</button>
 	</div>
 	<div id="north">N</div>
-	<div id="hint">M or Esc: close &#183; wheel: zoom &#183; drag: pan</div>
+	<div id="hint">M or Esc: close &#183; wheel: zoom &#183; drag: pan &#183; right click: pin / unpin</div>
 	<div id="scale"></div>
 </body>
 </rml>

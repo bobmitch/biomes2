@@ -68,7 +68,13 @@
 //   engine.map_mini{x=, y=, w=, h=, cx=, cz=, mpp=}   the minimap's rect (all
 //                    explicit), or nil to hide it; map().spans are its zoom
 //                    steps in metres across and map().span the first
-//   engine.map_to_screen(x, z) -> px, py   through the view last shown
+//   engine.map_to_screen(x, z[, "mini"]) -> px, py   through the full map's
+//                    view last shown, or the minimap's
+//   engine.map_marks() -> { {id, x, z, label, kind, mine, site}, ... }  this
+//                    character's marks in this world; `mine` is a player's pin
+//   engine.map_pin(x, z) -> id    a player's pin there
+//   engine.map_unpin(id) -> bool  false if it is not the player's to remove
+//   The icon for a mark kind is the image "icon:map.<kind>" (map.json).
 //   engine.map_to_world(px, py) -> x, z
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_UI_SCRIPT_API_H
@@ -178,6 +184,13 @@ struct MapShow {
     float cx = 0.0f, cz = 0.0f, mpp = 10.0f;
 };
 
+struct MapMarkView {
+    uint32_t id = 0, site = 0;
+    float x = 0.0f, z = 0.0f;
+    std::string label, kind;
+    bool mine = false;
+};
+
 struct MapInfo {
     bool ready = false;
     float extent = 0.0f, radius = 0.0f;
@@ -224,7 +237,10 @@ struct Host {
     std::function<MapInfo()> map_info;
     std::function<void(const MapShow&)> map_show;
     std::function<void(const MapShow&)> map_mini;
-    std::function<void(float, float, float&, float&)> map_to_screen;
+    std::function<void(float, float, bool mini, float&, float&)> map_to_screen;
+    std::function<std::vector<MapMarkView>()> map_marks;
+    std::function<uint32_t(float x, float z)> map_pin;
+    std::function<bool(uint32_t id)> map_unpin;
     std::function<void(float, float, float&, float&)> map_to_world;
 
     const Tunable* find(const std::string& id) const {

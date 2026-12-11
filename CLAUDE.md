@@ -1368,10 +1368,10 @@ report, one HUD line says whether anything failed.
 
 ### The map (ADR-016)
 
-`docs/adr-016-map-and-minimap.md` is the plan; **phases 1-3 are built**:
-the picture, the draw, **M** opening a full map, the map showing only
-where the character has been, and the minimap. Marks are phase 4, and
-ADR-015's phase 6 waits on it. `--map-test` is the guard.
+`docs/adr-016-map-and-minimap.md` is the plan, and **all four phases are
+built**: the picture, the draw, **M** opening a full map, the map showing
+only where the character has been, the minimap, and marks. `--map-test`
+is the guard.
 
 - **The picture is PAINTED from the seed on the CPU** (`map_paint.cpp`):
   2048^2, 9.77 m a texel, world-aligned like `ForestMap`, two passes (every
@@ -1439,8 +1439,27 @@ ADR-015's phase 6 waits on it. `--map-test` is the guard.
   `map.json`'s spans; hidden whenever anything covers the play view. It
   magnifies the 9.77 m paint ~5.5x and so reads soft. **Lato has no arrow
   glyphs**: U+2191 drew as a box.
-- **Not done** (phase 4): marks, pins and the minimap's edge pip; and
-  `map.json` is not on F12's reload. Played only through scripted calls: the wheel and a drag
+- **Marks** (phase 4) are on the CHARACTER per world (`Survival::MapMark`:
+  a kind, an owner -- script, player or engine -- the site, an id; saved as
+  `mark2`, old `mark` lines still load). **Three ways a mark arrives**:
+  coming within `map.json`'s `discover_m` (100 m) of a site raises
+  `on_site_discovered` ONCE per character per site (`found` lines) and the
+  script pins kinds whose `sites.json` row has a `map_icon`, as the
+  player's own; a CLUE item (`items.json` `clue`, the first is
+  `shrine_map_scrap`) entering the bag through `Survival::give` raises
+  `on_item_received`, and the script asks `sites.reveal(kind, {pick =
+  "seeded" | "nearest", clue = ...})` -- seeded by the world and the clue,
+  skipping what is already marked -- and marks it as the script's, which
+  the player cannot remove; and the engine marks where they last fell
+  (`death`, one a world). Right click on the full map pins or unpins the
+  player's own. **Icons are RmlUi images** (`icon:map.<kind>`, `map.json`'s
+  `icons`, the items' painter) placed through `engine.map_to_screen`; on
+  the minimap a mark outside the frame is a PIP on its edge pointing at it.
+  **The player's arrow is drawn AFTER the UI** (`draw_arrows`), or the
+  death mark you respawn beside covers it.
+- **Not done**: renaming a pin or choosing its kind (the UI takes the
+  keyboard only when paused), a per-kind `discover_m`, and `map.json` is
+  not on F12's reload. Played only through scripted calls: the wheel and a drag
   were exercised by calling the handlers in a still, not by a hand.
 
 ### Saves and progression (ADR-015 phase 5)

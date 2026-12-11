@@ -78,6 +78,22 @@ bool MapRenderer::init(ID3D12Device* device, DXGI_FORMAT target_format, std::str
         error = "map CreateGraphicsPipelineState";
         return false;
     }
+    // The arrow's: the same quad, blended over whatever the UI drew.
+    ComPtr<ID3DBlob> pa;
+    if (!compile_shader("engine/render/shaders/map.hlsl", "ps_arrow", "ps_5_1", pa, error)) return false;
+    pd.PS = {pa->GetBufferPointer(), pa->GetBufferSize()};
+    D3D12_RENDER_TARGET_BLEND_DESC& bl = pd.BlendState.RenderTarget[0];
+    bl.BlendEnable = TRUE;
+    bl.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    bl.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    bl.BlendOp = D3D12_BLEND_OP_ADD;
+    bl.SrcBlendAlpha = D3D12_BLEND_ONE;
+    bl.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    bl.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&arrow_pso_)))) {
+        error = "map arrow CreateGraphicsPipelineState";
+        return false;
+    }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     hd.NumDescriptors = 2;
@@ -101,6 +117,7 @@ void MapRenderer::shutdown() {
     upload_.Reset();
     heap_.Reset();
     pso_.Reset();
+    arrow_pso_.Reset();
     root_.Reset();
 }
 
@@ -315,18 +332,30 @@ void MapRenderer::draw(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HAND
     // The mask is kept current whether or not the map is open: its changes
     // are small, and a map opened later must not wait on a full upload.
     const bool masked = upload_mask(cmd);
+    masked_ = masked;
     if (!tex_ || (!on_ && !mini_on_)) return;
+    bind(cmd, rtv, pso_.Get());
+    if (on_) draw_view(cmd, resolved(), 11.0f, masked);
+    if (mini_on_ && mini_.w > 0.0f && mini_.h > 0.0f) draw_view(cmd, mini_, 7.0f, masked);
+}
+
+void MapRenderer::bind(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, ID3D12PipelineState* pso) {
     cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
     cmd->SetDescriptorHeaps(1, heaps);
     cmd->SetGraphicsRootSignature(root_.Get());
-    cmd->SetPipelineState(pso_.Get());
+    cmd->SetPipelineState(pso);
     cmd->SetGraphicsRootDescriptorTable(1, heap_->GetGPUDescriptorHandleForHeapStart());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     D3D12_VIEWPORT vp = {0.0f, 0.0f, float(tw_), float(th_), 0.0f, 1.0f};
     cmd->RSSetViewports(1, &vp);
-    if (on_) draw_view(cmd, resolved(), 11.0f, masked);
-    if (mini_on_ && mini_.w > 0.0f && mini_.h > 0.0f) draw_view(cmd, mini_, 7.0f, masked);
+}
+
+void MapRenderer::draw_arrows(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
+    if (!arrow_pso_ || !tex_ || (!on_ && !mini_on_)) return;
+    bind(cmd, rtv, arrow_pso_.Get());
+    if (on_) draw_view(cmd, resolved(), 11.0f, masked_);
+    if (mini_on_ && mini_.w > 0.0f && mini_.h > 0.0f) draw_view(cmd, mini_, 7.0f, masked_);
 }
 
 void MapRenderer::draw_view(ID3D12GraphicsCommandList* cmd, const MapView& v0, float arrow_px, bool masked) {

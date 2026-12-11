@@ -2604,6 +2604,13 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
+        // Where they fell, on the map (ADR-016 decision 3): the ENGINE's
+        // mark, one a world, replaced each death, and not theirs to remove.
+        {
+            const uint32_t fid = g_renderer.world().field_id();
+            g_surv.remove_marks(fid, "death", engine::player::Survival::MarkBy::Engine);
+            g_surv.add_mark(fid, g_feet, "Where you fell", "death", engine::player::Survival::MarkBy::Engine, 0);
+        }
         g_physics.place_character(g_spawn.x, g_spawn.ground + 1.0f, g_spawn.z);
         g_have_prev_feet = false;
         g_surv.respawn();
@@ -3670,6 +3677,19 @@ void explore_frame() {
     g_explore_last[0] = g_feet[0];
     g_explore_last[1] = g_feet[2];
     g_explore_have_last = true;
+    // ...and the sites they have come near (ADR-016 decision 3), on the
+    // same step: ONCE per character per site, recorded whether or not the
+    // script pins it, so a pin the player deletes does not come back.
+    if (g_surv_ok) {
+        const uint32_t fid = g_renderer.world().field_id();
+        const float r = g_map_tuning.discover_m;
+        for (const engine::progress::SiteInfo& si : g_site_info) {
+            const float dx = si.x - g_feet[0], dz = si.z - g_feet[2];
+            if (dx * dx + dz * dz > r * r) continue;
+            if (!g_surv.discover(fid, si.id)) continue;
+            if (g_progress_ok) g_progress.site_discovered(si, 1);
+        }
+    }
 }
 
 bool explored_save(const std::string& character_path, std::string& err) {
@@ -3815,8 +3835,37 @@ void setup_map_host() {
         v.cx = s.cx; v.cz = s.cz; v.mpp = s.mpp;
         g_map_draw.set_mini(s.on, v);
     };
-    g_host.map_to_screen = [](float x, float z, float& px, float& py) {
-        engine::map::world_to_screen(g_map_draw.resolved(), x, z, px, py);
+    g_host.map_to_screen = [](float x, float z, bool mini, float& px, float& py) {
+        engine::map::world_to_screen(mini ? g_map_draw.mini() : g_map_draw.resolved(), x, z, px, py);
+    };
+    // The character's marks in this world (ADR-016 phase 4).
+    g_host.map_marks = [] {
+        std::vector<engine::ui::MapMarkView> out;
+        if (!g_surv_ok) return out;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(g_renderer.world().field_id())) {
+            engine::ui::MapMarkView v;
+            v.id = m.id;
+            v.site = m.site;
+            v.x = m.pos[0];
+            v.z = m.pos[2];
+            v.label = m.label;
+            v.kind = m.kind;
+            v.mine = m.by == engine::player::Survival::MarkBy::Player;
+            out.push_back(v);
+        }
+        return out;
+    };
+    g_host.map_pin = [](float x, float z) -> uint32_t {
+        if (!g_surv_ok) return 0;
+        const uint32_t fid = g_renderer.world().field_id();
+        int n = 1;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
+            if (m.by == engine::player::Survival::MarkBy::Player) ++n;
+        const float p[3] = {x, g_renderer.world().height(x, z), z};
+        return g_surv.add_mark(fid, p, "Pin " + std::to_string(n), "pin", engine::player::Survival::MarkBy::Player, 0);
+    };
+    g_host.map_unpin = [](uint32_t id) {
+        return g_surv_ok && g_surv.remove_player_mark(g_renderer.world().field_id(), id);
     };
     g_host.map_to_world = [](float px, float py, float& x, float& z) {
         engine::map::screen_to_world(g_map_draw.resolved(), px, py, x, z);
@@ -3929,6 +3978,17 @@ void setup_ui(HWND hwnd) {
             return v;
         };
         g_host.image = [](const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h) {
+            // "map.<kind>": a mark's icon, from map.json (ADR-016 phase 4).
+            if (name.compare(0, 4, "map.") == 0) {
+                ensure_explored();   // loads map.json
+                const engine::map::MapTuning::Icon* ic = g_map_tuning.icon(name.substr(4));
+                if (!ic) return false;
+                engine::player::ItemDef d;
+                d.icon = ic->shapes;
+                engine::player::paint_icon(d, 48, rgba);
+                w = h = 48;
+                return true;
+            }
             const int i = g_items.find(name);
             if (i < 0) return false;
             engine::player::paint_icon(g_items[i], 64, rgba);
@@ -3948,6 +4008,8 @@ void setup_ui(HWND hwnd) {
     g_renderer.set_overlay([](ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT w, UINT h) {
         map_overlay(cmd, rtv, w, h);
         g_ui.draw(cmd, rtv, w, h);
+        // The player's arrow LAST, over the marks' icons (ADR-016 phase 4).
+        if (g_map_draw_ok) g_map_draw.draw_arrows(cmd, rtv);
     });
 }
 
@@ -4446,11 +4508,29 @@ engine::progress::Verbs progression_verbs() {
     };
     v.commit_crater = [](bool bolt, bool blast) { return commit_crater(bolt, blast); };
     // On the CHARACTER, keyed by this world (decision 10's fourth row).
-    v.mark = [](int who, const float pos[3], const std::string& label) {
+    v.mark = [](int who, const float pos[3], const std::string& label, const std::string& kind, uint32_t site,
+                bool own) {
         if (who != 1 || !g_surv_ok) return;
-        g_surv.add_mark(g_renderer.world().field_id(), pos, label);
+        const uint32_t fid = g_renderer.world().field_id();
+        // A site already on the map is not marked twice -- a second clue
+        // for one place, or discovery after a tablet named it.
+        if (site != 0 && g_surv.site_marked(fid, site)) return;
+        g_surv.add_mark(fid, pos, label, kind,
+                        own ? engine::player::Survival::MarkBy::Player : engine::player::Survival::MarkBy::Script, site);
         g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Discovery,
                              "Marked on your map: " + label, std::string(), true);
+    };
+    v.marked_site = [](int who, uint32_t site) {
+        return who == 1 && g_surv_ok && g_surv.site_marked(g_renderer.world().field_id(), site);
+    };
+    v.field_id = []() { return g_renderer.world().field_id(); };
+    v.item_clue = [](const std::string& item, std::string& kind, std::string& pick) {
+        if (!g_surv_ok) return false;
+        const int i = g_items.find(item);
+        if (i < 0 || g_items[i].clue_kind.empty()) return false;
+        kind = g_items[i].clue_kind;
+        pick = g_items[i].clue_pick;
+        return true;
     };
     v.say = [](int who, const std::string& text) { if (who == 1) hud_say(text); };
     v.journal = [](int who, const std::string& text) {
@@ -4463,6 +4543,13 @@ engine::progress::Verbs progression_verbs() {
 }
 
 void init_progression() {
+    // Anything that enters the bag -- found, made, a Gift, a drop -- is an
+    // event, which is how a CLUE item reveals (ADR-016 decision 3).
+    if (g_surv_ok)
+        g_surv.set_on_given([](int item, int count) {
+            if (g_progress_ok && item >= 0 && item < int(g_items.size()))
+                g_progress.item_received(g_items[item].id, count, 1);
+        });
     const engine::WorldGpu& wg = g_renderer.world();
     const worldgen::SiteTable& st = wg.table().sites;
     g_site_info.clear();
@@ -9592,6 +9679,172 @@ int run_map_test(HWND hwnd) {
         g_map_reveal_cmdline = saved_reveal;
     }
 
+    // --- D. marks (phase 4) ---------------------------------------------------
+    std::fprintf(f, "\nD. marks: discovery, clues, pins, the death mark\n");
+    uint32_t d_far_site = 0;   // a shrine the stills below point the minimap at
+    if (!g_surv_ok || !g_progress_ok) {
+        check(false, "the item table and progression.lua are up (D needs both)");
+    } else {
+        using MB = engine::player::Survival::MarkBy;
+        const uint32_t fid = wg.field_id();
+        auto marks_now = [&]() { return g_surv.marks(fid); };
+        auto mark_of_site = [&](uint32_t site) -> const engine::player::Survival::MapMark* {
+            static std::vector<engine::player::Survival::MapMark> keep;
+            keep = marks_now();
+            for (const engine::player::Survival::MapMark& m : keep)
+                if (m.site == site) return &m;
+            return nullptr;
+        };
+        auto stand_at = [&](float x, float z) {
+            g_walk = true;
+            g_feet[0] = x;
+            g_feet[2] = z;
+            g_feet[1] = wg.height(x, z);
+            g_explore_have_last = false;
+            publish_character();
+        };
+        const engine::progress::SiteInfo* shrine = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+        if (!shrine) {
+            check(false, "this world has a satyr shrine");
+        } else {
+            g_surv.new_game(14.0f);
+            const float R = g_map_tuning.discover_m;
+            // D1. DISCOVERY: within discover_m, once.
+            stand_at(shrine->x + R + 10.0f, shrine->z);
+            const bool at110 = g_surv.discovered(fid, shrine->id) || mark_of_site(shrine->id);
+            stand_at(shrine->x + R - 10.0f, shrine->z);
+            const engine::player::Survival::MapMark* pin = mark_of_site(shrine->id);
+            check(!at110 && g_surv.discovered(fid, shrine->id) && pin && pin->kind == "shrine" && pin->by == MB::Player,
+                  num("discovery: %.0f m from the shrine nothing, %.0f m in it is pinned with its icon, as the player's own",
+                      R + 10.0f, R - 10.0f));
+            // D2. A pin the player deletes stays gone.
+            const bool removed = pin && g_surv.remove_player_mark(fid, pin->id);
+            stand_at(shrine->x + 400.0f, shrine->z);
+            stand_at(shrine->x + 5.0f, shrine->z);
+            check(removed && !mark_of_site(shrine->id), "removed, it does not come back on a second approach");
+
+            // D3. A CLUE: the shipping scrap, through Survival::give -- the
+            // path a find, a craft or a Gift takes.
+            const int scrap = g_items.find("shrine_map_scrap");
+            g_surv.new_game(14.0f);
+            std::vector<float> seen_before;
+            const std::vector<engine::progress::SiteInfo>& all = g_site_info;
+            for (const engine::progress::SiteInfo& si : all) seen_before.push_back(g_explored.at(si.x, si.z));
+            if (scrap < 0) {
+                check(false, "items.json has the shrine_map_scrap clue");
+            } else {
+                g_surv.give(scrap, 1);
+                std::vector<engine::player::Survival::MapMark> m1 = marks_now();
+                const engine::player::Survival::MapMark* c1 = nullptr;
+                for (const auto& m : m1) if (m.site) c1 = &m;
+                check(c1 && c1->kind == "shrine" && c1->by == MB::Script,
+                      "a clue item handed over marks a shrine, as the script's");
+                const uint32_t s1 = c1 ? c1->site : 0u;
+                check(c1 && !g_surv.remove_player_mark(fid, c1->id), "and the player cannot remove a script's mark");
+                bool same_ground = true;
+                for (size_t i = 0; i < all.size(); ++i)
+                    same_ground = same_ground && g_explored.at(all[i].x, all[i].z) == seen_before[i];
+                check(same_ground, "the reveal explores nothing: they know where, not the way");
+                // D4. Seeded: the same clue in a fresh character is the same
+                // site; a second one skips what is already marked.
+                g_surv.new_game(14.0f);
+                g_surv.give(scrap, 1);
+                uint32_t again = 0;
+                for (const auto& m : marks_now()) if (m.site) again = m.site;
+                g_surv.give(scrap, 1);
+                std::vector<uint32_t> got;
+                for (const auto& m : marks_now()) if (m.site) got.push_back(m.site);
+                check(again == s1 && got.size() == 2 && got[0] != got[1],
+                      num("seeded: the same clue gives the same shrine (%u) to a fresh character, and a second "
+                          "clue another (%u)", double(again), got.size() == 2 ? double(got[1]) : 0.0));
+                d_far_site = got.size() == 2 ? got[1] : s1;
+            }
+            // D5. sites.reveal itself, on a fixture script: eight clue names
+            // spread over the candidates, and "nearest" is the nearest.
+            {
+                const std::string sp = "build/map_test_reveal.lua";
+                write_text(sp,
+                           "local P = {}\n"
+                           "function P.on_item_received(item, count, player)\n"
+                           "  for _, c in ipairs({'a','b','c','d','e','f','g','h'}) do\n"
+                           "    local s = sites.reveal('satyr_shrine', {player = player, clue = c})\n"
+                           "    world_state.set('rv.' .. c, s and s.id or -1)\n"
+                           "  end\n"
+                           "  local n = sites.reveal('satyr_shrine', {player = player, pick = 'nearest'})\n"
+                           "  world_state.set('rv.nearest', n and n.id or -1)\n"
+                           "  world_state.set('rv.none', sites.reveal('no_such_kind') == nil)\n"
+                           "end\n"
+                           "return P\n");
+                std::string e;
+                g_surv.new_game(14.0f);
+                g_walk = true;
+                g_feet[0] = g_spawn.x; g_feet[2] = g_spawn.z;
+                const bool up = g_progress.init(sp, &g_site_meanings, &g_site_info, &g_world_state, progression_verbs(), e);
+                g_surv.give(g_items.find("wood"), 1);
+                std::set<double> distinct;
+                for (const char* c : {"a", "b", "c", "d", "e", "f", "g", "h"}) {
+                    const engine::progress::WorldState::Value* v = g_world_state.get(std::string("rv.") + c);
+                    if (v) distinct.insert(v->num);
+                }
+                const engine::progress::WorldState::Value* nv = g_world_state.get("rv.nearest");
+                const engine::progress::WorldState::Value* none = g_world_state.get("rv.none");
+                const engine::progress::SiteInfo* ns = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+                check(up && distinct.size() >= 2 && !distinct.count(-1.0),
+                      num("eight clue names spread over %.0f different shrines", double(distinct.size())) + e);
+                check(nv && ns && uint32_t(nv->num) == ns->id, "\"nearest\" is the nearest shrine to the player");
+                check(none && none->b, "a kind with no sites reveals nil");
+                init_progression();   // the shipping script back
+            }
+            // D6. The save: marks with their kinds and owners, and what has
+            // been discovered, beside the character.
+            {
+                g_surv.new_game(14.0f);
+                stand_at(shrine->x + 5.0f, shrine->z);           // a pin, the player's
+                if (scrap >= 0) g_surv.give(scrap, 1);           // a mark, the script's
+                const std::vector<engine::player::Survival::MapMark> before = marks_now();
+                const std::string cp = "build/map_test_save/marks.txt";
+                std::string e;
+                const bool saved = save_character(cp, e);
+                g_surv.new_game(14.0f);
+                const bool loaded = load_character(cp, e);
+                const std::vector<engine::player::Survival::MapMark> after = marks_now();
+                bool same = before.size() == after.size() && before.size() >= 2;
+                for (size_t i = 0; same && i < before.size(); ++i)
+                    same = before[i].id == after[i].id && before[i].kind == after[i].kind &&
+                           before[i].by == after[i].by && before[i].site == after[i].site &&
+                           before[i].label == after[i].label;
+                check(saved && loaded && same && g_surv.discovered(fid, shrine->id),
+                      num("%.0f marks and the discovery come back through a save, kind, owner and site ", double(before.size())) + e);
+            }
+            // D7. Where they fell: the engine's mark, one a world.
+            {
+                g_walk = true;
+                // The survival rules only run in play (g_surv_run): the
+                // death below goes through the frame's own path.
+                const bool was_run = g_surv_run;
+                g_surv_run = true;
+                for (int k = 0; k < 2; ++k) {
+                    // 180 m and 360 m out: far enough that the full map's
+                    // still shows the icon clear of the player's arrow, which
+                    // is drawn OVER marks and would hide one beside it.
+                    g_feet[0] = g_spawn.x + 180.0f * float(k + 1);
+                    g_feet[2] = g_spawn.z;
+                    g_physics.place_character(g_feet[0], wg.height(g_feet[0], g_feet[2]) + 0.2f, g_feet[2]);
+                    g_surv.damage(10000.0f);
+                    survival_frame(1.0f / 60.0f, false, false);
+                }
+                g_surv_run = was_run;
+                int deaths = 0;
+                float dx = 0.0f;
+                for (const auto& m : marks_now())
+                    if (m.kind == "death") { ++deaths; dx = m.pos[0] - g_spawn.x; }
+                check(deaths == 1 && std::fabs(dx - 360.0f) < 1.0f,
+                      num("dying twice leaves ONE death mark, at the second place (%.0f m out)", dx));
+            }
+            g_walk = false;
+        }
+    }
+
     // --- E. the still -----------------------------------------------------
     std::fprintf(f, "\nE. the still\n");
     {
@@ -9707,6 +9960,30 @@ int run_map_test(HWND hwnd) {
                       num("the DRAWN arrow points RIGHT for a camera facing +x: reaches %.1f px right, %.1f left; %.0f px behind its centre, %.0f ahead",
                           right, left, behind, ahead));
                 std::fprintf(f, "      view: centre (%.0f, %.0f), %.2f m a pixel, %d x %d\n", mv.cx, mv.cz, mv.mpp, W, H);
+                // AN ICON ON THE FULL MAP (phase 4): the death mark D left,
+                // at its own place through the same arithmetic, in its own
+                // colours (map.json's death icon is a light cross on dark).
+                {
+                    int found = 0, on = 0;
+                    for (const engine::player::Survival::MapMark& m : g_surv.marks(wg.field_id())) {
+                        if (m.kind != "death") continue;
+                        float sx, sy;
+                        mp::world_to_screen(mv, m.pos[0], m.pos[2], sx, sy);
+                        if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+                        ++on;
+                        int light = 0, dark = 0;
+                        for (int y = int(sy) - 12; y <= int(sy) + 12; ++y)
+                            for (int x = int(sx) - 12; x <= int(sx) + 12; ++x) {
+                                if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                                const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                                if (c[0] > 215 && c[1] > 215 && c[2] > 215) ++light;
+                                if (c[0] < 30 && c[1] < 34 && c[2] < 40) ++dark;
+                            }
+                        if (light > 8 && dark > 20) ++found;
+                    }
+                    check(on > 0 && found == on, num("the death mark's icon is drawn where it is (%.0f of %.0f on screen)",
+                                                     double(found), double(on)));
+                }
             } else if (ok) {
                 check(false, "read build/map_full.bmp back");
             }
@@ -9749,6 +10026,32 @@ int run_map_test(HWND hwnd) {
                               good, bad, n));
                     std::fprintf(f, "      minimap: %.0f x %.0f px at (%.0f, %.0f), %.0f m across, centre (%.0f, %.0f)\n",
                                  mm.w, mm.h, mm.x, mm.y, mm.w * mm.mpp, mm.cx, mm.cz);
+                    // THE EDGE PIP (phase 4): a shrine well outside the frame is
+                    // a pip on its edge, on the line from the middle to it --
+                    // map.lua's clamp, worked out again here.
+                    const engine::progress::SiteInfo* pipsite = nullptr;
+                    for (const engine::progress::SiteInfo& si : g_site_info)
+                        if (si.id == d_far_site) pipsite = &si;
+                    if (pipsite) {
+                        float sx, sy;
+                        mp::world_to_screen(mm, pipsite->x, pipsite->z, sx, sy);
+                        const float cx = mm.x + 0.5f * mm.w, cy = mm.y + 0.5f * mm.h;
+                        const float dx = sx - cx, dy = sy - cy, pad = 8.0f;
+                        const float k = (std::min)((0.5f * mm.w - pad) / (std::max)(std::fabs(dx), 1e-3f),
+                                                   (0.5f * mm.h - pad) / (std::max)(std::fabs(dy), 1e-3f));
+                        const float ex = cx + dx * k, ey = cy + dy * k;
+                        int cream = 0;
+                        for (int y = int(ey) - 12; y <= int(ey) + 12; ++y)
+                            for (int x = int(ex) - 12; x <= int(ex) + 12; ++x) {
+                                if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                                const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                                if (c[0] > 200 && c[1] > 190 && c[2] > 160 && c[2] < 225) ++cream;
+                            }
+                        check(cream > 6, num("a shrine %.0f m off is a PIP on the minimap's edge, toward it at (%.0f, %.0f): %.0f px of it",
+                                             std::hypot(pipsite->x - mm.cx, pipsite->z - mm.cz), ex, ey, double(cream)));
+                    } else {
+                        check(false, "D left a shrine marked for the minimap to point at");
+                    }
                 } else {
                     check(false, "build/map_mini.bmp " + err);
                 }

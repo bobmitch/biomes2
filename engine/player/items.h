@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+namespace jsonlite { struct Value; }
+
 namespace engine {
 namespace player {
 
@@ -82,7 +84,17 @@ struct ItemDef {
     FoodStats food;
     ToolStats tool;
     std::vector<IconShape> icon;
+    // A CLUE (ADR-016 decision 3): holding it reveals a site of `clue_kind`
+    // on the map, picked by `clue_pick` -- "seeded" (by the world and this
+    // item's id, so one clue means one site for everyone) or "nearest". The
+    // engine raises on_item_received when it enters a bag; what it then
+    // reveals is progression.lua's. Empty: not a clue.
+    std::string clue_kind, clue_pick;
 };
+
+// One icon shape from its JSON ({"c": "#rrggbb", "e"|"r"|"p": [...]}), for
+// anything else painted the items' way -- the map's icons (ADR-016).
+IconShape parse_icon_shape(const jsonlite::Value& v);
 
 // The player's numbers (items.json "player"). Valheim's where it has one.
 struct PlayerTuning {
