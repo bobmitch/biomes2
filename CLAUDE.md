@@ -656,6 +656,7 @@ a constant),
 `--lights-report` (ADR-004 L3: local lights at night, six
 configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle`,
 `--crater-test [diameter] [depth]` (ADR-015's breach: Zeus' bolt, the blast and the crater, every stage timed; see Digging),
+`--boss-test` (ADR-015 phase 6, the tier-1 loop end to end: the tablet, the summon, the Gift in radius and not outside it, the breach bored once; see Saves and progression),
 `--map-test` (ADR-016: the map's paint, its orientation and a still of it; see The map) and
 `--survival-test` (the player's rules and the forage layer; see Survival).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
@@ -1546,10 +1547,29 @@ is the guard.
   "the world state is B's" PASSED that mutant until the test made the live
   state something else before loading B, because it was already "B". A
   check that can pass by standing still is not a check.
+- **PHASE 6, THE TIER-1 LOOP, IS BUILT** (2026-12-10, v31; ADR-015 has the
+  four decisions it rests on). The ORACLE TABLET is a layer 11 site
+  anchored 12-80 m from the spawn, with its own `tablet_stone`; reading it
+  marks the nearest satyr shrine (`sites.json` `reveals`). An offering at
+  a shrine summons its `boss` there; his death hands the shrine's `gift`
+  and `trophy` to every player within `gift_radius_m` and -- once a world
+  -- **bores the breach**: `edit.breach(pos)` (`bore_breach` in main.cpp),
+  a crater where the bolt lands at the ring's outer foot, a 10 m passage
+  through the wall's root along the radial nearest the shrine, a crater
+  inside, as a queue of ordinary async digs landed one a frame by
+  `breach_frame` (146 of them, about 2.5 s). Not a full-height gap: that
+  is about 6,000 bricks of solid rock against an overlay of about 2,000.
+  The Satyr Lord is the player's mesh at a creature `scale` of 1.4. The
+  offering's recipe (wood and strawberries) is TEMPORARY until hunting.
+  `--boss-test` is the guard, and its "nothing given from 60 m" goes red
+  at an 80 m radius. **World state numbers come back as FLOATS in Lua**:
+  `"boss_at." .. id` read back as `boss_at.2550136832.0` and never cleared
+  the key it had set -- `math.tointeger` before a number is a key again.
 - **Not done**: see gaps.md -- no save on quit or on a timer (there is no
   world picker at start, so an automatic save would overwrite the last F6
-  with a fresh world), no bed or explored area, no map UI for the marks,
-  one player id, and only the player's swing raises `on_creature_killed`.
+  with a fresh world), no bed, one player id, only the player's swing
+  raises `on_creature_killed`, the Gift does nothing yet, and a large
+  creature's physics body is still the player's capsule.
 
 ### Surface texture
 

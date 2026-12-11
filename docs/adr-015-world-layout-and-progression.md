@@ -1010,7 +1010,53 @@ read-only copies now; the repo is the source.
 6. **Tier 0-1 gameplay**: items, recipes, the Satyr Lord, the tablet, the
    breach, world state, Gifts (decisions 7-8), written in Lua and data. Headless test: a scripted
    kill grants the Gift to players in radius and not outside it, and
-   writes the breach once. **ADR-016 is built** (2026-12-10): a tablet's
+   writes the breach once.
+
+   **Decided with Mitch, 2026-12-10, before it was built:**
+   - **The breach is a BORED PASSAGE**, not a full-height gap: a crater
+     where the bolt lands at the ring's outer foot, a blasted tunnel about
+     10 m across through the wall's root, walkable, and a smaller crater
+     where it comes out inside. The wall is 300 m wide with a 314 m crest
+     and the edit overlay holds about 2,000 bricks of 8 m: a cleft of the
+     whole height is about 6,000 bricks of solid rock and would need the
+     overlay reworked first, where the passage is about 1,100 and fits it
+     today. Still decision 7's "on the wall at the point nearest the
+     killing shrine", and still once a world.
+   - **The Satyr Lord is the player's mesh, tinted and scaled about 1.6x
+     on the `large` capsule**: "the big one" with no new art.
+   - **The offering has a TEMPORARY recipe** from materials that exist
+     today, marked so in recipes.json, because its real cost -- horn,
+     satyr hoof, honey -- names three things nothing yet provides. It goes
+     the day hunting arrives.
+   - **The tier-1 oracle tablet is a LAYER 11 SITE** anchored to the spawn,
+     as the shrine is, with a stone rock kind bound to it to make it
+     visible: consistent with every other site, at the cost of a generator
+     version. Read, it marks the nearest satyr shrine.
+
+   **BUILT 2026-12-10** (v31). The loop, all of it script and data:
+   - The TABLET: `oracle_tablet`, anchored 12-80 m from the spawn with its
+     own `spacing_m` (12, not the table's 160, which let a nearby ruin
+     block it on twelve seeds), and `tablet_stone`; one a seed on all 200.
+     E reads it; `sites.json`'s `reveals` names the kind it marks.
+   - The SUMMON: an offering at a shrine whose row names a `boss` spawns it
+     there, records which shrine called it (`summoned.<id>`, `boss_at.<site>`)
+     and refuses a second while it stands.
+   - The DEATH: the shrine's `gift` and `trophy` to every player within its
+     `gift_radius_m` (40), and -- `breach` true, first in a world -- the
+     bored passage, `edit.breach`, at the radial through the shrine. 146
+     digs, one landing a frame in play (2.5 s headless); the passage is open
+     through every point of the wall the generator made solid.
+   - The Satyr Lord: `creatures.json`, the player's mesh tinted, a new
+     `scale` (1.4, the large capsule's 2.4 m) and `creatures/satyr_lord.lua`,
+     the mimic's state machine with a boss's numbers. 600 health.
+   - The offering's TEMPORARY recipe: wood x4, strawberry x6 at the bench.
+   `--boss-test` is the guard (17 checks), the phase's own bar among them,
+   and mutation-tested: at a 80 m Gift radius the "killed from 60 m, nothing
+   given" check goes red. **Not done**: the Gift DOES nothing yet -- `dive`
+   needs a breath limit to lift, and tin to dive for -- and the boss's
+   PHYSICS body is still the player's capsule (only its blows and the
+   navmesh see `large`); where the ring meets the ground near sea level the
+   outer crater floods into a pool before the passage mouth. **ADR-016 is built** (2026-12-10): a tablet's
    reveal is `sites.reveal` plus `map.mark`, and a clue item reveals the
    same way through `on_item_received`, so the tier 1 tablet needs only its
    script.

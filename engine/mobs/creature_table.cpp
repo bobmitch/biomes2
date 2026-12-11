@@ -65,6 +65,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (e.has("move")) k.move = parse_move(e.string("move"));
             if (e.has("size")) k.size = parse_size(e.string("size"));
             num("health", k.health);
+            num("scale", k.scale);
+            if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
             num("walk_speed", k.walk_speed);
             num("run_speed", k.run_speed);
             num("hear_range_m", k.hear_range_m);

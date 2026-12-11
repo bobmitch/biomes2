@@ -138,6 +138,12 @@
      "cost": [{"item": "wood", "count": 2}]},
     {"id": "wood_post_2", "name": "Wood post", "piece": "wood_post_2",
      "station": "workbench", "category": "building/frame",
-     "cost": [{"item": "wood", "count": 2}]}
+     "cost": [{"item": "wood", "count": 2}]},
+
+    {"id": "satyr_offering", "name": "Wine-and-horn offering", "item": "satyr_offering",
+     "station": "workbench", "category": "offerings",
+     "_temporary": "ADR-015 phase 6: its real cost is horn x4, satyr hoof x2 and honey x2 (game/data/drafts), and nothing provides any of the three yet. This stands in until hunting does -- then replace the cost and drop this key.",
+     "description": "Crushed berries in a hollowed branch, standing in for wine and horn. Laid at a satyr shrine, something answers.",
+     "cost": [{"item": "wood", "count": 4}, {"item": "strawberry", "count": 6}]}
   ]
 }

@@ -2110,7 +2110,8 @@ void publish_creatures(float dt, const float from[3]) {
         if (it == g_mob_anim.end()) {
             it = g_mob_anim.emplace(m.id, engine::CharacterAnimator()).first;
             it->second.bind(&cr.model(), g_anim.clips() ? &g_anim_lib : nullptr);
-            it->second.set_scale(g_anim.scale());   // a creature walks in the same body
+            // A creature walks in the same body, at its kind's own scale.
+            it->second.set_scale(g_anim.scale() * g_creature_table.kinds[size_t(m.kind)].scale);
             first = float(m.id % 97u) * 0.031f;   // out of step with its neighbours
         }
         engine::LocomotionInput in;
@@ -4452,6 +4453,99 @@ bool commit_crater(bool bolt, bool blast) {
     return breach_strike(g_prepared.x, g_prepared.z, g_prepared.diam, g_prepared.depth, false, bolt, blast).started;
 }
 
+// --- ADR-015 phase 6: THE BREACH, a passage BORED through the ring --------
+// Decided 2026-12-10: the wall is 300 m wide with a 314 m crest and the edit
+// overlay holds about 2,000 bricks of 8 m, so a cleft of the whole height --
+// about 6,000 bricks of solid rock -- does not fit it, where a passage
+// through the wall's ROOT does: a crater where the bolt lands at the ring's
+// outer foot, a tunnel about 10 m across along the radial, walkable, and a
+// smaller crater where it comes out inside. Decision 7's "on the wall at the
+// point nearest the killing shrine" is the radial through that point.
+//
+// A QUEUE OF DIGS, one in flight at a time, landed by breach_frame: the
+// outer crater with the bolt and the blast, then a sphere every kBoreStep
+// metres inward, then the inner crater. So the tunnel bores itself in over a
+// couple of seconds after the strike rather than costing one frame its whole
+// write, and each dig is the ordinary async dig the crater spike measured.
+struct BoreDig { float x, y, z, r; };
+struct Bore {
+    std::vector<BoreDig> queue;
+    size_t next = 0;
+    float outer[3] = {0, 0, 0}, inner[3] = {0, 0, 0};
+    bool active() const { return next < queue.size(); }
+} g_bore;
+int g_bores_started = 0;   // for --boss-test: a breach is once a world
+const float kBoreRadius = 5.0f;     // the passage, metres
+const float kBoreStep = 3.0f;       // between its digs
+const float kBoreOuterDiam = 60.0f, kBoreOuterDepth = 10.0f;
+const float kBoreInnerDiam = 30.0f, kBoreInnerDepth = 6.0f;
+
+// The ring at the point nearest (x, z): its two feet along the radial, past
+// the apron, where the passage starts and ends. False with no ring.
+bool ring_feet_near(float x, float z, float outer[3], float inner[3]) {
+    const engine::WorldGpu& wg = g_renderer.world();
+    const worldgen::SeedWorld& w = wg.world();
+    if (w.r_wall_m <= 0.0f) return false;
+    const float r = std::sqrt(x * x + z * z);
+    if (r < 1.0f) return false;
+    const float ux = x / r, uz = z / r;
+    const WallParams wp = worldgen::wall_params(w, wg.table());   // field.h: global namespace
+    const float rr = wall_ring_radius(ux * w.r_wall_m, uz * w.r_wall_m, w.r_wall_m, wp);
+    const float out = rr + worldgen::wall_clearance(w, wg.table()) + 8.0f;
+    const float in = rr - worldgen::wall_clearance(w, wg.table()) - 8.0f;
+    const float sea = wg.table().sea_level;
+    outer[0] = ux * out; outer[2] = uz * out;
+    inner[0] = ux * in;  inner[2] = uz * in;
+    // A floor that stays DRY where it can: never under sea level by more
+    // than a little where the ground the feet stand on is.
+    outer[1] = (std::max)(wg.height(outer[0], outer[2]), sea + 0.5f);
+    inner[1] = (std::max)(wg.height(inner[0], inner[2]), sea + 0.5f);
+    return true;
+}
+
+// Queue the whole breach. The first dig (the outer crater) starts now, with
+// the bolt and the blast; breach_frame starts the rest as each lands.
+bool bore_breach(float x, float z, bool bolt, bool blast) {
+    if (g_bore.active() || g_renderer.dig_in_flight()) return false;
+    float o[3], in[3];
+    if (!ring_feet_near(x, z, o, in)) return false;
+    g_bore = Bore();
+    ++g_bores_started;
+    for (int k = 0; k < 3; ++k) { g_bore.outer[k] = o[k]; g_bore.inner[k] = in[k]; }
+    auto crater = [&](const float at[3], float diam, float depth) {
+        const float Rc = 0.5f * diam;
+        const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
+        g_bore.queue.push_back({at[0], at[1] - depth + r, at[2], r});
+    };
+    crater(o, kBoreOuterDiam, kBoreOuterDepth);
+    // The passage: its FLOOR runs straight from one foot to the other, a
+    // sphere's bottom a metre under it so the floor is cut flat enough to
+    // walk, through the apron, the skirt and the wall's root.
+    const float dx = in[0] - o[0], dz = in[2] - o[2];
+    const float len = std::sqrt(dx * dx + dz * dz);
+    const int n = (std::max)(1, int(len / kBoreStep));
+    for (int k = 0; k <= n; ++k) {
+        const float t = float(k) / float(n);
+        const float floor_y = o[1] + (in[1] - o[1]) * t;
+        g_bore.queue.push_back({o[0] + dx * t, floor_y + kBoreRadius - 1.0f, o[2] + dz * t, kBoreRadius});
+    }
+    crater(in, kBoreInnerDiam, kBoreInnerDepth);
+    // The first, with the strike: breach_strike's own bolt and blast.
+    if (bolt) g_renderer.summon_strike(o[0], o[2], 3.0f);
+    if (blast) {
+        const float Rc = 0.5f * kBoreOuterDiam;
+        const float centre[3] = {o[0], o[1], o[2]};
+        g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
+    }
+    const BoreDig& d = g_bore.queue[0];
+    if (!g_renderer.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) {
+        g_bore = Bore();
+        return false;
+    }
+    g_bore.next = 1;
+    return true;
+}
+
 // --- ADR-015 phase 5: the sites as the script sees them, sites.json, and
 // progression.lua with its verbs. After the world, the items and the
 // creatures; F12 calls it again when sites.json or the script moves.
@@ -4507,6 +4601,11 @@ engine::progress::Verbs progression_verbs() {
         return prepare_crater(pos[0], pos[2], 2.0f * radius, depth);
     };
     v.commit_crater = [](bool bolt, bool blast) { return commit_crater(bolt, blast); };
+    v.breach = [](const float pos[3], bool bolt, bool blast, float out[3]) {
+        if (!bore_breach(pos[0], pos[2], bolt, blast)) return false;
+        for (int k = 0; k < 3; ++k) out[k] = g_bore.outer[k];
+        return true;
+    };
     // On the CHARACTER, keyed by this world (decision 10's fourth row).
     v.mark = [](int who, const float pos[3], const std::string& label, const std::string& kind, uint32_t site,
                 bool own) {
@@ -4587,11 +4686,17 @@ void init_progression() {
 // A crater worked out on a worker lands on the frame it is ready; whatever
 // lives outside the renderer is told then. Every frame, beside the dig.
 void breach_frame() {
-    if (!g_renderer.finish_async_dig(false)) return;
-    if (g_nav_ok) {
-        float lo[3], hi[3];
-        g_renderer.last_dig_box(lo, hi);
-        g_nav.invalidate_box(lo, hi);
+    if (g_renderer.finish_async_dig(false)) {
+        if (g_nav_ok) {
+            float lo[3], hi[3];
+            g_renderer.last_dig_box(lo, hi);
+            g_nav.invalidate_box(lo, hi);
+        }
+    }
+    // The bore's next dig, the moment the last one has landed.
+    if (g_bore.active() && !g_renderer.dig_in_flight()) {
+        const BoreDig& d = g_bore.queue[g_bore.next];
+        if (g_renderer.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) ++g_bore.next;
     }
 }
 
@@ -7838,9 +7943,11 @@ int run_progress_test(const char* cmdline) {
             check(item_count("satyr_offering") == 0, "the offering left the bag");
             check(ws_text("offerings.satyr_shrine") == "1",
                   "the world records it: offerings.satyr_shrine = " + ws_text("offerings.satyr_shrine"));
+            // Phase 6: the shrine's boss answers (--boss-test has the rest).
             check(!g_surv.journal().entries().empty() &&
-                      g_surv.journal().entries().back().text.find("Nothing answers") != std::string::npos,
-                  "and says nothing answers yet (phase 6 summons)");
+                      g_surv.journal().entries().back().text.find("answers") != std::string::npos,
+                  "and the journal says what answered: " +
+                      (g_surv.journal().entries().empty() ? std::string() : g_surv.journal().entries().back().text));
         } else {
             check(false, "a shrine and items.json's satyr_offering");
         }
@@ -9401,6 +9508,225 @@ int run_craft_test() {
     }
 
     std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
+// --boss-test (ADR-015 phase 6): the tier-1 loop end to end, through the
+// window's own paths -- E at the tablet and the shrine, the player's own
+// swing -- on the shipping data and script. build/boss_test.txt, exit code =
+// failures. The phase's own bar: "a scripted kill grants the Gift to players
+// in radius and not outside it, and writes the breach once".
+int run_boss_test() {
+    std::remove("build/boss_test.txt");
+    FILE* f = std::fopen("build/boss_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto num = [](const char* fmt, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+        char buf[240];
+        std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
+        return std::string(buf);
+    };
+    const engine::WorldGpu& wg = g_renderer.world();
+    const uint32_t fid = wg.field_id();
+    init_progression();
+    check(g_surv_ok && g_creatures_ok && g_sites_ok && g_progress_ok,
+          "items, creatures, sites.json and progression.lua are up " + g_site_err + g_progress_err);
+    if (!(g_surv_ok && g_creatures_ok && g_sites_ok && g_progress_ok)) {
+        std::fclose(f);
+        return 1;
+    }
+    g_world_state.clear();
+    auto live_of = [&](const char* kind) {
+        std::vector<const engine::mobs::Mob*> out;
+        const int k = g_creature_table.find(kind);
+        for (const engine::mobs::Mob& m : g_creatures.live())
+            if (m.kind == k) out.push_back(&m);
+        return out;
+    };
+
+    // --- A. the data ------------------------------------------------------
+    std::fprintf(f, "A. the data\n");
+    const int lord = g_creature_table.find("satyr_lord");
+    if (lord >= 0) {
+        const engine::mobs::CreatureKind& k = g_creature_table.kinds[size_t(lord)];
+        check(k.size == engine::mobs::Size::Large && k.scale > 1.3f && k.health >= 300.0f && k.attack.damage > 0.0f,
+              num("the Satyr Lord: large, drawn at %.2fx, %.0f health, a %.0f-health blow", k.scale, k.health,
+                  k.attack.damage));
+    } else {
+        check(false, "creatures.json has the satyr_lord");
+    }
+    check(g_items.find("naiads_breath") >= 0 && g_items.find("satyr_horns") >= 0 && g_items.find("satyr_offering") >= 0,
+          "items.json has the Gift, the trophy and the offering");
+    {
+        g_surv.new_game(14.0f);
+        const int r = g_recipes.find("satyr_offering");
+        g_surv.give(g_items.find("wood"), 1);
+        g_surv.give(g_items.find("strawberry"), 1);
+        check(r >= 0 && g_surv.known(r), "the offering's (temporary) recipe is known once wood and strawberries are held");
+    }
+
+    // --- B. the tablet at the spawn -----------------------------------------
+    std::fprintf(f, "\nB. the oracle tablet\n");
+    int tablets = 0;
+    const engine::progress::SiteInfo* tablet = nullptr;
+    for (const engine::progress::SiteInfo& si : g_site_info)
+        if (si.kind_name == "oracle_tablet") { ++tablets; tablet = &si; }
+    const float td = tablet ? std::hypot(tablet->x - g_spawn.x, tablet->z - g_spawn.z) : -1.0f;
+    check(tablets == 1 && td >= 12.0f && td <= 80.0f, num("one tablet in the world, %.0f m from the spawn (12-80)", td));
+    if (tablet) {
+        g_surv.new_game(14.0f);
+        const bool was = g_captured;
+        g_captured = true;
+        stand_at(tablet->x + 2.0f, tablet->z);
+        update_prompt();
+        const std::string prompt = g_prompt;
+        pick_up();
+        g_captured = was;
+        const engine::progress::SiteInfo* want = nearest_site("satyr_shrine", tablet->x, tablet->z);
+        bool marked = false;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
+            if (want && m.site == want->id && m.kind == "shrine") marked = true;
+        check(prompt.find("Read the tablet") != std::string::npos, "the prompt there: " + prompt);
+        check(marked, "reading it marks the NEAREST satyr shrine on the map, with its icon");
+    }
+
+    // --- C. the summon --------------------------------------------------------
+    std::fprintf(f, "\nC. the offering summons the Satyr Lord\n");
+    const engine::progress::SiteInfo* shrine = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+    const int off = g_items.find("satyr_offering");
+    uint32_t boss = 0;
+    if (shrine && off >= 0) {
+        g_surv.new_game(14.0f);
+        g_surv.give(off, 2);
+        const bool was = g_captured;
+        g_captured = true;
+        stand_at(shrine->x + 3.0f, shrine->z);
+        pick_up();
+        const std::vector<const engine::mobs::Mob*> lords = live_of("satyr_lord");
+        const engine::progress::WorldState::Value* at = g_world_state.get("boss_at." + std::to_string(shrine->id));
+        boss = at ? uint32_t(at->num) : 0u;
+        float bd = 1e30f;
+        for (const engine::mobs::Mob* m : lords)
+            if (m->id == boss) bd = std::hypot(m->pos[0] - shrine->x, m->pos[2] - shrine->z);
+        check(lords.size() == 1 && boss != 0 && bd < 12.0f,
+              num("an offering at the shrine summons him there: %.0f live, %.1f m from it", double(lords.size()), bd));
+        pick_up();
+        g_captured = was;
+        check(live_of("satyr_lord").size() == 1, "a second offering while he stands there summons nothing more");
+    } else {
+        check(false, "a satyr shrine and the offering item");
+    }
+
+    // --- D. the kill: the Gift in radius, and the breach --------------------
+    std::fprintf(f, "\nD. his death: the Gift to who is near, the breach once\n");
+    const int gift = g_items.find("naiads_breath"), trophy = g_items.find("satyr_horns");
+    auto held = [&](int it) { return it >= 0 && g_surv.held(g_items[it].id); };
+    auto kill_from = [&](uint32_t id, float stand_m, int& swings) -> bool {
+        // The player's own blow (swing_at_creature), from stand_m off along
+        // x, with a tool long enough to reach: what is tested is who is
+        // NEAR when he dies, not the axe's reach.
+        engine::player::ToolStats t;
+        t.damage = 40.0f;
+        t.reach_m = stand_m + 6.0f;
+        swings = 0;
+        for (int k = 0; k < 200; ++k) {
+            const engine::mobs::Mob* m = g_creatures.find_live(id);
+            if (!m) return true;
+            stand_at(m->pos[0] + stand_m, m->pos[2]);
+            const float eye[3] = {g_feet[0], g_feet[1] + 1.5f, g_feet[2]};
+            const float tgt[3] = {m->pos[0], m->pos[1] + 1.2f, m->pos[2]};
+            float d[3] = {tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]};
+            const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            for (float& c : d) c /= l;
+            if (!swing_at_creature(eye, d, t)) return false;
+            ++swings;
+        }
+        return g_creatures.find_live(id) == nullptr;
+    };
+    if (boss != 0 && shrine) {
+        g_surv.new_game(14.0f);
+        int swings = 0;
+        const int bores0 = g_bores_started;
+        const bool dead = kill_from(boss, 2.0f, swings);
+        check(dead && held(gift) && held(trophy),
+              num("killed from 2 m (%.0f swings): Naiad's Breath and the horns are HELD", swings));
+        const engine::progress::WorldState::Value* done = g_world_state.get("breach.done");
+        check(done && done->b && g_bores_started == bores0 + 1, "and Zeus' bolt starts the breach: breach.done, one bore");
+        // Land it: each dig is planned on a worker and written here.
+        const double t0 = engine::startup_now_ms();
+        for (int k = 0; k < 20000 && (g_bore.active() || g_renderer.dig_in_flight()); ++k) {
+            breach_frame();
+            Sleep(1);
+        }
+        const double ms = engine::startup_now_ms() - t0;
+        check(!g_bore.active() && !g_renderer.dig_in_flight(),
+              num("the bore lands: %.0f digs in %.0f ms (in play, one a frame)", double(g_bore.queue.size()), ms));
+        // OPEN: along the passage's floor line, a couple of metres up, the
+        // ground the generator made solid is air now.
+        int was_rock = 0, now_air = 0;
+        for (int k = 1; k < 20; ++k) {
+            const float t = float(k) / 20.0f;
+            const float x = g_bore.outer[0] + (g_bore.inner[0] - g_bore.outer[0]) * t;
+            const float z = g_bore.outer[2] + (g_bore.inner[2] - g_bore.outer[2]) * t;
+            const float y = g_bore.outer[1] + (g_bore.inner[1] - g_bore.outer[1]) * t + 2.0f;
+            const float r = std::sqrt(x * x + z * z) / wg.params().radius;
+            if (worldgen::terrain_height(wg.world(), wg.params(), wg.table(), x, z, r) > y + 1.0f) {
+                ++was_rock;
+                if (g_renderer.edited_density(x, y, z) < 0.0f) ++now_air;
+            }
+        }
+        check(was_rock >= 5 && now_air == was_rock,
+              num("the passage is OPEN: %.0f of %.0f points along it the wall made solid are air", now_air, was_rock));
+        // A STILL of it, from outside the ring looking up the passage.
+        {
+            const float ux = g_bore.inner[0] - g_bore.outer[0], uz = g_bore.inner[2] - g_bore.outer[2];
+            const float ul = std::sqrt(ux * ux + uz * uz);
+            engine::Camera c = g_camera;
+            // Over the outer crater (its blast cleared the trees there),
+            // high enough to see down into the crater and the passage's
+            // mouth in the cliff beyond.
+            c.x = g_bore.outer[0] - ux / ul * 20.0f;
+            c.z = g_bore.outer[2] - uz / ul * 20.0f;
+            c.y = g_bore.outer[1] + 30.0f;
+            c.yaw = std::atan2(ux, uz);
+            c.pitch = -0.30f;
+            engine::ViewConstants v = {};
+            fill_view(c, g_res_w, g_res_h, 0.0f, v);
+            std::string err;
+            check(g_renderer.capture(v, "build/boss_breach.bmp", err), "build/boss_breach.bmp " + err);
+        }
+        const float bx = g_bore.outer[0], bz = g_bore.outer[2];
+        const float sr = std::hypot(shrine->x, shrine->z), br = std::hypot(bx, bz);
+        const float dot = (shrine->x * bx + shrine->z * bz) / (sr * br);
+        check(dot > 0.9999f, num("it is on the ring at the point nearest the killing shrine (cos %.5f)", dot));
+
+        // E. AGAIN, FROM OUTSIDE THE RADIUS: a second Lord at the same shrine,
+        // killed from 60 m. No Gift (they held none: a fresh character),
+        // and no second breach.
+        g_surv.new_game(14.0f);
+        g_surv.give(off, 1);
+        const bool was = g_captured;
+        g_captured = true;
+        stand_at(shrine->x + 3.0f, shrine->z);
+        pick_up();
+        g_captured = was;
+        const engine::progress::WorldState::Value* at2 = g_world_state.get("boss_at." + std::to_string(shrine->id));
+        const uint32_t boss2 = at2 ? uint32_t(at2->num) : 0u;
+        const int bores1 = g_bores_started;
+        const bool dead2 = boss2 != 0 && kill_from(boss2, 60.0f, swings);
+        check(dead2 && !held(gift) && !held(trophy), "a second Lord killed from 60 m: nothing given (the radius is 40)");
+        check(g_bores_started == bores1, "and no second breach: once a world");
+        const engine::progress::WorldState::Value* killed = g_world_state.get("killed.satyr_lord");
+        check(killed && killed->num == 2.0, "the world counts both deaths");
+    }
+    check(g_progress.errors() == 0, "no script errors " + g_progress.last_error());
+    std::fprintf(f, "\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
     std::fclose(f);
     return fails;
 }
@@ -11049,10 +11375,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool progress_mode = hl.find("--progress-test") != std::string::npos;
     // --map-test (ADR-016 phase 1): the map's paint, its orientation, a still.
     const bool map_mode = hl.find("--map-test") != std::string::npos;
+    // --boss-test (ADR-015 phase 6): the tier-1 loop, end to end.
+    const bool boss_mode = hl.find("--boss-test") != std::string::npos;
     // --map-reveal: the whole map shown, as map.json's reveal_all does.
     g_map_reveal_cmdline = hl.find("--map-reveal") != std::string::npos;
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
-    const bool headless = map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
+    const bool headless = boss_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
@@ -17431,6 +17759,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (reload_mode) {
         const int r = run_reload_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (boss_mode) {
+        const int r = run_boss_test();
+        g_progress.shutdown();
+        g_minds.shutdown();
+        g_loco.clear();
+        g_nav.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;

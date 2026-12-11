@@ -9,7 +9,16 @@
      "hear_range_m": 20, "hear_threshold_db": 34,
      "view_range_m": 50, "view_cone_deg": 45, "view_vertical_deg": 120, "dark_gain": 1.0,
      "attack": {"damage": 8, "reach_m": 2.4, "windup_s": 0.6, "recover_s": 1.8, "arc_deg": 100, "stamina": 6},
-     "script": "creatures/mimic.lua"}
+     "script": "creatures/mimic.lua"},
+    {"id": "satyr_lord", "name": "Satyr Lord", "model": "player",
+     "_note": "ADR-015 phase 6, the tier-1 boss. SUMMONED by an offering at a satyr shrine (progression.lua), never spawned by a rule. The player's mesh, tinted and drawn at scale 1.4 -- the large capsule's 2.4 m against the player's 1.7. Forty swings of the axe.",
+     "tint": [0.80, 0.42, 0.30], "scale": 1.4,
+     "move": "ground", "size": "large",
+     "health": 600, "walk_speed": 1.8, "run_speed": 5.6,
+     "hear_range_m": 45, "hear_threshold_db": 28,
+     "view_range_m": 90, "view_cone_deg": 140, "view_vertical_deg": 120, "dark_gain": 2.0,
+     "attack": {"damage": 18, "reach_m": 3.2, "windup_s": 0.8, "recover_s": 1.4, "arc_deg": 110, "stamina": 10},
+     "script": "creatures/satyr_lord.lua"}
   ],
   "spawns": [
     {"kind": "mimic", "biome": "meadows", "min_weight": 0.6,

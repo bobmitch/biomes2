@@ -91,7 +91,12 @@
     {"name": "basalt_column", "form": "outcrop", "priority": 3,
      "site": "lava_fissure", "site_margin_m": 2.0,
      "cell": 8.0, "size": [1.5, 3.4], "sink": 0.20, "max_slope": 2.5,
-     "look": {"tint": [0.22, 0.21, 0.24]}}
+     "look": {"tint": [0.22, 0.21, 0.24]}},
+    {"_note": "v31, ADR-015 phase 6: the ORACLE TABLET's stone, bound to its site the way shrine_stone is bound to a shrine, so the tablet at the spawn is a thing you can see. Appended LAST so no other kind's index -- and so no other rock_id -- moves."},
+    {"name": "tablet_stone", "form": "outcrop", "priority": 3,
+     "site": "oracle_tablet", "site_margin_m": 0.0,
+     "cell": 4.0, "size": [1.4, 2.0], "sink": 0.18, "max_slope": 2.0,
+     "look": {"tint": [0.96, 0.94, 0.90]}}
   ]},
   "_note_forage": "Layer 10, under the golden hash like layers 8 and 9: plants to pick. Per species a grid of candidate cells (cell metres), each holding at most one PATCH of plants [min, max] plants within patch_radius metres of its middle, spacing metres apart, on the real ground, clear of trunks, rocks, rivers, flat sites and cave mouths, shore metres over the sea. A biome's forage block gives each species' chance a cell holds a patch (absent is 0), blended across borders with the weights sharpened to blend_sharpen like the trees; a patch on a slope is kept with that chance times (1 - slope / max_slope). item, yield and regrow_days are the ENGINE's, outside the hash: the item a plant gives (game/data/items.json), how many [min, max] (per plant, from its hash), and in-game days until it bears again; look is how the engine draws it (size metres across, leaf / berry / flower sRGB).",
   "forage": {"blend_sharpen": 4, "species": [
@@ -200,7 +205,12 @@
       {"name": "sky_temple", "radius_m": 12.0, "count": [1, 1], "where": "inside", "order": "highest",
        "biomes": {"olympus": 0.35},
        "needs": {"max_slope": 0.70, "above_sea_m": 20.0},
-       "stamp": {"kind": "pad"}}
+       "stamp": {"kind": "pad"}},
+      {"_note": "v31, ADR-015 phase 6: the tier-1 ORACLE TABLET (decision 7: 'its first tablet stands at the spawn point and marks the shrine'). ANCHORED to the spawn, 12-80 m from it, as the shrine is 180-1500 m; one a world; it changes no ground (no stamp), so only its claim -- trees and rocks keep off its 4 m -- moves anything. spacing_m 12, not the table's 160: that spacing keeps STAMPS from overlapping and a tablet has none, and at 160 a ruin within 170 m of the spawn blocked every candidate it had, which validate read as twelve seeds relaxed and some placed 300 m out. Appended LAST so every other kind keeps its index, and so its candidates."},
+      {"name": "oracle_tablet", "radius_m": 4.0, "count": [1, 1], "spacing_m": 12.0,
+       "anchor": {"to": "spawn", "min_m": 12.0, "max_m": 80.0},
+       "where": "outside", "biomes": {"meadows": 0.30, "forest": 0.30},
+       "needs": {"max_slope": 0.35, "above_sea_m": 1.0}}
     ]
   },
   "_note_ground": "Ground cover -- grass, flowers, bushes -- drawn by the engine on the GPU from the seed. Presentation only: nothing here reaches the golden hash or a save, and a missing block means bare ground. grass is blade density at full patch (1 = the engine's maximum), cover the share of the biome inside a grass patch, dry how far the colour leans to dry_color, narrow 1 for reeds; flowers and bushes are chances per 1 m cell. Grass thins under a tree canopy by the same patch noise layer 8 plants trees with.",
@@ -243,7 +253,7 @@
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.5,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [8.0, 120.0],
       "fog": {"density": 0.0012, "height": 90.0}, "detail_fine": 0.75, "material_id": 0, "water_level_offset": 0.0,
-      "rocks": {"cover": 0.25, "kinds": {"boulder": 0.04, "outcrop": 0.05, "copper_outcrop": 0.30, "shrine_stone": 1.00, "ruin_block": 0.50}},
+      "rocks": {"cover": 0.25, "kinds": {"boulder": 0.04, "outcrop": 0.05, "copper_outcrop": 0.30, "shrine_stone": 1.00, "ruin_block": 0.50, "tablet_stone": 1.00}},
       "forage": {"strawberry": 0.5},
       "ambient": {"pollen": 1.0},
       "ground": {"grass": 1.00, "cover": 0.85, "height": [0.25, 0.60], "color": [0.28, 0.44, 0.11], "dry_color": [0.58, 0.52, 0.26], "dry": 0.15, "narrow": 0, "flowers": 0.10, "bushes": 0.012},
@@ -257,7 +267,7 @@
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [10.0, 160.0],
       "fog": {"density": 0.0009, "height": 60.0}, "detail_fine": 0.70, "material_id": 1, "water_level_offset": 0.0,
-      "rocks": {"cover": 0.35, "kinds": {"boulder": 0.06, "outcrop": 0.05, "copper_outcrop": 0.25, "shrine_stone": 1.00, "ruin_block": 0.50}},
+      "rocks": {"cover": 0.35, "kinds": {"boulder": 0.06, "outcrop": 0.05, "copper_outcrop": 0.25, "shrine_stone": 1.00, "ruin_block": 0.50, "tablet_stone": 1.00}},
       "ambient": {"pollen": 0.45},
       "ground": {"grass": 0.55, "cover": 0.70, "height": [0.15, 0.40], "color": [0.20, 0.35, 0.09], "dry_color": [0.45, 0.42, 0.20], "dry": 0.10, "narrow": 0, "flowers": 0.015, "bushes": 0.09},
       "trees": {"density": 0.55, "cover": 0.80, "species": {"oak": 3, "maple": 2.5, "beech": 2.5, "birch": 2, "pine": 0.6, "fir": 0.4}},

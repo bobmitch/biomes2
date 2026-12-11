@@ -575,7 +575,28 @@ namespace worldgen {
 //      and --nav-from x z are new, because every other mode could be aimed
 //      at a place and these two could not, so nothing away from the spawn
 //      could be walked over or pathed on at all.
-static const int kGeneratorVersion = 30;
+//
+//  31  ADR-015 phase 6: THE ORACLE TABLET. A layer 11 kind, oracle_tablet,
+//      ANCHORED to the spawn 12-80 m from it (as the satyr shrine is
+//      180-1500 m), one a world, no stamp; and a rock kind, tablet_stone,
+//      bound to it as shrine_stone is to a shrine, so it can be seen. Both
+//      are appended LAST to their lists so no other kind's index, candidates
+//      or ids move; what moves is the ground the tablet CLAIMS -- trees and
+//      rocks keep off its 4 m -- which is why every golden seed hashes
+//      differently.
+//
+//      ITS OWN spacing_m, 12 and not the table's 160: that spacing keeps
+//      STAMPS from overlapping and a tablet has none, and at 160 a ruin
+//      within 170 m of the spawn blocked every candidate it had -- twelve
+//      seeds relaxed, some tablets 300 m out. Measured over 200 seeds: one
+//      tablet a seed on every seed, none relaxed, every one on the spawn's
+//      landmass; the anchored kinds inside their anchors on 396 of 400
+//      (seed, kind) pairs; strict spawns 193/200 as before; throughput
+//      455 ns/sample. validate's rocks check exempts a stone bound to an
+//      ANCHORED site from grows-where-configured (the tablet stands where
+//      the spawn is, which has always been meadows), as v30 exempted the
+//      ring's talus, and its anchor report now names every anchored kind.
+static const int kGeneratorVersion = 31;
 
 }  // namespace worldgen
 

@@ -36,6 +36,14 @@
 //                                     blast only if asked
 //   edit.prepare_crater(pos, radius, depth)   plan it now (decision 7: when
 //                                     the boss is SUMMONED) ...
+//   edit.breach(pos[, {bolt=, blast=}])
+//                                     ADR-015 phase 6: a passage BORED through
+//                                     the ring at the point nearest pos -- a
+//                                     crater at its outer foot (where the bolt
+//                                     lands), a tunnel through the wall's root,
+//                                     a crater inside -- dug over the next few
+//                                     seconds. Returns the outer foot, or nil
+//                                     (no ring, or a breach already boring)
 //   edit.commit_crater([{bolt=, blast=}])     ... and land it at the kill.
 //                                     A write in between makes the plan stale
 //                                     and commit digs afresh, so it always lands
@@ -107,6 +115,7 @@ struct Verbs {
     std::function<bool(const float pos[3], float radius, float depth, bool bolt, bool blast)> crater;
     std::function<bool(const float pos[3], float radius, float depth)> prepare_crater;
     std::function<bool(bool bolt, bool blast)> commit_crater;
+    std::function<bool(const float pos[3], bool bolt, bool blast, float out[3])> breach;
     // `own`: the mark is the PLAYER's, theirs to remove (a site they found
     // themselves); otherwise the script's, which they cannot (a reveal).
     std::function<void(int player, const float pos[3], const std::string& label, const std::string& kind,

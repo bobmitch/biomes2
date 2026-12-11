@@ -1619,7 +1619,9 @@ static SeedResult eval_seed(uint64_t world_seed,
             // target, and the pick widens past it when the ground near the
             // spawn holds no candidate -- so the distance is reported, with a
             // bound at twice the anchor that a regression would break.
-            out.site_shrine_m = best;
+            // The worst over every anchored kind, not the last one's: the
+            // tablet's 32 m was reported in place of the shrine's own worst.
+            if (best > out.site_shrine_m) out.site_shrine_m = best;
             if (best < 0.0f) ++out.site_shrine_none;
             if (best < 0.0f || best > sit.kinds[k].anchor_max_m) ++out.site_shrine_far;
             if (best > 2.0f * sit.kinds[k].anchor_max_m) ++out.site_shrine_wild;
@@ -2199,6 +2201,20 @@ static const double kRockTraceSigma = 2.0;
             // leaks. The thing worth asserting about it is that it grows,
             // which it must do on the apron of a ring every seed has.
             if (kind < table.rocks.kinds.size() && table.rocks.kinds[kind].on_wall) {
+                if (max_ha <= 0.0) ++fails;
+                continue;
+            }
+            // v31: NOR IS ONE BOUND TO AN ANCHORED SITE. The oracle tablet
+            // stands where the SPAWN is, so which biome grows its stone is
+            // the spawn's business: tablet_stone is configured for both
+            // tier-1 biomes so a tablet in either can be seen, and over 200
+            // seeds every tablet stood in meadows -- which read as forest
+            // "configured and never grown". Assert that it grows. This
+            // exempts shrine_stone too (the satyr shrine is anchored), which
+            // was passing the stricter rule and now only has to grow.
+            if (kind < table.rocks.kinds.size() && table.rocks.kinds[kind].site >= 0 &&
+                size_t(table.rocks.kinds[kind].site) < table.sites.kinds.size() &&
+                table.sites.kinds[size_t(table.rocks.kinds[kind].site)].anchor_spawn) {
                 if (max_ha <= 0.0) ++fails;
                 continue;
             }
@@ -4150,6 +4166,13 @@ int main(int argc, char** argv) {
             line("flat sites", s.flat_failures == 0, d);
         }
         if (table.sites.present) {
+            // Every anchored kind is counted per seed, so the denominator is
+            // seeds x anchored kinds: it read "184 of 200" the day a second
+            // anchored kind arrived, which was the shrine's count with the
+            // tablet's misses mixed in.
+            int anchored = 0;
+            for (const worldgen::SiteKind& k : table.sites.kinds) if (k.anchor_spawn) ++anchored;
+            const int anchored_pairs = nseeds * (anchored > 0 ? anchored : 1);
             // One clause per kind: how many a seed, how many of them are on
             // the SPAWN'S OWN landmass, and the nearest on foot. The last two
             // are readings and not bars -- decision 6 places by biome and
@@ -4183,8 +4206,10 @@ int main(int argc, char** argv) {
             std::snprintf(d, sizeof(d),
                           "%.0f sites/seed: %s; overlaps %d%s, river %d, flat-site %d, "
                           "spread %d (measured only where no rung was used), dry-floor-wet %d, "
-                          "drowned-floor-dry %d, ore outside its site %d; shrine within its anchor on "
-                          "%d of %d seeds, on its landmass on %d (worst %.0f m, bound %.0f); pad level "
+                          "drowned-floor-dry %d, ore outside its site %d; ANCHORED sites (every kind "
+                          "with an anchor: the shrine, and since v31 the oracle tablet) within their anchor on "
+                          "%d of %d, on the spawn's landmass on %d (worst %.0f m; each bounded at twice its own "
+                          "anchor, the first's %.0f); pad level "
                           "to %.3f m, and %.2f m in 3D "
                           "(lip: %ld of %ld rim points below the floor, worst %.2f m) "
                           "through terrain_density, which layer 6 lumps on top",
@@ -4193,7 +4218,7 @@ int main(int argc, char** argv) {
                           s.site_river_fails,
                           s.site_flat_fails, s.site_spread_fails, s.site_wet_fails,
                           s.site_drowned_fails, s.site_ore_fails,
-                          nseeds - s.site_shrine_far, nseeds, nseeds - s.site_shrine_offshore,
+                          anchored_pairs - s.site_shrine_far, anchored_pairs, anchored_pairs - s.site_shrine_offshore,
                           s.site_shrine_max,
                           2.0f * (table.sites.kinds.empty() ? 0.0f : table.sites.kinds[0].anchor_max_m),
                           s.site_worst_pad, s.site_worst_3d,
