@@ -722,7 +722,7 @@ TreeFelling::BlastResult TreeFelling::blast(const float c[3], float uproot_r, fl
     return out;
 }
 
-bool TreeFelling::fell_toward(uint32_t id, const float dir[3]) {
+bool TreeFelling::fell_toward(uint32_t id, const float dir[3], bool knocked) {
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return false;
     const TreeRenderer& tr = renderer_->trees();
     const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
@@ -736,7 +736,7 @@ bool TreeFelling::fell_toward(uint32_t id, const float dir[3]) {
         float rot[4];
         tree_standing_rotation(t, rot);
         const float base[3] = {t.x, t.y, t.z};
-        fell(t.id, t.species * kTreeVariants + (t.variant % kTreeVariants), s, base, rot, away, true);
+        fell(t.id, t.species * kTreeVariants + (t.variant % kTreeVariants), s, base, rot, away, knocked);
         return true;
     }
     return false;

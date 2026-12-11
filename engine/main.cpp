@@ -11923,6 +11923,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
+            // THE WEATHER IS PINNED, as --build-test pins it and for its
+            // reason: on automatic weather it is a function of the world and
+            // the clock, and once the spawn moved (v27-v30) the default
+            // still came up in a DOWNPOUR -- storm 0.81, rain 0.84 -- where
+            // two-to-nine-centimetre chips are lost among the streaks and
+            // the streaks themselves move between captures. Both of this
+            // mode's "on the screen" checks went red for nothing to do with
+            // particles. Unless the command line asked for weather of its
+            // own, which it is then the caller's job to read.
+            {
+                const std::string cl = cmdline ? cmdline : "";
+                if (cl.find("--sea-state") == std::string::npos && cl.find("--rain") == std::string::npos &&
+                    cl.find("--wind") == std::string::npos) {
+                    g_renderer.set_sea_state(0.0f);
+                    g_renderer.set_rain_on(false);
+                }
+            }
             // THE AMBIENT FIELD IS OFF FOR THIS, in every capture. Layer C
             // is drawn on the same two targets as the bursts and it MOVES
             // between captures (it runs off the weather's clock, which the
@@ -11960,8 +11977,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // the area and the margin is an order of magnitude. A fire
             // throws sparks continuously and you stand next to one, so
             // this is not a contrived distance.
+            //
+            // AND A METRE LOW, because a spark RISES -- buoyancy over drag
+            // is about 1 m/s -- and the still flies the burst 0.8 s before
+            // the night pair freezes it. Thrown 0.25 m under the view line
+            // they were a metre over it by then, at 1.1 m distance above
+            // the top of the frame, and the check read 70 pixels against a
+            // bar of 250 with the additive pass working: what was left in
+            // shot was the light shower's few sparks on the ground below.
+            // A metre down, they rise INTO the middle of the frame.
             const float sat[3] = {g_camera.x + fwd[0] * 1.1f,
-                                  g_camera.y + fwd[1] * 1.1f - 0.25f,
+                                  g_camera.y + fwd[1] * 1.1f - 1.0f,
                                   g_camera.z + fwd[2] * 1.1f};
             const float sup[3] = {0.0f, 1.0f, 0.0f};
             for (int b = 0; b < 64; ++b) {
@@ -23810,8 +23836,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // to decide how far the piece then slides. (Leaning on one for
             // three seconds and seeing whether the terrain helped never
             // was: it passed three runs in five.)
+            // `kick` is the mean over its knocks of the piece's PEAK speed in
+            // the quarter second after each one: the impulse over the mass,
+            // which is what the mechanic is. How far it then slides is the
+            // ground's -- on v30's spawn, a shore, the bole slid further per
+            // knock than a half of it did, and a margin on distance went
+            // red one run in two.
             auto bump_run = [&](bool longest, float gait, int times, float& moved, int& landed,
-                                float& mass, float& len, float& speed) -> bool {
+                                float& mass, float& len, float& speed, float& kick) -> bool {
                 uint64_t key = 0;
                 float mid[3], dir[3], first[3];
                 if (!find_piece(longest, key, mid, dir, len)) return false;
@@ -23819,6 +23851,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 landed = 0;
                 mass = 0.0f;
                 speed = 0.0f;
+                kick = 0.0f;
+                int kicks = 0;
                 for (int i = 0; i < times; ++i) {
                     if (!find_piece(longest, key, mid, dir, len)) break;
                     // Back off far enough to be up to speed on arrival.
@@ -23844,8 +23878,26 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                         // rather than a short round.
                         if (got) break;
                     }
+                    // What the knock handed it: the peak speed of its middle
+                    // over the next fifteen frames, the player standing still.
+                    {
+                        float prev[3], peak = 0.0f;
+                        if (piece_mid(key, prev)) {
+                            for (int q = 0; q < 15; ++q) {
+                                step(1.0f / 60.0f, 0.0f, 0.0f);
+                                float cur[3];
+                                if (!piece_mid(key, cur)) break;
+                                const float vx = (cur[0] - prev[0]) * 60.0f, vz = (cur[2] - prev[2]) * 60.0f;
+                                peak = (std::max)(peak, std::sqrt(vx * vx + vz * vz));
+                                for (int c = 0; c < 3; ++c) prev[c] = cur[c];
+                            }
+                            kick += peak;
+                            ++kicks;
+                        }
+                    }
                     settle(0.6f);           // let it slide to a stop
                 }
+                if (kicks > 0) kick /= float(kicks);
                 float after[3];
                 if (!piece_mid(key, after)) return false;
                 const float dx = after[0] - first[0], dz = after[2] - first[2];
@@ -23888,9 +23940,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // 4. The whole bole: jogged into six times, then leaned on.
             // Three hundred kilos takes a knock and barely notices, and
             // leaning on it costs stamina and gets nowhere.
-            float log_speed = 0.0f;
+            float log_speed = 0.0f, log_kick = 0.0f;
             const bool got_log = bump_run(true, 5.0f, 6, log_moved, log_bumps, log_mass, log_len,
-                                          log_speed);
+                                          log_speed, log_kick);
             const bool leaned = lean_on(true, 2.0f, log_lean_moved, log_spent, log_lean);
             std::fprintf(f, "4. the whole bole, %.1f m and %.0f kg: jogged into %d times at %.1f m/s\n"
                             "   it went %.2f m in all (%.0f N s a knock); leaned on for 2 s it went\n"
@@ -24057,11 +24109,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // distance goes as the SQUARE of the approach speed, because
             // the impulse is linear in it and the slide that follows is
             // v^2 / 2a -- so a walk barely marks it and a sprint sends it.
-            float sp_w = 0.0f, sp_j = 0.0f, sp_s = 0.0f;
+            float sp_w = 0.0f, sp_j = 0.0f, sp_s = 0.0f, k_w = 0.0f, k_j = 0.0f, k_s = 0.0f;
             int bw = 0, bj = 0, bs = 0;
-            const bool got_w = bump_run(false, 1.4f, 2, round_walk, bw, round_mass, round_len, sp_w);
-            const bool got_j = bump_run(false, 5.0f, 2, round_jog, bj, round_mass, round_len, sp_j);
-            const bool got_s = bump_run(false, 8.0f, 2, round_sprint, bs, round_mass, round_len, sp_s);
+            const bool got_w = bump_run(false, 1.4f, 2, round_walk, bw, round_mass, round_len, sp_w, k_w);
+            const bool got_j = bump_run(false, 5.0f, 2, round_jog, bj, round_mass, round_len, sp_j, k_j);
+            const bool got_s = bump_run(false, 8.0f, 2, round_sprint, bs, round_mass, round_len, sp_s, k_s);
             const bool got_round = got_w && got_j && got_s;
             round_bumps = bw + bj + bs;
             round_moved = round_walk + round_jog + round_sprint;
@@ -24096,14 +24148,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float per_w = bw ? round_walk / float(bw) : 0.0f;
             const float per_j = bj ? round_jog / float(bj) : 0.0f;
             const float per_s = bs ? round_sprint / float(bs) : 0.0f;
-            const bool scales = per_s > per_j && per_j > per_w;
+            // On the KICK (the speed a knock hands the piece), not on the
+            // distance it then slides: see bump_run.
+            const bool scales = k_s > k_j && k_j > k_w;
             // PER KNOCK, not per attempt. Phase 4 lands six on the bole and
             // this lands two on a piece, so the totals answer different
             // questions -- they only agreed while this phase bumped a
             // 111 kg round, and a half is 191 kg. What is meant is that the
             // lighter piece shifts where the whole log hardly does.
             const float per_log = log_bumps ? log_moved / float(log_bumps) : 0.0f;
-            const bool gradient = per_j > per_log * 1.5f;
+            // Twice the mass takes half the speed from the same knock; 1.5x
+            // leaves room for where on the log the knock lands.
+            const bool gradient = k_j > log_kick * 1.5f;
             // The sustained heave is NOT asserted here: this tree's bole is
             // 0.33 m across, so the player climbs it rather than leaning on
             // it, which is now allowed. It still earns its stamina against
@@ -24113,9 +24169,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                       round_moved > 0.3f;
             std::fprintf(f, "   per knock: walk %.2f m, jog %.2f m, sprint %.2f m "
                             "(the whole bole: %.2f m)\n"
+                            "   what a knock hands it (peak speed, asserted): walk %.2f m/s, jog %.2f, sprint %.2f "
+                            "(the whole bole at a jog: %.2f)\n"
                             "   every walk-in landed a knock %s, they scale with the gait %s, and\n"
                             "   a jog shifts this piece far more than the whole bole %s: %s\n",
-                         per_w, per_j, per_s, per_log,
+                         per_w, per_j, per_s, per_log, k_w, k_j, k_s, log_kick,
                          landed ? "yes" : "NO", scales ? "yes" : "NO", gradient ? "yes" : "NO",
                          push_ok ? "yes" : "FAILED");
 
@@ -24180,19 +24238,48 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float dx = now[i].x - tree.x, dz = now[i].z - tree.z;
                 const float d2 = dx * dx + dz * dz;
                 if (d2 > 60.0f * 60.0f || d2 >= nearest) continue;
-                for (int k = 0; k < 16; ++k) {
-                    const float ang = 0.3926991f * float(k);
-                    const float ux = std::cos(ang), uz = std::sin(ang);
+                // THE WAY IT LEANS, and no other. A tree goes over the way it
+                // already leans (felling.cpp's topple_lean): a KNOCKED one is
+                // a free body given a spin, and thrown across its own lean it
+                // rolls back over toward it. This phase used to try sixteen
+                // headings and take the first with room to stand, and on
+                // v28's spawn that one was across the lean -- the tree came
+                // down 77 degrees off and never nearer the player than 5 m.
+                float lean[3];
+                {
+                    float q[4];
+                    engine::tree_standing_rotation(now[i], q);
+                    // up rotated by q: v + 2w(q x v) + 2 q x (q x v), v = +y
+                    const float qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+                    const float tx = -2.0f * qz, ty = 0.0f, tz = 2.0f * qx;   // 2 (q x up)
+                    lean[0] = qw * tx + (qy * tz - qz * ty);
+                    lean[1] = 1.0f + qw * ty + (qz * tx - qx * tz);
+                    lean[2] = qw * tz + (qx * ty - qy * tx);
+                }
+                const float ll = std::sqrt(lean[0] * lean[0] + lean[2] * lean[2]);
+                if (ll < 0.01f) continue;   // too straight to know which way it goes
+                for (int k = 0; k < 1; ++k) {
+                    const float ux = lean[0] / ll, uz = lean[2] / ll;
                     // Under the crown, well out along the trunk, where the
                     // blow is worth something.
                     const float sx = now[i].x + ux * 0.62f * h2, sz = now[i].z + uz * 0.62f * h2;
                     const float g = wg.height(sx, sz);
                     if (std::fabs(g - b2[1]) > 2.0f) continue;
+                    // THE WHOLE FALL CLEAR, not only where they stand: a
+                    // trunk anywhere in the corridor turns the falling tree
+                    // aside, and that is exactly how this phase went red
+                    // when the spawn moved -- the tree came down 77 degrees
+                    // off and never nearer than 5 m to the player. The
+                    // corridor is the tree's whole height and a trunk's
+                    // reach either side; crowns carry no collision.
                     bool clear = true;
                     for (size_t j = 0; j < now.size() && clear; ++j) {
                         if (j == i) continue;
-                        const float ex = now[j].x - sx, ez = now[j].z - sz;
-                        if (ex * ex + ez * ez < 3.0f * 3.0f) clear = false;
+                        const float ex = now[j].x - now[i].x, ez = now[j].z - now[i].z;
+                        const float along = ex * ux + ez * uz;
+                        if (along < -1.0f || along > h2 + 2.0f) continue;
+                        const float side = std::fabs(-ex * uz + ez * ux);
+                        if (side < 3.0f) clear = false;
                     }
                     if (!clear) continue;
                     nearest = d2;
@@ -24274,10 +24361,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
                 g_physics.place_character(stand[0], stand[1] + 0.05f, stand[2]);
                 g_physics.character_position(g_feet);
-                const bool dropped = g_felling.fell_toward(vic->id, vdir);
+                // CUT, not knocked: hinged at the stump, as the axe leaves
+                // it, down its own lean (vdir, above). Knocked -- a free body
+                // on its stump -- this tree's butt rolled off the stump's
+                // rounded top at 45 degrees and the trunk swung 86 degrees
+                // round; the phase is about felling a tree onto yourself,
+                // which is a cut.
+                const bool dropped = g_felling.fell_toward(vic->id, vdir, false);
                 float worst = 0.0f, worst_mass = 0.0f, worst_speed = 0.0f, total = 0.0f;
                 int blows = 0;
                 bool shot9 = false;
+                // WHERE THE TREE WENT, so a miss can be read rather than
+                // guessed at: its log's closest approach to the player's
+                // body, when, and the heading it finally lies along against
+                // the one it was thrown along.
+                float near9 = 1e30f, near9_t = -1.0f, tip9[3] = {0, 0, 0}, butt9[3] = {0, 0, 0};
+                bool seen9 = false;
+                std::vector<engine::TreeFelling::Shape> sh9;
                 for (float e = 0.0f; e < 6.0f; e += 1.0f / 60.0f) {
                     t9 += 1.0f / 60.0f;
                     sync_physics_terrain();
@@ -24293,6 +24393,37 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // per log: the totals are read once it is over.
                     blows = int(g_felling.player_hits().size());
                     build_damage_frame();
+                    g_felling.shapes(sh9);
+                    for (size_t q = 0; q < sh9.size(); ++q) {
+                        const engine::TreeFelling::Shape& lg = sh9[q];
+                        if (!lg.capsule) continue;
+                        const float bx = lg.a[0] - vbase[0], bz = lg.a[2] - vbase[2];
+                        if (bx * bx + bz * bz > 6.0f * 6.0f) continue;   // not the victim's
+                        seen9 = true;
+                        for (int c = 0; c < 3; ++c) { butt9[c] = lg.a[c]; tip9[c] = lg.b[c]; }
+                        if (std::getenv("BIOMES_FELL_TRACE") && int(e * 60.0f + 0.5f) % 15 == 0) {
+                            const float hx = lg.b[0] - lg.a[0], hy = lg.b[1] - lg.a[1], hz = lg.b[2] - lg.a[2];
+                            const float hl = std::sqrt(hx * hx + hz * hz);
+                            const float hd = hl > 1e-3f ? (hx * vdir[0] + hz * vdir[2]) / hl : 0.0f;
+                            std::fprintf(f, "   t %.2f  butt (%+.2f, %+.2f, %+.2f) from the base  tilt %.0f deg  "
+                                            "heading %.0f deg off  r %.2f  %s\n",
+                                         double(e), double(lg.a[0] - vbase[0]), double(lg.a[1] - vbase[1]),
+                                         double(lg.a[2] - vbase[2]),
+                                         double(std::atan2(hl, hy) * 57.29578f),
+                                         double(std::acos((std::max)(-1.0f, (std::min)(1.0f, hd))) * 57.29578f),
+                                         double(lg.r), lg.resting ? "resting" : "moving");
+                        }
+                        for (int k = 0; k <= 40; ++k) {
+                            const float u = float(k) / 40.0f;
+                            const float px = lg.a[0] + (lg.b[0] - lg.a[0]) * u;
+                            const float py = lg.a[1] + (lg.b[1] - lg.a[1]) * u;
+                            const float pz = lg.a[2] + (lg.b[2] - lg.a[2]) * u;
+                            const float cy = (std::max)(g_feet[1], (std::min)(g_feet[1] + ph, py));
+                            const float dd = std::sqrt((px - g_feet[0]) * (px - g_feet[0]) + (py - cy) * (py - cy) +
+                                                       (pz - g_feet[2]) * (pz - g_feet[2])) - lg.r - pr;
+                            if (dd < near9) { near9 = dd; near9_t = e; }
+                        }
+                    }
                     if (blows > 0 && !shot9) {
                         // The moment it reaches them, from the side.
                         shot9 = true;
@@ -24347,6 +24478,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                                 "   against a fresh player's %.0f health -- %s\n",
                              blows, blows == 1 ? "" : "s", worst_speed, worst_mass, worst, total, base_hp,
                              total >= base_hp ? "IT KILLS THEM" : "they live");
+                {
+                    const float hx = tip9[0] - butt9[0], hz = tip9[2] - butt9[2];
+                    const float hl = std::sqrt(hx * hx + hz * hz);
+                    const float dot = hl > 1e-3f ? (hx * vdir[0] + hz * vdir[2]) / hl : 0.0f;
+                    std::fprintf(f, "   its log %s: closest to the player's body %.2f m (at %.2f s); it ended lying "
+                                    "%.0f degrees off the way it was thrown, its tip %.1f m up, %.1f m from where they stand\n",
+                                 seen9 ? "was tracked" : "was NEVER FOUND", double(near9), double(near9_t),
+                                 double(std::acos((std::max)(-1.0f, (std::min)(1.0f, dot))) * 57.29578f),
+                                 double(tip9[1] - stand[1]),
+                                 double(std::sqrt((tip9[0] - stand[0]) * (tip9[0] - stand[0]) +
+                                                  (tip9[2] - stand[2]) * (tip9[2] - stand[2]))));
+                }
                 std::fprintf(f, "   the twenty seconds of shoving logs about before this cost them\n"
                                 "   %.0f damage (0 wanted: a log the player pushes goes AWAY from them)\n"
                                 "   build/fell_crush.bmp\n", shove_dmg);
