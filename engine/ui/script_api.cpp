@@ -388,6 +388,130 @@ int l_toasts(lua_State* L) {
     return 1;
 }
 
+float field_or(lua_State* L, int idx, const char* k, float def) {
+    lua_getfield(L, idx, k);
+    const float v = lua_isnumber(L, -1) ? float(lua_tonumber(L, -1)) : def;
+    lua_pop(L, 1);
+    return v;
+}
+
+int l_map(lua_State* L) {
+    Host* h = host_of(L);
+    const MapInfo m = h && h->map_info ? h->map_info() : MapInfo();
+    lua_newtable(L);
+    lua_pushboolean(L, m.ready);      lua_setfield(L, -2, "ready");
+    lua_pushnumber(L, m.extent);      lua_setfield(L, -2, "extent");
+    lua_pushnumber(L, m.radius);      lua_setfield(L, -2, "radius");
+    lua_pushinteger(L, m.width);      lua_setfield(L, -2, "width");
+    lua_pushinteger(L, m.height);     lua_setfield(L, -2, "height");
+    lua_pushnumber(L, m.x);           lua_setfield(L, -2, "x");
+    lua_pushnumber(L, m.z);           lua_setfield(L, -2, "z");
+    lua_pushnumber(L, m.fx);          lua_setfield(L, -2, "fx");
+    lua_pushnumber(L, m.fz);          lua_setfield(L, -2, "fz");
+    lua_pushnumber(L, m.spawn_x);     lua_setfield(L, -2, "spawn_x");
+    lua_pushnumber(L, m.spawn_z);     lua_setfield(L, -2, "spawn_z");
+    lua_newtable(L);
+    for (size_t k = 0; k < m.spans.size(); ++k) {
+        lua_pushnumber(L, m.spans[k]);
+        lua_rawseti(L, -2, lua_Integer(k + 1));
+    }
+    lua_setfield(L, -2, "spans");
+    lua_pushinteger(L, m.span + 1);   lua_setfield(L, -2, "span");
+    return 1;
+}
+
+MapShow read_show(lua_State* L) {
+    MapShow s;
+    if (lua_istable(L, 1)) {
+        s.on = true;
+        s.x = field_or(L, 1, "x", 0.0f);
+        s.y = field_or(L, 1, "y", 0.0f);
+        s.w = field_or(L, 1, "w", 0.0f);
+        s.h = field_or(L, 1, "h", 0.0f);
+        s.cx = field_or(L, 1, "cx", 0.0f);
+        s.cz = field_or(L, 1, "cz", 0.0f);
+        s.mpp = field_or(L, 1, "mpp", 10.0f);
+    }
+    return s;
+}
+
+int l_map_mini(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->map_mini) h->map_mini(read_show(L));
+    return 0;
+}
+
+int l_map_show(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->map_show) return 0;
+    MapShow s;
+    if (lua_istable(L, 1)) {
+        s.on = true;
+        s.x = field_or(L, 1, "x", 0.0f);
+        s.y = field_or(L, 1, "y", 0.0f);
+        s.w = field_or(L, 1, "w", 0.0f);
+        s.h = field_or(L, 1, "h", 0.0f);
+        s.cx = field_or(L, 1, "cx", 0.0f);
+        s.cz = field_or(L, 1, "cz", 0.0f);
+        s.mpp = field_or(L, 1, "mpp", 10.0f);
+    }
+    h->map_show(s);
+    return 0;
+}
+
+int l_map_to_screen(lua_State* L) {
+    Host* h = host_of(L);
+    float a = 0.0f, b = 0.0f;
+    const bool mini = lua_isstring(L, 3) && std::string(lua_tostring(L, 3)) == "mini";
+    if (h && h->map_to_screen)
+        h->map_to_screen(float(luaL_checknumber(L, 1)), float(luaL_checknumber(L, 2)), mini, a, b);
+    lua_pushnumber(L, a);
+    lua_pushnumber(L, b);
+    return 2;
+}
+
+int l_map_to_world(lua_State* L) {
+    Host* h = host_of(L);
+    float a = 0.0f, b = 0.0f;
+    if (h && h->map_to_world) h->map_to_world(float(luaL_checknumber(L, 1)), float(luaL_checknumber(L, 2)), a, b);
+    lua_pushnumber(L, a);
+    lua_pushnumber(L, b);
+    return 2;
+}
+
+int l_map_marks(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->map_marks) return 1;
+    const std::vector<MapMarkView> v = h->map_marks();
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_createtable(L, 0, 7);
+        lua_pushinteger(L, lua_Integer(v[i].id)); lua_setfield(L, -2, "id");
+        lua_pushnumber(L, v[i].x);                lua_setfield(L, -2, "x");
+        lua_pushnumber(L, v[i].z);                lua_setfield(L, -2, "z");
+        lua_pushstring(L, v[i].label.c_str());    lua_setfield(L, -2, "label");
+        lua_pushstring(L, v[i].kind.c_str());     lua_setfield(L, -2, "kind");
+        lua_pushboolean(L, v[i].mine);            lua_setfield(L, -2, "mine");
+        lua_pushinteger(L, lua_Integer(v[i].site)); lua_setfield(L, -2, "site");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+int l_map_pin(lua_State* L) {
+    Host* h = host_of(L);
+    const float x = float(luaL_checknumber(L, 1)), z = float(luaL_checknumber(L, 2));
+    lua_pushinteger(L, lua_Integer(h && h->map_pin ? h->map_pin(x, z) : 0));
+    return 1;
+}
+
+int l_map_unpin(lua_State* L) {
+    Host* h = host_of(L);
+    const uint32_t id = uint32_t(luaL_checkinteger(L, 1));
+    lua_pushboolean(L, h && h->map_unpin && h->map_unpin(id));
+    return 1;
+}
+
 }  // namespace
 
 void open_engine_module(lua_State* L, Host* host) {
@@ -421,6 +545,14 @@ void open_engine_module(lua_State* L, Host* host) {
         {"build_select", l_build_select},
         {"journal", l_journal},
         {"toasts", l_toasts},
+        {"map", l_map},
+        {"map_show", l_map_show},
+        {"map_mini", l_map_mini},
+        {"map_to_screen", l_map_to_screen},
+        {"map_to_world", l_map_to_world},
+        {"map_marks", l_map_marks},
+        {"map_pin", l_map_pin},
+        {"map_unpin", l_map_unpin},
         {nullptr, nullptr},
     };
     luaL_newlib(L, fns);

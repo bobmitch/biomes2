@@ -55,6 +55,27 @@
 //                                 since the last call (drained, as
 //                                 messages() is), same fields
 // An item's icon is the image "icon:<id>" (ui_render_d3d12.cpp).
+//
+// The map (ADR-016). The engine draws the painted image and the player into
+// a rect; the script says whether it is shown, where, and at what zoom. The
+// map is NORTH-UP with east on the right (engine/map/map_view.h).
+//   engine.map() -> {ready, extent, radius, width, height (the target),
+//                    x, z, fx, fz (the player and their facing),
+//                    spawn_x, spawn_z}
+//   engine.map_show{x=, y=, w=, h=, cx=, cz=, mpp=}   pixels, world centre,
+//                    metres per pixel; w or h 0 is the whole target
+//   engine.map_show(nil)                               hides it
+//   engine.map_mini{x=, y=, w=, h=, cx=, cz=, mpp=}   the minimap's rect (all
+//                    explicit), or nil to hide it; map().spans are its zoom
+//                    steps in metres across and map().span the first
+//   engine.map_to_screen(x, z[, "mini"]) -> px, py   through the full map's
+//                    view last shown, or the minimap's
+//   engine.map_marks() -> { {id, x, z, label, kind, mine, site}, ... }  this
+//                    character's marks in this world; `mine` is a player's pin
+//   engine.map_pin(x, z) -> id    a player's pin there
+//   engine.map_unpin(id) -> bool  false if it is not the player's to remove
+//   The icon for a mark kind is the image "icon:map.<kind>" (map.json).
+//   engine.map_to_world(px, py) -> x, z
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_UI_SCRIPT_API_H
 #define ENGINE_UI_SCRIPT_API_H
@@ -156,6 +177,30 @@ struct JournalView {
     bool toast = false;
 };
 
+// The map (ADR-016).
+struct MapShow {
+    bool on = false;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    float cx = 0.0f, cz = 0.0f, mpp = 10.0f;
+};
+
+struct MapMarkView {
+    uint32_t id = 0, site = 0;
+    float x = 0.0f, z = 0.0f;
+    std::string label, kind;
+    bool mine = false;
+};
+
+struct MapInfo {
+    bool ready = false;
+    float extent = 0.0f, radius = 0.0f;
+    int width = 0, height = 0;
+    float x = 0.0f, z = 0.0f, fx = 0.0f, fz = -1.0f;
+    float spawn_x = 0.0f, spawn_z = 0.0f;
+    std::vector<float> spans;   // the minimap's zoom steps, metres across (map.json)
+    int span = 0;               // the one it starts at
+};
+
 // An image the UI asks for by name ("icon:<id>"): RGBA8, premultiplied sRGB.
 using ImageSource = std::function<bool(const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h)>;
 
@@ -188,6 +233,15 @@ struct Host {
     std::function<std::vector<JournalView>(int)> journal;   // newest first; 0 = all
     std::function<std::vector<JournalView>()> toasts;       // drained
     ImageSource image;
+    // The map. Unset: map() says not ready and the rest do nothing.
+    std::function<MapInfo()> map_info;
+    std::function<void(const MapShow&)> map_show;
+    std::function<void(const MapShow&)> map_mini;
+    std::function<void(float, float, bool mini, float&, float&)> map_to_screen;
+    std::function<std::vector<MapMarkView>()> map_marks;
+    std::function<uint32_t(float x, float z)> map_pin;
+    std::function<bool(uint32_t id)> map_unpin;
+    std::function<void(float, float, float&, float&)> map_to_world;
 
     const Tunable* find(const std::string& id) const {
         for (const Tunable& t : tunables)

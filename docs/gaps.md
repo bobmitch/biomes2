@@ -2411,9 +2411,28 @@ CLAUDE.md's "Saves and progression" has what was built. What it leaves:
   are map marks only; the bed (the spawn point decision 4 says death returns
   you to) and the explored area are the same shape -- keyed by the field id
   on the character -- and nothing creates either yet.
-- **No map UI**, so `map.mark` records a mark, saves it, lists it for the
-  script and writes a journal line, and nothing draws it (ADR-015's open
-  question on how a tablet marks the map before there is a map).
+- **A KNOCKED tree's butt can roll off its own stump** (found 2026-12-10
+  fixing `--fell` phase 9). A knocked tree is a free body sitting on its
+  stump's static capsule, whose top is a dome: thrown across its lean, a
+  14 m tree went straight to 45 degrees and then its butt slid 0.8 m off
+  sideways and the trunk swung 86 degrees round. A CUT tree is hinged and
+  never does it, and phase 9 now cuts; but `--fell-chain`'s knocked
+  trees and the breach's blast throw trees exactly this way, so a falling
+  wood can still turn aside on its own stumps. A flat-topped stump (a box
+  or a convex hull, not a capsule) is the likely fix.
+- **`--particle-burst`'s night pair is lit LIME GREEN** (found 2026-12-10).
+  The mode jumps the clock from 14:00 to 23:00 between captures, and the
+  ground and canopy come out bright saturated green where a plain
+  `--shot --time 23` of the same place is properly dark: daylight's bounce
+  (green, off grass and leaves) is carried across the jump in something
+  that the "a jump of the light starts over" rule (The near field) does not
+  reset. The check it hosts passes regardless -- the sparks over it are
+  7,504 pixels against 250 -- but a still is lying about the night, and
+  anything else that jumps the hour may be too. Not investigated.
+- **A map pin cannot be renamed or given another kind** (ADR-016 phase 4).
+  Right click places "Pin n"; typing a label needs the UI to take the
+  keyboard, which it only does while the game is paused, and the map does
+  not pause. `discover_m` is one number for every site kind.
 - **One player.** Every verb takes a player id and `players_within` answers
   rather than assumes, but the engine has one, id 1, and a character name
   given on the command line.

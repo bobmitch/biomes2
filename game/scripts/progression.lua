@@ -53,4 +53,37 @@ function P.on_tablet_read(site, player)
   end
 end
 
+-- THE MAP (ADR-016 phase 4). Coming within map.json's discover_m of a site
+-- raises this ONCE per character per site; a kind whose sites.json row has a
+-- map_icon is pinned with it -- as the PLAYER's own (own = true): they found
+-- it, so it is theirs to remove, and since discovery is raised once a pin
+-- they remove stays gone. Ruins and the like are discovered and not pinned;
+-- which kinds earn a pin is decided here, and is still open.
+function P.on_site_discovered(site, player)
+  local meaning = sites.meaning(site.kind) or {}
+  if meaning.map_icon then
+    map.mark(site, site.name, {player = player, kind = meaning.map_icon, site = site.id, own = true})
+  end
+end
+
+-- A CLUE item -- found, made, given or dropped, it reveals the same way:
+-- a site of its kind this player has not got on their map, picked by the
+-- world and the clue (or the nearest), marked but not explored. They know
+-- where, not the way.
+function P.on_item_received(item, count, player)
+  local clue = items.clue(item)
+  if not clue then return end
+  -- Each one is a clue: two scraps picked up together reveal two places,
+  -- since reveal skips what this player already has marked.
+  for _ = 1, count do
+    local site = sites.reveal(clue.kind, {player = player, pick = clue.pick, clue = item})
+    if not site then
+      journal(player, "The scrap shows nothing you have not already found.")
+      return
+    end
+    local meaning = sites.meaning(site.kind) or {}
+    map.mark(site, site.name, {player = player, kind = meaning.map_icon or "mark", site = site.id})
+  end
+end
+
 return P

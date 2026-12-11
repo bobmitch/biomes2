@@ -1,8 +1,8 @@
 {
-  "_note": "What a site MEANS (ADR-015 decisions 0 and 6). Worldgen places a kind under the golden hash (archetypes.json's `sites`); this says what it is FOR, outside the hash. Keyed by the archetypes.json kind name -- a name that is not one is REFUSED. The engine reads `name` and `interact` and hands the WHOLE row to game/scripts/progression.lua as sites.meaning(kind), so every other key (tier, boss, gift, tablet_marks, ...) is the script's and means nothing to C++. `interact.verb` is a closed vocabulary: `offer` (E with an item from `accepts` in the bag takes one and raises on_offering_placed) or `read` (E raises on_tablet_read). `reach_m` is how close to the site's middle E works; the kind's own radius when absent. A kind with no row is a landmark and E does nothing there. Phase 6 fills in the boss rows as their offerings reach items.json; until then only the shrine offers.",
+  "_note": "map_icon (ADR-016 phase 4) is the icon a kind is PINNED with when the player first comes within map.json's discover_m of one -- progression.lua reads it; a kind without one is discovered and not pinned. What a site MEANS (ADR-015 decisions 0 and 6). Worldgen places a kind under the golden hash (archetypes.json's `sites`); this says what it is FOR, outside the hash. Keyed by the archetypes.json kind name -- a name that is not one is REFUSED. The engine reads `name` and `interact` and hands the WHOLE row to game/scripts/progression.lua as sites.meaning(kind), so every other key (tier, boss, gift, tablet_marks, ...) is the script's and means nothing to C++. `interact.verb` is a closed vocabulary: `offer` (E with an item from `accepts` in the bag takes one and raises on_offering_placed) or `read` (E raises on_tablet_read). `reach_m` is how close to the site's middle E works; the kind's own radius when absent. A kind with no row is a landmark and E does nothing there. Phase 6 fills in the boss rows as their offerings reach items.json; until then only the shrine offers.",
   "kinds": {
     "satyr_shrine": {
-      "name": "Satyr shrine",
+      "name": "Satyr shrine", "map_icon": "shrine",
       "tier": 1,
       "boss": "satyr_lord",
       "interact": {"verb": "offer", "prompt": "Make an offering", "accepts": ["satyr_offering"]}
@@ -17,7 +17,7 @@
       "tier": 2
     },
     "drowned_temple": {
-      "name": "Drowned temple",
+      "name": "Drowned temple", "map_icon": "temple",
       "tier": 2
     },
     "meteor_crater": {
@@ -29,15 +29,15 @@
       "tier": 3
     },
     "cold_forge": {
-      "name": "Cold forge",
+      "name": "Cold forge", "map_icon": "forge",
       "tier": 3
     },
     "war_temple": {
-      "name": "War temple",
+      "name": "War temple", "map_icon": "temple",
       "tier": 4
     },
     "sky_temple": {
-      "name": "Sky-temple",
+      "name": "Sky-temple", "map_icon": "temple",
       "tier": 5
     }
   }

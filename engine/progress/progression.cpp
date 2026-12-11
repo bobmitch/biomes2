@@ -203,14 +203,102 @@ int m_mark(lua_State* L) {
     const std::string label = luaL_checkstring(L, 2);
     const Verbs& V = self(L)->verbs();
     if (!V.mark) return 0;
-    if (!lua_isnoneornil(L, 3)) {
-        V.mark(int(luaL_checkinteger(L, 3)), p, label);
+    int player = 0;          // 0: every player in the world
+    std::string kind = "mark";
+    uint32_t site = 0;
+    bool own = false;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "own");
+        own = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "player");
+        if (lua_isinteger(L, -1)) player = int(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "kind");
+        if (lua_isstring(L, -1)) kind = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "site");
+        if (lua_isinteger(L, -1)) site = uint32_t(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+    } else if (!lua_isnoneornil(L, 3)) {
+        player = int(luaL_checkinteger(L, 3));
+    }
+    if (player != 0) {
+        V.mark(player, p, label, kind, site, own);
         return 0;
     }
     // Every player in the world: far enough to be everyone.
     const std::vector<int> all = V.players_within ? V.players_within(p, 1.0e9f) : std::vector<int>{1};
-    for (int who : all) V.mark(who, p, label);
+    for (int who : all) V.mark(who, p, label, kind, site, own);
     return 0;
+}
+
+// --- sites.reveal and items.clue (ADR-016 decision 3) ------------------------
+uint32_t mix32(uint32_t h) {
+    h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+    return h;
+}
+
+int s_reveal(lua_State* L) {
+    Progression* P = self(L);
+    const Verbs& V = P->verbs();
+    const std::string kind = luaL_checkstring(L, 1);
+    int player = 1;
+    std::string pick = "seeded", clue = kind;
+    float from[3] = {0, 0, 0};
+    bool have_from = false;
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "player");
+        if (lua_isinteger(L, -1)) player = int(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "pick");
+        if (lua_isstring(L, -1)) pick = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "clue");
+        if (lua_isstring(L, -1)) clue = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "from");
+        if (lua_istable(L, -1)) { read_pos(L, lua_gettop(L), from); have_from = true; }
+        lua_pop(L, 1);
+    }
+    if (pick != "seeded" && pick != "nearest") return luaL_error(L, "sites.reveal: pick is \"seeded\" or \"nearest\"");
+    // The candidates: every site of the kind this player has not got marked,
+    // in id order, so the pick does not depend on the list's order.
+    std::vector<const SiteInfo*> c;
+    if (P->sites())
+        for (const SiteInfo& s : *P->sites())
+            if (s.kind_name == kind && !(V.marked_site && V.marked_site(player, s.id))) c.push_back(&s);
+    if (c.empty()) { lua_pushnil(L); return 1; }
+    std::sort(c.begin(), c.end(), [](const SiteInfo* a, const SiteInfo* b) { return a->id < b->id; });
+    const SiteInfo* best = c[0];
+    if (pick == "nearest") {
+        if (!have_from && V.player_pos) have_from = V.player_pos(player, from);
+        float bd = 1e30f;
+        for (const SiteInfo* s : c) {
+            const float dx = s->x - from[0], dz = s->z - from[2], d = dx * dx + dz * dz;
+            if (d < bd) { bd = d; best = s; }
+        }
+    } else {
+        // By the world and the clue: FNV-1a over the clue's name, mixed with
+        // the field id. The same clue in the same world is the same site.
+        uint32_t h = 2166136261u;
+        for (char ch : clue) { h ^= uint8_t(ch); h *= 16777619u; }
+        h = mix32(h ^ mix32(V.field_id ? V.field_id() : 0u));
+        best = c[h % uint32_t(c.size())];
+    }
+    push_site(L, *best, P->meanings());
+    return 1;
+}
+
+int i_clue(lua_State* L) {
+    const Verbs& V = self(L)->verbs();
+    const std::string item = luaL_checkstring(L, 1);
+    std::string kind, pick;
+    if (!V.item_clue || !V.item_clue(item, kind, pick)) { lua_pushnil(L); return 1; }
+    lua_createtable(L, 0, 2);
+    lua_pushstring(L, kind.c_str()); lua_setfield(L, -2, "kind");
+    lua_pushstring(L, pick.c_str()); lua_setfield(L, -2, "pick");
+    return 1;
 }
 
 // --- sites -------------------------------------------------------------------
@@ -329,13 +417,16 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
         {"crater", e_crater}, {"prepare_crater", e_prepare}, {"commit_crater", e_commit}, {nullptr, nullptr}};
     static const luaL_Reg kMap[] = {{"mark", m_mark}, {nullptr, nullptr}};
     static const luaL_Reg kSites[] = {
-        {"list", s_list}, {"nearest", s_nearest}, {"get", s_get}, {"meaning", s_meaning}, {nullptr, nullptr}};
+        {"list", s_list}, {"nearest", s_nearest}, {"get", s_get}, {"meaning", s_meaning},
+        {"reveal", s_reveal}, {nullptr, nullptr}};
+    static const luaL_Reg kItems[] = {{"clue", i_clue}, {nullptr, nullptr}};
     static const luaL_Reg kGlobals[] = {
         {"players_within", v_players_within}, {"player_pos", v_player_pos}, {"give", v_give},
         {"spawn_creature", v_spawn_creature}, {"say", v_say}, {"journal", v_journal},
         {"clock", v_clock}, {"log", v_log}, {nullptr, nullptr}};
     struct Lib { const char* name; const luaL_Reg* fns; };
-    const Lib libs[] = {{"world_state", kWorldState}, {"edit", kEdit}, {"map", kMap}, {"sites", kSites}};
+    const Lib libs[] = {{"world_state", kWorldState}, {"edit", kEdit}, {"map", kMap}, {"sites", kSites},
+                        {"items", kItems}};
     for (const Lib& lib : libs) {
         lua_newtable(L_);
         set_funcs(L_, this, lib.fns);
@@ -411,6 +502,21 @@ void Progression::tablet_read(const SiteInfo& s, int player) {
     push_site(L_, s, meanings_);
     lua_pushinteger(L_, player);
     call(2, "on_tablet_read");
+}
+
+void Progression::site_discovered(const SiteInfo& s, int player) {
+    if (!push_hook("on_site_discovered")) return;
+    push_site(L_, s, meanings_);
+    lua_pushinteger(L_, player);
+    call(2, "on_site_discovered");
+}
+
+void Progression::item_received(const std::string& item, int count, int player) {
+    if (!push_hook("on_item_received")) return;
+    lua_pushstring(L_, item.c_str());
+    lua_pushinteger(L_, count);
+    lua_pushinteger(L_, player);
+    call(3, "on_item_received");
 }
 
 }  // namespace progress

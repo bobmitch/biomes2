@@ -36,6 +36,8 @@ void Survival::new_game(float hour) {
     held_.clear();
     journal_.clear();
     marks_.clear();
+    discovered_.clear();
+    next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     for (const StartItem& s : table_->start) {
         const int it = table_->find(s.id);
@@ -282,6 +284,7 @@ int Survival::give(int item, int count) {
     // Held only if some of it actually arrived: a pick-up that bounced off
     // a full inventory was never in the player's hands.
     if (left < count) note_held(item, true);
+    if (left < count && on_given_) on_given_(item, count - left);
     return left;
 }
 
@@ -503,20 +506,63 @@ bool Survival::save(const char* path, std::string& error) const {
                      e.toast ? 1 : 0, e.subject.empty() ? "-" : e.subject.c_str(), e.text.c_str());
     // Per-world records: the world's field id in hex, the place, then the
     // label to the end of the line.
+    // "mark2": world, id, kind, owner, site, place, then the label to the
+    // end of the line. The old "mark" (world, place, label) still loads.
     for (const MapMark& m : marks_)
-        std::fprintf(f, "mark %08x %.3f %.3f %.3f %s\n", m.world, m.pos[0], m.pos[1], m.pos[2], m.label.c_str());
+        std::fprintf(f, "mark2 %08x %u %s %d %u %.3f %.3f %.3f %s\n", m.world, m.id, m.kind.c_str(), int(m.by),
+                     m.site, m.pos[0], m.pos[1], m.pos[2], m.label.c_str());
+    for (const std::pair<uint32_t, uint32_t>& d : discovered_) std::fprintf(f, "found %08x %u\n", d.first, d.second);
     std::fclose(f);
     return true;
 }
 
-void Survival::add_mark(uint32_t world, const float pos[3], const std::string& label) {
+uint32_t Survival::add_mark(uint32_t world, const float pos[3], const std::string& label, const std::string& kind,
+                            MarkBy by, uint32_t site) {
     MapMark m;
     m.world = world;
+    m.id = next_mark_++;
     for (int k = 0; k < 3; ++k) m.pos[k] = pos[k];
     // One line in the save: a newline in a label would end the record.
     for (char c : label) m.label += (c == '\n' || c == '\r') ? ' ' : c;
     if (m.label.empty()) m.label = "-";
+    // The kind is one word in the save.
+    m.kind.clear();
+    for (char c : kind) m.kind += (c == ' ' || c == '\t' || c == '\n' || c == '\r') ? '_' : c;
+    if (m.kind.empty()) m.kind = "mark";
+    m.by = by;
+    m.site = site;
     marks_.push_back(m);
+    return m.id;
+}
+
+bool Survival::remove_player_mark(uint32_t world, uint32_t id) {
+    for (size_t i = 0; i < marks_.size(); ++i)
+        if (marks_[i].world == world && marks_[i].id == id) {
+            if (marks_[i].by != MarkBy::Player) return false;
+            marks_.erase(marks_.begin() + long(i));
+            return true;
+        }
+    return false;
+}
+
+void Survival::remove_marks(uint32_t world, const std::string& kind, MarkBy by) {
+    size_t keep = 0;
+    for (size_t i = 0; i < marks_.size(); ++i)
+        if (!(marks_[i].world == world && marks_[i].kind == kind && marks_[i].by == by)) marks_[keep++] = marks_[i];
+    marks_.resize(keep);
+}
+
+bool Survival::site_marked(uint32_t world, uint32_t site) const {
+    if (site == 0) return false;
+    for (const MapMark& m : marks_)
+        if (m.world == world && m.site == site) return true;
+    return false;
+}
+
+bool Survival::discover(uint32_t world, uint32_t site) { return discovered_.insert(std::make_pair(world, site)).second; }
+
+bool Survival::discovered(uint32_t world, uint32_t site) const {
+    return discovered_.count(std::make_pair(world, site)) != 0;
 }
 
 std::vector<Survival::MapMark> Survival::marks(uint32_t world) const {
@@ -586,6 +632,8 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     held_.clear();
     journal_.clear();
     marks_.clear();
+    discovered_.clear();
+    next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     while (std::fgets(line, sizeof line, f)) {
         char key[32] = "", id[96] = "";
@@ -614,6 +662,27 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
             // renamed under a save should not silently forget the recipes
             // it taught, and an id nobody asks about costs a string.
             held_.insert(id);
+        } else if (k == "mark2") {
+            unsigned int wid = 0, mid = 0, site = 0;
+            char kind[64] = "";
+            int by = 0, used = 0;
+            float p[3] = {0, 0, 0};
+            if (std::sscanf(line, "%*s %x %u %63s %d %u %f %f %f %n", &wid, &mid, kind, &by, &site, &p[0], &p[1],
+                            &p[2], &used) >= 8 &&
+                used > 0) {
+                std::string label = line + used;
+                while (!label.empty() && (label.back() == '\n' || label.back() == '\r')) label.pop_back();
+                const uint32_t id = add_mark(uint32_t(wid), p, label, kind,
+                                             MarkBy(by < 0 || by > 2 ? 0 : by), uint32_t(site));
+                // Keep the saved id, so a pin removed by id after a load is
+                // the one the player clicked.
+                marks_.back().id = uint32_t(mid);
+                (void)id;
+                if (uint32_t(mid) >= next_mark_) next_mark_ = uint32_t(mid) + 1;
+            }
+        } else if (k == "found") {
+            unsigned int wid = 0, site = 0;
+            if (std::sscanf(line, "%*s %x %u", &wid, &site) == 2) discovered_.insert(std::make_pair(uint32_t(wid), uint32_t(site)));
         } else if (k == "mark") {
             unsigned int wid = 0;
             float p[3] = {0, 0, 0};

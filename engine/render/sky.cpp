@@ -102,17 +102,24 @@ void Sky::build() {
 }
 
 void Sky::light_dirs(float hours, float sun[3], float moon[3]) {
-    // A sun at latitude 40 N on a day of declination +15. World +x is west and
-    // +z south, which puts 14:00's sun where the fixed L1 sun was (0.466,
-    // 0.807, 0.362) to within a degree, so a still at the default hour is the
-    // scene everything before L2 was tuned on.
+    // A sun at latitude 40 N on a day of declination +15. World +x is EAST and
+    // +z SOUTH -- the handedness the VIEW has (Camera::basis puts +x on the
+    // screen's right facing -z), so the sun rises on the player's right as
+    // they face north, and on the map's east side (ADR-016).
+    //
+    // IT WAS THE MIRROR IMAGE until 2026-12-10: "+x is west", chosen so that
+    // 14:00's sun matched the fixed pre-L2 sun (0.466, 0.807, 0.362). In
+    // play the sun rose on the LEFT of a player facing north, and nothing
+    // noticed until the map had to pick a handedness. 14:00's sun is now
+    // (-0.466, 0.807, 0.362), so every measured view in CLAUDE.md that names
+    // an hour was lit from the other side of south.
     const float lat = 40.0f * kDeg, dec = 15.0f * kDeg;
     const float h = (hours - 12.0f) * 15.0f * kDeg;
     const float east = -std::cos(dec) * std::sin(h);
     const float north = std::sin(dec) * std::cos(lat) - std::cos(dec) * std::sin(lat) * std::cos(h);
     const float up = std::sin(lat) * std::sin(dec) + std::cos(lat) * std::cos(dec) * std::cos(h);
     const float l = std::sqrt(east * east + north * north + up * up);
-    sun[0] = -east / l; sun[1] = up / l; sun[2] = -north / l;
+    sun[0] = east / l; sun[1] = up / l; sun[2] = -north / l;
     // A full moon, opposite the sun: the simplest moon that lights the night.
     for (int k = 0; k < 3; ++k) moon[k] = -sun[k];
 }

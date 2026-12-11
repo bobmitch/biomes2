@@ -278,8 +278,11 @@ public:
     // wants one to fell.
     bool tree_info(uint32_t id, float base[3], float& height, float& trunk_r, int& hits) const;
     // Fell a standing tree outright, toward `dir` (horizontal). For the
-    // chain test, which needs a tree to go a particular way.
-    bool fell_toward(uint32_t id, const float dir[3]);
+    // tests, which need a tree to go a particular way. `knocked` (the
+    // default, --fell-chain's) throws it as a free body, as a tree struck by
+    // another is; false CUTS it -- hinged at its stump, as the axe leaves
+    // one -- which only goes reliably where `dir` is the tree's own lean.
+    bool fell_toward(uint32_t id, const float dir[3], bool knocked = true);
 
     // A BLAST at c (ADR-015's breach, Zeus' bolt): every standing tree within
     // `uproot_r` (horizontally) is torn out WHOLE -- no stump, since the

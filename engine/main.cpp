@@ -70,9 +70,16 @@
 #include "engine/progress/site_meanings.h"
 #include "engine/progress/world_state.h"
 #include "engine/save/saves.h"
+#include "engine/map/map_paint.h"
+#include "engine/map/map_renderer.h"
+#include "engine/map/map_view.h"
+#include "engine/map/explored.h"
+#include "engine/map/map_tuning.h"
 #include "worldgen/generator_version.h"
 #include <array>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include "DetourNavMesh.h"
 
 #include <windows.h>
@@ -663,12 +670,21 @@ void footstep_frame() {
 }
 
 // Hand the renderer this frame's pose (or nothing), and the torch's hand.
+// The map's explored mask (ADR-016 phase 2), defined with the rest of the
+// map further down: publish_character reveals from it, the character's save
+// carries it.
+void explore_frame();
+bool explored_save(const std::string& character_path, std::string& err);
+void explored_load(const std::string& character_path);
+
 void publish_character() {
     // What is standing in the ground cover, pressed into the trample map
     // (trample.h): the player, the creatures near them, and every felled log
     // and stump. In that order, because the map takes 64 capsules a frame
     // and the player's own trail is the one nobody will forgive missing.
     if (g_trample) stamp_trample();
+    // ...and the map round them, revealed as they go (ADR-016 phase 2).
+    explore_frame();
     // ...and the grit off the boot, from the same two positions.
     footstep_frame();
     // ... and where they are standing for a tree to come down ON. Only on
@@ -2588,6 +2604,13 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
+        // Where they fell, on the map (ADR-016 decision 3): the ENGINE's
+        // mark, one a world, replaced each death, and not theirs to remove.
+        {
+            const uint32_t fid = g_renderer.world().field_id();
+            g_surv.remove_marks(fid, "death", engine::player::Survival::MarkBy::Engine);
+            g_surv.add_mark(fid, g_feet, "Where you fell", "death", engine::player::Survival::MarkBy::Engine, 0);
+        }
         g_physics.place_character(g_spawn.x, g_spawn.ground + 1.0f, g_spawn.z);
         g_have_prev_feet = false;
         g_surv.respawn();
@@ -2733,9 +2756,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_renderer.set_texture_mode(m);
                 return 0;
             }
-            if (wp == 'M') {
+            if (wp == 'M' && ((GetKeyState(VK_SHIFT) & 0x8000) || !g_ui.ready())) {
                 // Wireframe over the same camera: where the chunk boundaries
-                // are, and which LOD a piece of ground came from.
+                // are, and which LOD a piece of ground came from. SHIFT + M
+                // since ADR-016: M alone is the map, the script's (ui.cpp);
+                // with no UI there is no map and M is the wireframe as before.
                 const engine::Mode m = g_renderer.mode();
                 g_renderer.set_mode(m == engine::Mode::Mesh ? engine::Mode::Wireframe
                                                             : engine::Mode::Mesh);
@@ -3017,7 +3042,10 @@ bool save_character(const std::string& path, std::string& err) {
         err = "cannot make " + path.substr(0, slash);
         return false;
     }
-    return g_surv.save(path.c_str(), err);
+    if (!g_surv.save(path.c_str(), err)) return false;
+    // ...and the map this character has explored of THIS world, beside the
+    // text file: the other worlds' masks there are left as they are.
+    return explored_save(path, err);
 }
 
 // `legacy_clock` gets a pre-split save's clock (or < 0); it is NOT applied
@@ -3025,6 +3053,7 @@ bool save_character(const std::string& path, std::string& err) {
 bool load_character(const std::string& path, std::string& err, double* legacy_clock = nullptr) {
     if (!g_surv_ok) { err = "no item table, so no character"; return false; }
     if (!g_surv.load(path.c_str(), err, legacy_clock)) return false;
+    explored_load(path);
     g_surv.reset_fall();
     g_jump_window = 0.0f;
     return true;
@@ -3588,6 +3617,261 @@ void register_tunables() {
 // Brings the UI up over the window loop. Failure leaves the engine as it was
 // before the UI existed (Esc releases the mouse, then quits); the reason is
 // in build/ui_log.txt.
+// --- The map (ADR-016) -------------------------------------------------------
+// The picture is painted from the seed on a WORKER (map_paint.h), started the
+// first time the UI comes up -- a headless mode that never shows a map never
+// pays for one -- and handed to the draw pass on the main thread when it is
+// done. Nothing about it is saved: it is a pure function of the seed.
+struct MapPaintJob {
+    std::thread thread;
+    std::atomic<bool> done{false}, cancel{false};
+    bool started = false, ok = false, handed = false;
+    engine::map::MapImage image;
+    std::string error;
+    // A std::thread still joinable at static destruction is std::terminate.
+    ~MapPaintJob() {
+        cancel = true;
+        if (thread.joinable()) thread.join();
+    }
+};
+MapPaintJob g_map_job;
+engine::map::MapRenderer g_map_draw;
+bool g_map_draw_ok = false;
+const int kMapSize = 2048;
+
+// What the character has explored of this world (explored.h), and the
+// numbers that reveal it (game/data/map.json). Made the first time anything
+// asks, since the extent is the world's.
+engine::map::ExploredMask g_explored;
+engine::map::MapTuning g_map_tuning;
+bool g_map_reveal_cmdline = false;   // --map-reveal
+float g_explore_last[2] = {0.0f, 0.0f};
+bool g_explore_have_last = false;
+
+void ensure_explored() {
+    if (g_explored.size() > 0) return;
+    std::string err;
+    if (!engine::map::load_map_tuning("game/data/map.json", g_map_tuning, err)) {
+        if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+            std::fprintf(ef, "map tuning not loaded (defaults used):\n%s\n", err.c_str());
+            std::fclose(ef);
+        }
+    }
+    g_explored.init(kMapSize, 2.0f * g_renderer.world().params().radius);
+    if (g_map_tuning.reveal_all || g_map_reveal_cmdline) g_explored.fill();
+    g_map_draw.set_fog(g_map_tuning.fog[0], g_map_tuning.fog[1], g_map_tuning.fog[2]);
+}
+
+// Reveals round the player's feet whenever they have moved a step -- on
+// foot or swimming, never flying: the debug camera is not anybody.
+void explore_frame() {
+    if (!g_walk) {
+        g_explore_have_last = false;
+        return;
+    }
+    ensure_explored();
+    const float dx = g_feet[0] - g_explore_last[0], dz = g_feet[2] - g_explore_last[1];
+    const float step = g_map_tuning.explore_step_m;
+    if (g_explore_have_last && dx * dx + dz * dz < step * step) return;
+    g_explored.reveal(g_feet[0], g_feet[2], g_map_tuning.explore_radius_m, g_map_tuning.explore_fade_m);
+    g_explore_last[0] = g_feet[0];
+    g_explore_last[1] = g_feet[2];
+    g_explore_have_last = true;
+    // ...and the sites they have come near (ADR-016 decision 3), on the
+    // same step: ONCE per character per site, recorded whether or not the
+    // script pins it, so a pin the player deletes does not come back.
+    if (g_surv_ok) {
+        const uint32_t fid = g_renderer.world().field_id();
+        const float r = g_map_tuning.discover_m;
+        for (const engine::progress::SiteInfo& si : g_site_info) {
+            const float dx = si.x - g_feet[0], dz = si.z - g_feet[2];
+            if (dx * dx + dz * dz > r * r) continue;
+            if (!g_surv.discover(fid, si.id)) continue;
+            if (g_progress_ok) g_progress.site_discovered(si, 1);
+        }
+    }
+}
+
+bool explored_save(const std::string& character_path, std::string& err) {
+    ensure_explored();
+    const std::string dir = engine::map::explored_dir_for(character_path);
+    if (!engine::saves::make_dirs(dir)) {
+        err = "cannot make " + dir;
+        return false;
+    }
+    return g_explored.save(dir, g_renderer.world().field_id(), err);
+}
+
+// A mask that will not load is not a reason to refuse the character: the
+// map starts unexplored and the file is left for someone to look at.
+void explored_load(const std::string& character_path) {
+    ensure_explored();
+    std::string err;
+    if (!g_explored.load(engine::map::explored_dir_for(character_path), g_renderer.world().field_id(), err)) {
+        g_explored.clear();
+        if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+            std::fprintf(ef, "explored map not loaded (starting unexplored):\n%s\n", err.c_str());
+            std::fclose(ef);
+        }
+    }
+    if (g_map_tuning.reveal_all || g_map_reveal_cmdline) g_explored.fill();
+    g_explore_have_last = false;   // reveal where they stand next frame
+}
+
+void start_map_paint() {
+    if (g_map_job.started) return;
+    g_map_job.started = true;
+    g_map_job.thread = std::thread([] {
+        const engine::WorldGpu& wg = g_renderer.world();
+        std::vector<float> rgb;
+        std::string err;
+        bool ok = engine::map::load_map_colours(wg.table(), "worldgen/data/archetypes.json", rgb, err);
+        // Half the cores: the paint overlaps the streaming's first seconds,
+        // and a window that stutters on its first frames to save a quarter
+        // of a second on a map nobody has opened yet is the wrong trade.
+        const unsigned hw = std::thread::hardware_concurrency();
+        if (ok) ok = engine::map::paint_map(wg.world(), wg.params(), wg.table(), rgb, kMapSize,
+                                            int(hw > 2 ? hw / 2 : 1), g_map_job.image, &g_map_job.cancel);
+        if (!ok && err.empty()) err = "the paint was cancelled";
+        g_map_job.error = err;
+        g_map_job.ok = ok;
+        g_map_job.done = true;
+    });
+}
+
+// For a still and the test: the map has to be there before it is shot.
+bool wait_map_paint() {
+    start_map_paint();
+    if (g_map_job.thread.joinable()) g_map_job.thread.join();
+    return g_map_job.ok;
+}
+
+// Where the player is, for the arrow and for map(): the body's feet on foot,
+// the camera flying. Facing is the camera's (Camera: forward = sin, cos yaw).
+void map_player(float& x, float& z, float& fx, float& fz) {
+    x = g_camera.x;
+    z = g_camera.z;
+    if (g_walk) {
+        float f[3];
+        g_physics.character_position(f);
+        x = f[0];
+        z = f[2];
+    }
+    fx = std::sin(g_camera.yaw);
+    fz = std::cos(g_camera.yaw);
+}
+
+// The finished paint, to the draw pass (main thread: it makes resources; the
+// copy itself is recorded by the next draw). Asked from map() as well as from
+// the overlay, so a script that opens the map sees it ready the frame the
+// paint finishes rather than a frame later.
+void map_hand_over() {
+    if (!g_map_draw_ok) return;
+    if (g_map_job.done && g_map_job.ok && !g_map_job.handed) {
+        std::string err;
+        g_map_job.handed = true;
+        if (!g_map_draw.set_image(g_map_job.image, err)) {
+            g_map_job.ok = false;
+            g_map_job.error = err;
+        }
+        g_map_job.image.rgba.clear();
+        g_map_job.image.rgba.shrink_to_fit();
+    }
+}
+
+// Drawn first in the overlay, so RmlUi's chrome lands on top of it.
+void map_overlay(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT w, UINT h) {
+    if (!g_map_draw_ok) return;
+    map_hand_over();
+    float x, z, fx, fz;
+    map_player(x, z, fx, fz);
+    g_map_draw.set_player(x, z, fx, fz);
+    g_map_draw.draw(cmd, rtv, w, h);
+}
+
+void setup_map_host() {
+    if (!g_map_draw_ok) {
+        std::string err;
+        g_map_draw_ok = g_map_draw.init(g_renderer.device(), DXGI_FORMAT_R8G8B8A8_UNORM, err);
+        if (!g_map_draw_ok) {
+            if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+                std::fprintf(ef, "map init failed (running without it):\n%s\n", err.c_str());
+                std::fclose(ef);
+            }
+        }
+        g_map_draw.set_radius(g_renderer.world().params().radius);
+        ensure_explored();
+        g_map_draw.set_mask(&g_explored);
+    }
+    g_map_draw.set_target(g_renderer.width(), g_renderer.height());
+    start_map_paint();
+    g_host.map_info = [] {
+        map_hand_over();
+        engine::ui::MapInfo m;
+        // Ready only once the IMAGE is on the draw pass: a paint that is
+        // done but not yet handed over would show an empty rect for a frame.
+        m.ready = g_map_draw_ok && g_map_draw.has_image();
+        m.extent = g_map_draw.extent();
+        m.radius = g_renderer.world().params().radius;
+        m.width = int(g_map_draw.target_width());
+        m.height = int(g_map_draw.target_height());
+        map_player(m.x, m.z, m.fx, m.fz);
+        m.spawn_x = g_spawn.x;
+        m.spawn_z = g_spawn.z;
+        ensure_explored();
+        m.spans = g_map_tuning.minimap_spans_m;
+        m.span = g_map_tuning.minimap_span;
+        return m;
+    };
+    g_host.map_show = [](const engine::ui::MapShow& s) {
+        engine::map::MapView v;
+        v.x = s.x; v.y = s.y; v.w = s.w; v.h = s.h;
+        v.cx = s.cx; v.cz = s.cz; v.mpp = s.mpp;
+        g_map_draw.set_view(s.on, v);
+    };
+    g_host.map_mini = [](const engine::ui::MapShow& s) {
+        engine::map::MapView v;
+        v.x = s.x; v.y = s.y; v.w = s.w; v.h = s.h;
+        v.cx = s.cx; v.cz = s.cz; v.mpp = s.mpp;
+        g_map_draw.set_mini(s.on, v);
+    };
+    g_host.map_to_screen = [](float x, float z, bool mini, float& px, float& py) {
+        engine::map::world_to_screen(mini ? g_map_draw.mini() : g_map_draw.resolved(), x, z, px, py);
+    };
+    // The character's marks in this world (ADR-016 phase 4).
+    g_host.map_marks = [] {
+        std::vector<engine::ui::MapMarkView> out;
+        if (!g_surv_ok) return out;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(g_renderer.world().field_id())) {
+            engine::ui::MapMarkView v;
+            v.id = m.id;
+            v.site = m.site;
+            v.x = m.pos[0];
+            v.z = m.pos[2];
+            v.label = m.label;
+            v.kind = m.kind;
+            v.mine = m.by == engine::player::Survival::MarkBy::Player;
+            out.push_back(v);
+        }
+        return out;
+    };
+    g_host.map_pin = [](float x, float z) -> uint32_t {
+        if (!g_surv_ok) return 0;
+        const uint32_t fid = g_renderer.world().field_id();
+        int n = 1;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
+            if (m.by == engine::player::Survival::MarkBy::Player) ++n;
+        const float p[3] = {x, g_renderer.world().height(x, z), z};
+        return g_surv.add_mark(fid, p, "Pin " + std::to_string(n), "pin", engine::player::Survival::MarkBy::Player, 0);
+    };
+    g_host.map_unpin = [](uint32_t id) {
+        return g_surv_ok && g_surv.remove_player_mark(g_renderer.world().field_id(), id);
+    };
+    g_host.map_to_world = [](float px, float py, float& x, float& z) {
+        engine::map::screen_to_world(g_map_draw.resolved(), px, py, x, z);
+    };
+}
+
 void setup_ui(HWND hwnd) {
     register_tunables();
     g_host.quit = [] { PostQuitMessage(0); };
@@ -3694,6 +3978,17 @@ void setup_ui(HWND hwnd) {
             return v;
         };
         g_host.image = [](const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h) {
+            // "map.<kind>": a mark's icon, from map.json (ADR-016 phase 4).
+            if (name.compare(0, 4, "map.") == 0) {
+                ensure_explored();   // loads map.json
+                const engine::map::MapTuning::Icon* ic = g_map_tuning.icon(name.substr(4));
+                if (!ic) return false;
+                engine::player::ItemDef d;
+                d.icon = ic->shapes;
+                engine::player::paint_icon(d, 48, rgba);
+                w = h = 48;
+                return true;
+            }
             const int i = g_items.find(name);
             if (i < 0) return false;
             engine::player::paint_icon(g_items[i], 64, rgba);
@@ -3701,6 +3996,7 @@ void setup_ui(HWND hwnd) {
             return true;
         };
     }
+    setup_map_host();
     std::string err;
     if (!g_ui.init(hwnd, g_renderer.device(), g_renderer.width(), g_renderer.height(), &g_host, err)) {
         if (FILE* ef = std::fopen("build/engine_error.txt", "w")) {
@@ -3710,7 +4006,10 @@ void setup_ui(HWND hwnd) {
         return;
     }
     g_renderer.set_overlay([](ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT w, UINT h) {
+        map_overlay(cmd, rtv, w, h);
         g_ui.draw(cmd, rtv, w, h);
+        // The player's arrow LAST, over the marks' icons (ADR-016 phase 4).
+        if (g_map_draw_ok) g_map_draw.draw_arrows(cmd, rtv);
     });
 }
 
@@ -4209,11 +4508,29 @@ engine::progress::Verbs progression_verbs() {
     };
     v.commit_crater = [](bool bolt, bool blast) { return commit_crater(bolt, blast); };
     // On the CHARACTER, keyed by this world (decision 10's fourth row).
-    v.mark = [](int who, const float pos[3], const std::string& label) {
+    v.mark = [](int who, const float pos[3], const std::string& label, const std::string& kind, uint32_t site,
+                bool own) {
         if (who != 1 || !g_surv_ok) return;
-        g_surv.add_mark(g_renderer.world().field_id(), pos, label);
+        const uint32_t fid = g_renderer.world().field_id();
+        // A site already on the map is not marked twice -- a second clue
+        // for one place, or discovery after a tablet named it.
+        if (site != 0 && g_surv.site_marked(fid, site)) return;
+        g_surv.add_mark(fid, pos, label, kind,
+                        own ? engine::player::Survival::MarkBy::Player : engine::player::Survival::MarkBy::Script, site);
         g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Discovery,
                              "Marked on your map: " + label, std::string(), true);
+    };
+    v.marked_site = [](int who, uint32_t site) {
+        return who == 1 && g_surv_ok && g_surv.site_marked(g_renderer.world().field_id(), site);
+    };
+    v.field_id = []() { return g_renderer.world().field_id(); };
+    v.item_clue = [](const std::string& item, std::string& kind, std::string& pick) {
+        if (!g_surv_ok) return false;
+        const int i = g_items.find(item);
+        if (i < 0 || g_items[i].clue_kind.empty()) return false;
+        kind = g_items[i].clue_kind;
+        pick = g_items[i].clue_pick;
+        return true;
     };
     v.say = [](int who, const std::string& text) { if (who == 1) hud_say(text); };
     v.journal = [](int who, const std::string& text) {
@@ -4226,6 +4543,13 @@ engine::progress::Verbs progression_verbs() {
 }
 
 void init_progression() {
+    // Anything that enters the bag -- found, made, a Gift, a drop -- is an
+    // event, which is how a CLUE item reveals (ADR-016 decision 3).
+    if (g_surv_ok)
+        g_surv.set_on_given([](int item, int count) {
+            if (g_progress_ok && item >= 0 && item < int(g_items.size()))
+                g_progress.item_received(g_items[item].id, count, 1);
+        });
     const engine::WorldGpu& wg = g_renderer.world();
     const worldgen::SiteTable& st = wg.table().sites;
     g_site_info.clear();
@@ -9081,6 +9405,678 @@ int run_craft_test() {
     return fails;
 }
 
+// --map-test (ADR-016 phase 1): the map's picture, which way it is up, and
+// a still of it. build/map_test.txt, exit code = failures. Sections C and D
+// (exploring, marks) arrive with ADR-016's phases 2 and 4.
+//
+// THE ORIENTATION IS CHECKED TWICE, and the second time is the one with
+// teeth: the C++ arithmetic (map_view.h) can be right while the shader's
+// copy of it is mirrored, so the still is read back and compared, point by
+// point, against the painted image looked up through that arithmetic -- and
+// against the same image MIRRORED, which must agree far worse.
+bool read_bmp24(const char* path, int& w, int& h, std::vector<uint8_t>& rgb) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    uint8_t hd[54];
+    if (std::fread(hd, 1, 54, f) != 54 || hd[0] != 'B' || hd[1] != 'M' || hd[28] != 24) {
+        std::fclose(f);
+        return false;
+    }
+    auto get32 = [&](int at) { uint32_t v = 0; for (int k = 0; k < 4; ++k) v |= uint32_t(hd[at + k]) << (8 * k); return v; };
+    const uint32_t off = get32(10);
+    w = int(get32(18));
+    const int32_t sh = int32_t(get32(22));
+    h = sh < 0 ? -sh : sh;
+    const int row = (w * 3 + 3) & ~3;
+    rgb.assign(size_t(w) * h * 3, 0);
+    std::fseek(f, long(off), SEEK_SET);
+    std::vector<uint8_t> line(static_cast<size_t>(row), uint8_t(0));
+    for (int r = 0; r < h; ++r) {
+        if (std::fread(line.data(), 1, line.size(), f) != line.size()) break;
+        const int y = sh < 0 ? r : h - 1 - r;
+        for (int x = 0; x < w; ++x) {
+            uint8_t* c = &rgb[(size_t(y) * w + x) * 3];
+            c[0] = line[size_t(x) * 3 + 2]; c[1] = line[size_t(x) * 3 + 1]; c[2] = line[size_t(x) * 3];
+        }
+    }
+    std::fclose(f);
+    return true;
+}
+
+int run_map_test(HWND hwnd) {
+    namespace mp = engine::map;
+    std::remove("build/map_test.txt");
+    FILE* f = std::fopen("build/map_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto num = [](const char* fmt, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+        char buf[240];
+        std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
+        return std::string(buf);
+    };
+    const engine::WorldGpu& wg = g_renderer.world();
+    std::fprintf(f, "map test: seed world, spawn (%.0f, %.0f), radius %.0f m\n\n", g_spawn.x, g_spawn.z,
+                 wg.params().radius);
+
+    // --- A. the paint ------------------------------------------------------
+    std::fprintf(f, "A. the paint\n");
+    std::vector<float> rgb;
+    std::string err;
+    check(mp::load_map_colours(wg.table(), "worldgen/data/archetypes.json", rgb, err),
+          "every biome has a map colour " + err);
+    mp::MapImage a, b;
+    const int hw = int((std::max)(1u, std::thread::hardware_concurrency()));
+    const bool pa = mp::paint_map(wg.world(), wg.params(), wg.table(), rgb, kMapSize, hw, a);
+    const bool pb = mp::paint_map(wg.world(), wg.params(), wg.table(), rgb, kMapSize, (std::max)(1, hw / 3), b);
+    check(pa && pb, num("painted twice: %.0f ms on %.0f threads, %.0f ms on %.0f", a.ms, a.threads, b.ms, b.threads));
+    check(a.rgba == b.rgba, "the same bytes both times, on different thread counts: a pure function of the seed");
+    const int N = a.size;
+    auto texel = [&](float x, float z) -> const uint8_t* {
+        int i = int((x / a.extent + 0.5f) * N), j = int((z / a.extent + 0.5f) * N);
+        i = std::clamp(i, 0, N - 1);
+        j = std::clamp(j, 0, N - 1);
+        return &a.rgba[(size_t(j) * N + i) * 4];
+    };
+    {
+        const uint8_t* c = texel(g_spawn.x, g_spawn.z);
+        check(c[1] > c[2], num("the spawn's texel is land-coloured: rgb (%.0f, %.0f, %.0f)", c[0], c[1], c[2]));
+        // Water: march out along the spawn's own bearing to deep sea.
+        const worldgen::SeedWorld& w = wg.world();
+        const worldgen::WorldParams& wp = wg.params();
+        float sx = 0.0f, sz = 0.0f;
+        bool found = false;
+        const float len = std::sqrt(g_spawn.x * g_spawn.x + g_spawn.z * g_spawn.z);
+        const float ux = len > 1.0f ? g_spawn.x / len : 1.0f, uz = len > 1.0f ? g_spawn.z / len : 0.0f;
+        for (float r = len; r < wp.radius * 0.995f && !found; r += 20.0f) {
+            const float x = ux * r, z = uz * r;
+            if (worldgen::terrain_height(w, wp, wg.table(), x, z, r / wp.radius) < wg.table().sea_level - 30.0f) {
+                sx = x; sz = z; found = true;
+            }
+        }
+        const uint8_t* d = texel(sx, sz);
+        check(found && d[2] > d[1] && d[1] > d[0],
+              num("deep water %.0f m out along the spawn's bearing is sea-coloured: rgb (%.0f, %.0f, %.0f)",
+                  std::sqrt(sx * sx + sz * sz), d[0], d[1], d[2]));
+        // North-up for looking at, the raw paint (not the draw pass).
+        std::vector<uint8_t> out(size_t(N) * N * 3);
+        for (int row = 0; row < N; ++row)
+            for (int col = 0; col < N; ++col) {
+                const uint8_t* t = &a.rgba[(size_t(row) * N + col) * 4];   // +x right, as the map reads
+                for (int q = 0; q < 3; ++q) out[(size_t(row) * N + col) * 3 + q] = t[q];
+            }
+        write_bmp24("build/map_paint.bmp", N, N, out);
+        std::fprintf(f, "      build/map_paint.bmp: the whole paint, north-up, %d px\n", N);
+    }
+
+    // --- B. orientation, the arithmetic --------------------------------------
+    std::fprintf(f, "\nB. orientation: the map follows the 3D view\n");
+    {
+        // NOT against a naming. The first version asserted "east is right"
+        // with east taken as -x from the sky's naming, passed, and was the
+        // mirror image of the game: a player saw the arrow turn the wrong
+        // way. The truth is Camera::basis -- what is on the player's right in
+        // the view must be on the right of the arrow on the map.
+        mp::MapView v;
+        v.x = 100; v.y = 50; v.w = 1280; v.h = 720;
+        v.cx = g_spawn.x; v.cz = g_spawn.z; v.mpp = 5.0f;
+        float px0, py0;
+        mp::world_to_screen(v, g_spawn.x, g_spawn.z, px0, py0);
+        check(std::fabs(px0 - 740.0f) < 1e-3f && std::fabs(py0 - 410.0f) < 1e-3f,
+              num("the centre lands at the rect's middle: (%.2f, %.2f)", px0, py0));
+        engine::Camera cam;
+        cam.pitch = 0.0f;
+        cam.yaw = 3.14159265f;   // facing -z: the arrow points UP
+        float fwd[3], right[3], up[3];
+        cam.basis(fwd, right, up);
+        float fx, fy, rx, ry;
+        mp::world_to_screen(v, g_spawn.x + fwd[0] * 1000.0f, g_spawn.z + fwd[2] * 1000.0f, fx, fy);
+        mp::world_to_screen(v, g_spawn.x + right[0] * 1000.0f, g_spawn.z + right[2] * 1000.0f, rx, ry);
+        check(fy < py0 - 199.0f && std::fabs(fx - px0) < 1e-2f,
+              num("facing -z, 1 km AHEAD is 200 px UP: %+.1f px", fy - py0));
+        check(rx > px0 + 199.0f && std::fabs(ry - py0) < 1e-2f,
+              num("and 1 km to the VIEW's RIGHT (Camera::basis) is 200 px to the MAP's right: %+.1f px", rx - px0));
+        // Turning right with the mouse: CLAUDE.md, +yaw turns LEFT on
+        // screen, so a turn to the right LOWERS the yaw -- and the arrow
+        // must go clockwise, its tip moving right from straight up.
+        engine::Camera turned = cam;
+        turned.yaw -= 0.3f;
+        float tf[3], tr[3], tu[3];
+        turned.basis(tf, tr, tu);
+        float tx, ty;
+        mp::world_to_screen(v, g_spawn.x + tf[0] * 1000.0f, g_spawn.z + tf[2] * 1000.0f, tx, ty);
+        check(tx > px0 + 50.0f && ty < py0,
+              num("turning right (yaw - 0.3) swings the heading CLOCKWISE: its tip %+.0f px right of up", tx - px0));
+        // THE SKY AGREES (2026-12-10): it named +x west, so the sun rose on
+        // the LEFT of a player facing north and on the map's west side. The
+        // morning sun must be on the view's right facing -z, and so on the
+        // map's right; the evening's on the left.
+        {
+            float sun6[3], moon6[3], sun18[3], moon18[3];
+            engine::Sky::light_dirs(6.0f, sun6, moon6);
+            engine::Sky::light_dirs(18.0f, sun18, moon18);
+            const float r6 = sun6[0] * right[0] + sun6[2] * right[2];
+            const float r18 = sun18[0] * right[0] + sun18[2] * right[2];
+            float sx6, sy6, sx18, sy18;
+            mp::world_to_screen(v, g_spawn.x + sun6[0] * 1000.0f, g_spawn.z + sun6[2] * 1000.0f, sx6, sy6);
+            mp::world_to_screen(v, g_spawn.x + sun18[0] * 1000.0f, g_spawn.z + sun18[2] * 1000.0f, sx18, sy18);
+            check(r6 > 0.5f && r18 < -0.5f && sx6 > px0 + 100.0f && sx18 < px0 - 100.0f,
+                  num("the sun rises on the RIGHT of a player facing north (%.2f) and sets on the left (%.2f); on the map, %+.0f px and %+.0f px",
+                      r6, r18, sx6 - px0, sx18 - px0));
+        }
+        float worst = 0.0f;
+        for (int k = 0; k < 64; ++k) {
+            const float x = g_spawn.x + float((k * 37) % 400 - 200) * 7.0f, z = g_spawn.z + float((k * 53) % 400 - 200) * 7.0f;
+            float px, py, bx, bz;
+            mp::world_to_screen(v, x, z, px, py);
+            mp::screen_to_world(v, px, py, bx, bz);
+            worst = (std::max)(worst, (std::max)(std::fabs(bx - x), std::fabs(bz - z)));
+        }
+        check(worst < 0.01f, num("screen_to_world inverts world_to_screen: worst %.4f m over 64 points", worst));
+    }
+
+    // --- C. exploring ------------------------------------------------------
+    // Through publish_character, which is the frame's own path; ADR-016 says
+    // "through update_character's own path", and update_character publishes.
+    std::fprintf(f, "\nC. exploring\n");
+    float dirx = g_spawn.dirx, dirz = g_spawn.dirz;
+    {
+        const float l = std::sqrt(dirx * dirx + dirz * dirz);
+        if (l > 1e-3f) { dirx /= l; dirz /= l; } else { dirx = 1.0f; dirz = 0.0f; }
+    }
+    const float perpx = -dirz, perpz = dirx;
+    const float R = g_map_tuning.explore_radius_m;
+    {
+        const bool saved_reveal = g_map_reveal_cmdline;
+        g_map_reveal_cmdline = false;
+        ensure_explored();
+        g_map_tuning.reveal_all = false;
+        g_explored.clear();
+        check(g_explored.seen_share(wg.params().radius) == 0.0, "a fresh character has seen nothing");
+        g_walk = true;
+        g_explore_have_last = false;
+        for (int k = 0; k <= 200; ++k) {
+            g_feet[0] = g_spawn.x + dirx * float(k);
+            g_feet[2] = g_spawn.z + dirz * float(k);
+            g_feet[1] = g_spawn.ground;
+            publish_character();
+        }
+        auto at = [&](float along, float side) {
+            return g_explored.at(g_spawn.x + dirx * along + perpx * side, g_spawn.z + dirz * along + perpz * side);
+        };
+        bool path = true;
+        for (int k = 0; k <= 200; k += 10) path = path && at(float(k), 0.0f) >= 1.0f;
+        check(path, "walking 200 m reveals every point of the path");
+        const float in = R - 0.5f * g_map_tuning.explore_fade_m - 6.0f;
+        const float out = R + 0.5f * g_map_tuning.explore_fade_m + 6.0f;
+        check(at(100.0f, in) >= 1.0f && at(100.0f, -in) >= 1.0f,
+              num("%.0f m either side of it is revealed: %.2f and %.2f", in, at(100.0f, in), at(100.0f, -in)));
+        check(at(100.0f, out) == 0.0f && at(100.0f, -out) == 0.0f && at(200.0f + out, 0.0f) == 0.0f &&
+                  at(-out, 0.0f) == 0.0f,
+              num("%.0f m to the side, past the end and behind the start is not", out));
+        const double share = g_explored.seen_share(wg.params().radius);
+        std::fprintf(f, "      revealed: %.4f%% of the disc (a %.0f m band 200 m long is %.4f%%)\n", 100.0 * share,
+                     2.0 * R, 100.0 * (2.0 * R * 200.0 + 3.14159 * R * R) / (3.14159 * wg.params().radius * wg.params().radius));
+        // Flying is not anybody.
+        g_walk = false;
+        g_feet[0] = g_spawn.x - dirx * 1000.0f;
+        g_feet[2] = g_spawn.z - dirz * 1000.0f;
+        g_camera.x = g_feet[0];
+        g_camera.z = g_feet[2];
+        for (int k = 0; k < 10; ++k) publish_character();
+        check(g_explored.at(g_feet[0], g_feet[2]) == 0.0f && g_explored.seen_share(wg.params().radius) == share,
+              "flying 1 km away reveals nothing");
+        // The save: beside the character, one file per world.
+        const std::string cp = "build/map_test_save/tester.txt";
+        const std::string dir = engine::map::explored_dir_for(cp);
+        const uint32_t fid = wg.field_id();
+        std::remove(engine::map::ExploredMask::file_for(dir, fid).c_str());
+        std::remove(engine::map::ExploredMask::file_for(dir, fid ^ 0x5A5A5A5Au).c_str());
+        std::string serr;
+        const std::vector<uint8_t> before(g_explored.data(), g_explored.data() + size_t(kMapSize) * kMapSize);
+        // Two statements: never read an out-parameter beside the call that
+        // sets it (CLAUDE.md) -- the reason printed empty the first time.
+        const bool saved = explored_save(cp, serr);
+        check(saved, "the mask saves beside the character: " + dir + " " + serr);
+        FILE* sz = std::fopen(engine::map::ExploredMask::file_for(dir, fid).c_str(), "rb");
+        long bytes = 0;
+        if (sz) { std::fseek(sz, 0, SEEK_END); bytes = std::ftell(sz); std::fclose(sz); }
+        std::fprintf(f, "      the file is %ld bytes (the mask is %d KB raw)\n", bytes, kMapSize * kMapSize / 1024);
+        g_explored.clear();
+        explored_load(cp);
+        const std::vector<uint8_t> after(g_explored.data(), g_explored.data() + size_t(kMapSize) * kMapSize);
+        check(before == after, "and loads back to the byte");
+        // Another world's mask: written under another field id, it is not
+        // this world's, and loading this world leaves it on disk.
+        {
+            engine::map::ExploredMask other;
+            other.init(kMapSize, g_explored.extent());
+            other.fill();
+            std::string oerr;
+            const bool osaved = other.save(dir, fid ^ 0x5A5A5A5Au, oerr);
+            check(osaved, "another world's mask saved beside it " + oerr);
+            explored_load(cp);
+            const std::vector<uint8_t> again(g_explored.data(), g_explored.data() + size_t(kMapSize) * kMapSize);
+            check(again == before && engine::saves::file_exists(engine::map::ExploredMask::file_for(dir, fid ^ 0x5A5A5A5Au)),
+                  "loading this world shows this world's, and the other world's file is kept");
+            // A file named for this world that holds another is refused.
+            std::rename(engine::map::ExploredMask::file_for(dir, fid).c_str(),
+                        (dir + "/keep.bin").c_str());
+            std::rename(engine::map::ExploredMask::file_for(dir, fid ^ 0x5A5A5A5Au).c_str(),
+                        engine::map::ExploredMask::file_for(dir, fid).c_str());
+            engine::map::ExploredMask probe;
+            probe.init(kMapSize, g_explored.extent());
+            std::string perr;
+            const bool loaded = probe.load(dir, fid, perr);
+            check(!loaded, "a file holding another world's mask is refused: " + perr);
+            std::remove(engine::map::ExploredMask::file_for(dir, fid).c_str());
+            std::rename((dir + "/keep.bin").c_str(), engine::map::ExploredMask::file_for(dir, fid).c_str());
+        }
+        g_map_reveal_cmdline = saved_reveal;
+    }
+
+    // --- D. marks (phase 4) ---------------------------------------------------
+    std::fprintf(f, "\nD. marks: discovery, clues, pins, the death mark\n");
+    uint32_t d_far_site = 0;   // a shrine the stills below point the minimap at
+    if (!g_surv_ok || !g_progress_ok) {
+        check(false, "the item table and progression.lua are up (D needs both)");
+    } else {
+        using MB = engine::player::Survival::MarkBy;
+        const uint32_t fid = wg.field_id();
+        auto marks_now = [&]() { return g_surv.marks(fid); };
+        auto mark_of_site = [&](uint32_t site) -> const engine::player::Survival::MapMark* {
+            static std::vector<engine::player::Survival::MapMark> keep;
+            keep = marks_now();
+            for (const engine::player::Survival::MapMark& m : keep)
+                if (m.site == site) return &m;
+            return nullptr;
+        };
+        auto stand_at = [&](float x, float z) {
+            g_walk = true;
+            g_feet[0] = x;
+            g_feet[2] = z;
+            g_feet[1] = wg.height(x, z);
+            g_explore_have_last = false;
+            publish_character();
+        };
+        const engine::progress::SiteInfo* shrine = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+        if (!shrine) {
+            check(false, "this world has a satyr shrine");
+        } else {
+            g_surv.new_game(14.0f);
+            const float R = g_map_tuning.discover_m;
+            // D1. DISCOVERY: within discover_m, once.
+            stand_at(shrine->x + R + 10.0f, shrine->z);
+            const bool at110 = g_surv.discovered(fid, shrine->id) || mark_of_site(shrine->id);
+            stand_at(shrine->x + R - 10.0f, shrine->z);
+            const engine::player::Survival::MapMark* pin = mark_of_site(shrine->id);
+            check(!at110 && g_surv.discovered(fid, shrine->id) && pin && pin->kind == "shrine" && pin->by == MB::Player,
+                  num("discovery: %.0f m from the shrine nothing, %.0f m in it is pinned with its icon, as the player's own",
+                      R + 10.0f, R - 10.0f));
+            // D2. A pin the player deletes stays gone.
+            const bool removed = pin && g_surv.remove_player_mark(fid, pin->id);
+            stand_at(shrine->x + 400.0f, shrine->z);
+            stand_at(shrine->x + 5.0f, shrine->z);
+            check(removed && !mark_of_site(shrine->id), "removed, it does not come back on a second approach");
+
+            // D3. A CLUE: the shipping scrap, through Survival::give -- the
+            // path a find, a craft or a Gift takes.
+            const int scrap = g_items.find("shrine_map_scrap");
+            g_surv.new_game(14.0f);
+            std::vector<float> seen_before;
+            const std::vector<engine::progress::SiteInfo>& all = g_site_info;
+            for (const engine::progress::SiteInfo& si : all) seen_before.push_back(g_explored.at(si.x, si.z));
+            if (scrap < 0) {
+                check(false, "items.json has the shrine_map_scrap clue");
+            } else {
+                g_surv.give(scrap, 1);
+                std::vector<engine::player::Survival::MapMark> m1 = marks_now();
+                const engine::player::Survival::MapMark* c1 = nullptr;
+                for (const auto& m : m1) if (m.site) c1 = &m;
+                check(c1 && c1->kind == "shrine" && c1->by == MB::Script,
+                      "a clue item handed over marks a shrine, as the script's");
+                const uint32_t s1 = c1 ? c1->site : 0u;
+                check(c1 && !g_surv.remove_player_mark(fid, c1->id), "and the player cannot remove a script's mark");
+                bool same_ground = true;
+                for (size_t i = 0; i < all.size(); ++i)
+                    same_ground = same_ground && g_explored.at(all[i].x, all[i].z) == seen_before[i];
+                check(same_ground, "the reveal explores nothing: they know where, not the way");
+                // D4. Seeded: the same clue in a fresh character is the same
+                // site; a second one skips what is already marked.
+                g_surv.new_game(14.0f);
+                g_surv.give(scrap, 1);
+                uint32_t again = 0;
+                for (const auto& m : marks_now()) if (m.site) again = m.site;
+                g_surv.give(scrap, 1);
+                std::vector<uint32_t> got;
+                for (const auto& m : marks_now()) if (m.site) got.push_back(m.site);
+                check(again == s1 && got.size() == 2 && got[0] != got[1],
+                      num("seeded: the same clue gives the same shrine (%u) to a fresh character, and a second "
+                          "clue another (%u)", double(again), got.size() == 2 ? double(got[1]) : 0.0));
+                d_far_site = got.size() == 2 ? got[1] : s1;
+            }
+            // D5. sites.reveal itself, on a fixture script: eight clue names
+            // spread over the candidates, and "nearest" is the nearest.
+            {
+                const std::string sp = "build/map_test_reveal.lua";
+                write_text(sp,
+                           "local P = {}\n"
+                           "function P.on_item_received(item, count, player)\n"
+                           "  for _, c in ipairs({'a','b','c','d','e','f','g','h'}) do\n"
+                           "    local s = sites.reveal('satyr_shrine', {player = player, clue = c})\n"
+                           "    world_state.set('rv.' .. c, s and s.id or -1)\n"
+                           "  end\n"
+                           "  local n = sites.reveal('satyr_shrine', {player = player, pick = 'nearest'})\n"
+                           "  world_state.set('rv.nearest', n and n.id or -1)\n"
+                           "  world_state.set('rv.none', sites.reveal('no_such_kind') == nil)\n"
+                           "end\n"
+                           "return P\n");
+                std::string e;
+                g_surv.new_game(14.0f);
+                g_walk = true;
+                g_feet[0] = g_spawn.x; g_feet[2] = g_spawn.z;
+                const bool up = g_progress.init(sp, &g_site_meanings, &g_site_info, &g_world_state, progression_verbs(), e);
+                g_surv.give(g_items.find("wood"), 1);
+                std::set<double> distinct;
+                for (const char* c : {"a", "b", "c", "d", "e", "f", "g", "h"}) {
+                    const engine::progress::WorldState::Value* v = g_world_state.get(std::string("rv.") + c);
+                    if (v) distinct.insert(v->num);
+                }
+                const engine::progress::WorldState::Value* nv = g_world_state.get("rv.nearest");
+                const engine::progress::WorldState::Value* none = g_world_state.get("rv.none");
+                const engine::progress::SiteInfo* ns = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+                check(up && distinct.size() >= 2 && !distinct.count(-1.0),
+                      num("eight clue names spread over %.0f different shrines", double(distinct.size())) + e);
+                check(nv && ns && uint32_t(nv->num) == ns->id, "\"nearest\" is the nearest shrine to the player");
+                check(none && none->b, "a kind with no sites reveals nil");
+                init_progression();   // the shipping script back
+            }
+            // D6. The save: marks with their kinds and owners, and what has
+            // been discovered, beside the character.
+            {
+                g_surv.new_game(14.0f);
+                stand_at(shrine->x + 5.0f, shrine->z);           // a pin, the player's
+                if (scrap >= 0) g_surv.give(scrap, 1);           // a mark, the script's
+                const std::vector<engine::player::Survival::MapMark> before = marks_now();
+                const std::string cp = "build/map_test_save/marks.txt";
+                std::string e;
+                const bool saved = save_character(cp, e);
+                g_surv.new_game(14.0f);
+                const bool loaded = load_character(cp, e);
+                const std::vector<engine::player::Survival::MapMark> after = marks_now();
+                bool same = before.size() == after.size() && before.size() >= 2;
+                for (size_t i = 0; same && i < before.size(); ++i)
+                    same = before[i].id == after[i].id && before[i].kind == after[i].kind &&
+                           before[i].by == after[i].by && before[i].site == after[i].site &&
+                           before[i].label == after[i].label;
+                check(saved && loaded && same && g_surv.discovered(fid, shrine->id),
+                      num("%.0f marks and the discovery come back through a save, kind, owner and site ", double(before.size())) + e);
+            }
+            // D7. Where they fell: the engine's mark, one a world.
+            {
+                g_walk = true;
+                // The survival rules only run in play (g_surv_run): the
+                // death below goes through the frame's own path.
+                const bool was_run = g_surv_run;
+                g_surv_run = true;
+                for (int k = 0; k < 2; ++k) {
+                    // 180 m and 360 m out: far enough that the full map's
+                    // still shows the icon clear of the player's arrow, which
+                    // is drawn OVER marks and would hide one beside it.
+                    g_feet[0] = g_spawn.x + 180.0f * float(k + 1);
+                    g_feet[2] = g_spawn.z;
+                    g_physics.place_character(g_feet[0], wg.height(g_feet[0], g_feet[2]) + 0.2f, g_feet[2]);
+                    g_surv.damage(10000.0f);
+                    survival_frame(1.0f / 60.0f, false, false);
+                }
+                g_surv_run = was_run;
+                int deaths = 0;
+                float dx = 0.0f;
+                for (const auto& m : marks_now())
+                    if (m.kind == "death") { ++deaths; dx = m.pos[0] - g_spawn.x; }
+                check(deaths == 1 && std::fabs(dx - 360.0f) < 1.0f,
+                      num("dying twice leaves ONE death mark, at the second place (%.0f m out)", dx));
+            }
+            g_walk = false;
+        }
+    }
+
+    // --- E. the still -----------------------------------------------------
+    std::fprintf(f, "\nE. the still\n");
+    {
+        g_walk = false;
+        g_camera.x = g_spawn.x;
+        g_camera.z = g_spawn.z;
+        g_camera.y = g_spawn.ground + 40.0f;
+        g_camera.yaw = 1.5707963f;   // facing +x: the arrow must point RIGHT (B says why)
+        g_camera.pitch = -0.4f;
+        g_display.forced = true;
+        setup_ui(hwnd);
+        const bool painted = wait_map_paint();
+        check(painted, "the window's own paint finished " + g_map_job.error);
+        check(g_ui.ready(), "the UI came up (build/ui_log.txt)");
+        if (g_ui.ready() && painted) {
+            g_ui.run("map.open()");
+            for (int k = 0; k < 4; ++k) g_ui.update(0.25f);
+            const engine::ui::MapInfo info = g_host.map_info();
+            check(info.ready && g_map_draw.shown(), "map.open() shows the map");
+            g_renderer.set_capture_overlay(true);
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+            // C's still: what section C revealed, from the spawn, the rest fog.
+            {
+                const bool ok = g_renderer.capture(v, "build/map_explored.bmp", err);
+                int W = 0, H = 0;
+                std::vector<uint8_t> px;
+                if (ok && read_bmp24("build/map_explored.bmp", W, H, px)) {
+                    const mp::MapView mv = g_map_draw.resolved();
+                    auto is_fog = [&](float wx, float wz) {
+                        float sx, sy;
+                        mp::world_to_screen(mv, wx, wz, sx, sy);
+                        const int x = std::clamp(int(sx), 0, W - 1), y = std::clamp(int(sy), 0, H - 1);
+                        const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                        bool fog = true;
+                        for (int q = 0; q < 3; ++q)
+                            fog = fog && std::fabs(float(c[q]) - g_map_tuning.fog[q] * 255.0f) < 3.0f;
+                        return fog;
+                    };
+                    int path_fog = 0, far_fog = 0;
+                    for (int k = 20; k <= 200; k += 20)
+                        if (is_fog(g_spawn.x + dirx * float(k) + perpx * 30.0f, g_spawn.z + dirz * float(k) + perpz * 30.0f)) ++path_fog;
+                    for (int k = 0; k < 10; ++k)
+                        if (is_fog(g_spawn.x + perpx * (300.0f + 60.0f * k), g_spawn.z + perpz * (300.0f + 60.0f * k))) ++far_fog;
+                    check(path_fog == 0 && far_fog == 10,
+                          num("build/map_explored.bmp: the walked band is drawn (%.0f of 10 points fogged), 300-840 m off it is fog (%.0f of 10)",
+                              path_fog, far_fog));
+                } else {
+                    check(false, "build/map_explored.bmp " + err);
+                }
+            }
+            // The rest of E sees the whole map.
+            g_explored.fill();
+            const double t0 = engine::startup_now_ms();
+            const bool ok = g_renderer.capture(v, "build/map_full.bmp", err);
+            check(ok, num("build/map_full.bmp (%.0f ms) ", engine::startup_now_ms() - t0) + err);
+            int W = 0, H = 0;
+            std::vector<uint8_t> px;
+            if (ok && read_bmp24("build/map_full.bmp", W, H, px)) {
+                const mp::MapView mv = g_map_draw.resolved();
+                // Compare the still to the paint, through the arithmetic and
+                // through its mirror image. Away from the chrome and the arrow.
+                double good = 0.0, bad = 0.0;
+                int n = 0;
+                for (int gy = 0; gy < 24; ++gy)
+                    for (int gx = 0; gx < 32; ++gx) {
+                        const float sx = float(W) * (0.12f + 0.76f * (gx + 0.5f) / 32.0f);
+                        const float sy = float(H) * (0.18f + 0.66f * (gy + 0.5f) / 24.0f);
+                        if (std::fabs(sx - W * 0.5f) < 40.0f && std::fabs(sy - H * 0.5f) < 40.0f) continue;
+                        float wx, wz;
+                        mp::screen_to_world(mv, sx, sy, wx, wz);
+                        const float mx = 2.0f * mv.cx - wx;   // the mirror: east and west swapped
+                        const uint8_t* s0 = &px[(size_t(int(sy)) * W + int(sx)) * 3];
+                        const uint8_t* t = texel(wx, wz);
+                        const uint8_t* m = texel(mx, wz);
+                        for (int q = 0; q < 3; ++q) {
+                            good += std::fabs(double(s0[q]) - double(t[q]));
+                            bad += std::fabs(double(s0[q]) - double(m[q]));
+                        }
+                        ++n;
+                    }
+                good /= (std::max)(1, n * 3);
+                bad /= (std::max)(1, n * 3);
+                check(n > 500 && good < 12.0 && bad > 2.0 * good,
+                      num("the still IS the paint, north-up: %.1f levels off it against %.1f off its mirror image, %.0f points",
+                          good, bad, n));
+                // The arrow, facing west: its yellow reaches further LEFT of the
+                // player's pixel than right.
+                float ax, ay;
+                mp::world_to_screen(mv, info.x, info.z, ax, ay);
+                // Measured from PIXEL CENTRES (x + 0.5): truncating the
+                // arrow's centre to a whole pixel biased one side by a pixel,
+                // which the first margin happened to absorb one way round
+                // and not the other. Tip 11 px out, base 7 px back.
+                float left = 0.0f, right = 0.0f;
+                int yellow = 0, ahead = 0, behind = 0;   // more than 3 px either side
+                for (int y = int(ay) - 20; y <= int(ay) + 20; ++y)
+                    for (int x = int(ax) - 20; x <= int(ax) + 20; ++x) {
+                        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                        const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                        if (c[0] > 220 && c[1] > 180 && c[2] < 130) {
+                            ++yellow;
+                            left = (std::max)(left, ax - (float(x) + 0.5f));
+                            right = (std::max)(right, (float(x) + 0.5f) - ax);
+                            if ((float(x) + 0.5f) - ax > 3.0f) ++ahead;
+                            if (ax - (float(x) + 0.5f) > 3.0f) ++behind;
+                        }
+                    }
+                // A triangle's tip is narrow and its base wide: pointing
+                // right, it reaches further right AND holds about twice as
+                // many pixels on its left (its base) as on its right.
+                check(yellow > 40 && right > left + 1.0f && behind > ahead + ahead / 3,
+                      num("the DRAWN arrow points RIGHT for a camera facing +x: reaches %.1f px right, %.1f left; %.0f px behind its centre, %.0f ahead",
+                          right, left, behind, ahead));
+                std::fprintf(f, "      view: centre (%.0f, %.0f), %.2f m a pixel, %d x %d\n", mv.cx, mv.cz, mv.mpp, W, H);
+                // AN ICON ON THE FULL MAP (phase 4): the death mark D left,
+                // at its own place through the same arithmetic, in its own
+                // colours (map.json's death icon is a light cross on dark).
+                {
+                    int found = 0, on = 0;
+                    for (const engine::player::Survival::MapMark& m : g_surv.marks(wg.field_id())) {
+                        if (m.kind != "death") continue;
+                        float sx, sy;
+                        mp::world_to_screen(mv, m.pos[0], m.pos[2], sx, sy);
+                        if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+                        ++on;
+                        int light = 0, dark = 0;
+                        for (int y = int(sy) - 12; y <= int(sy) + 12; ++y)
+                            for (int x = int(sx) - 12; x <= int(sx) + 12; ++x) {
+                                if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                                const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                                if (c[0] > 215 && c[1] > 215 && c[2] > 215) ++light;
+                                if (c[0] < 30 && c[1] < 34 && c[2] < 40) ++dark;
+                            }
+                        if (light > 8 && dark > 20) ++found;
+                    }
+                    check(on > 0 && found == on, num("the death mark's icon is drawn where it is (%.0f of %.0f on screen)",
+                                                     double(found), double(on)));
+                }
+            } else if (ok) {
+                check(false, "read build/map_full.bmp back");
+            }
+            // The minimap (phase 3): the full map closed and nothing over the
+            // play view, so the HUD's corner shows it. The same comparison,
+            // over its own rect.
+            g_ui.run("map.close()");
+            for (int k = 0; k < 4; ++k) g_ui.update(0.25f);
+            check(g_map_draw.mini_shown() && !g_map_draw.shown(),
+                  "with the map closed the minimap is shown, and the full map is not");
+            {
+                const mp::MapView mm = g_map_draw.mini();
+                const bool ok = g_renderer.capture(v, "build/map_mini.bmp", err);
+                int W = 0, H = 0;
+                std::vector<uint8_t> px;
+                if (ok && read_bmp24("build/map_mini.bmp", W, H, px)) {
+                    double good = 0.0, bad = 0.0;
+                    int n = 0;
+                    for (int gy = 0; gy < 16; ++gy)
+                        for (int gx = 0; gx < 16; ++gx) {
+                            const float sx = mm.x + mm.w * (0.06f + 0.88f * (gx + 0.5f) / 16.0f);
+                            const float sy = mm.y + mm.h * (0.06f + 0.88f * (gy + 0.5f) / 16.0f);
+                            if (std::fabs(sx - (mm.x + 0.5f * mm.w)) < 14.0f && std::fabs(sy - (mm.y + 0.5f * mm.h)) < 14.0f)
+                                continue;   // the arrow
+                            float wx, wz;
+                            mp::screen_to_world(mm, sx, sy, wx, wz);
+                            const uint8_t* s0 = &px[(size_t(int(sy)) * W + int(sx)) * 3];
+                            const uint8_t* t = texel(wx, wz);
+                            const uint8_t* m = texel(2.0f * mm.cx - wx, wz);
+                            for (int q = 0; q < 3; ++q) {
+                                good += std::fabs(double(s0[q]) - double(t[q]));
+                                bad += std::fabs(double(s0[q]) - double(m[q]));
+                            }
+                            ++n;
+                        }
+                    good /= (std::max)(1, n * 3);
+                    bad /= (std::max)(1, n * 3);
+                    check(n > 200 && good < 12.0 && bad > 2.0 * good,
+                          num("build/map_mini.bmp: the minimap IS the paint, north-up: %.1f levels off against %.1f off its mirror, %.0f points",
+                              good, bad, n));
+                    std::fprintf(f, "      minimap: %.0f x %.0f px at (%.0f, %.0f), %.0f m across, centre (%.0f, %.0f)\n",
+                                 mm.w, mm.h, mm.x, mm.y, mm.w * mm.mpp, mm.cx, mm.cz);
+                    // THE EDGE PIP (phase 4): a shrine well outside the frame is
+                    // a pip on its edge, on the line from the middle to it --
+                    // map.lua's clamp, worked out again here.
+                    const engine::progress::SiteInfo* pipsite = nullptr;
+                    for (const engine::progress::SiteInfo& si : g_site_info)
+                        if (si.id == d_far_site) pipsite = &si;
+                    if (pipsite) {
+                        float sx, sy;
+                        mp::world_to_screen(mm, pipsite->x, pipsite->z, sx, sy);
+                        const float cx = mm.x + 0.5f * mm.w, cy = mm.y + 0.5f * mm.h;
+                        const float dx = sx - cx, dy = sy - cy, pad = 8.0f;
+                        const float k = (std::min)((0.5f * mm.w - pad) / (std::max)(std::fabs(dx), 1e-3f),
+                                                   (0.5f * mm.h - pad) / (std::max)(std::fabs(dy), 1e-3f));
+                        const float ex = cx + dx * k, ey = cy + dy * k;
+                        int cream = 0;
+                        for (int y = int(ey) - 12; y <= int(ey) + 12; ++y)
+                            for (int x = int(ex) - 12; x <= int(ex) + 12; ++x) {
+                                if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                                const uint8_t* c = &px[(size_t(y) * W + x) * 3];
+                                if (c[0] > 200 && c[1] > 190 && c[2] > 160 && c[2] < 225) ++cream;
+                            }
+                        check(cream > 6, num("a shrine %.0f m off is a PIP on the minimap's edge, toward it at (%.0f, %.0f): %.0f px of it",
+                                             std::hypot(pipsite->x - mm.cx, pipsite->z - mm.cz), ex, ey, double(cream)));
+                    } else {
+                        check(false, "D left a shrine marked for the minimap to point at");
+                    }
+                } else {
+                    check(false, "build/map_mini.bmp " + err);
+                }
+            }
+            g_ui.run("map.mini_zoom(1)");
+            for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
+            const float span_in = g_map_draw.mini().w * g_map_draw.mini().mpp;
+            g_ui.run("map.mini_zoom(-1) map.mini_zoom(-1)");
+            for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
+            const float span_out = g_map_draw.mini().w * g_map_draw.mini().mpp;
+            check(span_in < span_out, num("numpad + and - step its span: %.0f m in, %.0f m out", span_in, span_out));
+            g_ui.run("inventory.open()");
+            for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
+            check(!g_map_draw.mini_shown(), "the inventory hides it");
+            g_ui.run("inventory.close()");
+            g_renderer.flush();
+            g_renderer.set_overlay(nullptr);
+            g_ui.shutdown();
+        }
+    }
+    std::fprintf(f, "\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
 int run_survival_test(HWND hwnd) {
     using namespace engine::player;
     std::remove("build/survival_test.txt");
@@ -10051,8 +11047,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // the save split; it starts a second process, --progress-carry, on the
     // next seed for the cross-world half.
     const bool progress_mode = hl.find("--progress-test") != std::string::npos;
+    // --map-test (ADR-016 phase 1): the map's paint, its orientation, a still.
+    const bool map_mode = hl.find("--map-test") != std::string::npos;
+    // --map-reveal: the whole map shown, as map.json's reveal_all does.
+    g_map_reveal_cmdline = hl.find("--map-reveal") != std::string::npos;
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
-    const bool headless = progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
+    const bool headless = map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
@@ -10935,6 +11935,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
                 g_display.forced = true;   // the still's size is the command line's
                 setup_ui(hwnd);
+                // A still is ONE capture: a map still painting when it is
+                // taken is a still of no map. The paint is the map's own
+                // worker, so this is its wait (a second or so, once).
+                if (code.find("map.") != std::string::npos) wait_map_paint();
                 if (g_ui.ready()) {
                     g_ui.run(code);
                     for (int k = 0; k < 4; ++k) g_ui.update(0.25f);   // past the panel's refresh
@@ -11222,6 +12226,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         if (std::string(cmdline ? cmdline : "").find("--particle-burst") != std::string::npos) {
             g_particle_burst = true;
+            // THE WEATHER IS PINNED, as --build-test pins it and for its
+            // reason: on automatic weather it is a function of the world and
+            // the clock, and once the spawn moved (v27-v30) the default
+            // still came up in a DOWNPOUR -- storm 0.81, rain 0.84 -- where
+            // two-to-nine-centimetre chips are lost among the streaks and
+            // the streaks themselves move between captures. Both of this
+            // mode's "on the screen" checks went red for nothing to do with
+            // particles. Unless the command line asked for weather of its
+            // own, which it is then the caller's job to read.
+            {
+                const std::string cl = cmdline ? cmdline : "";
+                if (cl.find("--sea-state") == std::string::npos && cl.find("--rain") == std::string::npos &&
+                    cl.find("--wind") == std::string::npos) {
+                    g_renderer.set_sea_state(0.0f);
+                    g_renderer.set_rain_on(false);
+                }
+            }
             // THE AMBIENT FIELD IS OFF FOR THIS, in every capture. Layer C
             // is drawn on the same two targets as the bursts and it MOVES
             // between captures (it runs off the weather's clock, which the
@@ -11259,8 +12280,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // the area and the margin is an order of magnitude. A fire
             // throws sparks continuously and you stand next to one, so
             // this is not a contrived distance.
+            //
+            // AND A METRE LOW, because a spark RISES -- buoyancy over drag
+            // is about 1 m/s -- and the still flies the burst 0.8 s before
+            // the night pair freezes it. Thrown 0.25 m under the view line
+            // they were a metre over it by then, at 1.1 m distance above
+            // the top of the frame, and the check read 70 pixels against a
+            // bar of 250 with the additive pass working: what was left in
+            // shot was the light shower's few sparks on the ground below.
+            // A metre down, they rise INTO the middle of the frame.
             const float sat[3] = {g_camera.x + fwd[0] * 1.1f,
-                                  g_camera.y + fwd[1] * 1.1f - 0.25f,
+                                  g_camera.y + fwd[1] * 1.1f - 1.0f,
                                   g_camera.z + fwd[2] * 1.1f};
             const float sup[3] = {0.0f, 1.0f, 0.0f};
             for (int b = 0; b < 64; ++b) {
@@ -13499,6 +14529,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_renderer.set_overlay(nullptr);
             g_ui.shutdown();
         }
+        g_map_draw.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
 
@@ -16400,6 +17431,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (reload_mode) {
         const int r = run_reload_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (map_mode) {
+        const int r = run_map_test(hwnd);
+        g_map_draw.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -23100,8 +24139,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // to decide how far the piece then slides. (Leaning on one for
             // three seconds and seeing whether the terrain helped never
             // was: it passed three runs in five.)
+            // `kick` is the mean over its knocks of the piece's PEAK speed in
+            // the quarter second after each one: the impulse over the mass,
+            // which is what the mechanic is. How far it then slides is the
+            // ground's -- on v30's spawn, a shore, the bole slid further per
+            // knock than a half of it did, and a margin on distance went
+            // red one run in two.
             auto bump_run = [&](bool longest, float gait, int times, float& moved, int& landed,
-                                float& mass, float& len, float& speed) -> bool {
+                                float& mass, float& len, float& speed, float& kick) -> bool {
                 uint64_t key = 0;
                 float mid[3], dir[3], first[3];
                 if (!find_piece(longest, key, mid, dir, len)) return false;
@@ -23109,6 +24154,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 landed = 0;
                 mass = 0.0f;
                 speed = 0.0f;
+                kick = 0.0f;
+                int kicks = 0;
                 for (int i = 0; i < times; ++i) {
                     if (!find_piece(longest, key, mid, dir, len)) break;
                     // Back off far enough to be up to speed on arrival.
@@ -23134,8 +24181,26 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                         // rather than a short round.
                         if (got) break;
                     }
+                    // What the knock handed it: the peak speed of its middle
+                    // over the next fifteen frames, the player standing still.
+                    {
+                        float prev[3], peak = 0.0f;
+                        if (piece_mid(key, prev)) {
+                            for (int q = 0; q < 15; ++q) {
+                                step(1.0f / 60.0f, 0.0f, 0.0f);
+                                float cur[3];
+                                if (!piece_mid(key, cur)) break;
+                                const float vx = (cur[0] - prev[0]) * 60.0f, vz = (cur[2] - prev[2]) * 60.0f;
+                                peak = (std::max)(peak, std::sqrt(vx * vx + vz * vz));
+                                for (int c = 0; c < 3; ++c) prev[c] = cur[c];
+                            }
+                            kick += peak;
+                            ++kicks;
+                        }
+                    }
                     settle(0.6f);           // let it slide to a stop
                 }
+                if (kicks > 0) kick /= float(kicks);
                 float after[3];
                 if (!piece_mid(key, after)) return false;
                 const float dx = after[0] - first[0], dz = after[2] - first[2];
@@ -23178,9 +24243,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // 4. The whole bole: jogged into six times, then leaned on.
             // Three hundred kilos takes a knock and barely notices, and
             // leaning on it costs stamina and gets nowhere.
-            float log_speed = 0.0f;
+            float log_speed = 0.0f, log_kick = 0.0f;
             const bool got_log = bump_run(true, 5.0f, 6, log_moved, log_bumps, log_mass, log_len,
-                                          log_speed);
+                                          log_speed, log_kick);
             const bool leaned = lean_on(true, 2.0f, log_lean_moved, log_spent, log_lean);
             std::fprintf(f, "4. the whole bole, %.1f m and %.0f kg: jogged into %d times at %.1f m/s\n"
                             "   it went %.2f m in all (%.0f N s a knock); leaned on for 2 s it went\n"
@@ -23347,11 +24412,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // distance goes as the SQUARE of the approach speed, because
             // the impulse is linear in it and the slide that follows is
             // v^2 / 2a -- so a walk barely marks it and a sprint sends it.
-            float sp_w = 0.0f, sp_j = 0.0f, sp_s = 0.0f;
+            float sp_w = 0.0f, sp_j = 0.0f, sp_s = 0.0f, k_w = 0.0f, k_j = 0.0f, k_s = 0.0f;
             int bw = 0, bj = 0, bs = 0;
-            const bool got_w = bump_run(false, 1.4f, 2, round_walk, bw, round_mass, round_len, sp_w);
-            const bool got_j = bump_run(false, 5.0f, 2, round_jog, bj, round_mass, round_len, sp_j);
-            const bool got_s = bump_run(false, 8.0f, 2, round_sprint, bs, round_mass, round_len, sp_s);
+            const bool got_w = bump_run(false, 1.4f, 2, round_walk, bw, round_mass, round_len, sp_w, k_w);
+            const bool got_j = bump_run(false, 5.0f, 2, round_jog, bj, round_mass, round_len, sp_j, k_j);
+            const bool got_s = bump_run(false, 8.0f, 2, round_sprint, bs, round_mass, round_len, sp_s, k_s);
             const bool got_round = got_w && got_j && got_s;
             round_bumps = bw + bj + bs;
             round_moved = round_walk + round_jog + round_sprint;
@@ -23386,14 +24451,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float per_w = bw ? round_walk / float(bw) : 0.0f;
             const float per_j = bj ? round_jog / float(bj) : 0.0f;
             const float per_s = bs ? round_sprint / float(bs) : 0.0f;
-            const bool scales = per_s > per_j && per_j > per_w;
+            // On the KICK (the speed a knock hands the piece), not on the
+            // distance it then slides: see bump_run.
+            const bool scales = k_s > k_j && k_j > k_w;
             // PER KNOCK, not per attempt. Phase 4 lands six on the bole and
             // this lands two on a piece, so the totals answer different
             // questions -- they only agreed while this phase bumped a
             // 111 kg round, and a half is 191 kg. What is meant is that the
             // lighter piece shifts where the whole log hardly does.
             const float per_log = log_bumps ? log_moved / float(log_bumps) : 0.0f;
-            const bool gradient = per_j > per_log * 1.5f;
+            // Twice the mass takes half the speed from the same knock; 1.5x
+            // leaves room for where on the log the knock lands.
+            const bool gradient = k_j > log_kick * 1.5f;
             // The sustained heave is NOT asserted here: this tree's bole is
             // 0.33 m across, so the player climbs it rather than leaning on
             // it, which is now allowed. It still earns its stamina against
@@ -23403,9 +24472,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                       round_moved > 0.3f;
             std::fprintf(f, "   per knock: walk %.2f m, jog %.2f m, sprint %.2f m "
                             "(the whole bole: %.2f m)\n"
+                            "   what a knock hands it (peak speed, asserted): walk %.2f m/s, jog %.2f, sprint %.2f "
+                            "(the whole bole at a jog: %.2f)\n"
                             "   every walk-in landed a knock %s, they scale with the gait %s, and\n"
                             "   a jog shifts this piece far more than the whole bole %s: %s\n",
-                         per_w, per_j, per_s, per_log,
+                         per_w, per_j, per_s, per_log, k_w, k_j, k_s, log_kick,
                          landed ? "yes" : "NO", scales ? "yes" : "NO", gradient ? "yes" : "NO",
                          push_ok ? "yes" : "FAILED");
 
@@ -23470,19 +24541,48 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float dx = now[i].x - tree.x, dz = now[i].z - tree.z;
                 const float d2 = dx * dx + dz * dz;
                 if (d2 > 60.0f * 60.0f || d2 >= nearest) continue;
-                for (int k = 0; k < 16; ++k) {
-                    const float ang = 0.3926991f * float(k);
-                    const float ux = std::cos(ang), uz = std::sin(ang);
+                // THE WAY IT LEANS, and no other. A tree goes over the way it
+                // already leans (felling.cpp's topple_lean): a KNOCKED one is
+                // a free body given a spin, and thrown across its own lean it
+                // rolls back over toward it. This phase used to try sixteen
+                // headings and take the first with room to stand, and on
+                // v28's spawn that one was across the lean -- the tree came
+                // down 77 degrees off and never nearer the player than 5 m.
+                float lean[3];
+                {
+                    float q[4];
+                    engine::tree_standing_rotation(now[i], q);
+                    // up rotated by q: v + 2w(q x v) + 2 q x (q x v), v = +y
+                    const float qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+                    const float tx = -2.0f * qz, ty = 0.0f, tz = 2.0f * qx;   // 2 (q x up)
+                    lean[0] = qw * tx + (qy * tz - qz * ty);
+                    lean[1] = 1.0f + qw * ty + (qz * tx - qx * tz);
+                    lean[2] = qw * tz + (qx * ty - qy * tx);
+                }
+                const float ll = std::sqrt(lean[0] * lean[0] + lean[2] * lean[2]);
+                if (ll < 0.01f) continue;   // too straight to know which way it goes
+                for (int k = 0; k < 1; ++k) {
+                    const float ux = lean[0] / ll, uz = lean[2] / ll;
                     // Under the crown, well out along the trunk, where the
                     // blow is worth something.
                     const float sx = now[i].x + ux * 0.62f * h2, sz = now[i].z + uz * 0.62f * h2;
                     const float g = wg.height(sx, sz);
                     if (std::fabs(g - b2[1]) > 2.0f) continue;
+                    // THE WHOLE FALL CLEAR, not only where they stand: a
+                    // trunk anywhere in the corridor turns the falling tree
+                    // aside, and that is exactly how this phase went red
+                    // when the spawn moved -- the tree came down 77 degrees
+                    // off and never nearer than 5 m to the player. The
+                    // corridor is the tree's whole height and a trunk's
+                    // reach either side; crowns carry no collision.
                     bool clear = true;
                     for (size_t j = 0; j < now.size() && clear; ++j) {
                         if (j == i) continue;
-                        const float ex = now[j].x - sx, ez = now[j].z - sz;
-                        if (ex * ex + ez * ez < 3.0f * 3.0f) clear = false;
+                        const float ex = now[j].x - now[i].x, ez = now[j].z - now[i].z;
+                        const float along = ex * ux + ez * uz;
+                        if (along < -1.0f || along > h2 + 2.0f) continue;
+                        const float side = std::fabs(-ex * uz + ez * ux);
+                        if (side < 3.0f) clear = false;
                     }
                     if (!clear) continue;
                     nearest = d2;
@@ -23564,10 +24664,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
                 g_physics.place_character(stand[0], stand[1] + 0.05f, stand[2]);
                 g_physics.character_position(g_feet);
-                const bool dropped = g_felling.fell_toward(vic->id, vdir);
+                // CUT, not knocked: hinged at the stump, as the axe leaves
+                // it, down its own lean (vdir, above). Knocked -- a free body
+                // on its stump -- this tree's butt rolled off the stump's
+                // rounded top at 45 degrees and the trunk swung 86 degrees
+                // round; the phase is about felling a tree onto yourself,
+                // which is a cut.
+                const bool dropped = g_felling.fell_toward(vic->id, vdir, false);
                 float worst = 0.0f, worst_mass = 0.0f, worst_speed = 0.0f, total = 0.0f;
                 int blows = 0;
                 bool shot9 = false;
+                // WHERE THE TREE WENT, so a miss can be read rather than
+                // guessed at: its log's closest approach to the player's
+                // body, when, and the heading it finally lies along against
+                // the one it was thrown along.
+                float near9 = 1e30f, near9_t = -1.0f, tip9[3] = {0, 0, 0}, butt9[3] = {0, 0, 0};
+                bool seen9 = false;
+                std::vector<engine::TreeFelling::Shape> sh9;
                 for (float e = 0.0f; e < 6.0f; e += 1.0f / 60.0f) {
                     t9 += 1.0f / 60.0f;
                     sync_physics_terrain();
@@ -23583,6 +24696,37 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // per log: the totals are read once it is over.
                     blows = int(g_felling.player_hits().size());
                     build_damage_frame();
+                    g_felling.shapes(sh9);
+                    for (size_t q = 0; q < sh9.size(); ++q) {
+                        const engine::TreeFelling::Shape& lg = sh9[q];
+                        if (!lg.capsule) continue;
+                        const float bx = lg.a[0] - vbase[0], bz = lg.a[2] - vbase[2];
+                        if (bx * bx + bz * bz > 6.0f * 6.0f) continue;   // not the victim's
+                        seen9 = true;
+                        for (int c = 0; c < 3; ++c) { butt9[c] = lg.a[c]; tip9[c] = lg.b[c]; }
+                        if (std::getenv("BIOMES_FELL_TRACE") && int(e * 60.0f + 0.5f) % 15 == 0) {
+                            const float hx = lg.b[0] - lg.a[0], hy = lg.b[1] - lg.a[1], hz = lg.b[2] - lg.a[2];
+                            const float hl = std::sqrt(hx * hx + hz * hz);
+                            const float hd = hl > 1e-3f ? (hx * vdir[0] + hz * vdir[2]) / hl : 0.0f;
+                            std::fprintf(f, "   t %.2f  butt (%+.2f, %+.2f, %+.2f) from the base  tilt %.0f deg  "
+                                            "heading %.0f deg off  r %.2f  %s\n",
+                                         double(e), double(lg.a[0] - vbase[0]), double(lg.a[1] - vbase[1]),
+                                         double(lg.a[2] - vbase[2]),
+                                         double(std::atan2(hl, hy) * 57.29578f),
+                                         double(std::acos((std::max)(-1.0f, (std::min)(1.0f, hd))) * 57.29578f),
+                                         double(lg.r), lg.resting ? "resting" : "moving");
+                        }
+                        for (int k = 0; k <= 40; ++k) {
+                            const float u = float(k) / 40.0f;
+                            const float px = lg.a[0] + (lg.b[0] - lg.a[0]) * u;
+                            const float py = lg.a[1] + (lg.b[1] - lg.a[1]) * u;
+                            const float pz = lg.a[2] + (lg.b[2] - lg.a[2]) * u;
+                            const float cy = (std::max)(g_feet[1], (std::min)(g_feet[1] + ph, py));
+                            const float dd = std::sqrt((px - g_feet[0]) * (px - g_feet[0]) + (py - cy) * (py - cy) +
+                                                       (pz - g_feet[2]) * (pz - g_feet[2])) - lg.r - pr;
+                            if (dd < near9) { near9 = dd; near9_t = e; }
+                        }
+                    }
                     if (blows > 0 && !shot9) {
                         // The moment it reaches them, from the side.
                         shot9 = true;
@@ -23637,6 +24781,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                                 "   against a fresh player's %.0f health -- %s\n",
                              blows, blows == 1 ? "" : "s", worst_speed, worst_mass, worst, total, base_hp,
                              total >= base_hp ? "IT KILLS THEM" : "they live");
+                {
+                    const float hx = tip9[0] - butt9[0], hz = tip9[2] - butt9[2];
+                    const float hl = std::sqrt(hx * hx + hz * hz);
+                    const float dot = hl > 1e-3f ? (hx * vdir[0] + hz * vdir[2]) / hl : 0.0f;
+                    std::fprintf(f, "   its log %s: closest to the player's body %.2f m (at %.2f s); it ended lying "
+                                    "%.0f degrees off the way it was thrown, its tip %.1f m up, %.1f m from where they stand\n",
+                                 seen9 ? "was tracked" : "was NEVER FOUND", double(near9), double(near9_t),
+                                 double(std::acos((std::max)(-1.0f, (std::min)(1.0f, dot))) * 57.29578f),
+                                 double(tip9[1] - stand[1]),
+                                 double(std::sqrt((tip9[0] - stand[0]) * (tip9[0] - stand[0]) +
+                                                  (tip9[2] - stand[2]) * (tip9[2] - stand[2]))));
+                }
                 std::fprintf(f, "   the twenty seconds of shoving logs about before this cost them\n"
                                 "   %.0f damage (0 wanted: a log the player pushes goes AWAY from them)\n"
                                 "   build/fell_crush.bmp\n", shove_dmg);
@@ -25336,6 +26492,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     g_renderer.flush();
     g_renderer.set_overlay(nullptr);
     g_ui.shutdown();
+    g_map_draw.shutdown();
     g_renderer.shutdown();
     g_physics.shutdown();
     return 0;
