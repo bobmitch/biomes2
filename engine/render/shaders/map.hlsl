@@ -2,8 +2,7 @@
 // player's arrow, into a rect on the back buffer, before RmlUi's overlay.
 //
 // The map follows the 3D VIEW: screen right is world +x, screen up is world
-// -z (map_view.h says why, and why the sky's "+x is west" does not decide
-// it). The arithmetic is map_view.h's, written once more here; --map-test
+// -z (map_view.h says why). Since 2026-12-10 the sky agrees: +x is east. The arithmetic is map_view.h's, written once more here; --map-test
 // reads the still back and checks this copy against that one.
 //
 // The target is the back buffer after the tonemap, display-encoded, and the

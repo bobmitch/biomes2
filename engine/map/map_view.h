@@ -11,12 +11,13 @@
 // is on the player's right in the game is on the right of their arrow on the
 // map, and turning right with the mouse turns the arrow clockwise.
 //
-// The first version put +x on the LEFT, because the sky names +x "west"
+// The first version put +x on the LEFT, because the sky named +x "west"
 // (sky.cpp) and a compass map has east on the right. A player reported the
-// arrow turning the wrong way: the view and the sky disagree about
-// handedness, and a map that obeys the sky is a mirror image of the world
-// the player is walking through. --map-test now derives the expected
-// direction from Camera::basis itself rather than from either naming.
+// arrow turning the wrong way: the view and the sky disagreed about
+// handedness, and a map that obeyed the sky was a mirror image of the world
+// the player walks through. The SKY was the one that was wrong, and is
+// mirrored now (+x east); --map-test derives the map's direction from
+// Camera::basis and checks that the sun rises on the map's east side.
 // ---------------------------------------------------------------------------
 
 namespace engine {

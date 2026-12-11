@@ -9464,6 +9464,23 @@ int run_map_test(HWND hwnd) {
         mp::world_to_screen(v, g_spawn.x + tf[0] * 1000.0f, g_spawn.z + tf[2] * 1000.0f, tx, ty);
         check(tx > px0 + 50.0f && ty < py0,
               num("turning right (yaw - 0.3) swings the heading CLOCKWISE: its tip %+.0f px right of up", tx - px0));
+        // THE SKY AGREES (2026-12-10): it named +x west, so the sun rose on
+        // the LEFT of a player facing north and on the map's west side. The
+        // morning sun must be on the view's right facing -z, and so on the
+        // map's right; the evening's on the left.
+        {
+            float sun6[3], moon6[3], sun18[3], moon18[3];
+            engine::Sky::light_dirs(6.0f, sun6, moon6);
+            engine::Sky::light_dirs(18.0f, sun18, moon18);
+            const float r6 = sun6[0] * right[0] + sun6[2] * right[2];
+            const float r18 = sun18[0] * right[0] + sun18[2] * right[2];
+            float sx6, sy6, sx18, sy18;
+            mp::world_to_screen(v, g_spawn.x + sun6[0] * 1000.0f, g_spawn.z + sun6[2] * 1000.0f, sx6, sy6);
+            mp::world_to_screen(v, g_spawn.x + sun18[0] * 1000.0f, g_spawn.z + sun18[2] * 1000.0f, sx18, sy18);
+            check(r6 > 0.5f && r18 < -0.5f && sx6 > px0 + 100.0f && sx18 < px0 - 100.0f,
+                  num("the sun rises on the RIGHT of a player facing north (%.2f) and sets on the left (%.2f); on the map, %+.0f px and %+.0f px",
+                      r6, r18, sx6 - px0, sx18 - px0));
+        }
         float worst = 0.0f;
         for (int k = 0; k < 64; ++k) {
             const float x = g_spawn.x + float((k * 37) % 400 - 200) * 7.0f, z = g_spawn.z + float((k * 53) % 400 - 200) * 7.0f;

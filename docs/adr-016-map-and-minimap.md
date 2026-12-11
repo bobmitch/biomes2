@@ -43,11 +43,12 @@ radius is a fixed 100 m; everything unexplored is hidden, the sea included.
   painted on the CPU; it has no notion of a texture that changes every few
   frames.
 - **M is the wireframe toggle**, a debug key from M0.
-- **The sky calls world +x WEST and +z SOUTH, and the 3D view disagrees.**
-  `Camera::basis` puts +x on the screen's right when the camera faces -z,
-  so in the game the sun rises on the player's LEFT as they face "north".
-  A map has to match the view the player is walking through, not the
-  sky's naming -- see decision 4, which got this backwards first.
+- **The sky called world +x WEST and +z SOUTH, and the 3D view
+  disagreed.** `Camera::basis` puts +x on the screen's right when the
+  camera faces -z, so in the game the sun rose on the player's LEFT as they
+  faced "north". A map has to match the view the player is walking
+  through -- see decision 4, which got this backwards first. The sky was
+  mirrored to agree on 2026-12-10: +x is east.
 
 ## Decisions
 
@@ -194,9 +195,9 @@ LABELS, positioned by Lua from `engine.map_to_screen`.
   **The first build had it backwards** -- east on the right with east taken
   as -x from the sky's naming -- and its test, written against the same
   naming, passed. A player saw the arrow turn the wrong way within a
-  minute. The readout calls the map's right "east"; the sky's sunrise
-  lands on the map's west side, which is the sky's problem (gaps.md), not
-  the map's.
+  minute. The readout calls the map's right "east", and since the sky was
+  mirrored to match (`sky.cpp`, 2026-12-10) the sun rises there; the test
+  asserts that too.
 
 ### 5. The full map: M, and the game keeps running
 

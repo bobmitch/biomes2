@@ -1392,14 +1392,16 @@ ADR-015's phase 6 waits on it. `--map-test` is the guard.
   until the image is on the draw pass. A `--shot ... --ui "map..."` waits for
   it. The job joins in its destructor: a joinable `std::thread` at static
   destruction is `std::terminate`.
-- **THE MAP FOLLOWS THE 3D VIEW, NOT THE SKY'S NAMING**: screen up is
-  world -z and screen RIGHT IS WORLD +x, because `Camera::basis` puts +x on
-  the right facing -z. The first build put +x on the LEFT -- the sky calls
-  +x west and a compass map has east on the right -- its test was written
-  against the same naming and passed, and a player saw the arrow turn the
-  wrong way within a minute: the view and the sky disagree about
-  handedness (gaps.md), and a map that obeys the sky is a mirror image of
-  the world being walked through. **`--map-test` B now asserts against
+- **THE MAP FOLLOWS THE 3D VIEW**: screen up is world -z and screen RIGHT
+  IS WORLD +x, because `Camera::basis` puts +x on the right facing -z. The
+  first build put +x on the LEFT -- the sky then called +x west and a
+  compass map has east on the right -- its test was written against the
+  same naming and passed, and a player saw the arrow turn the wrong way
+  within a minute: the view and the sky disagreed about handedness, and a
+  map that obeyed the sky was a mirror image of the world being walked
+  through. **The SKY was the one in the wrong** and is mirrored now (see
+  The atmosphere and time of day): +x is east, the sun rises on the map's
+  right. **`--map-test` B now asserts against
   `Camera::basis` itself**: facing -z, the view's right lands on the map's
   right, and a turn to the right swings the heading clockwise.
   `map_view.h` is the only arithmetic (C++, the Lua API, the test); the
@@ -7195,8 +7197,17 @@ by its depth. Scene shaders no longer fog.
 - **Time:** `--time <h>`; Page Up / Page Down step half an hour, with Shift
   five minutes; `H` runs an hour every ten seconds; the title shows the
   clock. Latitude 40 N,
-  declination +15: sunrise 05:08, sunset 18:52. World +x is west and +z
-  south, which puts 14:00's sun on the fixed pre-L2 sun to under a degree.
+  declination +15: sunrise 05:08, sunset 18:52. **World +x is EAST and +z
+  south since 2026-12-10** -- the view's own handedness (`Camera::basis`
+  puts +x on the right facing -z). It had been "+x is west", chosen so
+  14:00's sun matched the fixed pre-L2 sun, and that made the sky the
+  MIRROR IMAGE of the world it lit: the sun rose on the left of a player
+  facing north. ADR-016's map had to pick a handedness and exposed it.
+  **Every still, snapshot and measured view in this file that names an
+  hour was taken under the old sky** -- the sun is now on the other side
+  of south at the same hour (14:00 was (0.466, 0.807, 0.362), now
+  (-0.466, 0.807, 0.362)), so a shadow-dependent number may not reproduce.
+  `--map-test` B asserts the sunrise is on the right facing north.
 - **Night is a full moon opposite the sun**, 0.19 lux on the ground. The
   meter's floor decides what night looks like: anything metered darker
   renders darker than middle grey. At EV100 -2 a moonlit meadow metered up
@@ -8595,9 +8606,8 @@ prototype's) go to the engine with Open in engine, as `BIOMES_L0`.
   `<bmp>.txt`, and exits. Run it with `Start-Process -Wait`.
 
 The view is drawn +x right and +z down, like the contact sheets -- the
-same handedness as the game's own map (ADR-016) and the 3D view. The sky
-calls +x WEST, so by the sky's naming this is a mirror image of a compass
-map; by the player's eyes it is the right way round.
+same handedness as the game's own map (ADR-016) and the 3D view, and since
+2026-12-10 the sky's too (+x is east): a north-up compass map.
 
 ## Testing
 

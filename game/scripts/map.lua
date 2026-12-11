@@ -37,8 +37,8 @@ local function set(id, text)
 end
 
 -- A distance and a bearing from the spawn -- what a player can use. In the
--- MAP's frame: north up (-z), east right (+x). The sky calls +x west, and
--- the map follows the view rather than the sky (map_view.h).
+-- MAP's frame: north up (-z), east right (+x) -- the view's handedness,
+-- which the sky's sunrise agrees with since 2026-12-10 (sky.cpp).
 local function from_spawn(m, x, z)
 	local east, north = (x - m.spawn_x), -(z - m.spawn_z)
 	local d = math.sqrt(east * east + north * north)

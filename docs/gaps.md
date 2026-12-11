@@ -2411,15 +2411,15 @@ CLAUDE.md's "Saves and progression" has what was built. What it leaves:
   are map marks only; the bed (the spawn point decision 4 says death returns
   you to) and the explored area are the same shape -- keyed by the field id
   on the character -- and nothing creates either yet.
-- **The sky and the 3D view disagree about handedness.** `sky.cpp` names
-  world +x WEST and +z south, but `Camera::basis` puts +x on the screen's
-  right facing -z, so in play the sun rises on the player's LEFT as they
-  face "north" -- the sky is a mirror image of the world it lights.
-  Nothing noticed until ADR-016's map had to choose one: it follows the
-  view (+x right), so the sunrise lands on the map's WEST side and the
-  readout's "east" is +x. Fixing it means mirroring the sun's track in
-  `sky.cpp` (sun[0] = east, not -east), which moves every shadow and every
-  measured view in CLAUDE.md that names an hour -- a decision, not a tidy-up.
+- **Two guards were red on `main` before the sky was mirrored, and are not
+  fixed** (found 2026-12-10 while checking that mirror, by running them
+  under BOTH skies -- same result either way, so neither is the sun's):
+  `--fell` phase 10, "a wall in the fall, already down to 15 health",
+  reads 15 left and the wood on the ground unmoved (10 -> 10), so the
+  felled tree no longer meets the wall it is aimed at; and
+  `--particle-burst` fails "the SPARKS are on the screen" and "the chips
+  are ON THE SCREEN" (exit 2). Both were green when written; something in
+  between moved their subjects. Not investigated.
 - **No map UI**, so `map.mark` records a mark, saves it, lists it for the
   script and writes a journal line, and nothing draws it (ADR-015's open
   question on how a tablet marks the map before there is a map).
