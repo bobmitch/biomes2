@@ -141,6 +141,43 @@ public:
     uint32_t add_static_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     const std::string& prop_error() const { return prop_error_; }
     void     remove_body(uint32_t handle);
+
+    // A RAGDOLL (ADR-018 decision 5): a body per part -- a capsule along
+    // the part's own local Y, or a sphere when `half` is 0 -- posed in the
+    // WORLD as the creature died, each hung off its parent by a swing-twist
+    // joint at `joint`, twisting about `twist`, its limits measured from
+    // that pose. The parts never collide with each other (a sheep's legs
+    // overlap at the hip, and parts pushing each other apart is a ragdoll
+    // exploding); they collide with everything else. Built per death, in
+    // the death pose, so no rest pose has to be authored. Returns a handle,
+    // 0 on failure.
+    struct RagdollPart {
+        int   parent = -1;                // an earlier part; -1 the root
+        float pos[3] = {0, 0, 0};         // the body's middle, world
+        float rot[4] = {0, 0, 0, 1};      // ... its rotation: Y along the capsule
+        float half = 0.0f;                // the capsule's half length less its caps
+        float radius = 0.1f;
+        float joint[3] = {0, 0, 0};       // where it hangs off its parent, world
+        float twist[3] = {0, 1, 0};       // ... the axis it twists about
+        float cone_deg = 45.0f, twist_deg = 20.0f;
+    };
+    uint32_t add_ragdoll(const RagdollPart* parts, int n, float density, const float vel[3]);
+    void     remove_ragdoll(uint32_t handle);
+    int      ragdoll_parts(uint32_t handle) const;
+    bool     ragdoll_pose(uint32_t handle, int part, float pos[3], float rot[4]) const;
+    // The fastest any part is going, linear m/s; and whether Jolt has put
+    // every part to sleep.
+    // `mean` is the MASS-WEIGHTED speed: a body has settled when it has,
+    // whatever one light forearm is doing against its joint limit.
+    float    ragdoll_speed(uint32_t handle, bool& asleep, int* fastest = nullptr, float* mean = nullptr) const;
+    void     ragdoll_damping(uint32_t handle, float linear, float angular);
+    // Stop every part dead and put it to sleep: told it has arrived, as a
+    // log is (rest_body). It wakes again if something strikes it.
+    void     ragdoll_sleep(uint32_t handle);
+    float    ragdoll_mass(uint32_t handle) const;
+    // A blow: `impulse` (N s) at `point`, on the part nearest it.
+    void     ragdoll_impulse(uint32_t handle, const float point[3], const float impulse[3]);
+    size_t   ragdolls() const;
     // Where a body is: its shape origin and rotation. `active` false once
     // Jolt has put it to sleep, which is what "came to rest" means.
     bool     body_pose(uint32_t handle, float pos[3], float rot[4], bool& active) const;

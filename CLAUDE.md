@@ -16,7 +16,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
 | `engine/ui/` | The UI layer: RmlUi's D3D12 renderer, input routing, and the `engine` Lua module (tunables). |
 | `game/` | What the UI and scripts ARE: `scripts/*.lua` (entry `main.lua`) and `ui/*.rml`, `*.rcss`. |
-| `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017). |
+| `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017), and any of these bodies going limp (`ragdoll.h`, ADR-018). |
 | `tools/models/` | `pack_character.py`: the rigged glTF characters and the animation library in `assets/models/` (not in git) to `assets/models/packed/` (`*.chr`, `ual.anim`). |
 | `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders, and `rock_look.h` -- the half of a rock KIND worldgen never reads (its tint, and the dormant harvest block). |
 | `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), layer 10's forage plants (`forage.h`) -- streaming in 64 m zones, picks and regrowth, drawing, picking with E -- and items lying on the GROUND (`drops.h`), which is where a billeted log's wood goes and, later, a destroyed building piece's refund. |
@@ -6375,6 +6375,24 @@ behaviour scripts): every phase of the ADR.**
   12 s (`g_corpses`). `--wildlife-test` W8 is the guard; `--shot ...
   --creature <kind> <ahead> [stars] [side] [share] [speed] [pose] [turn]`
   poses one (pose 0 idle, 1 graze, 2 alert, 3 butt, 4 dead).
+- **A death leaves a RAGDOLL** (docs/adr-018 phase 2, 2026-12-12), for
+  every kind: `corpse_from` takes the skin matrices the animator gave the
+  renderer that frame, `engine/character/ragdoll.h` turns them into parts
+  (15 for a quadruped -- barrel, neck, head, three down each leg -- and 11
+  for the humanoid pack), `PhysicsWorld::add_ragdoll` builds a Jolt
+  ragdoll IN THAT POSE (no rest pose authored; joint limits measured from
+  it; the parts never collide with each other), and the mesh is skinned
+  rigidly from the parts ever after, `S_j = P_p(now) P_p(death)^-1
+  S_j(death)`. It moves as the creature was and is thrown by the killing
+  blow (`g_last_blow`, kept by both strike paths). `corpses_frame` (run
+  from `drops_frame`) stiffens the joints at 1.5 s, calls it at rest on
+  the MASS-WEIGHTED speed and puts it to sleep, lets it lie 6 s, then
+  sinks it; at most 8 in physics. Bodies press the grass. `--wildlife-test`
+  W12 is the guard: a sheep, a mouflon and a mimic killed together, 82 /
+  101 / 79 kg, at rest in 1.1 / 1.0 / 1.8 s, thrown 0.6-0.9 m from the
+  blow, no part centre under the ground, all gone after; +0.09 ms of
+  physics for three falling. Stills `build/ragdoll_falling.bmp`,
+  `ragdoll_rest.bmp`.
 - **The cooking station** (ADR-017 phase 4): pieces.json `cooking_station`,
   a `spit` kind whose `cook` block (`slots`, `fire_m`, `foods` with `raw`,
   `cooked`, `burnt`, `cook_s`, `burn_s`) is checked against items.json --

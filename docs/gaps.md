@@ -1584,9 +1584,21 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 ## What a death leaves (ADR-018; phase 1 built 2026-12-12)
 
-- **Phases 2-4 are not built**: the corpse is still the roll-over clip
-  (humanoids vanish), nothing bursts, there is no Gore slider and no
-  splats. [ADR-018]
+- **Phases 3-4 are not built**: nothing swells or bursts, there is no
+  Gore slider and no splats; a body lies 6 s and sinks. [ADR-018]
+- **A ragdoll limb can stop mid-swing.** Rest is the body's mass-weighted
+  speed, so a light forearm still swinging at up to 0.55 m/s when the body
+  settles is put to sleep where it is. Rigor at 1.5 s takes most of that
+  out first; the rest is visible as a limb that stops a little abruptly.
+- **The ragdoll's parts do not collide with each other**, so a leg can
+  fold through the barrel or an arm through the chest; and its joints are
+  swing-twist cones measured from the death pose -- a knee bends both ways.
+- **A creature that dies out of sight leaves no body**: the ragdoll is
+  posed from the animator, which exists only for creatures being drawn.
+- **Bodies are not saved**, and a reload of creatures.json clears them.
+- **The killing blow's throw is a constant** (`kBlowThrow`, `kBlowLift`:
+  2.2 and 0.9 m/s of the body's mass), not the weapon's -- a fist throws a
+  sheep as far as an axe does.
 - **Thrown loot has not been PLAYED**: `--combat-test` E throws, settles,
   catches by touch and by E, and saves mid-flight, all headless; nobody has
   run under a falling joint of meat in the window yet. pop_up_ms 3.6 and

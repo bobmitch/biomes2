@@ -48,6 +48,7 @@
 #include "engine/render/sky.h"
 #include "engine/camera.h"
 #include "engine/character/quadruped.h"
+#include "engine/character/ragdoll.h"
 #include "engine/particles/env_probe.h"
 #include "engine/particles/particle_test.h"
 #include "engine/particles/smoke.h"
@@ -327,6 +328,8 @@ bool  g_have_last_feet = false;
 
 // Defined below, where the creature globals are.
 void stamp_trample();
+void corpses_frame(float dt);
+double wall_s();
 
 // Sparks off the campfires (ADR-008 phase 3). A fire is a steady source
 // rather than an event, so this is the one emitter on a clock: a small
@@ -1378,6 +1381,9 @@ void drops_frame(float dt) {
     g_felling.clear_dropped();
     g_renderer.drops().update(dt, g_renderer.game_time());
     drops_catch();
+    // ... and the bodies beside them (ADR-018): what a death leaves is one
+    // frame's business, so every caller that ages the drops ages these.
+    corpses_frame(dt);
 }
 
 // --- Building (ADR-009 phase 2) ----------------------------------------
@@ -2043,18 +2049,57 @@ std::vector<int> g_kind_model;
 std::vector<std::unique_ptr<engine::CharacterModel> > g_kind_quad;
 std::vector<engine::QuadRig> g_kind_rig;
 std::unordered_map<uint32_t, engine::QuadAnimator> g_mob_quad;
+// A BODY (docs/adr-018 decision 5): a RAGDOLL, posed from the animator's
+// last frame and skinned rigidly from its parts (engine/character/
+// ragdoll.h), for every kind -- the quadrupeds and the humanoids. It falls,
+// comes to rest, lies there, then sinks and goes. A quadruped whose ragdoll
+// could not be made plays the old roll-over clip instead (`anim`).
 struct Corpse {
-    engine::QuadAnimator anim;
+    engine::QuadAnimator anim;            // the fallback: rolled on its side
     float pos[3] = {0, 0, 0};
     float yaw = 0.0f, t = 0.0f;
     int model = -1;
-    float saddle[3] = {1, 1, 1};
+    float saddle[3] = {1, 1, 1};          // the tint record (a quadruped's saddle, a humanoid's tint)
+    int kind = -1;
+    uint32_t rag = 0;                     // the physics ragdoll, 0 for none (or gone)
+    const engine::RagdollDef* def = nullptr;
+    std::vector<float> keep;              // per joint, P_p(death)^-1 S_j(death)
+    std::vector<float> skin;              // the last frame's skin matrices
+    float mass = 0.0f;
+    float still_t = 0.0f;                 // under kCorpseStillSpeed this long
+    float rest_t = -1.0f;                 // when it came to rest, -1 not yet
+    float sink_t = -1.0f;                 // seconds into sinking, -1 not yet
+    float rest_drop = 0.0f;               // how far it moved from where it died (a report)
+    // At the moment it came to rest (the reports): its root part's place,
+    // and the lowest any part's centre stood over the ground under it.
+    float rest_root[3] = {0, 0, 0};
+    float rest_low = 0.0f;
+    float top_speed = 0.0f;               // the fastest part this frame
+    int   top_part = -1;
+    float centre[3] = {0, 0, 0};          // its root part now: where it presses the grass
 };
 std::vector<Corpse> g_corpses;
+std::vector<engine::RagdollDef> g_kind_ragdef;   // per kind; a humanoid's is g_human_ragdef
+engine::RagdollDef g_human_ragdef;
+// The last blow each creature took, for the impulse that throws its body
+// when it dies of it: where, which way, and when (wall_s()).
+struct LastBlow { float point[3]; float dir[3]; double at; };
+std::unordered_map<uint32_t, LastBlow> g_last_blow;
 // A still's creatures have no physics body to say how fast they go:
 // --shot ... --creature's speed, by id.
 std::unordered_map<uint32_t, float> g_anim_speed_override;
 const float kCorpseLife = 12.0f, kCorpseSink = 2.0f;
+// A ragdoll at rest: every part under kCorpseStillSpeed for kCorpseStillFor,
+// or Jolt asleep, or kCorpseMaxFall seconds whatever it is doing. It then
+// lies kCorpseLie seconds before it sinks (phase 3 swells and bursts it
+// instead). At most kMaxRagdolls at once; a new death past that starts the
+// oldest sinking.
+const float kCorpseStillSpeed = 0.1f, kCorpseStillFor = 0.5f, kCorpseMaxFall = 10.0f, kCorpseLie = 6.0f;
+const float kCorpseStiffen = 1.5f;   // seconds after death the joints stiffen (rigor)
+const size_t kMaxRagdolls = 8;
+// The killing blow's throw: the body's mass times this much speed, along
+// the blow and up, at the part nearest where it landed.
+const float kBlowThrow = 2.2f, kBlowLift = 0.9f;
 engine::mobs::Locomotion    g_loco;          // paths, bodies near the player, the mesh beyond
 bool  g_mob_wander = true;                   // the stand-in behaviour for kinds with no script
 engine::mobs::Minds g_minds;                 // perception and the Lua behaviours
@@ -2368,6 +2413,17 @@ void stamp_trample() {
         }
     }
 
+    // Bodies lying in it (ADR-018), as a log lies: the grass under one is
+    // flat while it is there. Before the loot, since a body is bigger.
+    for (const Corpse& c : g_corpses) {
+        if (c.sink_t > 0.0f) continue;
+        if (g_walk) {
+            const float dx = c.centre[0] - g_feet[0], dz = c.centre[2] - g_feet[2];
+            if (dx * dx + dz * dz > 60.0f * 60.0f) continue;
+        }
+        tm.add(c.centre[0], c.centre[2], c.centre[0], c.centre[2], 0.9f, engine::TrampleMap::kMaxLean);
+    }
+
     // Loot lying in the grass (ADR-018), nearest first and last in the
     // budget: a joint of meat is 15 cm tall in a meadow 60 cm deep and
     // vanished into it the moment it came to rest. Pressed like a log, so
@@ -2482,21 +2538,22 @@ void publish_creatures(float dt, const float from[3]) {
     // THE BODIES of quadrupeds killed a moment ago: rolled onto their side,
     // then sunk into the ground and gone (a kill's loot is already lying
     // beside them). Nothing else knows about them.
-    for (size_t c = 0; c < g_corpses.size();) {
-        Corpse& k = g_corpses[c];
-        k.t += dt;
-        if (k.t > kCorpseLife) {
-            g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(c));
-            continue;
+    // A RAGDOLL is skinned by corpses_frame and only read here; sinking,
+    // its last pose goes down 0.6 m over kCorpseSink.
+    for (Corpse& k : g_corpses) {
+        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
+        if (!k.keep.empty()) {
+            one = k.skin;
+            const float down = k.sink_t > 0.0f ? 0.6f * (std::min)(1.0f, k.sink_t / kCorpseSink) : 0.0f;
+            for (size_t j = 0; j * 12 < one.size(); ++j) one[j * 12 + 7] -= down;
+        } else {
+            engine::LocomotionInput in;
+            in.dt = dt;
+            k.anim.update(in, 0);
+            float at[3] = {k.pos[0], k.pos[1], k.pos[2]};
+            at[1] -= 0.6f * (std::max)(0.0f, (k.t - (kCorpseLife - kCorpseSink)) / kCorpseSink);
+            k.anim.skin(at, k.yaw, one);
         }
-        ++c;
-        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) continue;
-        engine::LocomotionInput in;
-        in.dt = dt;
-        k.anim.update(in, 0);
-        float at[3] = {k.pos[0], k.pos[1], k.pos[2]};
-        at[1] -= 0.6f * (std::max)(0.0f, (k.t - (kCorpseLife - kCorpseSink)) / kCorpseSink);
-        k.anim.skin(at, k.yaw, one);
         bones.insert(bones.end(), one.begin(), one.end());
         tints.insert(tints.end(), k.saddle, k.saddle + 3);
         models.push_back(k.model);
@@ -2524,12 +2581,14 @@ void publish_creatures(float dt, const float from[3]) {
 // Model 0 is the player's pack, for every "player" kind.
 void build_creature_models() {
     g_mob_quad.clear();
-    g_corpses.clear();
     const size_t nk = g_creature_table.kinds.size();
     g_kind_model.assign(nk, 0);
     g_kind_quad.clear();
     g_kind_quad.resize(nk);
     g_kind_rig.assign(nk, engine::QuadRig());
+    g_kind_ragdef.assign(nk, engine::RagdollDef());
+    for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
+    g_corpses.clear();        // their defs are about to be rebuilt
     engine::CharacterRenderer& cr = g_renderer.character();
     for (size_t k = 0; k < nk; ++k) {
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
@@ -2546,8 +2605,12 @@ void build_creature_models() {
             std::fclose(sf);
         }
         g_kind_model[k] = mi;
+        // ... and the ragdoll its body becomes (ADR-018 decision 5).
+        engine::ragdoll_def_quadruped(*m, g_kind_rig[k], K.body, g_kind_ragdef[k]);
         g_kind_quad[k] = std::move(m);
     }
+    // The humanoids share the player's pack, and so one ragdoll.
+    if (cr.ready()) engine::ragdoll_def_humanoid(cr.model(), g_human_ragdef);
 }
 
 // The player as creatures perceive them (none while flying), and the ray
@@ -2753,25 +2816,166 @@ int creature_drops(const engine::mobs::Mob& m) {
 // A creature's death, whatever killed it (ADR-017 decision 2): what it
 // leaves, then out of the world. The Lua hooks are the caller's, since
 // they want the creature live.
+// THE BODY (ADR-018 decision 5): a ragdoll in the pose the animator last
+// gave it, moving as the creature was, and thrown by the blow that killed
+// it if one did a moment ago. Only a creature that has been DRAWN has a
+// pose -- one dying out of sight leaves no body, as before.
+void corpse_from(const engine::mobs::Mob& m) {
+    const size_t k = size_t(m.kind);
+    if (k >= g_creature_table.kinds.size()) return;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
+    engine::CharacterRenderer& cr = g_renderer.character();
+    Corpse c;
+    c.kind = m.kind;
+    for (int i = 0; i < 3; ++i) c.pos[i] = c.centre[i] = m.pos[i];
+    c.yaw = m.yaw;
+    const engine::CharacterModel* model = nullptr;
+    float scale = 1.0f;
+    bool quad_fallback = false;
+    if (K.quadruped()) {
+        const auto q = g_mob_quad.find(m.id);
+        if (q == g_mob_quad.end() || k >= g_kind_model.size() || g_kind_model[k] <= 0) return;
+        c.anim = q->second;
+        c.model = g_kind_model[k];
+        std::memcpy(c.saddle, K.body.saddle_c, sizeof c.saddle);
+        q->second.skin(m.pos, m.yaw, c.skin);
+        model = g_kind_quad[k].get();
+        scale = q->second.scale();
+        c.def = k < g_kind_ragdef.size() && g_kind_ragdef[k].ok() ? &g_kind_ragdef[k] : nullptr;
+        quad_fallback = true;
+        g_mob_quad.erase(q);
+    } else {
+        const auto a = g_mob_anim.find(m.id);
+        if (a == g_mob_anim.end() || !cr.ready()) return;
+        c.model = 0;
+        std::memcpy(c.saddle, K.tint, sizeof c.saddle);
+        a->second.skin(m.pos, m.yaw, c.skin);
+        model = &cr.model();
+        scale = a->second.scale();
+        c.def = g_human_ragdef.ok() ? &g_human_ragdef : nullptr;
+    }
+    if (c.def && model && c.skin.size() == model->joints.size() * 12) {
+        std::vector<engine::PhysicsWorld::RagdollPart> parts;
+        std::vector<float> frames;
+        engine::ragdoll_parts_from_skin(*c.def, *model, c.skin.data(), scale, parts, frames);
+        // Moving as it was: its walk or run along its heading, and its fall.
+        float vel[3] = {0, 0, 0};
+        if (const engine::mobs::Locomotion::Body* lb = g_loco.body(m.id)) {
+            vel[0] = std::sin(m.yaw) * lb->speed;
+            vel[1] = lb->vertical;
+            vel[2] = std::cos(m.yaw) * lb->speed;
+        }
+        // Past the cap, the oldest body still in physics starts to sink.
+        size_t live_rags = 0;
+        for (const Corpse& o : g_corpses) if (o.rag) ++live_rags;
+        for (Corpse& o : g_corpses) {
+            if (live_rags < kMaxRagdolls) break;
+            if (!o.rag) continue;
+            g_physics.remove_ragdoll(o.rag);
+            o.rag = 0;
+            o.sink_t = 0.0f;
+            --live_rags;
+        }
+        c.rag = g_physics.add_ragdoll(parts.data(), int(parts.size()), c.def->density, vel);
+        if (c.rag) {
+            engine::ragdoll_bind(*c.def, c.skin.data(), frames, c.keep);
+            c.mass = g_physics.ragdoll_mass(c.rag);
+            const auto lb = g_last_blow.find(m.id);
+            if (lb != g_last_blow.end() && wall_s() - lb->second.at < 0.5) {
+                const float* d = lb->second.dir;
+                const float h = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+                const float hx = h > 1e-4f ? d[0] / h : 0.0f, hz = h > 1e-4f ? d[2] / h : 0.0f;
+                const float imp[3] = {hx * c.mass * kBlowThrow, c.mass * kBlowLift, hz * c.mass * kBlowThrow};
+                g_physics.ragdoll_impulse(c.rag, lb->second.point, imp);
+            }
+        }
+    }
+    if (!c.rag) {
+        if (!quad_fallback) return;     // a humanoid with no ragdoll leaves nothing, as before
+        c.anim.die();
+    }
+    g_corpses.push_back(std::move(c));
+}
+
 void creature_died(uint32_t id) {
     if (const engine::mobs::Mob* m = g_creatures.find_live(id)) {
         creature_drops(*m);
-        // A quadruped leaves its body for a few seconds, rolling over.
-        const auto q = g_mob_quad.find(id);
-        if (q != g_mob_quad.end() && size_t(m->kind) < g_kind_model.size() && g_kind_model[size_t(m->kind)] > 0) {
-            Corpse c;
-            c.anim = q->second;
-            c.anim.die();
-            for (int k = 0; k < 3; ++k) c.pos[k] = m->pos[k];
-            c.yaw = m->yaw;
-            c.model = g_kind_model[size_t(m->kind)];
-            std::memcpy(c.saddle, g_creature_table.kinds[size_t(m->kind)].body.saddle_c, sizeof c.saddle);
-            g_corpses.push_back(c);
-            g_mob_quad.erase(q);
-        }
+        corpse_from(*m);
+        g_mob_anim.erase(id);
     }
+    g_last_blow.erase(id);
     g_creatures.kill(id);
     ++g_killed;
+}
+
+// Every body gone at once, ragdolls and all (a test between sections).
+void corpses_clear() {
+    for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
+    g_corpses.clear();
+}
+
+// A body's life after death (ADR-018 decision 5), every frame with the
+// drops: read its parts back, notice it has come to rest, let it lie, then
+// sink it and let it go. The draw only reads what this leaves.
+void corpses_frame(float dt) {
+    std::vector<float> frames;
+    for (size_t i = 0; i < g_corpses.size();) {
+        Corpse& c = g_corpses[i];
+        c.t += dt;
+        if (c.rag) {
+            const int n = g_physics.ragdoll_parts(c.rag);
+            frames.assign(size_t(n) * 12, 0.0f);
+            for (int p = 0; p < n; ++p) {
+                float pos[3], rot[4];
+                g_physics.ragdoll_pose(c.rag, p, pos, rot);
+                engine::frame_from_pose(pos, rot, &frames[size_t(p) * 12]);
+            }
+            if (n > 0) {
+                c.centre[0] = frames[3]; c.centre[1] = frames[7]; c.centre[2] = frames[11];
+                engine::ragdoll_skin(*c.def, c.keep, frames.data(), c.skin);
+                const float dx = frames[3] - c.pos[0], dz = frames[11] - c.pos[2];
+                c.rest_drop = std::sqrt(dx * dx + dz * dz);
+            }
+            bool asleep = false;
+            float mean = 0.0f;
+            c.top_speed = g_physics.ragdoll_speed(c.rag, asleep, &c.top_part, &mean);
+            // RIGOR: after the fall, the joints stiffen. A forearm lying on
+            // the ground against its own cone limit otherwise swings eight
+            // centimetres either way at 3 Hz for seconds (traced on the
+            // mimic), which reads as a twitch.
+            if (c.t - dt < kCorpseStiffen && c.t >= kCorpseStiffen)
+                g_physics.ragdoll_damping(c.rag, 0.6f, 4.0f);
+            // At rest when the BODY has stopped -- the mass-weighted speed,
+            // not the fastest limb -- and then told so, as a log is.
+            c.still_t = mean < kCorpseStillSpeed ? c.still_t + dt : 0.0f;
+            if (c.rest_t < 0.0f && (asleep || c.still_t >= kCorpseStillFor || c.t >= kCorpseMaxFall)) {
+                g_physics.ragdoll_sleep(c.rag);
+                c.rest_t = c.t;
+                c.rest_low = 1e9f;
+                for (int p = 0; p < n; ++p) {
+                    const float* F = &frames[size_t(p) * 12];
+                    c.rest_low = (std::min)(c.rest_low, F[7] - g_renderer.ground_below(F[3], F[11], F[7] + 2.0f));
+                }
+                if (n > 0) { c.rest_root[0] = frames[3]; c.rest_root[1] = frames[7]; c.rest_root[2] = frames[11]; }
+            }
+            if (c.rest_t >= 0.0f && c.t - c.rest_t >= kCorpseLie) {
+                g_physics.remove_ragdoll(c.rag);
+                c.rag = 0;
+                c.sink_t = 0.0f;
+            }
+        } else if (!c.keep.empty()) {
+            if (c.sink_t < 0.0f) c.sink_t = 0.0f;
+            c.sink_t += dt;
+            if (c.sink_t > kCorpseSink) {
+                g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+                continue;
+            }
+        } else if (c.t > kCorpseLife) {           // the roll-over fallback
+            g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+            continue;
+        }
+        ++i;
+    }
 }
 
 // Seconds of wall clock since the first call: what "struck a moment ago"
@@ -2790,6 +2994,10 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
     if (!g_creatures_ok || tool.damage <= 0.0f) return false;
     bool died = false;
     if (!g_combat.hit(g_creatures.live(), id, tool.damage, died)) return false;
+    {
+        LastBlow lb = {{point[0], point[1], point[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
+        g_last_blow[id] = lb;
+    }
     // Blood where the blow landed, thrown back towards whoever struck --
     // taken before anything that might kill the creature and lose it.
     {
@@ -3295,6 +3503,11 @@ int apply_creature_blows() {
         float rr = 0.4f, hh = 1.8f;
         engine::mobs::body_capsule(g_creature_table.kinds[size_t(v->kind)].size, rr, hh);
         const float at[3] = {v->pos[0], v->pos[1] + hh * 0.6f, v->pos[2]};
+        {
+            // From the attacker's feet to the victim: the way the body is thrown.
+            LastBlow lb = {{at[0], at[1], at[2]}, {v->pos[0] - b.from[0], 0.0f, v->pos[2] - b.from[2]}, wall_s()};
+            g_last_blow[b.victim] = lb;
+        }
         const float up[3] = {0.0f, 1.2f, 0.0f};
         g_renderer.emit_particles("blood", at, up);
         if (g_minds_ok) {
@@ -8578,7 +8791,7 @@ int run_wildlife_test() {
             bool began = false;
             if (const Mob* m = C.find_live(mf)) began = g_combat.begin(*m, sh);
             engine::mobs::Combat::Target nobody;
-            g_corpses.clear();
+            corpses_clear();
             publish_creatures(1.0f / 60.0f, a);   // the bodies exist before the blow
             for (int k = 0; k < 90 && C.find_live(sh); ++k) {
                 g_combat.update(1.0f / 60.0f, C.live(), nobody, nullptr);
@@ -8586,9 +8799,10 @@ int run_wildlife_test() {
                 publish_creatures(1.0f / 60.0f, a);
             }
             for (int k = 0; k < 60; ++k) publish_creatures(1.0f / 60.0f, a);
-            std::snprintf(buf, sizeof buf, "W7 it left its body, rolled on its side (%zu corpse, dead %.1f s)",
-                          g_corpses.size(), g_corpses.empty() ? -1.0f : g_corpses[0].anim.dead_time());
-            check(g_corpses.size() == 1 && g_corpses[0].anim.dead(), buf);
+            std::snprintf(buf, sizeof buf, "W7 it left its body, a ragdoll (%zu corpse, %d parts)",
+                          g_corpses.size(), g_corpses.empty() ? 0 : g_physics.ragdoll_parts(g_corpses[0].rag));
+            check(g_corpses.size() == 1 && (g_corpses[0].rag != 0 || g_corpses[0].anim.dead()), buf);
+            corpses_clear();
             std::snprintf(buf, sizeof buf, "W7 the swing began (%s), the sheep is dead (%s) and left %llu items",
                           began ? "yes" : "no", C.find_live(sh) ? "no" : "yes",
                           (unsigned long long)(g_creature_drops - d0));
@@ -9055,6 +9269,162 @@ int run_wildlife_test() {
             }
             C.clear();
         }
+    }
+
+    // ---- W12. the bodies go limp (docs/adr-018 phase 2) --------------------
+    // A sheep, a mouflon and a mimic side by side 9 m out, killed together
+    // by a blow from the player's side: each leaves a RAGDOLL of the
+    // right parts and a plausible mass, thrown away from the blow, which
+    // comes to rest on the ground with no part inside it, lies there, then
+    // sinks and is gone -- physics and all.
+    std::fprintf(f, "\nW12. the bodies go limp (ADR-018 phase 2)\n");
+    {
+        C.clear();
+        g_combat.clear();
+        corpses_clear();
+        float a[3];
+        const bool ok = spot(9.0f, 0.9f, a);
+        check(ok, "W12 a spot 9 m out");
+        const int kinds[3] = {sheep, mouf, mimic};
+        const char* names[3] = {"amalthea", "mouflon", "mimic"};
+        const int want_parts[3] = {15, 15, 11};
+        if (ok) {
+            // Across the line of sight, 2.4 m apart.
+            const float fx = a[0] - player[0], fz = a[2] - player[2];
+            const float fl = std::sqrt(fx * fx + fz * fz);
+            const float ux = fx / fl, uz = fz / fl;          // player -> them
+            uint32_t ids[3] = {0, 0, 0};
+            float at[3][3];
+            for (int i = 0; i < 3; ++i) {
+                const float side = (float(i) - 1.0f) * 2.4f;
+                const float q[3] = {a[0] - uz * side, a[1], a[2] + ux * side}, ext[3] = {1.0f, 4.0f, 1.0f};
+                float o[3] = {q[0], wg.height(q[0], q[2]), q[2]};
+                g_nav.nearest(q, ext, engine::nav::kFlagWalk, o);
+                std::memcpy(at[i], o, sizeof o);
+                // Side on to the blow, as most kills land.
+                ids[i] = C.spawn_at(kinds[i], o, std::atan2(-uz, ux), noon);
+            }
+            for (int k = 0; k < 30; ++k) publish_creatures(1.0f / 60.0f, player);   // posed: the bodies exist
+            // The physics step's cost, before and during the fall.
+            auto step_ms = [&](int frames) {
+                double ms = 0.0;
+                for (int k = 0; k < frames; ++k) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+                    step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                    tsim += 1.0f / 60.0f;
+                    ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    drops_frame(1.0f / 60.0f);
+                }
+                return ms / double(frames);
+            };
+            const double base_ms = step_ms(60);
+            for (int i = 0; i < 3; ++i) {
+                const float hit[3] = {at[i][0], at[i][1] + 0.6f, at[i][2]};
+                LastBlow lb = {{hit[0], hit[1], hit[2]}, {ux, 0.0f, uz}, wall_s()};
+                g_last_blow[ids[i]] = lb;
+                creature_died(ids[i]);
+            }
+            check(g_corpses.size() == 3, "W12 three bodies left");
+            float born[3][3] = {};
+            for (size_t i = 0; i < g_corpses.size() && i < 3; ++i) {
+                const Corpse& c = g_corpses[i];
+                const int np = g_physics.ragdoll_parts(c.rag);
+                float p0[3] = {0, 0, 0}, r0[4];
+                g_physics.ragdoll_pose(c.rag, 0, p0, r0);
+                std::memcpy(born[i], p0, sizeof p0);
+                const bool human = kinds[i] == mimic;
+                std::snprintf(buf, sizeof buf, "W12 %s: a ragdoll of %d parts (want %d), %.0f kg", names[i], np,
+                              want_parts[i], c.mass);
+                check(c.rag && np == want_parts[i] && c.mass > (human ? 40.0f : 15.0f) &&
+                          c.mass < (human ? 160.0f : 220.0f), buf);
+            }
+            // Fall, with the window's own frame for what a death leaves.
+            double fall_ms = 0.0;
+            int fall_n = 0;
+            auto tick = [&](float dt) {
+                MSG msg = {};
+                while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+                const auto t0 = std::chrono::steady_clock::now();
+                g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+                step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+                if (fall_n < 30) {
+                    fall_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    ++fall_n;
+                }
+                g_physics.character_position(g_feet);
+                tsim += dt;
+                drops_frame(dt);
+                publish_creatures(dt, player);
+            };
+            auto still = [&](const char* path) {
+                // From the player's side and a little across, 4.5 m off
+                // and high enough to look down into the grass.
+                g_camera.x = a[0] - ux * 4.0f - uz * 2.0f;
+                g_camera.z = a[2] - uz * 4.0f + ux * 2.0f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, a[1] + 8.0f) + 2.6f;
+                const float dx = a[0] - g_camera.x, dy = a[1] + 0.2f - g_camera.y, dz = a[2] - g_camera.z;
+                g_camera.yaw = std::atan2(dx, dz);
+                g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+                if (g_trample) stamp_trample();
+                publish_creatures(0.0f, player);
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, path, e2);
+                std::fprintf(f, "      %s\n", path);
+            };
+            const float dt = 1.0f / 60.0f;
+            float t = 0.0f;
+            bool shot = false;
+            // Each body is recorded the moment it comes to rest, by kind:
+            // one that rests early has sunk and gone before the last does.
+            Corpse rested[3];
+            bool have[3] = {false, false, false};
+            auto record = [&]() {
+                for (const Corpse& c : g_corpses)
+                    for (int i = 0; i < 3; ++i)
+                        if (c.kind == kinds[i] && c.rest_t >= 0.0f && !have[i]) {
+                            rested[i] = c;
+                            have[i] = true;
+                        }
+            };
+            for (; t < kCorpseMaxFall + 0.5f && !(have[0] && have[1] && have[2]); t += dt) {
+                tick(dt);
+                record();
+                if (!shot && t > 0.25f) { still("build/ragdoll_falling.bmp"); shot = true; }
+            }
+            still("build/ragdoll_rest.bmp");
+            std::fprintf(f, "      cost: a physics step %.3f ms with no body, %.3f ms with three falling "
+                            "(their first half second)\n", base_ms, fall_n ? fall_ms / fall_n : 0.0);
+            for (int i = 0; i < 3; ++i) check(have[i], std::string("W12 ") + names[i] + " came to rest");
+            for (size_t i = 0; i < 3; ++i) {
+                if (!have[i]) continue;
+                const Corpse& c = rested[i];
+                const float worst_in = c.rest_low;
+                const float* p0 = c.rest_root;
+                if (c.rest_t >= kCorpseMaxFall)
+                    std::fprintf(f, "      %s still moving at %.2f m/s (part %d)\n", names[i], c.top_speed, c.top_part);
+                std::fprintf(f, "      %s: its fastest part at rest was going %.2f m/s (part %d)\n", names[i], c.top_speed,
+                             c.top_part);
+                const float g0 = g_renderer.ground_below(p0[0], p0[2], p0[1] + 2.0f);
+                const float g_born = g_renderer.ground_below(born[i][0], born[i][2], born[i][1] + 2.0f);
+                const float away = (p0[0] - born[i][0]) * ux + (p0[2] - born[i][2]) * uz;
+                std::snprintf(buf, sizeof buf,
+                              "W12 %s at rest after %.2f s (at most %.0f): its root %.2f m over the ground (was %.2f), "
+                              "thrown %.2f m away from the blow, no part centre below the ground (lowest %.2f m)",
+                              names[i], c.rest_t, kCorpseMaxFall, p0[1] - g0, born[i][1] - g_born, away, worst_in);
+                check(c.rest_t >= 0.0f && c.rest_t < kCorpseMaxFall && p0[1] - g0 < born[i][1] - g_born - 0.08f &&
+                          away > 0.15f && worst_in > -0.05f, buf);
+            }
+            // It lies there, then sinks and is gone.
+            for (float u = 0.0f; u < kCorpseLie + kCorpseSink + 1.0f && !g_corpses.empty(); u += dt) tick(dt);
+            std::snprintf(buf, sizeof buf, "W12 then it sinks and goes: %zu bodies, %zu ragdolls left in physics",
+                          g_corpses.size(), g_physics.ragdolls());
+            check(g_corpses.empty() && g_physics.ragdolls() == 0, buf);
+        }
+        corpses_clear();
+        C.clear();
     }
 
     std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());

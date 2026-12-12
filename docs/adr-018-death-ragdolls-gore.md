@@ -1,9 +1,11 @@
 # ADR-018: What a death leaves -- thrown loot, ragdolls, and the body bursting
 
-Status: **proposed**, 2026-12-12. **Phase 1 is built** (loot thrown out of
-the body as physics objects, a shape per item, caught by E or by touch:
-`--combat-test` E, and resting loot presses the grass flat so it can be
-found). Phases 2-4 are not. Not yet played in the window.
+Status: **proposed**, 2026-12-12. **Phases 1 and 2 are built**: loot
+thrown out of the body as physics objects, a shape per item, caught by E
+or by touch (`--combat-test` E); and the body as an articulated ragdoll for
+every kind, thrown by the killing blow, at rest in one to two seconds,
+lying there and then sinking away (`--wildlife-test` W12). Phases 3 and 4
+are not. Not yet played in the window.
 
 Decided with Mitch on 2026-12-12:
 
@@ -129,11 +131,33 @@ skinned from the ragdoll's bodies. A ragdoll is near the player by
 construction (a kill happens within reach), so its cost is a handful of
 them at once; `kMaxRagdolls` caps it and the oldest goes first.
 
-**Rest** is every part under 0.1 m/s for 0.5 s, or Jolt asleep, or 10 s.
-Then the **swell**: 1.5 s of the torso's bones scaled up to 1.25 with a
-twitch of noise, the delay and the length in the kind's `gore` block.
+**Rest** is the body's MASS-WEIGHTED speed under 0.1 m/s for 0.5 s, or
+Jolt asleep, or 10 s -- and then every part is put to sleep, as a log at
+rest is told it has arrived (`rest_body`). Not the fastest part: a mimic's
+forearm lying on the ground against its own cone limit swung 8 cm either
+way at 3 Hz for seconds while the rest of it lay still (traced), and that
+is a twitch to cut short, not a body still falling. Before that, 1.5 s
+after death the joints STIFFEN (angular damping 1.2 -> 4) -- rigor, which
+is what most of that hum was missing.
+
+**Built (phase 2)**: `engine/character/ragdoll.{h,cpp}` and
+`PhysicsWorld::add_ragdoll`. Every joint not carrying a part rides on its
+nearest ancestor's, and NOTHING IS AUTHORED IN A REST POSE: the parts are
+placed from the skin matrices the animator handed the renderer that frame
+(a joint's world position is its skin applied to its bind position), so a
+sheep and a satyr go through the same code. Masses: an amalthea 82 kg
+(wool is air: the density is cut by the fleece's inflation cubed), a
+mouflon 101, the mimic 79. The swell is phase 3's, with the burst it
+leads to; until then a body lies `kCorpseLie` (6 s) and sinks.
 
 ### 6. The burst (phase 3)
+
+- **The swell first**: once a body has lain at rest a moment, 1.5 s of its
+  torso's joints scaled up to 1.25 with a twitch of noise -- a scale in the
+  skin matrices about the barrel part's centre, which the rigid skinning
+  makes one multiply -- the delay and the length in the kind's `gore`
+  block. Moved here from phase 2: a swell that led to nothing but a sink
+  would be a promise the body did not keep.
 
 - **Chunks are Jolt bodies**: a few dozen convex lumps (meat, bone shards,
   fleece, sized from the body and the kind's palette), bouncing off terrain,
