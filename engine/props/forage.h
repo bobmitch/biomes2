@@ -67,16 +67,29 @@ public:
 
     // What a species gives and how it grows back (the engine's half of its
     // archetypes.json entry), and how it looks.
+    // What a plant IS to the player. A Plant is picked with E and grows
+    // back; a Branch lies on the ground and is picked with E; a Sapling is
+    // STRUCK -- by any swing, bare fists included -- and each blow knocks
+    // `yield` of its item onto the ground at its foot, until `strikes`
+    // blows have stripped it.
+    enum class Form { Plant, Sapling, Branch };
     struct Species {
         std::string name;
         std::string item;              // an id in game/data/items.json
-        int   yield_min = 1, yield_max = 1;
-        float regrow_days = 3.0f;
-        float size = 1.0f;             // metres across, roughly
+        Form  form = Form::Plant;
+        int   strikes = 0;             // > 0: struck, not picked; blows to strip it
+        int   yield_min = 1, yield_max = 1;   // a pick, or one blow
+        float regrow_days = 3.0f;      // <= 0: never -- picked or stripped, it is gone for good
+        float size = 1.0f;             // metres across, roughly; a sapling's height, a branch's length
         float leaf[3] = {0.20f, 0.38f, 0.12f};    // sRGB as typed
         float berry[3] = {0.80f, 0.08f, 0.10f};
         float flower[3] = {0.96f, 0.95f, 0.90f};
+        float bark[3] = {0.40f, 0.31f, 0.22f};
     };
+
+    // A mesh vertex (public for the mesh builders in forage.cpp). kind: 0
+    // leaf, 1 stalk, 2 berry, 3 calyx, 4 petal, 5 a flower's middle, 6 bark.
+    struct Vertex { float pos[3]; float nrm[3]; float uv[2]; float kind; float col[3]; };
 
     struct Hit {
         uint32_t id = 0;
@@ -113,8 +126,24 @@ public:
     bool aim(const float eye[3], const float dir[3], const float hand[3], float reach, float occluder,
              double now, Hit& out) const;
     // Picks a ripe plant: how many of its species' item it gives (0: not
-    // there, or not ripe).
+    // there, or not ripe). Never a struck kind (a sapling).
     int pick(uint32_t id, double now);
+
+    // A STRUCK kind (a sapling) the ray from `eye` meets, within `reach` of
+    // `hand` -- its stem, foot to crown -- and in front of `occluder`.
+    bool aim_strike(const float eye[3], const float dir[3], const float hand[3], float reach,
+                    float occluder, double now, Hit& out) const;
+    // A blow at one: what it knocks off, and whether that was the last of it.
+    struct Strike {
+        int   gives = 0;               // of its species' item; 0: not there, or already gone
+        int   blows = 0;               // taken so far, this one included
+        int   strikes = 0;             // to strip it
+        bool  gone = false;            // stripped: not drawn again until it regrows (if ever)
+        float pos[3] = {0, 0, 0};      // its foot
+        float height = 0.0f;           // foot to crown, metres
+    };
+    Strike strike(uint32_t id, double now);
+    int blows_taken(uint32_t id) const;
     bool ripe(uint32_t id, double now) const;
     // When a picked plant bears again (game seconds); 0 if it is ripe.
     double ripe_at(uint32_t id) const;
@@ -131,11 +160,12 @@ public:
     // The picks: ids and game times, binary, under the world's field id.
     bool save(const char* path, uint64_t field_id, std::string& error) const;
     bool load(const char* path, uint64_t field_id, std::string& error);
-    void forget_picks() { picked_.clear(); }
+    void forget_picks() { picked_.clear(); struck_.clear(); }
 
     size_t tiles() const { return tiles_.size(); }
     size_t drawn() const { return drawn_; }
     size_t picked_count() const { return picked_.size(); }
+    bool struck_kind(int s) const { return s >= 0 && s < int(species_.size()) && species_[size_t(s)].strikes > 0; }
     bool settled() const { return settled_; }
 
 private:
@@ -149,8 +179,6 @@ private:
             return std::hash<long long>()((static_cast<long long>(k.x) << 32) ^ (k.z & 0xFFFFFFFFll));
         }
     };
-    // kind: 0 leaf, 1 stalk, 2 berry, 3 calyx, 4 petal, 5 a flower's middle.
-    struct Vertex { float pos[3]; float nrm[3]; float uv[2]; float kind; float col[3]; };
     struct Model { uint32_t first, count; };
     enum Part { kLeaves = 0, kBerries = 1, kFlowers = 2, kParts = 3 };
     static const int kVariants = 3;
@@ -159,8 +187,13 @@ private:
     void build_models(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void worker();
     void rebuild();
+    void build_sapling(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_branch(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     float pick_height(const worldgen::ForageInstance& f) const;
     float scale_of(const worldgen::ForageInstance& f) const;
+    Form form_of(const worldgen::ForageInstance& f) const {
+        return f.species < species_.size() ? species_[f.species].form : Form::Plant;
+    }
 
     bool ready_ = false;
     std::vector<Species> species_;
@@ -170,7 +203,8 @@ private:
 
     std::unordered_map<TileKey, std::vector<worldgen::ForageInstance>, TileKeyHash> tiles_;
     std::vector<worldgen::ForageInstance> plants_;
-    std::unordered_map<uint32_t, double> picked_;   // id -> game seconds picked
+    std::unordered_map<uint32_t, double> picked_;   // id -> game seconds picked (or stripped)
+    std::unordered_map<uint32_t, int> struck_;      // id -> blows a sapling has taken, until stripped
     int last_cx_ = 1 << 30, last_cz_ = 1 << 30;
     bool settled_ = false;
 

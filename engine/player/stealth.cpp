@@ -61,6 +61,7 @@ void Stealth::update(float dt, const StealthInput& in) {
     if (in.jumped) raise(t_.jump_db);
     if (in.landed_m >= 0.0f) raise(t_.land_db + t_.land_db_per_m * in.landed_m);
     if (in.swung) raise(t_.axe_db);
+    if (in.punched) raise(t_.punch_db);
     if (in.dug) raise(t_.dig_db);
     // Footsteps only on the ground (or in the water): in the air the body
     // makes no sound of its own, and the landing is a spike.

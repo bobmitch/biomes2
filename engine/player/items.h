@@ -108,6 +108,11 @@ struct PlayerTuning {
     float swim_drain = 6.0f;            // a second, swimming under way
     float jump_cost = 10.0f;
     float axe_cost = 8.0f;              // a swing, hit or miss
+    float punch_cost = 4.0f;            // a punch, hit or miss
+    // EMPTY HANDS SWING TOO: a punch, with the stats a tool's `tool` block
+    // has (items.json player.fist). It hits a creature and a sapling; it
+    // fells no tree and breaks nothing anyone built.
+    ToolStats fist = {6.0f, 1.9f, 0.22f, 0.30f, "Punch_Jab", 0.0f};
     float swing_buffer_s = 0.3f;        // a click this near the end of a swing is kept for the next
     float dig_cost = 5.0f;              // a dig
     // Shoving a felled log out of the way. Walking into one pushes with

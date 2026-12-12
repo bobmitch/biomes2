@@ -1478,8 +1478,13 @@ bool forage_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
     // A trunk keeps 1.4 m: its root flare spreads to about twice its radius
     // at the ground, and its roots further (engine/trees, root_flare).
     const float kTrunkClear = 1.4f;
-    const float reach = sp.patch_radius + kTrunkClear + 0.2f;
+    // A species that grows only near trees (fallen branches) looks as far
+    // out as its near_trees_m, so the trunks it must be near are in the
+    // same list as the ones it must keep clear of.
+    const bool near_trees = sp.near_trees_m > 0.0f;
+    const float reach = sp.patch_radius + (near_trees ? sp.near_trees_m : kTrunkClear) + 0.2f;
     std::vector<float> clear;   // x, z, radius
+    size_t trunks = 0;          // the first `trunks` triples of `clear` are trees
     {
         const float tc = table.trees.cell;
         const int ti0 = static_cast<int>(std::floor((cx - reach) / tc));
@@ -1493,7 +1498,9 @@ bool forage_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
                 clear.push_back(t.x); clear.push_back(t.z); clear.push_back(kTrunkClear);
             }
         }
+        trunks = clear.size() / 3;
     }
+    if (near_trees && trunks == 0) FORAGE_NO(FORAGE_NO_TREES);
     if (table.rocks.present) {
         for (size_t kind = 0; kind < table.rocks.kinds.size(); ++kind) {
             const RockKind& rc = table.rocks.kinds[kind];
@@ -1539,6 +1546,15 @@ bool forage_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
             for (size_t c = 0; c + 2 < clear.size() && ok; c += 3) {
                 const float ex = x - clear[c], ez = z - clear[c + 1], lim = clear[c + 2] + 0.2f;
                 if (ex * ex + ez * ez < lim * lim) ok = false;
+            }
+            if (ok && near_trees) {
+                bool under = false;
+                const float nm = sp.near_trees_m;
+                for (size_t c = 0; c < trunks && !under; ++c) {
+                    const float ex = x - clear[3 * c], ez = z - clear[3 * c + 1];
+                    if (ex * ex + ez * ez <= nm * nm) under = true;
+                }
+                if (!under) ok = false;
             }
         }
         if (!ok) continue;

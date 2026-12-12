@@ -1105,10 +1105,14 @@ void TreeFelling::impacts_frame() {
     }
 }
 
-int TreeFelling::chop(const float eye[3], const float dir[3], float time, float damage, Blow* out) {
-    Blow blow;
-    if (out) *out = blow;
-    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
+// What a swing from `eye` along `dir` would meet: the nearest standing trunk
+// (`*tree`) or log lying about (`*piece`), within the axe's reach. False if
+// neither. chop() acts on it; wood_in_reach() only asks.
+bool TreeFelling::target(const float eye[3], const float dir[3], const worldgen::TreeInstance** tree,
+                         uint64_t* piece, float* dist) const {
+    *tree = nullptr;
+    *piece = 0;
+    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return false;
     const TreeRenderer& tr = renderer_->trees();
     const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
 
@@ -1159,6 +1163,26 @@ int TreeFelling::chop(const float eye[3], const float dir[3], float time, float 
         best = nullptr;
         best_piece = p.key;
     }
+    *tree = best;
+    *piece = best_piece;
+    if (dist) *dist = best_t;
+    return best || best_piece;
+}
+
+bool TreeFelling::wood_in_reach(const float eye[3], const float dir[3], float& dist) const {
+    const worldgen::TreeInstance* t = nullptr;
+    uint64_t p = 0;
+    return target(eye, dir, &t, &p, &dist);
+}
+
+int TreeFelling::chop(const float eye[3], const float dir[3], float time, float damage, Blow* out) {
+    Blow blow;
+    if (out) *out = blow;
+    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
+    const TreeRenderer& tr = renderer_->trees();
+    const worldgen::TreeInstance* best = nullptr;
+    uint64_t best_piece = 0;
+    target(eye, dir, &best, &best_piece, nullptr);
 
     if (best) {
         const worldgen::TreeInstance t = *best;   // standing() changes if it falls

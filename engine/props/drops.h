@@ -66,6 +66,15 @@ public:
     // expects.
     float pick_radius() const { return 0.25f + tune_.size * 0.6f; }
 
+    // WHAT IT LOOKS LIKE ON THE GROUND. A Bundle is the heap of three logs
+    // every drop used to be, and MERGES with its neighbours into one pile.
+    // A Branch is one loose stick -- what a punch knocks off a sapling --
+    // worth what it says (one wood), and never merged: three blows leave
+    // three branches lying there, not a pile. No collider either: a stick
+    // underfoot is not something to bump into.
+    enum class Shape : uint8_t { Bundle = 0, Branch = 1 };
+    static constexpr float kBranchLength = 1.1f;   // metres
+
     struct Drop {
         uint32_t id = 0;
         std::string item;             // an id in game/data/items.json
@@ -73,7 +82,8 @@ public:
         float pos[3] = {0, 0, 0};
         float rot[4] = {0, 0, 0, 1};
         double spawn_s = 0.0;         // the game clock, for despawn
-        uint32_t body = 0;            // its static collider
+        Shape shape = Shape::Bundle;
+        uint32_t body = 0;            // its static collider (a bundle's only)
         float fade = 1.0f;
         bool  going = false;          // despawning: fading out, then gone
     };
@@ -96,7 +106,8 @@ public:
 
     // Puts one on the ground. `vel` may be null. Merges into a bundle of
     // the same item within merge_m; returns the drop's id either way.
-    uint32_t add(const std::string& item, int count, const float pos[3], double game_s);
+    uint32_t add(const std::string& item, int count, const float pos[3], double game_s,
+                 Shape shape = Shape::Bundle);
     // Physics poses, settling, despawn. `game_s` is Survival's clock.
     void update(float dt, double game_s);
     void clear();
@@ -108,6 +119,7 @@ public:
         std::string item;
         int count = 0;
         float dist = 0.0f;
+        bool branch = false;          // Shape::Branch: a loose stick, not a pile
     };
     bool aim(const float eye[3], const float dir[3], const float hand[3], float reach,
              float occluder, Pick& out) const;
@@ -131,6 +143,7 @@ private:
     struct Tint { std::string item; float rgb[3]; };
 
     void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     const float* tint_of(const std::string& item) const;
     void add_body(Drop& d);
 
@@ -143,13 +156,15 @@ private:
     uint32_t next_id_ = 1;
     size_t drawn_ = 0;
 
-    uint32_t index_count_ = 0;
+    uint32_t index_count_ = 0;               // the bundle's, from index 0
+    uint32_t branch_first_ = 0, branch_count_ = 0;
     ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
     DropGpu* inst_cpu_[kFrames] = {};
     D3D12_VERTEX_BUFFER_VIEW vbv_ = {};
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
     ComPtr<ID3D12PipelineState> pso_;
-    UINT counts_[kFrames] = {0, 0};
+    UINT counts_[kFrames] = {0, 0};          // bundles, from instance 0 ...
+    UINT branches_[kFrames] = {0, 0};        // ... then branches after them
 };
 
 }  // namespace engine

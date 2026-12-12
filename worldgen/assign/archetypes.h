@@ -360,6 +360,10 @@ struct ForageSpecies {
     float spacing      = 0.7f;     // metres between two plants of a patch
     float max_slope    = 0.5f;     // rise over run; the keep chance falls to 0 there
     float shore        = 1.0f;     // metres above sea level a patch needs
+    // A plant must stand within this of a tree trunk (0: anywhere). Fallen
+    // branches lie under the trees that dropped them; they still keep the
+    // trunks' own 1.4 m clearance, so this must be well over it.
+    float near_trees_m = 0.0f;
 };
 
 struct ForageTable {

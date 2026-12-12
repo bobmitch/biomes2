@@ -2939,9 +2939,19 @@ Valheim's rules, deliberately (`engine/player/`, data in
   it in hand: a creature in the swing's way takes it instead of the tree,
   at the swing's impact -- see Creatures and stealth)
   and the torch (in hand = the carried light; `F` still toggles the light
-  directly, for debugging). A new game starts with both, and with the
-  **jackhammer** (`start` in items.json). **Left Ctrl** crouches (see
-  Creatures and stealth).
+  directly, for debugging). **A new game starts with NOTHING** (`start`
+  in items.json is empty since v32): wood comes from saplings punched for
+  their branches and from fallen branches picked up under the trees (see
+  Forage), and the axe is made from six of it by hand (recipes.json; a
+  TEMPORARY wood-only recipe until there is stone or flint to head it).
+  The jackhammer is in no recipe: `--give jackhammer`. **Empty hands
+  PUNCH** (items.json `player.fist`: 6 damage, 1.9 m, `Punch_Jab`, landing
+  at 0.22 s; `punch_cost` 4 stamina; heard at `punch_db` 60 where the axe
+  is 82): a punch hits a creature and knocks a branch off a sapling, and
+  fells no tree -- swung at a trunk it says "Too thick to break with bare
+  hands" (`TreeFelling::wood_in_reach`) -- and breaks nothing built.
+  `hand_tool()` returns the fist for an empty hand and `bare_handed()` is
+  the one predicate. **Left Ctrl** crouches (see Creatures and stealth).
   **What a tool DOES is `ToolUse`, and digging is one of them**: `axe`
   (chops and fights), `weapon` (fights, fells nothing -- the club),
   `torch`, `dig` (the jackhammer) and `hammer` (building, ADR-009 phase 2,
@@ -6226,6 +6236,32 @@ not a timer: ripe when the clock is `regrow_days` game days past the pick
   inventory; a full inventory refuses before the plant is picked.
   Mushrooms (E in caves) go into the inventory too: archetypes.json
   `glow_mushrooms.item`.
+- **Wood before the axe (v32): saplings and fallen branches** are two more
+  species, appended after the strawberry so its ids did not move. A
+  species' `form` (engine-side) is `plant` (E picks it, it grows back),
+  `branch` (lying on the ground: E picks it, `regrow_days` 2) or `sapling`
+  (a ~2.2 m stem STRUCK by any swing, bare fists included: each blow
+  shakes leaves out of its crown, the tree's own `leaf` burst, and drops
+  `yield` wood at its foot as ONE LOOSE BRANCH per wood --
+  `Drops::Shape::Branch`, never merged into a pile and with no collider,
+  where every other drop is the log bundle that merges; after `strikes`
+  (3) blows it is gone, and `regrow_days` 0 means for good). **A sapling
+  says NOTHING** -- no prompt, no message -- by design: that it gives wood
+  is meant to be found by hitting one. A struck kind is never picked with E (`aim` skips it) and
+  `aim_strike` tests the ray against the stem as a vertical segment. The
+  blows a sapling has taken are saved with the picks (`forage.bin`
+  FRG2; FRG1 still loads). Branches carry the first placement rule that
+  wants something NEAR rather than clear of it: `near_trees_m` (7), every
+  plant within that of a trunk and still 1.4 m clear of it; a patch with
+  no trunk in reach is rejected first (`FORAGE_NO_TREES`). Measured at
+  seed 0's spawn: 56 saplings and 178 branches within 150 m, the nearest
+  16 m and 9 m off. Meadows' forage patches went 140 -> 379 /km2.
+  `--survival-test` B2 drives it through the window's own path -- the
+  fist swung by `hand_tool()`, landed by `land_swing`, each branch taken
+  by `pick_up()` -- and asserts the empty prompt, the leaves and three
+  separate one-wood branches, with stills `build/forage_sapling.bmp`,
+  `forage_sticks.bmp` and `forage_branch.bmp`. `drops.bin` is DROPS002
+  (a shape byte; 001 still loads).
 - `--no-forage` for A/B.
 
 ### The player character
