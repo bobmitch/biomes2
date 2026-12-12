@@ -1175,7 +1175,14 @@ bool TreeFelling::wood_in_reach(const float eye[3], const float dir[3], float& d
     return target(eye, dir, &t, &p, &dist);
 }
 
-int TreeFelling::chop(const float eye[3], const float dir[3], float time, float damage, Blow* out) {
+int TreeFelling::species_hardness(int species) const {
+    if (!renderer_ || !renderer_->trees().ready()) return 1;
+    const TreeRenderer& tr = renderer_->trees();
+    if (species < 0 || species >= tr.species_count()) return 1;
+    return tr.look(species).hardness;
+}
+
+int TreeFelling::chop(const float eye[3], const float dir[3], float time, float damage, Blow* out, int tier) {
     Blow blow;
     if (out) *out = blow;
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
@@ -1186,6 +1193,14 @@ int TreeFelling::chop(const float eye[3], const float dir[3], float time, float 
 
     if (best) {
         const worldgen::TreeInstance t = *best;   // standing() changes if it falls
+        // Harder wood than the axe: it bounces off and takes nothing.
+        if (tier > 0 && species_hardness(t.species) > tier) {
+            blow.result = kChopTooHard;
+            blow.tree = t.id;
+            blow.need_tier = species_hardness(t.species);
+            if (out) *out = blow;
+            return kChopTooHard;
+        }
         const TreeModel& m = tr.model(t.species, t.variant);
         const float s = t.height / tr.look(t.species).nominal_height;
         const float trunk_r = m.trunk_radius * s;
@@ -1221,6 +1236,15 @@ int TreeFelling::chop(const float eye[3], const float dir[3], float time, float 
     std::unordered_map<uint64_t, Piece>::iterator pi = pieces_.find(best_piece);
     if (pi == pieces_.end()) return kChopNothing;
     Piece& p = pi->second;
+    const int hard = species_hardness(int(p.model / kTreeVariants));
+    if (tier > 0 && hard > tier) {
+        blow.result = kChopTooHard;
+        blow.tree = p.tree;
+        blow.piece = true;
+        blow.need_tier = hard;
+        if (out) *out = blow;
+        return kChopTooHard;
+    }
     p.health -= damage;
     p.hit_time = time;
     blow.tree = p.tree;

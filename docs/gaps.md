@@ -46,12 +46,35 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
     branches come back after 2 game days, so a start area can never run
     dry of wood before the axe. A world where the spawn's saplings are
     all gone still has every branch under every tree.
-  - The axe is made from WOOD ALONE, by hand: there is no stone, flint or
-    cordage to head it with. recipes.json marks it temporary.
+  - The WOODEN axe is wood alone, by hand, and stays so: it is the first
+    tier and fells only soft wood (the stone axe, since 2026-12-12, is the
+    next).
   - A punch has ONE clip (`Punch_Jab`); `Punch_Cross` is in the library and
     a second punch alternating with the first would read better.
   - A punch at what the player has built does nothing at all, by choice;
     a punch at a log lying about says "too thick" as a standing trunk does.
+- **Stones, axe tiers and campfire fuel (2026-12-12; see CLAUDE.md's
+  Forage, Felling and Building).** Not done:
+  - **The conifers (hardness 3) cannot be felled at all** -- pine, fir and
+    spruce wait for a third axe. Highland and taiga are therefore woods the
+    player can only walk through, and a pine in the start forest (weight
+    0.6) is a tree the swing bounces off.
+  - **The stone axe needs no binding**: 3 wood and 2 stone, where a real one
+    wants cordage. And no axe wears out.
+  - **Stones lie only in meadows, forest, wetland, highland and taiga**;
+    badlands, ashlands, glacier, rift and olympus have rocks (layer 9) and
+    no loose stones, and nothing harvests a layer-9 rock yet.
+  - **Feeding a fire is one press a wood**: no "fill it" and no way to take
+    fuel back out short of taking the fire down.
+  - **A fire burns while the player is anywhere** -- it is a time, not a
+    simulation -- which is the intent, but it means one built on day 1 and
+    left is cold on day 5 with no warning beyond the prompt.
+  - **The out look was judged at night only** (`build/campfire_out.bmp` is
+    dark by construction); the charcoal logs and ash bed have not been seen
+    by day.
+  - **What a wooden axe does to a creature** is its damage, 18, where the
+    old testing axe did 60: the mimic (40 health) now takes three swings of
+    it, as the club's 18 does. Not tuned as combat.
 
 ## Visibility and atmosphere
 

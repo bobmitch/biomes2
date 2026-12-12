@@ -1527,6 +1527,10 @@ void build_place() {
     // flood. Until then a creature walks through a wall.
 }
 
+// Defined with build_piece_down, below.
+int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left);
+float fire_fuel_left(uint32_t id);
+
 // Right click with the hammer: take it back, in full.
 void build_remove() {
     float fwd[3], right[3], up[3];
@@ -1545,6 +1549,18 @@ void build_remove() {
     std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(id);
     if (it != g_build_recipe_of.end()) {
         g_surv.refund(it->second);
+        // A fire gives back what is left of its fuel, not what it cost.
+        const float fuel = fire_fuel_left(id);
+        if (fuel >= 0.0f && !g_surv.free_materials()) {
+            const engine::player::RecipeDef& r = g_recipes[size_t(it->second)];
+            for (size_t c = 0; c < r.cost.size(); ++c) {
+                const int back = returned_count(r, c, fuel), paid = r.cost[c].count;
+                const int item = g_items.find(r.cost[c].item);
+                if (item < 0 || back == paid) continue;
+                if (back < paid) g_surv.inventory().remove(item, paid - back);
+                else g_surv.give(item, back - paid);
+            }
+        }
         g_build_recipe_of.erase(it);
     }
     g_structures.remove(id);
@@ -1640,8 +1656,41 @@ bool interact_site() {
     return true;
 }
 
+// A FIRE under the crosshair (a fuelled piece, pieces.json `fuel`): its id
+// and its row, or false. E there feeds it its fuel item, one at a time.
+bool aim_fire(uint32_t& id, const engine::build::PieceDef** def) {
+    if (!g_build_ok) return false;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    float dist = 0.0f;
+    if (!g_structures.aim(eye, fwd, hand, kPickReach + 0.5f, id, dist)) return false;
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q || int(q->type) >= g_pieces.size()) return false;
+    const engine::build::PieceDef& d = g_pieces[int(q->type)];
+    if (!d.fuelled()) return false;
+    if (def) *def = &d;
+    return true;
+}
+
+// What a fire says: how much is left and what E would do.
+std::string fire_prompt(uint32_t id, const engine::build::PieceDef& d) {
+    const float left = g_structures.fuel_left(id, g_renderer.game_time());
+    const int item = g_items.find(d.fuel_item);
+    const std::string fuel = lower_case(item >= 0 ? g_items[item].name : d.fuel_item);
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "%s -- %s, %.1f of %d %s left", d.name.c_str(), left > 0.0f ? "burning" : "out",
+                  double(left), d.fuel_max, fuel.c_str());
+    std::string s = buf;
+    if (left > float(d.fuel_max) - 1.0f + 1e-4f) return s + " (full)";
+    if (!g_surv_ok || item < 0 || g_surv.inventory().count_of(item) <= 0) return s + " -- you have no " + fuel;
+    return "[E] Add " + fuel + "   " + s;
+}
+
 // E: a bundle of wood under the crosshair, else a round of firewood, else
-// the ripe forage plant there, else a glowing mushroom.
+// a fire to feed, else the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
@@ -1674,6 +1723,24 @@ void pick_up() {
         const int left = g_surv_run ? g_surv.give(item, n) : 0;
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name +
                 (left > 0 ? " (inventory full)" : ""));
+        return;
+    }
+    uint32_t fire = 0;
+    const engine::build::PieceDef* fdef = nullptr;
+    if (aim_fire(fire, &fdef)) {
+        const int item = g_items.find(fdef->fuel_item);
+        if (item < 0 || !g_surv_ok || g_surv.inventory().count_of(item) <= 0) {
+            hud_say("You have no " + lower_case(item >= 0 ? g_items[item].name : fdef->fuel_item) + " to add");
+            return;
+        }
+        const bool was_out = g_structures.fuel_left(fire, g_renderer.game_time()) <= 0.0f;
+        if (g_structures.add_fuel(fire, g_renderer.game_time(), 1) <= 0) {
+            hud_say("The " + lower_case(fdef->name) + " is full");
+            return;
+        }
+        g_surv.inventory().remove(item, 1);
+        hud_say(was_out ? "The " + lower_case(fdef->name) + " catches again"
+                        : "-1 " + g_items[item].name + " (" + lower_case(fdef->name) + ")");
         return;
     }
     engine::Forage::Hit fh;
@@ -1752,14 +1819,22 @@ void update_prompt() {
         g_prompt = "[E] Pick up wood";
         return;
     }
+    {
+        uint32_t fire = 0;
+        const engine::build::PieceDef* fdef = nullptr;
+        if (aim_fire(fire, &fdef)) {
+            g_prompt = fire_prompt(fire, *fdef);
+            return;
+        }
+    }
     // A sapling says NOTHING: that it gives wood is found by hitting it.
     engine::Forage::Hit fh;
     if (g_renderer.aim_forage(eye, fwd, hand, kPickReach, fh)) {
         const engine::Forage::Species& sp = g_renderer.forage().species(fh.species);
         const int item = g_items.find(sp.item);
-        g_prompt = "[E] Pick " + (sp.form == engine::Forage::Form::Branch
-                                      ? std::string("up a fallen branch")
-                                      : lower_case(item >= 0 ? g_items[item].name : sp.name));
+        g_prompt = "[E] Pick " + (sp.form == engine::Forage::Form::Branch  ? std::string("up a fallen branch")
+                                  : sp.form == engine::Forage::Form::Stone ? std::string("up a stone")
+                                                                           : lower_case(item >= 0 ? g_items[item].name : sp.name));
         return;
     }
     g_prompt = site_prompt();
@@ -2306,14 +2381,34 @@ bool swing_at_creature(const float eye[3], const float dir[3], const engine::pla
 // and the player may be two hundred metres away. The one place that
 // knows both the recipe and the drop layer, so the swing and the falling
 // tree spend their blows through the same door.
-void build_piece_down(uint32_t id, const float where[3]) {
+// What a recipe's cost item comes back as when its piece comes down. A
+// FIRE'S FUEL is the one exception to "in full": the wood its recipe paid
+// was its first fuel, so what comes back is what is still UNBURNT --
+// `fuel_left` taken before the piece went (a fresh fire gives all 4 back,
+// one burnt out none). -1 for a piece that is not a fire.
+int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left) {
+    if (fuel_left < 0.0f || r.piece.empty() || !g_build_ok) return r.cost[c].count;
+    const int p = g_pieces.find(r.piece);
+    if (p < 0 || !g_pieces[p].fuelled() || g_pieces[p].fuel_item != r.cost[c].item) return r.cost[c].count;
+    return int(std::floor(fuel_left + 1e-4f));
+}
+
+float fire_fuel_left(uint32_t id) {
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q || !g_build_ok || int(q->type) >= g_pieces.size() || !g_pieces[int(q->type)].fuelled()) return -1.0f;
+    return g_structures.fuel_left(id, g_renderer.game_time());
+}
+
+void build_piece_down(uint32_t id, const float where[3], float fuel_left = -1.0f) {
     std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(id);
     const int recipe = it == g_build_recipe_of.end() ? -1 : it->second;
     if (it != g_build_recipe_of.end()) g_build_recipe_of.erase(it);
     if (recipe < 0 || recipe >= int(g_recipes.size()) || !g_surv_ok) return;
     const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
-    for (size_t c = 0; c < r.cost.size(); ++c)
-        g_renderer.drops().add(r.cost[c].item, r.cost[c].count, where, g_surv.game_seconds());
+    for (size_t c = 0; c < r.cost.size(); ++c) {
+        const int n = returned_count(r, c, fuel_left);
+        if (n > 0) g_renderer.drops().add(r.cost[c].item, n, where, g_surv.game_seconds());
+    }
 }
 
 // Spend a blow on a piece. THE RETURN SAYS WHETHER IT CAME DOWN, not
@@ -2324,8 +2419,9 @@ bool build_take_blow(uint32_t id, float dmg) {
     const engine::build::Placed* q = g_structures.find(id);
     if (!q || dmg <= 0.0f) return false;
     float where[3] = {q->pos[0], q->pos[1], q->pos[2]};
+    const float fuel = fire_fuel_left(id);
     if (!g_structures.damage(id, dmg)) return false;
-    build_piece_down(id, where);
+    build_piece_down(id, where, fuel);
     build_world_changed();
     return true;
 }
@@ -2369,6 +2465,24 @@ bool swing_at_build(const float eye[3], const float dir[3],
     return true;
 }
 
+// What a swing that bounced off hard wood says: the axe that WOULD bite,
+// named from the item table (the first axe of at least that tier), or that
+// none can be made yet. Read from the data, so a bronze axe added to
+// items.json names itself here with no code.
+std::string too_hard_text(int need_tier) {
+    std::string best;
+    int best_tier = 1 << 30;
+    if (g_surv_ok)
+        for (int i = 0; i < g_items.size(); ++i) {
+            const engine::player::ItemDef& d = g_items[i];
+            if (d.use != engine::player::ToolUse::Axe || d.tool.tier < need_tier || d.tool.tier >= best_tier) continue;
+            best_tier = d.tool.tier;
+            best = d.name;
+        }
+    if (best.empty()) return "Too hard for any axe you can make yet";
+    return "Too hard for this axe -- it needs a " + lower_case(best);
+}
+
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
@@ -2407,13 +2521,13 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     const float tool_dmg = g_swing.tool().damage;
     const float dmg = tool_dmg > 0.0f ? tool_dmg : g_felling.tuning().chop_damage;
     engine::TreeFelling::Blow b;
-    const int r = g_felling.chop(eye, fwd, t, dmg, &b);
+    const int r = g_felling.chop(eye, fwd, t, dmg, &b, g_swing.tool().tier);
     if (out) *out = b;
     // Wood chips where the axe bit (ADR-008 phase 2). The blow carries no
     // point of its own, so the bite is taken a short way down the swing --
     // about where an axe meets a trunk from the swinger's eye. They fly
     // back towards whoever swung and upwards, as they do off a real one.
-    if (r != engine::TreeFelling::kChopNothing) {
+    if (r != engine::TreeFelling::kChopNothing && r != engine::TreeFelling::kChopTooHard) {
         const float bite = 1.2f;
         const float at[3] = {eye[0] + fwd[0] * bite, eye[1] + fwd[1] * bite,
                              eye[2] + fwd[2] * bite};
@@ -2436,6 +2550,9 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
         break;
     case engine::TreeFelling::kChopHit:
         std::snprintf(g_tree_msg, sizeof g_tree_msg, b.piece ? "cut %d/%d" : "chop %d/%d", b.hits, b.need);
+        break;
+    case engine::TreeFelling::kChopTooHard:
+        hud_say(too_hard_text(b.need_tier));
         break;
     case engine::TreeFelling::kChopFelled: hud_say("Timber!"); break;
     case engine::TreeFelling::kChopSplit:  hud_say("The log breaks in two"); break;
@@ -2519,10 +2636,17 @@ void combat_frame(float dt) {
 std::unordered_map<uint32_t, uint32_t> g_piece_light;   // piece id -> light id
 uint64_t g_piece_light_gen = ~0ull;
 
+uint64_t g_piece_light_fuel_gen = ~0ull;
+
 void build_lights_frame() {
     if (!g_build_ok) return;
-    if (g_structures.generation() == g_piece_light_gen) return;
+    // A FIRE GOES OUT on the clock, and catches again when fed: neither is
+    // a placement, so the fuel has a generation of its own.
+    g_structures.tick_fuel(g_renderer.game_time());
+    if (g_structures.generation() == g_piece_light_gen &&
+        g_structures.fuel_generation() == g_piece_light_fuel_gen) return;
     g_piece_light_gen = g_structures.generation();
+    g_piece_light_fuel_gen = g_structures.fuel_generation();
     std::unordered_map<uint32_t, uint32_t> keep;
     const std::vector<engine::build::Placed>& ps = g_structures.pieces();
     for (size_t i = 0; i < ps.size(); ++i) {
@@ -2530,6 +2654,7 @@ void build_lights_frame() {
         if (int(q.type) >= g_pieces.size()) continue;
         const engine::build::PieceDef& d = g_pieces[int(q.type)];
         if (!d.burns()) continue;
+        if (d.fuelled() && q.out) continue;   // gone out: its light goes with it
         std::unordered_map<uint32_t, uint32_t>::iterator it = g_piece_light.find(q.id);
         if (it != g_piece_light.end()) {
             keep[q.id] = it->second;
@@ -2611,11 +2736,12 @@ void build_damage_frame() {
             if (it != g_build_recipe_of.end()) recipe = it->second;
         }
         (void)recipe;
+        const float fuel = fire_fuel_left(spend[i].id);
         if (!g_structures.damage(spend[i].id, spend[i].dmg)) continue;
         ++down;
         // ITS FULL COST, ON THE GROUND, through the one door every cause
         // of destruction uses.
-        build_piece_down(spend[i].id, where);
+        build_piece_down(spend[i].id, where, fuel);
     }
     if (down > 0) {
         build_world_changed();
@@ -11017,6 +11143,171 @@ int run_survival_test(HWND hwnd) {
         const int axe_r = g_recipes.find("axe");
         check(axe_r >= 0 && g_surv.known(axe_r), "holding wood teaches the axe");
         fo.forget_picks();
+    }
+
+    // --- B3. stones: picked with E, and gone for good ------------------------
+    // Through pick_up() and update_prompt(), the window's own path.
+    std::fprintf(f, "\nB3. stones\n");
+    {
+        bool have_stone = false;
+        worldgen::ForageInstance stone = {};
+        float bd = 1e30f;
+        int nst = 0;
+        for (const worldgen::ForageInstance& p : fo.plants()) {
+            if (fo.species(p.species).form != engine::Forage::Form::Stone) continue;
+            const float dx = p.x - g_spawn.x, dz = p.z - g_spawn.z, d2 = dx * dx + dz * dz;
+            if (d2 < 150.0f * 150.0f) ++nst;
+            if (d2 < bd) { bd = d2; stone = p; have_stone = true; }
+        }
+        std::fprintf(f, "      within 150 m of spawn: %d stones; nearest %.0f m\n", nst, std::sqrt(bd));
+        check(nst >= 40, num("stones are common: %.0f within 150 m of the spawn (40 or more)", nst));
+        const int stone_it = g_items.find("stone");
+        check(stone_it >= 0, "items.json lists a stone");
+        if (have_stone && stone_it >= 0 && g_surv_ok) {
+            const float a = 0.7f;
+            g_camera.x = stone.x - std::sin(a) * 1.3f;
+            g_camera.z = stone.z - std::cos(a) * 1.3f;
+            g_camera.y = stone.y + 1.3f;
+            const float dx = stone.x - g_camera.x, dy = (stone.y + 0.05f) - g_camera.y, dz = stone.z - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+            {
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                std::string err;
+                check(g_renderer.capture(v, "build/forage_stone.bmp", err), "build/forage_stone.bmp " + err);
+                std::fprintf(f, "      stone at (%.2f, %.2f, %.2f): --cam %.2f %.2f %.2f %.4f %.4f\n", stone.x, stone.y,
+                             stone.z, g_camera.x, g_camera.y, g_camera.z, g_camera.yaw, g_camera.pitch);
+            }
+            {
+                const bool was_cap = g_captured, was_pause = g_paused;
+                g_captured = true;
+                g_paused = false;
+                update_prompt();
+                check(g_prompt == "[E] Pick up a stone", "facing it, the prompt says so: " + g_prompt);
+                g_captured = was_cap;
+                g_paused = was_pause;
+            }
+            const int before = g_surv.inventory().count_of(stone_it);
+            pick_up();
+            check(g_surv.inventory().count_of(stone_it) == before + 1, "E picks it up: +1 stone");
+            check(!fo.ripe(stone.id, t0) && !fo.ripe(stone.id, t0 + 1000.0 * 86400.0),
+                  "...and it never comes back, not in a thousand days");
+            const int sa = g_recipes.find("stone_axe"), cf = g_recipes.find("campfire");
+            check(sa >= 0 && g_surv.known(sa) && cf >= 0 && g_surv.known(cf),
+                  "holding stone and wood teaches the stone axe and the campfire");
+            if (sa >= 0)
+                check(g_recipes[sa].station == "workbench", "the stone axe is made at a workbench");
+            fo.forget_picks();
+        }
+    }
+
+    // --- B4. a campfire's fuel ------------------------------------------------
+    // Burns a wood a game day from the four it was built with, holds ten,
+    // goes out and takes its light with it, and E with wood relights it.
+    std::fprintf(f, "\nB4. a campfire's fuel\n");
+    if (g_build_ok && g_surv_ok && wood >= 0) {
+        const int type = g_pieces.find("campfire");
+        check(type >= 0 && g_pieces[type].fuelled(), "pieces.json's campfire is fuelled");
+        const int cfr = g_recipes.find("campfire");
+        check(cfr >= 0 && g_recipes[cfr].station.empty(), "a campfire needs no workbench");
+        if (type >= 0 && g_pieces[type].fuelled()) {
+            const engine::build::PieceDef& d = g_pieces[type];
+            check(d.fuel_start == 4 && d.fuel_max == 10 && d.fuel_per_day == 1.0f && d.fuel_item == "wood",
+                  num("4 wood to start, 10 at most, one a day (%.0f, %.0f, %.2f)", d.fuel_start, d.fuel_max, d.fuel_per_day));
+            const double day = engine::build::Structures::kFuelDay;
+            const float at[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z + 3.0f};
+            const float rot[4] = {0, 0, 0, 1};
+            g_renderer.set_game_time(t0);
+            const uint32_t id = g_structures.place(type, at, rot, t0, true);
+            check(id != 0, "a campfire goes up");
+            build_world_changed();   // as build_place does: the grass under it goes
+            auto lit_now = [&](double t) {
+                g_renderer.set_game_time(t);
+                build_lights_frame();
+                return g_piece_light.count(id) > 0;
+            };
+            check(std::fabs(g_structures.fuel_left(id, t0) - 4.0f) < 1e-3f && lit_now(t0), "lit, with 4 wood in it");
+            check(lit_now(t0 + 3.9 * day) && std::fabs(g_structures.fuel_left(id, t0 + 3.9 * day) - 0.1f) < 1e-3f,
+                  "3.9 days on: still burning, a tenth of a wood left");
+            check(!lit_now(t0 + 4.01 * day) && g_structures.fuel_left(id, t0 + 4.01 * day) == 0.0f,
+                  "4 days on: out, and its light has gone with it");
+            // E, aimed at it, as the window does.
+            const double tout = t0 + 4.5 * day;
+            {
+                const float a = 0.5f;
+                g_camera.x = at[0] - std::sin(a) * 1.6f;
+                g_camera.z = at[2] - std::cos(a) * 1.6f;
+                g_camera.y = at[1] + 1.5f;
+                const float dx = at[0] - g_camera.x, dy = (at[1] + 0.2f) - g_camera.y, dz = at[2] - g_camera.z;
+                g_camera.yaw = std::atan2(dx, dz);
+                g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+            }
+            // Stills of it lit and gone out, from where E is pressed. The
+            // out one is taken FIVE times and the last kept: a capture
+            // carries the mist's history from the one before, so the first
+            // out still glowed where the fire had stood -- under a night
+            // exposure, the 7% the history still held after two captures
+            // read as a halo (max red 200 against 24 after five).
+            for (int k = 0; k < 6; ++k) {
+                lit_now(k == 0 ? t0 : tout);
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                std::string err;
+                const char* path = k == 0 ? "build/campfire_lit.bmp" : "build/campfire_out.bmp";
+                if (k > 0 && k < 5) { g_renderer.capture(v, path, err); continue; }
+                check(g_renderer.capture(v, path, err), std::string(path) + " " + err);
+            }
+            g_renderer.set_game_time(tout);
+            const bool was_cap = g_captured, was_pause = g_paused;
+            g_captured = true;
+            g_paused = false;
+            while (g_surv.inventory().count_of(wood) > 0) g_surv.inventory().remove(wood, 1);
+            update_prompt();
+            check(g_prompt.find("out") != std::string::npos && g_prompt.find("no wood") != std::string::npos,
+                  "out and nothing to feed it: " + g_prompt);
+            g_surv.give(wood, 14);
+            update_prompt();
+            check(g_prompt.rfind("[E] Add wood", 0) == 0, "with wood in the bag: " + g_prompt);
+            pick_up();
+            check(lit_now(tout) && std::fabs(g_structures.fuel_left(id, tout) - 1.0f) < 1e-3f &&
+                      g_surv.inventory().count_of(wood) == 13,
+                  "E relights it: 1 wood in, lit, 13 left in the bag");
+            for (int k = 0; k < 12; ++k) pick_up();
+            check(std::fabs(g_structures.fuel_left(id, tout) - 10.0f) < 1e-3f && g_surv.inventory().count_of(wood) == 4,
+                  num("twelve more presses: it holds %.2f (10 at most) and took 9 (%.0f left in the bag)",
+                      g_structures.fuel_left(id, tout), g_surv.inventory().count_of(wood)));
+            update_prompt();
+            check(g_prompt.find("full") != std::string::npos, "full: " + g_prompt);
+            g_captured = was_cap;
+            g_paused = was_pause;
+            // Burning down by the clock, whatever it was doing in between.
+            check(std::fabs(g_structures.fuel_left(id, tout + 2.5 * day) - 7.5f) < 1e-3f,
+                  "two and a half days later: 7.5 left");
+            // A save keeps the fuel; a pre-fuel save loads.
+            std::string err;
+            bool mm = false;
+            const uint64_t fid = g_renderer.world().field_id();
+            const double before_until = g_structures.find(id)->burns_until;
+            const bool saved = g_structures.save("build/survival_test_build.bin", fid, err);
+            const bool loaded = g_structures.load("build/survival_test_build.bin", fid, err, mm);
+            double after_until = -1.0;
+            for (const engine::build::Placed& q : g_structures.pieces())
+                if (q.type == type) after_until = q.burns_until;
+            check(saved && loaded && after_until == before_until, "the fuel saves and loads " + err);
+            // Taken down, the stones come back and only what is unburnt of the wood.
+            const engine::player::RecipeDef& r = g_recipes[cfr];
+            int stones = -1, woods = -1, fresh = -1, burnt = -1;
+            for (size_t c = 0; c < r.cost.size(); ++c) {
+                if (r.cost[c].item == "stone") stones = returned_count(r, c, 7.5f);
+                if (r.cost[c].item == "wood") { woods = returned_count(r, c, 7.5f); fresh = returned_count(r, c, 4.0f); burnt = returned_count(r, c, 0.0f); }
+            }
+            check(stones == 4 && woods == 7 && fresh == 4 && burnt == 0,
+                  num("taken down: 4 stones, and the unburnt wood (%.0f at 7.5 left, %.0f fresh, %.0f burnt out)", woods, fresh, burnt));
+            g_structures.clear();
+            build_lights_frame();
+            g_renderer.set_game_time(t0);
+        }
     }
 
     // --- C. stills ------------------------------------------------------------
@@ -21861,8 +22152,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // flame is above its own logs and is a FLAME (sparks and
                 // flames are thrown off any light that flickers, and the
                 // flames only above a torch's lumens), and whose recipe
-                // costs nothing and needs no bench, so it is known from
-                // the first frame of a new game.
+                // needs no bench -- a first night's fire comes before a
+                // workbench -- and costs stone and wood, the wood being
+                // its first fuel (pieces.json `fuel`).
                 const int tcf = g_pieces.find("campfire");
                 const int rcf = g_recipes.find("campfire");
                 if (tcf < 0 || rcf < 0) {
@@ -21884,7 +22176,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                                   "28g the campfire: %d drawn triangles (%d vertices, %d outside "
                                   "its %.2f x %.2f x %.2f box), placed on a %s, its flame %.2f m "
                                   "up over a top of %.2f at %.0f lm, flicker %.2f; its recipe "
-                                  "costs %d things at %s and is %s",
+                                  "costs %d things at %s, and it burns %s",
                                   int(fd.draw_idx.size() / 3), int(fd.draw_verts.size()), outside,
                                   double(fd.hi[0] - fd.lo[0]), double(fd.hi[1] - fd.lo[1]),
                                   double(fd.hi[2] - fd.lo[2]),
@@ -21894,13 +22186,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                                   double(fd.light_lumens), double(fd.light_flicker),
                                   int(fr.cost.size()),
                                   fr.station.empty() ? "no station" : fr.station.c_str(),
-                                  g_surv.known(rcf) ? "KNOWN" : "unknown");
+                                  fd.fuelled() ? fd.fuel_item.c_str() : "for ever");
+                    bool stone_and_wood = fr.cost.size() == 2;
+                    for (size_t c = 0; c < fr.cost.size(); ++c)
+                        stone_and_wood = stone_and_wood && (fr.cost[c].item == "stone" || fr.cost[c].item == "wood");
                     check(fd.kind == engine::build::PieceKind::Campfire && !fd.draw_idx.empty() &&
                               outside == 0 &&
                               fd.place == engine::build::PieceDef::PlaceMode::Surface &&
                               fd.light_height > fd.hi[1] && fd.light_flicker > 0.0f &&
-                              fd.light_lumens >= 100.0f && fr.cost.empty() &&
-                              fr.station.empty() && g_surv.known(rcf),
+                              fd.light_lumens >= 100.0f && stone_and_wood &&
+                              fr.station.empty() && fd.fuelled(),
                           buf);
                 }
                 build_world_changed();
@@ -24236,8 +24531,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_walk = true;
         std::remove("build/fell.txt");
         // The axe in hand: a new game starts with nothing, and empty hands
-        // punch, which fells no tree.
-        equip_item("axe");
+        // punch, which fells no tree. The STONE axe, so the subject is the
+        // one this mode has always felled (the nearest tree is usually an
+        // oak, which a wooden axe bounces off); its tier picks the tree.
+        equip_item("stone_axe");
+        const int fell_tier = g_surv_ok && g_items.find("stone_axe") >= 0
+                                  ? g_items[g_items.find("stone_axe")].tool.tier : 0;
 
         // WHAT THE GAME'S OWN EMITTERS THREW. --particle-burst calls
         // `emit_particles` itself, so it proves the pool, the simulation and
@@ -24330,6 +24629,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             int hits;
             if (!g_felling.tree_info(st[i].id, base, height, tr, hits)) continue;
             if (tr < 0.12f || height < 8.0f) continue;
+            if (fell_tier > 0 && g_felling.species_hardness(int(st[i].species)) > fell_tier) continue;
             const float d = st[i].x * st[i].x + st[i].z * st[i].z;
             if (d >= best) continue;
             for (int k = 0; k < 8; ++k) {
@@ -24350,6 +24650,51 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::fprintf(f, "VOID RUN: no fellable tree with room to stand near spawn (%zu standing)\n", st.size());
             std::fclose(f);
             return 1;
+        }
+        // WHAT EACH AXE COSTS IN SWINGS (items.json tool.damage against a
+        // tree's health, archetypes.json hardness against tool.tier), over
+        // every standing tree round the spawn: per species, and the MEDIAN
+        // tree each axe can fell. The wooden axe is tuned so its median is
+        // 6-7 swings and the stone axe's about 4.
+        {
+            const engine::TreeRenderer& trr = g_renderer.trees();
+            std::fprintf(f, "swings by axe, %zu standing trees round the spawn:\n", st.size());
+            std::vector<std::vector<float> > by_species(size_t(trr.species_count()));
+            for (size_t i = 0; i < st.size(); ++i) {
+                float b3[3], hh, tr;
+                int hits;
+                if (!g_felling.tree_info(st[i].id, b3, hh, tr, hits)) continue;
+                if (st[i].species < by_species.size()) by_species[st[i].species].push_back(float(hits) * g_felling.tuning().chop_damage);
+            }
+            for (size_t sp = 0; sp < by_species.size(); ++sp) {
+                std::vector<float>& v = by_species[sp];
+                if (v.empty()) continue;
+                std::sort(v.begin(), v.end());
+                std::fprintf(f, "  species %zu (hardness %d): %zu trees, median health %.0f\n", sp,
+                             g_felling.species_hardness(int(sp)), v.size(), double(v[v.size() / 2]));
+            }
+            for (int it = 0; g_surv_ok && it < g_items.size(); ++it) {
+                const engine::player::ItemDef& d = g_items[it];
+                if (d.use != engine::player::ToolUse::Axe || d.tool.damage <= 0.0f) continue;
+                std::vector<int> sw;
+                for (size_t sp = 0; sp < by_species.size(); ++sp) {
+                    if (g_felling.species_hardness(int(sp)) > d.tool.tier) continue;
+                    for (float hp : by_species[sp]) sw.push_back(int(std::ceil(hp / d.tool.damage - 1e-4f)));
+                }
+                std::sort(sw.begin(), sw.end());
+                if (sw.empty()) { std::fprintf(f, "  %s: fells nothing here\n", d.name.c_str()); continue; }
+                const int med = sw[sw.size() / 2];
+                std::fprintf(f, "  %s (tier %d, %.0f a swing): %zu trees it can fell, %d to %d swings, MEDIAN %d\n",
+                             d.name.c_str(), d.tool.tier, double(d.tool.damage), sw.size(), sw.front(), sw.back(), med);
+                if (d.id == "axe" && (med < 6 || med > 7)) {
+                    std::fprintf(f, "  FAIL: the wooden axe's median tree should take 6-7 swings\n");
+                    ++verdict_fail;
+                }
+                if (d.id == "stone_axe" && (med < 3 || med > 5)) {
+                    std::fprintf(f, "  FAIL: the stone axe's median tree should take about 4 swings\n");
+                    ++verdict_fail;
+                }
+            }
         }
         const worldgen::TreeInstance tree = *pick;
         float base[3], height, trunk_r;

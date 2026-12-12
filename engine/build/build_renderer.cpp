@@ -387,6 +387,10 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             // eye into daylight (build.hlsl's piece_glow): the sign says so.
             const bool burns = d.light_lumens > 0.0f && d.light_flicker > 0.0f && d.emits();
             for (int k = 0; k < 3; ++k) g.emit[k] = burns ? -(std::max)(d.emissive[k], 1e-6f) : d.emissive[k];
+            // A FIRE THAT HAS GONE OUT (pieces.json `fuel`): its embers go
+            // cold. A campfire has no `emissive` and draws through its own
+            // branch, which never reads emit, so emit.x is free to say so.
+            if (d.fuelled()) { g.emit[0] = q.out ? 1.0f : 0.0f; g.emit[1] = g.emit[2] = 0.0f; }
             // Its own tile in the surface cache, or -1 if the atlas had no
             // room: the draw then falls back to the open-ground answer
             // rather than reading a stranger's texels.

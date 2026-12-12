@@ -1995,6 +1995,26 @@ axe's `chop_damage` (15) is one chop, and a tree has `hits_needed` of them
 (2 + one per 6 cm of diameter). The id is marked felled, a stump (static)
 replaces its base, and the rest becomes a chain of things:
 
+- **AXES HAVE A TIER AND WOOD HAS A HARDNESS** (2026-12-12). A species'
+  `hardness` in archetypes.json (the engine's, outside the hash) is the
+  least axe `tool.tier` (items.json) that bites: **1** birch, alder,
+  willow, scrub, snag -- the wooden axe; **2** oak, maple, beech -- the
+  stone axe; **3** pine, fir, spruce -- no axe yet. A swing at harder wood
+  takes nothing, standing tree or felled log alike (`TreeFelling::chop`'s
+  `tier`, `kChopTooHard`), and says which axe would ("Too hard for this
+  axe -- it needs a stone axe", named from the item table, so a new axe
+  names itself). Tier 0 gates nothing: every test that calls `chop` with
+  the reference damage keeps working. **Damage is set by measurement, not
+  by ratio**: `--fell` prints a `swings by axe` table over every standing
+  tree round the spawn and FAILS unless the wooden axe's median tree it can
+  fell takes 6-7 swings and the stone axe's 3-5. Measured on seed 0 (5,542
+  trees): the wooden axe, 18 a swing, fells the 1,826 birches in 5-8
+  swings, median **7**; the stone axe, 53, fells all of them in 2-4,
+  median **4** -- the median start tree is an OAK at the 14-chop cap (210),
+  which is why 1.6x the wooden axe (29) gave 7 and not 4. A birch then
+  takes 3. `--fell` now swings the STONE axe and picks its tree within that
+  tier, so its subject is the oak it always felled.
+
 - **A tree goes over on a HINGE at its stump, down its own lean.** A felled
   log used to be a free rigid body given a 0.35 rad/s kick, and a free body
   turns about its CENTRE OF MASS, which is halfway up the trunk -- so the
@@ -2942,8 +2962,11 @@ Valheim's rules, deliberately (`engine/player/`, data in
   directly, for debugging). **A new game starts with NOTHING** (`start`
   in items.json is empty since v32): wood comes from saplings punched for
   their branches and from fallen branches picked up under the trees (see
-  Forage), and the axe is made from six of it by hand (recipes.json; a
-  TEMPORARY wood-only recipe until there is stone or flint to head it).
+  Forage), and the WOODEN axe is made from six of it by hand; loose
+  stones (Forage) then teach the STONE axe (3 wood, 2 stone, at a
+  workbench) and the campfire (Building). **Only the wooden axe, the
+  hammer and the club are made by hand**; every other crafted thing wants
+  a station (see Felling for what each axe can cut).
   The jackhammer is in no recipe: `--give jackhammer`. **Empty hands
   PUNCH** (items.json `player.fist`: 6 damage, 1.9 m, `Punch_Jab`, landing
   at 0.22 s; `punch_cost` 4 stamina; heard at `punch_db` 60 where the axe
@@ -5551,10 +5574,28 @@ nearest the crosshair and the way to pick another is to point at it.
   into the face's plane, so no pitch is passed to the shader. `--put` takes
   an absolute height as a fifth number, which is how a roof is stood on
   walls in a still.
-- **A CAMPFIRE IS A PIECE YOU BUILD** (2026-12-05), free and needing no
-  bench for now -- a costless PIECE recipe is known from the first frame
-  (the recipe loader still refuses a costless ITEM, which would be a start
-  item). `shape.kind: campfire` is the first kind that is not a box to the
+- **A CAMPFIRE IS A PIECE YOU BUILD** (2026-12-05), needing no bench --
+  a first night's fire comes before a workbench -- and since 2026-12-12
+  costing **4 stone and 4 wood**, the wood being its first fuel.
+  **IT BURNS A WOOD A GAME DAY** (pieces.json `fuel`: item, start 4, max
+  10, per_day 1): `Placed::burns_until` is the game time it runs out, so
+  nothing ticks -- the clock running on, or jumping, is the fire burning
+  down. `Structures::tick_fuel` keeps each fire's `out` current and bumps a
+  FUEL generation of its own (a fire going out is not a placement: the
+  navmesh and the bodies need not hear of it), which `build_lights_frame`
+  watches beside the structures' generation, so an out fire's light, and
+  with it its sparks, flames and smoke, goes. Out, it stays as a cold ring:
+  the build draw marks it in `emit.x` (a campfire draws through its own
+  branch, which never read emit) and the logs go to charcoal, the bed to
+  ash, no embers. **E on it feeds it** one of its fuel item, up to the max
+  (`[E] Add wood   Campfire -- burning, 3.4 of 10 wood left`), and relights
+  it. Saved as BUILD002 (burns_until after `grounded`; 001 loads, its
+  fires lit from when they were placed). **Taken down -- by the hammer or
+  destroyed -- it returns its stones and only what is UNBURNT of its wood**
+  (`returned_count`): decision 12's "in full" is about the piece, and the
+  wood was fuel. `--survival-test` B4 is the guard -- 4 to start, out at 4
+  days with its light gone, E relighting it, 10 at most, the save, the
+  refund -- with stills `build/campfire_lit.bmp` and `campfire_out.bmp`. `shape.kind: campfire` is the first kind that is not a box to the
   EYE: the lightmap's six faces, the hull, the snaps and the GI box are
   still its 1.1 x 0.44 x 1.1 m box, and what is drawn is `draw_verts` -- a
   ring of eleven lumpy stones, five logs in a teepee and an ember bed,
@@ -6262,6 +6303,20 @@ not a timer: ripe when the clock is `regrow_days` game days past the pick
   separate one-wood branches, with stills `build/forage_sapling.bmp`,
   `forage_sticks.bmp` and `forage_branch.bmp`. `drops.bin` is DROPS002
   (a shape byte; 001 still loads).
+- **Stones (v33)**: a fourth species, `stone`, form `stone` -- a loose rock
+  34-48 cm across (`look.size` 0.4: bigger than a real stone so it reads
+  in grass, and `clear_tops` keeps the sward off 1.3 x its scale, or half
+  a metre of meadow hides it whole -- the first still showed only grass),
+  picked with E (`[E] Pick up a stone`) and NEVER coming back
+  (`regrow_days` 0; picks are the only record, a few bytes each, so
+  respawning would buy no memory). 18 m cells, 1-3 a patch, max_slope
+  0.9, shore 0.3; meadows 0.55, forest 0.45, wetland 0.25, highland and
+  taiga 0.5. Its mesh is an icosphere flattened to half its width, lumped
+  and cut by six planes, drawn FLAT-shaded (kind 7 in forage.hlsl:
+  mottled, speckled, a little lichen on top). **128 within 150 m of seed
+  0's spawn**, nearest 18 m. A stone and wood held teach the stone axe and
+  the campfire. `--survival-test` B3 drives the prompt and `pick_up()`
+  and asserts the stone never returns; `build/forage_stone.bmp`.
 - `--no-forage` for A/B.
 
 ### The player character

@@ -1744,6 +1744,17 @@ bool PieceTable::load(const char* path, std::string& error) {
                 // probe rays return a radiance and the draw adds one.
                 for (int k = 0; k < 3; ++k) d.emissive[k] = srgb_to_linear(c[k]) * nits;
             }
+            // WHAT KEEPS IT BURNING: an item a day, until it runs out.
+            if (e.has("fuel")) {
+                const jsonlite::Value& fu = e.at("fuel");
+                d.fuel_item = fu.string("item");
+                d.fuel_start = fu.has("start") ? int(fu.number("start")) : 0;
+                d.fuel_max = int(fu.number("max"));
+                if (fu.has("per_day")) d.fuel_per_day = float(fu.number("per_day"));
+                if (d.fuel_max < 1 || d.fuel_start < 0 || d.fuel_start > d.fuel_max || d.fuel_per_day <= 0.0f)
+                    throw std::runtime_error(d.id + ": fuel wants 1 <= max, 0 <= start <= max and per_day > 0");
+                if (!e.has("light")) throw std::runtime_error(d.id + ": fuel on a piece with no light");
+            }
             // WHAT IT BURNS: a local light of its own, placed with it.
             if (e.has("light")) {
                 const jsonlite::Value& li = e.at("light");

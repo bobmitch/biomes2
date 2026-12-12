@@ -134,6 +134,7 @@ public:
         return models_[species * kTreeVariants + (variant % kTreeVariants)];
     }
     const TreeLook& look(uint32_t species) const { return looks_[species]; }
+    int species_count() const { return int(looks_.size()); }
     size_t model_count() const { return models_.size(); }
     bool ready() const { return ready_; }
 

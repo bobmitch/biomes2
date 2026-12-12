@@ -391,6 +391,16 @@ struct PieceDef {
     enum class PlaceMode { Lattice, Surface };
     PlaceMode place = PlaceMode::Lattice;
     bool  burns() const { return light_lumens > 0.0f && light_range > 0.0f; }
+    // WHAT IT BURNS, if it is a fire that goes out (pieces.json `fuel`):
+    // it is lit for `per_day` units of `fuel_item` a game day, starts with
+    // `fuel_start` (what its recipe paid) and holds at most `fuel_max`. A
+    // piece with fuel_max 0 burns for ever, as a candle does. The fuel is
+    // kept as the GAME TIME it runs out (Placed::burns_until), so nothing
+    // ticks: the clock running on, or jumping, is the fire burning down.
+    std::string fuel_item;
+    int   fuel_start = 0, fuel_max = 0;
+    float fuel_per_day = 1.0f;
+    bool  fuelled() const { return fuel_max > 0; }
     StationDef station;
     std::vector<SnapPoint> snaps;
     // THE SCANS THIS TYPE WEARS, from its material by its kind: the

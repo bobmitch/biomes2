@@ -13,6 +13,8 @@ namespace {
 void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStats& out) {
     if (t.has("damage")) out.damage = float(t.number("damage"));
     if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
+    if (t.has("tier")) out.tier = int(t.number("tier"));
+    if (out.tier < 0 || out.tier > 9) throw std::runtime_error(who + ": tool tier is 0 to 9");
     if (t.has("impact_s")) out.impact_s = float(t.number("impact_s"));
     if (t.has("recover_s")) out.recover_s = float(t.number("recover_s"));
     if (t.has("anim")) out.anim = t.string("anim");

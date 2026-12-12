@@ -458,6 +458,8 @@
         "flicker": 1.0,
         "shadow": true
       },
+      "fuel": {"item": "wood", "start": 4, "max": 10, "per_day": 1,
+               "_note": "It burns a wood a GAME day (Structures::burns_until, so the clock running on or jumping is the fire burning down), starts with the 4 its recipe paid and holds 10. Out, it stays as a cold ring of stones and ash with no light; E with wood relights it. Taken down, it gives back its stones and what is left UNBURNT of its wood."},
       "occludes_light": false,
       "placement": "surface"
     },
