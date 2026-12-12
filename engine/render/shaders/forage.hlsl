@@ -113,16 +113,26 @@ SceneOut ps_forage(VSOut i) {
         const float furrow = abs(frac(i.uv.x * 5.0f) - 0.5f);
         albedo *= (0.86f + 0.10f * grain) * lerp(0.82f, 1.05f, furrow * 2.0f);
         rough = 0.85f;
+    } else if (kind == 7) {
+        // A loose stone: mottled and speckled over its own surface (uv is
+        // the vertex's place on the stone), a little lichen on its top.
+        const float2 q = i.uv;
+        const float mott = sin(q.x * 1.7f + sin(q.y * 2.3f)) * sin(q.y * 1.9f + sin(q.x * 1.3f));
+        const float speck = frac(sin(dot(floor(q * 6.0f), float2(12.9898f, 78.233f))) * 43758.5453f);
+        albedo *= (0.88f + 0.12f * mott) * (speck > 0.92f ? 1.18f : speck < 0.08f ? 0.82f : 1.0f);
+        const float lichen = saturate((ng.y - 0.55f) * 3.0f) * saturate(mott * 1.5f - 0.2f);
+        albedo = lerp(albedo, float3(0.30f, 0.33f, 0.18f), 0.45f * lichen);
+        rough = 0.8f;
     }
     const float wet = wet_at(i.world, ng);
     float3 ns = n;
-    wet_surface(albedo, rough, ns, ng, kind == 2 ? 0.1f : kind == 6 ? 0.6f : 0.5f, wet);
+    wet_surface(albedo, rough, ns, ng, kind == 2 ? 0.1f : kind == 6 ? 0.6f : kind == 7 ? 0.3f : 0.5f, wet);
 
     const float lam = dot(ng, kSunDir);
     const float sh = shadow_factor(i.world, ng) * saturate(abs(lam) * 10.0f + 0.2f);
     const Surface s = make_surface(albedo, rough, ns, v);
     float3 direct, local;
-    if (kind == 2 || kind == 5 || kind == 6) {
+    if (kind == 2 || kind == 5 || kind == 6 || kind == 7) {
         direct = sun_light(s, lam > 0.0f ? sh : 0.0f);
         local = local_lights(s, i.world, i.clip);
     } else {
@@ -130,5 +140,5 @@ SceneOut ps_forage(VSOut i) {
         local = local_lights_leaf(albedo, ns, v, 0.35f, 0.5f, i.world, i.clip);
     }
     return scene_out(direct, ambient_light(s, i.world) + local + flash_light(s, i.world),
-                     i.world, cam_pos, far_plane, kind == 2 || kind == 6 ? 1.0f : 0.3f, 0.7f);
+                     i.world, cam_pos, far_plane, kind == 2 || kind == 6 || kind == 7 ? 1.0f : 0.3f, kind == 7 ? 1.0f : 0.7f);
 }

@@ -652,6 +652,11 @@ bool load_tree_looks(const worldgen::ArchetypeTable& table, const char* json_pat
                 if (s.has("bend")) l.bend = float(s.number("bend"));
                 if (s.has("roots")) l.roots = float(s.number("roots"));
             }
+            if (sp[i].has("hardness")) {
+                l.hardness = int(sp[i].number("hardness"));
+                if (l.hardness < 1 || l.hardness > 9)
+                    throw std::runtime_error("tree species " + std::to_string(i) + ": hardness is 1 to 9");
+            }
             const worldgen::TreeSpecies& ts = table.trees.species[i];
             l.nominal_height = 0.5f * (ts.height_min + ts.height_max);
             out.push_back(l);

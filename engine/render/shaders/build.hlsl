@@ -932,6 +932,14 @@ SceneOut ps_build(VSOut i) {
         } else {
             fire_look(i.mat, i.local, dl, falb, frough, fglow);
             falb *= i.tint;
+            // GONE OUT (build_renderer.cpp: a fuelled piece's emit.x): no
+            // embers, and what is left of the logs is charcoal and the bed
+            // grey ash.
+            if (i.emit.x > 0.5f) {
+                fglow = float3(0.0f, 0.0f, 0.0f);
+                if (i.mat > 1.5f && i.mat < 2.5f) falb = lerp(falb, float3(0.03f, 0.028f, 0.026f), 0.8f);
+                else if (i.mat > 2.5f) falb = falb * 1.6f + float3(0.05f, 0.05f, 0.048f);
+            }
         }
         const float fwet = wet_at(i.world, fn);
         wet_surface(falb, frough, fn, fn, 0.5f, fwet);

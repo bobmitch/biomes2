@@ -65,6 +65,11 @@ struct Placed {
     uint32_t support = 0;
     bool grounded = false;             // it touches the ground itself
     std::vector<uint32_t> contacts;    // the pieces it was placed against
+    // A FUELLED piece (PieceDef::fuelled, a campfire): the game time its
+    // fuel runs out, and whether it is out now (tick_fuel keeps that
+    // current). Unused by everything else.
+    double burns_until = 0.0;
+    bool out = false;
 };
 
 class BuildBvh;
@@ -90,6 +95,18 @@ public:
     uint32_t place(int type, const float pos[3], const float rot[4], double game_s,
                    bool grounded = false);
     bool remove(uint32_t id);
+    // --- fuel (a campfire). NOT a generation change: a fire going out
+    // moves nothing the navmesh, the near field or a body cares about, so
+    // it bumps a counter of its own that the light sync also watches.
+    static constexpr double kFuelDay = 86400.0;   // game seconds
+    // Units of fuel left at `now`, fractional; 0 for an unfuelled piece.
+    float fuel_left(uint32_t id, double now) const;
+    // Puts up to `n` units in, as many as fit under the piece's max (whole
+    // units); returns how many it took. Lights it again if it was out.
+    int add_fuel(uint32_t id, double now, int n);
+    // Brings every fuelled piece's `out` up to `now`; true if any changed.
+    bool tick_fuel(double now);
+    uint64_t fuel_generation() const { return fuel_gen_; }
     // Returns true if it was destroyed by this.
     bool damage(uint32_t id, float hp);
     void clear();
@@ -295,6 +312,7 @@ private:
     mutable std::shared_mutex mu_;                 // see read_lock()
     uint32_t next_id_ = 1;
     uint64_t gen_ = 1;
+    uint64_t fuel_gen_ = 1;
     // Held by pointer so this header does not have to include the tree's,
     // which includes this one.
     mutable std::unique_ptr<BuildBvh> bvh_;

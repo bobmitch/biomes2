@@ -63,6 +63,10 @@ struct ToolStats {
     float recover_s = 0.32f;   // ... and after that, before the next swing
     std::string anim = "Sword_Attack";   // the clip the upper body plays
     float anim_s = 0.0f;       // how much of that clip to play, 0 for all
+    // An AXE's material tier: it bites into wood whose species `hardness`
+    // (archetypes.json) is at most this -- 1 wood, 2 stone. 0 is no gate,
+    // which only a test or an item table with no axes ever uses.
+    int   tier = 0;
 };
 
 struct ItemDef {

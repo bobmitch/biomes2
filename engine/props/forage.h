@@ -71,8 +71,9 @@ public:
     // back; a Branch lies on the ground and is picked with E; a Sapling is
     // STRUCK -- by any swing, bare fists included -- and each blow knocks
     // `yield` of its item onto the ground at its foot, until `strikes`
-    // blows have stripped it.
-    enum class Form { Plant, Sapling, Branch };
+    // blows have stripped it. A Stone lies on the ground like a branch and
+    // is picked with E; it never comes back (regrow_days 0).
+    enum class Form { Plant, Sapling, Branch, Stone };
     struct Species {
         std::string name;
         std::string item;              // an id in game/data/items.json
@@ -85,10 +86,12 @@ public:
         float berry[3] = {0.80f, 0.08f, 0.10f};
         float flower[3] = {0.96f, 0.95f, 0.90f};
         float bark[3] = {0.40f, 0.31f, 0.22f};
+        float stone[3] = {0.50f, 0.48f, 0.45f};
     };
 
     // A mesh vertex (public for the mesh builders in forage.cpp). kind: 0
-    // leaf, 1 stalk, 2 berry, 3 calyx, 4 petal, 5 a flower's middle, 6 bark.
+    // leaf, 1 stalk, 2 berry, 3 calyx, 4 petal, 5 a flower's middle, 6 bark,
+    // 7 stone.
     struct Vertex { float pos[3]; float nrm[3]; float uv[2]; float kind; float col[3]; };
 
     struct Hit {
@@ -189,6 +192,7 @@ private:
     void rebuild();
     void build_sapling(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_branch(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_stone(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     float pick_height(const worldgen::ForageInstance& f) const;
     float scale_of(const worldgen::ForageInstance& f) const;
     Form form_of(const worldgen::ForageInstance& f) const {

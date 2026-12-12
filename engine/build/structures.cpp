@@ -104,6 +104,14 @@ uint32_t Structures::place(int type, const float pos[3], const float rot[4], dou
     for (int k = 0; k < 4; ++k) q.rot[k] = rot[k];
     q.health = (*table_)[type].health;
     q.placed_s = game_s;
+    // A fire goes up lit, with the fuel its recipe paid.
+    {
+        const PieceDef& d = (*table_)[type];
+        if (d.fuelled()) {
+            q.burns_until = game_s + double(d.fuel_start) / double(d.fuel_per_day) * kFuelDay;
+            q.out = d.fuel_start <= 0;
+        }
+    }
     // Its contacts, recorded now and read by nobody: the connection graph
     // decision 11 reserves. Cheap here, a save migration later.
     touching(type, pos, rot, q.contacts);
@@ -834,10 +842,48 @@ bool Structures::aim(const float eye[3], const float dir[3], const float hand[3]
     return found;
 }
 
+float Structures::fuel_left(uint32_t id, double now) const {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return 0.0f;
+    const Placed& q = p_[it->second];
+    const PieceDef& d = (*table_)[q.type];
+    if (!d.fuelled()) return 0.0f;
+    const double left = (q.burns_until - now) / kFuelDay * double(d.fuel_per_day);
+    return left > 0.0 ? float(left) : 0.0f;
+}
+
+int Structures::add_fuel(uint32_t id, double now, int n) {
+    const auto it = at_.find(id);
+    if (it == at_.end() || n <= 0) return 0;
+    Placed& q = p_[it->second];
+    const PieceDef& d = (*table_)[q.type];
+    if (!d.fuelled()) return 0;
+    // Whole units only, and never past the max: what is left counts against
+    // it, fraction and all, so ten in a full fire is none.
+    const float room = float(d.fuel_max) - fuel_left(id, now);
+    const int take = (std::min)(n, int(std::floor(room + 1e-4f)));
+    if (take <= 0) return 0;
+    q.burns_until = (std::max)(q.burns_until, now) + double(take) / double(d.fuel_per_day) * kFuelDay;
+    if (q.out) { q.out = false; ++fuel_gen_; }
+    return take;
+}
+
+bool Structures::tick_fuel(double now) {
+    bool changed = false;
+    for (Placed& q : p_) {
+        if (!(*table_)[q.type].fuelled()) continue;
+        const bool out = now >= q.burns_until;
+        if (out != q.out) { q.out = out; changed = true; }
+    }
+    if (changed) ++fuel_gen_;
+    return changed;
+}
+
 bool Structures::save(const char* path, uint64_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }
-    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '1'};
+    // 002 added the fuel's burns_until after `grounded`; 001 still loads.
+    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '2'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     const uint32_t n = uint32_t(p_.size());
@@ -854,6 +900,7 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
         std::fwrite(&q.placed_s, 8, 1, f);
         const uint8_t g = q.grounded ? 1 : 0;
         std::fwrite(&g, 1, 1, f);
+        std::fwrite(&q.burns_until, 8, 1, f);
     }
     std::fclose(f);
     return true;
@@ -866,7 +913,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
     char magic[8] = {};
     uint64_t id = 0;
     uint32_t n = 0;
-    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "BUILD001", 8) != 0) {
+    const bool v1 = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "BUILD001", 8) == 0;
+    if (!v1 && std::memcmp(magic, "BUILD002", 8) != 0) {
         std::fclose(f);
         error = std::string(path) + " is not a structures save";
         return false;
@@ -896,6 +944,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         if (std::fread(&health, 4, 1, f) != 1) break;
         if (std::fread(&placed, 8, 1, f) != 1) break;
         if (std::fread(&g, 1, 1, f) != 1) break;
+        double burns = -1.0;
+        if (!v1 && std::fread(&burns, 8, 1, f) != 1) break;
         const int type = table_->find(pid);
         if (type < 0) continue;      // a piece the table no longer has
         const uint32_t made = place(type, pos, rot, placed);
@@ -904,6 +954,9 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         if (it != at_.end()) {
             p_[it->second].health = health;
             p_[it->second].grounded = g != 0;
+            // A pre-fuel save keeps the fuel `place` gave it from when it
+            // was placed; tick_fuel sets `out` on the next frame.
+            if (burns >= 0.0) p_[it->second].burns_until = burns;
         }
     }
     std::fclose(f);

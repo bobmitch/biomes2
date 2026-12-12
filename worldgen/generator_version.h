@@ -606,7 +606,13 @@ namespace worldgen {
 //      (still 1.4 m clear of it). Patches with no trunk in reach are
 //      rejected before the rocks are gathered (FORAGE_NO_TREES). What every
 //      golden seed hashes differently is the new plants themselves.
-static const int kGeneratorVersion = 32;
+//  33  Layer 10 grows STONES: a fourth forage species appended after the
+//      fallen branch, so every earlier species' index, candidates and ids
+//      are unmoved. 18 m cells, 1-3 a patch, in meadows, forest, wetland,
+//      highland and taiga; picked with E for the stone axe and the
+//      campfire, and never come back (the engine's regrow_days 0). What
+//      every golden seed hashes differently is the new stones themselves.
+static const int kGeneratorVersion = 33;
 
 }  // namespace worldgen
 

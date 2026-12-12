@@ -125,7 +125,8 @@ bool Forage::load_config(const char* path, std::string& error) {
                 if (f == "plant") s.form = Form::Plant;
                 else if (f == "sapling") s.form = Form::Sapling;
                 else if (f == "branch") s.form = Form::Branch;
-                else throw std::runtime_error(s.name + ".form is plant, sapling or branch, not " + f);
+                else if (f == "stone") s.form = Form::Stone;
+                else throw std::runtime_error(s.name + ".form is plant, sapling, branch or stone, not " + f);
             }
             if (e.has("strikes")) s.strikes = int(e.number("strikes"));
             // A sapling is struck and nothing else is: a struck plant picked
@@ -146,6 +147,7 @@ bool Forage::load_config(const char* path, std::string& error) {
                 col("berry", s.berry);
                 col("flower", s.flower);
                 col("bark", s.bark);
+                col("stone", s.stone);
             }
             species_.push_back(s);
         }
@@ -165,6 +167,7 @@ bool Forage::load_config(const char* path, std::string& error) {
 void Forage::build_models(const Species& sp, std::vector<Vertex>& vtx, std::vector<uint32_t>& idx) {
     if (sp.form == Form::Sapling) { build_sapling(sp, vtx, idx); return; }
     if (sp.form == Form::Branch) { build_branch(sp, vtx, idx); return; }
+    if (sp.form == Form::Stone) { build_stone(sp, vtx, idx); return; }
     float leaf[3], berry[3], flower[3];
     for (int k = 0; k < 3; ++k) {
         leaf[k] = srgb_to_linear(sp.leaf[k]);
@@ -585,6 +588,112 @@ void Forage::build_branch(const Species& sp, std::vector<Vertex>& vtx, std::vect
     }
 }
 
+// A loose stone, 0.6 across at scale 1 (the strawberry's convention, so
+// scale_of serves it; at size 0.4 it is 34-48 cm, bigger than a real pebble
+// so it reads from a few metres off, and the grass is kept off a ring well
+// past it (clear_tops) or a meadow's half metre of sward hides it whole): an icosphere flattened to about half
+// its width, its vertices pushed in and out, then cut by a few random planes
+// into facets as layer 9's boulders are, and drawn FLAT-shaded (every
+// triangle its own three vertices), which is what makes it read as stone
+// rather than as a lump of clay. Its foot sits a little under the ground.
+// One part; picked, it is gone for good.
+void Forage::build_stone(const Species& sp, std::vector<Vertex>& vtx, std::vector<uint32_t>& idx) {
+    float col[3];
+    for (int k = 0; k < 3; ++k) col[k] = srgb_to_linear(sp.stone[k]);
+    // An icosahedron subdivided twice: 320 faces.
+    const float t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    std::vector<V3> p0 = {v3(-1, t, 0), v3(1, t, 0), v3(-1, -t, 0), v3(1, -t, 0), v3(0, -1, t), v3(0, 1, t),
+                          v3(0, -1, -t), v3(0, 1, -t), v3(t, 0, -1), v3(t, 0, 1), v3(-t, 0, -1), v3(-t, 0, 1)};
+    std::vector<uint32_t> f0 = {0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2,
+                                10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5,
+                                2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+    for (V3& q : p0) q = norm(q);
+    for (int level = 0; level < 2; ++level) {
+        std::vector<uint32_t> f1;
+        std::unordered_map<uint64_t, uint32_t> mid;
+        auto midpoint = [&](uint32_t a, uint32_t b) {
+            const uint64_t key = a < b ? (uint64_t(a) << 32) | b : (uint64_t(b) << 32) | a;
+            const auto it = mid.find(key);
+            if (it != mid.end()) return it->second;
+            p0.push_back(norm(p0[a] + p0[b]));
+            const uint32_t m = uint32_t(p0.size() - 1);
+            mid[key] = m;
+            return m;
+        };
+        for (size_t k = 0; k < f0.size(); k += 3) {
+            const uint32_t a = f0[k], b = f0[k + 1], c = f0[k + 2];
+            const uint32_t ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+            const uint32_t tri[12] = {a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca};
+            f1.insert(f1.end(), tri, tri + 12);
+        }
+        f0.swap(f1);
+    }
+    for (int var = 0; var < kVariants; ++var) {
+        Rng rng(0x53544f4eull * uint64_t(var + 7) ^ uint64_t(std::hash<std::string>()(sp.name)));
+        // The overall shape: wider one way than the other, flat-ish.
+        const float sx = rng.in(0.85f, 1.15f), sz = rng.in(0.70f, 1.0f), sy = rng.in(0.42f, 0.58f);
+        // Lumps: a few random directions pushed out or in.
+        V3 lump_d[5];
+        float lump_a[5];
+        for (int l = 0; l < 5; ++l) {
+            lump_d[l] = norm(v3(rng.in(-1, 1), rng.in(-0.6f, 1.0f), rng.in(-1, 1)));
+            lump_a[l] = rng.in(-0.10f, 0.14f);
+        }
+        // Facets: planes that slice off a little of the side they face.
+        V3 cut_n[6];
+        float cut_d[6];
+        for (int c = 0; c < 6; ++c) {
+            cut_n[c] = norm(v3(rng.in(-1, 1), rng.in(-0.3f, 1.0f), rng.in(-1, 1)));
+            cut_d[c] = rng.in(0.78f, 0.92f);
+        }
+        std::vector<V3> p(p0.size());
+        for (size_t k = 0; k < p0.size(); ++k) {
+            V3 q = p0[k];
+            float r = 1.0f;
+            for (int l = 0; l < 5; ++l) {
+                const float d = std::max(0.0f, dot(q, lump_d[l]));
+                r += lump_a[l] * d * d * d;
+            }
+            q = q * r;
+            for (int c = 0; c < 6; ++c) {
+                const float over = dot(q, cut_n[c]) - cut_d[c];
+                if (over > 0.0f) q = q - cut_n[c] * over;
+            }
+            p[k] = v3(q.x * sx * 0.3f, q.y * sy * 0.3f, q.z * sz * 0.3f);
+        }
+        // Its lowest point a fifth of its height under the ground.
+        float lo = 1e30f, hi = -1e30f;
+        for (const V3& q : p) { lo = std::min(lo, q.y); hi = std::max(hi, q.y); }
+        const float drop = lo + 0.2f * (hi - lo);
+        Model m;
+        m.first = uint32_t(idx.size());
+        for (size_t k = 0; k < f0.size(); k += 3) {
+            V3 a = p[f0[k]], b = p[f0[k + 1]], c = p[f0[k + 2]];
+            a.y -= drop; b.y -= drop; c.y -= drop;
+            if (a.y < -0.02f && b.y < -0.02f && c.y < -0.02f) continue;   // buried: never seen
+            const V3 n = norm(cross(b - a, c - a));
+            const V3 q3[3] = {a, b, c};
+            for (int e = 0; e < 3; ++e) {
+                Vertex x;
+                x.pos[0] = q3[e].x; x.pos[1] = q3[e].y; x.pos[2] = q3[e].z;
+                x.nrm[0] = n.x; x.nrm[1] = n.y; x.nrm[2] = n.z;
+                // uv: the vertex's own place on the stone, for the shader's mottle.
+                x.uv[0] = q3[e].x * 9.0f + q3[e].y * 4.0f;
+                x.uv[1] = q3[e].z * 9.0f - q3[e].y * 5.0f;
+                x.kind = 7.0f;
+                x.col[0] = col[0]; x.col[1] = col[1]; x.col[2] = col[2];
+                vtx.push_back(x);
+                idx.push_back(uint32_t(vtx.size() - 1));
+            }
+        }
+        m.count = uint32_t(idx.size()) - m.first;
+        models_.push_back(m);
+        Model none = {uint32_t(idx.size()), 0};
+        models_.push_back(none);
+        models_.push_back(none);
+    }
+}
+
 bool Forage::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
                   const char* archetypes_path, std::string& error) {
     if (!load_config(archetypes_path, error)) return false;
@@ -823,6 +932,7 @@ float Forage::scale_of(const worldgen::ForageInstance& f) const {
 float Forage::pick_height(const worldgen::ForageInstance& f) const {
     switch (form_of(f)) {
     case Form::Branch: return 0.012f * scale_of(f);
+    case Form::Stone: return 0.08f * scale_of(f);
     case Form::Sapling: return 0.3f * scale_of(f);
     default: return 0.12f * scale_of(f);
     }
@@ -933,7 +1043,7 @@ bool Forage::aim(const float eye[3], const float dir[3], const float hand[3], fl
         }
         // A sapling is struck, never picked (aim_strike).
         if (form_of(f) == Form::Sapling) continue;
-        const float tol = (form_of(f) == Form::Branch ? 0.22f : 0.32f) * scale_of(f);
+        const float tol = (form_of(f) == Form::Branch ? 0.22f : form_of(f) == Form::Stone ? 0.36f : 0.32f) * scale_of(f);
         if (perp2 > tol * tol) continue;
         if (!ripe(f.id, now)) continue;
         const float score = t + 3.0f * std::sqrt(perp2);
@@ -1044,7 +1154,7 @@ void Forage::clear_tops(int sx0, int sz0, float* tops) const {
         // The grass kept off a plant's foot goes with its size; a sapling
         // only at its stem, a branch along its length.
         const Form fm = form_of(f);
-        const float k = fm == Form::Sapling ? 0.12f : fm == Form::Branch ? 0.34f : r;
+        const float k = fm == Form::Sapling ? 0.12f : fm == Form::Branch ? 0.34f : fm == Form::Stone ? 1.3f : r;
         const float rr = k * scale_of(f);
         if (f.x < x0 - rr || f.x > x0 + 16.0f + rr || f.z < z0 - rr || f.z > z0 + 16.0f + rr) continue;
         const int hx0 = std::max(0, int(std::floor((f.x - rr - x0) * 2.0f)));

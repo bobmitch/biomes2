@@ -49,6 +49,10 @@ struct TreeLook {
     float nominal_height = 15.0f; // metres the mesh is built at
     float bend = 1.0f;            // how far the wind bends it: a birch more, a spruce less (tree_sway.h)
     float roots = 1.0f;           // the root flare and buttresses at the base: a beech's more, a birch's less
+    // How hard the wood is to cut: the least axe `tier` (items.json's
+    // tool.tier) that bites into it -- 1 a wooden axe, 2 stone, 3 none yet.
+    // Gameplay, read by felling; worldgen never sees it.
+    int   hardness = 1;
     // A CC0 bark scan (assets/textures/scans.json), retinted to `bark`;
     // empty keeps the procedural bark. The renderer fills the rest from the
     // scan library before the trees initialise.

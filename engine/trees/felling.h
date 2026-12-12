@@ -101,7 +101,8 @@ public:
         kChopHit,           // a tree or a log took it and held
         kChopFelled,        // a standing tree came down
         kChopSplit,         // a whole log broke in two
-        kChopBilleted       // half a log came apart into firewood
+        kChopBilleted,      // half a log came apart into firewood
+        kChopTooHard        // the wood is harder than the axe (Blow::need_tier)
     };
     struct Blow {
         int      result = kChopNothing;
@@ -111,6 +112,7 @@ public:
         int      hits = 0;        // chops in, and ...
         int      need = 0;        // ... chops the whole thing takes
         int      wood = 0;        // wood in the billets kChopBilleted made
+        int      need_tier = 0;   // kChopTooHard: the least axe tier that bites
     };
 
     void init(Renderer* r, PhysicsWorld* p) { renderer_ = r; physics_ = p; }
@@ -190,7 +192,14 @@ public:
     // One swing from `eye` along `dir`, taking `damage` health off whatever
     // it meets -- items.json's tool.damage, of which the reference axe's
     // `logs.chop_damage` is one chop of a standing tree.
-    int chop(const float eye[3], const float dir[3], float time, float damage, Blow* out = nullptr);
+    // `tier` is the axe's material tier (items.json tool.tier): wood whose
+    // species is harder takes nothing and the swing answers kChopTooHard,
+    // standing tree or felled log alike. 0 gates nothing (tests).
+    int chop(const float eye[3], const float dir[3], float time, float damage, Blow* out = nullptr,
+             int tier = 0);
+    // The least axe tier that cuts a species' wood (archetypes.json
+    // `hardness`, 1 when it says nothing).
+    int species_hardness(int species) const;
     // Would a swing meet wood -- a standing trunk or a log -- and how far
     // along the ray? Takes nothing off it (a punch asks this).
     bool wood_in_reach(const float eye[3], const float dir[3], float& dist) const;

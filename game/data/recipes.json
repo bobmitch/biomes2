@@ -11,9 +11,9 @@
     },
     {
       "id": "axe",
-      "name": "Axe",
-      "_note": "TEMPORARY: wood alone, by hand, so the bare-handed start (punched saplings, fallen branches) leads to the axe. A real axe wants a stone or flint head and cordage; none of those exist yet.",
-      "description": "A heavy wooden head lashed to a haft. It will fell a tree, slowly.",
+      "name": "Wooden axe",
+      "_note": "By hand, from wood alone, so the bare-handed start (punched saplings, fallen branches) leads to it. Fells only soft wood (tool.tier 1); the stone axe is the next step.",
+      "description": "A heavy wooden head lashed to a haft. It fells birch, alder and willow, slowly.",
       "item": "axe",
       "category": "tools",
       "cost": [{"item": "wood", "count": 6}]
@@ -25,6 +25,15 @@
       "item": "club",
       "category": "tools",
       "cost": [{"item": "wood", "count": 4}]
+    },
+    {
+      "id": "stone_axe",
+      "name": "Stone axe",
+      "description": "A stone head on a wooden haft. Bites into oak, maple and beech.",
+      "item": "stone_axe",
+      "station": "workbench",
+      "category": "tools",
+      "cost": [{"item": "wood", "count": 3}, {"item": "stone", "count": 2}]
     },
     {
       "id": "torch",
@@ -52,9 +61,9 @@
      "station": "workbench", "category": "building/walls",
      "cost": [{"item": "wood", "count": 2}]},
     {"id": "campfire", "name": "Campfire", "piece": "campfire", "category": "building/lights",
-     "description": "A ring of stones and a stack of wood. Light, warmth, and something to sit by.",
-     "_note": "FREE FOR NOW, and needs no bench: the real cost is still to be decided. A piece with an empty cost is known from the start.",
-     "cost": []},
+     "description": "A ring of stones and a stack of wood. Burns a wood a day; E with wood in the bag feeds it, up to ten.",
+     "_note": "Needs no bench: a first night's fire comes before a workbench. The 4 wood is its first fuel (pieces.json `fuel`), so it is lit for four game days when it goes up.",
+     "cost": [{"item": "stone", "count": 4}, {"item": "wood", "count": 4}]},
     {"id": "candle", "name": "Candle", "piece": "candle",
      "station": "workbench", "category": "building/lights",
      "cost": [{"item": "wood", "count": 1}]},
