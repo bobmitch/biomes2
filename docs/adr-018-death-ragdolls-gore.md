@@ -1,0 +1,187 @@
+# ADR-018: What a death leaves -- thrown loot, ragdolls, and the body bursting
+
+Status: **proposed**, 2026-12-12. **Phase 1 is built** (loot thrown out of
+the body as physics objects, a shape per item, caught by E or by touch:
+`--combat-test` E, and resting loot presses the grass flat so it can be
+found). Phases 2-4 are not. Not yet played in the window.
+
+Decided with Mitch on 2026-12-12:
+
+- **Loot comes out of the body as physics objects**, popped out so it
+  scatters, and is collectable once at rest -- or DURING its flight: E on
+  one mid-air, and a drop still in the air that hits the player is caught
+  outright. "Be fun to catch stuff."
+- **The corpse is an ARTICULATED ragdoll, for every kind** -- the
+  quadrupeds and the humanoids (the mimic and the Satyr Lord, on the
+  player's 65-joint mesh) -- with a mass from its body.
+- **Once it has come to rest, after a short delay, it EXPLODES**: it
+  twitches and swells for about 1.5 s, then bursts into physics chunks
+  (bouncing off terrain, logs and buildings) and several GPU particle
+  systems (blood, a mist, small bits).
+- **The blast SHOVES what is near it and hurts nothing**: loot, logs, other
+  corpses, the player.
+- **Blood leaves SPLATS** on the ground, logs and walls, fading over a few
+  minutes; chunks lie a while and fade.
+- **Every kind explodes, each with its own gore**: a `gore` block in
+  creatures.json (blood colour, chunk colours, how much). The mimic may
+  bleed black; the Satyr Lord goes bigger.
+- **A display option, "Gore"**: a slider, 0 (no burst -- the body just
+  fades) to 3x (ludicrous), 1 by default, scaled by body size.
+
+## Context
+
+- **A drop was SET DOWN, never dropped** (drops.h, ADR-009 decision 12b):
+  placed on the edited ground under it with a static capsule and no falling
+  phase, because a dynamic heap of logs kept coming to rest standing on its
+  ends. That was right for firewood and is wrong for a sheep's loot, which
+  should come out of the sheep.
+- **Every drop was a heap of three logs, tinted.** Wool and mutton were
+  firewood-shaped -- invisible as a problem while they never moved, and
+  absurd once a "log heap" is tumbling through the air off a dead sheep.
+- **A dead quadruped plays a roll-over clip for 12 s and sinks**
+  (`Corpse` in main.cpp); a dead humanoid simply vanishes. Nothing about a
+  body has a physics body once it is dead.
+- **The particle layer already does most of a burst's spray** (ADR-008):
+  ballistic cutout kinds that collide with the near field, `blood` among
+  them, and ADR-013's sorted translucent pass for anything soft. What it
+  does not do is BOUNCE OFF A LOG: the near field's occupancy is terrain at
+  1 m, so anything that must roll over a felled trunk or rattle off a wall
+  has to be a Jolt body.
+- **There are no decals.** Nothing in the engine projects onto a surface
+  after the fact.
+
+## Decisions
+
+### 1. A drop is thrown, then set down
+
+A kill no longer calls `Drops::add`; it calls `Drops::throw_out`, which
+makes a drop with a DYNAMIC body at the creature's middle and a velocity:
+up `pop_up_ms`, out `pop_out_ms` on a bearing of its own, and a tumble of
+`pop_spin` rad/s (items.json's `drops` block), every roll from the
+creature's own hash so a death is repeatable. A drop of count n is thrown
+as up to `max_thrown` (8) separate objects, the count split between them,
+because six mutton coming out of a two-star sheep is six things in the air,
+not one.
+
+**A flying drop is never merged.** It settles when it has been under
+`settle_speed` (0.15 m/s) for `settle_s` (0.4 s), or Jolt has put it to
+sleep, or it has been in the air `air_max_s` (8 s) -- and settling is the
+old drop exactly: the body goes, the pose it came to rest in is kept, it
+merges into a resting drop of the same item within `merge_m`, and a bundle
+gets its static capsule. **So the cost is bounded by what is in the air**,
+and a field of loot after a hunt is the same handful of static poses it
+always was. A drop that settles below the ground under it (it fell through
+an edit seam) is put back on the ground.
+
+The other callers -- felled wood, a destroyed piece's refund, a spit taken
+down, a sapling's branches -- keep `add`. Wood coming apart is a round
+fading into a bundle where it stood, and nothing about that wanted to fly.
+
+### 2. A drop's shape is its item's
+
+items.json `drop_shape`, a closed vocabulary: `bundle` (the three logs, the
+default), `branch` (one stick), `haunch` (a joint of meat on a bone) and
+`fleece` (a lumpy tuft). The item's `drop_colour` still tints it. Each
+shape is ONE procedural mesh, drawn in one instanced call per shape, and a
+CONVEX HULL built from the same vertices for the flying body -- the felled
+pieces' rule that what collides and what is drawn come from one set of
+numbers. A vertex carries a MATERIAL as well as a position and normal (0
+the item's tint, 1 bone, 2 fleece), because a haunch is meat AND bone and
+no tint can say both.
+
+Mass is the shape's nominal one (a haunch 1.2 kg, a fleece 0.6, a bundle
+6), which only matters for how far the blast in phase 3 throws them.
+
+### 3. Caught by E, or by touch while in the air
+
+**E works on a moving drop** because `aim` reads the drop's live pose; a
+flying one gets a third more radius, since the crosshair is chasing it.
+
+**Touch catch**: a drop that is AIRBORNE -- no contact for the last
+`kAirborneGap` (0.1 s), and past a `catch_grace_s` (0.2 s) after being
+thrown, so the creature's own corpse is not a catcher -- whose swept path
+this frame passes within the player's capsule radius plus its own goes
+straight into the bag (`Caught: Raw mutton`). On foot only, and not when
+the bag has no room: a drop the player cannot hold bounces off them like
+any other. A drop rolling along the ground is NOT caught by walking into
+it; it is kicked, which is the bump mechanic (physics_world.h's `bumps()`),
+and E picks it up.
+
+### 4. Saving
+
+A flying drop is saved where it is, with a flag; it loads as a dynamic body
+at rest there, so a save taken mid-flight falls the rest of the way on
+load. `drops.bin` is DROPS003 (a flags byte); 001 and 002 still load.
+Nothing else in this ADR is saved: a ragdoll, a chunk, a splat is a
+moment, not a thing.
+
+### 5. The ragdoll (phase 2)
+
+Jolt's `Ragdoll`: a capsule per MAJOR bone and a swing-twist constraint per
+joint, built at startup per kind from its rig -- the quadruped rig's 25
+joints, and for the humanoids a reduced set of about twelve (pelvis, two
+spine, head, upper and lower arms and legs) with every other joint riding
+on its nearest mapped ancestor. Its mass is the body's VOLUME at 1000
+kg/m^3, times the star scale cubed. At death the ragdoll is posed from the
+animator's current pose with the velocity the creature was moving at, plus
+the killing blow's impulse at its point, and from then on the mesh is
+skinned from the ragdoll's bodies. A ragdoll is near the player by
+construction (a kill happens within reach), so its cost is a handful of
+them at once; `kMaxRagdolls` caps it and the oldest goes first.
+
+**Rest** is every part under 0.1 m/s for 0.5 s, or Jolt asleep, or 10 s.
+Then the **swell**: 1.5 s of the torso's bones scaled up to 1.25 with a
+twitch of noise, the delay and the length in the kind's `gore` block.
+
+### 6. The burst (phase 3)
+
+- **Chunks are Jolt bodies**: a few dozen convex lumps (meat, bone shards,
+  fleece, sized from the body and the kind's palette), bouncing off terrain,
+  logs and buildings, faded after `chunk_life_s`. A global cap
+  (`kMaxChunks`) retires the oldest, so ten bodies bursting at once cannot
+  cost more than one big one.
+- **Spray is particles**, in particles.json, as several rows: `gore_blood`
+  (cutout droplets, the existing `blood` row's look), `gore_bits` (small
+  cutout scraps), and `gore_mist` through ADR-013's TRANSLUCENT pass, which
+  was built for exactly this -- a few large soft elements, sorted and lit by
+  the six-way bake. A row's colour is overridden per burst by the kind's
+  blood colour, riding in the spawn request's spare words as the emitter
+  radius does.
+- **The blast** is an impulse on every dynamic body within `blast_m` --
+  drops (a resting drop is re-thrown: it gets a body again), logs, other
+  ragdolls, chunks -- and a knock on the player's velocity, falling off
+  with distance. No damage anywhere.
+- **The Gore slider** (Graphics, saved) multiplies every count and the
+  chunk size; at 0 the body fades with the trees' dither once it has
+  rested, and nothing bursts. Body size scales it first: a burst's budget
+  is proportional to the body's volume.
+
+### 7. Splats (phase 4)
+
+A small decal layer: oriented boxes projected onto the depth buffer in one
+screen-space pass before the composite, MULTIPLYING both scene targets by
+the blood's colour ratio (for a diffuse surface, multiplying the radiance
+by the ratio of albedos is changing the albedo), with a wet sheen and a fade
+over `splat_life_s`. Placed by CPU rays from the burst's centre into
+physics (terrain, logs, built pieces), not by reading GPU particle hits
+back: a ray is deterministic and needs no readback. `kMaxSplats` (256),
+oldest first.
+
+## Phases
+
+1. **Thrown loot** (decisions 1-4). Guard: `--combat-test` E -- a kill
+   throws its loot as flying drops, every one settles, the counts are the
+   roll's, a thrown drop is caught by touch and another by E mid-air, and
+   a save mid-flight falls on load.
+2. **Ragdolls** (decision 5). Guard: a kill on a slope ends with the body
+   down the slope from where it fell, every part on the ground and none
+   inside it.
+3. **The burst** (decision 6), and the Gore slider. Guard: chunks and
+   particles counted per gore level, 0 at 0, the blast moves a nearby drop.
+4. **Splats** (decision 7).
+
+## Not decided
+
+- Sound: there is no audio.
+- Whether a burst should ever hide loot inside the body (loot thrown out
+  of the explosion rather than at death). Today it is thrown at death.

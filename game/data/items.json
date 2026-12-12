@@ -52,12 +52,20 @@
     "debris_rest_s": 2.5,
     "debris_fade_s": 2.5
   },
-  "_note_drops": "An item lying on the ground (engine/props/drops.h, ADR-009 decision 12b): what a log billeted into firewood leaves, and later what a destroyed building piece refunds. A bundle is drawn the same whatever made it, so wood is wood. merge_m: a new bundle within this of one of the same item joins it instead of becoming a body of its own -- a wall coming down must not leave forty of them. despawn_days: game days before it is gone, compared against the clock, never a timer. A bundle is SET DOWN on the ground with a STATIC collider -- it never falls and cannot be shoved.",
+  "_note_drops": "An item lying on the ground (engine/props/drops.h, ADR-009 decision 12b): what a log billeted into firewood leaves, and later what a destroyed building piece refunds. A bundle is drawn the same whatever made it, so wood is wood. merge_m: a new bundle within this of one of the same item joins it instead of becoming a body of its own -- a wall coming down must not leave forty of them. despawn_days: game days before it is gone, compared against the clock, never a timer. A bundle is SET DOWN on the ground with a STATIC collider -- it never falls and cannot be shoved. LOOT FROM A KILL IS THROWN instead (docs/adr-018 decision 1): out of the body at pop_up_ms up and pop_out_ms out on a bearing of its own, tumbling at pop_spin rad/s, as up to max_thrown separate objects with the count split between them. A flying drop is never merged; it is at rest once under settle_speed m/s for settle_s, or after air_max_s, and is then an ordinary drop. A drop still in the air that hits the player is CAUGHT, once it is older than catch_grace_s. An item's drop_shape (bundle, branch, haunch, fleece) is what it looks like on the ground and what its flying body is.",
   "drops": {
     "merge_m": 0.8,
     "despawn_days": 3.0,
     "size": 0.85,
-    "fade_s": 1.0
+    "fade_s": 1.0,
+    "pop_up_ms": 3.6,
+    "pop_out_ms": 2.2,
+    "pop_spin": 7.0,
+    "max_thrown": 8,
+    "settle_speed": 0.15,
+    "settle_s": 0.4,
+    "air_max_s": 8.0,
+    "catch_grace_s": 0.2
   },
   "_note_start": "A NEW GAME STARTS WITH NOTHING: wood comes from saplings punched for their branches and from fallen branches picked up under the trees (archetypes.json forage), and the axe is made from it (recipes.json). The jackhammer is a testing tool and is in no recipe: --give jackhammer.",
   "start": [],
@@ -107,6 +115,7 @@
     {"id": "wool", "name": "Wool", "world": true, "kind": "resource", "stack": 50,
      "description": "A greasy fleece off an Amalthea. Spun at a workbench, it will clothe you.",
      "drop_colour": "#d8d0bc",
+     "drop_shape": "fleece",
      "icon": [
        {"e": [0.50, 0.58, 0.36, 0.26], "c": "#bcb39f"},
        {"e": [0.32, 0.46, 0.18, 0.16], "c": "#d8d0bc"},
@@ -119,6 +128,7 @@
     {"id": "raw_mutton", "name": "Raw mutton", "world": true, "kind": "resource", "stack": 20,
      "description": "A joint of sheep. Not to be eaten like this -- cook it over a fire.",
      "drop_colour": "#a8383a",
+     "drop_shape": "haunch",
      "icon": [
        {"e": [0.48, 0.54, 0.32, 0.24], "rot": -20, "c": "#9c2e32"},
        {"e": [0.46, 0.52, 0.26, 0.18], "rot": -20, "c": "#c4484a"},
@@ -131,6 +141,7 @@
      "description": "Roasted on a spit. Hearty, and it stays with you.",
      "food": {"health": 30, "stamina": 10, "regen": 2, "duration_s": 1200},
      "drop_colour": "#6e3e20",
+     "drop_shape": "haunch",
      "icon": [
        {"e": [0.48, 0.54, 0.32, 0.24], "rot": -20, "c": "#5a2e16"},
        {"e": [0.46, 0.52, 0.26, 0.18], "rot": -20, "c": "#8a4a22"},
@@ -142,6 +153,7 @@
     {"id": "burnt_meat", "name": "Burnt meat", "kind": "resource", "stack": 20,
      "description": "Left on the fire too long. Good for nothing now.",
      "drop_colour": "#2a2420",
+     "drop_shape": "haunch",
      "icon": [
        {"e": [0.48, 0.54, 0.30, 0.22], "rot": -20, "c": "#1c1816"},
        {"e": [0.46, 0.52, 0.24, 0.16], "rot": -20, "c": "#2e2622"},

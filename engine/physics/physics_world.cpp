@@ -544,6 +544,39 @@ uint32_t PhysicsWorld::add_debris(const float pos[3], const float rot[4], float 
     return h;
 }
 
+uint32_t PhysicsWorld::add_convex(const float* pts, unsigned n, const float pos[3], const float rot[4],
+                                  float mass, const float vel[3], const float spin[3]) {
+    if (!impl_ || !pts || n < 4) return 0;
+    JPH::Array<JPH::Vec3> hull;
+    hull.reserve(n);
+    for (unsigned i = 0; i < n; ++i) hull.push_back(JPH::Vec3(pts[i * 3 + 0], pts[i * 3 + 1], pts[i * 3 + 2]));
+    // A small convex radius: these are hand-sized things, and Jolt's
+    // default 5 cm would round a 12 cm joint of meat into a pebble.
+    JPH::ConvexHullShapeSettings ss(hull, 0.01f);
+    JPH::ShapeSettings::ShapeResult r = ss.Create();
+    if (r.HasError()) return 0;
+    JPH::BodyCreationSettings bcs(r.Get(), JPH::RVec3(pos[0], pos[1], pos[2]),
+                                  JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
+                                  JPH::EMotionType::Dynamic, Layers::MOVING);
+    bcs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+    bcs.mMassPropertiesOverride.mMass = mass > 0.05f ? mass : 0.05f;
+    bcs.mFriction = 0.8f;
+    bcs.mRestitution = 0.25f;
+    bcs.mLinearDamping = 0.1f;
+    bcs.mAngularDamping = 0.6f;
+    // Small and fast: without it a joint thrown at 5 m/s can pass through a
+    // heightfield in one step.
+    bcs.mMotionQuality = JPH::EMotionQuality::LinearCast;
+    bcs.mLinearVelocity = JPH::Vec3(vel[0], vel[1], vel[2]);
+    bcs.mAngularVelocity = JPH::Vec3(spin[0], spin[1], spin[2]);
+    const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(bcs, JPH::EActivation::Activate);
+    if (id.IsInvalid()) return 0;
+    const uint32_t h = id.GetIndexAndSequenceNumber();
+    props_[h] = id;
+    ++dynamic_props_;
+    return h;
+}
+
 void PhysicsWorld::remove_body(uint32_t handle) {
     if (!impl_) return;
     // Jolt reuses a handle's index, so a watch left on a body that has gone

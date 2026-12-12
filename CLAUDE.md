@@ -3037,6 +3037,39 @@ ground** -- everything picked up was picked from its own system by its own
 path, which is also why a dead creature drops nothing. This is that code,
 built once and shared.
 
+- **A KILL'S LOOT IS THROWN, NOT SET DOWN** (docs/adr-018 phase 1,
+  2026-12-12). `creature_drops` calls `Drops::throw_out`: a dynamic convex
+  hull (`PhysicsWorld::add_convex`, from the drawn vertices) out of the
+  body's middle at items.json's `pop_up_ms` / `pop_out_ms` / `pop_spin`,
+  as up to `max_thrown` (8) objects a kill with the count split between
+  them, every roll from the creature's hash. **A flying drop never merges**;
+  it settles under `settle_speed` for `settle_s`, or asleep, or after
+  `air_max_s`, and is then the old drop exactly -- body gone, pose kept,
+  merged within `merge_m`, a bundle's static capsule. So the cost is what
+  is in the air. Everything else (felled wood, refunds, a spit) still
+  calls `add`, and `add` now takes the ITEM'S shape unless asked for a
+  branch.
+- **A drop's SHAPE is its item's** (items.json `drop_shape`, a closed
+  vocabulary refused on a typo: `bundle`, `branch`, `haunch`, `fleece`),
+  one mesh and one instanced draw per shape, and a vertex `mat` (tint,
+  bone, fleece, meat) for what a tint cannot say. Wool is a fleece and the
+  muttons and burnt meat haunches. Haunches and fleeces take no collider at
+  rest.
+- **CAUGHT two ways**: E reads a flying drop's live pose (a third more
+  radius); and `drops_catch`, every frame on foot, takes any drop AIRBORNE
+  (`kAirborneGap`, no contact for 0.1 s, watched through Jolt's contact
+  listener) and older than `catch_grace_s` whose SWEPT path passes within
+  the player's capsule -- unless the bag lacks room. `drops.bin` is
+  DROPS003 (a flying flag: a save mid-flight falls on load).
+- **Resting loot presses the grass** (`stamp_trample`, 0.7 m, last in the
+  map's budget): a 15 cm joint in a 60 cm meadow was invisible otherwise.
+- **`--combat-test` E is the guard**: a two-star sheep throws 7 objects
+  holding all 9 items rolled, all at rest in 1.7 s within 1.8 m, none
+  keeping a body; one thrown at the chest is caught at 0.47 s, one landing
+  short is not, E takes one 1.2 m up in the air, and one saved mid-flight
+  lands on the real surface (0.02 m) after loading. Stills
+  `build/loot_flying.bmp` and `loot_rest.bmp`.
+
 - **A bundle, drawn the same whatever made it**: one procedural model
   (three short logs in a heap, cut ends and all), instanced on the
   TERRAIN's root signature after the mushrooms, tinted per item -- so a

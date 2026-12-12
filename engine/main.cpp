@@ -1339,6 +1339,32 @@ void toggle_walk() {
 // (ADR-009 decision 12b): the rounds fade out over kBilletFade and a
 // BUNDLE is left in each one's place -- the same object a destroyed
 // building piece will leave, so wood looks like wood whatever made it.
+// THE TOUCH CATCH (ADR-018 decision 3): loot still in the air that hits
+// the player goes into the bag. On foot only, and not past the bag's room
+// -- a drop the player cannot hold bounces off them like anything else.
+// Its own function so --combat-test drives what the window drives.
+uint64_t g_caught = 0;   // drops caught by touch this session (the reports)
+void drops_catch() {
+    if (!g_walk || !g_surv_ok || !g_renderer.drops().ready()) return;
+    const float r = g_physics.character_radius();
+    const float h = g_physics.character_body_height();
+    const float a[3] = {g_feet[0], g_feet[1] + r, g_feet[2]};
+    const float b[3] = {g_feet[0], g_feet[1] + (std::max)(h - r, r), g_feet[2]};
+    std::vector<engine::Drops::Catch> got;
+    g_renderer.drops().catches(a, b, r, got);
+    for (const engine::Drops::Catch& c : got) {
+        const int item = g_items.find(c.item);
+        if (item < 0) continue;
+        const int room = g_surv.inventory().room_for(item);
+        if (room < c.count) continue;
+        const int n = g_renderer.drops().take(c.id, c.count);
+        if (n <= 0) continue;
+        g_surv.give(item, n);
+        ++g_caught;
+        hud_say("Caught: " + (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name);
+    }
+}
+
 void drops_frame(float dt) {
     for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
         g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
@@ -1351,6 +1377,7 @@ void drops_frame(float dt) {
     }
     g_felling.clear_dropped();
     g_renderer.drops().update(dt, g_renderer.game_time());
+    drops_catch();
 }
 
 // --- Building (ADR-009 phase 2) ----------------------------------------
@@ -2340,6 +2367,39 @@ void stamp_trample() {
             tm.add(f.a[0], f.a[2], f.b[0], f.b[2], f.r, engine::TrampleMap::kMaxLean);
         }
     }
+
+    // Loot lying in the grass (ADR-018), nearest first and last in the
+    // budget: a joint of meat is 15 cm tall in a meadow 60 cm deep and
+    // vanished into it the moment it came to rest. Pressed like a log, so
+    // the grass round one lies flat while it is there and stands again
+    // once it is picked up -- found by the clearing it makes, as a forage
+    // plant is. Wider than the drop itself, or the blades at its edge lean
+    // over it.
+    if (g_renderer.drops().ready()) {
+        const std::vector<engine::Drops::Drop>& dl = g_renderer.drops().drops();
+        const float* from = g_walk ? g_feet : nullptr;
+        static std::vector<std::pair<float, size_t> > close_by;
+        close_by.clear();
+        for (size_t i = 0; i < dl.size(); ++i) {
+            const engine::Drops::Drop& d = dl[i];
+            if (d.going || d.shape == engine::Drops::Shape::Bundle) continue;   // a heap of logs shows
+            float d2 = 0.0f;
+            if (from) {
+                const float dx = d.pos[0] - from[0], dz = d.pos[2] - from[2];
+                d2 = dx * dx + dz * dz;
+                if (d2 > 40.0f * 40.0f) continue;
+            }
+            close_by.push_back(std::make_pair(d2, i));
+        }
+        std::sort(close_by.begin(), close_by.end());
+        for (size_t k = 0; k < close_by.size() && k < 16; ++k) {
+            const engine::Drops::Drop& d = dl[close_by[k].second];
+            // 0.7 m: the sward is 60 cm tall and a blade rooted just
+            // outside a tighter disc leans its tip straight over the drop.
+            const float r = d.shape == engine::Drops::Shape::Branch ? 0.3f : 0.7f;
+            tm.add(d.pos[0], d.pos[2], d.pos[0], d.pos[2], r, engine::TrampleMap::kMaxLean);
+        }
+    }
 }
 
 // The nearest live creatures, posed and handed to the character renderer,
@@ -2601,8 +2661,11 @@ void set_drop_tints() {
     if (!g_surv_ok) return;
     const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
     g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
-    for (int i = 0; i < g_items.size(); ++i)
+    for (int i = 0; i < g_items.size(); ++i) {
         if (g_items[i].has_drop_colour) g_renderer.drops().set_tint(g_items[i].id, g_items[i].drop_colour);
+        // ... and its shape there (ADR-018 decision 2).
+        g_renderer.drops().set_shape(g_items[i].id, engine::Drops::Shape(g_items[i].drop_shape));
+    }
 }
 
 uint64_t g_creature_drops = 0;   // items a kill has set down this session (the reports)
@@ -2626,6 +2689,7 @@ int creature_drops(const engine::mobs::Mob& m) {
     std::memcpy(&born, &m.born, sizeof born);
     uint64_t h = mix(mix(uint64_t(m.id) * 0x100000001B3ull ^ uint64_t(m.kind)) ^ born);
     int total = 0;
+    std::vector<std::pair<size_t, int> > rolled;   // entry, count
     for (size_t i = 0; i < K.drops.size(); ++i) {
         const engine::mobs::CreatureKind::Drop& d = K.drops[i];
         h = mix(h ^ (0xD5u + i));
@@ -2635,13 +2699,52 @@ int creature_drops(const engine::mobs::Mob& m) {
         const int base = d.count_min + int(h % uint64_t(span > 0 ? span : 1));
         const int count = int(std::floor(float(base) * mult + 0.5f));
         if (count <= 0) continue;
-        const float a = 2.39996f * float(i) + float(m.id % 7u);
-        const float at[3] = {m.pos[0] + std::sin(a) * 0.55f, m.pos[1], m.pos[2] + std::cos(a) * 0.55f};
-        if (g_renderer.drops().ready())
-            g_renderer.drops().add(d.item, count, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
-        else if (g_surv_ok && g_items.find(d.item) >= 0)
-            g_surv.give(g_items.find(d.item), count);   // no drop layer (--no-drops): straight into the bag
+        rolled.push_back(std::make_pair(i, count));
         total += count;
+    }
+    // THROWN OUT OF THE BODY (ADR-018 decision 1): from its middle, each
+    // object up and out on a bearing of its own, tumbling -- up to
+    // max_thrown objects for the whole kill, a count split between them,
+    // so six mutton out of a two-star sheep are things in the air. Every
+    // roll is the creature's own, so a death is repeatable.
+    int objects = 0;
+    for (const std::pair<size_t, int>& r : rolled) objects += r.second;
+    const int cap = g_items.drops.max_thrown;
+    float rad = 0.3f, height = 1.0f;
+    engine::mobs::body_capsule(K.size, rad, height);
+    const float mid[3] = {m.pos[0], m.pos[1] + height * 0.55f, m.pos[2]};
+    int thrown = 0;
+    for (size_t e = 0; e < rolled.size(); ++e) {
+        const engine::mobs::CreatureKind::Drop& d = K.drops[rolled[e].first];
+        int left = rolled[e].second;
+        // This entry's share of the objects, at least one.
+        int pieces = objects <= cap ? left : (std::max)(1, int(std::floor(float(cap) * float(left) / float(objects))));
+        pieces = (std::min)(pieces, left);
+        if (!g_renderer.drops().ready()) {
+            if (g_surv_ok && g_items.find(d.item) >= 0)
+                g_surv.give(g_items.find(d.item), left);   // no drop layer (--no-drops): straight into the bag
+            continue;
+        }
+        for (int p = 0; p < pieces; ++p) {
+            const int n = left / (pieces - p);
+            left -= n;
+            h = mix(h ^ (0x51u + uint64_t(thrown)));
+            const float u = float(h & 0xFFFFFFu) / 16777216.0f;
+            const float w = float((h >> 24) & 0xFFFFFFu) / 16777216.0f;
+            const float v = float((h >> 48) & 0xFFFFu) / 65536.0f;
+            // The golden angle spreads them round the body even when the
+            // hash bunches; a jitter keeps it from being a pattern.
+            const float bearing = 2.39996f * float(thrown) + u * 1.2f + float(m.id % 13u);
+            const float out = g_items.drops.pop_out_ms * (0.6f + 0.6f * w);
+            const float up = g_items.drops.pop_up_ms * (0.75f + 0.5f * v);
+            const float vel[3] = {std::sin(bearing) * out, up, std::cos(bearing) * out};
+            const float sp = g_items.drops.pop_spin;
+            const float spin[3] = {(u - 0.5f) * 2.0f * sp, (v - 0.5f) * sp, (w - 0.5f) * 2.0f * sp};
+            const float at[3] = {mid[0] + std::sin(bearing) * rad * 0.5f, mid[1],
+                                 mid[2] + std::cos(bearing) * rad * 0.5f};
+            g_renderer.drops().throw_out(d.item, n, at, vel, spin, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            ++thrown;
+        }
     }
     g_creature_drops += uint64_t(total);
     return total;
@@ -7946,6 +8049,221 @@ int run_combat_test() {
             check(!behind, "D7 ... and not with the camera turned away from it");
             C.clear();
         }
+    }
+
+    // ---- E. thrown loot (docs/adr-018 phase 1) ----------------------------
+    // A kill throws its loot out of the body as physics objects; every one
+    // comes to rest and is an ordinary drop again; one thrown at the player
+    // is caught by touch, one in the air is taken by E, and a save taken
+    // mid-flight falls the rest of the way on load.
+    std::fprintf(f, "\nE. thrown loot (docs/adr-018-death-ragdolls-gore.md, phase 1)\n");
+    if (g_renderer.drops().ready()) {
+        engine::Drops& DR = g_renderer.drops();
+        const engine::mobs::CreatureTable& T = g_creature_table;
+        const int sheep = T.find("amalthea");
+        const int im = g_items.find("raw_mutton");
+        DR.clear();
+        g_combat.clear();
+        C.clear();
+        const float dt = 1.0f / 60.0f;
+        auto tick = [&]() {
+            MSG msg = {};
+            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+            g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+            step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+            g_physics.character_position(g_feet);
+            tsim += dt;
+            g_felling.update(g_feet[0], g_feet[2], dt);
+            drops_frame(dt);
+        };
+        auto mutton_in_bag = [&]() { return im >= 0 ? g_surv.inventory().count_of(im) : 0; };
+
+        // E1. A two-star sheep 8 m off: its loot leaves the body flying.
+        float S[3] = {0, 0, 0};
+        bool sited = false;
+        for (int k = 0; k < 16 && !sited; ++k) {
+            const float a = float(k) * 0.3926991f;
+            const float x = player[0] + std::sin(a) * 8.0f, z = player[2] + std::cos(a) * 8.0f;
+            const float q[3] = {x, wg.height(x, z), z}, ext[3] = {1.0f, 4.0f, 1.0f};
+            if (g_nav.nearest(q, ext, walkflag, S)) sited = true;
+        }
+        check(sited && sheep >= 0, "E1 ground for a sheep 8 m from the player");
+        if (sited && sheep >= 0) {
+            const uint32_t id = C.spawn_at(sheep, S, 0.0f, 12.0 * 3600.0, 2);
+            const uint64_t before = g_creature_drops;
+            creature_died(id);
+            const int rolled = int(g_creature_drops - before);
+            int held = 0;
+            for (const engine::Drops::Drop& d : DR.drops()) held += d.count;
+            const size_t flying0 = DR.flying();
+            std::snprintf(buf, sizeof buf,
+                          "E1 a two-star amalthea throws %zu objects (max_thrown %d) holding %d items of the %d rolled; "
+                          "every one flying", flying0, g_items.drops.max_thrown, held, rolled);
+            check(flying0 >= 2 && int(flying0) <= g_items.drops.max_thrown && flying0 == DR.drops().size() &&
+                  held == rolled, buf);
+            float peak = -1e9f;
+            for (const engine::Drops::Drop& d : DR.drops()) peak = (std::max)(peak, d.pos[1]);
+            const float start_peak = peak;
+
+            // E2. They fly, land, and come to rest as ordinary drops.
+            // A still from beside the body as they leave it and another once
+            // they lie there: a capture renders without stepping physics, so
+            // each holds the moment it was taken.
+            auto still = [&](const char* path) {
+                // Standing eye height over the REAL ground 3 m off, looking
+                // at the drops' middle: the navmesh point is the 2.5D
+                // height, a metre under the surface here, and a camera
+                // placed from it sat in the grass.
+                float c[3] = {S[0], S[1], S[2]};
+                if (!DR.drops().empty()) {
+                    c[0] = c[1] = c[2] = 0.0f;
+                    for (const engine::Drops::Drop& d : DR.drops())
+                        for (int k = 0; k < 3; ++k) c[k] += d.pos[k] / float(DR.drops().size());
+                }
+                g_camera.x = c[0] + 2.1f; g_camera.z = c[2] - 2.1f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, c[1] + 6.0f) + 1.7f;
+                const float dx = c[0] - g_camera.x, dy = c[1] - g_camera.y, dz = c[2] - g_camera.z;
+                g_camera.yaw = std::atan2(dx, dz);
+                g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+                // What publish_character does in the window: the grass is
+                // pressed under what lies in it.
+                if (g_trample) stamp_trample();
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, path, e2);
+                std::fprintf(f, "      %s\n", path);
+            };
+            float t = 0.0f, spread = 0.0f, worst_y = 0.0f;
+            bool shot = false;
+            for (; t < 12.0f && DR.flying() > 0; t += dt) {
+                tick();
+                for (const engine::Drops::Drop& d : DR.drops()) peak = (std::max)(peak, d.pos[1]);
+                if (!shot && t > 0.22f) { still("build/loot_flying.bmp"); shot = true; }
+            }
+            still("build/loot_rest.bmp");
+            int held2 = 0;
+            for (const engine::Drops::Drop& d : DR.drops()) {
+                held2 += d.count;
+                const float dx = d.pos[0] - S[0], dz = d.pos[2] - S[2];
+                spread = (std::max)(spread, std::sqrt(dx * dx + dz * dz));
+                worst_y = (std::max)(worst_y, std::fabs(d.pos[1] - wg.height(d.pos[0], d.pos[2])));
+            }
+            std::snprintf(buf, sizeof buf,
+                          "E2 all at rest after %.2f s (air_max %.1f): %zu drops holding %d items, rose %.2f m over "
+                          "the throw, landed up to %.2f m out and within %.2f m of the ground",
+                          t, g_items.drops.air_max_s, DR.drops().size(), held2, peak - start_peak, spread, worst_y);
+            check(DR.flying() == 0 && t < g_items.drops.air_max_s + 0.1f && held2 == rolled &&
+                  peak - start_peak > 0.3f && spread > 0.4f && spread < 8.0f && worst_y < 1.5f, buf);
+            int lying = 0;
+            for (const engine::Drops::Drop& d : DR.drops()) lying += d.body == 0 ? 1 : 0;
+            std::snprintf(buf, sizeof buf, "E2 none keeps a body at rest (haunches and fleeces take no collider): %d of %zu",
+                          lying, DR.drops().size());
+            check(lying == int(DR.drops().size()), buf);
+            // ... and the shapes are the items' own.
+            bool shapes = true;
+            for (const engine::Drops::Drop& d : DR.drops())
+                shapes = shapes && d.shape == (d.item == "wool" ? engine::Drops::Shape::Fleece : engine::Drops::Shape::Haunch);
+            check(shapes, "E2 wool lies as a fleece and mutton as a haunch (items.json drop_shape)");
+        }
+        DR.clear();
+
+        // E3. THE TOUCH CATCH: a joint thrown at the player's chest from
+        // 3 m, arriving in half a second, goes into the bag in the air.
+        if (im >= 0) {
+            const float chest[3] = {player[0], player[1] + 1.1f, player[2]};
+            const float from[3] = {player[0] + 3.0f, player[1] + 1.4f, player[2]};
+            const float T0 = 0.5f;
+            const float vel[3] = {(chest[0] - from[0]) / T0, (chest[1] - from[1]) / T0 + 4.905f * T0,
+                                  (chest[2] - from[2]) / T0};
+            const float spin[3] = {0.0f, 3.0f, 0.0f};
+            const int bag0 = mutton_in_bag();
+            const uint64_t caught0 = g_caught;
+            const uint32_t tid = DR.throw_out("raw_mutton", 1, from, vel, spin, g_surv.game_seconds());
+            float t = 0.0f;
+            bool gone = false;
+            for (; t < 2.0f && !gone; t += dt) {
+                tick();
+                gone = true;
+                for (const engine::Drops::Drop& d : DR.drops()) gone = gone && d.id != tid;
+            }
+            std::snprintf(buf, sizeof buf,
+                          "E3 a joint thrown at the player from 3 m is CAUGHT in the air at %.2f s: mutton in the bag "
+                          "%d -> %d, catches %llu -> %llu",
+                          t, bag0, mutton_in_bag(), (unsigned long long)caught0, (unsigned long long)g_caught);
+            check(gone && mutton_in_bag() == bag0 + 1 && g_caught == caught0 + 1 && t < 0.8f, buf);
+            DR.clear();
+
+            // E4. ... and one thrown to land 2.5 m short of them is NOT.
+            const float short_to[3] = {player[0] + 2.5f, player[1], player[2]};
+            const float vel2[3] = {(short_to[0] - from[0]) / T0, (short_to[1] - from[1]) / T0 + 4.905f * T0, 0.0f};
+            const uint64_t caught1 = g_caught;
+            DR.throw_out("raw_mutton", 1, from, vel2, spin, g_surv.game_seconds());
+            for (float u = 0.0f; u < 4.0f && DR.flying() > 0; u += dt) tick();
+            std::snprintf(buf, sizeof buf, "E4 one that lands short is not caught: catches %llu -> %llu, %zu lying",
+                          (unsigned long long)caught1, (unsigned long long)g_caught, DR.drops().size());
+            check(g_caught == caught1 && DR.drops().size() == 1, buf);
+            DR.clear();
+
+            // E5. E ON ONE IN THE AIR: thrown straight up 1.6 m in front of
+            // the player, aimed at and picked up through pick_up() itself.
+            const float cd = g_cam_dist;
+            g_cam_dist = 0.0f;            // first person: the hand is the eye
+            float fwd0[3] = {1.0f, 0.0f, 0.0f};
+            const float at5[3] = {player[0] + 1.6f, player[1] + 1.0f, player[2]};
+            const float up5[3] = {0.0f, 3.0f, 0.0f};
+            const uint32_t eid = DR.throw_out("raw_mutton", 1, at5, up5, spin, g_surv.game_seconds());
+            for (int k = 0; k < 9; ++k) tick();      // 0.15 s: rising still
+            bool airborne = false;
+            float c5[3] = {0, 0, 0};
+            for (const engine::Drops::Drop& d : DR.drops())
+                if (d.id == eid) { airborne = d.flying; std::memcpy(c5, d.pos, sizeof c5); }
+            g_camera.x = player[0]; g_camera.y = player[1] + 1.6f; g_camera.z = player[2];
+            const float dx = c5[0] - g_camera.x, dy = c5[1] + 0.06f - g_camera.y, dz = c5[2] - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+            g_camera.forward(fwd0);
+            const int bag5 = mutton_in_bag();
+            pick_up();
+            bool still = false;
+            for (const engine::Drops::Drop& d : DR.drops()) still = still || d.id == eid;
+            std::snprintf(buf, sizeof buf,
+                          "E5 E takes one still in the air (flying %d, %.2f m up): mutton %d -> %d",
+                          airborne ? 1 : 0, c5[1] - player[1], bag5, mutton_in_bag());
+            check(airborne && !still && mutton_in_bag() == bag5 + 1, buf);
+            g_cam_dist = cd;
+            DR.clear();
+
+            // E6. A SAVE MID-FLIGHT: it loads flying and falls.
+            const float at6[3] = {player[0] + 4.0f, player[1] + 3.0f, player[2] + 4.0f};
+            const float zero[3] = {0.0f, 0.0f, 0.0f};
+            DR.throw_out("raw_mutton", 1, at6, zero, zero, g_surv.game_seconds());
+            for (int k = 0; k < 6; ++k) tick();
+            std::string err;
+            const float y_saved = DR.drops().empty() ? 0.0f : DR.drops()[0].pos[1];
+            const bool saved = DR.save("build/combat_drops.bin", 0x18u, err);
+            DR.clear();
+            bool mis = false;
+            const bool loaded = DR.load("build/combat_drops.bin", 0x18u, err, mis);
+            const bool flew = DR.flying() == 1;
+            for (float u = 0.0f; u < 4.0f && DR.flying() > 0; u += dt) tick();
+            const float y_rest = DR.drops().empty() ? 1e9f : DR.drops()[0].pos[1];
+            // Against the REAL surface (the edited field marched down), not
+            // the 2.5D height, which layer 6's overhang term leaves metres
+            // off in places.
+            const float ground6 = DR.drops().empty() ? 0.0f
+                : g_renderer.ground_below(DR.drops()[0].pos[0], DR.drops()[0].pos[2], y_saved + 1.0f);
+            std::snprintf(buf, sizeof buf,
+                          "E6 saved mid-flight %.2f m over the ground, loaded flying (%d), came to rest %.2f m over it "
+                          "(the 2.5D height says %.2f)",
+                          y_saved - ground6, flew ? 1 : 0, y_rest - ground6, y_rest - wg.height(at6[0], at6[2]));
+            check(saved && loaded && flew && DR.flying() == 0 && y_rest < y_saved - 1.0f &&
+                  std::fabs(y_rest - ground6) < 0.5f, buf);
+            DR.clear();
+            std::remove("build/combat_drops.bin");
+        }
+    } else {
+        check(false, "E the drop layer is up");
     }
 
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);

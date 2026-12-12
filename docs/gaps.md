@@ -1582,6 +1582,29 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   creature blows both do); anything new that kills and does not, drops
   nothing.
 
+## What a death leaves (ADR-018; phase 1 built 2026-12-12)
+
+- **Phases 2-4 are not built**: the corpse is still the roll-over clip
+  (humanoids vanish), nothing bursts, there is no Gore slider and no
+  splats. [ADR-018]
+- **Thrown loot has not been PLAYED**: `--combat-test` E throws, settles,
+  catches by touch and by E, and saves mid-flight, all headless; nobody has
+  run under a falling joint of meat in the window yet. pop_up_ms 3.6 and
+  pop_out_ms 2.2 are first guesses -- they scatter a kill's loot about
+  1.8 m out and it is at rest in under two seconds.
+- **Loot is still half hidden in a tall meadow.** The grass is pressed flat
+  0.7 m round anything at rest (the trample map, sixteen nearest, last in
+  its 64-capsule budget), which shows a clearing and most of the drop, but
+  a 15 cm joint in 60 cm of sward is found by its clearing more than by
+  itself. A highlight on the nearest pickable drop would settle it.
+- **A haunch reads as a red ball past a few metres**: the bone is 4.5 cm
+  across. The shapes are a prototype's (visual polish deferred).
+- **A drop at rest cannot be kicked again**: once settled it has no body
+  (haunches and fleeces have no collider at all), so walking into it does
+  nothing until phase 3's blast re-throws it.
+- **The touch catch is silent and instant**: no animation, no sound (there
+  is none), only the HUD line.
+
 ## Future design: NPC simulation by distance (nothing built)
 
 *ADR-007 settles this for CREATURES: a zone that leaves the active area

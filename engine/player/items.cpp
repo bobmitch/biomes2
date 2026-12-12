@@ -192,8 +192,21 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("despawn_days", d.despawn_days);
             num("size", d.size);
             num("fade_s", d.fade_s);
+            num("pop_up_ms", d.pop_up_ms);
+            num("pop_out_ms", d.pop_out_ms);
+            num("pop_spin", d.pop_spin);
+            num("settle_speed", d.settle_speed);
+            num("settle_s", d.settle_s);
+            num("air_max_s", d.air_max_s);
+            num("catch_grace_s", d.catch_grace_s);
+            if (p.has("max_thrown")) d.max_thrown = int(p.number("max_thrown"));
             if (d.merge_m < 0.0f || d.despawn_days <= 0.0f || d.size <= 0.02f || d.fade_s <= 0.0f)
                 throw std::runtime_error("drops: merge_m >= 0, despawn_days, size and fade_s > 0");
+            if (d.pop_up_ms < 0.0f || d.pop_out_ms < 0.0f || d.pop_spin < 0.0f || d.max_thrown < 1 ||
+                d.max_thrown > 32 || d.settle_speed <= 0.0f || d.settle_s <= 0.0f || d.air_max_s <= 0.0f ||
+                d.catch_grace_s < 0.0f)
+                throw std::runtime_error("drops: pop_* >= 0, 1 <= max_thrown <= 32, settle_speed, "
+                                         "settle_s and air_max_s > 0, catch_grace_s >= 0");
         }
         if (root.has("clock")) {
             const jsonlite::Value& c = root.at("clock");
@@ -250,6 +263,17 @@ bool ItemTable::load(const char* path, std::string& error) {
                 parse_colour(e.string("drop_colour"), c);
                 for (int k = 0; k < 3; ++k) d.drop_colour[k] = c[k];
                 d.has_drop_colour = true;
+            }
+            if (e.has("drop_shape")) {
+                // A closed vocabulary: a typo would otherwise draw a joint
+                // of meat as a heap of logs and nobody would be told.
+                const std::string sh = e.string("drop_shape");
+                static const char* kShapes[] = {"bundle", "branch", "haunch", "fleece"};
+                d.drop_shape = -1;
+                for (int k = 0; k < 4; ++k) if (sh == kShapes[k]) d.drop_shape = k;
+                if (d.drop_shape < 0)
+                    throw std::runtime_error(d.id + ": drop_shape '" + sh +
+                                             "' is not bundle, branch, haunch or fleece");
             }
             if (e.has("icon")) {
                 const jsonlite::Array& ic = e.array("icon");

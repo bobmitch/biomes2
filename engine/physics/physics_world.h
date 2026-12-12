@@ -119,6 +119,13 @@ public:
     // tumble and settle, not bounce the log it came off.
     uint32_t add_debris(const float pos[3], const float rot[4], float radius, float density,
                         const float vel[3], const float spin[3]);
+    // An item thrown on the ground (ADR-018 decision 1): a CONVEX HULL of
+    // `n` points in the body's own frame, `mass` kilograms, thrown at `vel`
+    // with `spin`. The same points the drop is drawn from, so what
+    // collides is what is seen. Bouncier than a log and lightly damped:
+    // a joint of meat flung out of a sheep should skip and tumble.
+    uint32_t add_convex(const float* pts, unsigned n, const float pos[3], const float rot[4],
+                        float mass, const float vel[3], const float spin[3]);
     // Rocks (layer 9): a static mesh shape built once per model, in the
     // model's own unit space, and static bodies that scale and place it.
     // add_prop_mesh returns the shape's index, or -1.

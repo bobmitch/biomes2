@@ -105,6 +105,10 @@ struct ItemDef {
     // wool reads as wool and not as wood (ADR-017 decision 2).
     bool has_drop_colour = false;
     float drop_colour[3] = {0.5f, 0.5f, 0.5f};
+    // ... and its SHAPE there (items.json `drop_shape`, ADR-018 decision
+    // 2): 0 bundle (three logs, the default), 1 branch, 2 haunch (a joint
+    // of meat on a bone), 3 fleece. Drops::Shape's values.
+    int drop_shape = 0;
 };
 
 // One icon shape from its JSON ({"c": "#rrggbb", "e"|"r"|"p": [...]}), for
@@ -210,6 +214,15 @@ struct DropTuning {
     float despawn_days = 3.0f;   // game days before it goes, against the clock
     float size = 0.42f;          // the bundle, metres across
     float fade_s = 1.0f;         // ... and how long it takes to go
+    // THROWN loot (ADR-018 decision 1): what a kill pops out of the body.
+    float pop_up_ms = 3.6f;      // upward, m/s
+    float pop_out_ms = 2.2f;     // outward, m/s, each its own bearing
+    float pop_spin = 7.0f;       // tumble, rad/s
+    int   max_thrown = 8;        // separate objects a kill throws at most
+    float settle_speed = 0.15f;  // a flying drop slower than this ...
+    float settle_s = 0.4f;       // ... for this long has come to rest
+    float air_max_s = 8.0f;      // ... and none flies longer
+    float catch_grace_s = 0.2f;  // touch catch ignores a drop this young
 };
 
 struct StartItem {
