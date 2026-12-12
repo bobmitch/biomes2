@@ -1183,57 +1183,114 @@ int TreeFelling::species_hardness(int species) const {
 }
 
 int TreeFelling::chop(const float eye[3], const float dir[3], float time, float damage, Blow* out, int tier) {
-    Blow blow;
-    if (out) *out = blow;
+    if (out) *out = Blow();
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
-    const TreeRenderer& tr = renderer_->trees();
     const worldgen::TreeInstance* best = nullptr;
     uint64_t best_piece = 0;
     target(eye, dir, &best, &best_piece, nullptr);
-
     if (best) {
         const worldgen::TreeInstance t = *best;   // standing() changes if it falls
-        // Harder wood than the axe: it bounces off and takes nothing.
-        if (tier > 0 && species_hardness(t.species) > tier) {
-            blow.result = kChopTooHard;
-            blow.tree = t.id;
-            blow.need_tier = species_hardness(t.species);
-            if (out) *out = blow;
-            return kChopTooHard;
-        }
+        return chop_tree(t, time, damage, out, tier);
+    }
+    if (!best_piece) return kChopNothing;
+    return chop_piece(best_piece, time, damage, out, tier);
+}
+
+void TreeFelling::wood_near(const float p[3], float radius, std::vector<WoodShape>& out) const {
+    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return;
+    const TreeRenderer& tr = renderer_->trees();
+    const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
+    for (const worldgen::TreeInstance& t : st) {
         const TreeModel& m = tr.model(t.species, t.variant);
         const float s = t.height / tr.look(t.species).nominal_height;
-        const float trunk_r = m.trunk_radius * s;
-        const float health = tree_health(trunk_r);
-        const float took = damage_[t.id] + damage;
-        damage_[t.id] = took;
-        renderer_->tree_hit(t.id, time);
-        blow.tree = t.id;
-        blow.need = hits_needed(trunk_r);
-        blow.hits = (std::min)(blow.need, int(took / (std::max)(0.01f, tune_.chop_damage) + 0.999f));
-        if (took < health) {
-            blow.result = kChopHit;
-            if (out) *out = blow;
-            return kChopHit;
-        }
-        float rot[4];
-        tree_standing_rotation(t, rot);
-        // Where it goes is the TREE's business, not the axe's: the way it
-        // already leans, and a heading of its own from its id if it stands
-        // too straight to have one. Being able to aim a fall by walking
-        // round the trunk was most of what made it read as a kick.
-        float away[3];
-        if (!topple_lean(rot, away)) topple_heading(t.id, away);
-        const float base[3] = {t.x, t.y, t.z};
-        fell(t.id, t.species * kTreeVariants + (t.variant % kTreeVariants), s, base, rot, away, false);
-        blow.result = kChopFelled;
-        blow.hits = blow.need;
-        if (out) *out = blow;
-        return kChopFelled;
+        const float r = m.trunk_radius * s * 1.15f;   // a little generous: bark, flare
+        const float ox = p[0] - t.x, oz = p[2] - t.z;
+        if (ox * ox + oz * oz > (radius + r) * (radius + r)) continue;
+        WoodShape w;
+        w.key = t.id;
+        w.a[0] = t.x; w.a[1] = t.y - 0.3f; w.a[2] = t.z;
+        w.b[0] = t.x; w.b[1] = t.y + std::fmax(m.crown_base, 0.5f * m.top) * s; w.b[2] = t.z;
+        w.r = r;
+        out.push_back(w);
     }
+    for (std::unordered_map<uint64_t, Piece>::const_iterator it = pieces_.begin(); it != pieces_.end(); ++it) {
+        const Piece& q = it->second;
+        if (q.stage >= 2) continue;
+        WoodShape w;
+        w.piece = true;
+        w.key = q.key;
+        model_point(q.pos, q.rot, q.scale, q.ax_lo[0], q.lo, q.ax_lo[1], w.a);
+        model_point(q.pos, q.rot, q.scale, q.ax_hi[0], q.hi, q.ax_hi[1], w.b);
+        w.r = q.r + 0.1f;   // the axe has a head, not a point
+        // Near enough: the segment's nearest point to p, within the radius.
+        const float ab[3] = {w.b[0] - w.a[0], w.b[1] - w.a[1], w.b[2] - w.a[2]};
+        const float ap[3] = {p[0] - w.a[0], p[1] - w.a[1], p[2] - w.a[2]};
+        const float l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        float u = l2 > 1e-8f ? (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2 : 0.0f;
+        u = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
+        const float dx = ap[0] - ab[0] * u, dy = ap[1] - ab[1] * u, dz = ap[2] - ab[2] * u;
+        if (dx * dx + dy * dy + dz * dz > (radius + w.r) * (radius + w.r)) continue;
+        out.push_back(w);
+    }
+}
 
-    if (!best_piece) return kChopNothing;
-    std::unordered_map<uint64_t, Piece>::iterator pi = pieces_.find(best_piece);
+int TreeFelling::chop_wood(const WoodShape& w, float time, float damage, Blow* out, int tier) {
+    if (out) *out = Blow();
+    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
+    if (w.piece) return chop_piece(w.key, time, damage, out, tier);
+    for (const worldgen::TreeInstance& t : renderer_->tree_field().standing())
+        if (t.id == uint32_t(w.key)) {
+            const worldgen::TreeInstance copy = t;   // standing() changes if it falls
+            return chop_tree(copy, time, damage, out, tier);
+        }
+    return kChopNothing;
+}
+
+int TreeFelling::chop_tree(const worldgen::TreeInstance& t, float time, float damage, Blow* out, int tier) {
+    Blow blow;
+    const TreeRenderer& tr = renderer_->trees();
+    // Harder wood than the axe: it bounces off and takes nothing.
+    if (tier > 0 && species_hardness(t.species) > tier) {
+        blow.result = kChopTooHard;
+        blow.tree = t.id;
+        blow.need_tier = species_hardness(t.species);
+        if (out) *out = blow;
+        return kChopTooHard;
+    }
+    const TreeModel& m = tr.model(t.species, t.variant);
+    const float s = t.height / tr.look(t.species).nominal_height;
+    const float trunk_r = m.trunk_radius * s;
+    const float health = tree_health(trunk_r);
+    const float took = damage_[t.id] + damage;
+    damage_[t.id] = took;
+    renderer_->tree_hit(t.id, time);
+    blow.tree = t.id;
+    blow.need = hits_needed(trunk_r);
+    blow.hits = (std::min)(blow.need, int(took / (std::max)(0.01f, tune_.chop_damage) + 0.999f));
+    if (took < health) {
+        blow.result = kChopHit;
+        if (out) *out = blow;
+        return kChopHit;
+    }
+    float rot[4];
+    tree_standing_rotation(t, rot);
+    // Where it goes is the TREE's business, not the axe's: the way it
+    // already leans, and a heading of its own from its id if it stands
+    // too straight to have one. Being able to aim a fall by walking
+    // round the trunk was most of what made it read as a kick.
+    float away[3];
+    if (!topple_lean(rot, away)) topple_heading(t.id, away);
+    const float base[3] = {t.x, t.y, t.z};
+    fell(t.id, t.species * kTreeVariants + (t.variant % kTreeVariants), s, base, rot, away, false);
+    blow.result = kChopFelled;
+    blow.hits = blow.need;
+    if (out) *out = blow;
+    return kChopFelled;
+}
+
+int TreeFelling::chop_piece(uint64_t key, float time, float damage, Blow* out, int tier) {
+    Blow blow;
+    std::unordered_map<uint64_t, Piece>::iterator pi = pieces_.find(key);
     if (pi == pieces_.end()) return kChopNothing;
     Piece& p = pi->second;
     const int hard = species_hardness(int(p.model / kTreeVariants));

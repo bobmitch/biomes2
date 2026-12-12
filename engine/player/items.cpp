@@ -14,6 +14,10 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (t.has("damage")) out.damage = float(t.number("damage"));
     if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
     if (t.has("tier")) out.tier = int(t.number("tier"));
+    if (t.has("arc_deg")) out.arc_deg = float(t.number("arc_deg"));
+    if (t.has("arc_v_deg")) out.arc_v_deg = float(t.number("arc_v_deg"));
+    if (out.arc_deg < 0.0f || out.arc_deg > 240.0f || out.arc_v_deg < 0.0f || out.arc_v_deg > 150.0f)
+        throw std::runtime_error(who + ": tool arc_deg is 0 to 240 and arc_v_deg 0 to 150");
     if (out.tier < 0 || out.tier > 9) throw std::runtime_error(who + ": tool tier is 0 to 9");
     if (t.has("impact_s")) out.impact_s = float(t.number("impact_s"));
     if (t.has("recover_s")) out.recover_s = float(t.number("recover_s"));

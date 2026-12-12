@@ -1116,6 +1116,23 @@ bool Forage::aim_strike(const float eye[3], const float dir[3], const float hand
     return best < 1e29f;
 }
 
+void Forage::strike_shapes(const float p[3], float radius, double now, std::vector<StrikeShape>& out) const {
+    for (const worldgen::ForageInstance& f : plants_) {
+        if (form_of(f) != Form::Sapling || !ripe(f.id, now)) continue;
+        const float fx = f.x - p[0], fz = f.z - p[2];
+        if (fx * fx + fz * fz > (radius + 0.5f) * (radius + 0.5f)) continue;
+        const float sc = scale_of(f);
+        StrikeShape s;
+        s.id = f.id;
+        s.species = f.species;
+        s.foot[0] = f.x; s.foot[1] = f.y; s.foot[2] = f.z;
+        s.height = 0.6f * sc;          // aim_strike's stem
+        s.stem_r = 0.06f * sc;         // ... and its tolerance, thin at the foot
+        s.crown_r = 0.2f * sc;         // ... and wide up in the leaves
+        out.push_back(s);
+    }
+}
+
 Forage::Strike Forage::strike(uint32_t id, double now) {
     Strike r;
     if (!ripe(id, now)) return r;

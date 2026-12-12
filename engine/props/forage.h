@@ -136,6 +136,18 @@ public:
     // `hand` -- its stem, foot to crown -- and in front of `occluder`.
     bool aim_strike(const float eye[3], const float dir[3], const float hand[3], float reach,
                     float occluder, double now, Hit& out) const;
+    // THE STRUCK KINDS AS A SWING FINDS THEM (the swing volume,
+    // engine/player/swing_volume.h): every ripe sapling whose foot is within
+    // `radius` of `p`, as its stem (foot to crown, aim_strike's own
+    // tolerance at the bottom of it) and its crown (wide, up in the leaves).
+    struct StrikeShape {
+        uint32_t id = 0;
+        int species = -1;
+        float foot[3] = {0, 0, 0};
+        float height = 0.0f;           // foot to crown
+        float stem_r = 0.0f, crown_r = 0.0f;
+    };
+    void strike_shapes(const float p[3], float radius, double now, std::vector<StrikeShape>& out) const;
     // A blow at one: what it knocks off, and whether that was the last of it.
     struct Strike {
         int   gives = 0;               // of its species' item; 0: not there, or already gone

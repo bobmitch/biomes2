@@ -842,6 +842,21 @@ bool Structures::aim(const float eye[3], const float dir[3], const float hand[3]
     return found;
 }
 
+void Structures::boxes_in_reach(const float hand[3], float reach, std::vector<AimBox>& out) const {
+    for (const Placed& q : p_) {
+        AimBox b;
+        box_world(q, b.lo, b.hi);
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            const float e = hand[k] < b.lo[k] ? b.lo[k] - hand[k] : (hand[k] > b.hi[k] ? hand[k] - b.hi[k] : 0.0f);
+            d2 += e * e;
+        }
+        if (d2 > reach * reach) continue;
+        b.id = q.id;
+        out.push_back(b);
+    }
+}
+
 float Structures::fuel_left(uint32_t id, double now) const {
     const auto it = at_.find(id);
     if (it == at_.end()) return 0.0f;

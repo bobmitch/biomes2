@@ -12,11 +12,13 @@
 // facing -- so stepping back or round during the telegraph is a miss. Then
 // recover_s before the next.
 //
-// THE PLAYER'S BLOW is one ray from the eye, as a chop is: `strike` takes
-// the nearest creature whose body capsule it enters within the tool's reach
-// and takes the tool's damage off it. A creature whose health reaches zero
-// is the caller's to remove (Creatures::kill), which keeps the Lua hook and
-// the message with the rest of the window's bookkeeping.
+// THE PLAYER'S BLOW is the swing volume's (engine/player/swing_volume.h):
+// main.cpp gathers every creature's HIT SHAPES (`creature_hit_shapes`) with
+// the trees, saplings and pieces round it, sweeps the tool's wedge through
+// them and hands each creature it reached to `hit`. `strike` is that sweep
+// with the centre ray alone, for a test. A creature whose health reaches
+// zero is the caller's to remove (Creatures::kill), which keeps the Lua hook
+// and the message with the rest of the window's bookkeeping.
 //
 // Nothing here is saved. Health is (it is on the Mob), so a creature
 // frozen half dead thaws half dead; a windup in flight is not -- a frozen
@@ -25,6 +27,7 @@
 #ifndef ENGINE_MOBS_COMBAT_H
 #define ENGINE_MOBS_COMBAT_H
 
+#include "engine/character/quadruped.h"
 #include "engine/mobs/creature_table.h"
 #include "engine/mobs/creatures.h"
 
@@ -36,9 +39,16 @@
 namespace engine {
 namespace mobs {
 
-// A body, for the player's ray: a vertical capsule on the feet, by size
-// class (the navmesh's agents).
+// A body, for physics and a creature's reach: a vertical capsule on the
+// feet, by size class (the navmesh's agents).
 void body_capsule(Size s, float& radius, float& height);
+
+// A creature as a SWING finds it: a quadruped's barrel, neck and head along
+// its spine (posed by `pose` when it is drawn, its rest pose otherwise, at
+// its drawn scale `scale`), anything else its upright body capsule. Returns
+// how many of `out` it filled (at most 3).
+int creature_hit_shapes(const CreatureKind& K, const Mob& m, float scale, const QuadAnimator* pose,
+                        QuadHitCapsule out[3]);
 
 class Combat {
 public:
@@ -101,10 +111,12 @@ public:
                                        float damage, float player_d)>;
     void set_build_probe(BuildFn f) { build_ = f; }
 
-    // The player's swing, from `eye` along `dir` (unit): the nearest
-    // creature it reaches. 0 for none. Takes `damage` off it; `died` says
-    // its health reached zero (the caller removes it), and `point` is where
-    // the ray met it.
+    // A blow at ONE creature, by id: takes `damage` off it; `died` says its
+    // health reached zero (the caller removes it). False if it is not live.
+    bool hit(std::vector<Mob>& live, uint32_t id, float damage, bool& died);
+    // The swing volume's centre ray alone, from `eye` along `dir` (unit),
+    // against each creature's rest-pose hit shapes: the nearest it reaches,
+    // 0 for none, hit for `damage`. `point` is where the ray met it.
     uint32_t strike(std::vector<Mob>& live, const float eye[3], const float dir[3], float reach,
                     float damage, bool& died, float point[3]);
 

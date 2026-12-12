@@ -1447,35 +1447,38 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
     swing's own clock slightly; `impact_s` was measured on the clip, not
     on what is drawn. Nothing marks the impact in the picture either (no
     hit spark, no sound, no pause).
-  - **A swing is ONE RAY, and it is hard to hit anything with** (found
-    playing ADR-017, 2026-12-12: "hitting the new enemies seems tricky").
-    `Combat::strike` marches a single ray from the eye along the view, up
-    to the tool's reach, against each creature's VERTICAL capsule by size
-    class -- and the first thing it meets takes the whole blow, creature
-    first, else a piece, else a tree (`TreeFelling::chop` is a ray of its
-    own). Three faults compound:
-    - **A ray has no width.** A sheep low in the grass a metre off, or a
-      mouflon charging across the view, is a few pixels the crosshair
-      has to be exactly on at the impact moment, 0.47 s after the click.
-    - **A quadruped's capsule is the wrong shape.** It is the small class's
-      upright 0.3 x 0.8 m capsule on the feet, while the drawn body is a
-      1.2 m barrel lying along its heading: aim at the rump or the head
-      and the ray passes beside the capsule. The hit test should be the
-      drawn body's shape -- a horizontal capsule along the spine, or one
-      per bone of `QuadRig`, skinned with the pose.
-    - **One swing, one target.** Valheim's swing hits EVERYTHING in its
-      arc: two creatures side by side, a creature and the sapling behind
-      it, two thin trees. A swing should be a VOLUME -- the tool's arc as
-      a swept wedge or a short capsule from the hand along the clip's
-      path between the impact and a few frames after -- tested against
-      creatures, trees, saplings and pieces alike, each struck once per
-      swing. Felling (`chop`), creatures (`strike`), pieces
-      (`swing_at_build`) and saplings each have their own ray today, so
-      the fix is one query they all go through, which is also where a
-      hit spark, a hit pause and a hit sound would hang. The rule "the
-      first thing in the way takes the blow" (a wall shields the tree
-      behind it) should survive as occlusion inside the volume, not as
-      one target.
+  - **A swing is a VOLUME now, and what is left of that** (built
+    2026-12-12, from "hitting the new enemies seems tricky"; CLAUDE.md,
+    Creatures and stealth, "The swing volume"). It was ONE RAY from the
+    head, the first thing met took the whole blow, and a quadruped was an
+    upright 0.3 x 0.8 m capsule on its feet. Now `swing_query` (main.cpp)
+    sweeps the tool's wedge (`arc_deg` / `arc_v_deg`, a fan of rays the
+    head's width apart) through every creature, sapling, trunk, log and
+    piece, each struck once; wood, pieces and the ground SHIELD what is
+    behind them per ray; a quadruped is three capsules along its spine,
+    posed by its animator. What is not done:
+    - **The wedge is taken at the IMPACT, all at once**, from the head
+      along the view -- not swept along the clip's path over the frames
+      after it. The arc stands in for the sweep; a blow that should land
+      on something moving across the view after the impact does not.
+    - **A built piece is struck only by the crosshair** (the centre ray's
+      first shape), deliberately: a wedge biased below the view line
+      would chip the floor under every fight indoors and the walls either
+      side. A swing therefore never takes two pieces at once.
+    - **A humanoid creature is still its upright body capsule** (the
+      mimic, the satyr lord): right for a standing figure, and not posed
+      by its animator the way a quadruped's capsules are. Its drawn scale
+      is not in it either (the satyr lord at 1.4 is hit as a large class).
+    - **Nothing marks a hit yet**: blood, chips and leaves are thrown at
+      each target's own point, but there is no hit spark, pause or sound.
+      `swing_query` is where they would go.
+    - **A creature's own blow is not a volume**: it is still reach and arc
+      against the player or one target, and a piece in the way decided by
+      one ray (`Combat::set_build_probe`).
+    - **The ground is asked lazily**: only of the ray that reached each
+      target first, then up to five more, so a target reached only by a
+      seventh ray that passes under a crest may be missed. It costs a
+      march of the field per target, not per ray.
   - **Nothing drops** from a creature with no `drops` list (the mimic):
     ADR-017 gave a kill loot and a quadruped a body for a moment, but a
     humanoid creature is still simply removed, and the player's death

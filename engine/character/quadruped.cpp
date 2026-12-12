@@ -855,4 +855,83 @@ void QuadAnimator::skin(const float feet[3], float yaw, std::vector<float>& out)
     }
 }
 
+
+// ---- the hit shape ---------------------------------------------------------
+namespace {
+
+// The five points the hit capsules run between, in MODEL metres: hips,
+// chest, the neck's base, the head's base, the muzzle. The rest pose is
+// build_quadruped's own arithmetic.
+void quad_rest_points(const QuadBody& b, float p[5][3]) {
+    const float L = b.length, H = b.height, g = b.girth, dp = b.depth;
+    const float yt = H - g * dp;
+    const float na = 55.0f * kPi / 180.0f, ha = 38.0f * kPi / 180.0f;
+    const float n0[3] = {0.0f, yt + g * dp * 0.45f, L * 0.5f + g * 0.35f};
+    const float n1[3] = {0.0f, n0[1] + std::sin(na) * b.neck, n0[2] + std::cos(na) * b.neck};
+    const float pts[5][3] = {{0.0f, yt, -L * 0.5f},
+                             {0.0f, yt + 0.02f, L * 0.5f},
+                             {n0[0], n0[1], n0[2]},
+                             {n1[0], n1[1], n1[2]},
+                             {n1[0], n1[1] - std::sin(ha) * b.head, n1[2] + std::cos(ha) * b.head}};
+    std::memcpy(p, pts, sizeof pts);
+}
+
+int quad_capsules_from(const QuadBody& b, const float p[5][3], float scale, const float feet[3], float yaw,
+                       QuadHitCapsule out[3]) {
+    const float wool = 1.0f + 0.30f * b.fleece;
+    const float k = scale > 0.05f ? scale : 1.0f;
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    auto world = [&](const float m[3], float o[3]) {
+        o[0] = feet[0] + k * (c * m[0] + s * m[2]);
+        o[1] = feet[1] + k * m[1];
+        o[2] = feet[2] + k * (-s * m[0] + c * m[2]);
+    };
+    // The barrel: past each joint by most of its own radius, since the
+    // rump and the breast round out beyond the hips and the shoulders.
+    const float rb = b.girth * wool * 0.5f * (1.0f + b.depth);
+    float ax[3] = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]};
+    const float al = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    if (al > 1e-5f) for (float& v : ax) v /= al;
+    const float ext = 0.8f * rb;
+    const float rump[3] = {p[0][0] - ax[0] * ext, p[0][1] - ax[1] * ext, p[0][2] - ax[2] * ext};
+    const float breast[3] = {p[1][0] + ax[0] * ext, p[1][1] + ax[1] * ext, p[1][2] + ax[2] * ext};
+    world(rump, out[0].a);
+    world(breast, out[0].b);
+    out[0].r = k * rb;
+    world(p[2], out[1].a);
+    world(p[3], out[1].b);
+    out[1].r = k * b.neck_r * wool;
+    world(p[3], out[2].a);
+    world(p[4], out[2].b);
+    out[2].r = k * b.head_r * 1.1f;
+    return 3;
+}
+
+}  // namespace
+
+int quad_hit_capsules(const QuadBody& b, float scale, const float feet[3], float yaw, QuadHitCapsule out[3]) {
+    float p[5][3];
+    quad_rest_points(b, p);
+    return quad_capsules_from(b, p, scale, feet, yaw, out);
+}
+
+int QuadAnimator::hit_capsules(const QuadBody& b, const float feet[3], float yaw, QuadHitCapsule out[3]) const {
+    if (!model_ || global_m_.empty()) return quad_hit_capsules(b, scale_, feet, yaw, out);
+    float p[5][3];
+    const int js[4] = {rig_.hips, rig_.chest, rig_.neck, rig_.head};
+    for (int i = 0; i < 4; ++i) {
+        const float* g = &global_m_[size_t(js[i]) * 12];
+        p[i][0] = g[3]; p[i][1] = g[7]; p[i][2] = g[11];
+    }
+    // The muzzle: the skull's rest direction turned by the head joint's
+    // own rotation (every bind is the identity, so it turns rest-model
+    // directions straight into posed ones).
+    const float ha = 38.0f * kPi / 180.0f;
+    const float dh[3] = {0.0f, -std::sin(ha) * b.head, std::cos(ha) * b.head};
+    const float* g = &global_m_[size_t(rig_.head) * 12];
+    for (int r = 0; r < 3; ++r)
+        p[4][r] = p[3][r] + g[r * 4 + 0] * dh[0] + g[r * 4 + 1] * dh[1] + g[r * 4 + 2] * dh[2];
+    return quad_capsules_from(b, p, scale_, feet, yaw, out);
+}
+
 }  // namespace engine

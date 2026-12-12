@@ -62,6 +62,7 @@
 #include "engine/build/build_bvh.h"
 #include "engine/player/survival.h"
 #include "engine/player/swing.h"
+#include "engine/player/swing_volume.h"
 #include "engine/mobs/combat.h"
 #include "engine/mobs/creatures.h"
 #include "engine/mobs/locomotion.h"
@@ -2552,15 +2553,11 @@ bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUs
 // NOTHING SAYS SO -- no prompt, no message: that a sapling gives wood is
 // meant to be found by accident. True if a sapling took the blow.
 int g_sapling_leaves = 0;   // leaf particles the strikes threw, for --survival-test
-bool swing_at_sapling(const float eye[3], const float dir[3], const engine::player::ToolStats& tool) {
-    if (!g_renderer.forage().ready()) return false;
-    float hand[3];
-    chop_origin(hand);
-    engine::Forage::Hit h;
-    if (!g_renderer.aim_forage_strike(eye, dir, hand, tool.reach_m, h)) return false;
-    const engine::Forage::Strike s = g_renderer.forage().strike(h.id, g_renderer.game_time());
+// A blow at one sapling the swing reached (swing_query's target).
+bool strike_sapling(uint32_t id, int species, const float dir[3]) {
+    const engine::Forage::Strike s = g_renderer.forage().strike(id, g_renderer.game_time());
     if (s.gives <= 0) return false;
-    const engine::Forage::Species& sp = g_renderer.forage().species(h.species);
+    const engine::Forage::Species& sp = g_renderer.forage().species(species);
     // Leaves shaken loose from the crown, falling -- the tree's own burst.
     {
         const float crown[3] = {s.pos[0], s.pos[1] + 0.75f * s.height, s.pos[2]};
@@ -2683,19 +2680,15 @@ double wall_s() {
 }
 std::unordered_map<uint32_t, double> g_creature_hurt_at;   // id -> wall_s() it was last struck
 
-// The player's blow at a creature: the nearest its ray reaches. True if
-// one was hit (a tree is not chopped in the same swing). Called at the
-// swing's IMPACT, with the tool it began with.
-bool swing_at_creature(const float eye[3], const float dir[3], const engine::player::ToolStats& tool) {
-    if (!g_creatures_ok) return false;
-    if (tool.damage <= 0.0f) return false;
+// A blow at one creature the swing reached (swing_query's target), at
+// `point`, the swing travelling along `dir`. True if it took it.
+bool strike_creature(uint32_t id, const float point[3], const float dir[3],
+                     const engine::player::ToolStats& tool) {
+    if (!g_creatures_ok || tool.damage <= 0.0f) return false;
     bool died = false;
-    float point[3] = {0, 0, 0};
-    const uint32_t id = g_combat.strike(g_creatures.live(), eye, dir, tool.reach_m, tool.damage, died, point);
-    if (!id) return false;
-    // Blood where the blow landed, thrown back towards whoever struck:
-    // `strike` gives the point, which is why it is taken before anything
-    // that might kill the creature and lose it.
+    if (!g_combat.hit(g_creatures.live(), id, tool.damage, died)) return false;
+    // Blood where the blow landed, thrown back towards whoever struck --
+    // taken before anything that might kill the creature and lose it.
     {
         const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
         g_renderer.emit_particles("blood", point, back);
@@ -2860,14 +2853,9 @@ bool build_take_blow(uint32_t id, float dmg) {
 // (middle mouse); this is the way to destroy one, and decision 12 gives
 // the same refund either way. The difference is that a swing is what a
 // creature can also do, and what a stranger's door is up against.
-bool swing_at_build(const float eye[3], const float dir[3],
-                    const engine::player::ToolStats& tool) {
+bool strike_piece(uint32_t id, const float at[3], const float dir[3],
+                  const engine::player::ToolStats& tool) {
     if (!g_build_ok || tool.damage <= 0.0f) return false;
-    float hand[3];
-    chop_origin(hand);
-    uint32_t id = 0;
-    float dist = 0.0f;
-    if (!g_structures.aim(eye, dir, hand, tool.reach_m, id, dist)) return false;
     const engine::build::Placed* q = g_structures.find(id);
     if (!q) return false;
     const std::string name = int(q->type) < g_pieces.size()
@@ -2875,8 +2863,6 @@ bool swing_at_build(const float eye[3], const float dir[3],
     const float before = q->health;
     // Chips off the timber, where the blow landed.
     {
-        const float at[3] = {eye[0] + dir[0] * dist, eye[1] + dir[1] * dist,
-                             eye[2] + dir[2] * dist};
         const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
         g_renderer.emit_particles("wood_chip", at, back);
     }
@@ -2886,6 +2872,190 @@ bool swing_at_build(const float eye[3], const float dir[3],
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f",
                       lower_case(name).c_str(), double(before - tool.damage), double(before));
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// THE SWING VOLUME (engine/player/swing_volume.h; docs/gaps.md "A swing is
+// ONE RAY"). Every target kind a swing can strike is gathered here as hit
+// shapes -- each creature's (a quadruped's barrel, neck and head, POSED by
+// its animator when it is drawn), every sapling's stem and crown, every
+// trunk and log, every built piece's box -- and one sweep of the tool's
+// wedge decides what it reaches. Creatures and saplings are struck all
+// through the wedge; wood and pieces SHIELD what is behind them along each
+// ray, and so does the ground.
+//
+// A BUILT PIECE IS ONLY STRUCK BY THE CROSSHAIR: the centre ray's first
+// shape. Everywhere else in the wedge it only shields. A wedge biased below
+// the view line would otherwise chip the floor under every fight indoors,
+// and the walls either side of it.
+//
+// The one place a swing finds its targets, so the one place a hit spark, a
+// hit pause and a hit sound will go.
+// ---------------------------------------------------------------------------
+struct SwingTarget {
+    enum Kind { kCreature = 0, kSapling = 1, kWood = 2, kPiece = 3 };
+    Kind kind = kCreature;
+    uint32_t id = 0;                         // creature, sapling or piece
+    int species = -1;                        // a sapling's
+    engine::TreeFelling::WoodShape wood;     // kWood
+    float point[3] = {0, 0, 0};
+    float t = 0.0f, off = 0.0f;
+    bool centre_first = false;
+};
+struct SwingStats {
+    int rays = 0, shapes = 0, targets = 0;
+    double ms = 0.0;
+};
+SwingStats g_swing_stats;   // the last query's, for the tests
+// The head every swing volume uses: an axe's bit, a fist.
+constexpr float kSwingHeadR = 0.15f;
+
+std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
+                                     const engine::player::ToolStats& tool) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<SwingTarget> owners;
+    std::vector<engine::player::SwingShape> shapes;
+    const float reach = tool.reach_m;
+    const float gather = reach + 1.0f;
+    auto capsule = [&](const float a[3], const float b[3], float r, bool solid) {
+        engine::player::SwingShape sh;
+        for (int k = 0; k < 3; ++k) { sh.a[k] = a[k]; sh.b[k] = b[k]; }
+        sh.r = r;
+        sh.solid = solid;
+        sh.owner = uint32_t(owners.size() - 1);
+        shapes.push_back(sh);
+    };
+    if (g_creatures_ok) {
+        for (const engine::mobs::Mob& m : g_creatures.live()) {
+            if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) continue;
+            const float dx = m.pos[0] - origin[0], dy = m.pos[1] - origin[1], dz = m.pos[2] - origin[2];
+            if (dx * dx + dy * dy + dz * dz > (gather + 2.5f) * (gather + 2.5f)) continue;
+            const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+            const auto q = g_mob_quad.find(m.id);
+            engine::QuadHitCapsule c[3];
+            const int n = engine::mobs::creature_hit_shapes(K, m, K.scale * g_creature_table.level(m.stars).scale,
+                                                            q == g_mob_quad.end() ? nullptr : &q->second, c);
+            SwingTarget tg;
+            tg.kind = SwingTarget::kCreature;
+            tg.id = m.id;
+            owners.push_back(tg);
+            for (int i = 0; i < n; ++i) capsule(c[i].a, c[i].b, c[i].r, false);
+        }
+    }
+    if (g_renderer.forage_on() && g_renderer.forage().ready()) {
+        std::vector<engine::Forage::StrikeShape> ss;
+        g_renderer.forage().strike_shapes(origin, gather, g_renderer.game_time(), ss);
+        for (const engine::Forage::StrikeShape& f : ss) {
+            SwingTarget tg;
+            tg.kind = SwingTarget::kSapling;
+            tg.id = f.id;
+            tg.species = f.species;
+            owners.push_back(tg);
+            const float top[3] = {f.foot[0], f.foot[1] + f.height, f.foot[2]};
+            const float mid[3] = {f.foot[0], f.foot[1] + 0.45f * f.height, f.foot[2]};
+            capsule(f.foot, top, f.stem_r, false);
+            capsule(mid, top, f.crown_r, false);
+        }
+    }
+    {
+        std::vector<engine::TreeFelling::WoodShape> ws;
+        g_felling.wood_near(origin, gather, ws);
+        for (const engine::TreeFelling::WoodShape& w : ws) {
+            SwingTarget tg;
+            tg.kind = SwingTarget::kWood;
+            tg.wood = w;
+            owners.push_back(tg);
+            capsule(w.a, w.b, w.r, true);
+        }
+    }
+    if (g_build_ok) {
+        std::vector<engine::build::Structures::AimBox> bs;
+        g_structures.boxes_in_reach(origin, gather, bs);
+        for (const engine::build::Structures::AimBox& b : bs) {
+            SwingTarget tg;
+            tg.kind = SwingTarget::kPiece;
+            tg.id = b.id;
+            owners.push_back(tg);
+            engine::player::SwingShape sh;
+            sh.box = true;
+            for (int k = 0; k < 3; ++k) { sh.lo[k] = b.lo[k]; sh.hi[k] = b.hi[k]; }
+            sh.solid = true;
+            sh.owner = uint32_t(owners.size() - 1);
+            shapes.push_back(sh);
+        }
+    }
+    engine::player::SwingVolume v;
+    for (int k = 0; k < 3; ++k) { v.origin[k] = origin[k]; v.dir[k] = dir[k]; }
+    v.reach = reach;
+    v.arc_deg = tool.arc_deg;
+    v.arc_v_deg = tool.arc_v_deg;
+    v.head_r = kSwingHeadR;
+    // A/Bs: BIOMES_SWING_RAY=1 is the centre ray alone with no head (the
+    // old single ray, against the new hit shapes); BIOMES_SWING_NO_OCCLUDE=1
+    // lets every shape be swung through (nothing shields).
+    static const bool ray_only = std::getenv("BIOMES_SWING_RAY") != nullptr;
+    static const bool no_occlude = std::getenv("BIOMES_SWING_NO_OCCLUDE") != nullptr;
+    if (ray_only) { v.arc_deg = v.arc_v_deg = 0.0f; v.head_r = 0.0f; }
+    if (no_occlude) for (engine::player::SwingShape& sh : shapes) sh.solid = false;
+    // The ground shields too, asked only of the rays that reached
+    // something (a march of the field is dear; most rays reach nothing).
+    const engine::player::SwingClear clear = [](const float from[3], const float to[3]) {
+        float d[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+        const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (l < 0.05f) return true;
+        for (float& x : d) x /= l;
+        float hit[3], dist = 0.0f;
+        return !g_renderer.aim_terrain(from, d, l - 0.02f, hit, dist);
+    };
+    const std::vector<engine::player::SwingHit> hits = engine::player::sweep(v, shapes, clear);
+    std::vector<SwingTarget> out;
+    for (const engine::player::SwingHit& h : hits) {
+        SwingTarget tg = owners[h.owner];
+        for (int k = 0; k < 3; ++k) tg.point[k] = h.point[k];
+        tg.t = h.t;
+        tg.off = h.off;
+        tg.centre_first = h.centre_first;
+        out.push_back(tg);
+    }
+    std::vector<float> rd, ro;
+    engine::player::swing_rays(v, rd, ro);
+    g_swing_stats.rays = int(ro.size());
+    g_swing_stats.shapes = int(shapes.size());
+    g_swing_stats.targets = int(out.size());
+    g_swing_stats.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return out;
+}
+
+// The player's swing at what they have built, alone: the crosshair's piece,
+// if the wedge's centre ray meets one first (ADR-009 decision 12). The
+// HAMMER is the way to take a piece back in full and unbroken (middle
+// mouse); this is the way to destroy one, and decision 12 gives the same
+// refund either way.
+bool swing_at_build(const float eye[3], const float dir[3],
+                    const engine::player::ToolStats& tool) {
+    if (!g_build_ok || tool.damage <= 0.0f) return false;
+    for (const SwingTarget& tg : swing_query(eye, dir, tool))
+        if (tg.kind == SwingTarget::kPiece && tg.centre_first) return strike_piece(tg.id, tg.point, dir, tool);
+    return false;
+}
+
+// The player's swing at creatures, alone: EVERY creature the wedge
+// reaches. True if any took it.
+bool swing_at_creature(const float eye[3], const float dir[3], const engine::player::ToolStats& tool) {
+    if (!g_creatures_ok || tool.damage <= 0.0f) return false;
+    bool any = false;
+    for (const SwingTarget& tg : swing_query(eye, dir, tool))
+        if (tg.kind == SwingTarget::kCreature) any = strike_creature(tg.id, tg.point, dir, tool) || any;
+    return any;
+}
+
+// ... and at saplings, alone.
+bool swing_at_sapling(const float eye[3], const float dir[3], const engine::player::ToolStats& tool) {
+    if (!g_renderer.forage().ready()) return false;
+    bool any = false;
+    for (const SwingTarget& tg : swing_query(eye, dir, tool))
+        if (tg.kind == SwingTarget::kSapling) any = strike_sapling(tg.id, tg.species, dir) || any;
+    return any;
 }
 
 // What a swing that bounced off hard wood says: the axe that WOULD bite,
@@ -2907,82 +3077,97 @@ std::string too_hard_text(int need_tier) {
 }
 
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
+    if (out) *out = engine::TreeFelling::Blow();
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     float eye[3];
     chop_origin(eye);
     // The axe is heard where it bites, not on the press; a punch, softer.
     if (bare_handed()) g_ev_punched = true; else g_ev_swung = true;
-    // A creature in the swing's way takes it; the tree behind it does not
-    // (one swing, one target).
-    if (swing_at_creature(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
-    // A sapling: any swing, a punch included, knocks a branch off.
-    if (swing_at_sapling(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
-    // A PUNCH stops here: it breaks nothing anyone built and fells no tree.
-    // Swung at wood, it says so -- that is the moment a player learns they
-    // need an axe.
-    if (bare_handed()) {
+    const engine::player::ToolStats& tool = g_swing.tool();
+    // ONE QUERY for everything the swing reaches (swing_query above): every
+    // creature and sapling in the wedge, every piece of wood not shielded,
+    // and the piece under the crosshair.
+    const std::vector<SwingTarget> targets = swing_query(eye, fwd, tool);
+    const bool punch = bare_handed();
+    const bool weapon = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon;
+    // What they have built: only the crosshair's piece (a wall in the way
+    // still shields the creature and the tree behind it, along each ray).
+    // A PUNCH breaks nothing anyone built.
+    bool piece = false;
+    if (!punch)
+        for (const SwingTarget& tg : targets)
+            if (tg.kind == SwingTarget::kPiece && tg.centre_first) piece = strike_piece(tg.id, tg.point, fwd, tool) || piece;
+    // The wood. A punch fells nothing and a WEAPON is for what comes at
+    // you, not trees: both still have their swing shielded by it. Every
+    // piece the wedge reaches takes the blow; the one nearest the crosshair
+    // is THE chop, whose result is returned and said.
+    int r = engine::TreeFelling::kChopNothing;
+    engine::TreeFelling::Blow b;
+    bool wood_seen = false;
+    if (!punch && !weapon) {
+        // What the tool takes off wood. With no item table in hand the
+        // reference chop stands, so a chop still fells a tree.
+        const float dmg = tool.damage > 0.0f ? tool.damage : g_felling.tuning().chop_damage;
+        for (const SwingTarget& tg : targets) {
+            if (tg.kind != SwingTarget::kWood) continue;
+            engine::TreeFelling::Blow bi;
+            const int ri = g_felling.chop_wood(tg.wood, t, dmg, &bi, tool.tier);
+            if (ri == engine::TreeFelling::kChopNothing) continue;
+            if (!wood_seen) { r = ri; b = bi; wood_seen = true; }
+            if (ri == engine::TreeFelling::kChopTooHard) continue;
+            // Wood chips where the axe bit (ADR-008 phase 2), flying back
+            // towards whoever swung and upwards, as they do off a real one.
+            const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
+                                  -fwd[2] + up[2] * 0.8f};
+            g_renderer.emit_particles("wood_chip", tg.point, dir);
+            // ... and a standing tree shakes leaves down with it. Not a felled
+            // log: a bole on the ground has no crown left to shake (the crown
+            // came off against the ground, see Felling).
+            if (!bi.piece) {
+                const float crown[3] = {tg.point[0], tg.point[1] + 5.0f, tg.point[2]};
+                const float down[3] = {0.0f, -1.0f, 0.0f};
+                g_renderer.emit_particles("leaf", crown, down);
+            }
+        }
+    }
+    if (out) *out = b;
+    if (wood_seen) {
+        switch (r) {
+        case engine::TreeFelling::kChopNothing:
+            std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
+            break;
+        case engine::TreeFelling::kChopHit:
+            std::snprintf(g_tree_msg, sizeof g_tree_msg, b.piece ? "cut %d/%d" : "chop %d/%d", b.hits, b.need);
+            break;
+        case engine::TreeFelling::kChopTooHard:
+            hud_say(too_hard_text(b.need_tier));
+            break;
+        case engine::TreeFelling::kChopFelled: hud_say("Timber!"); break;
+        case engine::TreeFelling::kChopSplit:  hud_say("The log breaks in two"); break;
+        case engine::TreeFelling::kChopBilleted:
+            hud_say("Firewood -- " + std::to_string(b.wood) + " wood to pick up");
+            break;
+        default: break;
+        }
+    }
+    // Saplings and creatures: every one the wedge reached. Last, so their
+    // line is the one the status shows.
+    bool other = false;
+    for (const SwingTarget& tg : targets)
+        if (tg.kind == SwingTarget::kSapling) other = strike_sapling(tg.id, tg.species, fwd) || other;
+    for (const SwingTarget& tg : targets)
+        if (tg.kind == SwingTarget::kCreature) other = strike_creature(tg.id, tg.point, fwd, tool) || other;
+    if (punch && !other) {
+        // Swung at wood with bare hands, it says so -- that is the moment a
+        // player learns they need an axe.
         float d = 0.0f;
-        if (g_felling.wood_in_reach(eye, fwd, d) && d <= g_swing.tool().reach_m + 0.6f)
+        if (g_felling.wood_in_reach(eye, fwd, d) && d <= tool.reach_m + 0.6f)
             hud_say("Too thick to break with bare hands -- make an axe");
         else
             std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
-        return engine::TreeFelling::kChopNothing;
-    }
-    // AND WHAT THEY HAVE BUILT, before the wood: a wall in the way takes
-    // the blow and the tree behind it does not, which is the same rule
-    // the creature above follows and the only one that makes "one swing,
-    // one target" mean anything.
-    if (swing_at_build(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
-    // A WEAPON fights and fells nothing: a club is for what comes at you,
-    // and a tree is the axe's job. The creature above took its blow either
-    // way, so this gate is only about the wood.
-    if (g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon)
-        return engine::TreeFelling::kChopNothing;
-    // What the tool takes off wood. With no item table in hand the
-    // reference chop stands, so a chop still fells a tree.
-    const float tool_dmg = g_swing.tool().damage;
-    const float dmg = tool_dmg > 0.0f ? tool_dmg : g_felling.tuning().chop_damage;
-    engine::TreeFelling::Blow b;
-    const int r = g_felling.chop(eye, fwd, t, dmg, &b, g_swing.tool().tier);
-    if (out) *out = b;
-    // Wood chips where the axe bit (ADR-008 phase 2). The blow carries no
-    // point of its own, so the bite is taken a short way down the swing --
-    // about where an axe meets a trunk from the swinger's eye. They fly
-    // back towards whoever swung and upwards, as they do off a real one.
-    if (r != engine::TreeFelling::kChopNothing && r != engine::TreeFelling::kChopTooHard) {
-        const float bite = 1.2f;
-        const float at[3] = {eye[0] + fwd[0] * bite, eye[1] + fwd[1] * bite,
-                             eye[2] + fwd[2] * bite};
-        const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
-                              -fwd[2] + up[2] * 0.8f};
-        g_renderer.emit_particles("wood_chip", at, dir);
-        // ... and a standing tree shakes leaves down with it. Not a felled
-        // log: a bole on the ground has no crown left to shake (the crown
-        // came off against the ground, see Felling).
-        if (!b.piece) {
-            const float crown[3] = {at[0] + up[0] * 5.0f, at[1] + up[1] * 5.0f,
-                                    at[2] + up[2] * 5.0f};
-            const float down[3] = {0.0f, -1.0f, 0.0f};
-            g_renderer.emit_particles("leaf", crown, down);
-        }
-    }
-    switch (r) {
-    case engine::TreeFelling::kChopNothing:
+    } else if (!other && !piece && !wood_seen) {
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
-        break;
-    case engine::TreeFelling::kChopHit:
-        std::snprintf(g_tree_msg, sizeof g_tree_msg, b.piece ? "cut %d/%d" : "chop %d/%d", b.hits, b.need);
-        break;
-    case engine::TreeFelling::kChopTooHard:
-        hud_say(too_hard_text(b.need_tier));
-        break;
-    case engine::TreeFelling::kChopFelled: hud_say("Timber!"); break;
-    case engine::TreeFelling::kChopSplit:  hud_say("The log breaks in two"); break;
-    case engine::TreeFelling::kChopBilleted:
-        hud_say("Firewood -- " + std::to_string(b.wood) + " wood to pick up");
-        break;
-    default: break;
     }
     return r;
 }
@@ -8376,6 +8561,182 @@ int run_wildlife_test() {
                       "%d nearer the player than their rule, %d sheep spawned at night", bad_slope, treed, too_near, odd_hour);
         check(bad_slope == 0 && treed == 0 && too_near == 0 && odd_hour == 0, buf);
         C.clear();
+    }
+
+    // ---- W11. the swing volume (docs/gaps.md "A swing is ONE RAY") ---------
+    // The player's own swing through the window's path -- the axe begun,
+    // flown to its impact, landed by land_swing with the camera aimed as a
+    // player aims it -- at: two sheep side by side with the crosshair
+    // BETWEEN them, one sheep aimed at its RUMP, and a sheep behind a wall.
+    std::fprintf(f, "\nW11. the swing volume: one swing, several targets, a wall shields\n");
+    {
+        C.clear();
+        g_combat.clear();
+        present = false;
+        speed = 0.0f;
+        const int axe = g_items.find("axe");
+        equip_item("axe");
+        check(axe >= 0 && g_surv.hand() == engine::player::ToolUse::Axe, "W11 the axe is in hand");
+        const engine::player::ToolStats axe_tool = axe >= 0 ? g_items[axe].tool : engine::player::ToolStats();
+        std::snprintf(buf, sizeof buf, "W11 the axe's wedge: %.1f m, %.0f deg across, %.0f deg up and down",
+                      axe_tool.reach_m, axe_tool.arc_deg, axe_tool.arc_v_deg);
+        check(axe_tool.arc_deg > 0.0f && axe_tool.arc_v_deg > 0.0f, buf);
+        float base[3];
+        const bool ok = spot(2.2f, 2.4f, base);
+        check(ok, "W11 a clear spot 2.2 m out");
+        const float hx = ok ? (base[0] - player[0]) : 0.0f, hz = ok ? (base[2] - player[2]) : 1.0f;
+        const float hl = std::sqrt(hx * hx + hz * hz);
+        const float fx = hx / hl, fz = hz / hl;   // the player -> the spot
+        const float rx = fz, rz = -fx;            // and across it
+        const float head_y = player[1] + kEyeAboveFeet;
+        // A sheep on the mesh at (along, across) from the player, its yaw.
+        auto put = [&](float along, float across, float yaw) {
+            float p[3] = {player[0] + fx * along + rx * across, player[1], player[2] + fz * along + rz * across};
+            p[1] = wg.height(p[0], p[2]);
+            const float q[3] = {p[0], p[1], p[2]}, ext[3] = {0.3f, 2.0f, 0.3f};
+            float o[3];
+            if (g_nav.nearest(q, ext, engine::nav::kFlagWalk, o)) p[1] = o[1];
+            return C.spawn_at(sheep, p, yaw, noon);
+        };
+        // Pose them once, as the window's draw does, so the hit shapes are
+        // the animators' and not the rest pose.
+        auto pose = [&]() { for (int i = 0; i < 4; ++i) publish_creatures(1.0f / 60.0f, player); };
+        // The player's swing, aimed at `at`: the camera turned there, the
+        // swing begun and flown to its impact, landed through land_swing.
+        auto swing_at = [&](const float at[3]) {
+            g_walk = true;
+            g_cam_dist = 4.5f;                     // third person: the swing comes from the head
+            g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
+            float d[3] = {at[0] - player[0], at[1] - head_y, at[2] - player[2]};
+            const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            for (float& x : d) x /= dl;
+            g_camera.yaw = std::atan2(d[0], d[2]);
+            g_camera.pitch = std::asin((std::max)(-1.0f, (std::min)(1.0f, d[1])));
+            g_swing.clear();
+            g_swing.begin(axe_tool);
+            for (int i = 0; i < 240; ++i)
+                if (g_swing.update(1.0f / 60.0f)) { land_swing(tsim); break; }
+            g_swing.clear();
+        };
+        auto health = [&](uint32_t id) { const Mob* m = C.find_live(id); return m ? m->health : -1.0f; };
+        const engine::mobs::CreatureKind& SK = T.kinds[size_t(sheep)];
+        const float barrel_y = SK.body.height - SK.body.girth * SK.body.depth;   // the barrel's axis
+
+        if (ok) {
+            // W11a. TWO SHEEP SIDE BY SIDE, rumps to the player, 0.9 m
+            // apart, and the crosshair on the grass BETWEEN them.
+            const float yaw = std::atan2(fx, fz);
+            const uint32_t a = put(2.0f, -0.45f, yaw), b = put(2.0f, 0.45f, yaw);
+            pose();
+            const float h0a = health(a), h0b = health(b);
+            const float mid[3] = {player[0] + fx * 2.0f, player[1] + barrel_y, player[2] + fz * 2.0f};
+            // What the old single ray would have done: the centre ray alone.
+            int centre_only = 0;
+            {
+                std::vector<engine::player::SwingShape> sh;
+                for (const uint32_t id : {a, b}) {
+                    const Mob* m = C.find_live(id);
+                    if (!m) continue;
+                    engine::QuadHitCapsule c[3];
+                    const int n = engine::mobs::creature_hit_shapes(SK, *m, SK.scale, nullptr, c);
+                    for (int i = 0; i < n; ++i) {
+                        engine::player::SwingShape x;
+                        std::memcpy(x.a, c[i].a, sizeof x.a);
+                        std::memcpy(x.b, c[i].b, sizeof x.b);
+                        x.r = c[i].r;
+                        x.solid = false;
+                        x.owner = id;
+                        sh.push_back(x);
+                    }
+                }
+                engine::player::SwingVolume v;
+                v.origin[0] = player[0]; v.origin[1] = head_y; v.origin[2] = player[2];
+                float d[3] = {mid[0] - v.origin[0], mid[1] - v.origin[1], mid[2] - v.origin[2]};
+                const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                for (int k = 0; k < 3; ++k) v.dir[k] = d[k] / dl;
+                v.reach = axe_tool.reach_m;
+                v.arc_deg = v.arc_v_deg = 0.0f;
+                v.head_r = 0.0f;
+                centre_only = int(engine::player::sweep(v, sh).size());
+            }
+            swing_at(mid);
+            const SwingStats st = g_swing_stats;
+            std::snprintf(buf, sizeof buf, "W11a two sheep side by side, the crosshair between them: health %.0f -> %.0f and "
+                          "%.0f -> %.0f (the centre ray alone reaches %d) -- %d rays, %d shapes, %d targets, %.3f ms",
+                          h0a, health(a), h0b, health(b), centre_only, st.rays, st.shapes, st.targets, st.ms);
+            check(health(a) >= 0.0f && health(b) >= 0.0f && health(a) < h0a - 1.0f && health(b) < h0b - 1.0f &&
+                      centre_only == 0, buf);
+            C.clear();
+
+            // W11b. ONE SHEEP BROADSIDE, the crosshair on its RUMP, 0.5 m
+            // from its middle along the spine: outside the upright 0.3 m
+            // capsule it used to be, inside the barrel it is drawn as.
+            const float side = std::atan2(rx, rz);   // it faces across the view
+            const uint32_t c = put(2.0f, 0.0f, side);
+            pose();
+            const Mob* cm = C.find_live(c);
+            if (cm) {
+                const float sf[2] = {std::sin(cm->yaw), std::cos(cm->yaw)};
+                const float rump[3] = {cm->pos[0] - sf[0] * 0.5f, cm->pos[1] + barrel_y, cm->pos[2] - sf[1] * 0.5f};
+                float d[3] = {rump[0] - player[0], rump[1] - head_y, rump[2] - player[2]};
+                const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                for (float& x : d) x /= dl;
+                const float eye[3] = {player[0], head_y, player[2]};
+                float r0 = 0.3f, hh = 0.8f;
+                engine::mobs::body_capsule(SK.size, r0, hh);
+                const float ca[3] = {cm->pos[0], cm->pos[1] + r0, cm->pos[2]};
+                const float cb[3] = {cm->pos[0], cm->pos[1] + hh - r0, cm->pos[2]};
+                const float old_t = engine::player::ray_capsule(eye, d, ca, cb, r0);
+                const float h0 = health(c);
+                swing_at(rump);
+                std::snprintf(buf, sizeof buf, "W11b one sheep aimed at its rump: health %.0f -> %.0f (the old upright "
+                              "capsule %s that ray)", h0, health(c), old_t >= 0.0f && old_t <= axe_tool.reach_m ? "meets" : "misses");
+                check(health(c) >= 0.0f && health(c) < h0 - 1.0f && !(old_t >= 0.0f && old_t <= axe_tool.reach_m), buf);
+            } else {
+                check(false, "W11b the sheep is there");
+            }
+            C.clear();
+
+            // W11c. A WALL BETWEEN: a sheep 2.2 m off with a 2 x 2 m wall
+            // 1.1 m off, square to the view. The swing takes the wall (it is
+            // under the crosshair) and not the sheep; with the wall gone the
+            // same swing takes the sheep.
+            if (g_build_ok) {
+                const int t_wall = g_pieces.find("wood_wall_2x2");
+                check(t_wall >= 0, "W11c the wall is in the table");
+                if (t_wall >= 0) {
+                    const uint32_t s = put(2.2f, 0.0f, side);
+                    const float wx = player[0] + fx * 1.1f, wz = player[2] + fz * 1.1f;
+                    const float wp[3] = {wx, wg.height(wx, wz) - 0.3f, wz};
+                    const float yaw = std::atan2(fx, fz);
+                    const float wr[4] = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
+                    const uint32_t w = g_structures.place(t_wall, wp, wr, 0.0);
+                    g_renderer.set_structures(&g_structures);
+                    build_world_changed();
+                    pose();
+                    const engine::build::Placed* wq = g_structures.find(w);
+                    const float wh0 = wq ? wq->health : -1.0f, h0 = health(s);
+                    const Mob* sm = C.find_live(s);
+                    const float at[3] = {sm ? sm->pos[0] : 0.0f, (sm ? sm->pos[1] : 0.0f) + barrel_y,
+                                         sm ? sm->pos[2] : 0.0f};
+                    swing_at(at);
+                    wq = g_structures.find(w);
+                    const float wh1 = wq ? wq->health : -1.0f, h1 = health(s);
+                    std::snprintf(buf, sizeof buf, "W11c a wall between: the sheep %.0f -> %.0f, the wall %.0f -> %.0f",
+                                  h0, h1, wh0, wh1);
+                    check(sm && wq && h1 == h0 && wh1 < wh0, buf);
+                    g_structures.remove(w);
+                    build_world_changed();
+                    swing_at(at);
+                    std::snprintf(buf, sizeof buf, "W11c ... and with the wall gone the same swing takes it: %.0f -> %.0f",
+                                  h1, health(s));
+                    check(health(s) >= 0.0f && health(s) < h1 - 1.0f, buf);
+                    g_structures.clear();
+                    build_world_changed();
+                }
+            }
+            C.clear();
+        }
     }
 
     std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());

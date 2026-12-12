@@ -264,6 +264,7 @@ if(BIOMES2_ENGINE)
     engine/player/journal.cpp
     engine/player/survival.cpp
     engine/player/stealth.cpp
+    engine/player/swing_volume.cpp
     engine/mobs/combat.cpp
     engine/mobs/creature_table.cpp
     engine/mobs/creatures.cpp

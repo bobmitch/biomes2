@@ -305,6 +305,10 @@ public:
     // The nearest piece along a ray, within `reach` of `hand`.
     bool aim(const float eye[3], const float dir[3], const float hand[3], float reach,
              uint32_t& out, float& dist) const;
+    // Every piece's world box -- the one `aim` tests -- that comes within
+    // `reach` of `hand`: what the swing volume sweeps (main.cpp's swing_query).
+    struct AimBox { uint32_t id = 0; float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0}; };
+    void boxes_in_reach(const float hand[3], float reach, std::vector<AimBox>& out) const;
 
     bool save(const char* path, uint64_t field_id, std::string& error) const;
     bool load(const char* path, uint64_t field_id, std::string& error, bool& mismatch);
