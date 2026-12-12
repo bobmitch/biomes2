@@ -59,6 +59,12 @@ struct IconShape {
 struct ToolStats {
     float damage = 0.0f;
     float reach_m = 2.6f;      // from the eye along the swing
+    // THE SWING'S WEDGE (engine/player/swing_volume.h): degrees of heading
+    // across, centred on the view, and of pitch, two thirds of it below the
+    // view line. Everything in it is struck once, a wall still shielding
+    // what is behind it. 0 and 0 is the old single ray.
+    float arc_deg = 90.0f;
+    float arc_v_deg = 50.0f;
     float impact_s = 0.28f;    // press -> the blow lands, the clip's impact
     float recover_s = 0.32f;   // ... and after that, before the next swing
     std::string anim = "Sword_Attack";   // the clip the upper body plays
@@ -121,7 +127,7 @@ struct PlayerTuning {
     // EMPTY HANDS SWING TOO: a punch, with the stats a tool's `tool` block
     // has (items.json player.fist). It hits a creature and a sapling; it
     // fells no tree and breaks nothing anyone built.
-    ToolStats fist = {6.0f, 1.9f, 0.22f, 0.30f, "Punch_Jab", 0.0f};
+    ToolStats fist = {6.0f, 1.9f, 60.0f, 45.0f, 0.22f, 0.30f, "Punch_Jab", 0.0f};
     float swing_buffer_s = 0.3f;        // a click this near the end of a swing is kept for the next
     float dig_cost = 5.0f;              // a dig
     // Shoving a felled log out of the way. Walking into one pushes with

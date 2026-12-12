@@ -197,6 +197,21 @@ public:
     // standing tree or felled log alike. 0 gates nothing (tests).
     int chop(const float eye[3], const float dir[3], float time, float damage, Blow* out = nullptr,
              int tier = 0);
+    // WOOD AS A SWING FINDS IT (the swing volume, engine/player/
+    // swing_volume.h): every standing trunk -- ground to crown base, a
+    // little generous for bark and flare -- and every whole log or half
+    // within `radius` of `p`, as capsules. A round of firewood is not
+    // among them: E picks it up, and a swing at a pile should reach past it.
+    struct WoodShape {
+        bool     piece = false;   // a felled log, not a standing tree
+        uint64_t key = 0;         // the tree's id, or the piece's key
+        float    a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
+        float    r = 0.0f;
+    };
+    void wood_near(const float p[3], float radius, std::vector<WoodShape>& out) const;
+    // One blow at ONE piece of wood a swing reached: chop's arithmetic,
+    // without its ray. kChopNothing if it has gone.
+    int chop_wood(const WoodShape& w, float time, float damage, Blow* out = nullptr, int tier = 0);
     // The least axe tier that cuts a species' wood (archetypes.json
     // `hardness`, 1 when it says nothing).
     int species_hardness(int species) const;
@@ -313,6 +328,8 @@ public:
 private:
     bool target(const float eye[3], const float dir[3], const worldgen::TreeInstance** tree,
                 uint64_t* piece, float* dist) const;
+    int chop_tree(const worldgen::TreeInstance& t, float time, float damage, Blow* out, int tier);
+    int chop_piece(uint64_t key, float time, float damage, Blow* out, int tier);
     // One section of a felled trunk: the band [lo, hi] of the species' mesh,
     // in model metres, as a dynamic capsule. Stage 0 is the whole bole, 1 a
     // half of it, 2 a round of firewood.

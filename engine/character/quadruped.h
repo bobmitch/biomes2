@@ -56,6 +56,17 @@ struct QuadRig {
 // Builds the model. Never fails for a body the loader accepted.
 void build_quadruped(const QuadBody& b, CharacterModel& out, QuadRig& rig);
 
+// THE BODY AS A HIT SHAPE (the swing volume, engine/player/swing_volume.h):
+// three capsules along the spine -- the barrel from rump to breast, the
+// neck, and the head out to the muzzle -- in the WORLD, at the creature's
+// feet and yaw and its drawn scale. A sheep is a barrel lying along its
+// heading; the upright 0.3 x 0.8 m capsule it had stood on its feet, so a
+// swing at the rump or the head went past it.
+struct QuadHitCapsule { float a[3], b[3], r; };
+// From the REST pose: a creature that is not drawn this frame, or a test.
+int quad_hit_capsules(const QuadBody& b, float scale, const float feet[3], float yaw,
+                      QuadHitCapsule out[3]);
+
 class QuadAnimator {
 public:
     // What the behaviour says it is doing (Mob::anim): the head and neck.
@@ -75,6 +86,10 @@ public:
     void update(const LocomotionInput& in, int hint);
     // 3 x 4 rows per joint, model -> world, as CharacterAnimator::skin.
     void skin(const float feet[3], float yaw, std::vector<float>& out) const;
+    // quad_hit_capsules from THIS FRAME'S POSE: the head down where it
+    // grazes, the barrel bobbing with the gait. `b` is the body it was
+    // built from (the animator keeps only the rig).
+    int hit_capsules(const QuadBody& b, const float feet[3], float yaw, QuadHitCapsule out[3]) const;
 
     // Instruments, for a test.
     float phase() const { return phase_; }

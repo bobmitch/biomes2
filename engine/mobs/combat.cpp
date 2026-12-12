@@ -1,5 +1,7 @@
 #include "engine/mobs/combat.h"
 
+#include "engine/player/swing_volume.h"
+
 #include <cmath>
 
 namespace engine {
@@ -12,6 +14,21 @@ void body_capsule(Size s, float& radius, float& height) {
         case Size::Human:
         default: radius = 0.4f; height = 1.8f; break;
     }
+}
+
+int creature_hit_shapes(const CreatureKind& K, const Mob& m, float scale, const QuadAnimator* pose,
+                        QuadHitCapsule out[3]) {
+    if (K.quadruped()) {
+        if (pose && pose->ready()) return pose->hit_capsules(K.body, m.pos, m.yaw, out);
+        return quad_hit_capsules(K.body, scale, m.pos, m.yaw, out);
+    }
+    float r = 0.4f, h = 1.8f;
+    body_capsule(K.size, r, h);
+    const float len = h - 2.0f * r > 0.0f ? h - 2.0f * r : 0.0f;
+    out[0].a[0] = m.pos[0]; out[0].a[1] = m.pos[1] + r;       out[0].a[2] = m.pos[2];
+    out[0].b[0] = m.pos[0]; out[0].b[1] = m.pos[1] + r + len; out[0].b[2] = m.pos[2];
+    out[0].r = r;
+    return 1;
 }
 
 const Combat::Swing* Combat::find(uint32_t id) const {
@@ -170,51 +187,50 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
         it = alive.count(it->first) ? std::next(it) : swings_.erase(it);
 }
 
-uint32_t Combat::strike(std::vector<Mob>& live, const float eye[3], const float dir[3], float reach,
-                        float damage, bool& died, float point[3]) {
+bool Combat::hit(std::vector<Mob>& live, uint32_t id, float damage, bool& died) {
     died = false;
-    if (!table_ || damage <= 0.0f) return 0;
-    uint32_t best = 0;
-    float best_t = reach;
-    for (const Mob& m : live) {
-        if (m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) continue;
-        float r = 0.4f, h = 1.8f;
-        body_capsule(table_->kinds[size_t(m.kind)].size, r, h);
-        // The ray against a vertical segment (the capsule's axis) swollen by
-        // r: the nearest point of approach, clamped to the segment.
-        const float a[3] = {m.pos[0], m.pos[1] + r, m.pos[2]};
-        const float len = h - 2.0f * r > 0.0f ? h - 2.0f * r : 0.0f;
-        // Walk the ray; a closed form for ray-vs-capsule is not worth it at
-        // this scale, and the march is exact enough at 2 cm over 3 m.
-        const float step = 0.02f;
-        for (float t = 0.0f; t <= best_t; t += step) {
-            const float p[3] = {eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t};
-            float y = p[1] - a[1];
-            if (y < 0.0f) y = 0.0f;
-            if (y > len) y = len;
-            const float q[3] = {a[0], a[1] + y, a[2]};
-            const float d[3] = {p[0] - q[0], p[1] - q[1], p[2] - q[2]};
-            if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= r * r) {
-                best_t = t;
-                best = m.id;
-                if (point) {
-                    for (int k = 0; k < 3; ++k) point[k] = p[k];
-                }
-                break;
-            }
-        }
-    }
-    if (!best) return 0;
     for (Mob& m : live) {
-        if (m.id != best) continue;
+        if (m.id != id) continue;
         m.health -= damage;
         if (m.health <= 0.0f) {
             m.health = 0.0f;
             died = true;
         }
-        break;
+        return true;
     }
-    return best;
+    return false;
+}
+
+uint32_t Combat::strike(std::vector<Mob>& live, const float eye[3], const float dir[3], float reach,
+                        float damage, bool& died, float point[3]) {
+    died = false;
+    if (!table_ || damage <= 0.0f) return 0;
+    std::vector<player::SwingShape> shapes;
+    for (const Mob& m : live) {
+        if (m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) continue;
+        const CreatureKind& K = table_->kinds[size_t(m.kind)];
+        QuadHitCapsule c[3];
+        const int n = creature_hit_shapes(K, m, K.scale * table_->level(m.stars).scale, nullptr, c);
+        for (int i = 0; i < n; ++i) {
+            player::SwingShape s;
+            for (int k = 0; k < 3; ++k) { s.a[k] = c[i].a[k]; s.b[k] = c[i].b[k]; }
+            s.r = c[i].r;
+            s.solid = false;
+            s.owner = m.id;
+            shapes.push_back(s);
+        }
+    }
+    player::SwingVolume v;
+    for (int k = 0; k < 3; ++k) { v.origin[k] = eye[k]; v.dir[k] = dir[k]; }
+    v.reach = reach;
+    v.arc_deg = v.arc_v_deg = 0.0f;   // the centre ray alone
+    v.head_r = 0.0f;
+    const std::vector<player::SwingHit> hits = player::sweep(v, shapes);
+    if (hits.empty()) return 0;
+    if (point)
+        for (int k = 0; k < 3; ++k) point[k] = hits[0].point[k];
+    hit(live, hits[0].owner, damage, died);
+    return hits[0].owner;
 }
 
 std::vector<Combat::CreatureBlow> Combat::take_creature_blows() {
