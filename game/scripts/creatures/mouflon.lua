@@ -1,0 +1,168 @@
+-- The mouflon (game/data/creatures.json): a wild sheep, dark and goat-like,
+-- with heavy curled horns. Aggressive on sight. docs/adr-017-wildlife.md,
+-- decision 4.
+--
+-- What it goes for is its row's `hunts`: the player, mimics, and any
+-- creature native to another biome -- never its own herd or the sheep.
+--
+--   IDLE    grazes, a short walk about home every so often
+--   ALERT   sees something it hunts: stops, faces it and stamps for
+--           ALERT_FOR seconds -- the telegraph before the charge
+--   CHARGE  runs at it
+--   ATTACK  within its reach: faces it and butts (a windup, a blow that
+--           lands only if the target is still in reach and in front of it,
+--           its recovery). The target steps clear and it charges again.
+--   SEARCH  lost it for LOSE_AFTER seconds: walks to where it last was
+--   RETURN  walks home, then grazes
+--
+-- Struck, it turns on whoever did it. A nearer target than its current one
+-- takes over only if it is clearly nearer (SWITCH_GAIN), so it does not
+-- flick between two.
+
+local IDLE, ALERT, CHARGE, ATTACK, SEARCH, RETURN = 0, 1, 2, 3, 4, 5
+
+local ALERT_FOR = 0.6
+local LOSE_AFTER = 4.0
+local REACH_PAD = 0.3
+local HOLD_GIVE = 1.3
+local SWITCH_GAIN = 4.0    -- metres nearer before it changes target
+local WANDER = 14.0
+local LEASH = 70.0         -- this far from home it gives up and goes back
+
+-- Per creature, this session: its clock, its target ({who = "player" or a
+-- creature id, x, y, z, at}), when it next wanders.
+local clock, target, wander_at = {}, {}, {}
+
+local M = {}
+
+local function now(c) return clock[c:id()] or 0.0 end
+
+local function hunting(s) return s == ALERT or s == CHARGE or s == ATTACK end
+
+-- Seen (or felt) `who` at (x, y, z), `dist` away.
+local function sighted(c, who, x, y, z, dist)
+	local id = c:id()
+	local cur = target[id]
+	if cur and cur.who ~= who and now(c) - cur.at < LOSE_AFTER then
+		-- Already after something: only a clearly nearer one takes over.
+		local px, _, pz = c:pos()
+		local cd = math.sqrt((cur.x - px) ^ 2 + (cur.z - pz) ^ 2)
+		if dist > cd - SWITCH_GAIN then return end
+	end
+	target[id] = {who = who, x = x, y = y, z = z, at = now(c)}
+	c:set_mark(x, y, z)
+	if not hunting(c:state()) then
+		c:stop()
+		c:set_state(ALERT)
+		c:face(x, z)
+	end
+	c:set_anim("alert")
+end
+
+function M.on_wake(c)
+	c:set_anim(hunting(c:state()) and "alert" or "graze")
+end
+
+function M.on_see(c, ev)
+	if c:hunts_player() then sighted(c, "player", ev.x, ev.y, ev.z, ev.dist) end
+end
+
+function M.on_see_creature(c, ev)
+	if ev.hunt == 1 then sighted(c, ev.id, ev.x, ev.y, ev.z, ev.dist) end
+end
+
+function M.on_hurt(c, ev)
+	local who = (ev.attacker and ev.attacker ~= 0) and ev.attacker or "player"
+	-- Struck, it goes for the striker at once: no stamping about first.
+	target[c:id()] = {who = who, x = ev.x, y = ev.y, z = ev.z, at = now(c)}
+	c:set_mark(ev.x, ev.y, ev.z)
+	c:face(ev.x, ev.z)
+	if c:state() ~= ATTACK then c:set_state(CHARGE) end
+	c:set_anim("alert")
+end
+
+-- Where its target is now, or nil if it is gone. A creature it has seen
+-- in the last LOSE_AFTER seconds is followed; the player only while seen
+-- (on_see refreshes it), so hiding works.
+local function locate(c, tg)
+	if tg.who == "player" then return tg.x, tg.y, tg.z end
+	local x, y, z = c:creature(tg.who)
+	if not x then return nil end
+	tg.x, tg.y, tg.z = x, y, z
+	return x, y, z
+end
+
+function M.on_think(c, dt)
+	local id = c:id()
+	clock[id] = (clock[id] or 0.0) + dt
+	local s, t = c:state(), c:state_time()
+	local tg = target[id]
+	local px, py, pz = c:pos()
+
+	if hunting(s) then
+		local hx, hy, hz = c:home()
+		local gone = not tg or now(c) - tg.at > LOSE_AFTER
+		local tx, ty, tz
+		if not gone then tx, ty, tz = locate(c, tg) end
+		if not tx then gone = true end
+		if not gone and (px - hx) ^ 2 + (pz - hz) ^ 2 > LEASH * LEASH then gone = true end
+		if gone then
+			target[id] = nil
+			c:set_state(SEARCH)
+			c:set_anim("idle")
+			local mx, my, mz = c:mark()
+			c:move_to(mx, my, mz, "walk")
+			return
+		end
+		local dist = math.sqrt((tx - px) ^ 2 + (ty - py) ^ 2 + (tz - pz) ^ 2)
+		local reach = c:attack_reach()
+		if s == ALERT then
+			c:face(tx, tz)
+			if t >= ALERT_FOR then c:set_state(CHARGE) end
+		elseif s == CHARGE then
+			if dist <= reach - REACH_PAD then
+				c:stop()
+				c:set_state(ATTACK)
+			else
+				c:move_to(tx, ty, tz, "run")
+			end
+		end
+		if c:state() == ATTACK then
+			c:face(tx, tz)
+			if c:attacking() then
+				c:stop()   -- committed: no shuffling in the windup
+			elseif dist <= reach then
+				c:stop()
+				if tg.who == "player" then c:attack() else c:attack_creature(tg.who) end
+			elseif dist > reach + HOLD_GIVE then
+				c:set_state(CHARGE)
+			else
+				c:move_to(tx, ty, tz, "walk")
+			end
+		end
+	elseif s == SEARCH then
+		if not c:moving() then
+			c:set_state(RETURN)
+			local hx, hy, hz = c:home()
+			c:move_to(hx, hy, hz, "walk")
+		end
+	elseif s == RETURN then
+		if not c:moving() then
+			c:set_state(IDLE)
+			c:set_anim("graze")
+		end
+	else
+		if c:moving() then
+			wander_at[id] = nil
+		else
+			wander_at[id] = wander_at[id] or (t + 5.0 + 10.0 * c:random())
+			if t >= wander_at[id] then
+				wander_at[id] = nil
+				local x, y, z = c:random_point(WANDER)
+				if x then c:move_to(x, y, z, "walk") end
+			end
+		end
+	end
+end
+
+return M

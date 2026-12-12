@@ -1556,7 +1556,7 @@ void Renderer::light_bodies(const ViewConstants& view) {
     player_room_[0] = 1.0f;
     player_room_[1] = player_room_[2] = player_room_[3] = 0.0f;
     body_room_ms_ = 0.0f;
-    if (!body_room_ || !character_.ready() || build_field_.boxes() == 0) return;
+    if (!body_room_ || !character_.can_draw() || build_field_.boxes() == 0) return;
     const auto t0 = std::chrono::steady_clock::now();
     const UINT frame = UINT(frame_);
     const UINT n = character_.bodies(frame);

@@ -62,8 +62,20 @@ public:
     void set_table(const CreatureTable* t) { table_ = t; }
 
     // Begin a swing: false if the kind cannot attack, or this one is still
-    // winding up or recovering.
-    bool begin(const Mob& m);
+    // winding up or recovering. `target` is a creature's id, 0 the player
+    // (ADR-017 decision 4): the blow lands on THAT, by the same windup,
+    // reach and arc.
+    bool begin(const Mob& m, uint32_t target = 0);
+    // A blow that landed on a creature. Collected, not applied: the caller
+    // removes what it kills, and that cannot happen while `update` walks
+    // the live list. Drained by take_creature_blows().
+    struct CreatureBlow {
+        uint32_t attacker = 0, victim = 0;
+        int kind = -1;               // the attacker's
+        float damage = 0.0f;
+        float from[3] = {0, 0, 0};   // the attacker's feet
+    };
+    std::vector<CreatureBlow> take_creature_blows();
     bool winding_up(uint32_t id) const;   // the telegraph is running
     bool busy(uint32_t id) const;         // ... or recovering from one
     // Seconds until the blow lands, or 0.
@@ -107,7 +119,9 @@ private:
     struct Swing {
         float windup = 0.0f;    // > 0: in flight
         float recover = 0.0f;
+        uint32_t target = 0;    // a creature's id; 0 the player
     };
+    std::vector<CreatureBlow> creature_blows_;
     const Swing* find(uint32_t id) const;
 
     const CreatureTable* table_ = nullptr;

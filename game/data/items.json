@@ -104,6 +104,49 @@
        {"e": [0.57, 0.81, 0.014, 0.018], "c": "#f6dc72"},
        {"p": [0.5, 0.27, 0.27, 0.22, 0.38, 0.33, 0.20, 0.37, 0.41, 0.40, 0.5, 0.37, 0.59, 0.40, 0.80, 0.37, 0.62, 0.33, 0.73, 0.22], "c": "#3f9a3a"}
      ]},
+    {"id": "wool", "name": "Wool", "world": true, "kind": "resource", "stack": 50,
+     "description": "A greasy fleece off an Amalthea. Spun at a workbench, it will clothe you.",
+     "drop_colour": "#d8d0bc",
+     "icon": [
+       {"e": [0.50, 0.58, 0.36, 0.26], "c": "#bcb39f"},
+       {"e": [0.32, 0.46, 0.18, 0.16], "c": "#d8d0bc"},
+       {"e": [0.55, 0.40, 0.20, 0.17], "c": "#e4ddcb"},
+       {"e": [0.70, 0.55, 0.17, 0.15], "c": "#d2c9b4"},
+       {"e": [0.45, 0.66, 0.20, 0.14], "c": "#e8e2d2"},
+       {"e": [0.40, 0.40, 0.07, 0.05], "c": "#f6f2e8"},
+       {"e": [0.62, 0.52, 0.06, 0.05], "c": "#f6f2e8"}
+     ]},
+    {"id": "raw_mutton", "name": "Raw mutton", "world": true, "kind": "resource", "stack": 20,
+     "description": "A joint of sheep. Not to be eaten like this -- cook it over a fire.",
+     "drop_colour": "#a8383a",
+     "icon": [
+       {"e": [0.48, 0.54, 0.32, 0.24], "rot": -20, "c": "#9c2e32"},
+       {"e": [0.46, 0.52, 0.26, 0.18], "rot": -20, "c": "#c4484a"},
+       {"e": [0.40, 0.48, 0.10, 0.06], "rot": -20, "c": "#f0d8c8"},
+       {"r": [0.70, 0.30, 0.86, 0.40], "rot": -35, "c": "#efe6d6"},
+       {"e": [0.86, 0.30, 0.06, 0.06], "c": "#efe6d6"},
+       {"e": [0.88, 0.38, 0.06, 0.06], "c": "#efe6d6"}
+     ]},
+    {"id": "cooked_mutton", "name": "Cooked mutton", "kind": "food", "stack": 20,
+     "description": "Roasted on a spit. Hearty, and it stays with you.",
+     "food": {"health": 30, "stamina": 10, "regen": 2, "duration_s": 1200},
+     "drop_colour": "#6e3e20",
+     "icon": [
+       {"e": [0.48, 0.54, 0.32, 0.24], "rot": -20, "c": "#5a2e16"},
+       {"e": [0.46, 0.52, 0.26, 0.18], "rot": -20, "c": "#8a4a22"},
+       {"e": [0.38, 0.46, 0.10, 0.05], "rot": -20, "c": "#c48a52"},
+       {"r": [0.70, 0.30, 0.86, 0.40], "rot": -35, "c": "#e2d4bc"},
+       {"e": [0.86, 0.30, 0.06, 0.06], "c": "#e2d4bc"},
+       {"e": [0.88, 0.38, 0.06, 0.06], "c": "#e2d4bc"}
+     ]},
+    {"id": "burnt_meat", "name": "Burnt meat", "kind": "resource", "stack": 20,
+     "description": "Left on the fire too long. Good for nothing now.",
+     "drop_colour": "#2a2420",
+     "icon": [
+       {"e": [0.48, 0.54, 0.30, 0.22], "rot": -20, "c": "#1c1816"},
+       {"e": [0.46, 0.52, 0.24, 0.16], "rot": -20, "c": "#2e2622"},
+       {"e": [0.36, 0.48, 0.05, 0.04], "c": "#5a4a40"}
+     ]},
     {"id": "glow_mushroom", "name": "Glowing mushroom", "world": true, "kind": "food", "stack": 50,
      "description": "A pale blue cap that glows in the dark of the caves. Filling, and it lasts.",
      "food": {"health": 14, "stamina": 14, "regen": 1, "duration_s": 900},

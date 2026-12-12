@@ -3,6 +3,7 @@
 #include "worldgen/assign/archetypes.h"
 #include "worldgen/assign/json_lite.h"
 
+#include <cstdlib>
 #include <stdexcept>
 
 namespace engine {
@@ -26,7 +27,86 @@ Size parse_size(const std::string& s) {
     throw std::runtime_error("size '" + s + "': small, human or large");
 }
 
+// "#rrggbb", sRGB as typed.
+void parse_rgb(const std::string& s, float out[3], const std::string& who) {
+    if (s.size() != 7 || s[0] != '#') throw std::runtime_error(who + ": colour " + s + " is not #rrggbb");
+    for (int k = 0; k < 3; ++k)
+        out[k] = float(std::strtol(s.substr(size_t(1 + 2 * k), 2).c_str(), nullptr, 16)) / 255.0f;
+}
+
+void parse_body(const jsonlite::Value& b, QuadBody& q, const std::string& who) {
+    auto num = [&](const char* key, float& v) { if (b.has(key)) v = float(b.number(key)); };
+    num("length", q.length);
+    num("height", q.height);
+    num("girth", q.girth);
+    num("depth", q.depth);
+    num("leg_r", q.leg_r);
+    num("neck", q.neck);
+    num("neck_r", q.neck_r);
+    num("head", q.head);
+    num("head_r", q.head_r);
+    num("ear", q.ear);
+    num("tail", q.tail);
+    num("fleece", q.fleece);
+    num("horns", q.horns);
+    num("horn_r", q.horn_r);
+    num("saddle", q.saddle);
+    if (q.length < 0.1f || q.height < 0.15f || q.girth < 0.03f || q.depth < 0.5f || q.leg_r < 0.005f ||
+        q.neck < 0.02f || q.head < 0.05f || q.head_r < 0.02f || q.fleece < 0.0f || q.fleece > 1.0f ||
+        q.horns < 0.0f || q.saddle < 0.0f || q.saddle > 1.0f || q.height > 4.0f || q.length > 6.0f)
+        throw std::runtime_error(who + ": a body's numbers are out of range (length >= 0.1, height in [0.15, 4], "
+                                       "girth >= 0.03, depth >= 0.5, fleece and saddle 0..1, horns >= 0)");
+    if (b.has("colours")) {
+        const jsonlite::Value& c = b.at("colours");
+        auto col = [&](const char* key, float v[3]) { if (c.has(key)) parse_rgb(c.string(key), v, who); };
+        col("coat", q.coat);
+        col("belly", q.belly);
+        col("face", q.face);
+        col("muzzle", q.muzzle);
+        col("legs", q.legs);
+        col("saddle", q.saddle_c);
+        col("horn", q.horn);
+        col("hoof", q.hoof);
+        col("eye", q.eye);
+    }
+}
+
 }  // namespace
+
+const StarLevel& CreatureTable::level(int s) const {
+    static const StarLevel none;
+    if (s <= 0 || stars.empty()) return none;
+    return stars[size_t(s > int(stars.size()) ? int(stars.size()) : s) - 1];
+}
+
+int CreatureTable::max_stars(int kind) const {
+    const int n = int(stars.size());
+    if (kind < 0 || size_t(kind) >= kinds.size()) return 0;
+    const int m = kinds[size_t(kind)].max_stars;
+    return m < 0 || m > n ? n : m;
+}
+
+namespace {
+bool relates(const CreatureTable& t, const CreatureKind::Relation& r, int a, int b) {
+    if (a < 0 || b < 0 || size_t(a) >= t.kinds.size() || size_t(b) >= t.kinds.size()) return false;
+    for (int k : r.kinds)
+        if (k == b) return true;
+    if (a == b) return false;
+    if (r.any) return true;
+    if (r.foreign) {
+        const int ha = t.kinds[size_t(a)].home, hb = t.kinds[size_t(b)].home;
+        if (ha >= 0 && hb >= 0 && ha != hb) return true;
+    }
+    return false;
+}
+}  // namespace
+
+bool CreatureTable::fears(int a, int b) const {
+    return a >= 0 && size_t(a) < kinds.size() && relates(*this, kinds[size_t(a)].fears, a, b);
+}
+bool CreatureTable::hunts(int a, int b) const {
+    return a >= 0 && size_t(a) < kinds.size() && relates(*this, kinds[size_t(a)].hunts, a, b);
+}
 
 int CreatureTable::find(const std::string& id) const {
     for (size_t i = 0; i < kinds.size(); ++i)
@@ -35,8 +115,12 @@ int CreatureTable::find(const std::string& id) const {
 }
 
 bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biomes, std::string& error) {
+    // The relations name kinds, which may come later in the list: kept as
+    // names until every kind is read.
+    std::vector<std::vector<std::string> > fear_names, hunt_names;
     kinds.clear();
     spawns.clear();
+    stars.clear();
     zones = ZoneTuning();
     try {
         const jsonlite::Value root = jsonlite::parse_file(path);
@@ -49,6 +133,22 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (zones.size_m < 8.0f || zones.active_m <= 0.0f || zones.release_m < zones.active_m)
                 throw std::runtime_error("zones: size_m >= 8, active_m > 0, release_m >= active_m");
         }
+        if (root.has("stars")) {
+            for (const jsonlite::Value& e : root.array("stars")) {
+                StarLevel L;
+                auto num = [&](const char* key, float& v) { if (e.has(key)) v = float(e.number(key)); };
+                num("chance", L.chance);
+                num("health", L.health);
+                num("damage", L.damage);
+                num("drops", L.drops);
+                num("scale", L.scale);
+                if (L.chance < 0.0f || L.chance > 1.0f || L.health <= 0.0f || L.damage < 0.0f ||
+                    L.drops < 0.0f || L.scale <= 0.1f || L.scale > 4.0f)
+                    throw std::runtime_error("stars: chance 0..1, health > 0, damage and drops >= 0, scale in (0.1, 4]");
+                stars.push_back(L);
+            }
+            if (stars.size() > 7) throw std::runtime_error("stars: seven at most");
+        }
         for (const jsonlite::Value& e : root.array("kinds")) {
             CreatureKind k;
             k.id = e.string("id");
@@ -56,7 +156,12 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (find(k.id) >= 0) throw std::runtime_error("kind '" + k.id + "' twice");
             auto num = [&](const char* key, float& v) { if (e.has(key)) v = float(e.number(key)); };
             if (e.has("model")) k.model = e.string("model");
-            if (k.model != "player") throw std::runtime_error(k.id + ": the only model is 'player'");
+            if (k.model != "player" && k.model != "quadruped")
+                throw std::runtime_error(k.id + ": model is 'player' or 'quadruped'");
+            if (k.quadruped()) {
+                if (!e.has("body")) throw std::runtime_error(k.id + ": a quadruped needs a body block");
+                parse_body(e.at("body"), k.body, k.id);
+            }
             if (e.has("tint")) {
                 const jsonlite::Array& t = e.array("tint");
                 if (t.size() != 3) throw std::runtime_error(k.id + ": tint is [r, g, b]");
@@ -89,6 +194,38 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                     throw std::runtime_error(k.id + ": attack damage and stamina >= 0, reach_m and arc_deg > 0");
             }
             if (e.has("script")) k.script = e.string("script");
+            {
+                auto names = [&](const char* key) {
+                    std::vector<std::string> v;
+                    if (e.has(key))
+                        for (const jsonlite::Value& n : e.array(key)) v.push_back(n.str);
+                    return v;
+                };
+                fear_names.push_back(names("fears"));
+                hunt_names.push_back(names("hunts"));
+                if (e.has("home")) k.home_name = e.string("home");
+            }
+            if (e.has("max_stars")) {
+                k.max_stars = int(e.number("max_stars"));
+                if (k.max_stars < 0) throw std::runtime_error(k.id + ": max_stars >= 0");
+            }
+            if (e.has("drops")) {
+                for (const jsonlite::Value& d : e.array("drops")) {
+                    CreatureKind::Drop dr;
+                    dr.item = d.string("item");
+                    if (d.has("count")) {
+                        const jsonlite::Array& c = d.array("count");
+                        if (c.size() != 2) throw std::runtime_error(k.id + ": a drop's count is [min, max]");
+                        dr.count_min = int(c[0].num);
+                        dr.count_max = int(c[1].num);
+                    }
+                    if (d.has("chance")) dr.chance = float(d.number("chance"));
+                    if (dr.item.empty() || dr.count_min < 0 || dr.count_max < dr.count_min || dr.count_max < 1 ||
+                        dr.chance < 0.0f || dr.chance > 1.0f)
+                        throw std::runtime_error(k.id + ": a drop names an item, 0 <= count min <= max, max >= 1, chance 0..1");
+                    k.drops.push_back(dr);
+                }
+            }
             if (k.health <= 0.0f || k.hear_range_m < 0.0f || k.view_range_m < 0.0f || k.dark_gain < 0.0f)
                 throw std::runtime_error(k.id + ": health > 0, ranges and dark_gain >= 0");
             kinds.push_back(k);
@@ -111,6 +248,17 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 num("chance", r.chance);
                 num("min_player_m", r.min_player_m);
                 num("min_same_m", r.min_same_m);
+                num("group_r", r.group_r);
+                num("clear_of_trees_m", r.clear_of_trees_m);
+                if (e.has("slope")) {
+                    const jsonlite::Array& sl = e.array("slope");
+                    if (sl.size() != 2) throw std::runtime_error("spawn slope is [min, max] rise over run");
+                    r.slope_min = float(sl[0].num);
+                    r.slope_max = float(sl[1].num);
+                }
+                if (r.group_r < 0.0f || r.clear_of_trees_m < 0.0f || r.slope_min < 0.0f || r.slope_max < r.slope_min)
+                    throw std::runtime_error("spawn " + kinds[size_t(r.kind)].id +
+                                             ": group_r and clear_of_trees_m >= 0, 0 <= slope min <= max");
                 if (e.has("hours")) {
                     const jsonlite::Array& h = e.array("hours");
                     if (h.size() != 2) throw std::runtime_error("spawn hours is [from, to)");
@@ -130,10 +278,37 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 spawns.push_back(r);
             }
         }
+        // Homes, and the relations now every kind is known (ADR-017).
+        for (size_t i = 0; i < kinds.size(); ++i) {
+            CreatureKind& k = kinds[i];
+            if (!k.home_name.empty()) {
+                for (size_t b = 0; b < biomes.size(); ++b)
+                    if (biomes[b].name == k.home_name) k.home = int(b);
+                if (k.home < 0) throw std::runtime_error(k.id + ": home '" + k.home_name + "' is not a biome in archetypes.json");
+            } else {
+                for (const SpawnRule& r : spawns)
+                    if (r.kind == int(i)) { k.home = r.biome; k.home_name = r.biome_name; break; }
+            }
+            auto resolve = [&](const std::vector<std::string>& v, CreatureKind::Relation& r, const char* what) {
+                for (const std::string& n : v) {
+                    if (n == "player") r.player = true;
+                    else if (n == "foreign") r.foreign = true;
+                    else if (n == "any") r.any = true;
+                    else {
+                        const int f = find(n);
+                        if (f < 0) throw std::runtime_error(k.id + ": " + what + " names no kind '" + n + "'");
+                        r.kinds.push_back(f);
+                    }
+                }
+            };
+            resolve(fear_names[i], k.fears, "fears");
+            resolve(hunt_names[i], k.hunts, "hunts");
+        }
     } catch (const std::exception& ex) {
         error = std::string(path) + ": " + ex.what();
         kinds.clear();
         spawns.clear();
+        stars.clear();
         return false;
     }
     return true;

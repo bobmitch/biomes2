@@ -200,7 +200,7 @@ bool in_opening(float kind, float3 shape, float3 local, float3 lnrm) {
 // so the strands thicken with distance instead of aliasing into a shimmer,
 // and the card reads as a ragged edge rather than a row of sparks.
 bool fringe_cut(float mat, float3 local, float3 dl) {
-    if (mat < 5.5f) return false;
+    if (mat < 5.5f || mat > 7.5f) return false;   // 8 and up is a spit's meat
     const float v = saturate((mat - 6.0f) / 0.99f);
     const float cell = max(0.007f, 1.5f * max(dl.x, dl.z));
     const float c = floor(local.x / cell);
@@ -214,6 +214,9 @@ void ps_build_shadow(ShadowOut i) {
     if (in_opening(skind, shape, i.local, i.lnrm)) discard;
     const float3 dl = abs(fwidth(i.local)) + 1e-6f;
     if (fringe_cut(i.mat, i.local, dl)) discard;
+    // A spit's meat casts nothing: an empty slot would cast a lump that is
+    // not there, and the shadow pass has no instance state to ask.
+    if (i.mat > 7.5f) discard;
 }
 
 // ---------------------------------------------------------------------------
@@ -894,11 +897,28 @@ SceneOut ps_build(VSOut i) {
     // A CAMPFIRE'S stones, logs and embers: their own look and their own
     // smooth normal, and the same light as every other piece.
     if (i.mat > 0.5f) {
-        const bool card = i.mat > 5.5f;
+        const bool card = i.mat > 5.5f && i.mat < 7.5f;
         float3 fn = face_eye(normalize(i.nrm), v, card);
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
-        if (i.mat > 5.5f) {
+        if (i.mat > 7.5f) {
+            // A SPIT'S MEAT (ADR-017 decision 6): slot mat - 8, its state
+            // a byte of the instance's emit (build_renderer.cpp): 0 empty,
+            // 1..201 raw to done, 201..255 done to burnt.
+            const uint slot = uint(i.mat - 7.5f);
+            const uint word = uint((slot < 2u ? i.emit.x : i.emit.y) + 0.5f);
+            const uint code = (word >> ((slot & 1u) * 8u)) & 0xFFu;
+            if (code == 0u) discard;
+            const float done = saturate((float(code) - 1.0f) / 200.0f);
+            const float burn = saturate((float(code) - 201.0f) / 54.0f);
+            const float n = fire_noise(i.local * 60.0f);
+            const float3 raw = float3(0.42f, 0.07f, 0.06f), fat = float3(0.75f, 0.62f, 0.55f);
+            const float3 roast = float3(0.28f, 0.11f, 0.04f), crust = float3(0.12f, 0.05f, 0.02f);
+            float3 meat = lerp(raw, lerp(roast, crust, smoothstep(0.4f, 0.9f, n)), smoothstep(0.1f, 1.0f, done));
+            meat = lerp(meat, fat * lerp(1.0f, 0.45f, done), smoothstep(0.72f, 0.86f, n) * (1.0f - burn));
+            falb = lerp(meat, float3(0.025f, 0.022f, 0.02f), burn);
+            frough = lerp(lerp(0.35f, 0.55f, done), 0.9f, burn);   // raw is wet, a roast glistens, char is dull
+        } else if (i.mat > 5.5f) {
             // THE FRINGE: the straw's cut ends, darker towards the tips,
             // which are in the shade of the course they hang from.
             const float fv = saturate((i.mat - 6.0f) / 0.99f);

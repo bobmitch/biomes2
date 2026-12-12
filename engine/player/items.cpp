@@ -241,6 +241,12 @@ bool ItemTable::load(const char* path, std::string& error) {
                 if (d.clue_pick != "seeded" && d.clue_pick != "nearest")
                     throw std::runtime_error(d.id + ": a clue's pick is \"seeded\" or \"nearest\"");
             }
+            if (e.has("drop_colour")) {
+                float c[4];
+                parse_colour(e.string("drop_colour"), c);
+                for (int k = 0; k < 3; ++k) d.drop_colour[k] = c[k];
+                d.has_drop_colour = true;
+            }
             if (e.has("icon")) {
                 const jsonlite::Array& ic = e.array("icon");
                 for (size_t k = 0; k < ic.size(); ++k) d.icon.push_back(parse_shape(ic[k]));

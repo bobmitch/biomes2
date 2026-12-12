@@ -58,6 +58,9 @@ struct VSOut {
     // facing them in lux; lamp_dir the way they are.
     nointerpolation float4 room : TEXCOORD5;
     nointerpolation float3 lamp_dir : TEXCOORD6;
+    // The vertex in the model's own bind space: what a procedural body's
+    // fleece and hair are noise of, so they stay on it as it moves.
+    float3 rest : TEXCOORD7;
 };
 
 void skin(VSIn v, out float3 p, out float3 n) {
@@ -79,6 +82,7 @@ VSOut vs_character(VSIn v) {
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.uv = v.uv;
     o.mat = v.mat;
+    o.rest = v.pos;
     o.tint = g_bones[kTintBone].r0.rgb;
     o.room = float4(g_bones[kTintBone].r0.w, g_bones[kTintBone].r1.xyz);
     o.lamp_dir = g_bones[kTintBone].r2.xyz;
@@ -114,31 +118,151 @@ void ps_character_light_shadow(LightShadowOut i) {
     if (dot(d, d) < far_plane * far_plane) discard;
 }
 
+// ---- procedural bodies (ADR-017 decision 5; engine/character/quadruped.h) ----
+// A packed material: bit 31, a class in bits 24..30, the vertex's sRGB colour
+// in the low 24. uv.x is the class's own number: the fleece's amount on a
+// coat, the ridge count along a horn.
+static const uint kQuadBit = 0x80000000u;
+
+// An integer hash of the lattice cell (a float product hash drew the wool
+// as a checkerboard of squares).
+float q_hash(float3 p) {
+    uint3 q = uint3(int3(p) + 4096);
+    uint h = q.x * 0x8DA6B343u ^ q.y * 0xD8163841u ^ q.z * 0xCB1AB31Fu;
+    h ^= h >> 13;
+    h *= 0x5BD1E995u;
+    h ^= h >> 15;
+    return float(h & 0xFFFFFFu) / 16777215.0f;
+}
+float q_noise(float3 x) {
+    const float3 i = floor(x), f = frac(x);
+    const float3 u = f * f * (3.0f - 2.0f * f);
+    return lerp(lerp(lerp(q_hash(i), q_hash(i + float3(1, 0, 0)), u.x),
+                     lerp(q_hash(i + float3(0, 1, 0)), q_hash(i + float3(1, 1, 0)), u.x), u.y),
+                lerp(lerp(q_hash(i + float3(0, 0, 1)), q_hash(i + float3(1, 0, 1)), u.x),
+                     lerp(q_hash(i + float3(0, 1, 1)), q_hash(i + float3(1, 1, 1)), u.x), u.y), u.z);
+}
+
+// What the procedural surface needs from derivatives, taken at the TOP of
+// the pixel shader in uniform flow -- a derivative inside a branch that
+// varies across a 2x2 quad is undefined (ADR-008's `cloud` mode lost a whole
+// kind to NaN that way) and the classes below vary per triangle.
+struct QuadSample {
+    uint cls;
+    float px;        // metres of the body under a pixel
+    float h;         // the class's bump height
+    float dhx, dhy;  // and its screen derivatives
+    float3 sx, sy;   // the world position's screen derivatives
+    float clump, crimp, hair, ridge, kr;
+};
+
+QuadSample quad_sample(VSOut i) {
+    QuadSample q;
+    q.cls = (i.mat >> 24) & 0x7Fu;
+    q.px = length(fwidth(i.rest)) + 1e-5f;
+    const float k1 = saturate(0.05f / q.px - 0.5f), k2 = saturate(0.015f / q.px - 0.5f);
+    q.clump = 0.65f * q_noise(i.rest * 22.0f) + 0.35f * q_noise(mul(i.rest, float3x3(0.6f, 0.8f, 0.0f, -0.8f, 0.6f, 0.0f, 0.0f, 0.0f, 1.0f)) * 41.0f + 7.3f);
+    q.crimp = q_noise(i.rest * 95.0f);
+    q.hair = q_noise(i.rest * float3(140.0f, 40.0f, 18.0f));
+    q.kr = saturate(0.25f / max(fwidth(i.uv.x), 1e-4f) - 0.5f);
+    q.ridge = 0.5f + 0.5f * sin(i.uv.x * 6.2831853f);
+    const float fl = saturate(i.uv.x);
+    // Only the SMOOTH noise is bumped: value noise's derivative jumps at
+    // every cell wall, so a bump from its fine octaves draws a grid of
+    // squares. The fine detail goes into the colour instead.
+    const float h_coat = q.clump * lerp(0.25f, 1.0f, fl) * k1;
+    const float h_skin = 0.0f;
+    const float h_horn = q.ridge * q.kr;
+    q.h = q.cls == 0u ? h_coat : (q.cls == 1u ? h_skin : (q.cls == 2u ? h_horn : 0.0f));
+    q.dhx = ddx(q.h);
+    q.dhy = ddy(q.h);
+    q.sx = ddx(i.world);
+    q.sy = ddy(i.world);
+    return q;
+}
+
+// Bump mapping on a surface with no parameterisation (Mikkelsen 2010).
+float3 q_bump(float3 n, QuadSample q, float strength) {
+    const float3 r1 = cross(q.sy, n), r2 = cross(n, q.sx);
+    const float det = dot(q.sx, r1);
+    const float3 grad = sign(det) * (q.dhx * r1 + q.dhy * r2);
+    const float3 p = abs(det) * n - grad * strength;
+    return dot(p, p) > 1e-20f ? normalize(p) : n;
+}
+
+void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float rough, out float3 ns) {
+    const uint c = i.mat & 0xFFFFFFu;
+    const float3 srgb = float3((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu) / 255.0f;
+    albedo = srgb_to_linear(srgb);
+    ns = n;
+    rough = 0.8f;
+    const float k1 = saturate(0.05f / q.px - 0.5f), k2 = saturate(0.015f / q.px - 0.5f);
+    if (q.cls == 0u) {
+        // COAT: wool in clumps a few centimetres across, crimped finer inside
+        // them, darker in the gaps; or short hair streaked along the body
+        // when the fleece is light.
+        const float fl = saturate(i.uv.x);
+        // A SADDLE: uv.y is a smooth field over the flank, thresholded here
+        // per pixel, so its edge is a curve and not the triangles' zigzag.
+        // Its colour rides in the body's tint record.
+        const float sw = smoothstep(0.0f, 0.22f, i.uv.y + (q.clump - 0.5f) * 0.12f);
+        albedo = lerp(albedo, srgb_to_linear(i.tint), sw);
+        const float wool = 0.74f + 0.26f * smoothstep(0.2f, 0.75f, q.clump * k1 + (1.0f - k1) * 0.55f);
+        const float fine = 1.0f - 0.08f * k2 * (q.crimp - 0.5f);
+        albedo *= lerp(1.0f - 0.14f * k2 * (1.0f - q.hair), wool * fine, fl);
+        rough = lerp(0.82f, 0.95f, fl);
+        ns = q_bump(n, q, lerp(0.02f, 0.06f, fl));
+    } else if (q.cls == 1u) {
+        albedo *= 0.9f + 0.1f * q.crimp * k2;   // SKIN: bare face and legs, a fine mottle
+        rough = 0.62f;
+        ns = q_bump(n, q, 0.006f);
+    } else if (q.cls == 2u) {
+        // HORN: ridged across its length, darker in each groove.
+        albedo *= lerp(1.0f, 0.72f + 0.28f * q.ridge, q.kr) * (0.9f + 0.1f * q.clump);
+        rough = 0.5f;
+        ns = q_bump(n, q, 0.012f);
+    } else if (q.cls == 3u) {
+        rough = 0.45f;                           // HOOF
+    } else {
+        rough = 0.12f;                           // EYE: wet and glossy
+    }
+}
+
 SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     // Every material in the kit is double sided, and the draw culls nothing:
     // a back face takes the other side's normal.
     float3 n = normalize(i.nrm) * (front ? 1.0f : -1.0f);
     const float3 v = normalize(cam_pos - i.world);
-    const float3 layer = float3(i.uv, float(i.mat));
+    float3 albedo, ns;
+    float rough;
+    // Both paths' derivatives and samples in uniform flow, then choose: a
+    // procedural body and the pack are different draws, but the compiler
+    // cannot know that, and a gradient in a branch is undefined.
+    const QuadSample qs = quad_sample(i);
+    const float3 layer = float3(i.uv, float(i.mat & 0xFFFFu));
     const float4 a = g_char_a.Sample(g_char_samp, layer);
     const float4 b = g_char_b.Sample(g_char_samp, layer);
     // The normal map, in a frame from the derivatives (Schueler).
-    const float3 dp1 = ddx(i.world), dp2 = ddy(i.world);
+    const float3 dp1 = qs.sx, dp2 = qs.sy;
     const float2 du1 = ddx(i.uv), du2 = ddy(i.uv);
-    const float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
-    const float3 T = dp2perp * du1.x + dp1perp * du2.x;
-    const float3 B = dp2perp * du1.y + dp1perp * du2.y;
-    const float tb = max(dot(T, T), dot(B, B));
-    float3 ns = n;
-    if (tb > 1e-24f) {
-        const float inv = rsqrt(tb);
-        const float2 tn = b.xy * 2.0f - 1.0f;
-        const float tz = sqrt(saturate(1.0f - dot(tn, tn)));
-        const float3 p = T * inv * tn.x + B * inv * tn.y + n * tz;
-        if (dot(p, p) > 1e-8f) ns = normalize(p);
+    if ((i.mat & kQuadBit) != 0u) {
+        quad_surface(i, qs, n, albedo, rough, ns);   // its tint is its saddle's colour
+    } else {
+        const float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+        const float3 T = dp2perp * du1.x + dp1perp * du2.x;
+        const float3 B = dp2perp * du1.y + dp1perp * du2.y;
+        const float tb = max(dot(T, T), dot(B, B));
+        ns = n;
+        if (tb > 1e-24f) {
+            const float inv = rsqrt(tb);
+            const float2 tn = b.xy * 2.0f - 1.0f;
+            const float tz = sqrt(saturate(1.0f - dot(tn, tn)));
+            const float3 p = T * inv * tn.x + B * inv * tn.y + n * tz;
+            if (dot(p, p) > 1e-8f) ns = normalize(p);
+        }
+        albedo = a.rgb * i.tint;
+        rough = clamp(b.z, 0.08f, 1.0f);
     }
-    float3 albedo = a.rgb * i.tint;
-    float rough = clamp(b.z, 0.08f, 1.0f);
     // Rain: cloth and skin are porous-ish; between soil and rock.
     wet_surface(albedo, rough, ns, n, 0.6f, wet_at(i.world, n));
     const float lam = dot(n, kSunDir);

@@ -53,9 +53,22 @@ public:
     bool visible() const { return visible_; }
     // The body's bounding sphere this frame; false when nothing is drawn.
     bool bounds(float c[3], float& r) const;
-    // This frame's creatures: n bodies, 12 floats a joint each (the model's
-    // joint count), and an RGB tint each.
-    void set_creatures(const std::vector<float>& bones, const std::vector<float>& tints, size_t n);
+    // A procedural model (ADR-017: a quadruped built from numbers) drawn
+    // through the same pipelines; its index for set_creatures, or -1. Model
+    // 0 is the player's pack. A model is never taken away (an F12 reload
+    // adds new ones): the GPU may still be drawing the old.
+    int add_model(const CharacterModel& m, std::string& error);
+    // The drawn height of model i (its rest pose's top), 0 if none.
+    float model_height(int i) const {
+        return i >= 0 && size_t(i) < meshes_.size() ? meshes_[size_t(i)].height : 0.0f;
+    }
+    // Whether creatures can be drawn at all (the pipelines are up), with or
+    // without the player's pack.
+    bool can_draw() const { return pipes_; }
+    // This frame's creatures: n bodies, each its model's joints x 12 floats
+    // in `bones` one after another, an RGB tint each, and a model each.
+    void set_creatures(const std::vector<float>& bones, const std::vector<float>& tints,
+                       const std::vector<int>& models, size_t n);
     size_t creatures() const { return creature_n_; }
     // Whether a creature's root joint is within r of p.
     bool creature_near(const float p[3], float r) const;
@@ -88,10 +101,25 @@ public:
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+    struct Mesh {
+        ComPtr<ID3D12Resource> vb, ib;
+        D3D12_VERTEX_BUFFER_VIEW vbv = {};
+        D3D12_INDEX_BUFFER_VIEW ibv = {};
+        UINT indices = 0;
+        size_t joints = 0;
+        float height = 0.0f;
+    };
+    bool create_pipes(ID3D12Device* device, ID3D12RootSignature* mesh_root, std::string& error);
     void bind(ID3D12GraphicsCommandList* cmd);
     void draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame);
 
-    bool ready_ = false, visible_ = false, drawn_[kFrames] = {false, false};
+    bool ready_ = false, pipes_ = false, visible_ = false, drawn_[kFrames] = {false, false};
+    ID3D12Device* device_ = nullptr;
+    ID3D12CommandQueue* queue_ = nullptr;
+    std::vector<Mesh> meshes_;
+    std::vector<size_t> creature_off_;
+    std::vector<int> creature_models_;
+    int body_model_[kFrames][kMaxBodies] = {};
     std::string note_;
     CharacterModel model_;
     std::vector<float> pose_;

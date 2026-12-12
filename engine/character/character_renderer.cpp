@@ -56,6 +56,14 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
         device->CreateShaderResourceView(nullptr, &sv, {h.ptr + SIZE_T(kSrvA) * inc});
         device->CreateShaderResourceView(nullptr, &sv, {h.ptr + SIZE_T(kSrvB) * inc});
     }
+    // The bodies' buffers and the pipelines first: a creature built from
+    // numbers (ADR-017, engine/character/quadruped.h) draws through them
+    // whether or not the player's pack is there.
+    if (!create_pipes(device, mesh_root, error)) return false;
+    pipes_ = true;
+    device_ = device;
+    queue_ = queue;
+    meshes_.assign(1, Mesh());   // slot 0: the pack's, empty until it loads
     std::string why;
     if (!model_.load(pack, why)) { note_ = why; return true; }
     if (model_.joints.size() > kMaxJoints) { note_ = pack + ": too many joints"; return true; }
@@ -185,6 +193,22 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
     sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     device->CreateShaderResourceView(tex_b_.Get(), &sv, {h.ptr + SIZE_T(kSrvB) * inc});
 
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "%s: %zu joints, %zu vertices, %zu triangles, %u materials at %u^2",
+                  pack.c_str(), model_.joints.size(), model_.vertices.size(), model_.indices.size() / 3, nm, size);
+    note_ = buf;
+    meshes_[0].vb = vb_;
+    meshes_[0].ib = ib_;
+    meshes_[0].vbv = vbv_;
+    meshes_[0].ibv = ibv_;
+    meshes_[0].indices = UINT(model_.indices.size());
+    meshes_[0].joints = model_.joints.size();
+    meshes_[0].height = model_.height;
+    ready_ = true;
+    return true;
+}
+
+bool CharacterRenderer::create_pipes(ID3D12Device* device, ID3D12RootSignature* mesh_root, std::string& error) {
     for (UINT f = 0; f < kFrames; ++f) {
         bones_[f] = buffer(device, UINT64(kMaxBodies) * kMaxJoints * 48, D3D12_HEAP_TYPE_UPLOAD,
                            D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -193,6 +217,7 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
     }
 
     // --- pipelines -----------------------------------------------------------
+    HRESULT hr = S_OK;
     ComPtr<ID3DBlob> vs, ps, vss;
     if (!compile_shader(kCharacterShader, "vs_character", "vs_5_1", vs, error)) return false;
     if (!compile_shader(kCharacterShader, "ps_character", "ps_5_1", ps, error)) return false;
@@ -248,12 +273,68 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
     hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&light_shadow_pso_));
     if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (character light shadow)", hr); return false; }
 
-    char buf[256];
-    std::snprintf(buf, sizeof buf, "%s: %zu joints, %zu vertices, %zu triangles, %u materials at %u^2",
-                  pack.c_str(), model_.joints.size(), model_.vertices.size(), model_.indices.size() / 3, nm, size);
-    note_ = buf;
-    ready_ = true;
     return true;
+}
+
+int CharacterRenderer::add_model(const CharacterModel& m, std::string& error) {
+    if (!pipes_ || !device_ || !queue_) { error = "the character pipelines are not up"; return -1; }
+    if (m.joints.empty() || m.joints.size() > kMaxJoints - 1 || m.vertices.empty()) {
+        error = "a model with no joints, too many or no vertices";
+        return -1;
+    }
+    Mesh me;
+    const UINT64 vbytes = m.vertices.size() * sizeof(CharacterVertex), ibytes = m.indices.size() * 4;
+    me.vb = buffer(device_, vbytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    me.ib = buffer(device_, ibytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    ComPtr<ID3D12Resource> up = buffer(device_, vbytes + ibytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!me.vb || !me.ib || !up) { error = "procedural model buffers"; return -1; }
+    uint8_t* base = nullptr;
+    up->Map(0, nullptr, reinterpret_cast<void**>(&base));
+    std::memcpy(base, m.vertices.data(), size_t(vbytes));
+    std::memcpy(base + vbytes, m.indices.data(), size_t(ibytes));
+    up->Unmap(0, nullptr);
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    ComPtr<ID3D12Fence> fence;
+    HRESULT hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
+    if (SUCCEEDED(hr)) hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd));
+    if (SUCCEEDED(hr)) hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+    if (FAILED(hr)) { error = hr_text("procedural model upload", hr); return -1; }
+    cmd->CopyBufferRegion(me.vb.Get(), 0, up.Get(), 0, vbytes);
+    cmd->CopyBufferRegion(me.ib.Get(), 0, up.Get(), vbytes, ibytes);
+    D3D12_RESOURCE_BARRIER b[2] = {};
+    ID3D12Resource* res[2] = {me.vb.Get(), me.ib.Get()};
+    const D3D12_RESOURCE_STATES after[2] = {D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                                            D3D12_RESOURCE_STATE_INDEX_BUFFER};
+    for (int k = 0; k < 2; ++k) {
+        b[k].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b[k].Transition.pResource = res[k];
+        b[k].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        b[k].Transition.StateAfter = after[k];
+        b[k].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    }
+    cmd->ResourceBarrier(2, b);
+    cmd->Close();
+    ID3D12CommandList* lists[] = {cmd.Get()};
+    queue_->ExecuteCommandLists(1, lists);
+    queue_->Signal(fence.Get(), 1);
+    if (fence->GetCompletedValue() < 1) {
+        HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+        fence->SetEventOnCompletion(1, ev);
+        WaitForSingleObject(ev, INFINITE);
+        CloseHandle(ev);
+    }
+    me.vbv.BufferLocation = me.vb->GetGPUVirtualAddress();
+    me.vbv.SizeInBytes = UINT(vbytes);
+    me.vbv.StrideInBytes = sizeof(CharacterVertex);
+    me.ibv.BufferLocation = me.ib->GetGPUVirtualAddress();
+    me.ibv.SizeInBytes = UINT(ibytes);
+    me.ibv.Format = DXGI_FORMAT_R32_UINT;
+    me.indices = UINT(m.indices.size());
+    me.joints = m.joints.size();
+    me.height = m.height;
+    meshes_.push_back(me);
+    return int(meshes_.size()) - 1;
 }
 
 void CharacterRenderer::set_pose(const std::vector<float>& bones, bool visible) {
@@ -304,19 +385,32 @@ bool CharacterRenderer::bounds(float c[3], float& r) const {
     return true;
 }
 
-void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std::vector<float>& tints, size_t n) {
-    const size_t per = model_.joints.size() * 12;
+void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std::vector<float>& tints,
+                                      const std::vector<int>& models, size_t n) {
     if (n > kMaxBodies - 1) n = kMaxBodies - 1;
-    if (!ready_ || bones.size() < n * per || tints.size() < n * 3) n = 0;
-    creature_n_ = n;
-    creature_bones_.assign(bones.begin(), bones.begin() + std::ptrdiff_t(n * per));
-    creature_tints_.assign(tints.begin(), tints.begin() + std::ptrdiff_t(n * 3));
+    if (!pipes_ || tints.size() < n * 3 || models.size() < n) n = 0;
+    // Each body's block of `bones` is its own model's joints, in order.
+    creature_off_.clear();
+    creature_models_.clear();
+    size_t off = 0;
+    size_t k = 0;
+    for (; k < n; ++k) {
+        const int mi = models[k];
+        if (mi < 0 || size_t(mi) >= meshes_.size() || meshes_[size_t(mi)].joints == 0) break;
+        const size_t per = meshes_[size_t(mi)].joints * 12;
+        if (off + per > bones.size()) break;
+        creature_off_.push_back(off);
+        creature_models_.push_back(mi);
+        off += per;
+    }
+    creature_n_ = k;
+    creature_bones_.assign(bones.begin(), bones.begin() + std::ptrdiff_t(off));
+    creature_tints_.assign(tints.begin(), tints.begin() + std::ptrdiff_t(k * 3));
 }
 
 bool CharacterRenderer::creature_near(const float p[3], float r) const {
-    const size_t per = model_.joints.size() * 12;
     for (size_t i = 0; i < creature_n_; ++i) {
-        const float* m = &creature_bones_[i * per];   // joint 0's rows: its translation in [3], [7], [11]
+        const float* m = &creature_bones_[creature_off_[i]];   // joint 0's rows: its translation in [3], [7], [11]
         const float dx = m[3] - p[0], dy = m[7] - p[1], dz = m[11] - p[2];
         if (dx * dx + dy * dy + dz * dz < r * r) return true;
     }
@@ -326,11 +420,10 @@ bool CharacterRenderer::creature_near(const float p[3], float r) const {
 void CharacterRenderer::prepare(UINT frame) {
     drawn_[frame] = false;
     bodies_[frame] = 0;
-    if (!ready_) return;
-    const size_t per = model_.joints.size() * 12;
+    if (!pipes_) return;
     const size_t block = size_t(kMaxJoints) * 12;
     // Block 0 is the player's, drawn or not; creatures from block 1.
-    auto write = [&](UINT b, const float* bones, const float tint[3]) {
+    auto write = [&](UINT b, const float* bones, size_t per, const float tint[3]) {
         float* dst = bones_cpu_[frame] + size_t(b) * block;
         std::memcpy(dst, bones, per * sizeof(float));
         float* t = dst + size_t(kMaxJoints - 1) * 12;
@@ -344,11 +437,15 @@ void CharacterRenderer::prepare(UINT frame) {
     };
     const float white[3] = {1.0f, 1.0f, 1.0f};
     if (visible_) {
-        write(0, pose_.data(), white);
+        write(0, pose_.data(), model_.joints.size() * 12, white);
         drawn_[frame] = true;
     }
-    for (size_t i = 0; i < creature_n_; ++i)
-        write(UINT(i + 1), &creature_bones_[i * per], &creature_tints_[i * 3]);
+    for (size_t i = 0; i < creature_n_; ++i) {
+        write(UINT(i + 1), &creature_bones_[creature_off_[i]], meshes_[size_t(creature_models_[i])].joints * 12,
+              &creature_tints_[i * 3]);
+        body_model_[frame][i + 1] = creature_models_[i];
+    }
+    body_model_[frame][0] = 0;
     bodies_[frame] = UINT(creature_n_ + 1);
 }
 
@@ -362,16 +459,16 @@ bool CharacterRenderer::body_point(UINT frame, UINT b, float out[3]) const {
     }
     const size_t i = size_t(b) - 1;
     if (b >= bodies_[frame] || i >= creature_n_) return false;
-    const size_t per = model_.joints.size() * 12;
-    const float* m = &creature_bones_[i * per];   // joint 0's translation: the feet
+    const float* m = &creature_bones_[creature_off_[i]];   // joint 0's translation: the feet
+    const float h = meshes_[size_t(creature_models_[i])].height;
     out[0] = m[3];
-    out[1] = m[7] + 1.0f;
+    out[1] = m[7] + (h > 0.0f ? h * 0.55f : 1.0f);
     out[2] = m[11];
     return true;
 }
 
 void CharacterRenderer::set_body_light(UINT frame, UINT b, float open, const float emit[3], const float dir[3]) {
-    if (!ready_ || b >= bodies_[frame]) return;
+    if (!pipes_ || b >= bodies_[frame]) return;
     float* t = bones_cpu_[frame] + size_t(b) * size_t(kMaxJoints) * 12 + size_t(kMaxJoints - 1) * 12;
     t[3] = open;
     t[4] = emit[0];
@@ -384,8 +481,6 @@ void CharacterRenderer::set_body_light(UINT frame, UINT b, float open, const flo
 
 void CharacterRenderer::bind(ID3D12GraphicsCommandList* cmd) {
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    cmd->IASetVertexBuffers(0, 1, &vbv_);
-    cmd->IASetIndexBuffer(&ibv_);
 }
 
 // Every body this frame: the player's block if it is drawn, then each
@@ -393,21 +488,30 @@ void CharacterRenderer::bind(ID3D12GraphicsCommandList* cmd) {
 void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) {
     const D3D12_GPU_VIRTUAL_ADDRESS base = bones_[frame]->GetGPUVirtualAddress();
     const UINT64 stride = UINT64(kMaxJoints) * 48;
+    int bound = -1;
     for (UINT b = drawn_[frame] ? 0u : 1u; b < bodies_[frame]; ++b) {
+        const int mi = body_model_[frame][b];
+        if (mi < 0 || size_t(mi) >= meshes_.size() || meshes_[size_t(mi)].indices == 0) continue;
+        const Mesh& me = meshes_[size_t(mi)];
+        if (mi != bound) {
+            cmd->IASetVertexBuffers(0, 1, &me.vbv);
+            cmd->IASetIndexBuffer(&me.ibv);
+            bound = mi;
+        }
         cmd->SetGraphicsRootShaderResourceView(1, base + stride * b);
-        cmd->DrawIndexedInstanced(UINT(model_.indices.size()), 1, 0, 0, 0);
+        cmd->DrawIndexedInstanced(me.indices, 1, 0, 0, 0);
     }
 }
 
 void CharacterRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
-    if (!ready_ || (!drawn_[frame] && bodies_[frame] <= 1)) return;
+    if (!pipes_ || (!drawn_[frame] && bodies_[frame] <= 1)) return;
     cmd->SetPipelineState(pso_.Get());
     bind(cmd);
     draw_bodies(cmd, frame);
 }
 
 void CharacterRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame) {
-    if (!ready_ || (!drawn_[frame] && bodies_[frame] <= 1)) return;
+    if (!pipes_ || (!drawn_[frame] && bodies_[frame] <= 1)) return;
     cmd->SetPipelineState(shadow_pso_.Get());
     bind(cmd);
     draw_bodies(cmd, frame);
@@ -415,7 +519,7 @@ void CharacterRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame
 
 void CharacterRenderer::record_light_shadow(ID3D12GraphicsCommandList* cmd, UINT frame, const float light_pos[3],
                                             float clear) {
-    if (!ready_ || (!drawn_[frame] && bodies_[frame] <= 1)) return;
+    if (!pipes_ || (!drawn_[frame] && bodies_[frame] <= 1)) return;
     // MeshConstants: cam_pos at 16, far_plane at 19 -- the light and the
     // clear radius for ps_character_light_shadow. The next face sets the
     // whole block again.

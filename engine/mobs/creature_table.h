@@ -9,6 +9,8 @@
 #ifndef ENGINE_MOBS_CREATURE_TABLE_H
 #define ENGINE_MOBS_CREATURE_TABLE_H
 
+#include "engine/character/quad_body.h"
+
 #include <string>
 #include <vector>
 
@@ -25,7 +27,11 @@ enum class Size { Small, Human, Large };
 
 struct CreatureKind {
     std::string id, name;
-    std::string model = "player";        // the only body there is, for now
+    // The body: "player" (the player's own pack, tinted and scaled) or
+    // "quadruped" (built from `body`, ADR-017 decision 5).
+    std::string model = "player";
+    bool quadruped() const { return model == "quadruped"; }
+    QuadBody body;
     float tint[3] = {1.0f, 1.0f, 1.0f};  // multiplies the body's albedo (linear)
     Move move = Move::Ground;
     Size size = Size::Human;
@@ -55,6 +61,43 @@ struct CreatureKind {
     };
     Attack attack;
     std::string script;                  // game/scripts/<script>
+    // QUALITY STARS (ADR-017 decision 1): the most this kind may roll, of
+    // the table's `stars` list. -1 is "as many as the list has"; the Satyr
+    // Lord is 0 -- a boss is tuned as one row.
+    int max_stars = -1;
+    // WHAT A KILL LEAVES (ADR-017 decision 2): each entry rolls its chance,
+    // then a count in [count_min, count_max], times the star level's
+    // `drops`. Item ids are items.json's, checked against it by the caller
+    // (this table does not know the items).
+    struct Drop {
+        std::string item;
+        int count_min = 1, count_max = 1;
+        float chance = 1.0f;
+    };
+    std::vector<Drop> drops;
+    // WHO IT IS AFRAID OF AND WHO IT GOES FOR (ADR-017 decision 4). Each is
+    // a set of kinds plus three words: `player`, `foreign` (any creature
+    // whose home biome is known and not this kind's) and `any` (every other
+    // kind). Resolved at load; an unknown name is refused.
+    struct Relation {
+        bool player = false, foreign = false, any = false;
+        std::vector<int> kinds;
+    };
+    Relation fears, hunts;
+    // Its native biome: the row's `home`, else its first spawn rule's.
+    // -1 for none (a summoned boss), and a creature with no home is never
+    // foreign to anyone.
+    int home = -1;
+    std::string home_name;
+};
+
+// One star above none (ADR-017 decision 1). `chance` is CONDITIONAL --
+// Valheim's level-up roll: the first row's chance gives a first star, and
+// having it, the second row's a second. The multipliers are ABSOLUTE: a
+// two-star creature has its row's health, not the first row's times it.
+struct StarLevel {
+    float chance = 0.0f;
+    float health = 1.0f, damage = 1.0f, drops = 1.0f, scale = 1.0f;
 };
 
 struct SpawnRule {
@@ -68,6 +111,15 @@ struct SpawnRule {
     float hour_from = 0.0f, hour_to = 24.0f;   // of day; wraps when from > to
     int group_min = 1, group_max = 1;
     float min_player_m = 20.0f, min_same_m = 24.0f;
+    // A HERD (ADR-017 decision 7): with group_r > 0 the rest of a group
+    // spawn within group_r of the first, and only the first keeps
+    // min_same_m from its kind -- or a herd could never be one. 0 is the
+    // old rule: each member anywhere in the zone.
+    float group_r = 0.0f;
+    // The ground it wants: the gradient (rise over run) in [slope_min,
+    // slope_max], and no tree trunk within clear_of_trees_m (0: no test).
+    float slope_min = 0.0f, slope_max = 10.0f;
+    float clear_of_trees_m = 0.0f;
 };
 
 struct ZoneTuning {
@@ -81,8 +133,17 @@ class CreatureTable {
 public:
     bool load(const char* path, const worldgen::ArchetypeTable& biomes, std::string& error);
     int find(const std::string& id) const;   // -1 if none
+    // A star level's numbers: 0 is none (every multiplier 1), past the list
+    // the last row.
+    const StarLevel& level(int stars) const;
+    // The most stars kind k may have.
+    int max_stars(int kind) const;
+    // Whether kind a is afraid of / goes for kind b (ADR-017 decision 4).
+    bool fears(int a, int b) const;
+    bool hunts(int a, int b) const;
 
     std::vector<CreatureKind> kinds;
+    std::vector<StarLevel> stars;            // [0] is ONE star
     std::vector<SpawnRule> spawns;
     ZoneTuning zones;
 };

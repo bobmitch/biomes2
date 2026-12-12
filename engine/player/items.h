@@ -94,6 +94,11 @@ struct ItemDef {
     // engine raises on_item_received when it enters a bag; what it then
     // reveals is progression.lua's. Empty: not a clue.
     std::string clue_kind, clue_pick;
+    // The colour its bundle is drawn on the ground (items.json `drop_colour`,
+    // sRGB as typed). The drop layer has one mesh, so this is how a pile of
+    // wool reads as wool and not as wood (ADR-017 decision 2).
+    bool has_drop_colour = false;
+    float drop_colour[3] = {0.5f, 0.5f, 0.5f};
 };
 
 // One icon shape from its JSON ({"c": "#rrggbb", "e"|"r"|"p": [...]}), for

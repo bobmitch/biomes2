@@ -20,7 +20,7 @@ uint64_t mix64(uint64_t x) {
 float u01(uint64_t h) { return float(h >> 40) / float(1ull << 24); }
 
 const uint32_t kMagic = 0x31424F4Du;   // "MOB1"
-const uint32_t kVersion = 3;   // 2: gait and goal; 3: mark
+const uint32_t kVersion = 4;   // 2: gait and goal; 3: mark; 4: stars
 
 bool in_hours(float hour, float from, float to) {
     if (from <= 0.0f && to >= 24.0f) return true;
@@ -28,6 +28,23 @@ bool in_hours(float hour, float from, float to) {
 }
 
 }  // namespace
+
+// Its stars, Valheim's way: each level a CONDITIONAL roll on the one before.
+int roll_stars(const CreatureTable& t, int kind, uint64_t h) {
+    const int most = t.max_stars(kind);
+    int s = 0;
+    while (s < most) {
+        h = mix64(h ^ 0x57A25u);
+        if (u01(h) >= t.stars[size_t(s)].chance) break;
+        ++s;
+    }
+    return s;
+}
+
+float mob_max_health(const CreatureTable& t, const Mob& m) {
+    if (m.kind < 0 || size_t(m.kind) >= t.kinds.size()) return 1.0f;
+    return t.kinds[size_t(m.kind)].health * t.level(m.stars).health;
+}
 
 void Creatures::set_world(uint64_t field_id) {
     world_ = field_id;
@@ -105,7 +122,7 @@ double Creatures::zone_wait(const ZoneKey& k, int rule) const {
     return it->second.wait[size_t(rule)];
 }
 
-uint32_t Creatures::spawn_at(int kind, const float pos[3], float yaw, double now) {
+uint32_t Creatures::spawn_at(int kind, const float pos[3], float yaw, double now, int stars) {
     if (!table_ || kind < 0 || size_t(kind) >= table_->kinds.size()) return 0;
     Mob m;
     m.id = next_id_++;
@@ -114,7 +131,8 @@ uint32_t Creatures::spawn_at(int kind, const float pos[3], float yaw, double now
     std::memcpy(m.home, pos, sizeof m.home);
     std::memcpy(m.goal, pos, sizeof m.goal);
     m.yaw = yaw;
-    m.health = table_->kinds[size_t(kind)].health;
+    m.stars = stars < 0 ? 0 : (stars > table_->max_stars(kind) ? table_->max_stars(kind) : stars);
+    m.health = mob_max_health(*table_, m);
     m.born = now;
     live_.push_back(m);
     return m.id;
@@ -223,7 +241,6 @@ void Creatures::update(double now, const float player[3], const SpawnEnv& env) {
 void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, const float player[3],
                           const SpawnEnv& env) {
     const SpawnRule& R = table_->spawns[size_t(rule)];
-    const CreatureKind& K = table_->kinds[size_t(R.kind)];
     ++z.attempts;
     ++stats_.attempts;
     const uint64_t h = roll(k, uint64_t(rule), z.attempts);
@@ -233,26 +250,50 @@ void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, co
     ++stats_.rolls_won;
     const int n = R.group_min + int((h >> 8) % uint64_t(R.group_max - R.group_min + 1));
     const float size = table_->zones.size_m;
+    // A HERD: the first member anywhere in the zone, the rest within
+    // group_r of it (ADR-017 decision 7).
+    bool led = false;
+    float lead[3] = {0, 0, 0};
+    std::vector<uint32_t> group;
     for (int g = 0; g < n; ++g) {
         if (in_zone(k, R.kind) >= R.max_per_zone || live_of_kind(R.kind) >= R.max_active) {
             ++stats_.capped;
             return;
         }
+        const bool member = led && R.group_r > 0.0f;
         bool placed = false;
         for (int t = 0; t < 12 && !placed; ++t) {
             const uint64_t hp = roll(k, uint64_t(rule) * 1000u + uint64_t(g) + 1u, uint64_t(z.attempts) * 64u + uint64_t(t));
-            const float x = (float(k.x) + u01(hp)) * size;
-            const float zz = (float(k.z) + u01(mix64(hp))) * size;
+            float x, zz;
+            if (member) {
+                // Within group_r of the first, by rejection in the disc.
+                float ox = 2.0f * u01(hp) - 1.0f, oz = 2.0f * u01(mix64(hp)) - 1.0f;
+                if (ox * ox + oz * oz > 1.0f) continue;
+                x = lead[0] + ox * R.group_r;
+                zz = lead[2] + oz * R.group_r;
+            } else {
+                x = (float(k.x) + u01(hp)) * size;
+                zz = (float(k.z) + u01(mix64(hp))) * size;
+            }
             float y = 0.0f;
             if (env.ground && !env.ground(x, zz, y)) continue;
             if (env.biome_weight && env.biome_weight(x, zz, R.biome) < R.min_weight) continue;
             const float px = x - player[0], pz = zz - player[2];
             if (px * px + pz * pz < R.min_player_m * R.min_player_m) continue;
+            if (env.slope) {
+                const float sl = env.slope(x, zz);
+                if (sl < R.slope_min || sl > R.slope_max) continue;
+            }
+            if (R.clear_of_trees_m > 0.0f && env.trees_within && env.trees_within(x, zz, R.clear_of_trees_m)) continue;
             bool crowded = false;
             for (const Mob& m : live_) {
                 if (m.kind != R.kind) continue;
                 const float dx = m.pos[0] - x, dz = m.pos[2] - zz;
-                if (dx * dx + dz * dz < R.min_same_m * R.min_same_m) { crowded = true; break; }
+                // The first keeps its distance from the kind; a member only
+                // from its own herd-mates' bodies.
+                const bool mate = std::find(group.begin(), group.end(), m.id) != group.end();
+                const float keep = member ? (mate ? 1.3f : R.min_same_m) : R.min_same_m;
+                if (dx * dx + dz * dz < keep * keep) { crowded = true; break; }
             }
             if (crowded) continue;
             const float feet[3] = {x, y, zz}, head[3] = {x, y + 1.7f, zz};
@@ -263,13 +304,22 @@ void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, co
             std::memcpy(m.pos, feet, sizeof feet);
             std::memcpy(m.home, feet, sizeof feet);
             m.yaw = u01(mix64(hp ^ 0x5EEDu)) * 6.2831853f;
-            m.health = K.health;
+            m.stars = roll_stars(*table_, R.kind, hp);
+            m.health = mob_max_health(*table_, m);
             m.born = now;
             live_.push_back(m);
+            group.push_back(m.id);
             ++stats_.spawned;
             placed = true;
+            if (!led) {
+                led = true;
+                std::memcpy(lead, feet, sizeof lead);
+            }
         }
-        if (!placed) { ++stats_.no_point; return; }
+        if (!placed) {
+            ++stats_.no_point;
+            if (!led) return;   // no first member: no herd
+        }
     }
 }
 
@@ -293,6 +343,7 @@ void put_mob(FILE* f, const Mob& m, uint16_t kind) {
     put(f, int32_t(m.gait));
     for (int k = 0; k < 3; ++k) put(f, m.goal[k]);
     for (int k = 0; k < 3; ++k) put(f, m.mark[k]);
+    put(f, uint8_t(m.stars));
 }
 
 bool get_mob(FILE* f, Mob& m, uint16_t& kind, uint32_t version) {
@@ -309,6 +360,11 @@ bool get_mob(FILE* f, Mob& m, uint16_t& kind, uint32_t version) {
         m.gait = gait;
         if (version >= 3)
             for (int k = 0; k < 3 && ok; ++k) ok = get(f, m.mark[k]);
+        if (version >= 4) {
+            uint8_t st8 = 0;
+            ok = ok && get(f, st8);
+            m.stars = st8;
+        }
     } else {
         std::memcpy(m.goal, m.pos, sizeof m.goal);
     }
@@ -373,8 +429,9 @@ void Creatures::remap_kinds(const CreatureTable& previous) {
         for (Mob& m : v) {
             if (m.kind < 0 || size_t(m.kind) >= map.size() || map[size_t(m.kind)] < 0) continue;
             m.kind = map[size_t(m.kind)];
+            if (m.stars > table_->max_stars(m.kind)) m.stars = table_->max_stars(m.kind);
             // Health is the KIND'S maximum and the row may have moved it.
-            const float max_h = table_->kinds[size_t(m.kind)].health;
+            const float max_h = mob_max_health(*table_, m);
             if (m.health > max_h) m.health = max_h;
             keep.push_back(m);
         }
@@ -427,6 +484,8 @@ bool Creatures::load(const char* path, std::string& error) {
             if (!get_mob(f, mob, kind, version)) return fail("truncated");
             if (kind >= nk || kind_map[kind] < 0) continue;
             mob.kind = kind_map[kind];
+            if (mob.stars > table_->max_stars(mob.kind)) mob.stars = table_->max_stars(mob.kind);
+            if (mob.health > mob_max_health(*table_, mob)) mob.health = mob_max_health(*table_, mob);
             rec.frozen.push_back(mob);
         }
     }

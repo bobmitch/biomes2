@@ -76,6 +76,13 @@
 //   engine.map_unpin(id) -> bool  false if it is not the player's to remove
 //   The icon for a mark kind is the image "icon:map.<kind>" (map.json).
 //   engine.map_to_world(px, py) -> x, z
+//
+// Creatures (ADR-017 decision 3): every live creature within 40 m whose
+// head is on screen and in clear view, nearest first, for the nameplates.
+// sx, sy are the head's place on screen as a FRACTION of the view (0..1,
+// y down); hurt_s is seconds since the player last struck it, -1 never.
+//   engine.creatures() -> { {id, kind, name, stars, health, max_health,
+//                            dist, hurt_s, sx, sy}, ... }
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_UI_SCRIPT_API_H
 #define ENGINE_UI_SCRIPT_API_H
@@ -191,6 +198,14 @@ struct MapMarkView {
     bool mine = false;
 };
 
+struct CreatureView {
+    uint32_t id = 0;
+    std::string kind, name;
+    int stars = 0;
+    float health = 0.0f, max_health = 1.0f, dist = 0.0f, hurt_s = -1.0f;
+    float sx = 0.0f, sy = 0.0f;
+};
+
 struct MapInfo {
     bool ready = false;
     float extent = 0.0f, radius = 0.0f;
@@ -242,6 +257,8 @@ struct Host {
     std::function<uint32_t(float x, float z)> map_pin;
     std::function<bool(uint32_t id)> map_unpin;
     std::function<void(float, float, float&, float&)> map_to_world;
+    // The nameplates (ADR-017). Unset: an empty list.
+    std::function<std::vector<CreatureView>()> creatures;
 
     const Tunable* find(const std::string& id) const {
         for (const Tunable& t : tunables)

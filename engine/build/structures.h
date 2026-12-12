@@ -70,6 +70,14 @@ struct Placed {
     // current). Unused by everything else.
     double burns_until = 0.0;
     bool out = false;
+    // A COOKING piece (PieceDef::cooks, a spit, ADR-017 decision 6): per
+    // slot the cook rule on it (-1 empty) and the seconds of play it has
+    // cooked for -- over a LIT fire only, so a spit over a dead fire holds
+    // its meat as it was. Saved.
+    static const int kCookSlots = 4;
+    int8_t cook_rule[kCookSlots] = {-1, -1, -1, -1};
+    float  cook_t[kCookSlots] = {0, 0, 0, 0};
+    bool   cook_lit = false;     // over a lit fire this frame (tick_cooking)
 };
 
 class BuildBvh;
@@ -107,6 +115,24 @@ public:
     // Brings every fuelled piece's `out` up to `now`; true if any changed.
     bool tick_fuel(double now);
     uint64_t fuel_generation() const { return fuel_gen_; }
+    // --- cooking (a spit, ADR-017 decision 6). Not a generation change
+    // either: meat on a bar moves nothing else.
+    // Whether a LIT fire (a fuelled piece not out) stands within the
+    // piece's cook_fire_m of it, measured flat.
+    bool cook_fire(const Placed& q) const;
+    // Advances every cooking slot over a lit fire by `dt` seconds of play.
+    void tick_cooking(float dt);
+    // A slot's state: -1 empty, 0 cooking, 1 cooked, 2 burnt.
+    int cook_stage(const Placed& q, int slot) const;
+    // Puts `raw` (an item id the piece's cook block names) in its first
+    // empty slot: the slot, or -1 (full, or not something it cooks).
+    int cook_put(uint32_t id, const std::string& raw);
+    // Takes the first FINISHED slot off (cooked or burnt): the item it now
+    // is, or "" if nothing is done. Its slot empties.
+    std::string cook_take(uint32_t id);
+    // Every slot's item as it now is, and empties them: what a spit taken
+    // down or destroyed leaves on the ground.
+    std::vector<std::string> cook_spill(uint32_t id);
     // Returns true if it was destroyed by this.
     bool damage(uint32_t id, float hp);
     void clear();

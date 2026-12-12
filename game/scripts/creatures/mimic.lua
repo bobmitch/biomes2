@@ -21,6 +21,9 @@
 --             to where it last saw them
 --   LOOK      there: turns about for a few seconds
 --   RETURN    walks home, then idles
+--   FIGHT     struck by another CREATURE (a mouflon, ADR-017): turns on it
+--             and swings at it until it is dead or gone. Seeing the player
+--             takes over, as it does from any other state.
 --
 -- The engine calls on_see every tick it sees the player, on_lose the tick it
 -- stops, on_hear every tick it hears them unseen, then on_think. The state is
@@ -29,6 +32,7 @@
 
 local IDLE, ALERT, APPROACH, CHASE, STARE, SEARCH, LOOK, RETURN = 0, 1, 2, 3, 4, 5, 6, 7
 local ATTACK = 8
+local FIGHT = 9
 
 local RUN_WITHIN = 40.0    -- seen this near: run
 local STARE_AT = 2.2       -- stop this near, with no attack of its own
@@ -44,6 +48,7 @@ local LOSE_AFTER = 3.0     -- seconds unseen before a chase becomes a search
 -- it listen or idle afresh): when ALERT last heard something, when IDLE
 -- next wanders, when LOOK next turns.
 local heard, wander_at, look_at, lost_at = {}, {}, {}, {}
+local foe = {}          -- FIGHT: the creature it is fighting
 
 local M = {}
 
@@ -127,6 +132,14 @@ end
 -- Struck. Wherever it was looking, it now knows where that came from: it
 -- turns on them and comes, unless it is already on them.
 function M.on_hurt(c, ev)
+	if ev.attacker and ev.attacker ~= 0 then
+		-- A creature did it: fight that, not the player (ADR-017).
+		if chasing(c:state()) then return end
+		foe[c:id()] = ev.attacker
+		c:set_state(FIGHT)
+		c:face(ev.x, ev.z)
+		return
+	end
 	lost_at[c:id()] = nil
 	heard[c:id()] = nil
 	c:set_mark(ev.x, ev.y, ev.z)
@@ -193,6 +206,25 @@ function M.on_think(c, dt)
 		end
 	elseif s == RETURN then
 		if not c:moving() then c:set_state(IDLE) end
+	elseif s == FIGHT then
+		local x, y, z = nil, nil, nil
+		if foe[id] then x, y, z = c:creature(foe[id]) end
+		if not x then
+			foe[id] = nil
+			c:set_state(IDLE)
+			return
+		end
+		local px, py, pz = c:pos()
+		local dist = math.sqrt((x - px) ^ 2 + (y - py) ^ 2 + (z - pz) ^ 2)
+		c:face(x, z)
+		if c:attacking() then
+			c:stop()
+		elseif dist <= c:attack_reach() then
+			c:stop()
+			c:attack_creature(foe[id])
+		else
+			c:move_to(x, y, z, "run")
+		end
 	end
 end
 

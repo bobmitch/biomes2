@@ -47,6 +47,7 @@
 #include "engine/render/shader_compile.h"
 #include "engine/render/sky.h"
 #include "engine/camera.h"
+#include "engine/character/quadruped.h"
 #include "engine/particles/env_probe.h"
 #include "engine/particles/particle_test.h"
 #include "engine/particles/smoke.h"
@@ -78,6 +79,7 @@
 #include "worldgen/generator_version.h"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <thread>
 #include "DetourNavMesh.h"
@@ -1529,6 +1531,7 @@ void build_place() {
 
 // Defined with build_piece_down, below.
 int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left);
+void cook_spill_at(uint32_t id);   // with the cooking station's E, below
 float fire_fuel_left(uint32_t id);
 
 // Right click with the hammer: take it back, in full.
@@ -1563,6 +1566,7 @@ void build_remove() {
         }
         g_build_recipe_of.erase(it);
     }
+    cook_spill_at(id);   // what was on a spit goes down beside it
     g_structures.remove(id);
     hud_say("Took back the " + lower_case(name));
 }
@@ -1689,6 +1693,121 @@ std::string fire_prompt(uint32_t id, const engine::build::PieceDef& d) {
     return "[E] Add " + fuel + "   " + s;
 }
 
+// A SPIT under the crosshair (a piece with a `cook` block, ADR-017
+// decision 6): its id and row, or false.
+bool aim_cook(uint32_t& id, const engine::build::PieceDef** def) {
+    if (!g_build_ok) return false;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    float dist = 0.0f;
+    if (!g_structures.aim(eye, fwd, hand, kPickReach + 0.5f, id, dist)) return false;
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q || int(q->type) >= g_pieces.size()) return false;
+    const engine::build::PieceDef& d = g_pieces[int(q->type)];
+    if (!d.cooks()) return false;
+    if (def) *def = &d;
+    return true;
+}
+
+// The first raw food in the bag that this spit cooks: its rule, or -1.
+int cook_raw_in_bag(const engine::build::PieceDef& d) {
+    if (!g_surv_ok) return -1;
+    for (size_t r = 0; r < d.cook.size(); ++r) {
+        const int item = g_items.find(d.cook[r].raw);
+        if (item >= 0 && g_surv.inventory().count_of(item) > 0) return int(r);
+    }
+    return -1;
+}
+
+std::string item_name(const std::string& id) {
+    const int i = g_items.find(id);
+    return lower_case(i >= 0 ? g_items[i].name : id);
+}
+
+// What a spit says, and what E would do: take what is done first (a roast
+// left on burns), else put on what is in the bag, else how it stands.
+std::string cook_prompt(uint32_t id, const engine::build::PieceDef& d) {
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q) return "";
+    int on = 0, ready = -1, burnt = 0;
+    for (int k = 0; k < engine::build::Placed::kCookSlots; ++k) {
+        const int st = g_structures.cook_stage(*q, k);
+        if (st < 0) continue;
+        ++on;
+        if (st == 1 && ready < 0) ready = k;
+        if (st == 2) ++burnt;
+    }
+    const bool lit = g_structures.cook_fire(*q);
+    std::string state = d.name;
+    if (on == 0) state += lit ? " -- over the fire, empty" : " -- no fire under it";
+    else state += " -- " + std::to_string(on) + " on" + (lit ? "" : ", NO FIRE under it");
+    if (ready >= 0) {
+        const int r = q->cook_rule[ready];
+        return "[E] Take " + item_name(d.cook[size_t(r)].cooked) + "   " + state;
+    }
+    if (burnt > 0) return "[E] Take burnt meat   " + state;
+    const int rule = cook_raw_in_bag(d);
+    if (rule >= 0 && on < d.cook_slots)
+        return "[E] Put " + item_name(d.cook[size_t(rule)].raw) + " on   " + state;
+    if (on >= d.cook_slots) return state + " (full)";
+    if (on > 0) return state + ", cooking";
+    return state + " -- you have nothing it cooks";
+}
+
+// E on a spit: take one thing that is done, else put one raw thing on.
+// True if it did something (or said why not).
+bool cook_use(uint32_t id, const engine::build::PieceDef& d) {
+    const std::string done = g_structures.cook_take(id);
+    if (!done.empty()) {
+        const int item = g_items.find(done);
+        if (item < 0) { hud_say("items.json does not list " + done); return true; }
+        const int left = g_surv_ok ? g_surv.give(item, 1) : 1;
+        if (left > 0) {
+            // No room: it goes down beside the spit rather than vanishing.
+            const engine::build::Placed* q = g_structures.find(id);
+            if (q && g_renderer.drops().ready())
+                g_renderer.drops().add(done, left, q->pos, g_surv_ok ? g_surv.game_seconds() : 0.0);
+        }
+        hud_say("+1 " + g_items[item].name + (left > 0 ? " (inventory full: set down)" : ""));
+        return true;
+    }
+    const int rule = cook_raw_in_bag(d);
+    if (rule < 0) { hud_say("You have nothing the " + lower_case(d.name) + " cooks"); return true; }
+    if (g_structures.cook_put(id, d.cook[size_t(rule)].raw) < 0) {
+        hud_say("The " + lower_case(d.name) + " is full");
+        return true;
+    }
+    g_surv.inventory().remove(g_items.find(d.cook[size_t(rule)].raw), 1);
+    const engine::build::Placed* q = g_structures.find(id);
+    hud_say("You put " + item_name(d.cook[size_t(rule)].raw) + " on the " + lower_case(d.name) +
+            (q && !g_structures.cook_fire(*q) ? " -- it needs a lit fire under it" : ""));
+    return true;
+}
+
+// What a spit has on it goes onto the ground when it comes down, as it
+// now is (raw, cooked or burnt).
+void cook_spill_at(uint32_t id) {
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q || !g_renderer.drops().ready()) return;
+    const float at[3] = {q->pos[0], q->pos[1], q->pos[2]};
+    for (const std::string& item : g_structures.cook_spill(id))
+        g_renderer.drops().add(item, 1, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
+}
+
+// ADR-017 decision 6: a spit's foods name items, and the tables load
+// apart. "" when every one is known.
+std::string piece_cook_unknown(const engine::build::PieceTable& t, const engine::player::ItemTable& items) {
+    for (int i = 0; i < t.size(); ++i)
+        for (const engine::build::PieceDef::CookRule& r : t[i].cook)
+            for (const std::string* id : {&r.raw, &r.cooked, &r.burnt})
+                if (!id->empty() && items.find(*id) < 0)
+                    return "pieces.json: " + t[i].id + " cooks with '" + *id + "', which items.json does not list";
+    return "";
+}
+
 // E: a bundle of wood under the crosshair, else a round of firewood, else
 // a fire to feed, else the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
@@ -1724,6 +1843,11 @@ void pick_up() {
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name +
                 (left > 0 ? " (inventory full)" : ""));
         return;
+    }
+    {
+        uint32_t spit = 0;
+        const engine::build::PieceDef* sdef = nullptr;
+        if (aim_cook(spit, &sdef) && cook_use(spit, *sdef)) return;
     }
     uint32_t fire = 0;
     const engine::build::PieceDef* fdef = nullptr;
@@ -1826,6 +1950,12 @@ void update_prompt() {
             g_prompt = fire_prompt(fire, *fdef);
             return;
         }
+        uint32_t spit = 0;
+        const engine::build::PieceDef* sdef = nullptr;
+        if (aim_cook(spit, &sdef)) {
+            g_prompt = cook_prompt(spit, *sdef);
+            return;
+        }
     }
     // A sapling says NOTHING: that it gives wood is found by hitting it.
     engine::Forage::Hit fh;
@@ -1878,6 +2008,25 @@ engine::mobs::CreatureTable g_creature_table;
 engine::mobs::Creatures     g_creatures;
 bool  g_creatures_ok = false;
 std::unordered_map<uint32_t, engine::CharacterAnimator> g_mob_anim;
+// ADR-017 decision 5: four-legged bodies. Per kind its model (the renderer's
+// index; 0 the player's pack, -1 not drawn), the CPU copy its animators
+// point at, and its rig; per live quadruped its animator.
+std::vector<int> g_kind_model;
+std::vector<std::unique_ptr<engine::CharacterModel> > g_kind_quad;
+std::vector<engine::QuadRig> g_kind_rig;
+std::unordered_map<uint32_t, engine::QuadAnimator> g_mob_quad;
+struct Corpse {
+    engine::QuadAnimator anim;
+    float pos[3] = {0, 0, 0};
+    float yaw = 0.0f, t = 0.0f;
+    int model = -1;
+    float saddle[3] = {1, 1, 1};
+};
+std::vector<Corpse> g_corpses;
+// A still's creatures have no physics body to say how fast they go:
+// --shot ... --creature's speed, by id.
+std::unordered_map<uint32_t, float> g_anim_speed_override;
+const float kCorpseLife = 12.0f, kCorpseSink = 2.0f;
 engine::mobs::Locomotion    g_loco;          // paths, bodies near the player, the mesh beyond
 bool  g_mob_wander = true;                   // the stand-in behaviour for kinds with no script
 engine::mobs::Minds g_minds;                 // perception and the Lua behaviours
@@ -2052,6 +2201,29 @@ bool creature_ground(float x, float z, float& y) {
     return true;
 }
 
+// The generated ground's gradient at (x, z), rise over run, over a metre
+// either way: what a spawn rule's `slope` reads (ADR-017 decision 7).
+float creature_slope(float x, float z) {
+    const engine::WorldGpu& wg = g_renderer.world();
+    const float e = 1.0f;
+    const float gx = (wg.height(x + e, z) - wg.height(x - e, z)) / (2.0f * e);
+    const float gz = (wg.height(x, z + e) - wg.height(x, z - e)) / (2.0f * e);
+    return std::sqrt(gx * gx + gz * gz);
+}
+
+// Whether a standing trunk is within r of (x, z): a herd that wants open
+// ground (`clear_of_trees_m`). The streamed trees only, which is all of them
+// near the player, where creatures spawn.
+bool trees_within(float x, float z, float r) {
+    if (!g_renderer.trees_on()) return false;
+    const float r2 = r * r;
+    for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+        const float dx = t.x - x, dz = t.z - z;
+        if (dx * dx + dz * dz < r2) return true;
+    }
+    return false;
+}
+
 // Whether the player could see a body with these feet and head from `cam`:
 // in the view widened by 10 degrees, and a clear physics ray to either.
 bool player_could_see(const engine::Camera& cam, float aspect, const float feet[3], const float head[3]) {
@@ -2088,6 +2260,8 @@ engine::mobs::SpawnEnv creature_env(const engine::Camera& cam, float aspect) {
     env.visible = [cam, aspect](const float feet[3], const float head[3]) {
         return player_could_see(cam, aspect, feet, head);
     };
+    env.slope = creature_slope;
+    env.trees_within = trees_within;
     return env;
 }
 
@@ -2167,11 +2341,11 @@ void stamp_trample() {
     }
 }
 
-// The nearest live creatures, posed (idle for now: they stand where they
-// spawned) and handed to the character renderer.
+// The nearest live creatures, posed and handed to the character renderer,
+// and after them the bodies of quadrupeds that died a moment ago.
 void publish_creatures(float dt, const float from[3]) {
     engine::CharacterRenderer& cr = g_renderer.character();
-    if (!g_creatures_ok || !cr.ready()) return;
+    if (!g_creatures_ok || !cr.can_draw()) return;
     const std::vector<engine::mobs::Mob>& live = g_creatures.live();
     std::vector<size_t> order(live.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -2183,23 +2357,18 @@ void publish_creatures(float dt, const float from[3]) {
     size_t n = (std::min)(order.size(), size_t((std::max)(0, g_creature_table.zones.max_drawn)));
     n = (std::min)(n, size_t(engine::CharacterRenderer::kMaxBodies - 1));
     static std::vector<float> bones, tints, one;
+    static std::vector<int> models;
     bones.clear();
     tints.clear();
+    models.clear();
     std::unordered_map<uint32_t, bool> seen;
+    size_t drawn = 0;
     for (size_t i = 0; i < n; ++i) {
         const engine::mobs::Mob& m = live[order[i]];
-        seen[m.id] = true;
-        auto it = g_mob_anim.find(m.id);
-        float first = 0.0f;
-        if (it == g_mob_anim.end()) {
-            it = g_mob_anim.emplace(m.id, engine::CharacterAnimator()).first;
-            it->second.bind(&cr.model(), g_anim.clips() ? &g_anim_lib : nullptr);
-            // A creature walks in the same body, at its kind's own scale.
-            it->second.set_scale(g_anim.scale() * g_creature_table.kinds[size_t(m.kind)].scale);
-            first = float(m.id % 97u) * 0.031f;   // out of step with its neighbours
-        }
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        const int mi = size_t(m.kind) < g_kind_model.size() ? g_kind_model[size_t(m.kind)] : -1;
         engine::LocomotionInput in;
-        in.dt = dt + first;
+        in.dt = dt;
         in.grounded = true;
         if (const engine::mobs::Locomotion::Body* lb = g_loco.body(m.id)) {
             in.speed = lb->speed;
@@ -2207,19 +2376,117 @@ void publish_creatures(float dt, const float from[3]) {
             in.swimming = lb->swimming;
             in.vertical = lb->vertical;
         }
-        it->second.update(in);
-        it->second.skin(m.pos, m.yaw, one);
+        {
+            const auto so = g_anim_speed_override.find(m.id);
+            if (so != g_anim_speed_override.end()) in.speed = so->second;
+        }
+        if (K.quadruped()) {
+            // A FOUR-LEGGED BODY built from the row's numbers (ADR-017
+            // decision 5), its own animator.
+            if (mi <= 0 || !g_kind_quad[size_t(m.kind)]) continue;
+            seen[m.id] = true;
+            auto it = g_mob_quad.find(m.id);
+            if (it == g_mob_quad.end()) {
+                it = g_mob_quad.emplace(m.id, engine::QuadAnimator()).first;
+                it->second.bind(g_kind_quad[size_t(m.kind)].get(), g_kind_rig[size_t(m.kind)]);
+                it->second.set_scale(K.scale * g_creature_table.level(m.stars).scale);
+                in.dt += float(m.id % 97u) * 0.031f;   // out of step with its neighbours
+            }
+            it->second.update(in, m.anim);
+            it->second.skin(m.pos, m.yaw, one);
+            // A quadruped's tint record is its SADDLE's colour (sRGB): its
+            // other colours are in its vertices (character.hlsl).
+            tints.insert(tints.end(), K.body.saddle_c, K.body.saddle_c + 3);
+        } else {
+            if (!cr.ready()) continue;
+            seen[m.id] = true;
+            auto it = g_mob_anim.find(m.id);
+            if (it == g_mob_anim.end()) {
+                it = g_mob_anim.emplace(m.id, engine::CharacterAnimator()).first;
+                it->second.bind(&cr.model(), g_anim.clips() ? &g_anim_lib : nullptr);
+                // A creature walks in the same body, at its kind's own scale.
+                // A starred one is drawn a little bigger (ADR-017 decision 1);
+                // its physics capsule is still the size class's.
+                it->second.set_scale(g_anim.scale() * K.scale * g_creature_table.level(m.stars).scale);
+                in.dt += float(m.id % 97u) * 0.031f;
+            }
+            it->second.update(in);
+            it->second.skin(m.pos, m.yaw, one);
+            tints.insert(tints.end(), K.tint, K.tint + 3);
+        }
         bones.insert(bones.end(), one.begin(), one.end());
-        const float* t = g_creature_table.kinds[size_t(m.kind)].tint;
-        tints.insert(tints.end(), t, t + 3);
+        models.push_back(K.quadruped() ? mi : 0);
+        ++drawn;
+    }
+    // THE BODIES of quadrupeds killed a moment ago: rolled onto their side,
+    // then sunk into the ground and gone (a kill's loot is already lying
+    // beside them). Nothing else knows about them.
+    for (size_t c = 0; c < g_corpses.size();) {
+        Corpse& k = g_corpses[c];
+        k.t += dt;
+        if (k.t > kCorpseLife) {
+            g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(c));
+            continue;
+        }
+        ++c;
+        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) continue;
+        engine::LocomotionInput in;
+        in.dt = dt;
+        k.anim.update(in, 0);
+        float at[3] = {k.pos[0], k.pos[1], k.pos[2]};
+        at[1] -= 0.6f * (std::max)(0.0f, (k.t - (kCorpseLife - kCorpseSink)) / kCorpseSink);
+        k.anim.skin(at, k.yaw, one);
+        bones.insert(bones.end(), one.begin(), one.end());
+        tints.insert(tints.end(), k.saddle, k.saddle + 3);
+        models.push_back(k.model);
+        ++drawn;
     }
     for (const uint32_t id : g_combat.take_started()) {
         const auto a = g_mob_anim.find(id);
         if (a != g_mob_anim.end()) a->second.trigger_action();
+        const auto q = g_mob_quad.find(id);
+        if (q != g_mob_quad.end()) {
+            const engine::mobs::Mob* m = g_creatures.find_live(id);
+            q->second.trigger_action(m ? g_creature_table.kinds[size_t(m->kind)].attack.windup_s : 0.6f);
+        }
     }
     for (auto it = g_mob_anim.begin(); it != g_mob_anim.end();)
         it = seen.count(it->first) ? std::next(it) : g_mob_anim.erase(it);
-    cr.set_creatures(bones, tints, n);
+    for (auto it = g_mob_quad.begin(); it != g_mob_quad.end();)
+        it = seen.count(it->first) ? std::next(it) : g_mob_quad.erase(it);
+    cr.set_creatures(bones, tints, models, drawn);
+}
+
+// Each kind's body (ADR-017 decision 5): a quadruped's model is BUILT from
+// its row and handed to the renderer, which keeps every model it is given
+// (the GPU may still be drawing an old one), so a reload only adds.
+// Model 0 is the player's pack, for every "player" kind.
+void build_creature_models() {
+    g_mob_quad.clear();
+    g_corpses.clear();
+    const size_t nk = g_creature_table.kinds.size();
+    g_kind_model.assign(nk, 0);
+    g_kind_quad.clear();
+    g_kind_quad.resize(nk);
+    g_kind_rig.assign(nk, engine::QuadRig());
+    engine::CharacterRenderer& cr = g_renderer.character();
+    for (size_t k = 0; k < nk; ++k) {
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
+        if (!K.quadruped()) continue;
+        g_kind_model[k] = -1;
+        std::unique_ptr<engine::CharacterModel> m(new engine::CharacterModel());
+        engine::build_quadruped(K.body, *m, g_kind_rig[k]);
+        std::string err;
+        const int mi = cr.can_draw() ? cr.add_model(*m, err) : -1;
+        if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+            std::fprintf(sf, "           %s: a quadruped of %zu joints, %zu vertices, %zu triangles, %.2f m tall%s%s\n",
+                         K.id.c_str(), m->joints.size(), m->vertices.size(), m->indices.size() / 3, m->height,
+                         mi < 0 ? " -- NOT drawn: " : "", mi < 0 ? err.c_str() : "");
+            std::fclose(sf);
+        }
+        g_kind_model[k] = mi;
+        g_kind_quad[k] = std::move(m);
+    }
 }
 
 // The player as creatures perceive them (none while flying), and the ray
@@ -2321,6 +2588,101 @@ bool swing_at_sapling(const float eye[3], const float dir[3], const engine::play
     return true;
 }
 
+// ADR-017 decision 2: a kind's drops name items.json ids, and a typo would
+// be a kind that silently drops nothing. "" when every one is known.
+std::string creature_drops_unknown(const engine::mobs::CreatureTable& t, const engine::player::ItemTable& items) {
+    for (const engine::mobs::CreatureKind& k : t.kinds)
+        for (const engine::mobs::CreatureKind::Drop& d : k.drops)
+            if (items.find(d.item) < 0)
+                return "creatures.json: " + k.id + " drops '" + d.item + "', which items.json does not list";
+    return "";
+}
+
+// Every item's colour on the ground (items.json drop_colour), and wood's
+// as it always was.
+void set_drop_tints() {
+    if (!g_surv_ok) return;
+    const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
+    g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
+    for (int i = 0; i < g_items.size(); ++i)
+        if (g_items[i].has_drop_colour) g_renderer.drops().set_tint(g_items[i].id, g_items[i].drop_colour);
+}
+
+uint64_t g_creature_drops = 0;   // items a kill has set down this session (the reports)
+
+// What a kill leaves (ADR-017 decision 2): each of the kind's drops rolls
+// its chance, then a count, times the star level's `drops`, and is set down
+// where it fell -- a little apart per entry, so two items are two things to
+// aim at. The rolls are a hash of the CREATURE, so a test can predict them.
+// Returns how many items went down.
+int creature_drops(const engine::mobs::Mob& m) {
+    if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) return 0;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+    const float mult = g_creature_table.level(m.stars).drops;
+    auto mix = [](uint64_t x) {
+        x += 0x9E3779B97F4A7C15ull;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    };
+    uint64_t born = 0;
+    std::memcpy(&born, &m.born, sizeof born);
+    uint64_t h = mix(mix(uint64_t(m.id) * 0x100000001B3ull ^ uint64_t(m.kind)) ^ born);
+    int total = 0;
+    for (size_t i = 0; i < K.drops.size(); ++i) {
+        const engine::mobs::CreatureKind::Drop& d = K.drops[i];
+        h = mix(h ^ (0xD5u + i));
+        if (float(h >> 40) / float(1ull << 24) >= d.chance) continue;
+        h = mix(h);
+        const int span = d.count_max - d.count_min + 1;
+        const int base = d.count_min + int(h % uint64_t(span > 0 ? span : 1));
+        const int count = int(std::floor(float(base) * mult + 0.5f));
+        if (count <= 0) continue;
+        const float a = 2.39996f * float(i) + float(m.id % 7u);
+        const float at[3] = {m.pos[0] + std::sin(a) * 0.55f, m.pos[1], m.pos[2] + std::cos(a) * 0.55f};
+        if (g_renderer.drops().ready())
+            g_renderer.drops().add(d.item, count, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
+        else if (g_surv_ok && g_items.find(d.item) >= 0)
+            g_surv.give(g_items.find(d.item), count);   // no drop layer (--no-drops): straight into the bag
+        total += count;
+    }
+    g_creature_drops += uint64_t(total);
+    return total;
+}
+
+// A creature's death, whatever killed it (ADR-017 decision 2): what it
+// leaves, then out of the world. The Lua hooks are the caller's, since
+// they want the creature live.
+void creature_died(uint32_t id) {
+    if (const engine::mobs::Mob* m = g_creatures.find_live(id)) {
+        creature_drops(*m);
+        // A quadruped leaves its body for a few seconds, rolling over.
+        const auto q = g_mob_quad.find(id);
+        if (q != g_mob_quad.end() && size_t(m->kind) < g_kind_model.size() && g_kind_model[size_t(m->kind)] > 0) {
+            Corpse c;
+            c.anim = q->second;
+            c.anim.die();
+            for (int k = 0; k < 3; ++k) c.pos[k] = m->pos[k];
+            c.yaw = m->yaw;
+            c.model = g_kind_model[size_t(m->kind)];
+            std::memcpy(c.saddle, g_creature_table.kinds[size_t(m->kind)].body.saddle_c, sizeof c.saddle);
+            g_corpses.push_back(c);
+            g_mob_quad.erase(q);
+        }
+    }
+    g_creatures.kill(id);
+    ++g_killed;
+}
+
+// Seconds of wall clock since the first call: what "struck a moment ago"
+// is measured in, so a nameplate stays up for the same time at any clock
+// rate and while the game clock is paused.
+double wall_s() {
+    static const auto t0 = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+std::unordered_map<uint32_t, double> g_creature_hurt_at;   // id -> wall_s() it was last struck
+
 // The player's blow at a creature: the nearest its ray reaches. True if
 // one was hit (a tree is not chopped in the same swing). Called at the
 // swing's IMPACT, with the tool it began with.
@@ -2355,14 +2717,74 @@ bool swing_at_creature(const float eye[3], const float dir[3], const engine::pla
             m = g_creatures.find_live(id);   // the script may have spawned something
             if (!m) return true;
         }
-        g_creatures.kill(id);
-        ++g_killed;
+        creature_died(id);
+        g_creature_hurt_at.erase(id);
         hud_say(name + " dies");
     } else {
         if (g_minds_ok) g_minds.hurt(*m, tool.damage, from);
+        g_creature_hurt_at[id] = wall_s();
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "hit the %s", name.c_str());
     }
     return true;
+}
+
+// The nameplates' data (ADR-017 decision 3): every live creature within
+// 40 m whose head is in front of the camera and in clear view, its head's
+// place on screen as a fraction of the view. Which of them to SHOW is
+// hud.lua's.
+std::vector<engine::ui::CreatureView> creature_views() {
+    std::vector<engine::ui::CreatureView> out;
+    if (!g_creatures_ok) return out;
+    const float w = float(g_renderer.width()), h = float(g_renderer.height());
+    const float aspect = h > 0.0f ? w / h : 1.0f;
+    const float th = 0.5773503f;   // tan of half the 60 degree vertical field (player_could_see's)
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    const double now = wall_s();
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
+        if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) continue;
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        const float dx = m.pos[0] - g_feet[0], dy = m.pos[1] - g_feet[1], dz = m.pos[2] - g_feet[2];
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist > 40.0f) continue;
+        // Over the DRAWN head: the player's 1.7 m body at the kind's and
+        // the star's scale, as creatures_draw sizes it.
+        const int mi = size_t(m.kind) < g_kind_model.size() ? g_kind_model[size_t(m.kind)] : 0;
+        const float drawn_h = K.quadruped() && mi > 0 ? g_renderer.character().model_height(mi) : 1.75f;
+        const float tall = drawn_h * K.scale * g_creature_table.level(m.stars).scale;
+        const float head[3] = {m.pos[0], m.pos[1] + tall + 0.35f, m.pos[2]};
+        const float d[3] = {head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]};
+        const float z = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+        if (z < 0.3f) continue;
+        const float nx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (z * th * aspect);
+        const float ny = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / (z * th);
+        if (nx < -1.05f || nx > 1.05f || ny < -1.05f || ny > 1.05f) continue;
+        const float chest[3] = {m.pos[0], m.pos[1] + tall * 0.6f, m.pos[2]};
+        if (!minds_clear(eye, head) && !minds_clear(eye, chest)) continue;
+        engine::ui::CreatureView v;
+        v.id = m.id;
+        v.kind = K.id;
+        v.name = K.name;
+        v.stars = m.stars;
+        v.health = m.health;
+        v.max_health = engine::mobs::mob_max_health(g_creature_table, m);
+        v.dist = dist;
+        const auto hi = g_creature_hurt_at.find(m.id);
+        v.hurt_s = hi == g_creature_hurt_at.end() ? -1.0f : float(now - hi->second);
+        v.sx = 0.5f + 0.5f * nx;
+        v.sy = 0.5f - 0.5f * ny;
+        out.push_back(v);
+    }
+    std::sort(out.begin(), out.end(), [](const engine::ui::CreatureView& a, const engine::ui::CreatureView& b) {
+        return a.dist < b.dist;
+    });
+    // Forget the struck of creatures that are gone (killed elsewhere, frozen).
+    if (g_creature_hurt_at.size() > 64) {
+        for (auto it = g_creature_hurt_at.begin(); it != g_creature_hurt_at.end();)
+            it = g_creatures.find_live(it->first) ? std::next(it) : g_creature_hurt_at.erase(it);
+    }
+    return out;
 }
 
 // The swing's IMPACT: the moment in the animation where the head meets the
@@ -2420,6 +2842,7 @@ bool build_take_blow(uint32_t id, float dmg) {
     if (!q || dmg <= 0.0f) return false;
     float where[3] = {q->pos[0], q->pos[1], q->pos[2]};
     const float fuel = fire_fuel_left(id);
+    if (q->health <= dmg) cook_spill_at(id);   // it is coming down: its meat first
     if (!g_structures.damage(id, dmg)) return false;
     build_piece_down(id, where, fuel);
     build_world_changed();
@@ -2567,6 +2990,45 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
 // The creatures' blows: windups run on, and one that comes due takes health
 // (and stamina) off the player and paints the screen red for a moment. A
 // blow is only felt while the player is on foot and alive.
+// Blows creatures landed on each other this frame (ADR-017 decision 4),
+// applied after Combat::update has finished walking the live list: a kill
+// takes the victim out of it. The victim hears it at once (on_hurt, with
+// the attacker's id), and a death goes through creature_died like the
+// player's kills, so it leaves its loot. Returns how many it applied.
+uint64_t g_creature_kills_by_creatures = 0;   // this session (the reports)
+int apply_creature_blows() {
+    const std::vector<engine::mobs::Combat::CreatureBlow> blows = g_combat.take_creature_blows();
+    int n = 0;
+    for (const engine::mobs::Combat::CreatureBlow& b : blows) {
+        engine::mobs::Mob* v = g_creatures.find_live(b.victim);
+        if (!v) continue;
+        ++n;
+        v->health -= b.damage;
+        float rr = 0.4f, hh = 1.8f;
+        engine::mobs::body_capsule(g_creature_table.kinds[size_t(v->kind)].size, rr, hh);
+        const float at[3] = {v->pos[0], v->pos[1] + hh * 0.6f, v->pos[2]};
+        const float up[3] = {0.0f, 1.2f, 0.0f};
+        g_renderer.emit_particles("blood", at, up);
+        if (g_minds_ok) {
+            g_minds.hurt(*v, b.damage, b.from, b.attacker);
+            v = g_creatures.find_live(b.victim);   // a hook may have moved the list
+            if (!v) continue;
+        }
+        if (v->health <= 0.0f) {
+            v->health = 0.0f;
+            if (g_progress_ok) {
+                const std::string kid = g_creature_table.kinds[size_t(v->kind)].id;
+                const float pos[3] = {v->pos[0], v->pos[1], v->pos[2]};
+                g_progress.creature_killed(kid, pos, b.victim, 0);   // killer 0: not a player
+            }
+            creature_died(b.victim);
+            g_creature_hurt_at.erase(b.victim);
+            ++g_creature_kills_by_creatures;
+        }
+    }
+    return n;
+}
+
 void combat_frame(float dt) {
     // WHAT A CREATURE'S BLOW MEETS FIRST (ADR-009 decision 12). Installed
     // once: combat holds the hook and knows nothing about `engine/build`,
@@ -2603,6 +3065,7 @@ void combat_frame(float dt) {
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
         hud_say(K.name + " hits you");
     });
+    apply_creature_blows();
     if (g_hurt > 0.0f) g_hurt = (std::max)(0.0f, g_hurt - dt / kHurtFade);
 }
 
@@ -2643,6 +3106,16 @@ void build_lights_frame() {
     // A FIRE GOES OUT on the clock, and catches again when fed: neither is
     // a placement, so the fuel has a generation of its own.
     g_structures.tick_fuel(g_renderer.game_time());
+    // COOKING runs on the game clock too, in seconds of PLAY (a cook rule's
+    // cook_s is what a player waits): paused, nothing cooks; run fast, it
+    // cooks fast, as a fire burns down fast.
+    {
+        static double last = -1.0;
+        const double now = g_renderer.game_time();
+        if (last >= 0.0 && now > last && g_surv_ok && g_items.day_length_s > 0.0f)
+            g_structures.tick_cooking(float((now - last) * double(g_items.day_length_s) / 86400.0));
+        last = now;
+    }
     if (g_structures.generation() == g_piece_light_gen &&
         g_structures.fuel_generation() == g_piece_light_fuel_gen) return;
     g_piece_light_gen = g_structures.generation();
@@ -4096,6 +4569,7 @@ void setup_ui(HWND hwnd) {
     g_host.display = [hwnd] { return current_display(hwnd); };
     g_host.display_modes = [hwnd] { return display_modes(hwnd); };
     g_host.apply_display = [hwnd](const engine::ui::DisplayState& d) { apply_display(hwnd, d); };
+    g_host.creatures = [] { return creature_views(); };
     if (g_surv_ok) {
         g_host.player = [] {
             engine::ui::PlayerView p;
@@ -4202,6 +4676,25 @@ void setup_ui(HWND hwnd) {
                 d.icon = ic->shapes;
                 engine::player::paint_icon(d, 48, rgba);
                 w = h = 48;
+                return true;
+            }
+            // "ui.star": a creature's quality star (ADR-017 decision 3).
+            // Lato has no star glyph, so it is painted like an icon.
+            if (name == "ui.star") {
+                engine::player::ItemDef d;
+                engine::player::IconShape st;
+                st.type = engine::player::IconShape::Poly;
+                for (int k = 0; k < 10; ++k) {
+                    const float a = 3.14159265f * float(k) / 5.0f;
+                    const float r = (k & 1) ? 0.21f : 0.48f;
+                    st.pts.push_back(0.5f + r * std::sin(a));
+                    st.pts.push_back(0.53f - r * std::cos(a));
+                }
+                const float gold[4] = {0.98f, 0.80f, 0.25f, 1.0f};
+                for (int k = 0; k < 4; ++k) st.col[k] = gold[k];
+                d.icon.push_back(st);
+                engine::player::paint_icon(d, 32, rgba);
+                w = h = 32;
                 return true;
             }
             const int i = g_items.find(name);
@@ -4314,6 +4807,14 @@ bool reload_items(std::string& note) {
     if (!fresh.load("game/data/items.json", err)) { note = err; return false; }
     engine::player::RecipeTable fresh_r;
     if (!fresh_r.load("game/data/recipes.json", fresh, err)) { note = err; return false; }
+    if (g_creatures_ok) {
+        const std::string bad = creature_drops_unknown(g_creature_table, fresh);
+        if (!bad.empty()) { note = bad; return false; }
+    }
+    if (g_build_ok) {
+        const std::string bad = piece_cook_unknown(g_pieces, fresh);
+        if (!bad.empty()) { note = bad; return false; }
+    }
     // Past here nothing can fail, which is what makes the swap atomic.
     const engine::player::ItemTable previous = g_items;
     g_items = fresh;
@@ -4332,8 +4833,7 @@ bool reload_items(std::string& note) {
     g_stealth.set_tuning(g_items.stealth);
     g_felling.set_tuning(g_items.logs);
     g_renderer.drops().set_tuning(g_items.drops);
-    const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
-    g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
+    set_drop_tints();
     if (g_minds_ok) g_minds.light() = g_items.stealth.light;
     g_surv_ok = g_recipes_ok = true;
     char b[96];
@@ -4346,6 +4846,10 @@ bool reload_pieces(std::string& note) {
     engine::build::PieceTable fresh;
     std::string err;
     if (!fresh.load("game/data/pieces.json", err)) { note = err; return false; }
+    if (g_surv_ok) {
+        const std::string bad = piece_cook_unknown(fresh, g_items);
+        if (!bad.empty()) { note = bad; return false; }
+    }
     const uint64_t fid = g_renderer.world().field_id();
     // THE PLACED PIECES GO ROUND THROUGH THE SAVE PATH (rule 2): it already
     // writes a piece by its type's ID and drops on load what the table no
@@ -4396,10 +4900,16 @@ bool reload_creatures(std::string& note) {
     engine::mobs::CreatureTable fresh;
     std::string err;
     if (!fresh.load("game/data/creatures.json", g_renderer.world().table(), err)) { note = err; return false; }
+    if (g_surv_ok) {
+        const std::string bad = creature_drops_unknown(fresh, g_items);
+        if (!bad.empty()) { note = bad; return false; }
+    }
     const engine::mobs::CreatureTable previous = g_creature_table;
     g_creature_table = fresh;
     g_creatures.set_table(&g_creature_table);
     if (g_creatures_ok) g_creatures.remap_kinds(previous);   // rule 2
+    g_mob_anim.clear();
+    build_creature_models();   // kind indices moved: every animator starts again
     g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics,
                g_renderer.world().table().sea_level);
     g_creatures_ok = true;
@@ -7080,9 +7590,798 @@ int run_combat_test() {
         }
     }
 
+    // ---- D. quality stars and what a kill leaves (ADR-017 phase 1) --------
+    std::fprintf(f, "\nD. quality stars and what a kill leaves (ADR-017)\n");
+    {
+        const engine::mobs::CreatureTable& T = g_creature_table;
+        const int sheep = T.find("amalthea"), mouf = T.find("mouflon"), lord = T.find("satyr_lord");
+        check(sheep >= 0 && mouf >= 0 && lord >= 0, "creatures.json has the amalthea, the mouflon and the satyr_lord");
+        if (sheep >= 0 && mouf >= 0 && lord >= 0) {
+            // D1. The table.
+            std::snprintf(buf, sizeof buf,
+                          "D1 %zu star rows; health x%.1f / x%.1f / x%.1f, damage x%.1f / x%.1f / x%.1f; "
+                          "max stars: amalthea %d, satyr lord %d",
+                          T.stars.size(), T.level(0).health, T.level(1).health, T.level(2).health,
+                          T.level(0).damage, T.level(1).damage, T.level(2).damage, T.max_stars(sheep),
+                          T.max_stars(lord));
+            check(T.stars.size() == 2 && T.level(0).health == 1.0f && T.level(0).drops == 1.0f &&
+                      T.max_stars(sheep) == 2 && T.max_stars(lord) == 0, buf);
+
+            // D2. The roll: conditional, so the shares are p1 (1 - p2) and p1 p2.
+            int got[3] = {0, 0, 0}, lord_any = 0;
+            const int kN = 200000;
+            for (int i = 0; i < kN; ++i) {
+                uint64_t h = uint64_t(i) * 0x9E3779B97F4A7C15ull + 0x1234567ull;
+                h ^= h >> 29;
+                h *= 0xBF58476D1CE4E5B9ull;
+                h ^= h >> 32;
+                ++got[engine::mobs::roll_stars(T, sheep, h)];
+                lord_any += engine::mobs::roll_stars(T, lord, h) > 0 ? 1 : 0;
+            }
+            const double p1 = T.stars[0].chance, p2 = T.stars[1].chance;
+            const double want1 = p1 * (1.0 - p2), want2 = p1 * p2;
+            const double s1 = double(got[1]) / kN, s2 = double(got[2]) / kN;
+            std::snprintf(buf, sizeof buf, "D2 %d spawns: one star %.4f (want %.4f), two %.4f (want %.4f); "
+                          "the satyr lord starred %d times", kN, s1, want1, s2, want2, lord_any);
+            check(std::fabs(s1 - want1) < 0.004 && std::fabs(s2 - want2) < 0.0015 && lord_any == 0, buf);
+
+            // D3. Health is derived; a cap clamps.
+            C.clear();
+            g_combat.clear();
+            const uint32_t a2 = C.spawn_at(sheep, M, face, 12.0 * 3600.0, 2);
+            const uint32_t l2 = C.spawn_at(lord, M, face, 12.0 * 3600.0, 2);
+            const Mob* A2 = C.find_live(a2);
+            const Mob* L2 = C.find_live(l2);
+            std::snprintf(buf, sizeof buf, "D3 a two-star amalthea has %.0f health (its kind's %.0f x 3); "
+                          "a satyr lord asked for two stars has %d",
+                          A2 ? A2->health : -1.0f, T.kinds[size_t(sheep)].health, L2 ? L2->stars : -1);
+            check(A2 && A2->stars == 2 && std::fabs(A2->health - T.kinds[size_t(sheep)].health * 3.0f) < 0.01f &&
+                      std::fabs(engine::mobs::mob_max_health(T, *A2) - A2->health) < 0.01f && L2 && L2->stars == 0,
+                  buf);
+
+            // D4. A starred blow: a one-star mouflon a metre off, facing the player.
+            C.clear();
+            g_combat.clear();
+            const float bx = M[0] - player[0], bz = M[2] - player[2];
+            const float bl = std::sqrt(bx * bx + bz * bz);
+            const float near_m[3] = {player[0] + bx / bl, player[1], player[2] + bz / bl};
+            const uint32_t m1 = C.spawn_at(mouf, near_m, std::atan2(-bx, -bz), 12.0 * 3600.0, 1);
+            float dealt = -1.0f;
+            if (const Mob* w = C.find_live(m1)) g_combat.begin(*w);
+            engine::mobs::Combat::Target tg;
+            tg.present = true;
+            std::memcpy(tg.feet, player, sizeof tg.feet);
+            for (int k = 0; k < 120 && dealt < 0.0f; ++k)
+                g_combat.update(1.0f / 60.0f, C.live(), tg, [&](const engine::mobs::Combat::Blow& b) { dealt = b.damage; });
+            const float want_dmg = T.kinds[size_t(mouf)].attack.damage * T.level(1).damage;
+            std::snprintf(buf, sizeof buf, "D4 a one-star mouflon's blow: %.1f (its kind's %.1f x %.1f)", dealt,
+                          T.kinds[size_t(mouf)].attack.damage, T.level(1).damage);
+            check(std::fabs(dealt - want_dmg) < 0.01f, buf);
+            g_combat.clear();
+
+            // D5. What a kill leaves, through the one door every death uses.
+            auto count_near = [&](const std::string& item, const float at[3]) {
+                int n = 0;
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+                    if (d.item != item || d.going) continue;
+                    const float dx = d.pos[0] - at[0], dz = d.pos[2] - at[2];
+                    if (dx * dx + dz * dz < 2.0f * 2.0f) n += d.count;
+                }
+                return n;
+            };
+            const int iw = g_items.find("wool"), im = g_items.find("raw_mutton");
+            const bool layer = g_renderer.drops().ready();
+            auto death = [&](int kind, int stars, float side, int& wool, int& meat, int& total) {
+                const float at[3] = {player[0] - bz / bl * side, player[1], player[2] + bx / bl * side};
+                float pos[3] = {at[0], wg.height(at[0], at[2]), at[2]};
+                const uint32_t id = C.spawn_at(kind, pos, 0.0f, 12.0 * 3600.0 + side, stars);
+                const int bag_w = iw >= 0 ? g_surv.inventory().count_of(iw) : 0, bag_m = im >= 0 ? g_surv.inventory().count_of(im) : 0;
+                const int w0 = count_near("wool", pos), m0 = count_near("raw_mutton", pos);
+                const uint64_t before = g_creature_drops;
+                creature_died(id);
+                total = int(g_creature_drops - before);
+                if (layer) {
+                    wool = count_near("wool", pos) - w0;
+                    meat = count_near("raw_mutton", pos) - m0;
+                } else {
+                    wool = (iw >= 0 ? g_surv.inventory().count_of(iw) : 0) - bag_w;
+                    meat = (im >= 0 ? g_surv.inventory().count_of(im) : 0) - bag_m;
+                }
+                return C.find_live(id) == nullptr;
+            };
+            int w0 = 0, m0 = 0, t0 = 0, w2 = 0, m2 = 0, t2 = 0, wf = 0, mf = 0, tf = 0;
+            const bool g0 = death(sheep, 0, 6.0f, w0, m0, t0);
+            const bool g2 = death(sheep, 2, -6.0f, w2, m2, t2);
+            const bool gf = death(mouf, 1, 12.0f, wf, mf, tf);
+            std::snprintf(buf, sizeof buf, "D5 %s: a plain amalthea leaves %d wool and %d mutton (1-2 each)",
+                          layer ? "on the ground" : "into the bag (no drop layer)", w0, m0);
+            check(g0 && w0 >= 1 && w0 <= 2 && m0 >= 1 && m0 <= 2 && t0 == w0 + m0, buf);
+            std::snprintf(buf, sizeof buf, "D5 a two-star amalthea leaves %d wool and %d mutton (3-6 each: x3)", w2, m2);
+            check(g2 && w2 >= 3 && w2 <= 6 && m2 >= 3 && m2 <= 6 && t2 == w2 + m2, buf);
+            std::snprintf(buf, sizeof buf, "D5 a one-star mouflon leaves %d mutton (2-6: x2) and %d wool", mf, wf);
+            check(gf && mf >= 2 && mf <= 6 && wf == 0 && tf == mf, buf);
+            // ... and the same creature always leaves the same thing.
+            {
+                engine::mobs::Mob probe;
+                probe.id = 4242;
+                probe.kind = sheep;
+                probe.stars = 1;
+                probe.born = 777.0;
+                probe.pos[0] = player[0] + 30.0f;
+                probe.pos[2] = player[2];
+                probe.pos[1] = wg.height(probe.pos[0], probe.pos[2]);
+                const int r1 = creature_drops(probe), r2 = creature_drops(probe);
+                std::snprintf(buf, sizeof buf, "D5 the rolls are the creature's own: %d and %d", r1, r2);
+                check(r1 == r2 && r1 > 0, buf);
+            }
+
+            // D6. Stars survive a save.
+            C.clear();
+            const uint32_t s6 = C.spawn_at(mouf, M, face, 12.0 * 3600.0, 2);
+            if (Mob* w = C.find_live(s6)) w->health = 70.0f;
+            std::string err;
+            C.save("build/combat_test.bin", err);
+            engine::mobs::Creatures D;
+            D.set_table(&g_creature_table);
+            D.set_world(wg.field_id());
+            const bool loaded = D.load("build/combat_test.bin", err);
+            D.update(12.0 * 3600.0, player, engine::mobs::SpawnEnv());
+            const Mob* back = D.find_live(s6);
+            std::snprintf(buf, sizeof buf, "D6 a two-star mouflon at 70 of %.0f comes back with %d stars and %.0f",
+                          T.kinds[size_t(mouf)].health * 3.0f, back ? back->stars : -1, back ? back->health : -1.0f);
+            check(loaded && back && back->stars == 2 && std::fabs(back->health - 70.0f) < 0.01f, buf);
+
+            // D7. The nameplate's list: a starred amalthea 6 m ahead, in view.
+            C.clear();
+            g_creature_hurt_at.clear();
+            const float ahead[3] = {player[0] + bx / bl * 6.0f, 0.0f, player[2] + bz / bl * 6.0f};
+            float pos7[3] = {ahead[0], wg.height(ahead[0], ahead[2]), ahead[2]};
+            const uint32_t s7 = C.spawn_at(sheep, pos7, 0.0f, 12.0 * 3600.0, 1);
+            g_camera.x = player[0];
+            g_camera.y = player[1] + 1.6f;
+            g_camera.z = player[2];
+            g_camera.yaw = std::atan2(bx, bz);
+            g_camera.pitch = -0.05f;
+            std::memcpy(g_feet, player, sizeof player);
+            const std::vector<engine::ui::CreatureView> views = creature_views();
+            const engine::ui::CreatureView* v7 = nullptr;
+            for (const engine::ui::CreatureView& v : views)
+                if (v.id == s7) v7 = &v;
+            std::snprintf(buf, sizeof buf, "D7 engine.creatures() lists it: %s, %d star, %.0f of %.0f, %.1f m, "
+                          "on screen at (%.2f, %.2f)", v7 ? v7->name.c_str() : "missing", v7 ? v7->stars : -1,
+                          v7 ? v7->health : -1.0f, v7 ? v7->max_health : -1.0f, v7 ? v7->dist : -1.0f,
+                          v7 ? v7->sx : -1.0f, v7 ? v7->sy : -1.0f);
+            check(v7 && v7->stars == 1 && std::fabs(v7->sx - 0.5f) < 0.05f && v7->sy > 0.3f && v7->sy < 0.8f &&
+                      v7->hurt_s < 0.0f && std::fabs(v7->max_health - T.kinds[size_t(sheep)].health * 2.0f) < 0.01f,
+                  buf);
+            // Turned away, it is off the list.
+            g_camera.yaw += 3.14159265f;
+            bool behind = false;
+            for (const engine::ui::CreatureView& v : creature_views()) behind = behind || v.id == s7;
+            check(!behind, "D7 ... and not with the camera turned away from it");
+            C.clear();
+        }
+    }
+
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
     std::fclose(f);
     return fails;
+}
+
+// --wildlife-test (docs/adr-017-wildlife.md, phase 2): creatures that see
+// and strike each other, on the shipping world at the spawn. The amalthea
+// flees the player, a herd runs together on one sheep's alarm, the
+// mouflon charges the player, fights a mimic (which fights back) and kills
+// it, a sheep runs from a mouflon that leaves it alone, and a creature
+// killed by a creature leaves its loot. build/wildlife_test.txt; exit code
+// = failures.
+int run_wildlife_test() {
+    std::remove("build/wildlife_test.txt");
+    FILE* f = std::fopen("build/wildlife_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    char buf[600];
+    using engine::mobs::Mob;
+    auto done = [&]() {
+        std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+        std::fclose(f);
+        return fails;
+    };
+
+    // ---- W1. the relations, on the shipping table ----------------------------
+    std::fprintf(f, "W1. who fears and hunts whom (game/data/creatures.json)\n");
+    check(g_creatures_ok && g_minds_ok && g_nav_ok && g_surv_ok, "the creatures, their scripts, the navmesh and the items");
+    if (!g_creatures_ok || !g_minds_ok || !g_nav_ok || !g_surv_ok) return done();
+    const engine::mobs::CreatureTable& T = g_creature_table;
+    const int sheep = T.find("amalthea"), mouf = T.find("mouflon"), mimic = T.find("mimic"), lord = T.find("satyr_lord");
+    check(sheep >= 0 && mouf >= 0 && mimic >= 0 && lord >= 0, "the amalthea, the mouflon, the mimic and the satyr lord");
+    if (sheep < 0 || mouf < 0 || mimic < 0 || lord < 0) return done();
+    std::snprintf(buf, sizeof buf, "W1 homes: amalthea %s, mouflon %s, mimic %s, satyr lord %s",
+                  T.kinds[size_t(sheep)].home_name.c_str(), T.kinds[size_t(mouf)].home_name.c_str(),
+                  T.kinds[size_t(mimic)].home_name.c_str(),
+                  T.kinds[size_t(lord)].home < 0 ? "(none)" : T.kinds[size_t(lord)].home_name.c_str());
+    check(T.kinds[size_t(sheep)].home >= 0 && T.kinds[size_t(sheep)].home == T.kinds[size_t(mouf)].home &&
+              T.kinds[size_t(lord)].home < 0, buf);
+    check(T.fears(sheep, mouf) && T.fears(sheep, mimic) && !T.fears(sheep, sheep) && T.kinds[size_t(sheep)].fears.player,
+          "W1 the amalthea fears the player, the mouflon and the mimic, and not its own");
+    check(T.hunts(mouf, mimic) && !T.hunts(mouf, sheep) && !T.hunts(mouf, mouf) && T.kinds[size_t(mouf)].hunts.player &&
+              !T.hunts(mouf, lord),
+          "W1 the mouflon hunts the player and the mimic; not the sheep, its own, or a boss with no home");
+    {
+        engine::mobs::CreatureTable T2 = T;
+        int other = -1;
+        for (size_t b = 0; b < g_renderer.world().table().size(); ++b)
+            if (int(b) != T2.kinds[size_t(mouf)].home) { other = int(b); break; }
+        T2.kinds[size_t(lord)].home = other;
+        std::snprintf(buf, sizeof buf, "W1 `foreign`: give the satyr lord another home (biome %d) and the mouflon hunts it", other);
+        check(other >= 0 && T2.hunts(mouf, lord), buf);
+    }
+
+    // ---- the world: settled at the spawn ---------------------------------------
+    const engine::WorldGpu& wg = g_renderer.world();
+    engine::mobs::Creatures& C = g_creatures;
+    C.clear();
+    g_combat.clear();
+    float tsim = 0.0f;
+    g_walk = true;
+    g_surv_run = true;
+    g_surv.new_game(12.0f);
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 1.0f, g_spawn.z);
+    for (int i = 0; i < 20000; ++i) {
+        MSG msg = {};
+        while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+        step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+        tsim += 1.0f / 60.0f;
+        g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
+        engine::ViewConstants v = {};
+        fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+        g_renderer.render(v);
+        g_nav.update(g_spawn.x, g_spawn.z, kNavRadius);
+        if (i >= 90 && g_nav.settled()) break;
+    }
+    const float player[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    // A place `d` metres off at bearing `a` on the mesh, with a clear line
+    // from the player's eye to it (so sight tests mean something).
+    auto spot = [&](float d, float a, float out[3]) {
+        for (int k = 0; k < 24; ++k) {
+            const float b = a + float(k) * 0.2617994f * ((k & 1) ? 1.0f : -1.0f) * float((k + 1) / 2);
+            const float x = player[0] + std::sin(b) * d, z = player[2] + std::cos(b) * d;
+            const float q[3] = {x, wg.height(x, z), z}, ext[3] = {1.5f, 4.0f, 1.5f};
+            float o[3];
+            if (!g_nav.nearest(q, ext, engine::nav::kFlagWalk, o)) continue;
+            const float eye[3] = {player[0], player[1] + 1.6f, player[2]}, at[3] = {o[0], o[1] + 0.6f, o[2]};
+            if (!minds_clear(eye, at)) continue;
+            std::memcpy(out, o, sizeof(float) * 3);
+            return true;
+        }
+        return false;
+    };
+    // The window's creature loop. `present`: the player is on foot and
+    // jogging (loud, lit); otherwise they are not there to perceive.
+    bool present = true;
+    float speed = 5.0f;
+    std::unordered_map<uint32_t, bool> butts_seen;   // quadrupeds whose body played a butt
+    auto run = [&](float seconds, const std::function<bool()>& until) {
+        const float dt = 1.0f / 60.0f;
+        float t = 0.0f;
+        g_walk = present;
+        for (; t < seconds; t += dt) {
+            MSG msg = {};
+            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+            g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+            step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+            g_physics.character_position(g_feet);
+            tsim += dt;
+            g_felling.update(g_feet[0], g_feet[2], dt);
+            engine::player::StealthInput si;
+            si.body = present;
+            si.grounded = true;
+            si.speed = speed;
+            si.lux = 50000.0f;
+            g_stealth.update(dt, si);
+            engine::player::Motion mo;
+            mo.body = true;
+            mo.grounded = true;
+            mo.feet_y = g_feet[1];
+            g_surv.update(dt, mo);
+            g_minds.update(dt, minds_player(), minds_clear);
+            combat_frame(dt);
+            g_loco.update(dt, C.live(), g_feet);
+            publish_creatures(dt, g_feet);   // the bodies' animators, as the window runs them
+            for (const auto& qa : g_mob_quad)
+                if (qa.second.action_time() >= 0.0f) butts_seen[qa.first] = true;
+            if (until && until()) break;
+        }
+        return t;
+    };
+    auto flat_dist = [](const float a[3], const float b[3]) {
+        return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[2] - b[2]) * (a[2] - b[2]));
+    };
+    auto facing = [](const float from[3], const float to[3]) { return std::atan2(to[0] - from[0], to[2] - from[2]); };
+    const double noon = 12.0 * 3600.0;
+
+    // ---- W2. a sheep flees the player -------------------------------------------
+    std::fprintf(f, "\nW2. an amalthea 12 m from a jogging player\n");
+    {
+        C.clear();
+        g_combat.clear();
+        present = true;
+        speed = 5.0f;
+        float at[3];
+        const bool ok = spot(12.0f, 0.0f, at);
+        check(ok, "a clear spot 12 m out");
+        if (ok) {
+            const uint32_t id = C.spawn_at(sheep, at, facing(at, player), noon);
+            int fled_state = 0;
+            const float took = run(10.0f, [&] {
+                const Mob* m = C.find_live(id);
+                if (m && m->state == 1) fled_state = 1;
+                return false;
+            });
+            (void)took;
+            const Mob* m = C.find_live(id);
+            const float d = m ? flat_dist(m->pos, player) : -1.0f;
+            std::snprintf(buf, sizeof buf, "W2 it fled (state FLEE seen: %s) and is now %.1f m off (from 12)",
+                          fled_state ? "yes" : "no", d);
+            check(m && fled_state && d > 25.0f, buf);
+        }
+    }
+
+    // ---- W3. a herd runs together on one sheep's alarm --------------------------
+    std::fprintf(f, "\nW3. a herd of three 26 m off, the player still and silent; one is struck\n");
+    {
+        C.clear();
+        g_combat.clear();
+        present = true;
+        speed = 0.0f;           // standing: silent
+        float at[3];
+        const bool ok = spot(26.0f, 1.2f, at);
+        check(ok, "a clear spot 26 m out");
+        if (ok) {
+            uint32_t ids[3] = {0, 0, 0};
+            for (int k = 0; k < 3; ++k) {
+                float p[3] = {at[0] + float(k - 1) * 1.6f, at[1], at[2] + float(k & 1) * 1.2f};
+                const float q[3] = {p[0], p[1], p[2]}, ext[3] = {1.0f, 3.0f, 1.0f};
+                g_nav.nearest(q, ext, engine::nav::kFlagWalk, p);
+                // Facing AWAY from the player, so none of them sees them.
+                ids[k] = C.spawn_at(sheep, p, facing(player, p), noon);
+            }
+            run(2.0f, nullptr);
+            int calm = 0;
+            for (uint32_t id : ids)
+                if (const Mob* m = C.find_live(id)) calm += m->state == 0 ? 1 : 0;
+            std::snprintf(buf, sizeof buf, "W3 before: %d of 3 grazing (unseen, unheard)", calm);
+            check(calm == 3, buf);
+            if (Mob* m = C.find_live(ids[0])) g_minds.hurt(*m, 1.0f, player, 0);
+            int fleeing = 0;
+            run(1.0f, [&] {
+                fleeing = 0;
+                for (uint32_t id : ids)
+                    if (const Mob* m = C.find_live(id)) fleeing += m->state == 1 ? 1 : 0;
+                return fleeing == 3;
+            });
+            std::snprintf(buf, sizeof buf, "W3 one struck, %d of 3 running within a second (the alarm)", fleeing);
+            check(fleeing == 3, buf);
+            run(8.0f, nullptr);
+            float mean = 0.0f;
+            int n = 0;
+            for (uint32_t id : ids)
+                if (const Mob* m = C.find_live(id)) { mean += flat_dist(m->pos, player); ++n; }
+            mean = n ? mean / float(n) : 0.0f;
+            std::snprintf(buf, sizeof buf, "W3 eight seconds on, the herd is %.1f m off on average (from 26)", mean);
+            check(n == 3 && mean > 36.0f, buf);
+        }
+    }
+
+    // ---- W4. a mouflon charges the player ---------------------------------------
+    std::fprintf(f, "\nW4. a mouflon 15 m from the player\n");
+    {
+        C.clear();
+        g_combat.clear();
+        g_surv.new_game(12.0f);
+        present = true;
+        speed = 1.4f;
+        float at[3];
+        const bool ok = spot(15.0f, 2.4f, at);
+        check(ok, "a clear spot 15 m out");
+        if (ok) {
+            const uint32_t id = C.spawn_at(mouf, at, facing(at, player), noon);
+            const unsigned long long b0 = g_combat.blows_landed();
+            const float h0 = g_surv.health();
+            const float took = run(15.0f, [&] { return g_combat.blows_landed() > b0; });
+            const Mob* m = C.find_live(id);
+            std::snprintf(buf, sizeof buf, "W4 it charged and butted the player after %.1f s: health %.1f -> %.1f "
+                          "(its blow %.0f)", took, h0, g_surv.health(), T.kinds[size_t(mouf)].attack.damage);
+            check(m && g_combat.blows_landed() > b0 &&
+                      std::fabs((h0 - g_surv.health()) - T.kinds[size_t(mouf)].attack.damage) < 0.5f, buf);
+            check(butts_seen.count(id) != 0, "W4 its body played the butt (the windup is SEEN, decision 5)");
+        }
+        g_surv.new_game(12.0f);
+    }
+
+    // ---- W5. a mouflon and a mimic, the player away ----------------------------
+    std::fprintf(f, "\nW5. a mouflon and a mimic 8 m apart, the player not there\n");
+    {
+        C.clear();
+        g_combat.clear();
+        present = false;
+        float a[3], b[3];
+        const bool ok = spot(20.0f, 3.6f, a) && spot(20.0f, 3.6f + 0.4f, b);
+        check(ok, "two spots 20 m out");
+        if (ok) {
+            const uint32_t mf = C.spawn_at(mouf, a, facing(a, b), noon);
+            const uint32_t mm = C.spawn_at(mimic, b, facing(b, a), noon);
+            const uint64_t kills0 = g_creature_kills_by_creatures;
+            float mimic_low = T.kinds[size_t(mimic)].health, mouf_low = T.kinds[size_t(mouf)].health;
+            const float took = run(40.0f, [&] {
+                if (const Mob* x = C.find_live(mm)) mimic_low = (std::min)(mimic_low, x->health);
+                if (const Mob* x = C.find_live(mf)) mouf_low = (std::min)(mouf_low, x->health);
+                return !C.find_live(mm) || !C.find_live(mf);
+            });
+            std::snprintf(buf, sizeof buf, "W5 they fought for %.1f s: the mimic down to %.0f, the mouflon to %.0f",
+                          took, mimic_low, mouf_low);
+            check(mimic_low < T.kinds[size_t(mimic)].health && mouf_low < T.kinds[size_t(mouf)].health, buf);
+            std::snprintf(buf, sizeof buf, "W5 one killed the other (%s left), through creature_died (%llu kills by creatures)",
+                          C.find_live(mm) ? "the mimic" : (C.find_live(mf) ? "the mouflon" : "neither"),
+                          (unsigned long long)(g_creature_kills_by_creatures - kills0));
+            check(g_creature_kills_by_creatures - kills0 == 1 && (!C.find_live(mm) != !C.find_live(mf)), buf);
+        }
+    }
+
+    // ---- W6. a sheep runs from a mouflon that leaves it alone -------------------
+    std::fprintf(f, "\nW6. an amalthea 10 m in front of a mouflon, the player not there\n");
+    {
+        C.clear();
+        g_combat.clear();
+        present = false;
+        float a[3], b[3];
+        const bool ok = spot(25.0f, 4.8f, a) && spot(25.0f, 4.8f + 0.4f, b);
+        check(ok, "two spots 25 m out");
+        if (ok) {
+            const uint32_t mf = C.spawn_at(mouf, a, facing(a, b), noon);
+            const uint32_t sh = C.spawn_at(sheep, b, facing(b, a), noon);
+            const float d0 = flat_dist(a, b);
+            run(10.0f, nullptr);
+            const Mob* x = C.find_live(sh);
+            const Mob* y = C.find_live(mf);
+            const float d1 = x && y ? flat_dist(x->pos, y->pos) : -1.0f;
+            std::snprintf(buf, sizeof buf, "W6 the sheep ran: %.1f m -> %.1f m apart, its health %.0f of %.0f, the "
+                          "mouflon's state %d (0 grazing)", d0, d1, x ? x->health : -1.0f,
+                          T.kinds[size_t(sheep)].health, y ? y->state : -1);
+            check(x && y && d1 > d0 + 12.0f && x->health == T.kinds[size_t(sheep)].health && y->state == 0, buf);
+        }
+    }
+
+    // ---- W7. a creature's kill leaves the victim's loot --------------------------
+    std::fprintf(f, "\nW7. a mouflon's blow finishes a wounded amalthea\n");
+    {
+        C.clear();
+        g_combat.clear();
+        present = false;
+        float a[3];
+        const bool ok = spot(30.0f, 0.6f, a);
+        check(ok, "a spot 30 m out");
+        if (ok) {
+            float b[3] = {a[0] + 1.0f, a[1], a[2]};
+            const uint32_t mf = C.spawn_at(mouf, a, facing(a, b), noon);
+            const uint32_t sh = C.spawn_at(sheep, b, 0.0f, noon);
+            if (Mob* s2 = C.find_live(sh)) s2->health = 1.0f;
+            const uint64_t d0 = g_creature_drops;
+            bool began = false;
+            if (const Mob* m = C.find_live(mf)) began = g_combat.begin(*m, sh);
+            engine::mobs::Combat::Target nobody;
+            g_corpses.clear();
+            publish_creatures(1.0f / 60.0f, a);   // the bodies exist before the blow
+            for (int k = 0; k < 90 && C.find_live(sh); ++k) {
+                g_combat.update(1.0f / 60.0f, C.live(), nobody, nullptr);
+                apply_creature_blows();
+                publish_creatures(1.0f / 60.0f, a);
+            }
+            for (int k = 0; k < 60; ++k) publish_creatures(1.0f / 60.0f, a);
+            std::snprintf(buf, sizeof buf, "W7 it left its body, rolled on its side (%zu corpse, dead %.1f s)",
+                          g_corpses.size(), g_corpses.empty() ? -1.0f : g_corpses[0].anim.dead_time());
+            check(g_corpses.size() == 1 && g_corpses[0].anim.dead(), buf);
+            std::snprintf(buf, sizeof buf, "W7 the swing began (%s), the sheep is dead (%s) and left %llu items",
+                          began ? "yes" : "no", C.find_live(sh) ? "no" : "yes",
+                          (unsigned long long)(g_creature_drops - d0));
+            check(began && !C.find_live(sh) && g_creature_drops - d0 >= 2, buf);
+        }
+    }
+
+    // ---- W8. the four-legged bodies (decision 5) --------------------------------
+    std::fprintf(f, "\nW8. the bodies, built and animated from the rows\n");
+    for (int kind : {sheep, mouf}) {
+        const engine::mobs::CreatureKind& K = T.kinds[size_t(kind)];
+        const int mi = size_t(kind) < g_kind_model.size() ? g_kind_model[size_t(kind)] : -1;
+        const engine::CharacterModel* M = size_t(kind) < g_kind_quad.size() ? g_kind_quad[size_t(kind)].get() : nullptr;
+        std::snprintf(buf, sizeof buf, "W8 %s: model %d, %zu joints, %zu triangles, %.2f m tall (withers %.2f)",
+                      K.id.c_str(), mi, M ? M->joints.size() : size_t(0), M ? M->indices.size() / 3 : size_t(0),
+                      M ? M->height : 0.0f, K.body.height);
+        check(K.quadruped() && mi > 0 && M && M->joints.size() == 25 && M->indices.size() / 3 > 1000 &&
+                  M->height > K.body.height && M->height < K.body.height * 1.8f, buf);
+        if (!M) continue;
+        // Every vertex weighted to real joints, its weights summing to one.
+        bool weights = true;
+        for (const engine::CharacterVertex& v : M->vertices)
+            weights = weights && v.joints[0] < M->joints.size() && v.joints[1] < M->joints.size() &&
+                      int(v.weights[0]) + int(v.weights[1]) == 255;
+        check(weights, "W8 every vertex is skinned to its own joints, weights summing to 1");
+
+        engine::QuadAnimator A;
+        A.bind(M, g_kind_rig[size_t(kind)]);
+        engine::LocomotionInput in;
+        in.dt = 1.0f / 60.0f;
+        // Gaits by speed, once settled.
+        const float speeds[3] = {1.0f, 2.6f, 7.0f};
+        int gaits[3] = {-1, -1, -1};
+        for (int g = 0; g < 3; ++g) {
+            in.speed = speeds[g];
+            for (int k = 0; k < 120; ++k) A.update(in, 0);
+            gaits[g] = A.gait();
+        }
+        std::snprintf(buf, sizeof buf, "W8 %s's gait at 1.0 / 2.6 / 7.0 m/s: %d / %d / %d (walk 0, trot 1, gallop 2)",
+                      K.id.c_str(), gaits[0], gaits[1], gaits[2]);
+        check(gaits[0] == 0 && gaits[1] == 1 && gaits[2] == 2, buf);
+        // NO SKATING: a hoof on the ground slides back in the model's frame
+        // at the speed the body goes forward, so it stands still in the world.
+        for (int g = 0; g < 2; ++g) {
+            in.speed = speeds[g];
+            for (int k = 0; k < 120; ++k) A.update(in, 0);
+            double slide = 0.0;
+            int planted = 0;
+            float prev[4][3];
+            for (int l = 0; l < 4; ++l) A.hoof_pos(l, prev[l]);
+            for (int k = 0; k < 120; ++k) {
+                A.update(in, 0);
+                for (int l = 0; l < 4; ++l) {
+                    float p[3];
+                    A.hoof_pos(l, p);
+                    // Low and moving back: on the ground.
+                    if (p[1] < 0.09f && prev[l][1] < 0.09f && p[2] < prev[l][2]) {
+                        slide += (prev[l][2] - p[2]) / in.dt;
+                        ++planted;
+                    }
+                    std::memcpy(prev[l], p, sizeof p);
+                }
+            }
+            const double v = planted ? slide / planted : 0.0;
+            std::snprintf(buf, sizeof buf, "W8 %s %s: a planted hoof slides back at %.2f m/s against the body's %.2f",
+                          K.id.c_str(), g == 0 ? "walking" : "trotting", v, in.speed);
+            check(planted > 20 && std::fabs(v - in.speed) < in.speed * 0.1, buf);
+        }
+        // The head: down to graze, up when alert.
+        in.speed = 0.0f;
+        for (int k = 0; k < 300; ++k) A.update(in, engine::QuadAnimator::kGraze);
+        float grazing = A.neck_pitch();
+        for (int k = 0; k < 600 && grazing < 0.8f; ++k) {   // it may be in its look-up spell
+            A.update(in, engine::QuadAnimator::kGraze);
+            grazing = (std::max)(grazing, A.neck_pitch());
+        }
+        for (int k = 0; k < 180; ++k) A.update(in, engine::QuadAnimator::kAlert);
+        const float alert = A.neck_pitch();
+        std::snprintf(buf, sizeof buf, "W8 %s's neck grazing %.2f rad down, alert %.2f", K.id.c_str(), grazing, alert);
+        check(grazing > 0.8f && alert < 0.0f, buf);
+        // A butt runs and ends; a death stays down.
+        A.trigger_action(0.6f);
+        bool ran = false;
+        for (int k = 0; k < 120; ++k) {
+            A.update(in, 0);
+            ran = ran || A.action_time() > 0.5f;
+        }
+        check(ran && A.action_time() < 0.0f, "W8 a butt plays through its windup and ends");
+        A.die();
+        for (int k = 0; k < 120; ++k) A.update(in, 0);
+        check(A.dead(), "W8 dead, it stays down");
+    }
+
+    // ---- W9. the cooking station (decision 6) --------------------------------
+    std::fprintf(f, "\nW9. a spit over a campfire\n");
+    {
+        const int fire_t = g_build_ok ? g_pieces.find("campfire") : -1;
+        const int spit_t = g_build_ok ? g_pieces.find("cooking_station") : -1;
+        check(fire_t >= 0 && spit_t >= 0 && g_pieces[spit_t].cooks(), "pieces.json has the campfire and the cooking station");
+        float at[3];
+        if (fire_t >= 0 && spit_t >= 0 && spot(5.0f, 5.5f, at)) {
+            const engine::build::PieceDef& SD = g_pieces[spit_t];
+            const engine::build::PieceDef::CookRule& R = SD.cook[0];
+            const float q0[4] = {0, 0, 0, 1};
+            const uint32_t fire = g_structures.place(fire_t, at, q0, g_renderer.game_time(), true);
+            g_structures.tick_fuel(g_renderer.game_time());
+            // Snapping: pointed at the fire, the spit stands where it stands.
+            engine::build::Aim aim;
+            aim.type = spit_t;
+            aim.eye[0] = at[0] + 2.0f; aim.eye[1] = at[1] + 1.6f; aim.eye[2] = at[2];
+            const float tgt[3] = {at[0], at[1] + 0.3f, at[2]};
+            float dl = 0.0f;
+            for (int k = 0; k < 3; ++k) { aim.dir[k] = tgt[k] - aim.eye[k]; dl += aim.dir[k] * aim.dir[k]; }
+            dl = std::sqrt(dl);
+            for (int k = 0; k < 3; ++k) aim.dir[k] /= dl;
+            std::memcpy(aim.hand, aim.eye, sizeof aim.hand);
+            aim.reach = 5.0f;
+            aim.has_ground = true;
+            aim.ground[0] = at[0] + 0.5f; aim.ground[1] = at[1]; aim.ground[2] = at[2] + 0.3f;
+            const engine::build::Ghost gh = g_placement.solve(aim);
+            const float off = std::sqrt((gh.pos[0] - at[0]) * (gh.pos[0] - at[0]) + (gh.pos[2] - at[2]) * (gh.pos[2] - at[2]));
+            std::snprintf(buf, sizeof buf, "W9 pointed at the fire, the spit's ghost stands over it: %.3f m off", off);
+            check(off < 0.01f && std::fabs(gh.pos[1] - at[1]) < 0.01f, buf);
+            const uint32_t spit = g_structures.place(spit_t, at, q0, g_renderer.game_time(), true);
+            const engine::build::Placed* sp = g_structures.find(spit);
+            check(sp && g_structures.cook_fire(*sp), "W9 a lit fire is under it");
+            // Raw, cooked, burnt.
+            const int k0 = g_structures.cook_put(spit, R.raw);
+            g_structures.tick_cooking(R.cook_s * 0.5f);
+            const int st_half = g_structures.cook_stage(*g_structures.find(spit), k0);
+            g_structures.tick_cooking(R.cook_s * 0.6f);
+            const int st_done = g_structures.cook_stage(*g_structures.find(spit), k0);
+            const std::string took = g_structures.cook_take(spit);
+            std::snprintf(buf, sizeof buf, "W9 %s: half way stage %d (cooking), then %d (done), taken as %s",
+                          R.raw.c_str(), st_half, st_done, took.c_str());
+            check(k0 == 0 && st_half == 0 && st_done == 1 && took == R.cooked, buf);
+            g_structures.cook_put(spit, R.raw);
+            g_structures.tick_cooking(R.cook_s + R.burn_s + 1.0f);
+            const std::string burnt = g_structures.cook_take(spit);
+            std::snprintf(buf, sizeof buf, "W9 left %.0f s on, it is %s", R.cook_s + R.burn_s + 1.0f, burnt.c_str());
+            check(burnt == R.burnt, buf);
+            // Four slots, no fifth.
+            int put = 0;
+            for (int k = 0; k < 6; ++k) put += g_structures.cook_put(spit, R.raw) >= 0 ? 1 : 0;
+            std::snprintf(buf, sizeof buf, "W9 it holds %d at once (its slots %d)", put, SD.cook_slots);
+            check(put == SD.cook_slots, buf);
+            const std::vector<std::string> spilled = g_structures.cook_spill(spit);
+            check(spilled.size() == size_t(SD.cook_slots), "W9 ... and they all come off as they are");
+            // A dead fire cooks nothing.
+            {
+                engine::build::Placed* fp = nullptr;
+                for (const engine::build::Placed& q : g_structures.pieces())
+                    if (q.id == fire) fp = const_cast<engine::build::Placed*>(&q);
+                const double keep = fp ? fp->burns_until : 0.0;
+                if (fp) fp->burns_until = 0.0;
+                g_structures.tick_fuel(g_renderer.game_time() + 1.0);
+                g_structures.cook_put(spit, R.raw);
+                g_structures.tick_cooking(R.cook_s * 2.0f);
+                const engine::build::Placed* s2 = g_structures.find(spit);
+                std::snprintf(buf, sizeof buf, "W9 over a fire gone out, %.0f s cooks nothing: %.1f s cooked, stage %d",
+                              R.cook_s * 2.0f, s2 ? s2->cook_t[0] : -1.0f, s2 ? g_structures.cook_stage(*s2, 0) : -2);
+                check(s2 && !g_structures.cook_fire(*s2) && s2->cook_t[0] == 0.0f && g_structures.cook_stage(*s2, 0) == 0, buf);
+                if (fp) fp->burns_until = keep;
+                g_structures.tick_fuel(g_renderer.game_time());
+            }
+            // Saved with it.
+            g_structures.tick_cooking(10.0f);
+            {
+                std::string err;
+                bool mism = false;
+                const uint64_t fid = g_renderer.world().field_id();
+                const bool saved = g_structures.save("build/wildlife_structures.bin", fid, err);
+                const bool loaded = saved && g_structures.load("build/wildlife_structures.bin", fid, err, mism);
+                const engine::build::Placed* back = nullptr;
+                for (const engine::build::Placed& q : g_structures.pieces())
+                    if (g_pieces[int(q.type)].cooks()) back = &q;
+                std::snprintf(buf, sizeof buf, "W9 through a save: %s on its first slot, %.1f s cooked (10)",
+                              back && back->cook_rule[0] >= 0 ? SD.cook[size_t(back->cook_rule[0])].raw.c_str() : "nothing",
+                              back ? back->cook_t[0] : -1.0f);
+                check(loaded && back && back->cook_rule[0] == 0 && std::fabs(back->cook_t[0] - 10.0f) < 0.01f, buf);
+            }
+            // The window's own E: the bag gives a raw joint and gets a roast.
+            uint32_t spit2 = 0, fire2 = 0;
+            for (const engine::build::Placed& q : g_structures.pieces()) {
+                if (g_pieces[int(q.type)].cooks()) spit2 = q.id;
+                if (g_pieces[int(q.type)].fuelled()) fire2 = q.id;
+            }
+            g_structures.cook_spill(spit2);
+            g_surv.new_game(12.0f);
+            const int raw_i = g_items.find(R.raw), done_i = g_items.find(R.cooked);
+            g_surv.give(raw_i, 1);
+            cook_use(spit2, SD);
+            const int raw_after = g_surv.inventory().count_of(raw_i);
+            const std::string pr1 = cook_prompt(spit2, SD);
+            g_structures.tick_cooking(R.cook_s + 1.0f);
+            const std::string pr2 = cook_prompt(spit2, SD);
+            cook_use(spit2, SD);
+            std::snprintf(buf, sizeof buf, "W9 through E: raw %d left in the bag, cooked %d in it; prompts \"%s\" then \"%s\"",
+                          raw_after, g_surv.inventory().count_of(done_i), pr1.c_str(), pr2.c_str());
+            check(raw_after == 0 && g_surv.inventory().count_of(done_i) == 1 &&
+                      pr2.find("[E] Take") != std::string::npos, buf);
+            check(g_items[done_i].kind == engine::player::ItemKind::Food, "W9 what comes off is food");
+            // Destroyed with meat on it, the meat goes on the ground.
+            g_structures.cook_put(spit2, R.raw);
+            const engine::build::Placed* s3 = g_structures.find(spit2);
+            int before = 0, after = 0;
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                if (d.item == R.raw && !d.going) before += d.count;
+            const bool down = s3 && build_take_blow(spit2, s3->health + 1.0f);
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                if (d.item == R.raw && !d.going) after += d.count;
+            std::snprintf(buf, sizeof buf, "W9 the spit destroyed with a joint on it: down %s, %d raw on the ground (from %d)",
+                          down ? "yes" : "no", after, before);
+            check(down && after == before + 1, buf);
+            if (fire2) g_structures.remove(fire2);
+            build_world_changed();
+        }
+    }
+
+    // ---- W10. the spawn rules (decision 7) -----------------------------------
+    std::fprintf(f, "\nW10. 24 game hours of spawning round the spawn\n");
+    {
+        C.clear();
+        g_combat.clear();
+        g_camera.x = player[0]; g_camera.y = player[1] + 1.6f; g_camera.z = player[2];
+        const float aspect = g_res_w / g_res_h;
+        const engine::mobs::SpawnEnv env = creature_env(g_camera, aspect);
+        struct Seen { uint32_t id; int kind; float pos[3]; double born; float slope; bool trees; float dist; };
+        std::vector<Seen> seen;
+        std::unordered_map<uint32_t, bool> known;
+        int most[2] = {0, 0};
+        double now = 6.0 * 3600.0;
+        for (int step = 0; step < 24 * 60; ++step) {
+            now += 60.0;
+            C.update(now, player, env);
+            int live_k[2] = {0, 0};
+            for (const Mob& m : C.live()) {
+                if (m.kind == sheep) ++live_k[0];
+                if (m.kind == mouf) ++live_k[1];
+                if ((m.kind != sheep && m.kind != mouf) || known.count(m.id)) continue;
+                known[m.id] = true;
+                Seen sn;
+                sn.id = m.id;
+                sn.kind = m.kind;
+                std::memcpy(sn.pos, m.pos, sizeof sn.pos);
+                sn.born = m.born;
+                sn.slope = creature_slope(m.pos[0], m.pos[2]);
+                sn.trees = trees_within(m.pos[0], m.pos[2], 6.0f);
+                sn.dist = flat_dist(m.pos, player);
+                seen.push_back(sn);
+            }
+            most[0] = (std::max)(most[0], live_k[0]);
+            most[1] = (std::max)(most[1], live_k[1]);
+        }
+        int n_sheep = 0, n_mouf = 0, bad_slope = 0, treed = 0, too_near = 0, odd_hour = 0;
+        for (const Seen& sn : seen) {
+            const bool sh = sn.kind == sheep;
+            n_sheep += sh ? 1 : 0;
+            n_mouf += sh ? 0 : 1;
+            if (sh ? sn.slope > 0.35f : (sn.slope < 0.15f || sn.slope > 0.6f)) ++bad_slope;
+            if (sh && sn.trees) ++treed;
+            if (sn.dist < (sh ? 40.0f : 35.0f) - 0.01f) ++too_near;
+            const double hr = std::fmod(sn.born / 3600.0, 24.0);
+            if (sh && (hr < 5.0 || hr >= 21.0)) ++odd_hour;
+        }
+        // Herds: everything of a kind born in the same call is one group.
+        std::map<std::pair<int, double>, std::vector<const Seen*> > groups;
+        for (const Seen& sn : seen) groups[std::make_pair(sn.kind, sn.born)].push_back(&sn);
+        int herds = 0, herd_members = 0, max_spread_bad = 0, biggest = 0;
+        float widest = 0.0f;
+        for (const auto& g : groups) {
+            if (g.first.first != sheep) continue;
+            ++herds;
+            herd_members += int(g.second.size());
+            biggest = (std::max)(biggest, int(g.second.size()));
+            for (const Seen* a : g.second) {
+                const float d = flat_dist(a->pos, g.second[0]->pos);
+                widest = (std::max)(widest, d);
+                if (d > 8.0f + 0.01f) ++max_spread_bad;
+            }
+        }
+        std::snprintf(buf, sizeof buf, "W10 spawned: %d amalthea in %d herds (biggest %d), %d mouflon; most alive at once "
+                      "%d and %d (caps 10 and 3)", n_sheep, herds, biggest, n_mouf, most[0], most[1]);
+        check(n_sheep >= 6 && herds >= 2 && biggest >= 3 && n_mouf >= 1 && most[0] <= 10 && most[1] <= 3, buf);
+        std::snprintf(buf, sizeof buf, "W10 a herd keeps together: every member within %.1f m of its first (group_r 8)", widest);
+        check(herds > 0 && max_spread_bad == 0, buf);
+        std::snprintf(buf, sizeof buf, "W10 on the ground each wants: %d off their slope, %d sheep within 6 m of a trunk, "
+                      "%d nearer the player than their rule, %d sheep spawned at night", bad_slope, treed, too_near, odd_hour);
+        check(bad_slope == 0 && treed == 0 && too_near == 0 && odd_hour == 0, buf);
+        C.clear();
+    }
+
+    std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());
+    check(g_minds.errors() == 0, buf);
+    C.clear();
+    return done();
 }
 
 // --move-test (ADR-007, phase 4): creatures walking, running and swimming
@@ -11930,6 +13229,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool move_mode = hl.find("--move-test") != std::string::npos;
     const bool mimic_mode = hl.find("--mimic-test") != std::string::npos;
     const bool combat_mode = hl.find("--combat-test") != std::string::npos;
+    const bool wildlife_mode = hl.find("--wildlife-test") != std::string::npos;
     // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
     // elements' own positions. Headless like every other *-test.
     const bool smoke_mode = hl.find("--smoke-test") != std::string::npos;
@@ -11952,7 +13252,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
     const bool headless = boss_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
-                          combat_mode || smoke_mode || crater_mode || reload_mode ||
+                          combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -12082,6 +13382,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (g_creatures_ok) {
                 g_creatures.set_table(&g_creature_table);
                 g_creatures.set_world(wg.field_id());
+                build_creature_models();
             }
             std::string nerr;
             g_nav_ok = g_nav.init(&wg.world(), &wg.params(), &wg.table(), g_creature_table.zones.size_m, 3, nerr);
@@ -12255,6 +13556,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // What a felled tree is worth and what it takes to break up, even
         // without survival: the defaults in LogTuning stand if it failed.
         if (g_surv_ok) g_felling.set_tuning(g_items.logs);
+        // ADR-017: a creature's drops name items, and the two tables load
+        // apart. A drop items.json does not list refuses the creatures --
+        // the creature loader's own rule for a biome it does not know.
+        if (g_surv_ok && g_creatures_ok) {
+            const std::string bad = creature_drops_unknown(g_creature_table, g_items);
+            if (!bad.empty()) {
+                g_creatures_ok = false;
+                if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                    std::fprintf(sf, "           creatures NOT loaded: %s\n", bad.c_str());
+                    std::fclose(sf);
+                }
+            }
+        }
         // Items lying on the ground (ADR-009 decision 12b). The tint is
         // the item's own, so a bundle of wood is brown and the next
         // material is a colour rather than a mesh; the icon's biggest
@@ -12264,6 +13578,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             std::string perr;
             g_build_ok = g_pieces.load("game/data/pieces.json", perr);
+            // A spit's foods name items (ADR-017): a typo refuses the table,
+            // by name, as a creature's drops do.
+            if (g_build_ok && g_surv_ok) {
+                perr = piece_cook_unknown(g_pieces, g_items);
+                g_build_ok = perr.empty();
+            }
             if (g_build_ok) g_build_ok = g_renderer.init_builds(&g_pieces, perr);
             if (g_build_ok) {
                 g_structures.init(&g_pieces, &g_physics);
@@ -12295,8 +13615,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         });
         if (g_surv_ok) {
             g_renderer.drops().set_tuning(g_items.drops);
-            const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
-            g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
+            set_drop_tints();
         }
         if (FILE* sf = std::fopen("build/startup.txt", "a")) {
             if (g_surv_ok) {
@@ -12814,6 +14133,71 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         engine::ViewConstants v = {};
         fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+
+        // --creature <kind> <ahead m> [stars] [side m] [health share]
+        // [speed m/s] [pose] [turn deg] (repeatable): a creature stood on the
+        // ground in front of the camera for the still, facing it -- what a
+        // still of a body, or of its nameplate with --ui, needs (ADR-017). A
+        // share under 1 marks it struck a moment ago, so its plate shows at
+        // any distance. `speed` animates its gait in place, `pose` is 0 idle,
+        // 1 grazing, 2 alert, 3 butting, 4 dead, and `turn` turns it from
+        // facing the camera (90: side on). Its animator is run 3 s first.
+        if (g_creatures_ok) {
+            const std::string cm(cmdline ? cmdline : "");
+            bool any = false;
+            std::vector<std::pair<uint32_t, int> > still_actions;
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+            if (fl < 1e-4f) fl = 1.0f;
+            const float fx = fwd[0] / fl, fz = fwd[2] / fl;
+            for (size_t cp = cm.find("--creature "); cp != std::string::npos; cp = cm.find("--creature ", cp + 11)) {
+                char kid[64] = {};
+                float ahead = 6.0f, stars = 0.0f, side = 0.0f, share = 1.0f, spd = 0.0f, pose = 0.0f, turn = 0.0f;
+                if (std::sscanf(cm.c_str() + cp + 11, "%63s %f %f %f %f %f %f %f", kid, &ahead, &stars, &side, &share,
+                                &spd, &pose, &turn) < 2)
+                    continue;
+                const int k = g_creature_table.find(kid);
+                if (k < 0) continue;
+                const float x = g_camera.x + fx * ahead + right[0] * side;
+                const float z = g_camera.z + fz * ahead + right[2] * side;
+                const float pos[3] = {x, g_renderer.ground_below(x, z, g_camera.y + 50.0f), z};
+                const uint32_t id = g_creatures.spawn_at(k, pos, std::atan2(-fx, -fz) + turn * 0.017453293f,
+                                                         12.0 * 3600.0, int(stars));
+                if (spd > 0.0f) g_anim_speed_override[id] = spd;
+                if (engine::mobs::Mob* m = g_creatures.find_live(id)) {
+                    m->anim = int(pose) <= 2 ? int(pose) : 0;
+                    if (int(pose) >= 3) still_actions.push_back(std::make_pair(id, int(pose)));
+                    if (share < 1.0f) {
+                        m->health = engine::mobs::mob_max_health(g_creature_table, *m) * share;
+                        g_creature_hurt_at[id] = wall_s();
+                    }
+                }
+                any = true;
+            }
+            if (any) {
+                // The nameplates measure from the player's feet: put them
+                // under the camera.
+                g_feet[0] = g_camera.x;
+                g_feet[2] = g_camera.z;
+                g_feet[1] = g_renderer.ground_below(g_camera.x, g_camera.z, g_camera.y + 2.0f);
+                const float from[3] = {g_camera.x, g_camera.y, g_camera.z};
+                // Three seconds of its life, so a gait is under way and a
+                // grazer has its head down; a butt or a death is begun part
+                // way through so the still catches it.
+                for (int f = 0; f < 90; ++f) {
+                    if (f == 72)
+                        for (const auto& sa : still_actions) {
+                            const auto q = g_mob_quad.find(sa.first);
+                            if (q != g_mob_quad.end()) {
+                                if (sa.second == 3) q->second.trigger_action(0.6f);
+                                else q->second.die();
+                            }
+                        }
+                    publish_creatures(1.0f / 30.0f, from);
+                }
+            }
+        }
 
         // --ui "<lua>": bring the UI up, run the code against it (say,
         // menu.open()) and draw it into the still -- the one way to check a
@@ -13451,6 +14835,26 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
                 g_structures.place(pt, pos, q, 0.0, true);
                 put = true;
+            }
+            // --spit-meat <n> <seconds>: every spit put down holds n of its
+            // first food, cooked that many seconds of play -- what a still
+            // of a cooking station needs (ADR-017 decision 6).
+            {
+                const size_t sm = cm.find("--spit-meat ");
+                int n = 0;
+                float t = 0.0f;
+                if (put && sm != std::string::npos && std::sscanf(cm.c_str() + sm + 12, "%d %f", &n, &t) >= 1) {
+                    // Put on one at a time, t / n apart: the first has cooked
+                    // t and the last t / n, so one still shows the range.
+                    g_structures.tick_fuel(0.0);
+                    for (int k = 0; k < n; ++k) {
+                        for (const engine::build::Placed& q : g_structures.pieces()) {
+                            const engine::build::PieceDef& d = g_pieces[int(q.type)];
+                            if (d.cooks()) g_structures.cook_put(q.id, d.cook[0].raw);
+                        }
+                        g_structures.tick_cooking(t / float(n > 0 ? n : 1));
+                    }
+                }
             }
             if (put) {
                 g_renderer.set_structures(&g_structures);
@@ -18257,6 +19661,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         return 0;
     }
 
+    if (wildlife_mode) {
+        const int r = run_wildlife_test();
+        g_minds.shutdown();
+        g_loco.clear();
+        g_nav.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
     if (combat_mode) {
         const int r = run_combat_test();
         g_minds.shutdown();

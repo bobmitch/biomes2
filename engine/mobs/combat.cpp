@@ -34,7 +34,7 @@ float Combat::windup_left(uint32_t id) const {
     return s && s->windup > 0.0f ? s->windup : 0.0f;
 }
 
-bool Combat::begin(const Mob& m) {
+bool Combat::begin(const Mob& m, uint32_t target) {
     if (!table_ || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return false;
     const CreatureKind::Attack& a = table_->kinds[size_t(m.kind)].attack;
     if (a.damage <= 0.0f) return false;
@@ -44,6 +44,7 @@ bool Combat::begin(const Mob& m) {
     // fine: the player simply has no telegraph.
     s.windup = a.windup_s > 0.0f ? a.windup_s : 1e-6f;
     s.recover = 0.0f;
+    s.target = target;
     started_.push_back(m.id);
     return true;
 }
@@ -59,10 +60,60 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
             if (s.windup > 0.0f) continue;
             // The blow lands. Still in reach, and still faced?
             const CreatureKind& K = table_->kinds[size_t(m.kind)];
+            // A starred creature hits harder (ADR-017 decision 1).
+            const float dmg = K.attack.damage * table_->level(m.stars).damage;
             s.windup = 0.0f;
             s.recover = K.attack.recover_s;
             bool lands = false;
             float player_d = -1.0f;
+            // A blow aimed at a CREATURE (ADR-017 decision 4): the same
+            // reach, chest to chest, and the same arc, against that one.
+            if (s.target != 0) {
+                const Mob* v = nullptr;
+                for (const Mob& o : live)
+                    if (o.id == s.target) { v = &o; break; }
+                float vd = -1.0f;
+                if (v && v->kind >= 0 && size_t(v->kind) < table_->kinds.size()) {
+                    float ar = 0.4f, ah = 1.8f, vr = 0.4f, vh = 1.8f;
+                    body_capsule(K.size, ar, ah);
+                    body_capsule(table_->kinds[size_t(v->kind)].size, vr, vh);
+                    const float to[3] = {v->pos[0] - m.pos[0], (v->pos[1] + vh * 0.5f) - (m.pos[1] + ah * 0.5f),
+                                         v->pos[2] - m.pos[2]};
+                    const float d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+                    const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
+                    // Its body's radius counts: a blow reaches the surface,
+                    // and a sheep's middle is further off than its flank.
+                    bool hit = d <= K.attack.reach_m + vr;
+                    if (hit && h > 1e-4f) {
+                        const float fwd[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
+                        hit = (fwd[0] * to[0] + fwd[2] * to[2]) / h >= std::cos(K.attack.arc_deg * 0.5f * 0.017453293f);
+                    }
+                    if (hit) vd = d;
+                }
+                if (build_) {
+                    float br2 = 0.4f, bh2 = 1.8f;
+                    body_capsule(K.size, br2, bh2);
+                    const float from[3] = {m.pos[0], m.pos[1] + bh2 * 0.5f, m.pos[2]};
+                    const float dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
+                    if (build_(from, dir, K.attack.reach_m, dmg, vd)) {
+                        ++landed_;
+                        continue;
+                    }
+                }
+                if (vd >= 0.0f) {
+                    ++landed_;
+                    CreatureBlow b;
+                    b.attacker = m.id;
+                    b.victim = s.target;
+                    b.kind = m.kind;
+                    b.damage = dmg;
+                    for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];
+                    creature_blows_.push_back(b);
+                } else {
+                    ++missed_;
+                }
+                continue;
+            }
             if (p.present) {
                 // Chest to chest: its own is half its body's height.
                 float br = 0.4f, bh = 1.8f;
@@ -88,7 +139,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 body_capsule(K.size, br2, bh2);
                 const float from[3] = {m.pos[0], m.pos[1] + bh2 * 0.5f, m.pos[2]};
                 const float dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
-                if (build_(from, dir, K.attack.reach_m, K.attack.damage,
+                if (build_(from, dir, K.attack.reach_m, dmg,
                            lands ? player_d : -1.0f)) {
                     ++landed_;
                     continue;
@@ -99,7 +150,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 Blow b;
                 b.id = m.id;
                 b.kind = m.kind;
-                b.damage = K.attack.damage;
+                b.damage = dmg;
                 b.stamina = K.attack.stamina;
                 for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];
                 if (hit) hit(b);
@@ -166,6 +217,12 @@ uint32_t Combat::strike(std::vector<Mob>& live, const float eye[3], const float 
     return best;
 }
 
+std::vector<Combat::CreatureBlow> Combat::take_creature_blows() {
+    std::vector<CreatureBlow> out;
+    out.swap(creature_blows_);
+    return out;
+}
+
 std::vector<uint32_t> Combat::take_started() {
     std::vector<uint32_t> out;
     out.swap(started_);
@@ -175,6 +232,7 @@ std::vector<uint32_t> Combat::take_started() {
 void Combat::clear() {
     swings_.clear();
     started_.clear();
+    creature_blows_.clear();
     landed_ = missed_ = 0;
 }
 

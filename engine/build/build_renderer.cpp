@@ -391,6 +391,23 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             // cold. A campfire has no `emissive` and draws through its own
             // branch, which never reads emit, so emit.x is free to say so.
             if (d.fuelled()) { g.emit[0] = q.out ? 1.0f : 0.0f; g.emit[1] = g.emit[2] = 0.0f; }
+            // WHAT IS ON A SPIT (ADR-017 decision 6): a spit gives off no
+            // light, so its emit carries each slot's state, a byte a slot
+            // -- 0 empty; 1..201 raw to done; 201..255 done to burnt --
+            // two to a float (exact: 65535 < 2^24).
+            if (d.cooks()) {
+                int code[Placed::kCookSlots] = {0, 0, 0, 0};
+                for (int k = 0; k < Placed::kCookSlots; ++k) {
+                    if (q.cook_rule[k] < 0 || size_t(q.cook_rule[k]) >= d.cook.size()) continue;
+                    const PieceDef::CookRule& r = d.cook[size_t(q.cook_rule[k])];
+                    const float t = q.cook_t[k];
+                    if (t < r.cook_s) code[k] = 1 + int(200.0f * t / r.cook_s);
+                    else code[k] = 201 + int(54.0f * (std::min)(1.0f, (t - r.cook_s) / r.burn_s));
+                }
+                g.emit[0] = float(code[0] + 256 * code[1]);
+                g.emit[1] = float(code[2] + 256 * code[3]);
+                g.emit[2] = 0.0f;
+            }
             // Its own tile in the surface cache, or -1 if the atlas had no
             // room: the draw then falls back to the open-ground answer
             // rather than reading a stranger's texels.
