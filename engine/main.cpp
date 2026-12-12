@@ -22779,6 +22779,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // started placing pieces just before it. Nothing about a piece.
                 const bool had_cl5 = g_renderer.clouds();
                 g_renderer.set_clouds(false);
+                // AND NO NEAR FIELD, for the same reason and a bigger one.
+                // This section stands on the pad level_pad DIGS, and the cut
+                // leaves a steep bank behind the hut whose probes sit under
+                // the top surface, so they are TRACED -- with fresh random
+                // jitter every update, by design -- and each still settles to
+                // its own noise. Two identical captures differed on 7,098
+                // pixels over 8 levels (worst 29), all on that bank, and the
+                // on/off pair by 14 levels there, which failed this check
+                // from the day the pad was dug; the hut itself moved by none.
+                // --no-near-field and BIOMES_BUILD_PAD=0 each took the floor
+                // to 0. The surface cache is what is being measured here, and
+                // the near field is not part of it.
+                const bool had_nf5 = g_renderer.near_field_on();
+                g_renderer.set_near_field(false);
                 // A THROWAWAY FIRST: a capture renders sixteen warm-up
                 // frames and the near field, the heightfield GI and the
                 // canopy map carry state across them, so the first still
@@ -22795,6 +22809,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_renderer.set_build_trace(true);
                 g_renderer.set_post_debug(0.0f);
                 g_renderer.set_clouds(had_cl5);
+                g_renderer.set_near_field(had_nf5);
                 g_renderer.set_taa(had_taa);
                 g_renderer.set_trees(had_tr);
                 g_renderer.set_foliage(had_fo);
@@ -22842,7 +22857,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // instructions either side of it and the last bit shows
                 // through AgX as a level or two. So the claim is "within
                 // the multiply's own rounding", with the drift floor above
-                // (0 here) saying the comparison itself is exact.
+                // (0 here, with the clouds and the near field held off)
+                // saying the comparison itself is exact.
                 std::snprintf(buf, sizeof buf,
                               "25f at the flat 1.0 the cache changes nothing: %d of %d pixels are "
                               "bit-identical to the same scene with it not read and no pixel "

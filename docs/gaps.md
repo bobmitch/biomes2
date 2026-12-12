@@ -106,6 +106,15 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   0.8 s / 0.3 s. The light presence measures at the ground under the eye
   with physics rays; a fire round a corner lighting a wall you see does
   not count (no clear line to it). [Dark vision]
+- **Two stills of the same view differ on a steep dug bank** (found
+  2026-12-12 by `--build-test` 25f). Probes beside a near-vertical cut sit
+  under the top surface, so they are traced with fresh random jitter every
+  update, and each still settles to its own noise: 7,098 pixels over 8
+  levels between two identical captures of the ambient target, worst 29,
+  all on the bank `level_pad` digs. 25f now holds the near field off (it
+  measures the surface cache); the noise itself is unchanged. In play TAA
+  averages it; whether it reads as crawl on a real cut bank has not been
+  looked at.
 - **After walking into a tunnel its unlit depths still darken for ~5 s**
   (the meter's 10th percentile 0.08 -> 0.007 nits, 20 m in at 11:00).
   NOT the probes' history any more: with every covered probe traced every
