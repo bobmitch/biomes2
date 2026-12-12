@@ -262,6 +262,8 @@ public:
     // under anything but a heavy deck of tall cloud, 0.2 under a closed
     // cumulonimbus. Every sky term, the haze and the clouds' own ambient.
     float storm_dim() const;
+    void haze_shade(float out[4]) const;   // the haze's terrain shadow constants (haze.hlsli)
+    bool haze_shadow_on_ = std::getenv("BIOMES_NO_HAZE_SHADOW") == nullptr;   // A/B
     // The exploration fog (haze.hlsli): layered height fog that limits how
     // far the low land can be seen. On by default; --height-fog <k> scales it
     // (and turns it on), --no-height-fog turns it off.
@@ -1232,6 +1234,8 @@ private:
     ComPtr<ID3D12Resource>       shadow_cb_[kFrameCount];
     void*                        shadow_cb_cpu_[kFrameCount] = {};
     ComPtr<ID3D12PipelineState>  mesh_shadow_pso_;
+    ComPtr<ID3D12PipelineState>  mesh_cascade_pso_;   // the same, depth clamped: the sun's cascades
+    bool cascade_pancake_ = std::getenv("BIOMES_NO_PANCAKE") == nullptr;   // A/B
     bool shadows_on_ = true;
 
     // --- the post chain ---
@@ -1427,6 +1431,7 @@ private:
     ComPtr<ID3D12RootSignature> atm_root_;
     ComPtr<ID3D12PipelineState> sky_view_pso_, aerial_pso_;
     ComPtr<ID3D12Resource> trans_tex_, ms_tex_, sky_view_tex_, ap_tex_;
+    ComPtr<ID3D12Resource> hs_tex_;   // the haze's terrain shadow, on the aerial volume's grid (atmosphere.hlsl u_hs)
     ComPtr<ID3D12Resource> trans_up_, ms_up_;
     ComPtr<ID3D12Resource> atm_cb_[kFrameCount];
     void* atm_cb_cpu_[kFrameCount] = {};

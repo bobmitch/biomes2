@@ -29,6 +29,10 @@ public:
     // Heap: [64] the depth (the march reads it), [65] the visibility (t43,
     // the lit tables' seventh range), [66] its UAV.
     static const UINT  kSrvDepth = 64, kSrvVis = 65, kUavVis = 66;
+    // [72] the shadow's TOP over each column and its penumbra width (R32G32F),
+    // read by the haze (haze.hlsli, haze_air_lit); [73] its UAV. The two
+    // slots the RT shadow's denoiser had (rt-last).
+    static const UINT  kSrvTop = 72, kUavTop = 73;
 
     bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& error);
     bool ready() const { return ready_; }
@@ -51,7 +55,7 @@ private:
     unsigned long long last_frame_ = 0, rebuilds_ = 0;
     ComPtr<ID3D12Device> dev_;
     ComPtr<ID3D12DescriptorHeap> heap_, dsv_heap_;
-    ComPtr<ID3D12Resource> depth_, vis_, cb_[2];
+    ComPtr<ID3D12Resource> depth_, vis_, top_, cb_[2];
     void* cb_cpu_[2] = {};
     ComPtr<ID3D12RootSignature> root_;
     ComPtr<ID3D12PipelineState> march_pso_;

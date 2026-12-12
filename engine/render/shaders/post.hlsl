@@ -68,6 +68,7 @@ cbuffer PostConstants : register(b0) {
     float4 water_ext;
     float4 water_sun;
     float4 water_sky;
+    float4 haze_shade;   // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
 };
 
 Texture2D<float>  g_depth   : register(t0);
@@ -85,6 +86,7 @@ Texture2D<float4> g_clouds     : register(t12); // clouds.hlsl, quarter resoluti
 Texture2D<float>  g_cloud_dist : register(t13); // ... the cloud's distance, km
 Texture2D<float>  g_cloud_shadow : register(t14); // clouds.hlsl cs_shadow: the key light through the clouds, top-down
 Texture2D<float4> g_puddle  : register(t15); // scene_out.hlsli: standing water's sky reflection (rgb) and weight (a)
+Texture3D<float2> g_haze_shadow : register(t17); // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow (haze.hlsli)
 Texture3D<float>  g_fog_open : register(t16); // fog.hlsl: how much ground over the air darkens it, averaged along the ray
 
 RWTexture2D<float>  u_ao    : register(u0);
@@ -277,6 +279,7 @@ void cs_ssgi(uint3 id : SV_DispatchThreadID) {
 // --- the atmosphere ---------------------------------------------------------------
 
 // sky_at, aerial and mist, shared with the sea, which composites after this.
+#define HAZE_TERRAIN_SHADOW
 #include "engine/render/shaders/haze.hlsli"
 #include "engine/render/shaders/cloud_shadow.hlsli"
 
@@ -481,7 +484,7 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
         // The exploration fog to infinity: the low sky and anything low in it
         // (distant cloud near the horizon) fade into the fog's horizon; the
         // sky overhead, through little of it, stays clear.
-        const float4 hf = height_fog(cam_pos, d, 1e6f);
+        const float4 hf = height_fog_shadowed(cam_pos, d, 1e6f, 1.0f, uv);
         c = c * hf.a + hf.rgb;
         // The whole depth of the mist: it hides the horizon, as it should.
         const float4 mf = mist(uv, 1e9f);
@@ -556,7 +559,7 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
     // The exploration fog (haze.hlsli): the layered height fog that hides
     // the low land at range and leaves the peaks standing out of it.
     {
-        const float4 hf = height_fog_lit(cam_pos, (P - cam_pos) / max(dist, 1e-3f), dist, lit_air);
+        const float4 hf = height_fog_shadowed(cam_pos, (P - cam_pos) / max(dist, 1e-3f), dist, lit_air, uv);
         c = c * hf.a + hf.rgb;
     }
     // Then the mist, which is nearer than the bulk of the air.
