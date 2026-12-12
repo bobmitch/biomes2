@@ -879,11 +879,102 @@ bool Structures::tick_fuel(double now) {
     return changed;
 }
 
+// --- cooking (ADR-017 decision 6) ----------------------------------------------
+
+bool Structures::cook_fire(const Placed& q) const {
+    if (int(q.type) >= table_->size()) return false;
+    const PieceDef& d = (*table_)[q.type];
+    if (!d.cooks()) return false;
+    const float r2 = d.cook_fire_m * d.cook_fire_m;
+    for (const Placed& f : p_) {
+        if (f.id == q.id || f.out || !(*table_)[f.type].fuelled()) continue;
+        const float dx = f.pos[0] - q.pos[0], dz = f.pos[2] - q.pos[2];
+        if (dx * dx + dz * dz <= r2 && std::fabs(f.pos[1] - q.pos[1]) < 1.5f) return true;
+    }
+    return false;
+}
+
+void Structures::tick_cooking(float dt) {
+    if (dt <= 0.0f) return;
+    for (Placed& q : p_) {
+        const PieceDef& d = (*table_)[q.type];
+        if (!d.cooks()) continue;
+        bool any = false;
+        for (int k = 0; k < Placed::kCookSlots; ++k) any = any || q.cook_rule[k] >= 0;
+        // Only a spit with meat on it asks about fires: the rest pay nothing.
+        q.cook_lit = any && cook_fire(q);
+        if (!q.cook_lit) continue;
+        for (int k = 0; k < Placed::kCookSlots; ++k)
+            if (q.cook_rule[k] >= 0) q.cook_t[k] += dt;
+    }
+}
+
+int Structures::cook_stage(const Placed& q, int slot) const {
+    if (slot < 0 || slot >= Placed::kCookSlots || q.cook_rule[slot] < 0) return -1;
+    const PieceDef& d = (*table_)[q.type];
+    if (size_t(q.cook_rule[slot]) >= d.cook.size()) return -1;
+    const PieceDef::CookRule& r = d.cook[size_t(q.cook_rule[slot])];
+    if (q.cook_t[slot] < r.cook_s) return 0;
+    if (r.burnt.empty() || q.cook_t[slot] < r.cook_s + r.burn_s) return 1;
+    return 2;
+}
+
+int Structures::cook_put(uint32_t id, const std::string& raw) {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return -1;
+    Placed& q = p_[it->second];
+    const PieceDef& d = (*table_)[q.type];
+    const int rule = d.cook_rule(raw);
+    if (rule < 0) return -1;
+    for (int k = 0; k < d.cook_slots && k < Placed::kCookSlots; ++k)
+        if (q.cook_rule[k] < 0) {
+            q.cook_rule[k] = int8_t(rule);
+            q.cook_t[k] = 0.0f;
+            return k;
+        }
+    return -1;
+}
+
+std::string Structures::cook_take(uint32_t id) {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return "";
+    Placed& q = p_[it->second];
+    const PieceDef& d = (*table_)[q.type];
+    for (int k = 0; k < Placed::kCookSlots; ++k) {
+        const int st = cook_stage(q, k);
+        if (st < 1) continue;
+        const PieceDef::CookRule& r = d.cook[size_t(q.cook_rule[k])];
+        q.cook_rule[k] = -1;
+        q.cook_t[k] = 0.0f;
+        return st == 2 ? r.burnt : r.cooked;
+    }
+    return "";
+}
+
+std::vector<std::string> Structures::cook_spill(uint32_t id) {
+    std::vector<std::string> out;
+    const auto it = at_.find(id);
+    if (it == at_.end()) return out;
+    Placed& q = p_[it->second];
+    const PieceDef& d = (*table_)[q.type];
+    for (int k = 0; k < Placed::kCookSlots; ++k) {
+        const int st = cook_stage(q, k);
+        if (st < 0) continue;
+        const PieceDef::CookRule& r = d.cook[size_t(q.cook_rule[k])];
+        out.push_back(st == 0 ? r.raw : (st == 1 ? r.cooked : r.burnt));
+        q.cook_rule[k] = -1;
+        q.cook_t[k] = 0.0f;
+    }
+    return out;
+}
+
 bool Structures::save(const char* path, uint64_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }
-    // 002 added the fuel's burns_until after `grounded`; 001 still loads.
-    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '2'};
+    // 002 added the fuel's burns_until after `grounded`; 003 what a spit
+    // has on it (per slot its RAW item's id, by name, and the seconds it
+    // has cooked). 001 and 002 still load.
+    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '3'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     const uint32_t n = uint32_t(p_.size());
@@ -901,6 +992,15 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
         const uint8_t g = q.grounded ? 1 : 0;
         std::fwrite(&g, 1, 1, f);
         std::fwrite(&q.burns_until, 8, 1, f);
+        const PieceDef& d = (*table_)[q.type];
+        for (int k = 0; k < Placed::kCookSlots; ++k) {
+            const bool on = q.cook_rule[k] >= 0 && size_t(q.cook_rule[k]) < d.cook.size();
+            const std::string& raw = on ? d.cook[size_t(q.cook_rule[k])].raw : std::string();
+            const uint8_t rl = uint8_t(raw.size() < 255 ? raw.size() : 0);
+            std::fwrite(&rl, 1, 1, f);
+            if (rl) std::fwrite(raw.data(), 1, rl, f);
+            std::fwrite(&q.cook_t[k], 4, 1, f);
+        }
     }
     std::fclose(f);
     return true;
@@ -914,7 +1014,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
     uint64_t id = 0;
     uint32_t n = 0;
     const bool v1 = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "BUILD001", 8) == 0;
-    if (!v1 && std::memcmp(magic, "BUILD002", 8) != 0) {
+    const bool v3 = std::memcmp(magic, "BUILD003", 8) == 0;
+    if (!v1 && !v3 && std::memcmp(magic, "BUILD002", 8) != 0) {
         std::fclose(f);
         error = std::string(path) + " is not a structures save";
         return false;
@@ -946,6 +1047,19 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         if (std::fread(&g, 1, 1, f) != 1) break;
         double burns = -1.0;
         if (!v1 && std::fread(&burns, 8, 1, f) != 1) break;
+        std::string cook_raw[Placed::kCookSlots];
+        float cook_t[Placed::kCookSlots] = {0, 0, 0, 0};
+        bool cook_ok = true;
+        for (int k = 0; v3 && k < Placed::kCookSlots && cook_ok; ++k) {
+            uint8_t rl = 0;
+            cook_ok = std::fread(&rl, 1, 1, f) == 1;
+            if (cook_ok && rl) {
+                cook_raw[k].assign(rl, '\0');
+                cook_ok = std::fread(&cook_raw[k][0], 1, rl, f) == rl;
+            }
+            cook_ok = cook_ok && std::fread(&cook_t[k], 4, 1, f) == 1;
+        }
+        if (!cook_ok) break;
         const int type = table_->find(pid);
         if (type < 0) continue;      // a piece the table no longer has
         const uint32_t made = place(type, pos, rot, placed);
@@ -957,6 +1071,14 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
             // A pre-fuel save keeps the fuel `place` gave it from when it
             // was placed; tick_fuel sets `out` on the next frame.
             if (burns >= 0.0) p_[it->second].burns_until = burns;
+            // What was on a spit, by its raw item: a rule the table no
+            // longer has leaves the slot empty.
+            const PieceDef& d = (*table_)[type];
+            for (int k = 0; k < Placed::kCookSlots; ++k) {
+                const int rule = cook_raw[k].empty() ? -1 : d.cook_rule(cook_raw[k]);
+                p_[it->second].cook_rule[k] = int8_t(rule);
+                p_[it->second].cook_t[k] = rule >= 0 ? cook_t[k] : 0.0f;
+            }
         }
     }
     std::fclose(f);

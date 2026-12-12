@@ -7,6 +7,7 @@
 #include "lua.h"
 #include "lualib.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,17 @@ uint64_t mix(uint64_t x) {
     x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
     x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
     return x ^ (x >> 31);
+}
+
+// Where its eyes are, over its feet, by size class: a sheep does not look
+// out from a man's height.
+float eye_height(Size s) {
+    switch (s) {
+        case Size::Small: return 0.7f;
+        case Size::Large: return 2.2f;
+        case Size::Human:
+        default: return 1.6f;
+    }
 }
 
 int traceback(lua_State* L) {
@@ -119,9 +131,17 @@ struct MindsApi {
         Minds* M = self(L);
         const float r = float(luaL_optnumber(L, 2, 15.0));
         if (!M->nav_) { lua_pushnil(L); return 1; }
+        // About home, or about (x, z) when given (ADR-017: a herd wanders
+        // about its own middle, not back towards what it ran from).
+        float cx = m.home[0], cy = m.home[1], cz = m.home[2];
+        if (lua_gettop(L) >= 4) {
+            cx = float(luaL_checknumber(L, 3));
+            cz = float(luaL_checknumber(L, 4));
+            cy = m.pos[1];
+        }
         for (int t = 0; t < 6; ++t) {
             const float a = random01(M, m) * 6.2831853f, d = r * std::sqrt(random01(M, m));
-            const float p[3] = {m.home[0] + std::sin(a) * d, m.home[1], m.home[2] + std::cos(a) * d};
+            const float p[3] = {cx + std::sin(a) * d, cy, cz + std::cos(a) * d};
             const float ext[3] = {2.0f, 6.0f, 2.0f};
             float q[3];
             if (M->nav_->nearest(p, ext, M->loco_->include_for(m.kind) & nav::kFlagWalk, q)) return push3(L, q);
@@ -132,9 +152,10 @@ struct MindsApi {
     static int health(lua_State* L) { lua_pushnumber(L, mob(L).health); return 1; }
     static int max_health(lua_State* L) {
         const Mob& m = mob(L);
-        lua_pushnumber(L, self(L)->table_->kinds[size_t(m.kind)].health);
+        lua_pushnumber(L, mob_max_health(*self(L)->table_, m));
         return 1;
     }
+    static int stars(lua_State* L) { lua_pushinteger(L, mob(L).stars); return 1; }
     static int attack(lua_State* L) {
         const Mob& m = mob(L);
         Minds* M = self(L);
@@ -151,6 +172,121 @@ struct MindsApi {
         const Mob& m = mob(L);
         const CreatureKind::Attack& a = self(L)->table_->kinds[size_t(m.kind)].attack;
         lua_pushnumber(L, a.damage > 0.0f ? a.reach_m : 0.0);
+        return 1;
+    }
+    // --- among creatures (ADR-017 decision 4) ---------------------------------
+    static int attack_creature(lua_State* L) {
+        const Mob& m = mob(L);
+        Minds* M = self(L);
+        const uint32_t t = uint32_t(luaL_checkinteger(L, 2));
+        const bool ok = M->combat_ && t != m.id && M->creatures_->find_live(t) && M->combat_->begin(m, t);
+        lua_pushboolean(L, ok);
+        return 1;
+    }
+    static int creature(lua_State* L) {
+        mob(L);
+        Minds* M = self(L);
+        const Mob* o = M->creatures_->find_live(uint32_t(luaL_checkinteger(L, 2)));
+        if (!o) { lua_pushnil(L); return 1; }
+        push3(L, o->pos);
+        lua_pushstring(L, M->table_->kinds[size_t(o->kind)].id.c_str());
+        return 4;
+    }
+    static int flee_from(lua_State* L) {
+        Mob& m = mob(L);
+        Minds* M = self(L);
+        const float tx = float(luaL_checknumber(L, 2)), tz = float(luaL_checknumber(L, 3));
+        const float dist = float(luaL_optnumber(L, 4, 30.0));
+        const char* g = luaL_optstring(L, 5, "run");
+        if (!M->nav_) { lua_pushboolean(L, 0); return 1; }
+        float ax = m.pos[0] - tx, az = m.pos[2] - tz;
+        float al = std::sqrt(ax * ax + az * az);
+        if (al < 1e-3f) { ax = std::sin(m.yaw); az = std::cos(m.yaw); al = 1.0f; }
+        ax /= al;
+        az /= al;
+        // Straight away first, then fanning out either side: a cliff or the
+        // sea behind it still leaves a way round. Each candidate must end
+        // FURTHER from the threat than it is now.
+        static const float kTurn[] = {0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 1.5f, -1.5f};
+        const unsigned short inc = M->loco_->include_for(m.kind) & nav::kFlagWalk;
+        for (float a : kTurn) {
+            const float c = std::cos(a), sn = std::sin(a);
+            const float dx = ax * c - az * sn, dz = ax * sn + az * c;
+            const float p[3] = {m.pos[0] + dx * dist, m.pos[1], m.pos[2] + dz * dist};
+            const float ext[3] = {4.0f, 8.0f, 4.0f};
+            float q[3];
+            if (!M->nav_->nearest(p, ext, inc, q)) continue;
+            const float nx = q[0] - tx, nz = q[2] - tz;
+            if (nx * nx + nz * nz <= al * al + 4.0f) continue;
+            for (int k = 0; k < 3; ++k) m.goal[k] = q[k];
+            m.gait = std::strcmp(g, "walk") == 0 ? 1 : 2;
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    static int kin(lua_State* L) {
+        const Mob& m = mob(L);
+        Minds* M = self(L);
+        const float r = float(luaL_optnumber(L, 2, 20.0));
+        float c[3] = {0, 0, 0};
+        int n = 0;
+        for (const Mob& o : M->creatures_->live()) {
+            if (o.id == m.id || o.kind != m.kind) continue;
+            const float dx = o.pos[0] - m.pos[0], dz = o.pos[2] - m.pos[2];
+            if (dx * dx + dz * dz > r * r) continue;
+            for (int k = 0; k < 3; ++k) c[k] += o.pos[k];
+            ++n;
+        }
+        if (!n) { lua_pushnil(L); return 1; }
+        for (int k = 0; k < 3; ++k) c[k] /= float(n);
+        push3(L, c);
+        lua_pushinteger(L, n);
+        return 4;
+    }
+    static int alarm(lua_State* L) {
+        const Mob& m = mob(L);
+        Minds* M = self(L);
+        const float r = float(luaL_checknumber(L, 2));
+        const float t[3] = {float(luaL_checknumber(L, 3)), float(luaL_checknumber(L, 4)), float(luaL_checknumber(L, 5))};
+        if (M->alarming_) { lua_pushinteger(L, 0); return 1; }
+        // Copy the ids first: a hook may move things about, and the list is
+        // the creatures' own.
+        std::vector<uint32_t> told;
+        for (const Mob& o : M->creatures_->live()) {
+            if (o.id == m.id || o.kind != m.kind) continue;
+            const float dx = o.pos[0] - m.pos[0], dz = o.pos[2] - m.pos[2];
+            if (dx * dx + dz * dz <= r * r) told.push_back(o.id);
+        }
+        const uint32_t from = m.id;
+        M->alarming_ = true;
+        static const char* const kAlarm[] = {"x", "y", "z", "dist", "from"};
+        for (uint32_t id : told) {
+            Mob* o = M->creatures_->find_live(id);
+            if (!o) continue;
+            const float dx = t[0] - o->pos[0], dy = t[1] - o->pos[1], dz = t[2] - o->pos[2];
+            const float ev[5] = {t[0], t[1], t[2], std::sqrt(dx * dx + dy * dy + dz * dz), float(from)};
+            M->call(o->kind, "on_alarm", *o, 5, ev, kAlarm);
+        }
+        M->alarming_ = false;
+        lua_pushinteger(L, lua_Integer(told.size()));
+        return 1;
+    }
+    static int set_anim(lua_State* L) {
+        Mob& m = mob(L);
+        const char* a = luaL_checkstring(L, 2);
+        m.anim = std::strcmp(a, "graze") == 0 ? 1 : (std::strcmp(a, "alert") == 0 ? 2 : 0);
+        return 0;
+    }
+    static int fears_player(lua_State* L) {
+        const Mob& m = mob(L);
+        lua_pushboolean(L, self(L)->table_->kinds[size_t(m.kind)].fears.player);
+        return 1;
+    }
+    static int hunts_player(lua_State* L) {
+        const Mob& m = mob(L);
+        lua_pushboolean(L, self(L)->table_->kinds[size_t(m.kind)].hunts.player);
         return 1;
     }
     static int log(lua_State* L) {
@@ -203,8 +339,13 @@ bool Minds::init(const CreatureTable* t, Creatures* c, Locomotion* loco, nav::Na
         {"face", MindsApi::face}, {"player", MindsApi::player}, {"player_distance", MindsApi::player_distance},
         {"random", MindsApi::random}, {"random_point", MindsApi::random_point}, {"log", MindsApi::log},
         {"health", MindsApi::health}, {"max_health", MindsApi::max_health},
+        {"stars", MindsApi::stars},
         {"attack", MindsApi::attack}, {"attacking", MindsApi::attacking},
         {"attack_reach", MindsApi::attack_reach},
+        {"attack_creature", MindsApi::attack_creature}, {"creature", MindsApi::creature},
+        {"flee_from", MindsApi::flee_from}, {"kin", MindsApi::kin}, {"alarm", MindsApi::alarm},
+        {"fears_player", MindsApi::fears_player}, {"hunts_player", MindsApi::hunts_player},
+        {"set_anim", MindsApi::set_anim},
         {nullptr, nullptr}};
     luaL_newmetatable(L_, kMeta);
     lua_newtable(L_);
@@ -252,7 +393,8 @@ const Minds::Mind* Minds::mind(uint32_t id) const {
 
 // kinds[kind][hook](handle, ev): `nev` named numbers as an event table, or
 // with nev < 0 one plain number (on_think's dt).
-void Minds::call(int kind, const char* hook, Mob& m, int nev, const float* ev, const char* const* names) {
+void Minds::call(int kind, const char* hook, Mob& m, int nev, const float* ev, const char* const* names,
+                 const char* ikey, long long ival, const char* skey, const char* sval) {
     if (!L_ || !scripted(kind)) return;
     const int top = lua_gettop(L_);
     lua_pushcfunction(L_, traceback);
@@ -268,10 +410,18 @@ void Minds::call(int kind, const char* hook, Mob& m, int nev, const float* ev, c
         lua_pushnumber(L_, ev[0]);
         ++nargs;
     } else if (nev > 0) {
-        lua_createtable(L_, 0, nev);
+        lua_createtable(L_, 0, nev + 2);
         for (int i = 0; i < nev; ++i) {
             lua_pushnumber(L_, ev[i]);
             lua_setfield(L_, -2, names[i]);
+        }
+        if (ikey) {
+            lua_pushinteger(L_, lua_Integer(ival));
+            lua_setfield(L_, -2, ikey);
+        }
+        if (skey) {
+            lua_pushstring(L_, sval ? sval : "");
+            lua_setfield(L_, -2, skey);
         }
         ++nargs;
     }
@@ -287,7 +437,7 @@ void Minds::call(int kind, const char* hook, Mob& m, int nev, const float* ev, c
     lua_settop(L_, top);
 }
 
-void Minds::hurt(Mob& m, float damage, const float from[3]) {
+void Minds::hurt(Mob& m, float damage, const float from[3], uint32_t attacker) {
     static const char* const kHurt[] = {"damage", "health", "x", "y", "z", "dist"};
     Mind& d = minds_[m.id];
     if (!d.awake) {
@@ -299,7 +449,7 @@ void Minds::hurt(Mob& m, float damage, const float from[3]) {
     const float dx = from[0] - m.pos[0], dy = from[1] - m.pos[1], dz = from[2] - m.pos[2];
     const float ev[6] = {damage, m.health, from[0], from[1], from[2],
                          std::sqrt(dx * dx + dy * dy + dz * dz)};
-    call(m.kind, "on_hurt", m, 6, ev, kHurt);
+    call(m.kind, "on_hurt", m, 6, ev, kHurt, "attacker", (long long)attacker);
 }
 
 void Minds::update(float dt, const Player& p, const ClearFn& clear) {
@@ -333,9 +483,10 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
 
         const CreatureKind& K = table_->kinds[size_t(m.kind)];
         bool seeing = false, hearing = false;
+        const uint32_t self_id = m.id;
         float dist = 0.0f, db = perception::kSilent;
         if (p.present) {
-            const float eye[3] = {m.pos[0], m.pos[1] + 1.6f, m.pos[2]};
+            const float eye[3] = {m.pos[0], m.pos[1] + eye_height(K.size), m.pos[2]};
             const float chest[3] = {p.feet[0], p.feet[1] + 1.2f, p.feet[2]};
             const float to[3] = {chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]};
             dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
@@ -379,9 +530,61 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
             const float ev[5] = {p.feet[0], p.feet[1], p.feet[2], dist, db};
             call(m.kind, "on_hear", m, 5, ev, kHear);
         }
-        d.seeing = seeing;
-        d.hearing = hearing;
-        call(m.kind, "on_think", m, -1, &tick, nullptr);
+        // OTHER CREATURES (ADR-017 decision 4), only those it fears or hunts,
+        // nearest first. Coarser than its sight of the player on purpose:
+        // the kind's range and cone with no light or posture in it, and
+        // anything within kSenseNear metres is sensed whatever way it
+        // faces. One ray each, for the nearest kSeeMax.
+        if (!K.fears.kinds.empty() || !K.hunts.kinds.empty() || K.fears.any || K.fears.foreign || K.hunts.any ||
+            K.hunts.foreign) {
+            const float kSenseNear = 5.0f;
+            const int kSeeMax = 3;
+            struct Cand { uint32_t id; float d; };
+            std::vector<Cand> cands;
+            const Mob& me = live[i];
+            const float fwd[3] = {std::sin(me.yaw), 0.0f, std::cos(me.yaw)};
+            for (const Mob& o : live) {
+                if (o.id == me.id) continue;
+                if (!table_->fears(me.kind, o.kind) && !table_->hunts(me.kind, o.kind)) continue;
+                const float to[3] = {o.pos[0] - me.pos[0], o.pos[1] - me.pos[1], o.pos[2] - me.pos[2]};
+                const float dd = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+                if (dd > K.view_range_m) continue;
+                const float flat[3] = {to[0], 0.0f, to[2]};
+                if (dd > kSenseNear && !perception::in_cone(fwd, flat, K.view_cone_deg)) continue;
+                cands.push_back(Cand{o.id, dd});
+            }
+            std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
+            static const char* const kSeeC[] = {"x", "y", "z", "dist", "fear", "hunt"};
+            int seen_n = 0;
+            for (const Cand& cd : cands) {
+                if (seen_n >= kSeeMax) break;
+                Mob* self_m = creatures_->find_live(self_id);
+                const Mob* o = creatures_->find_live(cd.id);
+                if (!self_m || !o) break;
+                const CreatureKind& OK = table_->kinds[size_t(o->kind)];
+                float orad = 0.4f, oh = 1.8f;
+                body_capsule(OK.size, orad, oh);
+                const float eye[3] = {self_m->pos[0], self_m->pos[1] + eye_height(K.size), self_m->pos[2]};
+                const float at[3] = {o->pos[0], o->pos[1] + oh * 0.6f, o->pos[2]};
+                if (cd.d > kSenseNear && clear && !clear(eye, at)) continue;
+                ++seen_n;
+                const float ev[6] = {o->pos[0], o->pos[1], o->pos[2], cd.d,
+                                     table_->fears(self_m->kind, o->kind) ? 1.0f : 0.0f,
+                                     table_->hunts(self_m->kind, o->kind) ? 1.0f : 0.0f};
+                const std::string okind = OK.id;
+                ++minds_[self_id].creatures_seen;
+                call(self_m->kind, "on_see_creature", *self_m, 6, ev, kSeeC, "id", (long long)cd.id, "kind",
+                     okind.c_str());
+            }
+        }
+        // A hook may have grown the live list (a script spawning), which
+        // moves every Mob: find this one again by id.
+        Mob* mm = creatures_->find_live(self_id);
+        if (!mm) continue;
+        Mind& dd2 = minds_[self_id];
+        dd2.seeing = seeing;
+        dd2.hearing = hearing;
+        call(mm->kind, "on_think", *mm, -1, &tick, nullptr);
     }
 }
 

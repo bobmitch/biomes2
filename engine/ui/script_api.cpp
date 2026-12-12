@@ -479,6 +479,28 @@ int l_map_to_world(lua_State* L) {
     return 2;
 }
 
+int l_creatures(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->creatures) return 1;
+    const std::vector<CreatureView> v = h->creatures();
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_createtable(L, 0, 10);
+        lua_pushinteger(L, lua_Integer(v[i].id));  lua_setfield(L, -2, "id");
+        lua_pushstring(L, v[i].kind.c_str());      lua_setfield(L, -2, "kind");
+        lua_pushstring(L, v[i].name.c_str());      lua_setfield(L, -2, "name");
+        lua_pushinteger(L, v[i].stars);            lua_setfield(L, -2, "stars");
+        lua_pushnumber(L, v[i].health);            lua_setfield(L, -2, "health");
+        lua_pushnumber(L, v[i].max_health);        lua_setfield(L, -2, "max_health");
+        lua_pushnumber(L, v[i].dist);              lua_setfield(L, -2, "dist");
+        lua_pushnumber(L, v[i].hurt_s);            lua_setfield(L, -2, "hurt_s");
+        lua_pushnumber(L, v[i].sx);                lua_setfield(L, -2, "sx");
+        lua_pushnumber(L, v[i].sy);                lua_setfield(L, -2, "sy");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
 int l_map_marks(lua_State* L) {
     Host* h = host_of(L);
     lua_newtable(L);
@@ -551,6 +573,7 @@ void open_engine_module(lua_State* L, Host* host) {
         {"map_to_screen", l_map_to_screen},
         {"map_to_world", l_map_to_world},
         {"map_marks", l_map_marks},
+        {"creatures", l_creatures},
         {"map_pin", l_map_pin},
         {"map_unpin", l_map_unpin},
         {nullptr, nullptr},

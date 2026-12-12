@@ -54,7 +54,7 @@ namespace build {
 // a LOOK (build_renderer.cpp's `look_kind`), where a cap and both corners
 // are roofs and a gable is a kind of its own in the eighth slot.
 enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
-                       Gable, RoofCap, RoofHip, RoofValley };
+                       Gable, RoofCap, RoofHip, RoofValley, Spit };
 
 // ---------------------------------------------------------------------------
 // THE PIECES THAT ARE NOT A BOX TO THE LIGHT. A gable is a triangle and a
@@ -401,6 +401,25 @@ struct PieceDef {
     int   fuel_start = 0, fuel_max = 0;
     float fuel_per_day = 1.0f;
     bool  fuelled() const { return fuel_max > 0; }
+    // WHAT IT COOKS (pieces.json `cook`, docs/adr-017-wildlife.md decision
+    // 6): `cook_slots` things at once, only while a LIT fire (a fuelled
+    // piece not out) stands within `cook_fire_m` of it. Each rule turns its
+    // `raw` item into `cooked` after cook_s seconds of play, and into
+    // `burnt` burn_s after that. Item ids are checked against items.json by
+    // the caller (this table does not know the items).
+    struct CookRule {
+        std::string raw, cooked, burnt;
+        float cook_s = 25.0f, burn_s = 25.0f;
+    };
+    std::vector<CookRule> cook;
+    int   cook_slots = 0;
+    float cook_fire_m = 1.3f;
+    bool  cooks() const { return cook_slots > 0; }
+    int   cook_rule(const std::string& raw) const {
+        for (size_t i = 0; i < cook.size(); ++i)
+            if (cook[i].raw == raw) return int(i);
+        return -1;
+    }
     StationDef station;
     std::vector<SnapPoint> snaps;
     // THE SCANS THIS TYPE WEARS, from its material by its kind: the

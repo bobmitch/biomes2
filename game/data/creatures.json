@@ -1,6 +1,13 @@
 {
   "_note": "Creatures (docs/adr-007-creatures-perception-navigation.md). Gameplay data, never in the golden hash. A KIND is what a creature is: its body (model 'player' is the player's own pack, tinted), how it moves, how it hears and sees (hear_range_m and hear_threshold_db against the player's dB at 1 m; view_range_m x the player's visibility x the light on them, inside view_cone_deg, the TOTAL horizontal width, and within view_vertical_deg above or below level (90 or more: no limit); dark_gain multiplies that light: night vision), its size class for the navmesh, what a blow of its own does (attack: damage and stamina off the player, reach_m chest to chest when the blow LANDS, windup_s of telegraph before it and recover_s after, within arc_deg of its facing; no attack block and it cannot strike), and its script. A SPAWN RULE says where and how often: per 64 m zone that is active (centre within zones.active_m of the player), every interval_h game hours an attempt with `chance`, under max_per_zone (counted in the zone) and max_active (over every active zone), within `hours` of the day, at least min_player_m from the player, min_same_m from another of its kind, and out of the player's sight. biome is a name from worldgen/data/archetypes.json, kept where its blended weight is at least min_weight.",
   "zones": {"size_m": 64, "active_m": 128, "release_m": 160, "max_drawn": 31},
+  "_note_stars": "QUALITY STARS (docs/adr-017-wildlife.md decision 1), Valheim's: one row per star above none. `chance` is CONDITIONAL -- the first row's chance gives a spawn its first star and, having it, the second row's its second (0.10 and 0.10: 90% none, 9% one, 1% two). The multipliers are ABSOLUTE, not compounded: health and damage scale its kind's, drops multiplies every count a kill rolls (rounded), scale the DRAWN body only (the physics capsule is the size class's). A kind's max_stars caps it (0: never starred). A creature put down by a script or a test gets the stars it is given.",
+  "stars": [
+    {"chance": 0.10, "health": 2.0, "damage": 1.5, "drops": 2.0, "scale": 1.10},
+    {"chance": 0.10, "health": 3.0, "damage": 2.0, "drops": 3.0, "scale": 1.20}
+  ],
+  "_note_relations": "WHO A CREATURE RUNS FROM AND GOES FOR (ADR-017 decision 4): a kind's `fears` and `hunts` are lists of kind ids plus three words -- `player`, `foreign` (any creature whose HOME biome is known and is not this kind's) and `any` (every other kind). `home` is a biome name; without it, the biome of the kind's first spawn rule; a kind with neither (a summoned boss) is never foreign to anyone. A creature sees the creatures it fears or hunts on its think tick within its view range and cone (anything within 5 m whatever way it faces), the nearest three with a clear line, and its script hears on_see_creature for each.",
+  "_note_drops": "WHAT A KILL LEAVES (ADR-017 decision 2): a kind's `drops` list, each entry an items.json id, a count [min, max] and a chance; rolled per entry from the creature itself and multiplied by its star level's `drops`. Set down on the ground where it fell. An item items.json does not list is refused at load.",
   "kinds": [
     {"id": "mimic", "name": "Mimic",
      "model": "player", "tint": [0.50, 0.62, 0.85],
@@ -18,12 +25,64 @@
      "hear_range_m": 45, "hear_threshold_db": 28,
      "view_range_m": 90, "view_cone_deg": 140, "view_vertical_deg": 120, "dark_gain": 2.0,
      "attack": {"damage": 18, "reach_m": 3.2, "windup_s": 0.8, "recover_s": 1.4, "arc_deg": 110, "stamina": 10},
-     "script": "creatures/satyr_lord.lua"}
+     "max_stars": 0,
+     "script": "creatures/satyr_lord.lua"},
+    {"id": "amalthea", "name": "Amalthea",
+     "_note": "ADR-017: a Greek sheep. Skittish -- flees anything that is not one of its own. A procedural quadruped (decision 5): heavy cream wool, a bare tan face and legs, polled.",
+     "model": "quadruped", "tint": [1.0, 1.0, 1.0], "scale": 1.0,
+     "body": {"length": 0.62, "height": 0.70, "girth": 0.18, "depth": 1.15, "leg_r": 0.030,
+              "neck": 0.30, "neck_r": 0.070, "head": 0.24, "head_r": 0.068, "ear": 0.11, "tail": 0.16,
+              "fleece": 1.0, "horns": 0.0, "saddle": 0.0,
+              "colours": {"coat": "#e6decb", "belly": "#d6ccb6", "face": "#d9c6b0", "muzzle": "#b89a86",
+                          "legs": "#cdb9a2", "hoof": "#3a2e26", "eye": "#120a06"}},
+     "move": "ground", "size": "small",
+     "health": 20, "walk_speed": 1.3, "run_speed": 6.0,
+     "hear_range_m": 30, "hear_threshold_db": 30,
+     "view_range_m": 45, "view_cone_deg": 300, "view_vertical_deg": 120, "dark_gain": 1.5,
+     "home": "meadows", "fears": ["player", "any"],
+     "drops": [
+       {"item": "wool", "count": [1, 2], "chance": 1.0},
+       {"item": "raw_mutton", "count": [1, 2], "chance": 1.0}
+     ],
+     "script": "creatures/amalthea.lua"},
+    {"id": "mouflon", "name": "Mouflon",
+     "_note": "ADR-017: a wild sheep, dark and goat-like with heavy curled horns. Aggressive on sight -- the player, mimics and anything foreign to its biome. A procedural quadruped (decision 5): a short chestnut coat, a pale saddle, white belly, muzzle and stockings.",
+     "model": "quadruped", "tint": [1.0, 1.0, 1.0], "scale": 1.0,
+     "body": {"length": 0.68, "height": 0.74, "girth": 0.17, "depth": 1.3, "leg_r": 0.028,
+              "neck": 0.30, "neck_r": 0.070, "head": 0.25, "head_r": 0.065, "ear": 0.10, "tail": 0.10,
+              "fleece": 0.08, "horns": 0.62, "horn_r": 0.046, "saddle": 0.8,
+              "colours": {"coat": "#6e3b1f", "belly": "#ece4d6", "face": "#4c2b19", "muzzle": "#e4dccd",
+                          "legs": "#e6ddcd", "saddle": "#c9bba2", "horn": "#7a6650", "hoof": "#2a211b",
+                          "eye": "#120a06"}},
+     "move": "ground", "size": "small",
+     "health": 60, "walk_speed": 1.5, "run_speed": 7.0,
+     "hear_range_m": 30, "hear_threshold_db": 32,
+     "view_range_m": 55, "view_cone_deg": 240, "view_vertical_deg": 120, "dark_gain": 1.3,
+     "attack": {"damage": 10, "reach_m": 1.8, "windup_s": 0.7, "recover_s": 1.6, "arc_deg": 70, "stamina": 8},
+     "home": "meadows", "hunts": ["player", "mimic", "foreign"],
+     "drops": [
+       {"item": "raw_mutton", "count": [1, 3], "chance": 1.0}
+     ],
+     "script": "creatures/mouflon.lua"}
   ],
   "spawns": [
     {"kind": "mimic", "biome": "meadows", "min_weight": 0.6,
      "max_per_zone": 2, "max_active": 4,
      "interval_h": 1.0, "chance": 0.35, "hours": [0, 24], "group": [1, 1],
-     "min_player_m": 20, "min_same_m": 24}
+     "min_player_m": 20, "min_same_m": 24},
+    {"kind": "amalthea", "biome": "meadows", "min_weight": 0.6,
+     "_note": "ADR-017 decision 7: a HERD of three to five on open, gentle meadow, by day. group_r keeps the herd together (the first anywhere in the zone, the rest within 8 m of it); min_same_m keeps HERDS apart, since only the first is held to it; clear_of_trees_m keeps them out of the wood's edge. Spawned 40 m off: a sheep that appears in view and bolts reads as a bug.",
+     "max_per_zone": 5, "max_active": 10,
+     "interval_h": 1.5, "chance": 0.4, "hours": [5, 21], "group": [3, 5], "group_r": 8,
+     "min_player_m": 40, "min_same_m": 60, "slope": [0.0, 0.35], "clear_of_trees_m": 6},
+    {"kind": "mouflon", "biome": "meadows", "min_weight": 0.5,
+     "_note": "One or two on SLOPED ground (slope is rise over run): a wild sheep of the hillsides. Few, because every one of them comes for the player.",
+     "max_per_zone": 2, "max_active": 3,
+     "interval_h": 2.0, "chance": 0.3, "hours": [0, 24], "group": [1, 2], "group_r": 6,
+     "min_player_m": 35, "min_same_m": 50, "slope": [0.15, 0.6]},
+    {"kind": "mouflon", "biome": "forest", "min_weight": 0.5,
+     "max_per_zone": 2, "max_active": 3,
+     "interval_h": 2.0, "chance": 0.3, "hours": [0, 24], "group": [1, 2], "group_r": 6,
+     "min_player_m": 35, "min_same_m": 50, "slope": [0.15, 0.6]}
   ]
 }

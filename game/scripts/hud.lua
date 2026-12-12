@@ -194,6 +194,42 @@ local function update_stealth(p)
 	set_width("seen-fill", p.visibility * p.light)
 end
 
+-- Creature nameplates (ADR-017 decision 3): a name, its quality stars and a
+-- health bar over the head. Shown for a creature within kPlateNear metres,
+-- or within the engine's 40 m for kPlateHurt seconds after it was struck,
+-- or while it is hurt and within kPlateHurtNear -- the engine only lists
+-- what is in clear view. Positions are fractions of the view, rounded to a
+-- tenth of a per cent so a still camera does not lay the document out again.
+local kPlateNear = 12
+local kPlateHurt = 8
+local kPlateHurtNear = 25
+local kPlateMax = 6
+
+local function update_plates()
+	local list = engine.creatures()
+	local out = {}
+	local n = 0
+	for _, c in ipairs(list) do
+		local recent = c.hurt_s >= 0 and c.hurt_s < kPlateHurt
+		local wounded = c.health < c.max_health - 0.01 and c.dist < kPlateHurtNear
+		if c.dist < kPlateNear or recent or wounded then
+			n = n + 1
+			if n > kPlateMax then break end
+			local stars = ""
+			for _ = 1, c.stars do stars = stars .. '<img src="icon:ui.star"/>' end
+			local frac = math.max(0, math.min(1, c.health / math.max(c.max_health, 0.001)))
+			out[#out + 1] = string.format(
+				'<div class="plate" style="left: %.1f%%; top: %.1f%%;">' ..
+				'<div class="pname">%s</div>%s' ..
+				'<div class="pbar"><div class="pfill" style="width: %.0f%%;"></div></div></div>',
+				c.sx * 100, c.sy * 100, esc(c.name),
+				stars ~= "" and ('<div class="pstars">' .. stars .. '</div>') or "",
+				frac * 100)
+		end
+	end
+	set("plates", table.concat(out))
+end
+
 -- The inventory shows its own top row; the HUD's hotbar goes while it is open.
 function hud.set_hotbar_hidden(h)
 	hotbar_hidden = h
@@ -226,4 +262,5 @@ function hud.update(paused)
 	if hotbar_hidden then set("hotbar", "") else update_hotbar(p) end
 	update_vitals(p)
 	update_stealth(p)
+	update_plates()
 end

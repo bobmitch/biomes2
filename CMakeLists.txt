@@ -283,6 +283,7 @@ if(BIOMES2_ENGINE)
     engine/particles/particle_test.cpp
     engine/player/icons.cpp
     engine/character/character_model.cpp
+    engine/character/quadruped.cpp
     engine/character/character_renderer.cpp
     engine/ui/ui.cpp
     engine/ui/ui_render_d3d12.cpp

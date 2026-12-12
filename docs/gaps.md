@@ -299,10 +299,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   rest: 1 m modules, 8 m build cells, instanced draws, one merged static
   mesh shape per cell, and the `solid(box)` + generation contract ADR-008
   decision 11 asks for. [Felling; Survival]
-- **A dead creature still drops nothing** (ADR-007's `kill`), though the
-  layer it would need now exists: `engine/props/drops.h` puts an item on
-  the ground, and a felled log's wood goes through it. Loot is one call.
-  [Creatures and stealth; Items on the ground]
+- **A dead creature drops its kind's loot** since ADR-017 phase 1, but
+  every drop is the LOG BUNDLE mesh tinted by the item's `drop_colour` --
+  wool and mutton are coloured heaps of logs. Items need shapes of their own
+  on the ground. [Creatures and stealth; Items on the ground]
 - **A drop's `merge_m` cannot serve both jobs it has.** It must be under a
   round's spacing along a log (1.2 m) or a whole log's wood collapses into
   one pickup, which leaves 0.8 m -- too small to merge a 1 m-module wall
@@ -1505,6 +1505,49 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **Creatures that cannot bear light** (blinded by a torch, hiding by day)
   need a gain CURVE, not `dark_gain`; foliage and crowns do not block a
   creature's sight. [ADR-007]
+
+## Wildlife (ADR-017; phase 1 built 2026-12-12)
+
+- **ADR-017 has not been PLAYED**: every phase is tested headless and in
+  stills, but nobody has walked up to a herd in the window yet, hunted one,
+  or been charged by a mouflon. Its numbers (flee distances, herd sizes,
+  spawn chances, the mouflon's 10 damage) are first guesses.
+- **Mouflon spawn on slopes by gradient alone**: "rocky" ground (near
+  outcrops) is not a test, and there is no per-biome tuning of herd size.
+- **The cooking station** (ADR-017 decision 6): nothing turns the meat or
+  shows smoke or dripping fat; the meat lumps are small and the four slots
+  are the same shape; meat casts no shadow; cooking runs everywhere in the
+  world, near the player or not (Valheim only cooks where it is loaded);
+  and the snap over a fire ignores the fire's own rotation.
+- **The quadruped bodies are a prototype's** (ADR-017 decision 5): lofted
+  tubes, so the joins (neck to barrel, legs to body) are blends and not
+  anatomy; the sheep's head is a rounded cone; wool reads as lumpy but with
+  darker blotches than real fleece; no muscle, no fur cards, no silhouette
+  fuzz. No foot IK -- hooves follow the gait, not the slope, and a planted
+  hoof rises up to ~4 cm at the ends of its stance (a rigid leg swung about
+  its top). No turning in place (it faces where it goes), no swim pose.
+- **A procedural model is never freed**: an F12 reload of creatures.json
+  adds new meshes beside the old (the GPU may still be drawing them).
+- **A corpse is visual only** and not saved; the drops are the record.
+- **Creature sight of creatures ignores light and cover**: a mouflon sees a
+  mimic at night as well as at noon, and through grass. Creatures do not
+  hear each other. [ADR-017 decision 4]
+- **The player cannot see which creature is about to strike which**: no
+  animation tells a mouflon's windup on a mimic from one on the player
+  until phase 3's headbutt.
+- **A frozen fight is forgotten**: targets, threats and foes are Lua session
+  memory, so a zone that freezes mid-fight thaws with everyone idle (their
+  saved state integer says otherwise, and the scripts fall back to it).
+- **Star chances are flat**, Valheim's: they do not rise with the danger
+  field inward. [ADR-017 decision 1]
+- **A starred creature is drawn bigger and collides at its size class**:
+  the 10-20% is visual only. [ADR-017 decision 1]
+- **A nameplate shows through foliage** (the clear test is physics, and
+  crowns and grass are not colliders), and a still has no terrain
+  colliders, so in a still it shows through hills too. [ADR-017 decision 3]
+- **Every kill must go through `creature_died`** (the player's swing and
+  creature blows both do); anything new that kills and does not, drops
+  nothing.
 
 ## Future design: NPC simulation by distance (nothing built)
 

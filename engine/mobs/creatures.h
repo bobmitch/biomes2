@@ -54,7 +54,21 @@ struct Mob {
     // A remembered place, the behaviour's (phase 5): where the player was
     // last seen or heard. Saved with the rest.
     float mark[3] = {0, 0, 0};
+    // QUALITY STARS (ADR-017 decision 1), 0..2: rolled at spawn, saved.
+    // What they mean is the table's (CreatureTable::level).
+    int   stars = 0;
+    // What the behaviour says it is doing, for the body (ADR-017 decision
+    // 5: 0 idle, 1 grazing, 2 alert). Session only, NOT saved: a thawed
+    // creature's script says it again.
+    int   anim = 0;
 };
+
+// A creature's maximum health: its kind's, times its star level's. DERIVED,
+// never stored, so retuning a row moves every creature of that kind.
+float mob_max_health(const CreatureTable& t, const Mob& m);
+// The stars a spawn rolls from hash `h` (ADR-017 decision 1): each level a
+// conditional roll on the one before, up to the kind's max_stars.
+int roll_stars(const CreatureTable& t, int kind, uint64_t h);
 
 struct ZoneKey {
     int x = 0, z = 0;
@@ -76,6 +90,10 @@ struct SpawnEnv {
     // Whether the player could see a body standing with these feet and head
     // (in the view and a clear line to either).
     std::function<bool(const float feet[3], const float head[3])> visible;
+    // The ground's gradient (rise over run) at (x, z), and whether a tree
+    // trunk stands within r (ADR-017 decision 7). Unset: 0 and false.
+    std::function<float(float x, float z)> slope;
+    std::function<bool(float x, float z, float r)> trees_within;
 };
 
 class Creatures {
@@ -96,7 +114,7 @@ public:
 
     // A creature put down by hand (a test, a script): live at once, in
     // whatever zone it stands. Its id.
-    uint32_t spawn_at(int kind, const float pos[3], float yaw, double now);
+    uint32_t spawn_at(int kind, const float pos[3], float yaw, double now, int stars = 0);
     Mob* find_live(uint32_t id);
     // Take a creature out of the world for good (killed): it leaves the live
     // list and no zone keeps it. False if it was not live.

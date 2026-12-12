@@ -16,7 +16,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
 | `engine/ui/` | The UI layer: RmlUi's D3D12 renderer, input routing, and the `engine` Lua module (tunables). |
 | `game/` | What the UI and scripts ARE: `scripts/*.lua` (entry `main.lua`) and `ui/*.rml`, `*.rcss`. |
-| `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw. |
+| `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017). |
 | `tools/models/` | `pack_character.py`: the rigged glTF characters and the animation library in `assets/models/` (not in git) to `assets/models/packed/` (`*.chr`, `ual.anim`). |
 | `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders, and `rock_look.h` -- the half of a rock KIND worldgen never reads (its tint, and the dormant harvest block). |
 | `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), layer 10's forage plants (`forage.h`) -- streaming in 64 m zones, picks and regrowth, drawing, picking with E -- and items lying on the GROUND (`drops.h`), which is where a billeted log's wood goes and, later, a destroyed building piece's refund. |
@@ -630,6 +630,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
 `--mimic-test` (the mimic's script: heard, unheard, seen, chased, stared, lost, by moonlight and torchlight),
 `--combat-test` (blows both ways: a windup that lands or is stepped out of, the player's axe, a death),
+`--wildlife-test` (ADR-017: sheep fleeing, a herd's alarm, a mouflon charging the player and fighting a mimic, loot from a creature's kill),
 `--clock-jump` (with `--shot`: the light under the ground after the clock
 jumps or runs, `build/time_jump.txt`; see The near field),
 `--sky-report` (CPU only, no device: the atmosphere against clear-sky
@@ -6221,6 +6222,94 @@ behaviour scripts): every phase of the ADR.**
   (feet ~1.3-1.5 m under, swimming); stills `build/move_walk.bmp`, `move_swim.bmp`. Every
   body is given back. The player's `--swim` and `--walk` are unchanged by
   the refactor (eye never under; worst step 2 cm).
+- **Quality stars and what a kill leaves** (docs/adr-017-wildlife.md,
+  phase 1 of the wildlife ADR). `Mob::stars` (0..2) is rolled at spawn from
+  the spawn's own hash and SAVED (mobs.bin v4); creatures.json's top-level
+  `stars` rows are Valheim's -- `chance` CONDITIONAL on the level below
+  (90% / 9% / 1%), and health, damage, drops and DRAWN scale as ABSOLUTE
+  multipliers (one star 2x / 1.5x / 2x / 1.1, two 3x / 2x / 3x / 1.2). Max
+  health is DERIVED (`mob_max_health`), never stored; a kind's `max_stars`
+  caps it (the Satyr Lord 0). A kind's `drops` list (item, count range,
+  chance) rolls from a hash of the CREATURE, times its stars' `drops`, and
+  is set down where it fell through `Drops::add` -- **every death goes
+  through `creature_died`**, so anything that kills must call it or the
+  kill drops nothing. An item id items.json does not list REFUSES the
+  creatures at startup and on F12 (and an item reload that would lose one
+  is refused). An item's `drop_colour` tints its bundle on the ground.
+  Two kinds exist with no spawn rule and no script yet: `amalthea` (wool and
+  raw mutton) and `mouflon` (raw mutton), on the player's mesh as
+  placeholders. **Nameplates**: `engine.creatures()` lists every creature
+  within 40 m in clear view with its head's place on screen as a FRACTION
+  of the view, and `hud.lua` shows a name, `icon:ui.star`s (Lato has no
+  star glyph) and a health bar within 12 m, or for 8 s after a hit, or
+  while wounded within 25 m. `--combat-test` D is the guard: the table, the
+  roll's distribution over 200,000 spawns (one star 0.0893 against 0.0900,
+  two 0.0103 against 0.0100), derived health and its cap, a one-star blow at
+  1.5x, drops per star through `creature_died` (and the same creature
+  rolling the same loot), stars through a save, and the nameplate list in
+  view and not behind. `--shot ... --creature <kind> <ahead m> [stars]
+  [side m] [health share]` stands one in front of the camera (with `--ui
+  "hud.update(false)"` for the plates).
+- **Creatures see and strike each other** (ADR-017 phase 2). A kind's
+  `fears` and `hunts` (kind ids, `player`, `foreign`, `any`) and its `home`
+  biome (else its first spawn rule's) say who; on its think tick a creature
+  sees the nearest three it fears or hunts within its range and cone
+  (anything within 5 m regardless), one ray each, and its script hears
+  `on_see_creature`. Verbs: `c:attack_creature(id)`, `c:creature(id)`,
+  `c:flee_from(x, z, dist)`, `c:kin(r)`, `c:alarm(r, x, y, z)` (raises
+  `on_alarm` in its own kind; an alarm cannot echo), `c:random_point(r, x,
+  z)`; `on_hurt` gets `ev.attacker`. A creature's blow on a creature is the
+  player blow's arithmetic aimed at that one, COLLECTED by `Combat` and
+  applied after its update (`apply_creature_blows`), since a kill takes the
+  victim out of the list it walks. Eyes are by size class now (0.7 / 1.6 /
+  2.2 m). `amalthea.lua` grazes about its herd's middle and flees anything
+  it fears, telling the herd; `mouflon.lua` stamps, charges and butts what
+  it hunts; the mimic fights back when a creature strikes it.
+  `--wildlife-test` (`build/wildlife_test.txt`, exit code = failures) is the
+  guard, and its herd check goes red with the alarm deleted (1 of 3 runs).
+- **Four-legged bodies, built from a row** (ADR-017 phase 3,
+  `engine/character/quadruped.{h,cpp}`). `"model": "quadruped"` and a
+  `body` block (metres, `fleece`, `horns`, `saddle`, colours) build a
+  25-joint skeleton with identity binds and a mesh of lofted tubes at
+  startup (`build_creature_models`; `startup.txt` lists each). **No
+  textures**: a vertex's material is PACKED (bit 31, a class in 24..30,
+  its sRGB in the low 24) and `character.hlsl` shades fleece, hair, horn,
+  hoof and eye from noise in the BIND space it now passes through, bumped
+  from the smooth octaves only (value noise's derivative draws squares);
+  the saddle is a per-vertex field thresholded per pixel, its colour in
+  the tint record. The character renderer now draws ANY number of models
+  (`add_model`) and its pipelines come up without the player's pack, so
+  the animals draw on a checkout with no CC0 kit. `QuadAnimator` is
+  arithmetic: a phase by distance over the stride, walk / trot / gallop by
+  the Froude number, the sweep sized on the leg's real pivot so a planted
+  hoof keeps pace with the ground (0.97, guarded within 10%); the head by
+  `c:set_anim("graze" | "alert" | "idle")` (`Mob::anim`, not saved); a
+  creature's windup plays a butt; a dead quadruped rolls over and stays
+  12 s (`g_corpses`). `--wildlife-test` W8 is the guard; `--shot ...
+  --creature <kind> <ahead> [stars] [side] [share] [speed] [pose] [turn]`
+  poses one (pose 0 idle, 1 graze, 2 alert, 3 butt, 4 dead).
+- **The cooking station** (ADR-017 phase 4): pieces.json `cooking_station`,
+  a `spit` kind whose `cook` block (`slots`, `fire_m`, `foods` with `raw`,
+  `cooked`, `burnt`, `cook_s`, `burn_s`) is checked against items.json --
+  a typo refuses the table. A cooking piece SNAPS over the fire it is
+  pointed at (or the nearest within `fire_m`) instead of standing on its
+  stones. It cooks over a LIT fire only, in seconds of PLAY from the game
+  clock (`Structures::tick_cooking`); each slot's state rides in the
+  draw's `emit` (a byte a slot: empty, raw to done, done to burnt), so
+  `build.hlsl` draws the meat (`mat` 8 + slot) red to roast to char. E takes
+  what is done, else puts raw meat on; taken down or destroyed, what is on
+  it goes on the ground. Saved in structures.bin `BUILD003`.
+  `--wildlife-test` W9 is the guard; `--put campfire x z --put
+  cooking_station x z --spit-meat <n> <s> --burn` is the still.
+- **Wildlife spawns** (ADR-017 phase 5). A spawn rule's `group_r` makes a
+  HERD: the first anywhere in the zone, the rest within `group_r` of it,
+  and only the first held to `min_same_m` (held to it, a `group` could
+  never be more than one -- the mutant reads "7 herds, biggest 1"). `slope`
+  [min, max] (rise over run) and `clear_of_trees_m` say what ground a
+  rule wants (`SpawnEnv::slope` / `trees_within`). The amalthea spawns 3-5
+  on open meadow by day, the mouflon 1-2 on slopes in meadow and forest.
+  `--wildlife-test` W10 runs 24 game hours at the spawn: 10 sheep in 3
+  herds within 6.8 m, 3 mouflon, caps, slopes, trees and distances held.
 - `--mob-test` (`build/mob_test.txt`, exit code = failures): 24 game hours
   at the spawn (spawns, distances, biome, unseen, both caps), the player
   2 km away (all freeze, the zone's clock stands for 10 game hours), a save

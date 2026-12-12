@@ -240,12 +240,31 @@ Ghost Placement::solve(const Aim& a) {
     // model's -- y is never rotated. The ground needs nothing: `at` is
     // already the EDITED surface where the terrain ray met it.
     if (d.place == PieceDef::PlaceMode::Surface) {
-        if (hit_piece) {
+        // A SPIT GOES OVER A FIRE, not on top of it (ADR-017 decision 6):
+        // a cooking piece pointed at a fire -- or anywhere within its reach
+        // of one -- stands where the fire stands, straddling it. Without
+        // this, pointing at the fire stood it on the stones.
+        const Placed* fire = nullptr;
+        if (d.cooks()) {
+            float best = d.cook_fire_m * d.cook_fire_m;
+            for (const Placed& f : str_->pieces()) {
+                if (!table_->valid(int(f.type)) || !(*table_)[int(f.type)].fuelled()) continue;
+                const float dx = f.pos[0] - g.pos[0], dz = f.pos[2] - g.pos[2];
+                const float d2 = dx * dx + dz * dz;
+                if (f.id == hit_piece || d2 < best) {
+                    best = f.id == hit_piece ? -1.0f : d2;
+                    fire = &f;
+                }
+            }
+        }
+        if (fire) {
+            for (int k = 0; k < 3; ++k) g.pos[k] = fire->pos[k];
+        } else if (hit_piece) {
             const Placed* on = str_->find(hit_piece);
             if (on && table_->valid(int(on->type)))
                 g.pos[1] = on->pos[1] + (*table_)[int(on->type)].hi[1];
         }
-        g.snapped = false;
+        g.snapped = fire != nullptr;
     }
 
     // --- 3. THE JOIN ------------------------------------------------------

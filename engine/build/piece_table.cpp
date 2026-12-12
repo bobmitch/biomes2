@@ -401,6 +401,42 @@ void build_campfire(PieceDef& d) {
     }
 }
 
+// --- A SPIT, DRAWN (ADR-017 decision 6) --------------------------------------
+// Two forked posts at the ends of its box, a bar resting in the forks, and
+// four lumps of meat skewered on it -- `mat` 8 + slot, so the pixel shader
+// can draw each slot from the instance's own state (empty, raw, cooked,
+// burnt) and drop an empty one. The sticks are the rafters' round timber.
+void build_spit(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    FireRng rng;
+    rng.s = 0x51A7u;
+    const float x = 0.5f * d.w - 0.04f, H = d.h;
+    const float bar_y = H - 0.07f;
+    for (int s = -1; s <= 1; s += 2) {
+        // A post, sunk into the ground, a little off upright.
+        const float foot[3] = {float(s) * (x + 0.03f), -0.12f, 0.0f};
+        const float fork[3] = {float(s) * x, bar_y - 0.03f, 0.0f};
+        add_log(v, idx, foot, fork, 0.024f, 5.0f);
+        // Its fork: two short arms either side of the bar.
+        for (int a = -1; a <= 1; a += 2) {
+            const float tip[3] = {float(s) * (x + 0.01f), H, float(a) * 0.045f};
+            add_log(v, idx, fork, tip, 0.014f, 5.0f);
+        }
+    }
+    // The bar, past both forks.
+    const float b0[3] = {-0.5f * d.w, bar_y, 0.0f}, b1[3] = {0.5f * d.w, bar_y, 0.0f};
+    add_log(v, idx, b0, b1, 0.014f, 5.0f);
+    // The meat: four lumps along the middle of the bar.
+    const int slots = d.cook_slots > 0 ? d.cook_slots : 4;
+    for (int k = 0; k < slots; ++k) {
+        const float u = slots > 1 ? float(k) / float(slots - 1) : 0.5f;
+        const float c[3] = {(-0.3f + 0.6f * u) * 0.5f * d.w, bar_y - 0.01f, 0.0f};
+        const float r[3] = {rng.in(0.045f, 0.055f), rng.in(0.055f, 0.07f), rng.in(0.045f, 0.055f)};
+        add_stone(v, idx, rng, c, r, rng.in(0.0f, 3.0f), 8.0f + float(k));
+    }
+}
+
 // A quad of the DRAWN mesh, wound to face `out` whatever order the corners
 // come in: CLOCKWISE seen from outside is what D3D calls front here (add_box
 // says why), which for a triangle (A, B, C) means (C - A) x (B - A) points
@@ -1376,6 +1412,17 @@ void PieceTable::build_geometry(PieceDef& d) {
             build_campfire(d);
             break;
         }
+        // A SPIT over a fire (ADR-017 decision 6): its box is what the
+        // layer derives everything from, and what is drawn is two forked
+        // posts, a bar and the meat on it (build_spit).
+        case PieceKind::Spit: {
+            const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
+            add_box(d.verts, d.idx, lo, hi);
+            for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            build_spit(d);
+            break;
+        }
         // THE PIECES THAT ARE NOT BOXES (GiPart in the header): their
         // `verts` are the lightmap's parallelograms only, and what they
         // draw, collide as and show the light are made beside them.
@@ -1648,9 +1695,10 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "roof_cap") d.kind = PieceKind::RoofCap;
             else if (kind == "roof_ocorner") d.kind = PieceKind::RoofHip;
             else if (kind == "roof_icorner") d.kind = PieceKind::RoofValley;
+            else if (kind == "spit") d.kind = PieceKind::Spit;
             else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
-                                                 "campfire, stair, gable, roof_cap, roof_ocorner or "
-                                                 "roof_icorner");
+                                                 "campfire, stair, gable, roof_cap, roof_ocorner, "
+                                                 "roof_icorner or spit");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -1754,6 +1802,30 @@ bool PieceTable::load(const char* path, std::string& error) {
                 if (d.fuel_max < 1 || d.fuel_start < 0 || d.fuel_start > d.fuel_max || d.fuel_per_day <= 0.0f)
                     throw std::runtime_error(d.id + ": fuel wants 1 <= max, 0 <= start <= max and per_day > 0");
                 if (!e.has("light")) throw std::runtime_error(d.id + ": fuel on a piece with no light");
+            }
+            // WHAT IT COOKS (ADR-017 decision 6).
+            if (e.has("cook")) {
+                const jsonlite::Value& co = e.at("cook");
+                d.cook_slots = int(co.number("slots"));
+                if (co.has("fire_m")) d.cook_fire_m = float(co.number("fire_m"));
+                for (const jsonlite::Value& r : co.array("foods")) {
+                    PieceDef::CookRule cr;
+                    cr.raw = r.string("raw");
+                    cr.cooked = r.string("cooked");
+                    if (r.has("burnt")) cr.burnt = r.string("burnt");
+                    if (r.has("cook_s")) cr.cook_s = float(r.number("cook_s"));
+                    if (r.has("burn_s")) cr.burn_s = float(r.number("burn_s"));
+                    if (cr.raw.empty() || cr.cooked.empty() || cr.cook_s <= 0.0f || cr.burn_s <= 0.0f)
+                        throw std::runtime_error(d.id + ": a cook food names raw and cooked, cook_s and burn_s > 0");
+                    if (d.cook_rule(cr.raw) >= 0) throw std::runtime_error(d.id + ": cooks " + cr.raw + " twice");
+                    d.cook.push_back(cr);
+                }
+                // Four: the slots' states ride in two floats of the draw's
+                // instance, two bytes each (build_renderer.cpp).
+                if (d.cook_slots < 1 || d.cook_slots > 4 || d.cook.empty() || d.cook_fire_m <= 0.0f)
+                    throw std::runtime_error(d.id + ": cook wants 1 to 4 slots, a food and fire_m > 0");
+                if (d.kind != PieceKind::Spit)
+                    throw std::runtime_error(d.id + ": only a spit draws what it cooks");
             }
             // WHAT IT BURNS: a local light of its own, placed with it.
             if (e.has("light")) {
@@ -1880,7 +1952,8 @@ bool PieceTable::load(const char* path, std::string& error) {
                         d.scan_primary = boards;
                         d.scan_secondary = timber;
                         break;
-                    case PieceKind::Campfire: break;
+                    case PieceKind::Campfire:
+                    case PieceKind::Spit: break;
                 }
             }
             build_geometry(d);
