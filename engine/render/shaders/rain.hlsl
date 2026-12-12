@@ -22,7 +22,7 @@
 
 cbuffer RainConstants : register(b0) {
     row_major float4x4 view_proj;       // this frame, jittered: the scene's own
-    row_major float4x4 inv_view_proj;
+    row_major float4x4 inv_view_proj;   // camera-relative: clip to a point minus cam_pos
     float3 cam_pos;     float time;
     float  intensity;   float fall;     float box;      float height;   // 0..1; m/s; half widths m
     float2 wind;        float exposure; float pixel_angle;              // m/s; s of smear; radians a pixel
@@ -205,7 +205,7 @@ SplashOut degenerate_splash() {
 float3 world_at(float2 uv, float z) {
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 h = mul(float4(ndc, z, 1.0f), inv_view_proj);
-    return h.xyz / h.w;
+    return cam_pos + h.xyz / h.w;
 }
 
 // Where a splash lands: the heightfield GI's map of the top surface (2 m

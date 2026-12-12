@@ -95,35 +95,14 @@ float4 mist(float2 uv, float z) {
 //           the metres lit by the horizon's mean before the sun's angle
 //   hfog_c  the fog's colour: x how far towards grey (cloud cover), y its
 //           dimming (a storm deck), z the albedo, w the eye's sky share
+//
+// An includer that defines HAZE_TERRAIN_SHADOW also declares g_haze_shadow
+// (Texture3D<float2>, atmosphere.hlsl's cs_aerial: the fog's light that lies
+// in the terrain's shadow) and the constant haze_shade (x the SKY's share of
+// what lights the air; w on), and the haze's glow then takes the terrain's
+// shadow (height_fog_shadowed).
 
-// One layer's optical depth from height h0 above the base along a ray whose
-// height changes by dy a metre, over t metres. Below the base the layer is
-// as dense as at it (the base is a floor, not a mirror).
-float hfog_layer(float s0, float H, float h0, float dy, float t) {
-    if (s0 <= 0.0f) return 0.0f;
-    h0 = max(h0, 0.0f);
-    // The stretch above the base, and the stretch (if any) under it.
-    float t_above = t, t_below = 0.0f;
-    if (dy < 0.0f) {
-        const float tb = h0 / -dy;
-        if (tb < t) { t_above = tb; t_below = t - tb; }
-    }
-    float tau;
-    if (abs(dy) < 1e-5f) {
-        tau = s0 * exp(-h0 / H) * t_above;
-    } else {
-        const float h1 = max(h0 + dy * t_above, 0.0f);
-        tau = s0 * H / dy * (exp(-h0 / H) - exp(-h1 / H));
-    }
-    return tau + s0 * t_below;
-}
-
-float hfog_tau(float3 o, float3 d, float t) {
-    if (hfog_b.w < 0.5f) return 0.0f;
-    const float h0 = o.y - hfog_b.z;
-    return hfog_layer(hfog_a.x, hfog_a.y, h0, d.y, t) + hfog_layer(hfog_a.z, hfog_a.w, h0, d.y, t) +
-           hfog_layer(hfog_b.x, hfog_b.y, h0, d.y, t);
-}
+#include "engine/render/shaders/hfog_tau.hlsli"
 
 // What thick fog looks like along this direction: the sky's own horizon --
 // warm and bright towards the sun (the atmosphere's Mie glow is in the
@@ -189,14 +168,46 @@ float3 hfog_mean() {
 // spawn wood). The froxel mist draws that stretch's sunlit air, through the
 // cascades. Past it the air is lit by angle, so distant land still fades
 // into the horizon behind it.
-float4 height_fog_lit(float3 o, float3 d, float t, float lit) {
+#ifdef HAZE_TERRAIN_SHADOW
+// The terrain's shadow on the fog's light (haze_shadow.hlsli). The fog's
+// light is the sky's horizon at the ray's scattering angle -- mostly the SUN,
+// scattered, towards a low one -- and air in a ridge's shadow is lit by the
+// sky alone, haze_shade.x of it (worked out on the CPU from the sky's and
+// the key light's illuminance). What is taken out is the in-scatter weight
+// that lies in shadow, which the aerial pass accumulates along its slices
+// (atmosphere.hlsl's cs_aerial, g_haze_shadow): (near, far), split where the
+// fog's colour changes from the horizon's mean to the ray's own at hfog_b.w.
+// Read as the aerial volume is (aerial(), above), so it costs a pixel one
+// 3D fetch where a per-pixel march of 16 taps cost 0.6 ms at 1440p.
+float2 haze_shadow_sums(float2 uv, float dist) {
+    const float w = sqrt(saturate(dist / far_plane)) * 32.0f - 1.0f;
+    float2 s = g_haze_shadow.SampleLevel(g_linear, float3(uv, (max(w, 0.0f) + 0.5f) / 32.0f), 0);
+    if (w < 0.0f) s *= w + 1.0f;
+    return s;
+}
+#endif
+
+// uv.x < 0: no terrain shadow (a reflection, or an includer without it).
+float4 height_fog_shadowed(float3 o, float3 d, float t, float lit, float2 uv) {
     const float tau = hfog_tau(o, d, t);
     if (tau <= 1e-5f) return float4(0.0f, 0.0f, 0.0f, 1.0f);
     const float T = exp(-min(tau, 60.0f));
     const float near_t = min(t, hfog_b.w);
     const float Tn = exp(-min(hfog_tau(o, d, near_t), 60.0f));
-    const float3 L = hfog_mean() * (1.0f - Tn) + hfog_colour(d) * (Tn - T);
+    const float3 M = hfog_mean(), C = hfog_colour(d);
+    float3 L = M * (1.0f - Tn) + C * (Tn - T);
+#ifdef HAZE_TERRAIN_SHADOW
+    if (uv.x >= 0.0f && haze_shade.w > 0.5f) {
+        const float2 sh = haze_shadow_sums(uv, t);
+        const float3 A = M * haze_shade.x;
+        L = max(L - sh.x * max(M - A, 0.0f) - sh.y * max(C - A, 0.0f), 0.0f);
+    }
+#endif
     return float4(L * lit, T);
+}
+
+float4 height_fog_lit(float3 o, float3 d, float t, float lit) {
+    return height_fog_shadowed(o, d, t, lit, float2(-1.0f, -1.0f));
 }
 
 float4 height_fog(float3 o, float3 d, float t) {

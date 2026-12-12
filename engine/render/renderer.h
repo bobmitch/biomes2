@@ -262,6 +262,8 @@ public:
     // under anything but a heavy deck of tall cloud, 0.2 under a closed
     // cumulonimbus. Every sky term, the haze and the clouds' own ambient.
     float storm_dim() const;
+    void haze_shade(float out[4]) const;   // the haze's terrain shadow constants (haze.hlsli)
+    bool haze_shadow_on_ = std::getenv("BIOMES_NO_HAZE_SHADOW") == nullptr;   // A/B
     // The exploration fog (haze.hlsli): layered height fog that limits how
     // far the low land can be seen. On by default; --height-fog <k> scales it
     // (and turns it on), --no-height-fog turns it off.
@@ -1232,6 +1234,8 @@ private:
     ComPtr<ID3D12Resource>       shadow_cb_[kFrameCount];
     void*                        shadow_cb_cpu_[kFrameCount] = {};
     ComPtr<ID3D12PipelineState>  mesh_shadow_pso_;
+    ComPtr<ID3D12PipelineState>  mesh_cascade_pso_;   // the same, depth clamped: the sun's cascades
+    bool cascade_pancake_ = std::getenv("BIOMES_NO_PANCAKE") == nullptr;   // A/B
     bool shadows_on_ = true;
 
     // --- the post chain ---
@@ -1427,6 +1431,7 @@ private:
     ComPtr<ID3D12RootSignature> atm_root_;
     ComPtr<ID3D12PipelineState> sky_view_pso_, aerial_pso_;
     ComPtr<ID3D12Resource> trans_tex_, ms_tex_, sky_view_tex_, ap_tex_;
+    ComPtr<ID3D12Resource> hs_tex_;   // the haze's terrain shadow, on the aerial volume's grid (atmosphere.hlsl u_hs)
     ComPtr<ID3D12Resource> trans_up_, ms_up_;
     ComPtr<ID3D12Resource> atm_cb_[kFrameCount];
     void* atm_cb_cpu_[kFrameCount] = {};
@@ -1438,6 +1443,15 @@ private:
     float view_proj_nj_[16] = {};   // this frame, unjittered
     float prev_vp_[16] = {};        // last frame, unjittered
     double vp_nj_d_[16] = {}, prev_vp_d_[16] = {};   // the same in double, for TAA's reprojection
+    // The inverse of the view-projection WITHOUT the camera's translation,
+    // made in double: clip space to a point RELATIVE TO THE CAMERA. Every
+    // pass that turns a pixel into a ray or a position takes this and adds
+    // cam_pos itself. Inverting the world matrix in float, 8 km from the
+    // origin, left the rays' directions out by up to 0.34 degrees, a
+    // different amount every time the camera moved: clouds 8 cm apart
+    // jumped 3-8 px between stills ("the clouds move erratically").
+    float inv_rel_[16] = {};        // this frame, jittered
+    float inv_rel_nj_[16] = {};     // this frame, unjittered
     float prev_cam_[3] = {0, 0, 0};
     float cur_cam_[3] = {0, 0, 0};
     // The camera's basis this frame, for the mist's froxels (L4).

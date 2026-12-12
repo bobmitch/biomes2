@@ -96,8 +96,10 @@ struct WaterConstants {
     float wind_drift[2];  float swash_runup; float clouds_on;
     float cloud_shadow[4]; // ADR-005 C2
     float hfog[3][4];      // the exploration fog (haze.hlsli)
+    float far_map[4];      // the far terrain shadow (far_shadow.h): corner x, z, extent; w on
+    float haze_shade[4];   // the haze's terrain shadow (haze.hlsli), as PostConstants
 };
-static_assert(sizeof(WaterConstants) == 672, "WaterConstants must match water.hlsl");
+static_assert(sizeof(WaterConstants) == 704, "WaterConstants must match water.hlsl");
 
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
@@ -108,6 +110,9 @@ static_assert(sizeof(WaterConstants) == 672, "WaterConstants must match water.hl
 // [112..118] the near field's own (NearField); it also writes [40..41], the
 // range every lit table has declared since DDGI, and [43] -- the first of
 // the two slots free since DDGI went -- for ADR-011 phase 3's cascade.
+// [74..75] the haze's terrain shadow volume (atmosphere.hlsl's u_hs): SRV,
+// UAV -- two more of the slots the RT shadow's denoiser had (rt-last).
+const UINT kHazeShadowSrv = 74, kHazeShadowUav = 75;
 const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapEnd,
            kFogOpenUav = NearField::kHeapEnd, kFogOpenAvgUav = kFogOpenUav + 1, kFogOpenAvgSrv = kFogOpenUav + 2,
            kFoamSrv = kFogOpenUav + 3,   // the foam's bubbles (FoamPattern), t7 in the sea's table
@@ -294,8 +299,9 @@ struct PostConstants {
     float adapt[4];        // dark vision: into the dark fast, slow (s); into the light (s); fast stops
     float dark[4];         // dark vision's display floor: lift, threshold nits, on; the player's brightness
     float water[3][4];     // under the sea (cs_underwater): extinction + eye under; sun's in-scatter + sea level; sky's
+    float haze_shade[4];   // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
 };
-static_assert(sizeof(PostConstants) == 592, "PostConstants must match post.hlsl");
+static_assert(sizeof(PostConstants) == 608, "PostConstants must match post.hlsl");
 
 // Matches cbuffer FogConstants in fog.hlsl.
 struct FogConstants {
@@ -335,8 +341,10 @@ struct AtmosphereConstants {
     float sun_lux[3];  float pad0;
     float moon_dir[3]; float pad1;
     float moon_lux[3]; float pad2;
+    float haze_far[4];   // the far terrain shadow's map: the KEY light's shadow on the aerial volume's air
+    float hfog[2][4];    // the exploration fog's layers, for the haze's terrain shadow (atmosphere.hlsl u_hs)
 };
-static_assert(sizeof(AtmosphereConstants) == 144, "AtmosphereConstants must match atmosphere.hlsl");
+static_assert(sizeof(AtmosphereConstants) == 192, "AtmosphereConstants must match atmosphere.hlsl");
 
 // 4x4 inverse (row-major), by cofactors. In double for the TAA's
 // reprojection, which float cannot carry kilometres from the origin.
@@ -769,10 +777,13 @@ bool Renderer::create_water_pipeline(std::string& error) {
         // t1 depth's copy, t2 the sky-view table, t3 the aerial perspective,
         // t4 the mist -- one table from heap [3], the post chain's base.
         // The table is visible to every stage.
-        D3D12_DESCRIPTOR_RANGE wr[8] = {};
-        const UINT w_heap[8] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
-                                kFoamSrv};
-        for (UINT k = 0; k < 8; ++k) {
+        // t8 the far terrain shadow, so a cliff between the sea and a low
+        // sun takes the sun off the water as it does off the land.
+        // t9 the haze's terrain shadow (atmosphere.hlsl's u_hs).
+        D3D12_DESCRIPTOR_RANGE wr[10] = {};
+        const UINT w_heap[10] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
+                                 kFoamSrv, FarShadow::kSrvVis, kHazeShadowSrv};
+        for (UINT k = 0; k < 10; ++k) {
             wr[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             wr[k].NumDescriptors = 1;
             wr[k].BaseShaderRegister = k;
@@ -780,7 +791,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         }
         params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[12].DescriptorTable.NumDescriptorRanges = 8;
+        params[12].DescriptorTable.NumDescriptorRanges = 10;
         params[12].DescriptorTable.pDescriptorRanges = wr;
         D3D12_STATIC_SAMPLER_DESC ss[4] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1208,6 +1219,21 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
     ComPtr<ID3D12PipelineState> shadow;
     hr = device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&shadow));
     if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (terrain shadow)", hr); return false; }
+    // ... and for the SUN'S CASCADES, the same with depth CLAMPED instead of
+    // clipped ("pancaking"). A cascade's box reaches only kShadowBack towards
+    // the sun past its own sphere, and the terrain that shadows a low sun is
+    // often kilometres off: at 18:08 the wall's crest, 1.45 km up-sun of the
+    // spawn and 12 degrees over it against an 8 degree sun, lay in front of
+    // every near plane, so the spawn stood in full sun under a cliff that
+    // should have hidden it. Clamped to depth 0, anything up-sun of the box
+    // is in front of every receiver in it -- which is exactly what it is --
+    // and still casts. Orthographic only: the local lights' cube faces keep
+    // `shadow`, where a perspective near plane must still clip.
+    pd.RasterizerState.DepthClipEnable = FALSE;
+    ComPtr<ID3D12PipelineState> cascade;
+    hr = device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&cascade));
+    if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (terrain cascade)", hr); return false; }
+    pd.RasterizerState.DepthClipEnable = TRUE;
 
     // The terrain from above, for the heightfield GI (height_gi.h): the same
     // vertex shader, its albedo into one RGBA16F target, depth kept. No
@@ -1230,6 +1256,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
     mesh_prepass_pso_ = prepass;
     mesh_wire_pso_ = wire;
     mesh_shadow_pso_ = shadow;
+    mesh_cascade_pso_ = cascade;
     mesh_top_pso_ = top;
     return true;
 }
@@ -1718,12 +1745,13 @@ void Renderer::record_shadows(const ViewConstants& view) {
         cmd_->RSSetScissorRects(1, &sr);
         cmd_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-        // Terrain: every resident chunk, under the light.
+        // Terrain: every resident chunk, under the light, depth clamped so
+        // relief kilometres up-sun still casts (mesh_cascade_pso_).
         MeshConstants mc = {};
         std::memcpy(mc.view_proj, cascades_[c].vp, sizeof mc.view_proj);
         mc.slot_vertices = static_cast<float>(kSlotVertices);
         bind_shader_heaps(cmd_.Get());
-        cmd_->SetPipelineState(mesh_shadow_pso_.Get());
+        cmd_->SetPipelineState(cascade_pancake_ ? mesh_cascade_pso_.Get() : mesh_shadow_pso_.Get());
         cmd_->SetGraphicsRootSignature(mesh_root_.Get());
         cmd_->SetGraphicsRootDescriptorTable(7, scan_sampler());
         cmd_->SetGraphicsRoot32BitConstants(0, sizeof(MeshConstants) / 4, &mc, 0);
@@ -3324,6 +3352,9 @@ bool Renderer::create_atmosphere(std::string& error) {
     if (!tex(ms_tex_, false, kAtmMsSize, kAtmMsSize, 1, f32, false, D3D12_RESOURCE_STATE_COPY_DEST, "multiple-scattering table")) return false;
     if (!tex(sky_view_tex_, false, kAtmSkyW, kAtmSkyH, 1, f16, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "sky-view table")) return false;
     if (!tex(ap_tex_, true, 32, 32, 32, f16, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "aerial-perspective volume")) return false;
+    // The haze's terrain shadow (atmosphere.hlsl's u_hs), on the aerial
+    // volume's grid and kept in step with it.
+    if (!tex(hs_tex_, true, 32, 32, 32, DXGI_FORMAT_R16G16_FLOAT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "haze shadow volume")) return false;
 
     // Upload buffers for the two static tables, filled now, copied on the
     // first frame (record_atmosphere).
@@ -3380,6 +3411,8 @@ bool Renderer::create_atmosphere(std::string& error) {
         sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         sd.Texture3D.MipLevels = 1;
         device_->CreateShaderResourceView(ap_tex_.Get(), &sd, slot(11));
+        sd.Format = DXGI_FORMAT_R16G16_FLOAT;
+        device_->CreateShaderResourceView(hs_tex_.Get(), &sd, slot(kHazeShadowSrv));
     }
     srv2(trans_tex_.Get(), f32, 16);
     srv2(ms_tex_.Get(), f32, 17);
@@ -3391,6 +3424,8 @@ bool Renderer::create_atmosphere(std::string& error) {
         ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
         ud.Texture3D.WSize = 32;
         device_->CreateUnorderedAccessView(ap_tex_.Get(), nullptr, &ud, slot(19));
+        ud.Format = DXGI_FORMAT_R16G16_FLOAT;
+        device_->CreateUnorderedAccessView(hs_tex_.Get(), nullptr, &ud, slot(kHazeShadowUav));
     }
 
     for (UINT f = 0; f < kFrameCount; ++f) {
@@ -3411,20 +3446,32 @@ bool Renderer::create_atmosphere(std::string& error) {
     }
 
     {
-        D3D12_DESCRIPTOR_RANGE sr = {};
-        sr.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        sr.NumDescriptors = 2;
-        D3D12_DESCRIPTOR_RANGE ur = {};
-        ur.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ur.NumDescriptors = 2;
+        // t0..t1 the static tables at [16..17]; t2 the terrain shadow's top
+        // (FarShadow::kSrvTop), for the aerial volume's air.
+        D3D12_DESCRIPTOR_RANGE sr[2] = {};
+        sr[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[0].NumDescriptors = 2;
+        sr[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[1].NumDescriptors = 1;
+        sr[1].BaseShaderRegister = 2;
+        sr[1].OffsetInDescriptorsFromTableStart = FarShadow::kSrvTop - 16;
+        // u0..u1 the sky view and the aerial volume at [18..19]; u2 the
+        // haze's terrain shadow (kHazeShadowUav).
+        D3D12_DESCRIPTOR_RANGE ur[2] = {};
+        ur[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur[0].NumDescriptors = 2;
+        ur[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur[1].NumDescriptors = 1;
+        ur[1].BaseShaderRegister = 2;
+        ur[1].OffsetInDescriptorsFromTableStart = kHazeShadowUav - 18;
         D3D12_ROOT_PARAMETER p[3] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[1].DescriptorTable.NumDescriptorRanges = 1;
-        p[1].DescriptorTable.pDescriptorRanges = &sr;
+        p[1].DescriptorTable.NumDescriptorRanges = 2;
+        p[1].DescriptorTable.pDescriptorRanges = sr;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[2].DescriptorTable.NumDescriptorRanges = 1;
-        p[2].DescriptorTable.pDescriptorRanges = &ur;
+        p[2].DescriptorTable.NumDescriptorRanges = 2;
+        p[2].DescriptorTable.pDescriptorRanges = ur;
         for (int k = 0; k < 3; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss = {};
         ss.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -3494,7 +3541,7 @@ void Renderer::record_atmosphere() {
     }
 
     AtmosphereConstants ac = {};
-    invert4(view_proj_, ac.inv_view_proj);
+    std::memcpy(ac.inv_view_proj, inv_rel_, sizeof ac.inv_view_proj);   // camera-relative
     for (int k = 0; k < 3; ++k) {
         ac.cam_pos[k] = cur_cam_[k];
         ac.sun_dir[k] = sky_frame_.sun_dir[k];
@@ -3504,6 +3551,13 @@ void Renderer::record_atmosphere() {
     }
     ac.cam_alt_km = sky_frame_.cam_alt_km;
     ac.far_plane = kFarPlane;
+    far_.constants(shadows_on_ && far_on_ && haze_shadow_on_ && mode_ != Mode::Wireframe, ac.haze_far);
+    ac.pad0 = sky_frame_.key_is_moon ? 1.0f : 0.0f;
+    {
+        float hf[3][4];
+        height_fog_constants(hf, mode_ != Mode::Wireframe);
+        std::memcpy(ac.hfog, hf, sizeof ac.hfog);
+    }
     std::memcpy(atm_cb_cpu_[frame_], &ac, sizeof ac);
 
     bind_shader_heaps(cmd_.Get());
@@ -4096,7 +4150,12 @@ bool Renderer::create_post_pipelines(std::string& error) {
         sr.NumDescriptors = 9;
         // t9, the mist's integrated volume, sits at heap [32]: 29 past the
         // table's start at [3].
-        D3D12_DESCRIPTOR_RANGE sr2[7] = {sr, {}, {}, {}, {}, {}, {}};
+        D3D12_DESCRIPTOR_RANGE sr2[8] = {sr, {}, {}, {}, {}, {}, {}, {}};
+        // t17, the haze's terrain shadow (atmosphere.hlsl's u_hs, haze.hlsli).
+        sr2[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr2[7].NumDescriptors = 1;
+        sr2[7].BaseShaderRegister = 17;
+        sr2[7].OffsetInDescriptorsFromTableStart = kHazeShadowSrv - 3;
         // t16, the mist's openness along each ray (fog.hlsl cs_fog_integrate).
         sr2[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr2[6].NumDescriptors = 1;
@@ -4136,7 +4195,7 @@ bool Renderer::create_post_pipelines(std::string& error) {
         D3D12_ROOT_PARAMETER p[6] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[1].DescriptorTable.NumDescriptorRanges = 7;
+        p[1].DescriptorTable.NumDescriptorRanges = 8;
         p[1].DescriptorTable.pDescriptorRanges = sr2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[2].DescriptorTable.NumDescriptorRanges = 1;
@@ -4303,6 +4362,7 @@ void Renderer::record_water() {
     // The sky, the air and the mist, read in a pixel shader now as well.
     tr(sky_view_tex_.Get(), nps, read);
     tr(ap_tex_.Get(), nps, read);
+    tr(hs_tex_.Get(), nps, read);
     const bool fog = fog_on_ && mode_ != Mode::Wireframe;
     if (fog) tr(fog_integrated_.Get(), nps, read);
 
@@ -4345,6 +4405,7 @@ void Renderer::record_water() {
 
     tr(sky_view_tex_.Get(), read, nps);
     tr(ap_tex_.Get(), read, nps);
+    tr(hs_tex_.Get(), read, nps);
     if (fog) tr(fog_integrated_.Get(), read, nps);
     tr(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
 }
@@ -4415,6 +4476,7 @@ void Renderer::record_translucent() {
     const bool fog = fog_on_ && mode_ != Mode::Wireframe;
     tr(sky_view_tex_.Get(), nps, read);
     tr(ap_tex_.Get(), nps, read);
+    tr(hs_tex_.Get(), nps, read);
     if (fog) tr(fog_integrated_.Get(), nps, read);
 
     Particles::TransFrame f = {};
@@ -4501,6 +4563,7 @@ void Renderer::record_translucent() {
 
     tr(sky_view_tex_.Get(), read, nps);
     tr(ap_tex_.Get(), read, nps);
+    tr(hs_tex_.Get(), read, nps);
     if (fog) tr(fog_integrated_.Get(), read, nps);
     prof_.mark(cmd_.Get(), "particles translucent");
 }
@@ -4510,7 +4573,7 @@ void Renderer::record_translucent() {
 void Renderer::record_rain() {
     Rain::Frame f = {};
     std::memcpy(f.view_proj, view_proj_, sizeof f.view_proj);
-    invert4(view_proj_, f.inv_view_proj);
+    std::memcpy(f.inv_view_proj, inv_rel_, sizeof f.inv_view_proj);   // camera-relative
     for (int k = 0; k < 3; ++k) f.cam_pos[k] = cur_cam_[k];
     f.time = cur_time_;
     f.intensity = rain_intensity();
@@ -4569,11 +4632,26 @@ void Renderer::record_lightning() {
     lightning_.record(cmd_.Get(), UINT(frame_), f, rtv, table);
 }
 
+// The haze's terrain shadow (haze.hlsli's hfog_shadow_loss): what share of
+// the light on the air is the SKY's, which a ridge's shadow leaves, against
+// the key light's, which it takes. An isotropic scatterer takes the sky from
+// above and the lit ground from below -- 2 pi times each one's mean radiance
+// -- and the key light's whole illuminance; the forward lobe towards a low
+// sun is in the fog's own colour, which is why the glow is what goes.
+void Renderer::haze_shade(float out[4]) const {
+    auto lum = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    const float amb = 6.2831853f * (lum(sky_frame_.sky_mean) * storm_dim() + lum(sky_frame_.ground) * storm_dim());
+    const float key = lum(sky_frame_.key_lux);
+    out[0] = amb + key > 0.0f ? amb / (amb + key) : 1.0f;
+    out[1] = out[2] = 0.0f;
+    out[3] = (haze_shadow_on_ && shadows_on_ && far_on_ && mode_ != Mode::Wireframe) ? 1.0f : 0.0f;
+}
+
 // The clouds' frame (ADR-005): the camera, unjittered, this frame's and
 // last; the key light; the sky; the weather.
 void Renderer::record_clouds() {
     Clouds::Frame f = {};
-    invert4(view_proj_nj_, f.inv_view_proj);
+    std::memcpy(f.inv_view_proj, inv_rel_nj_, sizeof f.inv_view_proj);   // camera-relative
     std::memcpy(f.prev_view_proj, prev_vp_, sizeof f.prev_view_proj);
     float jump = 0.0f;
     for (int k = 0; k < 3; ++k) {
@@ -4631,7 +4709,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     if (jx * jx + jy * jy + jz * jz > 400.0f) hist_valid_ = false;
 
     PostConstants pc = {};
-    invert4(view_proj_, pc.inv_view_proj);
+    std::memcpy(pc.inv_view_proj, inv_rel_, sizeof pc.inv_view_proj);   // camera-relative
     std::memcpy(pc.view_proj, view_proj_, sizeof pc.view_proj);
     // TAA's reprojection as ONE matrix, this frame's unjittered clip space
     // to last frame's, composed in double. In float, inverting a view-
@@ -4755,6 +4833,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         pc.water[0][3] = cam_under_ ? 1.0f : 0.0f;
         pc.water[1][3] = world_.params().sea_level;
     }
+    haze_shade(pc.haze_shade);
     pc.ev_comp = ev_comp_;
     pc.ev100_fixed = ev100_fixed_;
     pc.tonemap = wire ? 0u : tonemap_;
@@ -4789,6 +4868,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // atmosphere's time showed up as 0 with the mist's taking it.
     tr(sky_view_tex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     tr(ap_tex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    tr(hs_tex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (post_queries_) cmd_->EndQuery(post_queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q0 + 1);
     // The mist's froxels (L4), injected and integrated -- or nothing at all.
     if (fog_on_ && !wire) {
@@ -4936,6 +5016,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // Back to where the next frame starts.
     tr(sky_view_tex_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     tr(ap_tex_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    tr(hs_tex_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     tr(ao_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     tr(scene_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     tr(depth_.Get(), read, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -5308,6 +5389,24 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         }
     }
     std::memcpy(view_proj_, mc.view_proj, sizeof view_proj_);
+    // The camera-relative inverses (renderer.h's inv_rel_): the same view and
+    // lens with the camera at the origin, jittered the same way, inverted in
+    // double. No translation in it means nothing kilometres long to lose
+    // precision against.
+    {
+        ViewConstants vr = view;
+        vr.cam_pos[0] = vr.cam_pos[1] = vr.cam_pos[2] = 0.0f;
+        double rel[16], inv[16];
+        build_view_proj(vr, rel);
+        if (invert4(rel, inv))
+            for (int i = 0; i < 16; ++i) inv_rel_nj_[i] = float(inv[i]);
+        for (int r = 0; r < 4; ++r) {
+            rel[r * 4 + 0] += double(jitter_[0]) * rel[r * 4 + 3];
+            rel[r * 4 + 1] += double(jitter_[1]) * rel[r * 4 + 3];
+        }
+        if (invert4(rel, inv))
+            for (int i = 0; i < 16; ++i) inv_rel_[i] = float(inv[i]);
+    }
     for (int k = 0; k < 3; ++k) {
         cur_cam_[k] = view.cam_pos[k];
         cur_fwd_[k] = view.cam_fwd[k];
@@ -5605,6 +5704,8 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         wc.clouds_on = (clouds_on_ && clouds_.ready()) ? 1.0f : 0.0f;
         height_fog_constants(wc.hfog, mode_ != Mode::Wireframe);
         clouds_.shadow_params(wc.cloud_shadow);
+        far_.constants(shadows_on_ && far_on_ && mode_ != Mode::Wireframe, wc.far_map);
+        haze_shade(wc.haze_shade);
         wc.frame = float(post_frame_ % 64);
         std::memcpy(water_cb_cpu_[frame_], &wc, sizeof wc);
         water_pending_ = true;

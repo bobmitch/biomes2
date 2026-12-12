@@ -75,6 +75,8 @@ cbuffer WaterConstants : register(b0) {
     float4 hfog_a;        // the exploration fog (haze.hlsli), as post.hlsl
     float4 hfog_b;
     float4 hfog_c;
+    float4 haze_far;       // the far terrain shadow (far_shadow.h): corner x, z, extent; w on
+    float4 haze_shade;    // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
 };
 
 // The lit scene and its depth as the composite left them -- copies, because
@@ -95,6 +97,22 @@ Texture2D<float> g_cloud_shadow : register(t6);   // clouds.hlsl cs_shadow
 // Foam's bubbles (foam_pattern.h): R b (0 a hole's centre, 1 the film), GB
 // its gradient / 2.5 biased to 0.5, A b / 2; 16 cells a tile, mip-mapped.
 Texture2D<float4> g_foam : register(t7);
+// The far terrain shadow (far_shadow.hlsl): the key light's visibility over
+// the terrain, 1024^2 over 8 km round the camera, 8 m texels. The sea does
+// not read the cascades -- a wave is metres and the sea's shadows are a
+// cliff's or a headland's -- so this is all of its terrain shadow.
+Texture2D<float> g_far_vis : register(t8);
+Texture3D<float2> g_haze_shadow : register(t9);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
+#define HAZE_TERRAIN_SHADOW
+float sea_terrain_shadow(float3 world) {
+    if (haze_far.w < 0.5f) return 1.0f;
+    const float2 uv = float2((world.x - haze_far.x) / haze_far.z, 1.0f - (world.z - haze_far.y) / haze_far.z);
+    if (any(uv < 0.0f) || any(uv > 1.0f)) return 1.0f;
+    // Faded out over the map's last tenth, as shadow.hlsli's far_shadow is.
+    const float2 e = min(uv, 1.0f - uv);
+    const float fade = saturate(min(e.x, e.y) * 10.0f);
+    return lerp(1.0f, g_far_vis.SampleLevel(g_linear, uv, 0), fade);
+}
 #include "engine/render/shaders/lighting.hlsli"
 #include "engine/render/atmosphere.h"
 #include "engine/render/shaders/haze.hlsli"
@@ -542,7 +560,10 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // Under the clouds' shadow (ADR-005 C2) the sun leaves the sea's body and
     // its glint, as it leaves the land in the composite: under a storm deck
     // the sea went on sparkling.
-    const float cls = clouds_on > 0.5f ? cloud_shadow_at(g_cloud_shadow, g_linear, cloud_shadow, l, P) : 1.0f;
+    // And under the TERRAIN's: a sea under a cliff at sunset had no shadow at
+    // all, and sparkled with the sun's glint in the wall's shade.
+    const float cls = (clouds_on > 0.5f ? cloud_shadow_at(g_cloud_shadow, g_linear, cloud_shadow, l, P) : 1.0f) *
+                      sea_terrain_shadow(P);
     const float diffuse = 0.25f + 0.75f * saturate(dot(n, l));
     const float3 light_in = (kSunLux * (max(kSunDir.y, 0.0f) * diffuse * cls) + kPi * kSkyMean) / kPi;
     // What deep water sends back: the light scattered up out of the body.
@@ -800,6 +821,8 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // 10: the contact foam's inputs -- red the water's vertical thickness
     // (0-0.3 m), green the foam, blue the ray under water (0-6 m).
     // 13: the edge's fade, the view ray's length under water over 2 m, dug.
+    // 14: the sun's share on the water -- red the clouds' shadow, green the terrain's (far_shadow.h), blue the map's on flag
+    if (debug_mode > 13.5f && debug_mode < 14.5f) return float4(clouds_on > 0.5f ? cloud_shadow_at(g_cloud_shadow, g_linear, cloud_shadow, l, P) : 1.0f, sea_terrain_shadow(P), haze_far.w, 0.0f);
     if (debug_mode > 12.5f && debug_mode < 13.5f) return float4(edge_fade, saturate(under_len / 2.0f), dug, 0.0f);
     if (debug_mode > 9.5f && debug_mode < 10.5f) return float4(saturate(thick / 0.3f), shore_foam, saturate(under0 / 6.0f), 0.0f);
     if (debug_mode > 8.5f && debug_mode < 9.5f) return float4(dug, sea_w, i.gen < 0.0f ? 1.0f : 0.0f, 0.0f);
@@ -871,7 +894,7 @@ float4 ps_main(VSOut i) : SV_Target0 {
     const float4 ap = aerial(uv, dist);
     col = col * ap.a + ap.rgb * lerp(cam_sky, 1.0f, saturate((dist - 64.0f) / 192.0f));
     {
-        const float4 hf = height_fog(cam_pos, -v, dist);
+        const float4 hf = height_fog_shadowed(cam_pos, -v, dist, lerp(hfog_c.w, 1.0f, saturate((dist - 64.0f) / 192.0f)), i.clip.xy * inv_size);
         col = col * hf.a + hf.rgb;
     }
     col = col * mf.a + mf.rgb;

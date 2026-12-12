@@ -1171,6 +1171,18 @@ last run's.
   now at most 0.014 px there and at spawn. The mist's own reprojection
   (`fog.hlsl`) still goes through float world space; it is low-frequency
   and has not shown it.
+  **The same float inverse made the CLOUDS swim** (fixed 2026-12-11): the
+  cloud march, the sky's aerial table, the composite's `world_at` and the
+  rain each rebuilt rays from `invert4` of the WORLD view-projection in
+  float. At v23's spawn, 8 km out, a ray's direction was off by up to 0.34
+  degrees and by a different amount at every camera position, so walking
+  made the clouds jump 3-8 px a frame in no particular direction (eight
+  stills 8 cm apart, tiles block-matched) -- and the error varying per
+  quarter-res pixel drew 4x4 stair-steps along every cloud edge. They take
+  `inv_rel_` / `inv_rel_nj_` now: the inverse WITHOUT the translation, made
+  in double, mapping clip space to a point relative to the camera; shaders
+  add `cam_pos`. After: 0 px on every tile. **Never invert a matrix that
+  carries the camera's world translation in float.**
 
 ### Startup, shaders and the cache
 
@@ -7526,6 +7538,49 @@ back as they were.
   sink into the layer; at dawn a sea of fog; the sea-level view of the
   island's far headland, clear before, is gone into the haze.
 - **Cost**: walking at 1440p 7.05 / 7.04 ms against 6.98 / 6.99 without.
+- **THE TERRAIN SHADOWS THE HAZE** (2026-12-11, a player at sunset under
+  the ring: a golden glare stood in front of a cliff that hid the sun).
+  The fog's light is the sky's horizon at the ray's scattering angle, which
+  towards a low sun is mostly SUN, and air in a ridge's shadow is lit by
+  the sky alone. Three pieces:
+  - **The far shadow march also writes the shadow's TOP over each column**
+    (`far_shadow.hlsl`'s `u_top`, R32G32F at heap [72], with the penumbra
+    width at the ridge that set it), because the ground's visibility says
+    nothing about the air 150 m over it. `haze_shadow.hlsli` turns it into
+    how lit a point in the AIR is.
+  - **The aerial pass carries it** (`atmosphere.hlsl`'s `cs_aerial`, which
+    already marches 32 slices of every one of its 32 x 32 rays): it gates
+    the atmosphere's own single scattering of the key light per slice (the
+    multiple-scattering term is the sky's and stays), and accumulates the
+    exploration fog's in-scatter weight that lies in shadow, near and far of
+    `hfog_b.w`, into an RG16F volume on the same grid (`u_hs`, heap
+    [74..75]).
+  - **`height_fog_shadowed` takes it out** with one 3D fetch, as `aerial()`
+    reads the aerial volume, leaving `haze_shade.x` of it: the sky's share
+    of what lights the air, 2 pi x (sky + ground) over that plus the key
+    light's illuminance (`Renderer::haze_shade`). The composite (surfaces
+    and the sky) and the sea's own haze read it; the sea's sky REFLECTION
+    does not.
+  - **A per-pixel march was built first and was the wrong shape**: 16 taps
+    of the far map along each pixel's ray cost +0.42 ms in the composite
+    and +0.20 in the sea at 1440p (0.03 ms a tap over a 0.16 ms floor) and
+    added grain. On the aerial grid it costs nothing measurable -- composite
+    0.865 against 0.876 ms, sea 0.739 against 0.742 -- and is stable (the
+    air's own frame-to-frame change 0.032 levels against 0.011; the rest is
+    the sea, which the glare no longer veils). The price is resolution:
+    shafts are as soft as a 32 x 32 grid across the screen.
+  - **Measured** at 18:08: looking at the wall from the shore by the spawn,
+    the haze in front of its face 238.8 -> 190.2 with the sky over the
+    crest 244.6 -> 240.3; standing under the wall, the "sun through rock"
+    222.7 -> 114.4. A notch in the crest throws a visible shaft. Noon
+    within the drift floor (0.48% against 0.47%), 23:00 identical, cracks 0.
+  - **What is left reads lavender**, and that is the atmosphere's own
+    multiple scattering at sunset, not a bug: the fog's part alone takes out
+    warm light (the band 247/238/222 -> 214/202/192), and with both the
+    shaded air keeps R over G ~ B. It is a judgement call, untinted.
+  - `BIOMES_NO_HAZE_SHADOW=1` is the A/B (both terms). The froxel mist
+    already took the key light through the cascades, which since the same
+    day clamp depth so far terrain up-sun casts (Shadows).
 - **Not done**: the base is sea level everywhere, so a high plateau is
   clear air (highland, glacier sit at 90-110 m base, relief to 300+) --
   a regional base from the fog map, blurred over a few km, is the next
@@ -8512,6 +8567,22 @@ the terrain and the trees and received by both through one function,
   20%, 1.36-1.6 km. It used to end at 520 m with a 52 m fade, and shadows
   switched on in front of the player as they walked -- the "sudden
   appearance".
+- **Terrain up-sun casts however far away it is: the cascades CLAMP depth**
+  (`mesh_cascade_pso_`, `DepthClipEnable = FALSE`; fixed 2026-12-11, from a
+  player at sunset under the ring). A cascade's box reaches only
+  `kShadowBack` (400 m) towards the sun past its own sphere, and the wall's
+  crest at 18:08 is 1.45 km up-sun of the spawn and 12 degrees over it
+  against an 8 degree sun -- in front of every near plane, so the spawn
+  stood in full sun under a cliff that hid the sun. Clamped to depth 0,
+  anything up-sun of the box is in front of every receiver in it, which is
+  exactly what it is. Measured on the direct target at the spawn: the
+  ground 11.3 -> 3.4 mean, matching the far terrain shadow used everywhere
+  (`BIOMES_FAR_DBG=1`) exactly; noon within the run-to-run drift floor.
+  Terrain only: trees and rocks keep the 400 m (a 30 m tree's shadow
+  outreaches it only under a sun below ~4 degrees), and the local lights'
+  cube faces keep clipping, which a perspective near plane needs.
+  `BIOMES_NO_PANCAKE=1` is the A/B. The draws are the same, so it costs
+  nothing.
 - **Normal offset 1.5 texels; the constant bias is 3 cm plus a tenth of a
   TEXEL, and it was 12 cm flat** (fixed 2026-12-01, found by a player
   inside a hut: a thin bright line along the foot of every wall, *"light
@@ -8578,7 +8649,12 @@ full detail in every cascade with four blended views per impostor pixel,
 shadows cost 3.1 ms over the densest forest; with the floors, 1.7 ms. An
 impostor RECEIVES its shadow from a point just outside its bound on the sun
 side: its card runs through its own crown and would otherwise sit in its own
-shadow. The sea neither casts nor receives.
+shadow. The sea casts nothing; it RECEIVES the far terrain shadow (t8 in its
+table, `sea_terrain_shadow`), folded into the clouds' factor that already
+takes the sun off its body and glint -- a cliff between the sea and a low sun
+left it sparkling in the cliff's shade. 8 m texels are a cliff's or a
+headland's shadow, which is all a sea shows; trees cast none on it.
+`--water-debug 14`: red the clouds' share of the sun, green the terrain's.
 
 **The coarse casters were the wrong darkness, and it showed as a band.**
 The second cascade (28-100 m) drew tree shadows visibly lighter than the
@@ -8892,9 +8968,9 @@ with the weather would flood coastlines and no screenshot of a rough sea would
 look wrong.
 
 Controls: `--sea-shot` (stands the camera off the nearest coast, over 4-12 m of
-water), `--water-debug 1..8` (depth, foam, normal, displacement, surviving
+water), `--water-debug 1..8, 9, 10, 13, 14` (depth, foam, normal, displacement, surviving
 significant height, SSR source: green screen / red sky, the folding measure J,
-the gusts' ripple strength;
+the gusts' ripple strength; 14 the sun's share, clouds and terrain;
 marked as debug, so shown unexposed), `--no-water`, `--no-ssr`,
 `--no-wave-detail`, and `K` / `F7` / `F4` in the window.
 Weather controls are under the weather section.

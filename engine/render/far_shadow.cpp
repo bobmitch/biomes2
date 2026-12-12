@@ -46,7 +46,8 @@ bool FarShadow::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::stri
     cd.Format = DXGI_FORMAT_D32_FLOAT;
     cd.DepthStencil.Depth = 1.0f;
     if (!tex(depth_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, &cd) ||
-        !tex(vis_, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, nullptr)) {
+        !tex(vis_, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, nullptr) ||
+        !tex(top_, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, nullptr)) {
         error = "far shadow targets";
         return false;
     }
@@ -97,19 +98,25 @@ bool FarShadow::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::stri
         ud.Format = DXGI_FORMAT_R16_FLOAT;
         ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         device->CreateUnorderedAccessView(vis_.Get(), nullptr, &ud, cpu(kUavVis));
+        sd.Format = DXGI_FORMAT_R32G32_FLOAT;
+        device->CreateShaderResourceView(top_.Get(), &sd, cpu(kSrvTop));
+        ud.Format = DXGI_FORMAT_R32G32_FLOAT;
+        device->CreateUnorderedAccessView(top_.Get(), nullptr, &ud, cpu(kUavTop));
     }
     {
-        D3D12_DESCRIPTOR_RANGE sr = {}, ur = {};
+        D3D12_DESCRIPTOR_RANGE sr = {}, ur[2] = {};
         sr.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; sr.NumDescriptors = 1; sr.BaseShaderRegister = 0;
         sr.OffsetInDescriptorsFromTableStart = kSrvDepth;
-        ur.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; ur.NumDescriptors = 1; ur.BaseShaderRegister = 0;
-        ur.OffsetInDescriptorsFromTableStart = kUavVis;
+        ur[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; ur[0].NumDescriptors = 1; ur[0].BaseShaderRegister = 0;
+        ur[0].OffsetInDescriptorsFromTableStart = kUavVis;
+        ur[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; ur[1].NumDescriptors = 1; ur[1].BaseShaderRegister = 1;
+        ur[1].OffsetInDescriptorsFromTableStart = kUavTop;
         D3D12_ROOT_PARAMETER p[3] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[1].DescriptorTable.NumDescriptorRanges = 1; p[1].DescriptorTable.pDescriptorRanges = &sr;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[2].DescriptorTable.NumDescriptorRanges = 1; p[2].DescriptorTable.pDescriptorRanges = &ur;
+        p[2].DescriptorTable.NumDescriptorRanges = 2; p[2].DescriptorTable.pDescriptorRanges = ur;
         for (int k = 0; k < 3; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss = {};
         ss.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;   // heights are not interpolated across a missing texel
@@ -193,6 +200,7 @@ void FarShadow::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
     };
     tr(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead);
     tr(vis_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    tr(top_.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     bind_shader_heaps(cmd);
     const D3D12_GPU_DESCRIPTOR_HANDLE base = heap_->GetGPUDescriptorHandleForHeapStart();
     cmd->SetComputeRootSignature(root_.Get());
@@ -202,6 +210,7 @@ void FarShadow::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
     cmd->SetPipelineState(march_pso_.Get());
     cmd->Dispatch(kSize / 8, kSize / 8, 1);
     tr(vis_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
+    tr(top_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
     built_ = true;
     ++rebuilds_;
 }
