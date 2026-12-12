@@ -41,6 +41,7 @@ struct RagdollDef {
         float after = 0.0f;        // ... and on past `end` (its breast)
         float radius = 0.05f;      // metres, at the model's own scale
         float cone_deg = 45.0f, twist_deg = 20.0f;
+        bool  torso = false;       // swells before it bursts (ADR-018 decision 6)
         int   parent = -1;         // derived: the part its joint's parent rides on
     };
     std::vector<Part> parts;
@@ -66,8 +67,10 @@ void ragdoll_parts_from_skin(const RagdollDef& d, const CharacterModel& m, const
 void ragdoll_bind(const RagdollDef& d, const float* skin, const std::vector<float>& frames,
                   std::vector<float>& keep);
 // This frame's skin matrices from the parts' frames now (12 a part).
+// `local`, if given, is a 3 x 3 per part (9 floats, rows) applied in the
+// part's own frame before it is placed: the swell and the twitch.
 void ragdoll_skin(const RagdollDef& d, const std::vector<float>& keep, const float* frames_now,
-                  std::vector<float>& out);
+                  std::vector<float>& out, const float* local = nullptr);
 
 // A rigid frame as 12 floats (3 x 4 rows) from a position and quaternion.
 void frame_from_pose(const float pos[3], const float q[4], float out[12]);

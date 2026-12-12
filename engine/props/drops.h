@@ -77,8 +77,12 @@ public:
     // lumpy tuft. Neither merges in flight; at rest they merge as a bundle
     // does, and have no static collider (a joint of meat underfoot is not
     // a thing to trip on).
-    enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3 };
-    static const int kShapes = 4;
+    // ADR-018 decision 6 adds GIBS: a burst body's chunks, drawn and
+    // thrown by this layer because it already does both, and never picked
+    // up, caught, merged or saved -- a gib is a moment, not a thing.
+    enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3,
+                                 GibMeat = 4, GibBone = 5, GibFleece = 6 };
+    static const int kShapes = 7;
     static constexpr float kBranchLength = 1.1f;   // metres
     static constexpr float kHaunchSize = 0.36f;    // metres, end to end
     static constexpr float kFleeceSize = 0.34f;    // metres across
@@ -103,6 +107,12 @@ public:
         float still_t = 0.0f;         // ... under settle_speed this long
         float free_t = 1e9f;          // ... touching nothing this long
         float prev[3] = {0, 0, 0};    // last frame's pos: the catch is swept
+        // A GIB (ADR-018): its own size and colour, and a life in seconds.
+        bool  gib = false;
+        float size = 0.0f;            // metres across; 0 the shape's own
+        bool  own_tint = false;
+        float tint[3] = {1, 1, 1};    // linear
+        float age = 0.0f, life = 0.0f;
     };
 
     // The ground under a point, marched down through the EDITED field
@@ -134,6 +144,18 @@ public:
     // down as `add` sets one down.
     uint32_t throw_out(const std::string& item, int count, const float pos[3], const float vel[3],
                        const float spin[3], double game_s);
+    // A GIB (ADR-018 decision 6): a chunk of a burst body -- 0 meat, 1
+    // bone, 2 fleece -- `size` metres across in `srgb`, thrown like loot
+    // and gone `life_s` seconds later. Past `max_gibs` the oldest goes.
+    uint32_t throw_gib(int kind, float size, const float srgb[3], const float pos[3], const float vel[3],
+                       const float spin[3], float life_s);
+    void set_max_gibs(int n) { max_gibs_ = n > 0 ? n : 1; }
+    size_t gibs() const;
+    // A BLAST (ADR-018): every drop lying within `radius` of `c` -- which
+    // has no body -- is thrown again, outward at `speed` and up at `lift`,
+    // both falling to nothing at the edge. Flying drops have bodies, which
+    // PhysicsWorld::blast shoves. Returns how many were thrown.
+    int shove(const float c[3], float radius, float speed, float lift);
     // Physics poses, settling, despawn. `game_s` is Survival's clock.
     void update(float dt, double game_s);
     // The touch catch: every AIRBORNE drop older than the grace whose path
@@ -180,6 +202,8 @@ private:
     void build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_haunch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_fleece(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
     const float* tint_of(const std::string& item) const;
     float scale_of(Shape s) const;
     float radius_of(Shape s) const;      // about its middle, metres
@@ -195,6 +219,7 @@ private:
     std::vector<Drop> d_;
     std::vector<Tint> tints_;
     std::vector<ShapeOf> shapes_;
+    int max_gibs_ = 160;
     // Per shape: its index range, its hull (unit scale, the drawn
     // vertices thinned), and its middle in unit space.
     uint32_t first_[kShapes] = {}, count_[kShapes] = {};

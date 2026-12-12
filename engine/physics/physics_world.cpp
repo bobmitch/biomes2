@@ -1036,6 +1036,43 @@ void PhysicsWorld::launch_character(float vy) {
     player_.pending_launch = vy;
 }
 
+void PhysicsWorld::knock_character(const float v[3]) {
+    player_.knock[0] += v[0];
+    player_.knock[1] += v[2];
+    if (v[1] > player_.pending_launch) player_.pending_launch = v[1];
+}
+
+int PhysicsWorld::blast(const float c[3], float radius, float speed, float lift) {
+    if (!impl_ || radius <= 0.0f) return 0;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    const JPH::RVec3 at(c[0], c[1], c[2]);
+    int n = 0;
+    auto shove = [&](const JPH::BodyID& id) {
+        if (bi.GetMotionType(id) != JPH::EMotionType::Dynamic) return;
+        const JPH::RVec3 p = bi.GetCenterOfMassPosition(id);
+        JPH::Vec3 d = JPH::Vec3(p - at);
+        const float dist = d.Length();
+        if (dist > radius) return;
+        const float fall = 1.0f - dist / radius;
+        d = dist > 1e-4f ? d / dist : JPH::Vec3(0, 1, 0);
+        float mass = 0.0f;
+        {
+            JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), id);
+            if (lock.Succeeded()) {
+                const float inv = lock.GetBody().GetMotionProperties()->GetInverseMass();
+                mass = inv > 0.0f ? 1.0f / inv : 0.0f;
+            }
+        }
+        if (mass <= 0.0f) return;
+        bi.AddImpulse(id, (d * speed + JPH::Vec3(0, lift, 0)) * (fall * mass));
+        ++n;
+    };
+    for (const auto& p : props_) shove(p.second);
+    for (const auto& r : impl_->ragdolls)
+        for (const JPH::BodyID& id : r.second->GetBodyIDs()) shove(id);
+    return n;
+}
+
 void PhysicsWorld::set_push_strength(float newtons) {
     if (!impl_ || !impl_->character) return;
     impl_->character->SetMaxStrength(newtons > 0.0f ? newtons : 0.0f);
@@ -1286,8 +1323,14 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
             v += gravity * dt;
         }
     }
-    v.SetX(vx * hscale);
-    v.SetZ(vz * hscale);
+    v.SetX(vx * hscale + b.knock[0]);
+    v.SetZ(vz * hscale + b.knock[1]);
+    // A knock dies away over about a third of a second.
+    {
+        const float k = std::exp(-dt / 0.35f);
+        b.knock[0] *= k;
+        b.knock[1] *= k;
+    }
     if (pending_launch_ != 0.0f) {
         v.SetY(pending_launch_);
         pending_launch_ = 0.0f;

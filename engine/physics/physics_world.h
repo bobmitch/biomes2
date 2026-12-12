@@ -178,6 +178,13 @@ public:
     // A blow: `impulse` (N s) at `point`, on the part nearest it.
     void     ragdoll_impulse(uint32_t handle, const float point[3], const float impulse[3]);
     size_t   ragdolls() const;
+    // A BLAST (ADR-018 decision 6): every dynamic body -- loot in the air,
+    // logs, ragdolls, chunks -- whose centre of mass is within `radius` of
+    // `c` is given `speed` m/s outward and `lift` m/s up, both falling to
+    // nothing at the edge, as an impulse on its own mass (so a log and a
+    // gib move alike, which is what "shoved, not hurt" means). Wakes what
+    // it moves. Returns how many it moved.
+    int      blast(const float c[3], float radius, float speed, float lift);
     // Where a body is: its shape origin and rotation. `active` false once
     // Jolt has put it to sleep, which is what "came to rest" means.
     bool     body_pose(uint32_t handle, float pos[3], float rot[4], bool& active) const;
@@ -301,6 +308,10 @@ public:
     // Straight up at inVy. The only way to ask whether the UNDERSIDE of an
     // overhang is collision at all: walking cannot reach it.
     void launch_character(float vy);
+    // A KNOCK (ADR-018): `v` m/s added to the player's own motion, its
+    // horizontal part dying away over about a third of a second and its
+    // vertical part a launch. What a blast does to whoever is standing in it.
+    void knock_character(const float v[3]);
 
     // vx/vz is the desired horizontal velocity in metres per second. `swim`
     // is vertical intent in water, -1 dive to +1 surface; `jump` counts as +1
@@ -400,6 +411,7 @@ public:
         // velocity it finds. Setting the velocity directly from outside is
         // silently undone on the next step.
         float  pending_launch = 0.0f;
+        float  knock[2] = {0.0f, 0.0f};   // knock_character's horizontal part, decaying
     };
 
 private:

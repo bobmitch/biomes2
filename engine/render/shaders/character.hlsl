@@ -58,6 +58,7 @@ struct VSOut {
     // facing them in lux; lamp_dir the way they are.
     nointerpolation float4 room : TEXCOORD5;
     nointerpolation float3 lamp_dir : TEXCOORD6;
+    nointerpolation float  fade : TEXCOORD8;   // share of pixels thrown away (ADR-018)
     // The vertex in the model's own bind space: what a procedural body's
     // fleece and hair are noise of, so they stay on it as it moves.
     float3 rest : TEXCOORD7;
@@ -86,6 +87,7 @@ VSOut vs_character(VSIn v) {
     o.tint = g_bones[kTintBone].r0.rgb;
     o.room = float4(g_bones[kTintBone].r0.w, g_bones[kTintBone].r1.xyz);
     o.lamp_dir = g_bones[kTintBone].r2.xyz;
+    o.fade = g_bones[kTintBone].r2.w;
     return o;
 }
 
@@ -245,6 +247,14 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     // The normal map, in a frame from the derivatives (Schueler).
     const float3 dp1 = qs.sx, dp2 = qs.sy;
     const float2 du1 = ddx(i.uv), du2 = ddy(i.uv);
+    // A body fading out (ADR-018): the trees' 4 x 4 dither, after every
+    // derivative above is taken.
+    if (i.fade > 0.001f) {
+        const uint2 fp = uint2(i.clip.xy) & 3u;
+        const float kDither[16] = {0.0625f, 0.5625f, 0.1875f, 0.6875f, 0.8125f, 0.3125f, 0.9375f, 0.4375f,
+                                   0.2500f, 0.7500f, 0.1250f, 0.6250f, 1.0000f, 0.5000f, 0.8750f, 0.3750f};
+        if (i.fade >= kDither[fp.y * 4u + fp.x]) discard;
+    }
     if ((i.mat & kQuadBit) != 0u) {
         quad_surface(i, qs, n, albedo, rough, ns);   // its tint is its saddle's colour
     } else {

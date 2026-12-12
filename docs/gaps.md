@@ -1582,10 +1582,24 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   creature blows both do); anything new that kills and does not, drops
   nothing.
 
-## What a death leaves (ADR-018; phase 1 built 2026-12-12)
+## What a death leaves (ADR-018; phases 1-3 built 2026-12-12)
 
-- **Phases 3-4 are not built**: nothing swells or bursts, there is no
-  Gore slider and no splats; a body lies 6 s and sinks. [ADR-018]
+- **Phase 4 is not built**: blood leaves no mark. The spray's `gore_blood`
+  dies where it lands, so a burst in a meadow is gone in two seconds
+  except for its chunks. [ADR-018]
+- **The burst reads small in tall grass**: 7-17 cm chunks in a 60 cm sward
+  are mostly hidden, and gibs do not press the grass (the trample map's
+  64-capsule budget would go to them). Seen in `build/gore_after.bmp`.
+- **The burst has not been PLAYED**, only measured headless: its counts,
+  the blast's reach and the swell's timing are first numbers
+  (creatures.json `gore`).
+- **The blast and the knock are one size whatever bursts** (grown only by
+  the root of the body's mass), and the knock ignores walls between.
+- **A body that is past the ragdoll cap, or has no ragdoll, still sinks**
+  (the overflow path and the roll-over fallback); only a ragdoll bursts.
+- **Gibs land through nothing physics does not have**: no colliders are
+  streamed past 40 m of the player for trees, so a burst far off drops its
+  chunks through trunks onto the ground.
 - **A ragdoll limb can stop mid-swing.** Rest is the body's mass-weighted
   speed, so a light forearm still swinging at up to 0.55 m/s when the body
   settles is put to sleep where it is. Rigor at 1.5 s takes most of that
@@ -1613,7 +1627,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   across. The shapes are a prototype's (visual polish deferred).
 - **A drop at rest cannot be kicked again**: once settled it has no body
   (haunches and fleeces have no collider at all), so walking into it does
-  nothing until phase 3's blast re-throws it.
+  nothing -- only a burst's blast (`Drops::shove`) re-throws it.
 - **The touch catch is silent and instant**: no animation, no sound (there
   is none), only the HUD line.
 

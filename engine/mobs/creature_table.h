@@ -75,6 +75,22 @@ struct CreatureKind {
         float chance = 1.0f;
     };
     std::vector<Drop> drops;
+    // WHAT ITS BODY BURSTS INTO (docs/adr-018 decision 6): which particle
+    // rows (particles.json ids, so a mimic can bleed black with no colour
+    // override anywhere -- a colour is a row), the chunks' palette, and how
+    // much of it there is against the table's own numbers. A kind with no
+    // `gore` block takes the defaults (red blood, meat and bone).
+    struct Gore {
+        std::string blood = "gore_blood", mist = "gore_mist", bits = "gore_bits";
+        struct Chunk {
+            int shape = 0;                        // 0 meat, 1 bone, 2 fleece
+            float colour[3] = {0.48f, 0.11f, 0.10f};   // sRGB as typed
+            float share = 1.0f;
+        };
+        std::vector<Chunk> chunks;
+        float amount = 1.0f;
+    };
+    Gore gore;
     // WHO IT IS AFRAID OF AND WHO IT GOES FOR (ADR-017 decision 4). Each is
     // a set of kinds plus three words: `player`, `foreign` (any creature
     // whose home biome is known and not this kind's) and `any` (every other
@@ -95,6 +111,19 @@ struct CreatureKind {
 // Valheim's level-up roll: the first row's chance gives a first star, and
 // having it, the second row's a second. The multipliers are ABSOLUTE: a
 // two-star creature has its row's health, not the first row's times it.
+// The burst's own numbers (creatures.json's top-level `gore` block;
+// docs/adr-018 decision 6).
+struct GoreTuning {
+    float swell_after_s = 0.6f, swell_s = 1.5f, swell = 1.25f, twitch_deg = 6.0f;
+    float chunks_per_kg = 0.3f;
+    int   chunks_min = 6, chunks_max = 40;
+    float chunk_m[2] = {0.07f, 0.17f};
+    float chunk_life_s = 20.0f;
+    int   max_chunks = 160;
+    float blast_m = 4.0f, blast_speed = 6.5f, blast_lift = 2.5f, knock_ms = 4.0f;
+    float fade_s = 1.2f;
+};
+
 struct StarLevel {
     float chance = 0.0f;
     float health = 1.0f, damage = 1.0f, drops = 1.0f, scale = 1.0f;
@@ -146,6 +175,7 @@ public:
     std::vector<StarLevel> stars;            // [0] is ONE star
     std::vector<SpawnRule> spawns;
     ZoneTuning zones;
+    GoreTuning gore;
 };
 
 }  // namespace mobs

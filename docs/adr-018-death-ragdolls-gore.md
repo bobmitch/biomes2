@@ -4,8 +4,11 @@ Status: **proposed**, 2026-12-12. **Phases 1 and 2 are built**: loot
 thrown out of the body as physics objects, a shape per item, caught by E
 or by touch (`--combat-test` E); and the body as an articulated ragdoll for
 every kind, thrown by the killing blow, at rest in one to two seconds,
-lying there and then sinking away (`--wildlife-test` W12). Phases 3 and 4
-are not. Not yet played in the window.
+lying there and then sinking away (`--wildlife-test` W12). **Phase 3 is
+built**: the body swells and bursts into chunks and spray, the blast shoves
+what is round it, and the Gore slider scales it or fades the body instead
+(`--wildlife-test` W13). Phase 4 (splats) is not. None of it has been played
+in the window.
 
 Decided with Mitch on 2026-12-12:
 
@@ -179,6 +182,48 @@ leads to; until then a body lies `kCorpseLie` (6 s) and sinks.
   chunk size; at 0 the body fades with the trees' dither once it has
   rested, and nothing bursts. Body size scales it first: a burst's budget
   is proportional to the body's volume.
+
+**Built** (2026-12-12), with three departures from the above:
+
+- **A row's colour is NOT overridden per burst.** The kind's `gore` block
+  in creatures.json NAMES its rows instead (`blood`, `mist`, `bits`), and
+  particles.json carries `gore_ichor` and `gore_ichor_mist` beside the red
+  ones -- the mimic bleeds black with no change to the pool. A colour is a
+  row, as everything in that table is, and the spare words stay spare.
+- **Chunks are GIBS in the drop layer** (`Drops::throw_gib`), because it
+  already throws, poses and draws convex lumps: three new shapes (meat,
+  bone, fleece), a size and a colour each, never picked up, caught, merged
+  or saved, gone after `chunk_life_s`, the oldest first past `max_chunks`.
+  Their count is `chunks_per_kg` of the body's mass, clamped, times the
+  slider and the kind's `amount`; their mass is flesh's for their size.
+- **The swell is a 3 x 3 per PART in `ragdoll_skin`** (a part's frame
+  times its own matrix, so a scale is about its middle): the TORSO parts
+  (`RagdollDef::Part::torso` -- the quadruped's barrel, the humanoid's
+  pelvis and chest) scale to `swell`, and every part turns a few degrees
+  about an axis of its own, jerking -- the twitch. Nothing physical moves.
+- **The blast is `PhysicsWorld::blast`** -- an impulse of `speed` (and
+  `lift`) times the body's own mass, falling to nothing at the edge, so a
+  log and a chunk move alike -- plus `Drops::shove`, which gives a resting
+  drop a body again, and `knock_character`, a horizontal push that dies
+  away over a third of a second. The ragdoll leaves physics FIRST, so it
+  does not shove itself. Its reach grows with the root of the body's mass.
+
+**Measured** (`--wildlife-test` W13, a sheep 2.6 m from the player): at
+Gore 1 it swells to 1.25 and bursts 1.9 s after coming to rest, into **25
+chunks** (82 kg x 0.3), **348 blood, 41 bits and 7 mist** elements; the
+blast throws a bundle of wood lying beside it **2.3 m** and knocks the
+player **0.33 m**, their health untouched; six seconds later all 25 chunks
+lie within 5 cm of the ground and none past 12 m. At Gore 3, **74 chunks
+and 1,044 blood**. At Gore 0 the body fades and nothing is thrown. The
+physics step over the first third of a second of a burst is 0.13 ms
+against 0.055 with no body. Stills `build/gore_swell.bmp`,
+`gore_burst.bmp`, `gore_after.bmp`.
+
+**A comment row in particles.json takes the whole table down.** The first
+build put the gore rows' note in a row of its own with no `id`, as
+creatures.json allows; the particle loader refuses that, so EVERY particle
+kind went with it -- chips, flames, smoke -- and the only trace was a line
+in `build/startup.txt`. The burst's own counts reading 0 is what found it.
 
 ### 7. Splats (phase 4)
 

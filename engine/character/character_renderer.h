@@ -67,8 +67,11 @@ public:
     bool can_draw() const { return pipes_; }
     // This frame's creatures: n bodies, each its model's joints x 12 floats
     // in `bones` one after another, an RGB tint each, and a model each.
+    // `fades`, if given, is one per body: the share of its pixels thrown
+    // away (0 whole, 1 gone), the trees' dither -- a body that fades out
+    // rather than bursting (ADR-018, the Gore slider at 0).
     void set_creatures(const std::vector<float>& bones, const std::vector<float>& tints,
-                       const std::vector<int>& models, size_t n);
+                       const std::vector<int>& models, size_t n, const std::vector<float>* fades = nullptr);
     size_t creatures() const { return creature_n_; }
     // Whether a creature's root joint is within r of p.
     bool creature_near(const float p[3], float r) const;
@@ -123,7 +126,7 @@ private:
     std::string note_;
     CharacterModel model_;
     std::vector<float> pose_;
-    std::vector<float> creature_bones_, creature_tints_;
+    std::vector<float> creature_bones_, creature_tints_, creature_fades_;
     size_t creature_n_ = 0;
     UINT bodies_[kFrames] = {0, 0};   // blocks written this frame (the player's is block 0)
     std::vector<float> joints_, committed_;   // joint positions, now and at the last serial

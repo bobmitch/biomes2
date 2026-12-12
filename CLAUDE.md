@@ -6386,13 +6386,40 @@ behaviour scripts): every phase of the ADR.**
   S_j(death)`. It moves as the creature was and is thrown by the killing
   blow (`g_last_blow`, kept by both strike paths). `corpses_frame` (run
   from `drops_frame`) stiffens the joints at 1.5 s, calls it at rest on
-  the MASS-WEIGHTED speed and puts it to sleep, lets it lie 6 s, then
-  sinks it; at most 8 in physics. Bodies press the grass. `--wildlife-test`
+  the MASS-WEIGHTED speed and puts it to sleep, then it swells and
+  bursts (below); at most 8 in physics, a death past that sinking the
+  oldest. Bodies press the grass. `--wildlife-test`
   W12 is the guard: a sheep, a mouflon and a mimic killed together, 82 /
   101 / 79 kg, at rest in 1.1 / 1.0 / 1.8 s, thrown 0.6-0.9 m from the
   blow, no part centre under the ground, all gone after; +0.09 ms of
   physics for three falling. Stills `build/ragdoll_falling.bmp`,
   `ragdoll_rest.bmp`.
+- **Then it BURSTS** (docs/adr-018 phase 3, 2026-12-12). 0.6 s after
+  coming to rest its torso parts swell to 1.25x over 1.5 s with every part
+  twitching (a 3 x 3 per part in `ragdoll_skin`; nothing physical moves),
+  then `corpse_burst` takes it out of physics and throws: **chunks** as
+  GIBS through the drop layer (`Drops::throw_gib` -- meat, bone and fleece
+  shapes, a size and colour each, never picked up, merged or saved, gone
+  after 20 s, 160 at most), **spray** from the kind's own particle rows,
+  and a **blast** -- `PhysicsWorld::blast` on every dynamic body in reach
+  at a speed (an impulse of its own mass), `Drops::shove` re-throwing loot
+  lying there, `knock_character` pushing the player -- that hurts nothing.
+  creatures.json's top-level `gore` block is the numbers (swell, chunks a
+  kg, chunk size and life, the blast); a kind's own `gore` block names its
+  rows (`blood`, `mist`, `bits`: particles.json ids, so the mimic bleeds
+  black through `gore_ichor` with no colour override) and its chunk palette
+  (`shape` meat / bone / fleece, a colour, a share), and an `amount` (the
+  Satyr Lord 2). **The Gore slider** (Graphics, saved, `--gore <k>`, 0-3,
+  1 by default) multiplies every count and the chunks' size; at 0 the body
+  FADES with the trees' dither instead (`set_creatures`' fades, the tint
+  record's spare `r2.w`). `--wildlife-test` W13 is the guard: a sheep at
+  Gore 1 swells to 1.25 and bursts into 25 chunks, 348 blood, 41 bits and
+  7 mist, the blast throws wood beside it 2.3 m and knocks the player
+  0.33 m at full health, every chunk at rest within 5 cm of the ground; at
+  3, 74 chunks and 1,044 blood; at 0 it fades and throws nothing. Stills
+  `build/gore_swell.bmp`, `gore_burst.bmp`, `gore_after.bmp`. **A row with
+  no `id` in particles.json takes the WHOLE particle table down** (one line
+  in startup.txt): put a note inside a row, never in a row of its own.
 - **The cooking station** (ADR-017 phase 4): pieces.json `cooking_station`,
   a `spit` kind whose `cook` block (`slots`, `fire_m`, `foods` with `raw`,
   `cooked`, `burnt`, `cook_s`, `burn_s`) is checked against items.json --

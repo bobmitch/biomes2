@@ -260,6 +260,11 @@ void update_character(float dt, float t, float vx, float vz) {
 const float kPushRadius = 0.5f;
 const float kPushStrength = 1.4f;
 bool g_trample = true;           // --no-trample, for A/B
+// THE GORE SLIDER (docs/adr-018 decision 6; Graphics, saved; --gore <k>):
+// 0 a body fades away whole, 1 a realistic burst, up to 3 ludicrous. It
+// multiplies every count and the chunks' size; the body's own mass scales
+// it first.
+float g_gore = 1.0f;
 // --translucent-test (docs/adr-013 phase 1): the guard that the TRANSLUCENT
 // pass draws at all, draws SOFTLY rather than as a cut-out, is cut by the
 // depth it tests against, and applies its OWN haze at the element's own
@@ -2077,7 +2082,19 @@ struct Corpse {
     float top_speed = 0.0f;               // the fastest part this frame
     int   top_part = -1;
     float centre[3] = {0, 0, 0};          // its root part now: where it presses the grass
+    uint32_t id = 0;                      // the creature it was (its rolls)
+    float fade = 0.0f;                    // Gore 0: the share of it already gone
 };
+// What the last burst did, and how many there have been (the reports).
+struct BurstReport {
+    int kind = -1;
+    float mass = 0.0f, radius = 0.0f, centre[3] = {0, 0, 0};
+    int chunks = 0, blood = 0, bits = 0, mist = 0, bodies_shoved = 0, drops_thrown = 0;
+    float knock = 0.0f;
+};
+BurstReport g_last_burst;
+float g_swell_peak = 1.0f;   // the most any torso has swollen (the reports)
+uint64_t g_bursts = 0, g_corpse_fades = 0;
 std::vector<Corpse> g_corpses;
 std::vector<engine::RagdollDef> g_kind_ragdef;   // per kind; a humanoid's is g_human_ragdef
 engine::RagdollDef g_human_ragdef;
@@ -2091,10 +2108,10 @@ std::unordered_map<uint32_t, float> g_anim_speed_override;
 const float kCorpseLife = 12.0f, kCorpseSink = 2.0f;
 // A ragdoll at rest: every part under kCorpseStillSpeed for kCorpseStillFor,
 // or Jolt asleep, or kCorpseMaxFall seconds whatever it is doing. It then
-// lies kCorpseLie seconds before it sinks (phase 3 swells and bursts it
-// instead). At most kMaxRagdolls at once; a new death past that starts the
+// swells and bursts (creatures.json `gore`), or fades with the Gore slider
+// at 0. At most kMaxRagdolls at once; a new death past that starts the
 // oldest sinking.
-const float kCorpseStillSpeed = 0.1f, kCorpseStillFor = 0.5f, kCorpseMaxFall = 10.0f, kCorpseLie = 6.0f;
+const float kCorpseStillSpeed = 0.1f, kCorpseStillFor = 0.5f, kCorpseMaxFall = 10.0f;
 const float kCorpseStiffen = 1.5f;   // seconds after death the joints stiffen (rigor)
 const size_t kMaxRagdolls = 8;
 // The killing blow's throw: the body's mass times this much speed, along
@@ -2438,7 +2455,7 @@ void stamp_trample() {
         close_by.clear();
         for (size_t i = 0; i < dl.size(); ++i) {
             const engine::Drops::Drop& d = dl[i];
-            if (d.going || d.shape == engine::Drops::Shape::Bundle) continue;   // a heap of logs shows
+            if (d.going || d.gib || d.shape == engine::Drops::Shape::Bundle) continue;   // a heap of logs shows
             float d2 = 0.0f;
             if (from) {
                 const float dx = d.pos[0] - from[0], dz = d.pos[2] - from[2];
@@ -2540,8 +2557,11 @@ void publish_creatures(float dt, const float from[3]) {
     // beside them). Nothing else knows about them.
     // A RAGDOLL is skinned by corpses_frame and only read here; sinking,
     // its last pose goes down 0.6 m over kCorpseSink.
+    static std::vector<float> fades;
+    fades.assign(drawn, 0.0f);
     for (Corpse& k : g_corpses) {
         if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
+        fades.push_back(k.fade);
         if (!k.keep.empty()) {
             one = k.skin;
             const float down = k.sink_t > 0.0f ? 0.6f * (std::min)(1.0f, k.sink_t / kCorpseSink) : 0.0f;
@@ -2572,7 +2592,7 @@ void publish_creatures(float dt, const float from[3]) {
         it = seen.count(it->first) ? std::next(it) : g_mob_anim.erase(it);
     for (auto it = g_mob_quad.begin(); it != g_mob_quad.end();)
         it = seen.count(it->first) ? std::next(it) : g_mob_quad.erase(it);
-    cr.set_creatures(bones, tints, models, drawn);
+    cr.set_creatures(bones, tints, models, drawn, &fades);
 }
 
 // Each kind's body (ADR-017 decision 5): a quadruped's model is BUILT from
@@ -2611,6 +2631,8 @@ void build_creature_models() {
     }
     // The humanoids share the player's pack, and so one ragdoll.
     if (cr.ready()) engine::ragdoll_def_humanoid(cr.model(), g_human_ragdef);
+    // How many chunks may lie about at once (ADR-018 decision 6).
+    g_renderer.drops().set_max_gibs(g_creature_table.gore.max_chunks);
 }
 
 // The player as creatures perceive them (none while flying), and the ray
@@ -2827,6 +2849,7 @@ void corpse_from(const engine::mobs::Mob& m) {
     engine::CharacterRenderer& cr = g_renderer.character();
     Corpse c;
     c.kind = m.kind;
+    c.id = m.id;
     for (int i = 0; i < 3; ++i) c.pos[i] = c.centre[i] = m.pos[i];
     c.yaw = m.yaw;
     const engine::CharacterModel* model = nullptr;
@@ -2908,6 +2931,118 @@ void creature_died(uint32_t id) {
     ++g_killed;
 }
 
+// THE BURST (docs/adr-018 decision 6). The body's parts are where it
+// lies (`frames`, 12 floats a part); it is taken out of physics FIRST, so
+// its own blast does not shove it, then the blast shoves what is round it,
+// then it comes apart into chunks (gibs the drop layer throws) and spray
+// (the kind's particle rows). Everything scales with the Gore slider and
+// the body's mass; every roll is the creature's own, so a burst repeats.
+void corpse_burst(Corpse& c, const float* frames, int n) {
+    if (c.kind < 0 || size_t(c.kind) >= g_creature_table.kinds.size() || n <= 0 || !c.def) return;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(c.kind)];
+    const engine::mobs::GoreTuning& T = g_creature_table.gore;
+    const float g = (std::max)(0.0f, g_gore) * K.gore.amount;
+    if (c.rag) { g_physics.remove_ragdoll(c.rag); c.rag = 0; }
+    // The middle, mass-weighted by part volume near enough: the parts'
+    // own centres, the torso counted three times.
+    float centre[3] = {0, 0, 0}, wsum = 0.0f;
+    for (int p = 0; p < n; ++p) {
+        const float w = c.def->parts[size_t(p)].torso ? 3.0f : 1.0f;
+        for (int k = 0; k < 3; ++k) centre[k] += frames[size_t(p) * 12 + size_t(k) * 4 + 3] * w;
+        wsum += w;
+    }
+    for (float& v : centre) v /= wsum;
+    const float bodyk = (std::min)(3.0f, (std::max)(0.4f, c.mass / 60.0f));
+    BurstReport R;
+    R.kind = c.kind;
+    R.mass = c.mass;
+    for (int k = 0; k < 3; ++k) R.centre[k] = centre[k];
+    // The blast: shoves, never hurts. Its reach grows with the body.
+    const float radius = T.blast_m * std::sqrt(bodyk) * (g > 0.0f ? 1.0f : 0.0f);
+    R.radius = radius;
+    if (radius > 0.0f) {
+        R.bodies_shoved = g_physics.blast(centre, radius, T.blast_speed, T.blast_lift);
+        if (g_renderer.drops().ready())
+            R.drops_thrown = g_renderer.drops().shove(centre, radius, T.blast_speed * 0.6f, T.blast_lift);
+        if (g_walk) {
+            const float chest[3] = {g_feet[0], g_feet[1] + 1.0f, g_feet[2]};
+            const float dx = chest[0] - centre[0], dz = chest[2] - centre[2];
+            const float d = std::sqrt(dx * dx + dz * dz);
+            if (d < radius) {
+                const float fall = 1.0f - d / radius;
+                const float hx = d > 1e-3f ? dx / d : 0.0f, hz = d > 1e-3f ? dz / d : 0.0f;
+                const float v[3] = {hx * T.knock_ms * fall, T.knock_ms * 0.4f * fall, hz * T.knock_ms * fall};
+                g_physics.knock_character(v);
+                R.knock = T.knock_ms * fall;
+            }
+        }
+    }
+    // The chunks. A kind with no palette takes red meat, bone and offal.
+    std::vector<engine::mobs::CreatureKind::Gore::Chunk> pal = K.gore.chunks;
+    if (pal.empty()) {
+        engine::mobs::CreatureKind::Gore::Chunk m, b, o;
+        m.shape = 0; m.colour[0] = 0.48f; m.colour[1] = 0.11f; m.colour[2] = 0.10f; m.share = 0.6f;
+        b.shape = 1; b.colour[0] = 0.89f; b.colour[1] = 0.85f; b.colour[2] = 0.77f; b.share = 0.2f;
+        o.shape = 0; o.colour[0] = 0.29f; o.colour[1] = 0.08f; o.colour[2] = 0.07f; o.share = 0.2f;
+        pal = {m, b, o};
+    }
+    float share_sum = 0.0f;
+    for (const auto& ch : pal) share_sum += ch.share;
+    auto mix = [](uint64_t x) {
+        x += 0x9E3779B97F4A7C15ull;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    };
+    uint64_t h = mix(uint64_t(c.id) * 0x2545F4914F6CDD1Dull ^ 0xB0057ull);
+    auto rnd = [&]() { h = mix(h); return float(h >> 40) / float(1ull << 24); };
+    const float want = (std::max)(float(T.chunks_min), (std::min)(float(T.chunks_max), c.mass * T.chunks_per_kg));
+    const int nchunks = int(std::floor(want * g + 0.5f));
+    const float sizek = 0.85f + 0.15f * (std::min)(g, 3.0f);
+    if (g_renderer.drops().ready() && share_sum > 0.0f)
+        for (int i = 0; i < nchunks; ++i) {
+            float pick = rnd() * share_sum;
+            size_t ci = 0;
+            for (; ci + 1 < pal.size(); ++ci) {
+                if (pick < pal[ci].share) break;
+                pick -= pal[ci].share;
+            }
+            const int p = int(rnd() * float(n)) % n;
+            const float* F = frames + size_t(p) * 12;
+            const float r = c.def->parts[size_t(p)].radius;
+            float pos[3] = {F[3] + (rnd() - 0.5f) * r, F[7] + (rnd() - 0.5f) * r, F[11] + (rnd() - 0.5f) * r};
+            float dir[3] = {pos[0] - centre[0], pos[1] - centre[1] + 0.35f, pos[2] - centre[2]};
+            const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            if (dl > 1e-4f) for (float& v : dir) v /= dl; else { dir[0] = 0.0f; dir[1] = 1.0f; dir[2] = 0.0f; }
+            const float sp = T.blast_speed * (0.5f + 0.8f * rnd());
+            const float vel[3] = {dir[0] * sp, dir[1] * sp + T.blast_lift * (0.5f + 0.5f * rnd()), dir[2] * sp};
+            const float spin[3] = {(rnd() - 0.5f) * 30.0f, (rnd() - 0.5f) * 30.0f, (rnd() - 0.5f) * 30.0f};
+            const float size = (T.chunk_m[0] + (T.chunk_m[1] - T.chunk_m[0]) * rnd() * rnd()) * sizek;
+            if (g_renderer.drops().throw_gib(pal[ci].shape, size, pal[ci].colour, pos, vel, spin, T.chunk_life_s))
+                ++R.chunks;
+        }
+    // The spray: blood off every part, the torso most; bits and a mist from
+    // the middle. The rows are the kind's own.
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    auto cap = [](float v) { return (std::min)(256, (std::max)(0, int(v + 0.5f))); };
+    if (g > 0.0f) {
+        for (int p = 0; p < n; ++p) {
+            const float* F = frames + size_t(p) * 12;
+            const float at[3] = {F[3], F[7], F[11]};
+            const bool torso = c.def->parts[size_t(p)].torso;
+            const int cnt = cap((torso ? 60.0f : 14.0f) * g * bodyk);
+            if (cnt > 0) R.blood += g_renderer.emit_particles(K.gore.blood.c_str(), at, up,
+                                                              c.def->parts[size_t(p)].radius, 1.0f, cnt);
+        }
+        R.bits += g_renderer.emit_particles(K.gore.bits.c_str(), centre, up, 0.3f * std::sqrt(bodyk), 1.0f,
+                                            cap(30.0f * g * bodyk));
+        R.mist += g_renderer.emit_particles(K.gore.mist.c_str(), centre, up, 0.35f * std::sqrt(bodyk),
+                                            0.8f + 0.3f * bodyk, cap(3.0f + 3.0f * g * std::sqrt(bodyk)));
+    }
+    g_last_burst = R;
+    ++g_bursts;
+}
+
 // Every body gone at once, ragdolls and all (a test between sections).
 void corpses_clear() {
     for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
@@ -2918,7 +3053,7 @@ void corpses_clear() {
 // drops: read its parts back, notice it has come to rest, let it lie, then
 // sink it and let it go. The draw only reads what this leaves.
 void corpses_frame(float dt) {
-    std::vector<float> frames;
+    std::vector<float> frames, local;
     for (size_t i = 0; i < g_corpses.size();) {
         Corpse& c = g_corpses[i];
         c.t += dt;
@@ -2930,9 +3065,39 @@ void corpses_frame(float dt) {
                 g_physics.ragdoll_pose(c.rag, p, pos, rot);
                 engine::frame_from_pose(pos, rot, &frames[size_t(p) * 12]);
             }
+            // THE SWELL (ADR-018 decision 6): once at rest a moment, the
+            // torso's parts swell and every part twitches, growing, until
+            // it bursts. A part's own 3 x 3, in its own frame.
+            const engine::mobs::GoreTuning& GT = g_creature_table.gore;
+            local.assign(size_t(n) * 9, 0.0f);
+            bool any_local = false;
+            const float since = c.rest_t >= 0.0f ? c.t - c.rest_t - GT.swell_after_s : -1.0f;
+            if (since > 0.0f && g_gore > 0.0f && c.def) {
+                const float u = (std::min)(1.0f, since / GT.swell_s);
+                const float e = u * u * (3.0f - 2.0f * u);
+                const float tw = GT.twitch_deg * 0.0174533f * u;
+                for (int p = 0; p < n; ++p) {
+                    const bool torso = size_t(p) < c.def->parts.size() && c.def->parts[size_t(p)].torso;
+                    const float sc = torso ? 1.0f + (GT.swell - 1.0f) * e : 1.0f;
+                    if (sc > g_swell_peak) g_swell_peak = sc;
+                    // A twitch: a small turn about a fixed axis of its own,
+                    // jerking at about a dozen beats a second.
+                    const float ph = float((c.id * 131u + uint32_t(p) * 977u) % 1000u) * 0.0063f;
+                    const float a = tw * std::sin(c.t * 41.0f + ph) * std::sin(c.t * 17.0f + ph * 3.1f);
+                    float ax[3] = {std::sin(ph * 2.3f), std::cos(ph * 1.7f), std::sin(ph * 3.9f)};
+                    const float al = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+                    for (float& v : ax) v /= al;
+                    const float cs = std::cos(a), sn = std::sin(a), t1 = 1.0f - cs;
+                    const float Rm[9] = {cs + ax[0] * ax[0] * t1, ax[0] * ax[1] * t1 - ax[2] * sn, ax[0] * ax[2] * t1 + ax[1] * sn,
+                                         ax[1] * ax[0] * t1 + ax[2] * sn, cs + ax[1] * ax[1] * t1, ax[1] * ax[2] * t1 - ax[0] * sn,
+                                         ax[2] * ax[0] * t1 - ax[1] * sn, ax[2] * ax[1] * t1 + ax[0] * sn, cs + ax[2] * ax[2] * t1};
+                    for (int k = 0; k < 9; ++k) local[size_t(p) * 9 + size_t(k)] = Rm[k] * sc;
+                }
+                any_local = true;
+            }
             if (n > 0) {
                 c.centre[0] = frames[3]; c.centre[1] = frames[7]; c.centre[2] = frames[11];
-                engine::ragdoll_skin(*c.def, c.keep, frames.data(), c.skin);
+                engine::ragdoll_skin(*c.def, c.keep, frames.data(), c.skin, any_local ? local.data() : nullptr);
                 const float dx = frames[3] - c.pos[0], dz = frames[11] - c.pos[2];
                 c.rest_drop = std::sqrt(dx * dx + dz * dz);
             }
@@ -2958,10 +3123,24 @@ void corpses_frame(float dt) {
                 }
                 if (n > 0) { c.rest_root[0] = frames[3]; c.rest_root[1] = frames[7]; c.rest_root[2] = frames[11]; }
             }
-            if (c.rest_t >= 0.0f && c.t - c.rest_t >= kCorpseLie) {
-                g_physics.remove_ragdoll(c.rag);
-                c.rag = 0;
-                c.sink_t = 0.0f;
+            // Then it BURSTS, or with the slider at 0 it FADES away whole.
+            if (c.rest_t >= 0.0f) {
+                const engine::mobs::GoreTuning& GT = g_creature_table.gore;
+                const float since = c.t - c.rest_t - GT.swell_after_s;
+                if (g_gore > 0.0f && since >= GT.swell_s && n > 0) {
+                    corpse_burst(c, frames.data(), n);
+                    g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+                    continue;
+                }
+                if (g_gore <= 0.0f && since > 0.0f) {
+                    c.fade = (std::min)(1.0f, since / GT.fade_s);
+                    if (c.fade >= 1.0f) {
+                        g_physics.remove_ragdoll(c.rag);
+                        g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+                        ++g_corpse_fades;
+                        continue;
+                    }
+                }
             }
         } else if (!c.keep.empty()) {
             if (c.sink_t < 0.0f) c.sink_t = 0.0f;
@@ -4507,6 +4686,9 @@ void register_tunables() {
           [&] { return R.foliage_settings().range(); },
           [&](float v) { R.foliage_settings().set_range(v); });
     toggle("trees", G, "Trees", [&] { return R.trees_on(); }, [&](bool b) { R.set_trees(b); });
+    // ADR-018 decision 6: how a dead body goes. 0 it fades away whole; 1 a
+    // realistic burst; 3 ludicrous. Counts and chunk size, by the body's mass.
+    range("gore", G, "Gore", 0.0f, 3.0f, 0.25f, "x", [&] { return g_gore; }, [&](float v) { g_gore = v; });
     // The player's Brightness: a display gamma (dark vision's last step).
     range("brightness", G, "Brightness", 0.6f, 1.8f, 0.05f, "", [&] { return R.dark_vision().brightness; },
           [&](float v) { R.dark_vision().brightness = v; });
@@ -9418,12 +9600,177 @@ int run_wildlife_test() {
                           away > 0.15f && worst_in > -0.05f, buf);
             }
             // It lies there, then sinks and is gone.
-            for (float u = 0.0f; u < kCorpseLie + kCorpseSink + 1.0f && !g_corpses.empty(); u += dt) tick(dt);
-            std::snprintf(buf, sizeof buf, "W12 then it sinks and goes: %zu bodies, %zu ragdolls left in physics",
+            const float wait = g_creature_table.gore.swell_after_s + g_creature_table.gore.swell_s + 1.0f;
+            for (float u = 0.0f; u < wait && !g_corpses.empty(); u += dt) tick(dt);
+            std::snprintf(buf, sizeof buf, "W12 then it swells and bursts: %zu bodies, %zu ragdolls left in physics",
                           g_corpses.size(), g_physics.ragdolls());
             check(g_corpses.empty() && g_physics.ragdolls() == 0, buf);
         }
         corpses_clear();
+        C.clear();
+    }
+
+    // ---- W13. the burst (docs/adr-018 phase 3) -----------------------------
+    // A sheep killed beside the player at the Gore slider's default: it
+    // comes to rest, swells and bursts into chunks and spray, the blast
+    // throws a joint of meat lying beside it and knocks the player, and the
+    // chunks come to rest on the ground. Then at 3x it bursts into about
+    // three times as much, and at 0 it fades away whole and throws nothing.
+    std::fprintf(f, "\nW13. the burst (ADR-018 phase 3)\n");
+    {
+        C.clear();
+        g_combat.clear();
+        corpses_clear();
+        g_renderer.drops().clear();
+        float a[3];
+        const bool ok = spot(2.6f, 0.4f, a);
+        check(ok, "W13 a spot 2.6 m from the player");
+        if (ok) {
+            const float dt = 1.0f / 60.0f;
+            // The player stands free here: the knock must be able to move them.
+            g_walk = true;
+            g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+            double phys_ms = 0.0;
+            int phys_n = 0;
+            bool timing = false;
+            auto tick = [&]() {
+                MSG msg = {};
+                while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+                const auto t0 = std::chrono::steady_clock::now();
+                step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+                if (timing) {
+                    phys_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    ++phys_n;
+                }
+                g_physics.character_position(g_feet);
+                tsim += dt;
+                drops_frame(dt);
+                publish_creatures(dt, player);
+            };
+            auto still = [&](const char* path, const float at[3]) {
+                const float fx = at[0] - player[0], fz = at[2] - player[2];
+                const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
+                g_camera.x = at[0] - fx / fl * 3.2f + fz / fl * 1.8f;
+                g_camera.z = at[2] - fz / fl * 3.2f - fx / fl * 1.8f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, at[1] + 8.0f) + 2.1f;
+                const float dx = at[0] - g_camera.x, dy = at[1] + 0.3f - g_camera.y, dz = at[2] - g_camera.z;
+                g_camera.yaw = std::atan2(dx, dz);
+                g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+                if (g_trample) stamp_trample();
+                publish_creatures(0.0f, player);
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, path, e2);
+                std::fprintf(f, "      %s\n", path);
+            };
+            // One kill and its whole life, at a slider setting; what it did.
+            auto kill_one = [&](float gore, bool stills, BurstReport& R, bool& burst, bool& faded) {
+                g_gore = gore;
+                const uint64_t b0 = g_bursts, f0 = g_corpse_fades;
+                const uint32_t id = C.spawn_at(sheep, a, std::atan2(a[2] - player[2], -(a[0] - player[0])), noon);
+                for (int k = 0; k < 30; ++k) publish_creatures(dt, player);
+                // The kill's own loot first, then a joint of meat set down
+                // 1.2 m off the far side, for the blast to throw.
+                creature_died(id);
+                for (int k = 0; k < 180 && g_renderer.drops().flying() > 0; ++k) tick();
+                const float fx = a[0] - player[0], fz = a[2] - player[2];
+                const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
+                const float meat_at[3] = {a[0] + fx / fl * 1.2f, a[1] + 0.5f, a[2] + fz / fl * 1.2f};
+                // Wood, which a sheep never drops, so it cannot merge into the kill's own loot.
+                const uint32_t meat = g_renderer.drops().add("wood", 1, meat_at, g_surv.game_seconds());
+                float meat0[3] = {0, 0, 0};
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    if (d.id == meat) std::memcpy(meat0, d.pos, sizeof meat0);
+                g_swell_peak = 1.0f;
+                const float feet0[3] = {g_feet[0], g_feet[1], g_feet[2]};
+                bool mid = false;
+                float t = 0.0f;
+                for (; t < 20.0f && g_bursts == b0 && g_corpse_fades == f0; t += dt) {
+                    tick();
+                    if (stills && !mid && g_swell_peak > 1.0f + 0.7f * (g_creature_table.gore.swell - 1.0f)) {
+                        still("build/gore_swell.bmp", a);
+                        mid = true;
+                    }
+                }
+                burst = g_bursts > b0;
+                faded = g_corpse_fades > f0;
+                R = g_last_burst;
+                float knocked = 0.0f;
+                timing = true;
+                for (int k = 0; k < 20; ++k) {
+                    tick();
+                    const float dx = g_feet[0] - feet0[0], dz = g_feet[2] - feet0[2];
+                    knocked = (std::max)(knocked, std::sqrt(dx * dx + dz * dz));
+                    if (stills && k == 8) still("build/gore_burst.bmp", a);
+                }
+                timing = false;
+                float meat1[3] = {meat0[0], meat0[1], meat0[2]};
+                for (int k = 0; k < 360; ++k) tick();
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    if (d.id == meat) std::memcpy(meat1, d.pos, sizeof meat1);
+                const float mdx = meat1[0] - meat0[0], mdz = meat1[2] - meat0[2];
+                std::fprintf(f, "      gore %.2f: %s after %.2f s; the wood beside it moved %.2f m, the player %.2f m\n",
+                             gore, burst ? "burst" : (faded ? "faded" : "neither"), t, std::sqrt(mdx * mdx + mdz * mdz),
+                             knocked);
+                R.knock = knocked;
+                R.radius = std::sqrt(mdx * mdx + mdz * mdz);   // reused: how far the meat went
+                if (stills) still("build/gore_after.bmp", a);
+            };
+            BurstReport r1, r3, r0;
+            bool b1 = false, f1 = false, b3 = false, f3 = false, b0 = false, f0 = false;
+            kill_one(1.0f, true, r1, b1, f1);
+            const float peak1 = g_swell_peak;
+            std::snprintf(buf, sizeof buf, "W13 at gore 1 it swells (torso to %.2fx of a %.2f) and bursts", peak1,
+                          g_creature_table.gore.swell);
+            check(b1 && !f1 && peak1 > 1.0f + 0.9f * (g_creature_table.gore.swell - 1.0f), buf);
+            const engine::mobs::GoreTuning& GT = g_creature_table.gore;
+            const float want = (std::max)(float(GT.chunks_min), (std::min)(float(GT.chunks_max), r1.mass * GT.chunks_per_kg));
+            std::snprintf(buf, sizeof buf,
+                          "W13 a %.0f kg sheep bursts into %d chunks (want %.0f), %d blood, %d bits, %d mist; the blast "
+                          "moved %d bodies and re-threw %d drops",
+                          r1.mass, r1.chunks, std::floor(want + 0.5f), r1.blood, r1.bits, r1.mist, r1.bodies_shoved,
+                          r1.drops_thrown);
+            check(r1.chunks == int(std::floor(want + 0.5f)) && r1.blood > 50 && r1.bits > 0 && r1.mist > 0 &&
+                      r1.drops_thrown >= 1, buf);
+            std::snprintf(buf, sizeof buf, "W13 the blast threw the wood lying beside it %.2f m and knocked "
+                          "the player %.2f m, hurting nothing (health %.0f)", r1.radius, r1.knock, g_surv.health());
+            check(r1.radius > 0.4f && r1.knock > 0.15f && g_surv.health() >= g_surv.max_health() - 0.01f, buf);
+            // The chunks at rest, on the ground, near the body.
+            int lying = 0, flying = 0, past12 = 0;
+            float worst = 0.0f;
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+                if (!d.gib) continue;
+                if (d.flying) { ++flying; continue; }
+                ++lying;
+                const float gy = g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1] + 2.0f);
+                worst = (std::max)(worst, std::fabs(d.pos[1] - gy));
+                const float dx = d.pos[0] - a[0], dz = d.pos[2] - a[2];
+                if (dx * dx + dz * dz > 12.0f * 12.0f) ++past12;
+            }
+            std::snprintf(buf, sizeof buf, "W13 six seconds on: %d chunks lying (%d still flying), within %.2f m of the "
+                          "ground, %d past 12 m", lying, flying, worst, past12);
+            check(lying >= r1.chunks - 2 && flying <= 2 && worst < 0.6f && past12 == 0, buf);
+            check(g_physics.ragdolls() == 0 && g_corpses.empty(), "W13 the body is gone, physics and all");
+            corpses_clear();
+            g_renderer.drops().clear();
+            kill_one(3.0f, false, r3, b3, f3);
+            std::snprintf(buf, sizeof buf, "W13 at gore 3: %d chunks against %d, %d blood against %d", r3.chunks,
+                          r1.chunks, r3.blood, r1.blood);
+            check(b3 && r3.chunks >= 2 * r1.chunks && r3.blood > r1.blood * 2, buf);
+            corpses_clear();
+            g_renderer.drops().clear();
+            const size_t gibs_before = g_renderer.drops().gibs();
+            kill_one(0.0f, false, r0, b0, f0);
+            std::snprintf(buf, sizeof buf, "W13 at gore 0 it FADES and throws nothing: faded %d, burst %d, %zu chunks",
+                          f0 ? 1 : 0, b0 ? 1 : 0, g_renderer.drops().gibs() - gibs_before);
+            check(f0 && !b0 && g_renderer.drops().gibs() == gibs_before && g_corpses.empty(), buf);
+            std::fprintf(f, "      cost: the physics step %.3f ms a frame over the first third of a second of a burst at gore 1-3\n",
+                         phys_n ? phys_ms / phys_n : 0.0);
+            g_gore = 1.0f;
+        }
+        corpses_clear();
+        g_renderer.drops().clear();
         C.clear();
     }
 
@@ -15081,6 +15428,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // camera can show one, so the spike's curve is judged on a
             // capsule the command line places -- the same reason --dig-row
             // digs before it shoots.
+            {
+                // ADR-018: the Gore slider, for a still or a test.
+                const size_t gp = c2.find("--gore ");
+                if (gp != std::string::npos) g_gore = float(std::atof(c2.c_str() + gp + 7));
+            }
             if (c2.find("--no-trample") != std::string::npos) {
                 g_trample = false;
                 g_renderer.foliage_settings().trample_m = 0.0f;

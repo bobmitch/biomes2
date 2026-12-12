@@ -386,7 +386,7 @@ bool CharacterRenderer::bounds(float c[3], float& r) const {
 }
 
 void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std::vector<float>& tints,
-                                      const std::vector<int>& models, size_t n) {
+                                      const std::vector<int>& models, size_t n, const std::vector<float>* fades) {
     if (n > kMaxBodies - 1) n = kMaxBodies - 1;
     if (!pipes_ || tints.size() < n * 3 || models.size() < n) n = 0;
     // Each body's block of `bones` is its own model's joints, in order.
@@ -406,6 +406,9 @@ void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std
     creature_n_ = k;
     creature_bones_.assign(bones.begin(), bones.begin() + std::ptrdiff_t(off));
     creature_tints_.assign(tints.begin(), tints.begin() + std::ptrdiff_t(k * 3));
+    creature_fades_.assign(k, 0.0f);
+    if (fades)
+        for (size_t i = 0; i < k && i < fades->size(); ++i) creature_fades_[i] = (*fades)[i];
 }
 
 bool CharacterRenderer::creature_near(const float p[3], float r) const {
@@ -423,7 +426,7 @@ void CharacterRenderer::prepare(UINT frame) {
     if (!pipes_) return;
     const size_t block = size_t(kMaxJoints) * 12;
     // Block 0 is the player's, drawn or not; creatures from block 1.
-    auto write = [&](UINT b, const float* bones, size_t per, const float tint[3]) {
+    auto write = [&](UINT b, const float* bones, size_t per, const float tint[3], float fade = 0.0f) {
         float* dst = bones_cpu_[frame] + size_t(b) * block;
         std::memcpy(dst, bones, per * sizeof(float));
         float* t = dst + size_t(kMaxJoints - 1) * 12;
@@ -432,8 +435,9 @@ void CharacterRenderer::prepare(UINT frame) {
         // the sky and bounce, no lamp.
         t[3] = 1.0f;
         t[4] = t[5] = t[6] = t[7] = 0.0f;
-        t[8] = t[10] = t[11] = 0.0f;
+        t[8] = t[10] = 0.0f;
         t[9] = 1.0f;
+        t[11] = fade;      // r2.w: the share of its pixels thrown away
     };
     const float white[3] = {1.0f, 1.0f, 1.0f};
     if (visible_) {
@@ -442,7 +446,7 @@ void CharacterRenderer::prepare(UINT frame) {
     }
     for (size_t i = 0; i < creature_n_; ++i) {
         write(UINT(i + 1), &creature_bones_[creature_off_[i]], meshes_[size_t(creature_models_[i])].joints * 12,
-              &creature_tints_[i * 3]);
+              &creature_tints_[i * 3], i < creature_fades_.size() ? creature_fades_[i] : 0.0f);
         body_model_[frame][i + 1] = creature_models_[i];
     }
     body_model_[frame][0] = 0;

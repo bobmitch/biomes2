@@ -100,6 +100,7 @@ bool ragdoll_def_quadruped(const CharacterModel& m, const QuadRig& rig, const Qu
     torso.end = rig.chest;
     torso.before = torso.after = 0.8f * rb;
     torso.radius = rb;
+    torso.torso = true;
     out.parts.push_back(torso);
     RagdollDef::Part neck;
     neck.joint = rig.neck;
@@ -151,6 +152,7 @@ bool ragdoll_def_humanoid(const CharacterModel& m, RagdollDef& out) {
     };
     bool ok = add("pelvis", "spine_02", 0.13f, 0.0f, 0.0f);
     ok = ok && add("spine_02", "neck_01", 0.14f, 30.0f, 20.0f);
+    if (ok) out.parts[0].torso = out.parts[1].torso = true;
     ok = ok && add("Head", nullptr, 0.10f, 40.0f, 30.0f, 0.12f);
     for (const char* side : {"_l", "_r"}) {
         const std::string sd(side);
@@ -227,10 +229,23 @@ void ragdoll_bind(const RagdollDef& d, const float* skin, const std::vector<floa
 }
 
 void ragdoll_skin(const RagdollDef& d, const std::vector<float>& keep, const float* frames_now,
-                  std::vector<float>& out) {
-    const size_t nj = d.part_of.size();
+                  std::vector<float>& out, const float* local) {
+    const size_t nj = d.part_of.size(), np = d.parts.size();
     out.resize(nj * 12);
-    for (size_t j = 0; j < nj; ++j) mul34(frames_now + size_t(d.part_of[j]) * 12, &keep[j * 12], &out[j * 12]);
+    std::vector<float> m;
+    const float* frames = frames_now;
+    if (local) {
+        // Each part's frame times its local 3 x 3, translation kept: the
+        // swell scales a part about its own middle.
+        m.assign(np * 12, 0.0f);
+        for (size_t p = 0; p < np; ++p) {
+            const float* L = local + p * 9;
+            const float Lx[12] = {L[0], L[1], L[2], 0.0f, L[3], L[4], L[5], 0.0f, L[6], L[7], L[8], 0.0f};
+            mul34(frames_now + p * 12, Lx, &m[p * 12]);
+        }
+        frames = m.data();
+    }
+    for (size_t j = 0; j < nj; ++j) mul34(frames + size_t(d.part_of[j]) * 12, &keep[j * 12], &out[j * 12]);
 }
 
 }  // namespace engine
