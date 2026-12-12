@@ -1447,9 +1447,39 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
     swing's own clock slightly; `impact_s` was measured on the clip, not
     on what is drawn. Nothing marks the impact in the picture either (no
     hit spark, no sound, no pause).
-  - **Nothing drops**: a dead creature is simply removed -- no corpse, no
-    trophy, no meat. The player's death still keeps the inventory
-    (no tombstone, gaps above).
+  - **A swing is ONE RAY, and it is hard to hit anything with** (found
+    playing ADR-017, 2026-12-12: "hitting the new enemies seems tricky").
+    `Combat::strike` marches a single ray from the eye along the view, up
+    to the tool's reach, against each creature's VERTICAL capsule by size
+    class -- and the first thing it meets takes the whole blow, creature
+    first, else a piece, else a tree (`TreeFelling::chop` is a ray of its
+    own). Three faults compound:
+    - **A ray has no width.** A sheep low in the grass a metre off, or a
+      mouflon charging across the view, is a few pixels the crosshair
+      has to be exactly on at the impact moment, 0.47 s after the click.
+    - **A quadruped's capsule is the wrong shape.** It is the small class's
+      upright 0.3 x 0.8 m capsule on the feet, while the drawn body is a
+      1.2 m barrel lying along its heading: aim at the rump or the head
+      and the ray passes beside the capsule. The hit test should be the
+      drawn body's shape -- a horizontal capsule along the spine, or one
+      per bone of `QuadRig`, skinned with the pose.
+    - **One swing, one target.** Valheim's swing hits EVERYTHING in its
+      arc: two creatures side by side, a creature and the sapling behind
+      it, two thin trees. A swing should be a VOLUME -- the tool's arc as
+      a swept wedge or a short capsule from the hand along the clip's
+      path between the impact and a few frames after -- tested against
+      creatures, trees, saplings and pieces alike, each struck once per
+      swing. Felling (`chop`), creatures (`strike`), pieces
+      (`swing_at_build`) and saplings each have their own ray today, so
+      the fix is one query they all go through, which is also where a
+      hit spark, a hit pause and a hit sound would hang. The rule "the
+      first thing in the way takes the blow" (a wall shields the tree
+      behind it) should survive as occlusion inside the volume, not as
+      one target.
+  - **Nothing drops** from a creature with no `drops` list (the mimic):
+    ADR-017 gave a kill loot and a quadruped a body for a moment, but a
+    humanoid creature is still simply removed, and the player's death
+    still keeps the inventory (no tombstone, gaps above).
   - **A hit is silent to perception**: the axe's swing is already 82 dB but
     a landed blow adds nothing, so hitting a creature does not draw others.
   - **The creature's swing is the library's `Sword_Attack`** on the action
