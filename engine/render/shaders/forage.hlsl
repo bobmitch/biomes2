@@ -71,8 +71,10 @@ VSOut vs_forage(VSIn v, uint iid : SV_InstanceID) {
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.uv = v.uv;
     o.kind = v.kind;
-    // Leaves and stalks take the plant's own tint; berries and flowers keep theirs.
-    o.col = v.kind < 1.5f || abs(v.kind - 3.0f) < 0.5f ? v.col * m.tint : v.col;
+    // Leaves and stalks take the plant's own tint; berries and flowers keep
+    // theirs; bark a little of it, so no two branches are quite alike.
+    o.col = v.kind < 1.5f || abs(v.kind - 3.0f) < 0.5f ? v.col * m.tint
+          : v.kind > 5.5f ? v.col * lerp(1.0f, m.tint, 0.5f) : v.col;
     o.fade = m.fade;
     return o;
 }
@@ -104,16 +106,23 @@ SceneOut ps_forage(VSOut i) {
         rough = lerp(0.28f, 0.6f, seed);
     } else if (kind == 5) {
         rough = 0.7f;
+    } else if (kind == 6) {
+        // Bark: fine grain along the wood (uv.y in nominal metres), a little
+        // darker in the furrows round it.
+        const float grain = sin(i.uv.y * 260.0f + sin(i.uv.x * 6.2832f * 3.0f) * 2.0f);
+        const float furrow = abs(frac(i.uv.x * 5.0f) - 0.5f);
+        albedo *= (0.86f + 0.10f * grain) * lerp(0.82f, 1.05f, furrow * 2.0f);
+        rough = 0.85f;
     }
     const float wet = wet_at(i.world, ng);
     float3 ns = n;
-    wet_surface(albedo, rough, ns, ng, kind == 2 ? 0.1f : 0.5f, wet);
+    wet_surface(albedo, rough, ns, ng, kind == 2 ? 0.1f : kind == 6 ? 0.6f : 0.5f, wet);
 
     const float lam = dot(ng, kSunDir);
     const float sh = shadow_factor(i.world, ng) * saturate(abs(lam) * 10.0f + 0.2f);
     const Surface s = make_surface(albedo, rough, ns, v);
     float3 direct, local;
-    if (kind == 2 || kind == 5) {
+    if (kind == 2 || kind == 5 || kind == 6) {
         direct = sun_light(s, lam > 0.0f ? sh : 0.0f);
         local = local_lights(s, i.world, i.clip);
     } else {
@@ -121,5 +130,5 @@ SceneOut ps_forage(VSOut i) {
         local = local_lights_leaf(albedo, ns, v, 0.35f, 0.5f, i.world, i.clip);
     }
     return scene_out(direct, ambient_light(s, i.world) + local + flash_light(s, i.world),
-                     i.world, cam_pos, far_plane, kind == 2 ? 1.0f : 0.3f, 0.7f);
+                     i.world, cam_pos, far_plane, kind == 2 || kind == 6 ? 1.0f : 0.3f, 0.7f);
 }

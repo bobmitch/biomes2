@@ -596,7 +596,17 @@ namespace worldgen {
 //      ANCHORED site from grows-where-configured (the tablet stands where
 //      the spawn is, which has always been meadows), as v30 exempted the
 //      ring's talus, and its anchor report now names every anchored kind.
-static const int kGeneratorVersion = 31;
+//  32  Layer 10 grows WOOD before the axe: two forage species appended
+//      after the strawberry, so its index, candidates and ids are unmoved.
+//      `sapling` (24 m cells, meadows, forest, wetland) is a small tree the
+//      engine has the player STRIKE -- bare fists included -- for branches;
+//      `fallen_branch` (16 m cells) lies on the ground and is picked with E,
+//      and carries the first placement rule that wants something NEAR rather
+//      than clear of it: near_trees_m, every branch within 7 m of a trunk
+//      (still 1.4 m clear of it). Patches with no trunk in reach are
+//      rejected before the rocks are gathered (FORAGE_NO_TREES). What every
+//      golden seed hashes differently is the new plants themselves.
+static const int kGeneratorVersion = 32;
 
 }  // namespace worldgen
 

@@ -5,7 +5,9 @@
     "regen_interval_s": 10, "regen_base": 0,
     "stamina_regen": 6, "stamina_regen_delay_s": 1.0,
     "sprint_drain": 10, "swim_drain": 6,
-    "jump_cost": 10, "axe_cost": 8, "dig_cost": 5, "swing_buffer_s": 0.3,
+    "jump_cost": 10, "axe_cost": 8, "punch_cost": 4, "dig_cost": 5, "swing_buffer_s": 0.3,
+    "_note_fist": "EMPTY HANDS SWING: a punch, a tool block of its own. It hits a creature and a sapling (each blow knocks a branch off, onto the ground); it fells no tree and breaks nothing built. Punch_Jab's fist lands about 0.22 s in.",
+    "fist": {"damage": 6, "reach_m": 1.9, "impact_s": 0.22, "recover_s": 0.30, "anim": "Punch_Jab", "anim_s": 0},
     "push_newtons": 400, "heave_newtons": 1300, "heave_ramp_s": 0.9, "heave_cost": 7,
     "bump_transfer": 1.0,
     "drown_damage": 5,
@@ -18,7 +20,7 @@
     "crouch_db": 35, "walk_db": 50, "jog_db": 60, "sprint_db": 70,
     "swim_db": 55, "swim_idle_db": 40, "wade_add_db": 4,
     "jump_db": 62, "land_db": 64, "land_db_per_m": 2,
-    "axe_db": 82, "dig_db": 78, "spike_decay_db_s": 30,
+    "axe_db": 82, "punch_db": 60, "dig_db": 78, "spike_decay_db_s": 30,
     "vis_still": 0.70, "vis_walk": 0.85, "vis_jog": 0.95, "vis_sprint": 1.0,
     "vis_crouch_still": 0.35, "vis_crouch_move": 0.50, "vis_swim": 0.50,
     "dark_lux": 0.05, "full_lux": 400, "light_floor": 0.1
@@ -57,14 +59,11 @@
     "size": 0.85,
     "fade_s": 1.0
   },
-  "start": [
-    {"item": "axe", "slot": 0},
-    {"item": "torch", "slot": 1},
-    {"item": "jackhammer", "slot": 7}
-  ],
+  "_note_start": "A NEW GAME STARTS WITH NOTHING: wood comes from saplings punched for their branches and from fallen branches picked up under the trees (archetypes.json forage), and the axe is made from it (recipes.json). The jackhammer is a testing tool and is in no recipe: --give jackhammer.",
+  "start": [],
   "items": [
     {"id": "wood", "name": "Wood", "world": true, "kind": "resource", "stack": 50,
-     "description": "Split from a felled trunk. Burns, and builds.",
+     "description": "Branches, rounds and offcuts. Burns, and builds.",
      "icon": [
        {"r": [0.08, 0.30, 0.92, 0.46], "rot": -6, "c": "#6b4a2b"},
        {"r": [0.08, 0.30, 0.92, 0.34], "rot": -6, "c": "#7d5833"},

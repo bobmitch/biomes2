@@ -9,6 +9,21 @@ namespace player {
 
 namespace {
 
+// A tool's `tool` block: what it does to a creature, and when (items.h).
+void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStats& out) {
+    if (t.has("damage")) out.damage = float(t.number("damage"));
+    if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
+    if (t.has("impact_s")) out.impact_s = float(t.number("impact_s"));
+    if (t.has("recover_s")) out.recover_s = float(t.number("recover_s"));
+    if (t.has("anim")) out.anim = t.string("anim");
+    if (t.has("anim_s")) out.anim_s = float(t.number("anim_s"));
+    if (out.damage < 0.0f || out.reach_m <= 0.0f)
+        throw std::runtime_error(who + ": tool damage >= 0, reach_m > 0");
+    if (out.impact_s < 0.0f || out.recover_s < 0.0f)
+        throw std::runtime_error(who + ": tool impact_s and recover_s >= 0");
+}
+
+
 // "#rrggbb" or "#rrggbbaa", sRGB as typed.
 void parse_colour(const std::string& s, float out[4]) {
     if (s.size() != 7 && s.size() != 9) throw std::runtime_error("colour " + s + " is not #rrggbb[aa]");
@@ -68,6 +83,8 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("swim_drain", t.swim_drain);
             num("jump_cost", t.jump_cost);
             num("axe_cost", t.axe_cost);
+            num("punch_cost", t.punch_cost);
+            if (p.has("fist")) parse_tool_stats(p.at("fist"), "player.fist", t.fist);
             num("swing_buffer_s", t.swing_buffer_s);
             num("dig_cost", t.dig_cost);
             num("push_newtons", t.push_newtons);
@@ -105,6 +122,7 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("land_db", s.land_db);
             num("land_db_per_m", s.land_db_per_m);
             num("axe_db", s.axe_db);
+            num("punch_db", s.punch_db);
             num("dig_db", s.dig_db);
             num("spike_decay_db_s", s.spike_decay_db_s);
             num("vis_still", s.vis_still);
@@ -211,19 +229,7 @@ bool ItemTable::load(const char* path, std::string& error) {
                 else if (use == "weapon") d.use = ToolUse::Weapon;
                 else throw std::runtime_error(d.id + ": a tool's use is axe, torch, dig, hammer or weapon");
                 d.stack = 1;
-                if (e.has("tool")) {
-                    const jsonlite::Value& t = e.at("tool");
-                    if (t.has("damage")) d.tool.damage = float(t.number("damage"));
-                    if (t.has("reach_m")) d.tool.reach_m = float(t.number("reach_m"));
-                    if (t.has("impact_s")) d.tool.impact_s = float(t.number("impact_s"));
-                    if (t.has("recover_s")) d.tool.recover_s = float(t.number("recover_s"));
-                    if (t.has("anim")) d.tool.anim = t.string("anim");
-                    if (t.has("anim_s")) d.tool.anim_s = float(t.number("anim_s"));
-                    if (d.tool.damage < 0.0f || d.tool.reach_m <= 0.0f)
-                        throw std::runtime_error(d.id + ": tool damage >= 0, reach_m > 0");
-                    if (d.tool.impact_s < 0.0f || d.tool.recover_s < 0.0f)
-                        throw std::runtime_error(d.id + ": tool impact_s and recover_s >= 0");
-                }
+                if (e.has("tool")) parse_tool_stats(e.at("tool"), d.id, d.tool);
             }
             if (e.has("clue")) {
                 const jsonlite::Value& c = e.at("clue");

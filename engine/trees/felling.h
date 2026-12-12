@@ -54,6 +54,8 @@
 #include <unordered_set>
 #include <vector>
 
+namespace worldgen { struct TreeInstance; }
+
 namespace engine {
 
 class Renderer;
@@ -189,6 +191,9 @@ public:
     // it meets -- items.json's tool.damage, of which the reference axe's
     // `logs.chop_damage` is one chop of a standing tree.
     int chop(const float eye[3], const float dir[3], float time, float damage, Blow* out = nullptr);
+    // Would a swing meet wood -- a standing trunk or a log -- and how far
+    // along the ray? Takes nothing off it (a punch asks this).
+    bool wood_in_reach(const float eye[3], const float dir[3], float& dist) const;
 
     // E: the nearest round of firewood the ray meets within `reach`.
     struct Pick { uint64_t key = 0; int wood = 0; float dist = 0.0f; };
@@ -297,6 +302,8 @@ public:
     BlastResult blast(const float c[3], float uproot_r, float knock_r, float speed);
 
 private:
+    bool target(const float eye[3], const float dir[3], const worldgen::TreeInstance** tree,
+                uint64_t* piece, float* dist) const;
     // One section of a felled trunk: the band [lo, hi] of the species' mesh,
     // in model metres, as a dynamic capsule. Stage 0 is the whole bole, 1 a
     // half of it, 2 a round of firewood.

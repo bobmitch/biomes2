@@ -120,6 +120,19 @@ bool Forage::load_config(const char* path, std::string& error) {
                 s.yield_max = std::max(s.yield_min, int(y[1].num));
             }
             if (e.has("regrow_days")) s.regrow_days = float(e.number("regrow_days"));
+            if (e.has("form")) {
+                const std::string f = e.string("form");
+                if (f == "plant") s.form = Form::Plant;
+                else if (f == "sapling") s.form = Form::Sapling;
+                else if (f == "branch") s.form = Form::Branch;
+                else throw std::runtime_error(s.name + ".form is plant, sapling or branch, not " + f);
+            }
+            if (e.has("strikes")) s.strikes = int(e.number("strikes"));
+            // A sapling is struck and nothing else is: a struck plant picked
+            // with E would be two ways to empty one thing.
+            if ((s.form == Form::Sapling) != (s.strikes > 0))
+                throw std::runtime_error(s.name + ": a sapling needs strikes >= 1, and only a sapling may have them");
+            if (s.strikes > 32) throw std::runtime_error(s.name + ".strikes is at most 32");
             if (e.has("look")) {
                 const jsonlite::Value& l = e.at("look");
                 if (l.has("size")) s.size = float(l.number("size"));
@@ -132,6 +145,7 @@ bool Forage::load_config(const char* path, std::string& error) {
                 col("leaf", s.leaf);
                 col("berry", s.berry);
                 col("flower", s.flower);
+                col("bark", s.bark);
             }
             species_.push_back(s);
         }
@@ -149,6 +163,8 @@ bool Forage::load_config(const char* path, std::string& error) {
 // absolute (CLAUDE.md: SV_VertexID and the base vertex). Normals of flat
 // pieces point up; the pixel shader turns them to the eye.
 void Forage::build_models(const Species& sp, std::vector<Vertex>& vtx, std::vector<uint32_t>& idx) {
+    if (sp.form == Form::Sapling) { build_sapling(sp, vtx, idx); return; }
+    if (sp.form == Form::Branch) { build_branch(sp, vtx, idx); return; }
     float leaf[3], berry[3], flower[3];
     for (int k = 0; k < 3; ++k) {
         leaf[k] = srgb_to_linear(sp.leaf[k]);
@@ -360,6 +376,215 @@ void Forage::build_models(const Species& sp, std::vector<Vertex>& vtx, std::vect
     }
 }
 
+// The shared pieces of the woody forms: a tapered tube of bark along a path
+// (kind 6, uv = around, along in nominal metres), and a single leaf. Both
+// forms are modelled with their characteristic size -- a sapling's height,
+// a branch's length -- at 0.6 at scale 1, the strawberry's own convention,
+// so scale_of serves every species.
+namespace {
+
+struct Woody {
+    std::vector<Forage::Vertex>* v;
+    std::vector<uint32_t>* idx;
+    uint32_t add(V3 p, V3 n, float u, float w, float kind, const float* c) {
+        Forage::Vertex x;
+        x.pos[0] = p.x; x.pos[1] = p.y; x.pos[2] = p.z;
+        x.nrm[0] = n.x; x.nrm[1] = n.y; x.nrm[2] = n.z;
+        x.uv[0] = u; x.uv[1] = w;
+        x.kind = kind;
+        x.col[0] = c[0]; x.col[1] = c[1]; x.col[2] = c[2];
+        v->push_back(x);
+        return uint32_t(v->size() - 1);
+    }
+    void tri(uint32_t a, uint32_t b, uint32_t c) { idx->push_back(a); idx->push_back(b); idx->push_back(c); }
+    // A tube from r0 to r1 along `path`, `sides` round, its normals radial;
+    // `caps` closes both ends (a branch's broken butt shows).
+    void tube(const std::vector<V3>& path, float r0, float r1, int sides, const float* c, bool caps) {
+        const size_t v0 = v->size();
+        float along = 0.0f;
+        for (size_t k = 0; k < path.size(); ++k) {
+            if (k > 0) along += std::sqrt(dot(path[k] - path[k - 1], path[k] - path[k - 1]));
+            const V3 t = norm(path[std::min(k + 1, path.size() - 1)] - path[k > 0 ? k - 1 : 0]);
+            V3 a1 = cross(t, v3(0, 1, 0));
+            if (dot(a1, a1) < 1e-6f) a1 = cross(t, v3(1, 0, 0));
+            a1 = norm(a1);
+            const V3 a2 = norm(cross(t, a1));
+            const float f = float(k) / float(path.size() - 1);
+            const float r = r0 + (r1 - r0) * f;
+            for (int s = 0; s < sides; ++s) {
+                const float ang = 2.0f * kPi * float(s) / float(sides);
+                const V3 o = a1 * std::cos(ang) + a2 * std::sin(ang);
+                add(path[k] + o * r, o, float(s) / float(sides), along, 6.0f, c);
+            }
+        }
+        for (size_t k = 0; k + 1 < path.size(); ++k) {
+            const uint32_t a = uint32_t(v0 + k * size_t(sides)), b = a + uint32_t(sides);
+            for (int s = 0; s < sides; ++s) {
+                const uint32_t s1 = uint32_t((s + 1) % sides);
+                tri(a + uint32_t(s), b + uint32_t(s), b + s1);
+                tri(a + uint32_t(s), b + s1, a + s1);
+            }
+        }
+        if (!caps) return;
+        for (int e = 0; e < 2; ++e) {
+            const size_t k = e == 0 ? 0 : path.size() - 1;
+            const V3 t = norm(path[e == 0 ? 1 : k] - path[e == 0 ? 0 : k - 1]) * (e == 0 ? -1.0f : 1.0f);
+            // The cut end is paler wood.
+            const float wood[3] = {c[0] * 1.9f + 0.05f, c[1] * 1.8f + 0.04f, c[2] * 1.5f + 0.02f};
+            const uint32_t mid = add(path[k], t, 0.5f, 0.0f, 6.0f, wood);
+            const uint32_t ring = uint32_t(v0 + k * size_t(sides));
+            const size_t r0i = v->size();
+            for (int s = 0; s < sides; ++s) {
+                const Forage::Vertex& q = (*v)[ring + uint32_t(s)];
+                add(v3(q.pos[0], q.pos[1], q.pos[2]), t, 0.5f, 0.0f, 6.0f, wood);
+            }
+            for (int s = 0; s < sides; ++s)
+                tri(mid, uint32_t(r0i + size_t(s)), uint32_t(r0i + size_t((s + 1) % sides)));
+        }
+    }
+    // A leaf along `dir` from `base`: an ellipse three across, folded a
+    // little at its midrib (kind 0, uv as the strawberry's leaflets).
+    void leaf(V3 base, V3 dir, float len, float wid, const float* c) {
+        const size_t v0 = v->size();
+        V3 side = cross(v3(0, 1, 0), dir);
+        if (dot(side, side) < 1e-6f) side = v3(1, 0, 0);
+        side = norm(side);
+        const V3 up = norm(cross(dir, side));
+        const int R = 5;
+        for (int r = 0; r <= R; ++r) {
+            const float t = float(r) / float(R);
+            const float w = wid * 0.5f * std::sqrt(std::max(0.0f, std::sin(kPi * (0.06f + 0.94f * t))));
+            const V3 mid = base + dir * (len * t);
+            for (int q = -1; q <= 1; ++q)
+                add(mid + side * (w * float(q)) + up * (q != 0 ? 0.15f * w : 0.0f), up, float(q), t, 0.0f, c);
+        }
+        for (int r = 0; r < R; ++r) {
+            const uint32_t a = uint32_t(v0 + 3 * size_t(r));
+            for (uint32_t q = 0; q < 2; ++q) {
+                tri(a + q, a + 3 + q, a + 4 + q);
+                tri(a + q, a + 4 + q, a + 1 + q);
+            }
+        }
+    }
+};
+
+V3 quad_bezier(V3 a, V3 b, V3 c, float t) {
+    return a * ((1 - t) * (1 - t)) + b * (2 * (1 - t) * t) + c * (t * t);
+}
+
+std::vector<V3> bezier_path(V3 a, V3 b, V3 c, int n) {
+    std::vector<V3> p;
+    for (int k = 0; k <= n; ++k) p.push_back(quad_bezier(a, b, c, float(k) / float(n)));
+    return p;
+}
+
+}  // namespace
+
+// A sapling, 0.6 tall at scale 1 (about 2.2 m in the world): a thin leaning
+// stem, a handful of side shoots going up and out with leaves along them,
+// and a tuft at the top. All of it is one part, drawn while it stands; a
+// stripped sapling is gone (its other two parts are empty).
+void Forage::build_sapling(const Species& sp, std::vector<Vertex>& vtx, std::vector<uint32_t>& idx) {
+    float leaf[3], bark[3];
+    for (int k = 0; k < 3; ++k) {
+        leaf[k] = srgb_to_linear(sp.leaf[k]);
+        bark[k] = srgb_to_linear(sp.bark[k]);
+    }
+    Woody w = {&vtx, &idx};
+    for (int var = 0; var < kVariants; ++var) {
+        Rng rng(0x534150ull * uint64_t(var + 1) ^ uint64_t(std::hash<std::string>()(sp.name)));
+        Model m;
+        m.first = uint32_t(idx.size());
+        const V3 lean = v3(rng.in(-0.045f, 0.045f), 0.0f, rng.in(-0.045f, 0.045f));
+        const V3 s0 = v3(0, -0.01f, 0), s1 = lean * 0.25f + v3(0, 0.3f, 0), s2 = lean + v3(0, 0.6f, 0);
+        w.tube(bezier_path(s0, s1, s2, 7), 0.0075f, 0.0016f, 6, bark, false);
+        const int nb = 6 + var;
+        for (int b = 0; b < nb; ++b) {
+            const float t = 0.36f + 0.5f * (float(b) + rng.in(0.0f, 0.7f)) / float(nb);
+            const V3 at = quad_bezier(s0, s1, s2, t);
+            const float az = 2.39996f * float(b) + rng.in(-0.4f, 0.4f);   // the golden angle round the stem
+            const V3 out = v3(std::cos(az), 0, std::sin(az));
+            const float len = rng.in(0.08f, 0.14f) * (1.25f - 0.6f * t);
+            const V3 end = at + out * len + v3(0, len * rng.in(0.35f, 0.75f), 0);
+            const std::vector<V3> path = bezier_path(at, at + out * (0.5f * len) + v3(0, 0.08f * len, 0), end, 4);
+            w.tube(path, 0.0026f, 0.0007f, 5, bark, false);
+            const V3 side = norm(cross(v3(0, 1, 0), out));
+            const int nl = 6 + int(rng.uni() * 3.0f);
+            for (int l = 0; l < nl; ++l) {
+                const float u = 0.2f + 0.8f * float(l) / float(nl - 1);
+                const V3 p = quad_bezier(at, at + out * (0.5f * len) + v3(0, 0.08f * len, 0), end, u);
+                const float sgn = (l & 1) ? 1.0f : -1.0f;
+                const V3 d = norm(out * 0.6f + side * (sgn * 0.8f) + v3(0, rng.in(-0.25f, 0.2f), 0));
+                // A young broadleaf's leaves are big for the stem: 15-20 cm.
+                const float ll = rng.in(0.042f, 0.056f);
+                w.leaf(p, d, ll, ll * 0.55f, leaf);
+            }
+            w.leaf(end, norm(out + v3(0, 0.3f, 0)), 0.048f, 0.026f, leaf);
+        }
+        // The leader's own tuft.
+        for (int l = 0; l < 7; ++l) {
+            const float az = 2.0f * kPi * float(l) / 7.0f + rng.in(-0.3f, 0.3f);
+            const V3 d = norm(v3(std::cos(az), rng.in(0.2f, 0.6f), std::sin(az)));
+            w.leaf(s2 - v3(0, rng.in(0.01f, 0.05f), 0), d, rng.in(0.04f, 0.052f), 0.025f, leaf);
+        }
+        m.count = uint32_t(idx.size()) - m.first;
+        models_.push_back(m);
+        Model none = {uint32_t(idx.size()), 0};
+        models_.push_back(none);   // kBerries
+        models_.push_back(none);   // kFlowers
+    }
+}
+
+// A fallen branch, 0.6 long at scale 1 (about 1.3 m): a crooked stick lying
+// on the ground along x, thick at its broken butt (-x), a few twigs off it,
+// and some dead leaves still on them. One part; a picked branch is gone
+// until it is "replaced" -- another falls -- regrow_days later.
+void Forage::build_branch(const Species& sp, std::vector<Vertex>& vtx, std::vector<uint32_t>& idx) {
+    float leaf[3], bark[3];
+    for (int k = 0; k < 3; ++k) {
+        leaf[k] = srgb_to_linear(sp.leaf[k]);
+        bark[k] = srgb_to_linear(sp.bark[k]);
+    }
+    Woody w = {&vtx, &idx};
+    const float r0 = 0.012f, r1 = 0.0045f;
+    for (int var = 0; var < kVariants; ++var) {
+        Rng rng(0x4252414eull * uint64_t(var + 1) ^ uint64_t(std::hash<std::string>()(sp.name)));
+        Model m;
+        m.first = uint32_t(idx.size());
+        const V3 a = v3(-0.3f, 0, rng.in(-0.03f, 0.03f));
+        const V3 b = v3(0.0f, 0, rng.in(-0.07f, 0.07f));
+        const V3 c = v3(0.3f, 0, rng.in(-0.04f, 0.04f));
+        std::vector<V3> path = bezier_path(a, b, c, 9);
+        // Lying on the ground: each ring's centre a radius up, a little crooked.
+        for (size_t k = 0; k < path.size(); ++k) {
+            const float f = float(k) / float(path.size() - 1);
+            path[k].y = r0 + (r1 - r0) * f + rng.in(0.0f, 0.002f);
+        }
+        w.tube(path, r0, r1, 7, bark, true);
+        const int nt = 2 + (var % 2);
+        for (int t = 0; t < nt; ++t) {
+            const float u = 0.25f + 0.55f * (float(t) + rng.in(0.0f, 0.6f)) / float(nt);
+            V3 at = quad_bezier(a, b, c, u);
+            at.y = r0 + (r1 - r0) * u;
+            const float sgn = (t & 1) ? 1.0f : -1.0f;
+            const V3 out = norm(v3(rng.in(0.5f, 1.0f), 0, sgn * rng.in(0.6f, 1.0f)));
+            const float len = rng.in(0.07f, 0.13f);
+            const V3 end = at + out * len + v3(0, rng.in(0.005f, 0.03f), 0);
+            w.tube(bezier_path(at, at + out * (0.5f * len), end, 3), 0.0035f, 0.001f, 5, bark, false);
+            for (int l = 0; l < 2; ++l) {
+                const float az = rng.in(0.0f, 2.0f * kPi);
+                const V3 d = norm(v3(std::cos(az), -0.05f, std::sin(az)));
+                w.leaf(end + v3(0, -0.6f * (end.y - 0.004f), 0), d, rng.in(0.025f, 0.034f), 0.015f, leaf);
+            }
+        }
+        m.count = uint32_t(idx.size()) - m.first;
+        models_.push_back(m);
+        Model none = {uint32_t(idx.size()), 0};
+        models_.push_back(none);
+        models_.push_back(none);
+    }
+}
+
 bool Forage::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
                   const char* archetypes_path, std::string& error) {
     if (!load_config(archetypes_path, error)) return false;
@@ -479,6 +704,7 @@ void Forage::set_world(const worldgen::SeedWorld* w, const worldgen::WorldParams
     tiles_.clear();
     plants_.clear();
     picked_.clear();
+    struck_.clear();
     queue_.clear();
     done_.clear();
     in_flight_.clear();
@@ -592,21 +818,32 @@ float Forage::scale_of(const worldgen::ForageInstance& f) const {
     return (0.85f + 0.35f * f.size01) * s / 0.6f;
 }
 
-float Forage::pick_height(const worldgen::ForageInstance& f) const { return 0.12f * scale_of(f); }
+// Where E aims on a plant: a strawberry's leaves, a branch lying on the
+// ground, a sapling's stem at about its middle.
+float Forage::pick_height(const worldgen::ForageInstance& f) const {
+    switch (form_of(f)) {
+    case Form::Branch: return 0.012f * scale_of(f);
+    case Form::Sapling: return 0.3f * scale_of(f);
+    default: return 0.12f * scale_of(f);
+    }
+}
 
 bool Forage::ripe(uint32_t id, double now) const {
     const auto it = picked_.find(id);
     if (it == picked_.end()) return true;
     const int s = int(id >> 28);
-    const double regrow = (s < int(species_.size()) ? species_[size_t(s)].regrow_days : 3.0f) * kDay;
-    return now - it->second >= regrow;
+    const float days = s < int(species_.size()) ? species_[size_t(s)].regrow_days : 3.0f;
+    if (days <= 0.0f) return false;   // used up for good
+    return now - it->second >= double(days) * kDay;
 }
 
 double Forage::ripe_at(uint32_t id) const {
     const auto it = picked_.find(id);
     if (it == picked_.end()) return 0.0;
     const int s = int(id >> 28);
-    return it->second + (s < int(species_.size()) ? species_[size_t(s)].regrow_days : 3.0f) * kDay;
+    const float days = s < int(species_.size()) ? species_[size_t(s)].regrow_days : 3.0f;
+    if (days <= 0.0f) return 1.0e300;
+    return it->second + double(days) * kDay;
 }
 
 void Forage::prepare(UINT frame, const float cam[3], const float view_proj[16], double now) {
@@ -622,9 +859,10 @@ void Forage::prepare(UINT frame, const float cam[3], const float view_proj[16], 
         const float dx = f.x - cam[0], dz = f.z - cam[2];
         if (dx * dx + dz * dz > kDrawDist * kDrawDist) continue;
         const float r = 0.5f * scale_of(f);
+        const float cy = f.y + (form_of(f) == Form::Sapling ? 0.3f * scale_of(f) : 0.15f);
         bool in = true;
         for (int p = 0; p < 6 && in; ++p)
-            if (planes[p][0] * f.x + planes[p][1] * (f.y + 0.15f) + planes[p][2] * f.z + planes[p][3] < -r) in = false;
+            if (planes[p][0] * f.x + planes[p][1] * cy + planes[p][2] * f.z + planes[p][3] < -r) in = false;
         if (!in) continue;
         vis.push_back(&f);
         ripe_v.push_back(ripe(f.id, now) ? 1 : 0);
@@ -641,6 +879,8 @@ void Forage::prepare(UINT frame, const float cam[3], const float view_proj[16], 
             if (int(f.species) != species || int(f.variant) % kVariants != variant) continue;
             if (part == kBerries && !ripe_v[k]) continue;
             if (part == kFlowers && ripe_v[k]) continue;
+            // A branch picked or a sapling stripped is simply not there.
+            if (part == kLeaves && !ripe_v[k] && species_[size_t(species)].form != Form::Plant) continue;
             ForageGpu g = {};
             g.pos[0] = f.x; g.pos[1] = f.y - 0.01f; g.pos[2] = f.z;
             g.scale = scale_of(f);
@@ -691,7 +931,9 @@ bool Forage::aim(const float eye[3], const float dir[3], const float hand[3], fl
             const float q = c[k] - (eye[k] + dir[k] * t);
             perp2 += q * q;
         }
-        const float tol = 0.32f * scale_of(f);
+        // A sapling is struck, never picked (aim_strike).
+        if (form_of(f) == Form::Sapling) continue;
+        const float tol = (form_of(f) == Form::Branch ? 0.22f : 0.32f) * scale_of(f);
         if (perp2 > tol * tol) continue;
         if (!ripe(f.id, now)) continue;
         const float score = t + 3.0f * std::sqrt(perp2);
@@ -712,6 +954,7 @@ int Forage::pick(uint32_t id, double now) {
         if (f.id != id) continue;
         if (f.species >= species_.size()) return 0;
         const Species& s = species_[f.species];
+        if (s.strikes > 0) return 0;
         picked_[id] = now;
         const int span = s.yield_max - s.yield_min + 1;
         return s.yield_min + int(mix64(uint64_t(id) * 0x9E37ull) % uint64_t(span));
@@ -719,12 +962,91 @@ int Forage::pick(uint32_t id, double now) {
     return 0;
 }
 
+bool Forage::aim_strike(const float eye[3], const float dir[3], const float hand[3], float reach,
+                        float occluder, double now, Hit& out) const {
+    float best = 1e30f;
+    for (const worldgen::ForageInstance& f : plants_) {
+        if (form_of(f) != Form::Sapling || !ripe(f.id, now)) continue;
+        const float sc = scale_of(f);
+        const float h = 0.6f * sc;
+        // Quick reject: the stem's foot is further than the reach plus its height.
+        const float fx = f.x - hand[0], fz = f.z - hand[2];
+        if (fx * fx + fz * fz > (reach + 0.5f) * (reach + 0.5f)) continue;
+        // The ray against the stem, a vertical segment from the foot to the
+        // crown: the closest approach between the two lines, the ray's
+        // parameter clamped to [0, occluder + 0.5] and the stem's to [0, h].
+        const float w0[3] = {eye[0] - f.x, eye[1] - f.y, eye[2] - f.z};
+        const float b = dir[1];                     // dir . up
+        const float d = w0[0] * dir[0] + w0[1] * dir[1] + w0[2] * dir[2];
+        const float e = w0[1];                      // w0 . up
+        const float den = 1.0f - b * b;
+        // Unclamped, the stem's height nearest the ray; clamped to the stem,
+        // the ray's point nearest that height, clamped to the ray; and the
+        // stem's height nearest THAT, which settles it for a segment and a ray.
+        float y = den > 1e-6f ? (e - b * d) / den : 0.5f * h;
+        y = std::max(0.0f, std::min(h, y));
+        float t = std::max(0.0f, std::min(occluder + 0.5f, y * b - d));
+        y = std::max(0.0f, std::min(h, e + b * t));
+        const float px = eye[0] + dir[0] * t - f.x, py = eye[1] + dir[1] * t - (f.y + y), pz = eye[2] + dir[2] * t - f.z;
+        const float perp = std::sqrt(px * px + py * py + pz * pz);
+        // The crown is wide and the stem thin: more forgiving up in the leaves.
+        const float tol = (0.06f + 0.2f * (y / h)) * sc;
+        if (perp > tol) continue;
+        const float hx = f.x - hand[0], hy = f.y + y - hand[1], hz = f.z - hand[2];
+        if (hx * hx + hy * hy + hz * hz > reach * reach) continue;
+        const float score = t + 3.0f * perp;
+        if (score < best) {
+            best = score;
+            out.id = f.id;
+            out.species = f.species;
+            out.pos[0] = f.x; out.pos[1] = f.y + y; out.pos[2] = f.z;
+            out.dist = t;
+        }
+    }
+    return best < 1e29f;
+}
+
+Forage::Strike Forage::strike(uint32_t id, double now) {
+    Strike r;
+    if (!ripe(id, now)) return r;
+    for (const worldgen::ForageInstance& f : plants_) {
+        if (f.id != id) continue;
+        if (f.species >= species_.size()) return r;
+        const Species& s = species_[f.species];
+        if (s.strikes <= 0) return r;
+        int& n = struck_[id];
+        ++n;
+        r.blows = n;
+        r.strikes = s.strikes;
+        const int span = s.yield_max - s.yield_min + 1;
+        r.gives = s.yield_min + int(mix64(uint64_t(id) * 0x9E37ull + uint64_t(n)) % uint64_t(span));
+        r.pos[0] = f.x; r.pos[1] = f.y; r.pos[2] = f.z;
+        r.height = 0.6f * scale_of(f);
+        if (n >= s.strikes) {
+            struck_.erase(id);
+            picked_[id] = now;
+            r.gone = true;
+        }
+        return r;
+    }
+    return r;
+}
+
+int Forage::blows_taken(uint32_t id) const {
+    const auto it = struck_.find(id);
+    return it == struck_.end() ? 0 : it->second;
+}
+
 void Forage::clear_tops(int sx0, int sz0, float* tops) const {
     const float x0 = float(sx0) * 0.5f, z0 = float(sz0) * 0.5f;
     const float r = kClearRadius + 0.25f;
     for (const worldgen::ForageInstance& f : plants_) {
-        if (f.x < x0 - r || f.x > x0 + 16.0f + r || f.z < z0 - r || f.z > z0 + 16.0f + r) continue;
-        const float rr = r * scale_of(f);
+        // The grass kept off a plant's foot goes with its size; a sapling
+        // only at its stem, a branch along its length.
+        const Form fm = form_of(f);
+        const float k = fm == Form::Sapling ? 0.12f : fm == Form::Branch ? 0.34f : r;
+        const float rr = k * scale_of(f);
+        if (f.x < x0 - rr || f.x > x0 + 16.0f + rr || f.z < z0 - rr || f.z > z0 + 16.0f + rr) continue;
         const int hx0 = std::max(0, int(std::floor((f.x - rr - x0) * 2.0f)));
         const int hx1 = std::min(31, int(std::floor((f.x + rr - x0) * 2.0f)));
         const int hz0 = std::max(0, int(std::floor((f.z - rr - z0) * 2.0f)));
@@ -751,7 +1073,8 @@ bool Forage::nearest(const float p[3], bool ripe_only, double now, worldgen::For
 bool Forage::save(const char* path, uint64_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }
-    const char magic[4] = {'F', 'R', 'G', '1'};
+    // FRG2: the picks, then the saplings struck but not yet stripped.
+    const char magic[4] = {'F', 'R', 'G', '2'};
     const uint32_t n = uint32_t(picked_.size());
     std::fwrite(magic, 1, 4, f);
     std::fwrite(&field_id, 8, 1, f);
@@ -759,6 +1082,13 @@ bool Forage::save(const char* path, uint64_t field_id, std::string& error) const
     for (const auto& p : picked_) {
         std::fwrite(&p.first, 4, 1, f);
         std::fwrite(&p.second, 8, 1, f);
+    }
+    const uint32_t ns = uint32_t(struck_.size());
+    std::fwrite(&ns, 4, 1, f);
+    for (const auto& p : struck_) {
+        const int32_t blows = p.second;
+        std::fwrite(&p.first, 4, 1, f);
+        std::fwrite(&blows, 4, 1, f);
     }
     std::fclose(f);
     return true;
@@ -770,8 +1100,10 @@ bool Forage::load(const char* path, uint64_t field_id, std::string& error) {
     char magic[4] = {};
     uint64_t fid = 0;
     uint32_t n = 0;
-    bool ok = std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "FRG1", 4) == 0 &&
+    bool ok = std::fread(magic, 1, 4, f) == 4 &&
+              (std::memcmp(magic, "FRG1", 4) == 0 || std::memcmp(magic, "FRG2", 4) == 0) &&
               std::fread(&fid, 8, 1, f) == 1 && std::fread(&n, 4, 1, f) == 1;
+    const bool v2 = ok && magic[3] == '2';
     if (ok && fid != field_id) {
         error = std::string(path) + " is another world's";
         ok = false;
@@ -783,6 +1115,16 @@ bool Forage::load(const char* path, uint64_t field_id, std::string& error) {
             double t = 0.0;
             if (std::fread(&id, 4, 1, f) != 1 || std::fread(&t, 8, 1, f) != 1) break;
             picked_[id] = t;
+        }
+        struck_.clear();
+        uint32_t ns = 0;
+        if (v2 && std::fread(&ns, 4, 1, f) == 1) {
+            for (uint32_t i = 0; i < ns; ++i) {
+                uint32_t id = 0;
+                int32_t blows = 0;
+                if (std::fread(&id, 4, 1, f) != 1 || std::fread(&blows, 4, 1, f) != 1) break;
+                struck_[id] = blows;
+            }
         }
     } else if (error.empty()) {
         error = std::string(path) + " is not a forage save";

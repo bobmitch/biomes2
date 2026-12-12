@@ -10,6 +10,15 @@
       "cost": [{"item": "wood", "count": 3}]
     },
     {
+      "id": "axe",
+      "name": "Axe",
+      "_note": "TEMPORARY: wood alone, by hand, so the bare-handed start (punched saplings, fallen branches) leads to the axe. A real axe wants a stone or flint head and cordage; none of those exist yet.",
+      "description": "A heavy wooden head lashed to a haft. It will fell a tree, slowly.",
+      "item": "axe",
+      "category": "tools",
+      "cost": [{"item": "wood", "count": 6}]
+    },
+    {
       "id": "club",
       "name": "Club",
       "description": "A heavy length of wood, swung at whatever will not leave you alone.",

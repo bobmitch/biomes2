@@ -629,6 +629,9 @@ public:
     // The ripe plant the camera's ray is on, within `reach` of `hand`, in
     // front of whatever terrain the ray meets.
     bool aim_forage(const float eye[3], const float dir[3], const float hand[3], float reach, Forage::Hit& out);
+    // The STRUCK kind (a sapling) the ray meets, in front of the terrain.
+    bool aim_forage_strike(const float eye[3], const float dir[3], const float hand[3], float reach,
+                           Forage::Hit& out);
     // The player's character (engine/character/): the pack is chosen before
     // init (--character), and the caller poses it every frame.
     void set_character_pack(const std::string& path) { character_pack_ = path; }

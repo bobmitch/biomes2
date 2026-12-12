@@ -32,6 +32,7 @@ struct StealthTuning {
     float jump_db = 62.0f;
     float land_db = 64.0f, land_db_per_m = 2.0f;
     float axe_db = 82.0f, dig_db = 78.0f;
+    float punch_db = 60.0f;      // a fist on wood or hide: a jog's worth
     float spike_decay_db_s = 30.0f;
     // Visibility, 0..1.
     float vis_still = 0.70f, vis_walk = 0.85f, vis_jog = 0.95f, vis_sprint = 1.0f;
@@ -52,6 +53,7 @@ struct StealthInput {
     bool  jumped = false;
     float landed_m = -1.0f;      // a landing after a fall of this many metres; < 0 none
     bool  swung = false;         // the axe
+    bool  punched = false;       // empty hands
     bool  dug = false;
     float lux = 0.0f;            // illuminance on the player (Renderer::illuminance_at)
 };

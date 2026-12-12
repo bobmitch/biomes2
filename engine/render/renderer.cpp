@@ -7494,6 +7494,14 @@ bool Renderer::aim_forage(const float eye[3], const float dir[3], const float ha
     return forage_.aim(eye, dir, hand, reach, occ, game_time_, out);
 }
 
+bool Renderer::aim_forage_strike(const float eye[3], const float dir[3], const float hand[3], float reach,
+                                 Forage::Hit& out) {
+    if (!forage_on_) return false;
+    float hit[3], occ = 1e30f;
+    if (!aim_terrain(eye, dir, 60.0f, hit, occ)) occ = 1e30f;
+    return forage_.aim_strike(eye, dir, hand, reach, occ, game_time_, out);
+}
+
 float Renderer::ground_below(float x, float z, float from_y, bool with_edits) const {
     // The edited field, or the generated one alone (what stood there first).
     auto dens = [&](float y) {

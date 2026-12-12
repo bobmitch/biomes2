@@ -297,6 +297,12 @@ ArchetypeTable load_archetypes(const std::string& path) {
             s.spacing      = static_cast<float>(e.number("spacing"));
             s.max_slope    = static_cast<float>(e.number("max_slope"));
             s.shore        = static_cast<float>(e.number("shore"));
+            if (e.has("near_trees_m")) {
+                s.near_trees_m = static_cast<float>(e.number("near_trees_m"));
+                if (!(s.near_trees_m >= 2.0f && s.near_trees_m <= 30.0f))
+                    throw std::runtime_error("archetypes: forage " + s.name +
+                                             ".near_trees_m must be 2..30 (a trunk keeps 1.4 m clear)");
+            }
             if (!(s.cell > 0.0f && s.plants_min >= 1 && s.plants_min <= s.plants_max && s.plants_max <= 4 &&
                   s.patch_radius >= 0.0f && 2.0f * s.patch_radius < 0.5f * s.cell && s.spacing >= 0.0f &&
                   s.max_slope > 0.0f))

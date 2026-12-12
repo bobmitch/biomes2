@@ -140,12 +140,93 @@ void Drops::build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
     }
 }
 
+// A branch: one crooked stick a unit long along x, lying on the ground with
+// its base at y = 0, thick at its broken butt (-x), and two twigs off it.
+// Drawn at kBranchLength. The forage layer's fallen branch, near enough, in
+// this layer's plainer vertex (no uv, the item's own tint).
+void Drops::build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    const float kPi = 3.14159265f;
+    const int kSides = 7;
+    auto tube = [&](const float (*path)[3], int n, float r0, float r1, bool cap) {
+        const uint32_t base = uint32_t(v.size());
+        for (int k = 0; k < n; ++k) {
+            const int a = k > 0 ? k - 1 : 0, b = k + 1 < n ? k + 1 : n - 1;
+            float t[3] = {path[b][0] - path[a][0], path[b][1] - path[a][1], path[b][2] - path[a][2]};
+            const float tl = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+            for (int q = 0; q < 3; ++q) t[q] /= tl;
+            // A frame round the tangent: one side level, one up-ish.
+            float s1[3] = {-t[2], 0.0f, t[0]};
+            float sl = std::sqrt(s1[0] * s1[0] + s1[2] * s1[2]);
+            if (sl < 1e-4f) { s1[0] = 1.0f; s1[2] = 0.0f; sl = 1.0f; }
+            s1[0] /= sl; s1[2] /= sl;
+            const float s2[3] = {t[1] * s1[2] - t[2] * s1[1], t[2] * s1[0] - t[0] * s1[2], t[0] * s1[1] - t[1] * s1[0]};
+            const float r = r0 + (r1 - r0) * float(k) / float(n - 1);
+            for (int s = 0; s < kSides; ++s) {
+                const float ang = 2.0f * kPi * float(s) / float(kSides);
+                const float c = std::cos(ang), sn = std::sin(ang);
+                Vertex x = {};
+                for (int q = 0; q < 3; ++q) {
+                    x.nrm[q] = s1[q] * c + s2[q] * sn;
+                    x.pos[q] = path[k][q] + x.nrm[q] * r;
+                }
+                v.push_back(x);
+            }
+        }
+        for (int k = 0; k + 1 < n; ++k)
+            for (int s = 0; s < kSides; ++s) {
+                const uint32_t a0 = base + uint32_t(k * kSides + s), a1 = base + uint32_t(k * kSides + (s + 1) % kSides);
+                const uint32_t b0 = a0 + kSides, b1 = a1 + kSides;
+                idx.push_back(a0); idx.push_back(b0); idx.push_back(b1);
+                idx.push_back(a0); idx.push_back(b1); idx.push_back(a1);
+            }
+        if (!cap) return;
+        // The broken butt: a disc, so it reads as snapped off rather than tapering away.
+        const uint32_t centre = uint32_t(v.size());
+        Vertex c = {};
+        for (int q = 0; q < 3; ++q) c.pos[q] = path[0][q];
+        c.nrm[0] = -1.0f;
+        v.push_back(c);
+        for (int s = 0; s < kSides; ++s) {
+            idx.push_back(centre);
+            idx.push_back(base + uint32_t((s + 1) % kSides));
+            idx.push_back(base + uint32_t(s));
+        }
+    };
+    const float r0 = 0.024f, r1 = 0.009f;   // 2.6 cm at the butt at 1.1 m: the fallen branch's own
+    const int N = 9;
+    float main_path[N][3];
+    for (int k = 0; k < N; ++k) {
+        const float f = float(k) / float(N - 1);
+        main_path[k][0] = -0.5f + f;
+        main_path[k][1] = r0 + (r1 - r0) * f;                       // lying on the ground
+        main_path[k][2] = 0.05f * std::sin(f * 5.2f) - 0.02f * f;   // crooked
+    }
+    tube(main_path, N, r0, r1, true);
+    // Two twigs off it, flat on the ground, one to each side.
+    const float twig[2][4] = {{0.38f, 1.0f, 0.18f, 0.7f}, {0.62f, -1.0f, 0.13f, 0.5f}};
+    for (int w = 0; w < 2; ++w) {
+        const float f = twig[w][0];
+        const int k = int(f * float(N - 1));
+        float tp[4][3];
+        for (int q = 0; q < 4; ++q) {
+            const float u = float(q) / 3.0f;
+            tp[q][0] = main_path[k][0] + twig[w][2] * u * twig[w][3];
+            tp[q][1] = main_path[k][1] + 0.01f * u;
+            tp[q][2] = main_path[k][2] + twig[w][1] * twig[w][2] * u;
+        }
+        tube(tp, 4, 0.006f, 0.002f, false);
+    }
+}
+
 bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
                  std::string& error) {
     std::vector<Vertex> verts;
     std::vector<uint32_t> idx;
     build_model(verts, idx);
     index_count_ = uint32_t(idx.size());
+    branch_first_ = uint32_t(idx.size());
+    build_branch(verts, idx);
+    branch_count_ = uint32_t(idx.size()) - branch_first_;
 
     const UINT64 vbytes = verts.size() * sizeof(Vertex), ibytes = idx.size() * 4;
     vb_ = buffer(device, vbytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -262,7 +343,7 @@ const float* Drops::tint_of(const std::string& item) const {
 // that can be shoved is a drop that wakes up, drifts and needs a body for
 // ever (the trap gaps.md records against the felled pieces).
 void Drops::add_body(Drop& d) {
-    if (!physics_ || d.body) return;
+    if (!physics_ || d.body || d.shape != Shape::Bundle) return;
     const float yaw = 2.0f * std::atan2(d.rot[1], d.rot[3]);
     const float cs = std::cos(yaw), sn = std::sin(yaw);
     const float half = tune_.size * 0.3f, up = tune_.size * kBodyRadius;
@@ -271,14 +352,15 @@ void Drops::add_body(Drop& d) {
     d.body = physics_->add_static_capsule(a, b, tune_.size * kBodyRadius);
 }
 
-uint32_t Drops::add(const std::string& item, int count, const float pos[3], double game_s) {
+uint32_t Drops::add(const std::string& item, int count, const float pos[3], double game_s, Shape shape) {
     if (count <= 0 || item.empty()) return 0;
     // Merge first: a wall of forty panels coming down must not leave forty
     // bodies, and two bundles of the same wood a hand's width apart are one
     // pile to anybody looking at them.
     const float m2 = tune_.merge_m * tune_.merge_m;
     for (Drop& d : d_) {
-        if (d.going || d.item != item) continue;
+        if (shape != Shape::Bundle) break;   // a branch is one stick, never a pile
+        if (d.going || d.item != item || d.shape != Shape::Bundle) continue;
         const float dx = d.pos[0] - pos[0], dy = d.pos[1] - pos[1], dz = d.pos[2] - pos[2];
         if (dx * dx + dy * dy + dz * dz > m2) continue;
         d.count += count;
@@ -289,6 +371,7 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     d.id = next_id_++;
     d.item = item;
     d.count = count;
+    d.shape = shape;
     for (int k = 0; k < 3; ++k) d.pos[k] = pos[k];
     // SET DOWN ON THE GROUND, not dropped onto it. There is no falling
     // phase at all: a dynamic body would have to tumble, settle, be
@@ -347,12 +430,13 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
     // far along the ray the thing is.
     bool found = false;
     float best = 1e30f;
-    const float r = pick_radius();
     for (const Drop& d : d_) {
         if (d.going) continue;
         // Its middle: the pose is on the ground and the heap is about a
-        // quarter of its own length tall.
-        const float c[3] = {d.pos[0], d.pos[1] + tune_.size * 0.22f, d.pos[2]};
+        // quarter of its own length tall; a branch lies flat, a stick long.
+        const bool br = d.shape == Shape::Branch;
+        const float r = br ? 0.35f : pick_radius();
+        const float c[3] = {d.pos[0], d.pos[1] + (br ? 0.03f : tune_.size * 0.22f), d.pos[2]};
         const float hx = c[0] - hand[0], hy = c[1] - hand[1], hz = c[2] - hand[2];
         if (hx * hx + hy * hy + hz * hz > reach * reach) continue;
         const float ex = c[0] - eye[0], ey = c[1] - eye[1], ez = c[2] - eye[2];
@@ -371,6 +455,7 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
         out.item = d.item;
         out.count = d.count;
         out.dist = t;
+        out.branch = br;
         found = true;
     }
     return found;
@@ -399,10 +484,15 @@ void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
     float planes[6][4];
     frustum_planes(view_proj, planes);
     DropGpu* out = inst_cpu_[frame];
-    UINT n = 0;
-    const float bound = tune_.size * 0.8f;
+    UINT n = 0, nb = 0;
+    // Bundles first, then branches: one draw each, the second's instances
+    // following the first's.
+    for (int pass = 0; pass < 2; ++pass) {
+    const Shape want = pass == 0 ? Shape::Bundle : Shape::Branch;
+    const float bound = want == Shape::Bundle ? tune_.size * 0.8f : kBranchLength * 0.6f;
     for (const Drop& d : d_) {
         if (n >= kMaxDrawn) break;
+        if (d.shape != want) continue;
         const float dx = d.pos[0] - cam[0], dz = d.pos[2] - cam[2];
         if (dx * dx + dz * dz > (kDrawDist + 2.0f) * (kDrawDist + 2.0f)) continue;
         bool in = true;
@@ -412,31 +502,41 @@ void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
         if (!in) continue;
         DropGpu g = {};
         for (int k = 0; k < 3; ++k) g.pos[k] = d.pos[k];
-        g.scale = tune_.size;
+        g.scale = want == Shape::Bundle ? tune_.size : kBranchLength;
         for (int k = 0; k < 4; ++k) g.rot[k] = d.rot[k];
         const float* t = tint_of(d.item);
         for (int k = 0; k < 3; ++k) g.tint[k] = t[k];
         g.fade = d.fade;
         out[n++] = g;
+        if (pass == 1) ++nb;
     }
-    counts_[frame] = n;
+    }
+    counts_[frame] = n - nb;
+    branches_[frame] = nb;
     drawn_ = n;
 }
 
 void Drops::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
-    if (!ready_ || counts_[frame] == 0) return;
+    if (!ready_ || counts_[frame] + branches_[frame] == 0) return;
     cmd->SetPipelineState(pso_.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd->IASetVertexBuffers(0, 1, &vbv_);
     cmd->IASetIndexBuffer(&ibv_);
-    cmd->SetGraphicsRootShaderResourceView(1, inst_[frame]->GetGPUVirtualAddress());
-    cmd->DrawIndexedInstanced(index_count_, counts_[frame], 0, 0, 0);
+    const D3D12_GPU_VIRTUAL_ADDRESS va = inst_[frame]->GetGPUVirtualAddress();
+    if (counts_[frame]) {
+        cmd->SetGraphicsRootShaderResourceView(1, va);
+        cmd->DrawIndexedInstanced(index_count_, counts_[frame], 0, 0, 0);
+    }
+    if (branches_[frame]) {
+        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(counts_[frame]) * sizeof(DropGpu));
+        cmd->DrawIndexedInstanced(branch_count_, branches_[frame], branch_first_, 0, 0);
+    }
 }
 
 bool Drops::save(const char* path, uint64_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }
-    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '1'};
+    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '2'};   // 002: a shape byte
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     uint32_t n = 0;
@@ -452,6 +552,8 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
         std::fwrite(d.pos, 4, 3, f);
         std::fwrite(d.rot, 4, 4, f);
         std::fwrite(&d.spawn_s, 8, 1, f);
+        const uint8_t shape = uint8_t(d.shape);
+        std::fwrite(&shape, 1, 1, f);
     }
     std::fclose(f);
     return true;
@@ -464,7 +566,8 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
     char magic[8] = {};
     uint64_t id = 0;
     uint32_t n = 0;
-    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "DROPS001", 8) != 0) {
+    if (std::fread(magic, 1, 8, f) != 8 ||
+        (std::memcmp(magic, "DROPS001", 8) != 0 && std::memcmp(magic, "DROPS002", 8) != 0)) {
         std::fclose(f);
         error = std::string(path) + " is not a drops save";
         return false;
@@ -492,6 +595,11 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         if (std::fread(d.pos, 4, 3, f) != 3) break;
         if (std::fread(d.rot, 4, 4, f) != 4) break;
         if (std::fread(&d.spawn_s, 8, 1, f) != 1) break;
+        if (magic[7] == '2') {
+            uint8_t shape = 0;
+            if (std::fread(&shape, 1, 1, f) != 1) break;
+            d.shape = shape == 1 ? Shape::Branch : Shape::Bundle;
+        }
         d.id = next_id_++;
         d.item = item;
         d.count = c;

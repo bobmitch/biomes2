@@ -1172,7 +1172,7 @@ bool  g_torch_in_hand = false;  // the equipped torch, as last handed to the ren
 // docs/adr-007-*): crouch (Left Ctrl toggles, on land), and this frame's
 // noisy events, gathered where they happen and handed over once a frame.
 engine::player::Stealth g_stealth;
-bool  g_ev_jumped = false, g_ev_swung = false, g_ev_dug = false;
+bool  g_ev_jumped = false, g_ev_swung = false, g_ev_punched = false, g_ev_dug = false;
 bool  g_stealth_air = false;    // airborne last frame (a landing ends it)
 float g_stealth_peak = 0.0f;    // the feet's highest point since leaving the ground
 
@@ -1704,6 +1704,10 @@ void pick_up() {
     }
 }
 
+// Defined with the swing, below.
+engine::player::ToolStats hand_tool();
+bool bare_handed();
+
 // What E would pick, for the HUD's prompt. Cheap when nothing is near:
 // Forage::aim looks at the plants within reach before any ray is marched.
 void update_prompt() {
@@ -1738,8 +1742,9 @@ void update_prompt() {
     engine::Drops::Pick dp;
     if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
         const int item = g_items.find(dp.item);
-        g_prompt = "[E] Pick up " + std::to_string(dp.count) + " " +
-                   (item >= 0 ? lower_case(g_items[item].name) : dp.item);
+        g_prompt = dp.branch ? std::string("[E] Pick up a branch")
+                             : "[E] Pick up " + std::to_string(dp.count) + " " +
+                                   (item >= 0 ? lower_case(g_items[item].name) : dp.item);
         return;
     }
     engine::TreeFelling::Pick wp;
@@ -1747,11 +1752,14 @@ void update_prompt() {
         g_prompt = "[E] Pick up wood";
         return;
     }
+    // A sapling says NOTHING: that it gives wood is found by hitting it.
     engine::Forage::Hit fh;
     if (g_renderer.aim_forage(eye, fwd, hand, kPickReach, fh)) {
         const engine::Forage::Species& sp = g_renderer.forage().species(fh.species);
         const int item = g_items.find(sp.item);
-        g_prompt = "[E] Pick " + lower_case(item >= 0 ? g_items[item].name : sp.name);
+        g_prompt = "[E] Pick " + (sp.form == engine::Forage::Form::Branch
+                                      ? std::string("up a fallen branch")
+                                      : lower_case(item >= 0 ? g_items[item].name : sp.name));
         return;
     }
     g_prompt = site_prompt();
@@ -1771,6 +1779,7 @@ void stealth_frame(float dt) {
         in.grounded = g_physics.character_supported();
         in.jumped = g_ev_jumped;
         in.swung = g_ev_swung;
+        in.punched = g_ev_punched;
         in.dug = g_ev_dug;
         // A landing: the drop from the highest point since the feet left.
         const bool air = !in.grounded && !in.swimming && !in.wading;
@@ -1783,7 +1792,7 @@ void stealth_frame(float dt) {
         const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
         in.lux = g_renderer.illuminance_at(chest);
     }
-    g_ev_jumped = g_ev_swung = g_ev_dug = false;
+    g_ev_jumped = g_ev_swung = g_ev_punched = g_ev_dug = false;
     g_stealth.update(dt, in);
 }
 
@@ -2165,11 +2174,76 @@ engine::player::ToolStats hand_tool() {
     engine::player::ToolStats t;
     t.damage = 0.0f;
     if (!g_surv_run) return t;
+    // EMPTY HANDS ARE A TOOL: the fist (items.json player.fist).
     const int slot = g_surv.equipped();
-    if (!engine::player::Inventory::valid(slot)) return t;
+    if (!engine::player::Inventory::valid(slot)) return g_surv.tuning().fist;
     const engine::player::Slot& sl = g_surv.inventory().at(slot);
-    if (sl.empty() || !g_items.valid(sl.item)) return t;
+    if (sl.empty() || !g_items.valid(sl.item)) return g_surv.tuning().fist;
     return g_items[sl.item].tool;
+}
+
+// For a test: put `id` in the bag if it is not there and take it in hand,
+// as 1-8 would. A new game starts with nothing (items.json "start"), so a
+// test that swings an axe has to have one. True if it is in hand.
+bool equip_item(const char* id) {
+    if (!g_surv_ok) return false;
+    const int it = g_items.find(id);
+    if (it < 0) return false;
+    if (g_surv.inventory().count_of(it) == 0) g_surv.give(it, 1);
+    for (int k = 0; k < engine::player::Inventory::kSlots; ++k) {
+        const engine::player::Slot& sl = g_surv.inventory().at(k);
+        if (sl.empty() || sl.item != it) continue;
+        if (g_surv.equipped() != k) g_surv.use_slot(k);
+        return g_surv.equipped() == k;
+    }
+    return false;
+}
+
+// Empty hands: a swing is a punch.
+bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUse::None; }
+
+// THE PLAYER'S SWING, at a sapling (layer 10's struck kind): any swing --
+// a punch, the axe, a club -- shakes leaves out of its crown, as a struck
+// tree does, and knocks a branch off: one loose stick on the ground at its
+// foot, one wood, for E to pick up. After its `strikes` blows the sapling
+// is gone, for good (archetypes.json's forage species, regrow_days 0).
+// NOTHING SAYS SO -- no prompt, no message: that a sapling gives wood is
+// meant to be found by accident. True if a sapling took the blow.
+int g_sapling_leaves = 0;   // leaf particles the strikes threw, for --survival-test
+bool swing_at_sapling(const float eye[3], const float dir[3], const engine::player::ToolStats& tool) {
+    if (!g_renderer.forage().ready()) return false;
+    float hand[3];
+    chop_origin(hand);
+    engine::Forage::Hit h;
+    if (!g_renderer.aim_forage_strike(eye, dir, hand, tool.reach_m, h)) return false;
+    const engine::Forage::Strike s = g_renderer.forage().strike(h.id, g_renderer.game_time());
+    if (s.gives <= 0) return false;
+    const engine::Forage::Species& sp = g_renderer.forage().species(h.species);
+    // Leaves shaken loose from the crown, falling -- the tree's own burst.
+    {
+        const float crown[3] = {s.pos[0], s.pos[1] + 0.75f * s.height, s.pos[2]};
+        const float down[3] = {0.0f, -1.0f, 0.0f};
+        g_sapling_leaves += g_renderer.emit_particles("leaf", crown, down);
+    }
+    // Each wood is ONE BRANCH on the ground (Drops::Shape::Branch: never
+    // merged into a pile), at the sapling's foot on the swinger's side,
+    // each blow's turned and set a little apart from the last.
+    float to[2] = {-dir[0], -dir[2]};
+    const float tl = std::sqrt(to[0] * to[0] + to[1] * to[1]);
+    if (tl > 1e-4f) { to[0] /= tl; to[1] /= tl; }
+    const int item = g_items.find(sp.item);
+    for (int k = 0; k < s.gives; ++k) {
+        const float a = 1.1f * float(s.blows * 3 + k) - 1.1f;   // fan out round the player's side
+        const float ca = std::cos(a * 0.6f), sa = std::sin(a * 0.6f);
+        const float ox = to[0] * ca - to[1] * sa, oz = to[0] * sa + to[1] * ca;
+        const float at[3] = {s.pos[0] + ox * 0.7f, s.pos[1], s.pos[2] + oz * 0.7f};
+        if (g_renderer.drops().ready())
+            g_renderer.drops().add(sp.item, 1, at, g_surv_ok ? g_surv.game_seconds() : 0.0,
+                                   engine::Drops::Shape::Branch);
+        else if (item >= 0 && g_surv_ok)
+            g_surv.give(item, 1);   // no drop layer (--no-drops): straight into the bag
+    }
+    return true;
 }
 
 // The player's blow at a creature: the nearest its ray reaches. True if
@@ -2300,10 +2374,24 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     g_camera.basis(fwd, right, up);
     float eye[3];
     chop_origin(eye);
-    g_ev_swung = true;          // the axe is heard where it bites, not on the press
+    // The axe is heard where it bites, not on the press; a punch, softer.
+    if (bare_handed()) g_ev_punched = true; else g_ev_swung = true;
     // A creature in the swing's way takes it; the tree behind it does not
     // (one swing, one target).
     if (swing_at_creature(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
+    // A sapling: any swing, a punch included, knocks a branch off.
+    if (swing_at_sapling(eye, fwd, g_swing.tool())) return engine::TreeFelling::kChopNothing;
+    // A PUNCH stops here: it breaks nothing anyone built and fells no tree.
+    // Swung at wood, it says so -- that is the moment a player learns they
+    // need an axe.
+    if (bare_handed()) {
+        float d = 0.0f;
+        if (g_felling.wood_in_reach(eye, fwd, d) && d <= g_swing.tool().reach_m + 0.6f)
+            hud_say("Too thick to break with bare hands -- make an axe");
+        else
+            std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
+        return engine::TreeFelling::kChopNothing;
+    }
     // AND WHAT THEY HAVE BUILT, before the wood: a wall in the way takes
     // the blow and the tree behind it does not, which is the same rule
     // the creature above follows and the only one that makes "one swing,
@@ -6633,7 +6721,7 @@ int run_combat_test() {
         const int axe = g_items.find("axe");
         check(axe >= 0 && g_items.valid(axe) && g_items[axe].tool.damage > 0.0f,
               "the axe does damage (game/data/items.json)");
-        g_surv.use_slot(0);    // the axe in hand (slot 1 of a new game)
+        equip_item("axe");     // a new game starts with nothing: the test brings its own
         check(g_surv.hand() == engine::player::ToolUse::Axe, "the axe is in hand");
         check(mob() != nullptr, "the mimic is still alive");
         if (mob() && axe >= 0) {
@@ -9485,16 +9573,22 @@ int run_craft_test() {
             check(sp.craft(r_hammer) == CraftResult::Ok, "the hammer is made from the hands");
             check(sp.craft(r_club) == CraftResult::Ok, "and the club, from what is left");
             check(sp.inventory().count_of(w) == 1, "8 wood less 3 and 4 leaves 1");
-            // The jackhammer is granted, never learned: it is in `start`
-            // and in no recipe, so nothing announces it.
-            check(SR.find("jackhammer") < 0, "the jackhammer is granted, not a recipe");
+            // A NEW GAME STARTS WITH NOTHING (v32): wood before the axe,
+            // and the axe made from it by hand.
+            check(SI.start.empty(), "a new game starts with nothing");
+            const int r_axe = SR.find("axe");
+            check(r_axe >= 0 && SR[r_axe].station.empty(), "the axe is a recipe, made by hand");
+            // The jackhammer is a testing tool: in no recipe and not in the
+            // start kit, so it is only ever given (--give jackhammer).
+            check(SR.find("jackhammer") < 0, "the jackhammer is given, not a recipe");
             const int jh = SI.find("jackhammer");
             check(jh >= 0 && SI[jh].use == ToolUse::Dig, "... and it is a digging tool");
             // Equipping it is what moves digging off the mouse button.
+            if (jh >= 0) sp.give(jh, 1);
             int slot = -1;
             for (int i = 0; i < Inventory::kSlots; ++i)
                 if (!sp.inventory().at(i).empty() && sp.inventory().at(i).item == jh) slot = i;
-            check(slot >= 0, "the jackhammer is in the start inventory");
+            check(slot >= 0, "given, the jackhammer is in the bag");
             if (slot >= 0) {
                 sp.use_slot(slot);
                 check(sp.hand() == ToolUse::Dig, "equipped, the hands dig");
@@ -10007,7 +10101,7 @@ int run_map_test(HWND hwnd) {
 
     // --- D. marks (phase 4) ---------------------------------------------------
     std::fprintf(f, "\nD. marks: discovery, clues, pins, the death mark\n");
-    uint32_t d_far_site = 0;   // a shrine the stills below point the minimap at
+    uint32_t d_far_site = 0;   // D4's second clue's shrine (the pip check below no longer uses it: see there)
     if (!g_surv_ok || !g_progress_ok) {
         check(false, "the item table and progression.lua are up (D needs both)");
     } else {
@@ -10355,9 +10449,22 @@ int run_map_test(HWND hwnd) {
                     // THE EDGE PIP (phase 4): a shrine well outside the frame is
                     // a pip on its edge, on the line from the middle to it --
                     // map.lua's clamp, worked out again here.
+                    // A site the character has MARKED NOW and that is off the
+                    // frame. It was D's second clue's shrine, which by this
+                    // point is no longer marked -- the save round trip and
+                    // the death marks replaced the list -- and the check
+                    // passed only while the world's seeded pick happened to
+                    // land on a shrine that still was (v32 moved it).
                     const engine::progress::SiteInfo* pipsite = nullptr;
-                    for (const engine::progress::SiteInfo& si : g_site_info)
-                        if (si.id == d_far_site) pipsite = &si;
+                    for (const engine::player::Survival::MapMark& m : g_surv.marks(wg.field_id())) {
+                        if (!m.site || pipsite) continue;
+                        float qx, qy;
+                        mp::world_to_screen(mm, m.pos[0], m.pos[2], qx, qy);
+                        if (qx >= mm.x && qx <= mm.x + mm.w && qy >= mm.y && qy <= mm.y + mm.h) continue;
+                        for (const engine::progress::SiteInfo& si : g_site_info)
+                            if (si.id == m.site) pipsite = &si;
+                    }
+                    (void)d_far_site;
                     if (pipsite) {
                         float sx, sy;
                         mp::world_to_screen(mm, pipsite->x, pipsite->z, sx, sy);
@@ -10707,8 +10814,14 @@ int run_survival_test(HWND hwnd) {
         std::fprintf(f, "      %zu tiles, %zu plants resident; within 150 m of spawn %d plants in %zu patches\n",
                      fo.tiles(), ps.size(), within, patches.size());
         check(within > 0, "some plants within 150 m of the spawn");
-        const float sp[3] = {g_spawn.x, g_spawn.ground, g_spawn.z};
-        have_plant = fo.nearest(sp, true, t0, plant);
+        // The nearest PICKED kind (a berry plant): saplings and branches
+        // have their own section below.
+        float bd = 1e30f;
+        for (const worldgen::ForageInstance& p : ps) {
+            if (fo.species(p.species).form != engine::Forage::Form::Plant) continue;
+            const float dx = p.x - g_spawn.x, dz = p.z - g_spawn.z;
+            if (dx * dx + dz * dz < bd) { bd = dx * dx + dz * dz; plant = p; have_plant = true; }
+        }
         if (have_plant) {
             const float dx = plant.x - g_spawn.x, dz = plant.z - g_spawn.z;
             std::fprintf(f, "      nearest: %08x (%s, plant %u of its patch) at (%.2f, %.2f, %.2f), %.0f m from spawn\n",
@@ -10737,6 +10850,172 @@ int run_survival_test(HWND hwnd) {
         const bool loaded = fo.load("build/survival_test_forage.bin", fid, err);
         check(saved && back && loaded && !fo.ripe(plant.id, t0), "picks save and load " + err);
         check(!fo.load("build/survival_test_forage.bin", fid ^ 1ull, err), "another world's picks are refused");
+        fo.forget_picks();
+    }
+
+    // --- B2. wood before the axe: saplings and fallen branches ---------------
+    // Through the WINDOW'S OWN PATH: the swing begun with hand_tool() (the
+    // FIST, empty hands), flown to its impact and landed by land_swing; the
+    // wood it drops picked up by pick_up(), as E does. A test that called
+    // Forage::strike itself would prove the layer and not the caller.
+    std::fprintf(f, "\nB2. saplings and fallen branches (wood before the axe)\n");
+    bool have_sapling = false, have_branch = false;
+    worldgen::ForageInstance sapling = {}, branch = {};
+    {
+        float bs = 1e30f, bb = 1e30f;
+        int nsap = 0, nbr = 0;
+        for (const worldgen::ForageInstance& p : fo.plants()) {
+            const engine::Forage::Form fm = fo.species(p.species).form;
+            const float dx = p.x - g_spawn.x, dz = p.z - g_spawn.z, d2 = dx * dx + dz * dz;
+            if (fm == engine::Forage::Form::Sapling) {
+                if (d2 < 150.0f * 150.0f) ++nsap;
+                if (d2 < bs) { bs = d2; sapling = p; have_sapling = true; }
+            } else if (fm == engine::Forage::Form::Branch) {
+                if (d2 < 150.0f * 150.0f) ++nbr;
+                if (d2 < bb) { bb = d2; branch = p; have_branch = true; }
+            }
+        }
+        std::fprintf(f, "      within 150 m of spawn: %d saplings, %d fallen branches; nearest %.0f m and %.0f m\n",
+                     nsap, nbr, std::sqrt(bs), std::sqrt(bb));
+        check(have_sapling && have_branch, "a sapling and a fallen branch near the spawn");
+        // Every branch lies under a tree: within near_trees_m (7) of a trunk.
+        if (have_branch) {
+            // Layer 8 asked directly: nothing streams trees in this mode.
+            const engine::WorldGpu& wg = g_renderer.world();
+            const float tc = wg.table().trees.cell;
+            std::vector<worldgen::TreeInstance> ts;
+            worldgen::trees_in_cells(wg.world(), wg.params(), wg.table(), int(std::floor((branch.x - 10.0f) / tc)),
+                                     int(std::floor((branch.z - 10.0f) / tc)), int(std::floor((branch.x + 10.0f) / tc)) + 1,
+                                     int(std::floor((branch.z + 10.0f) / tc)) + 1, ts);
+            float trunk_d = 1e30f;
+            for (const worldgen::TreeInstance& t : ts) {
+                const float dx = t.x - branch.x, dz = t.z - branch.z;
+                trunk_d = (std::min)(trunk_d, std::sqrt(dx * dx + dz * dz));
+            }
+            check(trunk_d <= 7.05f && trunk_d >= 1.35f, num("the branch lies %.2f m from a trunk (1.4 to 7)", trunk_d));
+        }
+    }
+    const int wood = g_items.find("wood");
+    if (have_sapling && g_surv_ok && wood >= 0) {
+        g_surv.new_game(14.0f);
+        g_renderer.set_game_time(t0);
+        check(g_surv.inventory().count_of(wood) == 0 && bare_handed(), "a new game: no wood, and empty hands");
+        // Stand 1.1 m off the sapling at eye height, looking at its stem.
+        auto look_at = [&](float px, float py, float pz, float back, float eye_h) {
+            const float a = 0.7f;
+            g_camera.x = px - std::sin(a) * back;
+            g_camera.z = pz - std::cos(a) * back;
+            g_camera.y = py + eye_h;
+            const float dx = px - g_camera.x, dy = (py + 0.02f) - g_camera.y, dz = pz - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+        };
+        // A still of it first, standing: 3.5 m off, looking at its middle.
+        {
+            look_at(sapling.x, sapling.y + 1.0f, sapling.z, 3.5f, 0.6f);
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+            std::string err;
+            check(g_renderer.capture(v, "build/forage_sapling.bmp", err), "build/forage_sapling.bmp " + err);
+            std::fprintf(f, "      sapling at (%.2f, %.2f, %.2f): --cam %.2f %.2f %.2f %.4f %.4f\n", sapling.x, sapling.y,
+                         sapling.z, g_camera.x, g_camera.y, g_camera.z, g_camera.yaw, g_camera.pitch);
+        }
+        // A sapling's stem at 0.6 of its height; a little lower is within it.
+        const engine::Forage::Species& ss = fo.species(sapling.species);
+        look_at(sapling.x, sapling.y + 0.9f, sapling.z, 1.1f, 0.6f);
+        float fwd[3], right[3], up[3];
+        g_camera.basis(fwd, right, up);
+        const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+        engine::Forage::Hit h;
+        const bool aimed = g_renderer.aim_forage_strike(eye, fwd, eye, g_surv.tuning().fist.reach_m, h);
+        check(aimed && h.id == sapling.id, "the crosshair is on the sapling (aim_strike)");
+        const bool was_run = g_surv_run;
+        g_surv_run = true;
+        // NOTHING SAYS a sapling gives wood: the prompt is empty facing one.
+        {
+            const bool was_cap = g_captured, was_pause = g_paused;
+            g_captured = true;
+            g_paused = false;
+            update_prompt();
+            check(g_prompt.empty(), "facing the sapling, no prompt: " + g_prompt);
+            g_captured = was_cap;
+            g_paused = was_pause;
+        }
+        const size_t drops_before = g_renderer.drops().drops().size();
+        g_sapling_leaves = 0;
+        for (int k = 0; k < ss.strikes + 2; ++k) {
+            g_swing.clear();
+            check(k > 0 || hand_tool().anim == g_surv.tuning().fist.anim, "empty hands swing the FIST");
+            g_swing.begin(hand_tool());
+            for (int fr = 0; fr < 60; ++fr)
+                if (g_swing.update(1.0f / 60.0f)) { land_swing(float(t0)); break; }
+        }
+        g_swing.clear();
+        g_surv_run = was_run;
+        const bool gone = !fo.ripe(sapling.id, t0) && !fo.ripe(sapling.id, t0 + 1000.0 * 86400.0);
+        check(gone, num("after %.0f punches the sapling is gone, and never grows back", ss.strikes));
+        check(g_sapling_leaves > 0, num("each blow shakes leaves out of its crown: %.0f thrown", g_sapling_leaves));
+        // The wood: ONE BRANCH a blow at its foot, each a loose stick worth
+        // one wood -- never merged into a pile.
+        std::vector<engine::Drops::Drop> sticks;
+        for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+            const float dx = d.pos[0] - sapling.x, dz = d.pos[2] - sapling.z;
+            if (d.item == ss.item && dx * dx + dz * dz < 1.5f * 1.5f) sticks.push_back(d);
+        }
+        bool all_branch = !sticks.empty();
+        int on_ground = 0;
+        for (const engine::Drops::Drop& d : sticks) {
+            all_branch = all_branch && d.shape == engine::Drops::Shape::Branch && d.count == 1;
+            on_ground += d.count;
+        }
+        check(all_branch && int(sticks.size()) == ss.strikes * ss.yield_min &&
+                  g_renderer.drops().drops().size() == drops_before + sticks.size(),
+              num("%.0f branches on the ground at its foot, one wood each, none merged", double(sticks.size())));
+        // A still of them, before they are picked up.
+        if (!sticks.empty()) {
+            look_at(sapling.x, sapling.y, sapling.z, 2.2f, 1.5f);
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+            std::string err;
+            check(g_renderer.capture(v, "build/forage_sticks.bmp", err), "build/forage_sticks.bmp " + err);
+        }
+        // E, at each in turn, through pick_up() as the window does.
+        for (const engine::Drops::Drop& d : sticks) {
+            look_at(d.pos[0], d.pos[1], d.pos[2], 1.2f, 1.2f);
+            pick_up();
+        }
+        check(g_surv.inventory().count_of(wood) == on_ground && on_ground > 0,
+              num("E picks them up one at a time: %.0f wood in the bag", g_surv.inventory().count_of(wood)));
+    }
+    if (have_branch && g_surv_ok && wood >= 0) {
+        const int before = g_surv.inventory().count_of(wood);
+        {
+            const float a = 0.7f;
+            g_camera.x = branch.x - std::sin(a) * 1.2f;
+            g_camera.z = branch.z - std::cos(a) * 1.2f;
+            g_camera.y = branch.y + 1.2f;
+            const float dx = branch.x - g_camera.x, dy = (branch.y + 0.03f) - g_camera.y, dz = branch.z - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+        }
+        {
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+            std::string err;
+            check(g_renderer.capture(v, "build/forage_branch.bmp", err), "build/forage_branch.bmp " + err);
+            std::fprintf(f, "      branch at (%.2f, %.2f, %.2f): --cam %.2f %.2f %.2f %.4f %.4f\n", branch.x, branch.y,
+                         branch.z, g_camera.x, g_camera.y, g_camera.z, g_camera.yaw, g_camera.pitch);
+        }
+        pick_up();
+        const engine::Forage::Species& bs = fo.species(branch.species);
+        check(g_surv.inventory().count_of(wood) == before + bs.yield_min && !fo.ripe(branch.id, t0),
+              num("E picks up the fallen branch: +%.0f wood", g_surv.inventory().count_of(wood) - before));
+        const double regrow = double(bs.regrow_days) * 86400.0;
+        check(!fo.ripe(branch.id, t0 + regrow - 60.0) && fo.ripe(branch.id, t0 + regrow),
+              num("another lies there %.1f game days later", bs.regrow_days));
+        // ... and the recipes that wood teaches: the axe among them.
+        const int axe_r = g_recipes.find("axe");
+        check(axe_r >= 0 && g_surv.known(axe_r), "holding wood teaches the axe");
         fo.forget_picks();
     }
 
@@ -23956,6 +24235,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.set_vsync(true);
         g_walk = true;
         std::remove("build/fell.txt");
+        // The axe in hand: a new game starts with nothing, and empty hands
+        // punch, which fells no tree.
+        equip_item("axe");
 
         // WHAT THE GAME'S OWN EMITTERS THREW. --particle-burst calls
         // `emit_particles` itself, so it proves the pool, the simulation and
@@ -26635,12 +26917,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         if (g_swing.take_buffered()) g_want_chop = true;
         if (g_want_chop && g_surv_run) {
             // The axe or a club: a weapon fights but fells nothing (that
-            // part is land_swing's). A torch, a hammer or empty hands do
-            // not swing at all.
-            if (!engine::player::swings(g_surv.hand())) {
+            // part is land_swing's). Empty hands PUNCH. A torch or a hammer
+            // in hand does not swing at all.
+            const bool bare = bare_handed();
+            if (!engine::player::swings(g_surv.hand()) && !bare) {
                 g_want_chop = false;
-                hud_say("Equip the axe or a club to swing (1-8)");
-            } else if (g_walk && !g_surv.spend(g_surv.tuning().axe_cost)) {
+                hud_say("Put it away to punch (1-8), or equip the axe or a club");
+            } else if (g_walk && !g_surv.spend(bare ? g_surv.tuning().punch_cost : g_surv.tuning().axe_cost)) {
                 g_want_chop = false;
                 hud_say("Too tired to swing");
             }

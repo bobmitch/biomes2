@@ -1,14 +1,14 @@
 {
-  "generator_version": 31,
+  "generator_version": 32,
   "_note": "Pinned by tools/validate --bless. A diff here is a world change: revert it, or bump generator_version. Hashes come from the C++ build with contraction disabled, which ADR-001 makes the determinism authority -- a GPU cannot produce a stable hash.",
   "seeds": [
-    { "seed": 0, "hash": "0xc7f3035b12e57774" },
-    { "seed": 1, "hash": "0xf28cf35e11ee54f6" },
-    { "seed": 2, "hash": "0xc78a025445281431" },
-    { "seed": 3, "hash": "0xfbecdddc7ffa95a0" },
-    { "seed": 4, "hash": "0xc1e42fdaaf65b0c0" },
-    { "seed": 5, "hash": "0x3d432e30e0530adb" },
-    { "seed": 6, "hash": "0xcf3175ae8529da2e" },
-    { "seed": 7, "hash": "0xb188bb75c7975b5e" }
+    { "seed": 0, "hash": "0x0815a0838d3d0ed2" },
+    { "seed": 1, "hash": "0x122032aae454b28c" },
+    { "seed": 2, "hash": "0xb8224678ff329b26" },
+    { "seed": 3, "hash": "0x741b3f27f1bb2cf5" },
+    { "seed": 4, "hash": "0xb412873f0decf235" },
+    { "seed": 5, "hash": "0x267229d68954ffd3" },
+    { "seed": 6, "hash": "0x4863ab1a74c13096" },
+    { "seed": 7, "hash": "0xbcf1d4fc675cc2f7" }
   ]
 }

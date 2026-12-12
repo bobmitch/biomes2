@@ -30,9 +30,28 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   plant will bear again. [Forage]
 - **Nothing collides with a plant**, and a dig under one leaves it floating
   (rocks and trees settle; plants do not). [Forage]
-- **The engine's draw of a species is one generator** (a berry rosette);
-  a second species that should not look like a strawberry needs a `form`.
+- **Wood before the axe (v32): what the saplings and branches leave.**
   [Forage]
+  - A SAPLING HAS NO COLLISION, casts no shadow and does not sway: it is
+    drawn by the forage layer, which has none of the three. A player walks
+    through a 2.2 m stem.
+  - A stripped sapling VANISHES on the third blow -- no snap, no fall, no
+    stump -- and a struck one looks no thinner for having lost two
+    branches: the blows are counted and saved, not drawn.
+  - A knocked-off branch (`Drops::Shape::Branch`) is the drop layer's own
+    plainer stick: tinted with the item's colour, no bark or leaves, and
+    unlike a fallen branch the grass is not cleared from under it, so in a
+    tall meadow it is easy to lose.
+  - Saplings are used up FOR GOOD (a decision, `regrow_days` 0); fallen
+    branches come back after 2 game days, so a start area can never run
+    dry of wood before the axe. A world where the spawn's saplings are
+    all gone still has every branch under every tree.
+  - The axe is made from WOOD ALONE, by hand: there is no stone, flint or
+    cordage to head it with. recipes.json marks it temporary.
+  - A punch has ONE clip (`Punch_Jab`); `Punch_Cross` is in the library and
+    a second punch alternating with the first would read better.
+  - A punch at what the player has built does nothing at all, by choice;
+    a punch at a log lying about says "too thick" as a standing trunk does.
 
 ## Visibility and atmosphere
 
