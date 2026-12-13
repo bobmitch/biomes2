@@ -949,6 +949,14 @@ SceneOut ps_build(VSOut i) {
             thatch_look(i.mode < -0.5f ? -i.mode - 1.0f : -1.0f, i.local, lg2, dlx, dly, i.uvoff, dl,
                         falb, frough, tn, fao);
             fn = face_eye(normalize(qrot_build(i.qrot, tn)), v, card);
+        } else if (i.mat > 3.15f) {
+            // A HIDE stretched on a tanning rack (`mat` 3.3, build_rack):
+            // pale rawhide, mottled -- its own colour rather than the
+            // piece's, which is the posts' wood. A dark hide in shade beside
+            // a sunlit meadow exposed to black; stretched rawhide is pale.
+            const float n = fire_noise(i.local * 9.0f) * 0.6f + fire_noise(i.local * 31.0f) * 0.4f;
+            falb = float3(0.52f, 0.40f, 0.26f) * (0.75f + 0.5f * n);
+            frough = 0.75f;
         } else {
             fire_look(i.mat, i.local, dl, falb, frough, fglow);
             falb *= i.tint;

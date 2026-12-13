@@ -77,6 +77,10 @@ public:
         float level_db = perception::kSilent;
         float visibility = 0.0f;
         float lux = 0.0f;
+        // What the grass at their feet hides of them (Stealth::cover), and
+        // how a creature sees through it by distance and angle.
+        float cover = 0.0f;
+        perception::CoverRule cover_rule;
     };
     // A ray from `a` to `b` is clear (terrain, trunks, rocks).
     using ClearFn = std::function<bool(const float a[3], const float b[3])>;

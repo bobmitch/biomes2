@@ -71,6 +71,35 @@ inline float sight_range(float view_range_m, float visibility, float light) {
     return view_range_m * visibility * light;
 }
 
+// GRASS COVER, from where the creature stands. `cover` (0..1, stealth.h) is
+// what the sward hides of someone seen from a distance across it; it hides
+// nothing from a creature within `near_m` -- it is looking down into the
+// grass at them -- and all of it from `full_m` on, and a line looking DOWN
+// at them (a slope above) sees in: none of it is lost under `steep_lo`
+// (rise over run, ~20 degrees), all of it by `steep_hi` (~40).
+struct CoverRule {
+    float near_m = 3.0f, full_m = 8.0f;
+    float steep_lo = 0.35f, steep_hi = 0.8f;
+};
+
+inline float cover_smooth(float a, float b, float x) {
+    if (b <= a) return x >= b ? 1.0f : 0.0f;
+    float t = (x - a) / (b - a);
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// The share of the player the grass hides from this creature. `drop` is how
+// far the creature's eye is ABOVE the player's chest, `horiz` the level
+// distance between them, `dist` the straight one.
+inline float grass_cover(float cover, float dist, float drop, float horiz, const CoverRule& r) {
+    if (cover <= 0.0f) return 0.0f;
+    const float far_k = cover_smooth(r.near_m, r.full_m, dist);
+    const float down = horiz > 1e-3f ? drop / horiz : (drop > 0.0f ? 1e3f : 0.0f);
+    const float level_k = 1.0f - cover_smooth(r.steep_lo, r.steep_hi, down);
+    return cover * far_k * level_k;
+}
+
 // `to` (target minus eye) within a cone `cone_deg` WIDE round `fwd` (unit).
 // A cone of 360 or more sees everywhere; 0 or less, nothing.
 inline bool in_cone(const float fwd[3], const float to[3], float cone_deg) {

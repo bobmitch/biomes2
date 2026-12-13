@@ -1081,21 +1081,17 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   shows it in green and is merely dim, and the two read alike until the
   footer is read. With one station and one material it has not bitten.
   [Building]
-- **A station recipe's refusal always names a workbench.**
-  `Survival::craft_message` returns a `const char*`, so "You need a
-  workbench for that" is a constant and cannot name the station the
-  recipe actually asked for, nor its radius. [Recipes, crafting and the
-  journal; Building]
 - **A structure is never cleaned up**: cells far from the player drop
   their bodies but the pieces are kept for ever, and nothing limits how
   much may be built. [Building]
-- **A placed workbench cannot be interacted with.** Standing within its
-  20 m is all it does: a station recipe is made from the inventory with
-  the bench merely in reach, and there is no bench UI. The plan is that
-  using one opens the crafting half -- tools, clothes, weapons and
-  ammunition (a spear to throw and pick up, a bow, arrows) from materials
-  that do not exist yet (feathers, rocks) -- which needs item rows and no
-  engine work, plus an E prompt on the piece. [Building; Recipes,
+- **Clothing is numbers, not a look.** Wool and leather clothes give armour
+  and cost stamina, and nothing is drawn on the character: the body is the
+  packed CC0 mesh with no attachment points for garments. The spear is a
+  melee thrust on the axe's swing clip, not thrown and picked up; there is
+  no bow, no arrows and no feathers. Armour applies to creature blows
+  only (a falling tree's per-frame blow is left alone on purpose). The
+  tanning rack is drawn plainly, and a station's panel is the inventory's
+  crafting column, not a UI of its own. [Survival; Building; Recipes,
   crafting and the journal]
 - **Crafting is instant and there is no repair**: no progress bar, no
   partial work, nothing to mend. [Recipes, crafting and the journal]

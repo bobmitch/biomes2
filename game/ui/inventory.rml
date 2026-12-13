@@ -113,7 +113,7 @@
 			<div id="hint">Click: take / place &nbsp; Shift + click: split &nbsp; Right click: eat / equip &nbsp; Tab: close &nbsp; J: journal</div>
 		</div>
 		<div id="craft">
-			<h1>Crafting</h1>
+			<h1 id="crafttitle">Crafting</h1>
 			<div id="craftlist"></div>
 		</div>
 		<div id="info"></div>

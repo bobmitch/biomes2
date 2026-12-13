@@ -32,7 +32,7 @@ namespace engine {
 
 class Splats {
 public:
-    static const int kMax = 256;
+    static const int kMax = 512;      // the Gore slider's top end lays up to 160 a burst
     static const int kFrames = 2;
 
     struct Splat {
@@ -40,8 +40,13 @@ public:
         float n[3] = {0, 1, 0};       // the surface's normal there
         float size = 0.5f;            // metres across
         float colour[3] = {1, 1, 1};  // linear
-        float age = 0.0f, life = 180.0f;
+        float age = 0.0f, life = 20.0f;
         uint32_t seed = 0;
+        // Whether it has pressed the grass yet. A splat presses ONCE, as it
+        // lands, and the trample map's own slow fade stands the grass back up
+        // over its life -- re-pressing it every frame held the sward still
+        // under the blood and raced the chunks' stamps for the same texels.
+        bool pressed = false;
     };
 
     bool init(ID3D12Device* device, std::string& error);
@@ -53,6 +58,7 @@ public:
     void update(float dt);
     void clear() { s_.clear(); }
     const std::vector<Splat>& splats() const { return s_; }
+    void mark_pressed(size_t i) { if (i < s_.size()) s_[i].pressed = true; }
 
     // Records the draw. `vp_rel` is this frame's jittered view-projection
     // with the camera at the origin, `inv_rel` its inverse (renderer.h's

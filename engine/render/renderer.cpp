@@ -7345,6 +7345,27 @@ void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
     }
 }
 
+void Renderer::grass_at(float x, float z, float feet_y, float& height_m, float& density) const {
+    height_m = 0.0f;
+    density = 0.0f;
+    if (!foliage_.ready()) return;
+    const float h = world_.height(x, z);
+    if (std::fabs(feet_y - h) > 0.5f) return;      // on a deck, in a pit, on a ledge, swimming
+    float top = 0.0f;
+    if (edits_.brick_count() > 0 &&
+        edits_.column_top(int(std::floor(x / kEditVoxel)), int(std::floor(z / kEditVoxel)), top) && top >= h - 1.0f)
+        return;                                       // dug or filled to the surface: bare
+    if (structures_) {
+        const float lo[3] = {x - 0.25f, -1.0e5f, z - 0.25f}, hi[3] = {x + 0.25f, 1.0e5f, z + 0.25f};
+        if (structures_->any_in_box(lo, hi)) {
+            float blo = 0.0f, bhi = 0.0f;
+            structures_->column_span(x - 0.25f, z - 0.25f, 0.5f, 1, &blo, &bhi);
+            if (blo < 1.0e29f && blo <= h + 1.0f) return;   // something built stands on it
+        }
+    }
+    foliage_.grass_at(x, z, height_m, density);
+}
+
 void Renderer::shadows_changed(const float lo[3], const float hi[3]) {
     // The box as a sphere, against each shadowed light's own range. There
     // are at most kMaxShadowLights of them, so this needs no structure.

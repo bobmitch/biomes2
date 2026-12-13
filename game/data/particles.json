@@ -49,7 +49,7 @@
     "         newest, so a burst always shows something."
   ],
 
-  "budget": { "total": 40000 },
+  "budget": { "total": 64000 },
 
   "kinds": [
     {
@@ -134,7 +134,7 @@
       "forces": ["gravity", "drag"],
       "drag": 0.5,
       "collide": "die",
-      "budget": 6000
+      "budget": 16000
     },
     {
       "id": "gore_bits",
@@ -155,7 +155,7 @@
       "collide": "bounce",
       "restitution": 0.15,
       "friction": 0.8,
-      "budget": 3000
+      "budget": 8000
     },
     {
       "id": "gore_mist",
@@ -192,7 +192,7 @@
       "forces": ["gravity", "drag"],
       "drag": 0.5,
       "collide": "die",
-      "budget": 4000
+      "budget": 12000
     },
     {
       "id": "gore_ichor_mist",

@@ -675,6 +675,13 @@ public:
     // frame's capsules to it; the renderer records and fades it.
     TrampleMap& trample() { return trample_; }
     const FoliageRenderer& foliage() const { return foliage_; }
+    // THE SWARD UNDER SOMEONE STANDING at (x, feet_y, z), for stealth:
+    // FoliageRenderer::grass_at's expectation, then zero where nothing grows
+    // under THEM -- feet more than half a metre off the generated ground (a
+    // deck, a dug pit, a ledge, the water), an edit reaching the surface, or
+    // a piece standing on the ground there. Whatever the render toggle says:
+    // the grass is part of the world, not of the picture.
+    void grass_at(float x, float z, float feet_y, float& height_m, float& density) const;
     bool foliage_counts(uint32_t out[5], std::string& error) {
         wait_for_gpu();
         return foliage_.read_counts(queue_.Get(), out, error);

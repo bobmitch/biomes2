@@ -23,7 +23,11 @@
     "axe_db": 82, "punch_db": 60, "dig_db": 78, "spike_decay_db_s": 30,
     "vis_still": 0.70, "vis_walk": 0.85, "vis_jog": 0.95, "vis_sprint": 1.0,
     "vis_crouch_still": 0.35, "vis_crouch_move": 0.50, "vis_swim": 0.50,
-    "dark_lux": 0.05, "full_lux": 400, "light_floor": 0.1
+    "dark_lux": 0.05, "full_lux": 400, "light_floor": 0.1,
+    "_note_grass": "GRASS COVER: the sward at the feet hides grass_hide_max at most, by the share of the visible body (crouched / standing) under the mean blade, times how full it is (full at grass_full); grass_moving of that while moving. A creature sees through it within grass_near_m (all of it gone) to grass_full_m, and from a slope above (rise over run grass_steep_lo to grass_steep_hi).",
+    "grass_hide_max": 0.85, "grass_body_crouch_m": 1.0, "grass_body_stand_m": 1.7,
+    "grass_full": 0.7, "grass_moving": 0.7,
+    "grass_near_m": 3.0, "grass_full_m": 8.0, "grass_steep_lo": 0.35, "grass_steep_hi": 0.8
   },
   "_note_clock": "day_length_min: real minutes of play for 24 game hours. Forage regrows in game days (worldgen/data/archetypes.json forage regrow_days).",
   "clock": {"day_length_min": 30, "start_hour": 4.5 },
@@ -125,6 +129,28 @@
        {"e": [0.40, 0.40, 0.07, 0.05], "c": "#f6f2e8"},
        {"e": [0.62, 0.52, 0.06, 0.05], "c": "#f6f2e8"}
      ]},
+    {"id": "skin", "name": "Mouflon skin", "world": true, "kind": "resource", "stack": 20,
+     "description": "A raw hide off a mouflon, stiff with fat and hair. Stretched on a tanning rack, it becomes leather.",
+     "drop_colour": "#7a4a2a",
+     "drop_shape": "fleece",
+     "icon": [
+       {"p": [0.18, 0.30, 0.34, 0.16, 0.66, 0.16, 0.82, 0.30, 0.86, 0.62, 0.70, 0.86, 0.30, 0.86, 0.14, 0.62], "c": "#5e3820"},
+       {"p": [0.24, 0.33, 0.37, 0.22, 0.63, 0.22, 0.76, 0.33, 0.79, 0.60, 0.66, 0.80, 0.34, 0.80, 0.21, 0.60], "c": "#7a4a2a"},
+       {"e": [0.50, 0.50, 0.17, 0.20], "c": "#c9b08c"},
+       {"e": [0.40, 0.36, 0.06, 0.05], "c": "#8e5a34"},
+       {"e": [0.62, 0.64, 0.07, 0.05], "c": "#8e5a34"}
+     ]},
+    {"id": "leather", "name": "Leather", "kind": "resource", "stack": 20,
+     "description": "Tanned hide, supple and tough. For clothes, straps and the grips of better tools.",
+     "drop_colour": "#9a6a3c",
+     "drop_shape": "fleece",
+     "icon": [
+       {"r": [0.18, 0.24, 0.82, 0.76], "rot": -8, "c": "#6e4424"},
+       {"r": [0.22, 0.28, 0.78, 0.72], "rot": -8, "c": "#9a6a3c"},
+       {"r": [0.22, 0.44, 0.78, 0.48], "rot": -8, "c": "#b88452"},
+       {"e": [0.30, 0.34, 0.03, 0.03], "c": "#4a2c16"},
+       {"e": [0.70, 0.66, 0.03, 0.03], "c": "#4a2c16"}
+     ]},
     {"id": "raw_mutton", "name": "Raw mutton", "world": true, "kind": "resource", "stack": 20,
      "description": "A joint of sheep. Not to be eaten like this -- cook it over a fire.",
      "drop_colour": "#a8383a",
@@ -224,6 +250,75 @@
        {"e": [0.58, 0.26, 0.030, 0.030], "c": "#4e3620"},
        {"e": [0.50, 0.33, 0.028, 0.028], "c": "#4e3620"},
        {"r": [0.425, 0.86, 0.575, 0.90], "c": "#4e3620"}
+     ]},
+    {"id": "spear", "name": "Leather-wrapped spear", "kind": "tool", "use": "weapon",
+     "description": "A stone point lashed to a long haft, the grip bound in leather. It reaches further than a club and strikes in a narrow line; it fells no tree.",
+     "_note": "A THRUST: more reach and damage than the club, a much narrower wedge (arc_deg 40), so it must be aimed. Not thrown yet.",
+     "tool": {"damage": 24, "reach_m": 3.2, "arc_deg": 40, "arc_v_deg": 30, "impact_s": 0.36, "recover_s": 0.46,
+              "anim": "Sword_Attack", "anim_s": 0.78},
+     "icon": [
+       {"p": [0.13, 0.91, 0.17, 0.95, 0.74, 0.38, 0.70, 0.34], "c": "#7a5634"},
+       {"p": [0.70, 0.34, 0.74, 0.38, 0.92, 0.10, 0.62, 0.26], "c": "#8e949a"},
+       {"p": [0.72, 0.31, 0.75, 0.34, 0.88, 0.14, 0.68, 0.25], "c": "#b2b8bd"},
+       {"p": [0.30, 0.74, 0.36, 0.80, 0.46, 0.70, 0.40, 0.64], "c": "#9a6a3c"},
+       {"p": [0.62, 0.42, 0.68, 0.48, 0.73, 0.43, 0.67, 0.37], "c": "#5a3a1e"}
+     ]},
+    {"id": "wool_hood", "name": "Wool hood", "kind": "wear",
+     "description": "Felted wool pulled over the head. Warm, light, and it barely turns a blow.",
+     "wear": {"slot": "head", "armor": 0.5, "stamina_cost": 0.0},
+     "drop_colour": "#d8d0bc", "drop_shape": "fleece",
+     "icon": [
+       {"e": [0.50, 0.48, 0.30, 0.32], "c": "#bcb39f"},
+       {"e": [0.50, 0.50, 0.24, 0.26], "c": "#d8d0bc"},
+       {"e": [0.50, 0.58, 0.14, 0.15], "c": "#4a3a2c"},
+       {"r": [0.24, 0.74, 0.76, 0.84], "c": "#c7bea9"}
+     ]},
+    {"id": "wool_tunic", "name": "Wool tunic", "kind": "wear",
+     "description": "A loose felted tunic. It weighs nothing on a long run, and stops little.",
+     "wear": {"slot": "chest", "armor": 1.25, "stamina_cost": 0.0},
+     "drop_colour": "#d8d0bc", "drop_shape": "fleece",
+     "icon": [
+       {"p": [0.30, 0.16, 0.70, 0.16, 0.92, 0.36, 0.80, 0.46, 0.72, 0.38, 0.72, 0.88, 0.28, 0.88, 0.28, 0.38, 0.20, 0.46, 0.08, 0.36], "c": "#bcb39f"},
+       {"p": [0.33, 0.20, 0.67, 0.20, 0.86, 0.36, 0.80, 0.41, 0.68, 0.32, 0.68, 0.84, 0.32, 0.84, 0.32, 0.32, 0.20, 0.41, 0.14, 0.36], "c": "#d8d0bc"},
+       {"e": [0.50, 0.19, 0.08, 0.05], "c": "#8a7f6a"}
+     ]},
+    {"id": "wool_leggings", "name": "Wool leggings", "kind": "wear",
+     "description": "Felted leggings, bound at the ankle. Light enough to forget.",
+     "wear": {"slot": "legs", "armor": 0.75, "stamina_cost": 0.0},
+     "drop_colour": "#d8d0bc", "drop_shape": "fleece",
+     "icon": [
+       {"p": [0.28, 0.12, 0.72, 0.12, 0.74, 0.90, 0.54, 0.90, 0.50, 0.40, 0.46, 0.90, 0.26, 0.90], "c": "#bcb39f"},
+       {"p": [0.32, 0.16, 0.68, 0.16, 0.70, 0.86, 0.57, 0.86, 0.50, 0.34, 0.43, 0.86, 0.30, 0.86], "c": "#d8d0bc"},
+       {"r": [0.28, 0.12, 0.72, 0.18], "c": "#8a7f6a"}
+     ]},
+    {"id": "leather_cap", "name": "Leather cap", "kind": "wear",
+     "description": "Stiff leather over the skull. It turns a glancing blow, and it is heavy to carry about.",
+     "wear": {"slot": "head", "armor": 1.5, "stamina_cost": 0.04},
+     "drop_colour": "#9a6a3c", "drop_shape": "fleece",
+     "icon": [
+       {"e": [0.50, 0.56, 0.32, 0.28], "c": "#6e4424"},
+       {"e": [0.50, 0.54, 0.27, 0.23], "c": "#9a6a3c"},
+       {"r": [0.18, 0.62, 0.82, 0.72], "c": "#6e4424"},
+       {"r": [0.47, 0.30, 0.53, 0.60], "c": "#5a3a1e"}
+     ]},
+    {"id": "leather_tunic", "name": "Leather tunic", "kind": "wear",
+     "description": "Hardened leather over the chest and shoulders. It stops a horn or a claw, and every step costs more in it.",
+     "wear": {"slot": "chest", "armor": 2.5, "stamina_cost": 0.07},
+     "drop_colour": "#9a6a3c", "drop_shape": "fleece",
+     "icon": [
+       {"p": [0.30, 0.16, 0.70, 0.16, 0.92, 0.36, 0.80, 0.46, 0.72, 0.38, 0.72, 0.88, 0.28, 0.88, 0.28, 0.38, 0.20, 0.46, 0.08, 0.36], "c": "#6e4424"},
+       {"p": [0.33, 0.20, 0.67, 0.20, 0.86, 0.36, 0.80, 0.41, 0.68, 0.32, 0.68, 0.84, 0.32, 0.84, 0.32, 0.32, 0.20, 0.41, 0.14, 0.36], "c": "#9a6a3c"},
+       {"r": [0.32, 0.56, 0.68, 0.60], "c": "#5a3a1e"},
+       {"e": [0.50, 0.58, 0.04, 0.03], "c": "#c8b48c"}
+     ]},
+    {"id": "leather_trousers", "name": "Leather trousers", "kind": "wear",
+     "description": "Thick leather breeches. They take a bite, and the weight with it.",
+     "wear": {"slot": "legs", "armor": 2.0, "stamina_cost": 0.05},
+     "drop_colour": "#9a6a3c", "drop_shape": "fleece",
+     "icon": [
+       {"p": [0.28, 0.12, 0.72, 0.12, 0.74, 0.90, 0.54, 0.90, 0.50, 0.40, 0.46, 0.90, 0.26, 0.90], "c": "#6e4424"},
+       {"p": [0.32, 0.16, 0.68, 0.16, 0.70, 0.86, 0.57, 0.86, 0.50, 0.34, 0.43, 0.86, 0.30, 0.86], "c": "#9a6a3c"},
+       {"r": [0.28, 0.12, 0.72, 0.19], "c": "#5a3a1e"}
      ]},
     {"id": "satyr_offering", "name": "Wine-and-horn offering", "kind": "resource", "stack": 10,
      "description": "Wine poured into a satyr's horn. Laid at a satyr shrine, something answers.",

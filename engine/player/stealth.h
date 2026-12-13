@@ -39,6 +39,18 @@ struct StealthTuning {
     float vis_crouch_still = 0.35f, vis_crouch_move = 0.50f, vis_swim = 0.50f;
     // Light on the player -> sight (perception::light_factor).
     perception::LightCurve light;
+    // GRASS COVER: how much of the player the sward at their feet hides.
+    // The share of the visible body under the mean blade (crouched 1.0 m,
+    // standing 1.7 m), times how full the sward is (full at `grass_full`
+    // of a meadow's density), at most `grass_hide_max` -- a sward is not a
+    // wall -- and `grass_moving` of that while moving through it, since a
+    // body shoving blades aside shows. How a creature then sees through it
+    // by distance and angle is `grass_rule` (perception.h).
+    float grass_hide_max = 0.85f;
+    float grass_body_crouch_m = 1.0f, grass_body_stand_m = 1.7f;
+    float grass_full = 0.7f;
+    float grass_moving = 0.7f;
+    perception::CoverRule grass_rule;
 };
 
 // What the body did this frame.
@@ -56,6 +68,10 @@ struct StealthInput {
     bool  punched = false;       // empty hands
     bool  dug = false;
     float lux = 0.0f;            // illuminance on the player (Renderer::illuminance_at)
+    // The sward at the feet (Renderer::grass_at): the mean blade's height
+    // and the cell's grass density, 0 where nothing grows under them.
+    float grass_m = 0.0f;
+    float grass_density = 0.0f;
 };
 
 class Stealth {
@@ -69,6 +85,11 @@ public:
     float level_db() const { return level_; }
     float gait_db() const { return gait_; }
     float visibility() const { return vis_; }
+    // How much of the player the grass hides, 0..1, from a creature at a
+    // distance looking level (perception::grass_cover takes it from there).
+    float cover() const { return cover_; }
+    // The visibility a creature well out in the grass sees: for the HUD.
+    float hidden_visibility() const { return vis_ * (1.0f - cover_); }
     float lux() const { return lux_; }
     // The light share an ordinary eye (dark_gain 1) gets on the player.
     float light() const { return perception::light_factor(lux_, 1.0f, t_.light); }
@@ -91,6 +112,7 @@ private:
     float gait_ = perception::kSilent;
     float level_ = perception::kSilent;
     float vis_ = 0.7f;
+    float cover_ = 0.0f;
     float lux_ = 0.0f;
 };
 

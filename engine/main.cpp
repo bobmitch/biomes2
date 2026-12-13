@@ -127,6 +127,8 @@ const int   kDigSizes = int(sizeof(kDigRadii) / sizeof(kDigRadii[0]));
 const float kDigReach = 80.0f;
 // How far from the head E reaches to pick something up.
 const float kPickReach = 2.5f;
+// Walk this far from a station you are using and you have left it.
+const float kStationLeaveM = 4.0f;
 const float kDigRepeat = 0.2f;
 int   g_dig_size = 0;
 bool  g_want_dig = false, g_dig_held = false;
@@ -260,11 +262,20 @@ void update_character(float dt, float t, float vx, float vz) {
 // Both were tuned on stills by the analytic spike this replaced.
 const float kPushRadius = 0.5f;
 const float kPushStrength = 1.4f;
+// Crouched: a third of the lean over a narrower disc -- the blades part
+// round the body and stay standing (stealth's grass cover is about them).
+const float kCrouchPushRadius = 0.35f;
+const float kCrouchPushStrength = 0.45f;
 bool g_trample = true;           // --no-trample, for A/B
 // THE GORE SLIDER (docs/adr-018 decision 6; Graphics, saved; --gore <k>):
-// 0 a body fades away whole, 1 a realistic burst, up to 3 ludicrous. It
+// 0 a body fades away whole, 1 the default burst, up to 6 ludicrous. It
 // multiplies every count and the chunks' size; the body's own mass scales
-// it first.
+// it first. `kGoreScale` is what the slider's 1 MEANS against the burst the
+// numbers in creatures.json were tuned to: the default was doubled for fun
+// (2026-12-13), and doing it here keeps a saved slider meaning the same
+// "x the default" it always did.
+const float kGoreScale = 2.0f;
+const float kGoreSliderMax = 6.0f;   // 12x the tuned burst, 4x the old top of the range
 float g_gore = 1.0f;
 // --translucent-test (docs/adr-013 phase 1): the guard that the TRANSLUCENT
 // pass draws at all, draws SOFTLY rather than as a cut-out, is cut by the
@@ -1292,7 +1303,7 @@ std::vector<engine::ui::RecipeView> recipe_views(bool want_builds) {
         v.builds = d.builds();
         const engine::player::CraftResult c = want_builds ? g_surv.can_build(i) : g_surv.can_craft(i);
         v.can_make = c == engine::player::CraftResult::Ok;
-        if (!v.can_make) v.blocked = engine::player::Survival::craft_message(c);
+        if (!v.can_make) v.blocked = g_surv.craft_why(i, c);
         for (const engine::player::Ingredient& g : d.cost) {
             engine::ui::RecipeCostView cv;
             cv.id = g.item;
@@ -1753,6 +1764,58 @@ bool aim_cook(uint32_t& id, const engine::build::PieceDef** def) {
     return true;
 }
 
+// A STATION under the crosshair (a piece with a `station` block: the
+// workbench, the tanning rack): its id and row, or false. E there USES it --
+// the inventory opens on what is made at it (Survival::set_at_station).
+bool aim_station(uint32_t& id, const engine::build::PieceDef** def) {
+    if (!g_build_ok) return false;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    float dist = 0.0f;
+    if (!g_structures.aim(eye, fwd, hand, kPickReach + 0.5f, id, dist)) return false;
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q || int(q->type) >= g_pieces.size()) return false;
+    const engine::build::PieceDef& d = g_pieces[int(q->type)];
+    if (d.station.name.empty()) return false;
+    if (def) *def = &d;
+    return true;
+}
+
+// The station being used: its piece's name for the panel's title, and the
+// piece, so walking away from it leaves it (station_frame).
+std::string g_station_name;
+uint32_t g_station_piece = 0;
+
+void leave_station() {
+    if (g_surv_ok) g_surv.set_at_station("");
+    g_station_name.clear();
+    g_station_piece = 0;
+}
+
+// E on a station: use it, and open the inventory on its crafting.
+void use_station(uint32_t id, const engine::build::PieceDef& d) {
+    if (!g_surv_ok) return;
+    g_surv.set_at_station(d.station.name);
+    g_station_name = d.name;
+    g_station_piece = id;
+    if (g_ui.ready()) g_ui.run("inventory.open_station()");
+}
+
+// Leave the station once it is gone or the player has walked off it: the
+// crafting panel is the station's, so it closes with it.
+void station_frame() {
+    if (!g_surv_ok || g_surv.at_station().empty()) return;
+    const engine::build::Placed* q = g_build_ok ? g_structures.find(g_station_piece) : nullptr;
+    const float dx = q ? q->pos[0] - g_feet[0] : 1e9f, dz = q ? q->pos[2] - g_feet[2] : 1e9f;
+    if (!q || !g_walk || dx * dx + dz * dz > kStationLeaveM * kStationLeaveM) {
+        leave_station();
+        if (g_ui.ready()) g_ui.run("inventory.close()");
+    }
+}
+
 // The first raw food in the bag that this spit cooks: its rule, or -1.
 int cook_raw_in_bag(const engine::build::PieceDef& d) {
     if (!g_surv_ok) return -1;
@@ -1899,6 +1962,14 @@ void pick_up() {
         if (aim_cook(spit, &sdef) && cook_use(spit, *sdef)) return;
     }
     {
+        uint32_t st = 0;
+        const engine::build::PieceDef* stdef = nullptr;
+        if (aim_station(st, &stdef)) {
+            use_station(st, *stdef);
+            return;
+        }
+    }
+    {
         uint32_t bed = 0;
         if (aim_bed(bed) && g_surv_ok) {
             const engine::build::Placed* q = g_structures.find(bed);
@@ -2030,6 +2101,12 @@ void update_prompt() {
             g_prompt = cook_prompt(spit, *sdef);
             return;
         }
+        uint32_t st = 0;
+        const engine::build::PieceDef* stdef = nullptr;
+        if (aim_station(st, &stdef)) {
+            g_prompt = "[E] Use the " + lower_case(stdef->name);
+            return;
+        }
     }
     // A sapling says NOTHING: that it gives wood is found by hitting it.
     engine::Forage::Hit fh;
@@ -2042,6 +2119,12 @@ void update_prompt() {
         return;
     }
     g_prompt = site_prompt();
+}
+
+// The sward under the feet, into a stealth input: the one place the window
+// and the tests ask it, so a test asks what the game asks.
+void stealth_grass(engine::player::StealthInput& in, const float feet[3]) {
+    g_renderer.grass_at(feet[0], feet[2], feet[1], in.grass_m, in.grass_density);
 }
 
 // A frame of the player as creatures perceive them: what the body did, this
@@ -2070,6 +2153,7 @@ void stealth_frame(float dt) {
         g_stealth_air = air;
         const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
         in.lux = g_renderer.illuminance_at(chest);
+        stealth_grass(in, g_feet);
     }
     g_ev_jumped = g_ev_swung = g_ev_punched = g_ev_dug = false;
     g_stealth.update(dt, in);
@@ -2130,6 +2214,8 @@ struct BurstReport {
 BurstReport g_last_burst;
 float g_swell_peak = 1.0f;   // the most any torso has swollen (the reports)
 int g_trample_gore = 0;      // discs of blood and chunks pressed into the grass this frame
+int g_trample_gore_splats = 0;   // ... of which splats (each presses once, as it lands)
+int g_trample_gore_trail = 0;    // ... of which chunks moving along the ground (their path)
 uint64_t g_bursts = 0, g_corpse_fades = 0;
 std::vector<Corpse> g_corpses;
 std::vector<engine::RagdollDef> g_kind_ragdef;   // per kind; a humanoid's is g_human_ragdef
@@ -2401,10 +2487,14 @@ void stamp_trample() {
     // The player. Their feet move up to 13 cm a frame at a sprint, which is
     // a quarter of the stamp's own width, so the sweep is what makes a trail
     // rather than a dotted line.
+    // CROUCHED, they ease through it rather than tread it down: a narrower,
+    // gentler push, so a player hiding in the grass (stealth.h's cover) is
+    // not drawn standing in a clearing of their own making.
     if (g_walk) {
         const float x0 = g_have_last_feet ? g_last_feet[0] : g_feet[0];
         const float z0 = g_have_last_feet ? g_last_feet[1] : g_feet[2];
-        tm.add(x0, z0, g_feet[0], g_feet[2], kPushRadius, kPushStrength);
+        tm.add(x0, z0, g_feet[0], g_feet[2], g_crouch ? kCrouchPushRadius : kPushRadius,
+               g_crouch ? kCrouchPushStrength : kPushStrength);
     }
 
     // Creatures, nearest first, as far out as blades draw -- past that the
@@ -2521,15 +2611,27 @@ void stamp_trample() {
     // burst in a meadow showed nothing but the odd blade. Nearest first, a
     // disc wider than the thing by the reach of a blade leaning in over it,
     // and any disc another chosen one already holds is skipped -- the pool
-    // under a body is a dozen splats on top of each other. A splat presses
-    // less as it fades, so the grass stands back up as the blood goes.
+    // under a body is a dozen splats on top of each other.
+    // A SPLAT PRESSES ONCE, as it lands (`Splat::pressed`), and the map's slow
+    // fade (18 s) stands the grass back up over the splat's own ~20 s life.
+    // Re-pressed every frame it held the sward rigid under the blood for as
+    // long as it lay there, and its stamps raced the chunks' for the same
+    // texels after every fade pass. A CHUNK PAINTS ITS PATH: a swept capsule
+    // from last frame's place to this one while it is moving AND touching
+    // something (`free_t`), so it lays a trail as it tumbles and skids through
+    // the sward, and nothing at all once it has come to rest or is in the air.
+    // Pressed while it lay there, it held a patch rigid for its whole life.
     g_trample_gore = 0;
+    g_trample_gore_splats = 0;
+    g_trample_gore_trail = 0;
     // A blade leans in from this far outside what it would hide: the loot's
     // own 0.7 m disc is 0.55 m past a 0.3 m drop, and the tallest blades
     // are 1.2 m since every blade took its own height.
     const float kGoreGrassReach = 0.55f;
     {
-        struct Disc { float d2, x, z, r, s; };
+        // splat: its index, or -1 for a chunk; (x0, z0) where a chunk was last
+        // frame, so its stamp is the path between (a splat's is a point).
+        struct Disc { float d2, x, z, r, s; int splat; float x0, z0; };
         static std::vector<Disc> cand;
         cand.clear();
         const float* from = g_walk ? g_feet : nullptr;
@@ -2540,37 +2642,64 @@ void stamp_trample() {
             d2 = dx * dx + dz * dz;
             return d2 <= 60.0f * 60.0f;
         };
-        for (const engine::Splats::Splat& q : g_renderer.splats().splats()) {
-            if (q.n[1] < 0.5f) continue;                   // on a wall or a trunk: no grass to press
+        const std::vector<engine::Splats::Splat>& sl = g_renderer.splats().splats();
+        for (size_t i = 0; i < sl.size(); ++i) {
+            const engine::Splats::Splat& q = sl[i];
+            if (q.pressed) continue;                       // once, as it lands
+            if (q.n[1] < 0.5f) {                           // on a wall or a trunk: no grass to press
+                g_renderer.splats().mark_pressed(i);
+                continue;
+            }
             float d2;
             if (!near_enough(q.pos[0], q.pos[2], d2)) continue;
-            const float u = q.age / q.life;
-            const float fade = u < 0.66f ? 1.0f : (std::max)(0.0f, 1.0f - (u - 0.66f) / 0.34f);
-            if (fade <= 0.0f) continue;
-            cand.push_back(Disc{d2, q.pos[0], q.pos[2], 0.5f * q.size + kGoreGrassReach, engine::TrampleMap::kMaxLean * fade});
+            cand.push_back(Disc{d2, q.pos[0], q.pos[2], 0.5f * q.size + kGoreGrassReach, engine::TrampleMap::kMaxLean,
+                                int(i), q.pos[0], q.pos[2]});
         }
         if (g_renderer.drops().ready())
             for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
-                if (!d.gib || d.going || d.flying) continue;
+                // Settled (no longer flying) or fading: lying still, so it
+                // presses nothing. In the air: nothing under it to press.
+                if (!d.gib || d.going || !d.flying) continue;
+                if (d.free_t >= engine::Drops::kAirborneGap) continue;
+                const float mx = d.pos[0] - d.prev[0], mz = d.pos[2] - d.prev[2];
+                if (mx * mx + mz * mz < 0.004f * 0.004f) continue;   // still: at rest on the ground
                 float d2;
                 if (!near_enough(d.pos[0], d.pos[2], d2)) continue;
-                cand.push_back(Disc{d2, d.pos[0], d.pos[2], 0.5f * d.size + kGoreGrassReach, engine::TrampleMap::kMaxLean});
+                // Its own width and a little: the blades it actually ran
+                // through, not the reach of one leaning over something lying.
+                cand.push_back(Disc{d2, d.pos[0], d.pos[2], 0.5f * d.size + 0.2f, engine::TrampleMap::kMaxLean, -1,
+                                    d.prev[0], d.prev[2]});
             }
         std::sort(cand.begin(), cand.end(), [](const Disc& a, const Disc& b) { return a.d2 < b.d2; });
         static std::vector<Disc> took;
         took.clear();
         for (const Disc& c : cand) {
+            // Only a splat can be held, and only by another splat: a chunk's
+            // stamp is a moving capsule, which neither sits inside a disc nor
+            // is one to sit inside.
             bool held = false;
-            for (const Disc& t : took) {
-                const float dx = c.x - t.x, dz = c.z - t.z;
-                if (std::sqrt(dx * dx + dz * dz) + c.r <= t.r && c.s <= t.s) { held = true; break; }
+            if (c.splat >= 0)
+                for (const Disc& t : took) {
+                    if (t.splat < 0) continue;
+                    const float dx = c.x - t.x, dz = c.z - t.z;
+                    if (std::sqrt(dx * dx + dz * dz) + c.r <= t.r && c.s <= t.s) { held = true; break; }
+                }
+            if (held) {
+                // Inside a disc pressed this frame: pressed by it.
+                if (c.splat >= 0) g_renderer.splats().mark_pressed(size_t(c.splat));
+                continue;
             }
-            if (held) continue;
             const size_t before = tm.stamp_count();
-            tm.add(c.x, c.z, c.x, c.z, c.r, c.s);
-            if (tm.stamp_count() == before) break;         // the map is full: the rest are further
+            tm.add(c.x0, c.z0, c.x, c.z, c.r, c.s);
+            if (tm.stamp_count() == before) break;         // the map is full: the rest wait for a later frame
             took.push_back(c);
             ++g_trample_gore;
+            if (c.splat >= 0) {
+                g_renderer.splats().mark_pressed(size_t(c.splat));
+                ++g_trample_gore_splats;
+            } else {
+                ++g_trample_gore_trail;
+            }
         }
     }
 }
@@ -2744,6 +2873,8 @@ engine::mobs::Minds::Player minds_player() {
     p.level_db = g_stealth.level_db();
     p.visibility = g_stealth.visibility();
     p.lux = g_stealth.lux();
+    p.cover = g_stealth.cover();
+    p.cover_rule = g_stealth.tuning().grass_rule;
     return p;
 }
 
@@ -3041,7 +3172,7 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
     if (c.kind < 0 || size_t(c.kind) >= g_creature_table.kinds.size() || n <= 0 || !c.def) return;
     const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(c.kind)];
     const engine::mobs::GoreTuning& T = g_creature_table.gore;
-    const float g = (std::max)(0.0f, g_gore) * K.gore.amount;
+    const float g = (std::max)(0.0f, g_gore) * kGoreScale * K.gore.amount;
     if (c.rag) { g_physics.remove_ragdoll(c.rag); c.rag = 0; }
     // The middle, mass-weighted by part volume near enough: the parts'
     // own centres, the torso counted three times.
@@ -3098,7 +3229,7 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
     auto rnd = [&]() { h = mix(h); return float(h >> 40) / float(1ull << 24); };
     const float want = (std::max)(float(T.chunks_min), (std::min)(float(T.chunks_max), c.mass * T.chunks_per_kg));
     const int nchunks = int(std::floor(want * g + 0.5f));
-    const float sizek = 0.85f + 0.15f * (std::min)(g, 3.0f);
+    const float sizek = 0.85f + 0.15f * (std::min)(g, 6.0f);
     if (g_renderer.drops().ready() && share_sum > 0.0f)
         for (int i = 0; i < nchunks; ++i) {
             float pick = rnd() * share_sum;
@@ -3124,26 +3255,35 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
     // The spray: blood off every part, the torso most; bits and a mist from
     // the middle. The rows are the kind's own.
     const float up[3] = {0.0f, 1.0f, 0.0f};
-    auto cap = [](float v) { return (std::min)(256, (std::max)(0, int(v + 0.5f))); };
+    auto cap = [](float v) { return (std::min)(4096, (std::max)(0, int(v + 0.5f))); };
+    // A burst request holds at most kMaxBurstCount (256); a big one is
+    // several, so the slider's top end is not clamped in silence.
+    auto emit = [&](const char* row, const float at[3], float radius, float size, int count) {
+        int done = 0;
+        while (count > 0) {
+            const int k = (std::min)(count, 256);
+            done += g_renderer.emit_particles(row, at, up, radius, size, k);
+            count -= k;
+        }
+        return done;
+    };
     if (g > 0.0f) {
         for (int p = 0; p < n; ++p) {
             const float* F = frames + size_t(p) * 12;
             const float at[3] = {F[3], F[7], F[11]};
             const bool torso = c.def->parts[size_t(p)].torso;
             const int cnt = cap((torso ? 60.0f : 14.0f) * g * bodyk);
-            if (cnt > 0) R.blood += g_renderer.emit_particles(K.gore.blood.c_str(), at, up,
-                                                              c.def->parts[size_t(p)].radius, 1.0f, cnt);
+            if (cnt > 0) R.blood += emit(K.gore.blood.c_str(), at, c.def->parts[size_t(p)].radius, 1.0f, cnt);
         }
-        R.bits += g_renderer.emit_particles(K.gore.bits.c_str(), centre, up, 0.3f * std::sqrt(bodyk), 1.0f,
-                                            cap(30.0f * g * bodyk));
-        R.mist += g_renderer.emit_particles(K.gore.mist.c_str(), centre, up, 0.35f * std::sqrt(bodyk),
-                                            0.8f + 0.3f * bodyk, cap(3.0f + 3.0f * g * std::sqrt(bodyk)));
+        R.bits += emit(K.gore.bits.c_str(), centre, 0.3f * std::sqrt(bodyk), 1.0f, cap(30.0f * g * bodyk));
+        R.mist += emit(K.gore.mist.c_str(), centre, 0.35f * std::sqrt(bodyk), 0.8f + 0.3f * bodyk,
+                       cap(3.0f + 3.0f * g * std::sqrt(bodyk)));
     }
     // SPLATS (phase 4): rays out from the middle -- one straight down for
     // the pool under it, the rest mostly downward -- and where one meets
     // something that does not move, blood is laid on it. Nearer is bigger.
     if (g > 0.0f && g_renderer.splats().ready()) {
-        const int nray = (std::min)(64, int(std::floor(float(T.splats) * (std::min)(g, 3.0f) + 0.5f)));
+        const int nray = (std::min)(160, int(std::floor(float(T.splats) * (std::min)(g, 12.0f) + 0.5f)));
         const float reach = T.splat_reach_m * std::sqrt(bodyk);
         for (int i = 0; i < nray; ++i) {
             float dir[3] = {0.0f, -1.0f, 0.0f};
@@ -3869,7 +4009,10 @@ void combat_frame(float dt) {
     for (int k = 0; k < 3; ++k) t.feet[k] = g_feet[k];
     g_combat.update(dt, g_creatures.live(), t, [](const engine::mobs::Combat::Blow& b) {
         if (!g_surv_run) return;
-        g_surv.damage(b.damage);
+        // Through what they are wearing (Survival::hit). A falling tree is
+        // NOT: its blow arrives a frame's growth at a time (felling.h), and
+        // armour's curve taken off each slice would cancel a crushing weight.
+        g_surv.hit(b.damage);
         g_surv.drain(b.stamina);
         g_hurt = 1.0f;
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
@@ -5243,7 +5386,7 @@ void register_tunables() {
     toggle("trees", G, "Trees", [&] { return R.trees_on(); }, [&](bool b) { R.set_trees(b); });
     // ADR-018 decision 6: how a dead body goes. 0 it fades away whole; 1 a
     // realistic burst; 3 ludicrous. Counts and chunk size, by the body's mass.
-    range("gore", G, "Gore", 0.0f, 3.0f, 0.25f, "x", [&] { return g_gore; }, [&](float v) { g_gore = v; });
+    range("gore", G, "Gore", 0.0f, kGoreSliderMax, 0.25f, "x", [&] { return g_gore; }, [&](float v) { g_gore = v; });
     // The player's Brightness: a display gamma (dark vision's last step).
     range("brightness", G, "Brightness", 0.6f, 1.8f, 0.05f, "", [&] { return R.dark_vision().brightness; },
           [&](float v) { R.dark_vision().brightness = v; });
@@ -5834,6 +5977,9 @@ void setup_ui(HWND hwnd) {
             p.day = g_surv.day();
             p.hour = g_surv.hour();
             p.equipped = g_surv.equipped() + 1;
+            for (int k = 0; k < engine::player::kWearSlots; ++k) p.worn[k] = g_surv.worn(k) + 1;
+            p.armor = g_surv.armor();
+            p.stamina_scale = g_surv.stamina_scale();
             switch (g_surv.hand()) {
                 case engine::player::ToolUse::Axe: p.hand = "axe"; break;
                 case engine::player::ToolUse::Torch: p.hand = "torch"; break;
@@ -5844,7 +5990,8 @@ void setup_ui(HWND hwnd) {
             }
             p.crouching = g_walk && g_crouch;
             p.noise_db = g_stealth.level_db();
-            p.visibility = g_stealth.visibility();
+            // With the grass in it, as a creature out across the sward sees.
+            p.visibility = g_stealth.hidden_visibility();
             p.light = g_stealth.light();
             p.lux = g_stealth.lux();
             p.hurt = g_hurt;
@@ -5884,7 +6031,17 @@ void setup_ui(HWND hwnd) {
             v.name = d.name;
             v.description = d.description;
             v.kind = d.kind == engine::player::ItemKind::Food ? "food"
-                   : d.kind == engine::player::ItemKind::Tool ? "tool" : "resource";
+                   : d.kind == engine::player::ItemKind::Tool ? "tool"
+                   : d.kind == engine::player::ItemKind::Wear ? "wear" : "resource";
+            if (d.kind == engine::player::ItemKind::Wear) {
+                v.wear_slot = engine::player::wear_slot_name(d.wear.slot);
+                v.armor = d.wear.armor;
+                v.stamina_cost = d.wear.stamina_cost;
+            }
+            if (d.kind == engine::player::ItemKind::Tool) {
+                v.damage = d.tool.damage;
+                v.reach = d.tool.reach_m;
+            }
             v.stack = d.stack;
             v.health = d.food.health;
             v.stamina = d.food.stamina;
@@ -5910,8 +6067,11 @@ void setup_ui(HWND hwnd) {
             const int r = g_recipes.find(id);
             const engine::player::CraftResult c = g_surv.craft(r);
             if (c == engine::player::CraftResult::Ok) return std::string();
-            return std::string(engine::player::Survival::craft_message(c));
+            return g_surv.craft_why(r, c);
         };
+        g_host.station = [] { return g_surv_ok && !g_surv.at_station().empty() ? g_station_name : std::string(); };
+        g_host.station_id = [] { return g_surv_ok ? g_surv.at_station() : std::string(); };
+        g_host.leave_station = [] { leave_station(); };
         g_host.journal = [](int count) { return journal_views(count); };
         g_host.toasts = [] {
             std::vector<engine::ui::JournalView> v;
@@ -7858,7 +8018,10 @@ int run_mimic_test() {
     };
 
     // The player: where, how loud and visible, in what light.
-    struct Act { float speed = 0.0f; bool crouch = false; float lux = 50000.0f; };
+    // `grass`: the sward at the player's feet goes into the stealth input
+    // through stealth_grass, as the window's does (section 8); off, the
+    // earlier sections measure posture, speed and light alone.
+    struct Act { float speed = 0.0f; bool crouch = false; float lux = 50000.0f; bool grass = false; };
     Act act;
     float player[3] = {0, 0, 0};
     auto put_player = [&](const float p[3]) {
@@ -7885,6 +8048,7 @@ int run_mimic_test() {
             si.speed = act.speed;
             si.crouching = act.crouch;
             si.lux = act.lux;
+            if (act.grass) stealth_grass(si, player);
             g_stealth.update(dt, si);
             g_minds.update(dt, minds_player(), minds_clear);
             g_loco.update(dt, C.live(), g_feet);
@@ -8283,6 +8447,92 @@ int run_mimic_test() {
         check(loaded && a && b && b->state == CHASE && b->gait == a->gait && b->mark[0] == a->mark[0] && b->mark[2] == a->mark[2],
               "a chase saved and read back: state, gait and the place it saw them");
     }
+    // 8. Grass. A crouched, still player is seen to 0.35 x 50 = 17.5 m in
+    // daylight; in a deep sward at 12 m the grass hides them, and the
+    // controls say why: the same spot with the grass left out of the input
+    // is seen (so the line and the light are good), standing up is seen (a
+    // body taller than the grass), and a mimic 2.5 m off sees down into it.
+    std::fprintf(f, "\n8. grass\n");
+    {
+        const engine::perception::CoverRule& R = g_stealth.tuning().grass_rule;
+        check(engine::perception::grass_cover(0.6f, 2.0f, 0.0f, 2.0f, R) == 0.0f &&
+                  engine::perception::grass_cover(0.6f, 12.0f, 0.0f, 12.0f, R) == 0.6f &&
+                  engine::perception::grass_cover(0.6f, 12.0f, 9.0f, 8.0f, R) == 0.0f,
+              "the rule: nothing hidden within grass_near_m, all of it from grass_full_m on, nothing from a "
+              "slope looking down");
+        // A deep sward on the mesh near the spawn, a mimic 12 m off it on
+        // level ground with a clear line, and the 2.5 m point between.
+        float P[3] = {0, 0, 0}, Mg[3] = {0, 0, 0}, Mn[3] = {0, 0, 0};
+        float gh = 0.0f, gd = 0.0f;
+        bool site = false;
+        int tried = 0;
+        for (int ring = 0; ring < 10 && !site; ++ring)
+            for (int k = 0; k < 24 && !site; ++k) {
+                const float ra = float(k) * 0.2617994f + float(ring) * 0.13f, rr = 15.0f + 14.0f * float(ring);
+                float p0[3];
+                if (!on_mesh(g_spawn.x + std::sin(ra) * rr, g_spawn.z + std::cos(ra) * rr, p0)) continue;
+                float h0 = 0.0f, d0 = 0.0f;
+                g_renderer.grass_at(p0[0], p0[2], p0[1], h0, d0);
+                if (h0 < 0.5f || d0 < 0.6f) continue;
+                for (int j = 0; j < 8 && !site && tried < 24; ++j) {
+                    const float a = float(j) * 0.7853982f, dx = std::sin(a), dz = std::cos(a);
+                    float m0[3], mn[3];
+                    if (!on_mesh(p0[0] - dx * 12.0f, p0[2] - dz * 12.0f, m0) ||
+                        !on_mesh(p0[0] - dx * 2.5f, p0[2] - dz * 2.5f, mn))
+                        continue;
+                    if (std::fabs(m0[1] - p0[1]) > 1.5f || std::fabs(mn[1] - p0[1]) > 0.6f) continue;
+                    ++tried;
+                    if (!sight_confirm(m0, p0) || !sight_clear(mn, p0)) continue;
+                    std::memcpy(P, p0, sizeof P);
+                    std::memcpy(Mg, m0, sizeof Mg);
+                    std::memcpy(Mn, mn, sizeof Mn);
+                    gh = h0;
+                    gd = d0;
+                    site = true;
+                }
+            }
+        std::snprintf(buf, sizeof buf, "a deep sward near the spawn with a mimic 12 m off in clear sight: "
+                      "(%.1f, %.1f, %.1f), mean blade %.2f m, density %.2f", P[0], P[1], P[2], gh, gd);
+        check(site, buf);
+        if (site) {
+            auto watch = [&](const float m[3], bool crouch, bool grass, float& cover) {
+                float away[3] = {P[0] + 150.0f, 0.0f, P[2]};
+                away[1] = wg.height(away[0], away[2]);
+                put_player(away);
+                act = Act();
+                C.clear();
+                run(0.2f, nullptr, nullptr);
+                mid = C.spawn_at(mimic, m, std::atan2(P[0] - m[0], P[2] - m[2]), 10.0 * 3600.0);
+                run(0.3f, nullptr, nullptr);
+                put_player(P);
+                act.crouch = crouch;
+                act.grass = grass;
+                Seen s;
+                run(3.0f, &s, [&] { return state() == APPROACH || state() == CHASE; });
+                cover = g_stealth.cover();
+                return s;
+            };
+            float cv = 0.0f;
+            const Seen hid = watch(Mg, true, true, cv);
+            std::snprintf(buf, sizeof buf, "crouched and still in it, 12 m off: unseen (the grass hides %.0f%%): %s",
+                          100.0f * cv, trace(hid).c_str());
+            check(!has(hid, APPROACH) && !has(hid, CHASE) && cv > 0.3f, buf);
+            const Seen bare = watch(Mg, true, false, cv);
+            check(has(bare, APPROACH) || has(bare, CHASE),
+                  "... the same with the grass left out of the input: seen: " + trace(bare));
+            const Seen up = watch(Mg, false, true, cv);
+            std::snprintf(buf, sizeof buf, "... standing still in it: seen (the grass hides %.0f%% of a standing "
+                          "body): %s", 100.0f * cv, trace(up).c_str());
+            check(has(up, APPROACH) || has(up, CHASE), buf);
+            const Seen close = watch(Mn, true, true, cv);
+            check(has(close, APPROACH) || has(close, CHASE) || has(close, ALERT) || reached(state()),
+                  "... crouched in it with a mimic 2.5 m off: seen (the near rule itself is the arithmetic check above): " + trace(close));
+        }
+        // Built or dug ground grows nothing to hide in.
+        float bh = 0.0f, bd = 0.0f;
+        g_renderer.grass_at(P[0], P[2], P[1] + 2.0f, bh, bd);
+        check(bh == 0.0f && bd == 0.0f, "two metres above the ground (a deck, a ledge) there is no grass to hide in");
+    }
     C.clear();
     run(0.05f, nullptr, nullptr);
     std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());
@@ -8603,6 +8853,36 @@ int run_combat_test() {
         std::snprintf(buf, sizeof buf, "... and does once it is over (%llu blows)",
                       (unsigned long long)g_combat.blows_landed());
         check(g_combat.blows_landed() > one, buf);
+    }
+
+    // 1b. The same blow on a player in the shipping LEATHER set, put on
+    // through the hotbar's own path: armour off the blow by Valheim's curve.
+    std::fprintf(f, "\n1b. in leather\n");
+    {
+        const char* set[] = {"leather_cap", "leather_tunic", "leather_trousers"};
+        bool all = true;
+        for (const char* id : set) {
+            const int it = g_items.find(id);
+            if (it < 0) { all = false; continue; }
+            g_surv.give(it, 1);
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == it) use_hotbar_slot(i);
+        }
+        const float armor = g_surv.armor();
+        std::snprintf(buf, sizeof buf, "the leather set is worn: armour %.2f, stamina costs x%.2f", armor,
+                      g_surv.stamina_scale());
+        check(all && armor > 5.0f && g_surv.stamina_scale() > 1.1f, buf);
+        const unsigned long long n0 = g_combat.blows_landed();
+        const float h0 = g_surv.health();
+        run(MK.attack.recover_s + MK.attack.windup_s + 1.0f, [&] { return g_combat.blows_landed() > n0; });
+        const float want = engine::player::Survival::armor_reduce(MK.attack.damage, armor);
+        std::snprintf(buf, sizeof buf, "its %.0f-point blow took %.2f health through armour %.2f (want %.2f)",
+                      MK.attack.damage, h0 - g_surv.health(), armor, want);
+        check(g_combat.blows_landed() > n0 && std::fabs((h0 - g_surv.health()) - want) < 0.01f, buf);
+        // Off again, so what follows measures the bare player.
+        for (int p = 0; p < engine::player::kWearSlots; ++p)
+            if (g_surv.worn(p) >= 0) use_hotbar_slot(g_surv.worn(p));
+        check(g_surv.armor() == 0.0f, "... and off again");
     }
 
     // 2. The player swings back: the axe takes it down.
@@ -8952,8 +9232,11 @@ int run_combat_test() {
             check(g0 && w0 >= 1 && w0 <= 2 && m0 >= 1 && m0 <= 2 && t0 == w0 + m0, buf);
             std::snprintf(buf, sizeof buf, "D5 a two-star amalthea leaves %d wool and %d mutton (3-6 each: x3)", w2, m2);
             check(g2 && w2 >= 3 && w2 <= 6 && m2 >= 3 && m2 <= 6 && t2 == w2 + m2, buf);
-            std::snprintf(buf, sizeof buf, "D5 a one-star mouflon leaves %d mutton (2-6: x2) and %d wool", mf, wf);
-            check(gf && mf >= 2 && mf <= 6 && wf == 0 && tf == mf, buf);
+            // ... and its SKIN, one a mouflon, which is what leather is made
+            // from (the rest of the total once the mutton is counted).
+            std::snprintf(buf, sizeof buf, "D5 a one-star mouflon leaves %d mutton (2-6: x2), %d skin (2: x2) and %d wool",
+                          mf, tf - mf, wf);
+            check(gf && mf >= 2 && mf <= 6 && wf == 0 && tf - mf == 2, buf);
             // ... and the same creature always leaves the same thing.
             {
                 engine::mobs::Mob probe;
@@ -10236,8 +10519,9 @@ int run_wildlife_test() {
                 g_renderer.capture(v, path, e2);
                 std::fprintf(f, "      %s\n", path);
             };
+            int trail_peak = 0, trail_frames = 0;   // chunk trails pressed during the last kill's flight
             // One kill and its whole life, at a slider setting; what it did.
-            auto kill_one = [&](float gore, bool stills, BurstReport& R, bool& burst, bool& faded) {
+            auto kill_one =[&](float gore, bool stills, BurstReport& R, bool& burst, bool& faded) {
                 g_gore = gore;
                 const uint64_t b0 = g_bursts, f0 = g_corpse_fades;
                 const uint32_t id = C.spawn_at(sheep, a, std::atan2(a[2] - player[2], -(a[0] - player[0])), noon);
@@ -10269,16 +10553,32 @@ int run_wildlife_test() {
                 faded = g_corpse_fades > f0;
                 R = g_last_burst;
                 float knocked = 0.0f;
+                // The grass each frame of the flight, as a window frame
+                // presses it: the chunks paint their path while they move
+                // along the ground, and stop when they come to rest.
+                trail_peak = 0;
+                trail_frames = 0;
+                auto press = [&]() {
+                    g_renderer.trample().clear_stamps();
+                    stamp_trample();
+                    trail_peak = (std::max)(trail_peak, g_trample_gore_trail);
+                    if (g_trample_gore_trail > 0) ++trail_frames;
+                    g_renderer.trample().clear_stamps();
+                };
                 timing = true;
                 for (int k = 0; k < 20; ++k) {
                     tick();
+                    press();
                     const float dx = g_feet[0] - feet0[0], dz = g_feet[2] - feet0[2];
                     knocked = (std::max)(knocked, std::sqrt(dx * dx + dz * dz));
                     if (stills && k == 8) still("build/gore_burst.bmp", a);
                 }
                 timing = false;
                 float meat1[3] = {meat0[0], meat0[1], meat0[2]};
-                for (int k = 0; k < 360; ++k) tick();
+                for (int k = 0; k < 360; ++k) {
+                    tick();
+                    press();
+                }
                 for (const engine::Drops::Drop& d : g_renderer.drops().drops())
                     if (d.id == meat) std::memcpy(meat1, d.pos, sizeof meat1);
                 const float mdx = meat1[0] - meat0[0], mdz = meat1[2] - meat0[2];
@@ -10293,11 +10593,14 @@ int run_wildlife_test() {
             bool b1 = false, f1 = false, b3 = false, f3 = false, b0 = false, f0 = false;
             kill_one(1.0f, true, r1, b1, f1);
             const float peak1 = g_swell_peak;
+            const int trail_peak1 = trail_peak, trail_frames1 = trail_frames;
             std::snprintf(buf, sizeof buf, "W13 at gore 1 it swells (torso to %.2fx of a %.2f) and bursts", peak1,
                           g_creature_table.gore.swell);
             check(b1 && !f1 && peak1 > 1.0f + 0.9f * (g_creature_table.gore.swell - 1.0f), buf);
             const engine::mobs::GoreTuning& GT = g_creature_table.gore;
-            const float want = (std::max)(float(GT.chunks_min), (std::min)(float(GT.chunks_max), r1.mass * GT.chunks_per_kg));
+            // The slider's 1 is kGoreScale times the tuned burst.
+            const float want = kGoreScale * (std::max)(float(GT.chunks_min),
+                                                       (std::min)(float(GT.chunks_max), r1.mass * GT.chunks_per_kg));
             std::snprintf(buf, sizeof buf,
                           "W13 a %.0f kg sheep bursts into %d chunks (want %.0f), %d blood, %d bits, %d mist; the blast "
                           "moved %d bodies and re-threw %d drops",
@@ -10345,19 +10648,28 @@ int run_wildlife_test() {
                               worst_g, dist_max);
                 check(r1.splats >= 6 && size_t(r1.splats) == sp.size() && up >= 4 && on_ground == up &&
                           dist_max < g_creature_table.gore.splat_reach_m * 2.0f, buf);
-                // The grass is pressed round them: a frame's stamps with the
-                // blood and chunks there, against what they leave alone.
+                // The grass: the chunks painted their paths while they moved
+                // along the ground (a frame pressed through the flight, as the
+                // window presses it), every splat pressed ONCE as it landed,
+                // and now that all of it lies still a frame presses nothing --
+                // no splat again and no chunk at rest -- so the map's fade
+                // stands the sward back up.
                 {
-                    g_renderer.trample().clear_stamps();
-                    stamp_trample();
-                    const size_t with = g_renderer.trample().stamp_count();
-                    const int gore = g_trample_gore;
-                    int lying_gibs = 0;
+                    int lying_gibs = 0, unpressed = 0;
                     for (const engine::Drops::Drop& d : g_renderer.drops().drops())
                         if (d.gib && !d.going && !d.flying) ++lying_gibs;
-                    std::snprintf(buf, sizeof buf, "W13 the grass is pressed round the blood and the chunks: %d discs "
-                                  "for %zu splats and %d chunks (%zu stamps in all)", gore, sp.size(), lying_gibs, with);
-                    check(gore >= 4 && gore <= int(sp.size()) + lying_gibs, buf);
+                    for (const engine::Splats::Splat& q : sp)
+                        if (!q.pressed) ++unpressed;
+                    std::snprintf(buf, sizeof buf, "W13 the chunks painted their paths through the grass: up to %d "
+                                  "trails a frame, on %d frames of the flight; %d splats not pressed yet",
+                                  trail_peak1, trail_frames1, unpressed);
+                    check(trail_peak1 >= 3 && trail_frames1 >= 5 && unpressed == 0, buf);
+                    g_renderer.trample().clear_stamps();
+                    stamp_trample();
+                    std::snprintf(buf, sizeof buf, "W13 ... and at rest nothing presses: %d discs (%d splats, %d trails) "
+                                  "with %d chunks lying there", g_trample_gore, g_trample_gore_splats,
+                                  g_trample_gore_trail, lying_gibs);
+                    check(g_trample_gore == 0 && lying_gibs >= 4, buf);
                     g_renderer.trample().clear_stamps();
                 }
                 // In the picture: the same still with the layer off, twice,
@@ -13285,9 +13597,19 @@ int run_craft_test() {
         std::vector<std::pair<std::string, int> > st;
         st.push_back(std::make_pair(std::string("bench"), 1));
         s.set_stations(st);
-        check(s.can_craft(r_planks) == CraftResult::Ok, "a bench in reach, and the planks can be made");
+        // MADE AT the bench, not near it: in reach is not enough until the
+        // player uses it (E on it: Survival::set_at_station).
+        check(s.can_craft(r_planks) == CraftResult::AtStation,
+              "a bench in reach but not in use: the planks are made AT it (" + s.craft_why(r_planks, s.can_craft(r_planks)) + ")");
+        check(s.can_craft(r_mallet) != CraftResult::AtStation, "... while what the hands make needs no station");
+        s.set_at_station("bench");
+        check(s.can_craft(r_planks) == CraftResult::Ok, "using the bench, and the planks can be made");
+        s.set_at_station("loom");
+        check(s.can_craft(r_planks) == CraftResult::AtStation, "... and not while using some other station");
+        s.set_at_station("bench");
         s.set_stations(std::vector<std::pair<std::string, int> >());
         check(s.can_craft(r_planks) == CraftResult::NoStation, "... and not once it is out of reach again");
+        s.set_at_station("");
     }
     check(s.can_craft(r_bench) == CraftResult::NeedsBuilding, "a piece is built, not crafted");
 
@@ -13417,6 +13739,82 @@ int run_craft_test() {
             const int club = SI.find("club");
             check(club >= 0 && engine::player::swings(SI[club].use), "so does the club");
             check(jh >= 0 && !engine::player::swings(SI[jh].use), "the jackhammer does not");
+
+            // STATIONS ARE USED, NOT STOOD NEAR: the stone axe is made AT
+            // the workbench, and a skin teaches the tanning rack and the
+            // leather made at it.
+            const int r_sa = SR.find("stone_axe"), r_leather = SR.find("leather"), r_rack = SR.find("tanning_rack");
+            const int stone = SI.find("stone"), skin = SI.find("skin"), leather = SI.find("leather");
+            check(r_sa >= 0 && r_leather >= 0 && r_rack >= 0 && stone >= 0 && skin >= 0 && leather >= 0,
+                  "the stone axe, leather and the tanning rack, and skin, are in the tables");
+            if (r_sa >= 0 && r_leather >= 0 && r_rack >= 0 && stone >= 0 && skin >= 0 && leather >= 0) {
+                sp.give(w, 12);
+                sp.give(stone, 2);
+                std::vector<std::pair<std::string, int> > st;
+                st.push_back(std::make_pair(std::string("workbench"), 1));
+                sp.set_stations(st);
+                const CraftResult by = sp.can_craft(r_sa);
+                check(by == CraftResult::AtStation,
+                      "beside a workbench but not using it, the stone axe says: " + sp.craft_why(r_sa, by));
+                sp.set_at_station("workbench");
+                check(sp.craft(r_sa) == CraftResult::Ok, "using the workbench (E), the stone axe is made");
+                check(!sp.known(r_leather) && !sp.known(r_rack), "with no skin ever held, no leather and no rack");
+                sp.give(skin, 2);
+                check(sp.known(r_leather) && sp.known(r_rack), "a skin teaches the tanning rack and leather");
+                check(SR[r_rack].builds() && SR[r_rack].station == "workbench" && sp.can_build(r_rack) == CraftResult::Ok,
+                      "the rack is BUILT within reach of a workbench");
+                const CraftResult nr = sp.can_craft(r_leather);
+                check(nr == CraftResult::NoStation, "no rack in reach: " + sp.craft_why(r_leather, nr));
+                st.push_back(std::make_pair(std::string("tanning_rack"), 1));
+                sp.set_stations(st);
+                const CraftResult wb = sp.can_craft(r_leather);
+                check(wb == CraftResult::AtStation, "a rack in reach, still using the workbench: " + sp.craft_why(r_leather, wb));
+                sp.set_at_station("tanning_rack");
+                check(sp.craft(r_leather) == CraftResult::Ok && sp.inventory().count_of(leather) == 1 &&
+                          sp.inventory().count_of(skin) == 1,
+                      "using the rack, a skin becomes leather");
+                sp.set_at_station("");
+
+                // CLOTHING AND THE SPEAR, made at the workbench: leather is
+                // the heavy set, wool the light one, and the trade between
+                // them is armour against stamina.
+                const int wool = SI.find("wool");
+                const char* heavy[] = {"leather_cap", "leather_tunic", "leather_trousers"};
+                const char* light[] = {"wool_hood", "wool_tunic", "wool_leggings"};
+                float ha = 0.0f, hs = 0.0f, la = 0.0f, ls = 0.0f;
+                bool rows = wool >= 0 && SR.find("spear") >= 0;
+                for (int k = 0; k < 3; ++k) {
+                    const int a = SI.find(heavy[k]), b = SI.find(light[k]);
+                    const int ra = SR.find(heavy[k]), rb = SR.find(light[k]);
+                    rows = rows && a >= 0 && b >= 0 && ra >= 0 && rb >= 0 && SR[ra].station == "workbench" &&
+                           SR[rb].station == "workbench" && SI[a].kind == engine::player::ItemKind::Wear &&
+                           SI[b].kind == engine::player::ItemKind::Wear && SI[a].wear.slot == k && SI[b].wear.slot == k;
+                    if (a >= 0) { ha += SI[a].wear.armor; hs += SI[a].wear.stamina_cost; }
+                    if (b >= 0) { la += SI[b].wear.armor; ls += SI[b].wear.stamina_cost; }
+                }
+                char b3[240];
+                std::snprintf(b3, sizeof b3,
+                              "a head, chest and legs of each, made at the workbench: leather armour %.2f for +%.0f%% "
+                              "stamina, wool armour %.2f for +%.0f%%",
+                              ha, hs * 100.0f, la, ls * 100.0f);
+                check(rows && ha > la && hs > ls, b3);
+                if (rows) {
+                    check(sp.known(SR.find("leather_tunic")) && sp.known(SR.find("spear")),
+                          "holding leather teaches the leather clothes and the spear");
+                    check(!sp.known(SR.find("wool_tunic")), "... and not the wool ones");
+                    sp.give(wool, 4);
+                    check(sp.known(SR.find("wool_tunic")), "holding wool teaches the wool clothes");
+                    sp.set_at_station("workbench");
+                    const int sk = SI.find("spear");
+                    sp.give(stone, 2);   // the stone axe spent the first two
+                    check(sp.craft(SR.find("wool_tunic")) == CraftResult::Ok, "a wool tunic, made at the bench");
+                    sp.give(leather, 1);
+                    check(sp.craft(SR.find("spear")) == CraftResult::Ok && sp.inventory().count_of(sk) == 1 &&
+                              SI[sk].use == ToolUse::Weapon,
+                          "a leather-wrapped spear, made at the bench, swings as a weapon");
+                    sp.set_at_station("");
+                }
+            }
         }
     }
 
@@ -14361,7 +14759,10 @@ int run_survival_test(HWND hwnd) {
                          "  {\"id\": \"b\", \"name\": \"B\", \"kind\": \"food\", \"stack\": 50, \"food\": {\"health\": 20, \"stamina\": 10, \"regen\": 1, \"duration_s\": 200}},\n"
                          "  {\"id\": \"c\", \"name\": \"C\", \"kind\": \"food\", \"stack\": 50, \"food\": {\"health\": 5, \"stamina\": 5, \"regen\": 1, \"duration_s\": 50}},\n"
                          "  {\"id\": \"d\", \"name\": \"D\", \"kind\": \"food\", \"stack\": 50, \"food\": {\"health\": 8, \"stamina\": 8, \"regen\": 1, \"duration_s\": 100}},\n"
-                         "  {\"id\": \"axe\", \"name\": \"Axe\", \"kind\": \"tool\", \"use\": \"axe\"}\n"
+                         "  {\"id\": \"axe\", \"name\": \"Axe\", \"kind\": \"tool\", \"use\": \"axe\"},\n"
+                         "  {\"id\": \"light\", \"name\": \"Light\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 1, \"stamina_cost\": 0}},\n"
+                         "  {\"id\": \"heavy\", \"name\": \"Heavy\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 6, \"stamina_cost\": 0.2}},\n"
+                         "  {\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"armor\": 2, \"stamina_cost\": 0.1}}\n"
                          " ]}\n");
         std::fclose(jf);
         ItemTable T;
@@ -14519,6 +14920,69 @@ int run_survival_test(HWND hwnd) {
             // decision 10: the reader keeps the hour it had (new_game's 0).
             check(close_to(r.game_seconds(), 0.0, 1e-2) && std::fabs(s.game_seconds()) > 1.0,
                   "the character save does not carry the clock (the world's)");
+        }
+
+        // --- A1b. clothing: armour, and the stamina it costs ---------------
+        std::fprintf(f, "\nA1b. clothing (light: chest 1 armour; heavy: chest 6, +20%% stamina; hat: head 2, +10%%)\n");
+        {
+            using engine::player::kWearChest;
+            using engine::player::kWearHead;
+            check(close_to(Survival::armor_reduce(8, 0), 8, 1e-4) && close_to(Survival::armor_reduce(8, 2), 6, 1e-4) &&
+                      close_to(Survival::armor_reduce(8, 6), 64.0 / 24.0, 1e-4) &&
+                      close_to(Survival::armor_reduce(10, 5), 5, 1e-4) && close_to(Survival::armor_reduce(10, 4.999f), 5.001, 1e-3),
+                  "Valheim's curve: under half the blow armour comes straight off, over it dmg^2 / 4a, and the two "
+                  "meet at half (8 vs 2 -> 6, 8 vs 6 -> 2.67, 10 vs 5 -> 5)");
+            Survival w;
+            w.init(&T);
+            w.new_game(8.0f);
+            const int LIGHT = T.find("light"), HEAVY = T.find("heavy"), HAT = T.find("hat");
+            check(LIGHT >= 0 && HEAVY >= 0 && HAT >= 0 && T[HEAVY].kind == engine::player::ItemKind::Wear &&
+                      T[HEAVY].wear.slot == kWearChest && T[HEAVY].stack == 1,
+                  "the table's garments load as wear, one to a stack");
+            w.give(HEAVY, 1);
+            w.give(LIGHT, 1);
+            w.give(HAT, 1);
+            int sh = -1, sl = -1, st = -1;
+            for (int i = 0; i < Inventory::kSlots; ++i) {
+                if (w.inventory().at(i).empty()) continue;
+                if (w.inventory().at(i).item == HEAVY) sh = i;
+                if (w.inventory().at(i).item == LIGHT) sl = i;
+                if (w.inventory().at(i).item == HAT) st = i;
+            }
+            check(w.armor() == 0.0f && w.stamina_scale() == 1.0f && w.worn(kWearChest) < 0,
+                  "carried is not worn: armour 0, stamina x1");
+            w.use_slot(sh);
+            char b2[200];
+            std::snprintf(b2, sizeof b2, "put on the heavy one: worn on the chest, armour %.1f, stamina x%.2f",
+                          w.armor(), w.stamina_scale());
+            check(w.worn(kWearChest) == sh && close_to(w.armor(), 6, 1e-4) && close_to(w.stamina_scale(), 1.2, 1e-4), b2);
+            const float s0 = w.stamina();
+            check(w.spend(10.0f) && close_to(s0 - w.stamina(), 12.0, 1e-3), "a 10-stamina action costs 12 in it");
+            w.use_slot(sl);
+            check(w.worn(kWearChest) == sl && close_to(w.armor(), 1, 1e-4) && close_to(w.stamina_scale(), 1.0, 1e-4),
+                  "putting on the light one swaps it for the heavy (one garment a part)");
+            w.use_slot(st);
+            check(w.worn(kWearHead) == st && close_to(w.armor(), 3, 1e-4) && close_to(w.stamina_scale(), 1.1, 1e-4),
+                  "a hat on top: armour 3, stamina x1.10");
+            const float h0 = w.health();
+            const float took = w.hit(8.0f);
+            check(close_to(took, 5, 1e-4) && close_to(h0 - w.health(), 5, 1e-4), "an 8-point blow through armour 3 takes 5");
+            int to = -1;
+            for (int i = Inventory::kSlots - 1; i >= 0 && to < 0; --i) if (w.inventory().at(i).empty()) to = i;
+            w.move_slot(st, to);
+            check(w.worn(kWearHead) == to, "moving the worn hat in the bag keeps it worn");
+            std::string e3;
+            const bool saved3 = w.save("build/survival_test_worn.txt", e3);
+            Survival r3;
+            r3.init(&T);
+            r3.new_game(0.0f);
+            const bool loaded3 = r3.load("build/survival_test_worn.txt", e3);
+            check(saved3 && loaded3 && r3.worn(kWearHead) == to && r3.worn(kWearChest) == sl && close_to(r3.armor(), 3, 1e-4),
+                  "what is worn comes back through a save " + e3);
+            w.use_slot(sl);
+            check(w.worn(kWearChest) < 0 && close_to(w.armor(), 2, 1e-4), "using it again takes it off");
+            w.strip_inventory();
+            check(w.worn(kWearHead) < 0 && w.armor() == 0.0f, "a death's grave takes what was worn with everything else");
         }
     }
 
@@ -16611,8 +17075,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     const float nn[3] = {0.0f, 1.0f, 0.0f};
                     g_renderer.splats().add(at, nn, 0.4f + 0.6f * rnd(), red, 1e6f, uint32_t(i) * 7919u);
                 }
-                // Pressed into the grass as the window would press them
-                // every frame, held for the still.
+                // Pressed into the grass as they land, and held for the
+                // still (the window presses each once and lets it recover).
                 if (g_trample && n > 0) {
                     g_renderer.trample().clear_stamps();
                     stamp_trample();
@@ -22710,6 +23174,66 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const uint32_t bench_id = g_structures.pieces().empty() ? 0 : g_structures.pieces()[0].id;
         float bench_at[3] = {site[0], site[1], site[2]};
         if (bench_id) for (int k = 0; k < 3; ++k) bench_at[k] = g_structures.pieces()[0].pos[k];
+
+        // --- 1b. USING the bench: E on it, through the window's own path ----
+        // What is made at a station is made AT it: E on the bench opens its
+        // crafting (pick_up -> use_station), the stone axe is refused until
+        // then and made after, and walking off it leaves it (station_frame).
+        std::fprintf(f, "\n1b. using the workbench (E)\n");
+        if (bench_id && g_surv_ok) {
+            const float feet0[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            const bool was_cap = g_captured, was_pause = g_paused, was_walk = g_walk;
+            // Hands empty: with the hammer out, the crosshair is the build line.
+            const int eq = g_surv.equipped();
+            if (eq >= 0) g_surv.use_slot(eq);
+            // Stand 1.6 m off the bench, on the side the player came from.
+            float ax = feet0[0] - bench_at[0], az = feet0[2] - bench_at[2];
+            const float al = (std::max)(0.01f, std::sqrt(ax * ax + az * az));
+            ax /= al; az /= al;
+            g_feet[0] = bench_at[0] + ax * 1.6f;
+            g_feet[2] = bench_at[2] + az * 1.6f;
+            g_feet[1] = g_renderer.ground_below(g_feet[0], g_feet[2], bench_at[1] + 2.0f);
+            g_walk = true;
+            g_captured = true;
+            g_paused = false;
+            float head[3];
+            chop_origin(head);
+            float dir[3] = {bench_at[0] - head[0], bench_at[1] + 0.6f - head[1], bench_at[2] - head[2]};
+            const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            for (int k = 0; k < 3; ++k) dir[k] /= dl;
+            g_camera.yaw = std::atan2(dir[0], dir[2]);
+            g_camera.pitch = std::asin(dir[1]);
+            g_camera.x = head[0] - dir[0] * g_cam_dist;
+            g_camera.y = head[1] - dir[1] * g_cam_dist;
+            g_camera.z = head[2] - dir[2] * g_cam_dist;
+            build_frame(0.0f);   // the stations in reach
+            const int stone = g_items.find("stone"), sax = g_items.find("stone_axe");
+            const int r_sa = g_recipes.find("stone_axe");
+            if (stone >= 0) g_surv.give(stone, 2);
+            const engine::player::CraftResult before = r_sa >= 0 ? g_surv.can_craft(r_sa) : engine::player::CraftResult::NoRecipe;
+            check(before == engine::player::CraftResult::AtStation,
+                  "beside the bench, not using it, the stone axe says: " + g_surv.craft_why(r_sa, before));
+            update_prompt();
+            check(g_prompt == "[E] Use the workbench", "facing the bench, the prompt says so: " + g_prompt);
+            pick_up();
+            check(g_surv.at_station() == "workbench" && g_station_name == "Workbench",
+                  "E on it: using the workbench (" + g_surv.at_station() + ")");
+            const int had = sax >= 0 ? g_surv.inventory().count_of(sax) : 0;
+            const engine::player::CraftResult made = r_sa >= 0 ? g_surv.craft(r_sa) : engine::player::CraftResult::NoRecipe;
+            check(made == engine::player::CraftResult::Ok && sax >= 0 && g_surv.inventory().count_of(sax) == had + 1,
+                  "... and the stone axe is made there " + g_surv.craft_why(r_sa, made));
+            // Walk off it.
+            g_feet[0] = bench_at[0] + ax * (kStationLeaveM + 2.0f);
+            g_feet[2] = bench_at[2] + az * (kStationLeaveM + 2.0f);
+            station_frame();
+            check(g_surv.at_station().empty(), "walking off the bench leaves it");
+            leave_station();
+            for (int k = 0; k < 3; ++k) g_feet[k] = feet0[k];
+            if (eq >= 0) g_surv.use_slot(eq);   // the hammer back in hand for what follows
+            g_captured = was_cap;
+            g_paused = was_pause;
+            g_walk = was_walk;
+        }
 
         // --- 2. the hut ----------------------------------------------------
         std::fprintf(f, "\n2. a 4 x 4 hut: floors, walls with a doorway, and a roof\n");
@@ -31203,6 +31727,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_felling.update(g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z, float(dt));
         drops_frame(float(dt));
         build_frame(float(dt));
+        station_frame();
         for (const engine::TreeFelling::Impact& im : g_felling.impacts())
             if (im.felled) hud_say("Timber! -- it took another down with it");
         g_felling.clear_impacts();

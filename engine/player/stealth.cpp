@@ -55,6 +55,7 @@ void Stealth::update(float dt, const StealthInput& in) {
         gait_ = perception::kSilent;
         level_ = spike_;
         vis_ = t_.vis_still;
+        cover_ = 0.0f;
         return;
     }
     auto raise = [&](float db) { if (db > spike_) spike_ = db; };
@@ -69,6 +70,14 @@ void Stealth::update(float dt, const StealthInput& in) {
     gait_ = footing ? gait_level(in.speed, in.crouching, in.swimming, in.wading) : perception::kSilent;
     level_ = gait_ > spike_ ? gait_ : spike_;
     vis_ = gait_visibility(in.speed, in.crouching, in.swimming);
+    // Grass hides only someone standing in it: not swimming, not in the air.
+    cover_ = 0.0f;
+    if (in.grounded && !in.swimming && in.grass_m > 0.0f && in.grass_density > 0.0f) {
+        const float body = in.crouching ? t_.grass_body_crouch_m : t_.grass_body_stand_m;
+        const float full = t_.grass_full > 0.0f ? clamp01(in.grass_density / t_.grass_full) : 1.0f;
+        cover_ = t_.grass_hide_max * clamp01(in.grass_m / body) * full;
+        if (in.speed >= kMoving) cover_ *= t_.grass_moving;
+    }
 }
 
 }  // namespace player

@@ -67,7 +67,8 @@ function craft.info_rml()
 					esc(c.name), c.need, c.have)
 			end
 			if r.station ~= "" then
-				out[#out + 1] = string.format('<div class="stat">At a <span>%s</span></div>', esc(r.station))
+				out[#out + 1] = string.format('<div class="stat">Made at a <span>%s</span></div>',
+					esc((r.station:gsub("_", " "))))
 			end
 			if r.builds then
 				out[#out + 1] = "<p>Built with the hammer, not made here.</p>"
@@ -82,9 +83,27 @@ function craft.info_rml()
 	return nil
 end
 
+-- What is made HERE first: at a station, its own recipes, then what the
+-- hands make; with the hands (Tab), theirs, then what is made at a station,
+-- each saying which -- so a player knows where to take the stone and wood.
+local function ordered(list, here)
+	local a, b = {}, {}
+	for _, r in ipairs(list) do
+		if r.station == here then a[#a + 1] = r else b[#b + 1] = r end
+	end
+	for _, r in ipairs(b) do a[#a + 1] = r end
+	return a
+end
+
 function craft.refresh()
 	if not doc then return end
-	local list = engine.recipes()
+	local station_name, station_id = engine.station()
+	local list = ordered(engine.recipes(), station_id or "")
+	local title = doc:GetElementById("crafttitle")
+	if title then
+		local t = (station_name and station_name ~= "") and ("At the " .. string.lower(station_name)) or "Crafting by hand"
+		if title.inner_rml ~= t then title.inner_rml = t end
+	end
 	local rows = {}
 	if #list == 0 then
 		rows[#rows + 1] = '<div class="none">Nothing yet. Pick things up: a recipe is learned ' ..
@@ -92,9 +111,13 @@ function craft.refresh()
 	end
 	local last_cat = nil
 	for _, r in ipairs(list) do
-		if r.category ~= last_cat then
-			last_cat = r.category
-			rows[#rows + 1] = string.format('<div class="cat">%s</div>', esc(r.category))
+		local cat = r.category
+		if r.station ~= "" and r.station ~= station_id then
+			cat = cat .. " -- at a " .. (r.station:gsub("_", " "))
+		end
+		if cat ~= last_cat then
+			last_cat = cat
+			rows[#rows + 1] = string.format('<div class="cat">%s</div>', esc(cat))
 		end
 		local cls = "crow"
 		if not r.can_make then cls = cls .. " off" end
