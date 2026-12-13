@@ -11,6 +11,17 @@
 #include <vector>
 
 namespace engine {
+
+uint32_t WorldGpu::field_id_for(uint64_t seed) {
+    uint64_t h = 1469598103934665603ull;
+    const uint64_t parts[2] = {static_cast<uint64_t>(worldgen::kGeneratorVersion), seed};
+    for (int i = 0; i < 2; ++i) {
+        h ^= parts[i];
+        h *= 1099511628211ull;
+    }
+    return static_cast<uint32_t>(h ^ (h >> 32));
+}
+
 namespace {
 
 std::string hr_text(const char* what, HRESULT hr) {
@@ -109,16 +120,7 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     // so there is nothing to read and nothing that can fail. Before that this
     // parsed golden.json at startup, which put a JSON parse and a file open on
     // the path between the engine and its own world.
-    {
-        uint64_t h = 1469598103934665603ull;
-        const uint64_t parts[2] = {
-            static_cast<uint64_t>(worldgen::kGeneratorVersion), seed};
-        for (int i = 0; i < 2; ++i) {
-            h ^= parts[i];
-            h *= 1099511628211ull;
-        }
-        field_id_ = static_cast<uint32_t>(h ^ (h >> 32));
-    }
+    field_id_ = field_id_for(seed);
 
     // PROTOTYPE: BIOMES_L0="key=value,..." sets the layer 0 prototype's
     // WorldParams (docs/worldgen-design.md, "Layer 0, proposed") so the engine

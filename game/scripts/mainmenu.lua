@@ -1,0 +1,284 @@
+-- The main menu (game/ui/mainmenu.rml): what a window opens on. Pick a
+-- character and a world -- either may be new -- and play. Any character goes
+-- into any world (ADR-015 decision 10). A world made by another world
+-- generator version is listed but cannot be played; Regenerate keeps it
+-- under a versioned name and makes a fresh world from the same seed.
+--
+-- The engine decides whether entering happens in place (the world behind the
+-- menu is that seed) or by starting the engine again; engine.play says which.
+--
+-- Global, because the document's inline handlers run in the global
+-- environment.
+
+local widgets = require("widgets")
+local esc = widgets.escape
+
+mainmenu = {}
+
+local doc
+local open = false
+local screen = "main"
+local saves = {worlds = {}, characters = {}}
+local sel_char, sel_world      -- names; a pending new one is in new_char / new_world
+local new_char                 -- a name not yet on disk
+local new_world                -- {name =, seed =}
+local confirm                  -- "world:<name>" / "character:<name>": the second click deletes
+-- Rebuilt on the next update, never inside the click that asked for it: a
+-- handler that replaces the list holding the element being clicked tears it
+-- out from under the event being dispatched.
+local dirty = false
+
+local function find_world(name)
+	for _, w in ipairs(saves.worlds) do
+		if w.name == name then return w end
+	end
+end
+
+local function have_char(name)
+	for _, c in ipairs(saves.characters) do
+		if c.name == name then return true end
+	end
+	return false
+end
+
+local function say(text)
+	local id = screen == "play" and "message" or "message-main"
+	doc:GetElementById(id).inner_rml = esc(text or "")
+end
+
+-- A name as the engine will store it: letters, digits, '_' and '-'.
+local function clean(s)
+	s = (s or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
+	return s:sub(1, 32)
+end
+
+local function refresh()
+	saves = engine.saves()
+	if sel_char and not have_char(sel_char) and sel_char ~= new_char then sel_char = nil end
+	if sel_world and not find_world(sel_world) and not (new_world and sel_world == new_world.name) then
+		sel_world = nil
+	end
+	if not sel_char then
+		if have_char(saves.last_character) then sel_char = saves.last_character
+		elseif saves.characters[1] then sel_char = saves.characters[1].name end
+	end
+	if not sel_world then
+		local w = find_world(saves.last_world)
+		if w and w.playable then sel_world = w.name
+		else
+			for _, x in ipairs(saves.worlds) do
+				if x.playable then sel_world = x.name break end
+			end
+		end
+	end
+end
+
+local function hour_text(h)
+	local hh = math.floor(h)
+	return string.format("%02d:%02d", hh, math.floor((h - hh) * 60))
+end
+
+local function build_main()
+	local w = find_world(saves.last_world)
+	local can = w and w.playable and have_char(saves.last_character)
+	doc:GetElementById("btn-continue"):SetClass("hidden", not can)
+	if can then
+		doc:GetElementById("continue-what").inner_rml =
+			esc(string.format("%s in %s  --  day %d, %s", saves.last_character, saves.last_world, w.day, hour_text(w.hour)))
+	end
+	doc:GetElementById("subtitle").inner_rml = esc(string.format("world generator v%d", saves.generator))
+	say(saves.message)
+end
+
+local function del_button(kind, name)
+	local key = kind .. ":" .. name
+	local label = confirm == key and "Really delete?" or "Delete"
+	return string.format('<button class="small danger" onclick="mainmenu.delete(\'%s\', \'%s\')">%s</button>',
+		kind, name, label)
+end
+
+local function build_play()
+	local rows = {}
+	if new_char then
+		rows[#rows + 1] = string.format(
+			'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_char(\'%s\')"><span class="name">%s</span>' ..
+			'<span class="meta">new -- made when you play</span></div></div>',
+			sel_char == new_char and " selected" or "", new_char, esc(new_char))
+	end
+	for _, c in ipairs(saves.characters) do
+		rows[#rows + 1] = string.format(
+			'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_char(\'%s\')"><span class="name">%s</span>' ..
+			'<span class="meta">last played %s</span></div><span class="acts">%s</span></div>',
+			sel_char == c.name and " selected" or "", c.name, esc(c.name), esc(c.modified), del_button("character", c.name))
+	end
+	if #rows == 0 then rows[1] = '<div class="pick"><span class="meta">No characters yet: make one below.</span></div>' end
+	doc:GetElementById("characters").inner_rml = table.concat(rows)
+
+	rows = {}
+	if new_world then
+		rows[#rows + 1] = string.format(
+			'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_world(\'%s\')"><span class="name">%s</span>' ..
+			'<span class="meta">new -- seed %s -- made when you play</span></div></div>',
+			sel_world == new_world.name and " selected" or "", new_world.name, esc(new_world.name),
+			new_world.seed == "" and "random" or esc(new_world.seed))
+	end
+	for _, w in ipairs(saves.worlds) do
+		if w.playable then
+			rows[#rows + 1] = string.format(
+				'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_world(\'%s\')"><span class="name">%s</span>' ..
+				'<span class="meta">seed %s -- day %d, %s -- saved %s</span></div><span class="acts">%s</span></div>',
+				sel_world == w.name and " selected" or "", w.name, esc(w.name), esc(w.seed), w.day, hour_text(w.hour),
+				esc(w.modified), del_button("world", w.name))
+		else
+			rows[#rows + 1] = string.format(
+				'<div class="pick outdated"><span class="name">%s</span><span class="meta">seed %s -- saved %s</span>' ..
+				'<span class="why">%s</span><span class="acts">' ..
+				'<button class="small" onclick="mainmenu.regenerate(\'%s\')">Regenerate</button> %s</span></div>',
+				esc(w.name), esc(w.seed), esc(w.modified), esc(w.why), w.name, del_button("world", w.name))
+		end
+	end
+	if #rows == 0 then rows[1] = '<div class="pick"><span class="meta">No worlds yet: make one below.</span></div>' end
+	doc:GetElementById("worlds").inner_rml = table.concat(rows)
+
+	local ready = sel_char ~= nil and sel_world ~= nil
+	doc:GetElementById("btn-play"):SetClass("hidden", not ready)
+end
+
+local function rebuild()
+	refresh()
+	if screen == "main" then build_main() elseif screen == "play" then build_play() end
+end
+
+function mainmenu.init(ctx)
+	doc = ctx:LoadDocument("game/ui/mainmenu.rml")
+	if not doc then
+		engine.log("mainmenu: could not load game/ui/mainmenu.rml")
+		return false
+	end
+	return true
+end
+
+function mainmenu.is_open() return open end
+
+function mainmenu.show(name)
+	for _, s in ipairs{"main", "play", "loading"} do
+		doc:GetElementById("screen-" .. s):SetClass("hidden", s ~= name)
+	end
+	doc:GetElementById("panel"):SetClass("wide", name == "play")
+	screen = name
+	confirm = nil
+	rebuild()
+end
+
+function mainmenu.open()
+	if open or not doc then return end
+	open = true
+	engine.set_paused(true)
+	engine.capture_mouse(false)
+	doc:Show()
+	mainmenu.show("main")
+end
+
+local function close()
+	open = false
+	doc:Hide()
+	engine.set_paused(false)
+	engine.capture_mouse(true)
+end
+
+-- Esc: back out of the play screen; at the top there is nothing to resume.
+function mainmenu.back()
+	-- Options, opened from here, is the pause menu's screen: its Back brings
+	-- this one back.
+	if menu.is_open() then menu.back() return end
+	if screen == "play" then mainmenu.show("main") end
+end
+
+function mainmenu.options()
+	doc:Hide()
+	menu.open_options(function() doc:Show() mainmenu.show("main") end)
+end
+
+function mainmenu.pick_char(name) sel_char = name confirm = nil dirty = true end
+function mainmenu.pick_world(name) sel_world = name confirm = nil dirty = true end
+
+-- Every frame (game.on_update): what a click asked for.
+function mainmenu.update()
+	if open and dirty then
+		dirty = false
+		rebuild()
+	end
+end
+
+function mainmenu.new_character()
+	local el = doc:GetElementById("new-char")
+	local name = clean(el:GetAttribute("value"))
+	if name == "" then say("Give the character a name") return end
+	if have_char(name) then say("There is already a character called " .. name) return end
+	new_char = name
+	sel_char = name
+	el:SetAttribute("value", "")
+	say("")
+	dirty = true
+end
+
+function mainmenu.new_world()
+	local el = doc:GetElementById("new-world")
+	local name = clean(el:GetAttribute("value"))
+	if name == "" then say("Give the world a name") return end
+	if find_world(name) then say("There is already a world called " .. name) return end
+	local seed = (doc:GetElementById("new-seed"):GetAttribute("value") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	new_world = {name = name, seed = seed}
+	sel_world = name
+	el:SetAttribute("value", "")
+	doc:GetElementById("new-seed"):SetAttribute("value", "")
+	say("")
+	dirty = true
+end
+
+function mainmenu.delete(kind, name)
+	local key = kind .. ":" .. name
+	if confirm ~= key then
+		confirm = key
+		dirty = true
+		return
+	end
+	confirm = nil
+	local err = engine.delete_save(kind, name)
+	if err ~= "" then say(err) else say(name .. " moved to build/saves/trash") end
+	dirty = true
+end
+
+function mainmenu.regenerate(name)
+	local err = engine.regenerate(name)
+	if err ~= "" then say(err) return end
+	sel_world = name
+	say(name .. " is a fresh world from the same seed; the old one is kept beside it")
+	dirty = true
+end
+
+local function play(world, character, create, seed)
+	say("")
+	local r = engine.play{world = world, character = character, create = create, seed = seed or ""}
+	if r == "" then
+		new_char, new_world = nil, nil
+		close()
+	elseif r == "relaunch" then
+		doc:GetElementById("loading").inner_rml = esc("Loading " .. world .. "...")
+		mainmenu.show("loading")
+	else
+		say(r)
+	end
+end
+
+function mainmenu.play()
+	if not (sel_char and sel_world) then return end
+	local creating = new_world ~= nil and sel_world == new_world.name
+	play(sel_world, sel_char, creating, creating and new_world.seed or "")
+end
+
+function mainmenu.continue()
+	play(saves.last_world, saves.last_character, false, "")
+end
+
+return mainmenu

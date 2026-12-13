@@ -17,10 +17,33 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   drain and a jump's cost under real physics, fall damage from a real
   landing (`character_supported()` as "on the ground"), the respawn, the
   clock running -- have not been driven by hand. [Survival]
-- **Death keeps the inventory** and drops nothing: Valheim leaves a
-  tombstone. No death screen either: the player wakes at once. [Survival]
+- **The main menu and the death have not been PLAYED** (2026-12-13).
+  `--session-test` drives the menu's own functions (`request_play`,
+  `regenerate_world`, `save_session`, `die_and_wake`, `take_grave`) and two
+  more processes, and the screens are checked in stills -- but nobody has
+  clicked through the menu, typed a name, relaunched into another seed, or
+  died in the window. [Saves and progression]
+- **Changing world restarts the engine** (6-10 s) with no loading screen:
+  the window closes and a new one opens. A runtime world switch would mean
+  tearing down every per-seed system; the relaunch is also what keeps one
+  world's state out of the next. [Saves and progression]
+- **Graves restore by `give`, not by slot**: everything comes back, but the
+  hotbar is refilled in pick-up order rather than as it was, and what was in
+  hand is not re-equipped. There is no corpse-run buff, no "Take all" with a
+  full bag beyond what fits, and anyone's grave can be emptied by anyone
+  (there is one player). [Survival]
+- **The bed asks for nothing**: no roof, no fire, no sleeping through the
+  night, and no check that it is the character's own build. [Survival]
+- **Outdated worlds are regenerated, never migrated**: a world's edits,
+  buildings and history stay in the kept `<name>_v<N>` folder and are lost
+  to play. Migrating them needs the generator to settle (CLAUDE.md's "a
+  silent change corrupts them"). [Saves and progression]
+- **The character's body (`--character male|female`) is not on the
+  character**: it is a command-line flag carried through a relaunch, so
+  every character is the same pack. [Saves and progression]
 - **Snapshots (F8) carry neither the player nor the picks**, and nothing
-  saves on quit: F6 only. [Survival]
+  saves on quit outside a session (`--no-menu`, `--cam`, `--snapshot`): F6
+  only. [Survival]
 - **Tools have no models in hand** -- the axe swings an empty fist, and the
   torch is a light over the fist -- and no durability. [Survival]
 - **Only two foods exist** (strawberries, glowing mushrooms), so the third
@@ -2586,16 +2609,12 @@ something, which is phase 5.
 
 CLAUDE.md's "Saves and progression" has what was built. What it leaves:
 
-- **No save on quit and no autosave**, which decision 10 asks for. The engine
-  always starts a FRESH world and only F9 reads a save, so an automatic save
-  on quit would overwrite the last F6 with whatever the session was -- a
-  fresh world, if the player never pressed F9. It wants a world and
-  character PICKER at start (load-at-start), and then the timer and the quit
-  are a few lines.
-- **No bed and no explored area.** The per-world records on the character
-  are map marks only; the bed (the spawn point decision 4 says death returns
-  you to) and the explored area are the same shape -- keyed by the field id
-  on the character -- and nothing creates either yet.
+- ~~No save on quit and no autosave.~~ **Built 2026-12-13** with the main
+  menu (CLAUDE.md, "Saves and progression"): a session saves itself on a
+  timer, on Save and quit, and when the window closes.
+- ~~No bed and no explored area.~~ Both are built: the explored map with
+  ADR-016 phase 2, the bed on 2026-12-13 (`Survival::set_bed`), each a
+  per-world record on the character keyed by the field id.
 - **A KNOCKED tree's butt can roll off its own stump** (found 2026-12-10
   fixing `--fell` phase 9). A knocked tree is a free body sitting on its
   stump's static capsule, whose top is a dome: thrown across its lean, a

@@ -1,0 +1,139 @@
+<rml>
+<!--
+  The main menu: what a window opens on (engine/main.cpp's session). Two
+  screens -- main and play -- of which game/scripts/mainmenu.lua shows one.
+  The lists are built there from engine.saves(). Markup only.
+-->
+<head>
+	<title>Main menu</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		/* Flexbox, never transform (common.rcss says why). The panel stands
+		   on the left so the backdrop world reads past it. */
+		body {
+			width: 100%;
+			height: 100%;
+			display: flex;
+			justify-content: flex-start;
+			align-items: center;
+			background-color: #05080c50;
+		}
+		#panel {
+			width: 400dp;
+			margin-left: 7%;
+			padding: 28dp 32dp;
+			background-color: #121822e0;
+			border: 1dp #ffffff22;
+			border-radius: 6dp;
+		}
+		#panel.wide { width: 940dp; }
+		#title {
+			font-size: 54dp;
+			font-weight: bold;
+			letter-spacing: 8dp;
+			text-align: center;
+			margin-bottom: 4dp;
+		}
+		#subtitle { text-align: center; color: #8f9aaa; font-size: 14dp; margin-bottom: 22dp; }
+		#continue-what { display: block; font-size: 14dp; color: #b9c2cf; }
+		.cols { display: block; }
+		.col {
+			display: inline-block;
+			width: 445dp;
+			vertical-align: top;
+		}
+		.col.right { margin-left: 24dp; }
+		.list {
+			height: 300dp;
+			overflow-y: auto;
+			padding-right: 6dp;
+			background-color: #00000030;
+			border: 1dp #ffffff18;
+			border-radius: 3dp;
+		}
+		.pick {
+			display: block;
+			padding: 6dp 10dp;
+			border-bottom: 1dp #ffffff10;
+		}
+		.pick .hit { display: block; }
+		.pick .hit:hover { background-color: #ffffff12; }
+		.pick.selected { background-color: #6f9cff40; }
+		.pick.outdated { color: #9a8f86; }
+		.pick .name { font-size: 18dp; color: #ffffff; }
+		.pick.outdated .name { color: #b0a59c; }
+		.pick .meta { display: block; font-size: 13dp; color: #8f9aaa; }
+		.pick .why { display: block; font-size: 13dp; color: #e0a070; }
+		.pick .acts { display: block; margin-top: 3dp; }
+		.pick button.small { font-size: 13dp; padding: 2dp 8dp; }
+		.pick button.danger { color: #ffb0a0; }
+		input.text {
+			display: inline-block;
+			width: 200dp;
+			height: 24dp;
+			padding: 3dp 6dp;
+			font-size: 16dp;
+			color: #ffffff;
+			background-color: #ffffff14;
+			border: 1dp #ffffff40;
+			border-radius: 3dp;
+			nav: auto;
+		}
+		input.text:focus { border-color: #9fc3ff; }
+		input.text.seed { width: 130dp; }
+		.newrow { display: block; margin-top: 8dp; }
+		.newrow .label { display: block; font-size: 13dp; color: #8f9aaa; margin-bottom: 2dp; }
+		#play-bar { display: block; margin-top: 18dp; }
+		#play-bar button { display: inline-block; width: 200dp; margin-right: 10dp; }
+		#message { color: #ffc690; font-size: 15dp; margin-top: 10dp; }
+		#loading { text-align: center; font-size: 22dp; color: #ffffff; }
+	</style>
+</head>
+<body>
+	<div id="panel">
+		<div id="screen-main">
+			<div id="title">BIOMES</div>
+			<div id="subtitle"></div>
+			<button id="btn-continue" onclick="mainmenu.continue()">Continue<span id="continue-what"></span></button>
+			<button onclick="mainmenu.show('play')">Play</button>
+			<button onclick="mainmenu.options()">Options</button>
+			<button onclick="engine.quit()">Quit</button>
+			<div id="message-main" class="hint"></div>
+		</div>
+
+		<div id="screen-play" class="hidden">
+			<h1>PLAY</h1>
+			<div class="cols">
+				<div class="col">
+					<h2>CHARACTER</h2>
+					<div class="list" id="characters"></div>
+					<div class="newrow">
+						<span class="label">A new character</span>
+						<input type="text" class="text" id="new-char" maxlength="32"/>
+						<button class="small" onclick="mainmenu.new_character()">Create</button>
+					</div>
+				</div>
+				<div class="col right">
+					<h2>WORLD</h2>
+					<div class="list" id="worlds"></div>
+					<div class="newrow">
+						<span class="label">A new world: a name, and a seed (empty for a random one)</span>
+						<input type="text" class="text" id="new-world" maxlength="32"/>
+						<input type="text" class="text seed" id="new-seed" maxlength="24"/>
+						<button class="small" onclick="mainmenu.new_world()">Create</button>
+					</div>
+				</div>
+			</div>
+			<div id="play-bar">
+				<button id="btn-play" onclick="mainmenu.play()">Play</button>
+				<button onclick="mainmenu.show('main')">Back</button>
+			</div>
+			<div id="message"></div>
+		</div>
+
+		<div id="screen-loading" class="hidden">
+			<div id="loading">Loading...</div>
+		</div>
+	</div>
+</body>
+</rml>

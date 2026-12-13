@@ -23,6 +23,11 @@ void Survival::init(const ItemTable* table) {
 }
 
 void Survival::new_game(float hour) {
+    new_character();
+    clock_ = double(hour) * 3600.0;
+}
+
+void Survival::new_character() {
     inv_.clear();
     foods_.clear();
     equipped_ = -1;
@@ -32,11 +37,12 @@ void Survival::new_game(float hour) {
     since_use_ = 100.0f;
     health_ = tuning().base_health;
     stamina_ = tuning().base_stamina;
-    clock_ = double(hour) * 3600.0;
     held_.clear();
     journal_.clear();
     marks_.clear();
     discovered_.clear();
+    places_.clear();
+    beds_.clear();
     next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     for (const StartItem& s : table_->start) {
@@ -512,7 +518,14 @@ bool Survival::save(const char* path, std::string& error) const {
         std::fprintf(f, "mark2 %08x %u %s %d %u %.3f %.3f %.3f %s\n", m.world, m.id, m.kind.c_str(), int(m.by),
                      m.site, m.pos[0], m.pos[1], m.pos[2], m.label.c_str());
     for (const std::pair<uint32_t, uint32_t>& d : discovered_) std::fprintf(f, "found %08x %u\n", d.first, d.second);
+    for (const auto& p : places_)
+        std::fprintf(f, "place %08x %.3f %.3f %.3f %.4f\n", p.first, p.second.pos[0], p.second.pos[1], p.second.pos[2],
+                     p.second.yaw);
+    for (const auto& b : beds_)
+        std::fprintf(f, "bed %08x %.3f %.3f %.3f\n", b.first, b.second.pos[0], b.second.pos[1], b.second.pos[2]);
+    const bool wrote = std::ferror(f) == 0;
     std::fclose(f);
+    if (!wrote) { error = std::string("could not finish writing ") + path; return false; }
     return true;
 }
 
@@ -633,6 +646,8 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     journal_.clear();
     marks_.clear();
     discovered_.clear();
+    places_.clear();
+    beds_.clear();
     next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     while (std::fgets(line, sizeof line, f)) {
@@ -680,6 +695,14 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
                 (void)id;
                 if (uint32_t(mid) >= next_mark_) next_mark_ = uint32_t(mid) + 1;
             }
+        } else if (k == "place" || k == "bed") {
+            unsigned int wid = 0;
+            Place pl;
+            const int got = std::sscanf(line, "%*s %x %f %f %f %f", &wid, &pl.pos[0], &pl.pos[1], &pl.pos[2], &pl.yaw);
+            if (got >= 4) {
+                if (k == "place") set_place(uint32_t(wid), pl.pos, pl.yaw);
+                else set_bed(uint32_t(wid), pl.pos);
+            }
         } else if (k == "found") {
             unsigned int wid = 0, site = 0;
             if (std::sscanf(line, "%*s %x %u", &wid, &site) == 2) discovered_.insert(std::make_pair(uint32_t(wid), uint32_t(site)));
@@ -719,6 +742,63 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     if (health_ <= 0.0f) respawn();
     clamp_to_max();
     return true;
+}
+
+}  // namespace player
+}  // namespace engine
+
+namespace engine {
+namespace player {
+
+std::vector<std::pair<std::string, int> > Survival::strip_inventory() {
+    std::vector<std::pair<std::string, int> > out;
+    for (int i = 0; i < Inventory::kSlots; ++i) {
+        const Slot& sl = inv_.at(i);
+        if (!sl.empty()) out.push_back(std::make_pair((*table_)[sl.item].id, sl.count));
+    }
+    inv_.clear();
+    equipped_ = -1;
+    return out;
+}
+
+static void put_record(std::vector<std::pair<uint32_t, Survival::Place> >& v, uint32_t world,
+                       const Survival::Place& p) {
+    for (auto& e : v)
+        if (e.first == world) { e.second = p; return; }
+    v.push_back(std::make_pair(world, p));
+}
+
+void Survival::set_place(uint32_t world, const float pos[3], float yaw) {
+    Place p;
+    for (int i = 0; i < 3; ++i) p.pos[i] = pos[i];
+    p.yaw = yaw;
+    put_record(places_, world, p);
+}
+
+bool Survival::place(uint32_t world, Place& out) const {
+    for (const auto& e : places_)
+        if (e.first == world) { out = e.second; return true; }
+    return false;
+}
+
+void Survival::set_bed(uint32_t world, const float pos[3]) {
+    Place p;
+    for (int i = 0; i < 3; ++i) p.pos[i] = pos[i];
+    put_record(beds_, world, p);
+}
+
+void Survival::clear_bed(uint32_t world) {
+    for (size_t i = 0; i < beds_.size(); ++i)
+        if (beds_[i].first == world) { beds_.erase(beds_.begin() + long(i)); return; }
+}
+
+bool Survival::bed(uint32_t world, float out[3]) const {
+    for (const auto& e : beds_)
+        if (e.first == world) {
+            for (int i = 0; i < 3; ++i) out[i] = e.second.pos[i];
+            return true;
+        }
+    return false;
 }
 
 }  // namespace player

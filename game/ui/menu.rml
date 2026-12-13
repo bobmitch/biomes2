@@ -52,7 +52,9 @@
 			<button onclick="menu.show_screen('options')">Options</button>
 			<button onclick="menu.show_screen('controls')">Controls</button>
 			<button onclick="menu.toggle_tuning()">Tuning panel</button>
-			<button onclick="engine.quit()">Quit</button>
+			<button onclick="menu.save_quit(true)">Save and quit to main menu</button>
+			<button onclick="menu.save_quit(false)">Save and quit</button>
+			<div id="quit-msg" class="hint"></div>
 		</div>
 
 		<div id="screen-options" class="hidden">

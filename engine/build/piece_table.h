@@ -401,6 +401,11 @@ struct PieceDef {
     int   fuel_start = 0, fuel_max = 0;
     float fuel_per_day = 1.0f;
     bool  fuelled() const { return fuel_max > 0; }
+    // A BED (pieces.json `"bed": true`): E on it makes it where its owner
+    // wakes after a death, in this world. The record is the CHARACTER's
+    // (Survival::set_bed, keyed by the field id); whether the bed still
+    // stands is asked of the structures when it is needed.
+    bool  bed = false;
     // WHAT IT COOKS (pieces.json `cook`, docs/adr-017-wildlife.md decision
     // 6): `cook_slots` things at once, only while a LIT fire (a fuelled
     // piece not out) stands within `cook_fire_m` of it. Each rule turns its

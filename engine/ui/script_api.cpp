@@ -195,6 +195,9 @@ int l_player(lua_State* L) {
     set_num(L, "light", p.light);
     set_num(L, "lux", p.lux);
     set_num(L, "hurt", p.hurt);
+    set_num(L, "deaths", p.deaths);
+    set_bool(L, "death_grave", p.death_grave);
+    set_bool(L, "death_bed", p.death_bed);
     lua_newtable(L);
     for (size_t i = 0; i < p.foods.size(); ++i) {
         const FoodView& f = p.foods[i];
@@ -534,6 +537,89 @@ int l_map_unpin(lua_State* L) {
     return 1;
 }
 
+int l_saves(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->saves) return 1;
+    const SavesView v = h->saves();
+    lua_newtable(L);
+    for (size_t i = 0; i < v.worlds.size(); ++i) {
+        const WorldSaveView& w = v.worlds[i];
+        lua_newtable(L);
+        set_str(L, "name", w.name);
+        set_str(L, "why", w.why);
+        set_str(L, "modified", w.modified);
+        set_str(L, "seed", std::to_string(w.seed));
+        set_num(L, "generator", w.generator);
+        set_num(L, "day", w.day);
+        set_num(L, "hour", w.hour);
+        set_bool(L, "playable", w.playable);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "worlds");
+    lua_newtable(L);
+    for (size_t i = 0; i < v.characters.size(); ++i) {
+        lua_newtable(L);
+        set_str(L, "name", v.characters[i].name);
+        set_str(L, "modified", v.characters[i].modified);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "characters");
+    set_str(L, "last_world", v.last_world);
+    set_str(L, "last_character", v.last_character);
+    set_str(L, "world", v.world);
+    set_str(L, "character", v.character);
+    set_str(L, "message", v.message);
+    set_str(L, "backdrop_seed", std::to_string(v.backdrop_seed));
+    set_num(L, "generator", v.generator);
+    set_bool(L, "front_end", v.front_end);
+    set_bool(L, "active", v.active);
+    return 1;
+}
+
+std::string field_string(lua_State* L, int t, const char* k) {
+    lua_getfield(L, t, k);
+    std::string out;
+    if (lua_isstring(L, -1)) out = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    return out;
+}
+
+int l_play(lua_State* L) {
+    Host* h = host_of(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    PlayRequest r;
+    r.world = field_string(L, 1, "world");
+    r.character = field_string(L, 1, "character");
+    r.seed = field_string(L, 1, "seed");
+    lua_getfield(L, 1, "create");
+    r.create = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    lua_pushstring(L, h && h->play ? h->play(r).c_str() : "no session host");
+    return 1;
+}
+
+int l_delete_save(lua_State* L) {
+    Host* h = host_of(L);
+    const std::string kind = luaL_checkstring(L, 1), name = luaL_checkstring(L, 2);
+    lua_pushstring(L, h && h->delete_save ? h->delete_save(kind, name).c_str() : "no session host");
+    return 1;
+}
+
+int l_regenerate(lua_State* L) {
+    Host* h = host_of(L);
+    const std::string name = luaL_checkstring(L, 1);
+    lua_pushstring(L, h && h->regenerate ? h->regenerate(name).c_str() : "no session host");
+    return 1;
+}
+
+int l_save_and_quit(lua_State* L) {
+    Host* h = host_of(L);
+    const bool to_menu = lua_toboolean(L, 1) != 0;
+    lua_pushstring(L, h && h->save_and_quit ? h->save_and_quit(to_menu).c_str() : "no session host");
+    return 1;
+}
+
 }  // namespace
 
 void open_engine_module(lua_State* L, Host* host) {
@@ -576,6 +662,11 @@ void open_engine_module(lua_State* L, Host* host) {
         {"creatures", l_creatures},
         {"map_pin", l_map_pin},
         {"map_unpin", l_map_unpin},
+        {"saves", l_saves},
+        {"play", l_play},
+        {"delete_save", l_delete_save},
+        {"regenerate", l_regenerate},
+        {"save_and_quit", l_save_and_quit},
         {nullptr, nullptr},
     };
     luaL_newlib(L, fns);
