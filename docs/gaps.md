@@ -1584,20 +1584,21 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 ## What a death leaves (ADR-018; all four phases built 2026-12-12)
 
-- **Blood is hidden by tall grass**: a splat lies on the ground under the
-  sward and the near-vertical blades take none of it, so in the spawn
-  meadow a burst's pool is glimpsed between blades. The grass pressed flat
-  under the body springs back over ~18 s. Pressing the grass round a
-  splat, or tinting blades whose root is in one, would show it. [ADR-018]
+- **The grass is pressed round blood and chunks, and only nearest first**:
+  `stamp_trample` spends what is left of the map's 160 stamps a frame on
+  them after the player, creatures, logs, bodies and loot, so a camp
+  littered with bursts in a dense wood can run out and the furthest stand
+  back up. A blade lying over a splat is tinted; one still standing over
+  it, rooted outside the disc, is not. [ADR-018]
 - **A splat is flat colour**: no wet sheen while fresh, no darkening as it
   dries, and its pattern is procedural noise, not a texture.
 - **Splats are laid only by a burst**, never by a blow (the `blood` burst
   on a hit leaves nothing) or by gibs where they land, and they are not
   saved. They are laid only on what physics has -- terrain near the
   player, trunks within 40 m, rocks, built pieces.
-- **The burst reads small in tall grass**: 7-17 cm chunks in a 60 cm sward
-  are mostly hidden, and gibs do not press the grass (the trample map's
-  64-capsule budget would go to them). Seen in `build/gore_after.bmp`.
+- **Chunks still read small at a grazing angle**: pressed, a chunk sits in
+  a clearing, but from eye height across a meadow 7-17 cm of meat is a
+  speck. Seen in `build/gore_after.bmp`.
 - **The burst has not been PLAYED**, only measured headless: its counts,
   the blast's reach and the swell's timing are first numbers
   (creatures.json `gore`).

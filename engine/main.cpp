@@ -2095,6 +2095,7 @@ struct BurstReport {
 };
 BurstReport g_last_burst;
 float g_swell_peak = 1.0f;   // the most any torso has swollen (the reports)
+int g_trample_gore = 0;      // discs of blood and chunks pressed into the grass this frame
 uint64_t g_bursts = 0, g_corpse_fades = 0;
 std::vector<Corpse> g_corpses;
 std::vector<engine::RagdollDef> g_kind_ragdef;   // per kind; a humanoid's is g_human_ragdef
@@ -2472,6 +2473,64 @@ void stamp_trample() {
             // outside a tighter disc leans its tip straight over the drop.
             const float r = d.shape == engine::Drops::Shape::Branch ? 0.3f : 0.7f;
             tm.add(d.pos[0], d.pos[2], d.pos[0], d.pos[2], r, engine::TrampleMap::kMaxLean);
+        }
+    }
+
+    // A BURST'S BLOOD AND CHUNKS (ADR-018), last of all: a splat lies on the
+    // ground under 60 cm of sward and a chunk is 7-17 cm, so without this a
+    // burst in a meadow showed nothing but the odd blade. Nearest first, a
+    // disc wider than the thing by the reach of a blade leaning in over it,
+    // and any disc another chosen one already holds is skipped -- the pool
+    // under a body is a dozen splats on top of each other. A splat presses
+    // less as it fades, so the grass stands back up as the blood goes.
+    g_trample_gore = 0;
+    // A blade leans in from this far outside what it would hide: the loot's
+    // own 0.7 m disc is 0.55 m past a 0.3 m drop, and the tallest blades
+    // are 1.2 m since every blade took its own height.
+    const float kGoreGrassReach = 0.55f;
+    {
+        struct Disc { float d2, x, z, r, s; };
+        static std::vector<Disc> cand;
+        cand.clear();
+        const float* from = g_walk ? g_feet : nullptr;
+        auto near_enough = [&](float x, float z, float& d2) {
+            d2 = 0.0f;
+            if (!from) return true;
+            const float dx = x - from[0], dz = z - from[2];
+            d2 = dx * dx + dz * dz;
+            return d2 <= 60.0f * 60.0f;
+        };
+        for (const engine::Splats::Splat& q : g_renderer.splats().splats()) {
+            if (q.n[1] < 0.5f) continue;                   // on a wall or a trunk: no grass to press
+            float d2;
+            if (!near_enough(q.pos[0], q.pos[2], d2)) continue;
+            const float u = q.age / q.life;
+            const float fade = u < 0.66f ? 1.0f : (std::max)(0.0f, 1.0f - (u - 0.66f) / 0.34f);
+            if (fade <= 0.0f) continue;
+            cand.push_back(Disc{d2, q.pos[0], q.pos[2], 0.5f * q.size + kGoreGrassReach, engine::TrampleMap::kMaxLean * fade});
+        }
+        if (g_renderer.drops().ready())
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+                if (!d.gib || d.going || d.flying) continue;
+                float d2;
+                if (!near_enough(d.pos[0], d.pos[2], d2)) continue;
+                cand.push_back(Disc{d2, d.pos[0], d.pos[2], 0.5f * d.size + kGoreGrassReach, engine::TrampleMap::kMaxLean});
+            }
+        std::sort(cand.begin(), cand.end(), [](const Disc& a, const Disc& b) { return a.d2 < b.d2; });
+        static std::vector<Disc> took;
+        took.clear();
+        for (const Disc& c : cand) {
+            bool held = false;
+            for (const Disc& t : took) {
+                const float dx = c.x - t.x, dz = c.z - t.z;
+                if (std::sqrt(dx * dx + dz * dz) + c.r <= t.r && c.s <= t.s) { held = true; break; }
+            }
+            if (held) continue;
+            const size_t before = tm.stamp_count();
+            tm.add(c.x, c.z, c.x, c.z, c.r, c.s);
+            if (tm.stamp_count() == before) break;         // the map is full: the rest are further
+            took.push_back(c);
+            ++g_trample_gore;
         }
     }
 }
@@ -9805,6 +9864,21 @@ int run_wildlife_test() {
                               worst_g, dist_max);
                 check(r1.splats >= 6 && size_t(r1.splats) == sp.size() && up >= 4 && on_ground == up &&
                           dist_max < g_creature_table.gore.splat_reach_m * 2.0f, buf);
+                // The grass is pressed round them: a frame's stamps with the
+                // blood and chunks there, against what they leave alone.
+                {
+                    g_renderer.trample().clear_stamps();
+                    stamp_trample();
+                    const size_t with = g_renderer.trample().stamp_count();
+                    const int gore = g_trample_gore;
+                    int lying_gibs = 0;
+                    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                        if (d.gib && !d.going && !d.flying) ++lying_gibs;
+                    std::snprintf(buf, sizeof buf, "W13 the grass is pressed round the blood and the chunks: %d discs "
+                                  "for %zu splats and %d chunks (%zu stamps in all)", gore, sp.size(), lying_gibs, with);
+                    check(gore >= 4 && gore <= int(sp.size()) + lying_gibs, buf);
+                    g_renderer.trample().clear_stamps();
+                }
                 // In the picture: the same still with the layer off, twice,
                 // so the grass swaying between captures is a measured FLOOR
                 // rather than a number that passes for the blood.
@@ -15662,7 +15736,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     const float nn[3] = {0.0f, 1.0f, 0.0f};
                     g_renderer.splats().add(at, nn, 0.4f + 0.6f * rnd(), red, 1e6f, uint32_t(i) * 7919u);
                 }
-                std::fprintf(stderr, "splats: %d laid\n", n);
+                // Pressed into the grass as the window would press them
+                // every frame, held for the still.
+                if (g_trample && n > 0) {
+                    g_renderer.trample().clear_stamps();
+                    stamp_trample();
+                    g_renderer.trample().hold_current();
+                    g_renderer.trample().clear_stamps();
+                }
             }
         }
 

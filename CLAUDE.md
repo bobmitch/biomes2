@@ -6435,8 +6435,17 @@ behaviour scripts): every phase of the ADR.**
   9, all on the ground within 1 cm; in the picture 5,738 pixels against a
   drift floor of 1,749 (the grass off -- a swaying meadow differs on 22,712
   between two captures). 256 in one patch cost 0.18 ms at 1440p;
-  `--shot ... --splats <n>`, `--no-splats`. Tall grass hides most of it
-  (gaps.md).
+  `--shot ... --splats <n>`, `--no-splats`. **The grass is pressed flat
+  round them** (`stamp_trample`, last in its budget): every splat lying on
+  the ground and every chunk at rest, nearest first within 60 m, a disc
+  0.55 m wider than the thing (a blade leans in from that far) and any
+  disc another already holds skipped. Pressed, the blades lie face up and
+  the decal tints them too, so a splat reads as blood in a clearing where
+  unpressed it was a few dark specks; a splat presses less as it fades.
+  The map's cap went 64 -> 160 stamps for it (a stamp is one small
+  dispatch: the trample pass 0.012 -> 0.017 ms with 128 splats held). W13
+  asserts the discs (29 for 9 splats and 25 chunks); `--shot --splats`
+  holds them for the still.
 - **The cooking station** (ADR-017 phase 4): pieces.json `cooking_station`,
   a `spit` kind whose `cook` block (`slots`, `fire_m`, `foods` with `raw`,
   `cooked`, `burnt`, `cook_s`, `burn_s`) is checked against items.json --

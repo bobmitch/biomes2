@@ -68,6 +68,9 @@ public:
     // show, the way --dig-row digs before it shoots.
     void hold(float x0, float z0, float x1, float z1, float radius, float strength);
     void clear_held() { held_.clear(); }
+    // Everything stamped so far this frame, held from now on (a still of
+    // what the window would press every frame).
+    void hold_current() { held_.insert(held_.end(), stamps_.begin(), stamps_.end()); }
     void clear_stamps() { stamps_.clear(); }
     size_t stamp_count() const { return stamps_.size(); }
 

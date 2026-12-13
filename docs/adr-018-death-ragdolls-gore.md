@@ -279,6 +279,12 @@ glimpsed between blades. The picture check is taken with the grass off for
 that reason -- and because two captures of one camera in a swaying meadow
 differ on 22,712 pixels, more than the blood itself.
 
+**The grass is pressed round it** (2026-12-13, after the first look):
+in a 60 cm meadow a splat under the sward and a chunk in it were nearly
+invisible, so the trample map presses a disc 0.55 m wider than each, as it
+does for loot; a pressed blade lies face up and the decal tints it. The
+map's cap went 64 -> 160 stamps for it, for 0.005 ms.
+
 ## Phases
 
 1. **Thrown loot** (decisions 1-4). Guard: `--combat-test` E -- a kill
