@@ -27,7 +27,7 @@
 namespace engine {
 namespace player {
 
-enum class JournalCat { Recipe, Craft, Discovery, Build, Death, Combat, Milestone };
+enum class JournalCat { Recipe, Craft, Discovery, Build, Death, Combat, Milestone, Skill };
 
 const char* journal_cat_name(JournalCat c);
 JournalCat journal_cat_from(const std::string& name);   // Milestone if unknown

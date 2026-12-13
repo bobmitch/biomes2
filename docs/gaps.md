@@ -2867,3 +2867,38 @@ measures the LOD agreement in radius on the CPU; nothing checks that the
 GPU's meshed face agrees beyond `--probe-field` at one hand-placed chunk,
 and nothing takes a still of the ring on a schedule. A `--wall-shot` mode
 that stands outside the ring at a fixed bearing would be the cheap version.
+
+## ADR-019: skills, phase 1 (built 2026-12-13; what is left)
+
+- **Not played.** Every number in `game/data/skills.json` is a first guess:
+  the curve, the XP per action, every effect's range. Tune by playing.
+- **No way to SET a level for a playtest.** `Skills::set` exists and the
+  tests use it; there is no key, flag or Lua verb, and a session loads the
+  character over anything set at startup.
+- **`thrown` is trained by nothing**: nothing in the game is thrown (the
+  spear is not). The row is hidden at zero until a throw exists.
+- **Sneaking at 100 may be too strong**: -12 dB takes a crouch walk to
+  23 dB, under the mimic's 34 dB threshold at ANY distance, so a maxed
+  sneak is silent to it. Valheim keeps some noise; a floor or a smaller
+  range may be wanted.
+- **Woodcutting has no stamina effect**: the swing's cost is paid on the
+  press, before anyone knows whether it will hit wood or a creature, so it
+  is the weapon's use skill that lowers it.
+- **The pick-up cue was judged in stills, not played**: day, dusk and night
+  on a meadow at the spawn. Not looked at down a dug hole, in a cave, in
+  rain or under the sea; at night up close the cross can read as a little
+  blob rather than a star; and it is the camera's nearest 48 within 40 m,
+  so a big pile of loot shows only part of itself.
+- **The flames, candles and sparks share the weak rate hash** the cue
+  stopped using: `(id * 2654435761) ^ (tick * 40503)` sweeps only a seventh
+  of its range a second. Harmless at two blobs a frame; a slow emitter
+  built on it is bursty for seconds at a time.
+- **Pick-up reach has no pull**: a drop inside the radius vanishes into the
+  bag. Valheim's items fly to the player; that is presentation.
+- **A player-DROPPED item** (no such feature yet) would be swept straight
+  back up. It needs a "dropped by the player, not until they walk away"
+  flag on the drop when dropping exists.
+- **Perks are only numbers.** A perk that changes behaviour (a longer
+  sprint, a quieter landing, a second jump) needs an effect the engine
+  reads first.
+

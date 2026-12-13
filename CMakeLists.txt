@@ -263,6 +263,7 @@ if(BIOMES2_ENGINE)
     engine/player/inventory.cpp
     engine/player/recipes.cpp
     engine/player/journal.cpp
+    engine/player/skills.cpp
     engine/player/survival.cpp
     engine/player/stealth.cpp
     engine/player/swing_volume.cpp

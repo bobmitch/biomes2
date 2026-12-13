@@ -118,7 +118,9 @@ local function update_toasts()
 		local rows = {}
 		for i, t in ipairs(toasts) do
 			local icon = ""
-			if t.subject and t.subject ~= "" then
+			-- An item's icon only: a skill's subject (a skill id) has none,
+			-- and RmlUi draws an image it cannot load as a white box.
+			if t.subject and t.subject ~= "" and engine.item(t.subject) then
 				icon = string.format('<img src="icon:%s"/>', t.subject)
 			end
 			rows[#rows + 1] = string.format('<div class="toast" id="toast%d">%s<span>%s</span></div>',

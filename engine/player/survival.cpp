@@ -40,6 +40,7 @@ void Survival::new_character() {
     stamina_ = tuning().base_stamina;
     held_.clear();
     journal_.clear();
+    skills_.reset();
     marks_.clear();
     discovered_.clear();
     places_.clear();
@@ -130,7 +131,21 @@ void Survival::damage(float hp) {
     }
 }
 
+void Survival::train(int skill, float xp) {
+    if (skill < 0 || !skills_.table()) return;
+    skills_.add_xp(skill, xp);
+    for (const Skills::LevelUp& u : skills_.take_level_ups()) {
+        const SkillDef& d = (*skills_.table())[u.skill];
+        std::string text = d.name + " rose to " + std::to_string(u.level);
+        if (!u.perk.empty()) text += " -- " + u.perk + " unlocked";
+        journal_.add(clock_, JournalCat::Skill, text, d.id, true);
+    }
+}
+
 void Survival::respawn() {
+    // ADR-019 decision 6: dying costs the progress toward every next
+    // level, never a level reached.
+    skills_.on_death();
     foods_.clear();
     dead_ = false;
     airborne_ = false;
@@ -212,8 +227,20 @@ void Survival::update(float dt, const Motion& m) {
     since_use_ += dt;
     if (m.body) {
         float drain = 0.0f;
-        if (m.sprinting && m.moving && !m.swimming) drain += t.sprint_drain;
-        if (m.swimming && m.moving) drain += t.swim_drain;
+        // Each drain through its own skill (ADR-019): sprinting and
+        // swimming cost less as they are trained, and train as they cost.
+        const SkillTable* st = skills_.table();
+        const int sk_sprint = skill_for(Action::Sprint), sk_swim = skill_for(Action::Swim);
+        if (m.sprinting && m.moving && !m.swimming) {
+            drain += t.sprint_drain * skills_.effect(sk_sprint, Effect::StaminaMult);
+            if (st && stamina_ > 0.0f) train(sk_sprint, st->xp_sprint_s * dt);
+        }
+        if (m.swimming && m.moving) {
+            drain += t.swim_drain * skills_.effect(sk_swim, Effect::StaminaMult);
+            if (st && stamina_ > 0.0f) train(sk_swim, st->xp_swim_s * dt);
+        }
+        if (st && m.crouching && m.moving && !m.swimming && m.grounded)
+            train(skill_for(Action::Sneak), st->xp_sneak_s * dt * (m.creature_near ? st->sneak_near_mult : 1.0f));
         if (drain > 0.0f) {
             stamina_ = std::max(0.0f, stamina_ - drain * stamina_scale() * dt);
             since_use_ = 0.0f;
@@ -580,6 +607,8 @@ bool Survival::save(const char* path, std::string& error) const {
     // decision 3).
     for (std::set<std::string>::const_iterator it = held_.begin(); it != held_.end(); ++it)
         std::fprintf(f, "held %s\n", it->c_str());
+    // Skills, by id (ADR-019 decision 8): "skill <id> <level> <progress>".
+    skills_.save(f);
     // The journal, text, one line each; the message is last so it may hold
     // spaces. A subject of "-" is none.
     for (const JournalEntry& e : journal_.entries())
@@ -720,6 +749,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     airborne_ = false;
     held_.clear();
     journal_.clear();
+    skills_.reset();
     marks_.clear();
     discovered_.clear();
     places_.clear();
@@ -751,6 +781,9 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
         } else if (k == "slot" && std::sscanf(line, "%*s %d %95s %d", &a, id, &b) == 3) {
             const int it = table_->find(id);
             if (it >= 0) inv_.add_at(a, it, b);
+        } else if (k == "skill" && std::sscanf(line, "%*s %95s %d %lf", id, &a, &v) == 3) {
+            // A skill the table has not got is dropped, as an item is.
+            skills_.load_line(id, a, float(v));
         } else if (k == "held" && std::sscanf(line, "%*s %95s", id) == 1) {
             // Kept even if the item table no longer has it: a material
             // renamed under a save should not silently forget the recipes

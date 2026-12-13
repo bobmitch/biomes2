@@ -23,6 +23,10 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (t.has("recover_s")) out.recover_s = float(t.number("recover_s"));
     if (t.has("anim")) out.anim = t.string("anim");
     if (t.has("anim_s")) out.anim_s = float(t.number("anim_s"));
+    // The skills it trains (ADR-019): checked against skills.json by the
+    // caller that has both tables, since the items load first.
+    if (t.has("skill")) out.skill = t.string("skill");
+    if (t.has("use_skill")) out.use_skill = t.string("use_skill");
     if (out.damage < 0.0f || out.reach_m <= 0.0f)
         throw std::runtime_error(who + ": tool damage >= 0, reach_m > 0");
     if (out.impact_s < 0.0f || out.recover_s < 0.0f)

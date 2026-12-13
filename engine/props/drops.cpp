@@ -940,6 +940,55 @@ void Drops::catches(const float a[3], const float b[3], float radius, std::vecto
     }
 }
 
+void Drops::cues(const float from[3], float reach, size_t max, std::vector<Cue>& out) const {
+    out.clear();
+    const float r2 = reach * reach;
+    for (const Drop& d : d_) {
+        if (!reachable(d) || d.flying) continue;
+        float c[3];
+        centre_of(d, c);
+        const float dx = c[0] - from[0], dy = c[1] - from[1], dz = c[2] - from[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > r2) continue;
+        Cue q;
+        q.id = d.id;
+        for (int k = 0; k < 3; ++k) q.pos[k] = c[k];
+        q.radius = 0.5f * scale_for(d) * (d.shape == Shape::Branch ? 0.5f : 0.6f);
+        q.d2 = d2;
+        out.push_back(q);
+    }
+    if (out.size() > max) {
+        std::partial_sort(out.begin(), out.begin() + std::ptrdiff_t(max), out.end(),
+                          [](const Cue& a, const Cue& b) { return a.d2 < b.d2; });
+        out.resize(max);
+    }
+}
+
+float Drops::extent_of(const Drop& d) const {
+    // The touch catch's own figure for a heap (0.6 of its half size); a
+    // branch is a stick, so its HALF LENGTH -- a hand reaching its end is a
+    // hand on it.
+    return 0.5f * scale_for(d) * (d.shape == Shape::Branch ? 0.8f : 0.6f);
+}
+
+void Drops::within(const float a[3], const float b[3], float body_r, float reach, std::vector<Catch>& out) const {
+    for (const Drop& d : d_) {
+        if (!reachable(d)) continue;
+        // Still in the air: only once it has left whatever threw it, as
+        // the touch catch waits (a kill's loot is not swept out of the
+        // body that is throwing it).
+        if (d.flying && d.air_t < tune_.catch_grace_s) continue;
+        float c[3];
+        centre_of(d, c);
+        if (seg_seg(c, c, a, b) - body_r - extent_of(d) > reach) continue;
+        Catch k;
+        k.id = d.id;
+        k.item = d.item;
+        k.count = d.count;
+        out.push_back(k);
+    }
+}
+
 void Drops::update(float dt, double game_s) {
     // Thrown drops first: pose from physics, then whether they are in the
     // air, still, or done flying.

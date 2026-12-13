@@ -202,6 +202,19 @@ struct JournalView {
     bool toast = false;
 };
 
+// Skills (docs/adr-019-skills.md): one row per skill, its benefits already
+// in words, and the next perk and the level it unlocks at.
+struct SkillView {
+    std::string id, name, group, description;
+    int level = 0;
+    float progress = 0.0f, need = 0.0f;   // XP toward the next level, and what it costs
+    float value = 0.0f;                   // level + progress / need
+    bool hidden = false;                  // hidden_at_zero and still at zero
+    std::vector<std::string> benefits;    // "Stamina cost -18%"
+    std::string next_perk;                // "critical hits", or ""
+    int next_perk_at = 0;
+};
+
 // The map (ADR-016).
 struct MapShow {
     bool on = false;
@@ -294,6 +307,7 @@ struct Host {
     std::function<void(const std::string&)> build_select;
     std::function<std::vector<JournalView>(int)> journal;   // newest first; 0 = all
     std::function<std::vector<JournalView>()> toasts;       // drained
+    std::function<std::vector<SkillView>()> skills;
     ImageSource image;
     // The map. Unset: map() says not ready and the rest do nothing.
     std::function<MapInfo()> map_info;

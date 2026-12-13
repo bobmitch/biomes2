@@ -63,6 +63,21 @@
 		.entry .what { flex: 1; font-size: 15dp; color: #e4e8ee; }
 		.entry.recipe .what { color: #fff4d8; }
 		.entry.death .what { color: #ff9a7a; }
+		.entry.skill .what { color: #d8f0ff; }
+		.skill {
+			display: flex;
+			flex-direction: row;
+			align-items: center;
+			padding: 4dp 6dp;
+			margin-bottom: 2dp;
+		}
+		.skill:hover { background-color: #ffffff10; }
+		.skill .sname { width: 130dp; font-size: 15dp; color: #e4e8ee; }
+		.skill .slevel { width: 34dp; font-size: 15dp; color: #f0c860; text-align: right; margin-right: 10dp; }
+		.skill .sbar { width: 120dp; height: 8dp; background-color: #ffffff18; border-radius: 3dp; margin-right: 12dp; }
+		.skill .sfill { height: 8dp; background-color: #f0c860; border-radius: 3dp; }
+		.skill .sfx { flex: 1; font-size: 13dp; color: #c0c6ce; }
+		.skill .perk { font-size: 12dp; color: #ffffff70; }
 		#hint { margin-top: 8dp; font-size: 13dp; color: #ffffff90; }
 	</style>
 </head>

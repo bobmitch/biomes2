@@ -72,6 +72,10 @@ struct StealthInput {
     // and the cell's grass density, 0 where nothing grows under them.
     float grass_m = 0.0f;
     float grass_density = 0.0f;
+    // SNEAKING (docs/adr-019-skills.md): while crouched, dB added to the
+    // gait (0 or less) and a multiplier on the visibility (1 or less).
+    float sneak_db = 0.0f;
+    float sneak_vis = 1.0f;
 };
 
 class Stealth {

@@ -402,6 +402,37 @@
     },
     {
       "_note": [
+        "THE PICK-UP CUE (docs/adr-019-skills.md): motes of pale light",
+        "rising off anything lying on the ground that pick-up reach would",
+        "take -- loot, felled wood, a sapling's branches, a refund -- so a",
+        "thing lost in the grass or down a hole can be found. main.cpp's",
+        "drops_cue_frame throws them. `glint` is the additive pass's third",
+        "shape: it holds its colour, twinkles, is never under a few pixels",
+        "across, and like a flame it is scaled to the eye, so it reads at",
+        "noon and at midnight without lighting anything round it."
+      ],
+      "id": "pickup_glint",
+      "layer": "ballistic",
+      "draw": "glint",
+      "size_m": [0.035, 0.06],
+      "colour": [255, 236, 176],
+      "life_s": [1.6, 2.4],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 10,
+        "radius_m": 0.2,
+        "speed": [0.3, 0.5],
+        "count": [1, 1]
+      },
+      "_rise_note": "Up to about a metre over its life (buoyancy over drag is 0.5 m/s), so it clears a 60 cm meadow: a cue buried in the blades it is meant to see through is no cue.",
+      "forces": ["buoyancy", "drag"],
+      "drag": 2.0,
+      "buoyancy": 1.0,
+      "collide": "none",
+      "budget": 800
+    },
+    {
+      "_note": [
         "VAPOUR -- the first row to ask for the TRANSLUCENT pass",
         "(docs/adr-013-translucency-layer.md, phase 1). Soft alpha, which",
         "ADR-008 decision 13 foreclosed: it is possible because this pass",

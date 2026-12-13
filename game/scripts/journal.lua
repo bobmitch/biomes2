@@ -24,10 +24,64 @@ local TABS = {
 	{id = "build", label = "Built"},
 	{id = "combat", label = "Fights"},
 	{id = "death", label = "Deaths"},
+	{id = "skills", label = "Skills"},
 }
+
 
 local function esc(s)
 	return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
+-- The Skills tab is not a filter of the log: it is the panel of what the
+-- character is good at (docs/adr-019-skills.md). Each skill's level, a bar
+-- for the way to the next, what it does now, and the next perk.
+local GROUPS = {
+	{id = "movement", label = "Movement"},
+	{id = "weapons", label = "Weapons"},
+	{id = "uses", label = "Weapon uses"},
+	{id = "gathering", label = "Gathering"},
+}
+
+local function skills_rml()
+	local list = engine.skills()
+	if #list == 0 then return '<div class="none">No skills table loaded.</div>' end
+	local rows = {}
+	local function row(s)
+		local share = 0
+		if s.level >= 100 then share = 100
+		elseif s.need > 0 then share = math.floor(100 * s.progress / s.need) end
+		local perk = ""
+		if s.next_perk ~= "" then
+			perk = string.format('<div class="perk">%s at %d</div>', esc(s.next_perk), s.next_perk_at)
+		end
+		rows[#rows + 1] = string.format(
+			'<div class="skill"><div class="sname">%s</div><div class="slevel">%d</div>' ..
+			'<div class="sbar"><div class="sfill" style="width: %d%%;"></div></div>' ..
+			'<div class="sfx">%s%s</div></div>',
+			-- Untrained, what it WILL do says more than a row of "+0%".
+			esc(s.name), s.level, share,
+			esc(s.value < 1 and s.description ~= "" and s.description or table.concat(s.benefits, ", ")), perk)
+	end
+	local seen = {}
+	for _, g in ipairs(GROUPS) do
+		local any = false
+		for _, s in ipairs(list) do
+			if s.group == g.id and not s.hidden then
+				if not any then rows[#rows + 1] = string.format('<div class="day">%s</div>', g.label); any = true end
+				row(s)
+			end
+			if s.group == g.id then seen[s.id] = true end
+		end
+	end
+	-- A group the table names that this script does not know still shows.
+	local other = false
+	for _, s in ipairs(list) do
+		if not seen[s.id] and not s.hidden then
+			if not other then rows[#rows + 1] = '<div class="day">Other</div>'; other = true end
+			row(s)
+		end
+	end
+	return table.concat(rows)
 end
 
 function journal.init(ctx)
@@ -84,6 +138,14 @@ function journal.refresh()
 	if tr ~= shown_tabs then
 		shown_tabs = tr
 		doc:GetElementById("tabs").inner_rml = tr
+	end
+	if filter == "skills" then
+		local rml = skills_rml()
+		if rml ~= shown then
+			shown = rml
+			doc:GetElementById("list").inner_rml = rml
+		end
+		return
 	end
 	local rows = {}
 	local last_day = nil
