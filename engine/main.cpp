@@ -1163,6 +1163,113 @@ const float kBuildReach = 5.0f;
 bool g_want_build = false, g_want_unbuild = false;
 engine::player::Survival  g_surv;
 bool  g_surv_ok = false;        // game/data/items.json loaded
+
+// --- Skills (docs/adr-019-skills.md) ------------------------------------
+// game/data/skills.json. The CHARACTER holds the levels (Survival::skills);
+// this is the table. Off, every effect is neutral and nothing trains.
+engine::player::SkillTable g_skills;
+bool  g_skills_ok = false;
+
+// An action's skill's effect, neutral without skills.
+float action_effect(engine::player::Action a, engine::player::Effect e) {
+    if (!g_surv_ok || !g_skills_ok) return engine::player::effect_neutral(e);
+    return g_surv.skills().effect(g_surv.skill_for(a), e);
+}
+// A skill NAMED BY AN ITEM (a tool's skill or use_skill): its effect.
+float named_skill_effect(const std::string& id, engine::player::Effect e) {
+    if (!g_surv_ok || !g_skills_ok || id.empty()) return engine::player::effect_neutral(e);
+    return g_surv.skills().effect(g_surv.skill_id(id), e);
+}
+void train_action(engine::player::Action a, float xp) {
+    if (g_surv_ok && g_skills_ok) g_surv.train(g_surv.skill_for(a), xp);
+}
+void train_named(const std::string& id, float xp) {
+    if (g_surv_ok && g_skills_ok && !id.empty()) g_surv.train(g_surv.skill_id(id), xp);
+}
+// Picking something up -- by E, caught or by reach -- trains pick-up reach.
+void train_pickup() {
+    if (g_skills_ok) train_action(engine::player::Action::Pickup, g_skills.xp_pickup);
+}
+// The swing count and the last swing's crit (for the reports and tests),
+// and the roll: a hash of the count, 0..1.
+uint64_t g_swing_count = 0;
+bool g_last_crit = false;
+int  g_last_hits = 0;
+float swing_roll(uint64_t n) {
+    uint64_t z = n + 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    return float(z >> 40) / float(1ull << 24);
+}
+// The panel's rows (engine.skills()): each skill's level and progress, its
+// effects in words at the value it has now, and the next perk ahead.
+std::vector<engine::ui::SkillView> skill_views() {
+    using engine::player::Effect;
+    std::vector<engine::ui::SkillView> out;
+    if (!g_surv_ok || !g_skills_ok) return out;
+    const engine::player::Skills& sk = g_surv.skills();
+    char buf[96];
+    for (int i = 0; i < g_skills.size(); ++i) {
+        const engine::player::SkillDef& d = g_skills[i];
+        engine::ui::SkillView v;
+        v.id = d.id;
+        v.name = d.name;
+        v.group = d.group;
+        v.description = d.description;
+        v.level = sk.level(i);
+        v.progress = sk.progress(i);
+        v.need = sk.need(i);
+        v.value = sk.value(i);
+        v.hidden = d.hidden_at_zero && v.level == 0 && v.progress <= 0.0f;
+        const bool crit_on = sk.effect(i, Effect::CritChance) > 0.0f;
+        for (const engine::player::EffectDef& e : d.effects) {
+            const float x = sk.effect(i, e.effect);
+            buf[0] = 0;
+            switch (e.effect) {
+            case Effect::StaminaMult: std::snprintf(buf, sizeof buf, "Stamina cost %+.0f%%", (x - 1.0f) * 100.0f); break;
+            case Effect::DamageMult: std::snprintf(buf, sizeof buf, "Damage %+.0f%%", (x - 1.0f) * 100.0f); break;
+            case Effect::NoiseDb: std::snprintf(buf, sizeof buf, "Noise %+.1f dB crouched", x); break;
+            case Effect::VisibilityMult: std::snprintf(buf, sizeof buf, "Seen %+.0f%% crouched", (x - 1.0f) * 100.0f); break;
+            case Effect::RadiusM: std::snprintf(buf, sizeof buf, "Reach %.1f m", x); break;
+            case Effect::CritChance: if (crit_on) std::snprintf(buf, sizeof buf, "Critical chance %.0f%%", x * 100.0f); break;
+            case Effect::CritMult: if (crit_on) std::snprintf(buf, sizeof buf, "Critical damage x%.1f", x); break;
+            default: break;
+            }
+            if (buf[0]) v.benefits.push_back(buf);
+            if (e.from > v.value && (v.next_perk.empty() || int(e.from) < v.next_perk_at) && !e.name.empty()) {
+                v.next_perk = e.name;
+                v.next_perk_at = int(std::ceil(e.from));
+            }
+        }
+        out.push_back(v);
+    }
+    return out;
+}
+// A jump's stamina, through the jumping skill.
+float jump_cost() {
+    return g_surv.tuning().jump_cost * action_effect(engine::player::Action::Jump, engine::player::Effect::StaminaMult);
+}
+// What a swing of this tool costs: the reference cost times its TYPE's and
+// its USE's stamina effects (the fist has a type and no use).
+float swing_stamina_mult(const engine::player::ToolStats& t) {
+    return named_skill_effect(t.skill, engine::player::Effect::StaminaMult) *
+           named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult);
+}
+// Every tool's skill and use, and the fist's, named in skills.json --
+// the creature drops' rule: a word the other table has not got refuses.
+std::string skills_unknown(const engine::player::SkillTable& sk, const engine::player::ItemTable& items) {
+    auto bad = [&](const std::string& who, const std::string& id) -> std::string {
+        return id.empty() || sk.find(id) >= 0 ? std::string() : who + " names skill '" + id + "', which skills.json has not got";
+    };
+    std::string b = bad("player.fist", items.tuning.fist.skill);
+    if (!b.empty()) return b;
+    for (int i = 0; i < items.size(); ++i) {
+        if (!(b = bad(items[i].id, items[i].tool.skill)).empty()) return b;
+        if (!(b = bad(items[i].id, items[i].tool.use_skill)).empty()) return b;
+    }
+    return std::string();
+}
 bool  g_recipes_ok = false;     // game/data/recipes.json too: crafting is on
 bool  g_surv_run = false;       // the window loop is running it
 float g_tree_hit_quiet = 10.0f; // seconds since a log last hit the player
@@ -1383,6 +1490,76 @@ void drops_catch() {
         g_surv.give(item, n);
         ++g_caught;
         hud_say("Caught: " + (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name);
+        train_pickup();
+    }
+}
+
+// PICK-UP REACH (docs/adr-019-skills.md decision 7): every drop lying
+// within the skill's radius of the player's body goes into the bag, with no
+// key -- loot, felled wood, a struck sapling's branches, refunds: anything
+// an action left on the ground. Forage is another layer and is never swept,
+// and Drops::within leaves out graves, gibs and what is fading. A stack
+// goes in whole or not at all (the catch's rule), so a full bag leaves the
+// ground as it was. On foot only, and the radius is the gap between the
+// body's SURFACE and the drop's: a wood bundle is solid, so from the
+// capsule's axis it was never within 0.5 m, and walking into one took
+// nothing. At level 0 a hand's breadth; at 100, five metres of it.
+uint64_t g_reached = 0;   // drops swept up by reach this session (the reports)
+
+// THE PICK-UP CUE (docs/adr-019-skills.md): motes of pale light rising off
+// every drop pick-up reach would take, so a thing lost in the grass or
+// down a hole can still be found -- particles.json's `pickup_glint`, which
+// is scaled to the eye like a flame and so reads by day and by night
+// without lighting anything. The nearest kCueMax within kCueReach of the
+// CAMERA (it is a thing to be seen), at kCueRate motes a second each, the
+// fraction hashed per drop and frame as the flames do theirs, so nothing
+// is stored. Not for a grave, which is a headstone and has its own prompt.
+bool  g_pickup_cue = true;              // --no-pickup-cue
+float g_cue_rate = 3.0f;                // motes a second a drop
+const float kCueReach = 40.0f;
+const size_t kCueMax = 48;
+uint64_t g_cue_emitted = 0;             // the reports
+void drops_cue_frame(float dt) {
+    if (!g_pickup_cue || dt <= 0.0f || !g_renderer.drops().ready()) return;
+    static unsigned tick = 0;
+    ++tick;
+    static std::vector<engine::Drops::Cue> cues;
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    g_renderer.drops().cues(eye, kCueReach, kCueMax, cues);
+    const float want = g_cue_rate * dt;
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    for (const engine::Drops::Cue& c : cues) {
+        int n = int(want);
+        // A real MIX of the drop and the frame (swing_roll's splitmix). The
+        // flames' `(id * K) ^ (tick * 40503)` moves the bits it reads by
+        // about 158 in 65536 a frame, so over a second the "random" share
+        // sweeps a seventh of its range -- fine for a fire wanting two
+        // blobs a frame, and SILENT for seconds at a cue's 5% a frame.
+        if (swing_roll((uint64_t(c.id) << 32) ^ uint64_t(tick)) < want - float(n)) ++n;
+        if (n <= 0) continue;
+        g_cue_emitted += unsigned(g_renderer.emit_particles("pickup_glint", c.pos, up, c.radius, 1.0f, n));
+    }
+}
+void drops_reach() {
+    if (!g_walk || !g_surv_ok || !g_skills_ok || g_surv.dead() || !g_renderer.drops().ready()) return;
+    const float radius = action_effect(engine::player::Action::Pickup, engine::player::Effect::RadiusM);
+    if (radius <= 0.0f) return;
+    const float r = g_physics.character_radius();
+    const float h = g_physics.character_body_height();
+    const float a[3] = {g_feet[0], g_feet[1] + r, g_feet[2]};
+    const float b[3] = {g_feet[0], g_feet[1] + (std::max)(h - r, r), g_feet[2]};
+    std::vector<engine::Drops::Catch> got;
+    g_renderer.drops().within(a, b, r, radius, got);
+    for (const engine::Drops::Catch& c : got) {
+        const int item = g_items.find(c.item);
+        if (item < 0) continue;
+        if (g_surv.inventory().room_for(item) < c.count) continue;
+        const int n = g_renderer.drops().take(c.id, c.count);
+        if (n <= 0) continue;
+        g_surv.give(item, n);
+        ++g_reached;
+        hud_say("Picked up: " + (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name);
+        train_pickup();
     }
 }
 
@@ -1399,6 +1576,8 @@ void drops_frame(float dt) {
     g_felling.clear_dropped();
     g_renderer.drops().update(dt, g_renderer.game_time());
     drops_catch();
+    drops_reach();
+    drops_cue_frame(dt);
     // ... and the bodies beside them (ADR-018): what a death leaves is one
     // frame's business, so every caller that ages the drops ages these.
     corpses_frame(dt);
@@ -1942,6 +2121,7 @@ void pick_up() {
         if (n <= 0) return;
         const int left = g_surv_ok ? g_surv.give(item, n) : 0;
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name);
+        train_pickup();
         return;
     }
     engine::TreeFelling::Pick wp;
@@ -1954,6 +2134,7 @@ void pick_up() {
         const int left = g_surv_run ? g_surv.give(item, n) : 0;
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name +
                 (left > 0 ? " (inventory full)" : ""));
+        train_pickup();
         return;
     }
     {
@@ -2008,6 +2189,7 @@ void pick_up() {
         const int n = g_renderer.forage().pick(fh.id, g_renderer.game_time());
         const int left = g_surv.give(item, n);
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name + (left > 0 ? " (inventory full)" : ""));
+        train_pickup();
         return;
     }
     // A site that means something (sites.json): after anything the
@@ -2019,6 +2201,7 @@ void pick_up() {
         if (item >= 0) {
             g_surv.give(item, 1);
             hud_say("+1 " + g_items[item].name);
+            train_pickup();
         } else {
             hud_say("picked a glowing mushroom");
         }
@@ -2154,6 +2337,9 @@ void stealth_frame(float dt) {
         const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
         in.lux = g_renderer.illuminance_at(chest);
         stealth_grass(in, g_feet);
+        // A trained sneak (ADR-019): quieter and harder to see, crouched.
+        in.sneak_db = action_effect(engine::player::Action::Sneak, engine::player::Effect::NoiseDb);
+        in.sneak_vis = action_effect(engine::player::Action::Sneak, engine::player::Effect::VisibilityMult);
     }
     g_ev_jumped = g_ev_swung = g_ev_punched = g_ev_dug = false;
     g_stealth.update(dt, in);
@@ -3844,7 +4030,18 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     chop_origin(eye);
     // The axe is heard where it bites, not on the press; a punch, softer.
     if (bare_handed()) g_ev_punched = true; else g_ev_swung = true;
-    const engine::player::ToolStats& tool = g_swing.tool();
+    const engine::player::ToolStats& tool0 = g_swing.tool();
+    // THE SKILLS ON THE BLOW (docs/adr-019-skills.md). The weapon's TYPE
+    // raises what it does to a creature and, from its perk level, may make
+    // the swing a CRITICAL hit -- rolled once a swing, from the swing's own
+    // count, so a test reproduces it. Woodcutting raises what it does to
+    // wood. What it does to a built piece is the tool's own.
+    ++g_swing_count;
+    const float crit_chance = named_skill_effect(tool0.skill, engine::player::Effect::CritChance);
+    g_last_crit = crit_chance > 0.0f && swing_roll(g_swing_count) < crit_chance;
+    engine::player::ToolStats tool = tool0;
+    tool.damage *= named_skill_effect(tool0.skill, engine::player::Effect::DamageMult) *
+                   (g_last_crit ? named_skill_effect(tool0.skill, engine::player::Effect::CritMult) : 1.0f);
     // ONE QUERY for everything the swing reaches (swing_query above): every
     // creature and sapling in the wedge, every piece of wood not shielded,
     // and the piece under the crosshair.
@@ -3857,7 +4054,7 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     bool piece = false;
     if (!punch)
         for (const SwingTarget& tg : targets)
-            if (tg.kind == SwingTarget::kPiece && tg.centre_first) piece = strike_piece(tg.id, tg.point, fwd, tool) || piece;
+            if (tg.kind == SwingTarget::kPiece && tg.centre_first) piece = strike_piece(tg.id, tg.point, fwd, tool0) || piece;
     // The wood. A punch fells nothing and a WEAPON is for what comes at
     // you, not trees: both still have their swing shielded by it. Every
     // piece the wedge reaches takes the blow; the one nearest the crosshair
@@ -3865,10 +4062,12 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     int r = engine::TreeFelling::kChopNothing;
     engine::TreeFelling::Blow b;
     bool wood_seen = false;
+    int bites = 0;
     if (!punch && !weapon) {
         // What the tool takes off wood. With no item table in hand the
         // reference chop stands, so a chop still fells a tree.
-        const float dmg = tool.damage > 0.0f ? tool.damage : g_felling.tuning().chop_damage;
+        const float dmg = (tool0.damage > 0.0f ? tool0.damage : g_felling.tuning().chop_damage) *
+                          action_effect(engine::player::Action::Chop, engine::player::Effect::DamageMult);
         for (const SwingTarget& tg : targets) {
             if (tg.kind != SwingTarget::kWood) continue;
             engine::TreeFelling::Blow bi;
@@ -3876,6 +4075,7 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
             if (ri == engine::TreeFelling::kChopNothing) continue;
             if (!wood_seen) { r = ri; b = bi; wood_seen = true; }
             if (ri == engine::TreeFelling::kChopTooHard) continue;
+            ++bites;
             // Wood chips where the axe bit (ADR-008 phase 2), flying back
             // towards whoever swung and upwards, as they do off a real one.
             const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
@@ -3916,8 +4116,29 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     bool other = false;
     for (const SwingTarget& tg : targets)
         if (tg.kind == SwingTarget::kSapling) other = strike_sapling(tg.id, tg.species, fwd) || other;
+    int hits = 0;
     for (const SwingTarget& tg : targets)
-        if (tg.kind == SwingTarget::kCreature) other = strike_creature(tg.id, tg.point, fwd, tool) || other;
+        if (tg.kind == SwingTarget::kCreature && strike_creature(tg.id, tg.point, fwd, tool)) {
+            other = true;
+            ++hits;
+            if (g_last_crit) {
+                // A crit throws twice the blood.
+                const float back[3] = {-fwd[0] * 0.9f, -fwd[1] * 0.9f + 1.2f, -fwd[2] * 0.9f};
+                g_renderer.emit_particles("blood", tg.point, back);
+            }
+        }
+    // What it trained: a hit trains the weapon's type AND its use, for
+    // every creature struck; each piece of wood bitten trains woodcutting.
+    // A swing at the air trains nothing.
+    g_last_hits = hits;
+    if (g_skills_ok) {
+        if (hits > 0) {
+            train_named(tool0.skill, g_skills.xp_hit * float(hits));
+            train_named(tool0.use_skill, g_skills.xp_hit * float(hits));
+            if (g_last_crit) hud_say("Critical hit!");
+        }
+        if (bites > 0) train_action(engine::player::Action::Chop, g_skills.xp_chop * float(bites));
+    }
     if (punch && !other) {
         // Swung at wood with bare hands, it says so -- that is the moment a
         // player learns they need an axe.
@@ -4237,6 +4458,15 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         m.in_water = g_physics.medium() != engine::Medium::Dry;
         m.grounded = g_physics.character_supported();
         m.feet_y = g_feet[1];
+        // Sneaking trains faster with something near enough to hear it.
+        m.crouching = g_crouch;
+        if (g_crouch && moving && g_creatures_ok && g_skills_ok) {
+            const float r2 = g_skills.sneak_near_m * g_skills.sneak_near_m;
+            for (const engine::mobs::Mob& c : g_creatures.live()) {
+                const float dx = c.pos[0] - g_feet[0], dz = c.pos[2] - g_feet[2];
+                if (dx * dx + dz * dz <= r2) { m.creature_near = true; break; }
+            }
+        }
     }
     felling_hits_frame(dt);
     build_damage_frame();
@@ -6073,6 +6303,7 @@ void setup_ui(HWND hwnd) {
         g_host.station_id = [] { return g_surv_ok ? g_surv.at_station() : std::string(); };
         g_host.leave_station = [] { leave_station(); };
         g_host.journal = [](int count) { return journal_views(count); };
+        g_host.skills = [] { return skill_views(); };
         g_host.toasts = [] {
             std::vector<engine::ui::JournalView> v;
             if (!g_surv_ok) return v;
@@ -6242,6 +6473,25 @@ bool reload_items(std::string& note) {
     } else {
         g_surv.remap_items(previous);           // rule 2: the bag, by id
         g_surv.set_recipes(&g_recipes);         // resizes known_ and re-derives it
+    }
+    // Skills ride with the items (a tool names its skills): read again,
+    // into the table in place, the character's levels read back by id. A
+    // skills.json that will not load, or that a tool names wrongly, keeps
+    // the old table.
+    {
+        engine::player::SkillTable fresh_s;
+        std::string serr;
+        if (fresh_s.load("game/data/skills.json", serr) && skills_unknown(fresh_s, g_items).empty()) {
+            const engine::player::SkillTable prev_s = g_skills;
+            const bool had = g_skills_ok;
+            g_skills = fresh_s;
+            g_skills_ok = true;
+            if (had) {
+                g_surv.skills().retable(&g_skills, prev_s);
+            } else {
+                g_surv.set_skill_table(&g_skills);
+            }
+        }
     }
     // Rule 3: every value copied out of the table at startup.
     g_stealth.set_tuning(g_items.stealth);
@@ -9428,6 +9678,12 @@ int run_combat_test() {
             const float spin[3] = {0.0f, 3.0f, 0.0f};
             const int bag0 = mutton_in_bag();
             const uint64_t caught0 = g_caught;
+            // PICK-UP REACH held off for this one (ADR-019): measured from
+            // the body's surface it takes a joint arriving at the chest a
+            // frame before it touches, which is right, and would leave this
+            // check -- which is about the CATCH -- measuring the other rule.
+            const bool skills_were = g_skills_ok;
+            g_skills_ok = false;
             const uint32_t tid = DR.throw_out("raw_mutton", 1, from, vel, spin, g_surv.game_seconds());
             float t = 0.0f;
             bool gone = false;
@@ -9436,6 +9692,7 @@ int run_combat_test() {
                 gone = true;
                 for (const engine::Drops::Drop& d : DR.drops()) gone = gone && d.id != tid;
             }
+            g_skills_ok = skills_were;
             std::snprintf(buf, sizeof buf,
                           "E3 a joint thrown at the player from 3 m is CAUGHT in the air at %.2f s: mutton in the bag "
                           "%d -> %d, catches %llu -> %llu",
@@ -10742,6 +10999,215 @@ int run_wildlife_test() {
         }
         corpses_clear();
         g_renderer.drops().clear();
+        C.clear();
+    }
+
+    // ---- W14. skills on the blow, and pick-up reach (docs/adr-019) --------
+    // Through the window's own paths: the axe begun, flown to its impact and
+    // landed by land_swing at a sheep, at axes 0, 49 and 100, with the swing
+    // count set so the crit roll is known; what one hit trains; a swing at
+    // the air training nothing; and drops_reach sweeping a drop up at the
+    // radius and not beyond it, never a grave.
+    std::fprintf(f, "\nW14. skills on the blow, and pick-up reach (ADR-019)\n");
+    {
+        C.clear();
+        g_combat.clear();
+        present = false;
+        speed = 0.0f;
+        equip_item("axe");
+        const int axe = g_items.find("axe");
+        const engine::player::ToolStats axe_tool = axe >= 0 ? g_items[axe].tool : engine::player::ToolStats();
+        float base[3];
+        const bool ok = spot(2.2f, 2.4f, base) && g_skills_ok && axe >= 0;
+        check(ok, "W14 skills, the axe and a clear spot 2.2 m out");
+        const int axes = g_surv.skill_id(axe_tool.skill), one = g_surv.skill_id(axe_tool.use_skill);
+        const int pick = g_surv.skill_for(engine::player::Action::Pickup);
+        if (ok) {
+            const float hx = base[0] - player[0], hz = base[2] - player[2];
+            const float hl = std::sqrt(hx * hx + hz * hz);
+            const float fx = hx / hl, fz = hz / hl;
+            const float head_y = player[1] + kEyeAboveFeet;
+            const engine::mobs::CreatureKind& SK = T.kinds[size_t(sheep)];
+            const float barrel_y = SK.body.height - SK.body.girth * SK.body.depth;
+            auto swing_at = [&](const float at[3]) {
+                g_walk = true;
+                g_cam_dist = 4.5f;
+                g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
+                float d[3] = {at[0] - player[0], at[1] - head_y, at[2] - player[2]};
+                const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                for (float& x : d) x /= dl;
+                g_camera.yaw = std::atan2(d[0], d[2]);
+                g_camera.pitch = std::asin((std::max)(-1.0f, (std::min)(1.0f, d[1])));
+                g_swing.clear();
+                g_swing.begin(axe_tool);
+                for (int i = 0; i < 240; ++i)
+                    if (g_swing.update(1.0f / 60.0f)) { land_swing(tsim); break; }
+                g_swing.clear();
+            };
+            const float mid[3] = {player[0] + fx * 2.0f, player[1] + barrel_y, player[2] + fz * 2.0f};
+            // A swing count whose NEXT roll is (or is not) a crit at 20%.
+            uint64_t crit_n = 0, plain_n = 0;
+            bool have_crit = false, have_plain = false;
+            for (uint64_t n = 1000; n < 2000 && !(have_crit && have_plain); ++n) {
+                if (!have_crit && swing_roll(n + 1) < 0.05f) { crit_n = n; have_crit = true; }
+                if (!have_plain && swing_roll(n + 1) > 0.5f) { plain_n = n; have_plain = true; }
+            }
+            // One sheep at the spot with a deep pool of health, struck once.
+            auto blow = [&](int level, uint64_t count, bool& crit) {
+                g_surv.skills().set(axes, level);
+                float p[3] = {player[0] + fx * 2.0f, player[1], player[2] + fz * 2.0f};
+                p[1] = wg.height(p[0], p[2]);
+                const float q[3] = {p[0], p[1], p[2]}, ext[3] = {0.3f, 2.0f, 0.3f};
+                float o[3];
+                if (g_nav.nearest(q, ext, engine::nav::kFlagWalk, o)) p[1] = o[1];
+                const uint32_t id = C.spawn_at(sheep, p, std::atan2(fx, fz), noon);
+                for (int i = 0; i < 4; ++i) publish_creatures(1.0f / 60.0f, player);
+                Mob* m = C.find_live(id);
+                if (m) m->health = 1000.0f;
+                g_swing_count = count;
+                swing_at(mid);
+                crit = g_last_crit;
+                const Mob* after = C.find_live(id);
+                const float dealt = after ? 1000.0f - after->health : -1.0f;
+                C.clear();
+                return dealt;
+            };
+            bool c0 = false, c49 = false, c100 = false, c100c = false;
+            const float d0 = blow(0, plain_n, c0);
+            const float d49 = blow(49, crit_n, c49);
+            const float d100 = blow(100, plain_n, c100);
+            const float d100c = blow(100, crit_n, c100c);
+            const float base_dmg = axe_tool.damage;
+            std::snprintf(buf, sizeof buf, "W14 the axe on a sheep: axes 0 %.1f (%.0f); 49 on a crit roll %.1f, %s; 100 %.1f (x%.2f); "
+                          "100 on a crit roll %.1f (x%.2f), %s",
+                          d0, base_dmg, d49, c49 ? "CRIT" : "no crit (the perk is from 50)", d100, d0 > 0 ? d100 / d0 : 0.0f,
+                          d100c, d0 > 0 ? d100c / d0 : 0.0f, c100c ? "crit" : "NO CRIT");
+            check(have_crit && have_plain && std::fabs(d0 - base_dmg) < 0.01f && !c0 && !c49 && d49 > d0 && !c100 &&
+                      std::fabs(d100 - base_dmg * 1.5f) < 0.05f && c100c && std::fabs(d100c - base_dmg * 3.0f) < 0.05f, buf);
+            // What one hit trains: the type AND the use, one XP each.
+            g_surv.skills().set(axes, 0);
+            g_surv.skills().set(one, 0);
+            {
+                float p[3] = {player[0] + fx * 2.0f, player[1], player[2] + fz * 2.0f};
+                p[1] = wg.height(p[0], p[2]);
+                const uint32_t id = C.spawn_at(sheep, p, std::atan2(fx, fz), noon);
+                for (int i = 0; i < 4; ++i) publish_creatures(1.0f / 60.0f, player);
+                if (Mob* m = C.find_live(id)) m->health = 1000.0f;
+                swing_at(mid);
+                C.clear();
+            }
+            auto xp = [&](int sk) {
+                double x = g_surv.skills().progress(sk);
+                for (int l = 0; l < g_surv.skills().level(sk); ++l) x += g_skills.need(l);
+                return x;
+            };
+            std::snprintf(buf, sizeof buf, "W14 one hit trains axes %.2f XP and one-handed %.2f XP (%.2f each)", xp(axes), xp(one),
+                          g_skills.xp_hit);
+            check(std::fabs(xp(axes) - g_skills.xp_hit) < 1e-3 && std::fabs(xp(one) - g_skills.xp_hit) < 1e-3, buf);
+            g_surv.skills().set(axes, 0);
+            g_surv.skills().set(one, 0);
+            swing_at(mid);   // nothing there
+            check(xp(axes) == 0.0 && xp(one) == 0.0, "W14 a swing at the air trains nothing");
+
+            // Pick-up reach.
+            g_walk = true;
+            g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
+            g_renderer.drops().clear();
+            const int wool = g_items.find("wool");
+            const double gs = g_surv.game_seconds();
+            const float rx = fz, rz = -fx;
+            const float at_near[3] = {player[0] + rx * 0.3f, player[1] + 0.5f, player[2] + rz * 0.3f};
+            const float at_far[3] = {player[0] + fx * 3.0f, player[1] + 0.5f, player[2] + fz * 3.0f};
+            const float at_grave[3] = {player[0] - rx * 0.3f, player[1] + 0.5f, player[2] - rz * 0.3f};
+            g_renderer.drops().add("wool", 2, at_near, gs);
+            g_renderer.drops().add("wool", 3, at_far, gs);
+            std::vector<std::pair<std::string, int> > grave_holds = {{"stone", 4}};
+            g_renderer.drops().add_grave("someone", grave_holds, at_grave, gs);
+            // THE PICK-UP CUE: both wool drops are cued, the grave is not,
+            // and a second of drops_cue_frame throws motes off them.
+            {
+                std::vector<engine::Drops::Cue> cv;
+                const float eye[3] = {player[0], player[1] + 1.6f, player[2]};
+                g_renderer.drops().cues(eye, 40.0f, 48, cv);
+                const uint64_t e0 = g_cue_emitted;
+                // The cue is measured from the CAMERA (it is a thing seen):
+                // put the eye where the player stands.
+                g_camera.x = eye[0]; g_camera.y = eye[1]; g_camera.z = eye[2];
+                const bool was = g_pickup_cue;
+                g_pickup_cue = true;
+                // Each frame RENDERED: the particle request queue drains at
+                // a frame, and the swings and bursts before this filled it.
+                for (int i = 0; i < 60; ++i) {
+                    drops_cue_frame(1.0f / 60.0f);
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                    g_renderer.render(v);
+                }
+                g_pickup_cue = was;
+                std::snprintf(buf, sizeof buf, "W14 the pick-up cue: %zu drops cued of 3 lying (the grave is not), %llu motes in a second",
+                              cv.size(), (unsigned long long)(g_cue_emitted - e0));
+                check(cv.size() == 2 && g_cue_emitted - e0 >= 2, buf);
+            }
+            const int w0 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
+            g_surv.skills().set(pick, 0);
+            drops_reach();
+            const int w1 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
+            const size_t left1 = g_renderer.drops().drops().size();
+            g_surv.skills().set(pick, 100);
+            drops_reach();
+            const int w2 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
+            const size_t left2 = g_renderer.drops().drops().size();
+            std::snprintf(buf, sizeof buf, "W14 pick-up reach: at 0 (%.1f m) wool %d -> %d with %zu drops left; at 100 (%.1f m) -> %d, %zu left "
+                          "(the grave), %d graves",
+                          g_surv.skills().effect_at(pick, engine::player::Effect::RadiusM, 0.0f), w0, w1, left1,
+                          g_surv.skills().effect_at(pick, engine::player::Effect::RadiusM, 100.0f), w2, left2,
+                          int(g_renderer.drops().graves()));
+            check(wool >= 0 && w1 == w0 + 2 && left1 == 2 && w2 == w0 + 5 && left2 == 1 && g_renderer.drops().graves() == 1, buf);
+            check(xp(pick) > 0.0, "W14 a stack swept up trains pick-up reach");
+            g_renderer.drops().clear();
+
+            // WALKED INTO: a wood bundle -- which has a SOLID collider -- 1.4 m
+            // ahead, and the character walked at it through the window's own
+            // step and drops_frame, at pick-up reach 0. The body cannot get
+            // its axis within 0.5 m of the bundle's middle, which is why a
+            // reach measured from the axis never took one (a player walked
+            // straight over wood and nothing happened); measured surface to
+            // surface it goes into the bag the moment they reach it.
+            {
+                g_surv.skills().set(pick, 0);
+                const int wood = g_items.find("wood");
+                const float at[3] = {player[0] + fx * 1.4f, player[1] + 0.5f, player[2] + fz * 1.4f};
+                const uint32_t bid = g_renderer.drops().add("wood", 3, at, g_surv.game_seconds());
+                float bc[3] = {at[0], at[1], at[2]};
+                bool solid = false;
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    if (d.id == bid) { solid = d.body != 0; bc[0] = d.pos[0]; bc[1] = d.pos[1]; bc[2] = d.pos[2]; }
+                const int wd0 = wood >= 0 ? g_surv.inventory().count_of(wood) : -1;
+                g_walk = true;
+                g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+                float nearest = 1e9f, taken_at = -1.0f;
+                for (int i = 0; i < 180 && taken_at < 0.0f; ++i) {
+                    step_window_physics(1.0f / 60.0f, tsim, fx * 1.4f, fz * 1.4f, false, 0.0f);
+                    tsim += 1.0f / 60.0f;
+                    g_physics.character_position(g_feet);
+                    const float dx = g_feet[0] - bc[0], dz = g_feet[2] - bc[2];
+                    nearest = (std::min)(nearest, std::sqrt(dx * dx + dz * dz));
+                    drops_frame(1.0f / 60.0f);
+                    if (wood >= 0 && g_surv.inventory().count_of(wood) > wd0) taken_at = float(i) / 60.0f;
+                }
+                // The nearest the body's axis can come to the bundle's axis:
+                // its own radius plus the bundle's collider. Over 0.5 m, so
+                // the old axis-to-middle rule could not take it at all.
+                const float stop = g_physics.character_radius() +
+                                   engine::Drops::kBodyRadius * g_renderer.drops().tuning().size;
+                std::snprintf(buf, sizeof buf, "W14 walked into a wood bundle (a solid collider: %s) at reach 0: %s after %.2f s, "
+                              "%.2f m from its middle; the body stops %.2f m from its axis at best, past the old axis rule's 0.5 m",
+                              solid ? "yes" : "NO", taken_at >= 0.0f ? "picked up" : "NOT picked up", taken_at, nearest, stop);
+                check(solid && taken_at >= 0.0f && stop > 0.5f, buf);
+                g_renderer.drops().clear();
+            }
+            g_surv.skills().set(pick, 0);
+        }
         C.clear();
     }
 
@@ -13438,6 +13904,285 @@ int run_mob_test() {
     return fails;
 }
 
+// --skills-test (docs/adr-019-skills.md): the skills' rules, with no device.
+// A. the curve on the shipping table; B. a table it writes itself -- the
+// effects, a perk, level-ups, death, a save's round trip; C. what the loader
+// refuses; D. the drains and the toasts through Survival; E. sneaking in
+// the stealth model; F. the shipping tables agree with each other. The
+// swing, the crit and pick-up reach go through the window's own paths in
+// --wildlife-test W14, and woodcutting through --fell.
+int run_skills_test() {
+    using namespace engine::player;
+    std::remove("build/skills_test.txt");
+    FILE* f = std::fopen("build/skills_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        if (!ok) ++fails;
+    };
+    char buf[400];
+    auto close_to = [](double a, double b, double tol) { return std::fabs(a - b) <= tol; };
+
+    // --- A. the shipping curve ------------------------------------------
+    std::fprintf(f, "A. the curve, game/data/skills.json\n");
+    SkillTable S;
+    std::string err;
+    const bool sok = S.load("game/data/skills.json", err);
+    check(sok, "skills.json loads " + err);
+    if (!sok) { std::fclose(f); return 1; }
+    double total = 0.0, to10 = 0.0, to50 = 0.0;
+    for (int l = 0; l < 100; ++l) {
+        total += S.need(l);
+        if (l < 10) to10 += S.need(l);
+        if (l < 50) to50 += S.need(l);
+    }
+    std::snprintf(buf, sizeof buf, "need: level 0 %.2f, 9 %.2f, 49 %.2f, 99 %.2f; total to 10 %.0f, to 50 %.0f, to 100 %.0f XP",
+                  S.need(0), S.need(9), S.need(49), S.need(99), to10, to50, total);
+    check(close_to(S.need(0), 1.0, 1e-4) && S.need(99) > S.need(49) && S.need(49) > S.need(9) && S.need(100) == 0.0f, buf);
+    check(to10 < to50 / 10.0, "fast at first: the first 10 levels cost under a tenth of the first 50");
+
+    // --- B. a table of its own -------------------------------------------
+    std::fprintf(f, "\nB. the rules, on build/skills_test.json\n");
+    {
+        FILE* jf = std::fopen("build/skills_test.json", "w");
+        std::fprintf(jf, "{\"curve\": {\"base\": 1, \"scale\": 0, \"power\": 1}, \"xp_scale\": 1,\n"
+                         " \"xp\": {\"sprint_per_s\": 1, \"jump\": 1, \"sneak_per_s\": 1, \"swim_per_s\": 1, \"chop\": 1, \"pickup\": 1, \"hit\": 1},\n"
+                         " \"actions\": {\"sprint\": \"run\"},\n"
+                         " \"skills\": [ {\"_note\": \"a comment row\"},\n"
+                         "  {\"id\": \"run\", \"name\": \"Run\", \"effects\": [{\"effect\": \"stamina_mult\", \"at0\": 1, \"at100\": 0.5},\n"
+                         "     {\"effect\": \"crit_chance\", \"from\": 50, \"start\": 0.1, \"end\": 0.3, \"name\": \"crits\"}]},\n"
+                         "  {\"id\": \"fast\", \"name\": \"Fast\", \"rate\": 2}\n"
+                         " ]}\n");
+        std::fclose(jf);
+        SkillTable T;
+        const bool tok = T.load("build/skills_test.json", err);
+        check(tok && T.size() == 2, "the test table loads, a _note row skipped " + err);
+        if (!tok) { std::fclose(f); return 1; }
+        Skills k;
+        k.set_table(&T);
+        const int run = T.find("run"), fast = T.find("fast");
+        check(T.skill_for(Action::Sprint) == run && T.skill_for(Action::Jump) < 0, "actions bind sprint to run, and jump to nothing");
+        check(k.effect(run, Effect::StaminaMult) == 1.0f && k.effect(run, Effect::CritChance) == 0.0f &&
+                  k.effect(run, Effect::DamageMult) == 1.0f && k.effect(-1, Effect::StaminaMult) == 1.0f,
+              "at 0: every effect neutral, and an effect it has not got, and no skill at all");
+        check(close_to(k.effect_at(run, Effect::StaminaMult, 50.0f), 0.75, 1e-5) &&
+                  close_to(k.effect_at(run, Effect::StaminaMult, 100.0f), 0.5, 1e-5),
+              "stamina_mult 1 -> 0.5: 0.75 at 50, 0.5 at 100");
+        check(k.effect_at(run, Effect::CritChance, 49.9f) == 0.0f && close_to(k.effect_at(run, Effect::CritChance, 50.0f), 0.1, 1e-5) &&
+                  close_to(k.effect_at(run, Effect::CritChance, 75.0f), 0.2, 1e-5) && close_to(k.effect_at(run, Effect::CritChance, 100.0f), 0.3, 1e-5),
+              "a perk from 50: nothing at 49.9, 0.1 at 50, 0.2 at 75, 0.3 at 100");
+        // One XP a level on this curve: 2.5 XP is level 2 and halfway.
+        const int ups = k.add_xp(run, 2.5f);
+        std::snprintf(buf, sizeof buf, "2.5 XP: level %d, progress %.2f, value %.2f, %d level-ups", k.level(run), k.progress(run), k.value(run), ups);
+        check(ups == 2 && k.level(run) == 2 && close_to(k.progress(run), 0.5, 1e-5) && close_to(k.value(run), 2.5, 1e-5), buf);
+        k.add_xp(fast, 1.0f);
+        check(k.level(fast) == 2, "rate 2: one XP is two levels");
+        k.take_level_ups();
+        k.add_xp(run, 47.5f);
+        const std::vector<Skills::LevelUp> u = k.take_level_ups();
+        bool perk50 = false;
+        for (const Skills::LevelUp& x : u) perk50 = perk50 || (x.level == 50 && x.perk == "crits");
+        check(k.level(run) == 50 && perk50, "the level-up to 50 names the perk that unlocked");
+        k.add_xp(run, 0.7f);
+        k.on_death();
+        check(k.level(run) == 50 && k.progress(run) == 0.0f && k.level(fast) == 2,
+              "death: every level kept, the progress toward the next gone");
+        k.add_xp(run, 1000.0f);
+        check(k.level(run) == 100 && k.progress(run) == 0.0f && k.add_xp(run, 5.0f) == 0 && k.value(run) == 100.0f,
+              "capped at 100: no progress, no more levels");
+        // A save's round trip through the character file, on the shipping
+        // item table and this skill table.
+        ItemTable I;
+        const bool iok = I.load("game/data/items.json", err);
+        check(iok, "items.json loads " + err);
+        if (iok) {
+            Survival a;
+            a.init(&I);
+            a.set_skill_table(&T);
+            a.new_game(8.0f);
+            a.skills().set(run, 37, 0.6f);
+            a.skills().set(fast, 4, 0.25f);
+            check(a.save("build/skills_test_char.txt", err), "a character with skills saves " + err);
+            // An unknown skill in the file is dropped, not refused.
+            if (FILE* af = std::fopen("build/skills_test_char.txt", "a")) {
+                std::fprintf(af, "skill gone_now 12 0.5\n");
+                std::fclose(af);
+            }
+            Survival b;
+            b.init(&I);
+            b.set_skill_table(&T);
+            b.new_game(8.0f);
+            const bool lok = b.load("build/skills_test_char.txt", err);
+            std::snprintf(buf, sizeof buf, "loaded back: run %d + %.2f, fast %d + %.2f", b.skills().level(run), b.skills().progress(run),
+                          b.skills().level(fast), b.skills().progress(fast));
+            check(lok && b.skills().level(run) == 37 && close_to(b.skills().progress(run), 0.6, 1e-3) && b.skills().level(fast) == 4 &&
+                      close_to(b.skills().progress(fast), 0.25, 1e-3), buf);
+            b.respawn();
+            check(b.skills().level(run) == 37 && b.skills().progress(run) == 0.0f, "Survival::respawn is a death: progress gone, level kept");
+            b.new_character();
+            check(b.skills().level(run) == 0, "a new character starts at 0");
+            // The table changes under the live character (F12): a row added
+            // at the FRONT moves every index; the levels come back by id.
+            SkillTable T2 = T;
+            SkillDef extra;
+            extra.id = "new_first";
+            T2.skills.insert(T2.skills.begin(), extra);
+            Skills live;
+            live.set_table(&T);
+            live.set(run, 21, 0.3f);
+            const SkillTable prev = T;
+            live.retable(&T2, prev);
+            check(live.level(T2.find("run")) == 21 && live.level(T2.find("new_first")) == 0, "a reload with every index moved: the levels by id");
+        }
+    }
+
+    // --- C. what the loader refuses --------------------------------------
+    std::fprintf(f, "\nC. refusals\n");
+    {
+        struct Bad { const char* why; const char* json; };
+        const Bad bad[] = {
+            {"an unknown effect", "{\"skills\": [{\"id\": \"a\", \"effects\": [{\"effect\": \"luck\", \"at100\": 1}]}]}"},
+            {"an unknown action", "{\"skills\": [{\"id\": \"a\"}], \"actions\": {\"fly\": \"a\"}}"},
+            {"an action naming no skill", "{\"skills\": [{\"id\": \"a\"}], \"actions\": {\"jump\": \"b\"}}"},
+            {"a skill twice", "{\"skills\": [{\"id\": \"a\"}, {\"id\": \"a\"}]}"},
+            {"a row with no id", "{\"skills\": [{\"name\": \"A\"}]}"},
+            {"an effect twice", "{\"skills\": [{\"id\": \"a\", \"effects\": [{\"effect\": \"radius_m\", \"at100\": 1}, {\"effect\": \"radius_m\", \"at100\": 2}]}]}"},
+            {"a perk from 100", "{\"skills\": [{\"id\": \"a\", \"effects\": [{\"effect\": \"crit_chance\", \"from\": 100, \"end\": 1}]}]}"},
+            {"an unknown xp key", "{\"skills\": [{\"id\": \"a\"}], \"xp\": {\"swimming\": 1}}"},
+        };
+        for (const Bad& b : bad) {
+            FILE* jf = std::fopen("build/skills_test_bad.json", "w");
+            std::fputs(b.json, jf);
+            std::fclose(jf);
+            SkillTable T;
+            std::string e;
+            const bool loaded = T.load("build/skills_test_bad.json", e);
+            check(!loaded && T.size() == 0, std::string("refused: ") + b.why + " -- " + e);
+        }
+    }
+
+    // --- D. the drains and the toasts, through Survival --------------------
+    std::fprintf(f, "\nD. Survival: the sprint drain, its XP and the toast\n");
+    {
+        ItemTable I;
+        if (I.load("game/data/items.json", err)) {
+            Survival s;
+            s.init(&I);
+            s.set_skill_table(&S);
+            s.new_game(8.0f);
+            s.journal().take_toasts();
+            Motion m;
+            m.body = m.moving = m.sprinting = m.grounded = true;
+            // XP gathered in all, whatever level it reached.
+            auto total = [&](int sk) {
+                double x = s.skills().progress(sk);
+                for (int l = 0; l < s.skills().level(sk); ++l) x += S.need(l);
+                return x;
+            };
+            const float s0 = s.stamina();
+            for (int i = 0; i < 25; ++i) s.update(0.1f, m);
+            const float drop0 = s0 - s.stamina();
+            const int spr = S.skill_for(Action::Sprint);
+            const int lvl = s.skills().level(spr);
+            std::vector<JournalEntry> t = s.journal().take_toasts();
+            bool toast = false;
+            for (const JournalEntry& e : t) toast = toast || (e.cat == JournalCat::Skill && e.text.find("Sprinting rose to 1") != std::string::npos);
+            std::snprintf(buf, sizeof buf, "2.5 s sprinting from level 0: stamina -%.2f (%.0f), %.2f XP, sprinting level %d, toast %s", drop0,
+                          I.tuning.sprint_drain * 2.5f, total(spr), lvl, toast ? "raised" : "MISSING");
+            check(close_to(drop0, I.tuning.sprint_drain * 2.5f, 0.15) && close_to(total(spr), S.xp_sprint_s * 2.5, 1e-3) && lvl >= 1 && toast, buf);
+            s.skills().set(spr, 100);
+            const float s1 = s.stamina();
+            for (int i = 0; i < 25; ++i) s.update(0.1f, m);
+            const float drop100 = s1 - s.stamina();
+            const float k100 = S.skills[size_t(spr)].effects[0].end;
+            std::snprintf(buf, sizeof buf, "2.5 s sprinting at 100: stamina -%.2f (%.2f, x%.2f)", drop100, I.tuning.sprint_drain * 2.5f * k100, k100);
+            check(close_to(drop100, I.tuning.sprint_drain * 2.5f * k100, 0.05), buf);
+            // Sneaking: moving crouched trains it, faster with a creature near.
+            const int sn = S.skill_for(Action::Sneak);
+            Motion c;
+            c.body = c.moving = c.grounded = c.crouching = true;
+            s.update(1.0f, c);
+            const double alone = total(sn);
+            s.skills().set(sn, 0);
+            c.creature_near = true;
+            s.update(1.0f, c);
+            const double near_x = total(sn);
+            std::snprintf(buf, sizeof buf, "a second sneaking: %.2f XP alone, %.2f with a creature near", alone, near_x);
+            check(alone > 0.0f && close_to(near_x, alone * S.sneak_near_mult, 1e-3), buf);
+        } else {
+            check(false, "items.json loads " + err);
+        }
+    }
+
+    // --- E. sneaking in the stealth model ---------------------------------
+    std::fprintf(f, "\nE. sneaking: quieter and harder to see, crouched only\n");
+    {
+        ItemTable I;
+        I.load("game/data/items.json", err);
+        Skills k;
+        k.set_table(&S);
+        const int sn = S.skill_for(Action::Sneak);
+        Stealth st;
+        st.set_tuning(I.stealth);
+        StealthInput in;
+        in.body = in.grounded = in.crouching = true;
+        in.speed = 1.2f;
+        in.lux = 1000.0f;
+        st.update(0.016f, in);
+        const float db0 = st.level_db(), v0 = st.visibility();
+        k.set(sn, 100);
+        in.sneak_db = k.effect(sn, Effect::NoiseDb);
+        in.sneak_vis = k.effect(sn, Effect::VisibilityMult);
+        st.update(0.016f, in);
+        const float db1 = st.level_db(), v1 = st.visibility();
+        in.crouching = false;
+        st.update(0.016f, in);
+        const float stand = st.level_db();
+        std::snprintf(buf, sizeof buf, "crouch walk: %.1f dB, vis %.2f at 0; %.1f dB, vis %.2f at 100; standing at 100 %.1f dB (walk %.1f)",
+                      db0, v0, db1, v1, stand, I.stealth.walk_db);
+        check(close_to(db1, db0 + in.sneak_db, 1e-3) && close_to(v1, v0 * in.sneak_vis, 1e-4) && in.sneak_db < 0.0f &&
+                  close_to(stand, I.stealth.walk_db, 0.5), buf);
+        const float heard0 = engine::perception::hear_distance(db0, 20.0f, 34.0f);
+        const float heard1 = engine::perception::hear_distance(db1, 20.0f, 34.0f);
+        std::snprintf(buf, sizeof buf, "the mimic hears a crouch walk to %.2f m at sneaking 0, %.2f m at 100", heard0, heard1);
+        check(heard1 < heard0, buf);
+    }
+
+    // --- F. the shipping tables agree ----------------------------------------
+    std::fprintf(f, "\nF. the shipping tables\n");
+    {
+        ItemTable I;
+        I.load("game/data/items.json", err);
+        const std::string bad = skills_unknown(S, I);
+        check(bad.empty(), "every tool's skill and use is in skills.json " + bad);
+        check(S.find(I.tuning.fist.skill) >= 0, "the fist trains " + I.tuning.fist.skill);
+        for (Action a : {Action::Sprint, Action::Jump, Action::Sneak, Action::Swim, Action::Chop, Action::Pickup})
+            check(S.skill_for(a) >= 0, std::string("the action '") + action_name(a) + "' trains " +
+                                           (S.skill_for(a) >= 0 ? S[S.skill_for(a)].id : std::string("NOTHING")));
+        const int pk = S.skill_for(Action::Pickup);
+        Skills k;
+        k.set_table(&S);
+        std::snprintf(buf, sizeof buf, "pick-up reach: %.2f m at 0, %.2f m at 50, %.2f m at 100", k.effect_at(pk, Effect::RadiusM, 0.0f),
+                      k.effect_at(pk, Effect::RadiusM, 50.0f), k.effect_at(pk, Effect::RadiusM, 100.0f));
+        check(close_to(k.effect_at(pk, Effect::RadiusM, 0.0f), 0.5, 1e-4) && close_to(k.effect_at(pk, Effect::RadiusM, 100.0f), 5.0, 1e-4), buf);
+        const int th = S.find("thrown");
+        check(th >= 0 && S[th].hidden_at_zero, "thrown is in the table and hidden while nothing trains it");
+        int axe = I.find("axe");
+        const int ax = axe >= 0 ? S.find(I[axe].tool.skill) : -1;
+        k.set(ax, 100);
+        std::snprintf(buf, sizeof buf, "axes at 100: damage x%.2f, crit %.0f%% at x%.1f; at 49: crit %.0f%%",
+                      k.effect(ax, Effect::DamageMult), k.effect(ax, Effect::CritChance) * 100.0f, k.effect(ax, Effect::CritMult),
+                      k.effect_at(ax, Effect::CritChance, 49.0f) * 100.0f);
+        check(ax >= 0 && k.effect(ax, Effect::DamageMult) > 1.0f && k.effect(ax, Effect::CritChance) > 0.0f &&
+                  k.effect_at(ax, Effect::CritChance, 49.0f) == 0.0f, buf);
+    }
+
+    std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
 // --craft-test (ADR-009 phase 1): recipes, discovery and the journal, on a
 // TABLE IT WRITES ITSELF -- so retuning game/data/recipes.json moves nothing
 // here -- and then once over the SHIPPING tables, which is the only thing
@@ -16098,6 +16843,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool pit_mode = hl.find("--dig-water") != std::string::npos;
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
     const bool craft_mode = hl.find("--craft-test") != std::string::npos;
+    const bool skills_mode = hl.find("--skills-test") != std::string::npos;
     const bool build_mode = hl.find("--build-test") != std::string::npos;
     // --build-stress [n]: a BIG build -- rooms by the hundred -- for what
     // the surface cache's bake costs when a player has built something
@@ -16152,7 +16898,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           dig_seconds > 0.0 || mode_dig_save || mode_dig_verify ||
                           mode_dig_stress || sea_shot ||
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
-                          craft_mode || build_mode || stress_mode ||
+                          craft_mode || skills_mode || build_mode || stress_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos;
 
     // THE MAIN MENU: a window opens on it unless it is reproducing a
@@ -16179,6 +16925,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // table, the recipe table and the player's own rules. Out before any of
     // that is built, so it runs on a machine with no GPU at all.
     if (craft_mode) return run_craft_test();
+    if (skills_mode) return run_skills_test();
 
     std::string error;
     if (!g_physics.init(error)) {
@@ -16459,6 +17206,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // items held, and what they unlock is known from second one.
             g_recipes_ok = g_recipes.load("game/data/recipes.json", g_items, rerr);
             if (g_recipes_ok) g_surv.set_recipes(&g_recipes);
+            // Skills (ADR-019) before the new game, which resets them.
+            std::string serr;
+            g_skills_ok = g_skills.load("game/data/skills.json", serr);
+            if (g_skills_ok) {
+                serr = skills_unknown(g_skills, g_items);
+                if (!serr.empty()) g_skills_ok = false;
+            }
+            if (g_skills_ok) g_surv.set_skill_table(&g_skills);
+            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                if (g_skills_ok) std::fprintf(sf, "           skills: %d (game/data/skills.json)\n", g_skills.size());
+                else std::fprintf(sf, "           skills NOT loaded: %s\n", serr.c_str());
+                std::fclose(sf);
+            }
             // The clock block's hour, not --time's: a fresh game starts
             // before dawn so the world is travelled inwards from a lit
             // shore, while every headless mode keeps 14 and every measured
@@ -16678,6 +17438,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-hfgi") != std::string::npos) g_renderer.set_hfgi(false);
         if (c2.find("--no-near-field") != std::string::npos) g_renderer.set_near_field(false);
         if (c2.find("--no-drops") != std::string::npos) g_renderer.set_drops(false);
+        if (c2.find("--no-pickup-cue") != std::string::npos) g_pickup_cue = false;
         if (c2.find("--no-splats") != std::string::npos) g_renderer.set_splats(false);
         // `--no-build` is a PREFIX of `--no-build-gi` and `find()` does
         // not care, so the longer name is tested first and the shorter
@@ -16791,6 +17552,30 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 flame_frame(1.0f / 15.0f);
                 smoke_frame(1.0f / 15.0f);
             }, 180);
+        }
+        // --drop <item> x z [count] (any number): an item lying on the edited
+        // ground there, as a felled tree or a kill leaves one -- for a still
+        // of the pick-up cue (ADR-019), which then runs over 3 s of captured
+        // ticks so the still holds its steady state. --no-pickup-cue is the A/B.
+        {
+            int dropped = 0;
+            for (size_t dp = c2.find("--drop "); dp != std::string::npos; dp = c2.find("--drop ", dp + 7)) {
+                char item[64] = "";
+                float x = 0.0f, z = 0.0f;
+                int count = 1;
+                const int got = std::sscanf(c2.c_str() + dp + 7, "%63s %f %f %d", item, &x, &z, &count);
+                if (got < 3 || !g_renderer.drops().ready()) continue;
+                const float at[3] = {x, g_renderer.ground_below(x, z, g_renderer.world().height(x, z) + 20.0f) + 0.3f, z};
+                g_renderer.drops().add(item, count < 1 ? 1 : count, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
+                ++dropped;
+            }
+            // At 1/60 s a tick, as play runs: at 1/15 a rising mote jumps
+            // four pixels a frame and TAA throws most of it away, which is
+            // a still lying about the picture rather than showing it.
+            if (dropped > 0 && c2.find("--burn") == std::string::npos) {
+                g_renderer.set_post_dt_override(1.0f / 60.0f);
+                g_renderer.set_capture_tick([] { drops_cue_frame(1.0f / 60.0f); }, 180);
+            }
         }
         // --fire-ground x z (any number): a campfire on the edited ground
         // under (x, z) -- the floor of a pit, for a test.
@@ -20035,6 +20820,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     std::fprintf(f, "fire by day: x%.4g on every flame, spark, ember and burning piece "
                                     "(--fire-day %.2f; 1 is as bright against the scene as beside a fire at night)\n",
                                  g_renderer.fire_gain(), g_renderer.fire_day());
+                    std::fprintf(f, "pickup cue: %s, %llu motes emitted during the still, %zu drops lying (ADR-019)\n",
+                                 g_pickup_cue ? "on" : "off (--no-pickup-cue)", (unsigned long long)g_cue_emitted,
+                                 g_renderer.drops().drops().size());
                     std::fprintf(f, "exposure: %.0f pixels metered; 10th percentile %.3g nits, 90th %.3g nits "
                                     "(%.1f stops apart)\n",
                                  er.metered, er.lo_nits, er.hi_nits,
@@ -29036,6 +29824,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         FILE* f = std::fopen("build/fell.txt", "w");
         if (!f) return 1;
         int verdict_fail = 0;
+        // Woodcutting's XP in all (docs/adr-019-skills.md), read before a
+        // later phase starts a new game.
+        auto woodcut_xp = [&]() -> double {
+            if (!g_skills_ok || !g_surv_ok) return 0.0;
+            const int wc = g_surv.skill_for(engine::player::Action::Chop);
+            double x = g_surv.skills().progress(wc);
+            for (int l = 0; l < g_surv.skills().level(wc); ++l) x += g_skills.need(l);
+            return x;
+        };
+        double fell_woodcut_xp = -1.0;
 
         if (do_verify) {
             std::string err;
@@ -29640,6 +30438,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 settle(0.5f);
                 float before[3];
                 if (!piece_mid(key, before)) { g_surv_run = was_running; return false; }
+                fell_woodcut_xp = woodcut_xp();    // before new_game takes it back to 0
                 g_surv.new_game(14.0f);            // a full bar to measure against
                 const float stam0 = g_surv.stamina();
                 leaning = 0;
@@ -29735,6 +30534,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // behind the aim, which would prove the layer and not the
             // reach.
             int bundles_before = 0;
+            // PICK-UP REACH held off through this phase (ADR-019): walking up
+            // to one bundle would sweep its neighbours into the bag, which is
+            // the feature working and not what this phase counts -- E on ONE.
+            const bool reach_was = g_skills_ok;
+            g_skills_ok = false;
             {
                 const int item = g_items.find(g_felling.tuning().wood_item);
                 const int had = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
@@ -29822,6 +30626,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              left, bundles_before, dcheck.drops().size(),
                              pick_ok ? "picked up" : "FAILED");
             }
+            g_skills_ok = reach_was;
 
             // 8. A PIECE of the log, walked into at each of the three
             // gaits -- the remaining half, since the rounds are wood on
@@ -30234,6 +31039,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             fill_view(c, float(cr.right - cr.left), float(cr.bottom - cr.top), 20.0f, v);
             std::string err;
             g_renderer.capture(v, "build/fell.bmp", err);
+        }
+        // WOODCUTTING (docs/adr-019-skills.md): every swing above went
+        // through land_swing, so every bite trained it.
+        if (!do_verify && g_skills_ok && g_surv_ok) {
+            const double x = fell_woodcut_xp >= 0.0 ? fell_woodcut_xp : woodcut_xp();
+            std::fprintf(f, "%s  woodcutting: %.1f XP from the felling, splitting and billeting\n", x > 0.0 ? "PASS" : "FAIL", x);
+            if (x <= 0.0) verdict_fail = 1;
         }
         std::fprintf(f, "\n%s\n", verdict_fail ? "FAIL" : "PASS");
         std::fclose(f);
@@ -31673,13 +32485,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // water Space swims up and the swim's drain pays for it.
             bool jump = space;
             if (space && !g_jump_was_down && !swimming && g_physics.character_supported() &&
-                (!g_surv_run || g_surv.stamina() * 2.0f >= g_surv.tuning().jump_cost)) {
+                (!g_surv_run || g_surv.stamina() * 2.0f >= jump_cost())) {
                 g_ev_jumped = true;    // a jump is heard (stealth), and stands the player up
                 g_crouch = false;
             }
             if (g_surv_run && !swimming) {
                 if (space && !g_jump_was_down && g_physics.character_supported()) {
-                    if (g_surv.spend(g_surv.tuning().jump_cost)) g_jump_window = 0.25f;
+                    if (g_surv.spend(jump_cost())) {
+                        g_jump_window = 0.25f;
+                        if (g_skills_ok) train_action(engine::player::Action::Jump, g_skills.xp_jump);
+                    }
                 }
                 jump = g_jump_window > 0.0f;
                 g_jump_window -= float(dt);
@@ -31750,7 +32565,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!engine::player::swings(g_surv.hand()) && !bare) {
                 g_want_chop = false;
                 hud_say("Put it away to punch (1-8), or equip the axe or a club");
-            } else if (g_walk && !g_surv.spend(bare ? g_surv.tuning().punch_cost : g_surv.tuning().axe_cost)) {
+            } else if (g_walk && !g_surv.spend((bare ? g_surv.tuning().punch_cost : g_surv.tuning().axe_cost) *
+                                               swing_stamina_mult(hand_tool()))) {
                 g_want_chop = false;
                 hud_say("Too tired to swing");
             }

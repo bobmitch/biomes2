@@ -183,6 +183,27 @@ public:
     // the player's capsule. The caller gives and takes.
     struct Catch { uint32_t id = 0; std::string item; int count = 0; };
     void catches(const float a[3], const float b[3], float radius, std::vector<Catch>& out) const;
+    // PICK-UP REACH (docs/adr-019-skills.md decision 7): every drop whose
+    // SURFACE is within `reach` of the SURFACE of the capsule a-b of radius
+    // `body_r` (the player's body), resting or flying past the catch grace
+    // -- and never a grave, a gib or one fading out. Every other drop is
+    // something an action put on the ground, which is the whole of the rule.
+    // Surface to surface, not axis to middle: a bundle has a solid collider,
+    // so the body cannot get within half a metre of its middle at all, and
+    // measured from the axis a 0.5 m reach could never take one.
+    void within(const float a[3], const float b[3], float body_r, float reach, std::vector<Catch>& out) const;
+    // How far a drop reaches from its middle, for the test above.
+    float extent_of(const Drop& d) const;
+    // THE PICK-UP CUE: every drop pick-up reach would take (within's rule,
+    // without the radius) lying within `reach` of `from`, nearest first, at
+    // most `max`: its id and the middle of it, where the cue rises from.
+    // A drop still in the air has no cue: it is about to be somewhere else.
+    struct Cue { uint32_t id = 0; float pos[3] = {0, 0, 0}; float radius = 0.0f; float d2 = 0.0f; };
+    void cues(const float from[3], float reach, size_t max, std::vector<Cue>& out) const;
+    // Every drop within's rule would take, wherever it is.
+    static bool reachable(const Drop& d) {
+        return !d.going && !d.gib && d.shape != Shape::Grave && !d.item.empty() && d.count > 0;
+    }
     size_t flying() const;
     void clear();
 

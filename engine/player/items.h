@@ -86,6 +86,11 @@ struct ToolStats {
     // (archetypes.json) is at most this -- 1 wood, 2 stone. 0 is no gate,
     // which only a test or an item table with no axes ever uses.
     int   tier = 0;
+    // THE SKILLS A HIT TRAINS (docs/adr-019-skills.md): its TYPE (axes,
+    // clubs, spears, unarmed -- damage and crits) and its USE (one_handed,
+    // two_handed -- the swing's stamina). Ids in game/data/skills.json;
+    // empty trains nothing. The engine never names one.
+    std::string skill, use_skill;
 };
 
 struct ItemDef {

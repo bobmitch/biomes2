@@ -68,8 +68,11 @@ void Stealth::update(float dt, const StealthInput& in) {
     // makes no sound of its own, and the landing is a spike.
     const bool footing = in.grounded || in.swimming || in.wading;
     gait_ = footing ? gait_level(in.speed, in.crouching, in.swimming, in.wading) : perception::kSilent;
+    // A trained sneak is quieter and harder to see, crouched only.
+    if (in.crouching && !in.swimming && gait_ > perception::kSilent) gait_ += in.sneak_db;
     level_ = gait_ > spike_ ? gait_ : spike_;
     vis_ = gait_visibility(in.speed, in.crouching, in.swimming);
+    if (in.crouching && !in.swimming) vis_ *= in.sneak_vis;
     // Grass hides only someone standing in it: not swimming, not in the air.
     cover_ = 0.0f;
     if (in.grounded && !in.swimming && in.grass_m > 0.0f && in.grass_density > 0.0f) {

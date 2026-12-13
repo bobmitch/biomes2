@@ -45,6 +45,7 @@ float draw_code(particles::Draw d) {
         case particles::Draw::Additive: return float(PT_MODE_ADDITIVE);
         case particles::Draw::Cloud:    return float(PT_MODE_CLOUD);
         case particles::Draw::Flame:    return float(PT_MODE_FLAME);
+        case particles::Draw::Glint:    return float(PT_MODE_GLINT);
         default:                        return float(PT_MODE_TRANSLUCENT);
     }
 }

@@ -419,6 +419,37 @@ int l_toasts(lua_State* L) {
     return 1;
 }
 
+// engine.skills() -> { {id, name, group, description, level, progress,
+// need, value, hidden, benefits = {...}, next_perk, next_perk_at}, ... }
+int l_skills(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->skills) return 1;
+    const std::vector<SkillView> v = h->skills();
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_newtable(L);
+        set_str(L, "id", v[i].id);
+        set_str(L, "name", v[i].name);
+        set_str(L, "group", v[i].group);
+        set_str(L, "description", v[i].description);
+        set_num(L, "level", v[i].level);
+        set_num(L, "progress", v[i].progress);
+        set_num(L, "need", v[i].need);
+        set_num(L, "value", v[i].value);
+        set_bool(L, "hidden", v[i].hidden);
+        set_str(L, "next_perk", v[i].next_perk);
+        set_num(L, "next_perk_at", v[i].next_perk_at);
+        lua_newtable(L);
+        for (size_t k = 0; k < v[i].benefits.size(); ++k) {
+            lua_pushstring(L, v[i].benefits[k].c_str());
+            lua_rawseti(L, -2, lua_Integer(k + 1));
+        }
+        lua_setfield(L, -2, "benefits");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
 float field_or(lua_State* L, int idx, const char* k, float def) {
     lua_getfield(L, idx, k);
     const float v = lua_isnumber(L, -1) ? float(lua_tonumber(L, -1)) : def;
@@ -683,6 +714,7 @@ void open_engine_module(lua_State* L, Host* host) {
         {"build_select", l_build_select},
         {"journal", l_journal},
         {"toasts", l_toasts},
+        {"skills", l_skills},
         {"map", l_map},
         {"map_show", l_map_show},
         {"map_mini", l_map_mini},

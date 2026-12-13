@@ -49,6 +49,14 @@ StructuredBuffer<Particle> g_pool : register(t0);
 // Per particle, skewed low, so a shower holds dim embers, bright orange
 // ones and a few white-hot -- which is the "variety of intensity" a flat
 // constant cannot give however it is set.
+// A GLINT (ADR-019's pick-up cue) in the same NIGHT nits, scaled to the
+// eye by fire_glow as a flame is, so the cue is as findable at noon as at
+// midnight -- a few times middle grey and no more: it says "here", it does
+// not light the ground. Never under kGlintMinPx across on screen.
+static const float kGlintNitsLo = 1.0f;
+static const float kGlintNitsHi = 3.0f;
+static const float kGlintMinPx = 5.0f;
+static const float kGlintTwinkle = 11.0f;   // radians a unit of life
 static const float kSparkNitsLo = 8.0f;
 static const float kSparkNitsHi = 200.0f;
 // ...and it COOLS. An ember leaving a fire is yellow-white and the one
@@ -155,7 +163,8 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     const uint mode = pt_mode(p.kind);
     // A flame is drawn in the ADDITIVE pass and shaped as its own thing.
     const bool flame = mode == PT_MODE_FLAME;
-    const bool additive = mode == PT_MODE_ADDITIVE || flame;
+    const bool glint = mode == PT_MODE_GLINT;
+    const bool additive = mode == PT_MODE_ADDITIVE || flame || glint;
     const bool cloud = mode == PT_MODE_CLOUD;
     // ...and a TRANSLUCENT one belongs to NEITHER pass here: it is drawn
     // after the composite, sorted (ADR-013). It has to be dropped BY NAME,
@@ -205,7 +214,20 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     if (flame)
         grow = lerp(0.45f, 1.0f, saturate(age / kFlameSwell)) *
                lerp(1.0f, kFlameThin, saturate((age - kFlameSwell) / (1.0f - kFlameSwell)));
-    const float r = p.size * 0.5f * grow;
+    float r = p.size * 0.5f * grow;
+    // A GLINT IS NEVER UNDER kGlintMinPx across, so the cue still reads
+    // twenty metres off where a few centimetres is a pixel -- and it is
+    // DIMMED by the stretch, so a far one is a faint point and not a lamp.
+    float glint_dim = 1.0f;
+    if (glint) {
+        const float4 c0 = mul(float4(p.pos, 1.0f), view_proj);
+        const float4 c1 = mul(float4(p.pos + up * r, 1.0f), view_proj);
+        const float px = abs(c1.y / max(c1.w, 1e-4f) - c0.y / max(c0.w, 1e-4f)) * 0.5f * l_cluster2.w;
+        if (px > 1e-4f && px < kGlintMinPx) {
+            glint_dim = px / kGlintMinPx;
+            r *= kGlintMinPx / px;
+        }
+    }
     // IT TUMBLES. A camera-facing quad with no roll is a sticker: a leaf
     // came down perfectly level and a chip flew without turning, which a
     // player noticed before anything else about them. The spin is the
@@ -223,7 +245,9 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
                       sgn * (p.life0 - p.life) * (0.5f + 0.9f * spd) *
                       (0.4f + 1.2f * float(sh >> 8 & 0xffu) * (1.0f / 255.0f));
     // A flame stands upright -- no roll -- and is taller than it is wide.
-    const float ca = flame ? 1.0f : cos(ang), sa = flame ? 0.0f : sin(ang);
+    // A flame stands upright, and so does a glint: its cross is a star's,
+    // and a star that rolls reads as a pinwheel.
+    const float ca = flame || glint ? 1.0f : cos(ang), sa = flame || glint ? 0.0f : sin(ang);
     float2 cr = float2(c.x * ca - c.y * sa, c.x * sa + c.y * ca);
     if (flame) cr.y *= kFlameTall;
     o.world = p.pos + (right * cr.x + up * cr.y) * r;
@@ -241,7 +265,8 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     // speck seed, or an additive speck's own heat in nits. They are
     // different passes and never both.
     const float hu = float(hash_pt(p.seed + 1013u) & 0xffffu) * (1.0f / 65535.0f);
-    const float heat = flame ? lerp(kFlameNitsLo, kFlameNitsHi, hu)
+    const float heat = glint ? lerp(kGlintNitsLo, kGlintNitsHi, hu) * glint_dim
+                     : flame ? lerp(kFlameNitsLo, kFlameNitsHi, hu)
                              : lerp(kSparkNitsLo, kSparkNitsHi, hu * hu);
     // How long and thin this cutout speck is. A ROUND speck cannot show
     // that it is turning, however carefully it is spun -- which is why a
@@ -256,9 +281,12 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     // In the additive pass the first slot says FLAME instead: the two
     // passes never share a particle, so the cutout pass's cloud flag and
     // this cannot be confused.
-    o.cloud = float4(cloud || flame ? 1.0f : 0.0f, age,
+    // A GLINT is 2: the additive pixel shader's third shape.
+    o.cloud = float4(glint ? 2.0f : (cloud || flame ? 1.0f : 0.0f), age,
                      cloud ? float(hash_pt(p.seed) & 0xffffu) : (additive ? heat : aspect),
-                     cloud ? pt_opacity(p.kind) : float(pt_cut(p.kind)));
+                     cloud ? pt_opacity(p.kind)
+                           : glint ? float(hash_pt(p.seed + 71u) & 0xffffu) * (6.2831853f / 65536.0f)   // its twinkle's phase
+                                   : float(pt_cut(p.kind)));
     // A speck's shading normal is MOSTLY UP with a little view bias. Facing
     // the camera alone lights every particle the same whatever the sun is
     // doing, which reads as a sticker; straight up goes black edge-on to a
@@ -408,6 +436,32 @@ SceneOut ps_particle(VSOut i) {
 SceneOut ps_particle_add(VSOut i) {
     const float rr = dot(i.uv, i.uv);
     if (rr > 1.0f) discard;
+    if (i.cloud.x > 1.5f) {
+        // A GLINT (ADR-019): a pick-up cue. A soft round core and a faint
+        // four-point cross, in the row's own colour all its life (a spark
+        // cools to red; this is not a thing that burns), swelling in and
+        // out over its life and TWINKLING on its own phase, so a pile in
+        // the grass catches the eye rather than sitting there as a dot.
+        const float age = i.cloud.y;
+        const float core = saturate(1.0f - rr);
+        const float2 a = abs(i.uv);
+        const float cross = saturate(1.0f - a.x * 14.0f) * saturate(1.0f - a.y) +
+                            saturate(1.0f - a.y * 14.0f) * saturate(1.0f - a.x);
+        const float env = sin(3.14159265f * saturate(age));
+        const float tw = 0.6f + 0.4f * sin(age * kGlintTwinkle + i.cloud.w);
+        // ONE CONTRAST AT EVERY HOUR. fire_glow follows the eye only to
+        // the power "Fire by day" (0.9), so a fire is a little less
+        // dazzling at noon than at night, which is right for a fire and
+        // wrong for a cue: by day it vanished into sunlit grass. The last
+        // tenth back, so a glint stands as far over middle grey at noon as
+        // at midnight.
+        const float nits = i.cloud.z * env * tw * i.fade * pow(max(l_fire.x, 1.0f), 0.1111f);
+        SceneOut g;
+        g.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        g.ambient = float4(fire_glow(i.colour * (nits * (core + 0.25f * cross))), 0.0f);
+        g.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return g;
+    }
     if (i.cloud.x > 0.5f) {
         // A FLAME. A soft blob, a little fuller at the bottom than the top
         // (the tongue's own taper), cooling from the row's yellow-white to

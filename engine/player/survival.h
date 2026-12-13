@@ -30,6 +30,7 @@
 #include "engine/player/items.h"
 #include "engine/player/journal.h"
 #include "engine/player/recipes.h"
+#include "engine/player/skills.h"
 
 #include <cstdint>
 #include <functional>
@@ -55,6 +56,10 @@ struct Motion {
     bool  in_water = false;    // wading or swimming
     bool  grounded = false;
     float feet_y = 0.0f;
+    // For the skills (ADR-019): moving crouched trains sneaking, and twice
+    // as fast with a creature within the table's sneak_near_m.
+    bool  crouching = false;
+    bool  creature_near = false;
 };
 
 enum class EatResult { Eaten, Refreshed, Replaced, SameFood, TooFull, NotFood };
@@ -162,6 +167,19 @@ public:
     // mode tests the real rules in everything but the cost.
     void set_free_materials(bool b) { free_materials_ = b; }
     bool free_materials() const { return free_materials_; }
+
+    // --- Skills (docs/adr-019-skills.md) ---------------------------------
+    // The table; null means no skills (every effect neutral, no XP). Safe
+    // to call again: every skill goes back to 0 (a reload remaps instead).
+    void set_skill_table(const SkillTable* t) { skills_.set_table(t); }
+    Skills& skills() { return skills_; }
+    const Skills& skills() const { return skills_; }
+    // XP into a skill, and a journal toast for every level it rose ("Axes
+    // rose to 12 -- critical hits unlocked"). s < 0 does nothing.
+    void train(int skill, float xp);
+    // An action's skill by the table's `actions` block, or -1.
+    int skill_for(Action a) const { return skills_.table() ? skills_.table()->skill_for(a) : -1; }
+    int skill_id(const std::string& id) const { return skills_.table() ? skills_.table()->find(id) : -1; }
 
     Journal& journal() { return journal_; }
     const Journal& journal() const { return journal_; }
@@ -317,6 +335,7 @@ private:
     std::vector<std::pair<std::string, int> > stations_;
     std::string at_station_;
     Journal journal_;
+    Skills skills_;
     Inventory inv_;
     std::vector<ActiveFood> foods_;
     float health_ = 25.0f, stamina_ = 50.0f;

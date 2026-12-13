@@ -48,7 +48,11 @@ enum class Layer { Ballistic, Ambient, Medium };
 // ADR-013's: sorted, after the composite, where the sea draws. Keep this in
 // step with PT_MODE_* in shaders/particle_common.hlsli -- particles.cpp's
 // `bounce[3]` is the one place the two are mapped onto each other.
-enum class Draw { Cutout, Additive, Cloud, Flame, Translucent };
+// Glint (ADR-019): a soft pale mote in the ADDITIVE pass that holds its
+// colour (a spark cools to red), twinkles over its life and is never
+// smaller than a few pixels -- a cue that something lies there to be
+// picked up, not a thing that burns.
+enum class Draw { Cutout, Additive, Cloud, Flame, Translucent, Glint };
 
 // The SHAPE a cutout speck is cut to. A disc cannot show that it is
 // turning, so the tumble in the draw needs something with an axis; a

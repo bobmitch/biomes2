@@ -7,7 +7,7 @@
     "sprint_drain": 10, "swim_drain": 6,
     "jump_cost": 10, "axe_cost": 8, "punch_cost": 4, "dig_cost": 5, "swing_buffer_s": 0.3,
     "_note_fist": "EMPTY HANDS SWING: a punch, a tool block of its own. It hits a creature and a sapling (each blow knocks a branch off, onto the ground); it fells no tree and breaks nothing built. Punch_Jab's fist lands about 0.22 s in.",
-    "fist": {"damage": 6, "reach_m": 1.9, "arc_deg": 60, "arc_v_deg": 45, "impact_s": 0.22, "recover_s": 0.30, "anim": "Punch_Jab", "anim_s": 0},
+    "fist": {"skill": "unarmed", "damage": 6, "reach_m": 1.9, "arc_deg": 60, "arc_v_deg": 45, "impact_s": 0.22, "recover_s": 0.30, "anim": "Punch_Jab", "anim_s": 0},
     "push_newtons": 400, "heave_newtons": 1300, "heave_ramp_s": 0.9, "heave_cost": 7,
     "bump_transfer": 1.0,
     "drown_damage": 5,
@@ -200,7 +200,7 @@
     {"id": "axe", "name": "Wooden axe", "kind": "tool", "use": "axe",
      "description": "A heavy wooden head lashed to a haft. It bites into soft wood -- birch, alder, willow -- and bounces off oak.",
      "_note_damage": "The id stays `axe` so saves and tests keep it. tier 1 cuts species of hardness 1 (archetypes.json trees). Damage is set so the MEDIAN tier-1 tree the start biomes grow takes 6-7 swings (--fell's `swings by axe` table measures it); a tree's health is logs.chop_damage per 6 cm of trunk diameter plus two.",
-     "tool": {"damage": 18, "tier": 1, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33,
+     "tool": {"skill": "axes", "use_skill": "one_handed", "damage": 18, "tier": 1, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33,
               "anim": "Sword_Attack", "anim_s": 0.78},
      "icon": [
        {"p": [0.20, 0.86, 0.27, 0.92, 0.74, 0.26, 0.67, 0.20], "c": "#8a5a2b"},
@@ -211,7 +211,7 @@
     {"id": "stone_axe", "name": "Stone axe", "kind": "tool", "use": "axe",
      "description": "A knapped stone head bound to a haft. Heavy enough for oak, maple and beech, and quicker than wood on anything softer.",
      "_note_damage": "tier 2 cuts hardness 1 and 2 (archetypes.json trees). Set so the MEDIAN tree it can fell round the spawn -- an oak, 210 health, as most start trees are -- takes 4 swings (--fell's `swings by axe` table): a birch then takes 3 where the wooden axe takes 7.",
-     "tool": {"damage": 53, "tier": 2, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33,
+     "tool": {"skill": "axes", "use_skill": "one_handed", "damage": 53, "tier": 2, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33,
               "anim": "Sword_Attack", "anim_s": 0.78},
      "icon": [
        {"p": [0.20, 0.86, 0.27, 0.92, 0.74, 0.26, 0.67, 0.20], "c": "#8a5a2b"},
@@ -241,7 +241,7 @@
      ]},
     {"id": "club", "name": "Club", "kind": "tool", "use": "weapon",
      "description": "A heavy length of wood. It fights; it will not fell a tree.",
-     "tool": {"damage": 18, "reach_m": 2.4, "arc_deg": 110, "arc_v_deg": 60, "impact_s": 0.42, "recover_s": 0.38,
+     "tool": {"skill": "clubs", "use_skill": "one_handed", "damage": 18, "reach_m": 2.4, "arc_deg": 110, "arc_v_deg": 60, "impact_s": 0.42, "recover_s": 0.38,
               "anim": "Sword_Attack", "anim_s": 0.78},
      "icon": [
        {"p": [0.445, 0.95, 0.555, 0.95, 0.655, 0.42, 0.705, 0.22, 0.615, 0.07, 0.385, 0.07, 0.295, 0.22, 0.345, 0.42], "c": "#6b4a2b"},
@@ -254,7 +254,7 @@
     {"id": "spear", "name": "Leather-wrapped spear", "kind": "tool", "use": "weapon",
      "description": "A stone point lashed to a long haft, the grip bound in leather. It reaches further than a club and strikes in a narrow line; it fells no tree.",
      "_note": "A THRUST: more reach and damage than the club, a much narrower wedge (arc_deg 40), so it must be aimed. Not thrown yet.",
-     "tool": {"damage": 24, "reach_m": 3.2, "arc_deg": 40, "arc_v_deg": 30, "impact_s": 0.36, "recover_s": 0.46,
+     "tool": {"skill": "spears", "use_skill": "two_handed", "damage": 24, "reach_m": 3.2, "arc_deg": 40, "arc_v_deg": 30, "impact_s": 0.36, "recover_s": 0.46,
               "anim": "Sword_Attack", "anim_s": 0.78},
      "icon": [
        {"p": [0.13, 0.91, 0.17, 0.95, 0.74, 0.38, 0.70, 0.34], "c": "#7a5634"},
