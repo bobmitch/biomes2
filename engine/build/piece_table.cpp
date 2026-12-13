@@ -1792,6 +1792,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                 // probe rays return a radiance and the draw adds one.
                 for (int k = 0; k < 3; ++k) d.emissive[k] = srgb_to_linear(c[k]) * nits;
             }
+            if (e.has("bed")) d.bed = e.boolean("bed");
             // WHAT KEEPS IT BURNING: an item a day, until it runs out.
             if (e.has("fuel")) {
                 const jsonlite::Value& fu = e.at("fuel");

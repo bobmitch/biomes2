@@ -143,6 +143,10 @@ struct PlayerView {
     // 1 the moment a creature's blow lands, fading over kHurtFade: the
     // HUD's red edge.
     float hurt = 0.0f;
+    // Deaths this session (the death screen opens when it rises), and how
+    // the last one went: a grave was left, and they woke in their bed.
+    int deaths = 0;
+    bool death_grave = false, death_bed = false;
 };
 
 struct SlotView {
@@ -216,6 +220,29 @@ struct MapInfo {
     int span = 0;               // the one it starts at
 };
 
+// The main menu's view of build/saves/ and of this session.
+struct WorldSaveView {
+    std::string name, why, modified;   // why: when not playable
+    unsigned long long seed = 0;
+    int generator = 0, day = 1;
+    float hour = 0.0f;
+    bool playable = false;
+};
+struct CharacterSaveView { std::string name, modified; };
+struct SavesView {
+    std::vector<WorldSaveView> worlds;
+    std::vector<CharacterSaveView> characters;
+    std::string last_world, last_character;
+    std::string world, character;      // the session's, when active
+    std::string message;               // why the last request was refused
+    unsigned long long backdrop_seed = 0;
+    int generator = 0;
+    bool front_end = false, active = false;
+};
+// What engine.play asks: a world and a character; `create` makes the world
+// from `seed` ("" for a random one).
+struct PlayRequest { std::string world, character, seed; bool create = false; };
+
 // An image the UI asks for by name ("icon:<id>"): RGBA8, premultiplied sRGB.
 using ImageSource = std::function<bool(const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h)>;
 
@@ -259,6 +286,15 @@ struct Host {
     std::function<void(float, float, float&, float&)> map_to_world;
     // The nameplates (ADR-017). Unset: an empty list.
     std::function<std::vector<CreatureView>()> creatures;
+    // The session and the main menu. play: "" entered, "relaunch" the engine
+    // is starting again for it, else why not. delete_save moves a world or
+    // a character to build/saves/trash. regenerate keeps an outdated world
+    // under a versioned name and makes a fresh one from its seed.
+    std::function<SavesView()> saves;
+    std::function<std::string(const PlayRequest&)> play;
+    std::function<std::string(const std::string& kind, const std::string& name)> delete_save;
+    std::function<std::string(const std::string& world)> regenerate;
+    std::function<std::string(bool to_menu)> save_and_quit;
 
     const Tunable* find(const std::string& id) const {
         for (const Tunable& t : tunables)

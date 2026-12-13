@@ -81,14 +81,17 @@ public:
     // thrown by this layer because it already does both, and never picked
     // up, caught, merged or saved -- a gib is a moment, not a thing.
     enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3,
-                                 GibMeat = 4, GibBone = 5, GibFleece = 6 };
-    static const int kShapes = 7;
+                                 GibMeat = 4, GibBone = 5, GibFleece = 6, Grave = 7 };
+    static const int kShapes = 8;
     static constexpr float kBranchLength = 1.1f;   // metres
     static constexpr float kHaunchSize = 0.36f;    // metres, end to end
     static constexpr float kFleeceSize = 0.34f;    // metres across
     // A thrown drop is AIRBORNE while it has touched nothing for this long:
     // what the touch catch asks (ADR-018 decision 3).
     static constexpr float kAirborneGap = 0.1f;
+    // A grave's model is in metres at 1; drawn this much bigger, so the
+    // headstone (1.07 m) stands clear of a meadow 60 cm deep.
+    static constexpr float kGraveScale = 1.25f;
 
     struct Drop {
         uint32_t id = 0;
@@ -113,6 +116,14 @@ public:
         bool  own_tint = false;
         float tint[3] = {1, 1, 1};    // linear
         float age = 0.0f, life = 0.0f;
+        // A GRAVE (Shape::Grave): everything a character carried when they
+        // died, where they fell (Valheim's tombstone). It is a drop in that
+        // it lies on the ground, is saved with the world and is taken with
+        // E -- and in nothing else: it never merges, never despawns, is
+        // never thrown, caught or shoved. `item` is empty and `count` the
+        // number of things in it.
+        std::vector<std::pair<std::string, int> > contents;
+        std::string owner;            // the character's name
     };
 
     // The ground under a point, marched down through the EDITED field
@@ -150,6 +161,15 @@ public:
     uint32_t throw_gib(int kind, float size, const float srgb[3], const float pos[3], const float vel[3],
                        const float spin[3], float life_s);
     void set_max_gibs(int n) { max_gibs_ = n > 0 ? n : 1; }
+    // A grave at `pos` (set down on the ground under it) holding `contents`.
+    uint32_t add_grave(const std::string& owner, const std::vector<std::pair<std::string, int> >& contents,
+                       const float pos[3], double game_s);
+    // What a grave holds (empty if `id` is not one). take_grave empties it
+    // and removes it; put_back returns what did not fit into the bag, and
+    // the grave stays while it holds anything.
+    std::vector<std::pair<std::string, int> > grave_contents(uint32_t id) const;
+    void set_grave_contents(uint32_t id, const std::vector<std::pair<std::string, int> >& contents);
+    size_t graves() const;
     size_t gibs() const;
     // A BLAST (ADR-018): every drop lying within `radius` of `c` -- which
     // has no body -- is thrown again, outward at `speed` and up at `lift`,
@@ -174,6 +194,8 @@ public:
         int count = 0;
         float dist = 0.0f;
         bool branch = false;          // Shape::Branch: a loose stick, not a pile
+        bool grave = false;           // Shape::Grave: `count` things, `owner`'s
+        std::string owner;
     };
     bool aim(const float eye[3], const float dir[3], const float hand[3], float reach,
              float occluder, Pick& out) const;
@@ -203,6 +225,7 @@ private:
     void build_haunch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_fleece(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_grave(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
     const float* tint_of(const std::string& item) const;
     float scale_of(Shape s) const;

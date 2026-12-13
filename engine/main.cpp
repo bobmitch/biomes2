@@ -94,6 +94,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -1848,6 +1849,10 @@ std::string piece_cook_unknown(const engine::build::PieceTable& t, const engine:
     return "";
 }
 
+void take_grave(uint32_t id);
+bool aim_bed(uint32_t& id);
+bool bed_is_mine(uint32_t id);
+
 // E: a bundle of wood under the crosshair, else a round of firewood, else
 // a fire to feed, else the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
@@ -1858,6 +1863,10 @@ void pick_up() {
     chop_origin(hand);
     engine::Drops::Pick dp;
     if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+        if (dp.grave) {
+            if (g_surv_ok) take_grave(dp.id);
+            return;
+        }
         const int item = g_items.find(dp.item);
         if (item < 0) { hud_say("items.json does not list " + dp.item); return; }
         // g_surv_ok, not g_surv_run, as the forage and mushroom branches
@@ -1888,6 +1897,18 @@ void pick_up() {
         uint32_t spit = 0;
         const engine::build::PieceDef* sdef = nullptr;
         if (aim_cook(spit, &sdef) && cook_use(spit, *sdef)) return;
+    }
+    {
+        uint32_t bed = 0;
+        if (aim_bed(bed) && g_surv_ok) {
+            const engine::build::Placed* q = g_structures.find(bed);
+            if (bed_is_mine(bed)) hud_say("This is already your bed");
+            else if (q) {
+                g_surv.set_bed(g_renderer.world().field_id(), q->pos);
+                hud_say("This bed is yours now: you will wake here");
+            }
+            return;
+        }
     }
     uint32_t fire = 0;
     const engine::build::PieceDef* fdef = nullptr;
@@ -1972,6 +1993,12 @@ void update_prompt() {
     chop_origin(hand);
     engine::Drops::Pick dp;
     if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+        if (dp.grave) {
+            g_prompt = "[E] Take back your things   (" +
+                       (dp.owner.empty() ? std::string("a grave") : dp.owner + "'s grave") + ", " +
+                       std::to_string(dp.count) + " things)";
+            return;
+        }
         const int item = g_items.find(dp.item);
         g_prompt = dp.branch ? std::string("[E] Pick up a branch")
                              : "[E] Pick up " + std::to_string(dp.count) + " " +
@@ -1982,6 +2009,13 @@ void update_prompt() {
     if (g_felling.aim_wood(hand, fwd, kPickReach, wp)) {
         g_prompt = "[E] Pick up wood";
         return;
+    }
+    {
+        uint32_t bed = 0;
+        if (aim_bed(bed)) {
+            g_prompt = bed_is_mine(bed) ? std::string("Your bed -- you wake here") : std::string("[E] Make this your bed");
+            return;
+        }
     }
     {
         uint32_t fire = 0;
@@ -2458,12 +2492,16 @@ void stamp_trample() {
         for (size_t i = 0; i < dl.size(); ++i) {
             const engine::Drops::Drop& d = dl[i];
             if (d.going || d.gib || d.shape == engine::Drops::Shape::Bundle) continue;   // a heap of logs shows
+            const bool grave = d.shape == engine::Drops::Shape::Grave;
             float d2 = 0.0f;
             if (from) {
                 const float dx = d.pos[0] - from[0], dz = d.pos[2] - from[2];
                 d2 = dx * dx + dz * dz;
-                if (d2 > 40.0f * 40.0f) continue;
+                if (d2 > (grave ? 90.0f * 90.0f : 40.0f * 40.0f)) continue;
             }
+            // A grave first, and from further off: it is everything the
+            // player owned, and the clearing round it is how it is found.
+            if (grave) d2 = -1.0f;
             close_by.push_back(std::make_pair(d2, i));
         }
         std::sort(close_by.begin(), close_by.end());
@@ -2471,7 +2509,9 @@ void stamp_trample() {
             const engine::Drops::Drop& d = dl[close_by[k].second];
             // 0.7 m: the sward is 60 cm tall and a blade rooted just
             // outside a tighter disc leans its tip straight over the drop.
-            const float r = d.shape == engine::Drops::Shape::Branch ? 0.3f : 0.7f;
+            const float r = d.shape == engine::Drops::Shape::Branch ? 0.3f
+                          : d.shape == engine::Drops::Shape::Grave  ? 1.6f
+                                                                    : 0.7f;
             tm.add(d.pos[0], d.pos[2], d.pos[0], d.pos[2], r, engine::TrampleMap::kMaxLean);
         }
     }
@@ -4039,6 +4079,8 @@ void creatures_frame(float dt, bool paused, float aspect) {
     publish_creatures(dt, player);
 }
 
+void die_and_wake();
+extern bool g_last_death_bed;
 // A frame of the player's survival in the window: the clock, the drains,
 // falls and drowning, death and the respawn, and the torch in hand.
 void survival_frame(float dt, bool moving, bool sprinting) {
@@ -4062,20 +4104,10 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     g_surv.update(dt, m);
     if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
-        // Where they fell, on the map (ADR-016 decision 3): the ENGINE's
-        // mark, one a world, replaced each death, and not theirs to remove.
-        {
-            const uint32_t fid = g_renderer.world().field_id();
-            g_surv.remove_marks(fid, "death", engine::player::Survival::MarkBy::Engine);
-            g_surv.add_mark(fid, g_feet, "Where you fell", "death", engine::player::Survival::MarkBy::Engine, 0);
-        }
-        g_physics.place_character(g_spawn.x, g_spawn.ground + 1.0f, g_spawn.z);
-        g_have_prev_feet = false;
-        g_surv.respawn();
-        g_surv.reset_fall();
+        die_and_wake();
         g_swing.clear();          // a swing in flight dies with them
         drain_survival_messages();
-        hud_say("You wake where you began");
+        hud_say(g_last_death_bed ? "You wake in your bed" : "You wake where you began");
     }
     drain_survival_messages();
     const bool torch = g_surv.hand() == engine::player::ToolUse::Torch;
@@ -4517,21 +4549,100 @@ bool load_character(const std::string& path, std::string& err, double* legacy_cl
     return true;
 }
 
-// F6: this world into its folder and this character into its file.
-void save_game() {
-    std::string err;
+// --- THE SESSION AND THE MAIN MENU -----------------------------------------
+// A window opens on the MAIN MENU, over a backdrop world, and nothing is
+// saved from it. Choosing a world and a character ENTERS a session: from
+// then on the session saves itself -- every `autosave_s` of real time, on
+// "Save and quit", and when the window closes. A session is entered once a
+// process: the world is built inside renderer init (its seed decides every
+// layer), so playing another seed, or going back to the menu, starts the
+// engine again (`relaunch`), which is also what guarantees that nothing of
+// one world leaks into the next. Entering the seed already built behind the
+// menu happens in place, so "Continue" costs nothing.
+struct Session {
+    bool front_end = false;     // the main menu is up over the backdrop
+    bool pristine = true;       // nothing entered in this process yet
+    bool active = false;        // a world and character entered: they save themselves
+    double since_save = 0.0;    // real seconds
+    double autosave_s = 300.0;  // --autosave <minutes>; 0 never
+    std::string relaunch;       // set: start again with these flags once shut down
+    std::string message;        // for the menu: why the last request was refused
+    std::string body;           // --character male|female, carried through a relaunch
+    std::string keep_flags;     // dev flags carried through a relaunch
+    // From the command line (WinMain).
+    bool seed_given = false;    // --seed: the backdrop is that seed, not the last world's
+    bool want_enter = false;    // --enter: straight into --world-name with --char-name
+    bool new_world = false;     // --new-world: ... making the world from --seed
+    bool no_menu = false;       // --no-menu: the old start -- a fresh world, saved by F6 alone
+} g_session;
+
+// The grave and the bed (Valheim's death): what a death does, in one place.
+int g_deaths = 0;               // this session's, for the death screen's cue
+bool g_last_death_grave = false;
+bool g_last_death_bed = false;
+
+void explored_reset();
+
+// A world's files through a folder of their own, swapped in whole
+// (saves.h): a save interrupted half way leaves the last one standing.
+bool save_world_atomic(const std::string& dir, std::string& err) {
+    const std::string tmp = engine::saves::saving_dir(dir);
+    if (engine::saves::path_exists(tmp)) {
+        std::string terr;
+        engine::saves::trash_path(tmp, terr);   // a save that never finished
+    }
+    return save_world(tmp, err) && engine::saves::commit_dir(tmp, dir, err);
+}
+
+bool save_character_atomic(const std::string& path, std::string& err) {
+    if (!g_surv_ok) { err = "no item table, so no character"; return false; }
+    const size_t slash = path.find_last_of('/');
+    if (slash != std::string::npos && !engine::saves::make_dirs(path.substr(0, slash))) {
+        err = "cannot make " + path.substr(0, slash);
+        return false;
+    }
+    const std::string tmp = path + ".saving";
+    return g_surv.save(tmp.c_str(), err) && engine::saves::commit_file(tmp, path, err) && explored_save(path, err);
+}
+
+// Where the player stands, kept on the character for this world -- so the
+// next session in it starts here -- but only once they are really standing
+// somewhere: not before the walk has begun, and not dead.
+void note_place() {
+    if (!g_surv_ok || !g_walk || g_snap_walk_frames >= 0 || g_surv.dead()) return;
+    g_surv.set_place(g_renderer.world().field_id(), g_feet, g_char_yaw);
+}
+
+// This world and this character, both atomically. The session's save, F6's
+// and the autosave's.
+bool save_session(std::string& err) {
+    note_place();
     const std::string wd = engine::saves::world_dir(world_name());
     const std::string cp = engine::saves::character_path(g_char_name);
-    const bool w = save_world(wd, err);
-    const bool c = w && (!g_surv_ok || save_character(cp, err));
-    hud_say(w && c ? "Saved " + world_name() + " and " + engine::saves::clean_name(g_char_name)
-                   : "Save FAILED: " + err);
+    if (!save_world_atomic(wd, err)) return false;
+    if (g_surv_ok && !save_character_atomic(cp, err)) return false;
+    engine::saves::LastSession ls;
+    ls.world = world_name();
+    ls.character = g_char_name;
+    engine::saves::write_last_session(ls);
+    g_session.since_save = 0.0;
+    return true;
+}
+
+// F6: this world into its folder and this character into its file.
+void save_game() {
+    if (g_session.front_end) { hud_say("Nothing to save at the main menu"); return; }
+    std::string err;
+    const bool ok = save_session(err);
+    hud_say(ok ? "Saved " + world_name() + " and " + engine::saves::clean_name(g_char_name)
+               : "Save FAILED: " + err);
 }
 
 // F9: the world first (it sets the clock), then the character (which does
 // not touch it). With nothing in build/saves/ yet, the flat pre-split save
 // in build/ is read instead -- its player.txt clock handed to the world.
 void load_game() {
+    if (g_session.front_end) { hud_say("Nothing to load at the main menu"); return; }
     const std::string wd = engine::saves::world_dir(world_name());
     const std::string cp = engine::saves::character_path(g_char_name);
     const bool split = engine::saves::file_exists(wd + "/world.txt") || engine::saves::file_exists(cp);
@@ -4554,6 +4665,360 @@ void load_game() {
         g_renderer.set_game_time(legacy_clock);
     }
     hud_say(w.any || c ? "Loaded the old flat save in build/ (F6 now writes build/saves/)" : "Nothing to load");
+}
+
+// The flags that start this engine again on `world` with `character` --
+// a fresh process that enters straight away (--enter), or, with an empty
+// world, the main menu over `seed`.
+std::string session_flags(const std::string& world, const std::string& character, uint64_t seed, bool create) {
+    std::string a = "--seed " + std::to_string(static_cast<unsigned long long>(seed));
+    if (world.empty()) a += " --menu";
+    else {
+        a += " --enter --world-name " + engine::saves::clean_name(world) + " --char-name " +
+             engine::saves::clean_name(character);
+        if (create) a += " --new-world";
+    }
+    if (!g_session.body.empty()) a += " --character " + g_session.body;
+    if (!g_session.keep_flags.empty()) a += " " + g_session.keep_flags;
+    return a;
+}
+
+// Starts this executable again with `flags`, from the same folder. Called
+// after the window loop, once this process has saved and let go of the GPU.
+bool start_engine(const std::string& flags) {
+    char exe[MAX_PATH] = {};
+    if (!GetModuleFileNameA(nullptr, exe, MAX_PATH)) return false;
+    std::string cl = std::string("\"") + exe + "\" " + flags;
+    STARTUPINFOA si = {};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessA(exe, &cl[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+// Where a death wakes the player: their bed in this world, if a bed still
+// stands where they claimed it, else the world's spawn. True for the bed.
+bool wake_point(float out[3]) {
+    float bed[3];
+    if (g_surv_ok && g_build_ok && g_surv.bed(g_renderer.world().field_id(), bed)) {
+        for (const engine::build::Placed& q : g_structures.pieces()) {
+            if (int(q.type) >= g_pieces.size() || !g_pieces[int(q.type)].bed) continue;
+            const float dx = q.pos[0] - bed[0], dy = q.pos[1] - bed[1], dz = q.pos[2] - bed[2];
+            if (dx * dx + dy * dy + dz * dz > 0.75f * 0.75f) continue;
+            // Beside it, not on it: a metre off its long side (the model's
+            // x; a bed is a floor-kind box 1 m across and 2 m along z).
+            const float yaw = 2.0f * std::atan2(q.rot[1], q.rot[3]);
+            out[0] = q.pos[0] + std::cos(yaw) * 1.1f;
+            out[1] = q.pos[1] + 0.3f;
+            out[2] = q.pos[2] - std::sin(yaw) * 1.1f;
+            return true;
+        }
+        // The bed is gone: so is the claim.
+        g_surv.clear_bed(g_renderer.world().field_id());
+    }
+    out[0] = g_spawn.x;
+    out[1] = g_spawn.ground + 1.0f;
+    out[2] = g_spawn.z;
+    return false;
+}
+
+// THE DEATH (Valheim's): everything carried goes into a grave where they
+// fell, the map marks it, and they wake at their bed or the spawn with
+// nothing -- foods, health and stamina back at their base. The death
+// screen is the UI's, cued by g_deaths.
+void die_and_wake() {
+    const uint32_t fid = g_renderer.world().field_id();
+    const double now = g_surv.game_seconds();
+    g_last_death_grave = false;
+    if (g_renderer.drops().ready()) {
+        std::vector<std::pair<std::string, int> > stuff = g_surv.strip_inventory();
+        if (!stuff.empty()) {
+            g_renderer.drops().add_grave(g_char_name, stuff, g_feet, now);
+            g_last_death_grave = true;
+        }
+    }
+    // Where they fell, on the map (ADR-016 decision 3): the ENGINE's mark,
+    // one a world, replaced each death, and not theirs to remove.
+    g_surv.remove_marks(fid, "death", engine::player::Survival::MarkBy::Engine);
+    g_surv.add_mark(fid, g_feet, g_last_death_grave ? "Your grave" : "Where you fell", "death",
+                    engine::player::Survival::MarkBy::Engine, 0);
+    float wake[3];
+    g_last_death_bed = wake_point(wake);
+    g_physics.place_character(wake[0], wake[1], wake[2]);
+    g_have_prev_feet = false;
+    g_surv.respawn();
+    g_surv.reset_fall();
+    ++g_deaths;
+}
+
+// E on a grave: everything back that fits; what does not stays in it.
+void take_grave(uint32_t id) {
+    std::vector<std::pair<std::string, int> > left;
+    int taken = 0, kinds = 0;
+    for (const auto& c : g_renderer.drops().grave_contents(id)) {
+        const int item = g_items.find(c.first);
+        if (item < 0) continue;          // an item the table has lost goes with it
+        const int over = g_surv.give(item, c.second);
+        taken += c.second - over;
+        if (c.second - over > 0) ++kinds;
+        if (over > 0) left.push_back(std::make_pair(c.first, over));
+    }
+    g_renderer.drops().set_grave_contents(id, left);
+    if (left.empty()) hud_say("You take back your things");
+    else hud_say("You take back " + std::to_string(taken) + " things -- your inventory is full, the rest stay in the grave");
+    (void)kinds;
+}
+
+// A bed under the crosshair: its id, or false.
+bool aim_bed(uint32_t& id) {
+    if (!g_build_ok) return false;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    float dist = 0.0f;
+    if (!g_structures.aim(eye, fwd, hand, kPickReach + 0.5f, id, dist)) return false;
+    const engine::build::Placed* q = g_structures.find(id);
+    return q && int(q->type) < g_pieces.size() && g_pieces[int(q->type)].bed;
+}
+
+// Is this bed the one the character wakes at?
+bool bed_is_mine(uint32_t id) {
+    const engine::build::Placed* q = g_structures.find(id);
+    float bed[3];
+    if (!q || !g_surv_ok || !g_surv.bed(g_renderer.world().field_id(), bed)) return false;
+    const float dx = q->pos[0] - bed[0], dy = q->pos[1] - bed[1], dz = q->pos[2] - bed[2];
+    return dx * dx + dy * dy + dz * dz <= 0.75f * 0.75f;
+}
+
+enum class Enter { Entered, Relaunch, Refused };
+
+// Enters `world` with `character` in THIS process if it can: the world must
+// be the seed built behind the menu and nothing may have been entered yet.
+// Otherwise Relaunch (the caller starts the engine again with
+// session_flags), or Refused with `err` saying why. `create` makes the
+// world if it does not exist, from `seed`; a character that does not exist
+// is always made -- a new person, who walks into the world's own hour.
+Enter enter_session(const std::string& world_in, const std::string& char_in, bool create, uint64_t seed,
+                    std::string& err) {
+    const std::string world = engine::saves::clean_name(world_in);
+    const std::string ch = engine::saves::clean_name(char_in);
+    const std::string wd = engine::saves::world_dir(world);
+    engine::saves::WorldMeta m;
+    std::string merr;
+    const bool exists = engine::saves::read_world_meta(wd, m, merr);
+    if (exists) {
+        if (m.generator != worldgen::kGeneratorVersion) {
+            err = world + " was made by world generator v" + std::to_string(m.generator) + " and this build is v" +
+                  std::to_string(worldgen::kGeneratorVersion) + ": it cannot be loaded. Regenerate it from its seed.";
+            return Enter::Refused;
+        }
+        seed = m.seed;
+    } else {
+        if (!create) { err = "there is no world called " + world; return Enter::Refused; }
+        if (engine::saves::path_exists(wd)) { err = wd + " is there and is not a world"; return Enter::Refused; }
+    }
+    if (!g_session.pristine || seed != engine::WorldGpu::world_seed) return Enter::Relaunch;
+    if (!g_surv_ok) { err = "the item table did not load, so there is no character to play"; return Enter::Refused; }
+
+    g_world_name = world;
+    g_char_name = ch;
+    const uint32_t fid = g_renderer.world().field_id();
+    if (exists) {
+        const WorldLoad wl = load_world(wd);
+        if (wl.mismatch) { err = "cannot load " + world + ": " + wl.err; return Enter::Refused; }
+    } else {
+        // A new world starts at the clock block's hour, before dawn.
+        g_surv.set_game_seconds(double(g_items.start_hour) * 3600.0);
+        g_renderer.set_game_time(g_surv.game_seconds());
+    }
+    const std::string cp = engine::saves::character_path(ch);
+    if (engine::saves::file_exists(cp)) {
+        if (!load_character(cp, err)) { err = "cannot load " + ch + ": " + err; return Enter::Refused; }
+    } else {
+        g_surv.new_character();        // the world's clock stands
+        explored_reset();
+    }
+    // Where they last stood in this world, else the start.
+    engine::player::Survival::Place pl;
+    if (g_surv.place(fid, pl)) {
+        for (int k = 0; k < 3; ++k) g_snap_feet[k] = pl.pos[k];
+        g_camera.yaw = pl.yaw;
+    } else {
+        g_snap_feet[0] = g_spawn.x;
+        g_snap_feet[1] = g_spawn.ground + 0.5f;
+        g_snap_feet[2] = g_spawn.z;
+    }
+    g_camera.x = g_snap_feet[0];
+    g_camera.y = g_snap_feet[1] + 1.7f;
+    g_camera.z = g_snap_feet[2];
+    g_camera.pitch = -0.15f;
+    g_snap_cam_dist = -1.0f;
+    g_snap_walk_frames = 90;
+    g_session.front_end = false;
+    g_session.pristine = false;
+    g_session.active = true;
+    g_session.message.clear();
+    // Saved at once, so a world or character made just now is on the menu's
+    // lists even if the game dies before the first autosave.
+    std::string serr;
+    if (!save_session(serr)) hud_say("Save FAILED: " + serr);
+    hud_say(std::string(exists ? "Entered " : "Made ") + world + " as " + ch);
+    return Enter::Entered;
+}
+
+// --- What the main menu asks (engine.saves, engine.play, ...) -------------
+
+engine::ui::SavesView saves_view() {
+    engine::ui::SavesView v;
+    for (const engine::saves::WorldEntry& e : engine::saves::list_worlds(worldgen::kGeneratorVersion)) {
+        engine::ui::WorldSaveView w;
+        w.name = e.name;
+        w.why = e.why;
+        w.modified = engine::saves::format_time(e.modified);
+        w.seed = static_cast<unsigned long long>(e.meta.seed);
+        w.generator = e.meta.generator;
+        const double c = e.meta.has_clock ? e.meta.clock : 0.0;
+        w.day = int(std::floor(c / 86400.0)) + 1;
+        w.hour = float(std::fmod(c, 86400.0) / 3600.0);
+        w.playable = e.current;
+        v.worlds.push_back(w);
+    }
+    for (const engine::saves::CharacterEntry& e : engine::saves::list_characters()) {
+        engine::ui::CharacterSaveView c;
+        c.name = e.name;
+        c.modified = engine::saves::format_time(e.modified);
+        v.characters.push_back(c);
+    }
+    const engine::saves::LastSession ls = engine::saves::read_last_session();
+    v.last_world = ls.world;
+    v.last_character = ls.character;
+    if (g_session.active) {
+        v.world = world_name();
+        v.character = g_char_name;
+    }
+    v.message = g_session.message;
+    v.backdrop_seed = static_cast<unsigned long long>(engine::WorldGpu::world_seed);
+    v.generator = worldgen::kGeneratorVersion;
+    v.front_end = g_session.front_end;
+    v.active = g_session.active;
+    return v;
+}
+
+// A seed as typed: digits are the number; anything else is hashed, so a
+// word is a seed too; nothing at all is a fresh random one.
+uint64_t seed_from_text(const std::string& t) {
+    bool digits = !t.empty();
+    for (char c : t) digits = digits && c >= '0' && c <= '9';
+    if (digits && t.size() <= 19) return std::strtoull(t.c_str(), nullptr, 10);
+    uint64_t h = 1469598103934665603ull;
+    if (t.empty()) {
+        LARGE_INTEGER q;
+        QueryPerformanceCounter(&q);
+        const uint64_t parts[2] = {uint64_t(q.QuadPart), uint64_t(GetTickCount64())};
+        for (uint64_t p : parts) { h ^= p; h *= 1099511628211ull; }
+        return h % 1000000000ull;     // short enough to read out and type back
+    }
+    for (unsigned char c : t) { h ^= c; h *= 1099511628211ull; }
+    return h;
+}
+
+std::string request_play(const engine::ui::PlayRequest& r) {
+    if (g_session.active) return "a game is already running";
+    if (engine::saves::clean_name(r.world) != r.world || r.world.empty())
+        return "a world's name is letters, digits, '_' and '-'";
+    if (engine::saves::clean_name(r.character) != r.character || r.character.empty())
+        return "a character's name is letters, digits, '_' and '-'";
+    const std::string wd = engine::saves::world_dir(r.world);
+    uint64_t seed = engine::WorldGpu::world_seed;
+    engine::saves::WorldMeta m;
+    std::string merr;
+    const bool exists = engine::saves::read_world_meta(wd, m, merr);
+    if (r.create) {
+        if (exists || engine::saves::path_exists(wd)) return "there is already a world called " + r.world;
+        seed = seed_from_text(r.seed);
+    } else if (exists) {
+        seed = m.seed;
+    }
+    std::string err;
+    const Enter e = enter_session(r.world, r.character, r.create, seed, err);
+    if (e == Enter::Entered) return "";
+    if (e == Enter::Refused) {
+        g_session.message = err;
+        return err;
+    }
+    g_session.relaunch = session_flags(r.world, r.character, seed, r.create);
+    PostQuitMessage(0);
+    return "relaunch";
+}
+
+std::string delete_save(const std::string& kind, const std::string& name) {
+    if (engine::saves::clean_name(name) != name) return "no such save";
+    std::string err;
+    if (kind == "world") {
+        if (g_session.active && name == world_name()) return "that world is being played";
+        const std::string wd = engine::saves::world_dir(name);
+        if (!engine::saves::trash_path(wd, err)) return err;
+        if (engine::saves::path_exists(wd + ".old")) engine::saves::trash_path(wd + ".old", err);
+        return "";
+    }
+    if (kind == "character") {
+        if (g_session.active && name == g_char_name) return "that character is being played";
+        const std::string cp = engine::saves::character_path(name);
+        if (!engine::saves::trash_path(cp, err)) return err;
+        for (const std::string& extra : {cp + ".old", engine::map::explored_dir_for(cp)})
+            if (engine::saves::path_exists(extra)) engine::saves::trash_path(extra, err);
+        return "";
+    }
+    return "no such kind of save";
+}
+
+// An outdated world is never loaded. Regenerating it keeps it, renamed
+// <name>_v<generator> (still listed, still refused, deletable), and puts a
+// FRESH world under its name from the same seed: a world.txt and nothing
+// else, which load_world reads as a world where nothing has happened.
+std::string regenerate_world(const std::string& name) {
+    if (engine::saves::clean_name(name) != name) return "no such world";
+    const std::string wd = engine::saves::world_dir(name);
+    engine::saves::WorldMeta m;
+    std::string err;
+    if (!engine::saves::read_world_meta(wd, m, err)) return err;
+    if (m.generator == worldgen::kGeneratorVersion) return name + " is already current";
+    std::string keep = name + "_v" + std::to_string(m.generator);
+    for (int n = 2; engine::saves::path_exists(engine::saves::world_dir(keep)); ++n)
+        keep = name + "_v" + std::to_string(m.generator) + "_" + std::to_string(n);
+    if (!engine::saves::rename_path(wd, engine::saves::world_dir(keep), err)) return err;
+    if (engine::saves::path_exists(wd + ".old")) {
+        std::string oerr;
+        engine::saves::rename_path(wd + ".old", engine::saves::world_dir(keep) + ".old", oerr);
+    }
+    engine::saves::WorldMeta fresh;
+    fresh.name = name;
+    fresh.seed = m.seed;
+    fresh.generator = worldgen::kGeneratorVersion;
+    fresh.field_id = engine::WorldGpu::field_id_for(m.seed);
+    fresh.clock = double(g_items.start_hour) * 3600.0;
+    fresh.has_clock = true;
+    if (!engine::saves::make_dirs(wd) || !engine::saves::write_world_meta(wd, fresh, err)) return err;
+    // The kept one's world.txt names it under its new folder.
+    engine::saves::WorldMeta old = m;
+    old.name = keep;
+    std::string werr;
+    engine::saves::write_world_meta(engine::saves::world_dir(keep), old, werr);
+    return "";
+}
+
+std::string save_and_quit(bool to_menu) {
+    if (g_session.active) {
+        std::string err;
+        if (!save_session(err)) return "Save FAILED: " + err;
+    }
+    if (to_menu) g_session.relaunch = session_flags("", "", engine::WorldGpu::world_seed, false);
+    PostQuitMessage(0);
+    return "";
 }
 
 // F8: a folder that stands someone else exactly here. snapshot.txt's "args:"
@@ -5179,6 +5644,14 @@ void explored_load(const std::string& character_path) {
     g_explore_have_last = false;   // reveal where they stand next frame
 }
 
+// A new character has explored nothing of this world.
+void explored_reset() {
+    ensure_explored();
+    g_explored.clear();
+    if (g_map_tuning.reveal_all || g_map_reveal_cmdline) g_explored.fill();
+    g_explore_have_last = false;
+}
+
 void start_map_paint() {
     if (g_map_job.started) return;
     g_map_job.started = true;
@@ -5336,6 +5809,11 @@ void setup_map_host() {
 void setup_ui(HWND hwnd) {
     register_tunables();
     g_host.quit = [] { PostQuitMessage(0); };
+    g_host.saves = [] { return saves_view(); };
+    g_host.play = [](const engine::ui::PlayRequest& r) { return request_play(r); };
+    g_host.delete_save = [](const std::string& kind, const std::string& name) { return delete_save(kind, name); };
+    g_host.regenerate = [](const std::string& name) { return regenerate_world(name); };
+    g_host.save_and_quit = [](bool to_menu) { return save_and_quit(to_menu); };
     g_host.set_paused = [](bool p) { g_paused = p; };
     g_host.paused = [] { return g_paused; };
     g_host.capture_mouse = [hwnd](bool on) { set_capture(hwnd, on); };
@@ -5370,6 +5848,9 @@ void setup_ui(HWND hwnd) {
             p.light = g_stealth.light();
             p.lux = g_stealth.lux();
             p.hurt = g_hurt;
+            p.deaths = g_deaths;
+            p.death_grave = g_last_death_grave;
+            p.death_bed = g_last_death_bed;
             for (const engine::player::ActiveFood& f : g_surv.foods()) {
                 engine::ui::FoodView v;
                 v.id = g_items[f.item].id;
@@ -11279,6 +11760,345 @@ int run_progress_carry(const char* cmdline) {
     return check.fails;
 }
 
+// --- --session-test: the main menu's session, saves and the death --------------
+// Everything through the functions the menu and the window loop call --
+// request_play, regenerate_world, save_session, die_and_wake, take_grave --
+// on saves under build/session_test/ so a player's own are never touched.
+// Two more processes are started, as the menu starts them: one back into the
+// same world (what was saved is what comes back, where they stood), and one
+// carrying the character into a world of another seed. build/session_test.txt;
+// the exit code is the failures.
+namespace {
+const char* kSessionRoot = "build/session_test/saves";
+
+size_t grave_items(uint32_t* id_out = nullptr) {
+    size_t n = 0;
+    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+        if (d.shape == engine::Drops::Shape::Grave) {
+            for (const auto& c : d.contents) n += size_t(c.second);
+            if (id_out) *id_out = d.id;
+        }
+    return n;
+}
+
+bool session_dir_has(const std::string& p) { return engine::saves::path_exists(p); }
+
+int run_child(const std::string& args, const char* report, std::string& text) {
+    char exe[MAX_PATH] = {0};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    const std::string cl = std::string("\"") + exe + "\" " + args;
+    std::remove(report);
+    STARTUPINFOA si = {};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi = {};
+    std::vector<char> line(cl.begin(), cl.end());
+    line.push_back('\0');
+    DWORD code = 999;
+    if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 600000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    text = read_text(report);
+    return int(code);
+}
+}  // namespace
+
+int run_session_test(HWND hwnd) {
+    FILE* f = std::fopen("build/session_test.txt", "w");
+    if (!f) return 1;
+    ProgressCheck check{f};
+    std::error_code ec;
+    std::filesystem::remove_all("build/session_test", ec);
+    engine::saves::set_root(kSessionRoot);
+    std::fprintf(f, "--session-test: the main menu's session (saves under %s)\n", kSessionRoot);
+    if (!g_surv_ok || !g_build_ok || !g_renderer.drops().ready()) {
+        check(false, "items.json, pieces.json and the drop layer load");
+        std::fclose(f);
+        return check.fails;
+    }
+    const uint32_t fid = g_renderer.world().field_id();
+    const uint64_t seed = engine::WorldGpu::world_seed;
+    g_session = Session();
+    g_session.front_end = true;
+    g_session.autosave_s = 0.0;
+
+    // --- A. the version gate ------------------------------------------------------
+    std::fprintf(f, "\nA. a world made by another generator version is listed, refused and regenerated\n");
+    {
+        engine::saves::WorldMeta m;
+        m.name = "old";
+        m.seed = seed;
+        m.generator = worldgen::kGeneratorVersion - 1;
+        m.field_id = 0x12345678u;
+        m.clock = 9.0 * 86400.0;
+        m.has_clock = true;
+        std::string err;
+        engine::saves::make_dirs(engine::saves::world_dir("old"));
+        engine::saves::write_world_meta(engine::saves::world_dir("old"), m, err);
+        std::vector<engine::saves::WorldEntry> ws = engine::saves::list_worlds(worldgen::kGeneratorVersion);
+        check(ws.size() == 1 && !ws[0].current && ws[0].why.find("v" + std::to_string(m.generator)) != std::string::npos,
+              "listed as not playable: " + (ws.empty() ? std::string("-") : ws[0].why));
+        engine::ui::PlayRequest r;
+        r.world = "old";
+        r.character = "hero";
+        const std::string said = request_play(r);
+        check(said.find("cannot be loaded") != std::string::npos && !g_session.active, "playing it is refused: " + said);
+        engine::ui::PlayRequest bad = r;
+        bad.world = "bad name";
+        check(request_play(bad).find("letters") != std::string::npos, "a name with a space is refused");
+        engine::ui::PlayRequest dup = r;
+        dup.create = true;
+        check(request_play(dup).find("already a world") != std::string::npos, "making a world over one is refused");
+        const std::string rg = regenerate_world("old");
+        check(rg.empty(), "regenerate " + rg);
+        ws = engine::saves::list_worlds(worldgen::kGeneratorVersion);
+        bool fresh = false, kept = false;
+        for (const engine::saves::WorldEntry& e : ws) {
+            if (e.name == "old" && e.current && e.meta.seed == seed && e.meta.field_id == fid) fresh = true;
+            if (e.name == "old_v" + std::to_string(m.generator) && !e.current && e.meta.clock == m.clock) kept = true;
+        }
+        check(fresh, "under its name: a current world of the same seed, whose field id is this world's");
+        check(kept, "and the old one kept as old_v" + std::to_string(m.generator) + ", still refused, its clock intact");
+        check(engine::WorldGpu::field_id_for(seed) == fid, "field_id_for(seed) is the built world's field id");
+    }
+
+    // --- B. entering in place ------------------------------------------------------
+    std::fprintf(f, "\nB. entering the seed built behind the menu happens in place\n");
+    {
+        engine::ui::PlayRequest r;
+        r.world = "old";
+        r.character = "hero";
+        const std::string said = request_play(r);
+        check(said.empty() && g_session.active && !g_session.front_end && !g_session.pristine,
+              "the regenerated world is entered: '" + said + "'");
+        check(std::fabs(g_surv.game_seconds() - double(g_items.start_hour) * 3600.0) < 1.0,
+              "at the fresh world's hour (the start hour)");
+        check(g_snap_walk_frames == 90 && std::fabs(g_snap_feet[0] - g_spawn.x) < 0.01f &&
+                  std::fabs(g_snap_feet[2] - g_spawn.z) < 0.01f,
+              "a new character in it starts at the spawn");
+        check(engine::saves::file_exists(engine::saves::world_dir("old") + "/world.txt") &&
+                  engine::saves::file_exists(engine::saves::character_path("hero")),
+              "saved at once: the world and the new character are on disk");
+        const engine::saves::LastSession ls = engine::saves::read_last_session();
+        check(ls.world == "old" && ls.character == "hero", "and last.txt names them, for Continue");
+        check(request_play(r) == "a game is already running", "a second request is refused");
+    }
+
+    // Standing somewhere, as the window loop would have them.
+    g_walk = true;
+    g_snap_walk_frames = -1;
+    const float stand[3] = {g_spawn.x + 6.0f, g_spawn.ground + 0.1f, g_spawn.z + 3.0f};
+    for (int k = 0; k < 3; ++k) g_feet[k] = stand[k];
+    g_char_yaw = 1.25f;
+
+    // --- C. the bed, the grave and the death ------------------------------------------
+    std::fprintf(f, "\nC. a death leaves a grave with everything carried, and wakes at the bed\n");
+    uint32_t bed_id = 0;
+    {
+        const int bt = g_pieces.find("bed");
+        check(bt >= 0 && g_pieces[bt].bed, "pieces.json has a bed");
+        const float bp[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z - 4.0f};
+        const float q[4] = {0, 0, 0, 1};
+        bed_id = bt >= 0 ? g_structures.place(bt, bp, q, g_surv.game_seconds()) : 0;
+        const engine::build::Placed* pl = g_structures.find(bed_id);
+        if (pl) g_surv.set_bed(fid, pl->pos);   // what E on it does
+        check(bed_id != 0 && bed_is_mine(bed_id), "a bed placed and claimed");
+        g_surv.give(g_items.find("wood"), 10);
+        g_surv.give(g_items.find("stone"), 3);
+        g_surv.damage(1000.0f);
+        check(g_surv.dead(), "(dead)");
+        const int deaths0 = g_deaths;
+        die_and_wake();
+        uint32_t gid = 0;
+        const size_t in_grave = grave_items(&gid);
+        check(g_deaths == deaths0 + 1 && g_last_death_grave && in_grave == 13 && item_count("wood") == 0 &&
+                  item_count("stone") == 0,
+              "a grave holds all 13 things carried, and the bag is empty: " + std::to_string(in_grave));
+        check(g_last_death_bed && !g_surv.dead() && g_surv.health() > 0.0f, "they wake at the bed, alive");
+        std::vector<engine::player::Survival::MapMark> mk = g_surv.marks(fid);
+        bool grave_mark = false;
+        for (const auto& m : mk) grave_mark = grave_mark || (m.kind == "death" && m.label == "Your grave");
+        check(grave_mark, "the map marks the grave");
+        take_grave(gid);
+        check(item_count("wood") == 10 && item_count("stone") == 3 && g_renderer.drops().graves() == 0,
+              "E on the grave takes everything back, and the grave goes");
+        // A grave keeps what does not fit.
+        g_surv.give(g_items.find("wood"), 5);
+        g_surv.damage(1000.0f);
+        die_and_wake();
+        grave_items(&gid);
+        const int stack = g_items[g_items.find("stone")].stack;
+        g_surv.give(g_items.find("stone"), stack * engine::player::Inventory::kSlots);   // a full bag
+        take_grave(gid);
+        check(g_renderer.drops().graves() == 1 && grave_items() > 0, "a full bag leaves the rest in the grave");
+        g_surv.inventory().clear();
+        take_grave(gid);
+        check(g_renderer.drops().graves() == 0 && item_count("wood") == 15 && item_count("stone") == 3,
+              "and it is all there once there is room");
+        // The bed gone: the next death wakes at the spawn, and the claim is dropped.
+        g_structures.remove(bed_id);
+        g_surv.damage(1000.0f);
+        die_and_wake();
+        float b[3];
+        check(!g_last_death_bed && !g_surv.bed(fid, b), "with the bed taken down they wake at the spawn and the claim goes");
+        check(g_renderer.drops().graves() == 1 && grave_items() == 18, "(a grave of 18 stays where they fell)");
+        // A new person in a world keeps the world's hour.
+        const double clock = g_surv.game_seconds();
+        engine::player::Survival probe;
+        probe.init(&g_items);
+        probe.set_recipes(&g_recipes);
+        probe.set_game_seconds(3.0 * 86400.0 + 7.0 * 3600.0);
+        probe.new_character();
+        check(std::fabs(probe.game_seconds() - (3.0 * 86400.0 + 7.0 * 3600.0)) < 1e-6,
+              "a new character does not move the world's clock (new_game does)");
+        (void)clock;
+    }
+
+    // --- D. the save, atomically ------------------------------------------------------
+    std::fprintf(f, "\nD. a save is written beside the last and swapped in, keeping one backup\n");
+    const double clock_d = 2.0 * 86400.0 + 10.0 * 3600.0;
+    {
+        g_surv.set_game_seconds(clock_d);
+        g_renderer.set_game_time(clock_d);
+        g_surv.give(g_items.find("wood"), 2);
+        std::string err;
+        const bool s1 = save_session(err);
+        const bool s2 = save_session(err);
+        const std::string wd = engine::saves::world_dir("old"), cp = engine::saves::character_path("hero");
+        check(s1 && s2, "two saves " + err);
+        check(session_dir_has(wd + ".old/world.txt") && session_dir_has(cp + ".old"),
+              "the one before is kept as .old, for the world and the character");
+        check(!session_dir_has(engine::saves::saving_dir(wd)) && !session_dir_has(cp + ".saving"),
+              "and nothing half written is left behind");
+        const std::string text = read_text(cp);
+        char want[64];
+        std::snprintf(want, sizeof want, "place %08x %.3f", fid, double(stand[0]));
+        check(text.find(want) != std::string::npos, "the character remembers where it stood in this world");
+        g_renderer.drops().clear();
+        const WorldLoad wl = load_world(wd);
+        check(!wl.mismatch && g_renderer.drops().graves() == 1 && grave_items() == 18,
+              "the grave comes back through the save with its 18 things");
+        // A still of it: from in front of the headstone, a little to one side.
+        for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+            if (d.shape != engine::Drops::Shape::Grave) continue;
+            const float yaw = 2.0f * std::atan2(d.rot[1], d.rot[3]);
+            const float fx = std::sin(yaw), fz = std::cos(yaw);       // the model's +z: the mound's side
+            const float rx = std::cos(yaw), rz = -std::sin(yaw);
+            engine::Camera c = g_camera;
+            c.x = d.pos[0] + fx * 2.3f + rx * 0.9f;
+            c.z = d.pos[2] + fz * 2.3f + rz * 0.9f;
+            c.y = d.pos[1] + 1.25f;
+            c.yaw = std::atan2(d.pos[0] - c.x, d.pos[2] - c.z);
+            c.pitch = -0.35f;
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            engine::ViewConstants v = {};
+            fill_view(c, float(cr.right - cr.left), float(cr.bottom - cr.top), 0.0f, v);
+            std::string cerr;
+            g_renderer.set_time_of_day(15.0f);
+            for (int k = 0; k < 3; ++k) g_feet[k] = d.pos[k];
+            stamp_trample();         // what every frame of play does round it
+            g_renderer.capture(v, "build/session_grave.bmp", cerr);
+            std::fprintf(f, "   build/session_grave.bmp is the grave %s\n", cerr.c_str());
+            break;
+        }
+        // A save interrupted half way leaves a .saving folder; the next save clears it away.
+        engine::saves::make_dirs(engine::saves::saving_dir(wd));
+        check(save_session(err) && !session_dir_has(engine::saves::saving_dir(wd)),
+              "an abandoned .saving folder does not stop the next save " + err);
+    }
+
+    // --- E. what needs a new process -----------------------------------------------------
+    std::fprintf(f, "\nE. another seed, or a second world, starts the engine again\n");
+    {
+        g_session.active = false;   // as at the menu of THIS process, which has entered once
+        std::string err;
+        const Enter e = enter_session("old", "hero", false, seed, err);
+        check(e == Enter::Relaunch, "the same world again in this process is a relaunch");
+        const std::string fl = session_flags("w1", "hero", 1, true);
+        check(fl.find("--seed 1 --enter --world-name w1 --char-name hero --new-world") == 0, "its flags: " + fl);
+        check(session_flags("", "", 7, false).find("--seed 7 --menu") == 0, "and back to the menu over a seed");
+        g_session.active = true;
+    }
+
+    // --- F. back into the world, in a new process -----------------------------------------
+    std::fprintf(f, "\nF. a second process enters the same world (--session-carry 2)\n");
+    {
+        std::string rep;
+        const int code = run_child("--session-carry 2 --seed " + std::to_string(static_cast<unsigned long long>(seed)),
+                                   "build/session_carry.txt", rep);
+        std::fprintf(f, "%s", rep.c_str());
+        check(code == 0 && !rep.empty(), "it passed (exit " + std::to_string(code) + ")");
+    }
+    std::fprintf(f, "\nG. a third carries the character into a new world of another seed (--session-carry 3)\n");
+    {
+        std::string rep;
+        const int code = run_child("--session-carry 3 --seed " + std::to_string(static_cast<unsigned long long>(seed + 1)),
+                                   "build/session_carry.txt", rep);
+        std::fprintf(f, "%s", rep.c_str());
+        check(code == 0 && !rep.empty(), "it passed (exit " + std::to_string(code) + ")");
+        const std::vector<engine::saves::WorldEntry> ws = engine::saves::list_worlds(worldgen::kGeneratorVersion);
+        int playable = 0;
+        for (const auto& e : ws) playable += e.current ? 1 : 0;
+        check(ws.size() == 3 && playable == 2, "the menu now lists 3 worlds, 2 playable");
+    }
+
+    std::fprintf(f, "\n%s: %d failure%s\n", check.fails ? "FAIL" : "PASS", check.fails, check.fails == 1 ? "" : "s");
+    std::fclose(f);
+    g_session.active = false;   // nothing of this saves on the way out
+    return check.fails;
+}
+
+// --session-carry <2|3>: the menu's second and third processes for
+// --session-test. 2: back into the world "old", where everything saved must
+// come back -- the clock, the bag, the grave, the place they stood. 3: the
+// same character into a NEW world of this (other) seed: its bag and what it
+// has held come with it, and nothing of the first world does.
+int run_session_carry(const char* cmdline) {
+    FILE* f = std::fopen("build/session_carry.txt", "w");
+    if (!f) return 1;
+    ProgressCheck check{f};
+    engine::saves::set_root(kSessionRoot);
+    const std::string cl = cmdline ? cmdline : "";
+    const int phase = std::atoi(cl.c_str() + cl.find("--session-carry") + 16);
+    g_session = Session();
+    g_session.front_end = true;
+    g_session.autosave_s = 0.0;
+    const uint32_t fid = g_renderer.world().field_id();
+    if (phase == 2) {
+        engine::ui::PlayRequest r;
+        r.world = "old";
+        r.character = "hero";
+        const std::string said = request_play(r);
+        check(said.empty() && g_session.active, "  entered in place: '" + said + "'");
+        check(std::fabs(g_surv.game_seconds() - (2.0 * 86400.0 + 10.0 * 3600.0)) < 1.0, "  at the saved hour, day 3 10:00");
+        check(item_count("wood") == 2 && item_count("stone") == 0, "  with the saved bag (2 wood)");
+        check(g_renderer.drops().graves() == 1 && grave_items() == 18, "  and the grave of 18 where they fell");
+        check(std::fabs(g_snap_feet[0] - (g_spawn.x + 6.0f)) < 0.01f && std::fabs(g_snap_feet[2] - (g_spawn.z + 3.0f)) < 0.01f &&
+                  std::fabs(g_camera.yaw - 1.25f) < 1e-3f,
+              "  standing where they last stood, facing as they faced");
+    } else {
+        engine::ui::PlayRequest r;
+        r.world = "w1";
+        r.character = "hero";
+        r.create = true;
+        r.seed = std::to_string(static_cast<unsigned long long>(engine::WorldGpu::world_seed));
+        const std::string said = request_play(r);
+        check(said.empty() && g_session.active, "  a new world of this seed made and entered: '" + said + "'");
+        check(item_count("wood") == 2 && g_surv.held("stone"), "  the character brought its bag and what it has held");
+        check(g_surv.marks(fid).empty(), "  and none of the first world's marks show here");
+        check(std::fabs(g_surv.game_seconds() - double(g_items.start_hour) * 3600.0) < 1.0, "  at the new world's start hour");
+        check(g_renderer.drops().graves() == 0, "  and no grave: that is in the other world");
+    }
+    std::fprintf(f, "  carry %d: %s, %d failure%s\n", phase, check.fails ? "FAIL" : "PASS", check.fails,
+                 check.fails == 1 ? "" : "s");
+    std::fclose(f);
+    g_session.active = false;
+    return check.fails;
+}
+
 int run_reload_test() {
     FILE* f = std::fopen("build/reload_test.txt", "w");
     if (!f) return 1;
@@ -14654,8 +15474,40 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // view in CLAUDE.md was taken on; the world viewer passes others.
         {
             const size_t sd = cl.find("--seed ");
-            if (sd != std::string::npos)
+            if (sd != std::string::npos) {
                 engine::WorldGpu::world_seed = std::strtoull(cl.c_str() + sd + 7, nullptr, 10);
+                g_session.seed_given = true;
+            }
+        }
+        // The session (the main menu): --enter goes straight into the named
+        // world (made from --seed with --new-world), --menu opens on the
+        // menu whatever else is given, --no-menu starts as before the menu
+        // existed, --autosave <minutes> (0 never). --character and the
+        // flags below are carried through a relaunch.
+        {
+            g_session.want_enter = cl.find("--enter") != std::string::npos;
+            g_session.new_world = cl.find("--new-world") != std::string::npos;
+            g_session.no_menu = cl.find("--no-menu") != std::string::npos;
+            const size_t as = cl.find("--autosave ");
+            if (as != std::string::npos) g_session.autosave_s = std::strtod(cl.c_str() + as + 11, nullptr) * 60.0;
+            const size_t chb = cl.find("--character ");
+            if (chb != std::string::npos) {
+                std::string b = cl.substr(chb + 12);
+                g_session.body = b.substr(0, b.find(' '));
+            }
+            // --saves-root <dir>: saves somewhere other than build/saves (a
+            // still of the menu over a test's saves; a second set to play with).
+            const size_t sr = cl.find("--saves-root ");
+            if (sr != std::string::npos) {
+                std::string d = cl.substr(sr + 13);
+                d = d.substr(0, d.find(' '));
+                if (!d.empty()) {
+                    engine::saves::set_root(d);
+                    g_session.keep_flags += std::string(g_session.keep_flags.empty() ? "" : " ") + "--saves-root " + d;
+                }
+            }
+            for (const char* f : {"--free-build", "--debuglayer", "--map-reveal"})
+                if (cl.find(f) != std::string::npos) g_session.keep_flags += std::string(g_session.keep_flags.empty() ? "" : " ") + f;
         }
         // --char-name <name> / --world-name <name> (ADR-015 decision 10):
         // which character F6/F9 write and read, and which world folder. The
@@ -14824,7 +15676,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // --map-reveal: the whole map shown, as map.json's reveal_all does.
     g_map_reveal_cmdline = hl.find("--map-reveal") != std::string::npos;
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
-    const bool headless = boss_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
+    // --session-test: the main menu's session, saves and the death.
+    const bool session_mode = hl.find("--session-test") != std::string::npos;
+    const bool session_carry = hl.find("--session-carry") != std::string::npos;
+    const bool headless = session_mode || session_carry || boss_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
@@ -14835,6 +15690,26 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
                           craft_mode || build_mode || stress_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos;
+
+    // THE MAIN MENU: a window opens on it unless it is reproducing a
+    // snapshot, standing at a --cam, entering a session (--enter) or told
+    // --no-menu. Behind it stands the LAST session's world when it can still
+    // be played, so "Continue" enters in place -- the world is built inside
+    // renderer init, below, and its seed is chosen here.
+    if (!headless) {
+        const bool force_menu = std::string(cmdline ? cmdline : "").find("--menu") != std::string::npos;
+        g_session.front_end = force_menu || (!g_session.want_enter && !g_session.no_menu &&
+                                             g_snapshot_dir.empty() && !have_cam);
+        if (g_session.front_end) g_session.want_enter = false;
+        if (g_session.front_end && !g_session.seed_given) {
+            const engine::saves::LastSession ls = engine::saves::read_last_session();
+            engine::saves::WorldMeta m;
+            std::string merr;
+            if (!ls.world.empty() && engine::saves::read_world_meta(engine::saves::world_dir(ls.world), m, merr) &&
+                m.generator == worldgen::kGeneratorVersion)
+                engine::WorldGpu::world_seed = m.seed;
+        }
+    }
 
     // --craft-test wants no device, no physics and no world: it is the item
     // table, the recipe table and the player's own rules. Out before any of
@@ -21337,6 +22212,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (smoke_mode) {
         const int r = run_smoke_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (session_mode || session_carry) {
+        const int r = session_mode ? run_session_test(hwnd) : run_session_carry(cmdline);
+        g_progress.shutdown();
+        g_minds.shutdown();
+        g_loco.clear();
+        g_nav.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -30140,7 +31026,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_surv_run = true;
         g_surv.set_game_seconds(double(g_renderer.time_of_day()) * 3600.0);
         g_renderer.set_game_time(g_surv.game_seconds());
-        if (!have_cam && g_snapshot_dir.empty() && g_snap_walk_frames < 0) {
+        if (!have_cam && g_snapshot_dir.empty() && g_snap_walk_frames < 0 && !g_session.front_end &&
+            !g_session.want_enter) {
             g_snap_feet[0] = g_spawn.x;
             g_snap_feet[1] = g_spawn.ground + 0.5f;
             g_snap_feet[2] = g_spawn.z;
@@ -30149,6 +31036,34 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
     }
     setup_ui(hwnd);
+    // No UI, no menu: the start there was before it, with F6 to save.
+    if (!g_ui.ready() && (g_session.front_end || g_session.want_enter)) {
+        g_session.front_end = g_session.want_enter = false;
+        g_snap_feet[0] = g_spawn.x;
+        g_snap_feet[1] = g_spawn.ground + 0.5f;
+        g_snap_feet[2] = g_spawn.z;
+        g_snap_cam_dist = -1.0f;
+        g_snap_walk_frames = 90;
+    }
+    if (g_session.want_enter) {
+        std::string err;
+        const Enter r = enter_session(g_world_name.empty() ? world_name() : g_world_name, g_char_name,
+                                      g_session.new_world, engine::WorldGpu::world_seed, err);
+        if (r != Enter::Entered) {
+            // Back to the menu over this world, saying why.
+            g_session.front_end = true;
+            g_session.message = r == Enter::Relaunch ? "that world is another seed" : err;
+        }
+    }
+    if (g_session.front_end) {
+        // The backdrop: the start, in the late afternoon, held still -- the
+        // game is paused under the menu, so nothing spawns, grows or burns.
+        g_paused = true;
+        if (g_surv_ok) g_surv.set_game_seconds(16.5 * 3600.0);
+        g_renderer.set_game_time(16.5 * 3600.0);
+        g_renderer.set_time_of_day(16.5f);
+        g_ui.run("mainmenu.open()");
+    }
 
     MSG msg = {};
     while (msg.message != WM_QUIT) {
@@ -30442,6 +31357,21 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::snprintf(g_tree_msg, sizeof g_tree_msg, dir.empty() ? "snapshot FAILED" : "snapshot %s",
                           dir.c_str());
         }
+        // The session saves itself (above): on a timer of REAL time, not
+        // game time -- a paused game still has things worth keeping.
+        if (g_session.active && g_session.autosave_s > 0.0) {
+            g_session.since_save += wall_dt;
+            if (g_session.since_save >= g_session.autosave_s && !(g_surv_ok && g_surv.dead())) {
+                std::string err;
+                if (save_session(err)) hud_say("Saved");
+                else {
+                    hud_say("Autosave FAILED: " + err);
+                    g_session.since_save = 0.0;   // try again a whole interval on, not every frame
+                }
+            }
+        }
+        // The backdrop turns, slowly.
+        if (g_session.front_end) g_camera.yaw += float(wall_dt) * 0.012f;
         if (g_want_save || g_want_load) {
             // ADR-015 decision 10: a world folder and a character file.
             if (g_want_save) save_game();
@@ -30498,11 +31428,31 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
     }
 
+    // A session saves itself on the way out, however the way out was taken
+    // -- Save and quit, the window's close box, Alt+F4 -- but not after a
+    // lost device, which may have left the renderer's state half written.
+    if (g_session.active && !g_renderer.device_is_lost()) {
+        std::string err;
+        if (!save_session(err)) {
+            if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+                std::fprintf(ef, "the save on quit FAILED: %s\n", err.c_str());
+                std::fclose(ef);
+            }
+        }
+    }
     g_renderer.flush();
     g_renderer.set_overlay(nullptr);
     g_ui.shutdown();
     g_map_draw.shutdown();
     g_renderer.shutdown();
     g_physics.shutdown();
+    // Another world, or back to the menu: this process has saved and let
+    // the GPU go, and the next one starts.
+    if (!g_session.relaunch.empty() && !start_engine(g_session.relaunch)) {
+        if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
+            std::fprintf(ef, "could not start the engine again with: %s\n", g_session.relaunch.c_str());
+            std::fclose(ef);
+        }
+    }
     return 0;
 }

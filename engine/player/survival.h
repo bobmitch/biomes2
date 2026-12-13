@@ -67,6 +67,15 @@ public:
     void init(const ItemTable* table);
     // Base stats, the start inventory, day 1 at `hour`.
     void new_game(float hour);
+    // A new PERSON and nothing else: base stats, the start inventory, an
+    // empty journal and no records -- and the CLOCK UNTOUCHED, because a new
+    // character walking into an existing world takes that world's hour
+    // (ADR-015 decision 10). new_game is this plus setting the clock.
+    void new_character();
+    // Everything carried, for a grave: every stack in the bag (equipped
+    // included, as Valheim takes it), as (item id, count), and the bag left
+    // empty with nothing in hand.
+    std::vector<std::pair<std::string, int> > strip_inventory();
 
     // A frame of play: `dt` seconds (0 while paused). Advances the clock,
     // the foods, regeneration, the drains, drowning and falls.
@@ -238,6 +247,16 @@ public:
     // Returns true the first time.
     bool discover(uint32_t world, uint32_t site);
     bool discovered(uint32_t world, uint32_t site) const;
+    // Where this character last STOOD in a world, and the way they faced:
+    // a session ends there and the next one in that world starts there.
+    struct Place { float pos[3] = {0, 0, 0}; float yaw = 0.0f; };
+    void set_place(uint32_t world, const float pos[3], float yaw);
+    bool place(uint32_t world, Place& out) const;
+    // The BED this character claimed in a world: where death returns them.
+    // The caller checks the bed still stands; nothing here knows about pieces.
+    void set_bed(uint32_t world, const float pos[3]);
+    void clear_bed(uint32_t world);
+    bool bed(uint32_t world, float out[3]) const;
     // Something entered the bag through give() -- found, crafted, a Gift
     // or a boss's drop alike -- which is what makes a CLUE item reveal
     // (ADR-016 decision 3). Called with the item and how many went in.
@@ -290,6 +309,8 @@ private:
     std::vector<MapMark> marks_;                 // every world's, saved together
     uint32_t next_mark_ = 1;
     std::set<std::pair<uint32_t, uint32_t>> discovered_;   // (world, site), every world's
+    std::vector<std::pair<uint32_t, Place> > places_;      // every world's
+    std::vector<std::pair<uint32_t, Place> > beds_;        // every world's (yaw unused)
     std::function<void(int, int)> on_given_;
     std::vector<std::string> msgs_;
 };

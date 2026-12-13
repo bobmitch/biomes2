@@ -483,6 +483,24 @@
       "placement": "surface"
     },
     {
+      "id": "bed",
+      "material": "wood",
+      "name": "Bed",
+      "category": "furniture",
+      "colour": "#7c5a3c",
+      "health": 80,
+      "_note": "Where you wake after a death (Valheim's bed). E on it claims it for the character, in this world: the claim is the CHARACTER's record (Survival::set_bed, keyed by the field id), and a bed taken down or destroyed simply stops being found there, so the next death wakes at the world's spawn. No roof or fire is asked for yet. Drawn as its box -- a low plank frame, 1 m by 2 m -- and placed on a surface, the ground or a floor.",
+      "shape": {
+        "kind": "floor",
+        "w": 1.0,
+        "h": 2.0,
+        "thickness": 0.42
+      },
+      "bed": true,
+      "occludes_light": false,
+      "placement": "surface"
+    },
+    {
       "id": "candle",
       "material": "wood",
       "name": "Candle",

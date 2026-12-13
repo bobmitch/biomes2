@@ -125,7 +125,8 @@ is. The old rule survives only as the last fallback: the point nearest
 the RIM (the rings run inward when the danger field does) that
 stands well inside the CALMEST biome (lowest `danger_preferred`; weight
 >= 0.75 there and a majority on a 60 m ring), on dry, gentle ground, clear of
-rivers and trunks. The engine opens the window over it, and `--walk`,
+rivers and trunks. A new character starts there (the window itself opens
+on the MAIN MENU: see "Saves and progression"), and `--walk`,
 `--flight`, `--fell`, `--tab-test`, `--lights-report` and `--shot`'s default
 vantage (70 m behind it, 22 m up) all start from it; `build/startup.txt`
 names it. `validate --spawns` lists it per seed (v18: 200 of 200 strict,
@@ -622,6 +623,7 @@ The engine's headless modes all write a text file under `build/` and exit:
 `--smoke-test` (ADR-014 phase 1: a campfire's plume, asserted on the elements' own POSITIONS -- a pixel count cannot see smoke),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
 `--reload-test` (ADR-015 phase 0: the F12 reload driven through `reload_data` itself -- live state carried across a table whose indices all moved, and a table that will not load refused with the old one still running),
+`--session-test` (the main menu's session: the version gate, entering a world in place, the grave and the bed, the atomic save, and two more processes it starts itself -- `--session-carry 2` back into the same world, `--session-carry 3` the character into a new world of another seed; saves under `build/session_test/`; see "Saves and progression"),
 `--progress-test` (ADR-015 phase 5: `sites.json`, the world state, every progression verb and event through E and the swing, and the save split -- a character carried from one world into another, in this process and then on the NEXT SEED in a second process it starts itself, `--progress-carry`; see "Saves and progression"),
 `--build-stress [n]` (a BIG build -- rooms by the hundred -- for what the surface cache's bake and its BVH cost when a player has built something nobody designed a test around),
 `--build-test` (the construction layer, **on ground it DIGS ITSELF**: `level_pad` cuts each group of subjects a pad -- the lowest ground over its own footprint, spheres of 6 m on a 2 m grid so the residue between two is 3.5 cm, then 240 frames so the cut reaches the mesher and physics -- because the old rule took the flattest of 24 points on one 9 m ring HOWEVER BAD, which at v28's spawn was 0.73 m over 5 m and made the mode a weathervane for wherever the start landed (5 failures, then 2, then 5 with a different set, over three world moves in one session). Seed 0 went 5 -> 1, seed 1 to 0, seed 7 4 -> 2, and `BIOMES_BUILD_PAD=0` is the A/B. Two things came with it: every `wg.height` in the mode became the EDIT STORE's ground, since the generated 2.5D height goes on answering with the hillside that was cut away -- a terrain ray landed 3.09 m from where it was aimed and a run of walls on a dead level pad 'failed' to climb the 0.86 m the generated hill still claimed; and the weather is pinned, as the clouds and the wall's mist already were. **The first wall's facing was never broken**: it compared a piece's horizontal `face` against the 3D aim of a player looking DOWN at the ground 3 m ahead, which caps the dot at cos(24 deg) = 0.912 against a bound of 0.9 -- so it was measuring the camera's pitch, and read 0.883, 0.887 and 0.865 on three worlds while the facing was right in all three. By HEADING it is 1.000, and the bound is half the wheel's own 22.5 degree snap. Also: a workbench through the window's own path, a hut, one body per cell, a character walked at a wall, what placement refuses, snapping, a save, the VOXELISATION every phase 3 consumer rests on, the grass a floor bares, -- section 21 -- the TIGHT builds a room does not exercise, asserted on ambient measured in nits, -- section 24 -- the occluder tag every row derives, against a calibration table it writes itself, -- section 25 -- the SURFACE CACHE's allocation, its caps counted out of pieces.json, and the picture it does not move, and -- section 26 -- its TRACE: the queue drains, a room's inside darkens while the outside of the same wall does not, and nothing shimmers, and -- section 30 -- the BVH every ray goes through, against a brute force scan over the same boxes),
@@ -1493,6 +1495,55 @@ is the guard.
   character into another world. With nothing in `build/saves/` yet F9
   reads the old flat save in `build/`, handing its `player.txt` clock to
   the world.
+- **THE WINDOW OPENS ON A MAIN MENU** (2026-12-13; `game/ui/mainmenu.rml`,
+  `game/scripts/mainmenu.lua`, the session block in `main.cpp`;
+  `--session-test` is the guard; played in the window the same day --
+  saved, died, tested). Continue, Play (a character and a world,
+  either of them new -- a world from a typed seed, a word, or a random one),
+  Options and Quit, over a BACKDROP world held still behind it. **Any
+  character goes into any world.** Nothing is saved from the menu; choosing
+  ENTERS a session, and from then on the session saves itself: every
+  `--autosave <min>` (5 by default, real time), on the pause menu's "Save
+  and quit" / "Save and quit to main menu", and whenever the window closes
+  (not after a lost device). F6 is the same save by hand.
+  - **A SESSION IS ENTERED ONCE A PROCESS, and changing world starts the
+    engine again.** The world is built inside renderer init and every layer
+    is per seed, so the menu enters IN PLACE only when the world asked for
+    is the seed already built behind it and nothing has been entered yet;
+    otherwise it starts `engine.exe --enter --world-name W --char-name C
+    --seed S [--new-world]` and quits, and "quit to main menu" starts
+    `--menu --seed S`. It costs a startup (6-10 s) and buys the one thing a
+    world switch most needs: nothing of one world can leak into the next.
+    The backdrop is the LAST session's world when it can still be played
+    (`build/saves/last.txt`), so Continue is in place and costs nothing.
+    `--no-menu` is the old start (a fresh world at the spawn, F6 alone
+    saves, no autosave), and so is any `--cam` or `--snapshot`; `--free-build`,
+    `--debuglayer`, `--map-reveal`, `--character` and `--saves-root <dir>`
+    are carried through a relaunch.
+  - **A WORLD MADE BY ANOTHER GENERATOR VERSION IS NEVER LOADED.** Its edits
+    are anchored to a base terrain this build does not produce. The field id
+    is a hash of the generator version and the seed
+    (`WorldGpu::field_id_for`), so the menu knows a world is outdated from
+    its world.txt alone, lists it greyed with why, and refuses it --
+    `enter_session` on the version, `load_world` again on the field id
+    beneath it (the mutant with the first check removed is still refused, by
+    the second). **Regenerate** keeps the old folder as `<name>_v<N>` and
+    writes a FRESH world under the name from the same seed -- a world.txt and
+    nothing else, which `load_world` reads as a world where nothing has
+    happened. Migrating edits across versions is not attempted.
+  - **A save is written beside the last and swapped in**
+    (`saves::commit_dir` / `commit_file`): the world into
+    `<world>.saving/`, then the old folder becomes `<world>.old/` and the new
+    one takes its name, and the character the same way a file at a time --
+    so a save interrupted half way leaves the last one standing, and one
+    generation of backup is always there. A `.saving` folder left by a save
+    that died is moved to `build/saves/trash` by the next. Delete from the
+    menu MOVES a save to `build/saves/trash/`; nothing in the engine
+    deletes one.
+  - **The character remembers where it stood in each world** (`place
+    <fieldid> x y z yaw` in its file) and a session starts there; a new
+    character starts at the spawn, at the WORLD'S hour --
+    `Survival::new_character`, where `new_game` also sets the clock.
 - **Which side a thing is on is one question: the PERSON or the PLACE.**
   The held set is the person's (recipe discovery is derived from every
   item ever held, so a character who has held bronze knows bronze
@@ -1578,9 +1629,7 @@ is the guard.
   at an 80 m radius. **World state numbers come back as FLOATS in Lua**:
   `"boss_at." .. id` read back as `boss_at.2550136832.0` and never cleared
   the key it had set -- `math.tointeger` before a number is a key again.
-- **Not done**: see gaps.md -- no save on quit or on a timer (there is no
-  world picker at start, so an automatic save would overwrite the last F6
-  with a fresh world), no bed, one player id, only the player's swing
+- **Not done**: see gaps.md -- one player id, only the player's swing
   raises `on_creature_killed`, the Gift does nothing yet, and a large
   creature's physics body is still the player's capsule.
 
@@ -2952,8 +3001,18 @@ Valheim's rules, deliberately (`engine/player/`, data in
   foot only; flying spends nothing. With none: no sprint, jump, swing or dig
   (an action needs at least half its cost), and swimming drowns, 5 health
   a second. **A fall** over 4 m hurts, linearly to 100 at 20 m; into water,
-  nothing. At 0 health the player wakes at the spawn with no food (the
-  inventory is kept for now: no tombstone).
+  nothing. **Death is Valheim's** (2026-12-13, `die_and_wake`): everything
+  carried -- the hotbar and what is in hand included -- goes into a GRAVE
+  where they fell (a headstone and a mound, `Drops::Shape::Grave`: a drop
+  that holds many stacks, never merges, despawns, flies or is shoved, saved
+  with the world in `drops.bin` 004), the map marks it "Your grave", and
+  they wake with an empty bag and no food at their BED if it still stands,
+  else at the spawn. **E on the grave takes everything back** that fits;
+  what does not stays in it. A **bed** (pieces.json `"bed": true`, 8 wood
+  at a workbench) is claimed with E -- a per-world record on the
+  CHARACTER, checked against the pieces when it is needed, so a bed taken
+  down simply stops being found. The death screen (`game/ui/death.rml`)
+  holds four seconds over the place they wake.
 - **The inventory** is 8 x 4; the top row is the hotbar. A pick-up stacks
   onto the same item, then fills the first empty slot from the top left, so
   new kinds land in the hotbar. **1-8** use a slot: eat a food, equip or put
@@ -3009,7 +3068,7 @@ Valheim's rules, deliberately (`engine/player/`, data in
   lights when it can be eaten again) over the health bar bottom left,
   stamina bottom centre (fading out once full), and what E would pick under
   the crosshair. It touches an element only when its text changed.
-- **F6 / F9** save and load the CHARACTER (`build/saves/characters/<name>.txt`,
+- **F6 / F9** (and the session's autosave) save and load the CHARACTER (`build/saves/characters/<name>.txt`,
   text, items by id -- and no clock, which is the world's) and the WORLD
   (`build/saves/worlds/<name>/`, the picked plants among it): see "Saves and
   progression". A snapshot (F8) carries both.

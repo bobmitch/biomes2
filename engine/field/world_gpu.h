@@ -171,6 +171,10 @@ public:
     // wrote a literal zero here because the trivial field had no version to
     // name.
     uint32_t field_id() const { return field_id_; }
+    // The field id a world of `seed` has under THIS generator version,
+    // without building it: what a save is checked against, so the main menu
+    // can tell an outdated world from a current one by its world.txt alone.
+    static uint32_t field_id_for(uint64_t seed);
 
     // The same field the kernel evaluates, on this side of the line. Every
     // CPU-side check in the engine goes through these two so there is one

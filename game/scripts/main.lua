@@ -25,6 +25,8 @@ require("journal")
 require("build")        -- the hammer's menu: what is PLACED, never made
 require("map")          -- M: the full map (ADR-016)
 require("menu")
+require("mainmenu")     -- what a window opens on: characters, worlds, play
+require("death")
 require("tuning")
 
 local ctx = rmlui.contexts["main"]
@@ -35,6 +37,16 @@ game = {}
 -- before anything else sees them (engine/ui/ui.cpp). Return true to consume
 -- the key; the buttons then never reach the window's own bindings.
 function game.on_key(name)
+	-- The main menu and the death screen take every key: there is no game
+	-- behind the first, and the second goes on its own.
+	if mainmenu.is_open() then
+		if name == "escape" then mainmenu.back() end
+		return name == "escape" or name == "f1" or name == "grave"
+	end
+	if death.is_open() then
+		if name == "escape" then death.close() end
+		return true
+	end
 	if name == "escape" then
 		if map.is_open() then map.close()
 		elseif build.is_open() then build.close()
@@ -103,6 +115,8 @@ end
 function game.on_update(dt)
 	tuning.update(dt)
 	menu.update()
+	mainmenu.update()
+	death.update(dt)
 	if menu.is_open() and inventory.is_open() then inventory.close(false) end
 	if menu.is_open() and journal.is_open() then journal.close(false) end
 	if menu.is_open() and build.is_open() then build.close(false) end
@@ -111,9 +125,10 @@ function game.on_update(dt)
 	journal.update()
 	build.update()
 	-- The minimap shows whenever nothing covers the play view.
-	map.update(not (menu.is_open() or inventory.is_open() or journal.is_open() or build.is_open()))
+	local front = mainmenu.is_open() or death.is_open()
+	map.update(not (front or menu.is_open() or inventory.is_open() or journal.is_open() or build.is_open()))
 	-- The HUD would draw over the map's chrome; the map has the player.
-	hud.update(menu.is_open() or map.is_open())
+	hud.update(front or menu.is_open() or map.is_open())
 end
 
 -- First, so the menu and the panel draw over it.
@@ -123,6 +138,8 @@ journal.init(ctx)
 build.init(ctx)
 map.init(ctx)
 if not menu.init(ctx) then error("the pause menu did not load") end
+if not mainmenu.init(ctx) then error("the main menu did not load") end
+death.init(ctx)
 tuning.init(ctx)
 settings.apply(settings.load())
 engine.log("game scripts up")

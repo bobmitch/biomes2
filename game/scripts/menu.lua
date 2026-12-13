@@ -12,6 +12,7 @@ local doc
 local screen = "main"
 local open = false
 local graphics          -- the binder over the "Graphics" tunables
+local back_to           -- set: the options screen was opened from elsewhere (the main menu)
 
 -- What the controls screen lists. Kept here rather than read from C++: it is
 -- presentation, and the day keys become rebindable this table becomes the
@@ -124,6 +125,16 @@ function menu.is_open() return open end
 
 function menu.show_screen(name)
 	if screen == "options" and name ~= "options" then settings.save(settings.capture(widgets)) end
+	-- Opened from the main menu: going "back" hands it back, closed.
+	if name == "main" and back_to then
+		local f = back_to
+		back_to = nil
+		screen = "main"
+		open = false
+		doc:Hide()
+		f()
+		return
+	end
 	for _, s in ipairs{"main", "options", "controls"} do
 		doc:GetElementById("screen-" .. s):SetClass("hidden", s ~= name)
 	end
@@ -145,6 +156,20 @@ function menu.open()
 	-- The panel stays usable over the menu: time and weather can be
 	-- auditioned on a frozen frame.
 	if tuning then tuning.raise() end
+end
+
+-- The options screen for someone else (the main menu): Back calls `on_back`.
+function menu.open_options(on_back)
+	back_to = on_back
+	open = true
+	menu.show_screen("options")
+	doc:Show()
+end
+
+-- Save and quit, to the main menu or out. A failed save stays here and says so.
+function menu.save_quit(to_menu)
+	local err = engine.save_and_quit(to_menu)
+	doc:GetElementById("quit-msg").inner_rml = widgets.escape(err)
 end
 
 function menu.resume()

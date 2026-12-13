@@ -115,6 +115,17 @@ SceneOut ps_drop(VSOut i) {
         const float lock = drop_noise(i.local * 22.0f) * 0.6f + drop_noise(i.local * 55.0f) * 0.4f;
         albedo *= lerp(0.62f, 1.12f, lock);
         rough = 0.95f;
+    } else if (i.mat > 4.5f) {
+        // Earth (a grave's mound): dark loam, a little clumped.
+        albedo = float3(0.16f, 0.12f, 0.085f) * lerp(0.75f, 1.2f, drop_noise(i.local * 18.0f));
+        rough = 0.95f;
+    } else if (i.mat > 3.5f) {
+        // Stone (a headstone): the tint mottled, with lichen on it.
+        const float m = drop_noise(i.local * 14.0f) * 0.6f + drop_noise(i.local * 47.0f) * 0.4f;
+        albedo *= lerp(0.72f, 1.15f, m);
+        const float lichen = smoothstep(0.68f, 0.8f, drop_noise(i.local * 9.0f + 3.1f));
+        albedo = lerp(albedo, float3(0.36f, 0.38f, 0.22f), lichen * 0.6f);
+        rough = 0.85f;
     } else if (i.mat > 2.5f) {
         // Meat: the tint marbled with streaks of fat, and wet.
         const float fat = smoothstep(0.62f, 0.72f, drop_noise(i.local * float3(9.0f, 26.0f, 9.0f)));

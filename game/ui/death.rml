@@ -1,0 +1,29 @@
+<rml>
+<!--
+  The death screen (game/scripts/death.lua): a few seconds of dark over the
+  place you wake, saying where your things are. Paused while it is up.
+-->
+<head>
+	<title>Death</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			width: 100%;
+			height: 100%;
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			align-items: center;
+			background-color: #000000e0;
+		}
+		#died { font-size: 64dp; font-weight: bold; letter-spacing: 10dp; color: #c8423a; }
+		#what { font-size: 20dp; color: #d8dde6; margin-top: 18dp; text-align: center; }
+		#skip { font-size: 14dp; color: #7f8896; margin-top: 30dp; }
+	</style>
+</head>
+<body onclick="death.close()">
+	<div id="died">YOU DIED</div>
+	<div id="what"></div>
+	<div id="skip">click to go on</div>
+</body>
+</rml>

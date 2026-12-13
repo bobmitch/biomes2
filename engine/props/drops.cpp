@@ -383,6 +383,73 @@ void Drops::build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& i
     lumpy(v, idx, c1, r1, 0.2f, 409u, 3.0f, 6, 10);
 }
 
+// A grave: a headstone (mat 4, stone) with an arched top, 0.56 m wide,
+// 0.86 m tall and 0.14 m thick, its back at z = -0.1, and a low mound of
+// earth (mat 5) in front of it along +z. In metres: drawn at scale 1.
+void Drops::build_grave(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    const float kPi = 3.14159265f;
+    const float hw = 0.28f, shoulder = 0.58f, t0 = -0.10f, t1 = 0.04f;
+    // The outline in x-y, anticlockwise from the bottom left: a rectangle to
+    // the shoulder, then the arch.
+    std::vector<float> ox, oy;
+    ox.push_back(-hw); oy.push_back(-0.25f);   // sunk a quarter metre into the ground
+    ox.push_back(hw);  oy.push_back(-0.25f);
+    const int kArch = 12;
+    for (int i = 0; i <= kArch; ++i) {
+        const float a = kPi * float(i) / float(kArch);
+        ox.push_back(hw * std::cos(a));
+        oy.push_back(shoulder + hw * std::sin(a));
+    }
+    const int n = int(ox.size());
+    // The two faces: a fan from the middle.
+    for (int f = 0; f < 2; ++f) {
+        const float z = f ? t1 : t0, nz = f ? 1.0f : -1.0f;
+        const uint32_t c = uint32_t(v.size());
+        Vertex m = {};
+        m.pos[0] = 0.0f; m.pos[1] = 0.3f; m.pos[2] = z;
+        m.nrm[2] = nz;
+        m.mat = 4.0f;
+        v.push_back(m);
+        for (int i = 0; i < n; ++i) {
+            Vertex e = m;
+            e.pos[0] = ox[size_t(i)];
+            e.pos[1] = oy[size_t(i)];
+            v.push_back(e);
+        }
+        for (int i = 0; i < n; ++i) {
+            const uint32_t a = c + 1 + uint32_t(i), b = c + 1 + uint32_t((i + 1) % n);
+            idx.push_back(c); idx.push_back(a); idx.push_back(b);
+        }
+    }
+    // The rim: a quad per outline edge, its normal the edge's outward one.
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        const float ex = ox[size_t(j)] - ox[size_t(i)], ey = oy[size_t(j)] - oy[size_t(i)];
+        const float len = std::sqrt(ex * ex + ey * ey);
+        const float nx = len > 0.0f ? ey / len : 0.0f, ny = len > 0.0f ? -ex / len : 0.0f;
+        const uint32_t b = uint32_t(v.size());
+        for (int k = 0; k < 4; ++k) {
+            Vertex e = {};
+            const int at = (k == 0 || k == 3) ? i : j;
+            e.pos[0] = ox[size_t(at)];
+            e.pos[1] = oy[size_t(at)];
+            e.pos[2] = (k < 2) ? t0 : t1;
+            e.nrm[0] = nx; e.nrm[1] = ny;
+            e.mat = 4.0f;
+            v.push_back(e);
+        }
+        idx.push_back(b); idx.push_back(b + 1); idx.push_back(b + 2);
+        idx.push_back(b); idx.push_back(b + 2); idx.push_back(b + 3);
+    }
+    // The mound, and a couple of stones on it.
+    const float mc[3] = {0.0f, -0.02f, 0.62f}, mr[3] = {0.38f, 0.16f, 0.62f};
+    lumpy(v, idx, mc, mr, 0.12f, 601u, 5.0f, 8, 14);
+    const float s0[3] = {-0.14f, 0.11f, 0.45f}, s0r[3] = {0.07f, 0.05f, 0.06f};
+    lumpy(v, idx, s0, s0r, 0.2f, 611u, 4.0f, 5, 8);
+    const float s1[3] = {0.16f, 0.09f, 0.78f}, s1r[3] = {0.06f, 0.045f, 0.07f};
+    lumpy(v, idx, s1, s1r, 0.2f, 617u, 4.0f, 5, 8);
+}
+
 bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
                  std::string& error) {
     std::vector<Vertex> verts;
@@ -398,6 +465,7 @@ bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSign
             case Shape::GibMeat: build_gib(0, verts, idx); break;
             case Shape::GibBone: build_gib(1, verts, idx); break;
             case Shape::GibFleece: build_gib(2, verts, idx); break;
+            case Shape::Grave: build_grave(verts, idx); break;
         }
         count_[sh] = uint32_t(idx.size()) - first_[sh];
         // The hull and the middle, in unit space, from the same vertices:
@@ -537,6 +605,7 @@ float Drops::scale_of(Shape s) const {
         case Shape::Branch: return kBranchLength;
         case Shape::Haunch: return kHaunchSize;
         case Shape::Fleece: return kFleeceSize;
+        case Shape::Grave: return kGraveScale;
         default: return tune_.size;
     }
 }
@@ -547,6 +616,7 @@ float Drops::radius_of(Shape s) const {
         case Shape::Branch: return 0.35f;
         case Shape::Haunch: return 0.2f + kHaunchSize * 0.3f;
         case Shape::Fleece: return 0.2f + kFleeceSize * 0.3f;
+        case Shape::Grave: return 0.6f * kGraveScale;
         default: return pick_radius();
     }
 }
@@ -572,6 +642,21 @@ const float* Drops::tint_of(const std::string& item) const {
 // that can be shoved is a drop that wakes up, drifts and needs a body for
 // ever (the trap gaps.md records against the felled pieces).
 void Drops::add_body(Drop& d) {
+    if (physics_ && !d.body && d.shape == Shape::Grave) {
+        // The headstone: an upright capsule as wide as the stone. Not the
+        // mound, which is a hand's height of earth and is walked over.
+        const float yaw = 2.0f * std::atan2(d.rot[1], d.rot[3]);
+        const float cs = std::cos(yaw), sn = std::sin(yaw);
+        const float k = kGraveScale;
+        const float bz = -0.03f * k, r = 0.1f * k, half = 0.18f * k;
+        // Model +x turned by the yaw: (cos, -sin) in x and z -- the same
+        // rotation qrot applies about y.
+        const float ax = cs, az = -sn, fx = sn * bz, fz = cs * bz;
+        const float a[3] = {d.pos[0] + fx - ax * half, d.pos[1] + 0.45f * k, d.pos[2] + fz - az * half};
+        const float b[3] = {d.pos[0] + fx + ax * half, d.pos[1] + 0.45f * k, d.pos[2] + fz + az * half};
+        d.body = physics_->add_static_capsule(a, b, r + 0.02f);
+        return;
+    }
     if (!physics_ || d.body || d.shape != Shape::Bundle) return;
     const float yaw = 2.0f * std::atan2(d.rot[1], d.rot[3]);
     const float cs = std::cos(yaw), sn = std::sin(yaw);
@@ -621,6 +706,59 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     add_body(d);
     d_.push_back(d);
     return d.id;
+}
+
+uint32_t Drops::add_grave(const std::string& owner, const std::vector<std::pair<std::string, int> >& contents,
+                          const float pos[3], double game_s) {
+    Drop d;
+    d.id = next_id_++;
+    d.shape = Shape::Grave;
+    d.owner = owner;
+    d.contents = contents;
+    for (const auto& c : contents) d.count += c.second;
+    d.spawn_s = game_s;
+    d.own_tint = true;
+    d.tint[0] = srgb_to_linear(0.46f);
+    d.tint[1] = srgb_to_linear(0.46f);
+    d.tint[2] = srgb_to_linear(0.44f);
+    for (int k = 0; k < 3; ++k) d.pos[k] = pos[k];
+    if (ground_) d.pos[1] = ground_(d.pos[0], d.pos[2], d.pos[1] + 1.0f);
+    const uint32_t h = d.id * 2654435761u;
+    const float yaw = float(h & 0xFFFFu) / 65535.0f * 6.2831853f;
+    d.rot[1] = std::sin(yaw * 0.5f);
+    d.rot[3] = std::cos(yaw * 0.5f);
+    add_body(d);
+    d_.push_back(d);
+    return d.id;
+}
+
+std::vector<std::pair<std::string, int> > Drops::grave_contents(uint32_t id) const {
+    for (const Drop& d : d_)
+        if (d.id == id && d.shape == Shape::Grave) return d.contents;
+    return std::vector<std::pair<std::string, int> >();
+}
+
+void Drops::set_grave_contents(uint32_t id, const std::vector<std::pair<std::string, int> >& contents) {
+    for (size_t i = 0; i < d_.size(); ++i) {
+        Drop& d = d_[i];
+        if (d.id != id || d.shape != Shape::Grave) continue;
+        d.contents.clear();
+        d.count = 0;
+        for (const auto& c : contents)
+            if (c.second > 0) { d.contents.push_back(c); d.count += c.second; }
+        if (d.contents.empty()) {
+            if (d.body && physics_) physics_->remove_body(d.body);
+            d_[i] = d_.back();
+            d_.pop_back();
+        }
+        return;
+    }
+}
+
+size_t Drops::graves() const {
+    size_t n = 0;
+    for (const Drop& d : d_) if (d.shape == Shape::Grave) ++n;
+    return n;
 }
 
 void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
@@ -720,7 +858,7 @@ int Drops::shove(const float c[3], float radius, float speed, float lift) {
     if (!physics_ || radius <= 0.0f) return 0;
     int n = 0;
     for (Drop& d : d_) {
-        if (d.flying || d.going) continue;
+        if (d.flying || d.going || d.shape == Shape::Grave) continue;
         float dir[3] = {d.pos[0] - c[0], d.pos[1] - c[1], d.pos[2] - c[2]};
         const float dist = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
         if (dist > radius) continue;
@@ -840,7 +978,7 @@ void Drops::update(float dt, double game_s) {
     // static collider. All this does is notice the ones whose time is up.
     for (size_t i = 0; i < d_.size();) {
         Drop& d = d_[i];
-        if (!d.going && !d.gib && game_s - d.spawn_s > gone_at) d.going = true;
+        if (!d.going && !d.gib && d.shape != Shape::Grave && game_s - d.spawn_s > gone_at) d.going = true;
         if (d.going) {
             d.fade -= dt / (tune_.fade_s > 0.0f ? tune_.fade_s : 1.0f);
             if (d.fade <= 0.0f) {
@@ -902,6 +1040,8 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
         out.count = d.count;
         out.dist = t;
         out.branch = br;
+        out.grave = d.shape == Shape::Grave;
+        out.owner = d.owner;
         found = true;
     }
     return found;
@@ -910,7 +1050,7 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
 int Drops::take(uint32_t id, int want) {
     for (size_t i = 0; i < d_.size(); ++i) {
         Drop& d = d_[i];
-        if (d.id != id || d.going) continue;
+        if (d.id != id || d.going || d.shape == Shape::Grave) continue;
         const int give = want <= 0 || want >= d.count ? d.count : want;
         d.count -= give;
         if (d.count <= 0) {
@@ -981,8 +1121,9 @@ void Drops::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
 bool Drops::save(const char* path, uint64_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }
-    // 002: a shape byte; 003: a flags byte (1: still flying, ADR-018).
-    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '3'};
+    // 002: a shape byte; 003: a flags byte (1: still flying, ADR-018);
+    // 004: a grave's owner and contents after its flags.
+    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '4'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     uint32_t n = 0;
@@ -1002,8 +1143,24 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
         std::fwrite(&shape, 1, 1, f);
         const uint8_t flags = d.flying ? 1u : 0u;
         std::fwrite(&flags, 1, 1, f);
+        if (d.shape == Shape::Grave) {
+            const uint32_t olen = uint32_t(d.owner.size());
+            std::fwrite(&olen, 4, 1, f);
+            std::fwrite(d.owner.data(), 1, olen, f);
+            const uint32_t nc = uint32_t(d.contents.size());
+            std::fwrite(&nc, 4, 1, f);
+            for (const auto& c : d.contents) {
+                const uint32_t il = uint32_t(c.first.size());
+                std::fwrite(&il, 4, 1, f);
+                std::fwrite(c.first.data(), 1, il, f);
+                const int32_t cc = c.second;
+                std::fwrite(&cc, 4, 1, f);
+            }
+        }
     }
+    const bool ok = std::ferror(f) == 0;
     std::fclose(f);
+    if (!ok) { error = std::string("could not finish writing ") + path; return false; }
     return true;
 }
 
@@ -1016,7 +1173,7 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
     uint32_t n = 0;
     if (std::fread(magic, 1, 8, f) != 8 ||
         (std::memcmp(magic, "DROPS001", 8) != 0 && std::memcmp(magic, "DROPS002", 8) != 0 &&
-         std::memcmp(magic, "DROPS003", 8) != 0)) {
+         std::memcmp(magic, "DROPS003", 8) != 0 && std::memcmp(magic, "DROPS004", 8) != 0)) {
         std::fclose(f);
         error = std::string(path) + " is not a drops save";
         return false;
@@ -1048,9 +1205,33 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         if (magic[7] >= '2') {
             uint8_t shape = 0;
             if (std::fread(&shape, 1, 1, f) != 1) break;
-            d.shape = shape <= uint8_t(Shape::Fleece) ? Shape(shape) : Shape::Bundle;
+            d.shape = shape <= uint8_t(Shape::Fleece) || shape == uint8_t(Shape::Grave) ? Shape(shape)
+                                                                                        : Shape::Bundle;
         }
         if (magic[7] >= '3' && std::fread(&flags, 1, 1, f) != 1) break;
+        if (d.shape == Shape::Grave) {
+            if (magic[7] < '4') continue;   // cannot be: graves began with 004
+            uint32_t olen = 0, nc = 0;
+            if (std::fread(&olen, 4, 1, f) != 1 || olen > 128) break;
+            d.owner.assign(olen, '\0');
+            if (olen && std::fread(&d.owner[0], 1, olen, f) != olen) break;
+            if (std::fread(&nc, 4, 1, f) != 1 || nc > 1024) break;
+            bool bad = false;
+            for (uint32_t k = 0; k < nc && !bad; ++k) {
+                uint32_t il = 0;
+                int32_t cc = 0;
+                if (std::fread(&il, 4, 1, f) != 1 || il > 128) { bad = true; break; }
+                std::string iid(il, '\0');
+                if (il && std::fread(&iid[0], 1, il, f) != il) { bad = true; break; }
+                if (std::fread(&cc, 4, 1, f) != 1) { bad = true; break; }
+                d.contents.push_back(std::make_pair(iid, int(cc)));
+            }
+            if (bad) break;
+            d.own_tint = true;
+            d.tint[0] = srgb_to_linear(0.46f);
+            d.tint[1] = srgb_to_linear(0.46f);
+            d.tint[2] = srgb_to_linear(0.44f);
+        }
         d.id = next_id_++;
         d.item = item;
         d.count = c;
