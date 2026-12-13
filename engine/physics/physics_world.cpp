@@ -2,6 +2,7 @@
 #include "engine/render/water_wave.h"
 
 #include <cfloat>
+#include <cstdlib>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -12,6 +13,11 @@
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Ragdoll/Ragdoll.h>
+#include <Jolt/Skeleton/Skeleton.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -114,6 +120,8 @@ struct PhysicsWorld::Impl {
     JPH::CharacterVsCharacterCollisionSimple cvc;
     std::vector<JPH::RefConst<JPH::Shape>> prop_shapes;   // add_prop_mesh
     std::unique_ptr<ContactRecorder> contacts;
+    std::unordered_map<uint32_t, JPH::Ref<JPH::Ragdoll> > ragdolls;   // add_ragdoll
+    uint32_t next_ragdoll = 1;
 };
 
 PhysicsWorld::PhysicsWorld() = default;
@@ -192,6 +200,8 @@ void PhysicsWorld::shutdown() {
         impl_->system.RemoveConstraint(it->second);
     }
     impl_->hinges.clear();
+    for (auto& r : impl_->ragdolls) r.second->RemoveFromPhysicsSystem();
+    impl_->ragdolls.clear();
     JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
     for (std::unordered_map<ChunkKey, JPH::BodyID, ChunkKeyHash>::iterator it = bodies_.begin();
          it != bodies_.end(); ++it) {
@@ -544,6 +554,229 @@ uint32_t PhysicsWorld::add_debris(const float pos[3], const float rot[4], float 
     return h;
 }
 
+uint32_t PhysicsWorld::add_convex(const float* pts, unsigned n, const float pos[3], const float rot[4],
+                                  float mass, const float vel[3], const float spin[3]) {
+    if (!impl_ || !pts || n < 4) return 0;
+    JPH::Array<JPH::Vec3> hull;
+    hull.reserve(n);
+    for (unsigned i = 0; i < n; ++i) hull.push_back(JPH::Vec3(pts[i * 3 + 0], pts[i * 3 + 1], pts[i * 3 + 2]));
+    // A small convex radius: these are hand-sized things, and Jolt's
+    // default 5 cm would round a 12 cm joint of meat into a pebble.
+    JPH::ConvexHullShapeSettings ss(hull, 0.01f);
+    JPH::ShapeSettings::ShapeResult r = ss.Create();
+    if (r.HasError()) return 0;
+    JPH::BodyCreationSettings bcs(r.Get(), JPH::RVec3(pos[0], pos[1], pos[2]),
+                                  JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
+                                  JPH::EMotionType::Dynamic, Layers::MOVING);
+    bcs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+    bcs.mMassPropertiesOverride.mMass = mass > 0.05f ? mass : 0.05f;
+    bcs.mFriction = 0.8f;
+    bcs.mRestitution = 0.25f;
+    bcs.mLinearDamping = 0.1f;
+    bcs.mAngularDamping = 0.6f;
+    // Small and fast: without it a joint thrown at 5 m/s can pass through a
+    // heightfield in one step.
+    bcs.mMotionQuality = JPH::EMotionQuality::LinearCast;
+    bcs.mLinearVelocity = JPH::Vec3(vel[0], vel[1], vel[2]);
+    bcs.mAngularVelocity = JPH::Vec3(spin[0], spin[1], spin[2]);
+    const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(bcs, JPH::EActivation::Activate);
+    if (id.IsInvalid()) return 0;
+    const uint32_t h = id.GetIndexAndSequenceNumber();
+    props_[h] = id;
+    ++dynamic_props_;
+    return h;
+}
+
+uint32_t PhysicsWorld::add_ragdoll(const RagdollPart* parts, int n, float density, const float vel[3]) {
+    if (!impl_ || !parts || n < 1) return 0;
+    JPH::Ref<JPH::RagdollSettings> rs = new JPH::RagdollSettings();
+    rs->mSkeleton = new JPH::Skeleton();
+    for (int i = 0; i < n; ++i) {
+        const int par = parts[i].parent;
+        if (par >= i) return 0;                       // parents come first
+        rs->mSkeleton->AddJoint(std::string("p") + std::to_string(i), par);
+    }
+    rs->mParts.resize(size_t(n));
+    // Every part against every other: off. The group's id must be unique
+    // in the system (Jolt's own rule), so it is the handle.
+    const uint32_t h = impl_->next_ragdoll++;
+    JPH::Ref<JPH::GroupFilterTable> filter = new JPH::GroupFilterTable(JPH::uint(n));
+    for (int a = 0; a < n; ++a)
+        for (int b = a + 1; b < n; ++b) filter->DisableCollision(JPH::CollisionGroup::SubGroupID(a),
+                                                                 JPH::CollisionGroup::SubGroupID(b));
+    for (int i = 0; i < n; ++i) {
+        const RagdollPart& P = parts[i];
+        JPH::RagdollSettings::Part& part = rs->mParts[size_t(i)];
+        JPH::Ref<JPH::Shape> shape;
+        const float r = (std::max)(P.radius, 0.02f);
+        if (P.half > 0.005f) {
+            JPH::CapsuleShapeSettings cs(P.half, r);
+            cs.SetDensity(density);
+            shape = cs.Create().Get();
+        } else {
+            JPH::SphereShapeSettings ss(r);
+            ss.SetDensity(density);
+            shape = ss.Create().Get();
+        }
+        part.SetShape(shape);
+        part.mPosition = JPH::RVec3(P.pos[0], P.pos[1], P.pos[2]);
+        part.mRotation = JPH::Quat(P.rot[0], P.rot[1], P.rot[2], P.rot[3]).Normalized();
+        part.mMotionType = JPH::EMotionType::Dynamic;
+        part.mObjectLayer = Layers::MOVING;
+        part.mFriction = 0.9f;
+        part.mRestitution = 0.05f;
+        part.mLinearDamping = 0.1f;
+        // A dead limb is not a pendulum: without this a lower leg pinned
+        // between its joint limit and the ground hums at a quarter of a
+        // metre a second for as long as anyone watches.
+        part.mAngularDamping = 1.2f;
+        part.mNumVelocityStepsOverride = 16;
+        part.mNumPositionStepsOverride = 6;
+        part.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        part.mCollisionGroup = JPH::CollisionGroup(filter, JPH::CollisionGroup::GroupID(h),
+                                                   JPH::CollisionGroup::SubGroupID(i));
+        part.mLinearVelocity = JPH::Vec3(vel[0], vel[1], vel[2]);
+        if (P.parent >= 0) {
+            JPH::Ref<JPH::SwingTwistConstraintSettings> c = new JPH::SwingTwistConstraintSettings();
+            c->mSpace = JPH::EConstraintSpace::WorldSpace;
+            c->mPosition1 = c->mPosition2 = JPH::RVec3(P.joint[0], P.joint[1], P.joint[2]);
+            JPH::Vec3 tw(P.twist[0], P.twist[1], P.twist[2]);
+            tw = tw.LengthSq() > 1e-8f ? tw.Normalized() : JPH::Vec3(0, 1, 0);
+            c->mTwistAxis1 = c->mTwistAxis2 = tw;
+            c->mPlaneAxis1 = c->mPlaneAxis2 = tw.GetNormalizedPerpendicular();
+            const float cone = JPH::DegreesToRadians(P.cone_deg), twist = JPH::DegreesToRadians(P.twist_deg);
+            c->mNormalHalfConeAngle = cone;
+            c->mPlaneHalfConeAngle = cone;
+            c->mTwistMinAngle = -twist;
+            c->mTwistMaxAngle = twist;
+            // Joint friction, by the part's own size: dead flesh and
+            // sinew drag. Without it a limb swings freely to its limits.
+            c->mMaxFrictionTorque = 40.0f * r * r * (P.half + r);
+            part.mToParent = c;
+        }
+    }
+    rs->Stabilize();
+    rs->CalculateBodyIndexToConstraintIndex();
+    JPH::Ref<JPH::Ragdoll> rd = rs->CreateRagdoll(JPH::CollisionGroup::GroupID(h), h, &impl_->system);
+    if (!rd) return 0;
+    rd->AddToPhysicsSystem(JPH::EActivation::Activate);
+    impl_->ragdolls[h] = rd;
+    return h;
+}
+
+void PhysicsWorld::remove_ragdoll(uint32_t handle) {
+    if (!impl_) return;
+    auto it = impl_->ragdolls.find(handle);
+    if (it == impl_->ragdolls.end()) return;
+    it->second->RemoveFromPhysicsSystem();
+    impl_->ragdolls.erase(it);
+}
+
+int PhysicsWorld::ragdoll_parts(uint32_t handle) const {
+    if (!impl_) return 0;
+    auto it = impl_->ragdolls.find(handle);
+    return it == impl_->ragdolls.end() ? 0 : int(it->second->GetBodyCount());
+}
+
+bool PhysicsWorld::ragdoll_pose(uint32_t handle, int part, float pos[3], float rot[4]) const {
+    if (!impl_) return false;
+    auto it = impl_->ragdolls.find(handle);
+    if (it == impl_->ragdolls.end() || part < 0 || size_t(part) >= it->second->GetBodyCount()) return false;
+    const JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    JPH::RVec3 p;
+    JPH::Quat q;
+    bi.GetPositionAndRotation(it->second->GetBodyID(part), p, q);
+    pos[0] = float(p.GetX()); pos[1] = float(p.GetY()); pos[2] = float(p.GetZ());
+    rot[0] = q.GetX(); rot[1] = q.GetY(); rot[2] = q.GetZ(); rot[3] = q.GetW();
+    return true;
+}
+
+float PhysicsWorld::ragdoll_speed(uint32_t handle, bool& asleep, int* fastest, float* mean) const {
+    asleep = true;
+    if (!impl_) return 0.0f;
+    auto it = impl_->ragdolls.find(handle);
+    if (it == impl_->ragdolls.end()) return 0.0f;
+    const JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    float top = 0.0f, mv = 0.0f, mm = 0.0f;
+    int i = 0;
+    const JPH::BodyLockInterface& li = impl_->system.GetBodyLockInterface();
+    for (const JPH::BodyID& id : it->second->GetBodyIDs()) {
+        if (bi.IsActive(id)) asleep = false;
+        const float v = bi.GetLinearVelocity(id).Length();
+        if (v > top) { top = v; if (fastest) *fastest = i; }
+        if (mean) {
+            JPH::BodyLockRead lock(li, id);
+            if (lock.Succeeded()) {
+                const float inv = lock.GetBody().GetMotionProperties()->GetInverseMass();
+                const float m = inv > 0.0f ? 1.0f / inv : 0.0f;
+                mv += m * v;
+                mm += m;
+            }
+        }
+        ++i;
+    }
+    if (mean) *mean = mm > 0.0f ? mv / mm : 0.0f;
+    return top;
+}
+
+void PhysicsWorld::ragdoll_damping(uint32_t handle, float linear, float angular) {
+    if (!impl_) return;
+    auto it = impl_->ragdolls.find(handle);
+    if (it == impl_->ragdolls.end()) return;
+    const JPH::BodyLockInterface& li = impl_->system.GetBodyLockInterface();
+    for (const JPH::BodyID& id : it->second->GetBodyIDs()) {
+        JPH::BodyLockWrite lock(li, id);
+        if (!lock.Succeeded()) continue;
+        JPH::MotionProperties* mp = lock.GetBody().GetMotionProperties();
+        mp->SetLinearDamping(linear);
+        mp->SetAngularDamping(angular);
+    }
+}
+
+void PhysicsWorld::ragdoll_sleep(uint32_t handle) {
+    if (!impl_) return;
+    auto it = impl_->ragdolls.find(handle);
+    if (it == impl_->ragdolls.end()) return;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    for (const JPH::BodyID& id : it->second->GetBodyIDs()) {
+        bi.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        bi.DeactivateBody(id);
+    }
+}
+
+float PhysicsWorld::ragdoll_mass(uint32_t handle) const {
+    if (!impl_) return 0.0f;
+    auto it = impl_->ragdolls.find(handle);
+    if (it == impl_->ragdolls.end()) return 0.0f;
+    float m = 0.0f;
+    const JPH::BodyLockInterface& li = impl_->system.GetBodyLockInterface();
+    for (const JPH::BodyID& id : it->second->GetBodyIDs()) {
+        JPH::BodyLockRead lock(li, id);
+        if (lock.Succeeded()) {
+            const float inv = lock.GetBody().GetMotionProperties()->GetInverseMass();
+            if (inv > 0.0f) m += 1.0f / inv;
+        }
+    }
+    return m;
+}
+
+void PhysicsWorld::ragdoll_impulse(uint32_t handle, const float point[3], const float impulse[3]) {
+    if (!impl_) return;
+    auto it = impl_->ragdolls.find(handle);
+    if (it == impl_->ragdolls.end()) return;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    const JPH::RVec3 at(point[0], point[1], point[2]);
+    JPH::BodyID best;
+    float bd = 1e30f;
+    for (const JPH::BodyID& id : it->second->GetBodyIDs()) {
+        const float d = float((bi.GetCenterOfMassPosition(id) - at).LengthSq());
+        if (d < bd) { bd = d; best = id; }
+    }
+    if (!best.IsInvalid()) bi.AddImpulse(best, JPH::Vec3(impulse[0], impulse[1], impulse[2]), at);
+}
+
+size_t PhysicsWorld::ragdolls() const { return impl_ ? impl_->ragdolls.size() : 0; }
+
 void PhysicsWorld::remove_body(uint32_t handle) {
     if (!impl_) return;
     // Jolt reuses a handle's index, so a watch left on a body that has gone
@@ -764,6 +997,26 @@ float PhysicsWorld::probe_ray(const float from[3], const float dir[3], float len
     return col.mHit.mFraction * len;
 }
 
+float PhysicsWorld::static_ray(const float from[3], const float dir[3], float len, float n[3]) const {
+    if (!impl_) return -1.0f;
+    const JPH::RRayCast ray(JPH::RVec3(from[0], from[1], from[2]), JPH::Vec3(dir[0], dir[1], dir[2]) * len);
+    JPH::RayCastSettings rs;
+    JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> col;
+    struct OnlyStatic : public JPH::BodyFilter {
+        bool ShouldCollideLocked(const JPH::Body& b) const override { return b.IsStatic(); }
+    } filter;
+    impl_->system.GetNarrowPhaseQuery().CastRay(ray, rs, col, {}, {}, filter);
+    if (!col.HadHit()) return -1.0f;
+    JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), col.mHit.mBodyID);
+    if (!lock.Succeeded()) return -1.0f;
+    const JPH::RVec3 at = ray.GetPointOnRay(col.mHit.mFraction);
+    JPH::Vec3 nn = lock.GetBody().GetWorldSpaceSurfaceNormal(col.mHit.mSubShapeID2, at);
+    // A back face (a mesh hit from behind): the side the ray came from.
+    if (nn.Dot(JPH::Vec3(dir[0], dir[1], dir[2])) > 0.0f) nn = -nn;
+    n[0] = nn.GetX(); n[1] = nn.GetY(); n[2] = nn.GetZ();
+    return col.mHit.mFraction * len;
+}
+
 void PhysicsWorld::character_contacts(int& total, int& props) const {
     total = props = 0;
     if (!impl_ || !impl_->character) return;
@@ -801,6 +1054,43 @@ void PhysicsWorld::place_character(float x, float y, float z) {
 
 void PhysicsWorld::launch_character(float vy) {
     player_.pending_launch = vy;
+}
+
+void PhysicsWorld::knock_character(const float v[3]) {
+    player_.knock[0] += v[0];
+    player_.knock[1] += v[2];
+    if (v[1] > player_.pending_launch) player_.pending_launch = v[1];
+}
+
+int PhysicsWorld::blast(const float c[3], float radius, float speed, float lift) {
+    if (!impl_ || radius <= 0.0f) return 0;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    const JPH::RVec3 at(c[0], c[1], c[2]);
+    int n = 0;
+    auto shove = [&](const JPH::BodyID& id) {
+        if (bi.GetMotionType(id) != JPH::EMotionType::Dynamic) return;
+        const JPH::RVec3 p = bi.GetCenterOfMassPosition(id);
+        JPH::Vec3 d = JPH::Vec3(p - at);
+        const float dist = d.Length();
+        if (dist > radius) return;
+        const float fall = 1.0f - dist / radius;
+        d = dist > 1e-4f ? d / dist : JPH::Vec3(0, 1, 0);
+        float mass = 0.0f;
+        {
+            JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), id);
+            if (lock.Succeeded()) {
+                const float inv = lock.GetBody().GetMotionProperties()->GetInverseMass();
+                mass = inv > 0.0f ? 1.0f / inv : 0.0f;
+            }
+        }
+        if (mass <= 0.0f) return;
+        bi.AddImpulse(id, (d * speed + JPH::Vec3(0, lift, 0)) * (fall * mass));
+        ++n;
+    };
+    for (const auto& p : props_) shove(p.second);
+    for (const auto& r : impl_->ragdolls)
+        for (const JPH::BodyID& id : r.second->GetBodyIDs()) shove(id);
+    return n;
 }
 
 void PhysicsWorld::set_push_strength(float newtons) {
@@ -1053,8 +1343,14 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
             v += gravity * dt;
         }
     }
-    v.SetX(vx * hscale);
-    v.SetZ(vz * hscale);
+    v.SetX(vx * hscale + b.knock[0]);
+    v.SetZ(vz * hscale + b.knock[1]);
+    // A knock dies away over about a third of a second.
+    {
+        const float k = std::exp(-dt / 0.35f);
+        b.knock[0] *= k;
+        b.knock[1] *= k;
+    }
     if (pending_launch_ != 0.0f) {
         v.SetY(pending_launch_);
         pending_launch_ = 0.0f;

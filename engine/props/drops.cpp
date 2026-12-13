@@ -63,6 +63,87 @@ void frustum_planes(const float m[16], float p[6][4]) {
 
 const double kDay = 86400.0;
 
+// A small integer hash to a float in [0, 1): the lumps on a haunch and a
+// fleece, and a thrown drop's bearing.
+float hash01(uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return float(x & 0xFFFFFFu) / 16777216.0f;
+}
+
+// A LUMPY ELLIPSOID: rings x segments, each vertex pushed out along its
+// direction by up to `lump` of the radius from three low-order sines of
+// the direction (seeded), which reads as flesh or a tuft rather than as a
+// ball. The normal is the ellipsoid's own -- the lumps are a few per cent.
+template <class V>
+void lumpy(std::vector<V>& v, std::vector<uint32_t>& idx, const float c[3], const float r[3],
+           float lump, uint32_t seed, float mat, int rings = 10, int segs = 14) {
+    const float kPi = 3.14159265f;
+    const float p0 = hash01(seed) * 6.28f, p1 = hash01(seed + 1) * 6.28f, p2 = hash01(seed + 2) * 6.28f;
+    const uint32_t base = uint32_t(v.size());
+    for (int i = 0; i <= rings; ++i) {
+        const float th = kPi * float(i) / float(rings);
+        for (int j = 0; j <= segs; ++j) {
+            const float ph = 2.0f * kPi * float(j) / float(segs);
+            const float d[3] = {std::sin(th) * std::cos(ph), std::cos(th), std::sin(th) * std::sin(ph)};
+            const float bump = 1.0f + lump * (std::sin(d[0] * 3.1f + p0) * std::sin(d[1] * 2.7f + p1) +
+                                              0.6f * std::sin(d[2] * 4.3f + d[0] * 2.0f + p2));
+            V x = {};
+            for (int k = 0; k < 3; ++k) {
+                x.pos[k] = c[k] + d[k] * r[k] * bump;
+                x.nrm[k] = d[k] / r[k];
+            }
+            const float nl = std::sqrt(x.nrm[0] * x.nrm[0] + x.nrm[1] * x.nrm[1] + x.nrm[2] * x.nrm[2]);
+            for (int k = 0; k < 3; ++k) x.nrm[k] /= nl;
+            x.mat = mat;
+            v.push_back(x);
+        }
+    }
+    for (int i = 0; i < rings; ++i)
+        for (int j = 0; j < segs; ++j) {
+            const uint32_t a = base + uint32_t(i * (segs + 1) + j), b = a + uint32_t(segs + 1);
+            idx.push_back(a); idx.push_back(b); idx.push_back(a + 1);
+            idx.push_back(a + 1); idx.push_back(b); idx.push_back(b + 1);
+        }
+}
+
+// The shortest distance between segments p0-p1 and q0-q1 (Ericson 5.1.9).
+float seg_seg(const float p0[3], const float p1[3], const float q0[3], const float q1[3]) {
+    float d1[3], d2[3], r[3];
+    for (int k = 0; k < 3; ++k) { d1[k] = p1[k] - p0[k]; d2[k] = q1[k] - q0[k]; r[k] = p0[k] - q0[k]; }
+    auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+    float s = 0.0f, t = 0.0f;
+    if (a <= 1e-9f && e <= 1e-9f) {
+    } else if (a <= 1e-9f) {
+        t = std::min(std::max(f / e, 0.0f), 1.0f);
+    } else {
+        const float c = dot(d1, r);
+        if (e <= 1e-9f) {
+            s = std::min(std::max(-c / a, 0.0f), 1.0f);
+        } else {
+            const float b = dot(d1, d2), den = a * e - b * b;
+            s = den > 1e-9f ? std::min(std::max((b * f - c * e) / den, 0.0f), 1.0f) : 0.0f;
+            t = (b * s + f) / e;
+            if (t < 0.0f) { t = 0.0f; s = std::min(std::max(-c / a, 0.0f), 1.0f); }
+            else if (t > 1.0f) { t = 1.0f; s = std::min(std::max((b - c) / a, 0.0f), 1.0f); }
+        }
+    }
+    float dd = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        const float x = (p0[k] + d1[k] * s) - (q0[k] + d2[k] * t);
+        dd += x * x;
+    }
+    return std::sqrt(dd);
+}
+
+void qrot(const float q[4], const float v[3], float out[3]) {
+    const float t[3] = {2.0f * (q[1] * v[2] - q[2] * v[1]), 2.0f * (q[2] * v[0] - q[0] * v[2]),
+                        2.0f * (q[0] * v[1] - q[1] * v[0])};
+    out[0] = v[0] + q[3] * t[0] + (q[1] * t[2] - q[2] * t[1]);
+    out[1] = v[1] + q[3] * t[1] + (q[2] * t[0] - q[0] * t[2]);
+    out[2] = v[2] + q[3] * t[2] + (q[0] * t[1] - q[1] * t[0]);
+}
+
 }  // namespace
 
 // A bundle: three short logs in a heap, in a unit box one across and with
@@ -218,15 +299,122 @@ void Drops::build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
     }
 }
 
+// A haunch: a joint of meat on a bone, a unit long along x with its base at
+// y = 0. The meat is two lumpy lobes (mat 3), the bone a tube out of the
+// narrow end with a knuckle of two balls on it (mat 1). Drawn at
+// kHaunchSize: about a leg of mutton.
+void Drops::build_haunch(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    const float c0[3] = {-0.14f, 0.21f, 0.0f}, r0[3] = {0.34f, 0.21f, 0.24f};
+    const float c1[3] = {0.12f, 0.17f, 0.02f}, r1[3] = {0.20f, 0.15f, 0.17f};
+    lumpy(v, idx, c0, r0, 0.06f, 11u, 3.0f);
+    lumpy(v, idx, c1, r1, 0.07f, 23u, 3.0f);
+    // The bone: a tube along x from inside the meat to the knuckle.
+    const float kPi = 3.14159265f;
+    const int kSides = 8;
+    const float x0 = 0.15f, x1 = 0.46f, br = 0.045f, by = 0.16f;
+    const uint32_t base = uint32_t(v.size());
+    for (int e = 0; e < 2; ++e)
+        for (int sd = 0; sd < kSides; ++sd) {
+            const float a = 2.0f * kPi * float(sd) / float(kSides);
+            Vertex x = {};
+            x.pos[0] = e ? x1 : x0;
+            x.pos[1] = by + std::cos(a) * br;
+            x.pos[2] = std::sin(a) * br;
+            x.nrm[1] = std::cos(a);
+            x.nrm[2] = std::sin(a);
+            x.mat = 1.0f;
+            v.push_back(x);
+        }
+    for (int sd = 0; sd < kSides; ++sd) {
+        const uint32_t a0 = base + uint32_t(sd), a1 = base + uint32_t((sd + 1) % kSides);
+        const uint32_t b0 = a0 + kSides, b1 = a1 + kSides;
+        idx.push_back(a0); idx.push_back(b0); idx.push_back(a1);
+        idx.push_back(a1); idx.push_back(b0); idx.push_back(b1);
+    }
+    const float k0[3] = {0.48f, by + 0.03f, 0.03f}, k1[3] = {0.48f, by - 0.02f, -0.035f};
+    const float kr[3] = {0.055f, 0.05f, 0.05f};
+    lumpy(v, idx, k0, kr, 0.0f, 31u, 1.0f, 6, 8);
+    lumpy(v, idx, k1, kr, 0.0f, 37u, 1.0f, 6, 8);
+}
+
+// A fleece: a tuft of six overlapping lumps (mat 2), about a unit across and
+// flatter than it is wide, base at y = 0. Drawn at kFleeceSize.
+void Drops::build_fleece(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    const float lumps[6][4] = {
+        // x, y, z, radius
+        { 0.00f, 0.22f,  0.00f, 0.28f},
+        {-0.24f, 0.17f,  0.08f, 0.20f},
+        { 0.22f, 0.18f, -0.06f, 0.22f},
+        { 0.05f, 0.16f,  0.24f, 0.18f},
+        {-0.06f, 0.15f, -0.24f, 0.19f},
+        { 0.10f, 0.33f,  0.04f, 0.16f},
+    };
+    for (int l = 0; l < 6; ++l) {
+        const float c[3] = {lumps[l][0], lumps[l][1], lumps[l][2]};
+        const float r[3] = {lumps[l][3], lumps[l][3] * 0.78f, lumps[l][3]};
+        lumpy(v, idx, c, r, 0.10f, 101u + uint32_t(l) * 7u, 2.0f, 8, 12);
+    }
+}
+
+// A gib, a unit across and centred on its origin (it is only ever thrown,
+// never set down): 0 a ragged lump of meat (two lobes, mat 3), 1 a bone
+// shard (a long knobbed splinter, mat 1), 2 a clump of fleece (mat 2).
+void Drops::build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    if (kind == 1) {
+        const float c[3] = {0.0f, 0.0f, 0.0f}, r[3] = {0.5f, 0.11f, 0.12f};
+        lumpy(v, idx, c, r, 0.12f, 211u, 1.0f, 6, 10);
+        const float k[3] = {0.42f, 0.03f, 0.0f}, kr[3] = {0.12f, 0.14f, 0.13f};
+        lumpy(v, idx, k, kr, 0.05f, 223u, 1.0f, 6, 8);
+        return;
+    }
+    if (kind == 2) {
+        const float lumps[3][4] = {{0.0f, 0.0f, 0.0f, 0.36f}, {-0.2f, 0.05f, 0.12f, 0.26f},
+                                   {0.18f, -0.04f, -0.1f, 0.28f}};
+        for (int l = 0; l < 3; ++l) {
+            const float c[3] = {lumps[l][0], lumps[l][1], lumps[l][2]};
+            const float r[3] = {lumps[l][3], lumps[l][3] * 0.8f, lumps[l][3]};
+            lumpy(v, idx, c, r, 0.14f, 307u + uint32_t(l) * 5u, 2.0f, 6, 10);
+        }
+        return;
+    }
+    const float c0[3] = {-0.1f, 0.0f, 0.0f}, r0[3] = {0.4f, 0.3f, 0.34f};
+    const float c1[3] = {0.18f, 0.05f, 0.08f}, r1[3] = {0.28f, 0.22f, 0.24f};
+    lumpy(v, idx, c0, r0, 0.18f, 401u, 3.0f, 8, 12);
+    lumpy(v, idx, c1, r1, 0.2f, 409u, 3.0f, 6, 10);
+}
+
 bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
                  std::string& error) {
     std::vector<Vertex> verts;
     std::vector<uint32_t> idx;
-    build_model(verts, idx);
-    index_count_ = uint32_t(idx.size());
-    branch_first_ = uint32_t(idx.size());
-    build_branch(verts, idx);
-    branch_count_ = uint32_t(idx.size()) - branch_first_;
+    for (int sh = 0; sh < kShapes; ++sh) {
+        const size_t v0 = verts.size();
+        first_[sh] = uint32_t(idx.size());
+        switch (Shape(sh)) {
+            case Shape::Bundle: build_model(verts, idx); break;
+            case Shape::Branch: build_branch(verts, idx); break;
+            case Shape::Haunch: build_haunch(verts, idx); break;
+            case Shape::Fleece: build_fleece(verts, idx); break;
+            case Shape::GibMeat: build_gib(0, verts, idx); break;
+            case Shape::GibBone: build_gib(1, verts, idx); break;
+            case Shape::GibFleece: build_gib(2, verts, idx); break;
+        }
+        count_[sh] = uint32_t(idx.size()) - first_[sh];
+        // The hull and the middle, in unit space, from the same vertices:
+        // what flies is what is drawn (ADR-018 decision 2). Thinned to at
+        // most 96 points -- Jolt builds the hull from them, and a lumpy
+        // ellipsoid's 165 vertices say nothing 96 do not.
+        const size_t nv = verts.size() - v0, step = nv > 96 ? (nv + 95) / 96 : 1;
+        float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+        for (size_t i = v0; i < verts.size(); ++i)
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], verts[i].pos[k]);
+                hi[k] = std::max(hi[k], verts[i].pos[k]);
+            }
+        for (size_t i = v0; i < verts.size(); i += step)
+            for (int k = 0; k < 3; ++k) hull_[sh].push_back(verts[i].pos[k]);
+        for (int k = 0; k < 3; ++k) mid_[sh][k] = 0.5f * (lo[k] + hi[k]);
+    }
 
     const UINT64 vbytes = verts.size() * sizeof(Vertex), ibytes = idx.size() * 4;
     vb_ = buffer(device, vbytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -288,12 +476,13 @@ bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSign
     ComPtr<ID3DBlob> vs, ps;
     if (!compile_shader(kShader, "vs_drop", "vs_5_1", vs, error)) return false;
     if (!compile_shader(kShader, "ps_drop", "ps_5_1", ps, error)) return false;
-    const D3D12_INPUT_ELEMENT_DESC layout[2] = {
+    const D3D12_INPUT_ELEMENT_DESC layout[3] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = mesh_root;
-    pd.InputLayout = {layout, 2};
+    pd.InputLayout = {layout, 3};
     pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
     pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -330,6 +519,46 @@ void Drops::set_tint(const std::string& item, const float srgb[3]) {
     tints_.push_back(t);
 }
 
+void Drops::set_shape(const std::string& item, Shape shape) {
+    for (ShapeOf& t : shapes_)
+        if (t.item == item) { t.shape = shape; return; }
+    shapes_.push_back(ShapeOf{item, shape});
+}
+
+Drops::Shape Drops::shape_of(const std::string& item) const {
+    for (const ShapeOf& t : shapes_)
+        if (t.item == item) return t.shape;
+    return Shape::Bundle;
+}
+
+float Drops::scale_of(Shape s) const {
+    switch (s) {
+        case Shape::GibMeat: case Shape::GibBone: case Shape::GibFleece: return 0.12f;
+        case Shape::Branch: return kBranchLength;
+        case Shape::Haunch: return kHaunchSize;
+        case Shape::Fleece: return kFleeceSize;
+        default: return tune_.size;
+    }
+}
+
+// About its middle: what the aim ray and the touch catch measure against.
+float Drops::radius_of(Shape s) const {
+    switch (s) {
+        case Shape::Branch: return 0.35f;
+        case Shape::Haunch: return 0.2f + kHaunchSize * 0.3f;
+        case Shape::Fleece: return 0.2f + kFleeceSize * 0.3f;
+        default: return pick_radius();
+    }
+}
+
+void Drops::centre_of(const Drop& d, float c[3]) const {
+    const float sc = scale_for(d);
+    const float m[3] = {mid_[int(d.shape)][0] * sc, mid_[int(d.shape)][1] * sc, mid_[int(d.shape)][2] * sc};
+    float r[3];
+    qrot(d.rot, m, r);
+    for (int k = 0; k < 3; ++k) c[k] = d.pos[k] + r[k];
+}
+
 const float* Drops::tint_of(const std::string& item) const {
     for (const Tint& t : tints_)
         if (t.item == item) return t.rgb;
@@ -354,6 +583,10 @@ void Drops::add_body(Drop& d) {
 
 uint32_t Drops::add(const std::string& item, int count, const float pos[3], double game_s, Shape shape) {
     if (count <= 0 || item.empty()) return 0;
+    // A bundle asked for is the item's OWN shape: a spit taken down sets
+    // its meat down as a joint, not as a heap of logs. A branch is only
+    // ever asked for by name.
+    if (shape == Shape::Bundle) shape = shape_of(item);
     // Merge first: a wall of forty panels coming down must not leave forty
     // bodies, and two bundles of the same wood a hand's width apart are one
     // pile to anybody looking at them.
@@ -390,13 +623,224 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     return d.id;
 }
 
+void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
+    if (!physics_ || d.body) return;
+    const std::vector<float>& h = hull_[int(d.shape)];
+    const float sc = scale_for(d);
+    std::vector<float> pts(h.size());
+    for (size_t i = 0; i < h.size(); ++i) pts[i] = h[i] * sc;
+    // Nominal masses (ADR-018 decision 2): they matter only to how far a
+    // blast throws one.
+    float mass = 6.0f;
+    if (d.shape == Shape::Haunch) mass = 1.2f;
+    else if (d.shape == Shape::Fleece) mass = 0.6f;
+    else if (d.shape == Shape::Branch) mass = 0.4f;
+    if (d.gib) mass = 520.0f * sc * sc * sc;   // flesh: a sphere of it, near enough
+    d.body = physics_->add_convex(pts.data(), unsigned(pts.size() / 3), d.pos, d.rot, mass, vel, spin);
+    if (d.body) physics_->watch_contacts(d.body, true);
+}
+
+uint32_t Drops::throw_out(const std::string& item, int count, const float pos[3], const float vel[3],
+                          const float spin[3], double game_s) {
+    if (count <= 0 || item.empty()) return 0;
+    if (!physics_) return add(item, count, pos, game_s, shape_of(item));
+    Drop d;
+    d.id = next_id_++;
+    d.item = item;
+    d.count = count;
+    d.shape = shape_of(item);
+    d.spawn_s = game_s;
+    d.flying = true;
+    for (int k = 0; k < 3; ++k) d.pos[k] = d.prev[k] = pos[k];
+    // A random orientation of its own, so a handful thrown together do not
+    // leave in step: a unit quaternion from the id (Shoemake).
+    const float u1 = hash01(d.id * 3u + 1u), u2 = hash01(d.id * 3u + 2u), u3 = hash01(d.id * 3u + 3u);
+    const float a = std::sqrt(1.0f - u1), b = std::sqrt(u1);
+    d.rot[0] = a * std::sin(6.2831853f * u2);
+    d.rot[1] = a * std::cos(6.2831853f * u2);
+    d.rot[2] = b * std::sin(6.2831853f * u3);
+    d.rot[3] = b * std::cos(6.2831853f * u3);
+    add_flying_body(d, vel, spin);
+    if (!d.body) {                   // physics would not take it: set it down
+        d.flying = false;
+        if (ground_) d.pos[1] = ground_(d.pos[0], d.pos[2], d.pos[1] + 1.0f);
+        d.rot[0] = d.rot[2] = 0.0f;
+        const float l = std::sqrt(d.rot[1] * d.rot[1] + d.rot[3] * d.rot[3]);
+        d.rot[1] /= l; d.rot[3] /= l;
+        add_body(d);
+    }
+    d_.push_back(d);
+    return d.id;
+}
+
+uint32_t Drops::throw_gib(int kind, float size, const float srgb[3], const float pos[3], const float vel[3],
+                          const float spin[3], float life_s) {
+    if (!physics_ || size <= 0.0f) return 0;
+    // Past the cap the OLDEST goes, fading out where it lies.
+    size_t live = 0;
+    uint32_t oldest = 0;
+    for (const Drop& d : d_)
+        if (d.gib && !d.going) {
+            ++live;
+            if (!oldest || d.id < oldest) oldest = d.id;
+        }
+    if (live >= size_t(max_gibs_))
+        for (Drop& d : d_)
+            if (d.id == oldest) d.going = true;
+    Drop d;
+    d.id = next_id_++;
+    d.gib = true;
+    d.count = 1;
+    d.shape = kind == 1 ? Shape::GibBone : (kind == 2 ? Shape::GibFleece : Shape::GibMeat);
+    d.size = size;
+    d.own_tint = true;
+    for (int k = 0; k < 3; ++k) d.tint[k] = srgb_to_linear(srgb[k]);
+    d.life = life_s;
+    d.flying = true;
+    for (int k = 0; k < 3; ++k) d.pos[k] = d.prev[k] = pos[k];
+    const float u1 = hash01(d.id * 3u + 1u), u2 = hash01(d.id * 3u + 2u), u3 = hash01(d.id * 3u + 3u);
+    const float a = std::sqrt(1.0f - u1), b = std::sqrt(u1);
+    d.rot[0] = a * std::sin(6.2831853f * u2);
+    d.rot[1] = a * std::cos(6.2831853f * u2);
+    d.rot[2] = b * std::sin(6.2831853f * u3);
+    d.rot[3] = b * std::cos(6.2831853f * u3);
+    add_flying_body(d, vel, spin);
+    if (!d.body) return 0;
+    d_.push_back(d);
+    return d.id;
+}
+
+size_t Drops::gibs() const {
+    size_t n = 0;
+    for (const Drop& d : d_) if (d.gib && !d.going) ++n;
+    return n;
+}
+
+int Drops::shove(const float c[3], float radius, float speed, float lift) {
+    if (!physics_ || radius <= 0.0f) return 0;
+    int n = 0;
+    for (Drop& d : d_) {
+        if (d.flying || d.going) continue;
+        float dir[3] = {d.pos[0] - c[0], d.pos[1] - c[1], d.pos[2] - c[2]};
+        const float dist = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (dist > radius) continue;
+        const float fall = 1.0f - dist / radius;
+        if (dist > 1e-4f) for (float& x : dir) x /= dist; else { dir[0] = 0.0f; dir[1] = 1.0f; dir[2] = 0.0f; }
+        const float vel[3] = {dir[0] * speed * fall, dir[1] * speed * fall + lift * fall, dir[2] * speed * fall};
+        const float spin[3] = {(hash01(d.id * 7u) - 0.5f) * 12.0f, (hash01(d.id * 7u + 1u) - 0.5f) * 6.0f,
+                               (hash01(d.id * 7u + 2u) - 0.5f) * 12.0f};
+        if (d.body) { physics_->remove_body(d.body); d.body = 0; }
+        // Lifted a hair, so a drop lying ON the ground does not start inside it.
+        d.pos[1] += 0.05f;
+        for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        d.flying = true;
+        d.air_t = 0.0f;
+        d.still_t = 0.0f;
+        d.free_t = 1e9f;
+        add_flying_body(d, vel, spin);
+        if (!d.body) { d.flying = false; d.pos[1] -= 0.05f; add_body(d); continue; }
+        ++n;
+    }
+    return n;
+}
+
+size_t Drops::flying() const {
+    size_t n = 0;
+    for (const Drop& d : d_) if (d.flying) ++n;
+    return n;
+}
+
+// A flying drop has come to rest: it becomes the drop it always was -- a
+// pose, a count, a static collider if it is a bundle -- and MERGES into a
+// resting drop of the same item nearby, so a hunt leaves piles and not a
+// scatter of bodies (ADR-018 decision 1). May remove d_[i].
+void Drops::settle(size_t i) {
+    Drop& d = d_[i];
+    if (d.body && physics_) physics_->remove_body(d.body);
+    d.body = 0;
+    d.flying = false;
+    // Fell through an edit seam, or out of the world: back onto the ground.
+    if (ground_) {
+        const float g = ground_(d.pos[0], d.pos[2], d.pos[1] + 2.0f);
+        if (d.pos[1] < g - 0.3f) d.pos[1] = g;
+    }
+    if (d.gib) return;                       // a gib lies where it lands, alone
+    if (d.shape != Shape::Branch) {
+        const float m2 = tune_.merge_m * tune_.merge_m;
+        for (size_t j = 0; j < d_.size(); ++j) {
+            if (j == i) continue;
+            Drop& o = d_[j];
+            if (o.going || o.flying || o.gib || o.item != d.item || o.shape != d.shape) continue;
+            const float dx = o.pos[0] - d.pos[0], dy = o.pos[1] - d.pos[1], dz = o.pos[2] - d.pos[2];
+            if (dx * dx + dy * dy + dz * dz > m2) continue;
+            o.count += d.count;
+            if (d.spawn_s > o.spawn_s) o.spawn_s = d.spawn_s;
+            d_[i] = d_.back();
+            d_.pop_back();
+            return;
+        }
+    }
+    add_body(d);
+}
+
+void Drops::catches(const float a[3], const float b[3], float radius, std::vector<Catch>& out) const {
+    for (const Drop& d : d_) {
+        if (!d.flying || d.going || d.gib || d.air_t < tune_.catch_grace_s || d.free_t < kAirborneGap) continue;
+        float c[3], pc[3];
+        centre_of(d, c);
+        // Swept: last frame's middle to this frame's. A joint of meat at
+        // 6 m/s moves ten centimetres a frame, a third of the capsule.
+        const float off[3] = {c[0] - d.pos[0], c[1] - d.pos[1], c[2] - d.pos[2]};
+        for (int k = 0; k < 3; ++k) pc[k] = d.prev[k] + off[k];
+        const float r = radius + 0.5f * scale_of(d.shape) * (d.shape == Shape::Branch ? 0.2f : 0.6f);
+        if (seg_seg(pc, c, a, b) > r) continue;
+        Catch k;
+        k.id = d.id;
+        k.item = d.item;
+        k.count = d.count;
+        out.push_back(k);
+    }
+}
+
 void Drops::update(float dt, double game_s) {
+    // Thrown drops first: pose from physics, then whether they are in the
+    // air, still, or done flying.
+    if (physics_) {
+        const std::vector<PhysicsWorld::Touch>& touch = physics_->touches();
+        for (size_t i = 0; i < d_.size();) {
+            Drop& d = d_[i];
+            if (!d.flying || !d.body) { ++i; continue; }
+            for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+            bool active = true;
+            physics_->body_pose(d.body, d.pos, d.rot, active);
+            d.air_t += dt;
+            bool touched = false;
+            for (const PhysicsWorld::Touch& t : touch)
+                if (t.body == d.body) { touched = true; break; }
+            d.free_t = touched ? 0.0f : d.free_t + dt;
+            float lin[3] = {0, 0, 0}, ang[3] = {0, 0, 0};
+            physics_->body_velocity(d.body, lin, ang);
+            const float sp = std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]);
+            d.still_t = sp < tune_.settle_speed ? d.still_t + dt : 0.0f;
+            if (!active || d.still_t >= tune_.settle_s || d.air_t >= tune_.air_max_s) {
+                settle(i);          // may swap the last drop into i
+                continue;
+            }
+            ++i;
+        }
+    }
+    // A gib's life is seconds, not game days: it is a moment.
+    for (Drop& d : d_)
+        if (d.gib) {
+            d.age += dt;
+            if (!d.going && d.age >= d.life) d.going = true;
+        }
     const double gone_at = double(tune_.despawn_days) * kDay;
-    // Nothing moves and nothing ticks: a drop is a pose, a count and a
+    // Nothing else moves and nothing ticks: a drop is a pose, a count and a
     // static collider. All this does is notice the ones whose time is up.
     for (size_t i = 0; i < d_.size();) {
         Drop& d = d_[i];
-        if (!d.going && game_s - d.spawn_s > gone_at) d.going = true;
+        if (!d.going && !d.gib && game_s - d.spawn_s > gone_at) d.going = true;
         if (d.going) {
             d.fade -= dt / (tune_.fade_s > 0.0f ? tune_.fade_s : 1.0f);
             if (d.fade <= 0.0f) {
@@ -431,12 +875,14 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
     bool found = false;
     float best = 1e30f;
     for (const Drop& d : d_) {
-        if (d.going) continue;
+        if (d.going || d.gib) continue;
         // Its middle: the pose is on the ground and the heap is about a
         // quarter of its own length tall; a branch lies flat, a stick long.
         const bool br = d.shape == Shape::Branch;
-        const float r = br ? 0.35f : pick_radius();
-        const float c[3] = {d.pos[0], d.pos[1] + (br ? 0.03f : tune_.size * 0.22f), d.pos[2]};
+        // A flying one gets a third more: the crosshair is chasing it.
+        const float r = radius_of(d.shape) * (d.flying ? 1.33f : 1.0f);
+        float c[3];
+        centre_of(d, c);
         const float hx = c[0] - hand[0], hy = c[1] - hand[1], hz = c[2] - hand[2];
         if (hx * hx + hy * hy + hz * hz > reach * reach) continue;
         const float ex = c[0] - eye[0], ey = c[1] - eye[1], ez = c[2] - eye[2];
@@ -478,72 +924,72 @@ int Drops::take(uint32_t id, int want) {
 }
 
 void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
-    counts_[frame] = 0;
+    for (int sh = 0; sh < kShapes; ++sh) counts_[frame][sh] = 0;
     drawn_ = 0;
     if (!ready_ || d_.empty()) return;
     float planes[6][4];
     frustum_planes(view_proj, planes);
     DropGpu* out = inst_cpu_[frame];
-    UINT n = 0, nb = 0;
-    // Bundles first, then branches: one draw each, the second's instances
-    // following the first's.
-    for (int pass = 0; pass < 2; ++pass) {
-    const Shape want = pass == 0 ? Shape::Bundle : Shape::Branch;
-    const float bound = want == Shape::Bundle ? tune_.size * 0.8f : kBranchLength * 0.6f;
-    for (const Drop& d : d_) {
-        if (n >= kMaxDrawn) break;
-        if (d.shape != want) continue;
-        const float dx = d.pos[0] - cam[0], dz = d.pos[2] - cam[2];
-        if (dx * dx + dz * dz > (kDrawDist + 2.0f) * (kDrawDist + 2.0f)) continue;
-        bool in = true;
-        for (int p = 0; p < 6 && in; ++p)
-            if (planes[p][0] * d.pos[0] + planes[p][1] * d.pos[1] + planes[p][2] * d.pos[2] +
-                planes[p][3] < -bound) in = false;
-        if (!in) continue;
-        DropGpu g = {};
-        for (int k = 0; k < 3; ++k) g.pos[k] = d.pos[k];
-        g.scale = want == Shape::Bundle ? tune_.size : kBranchLength;
-        for (int k = 0; k < 4; ++k) g.rot[k] = d.rot[k];
-        const float* t = tint_of(d.item);
-        for (int k = 0; k < 3; ++k) g.tint[k] = t[k];
-        g.fade = d.fade;
-        out[n++] = g;
-        if (pass == 1) ++nb;
+    UINT n = 0;
+    // One range per shape, one after another: a draw each.
+    for (int sh = 0; sh < kShapes; ++sh) {
+        const Shape want = Shape(sh);
+        const float bound = scale_of(want) * 0.8f;
+        UINT here = 0;
+        for (const Drop& d : d_) {
+            if (n >= kMaxDrawn) break;
+            if (d.shape != want) continue;
+            const float dx = d.pos[0] - cam[0], dz = d.pos[2] - cam[2];
+            if (dx * dx + dz * dz > (kDrawDist + 2.0f) * (kDrawDist + 2.0f)) continue;
+            bool in = true;
+            for (int p = 0; p < 6 && in; ++p)
+                if (planes[p][0] * d.pos[0] + planes[p][1] * d.pos[1] + planes[p][2] * d.pos[2] +
+                    planes[p][3] < -bound) in = false;
+            if (!in) continue;
+            DropGpu g = {};
+            for (int k = 0; k < 3; ++k) g.pos[k] = d.pos[k];
+            g.scale = scale_for(d);
+            for (int k = 0; k < 4; ++k) g.rot[k] = d.rot[k];
+            const float* t = d.own_tint ? d.tint : tint_of(d.item);
+            for (int k = 0; k < 3; ++k) g.tint[k] = t[k];
+            g.fade = d.fade;
+            out[n++] = g;
+            ++here;
+        }
+        counts_[frame][sh] = here;
     }
-    }
-    counts_[frame] = n - nb;
-    branches_[frame] = nb;
     drawn_ = n;
 }
 
 void Drops::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
-    if (!ready_ || counts_[frame] + branches_[frame] == 0) return;
+    if (!ready_ || drawn_ == 0) return;
     cmd->SetPipelineState(pso_.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd->IASetVertexBuffers(0, 1, &vbv_);
     cmd->IASetIndexBuffer(&ibv_);
     const D3D12_GPU_VIRTUAL_ADDRESS va = inst_[frame]->GetGPUVirtualAddress();
-    if (counts_[frame]) {
-        cmd->SetGraphicsRootShaderResourceView(1, va);
-        cmd->DrawIndexedInstanced(index_count_, counts_[frame], 0, 0, 0);
-    }
-    if (branches_[frame]) {
-        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(counts_[frame]) * sizeof(DropGpu));
-        cmd->DrawIndexedInstanced(branch_count_, branches_[frame], branch_first_, 0, 0);
+    UINT at = 0;
+    for (int sh = 0; sh < kShapes; ++sh) {
+        const UINT c = counts_[frame][sh];
+        if (!c) continue;
+        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(at) * sizeof(DropGpu));
+        cmd->DrawIndexedInstanced(count_[sh], c, first_[sh], 0, 0);
+        at += c;
     }
 }
 
 bool Drops::save(const char* path, uint64_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }
-    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '2'};   // 002: a shape byte
+    // 002: a shape byte; 003: a flags byte (1: still flying, ADR-018).
+    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '3'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     uint32_t n = 0;
-    for (const Drop& d : d_) if (!d.going) ++n;
+    for (const Drop& d : d_) if (!d.going && !d.gib) ++n;
     std::fwrite(&n, 4, 1, f);
     for (const Drop& d : d_) {
-        if (d.going) continue;
+        if (d.going || d.gib) continue;
         const uint32_t len = uint32_t(d.item.size());
         std::fwrite(&len, 4, 1, f);
         std::fwrite(d.item.data(), 1, len, f);
@@ -554,6 +1000,8 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
         std::fwrite(&d.spawn_s, 8, 1, f);
         const uint8_t shape = uint8_t(d.shape);
         std::fwrite(&shape, 1, 1, f);
+        const uint8_t flags = d.flying ? 1u : 0u;
+        std::fwrite(&flags, 1, 1, f);
     }
     std::fclose(f);
     return true;
@@ -567,7 +1015,8 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
     uint64_t id = 0;
     uint32_t n = 0;
     if (std::fread(magic, 1, 8, f) != 8 ||
-        (std::memcmp(magic, "DROPS001", 8) != 0 && std::memcmp(magic, "DROPS002", 8) != 0)) {
+        (std::memcmp(magic, "DROPS001", 8) != 0 && std::memcmp(magic, "DROPS002", 8) != 0 &&
+         std::memcmp(magic, "DROPS003", 8) != 0)) {
         std::fclose(f);
         error = std::string(path) + " is not a drops save";
         return false;
@@ -595,17 +1044,28 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         if (std::fread(d.pos, 4, 3, f) != 3) break;
         if (std::fread(d.rot, 4, 4, f) != 4) break;
         if (std::fread(&d.spawn_s, 8, 1, f) != 1) break;
-        if (magic[7] == '2') {
+        uint8_t flags = 0;
+        if (magic[7] >= '2') {
             uint8_t shape = 0;
             if (std::fread(&shape, 1, 1, f) != 1) break;
-            d.shape = shape == 1 ? Shape::Branch : Shape::Bundle;
+            d.shape = shape <= uint8_t(Shape::Fleece) ? Shape(shape) : Shape::Bundle;
         }
+        if (magic[7] >= '3' && std::fread(&flags, 1, 1, f) != 1) break;
         d.id = next_id_++;
         d.item = item;
         d.count = c;
-        // Exactly where it was set down, collider and all: no ground march
-        // (the pose is the answer already) and no falling.
-        add_body(d);
+        for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        if (flags & 1u) {
+            // Saved mid-flight: it falls the rest of the way from where it
+            // was, at rest (ADR-018 decision 4).
+            d.flying = true;
+            const float zero[3] = {0, 0, 0};
+            add_flying_body(d, zero, zero);
+            if (!d.body) d.flying = false;
+        }
+        // Otherwise exactly where it was set down, collider and all: no
+        // ground march (the pose is the answer already) and no falling.
+        if (!d.flying) add_body(d);
         d_.push_back(d);
     }
     std::fclose(f);

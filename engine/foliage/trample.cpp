@@ -21,7 +21,10 @@ const float kSlowTau = 18.0f;
 // runs every one. Every eighth, with the seconds owed, costs an eighth.
 const UINT kDecayStride = 8;
 
-const UINT kMaxStamps = 64;
+// 160: the player, a dozen creatures, the logs, the bodies, the loot -- and
+// since ADR-018 a burst's blood and chunks. A stamp is one 64 x 64-texel
+// dispatch slice, so the cap is memory and a few microseconds, not a frame.
+const UINT kMaxStamps = 160;
 const UINT kSplatGroups = 4;                      // matches cs_splat
 const float kSplatSpanM = float(kSplatGroups * 16) * TrampleMap::kTexel;   // 6.4 m
 const UINT kCbBlock = 256;                        // a CB view must be 256-aligned

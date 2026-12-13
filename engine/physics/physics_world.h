@@ -119,6 +119,13 @@ public:
     // tumble and settle, not bounce the log it came off.
     uint32_t add_debris(const float pos[3], const float rot[4], float radius, float density,
                         const float vel[3], const float spin[3]);
+    // An item thrown on the ground (ADR-018 decision 1): a CONVEX HULL of
+    // `n` points in the body's own frame, `mass` kilograms, thrown at `vel`
+    // with `spin`. The same points the drop is drawn from, so what
+    // collides is what is seen. Bouncier than a log and lightly damped:
+    // a joint of meat flung out of a sheep should skip and tumble.
+    uint32_t add_convex(const float* pts, unsigned n, const float pos[3], const float rot[4],
+                        float mass, const float vel[3], const float spin[3]);
     // Rocks (layer 9): a static mesh shape built once per model, in the
     // model's own unit space, and static bodies that scale and place it.
     // add_prop_mesh returns the shape's index, or -1.
@@ -134,6 +141,50 @@ public:
     uint32_t add_static_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     const std::string& prop_error() const { return prop_error_; }
     void     remove_body(uint32_t handle);
+
+    // A RAGDOLL (ADR-018 decision 5): a body per part -- a capsule along
+    // the part's own local Y, or a sphere when `half` is 0 -- posed in the
+    // WORLD as the creature died, each hung off its parent by a swing-twist
+    // joint at `joint`, twisting about `twist`, its limits measured from
+    // that pose. The parts never collide with each other (a sheep's legs
+    // overlap at the hip, and parts pushing each other apart is a ragdoll
+    // exploding); they collide with everything else. Built per death, in
+    // the death pose, so no rest pose has to be authored. Returns a handle,
+    // 0 on failure.
+    struct RagdollPart {
+        int   parent = -1;                // an earlier part; -1 the root
+        float pos[3] = {0, 0, 0};         // the body's middle, world
+        float rot[4] = {0, 0, 0, 1};      // ... its rotation: Y along the capsule
+        float half = 0.0f;                // the capsule's half length less its caps
+        float radius = 0.1f;
+        float joint[3] = {0, 0, 0};       // where it hangs off its parent, world
+        float twist[3] = {0, 1, 0};       // ... the axis it twists about
+        float cone_deg = 45.0f, twist_deg = 20.0f;
+    };
+    uint32_t add_ragdoll(const RagdollPart* parts, int n, float density, const float vel[3]);
+    void     remove_ragdoll(uint32_t handle);
+    int      ragdoll_parts(uint32_t handle) const;
+    bool     ragdoll_pose(uint32_t handle, int part, float pos[3], float rot[4]) const;
+    // The fastest any part is going, linear m/s; and whether Jolt has put
+    // every part to sleep.
+    // `mean` is the MASS-WEIGHTED speed: a body has settled when it has,
+    // whatever one light forearm is doing against its joint limit.
+    float    ragdoll_speed(uint32_t handle, bool& asleep, int* fastest = nullptr, float* mean = nullptr) const;
+    void     ragdoll_damping(uint32_t handle, float linear, float angular);
+    // Stop every part dead and put it to sleep: told it has arrived, as a
+    // log is (rest_body). It wakes again if something strikes it.
+    void     ragdoll_sleep(uint32_t handle);
+    float    ragdoll_mass(uint32_t handle) const;
+    // A blow: `impulse` (N s) at `point`, on the part nearest it.
+    void     ragdoll_impulse(uint32_t handle, const float point[3], const float impulse[3]);
+    size_t   ragdolls() const;
+    // A BLAST (ADR-018 decision 6): every dynamic body -- loot in the air,
+    // logs, ragdolls, chunks -- whose centre of mass is within `radius` of
+    // `c` is given `speed` m/s outward and `lift` m/s up, both falling to
+    // nothing at the edge, as an impulse on its own mass (so a log and a
+    // gib move alike, which is what "shoved, not hurt" means). Wakes what
+    // it moves. Returns how many it moved.
+    int      blast(const float c[3], float radius, float speed, float lift);
     // Where a body is: its shape origin and rotation. `active` false once
     // Jolt has put it to sleep, which is what "came to rest" means.
     bool     body_pose(uint32_t handle, float pos[3], float rot[4], bool& active) const;
@@ -245,6 +296,11 @@ public:
     // Any ray: metres to the first body, -1 for none; `prop` 1 if that body
     // is a prop (a trunk, a stump, a log) rather than terrain.
     float    probe_ray(const float from[3], const float dir[3], float len, int& prop) const;
+    // A ray against what does not MOVE -- the terrain, trunks, rocks and
+    // what is built: metres to the first static surface, -1 for none, and
+    // its normal there. Where blood can be laid (docs/adr-018 phase 4): a
+    // splat on a rolling log would float.
+    float    static_ray(const float from[3], const float dir[3], float len, float n[3]) const;
     // The character's active contacts: how many, and how many are props.
     void     character_contacts(int& total, int& props) const;
 
@@ -257,6 +313,10 @@ public:
     // Straight up at inVy. The only way to ask whether the UNDERSIDE of an
     // overhang is collision at all: walking cannot reach it.
     void launch_character(float vy);
+    // A KNOCK (ADR-018): `v` m/s added to the player's own motion, its
+    // horizontal part dying away over about a third of a second and its
+    // vertical part a launch. What a blast does to whoever is standing in it.
+    void knock_character(const float v[3]);
 
     // vx/vz is the desired horizontal velocity in metres per second. `swim`
     // is vertical intent in water, -1 dive to +1 surface; `jump` counts as +1
@@ -356,6 +416,7 @@ public:
         // velocity it finds. Setting the velocity directly from outside is
         // silently undone on the next step.
         float  pending_launch = 0.0f;
+        float  knock[2] = {0.0f, 0.0f};   // knock_character's horizontal part, decaying
     };
 
 private:

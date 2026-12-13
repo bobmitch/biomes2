@@ -16,7 +16,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
 | `engine/ui/` | The UI layer: RmlUi's D3D12 renderer, input routing, and the `engine` Lua module (tunables). |
 | `game/` | What the UI and scripts ARE: `scripts/*.lua` (entry `main.lua`) and `ui/*.rml`, `*.rcss`. |
-| `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017). |
+| `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017), and any of these bodies going limp (`ragdoll.h`, ADR-018). |
 | `tools/models/` | `pack_character.py`: the rigged glTF characters and the animation library in `assets/models/` (not in git) to `assets/models/packed/` (`*.chr`, `ual.anim`). |
 | `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders, and `rock_look.h` -- the half of a rock KIND worldgen never reads (its tint, and the dormant harvest block). |
 | `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), layer 10's forage plants (`forage.h`) -- streaming in 64 m zones, picks and regrowth, drawing, picking with E -- and items lying on the GROUND (`drops.h`), which is where a billeted log's wood goes and, later, a destroyed building piece's refund. |
@@ -3036,6 +3036,39 @@ Valheim's rules, deliberately (`engine/player/`, data in
 ground** -- everything picked up was picked from its own system by its own
 path, which is also why a dead creature drops nothing. This is that code,
 built once and shared.
+
+- **A KILL'S LOOT IS THROWN, NOT SET DOWN** (docs/adr-018 phase 1,
+  2026-12-12). `creature_drops` calls `Drops::throw_out`: a dynamic convex
+  hull (`PhysicsWorld::add_convex`, from the drawn vertices) out of the
+  body's middle at items.json's `pop_up_ms` / `pop_out_ms` / `pop_spin`,
+  as up to `max_thrown` (8) objects a kill with the count split between
+  them, every roll from the creature's hash. **A flying drop never merges**;
+  it settles under `settle_speed` for `settle_s`, or asleep, or after
+  `air_max_s`, and is then the old drop exactly -- body gone, pose kept,
+  merged within `merge_m`, a bundle's static capsule. So the cost is what
+  is in the air. Everything else (felled wood, refunds, a spit) still
+  calls `add`, and `add` now takes the ITEM'S shape unless asked for a
+  branch.
+- **A drop's SHAPE is its item's** (items.json `drop_shape`, a closed
+  vocabulary refused on a typo: `bundle`, `branch`, `haunch`, `fleece`),
+  one mesh and one instanced draw per shape, and a vertex `mat` (tint,
+  bone, fleece, meat) for what a tint cannot say. Wool is a fleece and the
+  muttons and burnt meat haunches. Haunches and fleeces take no collider at
+  rest.
+- **CAUGHT two ways**: E reads a flying drop's live pose (a third more
+  radius); and `drops_catch`, every frame on foot, takes any drop AIRBORNE
+  (`kAirborneGap`, no contact for 0.1 s, watched through Jolt's contact
+  listener) and older than `catch_grace_s` whose SWEPT path passes within
+  the player's capsule -- unless the bag lacks room. `drops.bin` is
+  DROPS003 (a flying flag: a save mid-flight falls on load).
+- **Resting loot presses the grass** (`stamp_trample`, 0.7 m, last in the
+  map's budget): a 15 cm joint in a 60 cm meadow was invisible otherwise.
+- **`--combat-test` E is the guard**: a two-star sheep throws 7 objects
+  holding all 9 items rolled, all at rest in 1.7 s within 1.8 m, none
+  keeping a body; one thrown at the chest is caught at 0.47 s, one landing
+  short is not, E takes one 1.2 m up in the air, and one saved mid-flight
+  lands on the real surface (0.02 m) after loading. Stills
+  `build/loot_flying.bmp` and `loot_rest.bmp`.
 
 - **A bundle, drawn the same whatever made it**: one procedural model
   (three short logs in a heap, cut ends and all), instanced on the
@@ -6342,6 +6375,77 @@ behaviour scripts): every phase of the ADR.**
   12 s (`g_corpses`). `--wildlife-test` W8 is the guard; `--shot ...
   --creature <kind> <ahead> [stars] [side] [share] [speed] [pose] [turn]`
   poses one (pose 0 idle, 1 graze, 2 alert, 3 butt, 4 dead).
+- **A death leaves a RAGDOLL** (docs/adr-018 phase 2, 2026-12-12), for
+  every kind: `corpse_from` takes the skin matrices the animator gave the
+  renderer that frame, `engine/character/ragdoll.h` turns them into parts
+  (15 for a quadruped -- barrel, neck, head, three down each leg -- and 11
+  for the humanoid pack), `PhysicsWorld::add_ragdoll` builds a Jolt
+  ragdoll IN THAT POSE (no rest pose authored; joint limits measured from
+  it; the parts never collide with each other), and the mesh is skinned
+  rigidly from the parts ever after, `S_j = P_p(now) P_p(death)^-1
+  S_j(death)`. It moves as the creature was and is thrown by the killing
+  blow (`g_last_blow`, kept by both strike paths). `corpses_frame` (run
+  from `drops_frame`) stiffens the joints at 1.5 s, calls it at rest on
+  the MASS-WEIGHTED speed and puts it to sleep, then it swells and
+  bursts (below); at most 8 in physics, a death past that sinking the
+  oldest. Bodies press the grass. `--wildlife-test`
+  W12 is the guard: a sheep, a mouflon and a mimic killed together, 82 /
+  101 / 79 kg, at rest in 1.1 / 1.0 / 1.8 s, thrown 0.6-0.9 m from the
+  blow, no part centre under the ground, all gone after; +0.09 ms of
+  physics for three falling. Stills `build/ragdoll_falling.bmp`,
+  `ragdoll_rest.bmp`.
+- **Then it BURSTS** (docs/adr-018 phase 3, 2026-12-12). 0.6 s after
+  coming to rest its torso parts swell to 1.25x over 1.5 s with every part
+  twitching (a 3 x 3 per part in `ragdoll_skin`; nothing physical moves),
+  then `corpse_burst` takes it out of physics and throws: **chunks** as
+  GIBS through the drop layer (`Drops::throw_gib` -- meat, bone and fleece
+  shapes, a size and colour each, never picked up, merged or saved, gone
+  after 20 s, 160 at most), **spray** from the kind's own particle rows,
+  and a **blast** -- `PhysicsWorld::blast` on every dynamic body in reach
+  at a speed (an impulse of its own mass), `Drops::shove` re-throwing loot
+  lying there, `knock_character` pushing the player -- that hurts nothing.
+  creatures.json's top-level `gore` block is the numbers (swell, chunks a
+  kg, chunk size and life, the blast); a kind's own `gore` block names its
+  rows (`blood`, `mist`, `bits`: particles.json ids, so the mimic bleeds
+  black through `gore_ichor` with no colour override) and its chunk palette
+  (`shape` meat / bone / fleece, a colour, a share), and an `amount` (the
+  Satyr Lord 2). **The Gore slider** (Graphics, saved, `--gore <k>`, 0-3,
+  1 by default) multiplies every count and the chunks' size; at 0 the body
+  FADES with the trees' dither instead (`set_creatures`' fades, the tint
+  record's spare `r2.w`). `--wildlife-test` W13 is the guard: a sheep at
+  Gore 1 swells to 1.25 and bursts into 25 chunks, 348 blood, 41 bits and
+  7 mist, the blast throws wood beside it 2.3 m and knocks the player
+  0.33 m at full health, every chunk at rest within 5 cm of the ground; at
+  3, 74 chunks and 1,044 blood; at 0 it fades and throws nothing. Stills
+  `build/gore_swell.bmp`, `gore_burst.bmp`, `gore_after.bmp`. **A row with
+  no `id` in particles.json takes the WHOLE particle table down** (one line
+  in startup.txt): put a note inside a row, never in a row of its own.
+- **And it leaves BLOOD where it burst** (docs/adr-018 phase 4,
+  `engine/render/splats.{h,cpp}`, `shaders/splats.hlsl`): rays from the
+  burst's middle (`PhysicsWorld::static_ray`, static bodies only, with the
+  normal) lay splats where they meet terrain, a trunk, a rock or a wall --
+  one straight down for the pool, `splats` of them times the slider (the
+  `gore` block's `splats`, `splat_reach_m`, `splat_m`, `splat_life_s`; a
+  kind's `splat` colour). A splat is a DEFERRED DECAL: its box's back
+  faces drawn after the opaque scene and before the ghost and the sparks,
+  the depth read as a texture, the scene targets MULTIPLIED (an albedo
+  change; their alpha kept) and the puddle's reflection taken away, a
+  surface facing away from it excluded by the depth's own normal. 256 at
+  most, faded over the last third of 180 s, not saved. W13: a sheep lays
+  9, all on the ground within 1 cm; in the picture 5,738 pixels against a
+  drift floor of 1,749 (the grass off -- a swaying meadow differs on 22,712
+  between two captures). 256 in one patch cost 0.18 ms at 1440p;
+  `--shot ... --splats <n>`, `--no-splats`. **The grass is pressed flat
+  round them** (`stamp_trample`, last in its budget): every splat lying on
+  the ground and every chunk at rest, nearest first within 60 m, a disc
+  0.55 m wider than the thing (a blade leans in from that far) and any
+  disc another already holds skipped. Pressed, the blades lie face up and
+  the decal tints them too, so a splat reads as blood in a clearing where
+  unpressed it was a few dark specks; a splat presses less as it fades.
+  The map's cap went 64 -> 160 stamps for it (a stamp is one small
+  dispatch: the trample pass 0.012 -> 0.017 ms with 128 splats held). W13
+  asserts the discs (29 for 9 splats and 25 chunks); `--shot --splats`
+  holds them for the still.
 - **The cooking station** (ADR-017 phase 4): pieces.json `cooking_station`,
   a `spit` kind whose `cook` block (`slots`, `fire_m`, `foods` with `raw`,
   `cooked`, `burnt`, `cook_s`, `burn_s`) is checked against items.json --

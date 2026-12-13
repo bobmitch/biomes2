@@ -1582,6 +1582,64 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   creature blows both do); anything new that kills and does not, drops
   nothing.
 
+## What a death leaves (ADR-018; all four phases built 2026-12-12)
+
+- **The grass is pressed round blood and chunks, and only nearest first**:
+  `stamp_trample` spends what is left of the map's 160 stamps a frame on
+  them after the player, creatures, logs, bodies and loot, so a camp
+  littered with bursts in a dense wood can run out and the furthest stand
+  back up. A blade lying over a splat is tinted; one still standing over
+  it, rooted outside the disc, is not. [ADR-018]
+- **A splat is flat colour**: no wet sheen while fresh, no darkening as it
+  dries, and its pattern is procedural noise, not a texture.
+- **Splats are laid only by a burst**, never by a blow (the `blood` burst
+  on a hit leaves nothing) or by gibs where they land, and they are not
+  saved. They are laid only on what physics has -- terrain near the
+  player, trunks within 40 m, rocks, built pieces.
+- **Chunks still read small at a grazing angle**: pressed, a chunk sits in
+  a clearing, but from eye height across a meadow 7-17 cm of meat is a
+  speck. Seen in `build/gore_after.bmp`.
+- **The burst has not been PLAYED**, only measured headless: its counts,
+  the blast's reach and the swell's timing are first numbers
+  (creatures.json `gore`).
+- **The blast and the knock are one size whatever bursts** (grown only by
+  the root of the body's mass), and the knock ignores walls between.
+- **A body that is past the ragdoll cap, or has no ragdoll, still sinks**
+  (the overflow path and the roll-over fallback); only a ragdoll bursts.
+- **Gibs land through nothing physics does not have**: no colliders are
+  streamed past 40 m of the player for trees, so a burst far off drops its
+  chunks through trunks onto the ground.
+- **A ragdoll limb can stop mid-swing.** Rest is the body's mass-weighted
+  speed, so a light forearm still swinging at up to 0.55 m/s when the body
+  settles is put to sleep where it is. Rigor at 1.5 s takes most of that
+  out first; the rest is visible as a limb that stops a little abruptly.
+- **The ragdoll's parts do not collide with each other**, so a leg can
+  fold through the barrel or an arm through the chest; and its joints are
+  swing-twist cones measured from the death pose -- a knee bends both ways.
+- **A creature that dies out of sight leaves no body**: the ragdoll is
+  posed from the animator, which exists only for creatures being drawn.
+- **Bodies are not saved**, and a reload of creatures.json clears them.
+- **The killing blow's throw is a constant** (`kBlowThrow`, `kBlowLift`:
+  2.2 and 0.9 m/s of the body's mass), not the weapon's -- a fist throws a
+  sheep as far as an axe does.
+- **Thrown loot has not been PLAYED**: `--combat-test` E throws, settles,
+  catches by touch and by E, and saves mid-flight, all headless; nobody has
+  run under a falling joint of meat in the window yet. pop_up_ms 3.6 and
+  pop_out_ms 2.2 are first guesses -- they scatter a kill's loot about
+  1.8 m out and it is at rest in under two seconds.
+- **Loot is still half hidden in a tall meadow.** The grass is pressed flat
+  0.7 m round anything at rest (the trample map, sixteen nearest, last in
+  its 64-capsule budget), which shows a clearing and most of the drop, but
+  a 15 cm joint in 60 cm of sward is found by its clearing more than by
+  itself. A highlight on the nearest pickable drop would settle it.
+- **A haunch reads as a red ball past a few metres**: the bone is 4.5 cm
+  across. The shapes are a prototype's (visual polish deferred).
+- **A drop at rest cannot be kicked again**: once settled it has no body
+  (haunches and fleeces have no collider at all), so walking into it does
+  nothing -- only a burst's blast (`Drops::shove`) re-throws it.
+- **The touch catch is silent and instant**: no animation, no sound (there
+  is none), only the HUD line.
+
 ## Future design: NPC simulation by distance (nothing built)
 
 *ADR-007 settles this for CREATURES: a zone that leaves the active area

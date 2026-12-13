@@ -47,6 +47,7 @@
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
 #include "engine/props/drops.h"
+#include "engine/render/splats.h"
 #include "engine/build/build_renderer.h"
 #include "engine/props/forage.h"
 #include "engine/character/character_renderer.h"
@@ -362,6 +363,9 @@ public:
     Drops&                 drops() { return drops_; }
     const Drops&           drops() const { return drops_; }
     void set_drops(bool on) { drops_on_ = on; }
+    // Blood on the ground (docs/adr-018 phase 4): splats.h.
+    Splats&                splats() { return splats_; }
+    void set_splats(bool on) { splats_on_ = on; }
     // What the player has built (engine/build/, ADR-009 phase 2;
     // --no-build). The renderer owns the DRAW; the structures map itself
     // lives in the window loop, as the felling does.
@@ -1454,6 +1458,7 @@ private:
     // different amount every time the camera moved: clouds 8 cm apart
     // jumped 3-8 px between stills ("the clouds move erratically").
     float inv_rel_[16] = {};        // this frame, jittered
+    float vp_rel_[16] = {};         // ... and its forward matrix (the splats' boxes)
     float inv_rel_nj_[16] = {};     // this frame, unjittered
     float prev_cam_[3] = {0, 0, 0};
     float cur_cam_[3] = {0, 0, 0};
@@ -1497,6 +1502,8 @@ private:
     bool             rocks_on_ = true;
     GlowMushrooms    mushrooms_;
     Drops            drops_;
+    Splats           splats_;
+    bool             splats_on_ = true;
     build::BuildRenderer builds_;
     build::BuildLightmap build_lm_;
     bool build_lm_on_ = true;

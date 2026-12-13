@@ -72,8 +72,23 @@ public:
     // worth what it says (one wood), and never merged: three blows leave
     // three branches lying there, not a pile. No collider either: a stick
     // underfoot is not something to bump into.
-    enum class Shape : uint8_t { Bundle = 0, Branch = 1 };
+    // ADR-018 decision 2 adds two shapes an ITEM can ask for (items.json
+    // `drop_shape`): a Haunch, a joint of meat on a bone, and a Fleece, a
+    // lumpy tuft. Neither merges in flight; at rest they merge as a bundle
+    // does, and have no static collider (a joint of meat underfoot is not
+    // a thing to trip on).
+    // ADR-018 decision 6 adds GIBS: a burst body's chunks, drawn and
+    // thrown by this layer because it already does both, and never picked
+    // up, caught, merged or saved -- a gib is a moment, not a thing.
+    enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3,
+                                 GibMeat = 4, GibBone = 5, GibFleece = 6 };
+    static const int kShapes = 7;
     static constexpr float kBranchLength = 1.1f;   // metres
+    static constexpr float kHaunchSize = 0.36f;    // metres, end to end
+    static constexpr float kFleeceSize = 0.34f;    // metres across
+    // A thrown drop is AIRBORNE while it has touched nothing for this long:
+    // what the touch catch asks (ADR-018 decision 3).
+    static constexpr float kAirborneGap = 0.1f;
 
     struct Drop {
         uint32_t id = 0;
@@ -86,6 +101,18 @@ public:
         uint32_t body = 0;            // its static collider (a bundle's only)
         float fade = 1.0f;
         bool  going = false;          // despawning: fading out, then gone
+        // THROWN (ADR-018 decision 1): a dynamic body until it settles.
+        bool  flying = false;
+        float air_t = 0.0f;           // seconds since thrown
+        float still_t = 0.0f;         // ... under settle_speed this long
+        float free_t = 1e9f;          // ... touching nothing this long
+        float prev[3] = {0, 0, 0};    // last frame's pos: the catch is swept
+        // A GIB (ADR-018): its own size and colour, and a life in seconds.
+        bool  gib = false;
+        float size = 0.0f;            // metres across; 0 the shape's own
+        bool  own_tint = false;
+        float tint[3] = {1, 1, 1};    // linear
+        float age = 0.0f, life = 0.0f;
     };
 
     // The ground under a point, marched down through the EDITED field
@@ -103,13 +130,40 @@ public:
     // The colour a bundle of this item is drawn in; anything not named here
     // takes the default. Set from the item table at startup.
     void set_tint(const std::string& item, const float srgb[3]);
+    // Its shape there (items.json `drop_shape`); anything not named is a bundle.
+    void set_shape(const std::string& item, Shape shape);
+    Shape shape_of(const std::string& item) const;
 
     // Puts one on the ground. `vel` may be null. Merges into a bundle of
     // the same item within merge_m; returns the drop's id either way.
     uint32_t add(const std::string& item, int count, const float pos[3], double game_s,
                  Shape shape = Shape::Bundle);
+    // THROWS one out of something (ADR-018 decision 1): a dynamic body at
+    // `pos`, the item's own shape, flying at `vel` and turning at `spin`.
+    // Never merged until it has come to rest. With no physics it is set
+    // down as `add` sets one down.
+    uint32_t throw_out(const std::string& item, int count, const float pos[3], const float vel[3],
+                       const float spin[3], double game_s);
+    // A GIB (ADR-018 decision 6): a chunk of a burst body -- 0 meat, 1
+    // bone, 2 fleece -- `size` metres across in `srgb`, thrown like loot
+    // and gone `life_s` seconds later. Past `max_gibs` the oldest goes.
+    uint32_t throw_gib(int kind, float size, const float srgb[3], const float pos[3], const float vel[3],
+                       const float spin[3], float life_s);
+    void set_max_gibs(int n) { max_gibs_ = n > 0 ? n : 1; }
+    size_t gibs() const;
+    // A BLAST (ADR-018): every drop lying within `radius` of `c` -- which
+    // has no body -- is thrown again, outward at `speed` and up at `lift`,
+    // both falling to nothing at the edge. Flying drops have bodies, which
+    // PhysicsWorld::blast shoves. Returns how many were thrown.
+    int shove(const float c[3], float radius, float speed, float lift);
     // Physics poses, settling, despawn. `game_s` is Survival's clock.
     void update(float dt, double game_s);
+    // The touch catch: every AIRBORNE drop older than the grace whose path
+    // this frame passed within `radius` (plus its own) of the segment a-b --
+    // the player's capsule. The caller gives and takes.
+    struct Catch { uint32_t id = 0; std::string item; int count = 0; };
+    void catches(const float a[3], const float b[3], float radius, std::vector<Catch>& out) const;
+    size_t flying() const;
     void clear();
 
     // The bundle nearest along the ray from `eye`, within `reach` of `hand`
@@ -139,13 +193,24 @@ public:
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
-    struct Vertex { float pos[3]; float nrm[3]; };
+    // `mat`: 0 the item's tint, 1 bone, 2 fleece, 3 meat (drops.hlsl).
+    struct Vertex { float pos[3]; float nrm[3]; float mat; };
     struct Tint { std::string item; float rgb[3]; };
+    struct ShapeOf { std::string item; Shape shape; };
 
     void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_haunch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_fleece(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
     const float* tint_of(const std::string& item) const;
+    float scale_of(Shape s) const;
+    float radius_of(Shape s) const;      // about its middle, metres
+    void centre_of(const Drop& d, float c[3]) const;
     void add_body(Drop& d);
+    void add_flying_body(Drop& d, const float vel[3], const float spin[3]);
+    void settle(size_t i);               // may remove d_[i]
 
     bool ready_ = false;
     PhysicsWorld* physics_ = nullptr;
@@ -153,18 +218,23 @@ private:
     player::DropTuning tune_;
     std::vector<Drop> d_;
     std::vector<Tint> tints_;
+    std::vector<ShapeOf> shapes_;
+    int max_gibs_ = 160;
+    // Per shape: its index range, its hull (unit scale, the drawn
+    // vertices thinned), and its middle in unit space.
+    uint32_t first_[kShapes] = {}, count_[kShapes] = {};
+    std::vector<float> hull_[kShapes];
+    float mid_[kShapes][3] = {};
     uint32_t next_id_ = 1;
     size_t drawn_ = 0;
 
-    uint32_t index_count_ = 0;               // the bundle's, from index 0
-    uint32_t branch_first_ = 0, branch_count_ = 0;
     ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
     DropGpu* inst_cpu_[kFrames] = {};
     D3D12_VERTEX_BUFFER_VIEW vbv_ = {};
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
     ComPtr<ID3D12PipelineState> pso_;
-    UINT counts_[kFrames] = {0, 0};          // bundles, from instance 0 ...
-    UINT branches_[kFrames] = {0, 0};        // ... then branches after them
+    // Per frame, per shape: instances drawn, one range after another.
+    UINT counts_[kFrames][kShapes] = {};
 };
 
 }  // namespace engine

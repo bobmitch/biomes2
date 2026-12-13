@@ -122,8 +122,55 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
     spawns.clear();
     stars.clear();
     zones = ZoneTuning();
+    gore = GoreTuning();
     try {
         const jsonlite::Value root = jsonlite::parse_file(path);
+        if (root.has("gore")) {
+            const jsonlite::Value& g = root.at("gore");
+            auto num = [&](const char* key, float& v) { if (g.has(key)) v = float(g.number(key)); };
+            auto inum = [&](const char* key, int& v) { if (g.has(key)) v = int(g.number(key)); };
+            num("swell_after_s", gore.swell_after_s);
+            num("swell_s", gore.swell_s);
+            num("swell", gore.swell);
+            num("twitch_deg", gore.twitch_deg);
+            num("chunks_per_kg", gore.chunks_per_kg);
+            inum("chunks_min", gore.chunks_min);
+            inum("chunks_max", gore.chunks_max);
+            if (g.has("chunk_m")) {
+                const jsonlite::Array& c = g.array("chunk_m");
+                if (c.size() != 2) throw std::runtime_error("gore: chunk_m is [min, max]");
+                gore.chunk_m[0] = float(c[0].num);
+                gore.chunk_m[1] = float(c[1].num);
+            }
+            num("chunk_life_s", gore.chunk_life_s);
+            inum("max_chunks", gore.max_chunks);
+            num("blast_m", gore.blast_m);
+            num("blast_speed", gore.blast_speed);
+            num("blast_lift", gore.blast_lift);
+            num("knock_ms", gore.knock_ms);
+            num("fade_s", gore.fade_s);
+            inum("splats", gore.splats);
+            num("splat_reach_m", gore.splat_reach_m);
+            num("splat_life_s", gore.splat_life_s);
+            if (g.has("splat_m")) {
+                const jsonlite::Array& c = g.array("splat_m");
+                if (c.size() != 2) throw std::runtime_error("gore: splat_m is [min, max]");
+                gore.splat_m[0] = float(c[0].num);
+                gore.splat_m[1] = float(c[1].num);
+            }
+            if (gore.splats < 0 || gore.splats > 64 || gore.splat_reach_m <= 0.0f || gore.splat_life_s <= 0.0f ||
+                gore.splat_m[0] <= 0.02f || gore.splat_m[1] < gore.splat_m[0] || gore.splat_m[1] > 4.0f)
+                throw std::runtime_error("gore: 0..64 splats, splat_reach_m and splat_life_s > 0, "
+                                         "0.02 < splat_m min <= max <= 4");
+            if (gore.swell_after_s < 0.0f || gore.swell_s <= 0.0f || gore.swell < 1.0f || gore.swell > 2.0f ||
+                gore.chunks_per_kg < 0.0f || gore.chunks_min < 0 || gore.chunks_max < gore.chunks_min ||
+                gore.chunk_m[0] <= 0.01f || gore.chunk_m[1] < gore.chunk_m[0] || gore.chunk_m[1] > 1.0f ||
+                gore.chunk_life_s <= 0.0f || gore.max_chunks < 1 || gore.max_chunks > 1024 ||
+                gore.blast_m < 0.0f || gore.blast_speed < 0.0f || gore.fade_s <= 0.0f)
+                throw std::runtime_error("gore: swell 1..2, swell_s and fade_s > 0, 0 <= chunks_min <= chunks_max, "
+                                         "0.01 < chunk_m min <= max <= 1, chunk_life_s > 0, 1..1024 max_chunks, "
+                                         "blast_m and blast_speed >= 0");
+        }
         if (root.has("zones")) {
             const jsonlite::Value& z = root.at("zones");
             if (z.has("size_m")) zones.size_m = float(z.number("size_m"));
@@ -224,6 +271,32 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                         dr.chance < 0.0f || dr.chance > 1.0f)
                         throw std::runtime_error(k.id + ": a drop names an item, 0 <= count min <= max, max >= 1, chance 0..1");
                     k.drops.push_back(dr);
+                }
+            }
+            if (e.has("gore")) {
+                const jsonlite::Value& g = e.at("gore");
+                if (g.has("blood")) k.gore.blood = g.string("blood");
+                if (g.has("mist")) k.gore.mist = g.string("mist");
+                if (g.has("bits")) k.gore.bits = g.string("bits");
+                if (g.has("amount")) k.gore.amount = float(g.number("amount"));
+                if (g.has("splat")) parse_rgb(g.string("splat"), k.gore.splat_colour, k.id + " gore splat");
+                if (k.gore.amount < 0.0f || k.gore.amount > 10.0f)
+                    throw std::runtime_error(k.id + ": gore amount 0..10");
+                if (g.has("chunks")) {
+                    for (const jsonlite::Value& c : g.array("chunks")) {
+                        CreatureKind::Gore::Chunk ch;
+                        // A closed vocabulary: a typo would otherwise draw a
+                        // bone as meat and nothing would say so.
+                        const std::string sh = c.has("shape") ? c.string("shape") : std::string("meat");
+                        if (sh == "meat") ch.shape = 0;
+                        else if (sh == "bone") ch.shape = 1;
+                        else if (sh == "fleece") ch.shape = 2;
+                        else throw std::runtime_error(k.id + ": a gore chunk's shape '" + sh + "' is not meat, bone or fleece");
+                        if (c.has("colour")) parse_rgb(c.string("colour"), ch.colour, k.id + " gore");
+                        if (c.has("share")) ch.share = float(c.number("share"));
+                        if (ch.share < 0.0f) throw std::runtime_error(k.id + ": a gore chunk's share >= 0");
+                        k.gore.chunks.push_back(ch);
+                    }
                 }
             }
             if (k.health <= 0.0f || k.hear_range_m < 0.0f || k.view_range_m < 0.0f || k.dark_gain < 0.0f)

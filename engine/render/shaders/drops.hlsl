@@ -39,9 +39,12 @@ struct DropInst {
 };
 StructuredBuffer<DropInst> g_drops : register(t0);
 
+// A vertex's MATERIAL (ADR-018 decision 2): 0 the item's tint, 1 bone,
+// 2 fleece, 3 meat. A haunch is meat AND bone, and no tint says both.
 struct VSIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;
+    float  mat : TEXCOORD0;
 };
 
 struct VSOut {
@@ -50,7 +53,24 @@ struct VSOut {
     float3 nrm   : TEXCOORD1;
     nointerpolation float3 tint : TEXCOORD2;
     nointerpolation float  fade : TEXCOORD3;
+    float3 local : TEXCOORD4;   // unit model space: the fleece and the marbling ride on it
+    float  mat   : TEXCOORD5;
 };
+
+float drop_hash(float3 p) {
+    p = frac(p * 0.3183099f + 0.1f);
+    p *= 17.0f;
+    return frac(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+float drop_noise(float3 p) {
+    const float3 i = floor(p), f = frac(p);
+    const float3 u = f * f * (3.0f - 2.0f * f);
+    return lerp(lerp(lerp(drop_hash(i), drop_hash(i + float3(1, 0, 0)), u.x),
+                     lerp(drop_hash(i + float3(0, 1, 0)), drop_hash(i + float3(1, 1, 0)), u.x), u.y),
+                lerp(lerp(drop_hash(i + float3(0, 0, 1)), drop_hash(i + float3(1, 0, 1)), u.x),
+                     lerp(drop_hash(i + float3(0, 1, 1)), drop_hash(i + float3(1, 1, 1)), u.x), u.y), u.z);
+}
 
 float3 qrot_drop(float4 q, float3 v) {
     const float3 t = 2.0f * cross(q.xyz, v);
@@ -65,6 +85,8 @@ VSOut vs_drop(VSIn v, uint iid : SV_InstanceID) {
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.tint = d.tint;
     o.fade = d.fade;
+    o.local = v.pos;
+    o.mat = v.mat;
     return o;
 }
 
@@ -84,6 +106,21 @@ SceneOut ps_drop(VSOut i) {
     if (dot(n, v) < 0.0f) n = -n;
     float3 albedo = i.tint;
     float rough = 0.78f;
+    if (i.mat > 0.5f && i.mat < 1.5f) {
+        // Bone: an off-white, a little waxy.
+        albedo = float3(0.62f, 0.55f, 0.42f);
+        rough = 0.55f;
+    } else if (i.mat > 1.5f && i.mat < 2.5f) {
+        // Fleece: the tint broken into crimped locks, dark in the folds.
+        const float lock = drop_noise(i.local * 22.0f) * 0.6f + drop_noise(i.local * 55.0f) * 0.4f;
+        albedo *= lerp(0.62f, 1.12f, lock);
+        rough = 0.95f;
+    } else if (i.mat > 2.5f) {
+        // Meat: the tint marbled with streaks of fat, and wet.
+        const float fat = smoothstep(0.62f, 0.72f, drop_noise(i.local * float3(9.0f, 26.0f, 9.0f)));
+        albedo = lerp(albedo, float3(0.78f, 0.64f, 0.52f) * dot(albedo, 1.0f), fat * 0.7f);
+        rough = 0.42f;
+    }
     const float wet = wet_at(i.world, n);
     wet_surface(albedo, rough, n, n, 0.75f, wet);
     const Surface s = make_surface(albedo, rough, n, v);

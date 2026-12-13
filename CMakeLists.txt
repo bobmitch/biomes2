@@ -252,6 +252,7 @@ if(BIOMES2_ENGINE)
     engine/props/glow_mushrooms.cpp
     engine/props/forage.cpp
     engine/props/drops.cpp
+    engine/render/splats.cpp
     engine/build/piece_table.cpp
     engine/build/build_bvh.cpp
     engine/build/structures.cpp
@@ -285,6 +286,7 @@ if(BIOMES2_ENGINE)
     engine/player/icons.cpp
     engine/character/character_model.cpp
     engine/character/quadruped.cpp
+    engine/character/ragdoll.cpp
     engine/character/character_renderer.cpp
     engine/ui/ui.cpp
     engine/ui/ui_render_d3d12.cpp

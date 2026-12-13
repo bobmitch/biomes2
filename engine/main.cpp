@@ -48,6 +48,7 @@
 #include "engine/render/sky.h"
 #include "engine/camera.h"
 #include "engine/character/quadruped.h"
+#include "engine/character/ragdoll.h"
 #include "engine/particles/env_probe.h"
 #include "engine/particles/particle_test.h"
 #include "engine/particles/smoke.h"
@@ -259,6 +260,11 @@ void update_character(float dt, float t, float vx, float vz) {
 const float kPushRadius = 0.5f;
 const float kPushStrength = 1.4f;
 bool g_trample = true;           // --no-trample, for A/B
+// THE GORE SLIDER (docs/adr-018 decision 6; Graphics, saved; --gore <k>):
+// 0 a body fades away whole, 1 a realistic burst, up to 3 ludicrous. It
+// multiplies every count and the chunks' size; the body's own mass scales
+// it first.
+float g_gore = 1.0f;
 // --translucent-test (docs/adr-013 phase 1): the guard that the TRANSLUCENT
 // pass draws at all, draws SOFTLY rather than as a cut-out, is cut by the
 // depth it tests against, and applies its OWN haze at the element's own
@@ -327,6 +333,9 @@ bool  g_have_last_feet = false;
 
 // Defined below, where the creature globals are.
 void stamp_trample();
+void corpses_frame(float dt);
+bool read_bmp24(const char* path, int& w, int& h, std::vector<uint8_t>& rgb);
+double wall_s();
 
 // Sparks off the campfires (ADR-008 phase 3). A fire is a steady source
 // rather than an event, so this is the one emitter on a clock: a small
@@ -1339,6 +1348,32 @@ void toggle_walk() {
 // (ADR-009 decision 12b): the rounds fade out over kBilletFade and a
 // BUNDLE is left in each one's place -- the same object a destroyed
 // building piece will leave, so wood looks like wood whatever made it.
+// THE TOUCH CATCH (ADR-018 decision 3): loot still in the air that hits
+// the player goes into the bag. On foot only, and not past the bag's room
+// -- a drop the player cannot hold bounces off them like anything else.
+// Its own function so --combat-test drives what the window drives.
+uint64_t g_caught = 0;   // drops caught by touch this session (the reports)
+void drops_catch() {
+    if (!g_walk || !g_surv_ok || !g_renderer.drops().ready()) return;
+    const float r = g_physics.character_radius();
+    const float h = g_physics.character_body_height();
+    const float a[3] = {g_feet[0], g_feet[1] + r, g_feet[2]};
+    const float b[3] = {g_feet[0], g_feet[1] + (std::max)(h - r, r), g_feet[2]};
+    std::vector<engine::Drops::Catch> got;
+    g_renderer.drops().catches(a, b, r, got);
+    for (const engine::Drops::Catch& c : got) {
+        const int item = g_items.find(c.item);
+        if (item < 0) continue;
+        const int room = g_surv.inventory().room_for(item);
+        if (room < c.count) continue;
+        const int n = g_renderer.drops().take(c.id, c.count);
+        if (n <= 0) continue;
+        g_surv.give(item, n);
+        ++g_caught;
+        hud_say("Caught: " + (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name);
+    }
+}
+
 void drops_frame(float dt) {
     for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
         g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
@@ -1351,6 +1386,10 @@ void drops_frame(float dt) {
     }
     g_felling.clear_dropped();
     g_renderer.drops().update(dt, g_renderer.game_time());
+    drops_catch();
+    // ... and the bodies beside them (ADR-018): what a death leaves is one
+    // frame's business, so every caller that ages the drops ages these.
+    corpses_frame(dt);
 }
 
 // --- Building (ADR-009 phase 2) ----------------------------------------
@@ -2016,18 +2055,70 @@ std::vector<int> g_kind_model;
 std::vector<std::unique_ptr<engine::CharacterModel> > g_kind_quad;
 std::vector<engine::QuadRig> g_kind_rig;
 std::unordered_map<uint32_t, engine::QuadAnimator> g_mob_quad;
+// A BODY (docs/adr-018 decision 5): a RAGDOLL, posed from the animator's
+// last frame and skinned rigidly from its parts (engine/character/
+// ragdoll.h), for every kind -- the quadrupeds and the humanoids. It falls,
+// comes to rest, lies there, then sinks and goes. A quadruped whose ragdoll
+// could not be made plays the old roll-over clip instead (`anim`).
 struct Corpse {
-    engine::QuadAnimator anim;
+    engine::QuadAnimator anim;            // the fallback: rolled on its side
     float pos[3] = {0, 0, 0};
     float yaw = 0.0f, t = 0.0f;
     int model = -1;
-    float saddle[3] = {1, 1, 1};
+    float saddle[3] = {1, 1, 1};          // the tint record (a quadruped's saddle, a humanoid's tint)
+    int kind = -1;
+    uint32_t rag = 0;                     // the physics ragdoll, 0 for none (or gone)
+    const engine::RagdollDef* def = nullptr;
+    std::vector<float> keep;              // per joint, P_p(death)^-1 S_j(death)
+    std::vector<float> skin;              // the last frame's skin matrices
+    float mass = 0.0f;
+    float still_t = 0.0f;                 // under kCorpseStillSpeed this long
+    float rest_t = -1.0f;                 // when it came to rest, -1 not yet
+    float sink_t = -1.0f;                 // seconds into sinking, -1 not yet
+    float rest_drop = 0.0f;               // how far it moved from where it died (a report)
+    // At the moment it came to rest (the reports): its root part's place,
+    // and the lowest any part's centre stood over the ground under it.
+    float rest_root[3] = {0, 0, 0};
+    float rest_low = 0.0f;
+    float top_speed = 0.0f;               // the fastest part this frame
+    int   top_part = -1;
+    float centre[3] = {0, 0, 0};          // its root part now: where it presses the grass
+    uint32_t id = 0;                      // the creature it was (its rolls)
+    float fade = 0.0f;                    // Gore 0: the share of it already gone
 };
+// What the last burst did, and how many there have been (the reports).
+struct BurstReport {
+    int kind = -1;
+    float mass = 0.0f, radius = 0.0f, centre[3] = {0, 0, 0};
+    int chunks = 0, blood = 0, bits = 0, mist = 0, bodies_shoved = 0, drops_thrown = 0, splats = 0;
+    float knock = 0.0f;
+};
+BurstReport g_last_burst;
+float g_swell_peak = 1.0f;   // the most any torso has swollen (the reports)
+int g_trample_gore = 0;      // discs of blood and chunks pressed into the grass this frame
+uint64_t g_bursts = 0, g_corpse_fades = 0;
 std::vector<Corpse> g_corpses;
+std::vector<engine::RagdollDef> g_kind_ragdef;   // per kind; a humanoid's is g_human_ragdef
+engine::RagdollDef g_human_ragdef;
+// The last blow each creature took, for the impulse that throws its body
+// when it dies of it: where, which way, and when (wall_s()).
+struct LastBlow { float point[3]; float dir[3]; double at; };
+std::unordered_map<uint32_t, LastBlow> g_last_blow;
 // A still's creatures have no physics body to say how fast they go:
 // --shot ... --creature's speed, by id.
 std::unordered_map<uint32_t, float> g_anim_speed_override;
 const float kCorpseLife = 12.0f, kCorpseSink = 2.0f;
+// A ragdoll at rest: every part under kCorpseStillSpeed for kCorpseStillFor,
+// or Jolt asleep, or kCorpseMaxFall seconds whatever it is doing. It then
+// swells and bursts (creatures.json `gore`), or fades with the Gore slider
+// at 0. At most kMaxRagdolls at once; a new death past that starts the
+// oldest sinking.
+const float kCorpseStillSpeed = 0.1f, kCorpseStillFor = 0.5f, kCorpseMaxFall = 10.0f;
+const float kCorpseStiffen = 1.5f;   // seconds after death the joints stiffen (rigor)
+const size_t kMaxRagdolls = 8;
+// The killing blow's throw: the body's mass times this much speed, along
+// the blow and up, at the part nearest where it landed.
+const float kBlowThrow = 2.2f, kBlowLift = 0.9f;
 engine::mobs::Locomotion    g_loco;          // paths, bodies near the player, the mesh beyond
 bool  g_mob_wander = true;                   // the stand-in behaviour for kinds with no script
 engine::mobs::Minds g_minds;                 // perception and the Lua behaviours
@@ -2340,6 +2431,108 @@ void stamp_trample() {
             tm.add(f.a[0], f.a[2], f.b[0], f.b[2], f.r, engine::TrampleMap::kMaxLean);
         }
     }
+
+    // Bodies lying in it (ADR-018), as a log lies: the grass under one is
+    // flat while it is there. Before the loot, since a body is bigger.
+    for (const Corpse& c : g_corpses) {
+        if (c.sink_t > 0.0f) continue;
+        if (g_walk) {
+            const float dx = c.centre[0] - g_feet[0], dz = c.centre[2] - g_feet[2];
+            if (dx * dx + dz * dz > 60.0f * 60.0f) continue;
+        }
+        tm.add(c.centre[0], c.centre[2], c.centre[0], c.centre[2], 0.9f, engine::TrampleMap::kMaxLean);
+    }
+
+    // Loot lying in the grass (ADR-018), nearest first and last in the
+    // budget: a joint of meat is 15 cm tall in a meadow 60 cm deep and
+    // vanished into it the moment it came to rest. Pressed like a log, so
+    // the grass round one lies flat while it is there and stands again
+    // once it is picked up -- found by the clearing it makes, as a forage
+    // plant is. Wider than the drop itself, or the blades at its edge lean
+    // over it.
+    if (g_renderer.drops().ready()) {
+        const std::vector<engine::Drops::Drop>& dl = g_renderer.drops().drops();
+        const float* from = g_walk ? g_feet : nullptr;
+        static std::vector<std::pair<float, size_t> > close_by;
+        close_by.clear();
+        for (size_t i = 0; i < dl.size(); ++i) {
+            const engine::Drops::Drop& d = dl[i];
+            if (d.going || d.gib || d.shape == engine::Drops::Shape::Bundle) continue;   // a heap of logs shows
+            float d2 = 0.0f;
+            if (from) {
+                const float dx = d.pos[0] - from[0], dz = d.pos[2] - from[2];
+                d2 = dx * dx + dz * dz;
+                if (d2 > 40.0f * 40.0f) continue;
+            }
+            close_by.push_back(std::make_pair(d2, i));
+        }
+        std::sort(close_by.begin(), close_by.end());
+        for (size_t k = 0; k < close_by.size() && k < 16; ++k) {
+            const engine::Drops::Drop& d = dl[close_by[k].second];
+            // 0.7 m: the sward is 60 cm tall and a blade rooted just
+            // outside a tighter disc leans its tip straight over the drop.
+            const float r = d.shape == engine::Drops::Shape::Branch ? 0.3f : 0.7f;
+            tm.add(d.pos[0], d.pos[2], d.pos[0], d.pos[2], r, engine::TrampleMap::kMaxLean);
+        }
+    }
+
+    // A BURST'S BLOOD AND CHUNKS (ADR-018), last of all: a splat lies on the
+    // ground under 60 cm of sward and a chunk is 7-17 cm, so without this a
+    // burst in a meadow showed nothing but the odd blade. Nearest first, a
+    // disc wider than the thing by the reach of a blade leaning in over it,
+    // and any disc another chosen one already holds is skipped -- the pool
+    // under a body is a dozen splats on top of each other. A splat presses
+    // less as it fades, so the grass stands back up as the blood goes.
+    g_trample_gore = 0;
+    // A blade leans in from this far outside what it would hide: the loot's
+    // own 0.7 m disc is 0.55 m past a 0.3 m drop, and the tallest blades
+    // are 1.2 m since every blade took its own height.
+    const float kGoreGrassReach = 0.55f;
+    {
+        struct Disc { float d2, x, z, r, s; };
+        static std::vector<Disc> cand;
+        cand.clear();
+        const float* from = g_walk ? g_feet : nullptr;
+        auto near_enough = [&](float x, float z, float& d2) {
+            d2 = 0.0f;
+            if (!from) return true;
+            const float dx = x - from[0], dz = z - from[2];
+            d2 = dx * dx + dz * dz;
+            return d2 <= 60.0f * 60.0f;
+        };
+        for (const engine::Splats::Splat& q : g_renderer.splats().splats()) {
+            if (q.n[1] < 0.5f) continue;                   // on a wall or a trunk: no grass to press
+            float d2;
+            if (!near_enough(q.pos[0], q.pos[2], d2)) continue;
+            const float u = q.age / q.life;
+            const float fade = u < 0.66f ? 1.0f : (std::max)(0.0f, 1.0f - (u - 0.66f) / 0.34f);
+            if (fade <= 0.0f) continue;
+            cand.push_back(Disc{d2, q.pos[0], q.pos[2], 0.5f * q.size + kGoreGrassReach, engine::TrampleMap::kMaxLean * fade});
+        }
+        if (g_renderer.drops().ready())
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+                if (!d.gib || d.going || d.flying) continue;
+                float d2;
+                if (!near_enough(d.pos[0], d.pos[2], d2)) continue;
+                cand.push_back(Disc{d2, d.pos[0], d.pos[2], 0.5f * d.size + kGoreGrassReach, engine::TrampleMap::kMaxLean});
+            }
+        std::sort(cand.begin(), cand.end(), [](const Disc& a, const Disc& b) { return a.d2 < b.d2; });
+        static std::vector<Disc> took;
+        took.clear();
+        for (const Disc& c : cand) {
+            bool held = false;
+            for (const Disc& t : took) {
+                const float dx = c.x - t.x, dz = c.z - t.z;
+                if (std::sqrt(dx * dx + dz * dz) + c.r <= t.r && c.s <= t.s) { held = true; break; }
+            }
+            if (held) continue;
+            const size_t before = tm.stamp_count();
+            tm.add(c.x, c.z, c.x, c.z, c.r, c.s);
+            if (tm.stamp_count() == before) break;         // the map is full: the rest are further
+            took.push_back(c);
+            ++g_trample_gore;
+        }
+    }
 }
 
 // The nearest live creatures, posed and handed to the character renderer,
@@ -2422,21 +2615,25 @@ void publish_creatures(float dt, const float from[3]) {
     // THE BODIES of quadrupeds killed a moment ago: rolled onto their side,
     // then sunk into the ground and gone (a kill's loot is already lying
     // beside them). Nothing else knows about them.
-    for (size_t c = 0; c < g_corpses.size();) {
-        Corpse& k = g_corpses[c];
-        k.t += dt;
-        if (k.t > kCorpseLife) {
-            g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(c));
-            continue;
+    // A RAGDOLL is skinned by corpses_frame and only read here; sinking,
+    // its last pose goes down 0.6 m over kCorpseSink.
+    static std::vector<float> fades;
+    fades.assign(drawn, 0.0f);
+    for (Corpse& k : g_corpses) {
+        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
+        fades.push_back(k.fade);
+        if (!k.keep.empty()) {
+            one = k.skin;
+            const float down = k.sink_t > 0.0f ? 0.6f * (std::min)(1.0f, k.sink_t / kCorpseSink) : 0.0f;
+            for (size_t j = 0; j * 12 < one.size(); ++j) one[j * 12 + 7] -= down;
+        } else {
+            engine::LocomotionInput in;
+            in.dt = dt;
+            k.anim.update(in, 0);
+            float at[3] = {k.pos[0], k.pos[1], k.pos[2]};
+            at[1] -= 0.6f * (std::max)(0.0f, (k.t - (kCorpseLife - kCorpseSink)) / kCorpseSink);
+            k.anim.skin(at, k.yaw, one);
         }
-        ++c;
-        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) continue;
-        engine::LocomotionInput in;
-        in.dt = dt;
-        k.anim.update(in, 0);
-        float at[3] = {k.pos[0], k.pos[1], k.pos[2]};
-        at[1] -= 0.6f * (std::max)(0.0f, (k.t - (kCorpseLife - kCorpseSink)) / kCorpseSink);
-        k.anim.skin(at, k.yaw, one);
         bones.insert(bones.end(), one.begin(), one.end());
         tints.insert(tints.end(), k.saddle, k.saddle + 3);
         models.push_back(k.model);
@@ -2455,7 +2652,7 @@ void publish_creatures(float dt, const float from[3]) {
         it = seen.count(it->first) ? std::next(it) : g_mob_anim.erase(it);
     for (auto it = g_mob_quad.begin(); it != g_mob_quad.end();)
         it = seen.count(it->first) ? std::next(it) : g_mob_quad.erase(it);
-    cr.set_creatures(bones, tints, models, drawn);
+    cr.set_creatures(bones, tints, models, drawn, &fades);
 }
 
 // Each kind's body (ADR-017 decision 5): a quadruped's model is BUILT from
@@ -2464,12 +2661,14 @@ void publish_creatures(float dt, const float from[3]) {
 // Model 0 is the player's pack, for every "player" kind.
 void build_creature_models() {
     g_mob_quad.clear();
-    g_corpses.clear();
     const size_t nk = g_creature_table.kinds.size();
     g_kind_model.assign(nk, 0);
     g_kind_quad.clear();
     g_kind_quad.resize(nk);
     g_kind_rig.assign(nk, engine::QuadRig());
+    g_kind_ragdef.assign(nk, engine::RagdollDef());
+    for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
+    g_corpses.clear();        // their defs are about to be rebuilt
     engine::CharacterRenderer& cr = g_renderer.character();
     for (size_t k = 0; k < nk; ++k) {
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
@@ -2486,8 +2685,14 @@ void build_creature_models() {
             std::fclose(sf);
         }
         g_kind_model[k] = mi;
+        // ... and the ragdoll its body becomes (ADR-018 decision 5).
+        engine::ragdoll_def_quadruped(*m, g_kind_rig[k], K.body, g_kind_ragdef[k]);
         g_kind_quad[k] = std::move(m);
     }
+    // The humanoids share the player's pack, and so one ragdoll.
+    if (cr.ready()) engine::ragdoll_def_humanoid(cr.model(), g_human_ragdef);
+    // How many chunks may lie about at once (ADR-018 decision 6).
+    g_renderer.drops().set_max_gibs(g_creature_table.gore.max_chunks);
 }
 
 // The player as creatures perceive them (none while flying), and the ray
@@ -2601,8 +2806,11 @@ void set_drop_tints() {
     if (!g_surv_ok) return;
     const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
     g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
-    for (int i = 0; i < g_items.size(); ++i)
+    for (int i = 0; i < g_items.size(); ++i) {
         if (g_items[i].has_drop_colour) g_renderer.drops().set_tint(g_items[i].id, g_items[i].drop_colour);
+        // ... and its shape there (ADR-018 decision 2).
+        g_renderer.drops().set_shape(g_items[i].id, engine::Drops::Shape(g_items[i].drop_shape));
+    }
 }
 
 uint64_t g_creature_drops = 0;   // items a kill has set down this session (the reports)
@@ -2626,6 +2834,7 @@ int creature_drops(const engine::mobs::Mob& m) {
     std::memcpy(&born, &m.born, sizeof born);
     uint64_t h = mix(mix(uint64_t(m.id) * 0x100000001B3ull ^ uint64_t(m.kind)) ^ born);
     int total = 0;
+    std::vector<std::pair<size_t, int> > rolled;   // entry, count
     for (size_t i = 0; i < K.drops.size(); ++i) {
         const engine::mobs::CreatureKind::Drop& d = K.drops[i];
         h = mix(h ^ (0xD5u + i));
@@ -2635,13 +2844,52 @@ int creature_drops(const engine::mobs::Mob& m) {
         const int base = d.count_min + int(h % uint64_t(span > 0 ? span : 1));
         const int count = int(std::floor(float(base) * mult + 0.5f));
         if (count <= 0) continue;
-        const float a = 2.39996f * float(i) + float(m.id % 7u);
-        const float at[3] = {m.pos[0] + std::sin(a) * 0.55f, m.pos[1], m.pos[2] + std::cos(a) * 0.55f};
-        if (g_renderer.drops().ready())
-            g_renderer.drops().add(d.item, count, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
-        else if (g_surv_ok && g_items.find(d.item) >= 0)
-            g_surv.give(g_items.find(d.item), count);   // no drop layer (--no-drops): straight into the bag
+        rolled.push_back(std::make_pair(i, count));
         total += count;
+    }
+    // THROWN OUT OF THE BODY (ADR-018 decision 1): from its middle, each
+    // object up and out on a bearing of its own, tumbling -- up to
+    // max_thrown objects for the whole kill, a count split between them,
+    // so six mutton out of a two-star sheep are things in the air. Every
+    // roll is the creature's own, so a death is repeatable.
+    int objects = 0;
+    for (const std::pair<size_t, int>& r : rolled) objects += r.second;
+    const int cap = g_items.drops.max_thrown;
+    float rad = 0.3f, height = 1.0f;
+    engine::mobs::body_capsule(K.size, rad, height);
+    const float mid[3] = {m.pos[0], m.pos[1] + height * 0.55f, m.pos[2]};
+    int thrown = 0;
+    for (size_t e = 0; e < rolled.size(); ++e) {
+        const engine::mobs::CreatureKind::Drop& d = K.drops[rolled[e].first];
+        int left = rolled[e].second;
+        // This entry's share of the objects, at least one.
+        int pieces = objects <= cap ? left : (std::max)(1, int(std::floor(float(cap) * float(left) / float(objects))));
+        pieces = (std::min)(pieces, left);
+        if (!g_renderer.drops().ready()) {
+            if (g_surv_ok && g_items.find(d.item) >= 0)
+                g_surv.give(g_items.find(d.item), left);   // no drop layer (--no-drops): straight into the bag
+            continue;
+        }
+        for (int p = 0; p < pieces; ++p) {
+            const int n = left / (pieces - p);
+            left -= n;
+            h = mix(h ^ (0x51u + uint64_t(thrown)));
+            const float u = float(h & 0xFFFFFFu) / 16777216.0f;
+            const float w = float((h >> 24) & 0xFFFFFFu) / 16777216.0f;
+            const float v = float((h >> 48) & 0xFFFFu) / 65536.0f;
+            // The golden angle spreads them round the body even when the
+            // hash bunches; a jitter keeps it from being a pattern.
+            const float bearing = 2.39996f * float(thrown) + u * 1.2f + float(m.id % 13u);
+            const float out = g_items.drops.pop_out_ms * (0.6f + 0.6f * w);
+            const float up = g_items.drops.pop_up_ms * (0.75f + 0.5f * v);
+            const float vel[3] = {std::sin(bearing) * out, up, std::cos(bearing) * out};
+            const float sp = g_items.drops.pop_spin;
+            const float spin[3] = {(u - 0.5f) * 2.0f * sp, (v - 0.5f) * sp, (w - 0.5f) * 2.0f * sp};
+            const float at[3] = {mid[0] + std::sin(bearing) * rad * 0.5f, mid[1],
+                                 mid[2] + std::cos(bearing) * rad * 0.5f};
+            g_renderer.drops().throw_out(d.item, n, at, vel, spin, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            ++thrown;
+        }
     }
     g_creature_drops += uint64_t(total);
     return total;
@@ -2650,25 +2898,353 @@ int creature_drops(const engine::mobs::Mob& m) {
 // A creature's death, whatever killed it (ADR-017 decision 2): what it
 // leaves, then out of the world. The Lua hooks are the caller's, since
 // they want the creature live.
+// THE BODY (ADR-018 decision 5): a ragdoll in the pose the animator last
+// gave it, moving as the creature was, and thrown by the blow that killed
+// it if one did a moment ago. Only a creature that has been DRAWN has a
+// pose -- one dying out of sight leaves no body, as before.
+void corpse_from(const engine::mobs::Mob& m) {
+    const size_t k = size_t(m.kind);
+    if (k >= g_creature_table.kinds.size()) return;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
+    engine::CharacterRenderer& cr = g_renderer.character();
+    Corpse c;
+    c.kind = m.kind;
+    c.id = m.id;
+    for (int i = 0; i < 3; ++i) c.pos[i] = c.centre[i] = m.pos[i];
+    c.yaw = m.yaw;
+    const engine::CharacterModel* model = nullptr;
+    float scale = 1.0f;
+    bool quad_fallback = false;
+    if (K.quadruped()) {
+        const auto q = g_mob_quad.find(m.id);
+        if (q == g_mob_quad.end() || k >= g_kind_model.size() || g_kind_model[k] <= 0) return;
+        c.anim = q->second;
+        c.model = g_kind_model[k];
+        std::memcpy(c.saddle, K.body.saddle_c, sizeof c.saddle);
+        q->second.skin(m.pos, m.yaw, c.skin);
+        model = g_kind_quad[k].get();
+        scale = q->second.scale();
+        c.def = k < g_kind_ragdef.size() && g_kind_ragdef[k].ok() ? &g_kind_ragdef[k] : nullptr;
+        quad_fallback = true;
+        g_mob_quad.erase(q);
+    } else {
+        const auto a = g_mob_anim.find(m.id);
+        if (a == g_mob_anim.end() || !cr.ready()) return;
+        c.model = 0;
+        std::memcpy(c.saddle, K.tint, sizeof c.saddle);
+        a->second.skin(m.pos, m.yaw, c.skin);
+        model = &cr.model();
+        scale = a->second.scale();
+        c.def = g_human_ragdef.ok() ? &g_human_ragdef : nullptr;
+    }
+    if (c.def && model && c.skin.size() == model->joints.size() * 12) {
+        std::vector<engine::PhysicsWorld::RagdollPart> parts;
+        std::vector<float> frames;
+        engine::ragdoll_parts_from_skin(*c.def, *model, c.skin.data(), scale, parts, frames);
+        // Moving as it was: its walk or run along its heading, and its fall.
+        float vel[3] = {0, 0, 0};
+        if (const engine::mobs::Locomotion::Body* lb = g_loco.body(m.id)) {
+            vel[0] = std::sin(m.yaw) * lb->speed;
+            vel[1] = lb->vertical;
+            vel[2] = std::cos(m.yaw) * lb->speed;
+        }
+        // Past the cap, the oldest body still in physics starts to sink.
+        size_t live_rags = 0;
+        for (const Corpse& o : g_corpses) if (o.rag) ++live_rags;
+        for (Corpse& o : g_corpses) {
+            if (live_rags < kMaxRagdolls) break;
+            if (!o.rag) continue;
+            g_physics.remove_ragdoll(o.rag);
+            o.rag = 0;
+            o.sink_t = 0.0f;
+            --live_rags;
+        }
+        c.rag = g_physics.add_ragdoll(parts.data(), int(parts.size()), c.def->density, vel);
+        if (c.rag) {
+            engine::ragdoll_bind(*c.def, c.skin.data(), frames, c.keep);
+            c.mass = g_physics.ragdoll_mass(c.rag);
+            const auto lb = g_last_blow.find(m.id);
+            if (lb != g_last_blow.end() && wall_s() - lb->second.at < 0.5) {
+                const float* d = lb->second.dir;
+                const float h = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+                const float hx = h > 1e-4f ? d[0] / h : 0.0f, hz = h > 1e-4f ? d[2] / h : 0.0f;
+                const float imp[3] = {hx * c.mass * kBlowThrow, c.mass * kBlowLift, hz * c.mass * kBlowThrow};
+                g_physics.ragdoll_impulse(c.rag, lb->second.point, imp);
+            }
+        }
+    }
+    if (!c.rag) {
+        if (!quad_fallback) return;     // a humanoid with no ragdoll leaves nothing, as before
+        c.anim.die();
+    }
+    g_corpses.push_back(std::move(c));
+}
+
 void creature_died(uint32_t id) {
     if (const engine::mobs::Mob* m = g_creatures.find_live(id)) {
         creature_drops(*m);
-        // A quadruped leaves its body for a few seconds, rolling over.
-        const auto q = g_mob_quad.find(id);
-        if (q != g_mob_quad.end() && size_t(m->kind) < g_kind_model.size() && g_kind_model[size_t(m->kind)] > 0) {
-            Corpse c;
-            c.anim = q->second;
-            c.anim.die();
-            for (int k = 0; k < 3; ++k) c.pos[k] = m->pos[k];
-            c.yaw = m->yaw;
-            c.model = g_kind_model[size_t(m->kind)];
-            std::memcpy(c.saddle, g_creature_table.kinds[size_t(m->kind)].body.saddle_c, sizeof c.saddle);
-            g_corpses.push_back(c);
-            g_mob_quad.erase(q);
-        }
+        corpse_from(*m);
+        g_mob_anim.erase(id);
     }
+    g_last_blow.erase(id);
     g_creatures.kill(id);
     ++g_killed;
+}
+
+// THE BURST (docs/adr-018 decision 6). The body's parts are where it
+// lies (`frames`, 12 floats a part); it is taken out of physics FIRST, so
+// its own blast does not shove it, then the blast shoves what is round it,
+// then it comes apart into chunks (gibs the drop layer throws) and spray
+// (the kind's particle rows). Everything scales with the Gore slider and
+// the body's mass; every roll is the creature's own, so a burst repeats.
+void corpse_burst(Corpse& c, const float* frames, int n) {
+    if (c.kind < 0 || size_t(c.kind) >= g_creature_table.kinds.size() || n <= 0 || !c.def) return;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(c.kind)];
+    const engine::mobs::GoreTuning& T = g_creature_table.gore;
+    const float g = (std::max)(0.0f, g_gore) * K.gore.amount;
+    if (c.rag) { g_physics.remove_ragdoll(c.rag); c.rag = 0; }
+    // The middle, mass-weighted by part volume near enough: the parts'
+    // own centres, the torso counted three times.
+    float centre[3] = {0, 0, 0}, wsum = 0.0f;
+    for (int p = 0; p < n; ++p) {
+        const float w = c.def->parts[size_t(p)].torso ? 3.0f : 1.0f;
+        for (int k = 0; k < 3; ++k) centre[k] += frames[size_t(p) * 12 + size_t(k) * 4 + 3] * w;
+        wsum += w;
+    }
+    for (float& v : centre) v /= wsum;
+    const float bodyk = (std::min)(3.0f, (std::max)(0.4f, c.mass / 60.0f));
+    BurstReport R;
+    R.kind = c.kind;
+    R.mass = c.mass;
+    for (int k = 0; k < 3; ++k) R.centre[k] = centre[k];
+    // The blast: shoves, never hurts. Its reach grows with the body.
+    const float radius = T.blast_m * std::sqrt(bodyk) * (g > 0.0f ? 1.0f : 0.0f);
+    R.radius = radius;
+    if (radius > 0.0f) {
+        R.bodies_shoved = g_physics.blast(centre, radius, T.blast_speed, T.blast_lift);
+        if (g_renderer.drops().ready())
+            R.drops_thrown = g_renderer.drops().shove(centre, radius, T.blast_speed * 0.6f, T.blast_lift);
+        if (g_walk) {
+            const float chest[3] = {g_feet[0], g_feet[1] + 1.0f, g_feet[2]};
+            const float dx = chest[0] - centre[0], dz = chest[2] - centre[2];
+            const float d = std::sqrt(dx * dx + dz * dz);
+            if (d < radius) {
+                const float fall = 1.0f - d / radius;
+                const float hx = d > 1e-3f ? dx / d : 0.0f, hz = d > 1e-3f ? dz / d : 0.0f;
+                const float v[3] = {hx * T.knock_ms * fall, T.knock_ms * 0.4f * fall, hz * T.knock_ms * fall};
+                g_physics.knock_character(v);
+                R.knock = T.knock_ms * fall;
+            }
+        }
+    }
+    // The chunks. A kind with no palette takes red meat, bone and offal.
+    std::vector<engine::mobs::CreatureKind::Gore::Chunk> pal = K.gore.chunks;
+    if (pal.empty()) {
+        engine::mobs::CreatureKind::Gore::Chunk m, b, o;
+        m.shape = 0; m.colour[0] = 0.48f; m.colour[1] = 0.11f; m.colour[2] = 0.10f; m.share = 0.6f;
+        b.shape = 1; b.colour[0] = 0.89f; b.colour[1] = 0.85f; b.colour[2] = 0.77f; b.share = 0.2f;
+        o.shape = 0; o.colour[0] = 0.29f; o.colour[1] = 0.08f; o.colour[2] = 0.07f; o.share = 0.2f;
+        pal = {m, b, o};
+    }
+    float share_sum = 0.0f;
+    for (const auto& ch : pal) share_sum += ch.share;
+    auto mix = [](uint64_t x) {
+        x += 0x9E3779B97F4A7C15ull;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    };
+    uint64_t h = mix(uint64_t(c.id) * 0x2545F4914F6CDD1Dull ^ 0xB0057ull);
+    auto rnd = [&]() { h = mix(h); return float(h >> 40) / float(1ull << 24); };
+    const float want = (std::max)(float(T.chunks_min), (std::min)(float(T.chunks_max), c.mass * T.chunks_per_kg));
+    const int nchunks = int(std::floor(want * g + 0.5f));
+    const float sizek = 0.85f + 0.15f * (std::min)(g, 3.0f);
+    if (g_renderer.drops().ready() && share_sum > 0.0f)
+        for (int i = 0; i < nchunks; ++i) {
+            float pick = rnd() * share_sum;
+            size_t ci = 0;
+            for (; ci + 1 < pal.size(); ++ci) {
+                if (pick < pal[ci].share) break;
+                pick -= pal[ci].share;
+            }
+            const int p = int(rnd() * float(n)) % n;
+            const float* F = frames + size_t(p) * 12;
+            const float r = c.def->parts[size_t(p)].radius;
+            float pos[3] = {F[3] + (rnd() - 0.5f) * r, F[7] + (rnd() - 0.5f) * r, F[11] + (rnd() - 0.5f) * r};
+            float dir[3] = {pos[0] - centre[0], pos[1] - centre[1] + 0.35f, pos[2] - centre[2]};
+            const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            if (dl > 1e-4f) for (float& v : dir) v /= dl; else { dir[0] = 0.0f; dir[1] = 1.0f; dir[2] = 0.0f; }
+            const float sp = T.blast_speed * (0.5f + 0.8f * rnd());
+            const float vel[3] = {dir[0] * sp, dir[1] * sp + T.blast_lift * (0.5f + 0.5f * rnd()), dir[2] * sp};
+            const float spin[3] = {(rnd() - 0.5f) * 30.0f, (rnd() - 0.5f) * 30.0f, (rnd() - 0.5f) * 30.0f};
+            const float size = (T.chunk_m[0] + (T.chunk_m[1] - T.chunk_m[0]) * rnd() * rnd()) * sizek;
+            if (g_renderer.drops().throw_gib(pal[ci].shape, size, pal[ci].colour, pos, vel, spin, T.chunk_life_s))
+                ++R.chunks;
+        }
+    // The spray: blood off every part, the torso most; bits and a mist from
+    // the middle. The rows are the kind's own.
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    auto cap = [](float v) { return (std::min)(256, (std::max)(0, int(v + 0.5f))); };
+    if (g > 0.0f) {
+        for (int p = 0; p < n; ++p) {
+            const float* F = frames + size_t(p) * 12;
+            const float at[3] = {F[3], F[7], F[11]};
+            const bool torso = c.def->parts[size_t(p)].torso;
+            const int cnt = cap((torso ? 60.0f : 14.0f) * g * bodyk);
+            if (cnt > 0) R.blood += g_renderer.emit_particles(K.gore.blood.c_str(), at, up,
+                                                              c.def->parts[size_t(p)].radius, 1.0f, cnt);
+        }
+        R.bits += g_renderer.emit_particles(K.gore.bits.c_str(), centre, up, 0.3f * std::sqrt(bodyk), 1.0f,
+                                            cap(30.0f * g * bodyk));
+        R.mist += g_renderer.emit_particles(K.gore.mist.c_str(), centre, up, 0.35f * std::sqrt(bodyk),
+                                            0.8f + 0.3f * bodyk, cap(3.0f + 3.0f * g * std::sqrt(bodyk)));
+    }
+    // SPLATS (phase 4): rays out from the middle -- one straight down for
+    // the pool under it, the rest mostly downward -- and where one meets
+    // something that does not move, blood is laid on it. Nearer is bigger.
+    if (g > 0.0f && g_renderer.splats().ready()) {
+        const int nray = (std::min)(64, int(std::floor(float(T.splats) * (std::min)(g, 3.0f) + 0.5f)));
+        const float reach = T.splat_reach_m * std::sqrt(bodyk);
+        for (int i = 0; i < nray; ++i) {
+            float dir[3] = {0.0f, -1.0f, 0.0f};
+            if (i > 0) {
+                for (int tries = 0; tries < 8; ++tries) {
+                    dir[0] = rnd() * 2.0f - 1.0f;
+                    dir[1] = -1.0f + rnd() * 1.25f;
+                    dir[2] = rnd() * 2.0f - 1.0f;
+                    const float l = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                    if (l > 0.2f && l <= 1.0f) { for (float& v : dir) v /= l; break; }
+                }
+            }
+            float n[3];
+            const float t = g_physics.static_ray(centre, dir, reach, n);
+            if (t < 0.0f) continue;
+            const float at[3] = {centre[0] + dir[0] * t, centre[1] + dir[1] * t, centre[2] + dir[2] * t};
+            const float near_k = 1.0f - 0.5f * (t / reach);
+            const float size = (T.splat_m[0] + (T.splat_m[1] - T.splat_m[0]) * rnd()) * near_k *
+                               std::sqrt(bodyk) * (i == 0 ? 1.5f : 1.0f);
+            g_renderer.splats().add(at, n, size, K.gore.splat_colour, T.splat_life_s,
+                                    uint32_t(c.id * 977u + uint32_t(i) * 131u));
+            ++R.splats;
+        }
+    }
+    g_last_burst = R;
+    ++g_bursts;
+}
+
+// Every body gone at once, ragdolls and all (a test between sections).
+void corpses_clear() {
+    for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
+    g_corpses.clear();
+}
+
+// A body's life after death (ADR-018 decision 5), every frame with the
+// drops: read its parts back, notice it has come to rest, let it lie, then
+// sink it and let it go. The draw only reads what this leaves.
+void corpses_frame(float dt) {
+    std::vector<float> frames, local;
+    g_renderer.splats().update(dt);
+    for (size_t i = 0; i < g_corpses.size();) {
+        Corpse& c = g_corpses[i];
+        c.t += dt;
+        if (c.rag) {
+            const int n = g_physics.ragdoll_parts(c.rag);
+            frames.assign(size_t(n) * 12, 0.0f);
+            for (int p = 0; p < n; ++p) {
+                float pos[3], rot[4];
+                g_physics.ragdoll_pose(c.rag, p, pos, rot);
+                engine::frame_from_pose(pos, rot, &frames[size_t(p) * 12]);
+            }
+            // THE SWELL (ADR-018 decision 6): once at rest a moment, the
+            // torso's parts swell and every part twitches, growing, until
+            // it bursts. A part's own 3 x 3, in its own frame.
+            const engine::mobs::GoreTuning& GT = g_creature_table.gore;
+            local.assign(size_t(n) * 9, 0.0f);
+            bool any_local = false;
+            const float since = c.rest_t >= 0.0f ? c.t - c.rest_t - GT.swell_after_s : -1.0f;
+            if (since > 0.0f && g_gore > 0.0f && c.def) {
+                const float u = (std::min)(1.0f, since / GT.swell_s);
+                const float e = u * u * (3.0f - 2.0f * u);
+                const float tw = GT.twitch_deg * 0.0174533f * u;
+                for (int p = 0; p < n; ++p) {
+                    const bool torso = size_t(p) < c.def->parts.size() && c.def->parts[size_t(p)].torso;
+                    const float sc = torso ? 1.0f + (GT.swell - 1.0f) * e : 1.0f;
+                    if (sc > g_swell_peak) g_swell_peak = sc;
+                    // A twitch: a small turn about a fixed axis of its own,
+                    // jerking at about a dozen beats a second.
+                    const float ph = float((c.id * 131u + uint32_t(p) * 977u) % 1000u) * 0.0063f;
+                    const float a = tw * std::sin(c.t * 41.0f + ph) * std::sin(c.t * 17.0f + ph * 3.1f);
+                    float ax[3] = {std::sin(ph * 2.3f), std::cos(ph * 1.7f), std::sin(ph * 3.9f)};
+                    const float al = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+                    for (float& v : ax) v /= al;
+                    const float cs = std::cos(a), sn = std::sin(a), t1 = 1.0f - cs;
+                    const float Rm[9] = {cs + ax[0] * ax[0] * t1, ax[0] * ax[1] * t1 - ax[2] * sn, ax[0] * ax[2] * t1 + ax[1] * sn,
+                                         ax[1] * ax[0] * t1 + ax[2] * sn, cs + ax[1] * ax[1] * t1, ax[1] * ax[2] * t1 - ax[0] * sn,
+                                         ax[2] * ax[0] * t1 - ax[1] * sn, ax[2] * ax[1] * t1 + ax[0] * sn, cs + ax[2] * ax[2] * t1};
+                    for (int k = 0; k < 9; ++k) local[size_t(p) * 9 + size_t(k)] = Rm[k] * sc;
+                }
+                any_local = true;
+            }
+            if (n > 0) {
+                c.centre[0] = frames[3]; c.centre[1] = frames[7]; c.centre[2] = frames[11];
+                engine::ragdoll_skin(*c.def, c.keep, frames.data(), c.skin, any_local ? local.data() : nullptr);
+                const float dx = frames[3] - c.pos[0], dz = frames[11] - c.pos[2];
+                c.rest_drop = std::sqrt(dx * dx + dz * dz);
+            }
+            bool asleep = false;
+            float mean = 0.0f;
+            c.top_speed = g_physics.ragdoll_speed(c.rag, asleep, &c.top_part, &mean);
+            // RIGOR: after the fall, the joints stiffen. A forearm lying on
+            // the ground against its own cone limit otherwise swings eight
+            // centimetres either way at 3 Hz for seconds (traced on the
+            // mimic), which reads as a twitch.
+            if (c.t - dt < kCorpseStiffen && c.t >= kCorpseStiffen)
+                g_physics.ragdoll_damping(c.rag, 0.6f, 4.0f);
+            // At rest when the BODY has stopped -- the mass-weighted speed,
+            // not the fastest limb -- and then told so, as a log is.
+            c.still_t = mean < kCorpseStillSpeed ? c.still_t + dt : 0.0f;
+            if (c.rest_t < 0.0f && (asleep || c.still_t >= kCorpseStillFor || c.t >= kCorpseMaxFall)) {
+                g_physics.ragdoll_sleep(c.rag);
+                c.rest_t = c.t;
+                c.rest_low = 1e9f;
+                for (int p = 0; p < n; ++p) {
+                    const float* F = &frames[size_t(p) * 12];
+                    c.rest_low = (std::min)(c.rest_low, F[7] - g_renderer.ground_below(F[3], F[11], F[7] + 2.0f));
+                }
+                if (n > 0) { c.rest_root[0] = frames[3]; c.rest_root[1] = frames[7]; c.rest_root[2] = frames[11]; }
+            }
+            // Then it BURSTS, or with the slider at 0 it FADES away whole.
+            if (c.rest_t >= 0.0f) {
+                const engine::mobs::GoreTuning& GT = g_creature_table.gore;
+                const float since = c.t - c.rest_t - GT.swell_after_s;
+                if (g_gore > 0.0f && since >= GT.swell_s && n > 0) {
+                    corpse_burst(c, frames.data(), n);
+                    g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+                    continue;
+                }
+                if (g_gore <= 0.0f && since > 0.0f) {
+                    c.fade = (std::min)(1.0f, since / GT.fade_s);
+                    if (c.fade >= 1.0f) {
+                        g_physics.remove_ragdoll(c.rag);
+                        g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+                        ++g_corpse_fades;
+                        continue;
+                    }
+                }
+            }
+        } else if (!c.keep.empty()) {
+            if (c.sink_t < 0.0f) c.sink_t = 0.0f;
+            c.sink_t += dt;
+            if (c.sink_t > kCorpseSink) {
+                g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+                continue;
+            }
+        } else if (c.t > kCorpseLife) {           // the roll-over fallback
+            g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
+            continue;
+        }
+        ++i;
+    }
 }
 
 // Seconds of wall clock since the first call: what "struck a moment ago"
@@ -2687,6 +3263,10 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
     if (!g_creatures_ok || tool.damage <= 0.0f) return false;
     bool died = false;
     if (!g_combat.hit(g_creatures.live(), id, tool.damage, died)) return false;
+    {
+        LastBlow lb = {{point[0], point[1], point[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
+        g_last_blow[id] = lb;
+    }
     // Blood where the blow landed, thrown back towards whoever struck --
     // taken before anything that might kill the creature and lose it.
     {
@@ -3192,6 +3772,11 @@ int apply_creature_blows() {
         float rr = 0.4f, hh = 1.8f;
         engine::mobs::body_capsule(g_creature_table.kinds[size_t(v->kind)].size, rr, hh);
         const float at[3] = {v->pos[0], v->pos[1] + hh * 0.6f, v->pos[2]};
+        {
+            // From the attacker's feet to the victim: the way the body is thrown.
+            LastBlow lb = {{at[0], at[1], at[2]}, {v->pos[0] - b.from[0], 0.0f, v->pos[2] - b.from[2]}, wall_s()};
+            g_last_blow[b.victim] = lb;
+        }
         const float up[3] = {0.0f, 1.2f, 0.0f};
         g_renderer.emit_particles("blood", at, up);
         if (g_minds_ok) {
@@ -4191,6 +4776,9 @@ void register_tunables() {
           [&] { return R.foliage_settings().range(); },
           [&](float v) { R.foliage_settings().set_range(v); });
     toggle("trees", G, "Trees", [&] { return R.trees_on(); }, [&](bool b) { R.set_trees(b); });
+    // ADR-018 decision 6: how a dead body goes. 0 it fades away whole; 1 a
+    // realistic burst; 3 ludicrous. Counts and chunk size, by the body's mass.
+    range("gore", G, "Gore", 0.0f, 3.0f, 0.25f, "x", [&] { return g_gore; }, [&](float v) { g_gore = v; });
     // The player's Brightness: a display gamma (dark vision's last step).
     range("brightness", G, "Brightness", 0.6f, 1.8f, 0.05f, "", [&] { return R.dark_vision().brightness; },
           [&](float v) { R.dark_vision().brightness = v; });
@@ -7948,6 +8536,221 @@ int run_combat_test() {
         }
     }
 
+    // ---- E. thrown loot (docs/adr-018 phase 1) ----------------------------
+    // A kill throws its loot out of the body as physics objects; every one
+    // comes to rest and is an ordinary drop again; one thrown at the player
+    // is caught by touch, one in the air is taken by E, and a save taken
+    // mid-flight falls the rest of the way on load.
+    std::fprintf(f, "\nE. thrown loot (docs/adr-018-death-ragdolls-gore.md, phase 1)\n");
+    if (g_renderer.drops().ready()) {
+        engine::Drops& DR = g_renderer.drops();
+        const engine::mobs::CreatureTable& T = g_creature_table;
+        const int sheep = T.find("amalthea");
+        const int im = g_items.find("raw_mutton");
+        DR.clear();
+        g_combat.clear();
+        C.clear();
+        const float dt = 1.0f / 60.0f;
+        auto tick = [&]() {
+            MSG msg = {};
+            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+            g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+            step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+            g_physics.character_position(g_feet);
+            tsim += dt;
+            g_felling.update(g_feet[0], g_feet[2], dt);
+            drops_frame(dt);
+        };
+        auto mutton_in_bag = [&]() { return im >= 0 ? g_surv.inventory().count_of(im) : 0; };
+
+        // E1. A two-star sheep 8 m off: its loot leaves the body flying.
+        float S[3] = {0, 0, 0};
+        bool sited = false;
+        for (int k = 0; k < 16 && !sited; ++k) {
+            const float a = float(k) * 0.3926991f;
+            const float x = player[0] + std::sin(a) * 8.0f, z = player[2] + std::cos(a) * 8.0f;
+            const float q[3] = {x, wg.height(x, z), z}, ext[3] = {1.0f, 4.0f, 1.0f};
+            if (g_nav.nearest(q, ext, walkflag, S)) sited = true;
+        }
+        check(sited && sheep >= 0, "E1 ground for a sheep 8 m from the player");
+        if (sited && sheep >= 0) {
+            const uint32_t id = C.spawn_at(sheep, S, 0.0f, 12.0 * 3600.0, 2);
+            const uint64_t before = g_creature_drops;
+            creature_died(id);
+            const int rolled = int(g_creature_drops - before);
+            int held = 0;
+            for (const engine::Drops::Drop& d : DR.drops()) held += d.count;
+            const size_t flying0 = DR.flying();
+            std::snprintf(buf, sizeof buf,
+                          "E1 a two-star amalthea throws %zu objects (max_thrown %d) holding %d items of the %d rolled; "
+                          "every one flying", flying0, g_items.drops.max_thrown, held, rolled);
+            check(flying0 >= 2 && int(flying0) <= g_items.drops.max_thrown && flying0 == DR.drops().size() &&
+                  held == rolled, buf);
+            float peak = -1e9f;
+            for (const engine::Drops::Drop& d : DR.drops()) peak = (std::max)(peak, d.pos[1]);
+            const float start_peak = peak;
+
+            // E2. They fly, land, and come to rest as ordinary drops.
+            // A still from beside the body as they leave it and another once
+            // they lie there: a capture renders without stepping physics, so
+            // each holds the moment it was taken.
+            auto still = [&](const char* path) {
+                // Standing eye height over the REAL ground 3 m off, looking
+                // at the drops' middle: the navmesh point is the 2.5D
+                // height, a metre under the surface here, and a camera
+                // placed from it sat in the grass.
+                float c[3] = {S[0], S[1], S[2]};
+                if (!DR.drops().empty()) {
+                    c[0] = c[1] = c[2] = 0.0f;
+                    for (const engine::Drops::Drop& d : DR.drops())
+                        for (int k = 0; k < 3; ++k) c[k] += d.pos[k] / float(DR.drops().size());
+                }
+                g_camera.x = c[0] + 2.1f; g_camera.z = c[2] - 2.1f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, c[1] + 6.0f) + 1.7f;
+                const float dx = c[0] - g_camera.x, dy = c[1] - g_camera.y, dz = c[2] - g_camera.z;
+                g_camera.yaw = std::atan2(dx, dz);
+                g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+                // What publish_character does in the window: the grass is
+                // pressed under what lies in it.
+                if (g_trample) stamp_trample();
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, path, e2);
+                std::fprintf(f, "      %s\n", path);
+            };
+            float t = 0.0f, spread = 0.0f, worst_y = 0.0f;
+            bool shot = false;
+            for (; t < 12.0f && DR.flying() > 0; t += dt) {
+                tick();
+                for (const engine::Drops::Drop& d : DR.drops()) peak = (std::max)(peak, d.pos[1]);
+                if (!shot && t > 0.22f) { still("build/loot_flying.bmp"); shot = true; }
+            }
+            still("build/loot_rest.bmp");
+            int held2 = 0;
+            for (const engine::Drops::Drop& d : DR.drops()) {
+                held2 += d.count;
+                const float dx = d.pos[0] - S[0], dz = d.pos[2] - S[2];
+                spread = (std::max)(spread, std::sqrt(dx * dx + dz * dz));
+                worst_y = (std::max)(worst_y, std::fabs(d.pos[1] - wg.height(d.pos[0], d.pos[2])));
+            }
+            std::snprintf(buf, sizeof buf,
+                          "E2 all at rest after %.2f s (air_max %.1f): %zu drops holding %d items, rose %.2f m over "
+                          "the throw, landed up to %.2f m out and within %.2f m of the ground",
+                          t, g_items.drops.air_max_s, DR.drops().size(), held2, peak - start_peak, spread, worst_y);
+            check(DR.flying() == 0 && t < g_items.drops.air_max_s + 0.1f && held2 == rolled &&
+                  peak - start_peak > 0.3f && spread > 0.4f && spread < 8.0f && worst_y < 1.5f, buf);
+            int lying = 0;
+            for (const engine::Drops::Drop& d : DR.drops()) lying += d.body == 0 ? 1 : 0;
+            std::snprintf(buf, sizeof buf, "E2 none keeps a body at rest (haunches and fleeces take no collider): %d of %zu",
+                          lying, DR.drops().size());
+            check(lying == int(DR.drops().size()), buf);
+            // ... and the shapes are the items' own.
+            bool shapes = true;
+            for (const engine::Drops::Drop& d : DR.drops())
+                shapes = shapes && d.shape == (d.item == "wool" ? engine::Drops::Shape::Fleece : engine::Drops::Shape::Haunch);
+            check(shapes, "E2 wool lies as a fleece and mutton as a haunch (items.json drop_shape)");
+        }
+        DR.clear();
+
+        // E3. THE TOUCH CATCH: a joint thrown at the player's chest from
+        // 3 m, arriving in half a second, goes into the bag in the air.
+        if (im >= 0) {
+            const float chest[3] = {player[0], player[1] + 1.1f, player[2]};
+            const float from[3] = {player[0] + 3.0f, player[1] + 1.4f, player[2]};
+            const float T0 = 0.5f;
+            const float vel[3] = {(chest[0] - from[0]) / T0, (chest[1] - from[1]) / T0 + 4.905f * T0,
+                                  (chest[2] - from[2]) / T0};
+            const float spin[3] = {0.0f, 3.0f, 0.0f};
+            const int bag0 = mutton_in_bag();
+            const uint64_t caught0 = g_caught;
+            const uint32_t tid = DR.throw_out("raw_mutton", 1, from, vel, spin, g_surv.game_seconds());
+            float t = 0.0f;
+            bool gone = false;
+            for (; t < 2.0f && !gone; t += dt) {
+                tick();
+                gone = true;
+                for (const engine::Drops::Drop& d : DR.drops()) gone = gone && d.id != tid;
+            }
+            std::snprintf(buf, sizeof buf,
+                          "E3 a joint thrown at the player from 3 m is CAUGHT in the air at %.2f s: mutton in the bag "
+                          "%d -> %d, catches %llu -> %llu",
+                          t, bag0, mutton_in_bag(), (unsigned long long)caught0, (unsigned long long)g_caught);
+            check(gone && mutton_in_bag() == bag0 + 1 && g_caught == caught0 + 1 && t < 0.8f, buf);
+            DR.clear();
+
+            // E4. ... and one thrown to land 2.5 m short of them is NOT.
+            const float short_to[3] = {player[0] + 2.5f, player[1], player[2]};
+            const float vel2[3] = {(short_to[0] - from[0]) / T0, (short_to[1] - from[1]) / T0 + 4.905f * T0, 0.0f};
+            const uint64_t caught1 = g_caught;
+            DR.throw_out("raw_mutton", 1, from, vel2, spin, g_surv.game_seconds());
+            for (float u = 0.0f; u < 4.0f && DR.flying() > 0; u += dt) tick();
+            std::snprintf(buf, sizeof buf, "E4 one that lands short is not caught: catches %llu -> %llu, %zu lying",
+                          (unsigned long long)caught1, (unsigned long long)g_caught, DR.drops().size());
+            check(g_caught == caught1 && DR.drops().size() == 1, buf);
+            DR.clear();
+
+            // E5. E ON ONE IN THE AIR: thrown straight up 1.6 m in front of
+            // the player, aimed at and picked up through pick_up() itself.
+            const float cd = g_cam_dist;
+            g_cam_dist = 0.0f;            // first person: the hand is the eye
+            float fwd0[3] = {1.0f, 0.0f, 0.0f};
+            const float at5[3] = {player[0] + 1.6f, player[1] + 1.0f, player[2]};
+            const float up5[3] = {0.0f, 3.0f, 0.0f};
+            const uint32_t eid = DR.throw_out("raw_mutton", 1, at5, up5, spin, g_surv.game_seconds());
+            for (int k = 0; k < 9; ++k) tick();      // 0.15 s: rising still
+            bool airborne = false;
+            float c5[3] = {0, 0, 0};
+            for (const engine::Drops::Drop& d : DR.drops())
+                if (d.id == eid) { airborne = d.flying; std::memcpy(c5, d.pos, sizeof c5); }
+            g_camera.x = player[0]; g_camera.y = player[1] + 1.6f; g_camera.z = player[2];
+            const float dx = c5[0] - g_camera.x, dy = c5[1] + 0.06f - g_camera.y, dz = c5[2] - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+            g_camera.forward(fwd0);
+            const int bag5 = mutton_in_bag();
+            pick_up();
+            bool still = false;
+            for (const engine::Drops::Drop& d : DR.drops()) still = still || d.id == eid;
+            std::snprintf(buf, sizeof buf,
+                          "E5 E takes one still in the air (flying %d, %.2f m up): mutton %d -> %d",
+                          airborne ? 1 : 0, c5[1] - player[1], bag5, mutton_in_bag());
+            check(airborne && !still && mutton_in_bag() == bag5 + 1, buf);
+            g_cam_dist = cd;
+            DR.clear();
+
+            // E6. A SAVE MID-FLIGHT: it loads flying and falls.
+            const float at6[3] = {player[0] + 4.0f, player[1] + 3.0f, player[2] + 4.0f};
+            const float zero[3] = {0.0f, 0.0f, 0.0f};
+            DR.throw_out("raw_mutton", 1, at6, zero, zero, g_surv.game_seconds());
+            for (int k = 0; k < 6; ++k) tick();
+            std::string err;
+            const float y_saved = DR.drops().empty() ? 0.0f : DR.drops()[0].pos[1];
+            const bool saved = DR.save("build/combat_drops.bin", 0x18u, err);
+            DR.clear();
+            bool mis = false;
+            const bool loaded = DR.load("build/combat_drops.bin", 0x18u, err, mis);
+            const bool flew = DR.flying() == 1;
+            for (float u = 0.0f; u < 4.0f && DR.flying() > 0; u += dt) tick();
+            const float y_rest = DR.drops().empty() ? 1e9f : DR.drops()[0].pos[1];
+            // Against the REAL surface (the edited field marched down), not
+            // the 2.5D height, which layer 6's overhang term leaves metres
+            // off in places.
+            const float ground6 = DR.drops().empty() ? 0.0f
+                : g_renderer.ground_below(DR.drops()[0].pos[0], DR.drops()[0].pos[2], y_saved + 1.0f);
+            std::snprintf(buf, sizeof buf,
+                          "E6 saved mid-flight %.2f m over the ground, loaded flying (%d), came to rest %.2f m over it "
+                          "(the 2.5D height says %.2f)",
+                          y_saved - ground6, flew ? 1 : 0, y_rest - ground6, y_rest - wg.height(at6[0], at6[2]));
+            check(saved && loaded && flew && DR.flying() == 0 && y_rest < y_saved - 1.0f &&
+                  std::fabs(y_rest - ground6) < 0.5f, buf);
+            DR.clear();
+            std::remove("build/combat_drops.bin");
+        }
+    } else {
+        check(false, "E the drop layer is up");
+    }
+
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
     std::fclose(f);
     return fails;
@@ -8260,7 +9063,7 @@ int run_wildlife_test() {
             bool began = false;
             if (const Mob* m = C.find_live(mf)) began = g_combat.begin(*m, sh);
             engine::mobs::Combat::Target nobody;
-            g_corpses.clear();
+            corpses_clear();
             publish_creatures(1.0f / 60.0f, a);   // the bodies exist before the blow
             for (int k = 0; k < 90 && C.find_live(sh); ++k) {
                 g_combat.update(1.0f / 60.0f, C.live(), nobody, nullptr);
@@ -8268,9 +9071,10 @@ int run_wildlife_test() {
                 publish_creatures(1.0f / 60.0f, a);
             }
             for (int k = 0; k < 60; ++k) publish_creatures(1.0f / 60.0f, a);
-            std::snprintf(buf, sizeof buf, "W7 it left its body, rolled on its side (%zu corpse, dead %.1f s)",
-                          g_corpses.size(), g_corpses.empty() ? -1.0f : g_corpses[0].anim.dead_time());
-            check(g_corpses.size() == 1 && g_corpses[0].anim.dead(), buf);
+            std::snprintf(buf, sizeof buf, "W7 it left its body, a ragdoll (%zu corpse, %d parts)",
+                          g_corpses.size(), g_corpses.empty() ? 0 : g_physics.ragdoll_parts(g_corpses[0].rag));
+            check(g_corpses.size() == 1 && (g_corpses[0].rag != 0 || g_corpses[0].anim.dead()), buf);
+            corpses_clear();
             std::snprintf(buf, sizeof buf, "W7 the swing began (%s), the sheep is dead (%s) and left %llu items",
                           began ? "yes" : "no", C.find_live(sh) ? "no" : "yes",
                           (unsigned long long)(g_creature_drops - d0));
@@ -8737,6 +9541,415 @@ int run_wildlife_test() {
             }
             C.clear();
         }
+    }
+
+    // ---- W12. the bodies go limp (docs/adr-018 phase 2) --------------------
+    // A sheep, a mouflon and a mimic side by side 9 m out, killed together
+    // by a blow from the player's side: each leaves a RAGDOLL of the
+    // right parts and a plausible mass, thrown away from the blow, which
+    // comes to rest on the ground with no part inside it, lies there, then
+    // sinks and is gone -- physics and all.
+    std::fprintf(f, "\nW12. the bodies go limp (ADR-018 phase 2)\n");
+    {
+        C.clear();
+        g_combat.clear();
+        corpses_clear();
+        float a[3];
+        const bool ok = spot(9.0f, 0.9f, a);
+        check(ok, "W12 a spot 9 m out");
+        const int kinds[3] = {sheep, mouf, mimic};
+        const char* names[3] = {"amalthea", "mouflon", "mimic"};
+        const int want_parts[3] = {15, 15, 11};
+        if (ok) {
+            // Across the line of sight, 2.4 m apart.
+            const float fx = a[0] - player[0], fz = a[2] - player[2];
+            const float fl = std::sqrt(fx * fx + fz * fz);
+            const float ux = fx / fl, uz = fz / fl;          // player -> them
+            uint32_t ids[3] = {0, 0, 0};
+            float at[3][3];
+            for (int i = 0; i < 3; ++i) {
+                const float side = (float(i) - 1.0f) * 2.4f;
+                const float q[3] = {a[0] - uz * side, a[1], a[2] + ux * side}, ext[3] = {1.0f, 4.0f, 1.0f};
+                float o[3] = {q[0], wg.height(q[0], q[2]), q[2]};
+                g_nav.nearest(q, ext, engine::nav::kFlagWalk, o);
+                std::memcpy(at[i], o, sizeof o);
+                // Side on to the blow, as most kills land.
+                ids[i] = C.spawn_at(kinds[i], o, std::atan2(-uz, ux), noon);
+            }
+            for (int k = 0; k < 30; ++k) publish_creatures(1.0f / 60.0f, player);   // posed: the bodies exist
+            // The physics step's cost, before and during the fall.
+            auto step_ms = [&](int frames) {
+                double ms = 0.0;
+                for (int k = 0; k < frames; ++k) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+                    step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                    tsim += 1.0f / 60.0f;
+                    ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    drops_frame(1.0f / 60.0f);
+                }
+                return ms / double(frames);
+            };
+            const double base_ms = step_ms(60);
+            for (int i = 0; i < 3; ++i) {
+                const float hit[3] = {at[i][0], at[i][1] + 0.6f, at[i][2]};
+                LastBlow lb = {{hit[0], hit[1], hit[2]}, {ux, 0.0f, uz}, wall_s()};
+                g_last_blow[ids[i]] = lb;
+                creature_died(ids[i]);
+            }
+            check(g_corpses.size() == 3, "W12 three bodies left");
+            float born[3][3] = {};
+            for (size_t i = 0; i < g_corpses.size() && i < 3; ++i) {
+                const Corpse& c = g_corpses[i];
+                const int np = g_physics.ragdoll_parts(c.rag);
+                float p0[3] = {0, 0, 0}, r0[4];
+                g_physics.ragdoll_pose(c.rag, 0, p0, r0);
+                std::memcpy(born[i], p0, sizeof p0);
+                const bool human = kinds[i] == mimic;
+                std::snprintf(buf, sizeof buf, "W12 %s: a ragdoll of %d parts (want %d), %.0f kg", names[i], np,
+                              want_parts[i], c.mass);
+                check(c.rag && np == want_parts[i] && c.mass > (human ? 40.0f : 15.0f) &&
+                          c.mass < (human ? 160.0f : 220.0f), buf);
+            }
+            // Fall, with the window's own frame for what a death leaves.
+            double fall_ms = 0.0;
+            int fall_n = 0;
+            auto tick = [&](float dt) {
+                MSG msg = {};
+                while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+                const auto t0 = std::chrono::steady_clock::now();
+                g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+                step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+                if (fall_n < 30) {
+                    fall_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    ++fall_n;
+                }
+                g_physics.character_position(g_feet);
+                tsim += dt;
+                drops_frame(dt);
+                publish_creatures(dt, player);
+            };
+            auto still = [&](const char* path) {
+                // From the player's side and a little across, 4.5 m off
+                // and high enough to look down into the grass.
+                g_camera.x = a[0] - ux * 4.0f - uz * 2.0f;
+                g_camera.z = a[2] - uz * 4.0f + ux * 2.0f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, a[1] + 8.0f) + 2.6f;
+                const float dx = a[0] - g_camera.x, dy = a[1] + 0.2f - g_camera.y, dz = a[2] - g_camera.z;
+                g_camera.yaw = std::atan2(dx, dz);
+                g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+                if (g_trample) stamp_trample();
+                publish_creatures(0.0f, player);
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, path, e2);
+                std::fprintf(f, "      %s\n", path);
+            };
+            const float dt = 1.0f / 60.0f;
+            float t = 0.0f;
+            bool shot = false;
+            // Each body is recorded the moment it comes to rest, by kind:
+            // one that rests early has sunk and gone before the last does.
+            Corpse rested[3];
+            bool have[3] = {false, false, false};
+            auto record = [&]() {
+                for (const Corpse& c : g_corpses)
+                    for (int i = 0; i < 3; ++i)
+                        if (c.kind == kinds[i] && c.rest_t >= 0.0f && !have[i]) {
+                            rested[i] = c;
+                            have[i] = true;
+                        }
+            };
+            for (; t < kCorpseMaxFall + 0.5f && !(have[0] && have[1] && have[2]); t += dt) {
+                tick(dt);
+                record();
+                if (!shot && t > 0.25f) { still("build/ragdoll_falling.bmp"); shot = true; }
+            }
+            still("build/ragdoll_rest.bmp");
+            std::fprintf(f, "      cost: a physics step %.3f ms with no body, %.3f ms with three falling "
+                            "(their first half second)\n", base_ms, fall_n ? fall_ms / fall_n : 0.0);
+            for (int i = 0; i < 3; ++i) check(have[i], std::string("W12 ") + names[i] + " came to rest");
+            for (size_t i = 0; i < 3; ++i) {
+                if (!have[i]) continue;
+                const Corpse& c = rested[i];
+                const float worst_in = c.rest_low;
+                const float* p0 = c.rest_root;
+                if (c.rest_t >= kCorpseMaxFall)
+                    std::fprintf(f, "      %s still moving at %.2f m/s (part %d)\n", names[i], c.top_speed, c.top_part);
+                std::fprintf(f, "      %s: its fastest part at rest was going %.2f m/s (part %d)\n", names[i], c.top_speed,
+                             c.top_part);
+                const float g0 = g_renderer.ground_below(p0[0], p0[2], p0[1] + 2.0f);
+                const float g_born = g_renderer.ground_below(born[i][0], born[i][2], born[i][1] + 2.0f);
+                const float away = (p0[0] - born[i][0]) * ux + (p0[2] - born[i][2]) * uz;
+                std::snprintf(buf, sizeof buf,
+                              "W12 %s at rest after %.2f s (at most %.0f): its root %.2f m over the ground (was %.2f), "
+                              "thrown %.2f m away from the blow, no part centre below the ground (lowest %.2f m)",
+                              names[i], c.rest_t, kCorpseMaxFall, p0[1] - g0, born[i][1] - g_born, away, worst_in);
+                check(c.rest_t >= 0.0f && c.rest_t < kCorpseMaxFall && p0[1] - g0 < born[i][1] - g_born - 0.08f &&
+                          away > 0.15f && worst_in > -0.05f, buf);
+            }
+            // It lies there, then sinks and is gone.
+            const float wait = g_creature_table.gore.swell_after_s + g_creature_table.gore.swell_s + 1.0f;
+            for (float u = 0.0f; u < wait && !g_corpses.empty(); u += dt) tick(dt);
+            std::snprintf(buf, sizeof buf, "W12 then it swells and bursts: %zu bodies, %zu ragdolls left in physics",
+                          g_corpses.size(), g_physics.ragdolls());
+            check(g_corpses.empty() && g_physics.ragdolls() == 0, buf);
+        }
+        corpses_clear();
+        C.clear();
+    }
+
+    // ---- W13. the burst (docs/adr-018 phase 3) -----------------------------
+    // A sheep killed beside the player at the Gore slider's default: it
+    // comes to rest, swells and bursts into chunks and spray, the blast
+    // throws a joint of meat lying beside it and knocks the player, and the
+    // chunks come to rest on the ground. Then at 3x it bursts into about
+    // three times as much, and at 0 it fades away whole and throws nothing.
+    std::fprintf(f, "\nW13. the burst (ADR-018 phase 3)\n");
+    {
+        C.clear();
+        g_combat.clear();
+        corpses_clear();
+        g_renderer.drops().clear();
+        g_renderer.splats().clear();
+        float a[3];
+        const bool ok = spot(2.6f, 0.4f, a);
+        check(ok, "W13 a spot 2.6 m from the player");
+        if (ok) {
+            const float dt = 1.0f / 60.0f;
+            // The player stands free here: the knock must be able to move them.
+            g_walk = true;
+            g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+            double phys_ms = 0.0;
+            int phys_n = 0;
+            bool timing = false;
+            auto tick = [&]() {
+                MSG msg = {};
+                while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+                const auto t0 = std::chrono::steady_clock::now();
+                step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+                if (timing) {
+                    phys_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    ++phys_n;
+                }
+                g_physics.character_position(g_feet);
+                tsim += dt;
+                drops_frame(dt);
+                publish_creatures(dt, player);
+            };
+            auto still = [&](const char* path, const float at[3]) {
+                const float fx = at[0] - player[0], fz = at[2] - player[2];
+                const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
+                g_camera.x = at[0] - fx / fl * 3.2f + fz / fl * 1.8f;
+                g_camera.z = at[2] - fz / fl * 3.2f - fx / fl * 1.8f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, at[1] + 8.0f) + 2.1f;
+                const float dx = at[0] - g_camera.x, dy = at[1] + 0.3f - g_camera.y, dz = at[2] - g_camera.z;
+                g_camera.yaw = std::atan2(dx, dz);
+                g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+                if (g_trample) stamp_trample();
+                publish_creatures(0.0f, player);
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, path, e2);
+                std::fprintf(f, "      %s\n", path);
+            };
+            // One kill and its whole life, at a slider setting; what it did.
+            auto kill_one = [&](float gore, bool stills, BurstReport& R, bool& burst, bool& faded) {
+                g_gore = gore;
+                const uint64_t b0 = g_bursts, f0 = g_corpse_fades;
+                const uint32_t id = C.spawn_at(sheep, a, std::atan2(a[2] - player[2], -(a[0] - player[0])), noon);
+                for (int k = 0; k < 30; ++k) publish_creatures(dt, player);
+                // The kill's own loot first, then a joint of meat set down
+                // 1.2 m off the far side, for the blast to throw.
+                creature_died(id);
+                for (int k = 0; k < 180 && g_renderer.drops().flying() > 0; ++k) tick();
+                const float fx = a[0] - player[0], fz = a[2] - player[2];
+                const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
+                const float meat_at[3] = {a[0] + fx / fl * 1.2f, a[1] + 0.5f, a[2] + fz / fl * 1.2f};
+                // Wood, which a sheep never drops, so it cannot merge into the kill's own loot.
+                const uint32_t meat = g_renderer.drops().add("wood", 1, meat_at, g_surv.game_seconds());
+                float meat0[3] = {0, 0, 0};
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    if (d.id == meat) std::memcpy(meat0, d.pos, sizeof meat0);
+                g_swell_peak = 1.0f;
+                const float feet0[3] = {g_feet[0], g_feet[1], g_feet[2]};
+                bool mid = false;
+                float t = 0.0f;
+                for (; t < 20.0f && g_bursts == b0 && g_corpse_fades == f0; t += dt) {
+                    tick();
+                    if (stills && !mid && g_swell_peak > 1.0f + 0.7f * (g_creature_table.gore.swell - 1.0f)) {
+                        still("build/gore_swell.bmp", a);
+                        mid = true;
+                    }
+                }
+                burst = g_bursts > b0;
+                faded = g_corpse_fades > f0;
+                R = g_last_burst;
+                float knocked = 0.0f;
+                timing = true;
+                for (int k = 0; k < 20; ++k) {
+                    tick();
+                    const float dx = g_feet[0] - feet0[0], dz = g_feet[2] - feet0[2];
+                    knocked = (std::max)(knocked, std::sqrt(dx * dx + dz * dz));
+                    if (stills && k == 8) still("build/gore_burst.bmp", a);
+                }
+                timing = false;
+                float meat1[3] = {meat0[0], meat0[1], meat0[2]};
+                for (int k = 0; k < 360; ++k) tick();
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    if (d.id == meat) std::memcpy(meat1, d.pos, sizeof meat1);
+                const float mdx = meat1[0] - meat0[0], mdz = meat1[2] - meat0[2];
+                std::fprintf(f, "      gore %.2f: %s after %.2f s; the wood beside it moved %.2f m, the player %.2f m\n",
+                             gore, burst ? "burst" : (faded ? "faded" : "neither"), t, std::sqrt(mdx * mdx + mdz * mdz),
+                             knocked);
+                R.knock = knocked;
+                R.radius = std::sqrt(mdx * mdx + mdz * mdz);   // reused: how far the meat went
+                if (stills) still("build/gore_after.bmp", a);
+            };
+            BurstReport r1, r3, r0;
+            bool b1 = false, f1 = false, b3 = false, f3 = false, b0 = false, f0 = false;
+            kill_one(1.0f, true, r1, b1, f1);
+            const float peak1 = g_swell_peak;
+            std::snprintf(buf, sizeof buf, "W13 at gore 1 it swells (torso to %.2fx of a %.2f) and bursts", peak1,
+                          g_creature_table.gore.swell);
+            check(b1 && !f1 && peak1 > 1.0f + 0.9f * (g_creature_table.gore.swell - 1.0f), buf);
+            const engine::mobs::GoreTuning& GT = g_creature_table.gore;
+            const float want = (std::max)(float(GT.chunks_min), (std::min)(float(GT.chunks_max), r1.mass * GT.chunks_per_kg));
+            std::snprintf(buf, sizeof buf,
+                          "W13 a %.0f kg sheep bursts into %d chunks (want %.0f), %d blood, %d bits, %d mist; the blast "
+                          "moved %d bodies and re-threw %d drops",
+                          r1.mass, r1.chunks, std::floor(want + 0.5f), r1.blood, r1.bits, r1.mist, r1.bodies_shoved,
+                          r1.drops_thrown);
+            check(r1.chunks == int(std::floor(want + 0.5f)) && r1.blood > 50 && r1.bits > 0 && r1.mist > 0 &&
+                      r1.drops_thrown >= 1, buf);
+            std::snprintf(buf, sizeof buf, "W13 the blast threw the wood lying beside it %.2f m and knocked "
+                          "the player %.2f m, hurting nothing (health %.0f)", r1.radius, r1.knock, g_surv.health());
+            check(r1.radius > 0.4f && r1.knock > 0.15f && g_surv.health() >= g_surv.max_health() - 0.01f, buf);
+            // The chunks at rest, on the ground, near the body.
+            int lying = 0, flying = 0, past12 = 0;
+            float worst = 0.0f;
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+                if (!d.gib) continue;
+                if (d.flying) { ++flying; continue; }
+                ++lying;
+                const float gy = g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1] + 2.0f);
+                worst = (std::max)(worst, std::fabs(d.pos[1] - gy));
+                const float dx = d.pos[0] - a[0], dz = d.pos[2] - a[2];
+                if (dx * dx + dz * dz > 12.0f * 12.0f) ++past12;
+            }
+            std::snprintf(buf, sizeof buf, "W13 six seconds on: %d chunks lying (%d still flying), within %.2f m of the "
+                          "ground, %d past 12 m", lying, flying, worst, past12);
+            check(lying >= r1.chunks - 2 && flying <= 2 && worst < 0.6f && past12 == 0, buf);
+            check(g_physics.ragdolls() == 0 && g_corpses.empty(), "W13 the body is gone, physics and all");
+            // ---- the splats (phase 4) ----
+            {
+                const std::vector<engine::Splats::Splat>& sp = g_renderer.splats().splats();
+                int on_ground = 0, up = 0;
+                float worst_g = 0.0f, dist_max = 0.0f;
+                for (const engine::Splats::Splat& q : sp) {
+                    if (q.n[1] > 0.7f) {
+                        ++up;
+                        const float gy = g_renderer.ground_below(q.pos[0], q.pos[2], q.pos[1] + 1.0f);
+                        const float e = std::fabs(q.pos[1] - gy);
+                        worst_g = (std::max)(worst_g, e);
+                        if (e < 0.25f) ++on_ground;
+                    }
+                    const float dx = q.pos[0] - r1.centre[0], dz = q.pos[2] - r1.centre[2];
+                    dist_max = (std::max)(dist_max, std::sqrt(dx * dx + dz * dz));
+                }
+                std::snprintf(buf, sizeof buf, "W13 the burst laid %d splats (%zu alive): %d facing up, %d of them on the "
+                              "ground (worst %.2f m off it), the furthest %.1f m out", r1.splats, sp.size(), up, on_ground,
+                              worst_g, dist_max);
+                check(r1.splats >= 6 && size_t(r1.splats) == sp.size() && up >= 4 && on_ground == up &&
+                          dist_max < g_creature_table.gore.splat_reach_m * 2.0f, buf);
+                // The grass is pressed round them: a frame's stamps with the
+                // blood and chunks there, against what they leave alone.
+                {
+                    g_renderer.trample().clear_stamps();
+                    stamp_trample();
+                    const size_t with = g_renderer.trample().stamp_count();
+                    const int gore = g_trample_gore;
+                    int lying_gibs = 0;
+                    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                        if (d.gib && !d.going && !d.flying) ++lying_gibs;
+                    std::snprintf(buf, sizeof buf, "W13 the grass is pressed round the blood and the chunks: %d discs "
+                                  "for %zu splats and %d chunks (%zu stamps in all)", gore, sp.size(), lying_gibs, with);
+                    check(gore >= 4 && gore <= int(sp.size()) + lying_gibs, buf);
+                    g_renderer.trample().clear_stamps();
+                }
+                // In the picture: the same still with the layer off, twice,
+                // so the grass swaying between captures is a measured FLOOR
+                // rather than a number that passes for the blood.
+                // ... with the ground cover off: a meadow sways between two
+                // captures of one camera (22,712 pixels over 60 levels, more
+                // than the blood) and hides most of a splat anyway.
+                const bool fol = g_renderer.foliage_on();
+                g_renderer.set_foliage(false);
+                g_renderer.set_splats(false);
+                still("build/gore_splats_off.bmp", a);
+                g_renderer.set_splats(true);
+                still("build/gore_splats_on.bmp", a);
+                g_renderer.set_splats(false);
+                still("build/gore_splats_off2.bmp", a);
+                g_renderer.set_splats(true);
+                g_renderer.set_foliage(fol);
+                auto diff = [](const char* pa, const char* pb, long& darker) -> long {
+                    int w0 = 0, h0 = 0, w1 = 0, h1 = 0;
+                    std::vector<uint8_t> i0, i1;
+                    darker = 0;
+                    if (!read_bmp24(pa, w0, h0, i0) || !read_bmp24(pb, w1, h1, i1) || w0 != w1 || h0 != h1) return -1;
+                    long n = 0;
+                    for (size_t p = 0; p + 2 < i0.size(); p += 3) {
+                        const int d = std::abs(int(i0[p]) - int(i1[p])) + std::abs(int(i0[p + 1]) - int(i1[p + 1])) +
+                                      std::abs(int(i0[p + 2]) - int(i1[p + 2]));
+                        if (d > 60) {
+                            ++n;
+                            if (int(i0[p]) + i0[p + 1] + i0[p + 2] < int(i1[p]) + i1[p + 1] + i1[p + 2]) ++darker;
+                        }
+                    }
+                    return n;
+                };
+                long dk_on = 0, dk_floor = 0;
+                const long on = diff("build/gore_splats_on.bmp", "build/gore_splats_off.bmp", dk_on);
+                const long floor_n = diff("build/gore_splats_off2.bmp", "build/gore_splats_off.bmp", dk_floor);
+                std::snprintf(buf, sizeof buf, "W13 the splats are in the picture: %ld pixels move with them (%ld darker) "
+                              "against a drift floor of %ld (%ld darker)", on, dk_on, floor_n, dk_floor);
+                check(on > 0 && floor_n >= 0 && on > floor_n + 800 && dk_on - dk_floor > 600, buf);
+            }
+            corpses_clear();
+            g_renderer.drops().clear();
+            g_renderer.splats().clear();
+            kill_one(3.0f, false, r3, b3, f3);
+            std::snprintf(buf, sizeof buf, "W13 at gore 3: %d chunks against %d, %d blood against %d", r3.chunks,
+                          r1.chunks, r3.blood, r1.blood);
+            check(b3 && r3.chunks >= 2 * r1.chunks && r3.blood > r1.blood * 2, buf);
+            std::snprintf(buf, sizeof buf, "W13 ... and %d splats against %d", r3.splats, r1.splats);
+            check(r3.splats > r1.splats, buf);
+            corpses_clear();
+            g_renderer.drops().clear();
+            g_renderer.splats().clear();
+            const size_t gibs_before = g_renderer.drops().gibs();
+            kill_one(0.0f, false, r0, b0, f0);
+            std::snprintf(buf, sizeof buf, "W13 at gore 0 it FADES and throws nothing: faded %d, burst %d, %zu chunks",
+                          f0 ? 1 : 0, b0 ? 1 : 0, g_renderer.drops().gibs() - gibs_before);
+            check(f0 && !b0 && g_renderer.drops().gibs() == gibs_before && g_corpses.empty() &&
+                      g_renderer.splats().splats().empty(), buf);
+            // A splat goes when its life is up.
+            {
+                const float p0[3] = {a[0], a[1], a[2]}, up[3] = {0, 1, 0}, red[3] = {0.4f, 0.05f, 0.04f};
+                g_renderer.splats().add(p0, up, 0.5f, red, 2.0f, 7u);
+                for (int k = 0; k < 150; ++k) tick();
+                check(g_renderer.splats().splats().empty(), "W13 a splat is gone when its life is up");
+            }
+            std::fprintf(f, "      cost: the physics step %.3f ms a frame over the first third of a second of a burst at gore 1-3\n",
+                         phys_n ? phys_ms / phys_n : 0.0);
+            g_gore = 1.0f;
+        }
+        corpses_clear();
+        g_renderer.drops().clear();
+        C.clear();
     }
 
     std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());
@@ -14126,6 +15339,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-hfgi") != std::string::npos) g_renderer.set_hfgi(false);
         if (c2.find("--no-near-field") != std::string::npos) g_renderer.set_near_field(false);
         if (c2.find("--no-drops") != std::string::npos) g_renderer.set_drops(false);
+        if (c2.find("--no-splats") != std::string::npos) g_renderer.set_splats(false);
         // `--no-build` is a PREFIX of `--no-build-gi` and `find()` does
         // not care, so the longer name is tested first and the shorter
         // only matches when it ends the word (CLAUDE.md's --ground trap).
@@ -14393,6 +15607,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // camera can show one, so the spike's curve is judged on a
             // capsule the command line places -- the same reason --dig-row
             // digs before it shoots.
+            {
+                // ADR-018: the Gore slider, for a still or a test.
+                const size_t gp = c2.find("--gore ");
+                if (gp != std::string::npos) g_gore = float(std::atof(c2.c_str() + gp + 7));
+            }
             if (c2.find("--no-trample") != std::string::npos) {
                 g_trample = false;
                 g_renderer.foliage_settings().trample_m = 0.0f;
@@ -14494,6 +15713,39 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         engine::ViewConstants v = {};
         fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+
+        // --splats <n> (docs/adr-018 phase 4): n splats of blood laid on the
+        // edited ground in a 6 m patch 6 m ahead -- what --gpu-profile needs
+        // to time the pass with a known number in view.
+        {
+            const std::string cm(cmdline ? cmdline : "");
+            const size_t sp = cm.find("--splats ");
+            if (sp != std::string::npos && g_renderer.splats().ready()) {
+                const int n = (std::max)(0, (std::min)(engine::Splats::kMax, std::atoi(cm.c_str() + sp + 9)));
+                float fwd[3], right[3], up[3];
+                g_camera.basis(fwd, right, up);
+                float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+                if (fl < 1e-4f) fl = 1.0f;
+                const float cx = g_camera.x + fwd[0] / fl * 6.0f, cz = g_camera.z + fwd[2] / fl * 6.0f;
+                const float red[3] = {0.44f, 0.05f, 0.04f};
+                uint32_t h = 12345u;
+                auto rnd = [&]() { h = h * 1664525u + 1013904223u; return float(h >> 8) / 16777216.0f; };
+                for (int i = 0; i < n; ++i) {
+                    const float x = cx + (rnd() - 0.5f) * 6.0f, z = cz + (rnd() - 0.5f) * 6.0f;
+                    const float at[3] = {x, g_renderer.ground_below(x, z, g_camera.y + 5.0f), z};
+                    const float nn[3] = {0.0f, 1.0f, 0.0f};
+                    g_renderer.splats().add(at, nn, 0.4f + 0.6f * rnd(), red, 1e6f, uint32_t(i) * 7919u);
+                }
+                // Pressed into the grass as the window would press them
+                // every frame, held for the still.
+                if (g_trample && n > 0) {
+                    g_renderer.trample().clear_stamps();
+                    stamp_trample();
+                    g_renderer.trample().hold_current();
+                    g_renderer.trample().clear_stamps();
+                }
+            }
+        }
 
         // --creature <kind> <ahead m> [stars] [side m] [health share]
         // [speed m/s] [pose] [turn deg] (repeatable): a creature stood on the

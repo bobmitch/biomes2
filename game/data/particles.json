@@ -111,6 +111,109 @@
       "budget": 2000
     },
     {
+      "id": "gore_blood",
+      "_note": [
+        "GORE (docs/adr-018 decision 6): what a body bursts into, beside the",
+        "physics chunks the drop layer throws. A kind's `gore` block in",
+        "creatures.json names which of these rows it uses, so a mimic can",
+        "bleed black (gore_ichor) with no colour override in the pool --",
+        "a colour is a ROW, as everything here is. Counts are scaled per",
+        "burst by the player's Gore slider and the body's mass."
+      ],
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.014, 0.045],
+      "colour": [112, 12, 10],
+      "life_s": [1.0, 2.4],
+      "emit": {
+        "shape": "sphere",
+        "radius_m": 0.2,
+        "speed": [2.0, 6.5],
+        "count": [40, 70]
+      },
+      "forces": ["gravity", "drag"],
+      "drag": 0.5,
+      "collide": "die",
+      "budget": 6000
+    },
+    {
+      "id": "gore_bits",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "cut": "triangle",
+      "size_m": [0.02, 0.06],
+      "colour": [86, 16, 14],
+      "life_s": [2.5, 4.5],
+      "emit": {
+        "shape": "sphere",
+        "radius_m": 0.15,
+        "speed": [2.5, 7.5],
+        "count": [20, 40]
+      },
+      "forces": ["gravity", "drag"],
+      "drag": 0.4,
+      "collide": "bounce",
+      "restitution": 0.15,
+      "friction": 0.8,
+      "budget": 3000
+    },
+    {
+      "id": "gore_mist",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "size_m": [0.5, 1.1],
+      "colour": [128, 26, 22],
+      "opacity": 0.35,
+      "life_s": [1.2, 2.4],
+      "emit": {
+        "shape": "sphere",
+        "radius_m": 0.3,
+        "speed": [0.4, 1.4],
+        "count": [4, 8]
+      },
+      "forces": ["drag", "wind"],
+      "drag": 1.5,
+      "collide": "none",
+      "budget": 400
+    },
+    {
+      "id": "gore_ichor",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.014, 0.045],
+      "colour": [22, 26, 20],
+      "life_s": [1.0, 2.4],
+      "emit": {
+        "shape": "sphere",
+        "radius_m": 0.2,
+        "speed": [2.0, 6.5],
+        "count": [40, 70]
+      },
+      "forces": ["gravity", "drag"],
+      "drag": 0.5,
+      "collide": "die",
+      "budget": 4000
+    },
+    {
+      "id": "gore_ichor_mist",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "size_m": [0.5, 1.1],
+      "colour": [34, 40, 32],
+      "opacity": 0.35,
+      "life_s": [1.2, 2.4],
+      "emit": {
+        "shape": "sphere",
+        "radius_m": 0.3,
+        "speed": [0.4, 1.4],
+        "count": [4, 8]
+      },
+      "forces": ["drag", "wind"],
+      "drag": 1.5,
+      "collide": "none",
+      "budget": 300
+    },
+    {
       "id": "spark",
       "layer": "ballistic",
       "draw": "additive",
