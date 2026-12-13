@@ -1497,7 +1497,8 @@ is the guard.
   the world.
 - **THE WINDOW OPENS ON A MAIN MENU** (2026-12-13; `game/ui/mainmenu.rml`,
   `game/scripts/mainmenu.lua`, the session block in `main.cpp`;
-  `--session-test` is the guard). Continue, Play (a character and a world,
+  `--session-test` is the guard; played in the window the same day --
+  saved, died, tested). Continue, Play (a character and a world,
   either of them new -- a world from a typed seed, a word, or a random one),
   Options and Quit, over a BACKDROP world held still behind it. **Any
   character goes into any world.** Nothing is saved from the menu; choosing

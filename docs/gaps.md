@@ -17,12 +17,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   drain and a jump's cost under real physics, fall damage from a real
   landing (`character_supported()` as "on the ground"), the respawn, the
   clock running -- have not been driven by hand. [Survival]
-- **The main menu and the death have not been PLAYED** (2026-12-13).
-  `--session-test` drives the menu's own functions (`request_play`,
-  `regenerate_world`, `save_session`, `die_and_wake`, `take_grave`) and two
-  more processes, and the screens are checked in stills -- but nobody has
-  clicked through the menu, typed a name, relaunched into another seed, or
-  died in the window. [Saves and progression]
+- **The main menu, saving and the death were PLAYED on 2026-12-13** --
+  saved, died and tested in the window, on top of `--session-test`'s
+  headless coverage. Nothing was reported broken; the lines below are what
+  is still missing, not faults. [Saves and progression]
 - **Changing world restarts the engine** (6-10 s) with no loading screen:
   the window closes and a new one opens. A runtime world switch would mean
   tearing down every per-seed system; the relaunch is also what keeps one
