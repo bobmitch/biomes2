@@ -3815,6 +3815,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         // root signature right after the mushrooms. No world of its own:
         // a drop exists only because something put it there.
         if (!drops_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), error)) return false;
+        if (!splats_.init(device_.Get(), error)) return false;
 
     // Particles (ADR-008 phase 2). A table that will not load is not fatal:
     // the engine runs with no particles and says so, as a missing character
@@ -5404,6 +5405,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             rel[r * 4 + 0] += double(jitter_[0]) * rel[r * 4 + 3];
             rel[r * 4 + 1] += double(jitter_[1]) * rel[r * 4 + 3];
         }
+        for (int i = 0; i < 16; ++i) vp_rel_[i] = float(rel[i]);
         if (invert4(rel, inv))
             for (int i = 0; i < 16; ++i) inv_rel_[i] = float(inv[i]);
     }
@@ -5580,6 +5582,30 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         foliage_.record(cmd_.Get(), frame_, fi, foliage_settings_);
         prof_.stat_end(cmd_.Get());
         prof_.mark(cmd_.Get(), "foliage");
+    }
+
+    // SPLATS (docs/adr-018 phase 4): blood laid on the finished opaque
+    // scene as a multiply, before anything blended goes over it. The depth
+    // buffer is read, not bound, for the length of it.
+    if (splats_on_ && splats_.ready() && !splats_.splats().empty() && mode_ != Mode::Wireframe) {
+        const D3D12_RESOURCE_STATES dread = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        D3D12_RESOURCE_BARRIER rb = {};
+        rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        rb.Transition.pResource = depth_.Get();
+        rb.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        rb.Transition.StateAfter = dread;
+        rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmd_->ResourceBarrier(1, &rb);
+        bind_shader_heaps(cmd_.Get());
+        cmd_->OMSetRenderTargets(3, hdr, FALSE, nullptr);
+        D3D12_GPU_DESCRIPTOR_HANDLE dt = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        dt.ptr += UINT64(3) * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        splats_.record(cmd_.Get(), int(frame_), vp_rel_, inv_rel_, cur_cam_, int(width_), int(height_), dt);
+        rb.Transition.StateBefore = dread;
+        rb.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        cmd_->ResourceBarrier(1, &rb);
+        cmd_->OMSetRenderTargets(3, hdr, FALSE, &dsv);
+        prof_.mark(cmd_.Get(), "splats");
     }
 
     // The build GHOST and its joint markers, after everything opaque and

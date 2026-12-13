@@ -149,6 +149,19 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             num("blast_lift", gore.blast_lift);
             num("knock_ms", gore.knock_ms);
             num("fade_s", gore.fade_s);
+            inum("splats", gore.splats);
+            num("splat_reach_m", gore.splat_reach_m);
+            num("splat_life_s", gore.splat_life_s);
+            if (g.has("splat_m")) {
+                const jsonlite::Array& c = g.array("splat_m");
+                if (c.size() != 2) throw std::runtime_error("gore: splat_m is [min, max]");
+                gore.splat_m[0] = float(c[0].num);
+                gore.splat_m[1] = float(c[1].num);
+            }
+            if (gore.splats < 0 || gore.splats > 64 || gore.splat_reach_m <= 0.0f || gore.splat_life_s <= 0.0f ||
+                gore.splat_m[0] <= 0.02f || gore.splat_m[1] < gore.splat_m[0] || gore.splat_m[1] > 4.0f)
+                throw std::runtime_error("gore: 0..64 splats, splat_reach_m and splat_life_s > 0, "
+                                         "0.02 < splat_m min <= max <= 4");
             if (gore.swell_after_s < 0.0f || gore.swell_s <= 0.0f || gore.swell < 1.0f || gore.swell > 2.0f ||
                 gore.chunks_per_kg < 0.0f || gore.chunks_min < 0 || gore.chunks_max < gore.chunks_min ||
                 gore.chunk_m[0] <= 0.01f || gore.chunk_m[1] < gore.chunk_m[0] || gore.chunk_m[1] > 1.0f ||
@@ -266,6 +279,7 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 if (g.has("mist")) k.gore.mist = g.string("mist");
                 if (g.has("bits")) k.gore.bits = g.string("bits");
                 if (g.has("amount")) k.gore.amount = float(g.number("amount"));
+                if (g.has("splat")) parse_rgb(g.string("splat"), k.gore.splat_colour, k.id + " gore splat");
                 if (k.gore.amount < 0.0f || k.gore.amount > 10.0f)
                     throw std::runtime_error(k.id + ": gore amount 0..10");
                 if (g.has("chunks")) {

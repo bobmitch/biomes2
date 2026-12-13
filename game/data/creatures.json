@@ -7,13 +7,14 @@
     {"chance": 0.10, "health": 3.0, "damage": 2.0, "drops": 3.0, "scale": 1.20}
   ],
   "_note_relations": "WHO A CREATURE RUNS FROM AND GOES FOR (ADR-017 decision 4): a kind's `fears` and `hunts` are lists of kind ids plus three words -- `player`, `foreign` (any creature whose HOME biome is known and is not this kind's) and `any` (every other kind). `home` is a biome name; without it, the biome of the kind's first spawn rule; a kind with neither (a summoned boss) is never foreign to anyone. A creature sees the creatures it fears or hunts on its think tick within its view range and cone (anything within 5 m whatever way it faces), the nearest three with a clear line, and its script hears on_see_creature for each.",
-  "_note_gore": "WHAT A BODY BURSTS INTO (docs/adr-018 decision 6). The top-level `gore` block is the burst's own numbers: a body at rest waits swell_after_s, then swells to `swell` x over swell_s with a twitch of twitch_deg, then bursts -- or, with the player's Gore slider at 0, fades over fade_s instead. Chunks are chunks_per_kg of its mass (clamped to chunks_min..chunks_max) times the slider and the kind's `amount`, sized chunk_m [min, max] metres, lying chunk_life_s before they fade; max_chunks in the world at once, the oldest going first. The blast shoves every dynamic body within blast_m at blast_speed m/s (falling off to nothing at the edge, plus blast_lift up), re-throws loot lying there, and knocks the player at knock_ms; it hurts nothing. A kind's own `gore` block names its particle rows (blood, mist, bits: particles.json ids) and its chunk palette (shape meat, bone or fleece, an sRGB colour, a share); a kind with none takes the defaults.",
+  "_note_gore": "WHAT A BODY BURSTS INTO (docs/adr-018 decision 6). The top-level `gore` block is the burst's own numbers: a body at rest waits swell_after_s, then swells to `swell` x over swell_s with a twitch of twitch_deg, then bursts -- or, with the player's Gore slider at 0, fades over fade_s instead. Chunks are chunks_per_kg of its mass (clamped to chunks_min..chunks_max) times the slider and the kind's `amount`, sized chunk_m [min, max] metres, lying chunk_life_s before they fade; max_chunks in the world at once, the oldest going first. The blast shoves every dynamic body within blast_m at blast_speed m/s (falling off to nothing at the edge, plus blast_lift up), re-throws loot lying there, and knocks the player at knock_ms; it hurts nothing. It also casts `splats` rays (times the slider) out to splat_reach_m, and lays a splat splat_m across where each meets something that does not move, for splat_life_s -- in the kind's `splat` colour. A kind's own `gore` block names its particle rows (blood, mist, bits: particles.json ids) and its chunk palette (shape meat, bone or fleece, an sRGB colour, a share); a kind with none takes the defaults.",
   "gore": {
     "swell_after_s": 0.6, "swell_s": 1.5, "swell": 1.25, "twitch_deg": 6.0,
     "chunks_per_kg": 0.3, "chunks_min": 6, "chunks_max": 40,
     "chunk_m": [0.07, 0.17], "chunk_life_s": 20.0, "max_chunks": 160,
     "blast_m": 4.0, "blast_speed": 6.5, "blast_lift": 2.5, "knock_ms": 4.0,
-    "fade_s": 1.2
+    "fade_s": 1.2,
+    "splats": 14, "splat_reach_m": 3.0, "splat_m": [0.35, 1.0], "splat_life_s": 180.0
   },
   "_note_drops": "WHAT A KILL LEAVES (ADR-017 decision 2): a kind's `drops` list, each entry an items.json id, a count [min, max] and a chance; rolled per entry from the creature itself and multiplied by its star level's `drops`. Set down on the ground where it fell. An item items.json does not list is refused at load.",
   "kinds": [
@@ -24,7 +25,7 @@
      "hear_range_m": 20, "hear_threshold_db": 34,
      "view_range_m": 50, "view_cone_deg": 45, "view_vertical_deg": 120, "dark_gain": 1.0,
      "attack": {"damage": 8, "reach_m": 2.4, "windup_s": 0.6, "recover_s": 1.8, "arc_deg": 100, "stamina": 6},
-     "gore": {"blood": "gore_ichor", "mist": "gore_ichor_mist", "bits": "gore_bits",
+     "gore": {"blood": "gore_ichor", "mist": "gore_ichor_mist", "bits": "gore_bits", "splat": "#1c211a",
               "chunks": [{"shape": "meat", "colour": "#2a3024", "share": 0.7},
                          {"shape": "bone", "colour": "#bfb6a0", "share": 0.3}]},
      "script": "creatures/mimic.lua"},

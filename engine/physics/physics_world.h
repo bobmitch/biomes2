@@ -296,6 +296,11 @@ public:
     // Any ray: metres to the first body, -1 for none; `prop` 1 if that body
     // is a prop (a trunk, a stump, a log) rather than terrain.
     float    probe_ray(const float from[3], const float dir[3], float len, int& prop) const;
+    // A ray against what does not MOVE -- the terrain, trunks, rocks and
+    // what is built: metres to the first static surface, -1 for none, and
+    // its normal there. Where blood can be laid (docs/adr-018 phase 4): a
+    // splat on a rolling log would float.
+    float    static_ray(const float from[3], const float dir[3], float len, float n[3]) const;
     // The character's active contacts: how many, and how many are props.
     void     character_contacts(int& total, int& props) const;
 

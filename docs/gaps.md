@@ -1582,11 +1582,19 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   creature blows both do); anything new that kills and does not, drops
   nothing.
 
-## What a death leaves (ADR-018; phases 1-3 built 2026-12-12)
+## What a death leaves (ADR-018; all four phases built 2026-12-12)
 
-- **Phase 4 is not built**: blood leaves no mark. The spray's `gore_blood`
-  dies where it lands, so a burst in a meadow is gone in two seconds
-  except for its chunks. [ADR-018]
+- **Blood is hidden by tall grass**: a splat lies on the ground under the
+  sward and the near-vertical blades take none of it, so in the spawn
+  meadow a burst's pool is glimpsed between blades. The grass pressed flat
+  under the body springs back over ~18 s. Pressing the grass round a
+  splat, or tinting blades whose root is in one, would show it. [ADR-018]
+- **A splat is flat colour**: no wet sheen while fresh, no darkening as it
+  dries, and its pattern is procedural noise, not a texture.
+- **Splats are laid only by a burst**, never by a blow (the `blood` burst
+  on a hit leaves nothing) or by gibs where they land, and they are not
+  saved. They are laid only on what physics has -- terrain near the
+  player, trunks within 40 m, rocks, built pieces.
 - **The burst reads small in tall grass**: 7-17 cm chunks in a 60 cm sward
   are mostly hidden, and gibs do not press the grass (the trample map's
   64-capsule budget would go to them). Seen in `build/gore_after.bmp`.

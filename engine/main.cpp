@@ -334,6 +334,7 @@ bool  g_have_last_feet = false;
 // Defined below, where the creature globals are.
 void stamp_trample();
 void corpses_frame(float dt);
+bool read_bmp24(const char* path, int& w, int& h, std::vector<uint8_t>& rgb);
 double wall_s();
 
 // Sparks off the campfires (ADR-008 phase 3). A fire is a steady source
@@ -2089,7 +2090,7 @@ struct Corpse {
 struct BurstReport {
     int kind = -1;
     float mass = 0.0f, radius = 0.0f, centre[3] = {0, 0, 0};
-    int chunks = 0, blood = 0, bits = 0, mist = 0, bodies_shoved = 0, drops_thrown = 0;
+    int chunks = 0, blood = 0, bits = 0, mist = 0, bodies_shoved = 0, drops_thrown = 0, splats = 0;
     float knock = 0.0f;
 };
 BurstReport g_last_burst;
@@ -3039,6 +3040,35 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
         R.mist += g_renderer.emit_particles(K.gore.mist.c_str(), centre, up, 0.35f * std::sqrt(bodyk),
                                             0.8f + 0.3f * bodyk, cap(3.0f + 3.0f * g * std::sqrt(bodyk)));
     }
+    // SPLATS (phase 4): rays out from the middle -- one straight down for
+    // the pool under it, the rest mostly downward -- and where one meets
+    // something that does not move, blood is laid on it. Nearer is bigger.
+    if (g > 0.0f && g_renderer.splats().ready()) {
+        const int nray = (std::min)(64, int(std::floor(float(T.splats) * (std::min)(g, 3.0f) + 0.5f)));
+        const float reach = T.splat_reach_m * std::sqrt(bodyk);
+        for (int i = 0; i < nray; ++i) {
+            float dir[3] = {0.0f, -1.0f, 0.0f};
+            if (i > 0) {
+                for (int tries = 0; tries < 8; ++tries) {
+                    dir[0] = rnd() * 2.0f - 1.0f;
+                    dir[1] = -1.0f + rnd() * 1.25f;
+                    dir[2] = rnd() * 2.0f - 1.0f;
+                    const float l = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                    if (l > 0.2f && l <= 1.0f) { for (float& v : dir) v /= l; break; }
+                }
+            }
+            float n[3];
+            const float t = g_physics.static_ray(centre, dir, reach, n);
+            if (t < 0.0f) continue;
+            const float at[3] = {centre[0] + dir[0] * t, centre[1] + dir[1] * t, centre[2] + dir[2] * t};
+            const float near_k = 1.0f - 0.5f * (t / reach);
+            const float size = (T.splat_m[0] + (T.splat_m[1] - T.splat_m[0]) * rnd()) * near_k *
+                               std::sqrt(bodyk) * (i == 0 ? 1.5f : 1.0f);
+            g_renderer.splats().add(at, n, size, K.gore.splat_colour, T.splat_life_s,
+                                    uint32_t(c.id * 977u + uint32_t(i) * 131u));
+            ++R.splats;
+        }
+    }
     g_last_burst = R;
     ++g_bursts;
 }
@@ -3054,6 +3084,7 @@ void corpses_clear() {
 // sink it and let it go. The draw only reads what this leaves.
 void corpses_frame(float dt) {
     std::vector<float> frames, local;
+    g_renderer.splats().update(dt);
     for (size_t i = 0; i < g_corpses.size();) {
         Corpse& c = g_corpses[i];
         c.t += dt;
@@ -9622,6 +9653,7 @@ int run_wildlife_test() {
         g_combat.clear();
         corpses_clear();
         g_renderer.drops().clear();
+        g_renderer.splats().clear();
         float a[3];
         const bool ok = spot(2.6f, 0.4f, a);
         check(ok, "W13 a spot 2.6 m from the player");
@@ -9752,19 +9784,91 @@ int run_wildlife_test() {
                           "ground, %d past 12 m", lying, flying, worst, past12);
             check(lying >= r1.chunks - 2 && flying <= 2 && worst < 0.6f && past12 == 0, buf);
             check(g_physics.ragdolls() == 0 && g_corpses.empty(), "W13 the body is gone, physics and all");
+            // ---- the splats (phase 4) ----
+            {
+                const std::vector<engine::Splats::Splat>& sp = g_renderer.splats().splats();
+                int on_ground = 0, up = 0;
+                float worst_g = 0.0f, dist_max = 0.0f;
+                for (const engine::Splats::Splat& q : sp) {
+                    if (q.n[1] > 0.7f) {
+                        ++up;
+                        const float gy = g_renderer.ground_below(q.pos[0], q.pos[2], q.pos[1] + 1.0f);
+                        const float e = std::fabs(q.pos[1] - gy);
+                        worst_g = (std::max)(worst_g, e);
+                        if (e < 0.25f) ++on_ground;
+                    }
+                    const float dx = q.pos[0] - r1.centre[0], dz = q.pos[2] - r1.centre[2];
+                    dist_max = (std::max)(dist_max, std::sqrt(dx * dx + dz * dz));
+                }
+                std::snprintf(buf, sizeof buf, "W13 the burst laid %d splats (%zu alive): %d facing up, %d of them on the "
+                              "ground (worst %.2f m off it), the furthest %.1f m out", r1.splats, sp.size(), up, on_ground,
+                              worst_g, dist_max);
+                check(r1.splats >= 6 && size_t(r1.splats) == sp.size() && up >= 4 && on_ground == up &&
+                          dist_max < g_creature_table.gore.splat_reach_m * 2.0f, buf);
+                // In the picture: the same still with the layer off, twice,
+                // so the grass swaying between captures is a measured FLOOR
+                // rather than a number that passes for the blood.
+                // ... with the ground cover off: a meadow sways between two
+                // captures of one camera (22,712 pixels over 60 levels, more
+                // than the blood) and hides most of a splat anyway.
+                const bool fol = g_renderer.foliage_on();
+                g_renderer.set_foliage(false);
+                g_renderer.set_splats(false);
+                still("build/gore_splats_off.bmp", a);
+                g_renderer.set_splats(true);
+                still("build/gore_splats_on.bmp", a);
+                g_renderer.set_splats(false);
+                still("build/gore_splats_off2.bmp", a);
+                g_renderer.set_splats(true);
+                g_renderer.set_foliage(fol);
+                auto diff = [](const char* pa, const char* pb, long& darker) -> long {
+                    int w0 = 0, h0 = 0, w1 = 0, h1 = 0;
+                    std::vector<uint8_t> i0, i1;
+                    darker = 0;
+                    if (!read_bmp24(pa, w0, h0, i0) || !read_bmp24(pb, w1, h1, i1) || w0 != w1 || h0 != h1) return -1;
+                    long n = 0;
+                    for (size_t p = 0; p + 2 < i0.size(); p += 3) {
+                        const int d = std::abs(int(i0[p]) - int(i1[p])) + std::abs(int(i0[p + 1]) - int(i1[p + 1])) +
+                                      std::abs(int(i0[p + 2]) - int(i1[p + 2]));
+                        if (d > 60) {
+                            ++n;
+                            if (int(i0[p]) + i0[p + 1] + i0[p + 2] < int(i1[p]) + i1[p + 1] + i1[p + 2]) ++darker;
+                        }
+                    }
+                    return n;
+                };
+                long dk_on = 0, dk_floor = 0;
+                const long on = diff("build/gore_splats_on.bmp", "build/gore_splats_off.bmp", dk_on);
+                const long floor_n = diff("build/gore_splats_off2.bmp", "build/gore_splats_off.bmp", dk_floor);
+                std::snprintf(buf, sizeof buf, "W13 the splats are in the picture: %ld pixels move with them (%ld darker) "
+                              "against a drift floor of %ld (%ld darker)", on, dk_on, floor_n, dk_floor);
+                check(on > 0 && floor_n >= 0 && on > floor_n + 800 && dk_on - dk_floor > 600, buf);
+            }
             corpses_clear();
             g_renderer.drops().clear();
+            g_renderer.splats().clear();
             kill_one(3.0f, false, r3, b3, f3);
             std::snprintf(buf, sizeof buf, "W13 at gore 3: %d chunks against %d, %d blood against %d", r3.chunks,
                           r1.chunks, r3.blood, r1.blood);
             check(b3 && r3.chunks >= 2 * r1.chunks && r3.blood > r1.blood * 2, buf);
+            std::snprintf(buf, sizeof buf, "W13 ... and %d splats against %d", r3.splats, r1.splats);
+            check(r3.splats > r1.splats, buf);
             corpses_clear();
             g_renderer.drops().clear();
+            g_renderer.splats().clear();
             const size_t gibs_before = g_renderer.drops().gibs();
             kill_one(0.0f, false, r0, b0, f0);
             std::snprintf(buf, sizeof buf, "W13 at gore 0 it FADES and throws nothing: faded %d, burst %d, %zu chunks",
                           f0 ? 1 : 0, b0 ? 1 : 0, g_renderer.drops().gibs() - gibs_before);
-            check(f0 && !b0 && g_renderer.drops().gibs() == gibs_before && g_corpses.empty(), buf);
+            check(f0 && !b0 && g_renderer.drops().gibs() == gibs_before && g_corpses.empty() &&
+                      g_renderer.splats().splats().empty(), buf);
+            // A splat goes when its life is up.
+            {
+                const float p0[3] = {a[0], a[1], a[2]}, up[3] = {0, 1, 0}, red[3] = {0.4f, 0.05f, 0.04f};
+                g_renderer.splats().add(p0, up, 0.5f, red, 2.0f, 7u);
+                for (int k = 0; k < 150; ++k) tick();
+                check(g_renderer.splats().splats().empty(), "W13 a splat is gone when its life is up");
+            }
             std::fprintf(f, "      cost: the physics step %.3f ms a frame over the first third of a second of a burst at gore 1-3\n",
                          phys_n ? phys_ms / phys_n : 0.0);
             g_gore = 1.0f;
@@ -15161,6 +15265,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-hfgi") != std::string::npos) g_renderer.set_hfgi(false);
         if (c2.find("--no-near-field") != std::string::npos) g_renderer.set_near_field(false);
         if (c2.find("--no-drops") != std::string::npos) g_renderer.set_drops(false);
+        if (c2.find("--no-splats") != std::string::npos) g_renderer.set_splats(false);
         // `--no-build` is a PREFIX of `--no-build-gi` and `find()` does
         // not care, so the longer name is tested first and the shorter
         // only matches when it ends the word (CLAUDE.md's --ground trap).
@@ -15534,6 +15639,32 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         engine::ViewConstants v = {};
         fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+
+        // --splats <n> (docs/adr-018 phase 4): n splats of blood laid on the
+        // edited ground in a 6 m patch 6 m ahead -- what --gpu-profile needs
+        // to time the pass with a known number in view.
+        {
+            const std::string cm(cmdline ? cmdline : "");
+            const size_t sp = cm.find("--splats ");
+            if (sp != std::string::npos && g_renderer.splats().ready()) {
+                const int n = (std::max)(0, (std::min)(engine::Splats::kMax, std::atoi(cm.c_str() + sp + 9)));
+                float fwd[3], right[3], up[3];
+                g_camera.basis(fwd, right, up);
+                float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+                if (fl < 1e-4f) fl = 1.0f;
+                const float cx = g_camera.x + fwd[0] / fl * 6.0f, cz = g_camera.z + fwd[2] / fl * 6.0f;
+                const float red[3] = {0.44f, 0.05f, 0.04f};
+                uint32_t h = 12345u;
+                auto rnd = [&]() { h = h * 1664525u + 1013904223u; return float(h >> 8) / 16777216.0f; };
+                for (int i = 0; i < n; ++i) {
+                    const float x = cx + (rnd() - 0.5f) * 6.0f, z = cz + (rnd() - 0.5f) * 6.0f;
+                    const float at[3] = {x, g_renderer.ground_below(x, z, g_camera.y + 5.0f), z};
+                    const float nn[3] = {0.0f, 1.0f, 0.0f};
+                    g_renderer.splats().add(at, nn, 0.4f + 0.6f * rnd(), red, 1e6f, uint32_t(i) * 7919u);
+                }
+                std::fprintf(stderr, "splats: %d laid\n", n);
+            }
+        }
 
         // --creature <kind> <ahead m> [stars] [side m] [health share]
         // [speed m/s] [pose] [turn deg] (repeatable): a creature stood on the

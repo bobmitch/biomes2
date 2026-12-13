@@ -7,8 +7,9 @@ every kind, thrown by the killing blow, at rest in one to two seconds,
 lying there and then sinking away (`--wildlife-test` W12). **Phase 3 is
 built**: the body swells and bursts into chunks and spray, the blast shoves
 what is round it, and the Gore slider scales it or fades the body instead
-(`--wildlife-test` W13). Phase 4 (splats) is not. None of it has been played
-in the window.
+(`--wildlife-test` W13). **Phase 4 is built**: the burst lays blood on the
+ground, logs and walls round it as splats (W13 again). None of it has been
+played in the window.
 
 Decided with Mitch on 2026-12-12:
 
@@ -236,6 +237,48 @@ physics (terrain, logs, built pieces), not by reading GPU particle hits
 back: a ray is deterministic and needs no readback. `kMaxSplats` (256),
 oldest first.
 
+**Built** (2026-12-12; `engine/render/splats.{h,cpp}`,
+`shaders/splats.hlsl`), as decided, with these particulars:
+
+- **Drawn after the opaque scene and before anything blended** (the build
+  ghost, the sparks), into the THREE scene targets with no depth buffer
+  bound -- the depth is read as a texture for the length of the pass. A
+  splat's box is drawn by its BACK faces, so it draws with the eye inside
+  it, and the blend is a multiply that leaves the direct and ambient
+  targets' alpha alone (they carry the contact-shadow and AO shares) and
+  takes the puddle's reflection away under the blood.
+- **It does not smear down the side of a trunk**: the surface's own normal
+  is taken from the depth (its derivatives, before any discard) and a
+  pixel facing away from the splat's normal takes none of it.
+- **The rays are `PhysicsWorld::static_ray`**: static bodies only, so no
+  splat is laid on a log that then rolls away or on the burst's own
+  chunks, and the normal comes back with the distance. One ray straight
+  down for the pool under the body (half as big again), the rest mostly
+  downward, nearer bigger; `splats` of them times the Gore slider, out to
+  `splat_reach_m` times the root of the body's size (creatures.json's
+  `gore` block). A kind's `splat` colour is its own -- the mimic's ichor
+  leaves black.
+- **The pattern is procedural**: a ragged pool from two octaves of value
+  noise round the middle and droplets on a jittered grid flung round it,
+  darker where it is deep. A splat fades over the last third of its 180 s.
+
+**Measured** (`--wildlife-test` W13): a sheep at Gore 1 lays **9 splats**,
+every one on the ground within 1 cm, the furthest 0.8 m out; at Gore 3, 28;
+at 0, none. In the picture -- the same still with the layer on and off,
+twice off for the drift floor, the ground cover off -- **5,738 pixels move
+over 60 levels against a floor of 1,749**, and 5,085 of them get darker.
+**Cost**: 256 splats overlapping in one 6 m patch at 1440p, **0.18 ms**
+(the frame 6.19 -> 6.38 ms); 64, about 0.02; none, the pass is not
+recorded. `--shot ... --splats <n>` lays n in front of the camera for
+`--gpu-profile`; `--no-splats` is the A/B.
+
+**The ground cover hides most of it.** The meadow is 60 cm of sward over
+the ground the blood lies on, and the blades are near vertical, so the
+facing test rightly gives them none: in the spawn meadow a burst's pool is
+glimpsed between blades. The picture check is taken with the grass off for
+that reason -- and because two captures of one camera in a swaying meadow
+differ on 22,712 pixels, more than the blood itself.
+
 ## Phases
 
 1. **Thrown loot** (decisions 1-4). Guard: `--combat-test` E -- a kill
@@ -247,7 +290,9 @@ oldest first.
    inside it.
 3. **The burst** (decision 6), and the Gore slider. Guard: chunks and
    particles counted per gore level, 0 at 0, the blast moves a nearby drop.
-4. **Splats** (decision 7).
+4. **Splats** (decision 7). Guard: `--wildlife-test` W13 -- splats laid on
+   the ground by the burst, more at a higher setting and none at 0, in the
+   picture against a drift floor, and gone when their life is up.
 
 ## Not decided
 

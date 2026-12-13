@@ -6420,6 +6420,23 @@ behaviour scripts): every phase of the ADR.**
   `build/gore_swell.bmp`, `gore_burst.bmp`, `gore_after.bmp`. **A row with
   no `id` in particles.json takes the WHOLE particle table down** (one line
   in startup.txt): put a note inside a row, never in a row of its own.
+- **And it leaves BLOOD where it burst** (docs/adr-018 phase 4,
+  `engine/render/splats.{h,cpp}`, `shaders/splats.hlsl`): rays from the
+  burst's middle (`PhysicsWorld::static_ray`, static bodies only, with the
+  normal) lay splats where they meet terrain, a trunk, a rock or a wall --
+  one straight down for the pool, `splats` of them times the slider (the
+  `gore` block's `splats`, `splat_reach_m`, `splat_m`, `splat_life_s`; a
+  kind's `splat` colour). A splat is a DEFERRED DECAL: its box's back
+  faces drawn after the opaque scene and before the ghost and the sparks,
+  the depth read as a texture, the scene targets MULTIPLIED (an albedo
+  change; their alpha kept) and the puddle's reflection taken away, a
+  surface facing away from it excluded by the depth's own normal. 256 at
+  most, faded over the last third of 180 s, not saved. W13: a sheep lays
+  9, all on the ground within 1 cm; in the picture 5,738 pixels against a
+  drift floor of 1,749 (the grass off -- a swaying meadow differs on 22,712
+  between two captures). 256 in one patch cost 0.18 ms at 1440p;
+  `--shot ... --splats <n>`, `--no-splats`. Tall grass hides most of it
+  (gaps.md).
 - **The cooking station** (ADR-017 phase 4): pieces.json `cooking_station`,
   a `spit` kind whose `cook` block (`slots`, `fire_m`, `foods` with `raw`,
   `cooked`, `burnt`, `cook_s`, `burn_s`) is checked against items.json --

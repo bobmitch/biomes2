@@ -997,6 +997,26 @@ float PhysicsWorld::probe_ray(const float from[3], const float dir[3], float len
     return col.mHit.mFraction * len;
 }
 
+float PhysicsWorld::static_ray(const float from[3], const float dir[3], float len, float n[3]) const {
+    if (!impl_) return -1.0f;
+    const JPH::RRayCast ray(JPH::RVec3(from[0], from[1], from[2]), JPH::Vec3(dir[0], dir[1], dir[2]) * len);
+    JPH::RayCastSettings rs;
+    JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> col;
+    struct OnlyStatic : public JPH::BodyFilter {
+        bool ShouldCollideLocked(const JPH::Body& b) const override { return b.IsStatic(); }
+    } filter;
+    impl_->system.GetNarrowPhaseQuery().CastRay(ray, rs, col, {}, {}, filter);
+    if (!col.HadHit()) return -1.0f;
+    JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), col.mHit.mBodyID);
+    if (!lock.Succeeded()) return -1.0f;
+    const JPH::RVec3 at = ray.GetPointOnRay(col.mHit.mFraction);
+    JPH::Vec3 nn = lock.GetBody().GetWorldSpaceSurfaceNormal(col.mHit.mSubShapeID2, at);
+    // A back face (a mesh hit from behind): the side the ray came from.
+    if (nn.Dot(JPH::Vec3(dir[0], dir[1], dir[2])) > 0.0f) nn = -nn;
+    n[0] = nn.GetX(); n[1] = nn.GetY(); n[2] = nn.GetZ();
+    return col.mHit.mFraction * len;
+}
+
 void PhysicsWorld::character_contacts(int& total, int& props) const {
     total = props = 0;
     if (!impl_ || !impl_->character) return;

@@ -252,6 +252,7 @@ if(BIOMES2_ENGINE)
     engine/props/glow_mushrooms.cpp
     engine/props/forage.cpp
     engine/props/drops.cpp
+    engine/render/splats.cpp
     engine/build/piece_table.cpp
     engine/build/build_bvh.cpp
     engine/build/structures.cpp

@@ -89,6 +89,7 @@ struct CreatureKind {
         };
         std::vector<Chunk> chunks;
         float amount = 1.0f;
+        float splat_colour[3] = {0.44f, 0.05f, 0.04f};   // sRGB: what it leaves on the ground
     };
     Gore gore;
     // WHO IT IS AFRAID OF AND WHO IT GOES FOR (ADR-017 decision 4). Each is
@@ -122,6 +123,12 @@ struct GoreTuning {
     int   max_chunks = 160;
     float blast_m = 4.0f, blast_speed = 6.5f, blast_lift = 2.5f, knock_ms = 4.0f;
     float fade_s = 1.2f;
+    // Splats (phase 4): how many rays the burst casts for them (times the
+    // slider), how far they reach, how big a splat is and how long it lies.
+    int   splats = 14;
+    float splat_reach_m = 3.0f;
+    float splat_m[2] = {0.35f, 1.0f};
+    float splat_life_s = 180.0f;
 };
 
 struct StarLevel {
