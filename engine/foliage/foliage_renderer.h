@@ -109,6 +109,16 @@ public:
     void invalidate_box(const float lo[3], const float hi[3]);
     void invalidate_all();
 
+    // THE SWARD AT A POINT, on the CPU: what the bake would grow in the 1 m
+    // cell holding (x, z) -- the blended biomes' grass and height, the grass
+    // patch noise, the canopy thinning it, the tufts, slope, the shore and the
+    // rivers -- as an EXPECTATION rather than blades: `height_m` the mean
+    // blade's height (the per-blade boost's mean included), `density` the
+    // cell's effective grass (0 bare, ~1 a full meadow). What it does NOT know
+    // is what is standing on or dug into the ground there; the caller gates
+    // that (Renderer::grass_at). Stealth reads it (engine/player/stealth.h).
+    void grass_at(float x, float z, float& height_m, float& density) const;
+
     // Diagnostics.
     size_t tiles_resident() const { return tiles_.size(); }
     size_t tiles_queued() const { return queue_.size(); }
@@ -158,6 +168,7 @@ private:
     float last_radius_ = -1.0f;
     uint32_t s_grass_ = 0, s_tree_patch_ = 0;
     float tree_patch_freq_ = 0.0f, tree_patch_edge_ = 0.0f, sea_level_ = 0.0f;
+    std::vector<float> ground_cpu_;   // the per-biome ground table the bake reads, 16 floats a biome
 };
 
 }  // namespace engine

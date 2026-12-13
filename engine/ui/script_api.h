@@ -24,11 +24,14 @@
 // The player (engine/player/survival.h). Slots are 1..32, the hotbar 1..8:
 //   engine.player() -> {health, max_health, stamina, max_stamina, since_stamina, hurt,
 //                       dead, walking, day, hour, equipped (slot or 0),
+//                       worn = {head, chest, legs} (slots or 0), armor, stamina_scale,
 //                       foods = { {id, name, value, share, time_left, can_eat}, ... }}
 //   engine.inventory() -> { {id, name, count}, ... } 32 of them, id "" empty
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
-//                       regen, duration} or nil
-//   engine.use_slot(i)            eat a food, equip or put away a tool
+//                       regen, duration, wear_slot, armor, stamina_cost,
+//                       damage, reach} or nil
+//   engine.use_slot(i)            eat a food, equip or put away a tool, put
+//                                 on or take off a garment
 //   engine.move_slot(from, to) -> bool, engine.split_slot(from, to) -> bool
 //   engine.prompt() -> text       what E would do now, "" for nothing
 //   engine.messages() -> { text, ... }  what happened since the last call
@@ -43,6 +46,8 @@
 //                          cost = { {id, name, need, have}, ... }}, ... }
 //                         what is MADE in the inventory: never a piece
 //   engine.craft(id) -> ok, message
+//   engine.station() -> name, id   the station being used (E on it), or "", ""
+//   engine.leave_station()         back to the hands
 // Building (ADR-009 phase 2) is the other half of the same table, and the
 // hammer is what opens it: a piece is PLACED, never made into the bag, so
 // these never appear in recipes() and the build menu is the only way to
@@ -130,6 +135,11 @@ struct PlayerView {
     int day = 1;
     float hour = 0.0f;
     int equipped = 0;   // 1-based slot, 0 for empty hands
+    // CLOTHING: the 1-based slot worn on the head, chest and legs (0 none),
+    // the armour of it all, and how much more every stamina cost is
+    // (Survival::stamina_scale, 1 in nothing at all).
+    int worn[3] = {0, 0, 0};
+    float armor = 0.0f, stamina_scale = 1.0f;
     // What the equipped tool does: "", "axe", "torch", "dig", "hammer",
     // "weapon". The HUD needs it to know whether to offer the dig radius.
     std::string hand;
@@ -159,6 +169,10 @@ struct ItemView {
     std::string id, name, description, kind;
     int stack = 1;
     float health = 0.0f, stamina = 0.0f, regen = 0.0f, duration = 0.0f;
+    // A garment: where it is worn ("head", "chest", "legs"), its armour and
+    // its stamina cost (a share); a tool or weapon: its damage and reach.
+    std::string wear_slot;
+    float armor = 0.0f, stamina_cost = 0.0f, damage = 0.0f, reach = 0.0f;
 };
 
 // One ingredient of a recipe, with what the player has of it, so the UI can
@@ -269,6 +283,12 @@ struct Host {
     // made, otherwise why it was not.
     std::function<std::vector<RecipeView>()> recipes;
     std::function<std::string(const std::string&)> craft;
+    // The station the player is using (E on it), as its piece's name
+    // ("Workbench"), or "" for the hands; and leaving it (the inventory
+    // closed, or opened with Tab).
+    std::function<std::string()> station;
+    std::function<std::string()> station_id;   // ... and what recipes call it ("workbench")
+    std::function<void()> leave_station;
     // The build menu: the piece recipes, and which one the hammer holds.
     std::function<std::vector<RecipeView>()> build_recipes;
     std::function<void(const std::string&)> build_select;

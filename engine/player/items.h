@@ -22,7 +22,20 @@ namespace jsonlite { struct Value; }
 namespace engine {
 namespace player {
 
-enum class ItemKind { Resource, Food, Tool };
+enum class ItemKind { Resource, Food, Tool, Wear };
+
+// CLOTHING (items.json kind "wear"): worn on one part of the body, one
+// garment a part. `armor` takes the edge off a physical blow (Survival::hit,
+// Valheim's curve); `stamina_cost` is the WEIGHT of it, a share added to
+// every stamina cost while it is worn -- so heavy leather buys armour with
+// stamina and light wool keeps the stamina and gives less armour.
+enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearSlots = 3 };
+struct WearStats {
+    int   slot = kWearChest;
+    float armor = 0.0f;
+    float stamina_cost = 0.0f;  // +0.06 is 6% more stamina for everything
+};
+const char* wear_slot_name(int slot);   // "head", "chest", "legs"
 // What a tool does in the hands. Digging is one of these rather than a
 // mouse button (ADR-009 decision 13): what the hands do is the equipped
 // tool's business, and digging was the one verb bolted to the mouse.
@@ -93,6 +106,7 @@ struct ItemDef {
     ToolUse use = ToolUse::None;
     FoodStats food;
     ToolStats tool;
+    WearStats wear;
     std::vector<IconShape> icon;
     // A CLUE (ADR-016 decision 3): holding it reveals a site of `clue_kind`
     // on the map, picked by `clue_pick` -- "seeded" (by the world and this

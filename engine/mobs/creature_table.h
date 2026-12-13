@@ -128,7 +128,7 @@ struct GoreTuning {
     int   splats = 14;
     float splat_reach_m = 3.0f;
     float splat_m[2] = {0.35f, 1.0f};
-    float splat_life_s = 180.0f;
+    float splat_life_s = 20.0f;
 };
 
 struct StarLevel {

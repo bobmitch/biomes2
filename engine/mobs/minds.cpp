@@ -492,13 +492,16 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
             dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
             const float fwd[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
             const float light = perception::light_factor(p.lux, K.dark_gain, light_);
-            const float range = perception::sight_range(K.view_range_m, p.visibility, light);
+            const float flat[3] = {to[0], 0.0f, to[2]};
+            const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
+            // Grass hides them from out across it, not from beside them or
+            // from a slope above (perception::grass_cover).
+            const float hide = perception::grass_cover(p.cover, dist, -to[1], h, p.cover_rule);
+            const float range = perception::sight_range(K.view_range_m, p.visibility * (1.0f - hide), light);
             // The cone is the HORIZONTAL field of view, and the kind says how
             // far up and down it looks (view_vertical_deg; 90 or more, any
             // way). As a 3D cone, a player on a slope two metres off, or lower
             // down 30 m away, fell out of 45 degrees.
-            const float flat[3] = {to[0], 0.0f, to[2]};
-            const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
             const bool vertical_ok = K.view_vertical_deg >= 90.0f ||
                                      std::fabs(to[1]) <= h * std::tan(K.view_vertical_deg * 0.017453293f);
             if (dist <= range && perception::in_cone(fwd, flat, K.view_cone_deg) && vertical_ok) {

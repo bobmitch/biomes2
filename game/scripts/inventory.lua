@@ -43,7 +43,23 @@ end
 
 function inventory.is_open() return open end
 
+-- Tab opens it with the HANDS: whatever station was being used is left, so
+-- the crafting column offers what is made by hand and says where the rest is
+-- made. E on a station opens it on that station (open_station): what is made
+-- AT it, which nothing else can make.
 function inventory.open()
+	if open or not doc then return end
+	engine.leave_station()
+	inventory.show()
+end
+
+function inventory.open_station()
+	if not doc then return end
+	if open then shown = {} last_info = nil craft.init(doc) inventory.refresh() return end
+	inventory.show()
+end
+
+function inventory.show()
 	if open or not doc then return end
 	open = true
 	held = nil
@@ -59,6 +75,7 @@ function inventory.close(recapture)
 	if not open then return end
 	open = false
 	held = nil
+	engine.leave_station()
 	doc:Hide()
 	if hud then hud.set_hotbar_hidden(false) end
 	if recapture ~= false then engine.capture_mouse(true) end
@@ -112,7 +129,18 @@ local function info_rml(s)
 		r[#r + 1] = string.format('<div class="stat">Lasts <span>%s</span></div>', hud.duration(it.duration))
 		r[#r + 1] = '<p>Right click to eat.</p>'
 	elseif it.kind == "tool" then
+		if it.damage > 0 then
+			r[#r + 1] = string.format('<div class="stat">Damage <span>%g</span> &nbsp; reach <span>%.1f m</span></div>',
+				it.damage, it.reach)
+		end
 		r[#r + 1] = '<p>Right click (or its number on the hotbar) to equip.</p>'
+	elseif it.kind == "wear" then
+		r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
+		r[#r + 1] = string.format('<div class="stat">Armour <span>+%g</span></div>', it.armor)
+		local pct = math.floor(it.stamina_cost * 100 + 0.5)
+		r[#r + 1] = string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>',
+			pct >= 0 and "+" or "", pct)
+		r[#r + 1] = '<p>Right click to put it on, or take it off.</p>'
 	end
 	if it.stack > 1 then r[#r + 1] = string.format('<div class="stat">Stack <span>%d / %d</span></div>', s.count, it.stack) end
 	return table.concat(r)
@@ -123,6 +151,8 @@ function inventory.refresh()
 	local inv = engine.inventory()
 	local p = engine.player()
 	local eq = p and p.equipped or 0
+	local worn = {}
+	if p and p.worn then for _, s in ipairs(p.worn) do if s > 0 then worn[s] = true end end end
 	for i = 1, 32 do
 		local s = inv[i]
 		local inner = ""
@@ -131,12 +161,13 @@ function inventory.refresh()
 			inner = inner .. string.format('<img src="icon:%s"/>', s.id)
 			if s.count > 1 then inner = inner .. string.format('<div class="count">%d</div>', s.count) end
 		end
-		local key = inner .. (eq == i and "e" or "") .. (held == i and "h" or "")
+		local key = inner .. (eq == i and "e" or "") .. (worn[i] and "w" or "") .. (held == i and "h" or "")
 		if shown[i] ~= key then
 			shown[i] = key
 			local el = doc:GetElementById("is" .. i)
 			el.inner_rml = inner
-			el:SetClass("equipped", eq == i)
+			-- Worn clothing is marked the way the tool in hand is.
+			el:SetClass("equipped", eq == i or worn[i] == true)
 			el:SetClass("held", held == i)
 		end
 	end
@@ -144,9 +175,18 @@ function inventory.refresh()
 	-- A recipe under the mouse wins the info panel; otherwise the slot.
 	local rml = craft.info_rml()
 	if not rml then rml = info_rml(inv[held or hover or 0]) end
+	if rml == "" then
+		-- With nothing under the mouse: what they are wearing adds up to.
+		rml = '<p>Nothing here.</p>'
+		if p then
+			local pct = math.floor((p.stamina_scale - 1) * 100 + 0.5)
+			rml = rml .. string.format('<div class="stat">Armour <span>%g</span></div>', p.armor) ..
+				string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>', pct >= 0 and "+" or "", pct)
+		end
+	end
 	if rml ~= last_info then
 		last_info = rml
-		doc:GetElementById("info").inner_rml = rml ~= "" and rml or '<p>Nothing here.</p>'
+		doc:GetElementById("info").inner_rml = rml
 	end
 end
 

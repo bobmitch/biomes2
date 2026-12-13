@@ -3046,6 +3046,34 @@ Valheim's rules, deliberately (`engine/player/`, data in
   **F10**, a system key: `WM_SYSKEYDOWN`): click takes a stack, click again
   places it (merge or swap), Shift + click splits into an empty slot, right
   click uses. The game runs on behind it.
+- **CLOTHING: armour bought with stamina** (2026-12-13). items.json kind
+  `wear` with a `wear` block -- `slot` head / chest / legs, `armor`,
+  `stamina_cost` (a share). Worn things stay in the bag, marked as the
+  tool in hand is (`Survival::worn`, saved as `worn <part> <slot>`, carried
+  through moves, gone with a grave); right click or the hotbar key puts
+  one on (replacing what that part wore) or takes it off. `Survival::hit`
+  takes a creature's blow through the armour on VALHEIM'S CURVE -- armour
+  off the blow while it is under half of it, dmg^2 / 4a over -- and
+  `stamina_scale` (1 + every worn `stamina_cost`, at least 0.25) multiplies
+  every `spend` and the sprint and swim drains. A falling tree is NOT
+  armoured: its blow arrives a frame's growth at a time and the curve
+  taken off each slice would cancel a crushing weight. The two sets, made
+  at the workbench: **wool** (hood, tunic, leggings: 2, 4, 3 wool) is armour
+  2.5 for no stamina; **leather** (cap, tunic, trousers: 1, 3, 2 leather) is
+  armour 6 for +16% on every stamina cost -- a mimic's 8-point blow takes
+  5.5 through wool and 2.67 through leather. The **leather-wrapped spear**
+  (4 wood, 2 stone, a leather) is a weapon of 24 damage at 3.2 m in a
+  narrow 40-degree wedge, against the club's 18 at 2.4 m over 110: it must
+  be aimed. The inventory marks what is worn and, with nothing under the
+  mouse, totals the armour and the stamina cost; the item panel shows a
+  garment's numbers and a weapon's damage and reach (`engine.item`'s
+  `wear_slot`, `armor`, `stamina_cost`, `damage`, `reach`; `engine.player`'s
+  `worn`, `armor`, `stamina_scale`). `--survival-test` A1b (the curve, wearing,
+  swapping, the stamina multiplier, a blow through armour, a move and a
+  save) and `--combat-test` 1b (the mimic's real blow on a player in the
+  shipping leather set, put on through the hotbar: 2.67 taken) are the
+  guards, with `--craft-test` B for the recipes. Nothing is drawn on the
+  character, and the spear is not thrown (gaps.md).
 - **The clock** runs in the window: a day is 30 real minutes (`clock`
   `day_length_min`), day 1 at `--time`'s hour. `Survival` owns it (game
   seconds since day 1, 00:00); the renderer's hour is set from it in steps
@@ -3624,6 +3652,28 @@ nearest the crosshair and the way to pick another is to point at it.
   the player AND of where the piece would go, or someone at the edge of
   the ring builds twenty metres further out. The workbench itself needs
   none, which is how anyone gets a first one.
+- **A STATION IS USED, NOT STOOD NEAR** (2026-12-13). E on any piece with a
+  `station` block (`aim_station`, prompt "[E] Use the workbench") sets
+  `Survival::set_at_station` and opens the inventory on it
+  (`inventory.open_station()`); an ITEM recipe with a station is made only
+  there -- in reach and not in use is `CraftResult::AtStation`, "Made at a
+  workbench: use it with E" -- so the stone axe and the torch are made AT
+  the bench. Tab opens it with the hands (`engine.leave_station()`), and the
+  column lists what the hands make first, then each station's recipes under
+  "... -- at a workbench", greyed with the reason; at a station its own come
+  first under the title "At the workbench". Walking more than
+  `kStationLeaveM` (4 m) off it, or it coming down, leaves it
+  (`station_frame`) and closes the panel. A BUILD recipe is unchanged: the
+  hammer only needs the station in reach. `Survival::craft_why` names the
+  station in every refusal, which closes the "always says workbench" gap.
+  The second station is the **tanning rack** (`kind: rack` -- two posts, two
+  rails and a hide, `build_rack`; the hide is `mat` 3.3 in build.hlsl, pale
+  rawhide): built near a bench from 6 wood and a skin, and at it a mouflon's
+  `skin` (creatures.json `drops`, one a mouflon) becomes `leather`. Holding
+  a skin teaches both. `--craft-test` B and `--build-test` 1b (E on the
+  real bench through `pick_up` and `update_prompt`, the stone axe refused
+  then made, walking off) are the guards; `--combat-test` D5 counts the
+  skin.
 - **The build menu is the hammer's** (`game/ui/build.rml`,
   `game/scripts/build.lua`, right mouse): tiles grouped by the recipe
   table's own categories -- the tab is the last part of
@@ -3822,13 +3872,14 @@ nearest the crosshair and the way to pick another is to point at it.
   does not**: a plate has one face in its own shade at any hour, and the
   first pair came out as a black rectangle, which says nothing about
   either pattern.
-- **Later, and the reason the split matters**: the workbench becomes
-  INTERACTABLE, and what it opens is the crafting half -- tools, clothes,
-  weapons and ammunition (a throwable and retrievable spear, a bow,
-  arrows), from materials that do not exist yet (feathers, rocks). Those
-  are `item` recipes with `"station": "workbench"` and nothing new in the
-  engine. Building is the hammer's half and needs no bench visit at all,
-  which is why the two lists had to come apart now rather than later.
+- **The reason the split matters**: the workbench is INTERACTABLE now (see
+  "A STATION IS USED" above), and what it opens is the crafting half --
+  tools today, and later clothes, weapons and ammunition (a throwable and
+  retrievable spear, a bow, arrows) from leather and materials that do not
+  exist yet (feathers). Those are `item` recipes with `"station":
+  "workbench"` and nothing new in the engine. Building is the hammer's half
+  and needs no bench visit at all, which is why the two lists had to come
+  apart.
 - **What a TRANSLATION demoted**: a per-structure frame is not needed for
   straightness -- every piece's points are on the same 1 m lattice, so a
   run is collinear by arithmetic -- and is now only wanted for loop
@@ -5938,8 +5989,7 @@ nearest the crosshair and the way to pick another is to point at it.
   occluder tag drops the post and the beam and nobody has decided
   whether it should (ADR-011 phase 0);
   pieces take no damage (phase 4); nothing is destroyed by a falling
-  tree; a station recipe's refusal says "workbench" whatever station it
-  wanted; there is no interaction with a placed workbench.
+  tree.
 
 ### Recipes, crafting and the journal (ADR-009 phase 1)
 
@@ -6011,11 +6061,8 @@ recipes and construction. **Phases 1 and 2 are built** (the build layer is
   is `--give wood 30 --give hammer --ui "...use_slot the hammer...
   build.open()"`, and its tiles are all grey until a bench stands,
   which is correct and is what a fresh player sees.
-- **Not done**: the workbench can be built and stood beside, and that is
-  all it does -- nothing is crafted AT it in the UI (the bench is not
-  interactable; a station recipe is made from the inventory with the bench
-  merely in reach). Crafting is instant (no progress bar) and there is no
-  repair.
+- **Not done**: crafting is instant (no progress bar), there is no repair,
+  and nothing is made from leather yet (clothes, straps).
 
 ### Creatures and stealth (ADR-007)
 
@@ -6063,10 +6110,30 @@ behaviour scripts): every phase of the ADR.**
   player); pi x the sky's mean radiance x the camera's open sky x
   `storm_dim`; every placed light in clear view and the carried torch.
   Crowns do not shade it (they are not colliders).
+- **Grass hides** (2026-12-13). `FoliageRenderer::grass_at` is the bake's
+  own rules for the player's 1 m cell, on the CPU, as an EXPECTATION: the
+  blended `ground` table, the grass and canopy patch noises, the tufts,
+  slope, shore and rivers -- a mean blade height (the per-blade boost's
+  1.25 included) and a density. `Renderer::grass_at` zeroes it where
+  nothing grows under the FEET: more than 0.5 m off the generated ground
+  (a deck, a pit, a ledge, the water), an edit reaching the surface, a
+  piece standing on it -- whatever the render toggle says. `Stealth::cover`
+  is then `grass_hide_max` (0.85) x the share of the visible body under the
+  blade (crouched 1.0 m, standing 1.7) x how full the sward is (full at
+  0.7), and `grass_moving` (0.7) of that on the move; nothing swimming or
+  in the air. A creature sees through it by `perception::grass_cover`:
+  none of it within `grass_near_m` (3), all of it from `grass_full_m` (8),
+  and none from a line looking down steeper than ~20-40 degrees (a slope
+  above). All in items.json's `stealth` block. A crouched player treads a
+  narrower, gentler patch into the trample map (0.35 m at 0.45 of the lean)
+  so they are not drawn in a clearing of their own. `--mimic-test` 8: in a
+  0.62 m sward 12 m from a mimic, crouched and still, the grass hides 48%
+  and it never sees them; the same spot with the grass left out of the
+  input, standing up (28%), and a mimic 2.5 m off all see them.
 - **The HUD** shows it bottom right while walking (brighter crouched): the
   level in dB and the share seen in full light, as two bars
-  (`engine.player()` has `crouching`, `noise_db`, `visibility`, `light`,
-  `lux`).
+  (`engine.player()` has `crouching`, `noise_db`, `visibility` -- with the
+  grass in it, as a creature out across the sward sees -- `light`, `lux`).
 - `--survival-test` section A2 checks the gaits, spikes and decay, the
   hearing distances, the visibility table, the light curve, the cone and
   the sight ranges against the mimic's numbers, on the default tuning (so
@@ -6468,14 +6535,22 @@ behaviour scripts): every phase of the ADR.**
   rows (`blood`, `mist`, `bits`: particles.json ids, so the mimic bleeds
   black through `gore_ichor` with no colour override) and its chunk palette
   (`shape` meat / bone / fleece, a colour, a share), and an `amount` (the
-  Satyr Lord 2). **The Gore slider** (Graphics, saved, `--gore <k>`, 0-3,
+  Satyr Lord 2). **The Gore slider** (Graphics, saved, `--gore <k>`, 0-6,
   1 by default) multiplies every count and the chunks' size; at 0 the body
   FADES with the trees' dither instead (`set_creatures`' fades, the tint
-  record's spare `r2.w`). `--wildlife-test` W13 is the guard: a sheep at
-  Gore 1 swells to 1.25 and bursts into 25 chunks, 348 blood, 41 bits and
-  7 mist, the blast throws wood beside it 2.3 m and knocks the player
-  0.33 m at full health, every chunk at rest within 5 cm of the ground; at
-  3, 74 chunks and 1,044 blood; at 0 it fades and throws nothing. Stills
+  record's spare `r2.w`). **Its 1 is `kGoreScale` (2) times the burst the
+  numbers were tuned to** (doubled for fun, 2026-12-13, and the top raised
+  from 3 to 6 -- 12x the tuned burst), done in code so a saved slider keeps
+  meaning "x the default". The caps moved with it: `max_chunks` 480,
+  `Splats::kMax` 512 and up to 160 splat rays a burst, the gore particle
+  budgets and particles.json's `budget.total` 64,000, and a burst over 256
+  particles is sent as several requests rather than clamped.
+  `--wildlife-test` W13 is the guard: a sheep at
+  Gore 1 swells to 1.25 and bursts into 49 chunks, 696 blood, 82 bits and
+  10 mist, the blast throws wood beside it and knocks the player
+  0.33 m at full health, every chunk at rest within 6 cm of the ground; at
+  3, 148 chunks and 2,102 blood (the physics step 0.44 ms a frame over the
+  first third of a second); at 0 it fades and throws nothing. Stills
   `build/gore_swell.bmp`, `gore_burst.bmp`, `gore_after.bmp`. **A row with
   no `id` in particles.json takes the WHOLE particle table down** (one line
   in startup.txt): put a note inside a row, never in a row of its own.
@@ -6490,20 +6565,32 @@ behaviour scripts): every phase of the ADR.**
   the depth read as a texture, the scene targets MULTIPLIED (an albedo
   change; their alpha kept) and the puddle's reflection taken away, a
   surface facing away from it excluded by the depth's own normal. 256 at
-  most, faded over the last third of 180 s, not saved. W13: a sheep lays
+  most, faded over the last third of 20 s (was 180, too long), not saved. W13: a sheep lays
   9, all on the ground within 1 cm; in the picture 5,738 pixels against a
   drift floor of 1,749 (the grass off -- a swaying meadow differs on 22,712
   between two captures). 256 in one patch cost 0.18 ms at 1440p;
   `--shot ... --splats <n>`, `--no-splats`. **The grass is pressed flat
   round them** (`stamp_trample`, last in its budget): every splat lying on
-  the ground and every chunk at rest, nearest first within 60 m, a disc
-  0.55 m wider than the thing (a blade leans in from that far) and any
-  disc another already holds skipped. Pressed, the blades lie face up and
+  the ground, nearest first within 60 m, a disc 0.55 m wider than the
+  splat (a blade leans in from that far) and any disc another splat
+  already holds skipped. Pressed, the blades lie face up and
   the decal tints them too, so a splat reads as blood in a clearing where
-  unpressed it was a few dark specks; a splat presses less as it fades.
+  unpressed it was a few dark specks. **A splat presses ONCE, as it lands**
+  (`Splat::pressed`), and the map's 18 s slow fade stands the grass back
+  up over its 20 s life; re-pressed every frame it held the sward rigid
+  under the blood and its stamps raced the chunks' for the same texels
+  after each fade pass (cs_splat's read-modify-write is not atomic), which
+  read as the grass being worked on constantly. **A chunk PAINTS ITS
+  PATH**: a swept capsule from last frame's place to this one, its own
+  width plus 0.2 m, only while it is moving and touching something
+  (`Drop::free_t`, the catch's own airborne test) -- so it lays a trail as
+  it tumbles through the sward, nothing in the air, and NOTHING once it has
+  come to rest; pressed while it lay there, it held a patch rigid for its
+  whole 20 s, which still read as restless. W13 asserts the trails (up to
+  17 a frame over 65 frames of a sheep's burst) and that, at rest, a frame
+  presses nothing at all.
   The map's cap went 64 -> 160 stamps for it (a stamp is one small
-  dispatch: the trample pass 0.012 -> 0.017 ms with 128 splats held). W13
-  asserts the discs (29 for 9 splats and 25 chunks); `--shot --splats`
+  dispatch: the trample pass 0.012 -> 0.017 ms with 128 splats held); `--shot --splats`
   holds them for the still.
 - **The cooking station** (ADR-017 phase 4): pieces.json `cooking_station`,
   a `spit` kind whose `cook` block (`slots`, `fire_m`, `foods` with `raw`,

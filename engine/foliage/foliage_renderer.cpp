@@ -31,6 +31,27 @@ const UINT kBladeBytes = 32;
 const UINT kCaps[4] = {400000u, 400000u, 160000u, 40000u};
 const UINT kBakePerFrame = 24;
 const float kTileM = 16.0f;
+const float kGrassFreq = 1.0f / 45.0f;   // the grass patch noise (foliage.hlsl's grass_freq)
+// The mean of a blade's own height boost: 1 + (kTallMax - 1) u^3, kTallMax 2
+// (foliage.hlsl), whose mean over u is 1.25.
+const float kTallMean = 1.25f;
+
+// foliage.hlsl's vnoise (leaf.hlsli), bit for bit in the hash: the tufts.
+uint32_t tuft_hash(float cx, float cz) {
+    const uint32_t qx = uint32_t(int(std::floor(cx)) + 0x4000), qz = uint32_t(int(std::floor(cz)) + 0x4000);
+    uint32_t h = (qx * 0x8da6b343u) ^ (qz * 0xd8163841u);
+    h = (h ^ (h >> 13)) * 0xcb1ab31fu;
+    return h ^ (h >> 16);
+}
+float tuft_noise(float px, float pz) {
+    auto hv = [](float x, float z) { return float(tuft_hash(x, z) & 0xFFFFu) / 65535.0f; };
+    const float cx = std::floor(px), cz = std::floor(pz);
+    const float fx = px - cx, fz = pz - cz;
+    const float ux = fx * fx * (3.0f - 2.0f * fx), uz = fz * fz * (3.0f - 2.0f * fz);
+    const float a = hv(cx, cz) + (hv(cx + 1.0f, cz) - hv(cx, cz)) * ux;
+    const float b = hv(cx, cz + 1.0f) + (hv(cx + 1.0f, cz + 1.0f) - hv(cx, cz + 1.0f)) * ux;
+    return a + (b - a) * uz;
+}
 
 // Matches cbuffer FoliageFrame (the static_assert below is the real check;
 // the byte count this comment used to carry had been stale for a while).
@@ -150,6 +171,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         error = std::string("foliage ground data: ") + e.what();
         return false;
     }
+    ground_cpu_ = ground;
     s_tree_patch_ = world->world().s_tree_patch;
     // The grass patch noise's own seed: presentation, so derived rather than
     // a new worldgen feature id.
@@ -566,7 +588,7 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
     fr.wind_drift[1] = s.wind_drift[1];
     fr.far_plane = in.far_plane;
     fr.s_grass = s_grass_;
-    fr.grass_freq = 1.0f / 45.0f;
+    fr.grass_freq = kGrassFreq;
     fr.near_radius = s.near_radius;
     fr.debug = s.debug;
     fr.trample_m = s.trample_m;
@@ -631,6 +653,48 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
     for (int l = 0; l < 4; ++l)
         barrier(cmd, lists_[l].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     bake_now_.clear();
+}
+
+// cs_bake's own rules for one cell, on the CPU, as an expectation: the same
+// blended table, the same two patch noises, the same tufts (cs_emit's),
+// slope, shore and river. The 2.5D height stands in for the bisected real
+// surface, which only moves the slope a little under an overhang.
+void FoliageRenderer::grass_at(float x, float z, float& height_m, float& density) const {
+    height_m = 0.0f;
+    density = 0.0f;
+    if (!world_ || ground_cpu_.empty()) return;
+    const worldgen::SeedWorld& w = world_->world();
+    const worldgen::WorldParams& wp = world_->params();
+    int bio[4];
+    float bw[4];
+    const int n = worldgen::biome_mix(w, wp, x, z, bio, bw);
+    float grass = 0.0f, canopy = 0.0f, hlo = 0.0f, hhi = 0.0f, wl = 0.0f;
+    for (int k = 0; k < n; ++k) {
+        if (bio[k] < 0 || size_t(bio[k]) * 16 + 16 > ground_cpu_.size() || bw[k] <= 0.0f) continue;
+        const float* g = &ground_cpu_[size_t(bio[k]) * 16];
+        const float wk = bw[k];
+        grass += wk * g[0] * tree_patch(x, z, kGrassFreq, g[1], 0.12f, s_grass_);
+        canopy += wk * g[14] * tree_patch(x, z, tree_patch_freq_, g[15], tree_patch_edge_, s_tree_patch_);
+        hlo += wk * g[2];
+        hhi += wk * g[3];
+        wl += wk;
+    }
+    if (wl <= 0.0f || grass <= 0.0f) return;
+    canopy = (std::min)(1.0f, canopy / 0.45f);
+    const float h = world_->height(x, z);
+    if (h < sea_level_ + 0.25f) return;
+    float rw = 0.0f, rd = 0.0f;
+    // Two statements: never read an out-parameter in the expression that sets it.
+    const float rdist = worldgen::nearest_river(w, wp, x, z, rw, rd);
+    if (rdist < rw + 0.5f) return;
+    const float hx = world_->height(x + 0.5f, z) - world_->height(x - 0.5f, z);
+    const float hz = world_->height(x, z + 0.5f) - world_->height(x, z - 0.5f);
+    const float slope = std::sqrt(hx * hx + hz * hz);
+    grass *= (std::max)(0.0f, (std::min)(1.0f, (0.95f - slope) / 0.35f));
+    // The tufts, read at the cell's middle as cs_emit reads them.
+    const float tuft = tuft_noise((std::floor(x) + 0.5f) * 0.14f, (std::floor(z) + 0.5f) * 0.14f);
+    density = grass * (1.0f - 0.7f * canopy) * (0.55f + 0.9f * tuft);
+    height_m = 0.5f * (hlo + hhi) * (0.6f + 0.8f * tuft) * kTallMean;
 }
 
 bool FoliageRenderer::read_counts(ID3D12CommandQueue* queue, uint32_t out[5], std::string& error) {

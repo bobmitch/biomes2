@@ -189,6 +189,14 @@ int l_player(lua_State* L) {
     set_num(L, "hour", p.hour);
     set_num(L, "equipped", p.equipped);
     set_str(L, "hand", p.hand);
+    set_num(L, "armor", p.armor);
+    set_num(L, "stamina_scale", p.stamina_scale);
+    lua_newtable(L);
+    for (int k = 0; k < 3; ++k) {
+        lua_pushinteger(L, lua_Integer(p.worn[k]));
+        lua_rawseti(L, -2, lua_Integer(k + 1));
+    }
+    lua_setfield(L, -2, "worn");
     set_bool(L, "crouching", p.crouching);
     set_num(L, "noise_db", p.noise_db);
     set_num(L, "visibility", p.visibility);
@@ -245,6 +253,11 @@ int l_item(lua_State* L) {
     set_num(L, "stamina", v.stamina);
     set_num(L, "regen", v.regen);
     set_num(L, "duration", v.duration);
+    set_str(L, "wear_slot", v.wear_slot);
+    set_num(L, "armor", v.armor);
+    set_num(L, "stamina_cost", v.stamina_cost);
+    set_num(L, "damage", v.damage);
+    set_num(L, "reach", v.reach);
     return 1;
 }
 
@@ -331,6 +344,21 @@ int l_recipes(lua_State* L) {
     if (!h || !h->recipes) { lua_newtable(L); return 1; }
     push_recipes(L, h->recipes());
     return 1;
+}
+
+int l_station(lua_State* L) {
+    Host* h = host_of(L);
+    const std::string s = h && h->station ? h->station() : std::string();
+    const std::string id = h && h->station_id ? h->station_id() : std::string();
+    lua_pushlstring(L, s.data(), s.size());
+    lua_pushlstring(L, id.data(), id.size());
+    return 2;
+}
+
+int l_leave_station(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->leave_station) h->leave_station();
+    return 0;
 }
 
 int l_build_recipes(lua_State* L) {
@@ -649,6 +677,8 @@ void open_engine_module(lua_State* L, Host* host) {
         {"captured", l_captured},
         {"recipes", l_recipes},
         {"craft", l_craft},
+        {"station", l_station},
+        {"leave_station", l_leave_station},
         {"build_recipes", l_build_recipes},
         {"build_select", l_build_select},
         {"journal", l_journal},

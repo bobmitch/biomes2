@@ -31,6 +31,7 @@ void Survival::new_character() {
     inv_.clear();
     foods_.clear();
     equipped_ = -1;
+    for (int& w : worn_) w = -1;
     dead_ = false;
     airborne_ = false;
     regen_timer_ = 0.0f;
@@ -105,6 +106,7 @@ float Survival::clock_rate() const { return float(kDay / double(table_->day_leng
 bool Survival::spend(float cost) {
     if (cost <= 0.0f) return true;
     // Valheim's leniency: an action needs SOME stamina, and may take it to 0.
+    cost *= stamina_scale();   // the weight of what is worn
     if (stamina_ <= 0.0f || stamina_ < 0.5f * cost) return false;
     stamina_ = std::max(0.0f, stamina_ - cost);
     since_use_ = 0.0f;
@@ -135,6 +137,49 @@ void Survival::respawn() {
     health_ = tuning().base_health;
     stamina_ = tuning().base_stamina;
     regen_timer_ = 0.0f;
+}
+
+int Survival::worn(int part) const {
+    if (part < 0 || part >= kWearSlots) return -1;
+    const int s = worn_[part];
+    if (!Inventory::valid(s) || inv_.at(s).empty()) return -1;
+    const ItemDef& d = (*table_)[inv_.at(s).item];
+    return d.kind == ItemKind::Wear && d.wear.slot == part ? s : -1;
+}
+
+float Survival::armor() const {
+    float a = 0.0f;
+    for (int p = 0; p < kWearSlots; ++p)
+        if (worn(p) >= 0) a += (*table_)[inv_.at(worn(p)).item].wear.armor;
+    return a;
+}
+
+float Survival::stamina_scale() const {
+    float s = 1.0f;
+    for (int p = 0; p < kWearSlots; ++p)
+        if (worn(p) >= 0) s += (*table_)[inv_.at(worn(p)).item].wear.stamina_cost;
+    return std::max(0.25f, s);
+}
+
+float Survival::armor_reduce(float dmg, float armor) {
+    if (dmg <= 0.0f) return 0.0f;
+    if (armor <= 0.0f) return dmg;
+    if (armor < 0.5f * dmg) return dmg - armor;
+    return dmg * dmg / (4.0f * armor);
+}
+
+float Survival::hit(float dmg) {
+    const float taken = armor_reduce(dmg, armor());
+    damage(taken);
+    return taken;
+}
+
+void Survival::fix_slots() {
+    if (Inventory::valid(equipped_) &&
+        (inv_.at(equipped_).empty() || (*table_)[inv_.at(equipped_).item].kind != ItemKind::Tool))
+        equipped_ = -1;
+    for (int p = 0; p < kWearSlots; ++p)
+        if (worn(p) < 0) worn_[p] = -1;
 }
 
 void Survival::update(float dt, const Motion& m) {
@@ -170,7 +215,7 @@ void Survival::update(float dt, const Motion& m) {
         if (m.sprinting && m.moving && !m.swimming) drain += t.sprint_drain;
         if (m.swimming && m.moving) drain += t.swim_drain;
         if (drain > 0.0f) {
-            stamina_ = std::max(0.0f, stamina_ - drain * dt);
+            stamina_ = std::max(0.0f, stamina_ - drain * stamina_scale() * dt);
             since_use_ = 0.0f;
         }
         if (m.swimming && stamina_ <= 0.0f) {
@@ -261,6 +306,15 @@ std::string Survival::use_slot(int slot) {
         if (r == EatResult::Eaten || r == EatResult::Refreshed || r == EatResult::Replaced) inv_.take(slot, 1);
         return "";
     }
+    if (d.kind == ItemKind::Wear) {
+        const int part = d.wear.slot;
+        if (worn(part) == slot) {
+            worn_[part] = -1;
+            return "Took off the " + lower(d.name);
+        }
+        worn_[part] = slot;   // and whatever was on that part comes off
+        return "Put on the " + lower(d.name);
+    }
     if (d.kind == ItemKind::Tool) {
         if (equipped_ == slot) {
             equipped_ = -1;
@@ -277,7 +331,12 @@ bool Survival::move_slot(int from, int to) {
     // The equipped tool follows its slot through a swap (tools never merge).
     if (equipped_ == from) equipped_ = to;
     else if (equipped_ == to) equipped_ = inv_.at(from).empty() ? -1 : from;
-    if (Inventory::valid(equipped_) && inv_.at(equipped_).empty()) equipped_ = -1;
+    // ... and so does what is worn (garments do not stack either).
+    for (int& w : worn_) {
+        if (w == from) w = to;
+        else if (w == to) w = inv_.at(from).empty() ? -1 : from;
+    }
+    fix_slots();
     return true;
 }
 
@@ -398,7 +457,7 @@ CraftResult Survival::take_for_build(int recipe) {
     const CraftResult r = resolve_build(recipe, inv_);
     if (r != CraftResult::Ok) return r;
     // The equipped tool may have just been spent as an ingredient.
-    if (Inventory::valid(equipped_) && inv_.at(equipped_).empty()) equipped_ = -1;
+    fix_slots();
     return r;
 }
 
@@ -421,6 +480,7 @@ const char* Survival::craft_message(CraftResult r) {
         case CraftResult::NoRecipe: return "No such recipe";
         case CraftResult::Unknown: return "You do not know how to make that";
         case CraftResult::NoStation: return "You need a workbench for that";
+        case CraftResult::AtStation: return "Made at its station: use it with E";
         case CraftResult::Missing: return "Not enough materials";
         case CraftResult::NoRoom: return "No room for it";
         case CraftResult::NeedsBuilding: return "That is built, not crafted";
@@ -434,6 +494,17 @@ const char* Survival::craft_message(CraftResult r) {
 // -- once to ask, once to do -- is how "is there room?" stays exact: room
 // is measured after the cost has come out, and a bag full of nothing but
 // wood has room for a hammer the moment three of them leave.
+std::string Survival::craft_why(int recipe, CraftResult r) const {
+    if ((r == CraftResult::NoStation || r == CraftResult::AtStation) && recipes_ && recipes_->valid(recipe)) {
+        std::string st = (*recipes_)[recipe].station;
+        for (char& c : st) if (c == '_') c = ' ';
+        const char* a = !st.empty() && std::strchr("aeiou", st[0]) ? "an " : "a ";
+        return r == CraftResult::NoStation ? "You need " + std::string(a) + st + " for that"
+                                           : "Made at " + std::string(a) + st + ": use it with E";
+    }
+    return craft_message(r);
+}
+
 CraftResult Survival::resolve_craft(int recipe, Inventory& inv) const {
     if (dead_) return CraftResult::Dead;
     if (!recipes_ || !recipes_->valid(recipe)) return CraftResult::NoRecipe;
@@ -443,6 +514,8 @@ CraftResult Survival::resolve_craft(int recipe, Inventory& inv) const {
     // the build layer exists (ADR-009 phase 2) nothing can take the output.
     if (d.builds()) return CraftResult::NeedsBuilding;
     if (!d.station.empty() && station_level(d.station) < d.station_level) return CraftResult::NoStation;
+    // MADE AT the station, not merely near it: E on it is using it.
+    if (!d.station.empty() && at_station_ != d.station) return CraftResult::AtStation;
     const int out = table_->find(d.item);
     if (out < 0) return CraftResult::NoRecipe;
     // Free materials waives the cost; the OUTPUT still has to go
@@ -474,7 +547,7 @@ CraftResult Survival::craft(int recipe) {
     const CraftResult done = resolve_craft(recipe, inv_);
     if (done != CraftResult::Ok) return done;
     // The equipped tool may have just been spent as an ingredient.
-    if (Inventory::valid(equipped_) && inv_.at(equipped_).empty()) equipped_ = -1;
+    fix_slots();
     note_held(table_->find(d.item), true);   // making a thing is holding it
     const std::string what = d.count > 1 ? d.name + " x" + std::to_string(d.count) : d.name;
     journal_.add(clock_, JournalCat::Craft, "Made " + what + ".", d.item, false);
@@ -494,6 +567,8 @@ bool Survival::save(const char* path, std::string& error) const {
     std::fprintf(f, "player 1\n");
     // No clock: the world's (ADR-015 decision 10). See survival.h.
     std::fprintf(f, "health %.4f\nstamina %.4f\nequipped %d\n", health_, stamina_, equipped_);
+    for (int w = 0; w < kWearSlots; ++w)
+        if (worn_[w] >= 0) std::fprintf(f, "worn %d %d\n", w, worn_[w]);
     for (const ActiveFood& a : foods_) std::fprintf(f, "food %s %.3f\n", (*table_)[a.item].id.c_str(), a.time_left);
     for (int i = 0; i < Inventory::kSlots; ++i) {
         const Slot& s = inv_.at(i);
@@ -609,6 +684,8 @@ void Survival::remap_items(const ItemTable& previous) {
         if (over > 0) moved.add(now, over);
         if (i == equipped_) equipped = i;
     }
+    // Worn slots are inventory slots, which add_at keeps: they carry as
+    // they are, and fix_slots drops any whose item did not come across.
     inv_ = moved;
     equipped_ = equipped;
     std::vector<ActiveFood> foods;
@@ -620,9 +697,7 @@ void Survival::remap_items(const ItemTable& previous) {
         foods.push_back(f);
     }
     foods_.swap(foods);
-    if (Inventory::valid(equipped_) && (inv_.at(equipped_).empty() ||
-                                        (*table_)[inv_.at(equipped_).item].kind != ItemKind::Tool))
-        equipped_ = -1;
+    fix_slots();
     // The maxima are the foods' and the tuning's, both of which just moved.
     clamp_to_max();
 }
@@ -640,6 +715,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     inv_.clear();
     foods_.clear();
     equipped_ = -1;
+    for (int& w : worn_) w = -1;
     dead_ = false;
     airborne_ = false;
     held_.clear();
@@ -661,6 +737,9 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
         else if (k == "health" && std::sscanf(line, "%*s %lf", &v) == 1) health_ = float(v);
         else if (k == "stamina" && std::sscanf(line, "%*s %lf", &v) == 1) stamina_ = float(v);
         else if (k == "equipped" && std::sscanf(line, "%*s %d", &a) == 1) equipped_ = a;
+        else if (k == "worn" && std::sscanf(line, "%*s %d %d", &a, &b) == 2) {
+            if (a >= 0 && a < kWearSlots) worn_[a] = b;
+        }
         else if (k == "food" && std::sscanf(line, "%*s %95s %lf", id, &v) == 2) {
             const int it = table_->find(id);
             if (it >= 0 && (*table_)[it].kind == ItemKind::Food) {
@@ -736,9 +815,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     // the table become known here too, which is the point of the rule.
     refresh_known(false, std::string());
     std::fclose(f);
-    if (Inventory::valid(equipped_) && (inv_.at(equipped_).empty() ||
-                                        (*table_)[inv_.at(equipped_).item].kind != ItemKind::Tool))
-        equipped_ = -1;
+    fix_slots();
     if (health_ <= 0.0f) respawn();
     clamp_to_max();
     return true;
@@ -758,6 +835,7 @@ std::vector<std::pair<std::string, int> > Survival::strip_inventory() {
     }
     inv_.clear();
     equipped_ = -1;
+    for (int& w : worn_) w = -1;
     return out;
 }
 

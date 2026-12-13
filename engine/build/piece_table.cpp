@@ -437,6 +437,55 @@ void build_spit(PieceDef& d) {
     }
 }
 
+void add_quad_out(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3],
+                  const float b[3], const float c[3], const float d[3], const float out[3], float mat);
+
+// A TANNING RACK: two posts a little off upright, a rail across the top and
+// one low down, and a hide stretched between them -- a sheet bowed back a
+// few centimetres, drawn both ways round, in a look of its own (`mat` 3.3,
+// build.hlsl: the piece's colour, mottled); the posts and rails are the
+// spit's plain timber (`mat` 5).
+// Its box is what everything else is derived from, as a spit's is.
+const float kMatHide = 3.3f;
+
+void build_rack(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    const float x = 0.5f * d.w - 0.05f, H = d.h;
+    for (int s = -1; s <= 1; s += 2) {
+        const float foot[3] = {float(s) * (x + 0.02f), -0.12f, 0.0f};
+        const float top[3] = {float(s) * x, H, 0.0f};
+        add_log(v, idx, foot, top, 0.035f, 5.0f);
+    }
+    const float rail_hi = H - 0.12f, rail_lo = 0.28f;
+    for (float y : {rail_hi, rail_lo}) {
+        const float a[3] = {-0.5f * d.w, y, 0.0f}, b[3] = {0.5f * d.w, y, 0.0f};
+        add_log(v, idx, a, b, 0.025f, 5.0f);
+    }
+    // The hide: inset from the posts and rails, bowed back at its middle.
+    const int NU = 6, NV = 8;
+    const float u0 = -x + 0.09f, u1 = x - 0.09f, v0 = rail_lo + 0.08f, v1 = rail_hi - 0.08f;
+    auto at = [&](int i, int j, float out[3]) {
+        const float fu = float(i) / float(NU), fv = float(j) / float(NV);
+        const float bow = 0.06f * std::sin(3.14159265f * fu) * std::sin(3.14159265f * fv);
+        // A skin is not a rectangle: its edge wanders in a little.
+        const float pinch = 0.03f * std::sin(fv * 9.0f + fu * 3.0f);
+        out[0] = u0 + (u1 - u0) * fu + (i == 0 ? pinch : (i == NU ? -pinch : 0.0f));
+        out[1] = v0 + (v1 - v0) * fv;
+        out[2] = -bow;
+    };
+    for (int j = 0; j < NV; ++j)
+        for (int i = 0; i < NU; ++i) {
+            float a[3], b[3], c[3], e[3];
+            at(i, j, a); at(i + 1, j, b); at(i + 1, j + 1, c); at(i, j + 1, e);
+            const float front[3] = {0.0f, 0.0f, 1.0f}, back[3] = {0.0f, 0.0f, -1.0f};
+            add_quad_out(v, idx, a, b, c, e, front, kMatHide);
+            float a2[3] = {a[0], a[1], a[2] - 0.008f}, b2[3] = {b[0], b[1], b[2] - 0.008f};
+            float c2[3] = {c[0], c[1], c[2] - 0.008f}, e2[3] = {e[0], e[1], e[2] - 0.008f};
+            add_quad_out(v, idx, a2, b2, c2, e2, back, kMatHide);
+        }
+}
+
 // A quad of the DRAWN mesh, wound to face `out` whatever order the corners
 // come in: CLOCKWISE seen from outside is what D3D calls front here (add_box
 // says why), which for a triangle (A, B, C) means (C - A) x (B - A) points
@@ -1423,6 +1472,15 @@ void PieceTable::build_geometry(PieceDef& d) {
             build_spit(d);
             break;
         }
+        // A TANNING RACK: the same box-and-drawn-detail arrangement.
+        case PieceKind::Rack: {
+            const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
+            add_box(d.verts, d.idx, lo, hi);
+            for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            build_rack(d);
+            break;
+        }
         // THE PIECES THAT ARE NOT BOXES (GiPart in the header): their
         // `verts` are the lightmap's parallelograms only, and what they
         // draw, collide as and show the light are made beside them.
@@ -1696,9 +1754,10 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "roof_ocorner") d.kind = PieceKind::RoofHip;
             else if (kind == "roof_icorner") d.kind = PieceKind::RoofValley;
             else if (kind == "spit") d.kind = PieceKind::Spit;
+            else if (kind == "rack") d.kind = PieceKind::Rack;
             else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
                                                  "campfire, stair, gable, roof_cap, roof_ocorner, "
-                                                 "roof_icorner or spit");
+                                                 "roof_icorner, spit or rack");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -1954,7 +2013,8 @@ bool PieceTable::load(const char* path, std::string& error) {
                         d.scan_secondary = timber;
                         break;
                     case PieceKind::Campfire:
-                    case PieceKind::Spit: break;
+                    case PieceKind::Spit:
+                    case PieceKind::Rack: break;
                 }
             }
             build_geometry(d);

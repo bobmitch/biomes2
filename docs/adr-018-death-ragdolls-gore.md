@@ -182,7 +182,8 @@ leads to; until then a body lies `kCorpseLie` (6 s) and sinks.
 - **The Gore slider** (Graphics, saved) multiplies every count and the
   chunk size; at 0 the body fades with the trees' dither once it has
   rested, and nothing bursts. Body size scales it first: a burst's budget
-  is proportional to the body's volume.
+  is proportional to the body's volume. (2026-12-13: its 1 is now twice
+  the tuned burst and it runs to 6, twelve times -- for fun.)
 
 **Built** (2026-12-12), with three departures from the above:
 
@@ -260,7 +261,9 @@ oldest first.
   leaves black.
 - **The pattern is procedural**: a ragged pool from two octaves of value
   noise round the middle and droplets on a jittered grid flung round it,
-  darker where it is deep. A splat fades over the last third of its 180 s.
+  darker where it is deep. A splat fades over the last third of its 20 s
+  (180 s at first, which lingered far too long), and presses the grass
+  once as it lands rather than every frame.
 
 **Measured** (`--wildlife-test` W13): a sheep at Gore 1 lays **9 splats**,
 every one on the ground within 1 cm, the furthest 0.8 m out; at Gore 3, 28;
@@ -283,7 +286,11 @@ differ on 22,712 pixels, more than the blood itself.
 in a 60 cm meadow a splat under the sward and a chunk in it were nearly
 invisible, so the trample map presses a disc 0.55 m wider than each, as it
 does for loot; a pressed blade lies face up and the decal tints it. The
-map's cap went 64 -> 160 stamps for it, for 0.005 ms.
+map's cap went 64 -> 160 stamps for it, for 0.005 ms. Pressed every frame
+they lay there, both held the sward rigid and read as the grass being
+worked on constantly, so now a splat presses once as it lands and a chunk
+paints only its PATH -- a swept capsule while it moves along the ground --
+and nothing once it rests; the map's slow fade stands the grass back up.
 
 ## Phases
 

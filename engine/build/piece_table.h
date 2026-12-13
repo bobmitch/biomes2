@@ -54,7 +54,7 @@ namespace build {
 // a LOOK (build_renderer.cpp's `look_kind`), where a cap and both corners
 // are roofs and a gable is a kind of its own in the eighth slot.
 enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
-                       Gable, RoofCap, RoofHip, RoofValley, Spit };
+                       Gable, RoofCap, RoofHip, RoofValley, Spit, Rack };
 
 // ---------------------------------------------------------------------------
 // THE PIECES THAT ARE NOT A BOX TO THE LIGHT. A gable is a triangle and a

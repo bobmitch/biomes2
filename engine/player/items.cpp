@@ -70,6 +70,15 @@ IconShape parse_shape(const jsonlite::Value& v) {
 
 IconShape parse_icon_shape(const jsonlite::Value& v) { return parse_shape(v); }
 
+const char* wear_slot_name(int slot) {
+    switch (slot) {
+        case kWearHead: return "head";
+        case kWearChest: return "chest";
+        case kWearLegs: return "legs";
+        default: return "";
+    }
+}
+
 bool ItemTable::load(const char* path, std::string& error) {
     items_.clear();
     start.clear();
@@ -141,6 +150,20 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("dark_lux", s.light.dark_lux);
             num("full_lux", s.light.full_lux);
             num("light_floor", s.light.floor);
+            num("grass_hide_max", s.grass_hide_max);
+            num("grass_body_crouch_m", s.grass_body_crouch_m);
+            num("grass_body_stand_m", s.grass_body_stand_m);
+            num("grass_full", s.grass_full);
+            num("grass_moving", s.grass_moving);
+            num("grass_near_m", s.grass_rule.near_m);
+            num("grass_full_m", s.grass_rule.full_m);
+            num("grass_steep_lo", s.grass_rule.steep_lo);
+            num("grass_steep_hi", s.grass_rule.steep_hi);
+            if (s.grass_hide_max < 0.0f || s.grass_hide_max > 1.0f || s.grass_body_crouch_m <= 0.0f ||
+                s.grass_body_stand_m <= 0.0f || s.grass_moving < 0.0f || s.grass_moving > 1.0f ||
+                s.grass_rule.full_m < s.grass_rule.near_m || s.grass_rule.steep_hi < s.grass_rule.steep_lo)
+                throw std::runtime_error("stealth: grass_hide_max and grass_moving in [0, 1], bodies > 0, "
+                                         "grass_near_m <= grass_full_m, grass_steep_lo <= grass_steep_hi");
             if (s.crouch_speed <= 0.0f || s.spike_decay_db_s <= 0.0f || s.light.dark_lux <= 0.0f ||
                 s.light.full_lux <= s.light.dark_lux)
                 throw std::runtime_error("stealth: crouch_speed and spike_decay_db_s > 0, 0 < dark_lux < full_lux");
@@ -230,7 +253,21 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (kind == "food") d.kind = ItemKind::Food;
             else if (kind == "tool") d.kind = ItemKind::Tool;
             else if (kind == "resource") d.kind = ItemKind::Resource;
-            else throw std::runtime_error(d.id + ": kind is food, tool or resource");
+            else if (kind == "wear") d.kind = ItemKind::Wear;
+            else throw std::runtime_error(d.id + ": kind is food, tool, wear or resource");
+            if (d.kind == ItemKind::Wear) {
+                const jsonlite::Value& w = e.at("wear");
+                const std::string sl = w.string("slot");
+                d.wear.slot = -1;
+                for (int k = 0; k < kWearSlots; ++k) if (sl == wear_slot_name(k)) d.wear.slot = k;
+                if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest or legs");
+                d.wear.armor = w.has("armor") ? float(w.number("armor")) : 0.0f;
+                d.wear.stamina_cost = w.has("stamina_cost") ? float(w.number("stamina_cost")) : 0.0f;
+                if (d.wear.armor < 0.0f) throw std::runtime_error(d.id + ": wear.armor must not be negative");
+                if (d.wear.stamina_cost < -0.5f || d.wear.stamina_cost > 1.0f)
+                    throw std::runtime_error(d.id + ": wear.stamina_cost is a share, -0.5 to 1");
+                d.stack = 1;
+            }
             if (d.kind == ItemKind::Food) {
                 const jsonlite::Value& f = e.at("food");
                 d.food.health = float(f.number("health"));

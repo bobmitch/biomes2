@@ -60,7 +60,9 @@ struct Motion {
 enum class EatResult { Eaten, Refreshed, Replaced, SameFood, TooFull, NotFood };
 
 // Why a craft did not happen. Ok is the only one that spends anything.
-enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, Missing, NoRoom, NeedsBuilding, Dead };
+// AtStation: the station is in reach, but the thing is MADE AT it -- E on the
+// station opens its crafting -- and the player is not using it.
+enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, AtStation, Missing, NoRoom, NeedsBuilding, Dead };
 
 class Survival {
 public:
@@ -114,6 +116,14 @@ public:
     // whole of phase 1.
     void set_stations(const std::vector<std::pair<std::string, int> >& s) { stations_ = s; }
     int station_level(const std::string& name) const;   // 0 for none in reach
+    // The station the player is USING (E on it opened its crafting), or ""
+    // for the hands (the inventory opened with Tab). An ITEM recipe with a
+    // station is made only there: in reach is not enough (AtStation). A
+    // build recipe is the hammer's and only needs the station in reach.
+    void set_at_station(const std::string& s) { at_station_ = s; }
+    const std::string& at_station() const { return at_station_; }
+    // craft_message with the station named: "Made at a tanning rack".
+    std::string craft_why(int recipe, CraftResult r) const;
 
     // Has this item ever been held? The discovery set, saved.
     bool held(const std::string& id) const { return held_.count(id) != 0; }
@@ -157,6 +167,18 @@ public:
     const Journal& journal() const { return journal_; }
 
     int equipped() const { return equipped_; }   // a slot, -1 for empty hands
+    // CLOTHING: the inventory slot worn on each part of the body (head,
+    // chest, legs), -1 for none. Worn things stay in the bag, marked, as the
+    // equipped tool does; using one puts it on or takes it off.
+    int worn(int part) const;
+    float armor() const;           // every worn garment's, summed
+    float stamina_scale() const;   // 1 + every worn garment's stamina_cost, at least 0.25
+    // A PHYSICAL BLOW (a creature, a falling tree) through the armour:
+    // Valheim's curve -- under half the blow, armour comes straight off it;
+    // over, the blow is dmg^2 / (4 armour), so armour never makes one
+    // vanish. Takes the health and returns what was taken.
+    float hit(float dmg);
+    static float armor_reduce(float dmg, float armor);
     ToolUse hand() const;
 
     void damage(float hp);
@@ -293,6 +315,7 @@ private:
     std::set<std::string> held_;                 // every item id ever held
     std::vector<unsigned char> known_;           // parallel to the recipe table
     std::vector<std::pair<std::string, int> > stations_;
+    std::string at_station_;
     Journal journal_;
     Inventory inv_;
     std::vector<ActiveFood> foods_;
@@ -300,6 +323,10 @@ private:
     float regen_timer_ = 0.0f;
     float since_use_ = 100.0f;
     int   equipped_ = -1;
+    int   worn_[kWearSlots] = {-1, -1, -1};
+    // The equipped and worn slots that no longer hold what they did: an
+    // emptied slot, or a different kind of thing in it.
+    void fix_slots();
     bool  dead_ = false;
     bool  airborne_ = false;
     bool  free_materials_ = false;   // the debug dial above; never saved
