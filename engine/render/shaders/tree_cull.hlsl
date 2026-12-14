@@ -33,7 +33,7 @@ struct ModelInfo {
     uint  first0, count0, base0;
     uint  first1, count1, base1;
     uint  species;
-    uint  pad;
+    uint  cores;   // the crown core's index count: LOD 0 in the low 16 bits, LOD 1 the high
 };
 
 cbuffer TreeFrame : register(b0) {
@@ -180,10 +180,37 @@ void cs_cull(uint3 id : SV_DispatchThreadID) {
     }
 }
 
+// After the draw_count() counted draws, 4 x model_count more that read the
+// same lists: every level's SHELL (its indices less the core at their end),
+// then every level's CORE alone. The depth prepass draws the cores first,
+// with a pipeline that does not discard, then the shells (tree_renderer.cpp).
 [numthreads(64, 1, 1)]
 void cs_args(uint3 id : SV_DispatchThreadID) {
     const uint d = id.x;
-    if (d >= draw_count()) return;
+    const uint nm2 = model_count * 2u;
+    if (d >= draw_count() + 2u * nm2) return;
+    if (d >= draw_count()) {
+        const uint e = d - draw_count();
+        const bool core = e >= nm2;
+        const uint j = core ? e - nm2 : e;   // the counted list this draw reads
+        const uint2 sj = g_slots[j];
+        const uint nj = min(g_counters[j], sj.y);
+        const bool l1 = j >= model_count;
+        const ModelInfo mj = g_models[l1 ? j - model_count : j];
+        const uint fst = l1 ? mj.first1 : mj.first0;
+        const uint cnt = l1 ? mj.count1 : mj.count0;
+        const uint cc = l1 ? (mj.cores >> 16) : (mj.cores & 0xFFFFu);
+        const uint first2 = core ? fst + cnt - cc : fst;
+        const uint count2 = core ? cc : cnt - cc;
+        const uint a2 = d * 6u;
+        g_args[a2 + 0] = sj.x;
+        g_args[a2 + 1] = count2;
+        g_args[a2 + 2] = count2 > 0u ? nj : 0u;
+        g_args[a2 + 3] = first2;
+        g_args[a2 + 4] = 0u;
+        g_args[a2 + 5] = 0u;
+        return;
+    }
     const uint2 s = g_slots[d];
     const uint n = min(g_counters[d], s.y);
     uint first = 0u, count = 0u, base = 0u;

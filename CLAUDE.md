@@ -2097,6 +2097,36 @@ trees hidden behind rock (0 PS invocations, which is how it showed).
   tree shadow casters 2.3 (cascade 0's LOD 0 1.3), terrain 1.7, tree colour
   1.3. Cracks 0, as before.
 
+**Crown cores: a solid middle and a shell of cards** (2026-12-13; SHIPPED
+AT LOD 1, LOD 0 under review -- `tree_mesh.h`'s `CrownTuning`, `crown_core`
+in `tree_mesh.cpp`, `kKindCore`). A crown of cards is ~24 layers deep and its
+discarding depth prepass pays the leaf test on every one: the cost of a crown
+is the card area it rasterises. A broadleaf crown now ends in a lumpy solid
+CORE (an icosphere, its radius each way a low percentile of where that
+direction's leaf cards are) whose indices are the last `core_count` of its
+level. The prepass draws every core first with a pixel shader that never
+discards (`ps_mesh_core_depth`, `[earlydepthstencil]`), then the shells; the
+sun's cascades do the same. **The win is the hardware's coarse depth test**:
+a solid surface covers whole screen tiles and the cards behind it are
+thrown away before they are shaded, which no draw ORDER could do (see "The
+frame profile"). Cards wholly inside the core are removed after the build,
+so no random draw moves and LOD 0 and 1 keep the same branches. The core is
+foliage to every shader (wind, the colour pass, the bake), shaded as leaves
+with its normal and colour broken up at a cluster's size, absent from felled
+pieces and from a level under half way through a cross-fade (it cannot
+dither). Measured on bob1's hut view at 4K, tree work 5.13 / 5.43 ms
+(12:00 / 22:00): LOD 1 cores 4.27 / 4.43; cores at both levels 3.49 /
+3.79, prepass invocations 5.7 / 6.5 -> 3.2 / 3.0 a pixel. **The look is
+the open question**: cores make crowns fuller and smoother with fewer sky
+holes, and at 15 m a LOD 0 core shows through a birch's sparse leaves as a
+smooth blob; a smaller core (size 0.6, 20th percentile) hides better and
+saves only 0.56 ms. **LOD 1 cores ship (-0.86 / -1.00 ms), approved on
+the stills; LOD 0 waits on a per-species round.** Switches:
+`BIOMES_CROWN_LODS` ("1" LOD 1, the default; "01" both; "none"), `BIOMES_CROWN_CORE_SIZE`, `_PCT`, `_CONE`, `_LUMP`, `_AO`,
+`_CULL`, `BIOMES_CROWN_CORE_SHADOW=0`, `BIOMES_CROWN_CORE_DRAW=0` (cores
+drawn with the shells: no early depth), `kCoreBumpy` in trees.hlsl. Every
+shot report now lists the six nearest trees, for framing a tree still.
+
 **Felling, and what a felled tree is worth** (`TreeFelling`, tuning in
 items.json's `logs` block -- gameplay data, outside the golden hash).
 Trunks within 40 m of the player are static capsules; a click swings the

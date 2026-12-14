@@ -60,6 +60,15 @@ class Builder {
 public:
     Builder(TreeMesh& m) : m_(m) {}
 
+    // The crown's shell (crown_tuning): a leaf cluster deeper in the crown
+    // than `shell` emits no cards. It still DRAWS its randoms -- `mute`
+    // drops the cards after the cluster has rolled them -- so every branch
+    // after it lands where it did, at both levels (the willow's lesson).
+    float shell = 0.0f;
+    bool  mute = false;
+    // Whether this level gets a core (crown_core).
+    bool  core = false;
+
     // A tube through the nodes with `sides` sides, frames parallel-transported
     // so it does not twist. v runs along the length in metres.
     void tube(const std::vector<Node>& n, int sides) {
@@ -135,6 +144,7 @@ public:
     // A leaf card: centre, half-extent vectors, the normal it is lit with.
     void card(const V3& c, const V3& hu, const V3& hv, const V3& light_n, uint32_t kind,
               float seed, float sway, float ao) {
+        if (mute) return;
         const uint32_t base = static_cast<uint32_t>(m_.v.size());
         const V3 corners[4] = {c - hu - hv, c + hu - hv, c + hu + hv, c - hu + hv};
         const float uvs[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
@@ -391,9 +401,12 @@ std::vector<Node> branch_nodes(const V3& s, V3 d, float Ln, float rb, float tip_
 
 void leaf_cluster(Builder& b, const V3& at, float size, int cards, uint32_t kind,
                   const Crown& cr, float sway, Rng& rng) {
-    const float depth = clamp01(cr.depth(at));
+    const float depth_raw = cr.depth(at);
+    const float depth = clamp01(depth_raw);
     const float ao = 0.3f + 0.7f * depth * depth;
     const V3 out = cr.outward(at);
+    const bool was = b.mute;
+    if (b.shell > 0.0f && depth_raw < b.shell) b.mute = true;
     const V3 ln = norm(out * 0.75f + V3(0, 0.45f, 0));
     for (int c = 0; c < cards; ++c) {
         const V3 jitter(rng.range(-1, 1), rng.range(-0.6f, 0.6f), rng.range(-1, 1));
@@ -406,7 +419,181 @@ void leaf_cluster(Builder& b, const V3& at, float size, int cards, uint32_t kind
         const float s = size * rng.range(0.8f, 1.2f) * 0.5f;
         b.card(ctr, hu * s, hv * s, ln, kind, rng.uni(), sway, ao);
     }
+    b.mute = was;
 }
+
+// THE CROWN'S CORE. A crown of cards alone is two dozen layers deep where it
+// is thickest, and a depth prepass that discards pays its leaf test on every
+// one of them: the cost of a crown is the card area it rasterises, and the
+// order it is drawn in cannot help (CLAUDE.md, Trees). The core is a solid,
+// lumpy ellipsoid inside the cards: no leaf test, so it is drawn first in a
+// depth pass with no pixel shader at all, early depth rejects whatever of it
+// is hidden, and a SOLID surface fills whole screen tiles -- which is what
+// the hardware's coarse depth test needs to throw away the cards behind it
+// before they are shaded. The cards that would have been inside it go
+// (Builder::shell); the cards outside it are the crown's ragged edge, which
+// is where the leaf pattern shows. Lit as foliage, darker: it is the inside.
+// Its own generator (a copy of the tree's state), so nothing else moves.
+void crown_core(Builder& b, const Crown& cr, float cx, float cz, int subdiv, const Rng& tree_rng) {
+    const CrownTuning& t = crown_tuning();
+    TreeMesh& m = b.mesh();
+    Rng rng(tree_rng.s ^ 0xC0DE5EEDu);
+    // The leaf cards already built: their centres are what the core is cut
+    // to, because the crown's ellipsoid is not where the leaves are -- they
+    // gather at the branch ends, and a lower crown is often bare. An
+    // ellipsoid core stood out of the cards there as a smooth dark blob.
+    struct Card { size_t at; V3 c; float half; };
+    std::vector<Card> cards;
+    for (size_t i = 0; i + 6 <= m.idx.size();) {
+        const uint32_t q0 = m.idx[i];
+        const float k = q0 < m.v.size() ? m.v[q0].kind : -1.0f;
+        if ((k == float(kKindLeaf) || k == float(kKindNeedle)) && m.idx[i + 3] == q0 && m.idx[i + 5] == q0 + 3) {
+            V3 c(0, 0, 0);
+            for (int e = 0; e < 4; ++e) c = c + V3(m.v[q0 + e].pos[0], m.v[q0 + e].pos[1], m.v[q0 + e].pos[2]);
+            c = c * 0.25f;
+            const V3 a(m.v[q0].pos[0], m.v[q0].pos[1], m.v[q0].pos[2]);
+            Card cd = {i, c, len(a - c)};
+            cards.push_back(cd);
+            i += 6;
+        } else {
+            i += 3;
+        }
+    }
+    if (cards.size() < 8) return;
+    V3 C(0, 0, 0);
+    for (const Card& cd : cards) C = C + cd.c;
+    C = C * (1.0f / float(cards.size()));
+    // An icosahedron, subdivided and pushed out to the unit sphere.
+    const float g = 1.6180339887f;
+    std::vector<V3> p = {V3(-1, g, 0), V3(1, g, 0), V3(-1, -g, 0), V3(1, -g, 0), V3(0, -1, g), V3(0, 1, g),
+                         V3(0, -1, -g), V3(0, 1, -g), V3(g, 0, -1), V3(g, 0, 1), V3(-g, 0, -1), V3(-g, 0, 1)};
+    for (V3& q : p) q = norm(q);
+    std::vector<uint32_t> f = {0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2,
+                               10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5,
+                               2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+    for (int s = 0; s < subdiv; ++s) {
+        std::vector<uint32_t> nf;
+        std::vector<std::pair<uint64_t, uint32_t> > mid;
+        auto midpoint = [&](uint32_t a, uint32_t c) {
+            const uint64_t key = a < c ? (uint64_t(a) << 32) | c : (uint64_t(c) << 32) | a;
+            for (const auto& e : mid) if (e.first == key) return e.second;
+            p.push_back(norm((p[a] + p[c]) * 0.5f));
+            mid.push_back(std::make_pair(key, uint32_t(p.size() - 1)));
+            return uint32_t(p.size() - 1);
+        };
+        for (size_t i = 0; i < f.size(); i += 3) {
+            const uint32_t a = f[i], c = f[i + 1], d = f[i + 2];
+            const uint32_t ab = midpoint(a, c), bc = midpoint(c, d), ca = midpoint(d, a);
+            const uint32_t q[12] = {a, ab, ca, c, bc, ab, d, ca, bc, ab, bc, ca};
+            nf.insert(nf.end(), q, q + 12);
+        }
+        f.swap(nf);
+    }
+    // The radius each way: a low percentile (core_pct) of how far the cards
+    // in a cone round that direction lie from the middle, times core_size.
+    // Where no card is near the direction the core draws in to a stub.
+    const float rmin = 0.15f * std::min(cr.rx, cr.ry);
+    std::vector<float> rad(p.size(), rmin);
+    std::vector<float> dists;
+    for (size_t i = 0; i < p.size(); ++i) {
+        dists.clear();
+        for (const Card& cd : cards) {
+            const V3 v = cd.c - C;
+            const float l = len(v);
+            if (l < 1e-3f) continue;
+            if (dot(v * (1.0f / l), p[i]) > t.core_cone) dists.push_back(l);
+        }
+        if (dists.size() < 3) continue;
+        std::sort(dists.begin(), dists.end());
+        const float q = dists[std::min(dists.size() - 1, size_t(t.core_pct * float(dists.size())))];
+        rad[i] = std::max(rmin, t.core_size * q);
+    }
+    // Smoothed over neighbours twice, so one empty cone is a dent, not a pit.
+    for (int it = 0; it < 2; ++it) {
+        std::vector<float> acc(p.size(), 0.0f), wsum(p.size(), 0.0f);
+        for (size_t i = 0; i < f.size(); i += 3)
+            for (int k = 0; k < 3; ++k) {
+                acc[f[i + k]] += rad[f[i + (k + 1) % 3]] + rad[f[i + (k + 2) % 3]];
+                wsum[f[i + k]] += 2.0f;
+            }
+        for (size_t i = 0; i < p.size(); ++i) rad[i] = 0.5f * rad[i] + 0.5f * acc[i] / std::max(wsum[i], 1.0f);
+    }
+    // The lumps on top: a handful of broad swellings.
+    V3 lump_dir[7];
+    float lump_w[7];
+    for (int k = 0; k < 7; ++k) {
+        lump_dir[k] = norm(V3(rng.range(-1, 1), rng.range(-0.6f, 1.0f), rng.range(-1, 1)));
+        lump_w[k] = rng.range(0.4f, 1.0f);
+    }
+    std::vector<V3> pos(p.size());
+    for (size_t i = 0; i < p.size(); ++i) {
+        float bump = 0.0f;
+        for (int k = 0; k < 7; ++k) {
+            const float d = std::max(0.0f, dot(p[i], lump_dir[k]));
+            bump += lump_w[k] * d * d * d;
+        }
+        rad[i] *= 1.0f + t.core_lump * (bump - 0.35f);
+        pos[i] = C + p[i] * rad[i];
+    }
+    (void)cx; (void)cz;
+    // The cards wholly inside the core are drawn over by it from every side:
+    // they go (core_cull). After the fact, so no random draw moves.
+    if (t.core_cull > 0.0f) {
+        auto inside = [&](const V3& x) {
+            const V3 v = x - C;
+            const float l = len(v);
+            if (l < 1e-4f) return true;
+            const V3 d = v * (1.0f / l);
+            size_t best = 0;
+            float bd = -2.0f;
+            for (size_t i = 0; i < p.size(); ++i) {
+                const float dd = dot(d, p[i]);
+                if (dd > bd) { bd = dd; best = i; }
+            }
+            return l < rad[best] * t.core_cull;
+        };
+        std::vector<char> drop(m.idx.size(), 0);
+        for (const Card& cd : cards) {
+            const uint32_t q0 = m.idx[cd.at];
+            bool all = true;
+            for (int e = 0; e < 4 && all; ++e)
+                all = inside(V3(m.v[q0 + e].pos[0], m.v[q0 + e].pos[1], m.v[q0 + e].pos[2]));
+            if (all) for (int e = 0; e < 6; ++e) drop[cd.at + e] = 1;
+        }
+        std::vector<uint32_t> kept;
+        kept.reserve(m.idx.size());
+        for (size_t i = 0; i < m.idx.size(); ++i) if (!drop[i]) kept.push_back(m.idx[i]);
+        m.idx.swap(kept);
+    }
+    std::vector<V3> nrm(p.size(), V3(0, 0, 0));
+    for (size_t i = 0; i < f.size(); i += 3) {
+        const V3 n = cross(pos[f[i + 1]] - pos[f[i]], pos[f[i + 2]] - pos[f[i]]);
+        for (int k = 0; k < 3; ++k) nrm[f[i + k]] = nrm[f[i + k]] + n;
+    }
+    const uint32_t base = static_cast<uint32_t>(m.v.size());
+    const size_t first = m.idx.size();
+    for (size_t i = 0; i < p.size(); ++i) {
+        TreeVertex v = {};
+        v.pos[0] = pos[i].x; v.pos[1] = pos[i].y; v.pos[2] = pos[i].z;
+        V3 n = norm(nrm[i]);
+        if (dot(n, p[i]) < 0.0f) n = n * -1.0f;
+        v.nrm[0] = n.x; v.nrm[1] = n.y; v.nrm[2] = n.z;
+        // The crown's own sway at the core's height; no flutter (vs_mesh
+        // flutters cards only).
+        v.sway = 0.0f;
+        v.ao = t.core_ao * (0.85f + 0.3f * clamp01(0.5f + 0.5f * p[i].y));
+        v.kind = float(kKindCore);
+        v.seed = rng.uni();
+        m.v.push_back(v);
+    }
+    for (size_t i = 0; i < f.size(); i += 3) {
+        m.idx.push_back(base + f[i]);
+        m.idx.push_back(base + f[i + 2]);
+        m.idx.push_back(base + f[i + 1]);
+    }
+    m.core_count = uint32_t(m.idx.size() - first);
+}
+
 
 // Leaves on short twigs off a branch, so the foliage fills the crown's volume
 // instead of lining the branches: a cluster at the end of each twig.
@@ -496,6 +683,8 @@ void build_broadleaf(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lo
     }
     // Close the top of the crown over the trunk's end.
     if (!weeping) leaf_cluster(b, V3(axis.back().x, 0.9f * H, axis.back().z), leaf, lod == 0 ? 6 : 3, kKindLeaf, cr, 0.7f, rng);
+    // The solid middle, last: its indices are the end of the level's.
+    if (!weeping && b.core) crown_core(b, cr, 0.0f, 0.0f, lod == 0 ? 2 : 1, rng);
 }
 
 void build_conifer(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, Rng& rng) {
@@ -617,6 +806,32 @@ void build_snag(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, Rn
 
 }  // namespace
 
+const CrownTuning& crown_tuning() {
+    static const CrownTuning t = [] {
+        CrownTuning c;
+        auto num = [](const char* name, float& v) {
+            if (const char* e = std::getenv(name)) v = float(std::atof(e));
+        };
+        if (const char* e = std::getenv("BIOMES_CROWN_LODS")) {
+            c.core_lods = 0;
+            for (const char* q = e; *q; ++q) {
+                if (*q == '0') c.core_lods |= 1;
+                if (*q == '1') c.core_lods |= 2;
+            }
+        }
+        num("BIOMES_CROWN_CORE_SIZE", c.core_size);
+        num("BIOMES_CROWN_CORE_LUMP", c.core_lump);
+        num("BIOMES_CROWN_CORE_AO", c.core_ao);
+        num("BIOMES_CROWN_SHELL", c.shell);
+        num("BIOMES_CROWN_CORE_PCT", c.core_pct);
+        num("BIOMES_CROWN_CORE_CONE", c.core_cone);
+        num("BIOMES_CROWN_CORE_CULL", c.core_cull);
+        if (const char* e = std::getenv("BIOMES_CROWN_CORE_SHADOW")) c.core_shadow = e[0] != '0';
+        return c;
+    }();
+    return t;
+}
+
 bool load_tree_looks(const worldgen::ArchetypeTable& table, const char* json_path,
                      std::vector<TreeLook>& out, std::string& error) {
     out.clear();
@@ -678,6 +893,9 @@ TreeModel build_tree_model(const TreeLook& look, uint32_t species, uint32_t vari
         Rng rng(0x51EDu ^ (species * 0x9E3779B1u) ^ (variant * 0x85EBCA77u));
         TreeMesh& m = tm.lod[lod];
         Builder b(m);
+        const CrownTuning& ct = crown_tuning();
+        b.core = (ct.core_lods & (1 << lod)) != 0;
+        b.shell = b.core ? ct.shell : 0.0f;
         switch (look.form) {
         case TreeForm::Broadleaf: build_broadleaf(b, m, look, H, lod, false, rng); break;
         case TreeForm::Weeping:   build_broadleaf(b, m, look, H, lod, true, rng); break;

@@ -30,8 +30,34 @@ enum class TreeForm : uint32_t { Broadleaf = 0, Weeping, Conifer, Pine, Shrub, S
 
 // Vertex kinds, read by the shader.
 enum TreeVertexKind : uint32_t {
-    kKindBark = 0, kKindLeaf = 1, kKindNeedle = 2, kKindCapUp = 3, kKindCapDown = 4
+    kKindBark = 0, kKindLeaf = 1, kKindNeedle = 2, kKindCapUp = 3, kKindCapDown = 4,
+    // THE CROWN'S CORE (tree_mesh.cpp, crown_core): a solid, lumpy mass
+    // inside the leaf cards, foliage to every shader but with no leaf test,
+    // so it draws in a depth pass that does not discard. Its indices are the
+    // last `core_count` of its level's (TreeMesh::core_count).
+    kKindCore = 5
 };
+
+// How the crowns are built: a solid core and a shell of cards. Read once
+// from the environment at startup (crown_tuning, tree_mesh.cpp), so a look
+// can be tuned without a rebuild; the defaults are the shipping crown.
+struct CrownTuning {
+    int   core_lods = 2;        // bit 0: LOD 0 gets a core, bit 1: LOD 1   (BIOMES_CROWN_LODS, "01" / "1" / "")
+    // The core's radius each way is core_size x the core_pct percentile of
+    // how far the leaf cards in a cone (cos > core_cone) round that way lie.
+    float core_size = 0.85f;    // (BIOMES_CROWN_CORE_SIZE)
+    float core_pct = 0.3f;      // (BIOMES_CROWN_CORE_PCT)
+    float core_cone = 0.8f;     // (BIOMES_CROWN_CORE_CONE)
+    float core_lump = 0.15f;    // how far its surface swells and dips          (BIOMES_CROWN_CORE_LUMP)
+    float core_ao = 0.6f;       // the core's own occlusion: it is the inside    (BIOMES_CROWN_CORE_AO)
+    // A card whose four corners are all inside core_cull x the core's radius
+    // is dropped: hidden from every side. 0 keeps every card.  (BIOMES_CROWN_CORE_CULL)
+    float core_cull = 0.95f;
+    float shell = 0.0f;         // a leaf cluster deeper than this is dropped: 0 the crown's middle,
+                                // 1 its surface; 0 keeps every card                (BIOMES_CROWN_SHELL)
+    bool  core_shadow = true;   // the core casts into the sun's cascades        (BIOMES_CROWN_CORE_SHADOW)
+};
+const CrownTuning& crown_tuning();
 
 // Metres above the trunk base where a tree is felled.
 static const float kCutHeight = 0.55f;
@@ -86,6 +112,8 @@ static_assert(sizeof(TreeVertex) == 48, "TreeVertex is read as a StructuredBuffe
 struct TreeMesh {
     std::vector<TreeVertex> v;
     std::vector<uint32_t>   idx;
+    // The crown's core: the last core_count of idx (kKindCore), 0 for none.
+    uint32_t core_count = 0;
     // The trunk's own axis, as build_trunk sampled it: height, radius and
     // where the centre has wandered to, from the cut upward. A log chopped
     // into pieces needs both to close each end with a disc, and the mesh's

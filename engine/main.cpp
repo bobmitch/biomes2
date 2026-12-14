@@ -797,6 +797,26 @@ void chop_origin(float eye[3]) {
 // a ray straight down its axis, which must hit a PROP near the mesh's top --
 // not the terrain under it, and not nothing.
 void write_rock_report(FILE* f, float x, float z, bool probe) {
+    // The nearest standing trees, for framing a tree still with a --cam:
+    // --pick marches the terrain and never hits a trunk.
+    {
+        std::vector<std::pair<float, const worldgen::TreeInstance*> > close;
+        for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+            const float dx = t.x - x, dz = t.z - z;
+            close.push_back(std::make_pair(dx * dx + dz * dz, &t));
+        }
+        const size_t k = (std::min)(close.size(), size_t(6));
+        std::partial_sort(close.begin(), close.begin() + k, close.end(),
+                          [](const std::pair<float, const worldgen::TreeInstance*>& a,
+                             const std::pair<float, const worldgen::TreeInstance*>& b) { return a.first < b.first; });
+        const std::vector<worldgen::TreeSpecies>& sp = g_renderer.world().table().trees.species;
+        for (size_t i = 0; i < k; ++i) {
+            const worldgen::TreeInstance& t = *close[i].second;
+            std::fprintf(f, "  tree %s (variant %u): (%.1f, %.1f, %.1f) %.1f m tall, %.0f m away\n",
+                         t.species < sp.size() ? sp[t.species].name.c_str() : "?", unsigned(t.variant % 4u),
+                         t.x, t.y, t.z, t.height, std::sqrt(close[i].first));
+        }
+    }
     const std::vector<worldgen::RockInstance>& rs = g_renderer.rock_field().rocks();
     const worldgen::RockTable& rt = g_renderer.world().table().rocks;
     const size_t nk = rt.kinds.size();
