@@ -1425,6 +1425,50 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   body does not get, so beside a candle the walls read warmer than the
   body. A creature past the camera's 20 m gather is lit as the open air
   even inside a building. [The player character]
+- **MetaHumans as a better character, for later** (looked into
+  2026-12-14; nothing built, parked under "visual polish is deferred").
+  - **The licence is not the blocker.** Since UE 5.6 (June 2025),
+    MetaHumans may be used in any engine, a custom one included. They come
+    under the standard Unreal licence: free under $1M revenue, Unreal's
+    standard terms above it. Press coverage says the characters are
+    "non-engine products", so a game built outside Unreal owes no 5%
+    royalty. Two things to re-check before relying on it:
+    - Shipping Epic's RigLogic runtime CODE in our engine may not count as
+      a non-engine product.
+    - A forum post says the FAQ forbids using MetaHumans for deep
+      learning; the official text did not confirm it.
+
+    Making the characters still needs Unreal (MetaHuman Creator is inside
+    it now), so its EULA covers the tooling. Ready-made MetaHumans can
+    also be bought on Fab. Sources: metahuman.com/license, CG Channel
+    2025-06-04 ("You can now sell MetaHumans, or use them in Unity or
+    Godot").
+  - **What fits already**: the body skeleton is the UE5 mannequin's, which
+    is ours, so the retarget at load and the UAL clips should mostly carry
+    over (MetaHuman's extra twist and corrective joints can be ignored
+    at first). The skinned draw and the packer are the right shape.
+  - **What does not**:
+    - The face, which is where the quality is: hundreds of joints,
+      corrective blend shapes and animated wrinkle maps, all driven by
+      RigLogic from a DNA file. We have no blend shapes and no facial
+      animation, and the face may want more than four joint influences a
+      vertex.
+    - Skin wants subsurface scattering (none here; without it, it reads
+      waxy).
+    - Hair is strands up close and cards further out; we would take the
+      cards.
+    - Eyes and teeth have their own shading.
+    - MetaHuman makes humans only: the mimic, the Satyr Lord and the
+      animals would stay procedural or kit, which may look mismatched.
+  - **The order if it is ever done**:
+    1. A mid-LOD body and head with hair cards, no face rig, through
+       `pack_character.py`: a day or two, and it says whether the rest is
+       worth it.
+    2. Skin SSS and eye shading.
+    3. A working face. That only pays with dialogue or close cameras; the
+       default camera sits 4.5 m behind the player.
+
+  [The player character]
 
 ## UI and scripting
 
