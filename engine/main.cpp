@@ -16560,6 +16560,48 @@ static int run_sea_report(const char* path) {
     for (int b = 0; b < 6; ++b) std::fprintf(f, "  %-13s %5.1f%%\n", names[b], 100.0 * bins[b] / samples);
     std::fprintf(f, "  biggest swell %.2f m\n", worst_swell);
 
+    // 4b. The climate: the share of time the sky is clear, rains and
+    // thunders, against archetypes.json's weather.climate. The dial alone
+    // (no lags), 32 seeds of a day each, so the sample is ~5,000 periods of
+    // the storm noise and the shares are good to about a per cent.
+    {
+        const engine::WeatherSettings& ws = weather.settings();
+        const int seeds = 32, per = 8640;  // a day at 10 s
+        long n_clear = 0, n_rain = 0, n_thunder = 0, total = 0;
+        double rain_spell = 0.0, dry_spell = 0.0;
+        long rain_spells = 0, dry_spells = 0;
+        for (int sd = 0; sd < seeds; ++sd) {
+            weather.set_seed(uint32_t(100 + sd));
+            bool was_rain = false;
+            double run = 0.0;
+            for (int k = 0; k < per; ++k) {
+                const float s = weather.storm_at(double(k) * 10.0);
+                const bool r = s > ws.rain_storm[0];
+                n_clear += s < engine::Weather::kClearStorm;
+                n_rain += r;
+                n_thunder += s > ws.thunder_storm;
+                ++total;
+                if (k > 0 && r != was_rain) {
+                    if (was_rain) { rain_spell += run; ++rain_spells; } else { dry_spell += run; ++dry_spells; }
+                    run = 0.0;
+                }
+                was_rain = r;
+                run += 10.0;
+            }
+        }
+        const double c = double(n_clear) / total, r = double(n_rain) / total, t = double(n_thunder) / total;
+        const bool c_ok = std::fabs(c - ws.clear) < 0.03, r_ok = std::fabs(r - ws.rain) < 0.03,
+                   t_ok = std::fabs(t - ws.thunder) < 0.02;
+        std::fprintf(f, "\n4b. the climate, seeds 100-131, a day each:\n");
+        std::fprintf(f, "  clear   %5.1f%% (data %4.1f%%) %s\n", 100.0 * c, 100.0 * ws.clear, c_ok ? "PASS" : "FAIL");
+        std::fprintf(f, "  rain    %5.1f%% (data %4.1f%%) %s\n", 100.0 * r, 100.0 * ws.rain, r_ok ? "PASS" : "FAIL");
+        std::fprintf(f, "  thunder %5.1f%% (data %4.1f%%) %s\n", 100.0 * t, 100.0 * ws.thunder, t_ok ? "PASS" : "FAIL");
+        std::fprintf(f, "  a shower lasts %.1f min on average, the dry spell between %.1f min\n",
+                     rain_spells ? rain_spell / rain_spells / 60.0 : 0.0, dry_spells ? dry_spell / dry_spells / 60.0 : 0.0);
+        if (!(c_ok && r_ok && t_ok)) ok = false;
+        weather.set_seed(1);
+    }
+
     std::fprintf(f, "\nmean surface height must stay at sea level: worst |mean| %.4f m -> %s\n",
                  worst_mean, worst_mean <= 0.05 ? "PASS" : "FAIL (the sea rises with the weather)");
     const bool inv_ok = inv_miss <= 0.001;

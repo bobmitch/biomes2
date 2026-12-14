@@ -3,8 +3,10 @@
 #include "worldgen/assign/json_lite.h"
 #include "worldgen/world.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 namespace engine {
 
@@ -13,6 +15,53 @@ const double kTwoPi = 6.283185307179586;
 const float kG = 9.81f;
 
 }  // namespace
+
+// The raw storm noise is (a + 0.35 b) / 1.35 of two eased value noises, and
+// sampled at a uniformly random time each is an eased blend of two uniform
+// hashes at a uniform fraction. Its distribution does not depend on the seed,
+// so it is sampled once here, from the hash, and kept as quantiles.
+Weather::Weather() {
+    const int n = 65536;
+    std::vector<float> v(n);
+    auto u01 = [](uint64_t k) { return float(worldgen::hash64(k) >> 40) / 16777216.0f; };
+    for (int i = 0; i < n; ++i) {
+        const uint64_t k = 0xC11A7Eull * 1000003ull + uint64_t(i) * 8ull;
+        auto eased = [&](uint64_t j) {
+            const float a = u01(k + j), b = u01(k + j + 1), f = u01(k + j + 2);
+            return a + (b - a) * (f * f * (3.0f - 2.0f * f));
+        };
+        v[i] = (eased(0) + 0.35f * eased(3)) / 1.35f;
+    }
+    std::sort(v.begin(), v.end());
+    for (int q = 0; q <= kCdf; ++q) quantile_[q] = v[size_t(double(q) / kCdf * (n - 1))];
+}
+
+float Weather::uniform_of(float x) const {
+    if (x <= quantile_[0]) return 0.0f;
+    if (x >= quantile_[kCdf]) return 1.0f;
+    const float* hi = std::upper_bound(quantile_, quantile_ + kCdf + 1, x);
+    const int j = int(hi - quantile_);  // quantile_[j - 1] <= x < quantile_[j]
+    const float a = quantile_[j - 1], b = quantile_[j];
+    const float f = b > a ? (x - a) / (b - a) : 0.0f;
+    return (float(j - 1) + f) / float(kCdf);
+}
+
+// A uniform u to the dial, through the climate's knots: (0, 0), (clear,
+// kClearStorm), (1 - rain, rain_storm[0]), (1 - thunder, thunder_storm),
+// (1, 1). The loader has checked they rise.
+float Weather::climate_curve(float u) const {
+    const WeatherSettings& s = settings_;
+    const float ux[5] = {0.0f, s.clear, 1.0f - s.rain, 1.0f - s.thunder, 1.0f};
+    const float sy[5] = {0.0f, kClearStorm, s.rain_storm[0], s.thunder_storm, 1.0f};
+    for (int k = 1; k < 5; ++k) {
+        if (u <= ux[k] || k == 4) {
+            const float w = ux[k] - ux[k - 1];
+            const float f = w > 0.0f ? (u - ux[k - 1]) / w : 1.0f;
+            return sy[k - 1] + (sy[k] - sy[k - 1]) * (f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f));
+        }
+    }
+    return 1.0f;
+}
 
 bool Weather::load(const char* archetypes_path, std::string& error) {
     try {
@@ -44,6 +93,19 @@ bool Weather::load(const char* archetypes_path, std::string& error) {
             s.puddle_s[0] = float(w.array("puddle_s").at(0).num);
             s.puddle_s[1] = float(w.array("puddle_s").at(1).num);
         }
+        if (w.has("lightning") && w.at("lightning").has("storm"))
+            s.thunder_storm = float(w.at("lightning").array("storm").at(0).num);
+        if (w.has("climate")) {
+            const jsonlite::Value& c = w.at("climate");
+            if (c.has("clear")) s.clear = float(c.number("clear"));
+            if (c.has("rain")) s.rain = float(c.number("rain"));
+            if (c.has("thunder")) s.thunder = float(c.number("thunder"));
+        }
+        // The knots must rise in both share and dial, or the curve folds.
+        if (!(s.clear >= 0.0f && s.thunder >= 0.0f && s.rain >= s.thunder && s.clear + s.rain <= 1.0f))
+            throw std::runtime_error("climate needs 0 <= thunder <= rain and clear + rain <= 1");
+        if (!(kClearStorm < s.rain_storm[0] && s.rain_storm[0] < s.thunder_storm && s.thunder_storm < 1.0f))
+            throw std::runtime_error("needs 0.3 < rain_storm[0] < lightning.storm[0] < 1");
     } catch (const std::exception& e) {
         error = std::string("archetypes.json weather: ") + e.what();
         return false;
@@ -71,14 +133,11 @@ float Weather::storm_at(double t) const {
         return std::sqrt(r < 0.0f ? 0.0f : (r > 1.0f ? 1.0f : r));
     }
     const double p = settings_.period_s;
-    // Two octaves, the second a third of the weight. Their sum bunches
-    // towards the middle, so it is stretched back out (clamped: the ends
-    // are calm and a full gale, and both should be reached), then bent a
-    // little towards calm. --sea-report tabulates six hours of it.
-    float n = (noise(1, t / p) + 0.35f * noise(2, t / (p * 0.37))) / 1.35f;
-    n = (n - 0.5f) * 1.4f + 0.5f;
-    n = n < 0.0f ? 0.0f : (n > 1.0f ? 1.0f : n);
-    return std::pow(n, 1.15f);
+    // Two octaves, the second a third of the weight, made uniform by their
+    // own distribution and then shaped by the climate, so the shares in the
+    // data are shares of time. --sea-report measures them.
+    const float n = (noise(1, t / p) + 0.35f * noise(2, t / (p * 0.37))) / 1.35f;
+    return climate_curve(uniform_of(n));
 }
 
 float Weather::rain_for(float storm) const {
