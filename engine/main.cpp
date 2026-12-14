@@ -21,7 +21,7 @@
 //   M           shaded / wireframe
 //   T           surface texture: flat, detail (default), 1 m/10 m grid, both
 //   F5          reload every shader and remesh
-//   F2          write a capture to build/shot.bmp
+//   F2          the frame profile: where the CPU and the GPU spend a frame
 //   click       (once captured) chop the tree in front of you; enough
 //               swings fell it, and the log falls under physics
 //   right click (once captured) dig where the screen centre meets the
@@ -42,6 +42,7 @@
 //               has changed (ADR-015 phase 0); build/reload.txt says what
 // ---------------------------------------------------------------------------
 #include "engine/render/renderer.h"
+#include "engine/render/cpu_profile.h"
 #include "engine/render/water_wave.h"
 #include "engine/render/weather.h"
 #include "engine/render/shader_compile.h"
@@ -1040,7 +1041,6 @@ float g_res_w = 1280.0f, g_res_h = 720.0f;
 // --dig-tunnel's geometry, for --adapt-test's walk in: the entrance (x, z),
 // the heading, the floor's height and the ground's at the entrance.
 struct TestTunnel { bool dug = false; float x0 = 0, z0 = 0, fx = 0, fz = 1, floor_y = 0, h0 = 0; } g_tunnel;
-bool g_want_shot = false;
 // Time of day running on its own (H): an hour every ten seconds.
 bool g_time_lapse = false;
 
@@ -4640,7 +4640,14 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // 1-8 use the hotbar. The UI's script does it when the UI is up
             // (it sees the key first); this is the fallback without one.
             if (wp >= '1' && wp <= '8') { use_hotbar_slot(int(wp - '1')); return 0; }
-            if (wp == VK_F2) { g_want_shot = true; return 0; }
+            // F2 is the frame profile (game/scripts/profile.lua); with no UI
+            // to show it, it still times, and the title bar says the totals.
+            if (wp == VK_F2) {
+                const bool on = !engine::cpu_profile().enabled();
+                engine::cpu_profile().set_enabled(on);
+                g_renderer.set_live_profile(on);
+                return 0;
+            }
             if (wp == VK_INSERT) { jump_to_cave((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1); return 0; }
             if (wp == VK_OEM_MINUS || wp == VK_OEM_PLUS) {
                 // The tree draw-distance slider. Terrain is unaffected: it
@@ -5515,6 +5522,11 @@ engine::ui::DisplayState current_display(HWND hwnd) {
 // while the window stays full screen. No exclusive mode: flip-model
 // borderless presents as fast, and alt-tab never loses the device.
 void apply_display(HWND hwnd, engine::ui::DisplayState d) {
+    // BIOMES_NO_VSYNC=1: present as fast as the frame goes, whatever the
+    // saved settings say -- what --profile-log needs to see the frame's own
+    // cost rather than the display's cadence.
+    static const bool no_vsync = std::getenv("BIOMES_NO_VSYNC") != nullptr;
+    if (no_vsync) d.vsync = false;
     g_renderer.set_vsync(d.vsync);
     MONITORINFO mi = {};
     mi.cbSize = sizeof mi;
@@ -5908,6 +5920,8 @@ void register_tunables() {
     // Trees: the depth prepass, live, for A/B (--no-tree-prepass).
     toggle("tree_prepass", "Trees", "Depth prepass", [&] { return R.tree_prepass(); },
            [&](bool b) { R.set_tree_prepass(b); });
+    toggle("grass_prepass", "Trees", "Grass depth prepass", [&] { return R.grass_prepass(); },
+           [&](bool b) { R.set_grass_prepass(b); });
     // Terrain: its depth prepass, live, for A/B (--no-terrain-prepass).
     toggle("terrain_prepass", "Terrain", "Depth prepass", [&] { return R.terrain_prepass(); },
            [&](bool b) { R.set_terrain_prepass(b); });
@@ -6194,6 +6208,41 @@ void setup_ui(HWND hwnd) {
     g_host.display_modes = [hwnd] { return display_modes(hwnd); };
     g_host.apply_display = [hwnd](const engine::ui::DisplayState& d) { apply_display(hwnd, d); };
     g_host.creatures = [] { return creature_views(); };
+    // The frame profile (F2): the CPU's laps and the GPU's live windows.
+    g_host.set_profile = [](bool on) {
+        engine::cpu_profile().set_enabled(on);
+        g_renderer.set_live_profile(on);
+    };
+    g_host.profile = [] {
+        engine::ui::ProfileView p;
+        const engine::CpuProfile& c = engine::cpu_profile();
+        p.on = c.enabled();
+        p.ready = c.published();
+        p.vsync = g_renderer.vsync();
+        p.width = int(g_renderer.width());
+        p.height = int(g_renderer.height());
+        p.fps = c.fps();
+        p.frame_ms = c.frame_ms();
+        p.frame_max_ms = c.frame_max_ms();
+        for (const engine::CpuProfile::Row& r : c.rows()) {
+            engine::ui::ProfileRow row;
+            row.name = r.name;
+            row.ms = r.ms;
+            row.max_ms = r.max_ms;
+            p.cpu.push_back(row);
+        }
+        const engine::Renderer::LiveGpu& g = g_renderer.live_gpu();
+        p.gpu_ms = g.frame_ms;
+        p.gpu_serial_ms = g.serial_ms;
+        for (size_t i = 0; i < g.passes.size(); ++i) {
+            engine::ui::ProfileRow row;
+            row.name = g.passes[i].first;
+            row.ms = g.passes[i].second.first;
+            row.max_ms = g.passes[i].second.second;
+            p.gpu.push_back(row);
+        }
+        return p;
+    };
     if (g_surv_ok) {
         g_host.player = [] {
             engine::ui::PlayerView p;
@@ -17405,6 +17454,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (tg != std::string::npos) g_renderer.tree_settings().debug = float(std::atof(c2.c_str() + tg + 12));
         if (c2.find("--no-trees") != std::string::npos) g_renderer.set_trees(false);
         if (c2.find("--no-tree-prepass") != std::string::npos) g_renderer.set_tree_prepass(false);
+        if (c2.find("--no-grass-prepass") != std::string::npos) g_renderer.set_grass_prepass(false);
         if (c2.find("--no-terrain-prepass") != std::string::npos) g_renderer.set_terrain_prepass(false);
         if (c2.find("--no-shadows") != std::string::npos) g_renderer.set_shadows(false);
         if (c2.find("--no-foliage") != std::string::npos) g_renderer.set_foliage(false);
@@ -17753,6 +17803,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // Where LOD 0 hands over to LOD 1, in metres: 0 shows LOD 1 up close.
         const size_t tl = c2.find("--tree-lod0");
         if (tl != std::string::npos) g_renderer.tree_settings().lod0_dist = float(std::atof(c2.c_str() + tl + 11));
+        // Where LOD 1 hands over to the impostors, in metres.
+        const size_t tl1 = c2.find("--tree-lod1");
+        if (tl1 != std::string::npos) g_renderer.tree_settings().lod1_dist = float(std::atof(c2.c_str() + tl1 + 11));
     }
     if (lod_fade >= 0) g_renderer.set_lod_fade_frames(lod_fade);
     g_physics.set_column_height([](float x, float z) {
@@ -32355,6 +32408,22 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     int    fps_frames = 0;
     float  t = 0.0f;
 
+    // --profile-log <s>: the F2 readout, open from the first frame, written
+    // to build/profile.txt <s> seconds in, and the window closed. What the
+    // window LOOP costs -- creatures, physics, the UI, presenting -- which
+    // no still can measure, for a person or a script to read afterwards.
+    double profile_log_s = 0.0;
+    {
+        const std::string pcl = cmdline ? cmdline : "";
+        const size_t at = pcl.find("--profile-log");
+        if (at != std::string::npos) profile_log_s = std::atof(pcl.c_str() + at + 13);
+        if (std::getenv("BIOMES_NO_VSYNC")) g_renderer.set_vsync(false);
+        if (profile_log_s > 0.0) {
+            engine::cpu_profile().set_enabled(true);
+            g_renderer.set_live_profile(true);
+        }
+    }
+
     // The game: its clock from --time (or the default), and a window that
     // opens over the start walks there once the ground has streamed in
     // (unless a --cam or a snapshot put the camera somewhere on purpose).
@@ -32372,6 +32441,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
     }
     setup_ui(hwnd);
+    // --profile-log: the panel open too, so its own cost is in what it measures.
+    if (profile_log_s > 0.0 && g_ui.ready()) g_ui.run("profile.cycle()");
     // No UI, no menu: the start there was before it, with F6 to save.
     if (!g_ui.ready() && (g_session.front_end || g_session.want_enter)) {
         g_session.front_end = g_session.want_enter = false;
@@ -32432,6 +32503,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const double wall_dt = dt;
         if (g_paused) dt = 0.0;
         t += static_cast<float>(dt);
+        engine::CpuProfile& cpu = engine::cpu_profile();
+        cpu.frame_start();
 
         RECT cr;
         GetClientRect(hwnd, &cr);
@@ -32504,9 +32577,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // the water is the key you would already be pressing.
             const float swim = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? -1.0f : 0.0f;
             step_window_physics(float(dt), t, vx, vz, jump, swim);
+            cpu.lap("physics (step, terrain sync)");
             update_character(float(dt), t, vx, vz);
+            cpu.lap("character animation");
         } else {
             step_window_physics(float(dt), t, 0.0f, 0.0f, false, 0.0f);
+            cpu.lap("physics (step, terrain sync)");
         }
 
         if (g_captured && GetForegroundWindow() == hwnd) {
@@ -32535,14 +32611,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // the orbit never lags the look by a frame.
         if (g_walk && !g_paused) place_walk_camera(float(dt));
         publish_character();
+        cpu.lap("survival, camera, publish character");
 
         // Trees: colliders round the player, pieces posed by physics, crowns
         // shed and their debris aged out; then any swing, save or load the
         // window asked for this frame.
         g_felling.update(g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z, float(dt));
+        cpu.lap("felling (trunk colliders, logs)");
         drops_frame(float(dt));
+        cpu.lap("drops, corpses, gore");
         build_frame(float(dt));
         station_frame();
+        cpu.lap("building (ghost, lights, fuel)");
         for (const engine::TreeFelling::Impact& im : g_felling.impacts())
             if (im.felled) hud_say("Timber! -- it took another down with it");
         g_felling.clear_impacts();
@@ -32679,10 +32759,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               hit, b.blast.uprooted, b.blast.knocked);
             }
         }
+        cpu.lap("swing, prompt, edits");
         breach_frame();
         stealth_frame(float(dt));
+        cpu.lap("stealth (light at the player)");
         nav_frame();
+        cpu.lap("navmesh");
         creatures_frame(float(dt), g_paused, w / h);
+        cpu.lap("creatures (spawn, minds, move, combat)");
         if (g_snap_walk_frames >= 0 && --g_snap_walk_frames < 0) {
             g_walk = true;
             g_physics.place_character(g_snap_feet[0], g_snap_feet[1] + 0.2f, g_snap_feet[2]);
@@ -32720,16 +32804,38 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_want_save = g_want_load = false;
         }
 
+        cpu.lap("saves, snapshots");
         g_ui.update(float(wall_dt));
+        cpu.lap("UI update (Lua, RmlUi)");
 
         engine::ViewConstants view = {};
         fill_view(g_camera, w, h, t, view);
         g_renderer.render(view);
 
-        if (g_want_shot) {
-            g_want_shot = false;
-            std::string err;
-            g_renderer.capture(view, "build/shot.bmp", err);
+        g_renderer.live_profile_tick(wall_dt);
+        if (profile_log_s > 0.0 && elapsed >= profile_log_s) {
+            const engine::CpuProfile& cp = engine::cpu_profile();
+            const engine::Renderer::LiveGpu& lg = g_renderer.live_gpu();
+            if (FILE* pf = std::fopen("build/profile.txt", "w")) {
+                std::fprintf(pf, "frame profile after %.0f s: %u x %u, vsync %s\n", elapsed, g_renderer.width(),
+                             g_renderer.height(), g_renderer.vsync() ? "on" : "off");
+                std::fprintf(pf, "fps %.1f, frame %.3f ms (worst %.3f); GPU %.3f ms, passes serialised %.3f ms\n\n",
+                             cp.fps(), cp.frame_ms(), cp.frame_max_ms(), lg.frame_ms, lg.serial_ms);
+                std::fprintf(pf, "%-48s %9s %9s\n", "CPU section", "ms", "worst");
+                for (const engine::CpuProfile::Row& r : cp.rows())
+                    std::fprintf(pf, "%-48s %9.3f %9.3f\n", r.name.c_str(), r.ms, r.max_ms);
+                std::fprintf(pf, "\n%-48s %9s %9s\n", "GPU pass", "ms", "worst");
+                for (size_t i = 0; i < lg.passes.size(); ++i)
+                    std::fprintf(pf, "%-48s %9.3f %9.3f\n", lg.passes[i].first.c_str(), lg.passes[i].second.first,
+                                 lg.passes[i].second.second);
+                std::fclose(pf);
+            }
+            // And the panel as it looked, over the frame it measured.
+            std::string perr;
+            g_renderer.set_capture_overlay(true);
+            g_renderer.capture(view, "build/profile.bmp", perr);
+            g_renderer.set_capture_overlay(false);
+            break;
         }
 
         if (g_time_lapse && !g_surv_run) g_renderer.set_time_of_day(g_renderer.time_of_day() + float(dt) * 0.1f);

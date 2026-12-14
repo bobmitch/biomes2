@@ -301,6 +301,32 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - One unexplained init failure, "ocean detail pso cs_cols", once, not
   reproduced. [The sea's ripples]
 
+## Performance (the F2 profile, 2026-12-13)
+
+- **Tree crowns at LOD 1 cost their CARD AREA, which is LOD 0's.** Per
+  limb LOD 1 has ~43 cards at 1.9x the leaf (3.6x the area) against LOD
+  0's ~155: the same total, so crowns do not thin at the 45 m switch, and
+  a far wood's depth prepass rasterises ~24 layers a covered pixel -- 1.7-
+  3.0 ms at 4K in the bob1 save. Draw order cannot help (CLAUDE.md, "The
+  frame profile"). Shrinking the LOD 1 leaf to 1.6x took the prepass 2.36
+  -> 1.98 ms and to 1.45x -> 1.79, and at 1.45 the far crowns visibly
+  thin: sky through them. A look decision, not taken. Other levers: a
+  LOD 1 made of fewer, more opaque cards; impostors from nearer than
+  170 m. [The frame profile (F2)]
+- **AO is 0.7 ms at 4K for an ambient-only term.** Four steps a direction
+  instead of six saves 0.22 ms and moves the AO itself (4 levels lighter,
+  40% of pixels by more than 4): not taken. A quarter-resolution AO above
+  1440p, or sampling a half-resolution depth for cache locality, are the
+  untried levers. [The frame profile (F2)]
+- **The frame does not reach 60 fps with vsync even with GPU headroom**:
+  the bob1 hut view runs at 73 fps with vsync off and 50-58 with it on
+  and three back buffers. Not run down; two frames in flight on the CPU
+  are the first suspect. [The frame profile (F2)]
+- **The F2 panel still costs ~0.7 ms of CPU a frame** in the UI's draw,
+  with a 7 ms worst frame at each refresh. [The frame profile (F2)]
+- **The composite (0.75 ms at 4K) and the tonemap pass (0.52) have not
+  been looked into**: one fat full-screen shader each.
+
 ## Ground cover, trees and rocks
 
 - **A stump cannot be chopped out.** A felled tree leaves one for good: it

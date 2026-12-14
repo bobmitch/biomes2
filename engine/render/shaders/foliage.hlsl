@@ -42,7 +42,12 @@ cbuffer FoliageFrame : register(b0) {
     float  trample_m;   float3 trample_pad;  // the trample map's reach, 0 for none
 };
 
-cbuffer DrawConst : register(b3) { uint g_segments; };
+// The low byte is a blade's segment count; bit 8 says this is the DEPTH
+// PREPASS, which skips the per-vertex GI (FoliageRenderer::record). The
+// position is computed before and apart from it, so both passes put every
+// vertex in exactly the same place, which the colour pass's EQUAL needs.
+cbuffer DrawConst : register(b3) { uint g_draw; };
+static const uint g_segments = g_draw & 0xFFu;
 
 struct Cell {
     float y;       // surface height
@@ -440,6 +445,7 @@ struct FolOut {
 };
 
 FolOut with_gi(FolOut o) {
+    if ((g_draw & 0x100u) != 0u) { o.gi = 0.0f; return o; }
     o.gi = float4(gi_diffuse(o.world, normalize(o.nrm), normalize(cam_pos - o.world)), 0.0f);
     o.gi.rgb *= gi_fill(1.3f);   // the stand-in for bounce between blades, where the probes did not answer
     o.gi.a = g_gi_all;
@@ -602,9 +608,28 @@ SceneOut shade_foliage(float4 clip, float3 albedo_srgb, float3 n, float ao, floa
     return scene_out(dir, amb, world, cam_pos, far_plane, contact, ssao);
 }
 
+// THE DEPTH PREPASS (FoliageRenderer::record). A sward overdraws: 2.6 shaded
+// fragments a screen pixel over a 4K meadow, each paying the shadow cascades'
+// PCSS, the GI and the local lights. So the coverage is decided once, depth
+// only, by these `*_kept` tests, and the colour pass runs over that depth at
+// EQUAL with early depth and no test -- the trees' scheme. The picture is
+// the same; each pixel is shaded once.
+bool blade_kept(FolOut i) {
+    return dither(i.clip.xy) < blade_fade(length(i.world - cam_pos));
+}
+
+SceneOut blade_pixel(FolOut i, bool front);
 SceneOut ps_blade(FolOut i, bool front : SV_IsFrontFace) {
-    const float d = length(i.world - cam_pos);
-    if (dither(i.clip.xy) >= blade_fade(d)) discard;
+    if (!blade_kept(i)) discard;
+    return blade_pixel(i, front);
+}
+void ps_blade_depth(FolOut i) {
+    if (!blade_kept(i)) discard;
+}
+[earlydepthstencil]
+SceneOut ps_blade_eq(FolOut i, bool front : SV_IsFrontFace) { return blade_pixel(i, front); }
+
+SceneOut blade_pixel(FolOut i, bool front) {
     float3 n = normalize(i.nrm);
     // A blade is double sided, so its normal is turned to face the eye -- but
     // vs_blade tilts every normal UP by 0.9 so a sward is lit as a surface,
@@ -689,11 +714,11 @@ FolOut vs_card(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     return with_gi(o);
 }
 
-SceneOut ps_card(FolOut i) {
+bool card_kept(FolOut i) {
     const float d = length(i.world - cam_pos);
     const float dz = dither(i.clip.xy);
-    if (dz < blade_fade(d)) discard;
-    if (dz >= saturate((card_far - d) / (0.15f * card_far))) discard;
+    if (dz < blade_fade(d)) return false;
+    if (dz >= saturate((card_far - d) / (0.15f * card_far))) return false;
     // Strands: columns of tapering blades of uneven height. Their edges soften
     // as the card shrinks, towards the strands' average coverage.
     const float cols = 14.0f;
@@ -706,7 +731,10 @@ SceneOut ps_card(FolOut i) {
     const float blur = length(fwidth(i.uv)) * cols;
     float a = y < 1.0f ? saturate((wdt - abs(fx)) / max(blur * 0.5f, 0.05f) + 0.5f) : 0.0f;
     a = lerp(a, 0.45f * saturate(1.2f - i.uv.y), saturate(blur - 0.5f));
-    if (a < dither(i.clip.xy + 17.0f)) discard;
+    return a >= dither(i.clip.xy + 17.0f);
+}
+
+SceneOut card_pixel(FolOut i) {
     const float dryness = saturate(i.dry) * smoothstep(0.1f, 0.9f, i.uv.y + 0.3f * i.dry);
     const float3 albedo = lerp(i.col, i.dcol, dryness);
     // The same two root ramps as a blade (ps_blade), a shade gentler: a card
@@ -721,6 +749,16 @@ SceneOut ps_card(FolOut i) {
     return shade_foliage(i.clip, albedo, normalize(i.nrm), ao, i.world, normalize(cam_pos - i.world),
                          0.0f, lerp(1.0f, 0.15f, i.uv.y), ao_dir);
 }
+
+SceneOut ps_card(FolOut i) {
+    if (!card_kept(i)) discard;
+    return card_pixel(i);
+}
+void ps_card_depth(FolOut i) {
+    if (!card_kept(i)) discard;
+}
+[earlydepthstencil]
+SceneOut ps_card_eq(FolOut i) { return card_pixel(i); }
 
 // A bush (verts 0..95): up to six STEMS from its base, tapered ribbons
 // facing the eye, and up to eighteen leaf cards set along their upper
@@ -834,7 +872,18 @@ FolOut vs_bush(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     return with_gi(o);
 }
 
-SceneOut ps_bush(FolOut i) {
+// A leaf card's coverage; a stem is solid.
+bool bush_kept(FolOut i) {
+    if ((i.flags & 1u) != 0u) return true;
+    const float blur = length(fwidth(i.uv));
+    const float kind = (i.flags & 2u) != 0u ? 2.0f : 1.0f;
+    const float kk = saturate(blur * 6.0f);
+    float a = kk < 1.0f ? leaf_coverage(i.uv, kind, funit(i.seed), blur, 0.0f) : 0.0f;
+    if (kk > 0.0f) a = lerp(a, leaf_cluster(i.uv, kind, funit(i.seed), 0.0f), kk);
+    return a >= 0.5f;
+}
+
+SceneOut bush_pixel(FolOut i) {
     if (debug > 0.5f) return scene_flat(float3(0.9f, 0.2f, 0.9f));
     g_gi_vertex = i.gi;
     if ((i.flags & 1u) != 0u) {
@@ -846,14 +895,19 @@ SceneOut ps_bush(FolOut i) {
                              normalize(cam_pos - i.world));
     }
     // Leaves: sharp, then solid clusters as the card shrinks (leaf.hlsli), as
-    // the trees' cards are -- no screen-fixed dither for TAA to lose.
-    const float blur = length(fwidth(i.uv));
-    const float kind = (i.flags & 2u) != 0u ? 2.0f : 1.0f;
-    const float kk = saturate(blur * 6.0f);
-    float a = kk < 1.0f ? leaf_coverage(i.uv, kind, funit(i.seed), blur, 0.0f) : 0.0f;
-    if (kk > 0.0f) a = lerp(a, leaf_cluster(i.uv, kind, funit(i.seed), 0.0f), kk);
-    if (a < 0.5f) discard;
+    // the trees' cards are -- no screen-fixed dither for TAA to lose. The
+    // coverage is bush_kept's.
     const float3 albedo = lerp(i.col, i.dcol, i.dry) * (0.85f + 0.3f * funit(fhash(i.seed, 9u)));
     const float ao = lerp(0.45f, 1.0f, saturate(i.nrm.y));
     return shade_foliage(i.clip, albedo, normalize(i.nrm), ao, i.world, normalize(cam_pos - i.world));
 }
+
+SceneOut ps_bush(FolOut i) {
+    if (!bush_kept(i)) discard;
+    return bush_pixel(i);
+}
+void ps_bush_depth(FolOut i) {
+    if (!bush_kept(i)) discard;
+}
+[earlydepthstencil]
+SceneOut ps_bush_eq(FolOut i) { return bush_pixel(i); }

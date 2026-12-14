@@ -72,6 +72,21 @@ using Microsoft::WRL::ComPtr;
 // because getting allocator recycling wrong is invisible until it is not.
 static const UINT kFrameCount = 2;
 
+// THREE back buffers, apart from the two frames in flight. With two, and
+// vsync, a frame the GPU finishes a millisecond after the vblank has to wait
+// for the one after it: anything over 16.7 ms became a locked 30 fps (a 19 ms
+// frame measured exactly 30.0 by the hut in the bob1 save). A third buffer
+// lets the GPU go straight on into the next frame while the last waits to be
+// shown. It is worth more than that sounds, because the 30 fps lock FEEDS
+// ITSELF: a GPU idle half of every frame clocks down, and the same view then
+// measured 18.9 ms where it measures 12.1 running flat out -- so a frame that
+// once fell to 30 stayed there. Measured at 4K on that save's walking view:
+// two buffers 30.0 fps (GPU 18.9 ms), three 58.1 (GPU 12.1).
+// BIOMES_BACK_BUFFERS=2 is the A/B. A waitable swap chain (frame latency 2)
+// was tried on top and cost 5 fps (53.1). The frame resources stay indexed
+// by `frame_` (0, 1) and only the swap chain's image by `back_`.
+static const UINT kBackBuffers = 3;
+
 // The design's cap on remeshing per frame. Without it, flying into an unloaded
 // region meshes everything at once and the frame that does it is the one the
 // player notices.
@@ -658,11 +673,30 @@ public:
     // --gpu-profile. Off by default; while on, every pass is serialised.
     GpuProfiler& profiler() { return prof_; }
     void set_profiling(bool on) { prof_.set_enabled(on); }
+    // THE LIVE READOUT (F2, game/scripts/profile.lua). Two kinds of window,
+    // half a second each, taken in turn: the frame's own GPU time with no
+    // barriers between passes (what the frame really costs), and then pass
+    // by pass with each pass serialised behind a barrier (where it goes).
+    // The second is a little slower than the first, and the readout shows
+    // both so the difference is seen rather than hidden.
+    struct LiveGpu {
+        bool valid = false;            // a pass-by-pass window has closed
+        double frame_ms = 0.0;         // the whole frame, passes overlapping
+        double serial_ms = 0.0;        // the sum of the serialised passes
+        std::vector<std::pair<std::string, std::pair<double, double> > > passes;   // mean, max
+    };
+    void set_live_profile(bool on);
+    bool live_profile() const { return live_on_; }
+    void live_profile_tick(double wall_dt);
+    const LiveGpu& live_gpu() const { return live_gpu_; }
     TreeDrawSettings&      tree_settings() { return tree_settings_; }
     void set_trees(bool on) { trees_on_ = on; }
     // The trees' depth prepass (tree_renderer.h); on by default, --no-tree-prepass for A/B.
     void set_tree_prepass(bool on) { trees_.set_prepass(on); }
     bool tree_prepass() const { return trees_.prepass(); }
+    // The ground cover's depth prepass (foliage.hlsl); --no-grass-prepass for A/B.
+    void set_grass_prepass(bool on) { foliage_.set_prepass(on); }
+    bool grass_prepass() const { return foliage_.prepass(); }
     // The terrain's depth prepass: each terrain pixel shaded once. On by
     // default; --no-terrain-prepass and the Terrain tunable for A/B.
     void set_terrain_prepass(bool on) { terrain_prepass_ = on; }
@@ -1172,7 +1206,7 @@ private:
     ComPtr<ID3D12CommandQueue>        queue_;
     ComPtr<IDXGISwapChain3>           swapchain_;
     ComPtr<ID3D12DescriptorHeap>      rtv_heap_;
-    ComPtr<ID3D12Resource>            targets_[kFrameCount];
+    ComPtr<ID3D12Resource>            targets_[kBackBuffers];
     ComPtr<ID3D12CommandAllocator>    allocators_[kFrameCount];
     ComPtr<ID3D12GraphicsCommandList> cmd_;
 
@@ -1581,6 +1615,11 @@ private:
     std::string      character_pack_ = "assets/models/packed/male.chr";
     TreeRenderer     trees_;
     GpuProfiler      prof_;
+    bool    live_on_ = false;
+    bool    live_detail_ = false;
+    double  live_window_ = 0.0;
+    LiveGpu live_gpu_;
+    bool    rendering_ = false;   // inside render(): it closes the profiled frame after the UI
     TreeDrawSettings tree_settings_;
     FoliageRenderer  foliage_;
     TrampleMap       trample_;
@@ -1638,7 +1677,9 @@ private:
     ComPtr<ID3D12Fence> fence_;
     HANDLE              fence_event_ = nullptr;
     UINT64              fence_values_[kFrameCount] = {0, 0};
-    UINT                frame_ = 0;
+    UINT                frame_ = 0;   // the frame resources in use: 0 or 1
+    UINT                back_ = 0;    // the swap chain's image being drawn: 0 .. back_count_ - 1
+    UINT                back_count_ = kBackBuffers;   // BIOMES_BACK_BUFFERS=2 for the A/B
 
     UINT rtv_stride_ = 0;
     UINT width_ = 0, height_ = 0;

@@ -611,7 +611,11 @@ Every mode renders at 1280 x 720 unless given `--res W H` (borderless, so
 that will be played -- per-pixel passes scale 4x from 720p to 1440p.
 
 The engine's headless modes all write a text file under `build/` and exit:
-`--shot`, `--flight <s>`, `--walk <s>`, `--overhang`, `--dig`, `--dig-save`,
+`--profile-log <s>` (the WINDOW LOOP itself, with the F2 panel open: <s>
+seconds in it writes `build/profile.txt` -- the CPU's sections and every GPU
+pass -- and `build/profile.bmp` with the panel over the frame, and closes;
+`BIOMES_NO_VSYNC=1` beside it measures the frame instead of the display; see
+"The frame profile (F2)"), `--shot`, `--flight <s>`, `--walk <s>`, `--overhang`, `--dig`, `--dig-save`,
 `--dig-verify`, `--dig-stress`, `--check-dialect`, `--probe-field`,
 `--band-report`, `--sea-report`, `--swim`, `--dig-water`, `--blend-report`, `--tab-test`,
 `--shot ... --emitter-cycle` (a lamp placed into the loaded build, the surface cache settled, the lamp taken away and settled again: what a removal leaves behind, counted inside the lamp's own footprint),
@@ -1291,6 +1295,61 @@ and validate do not see them.
   then quits) and says why in `build/engine_error.txt`.
 - Fonts are RmlUi's sample Lato and Roboto Mono (OFL), read from the
   submodule; the family is `LatoLatin`, not `Lato`.
+
+### The frame profile (F2)
+
+`engine/render/cpu_profile.h`, `gpu_profile.h`'s live windows
+(`Renderer::set_live_profile`, `live_profile_tick`), `game/ui/profile.rml`,
+`game/scripts/profile.lua`. **F2 cycles: by system, every pass, off** (it
+used to write `build/shot.bmp`; F8's snapshot writes a still). Nothing is
+timed until it is open.
+
+- **The GPU alternates half-second windows**: the frame's own time with no
+  barriers between passes (what it really costs), then pass by pass with
+  each serialised behind a NULL UAV barrier (`--gpu-profile`'s marks,
+  where it goes). The panel shows both totals so the serialisation's own
+  cost is seen. The script groups the marks into SYSTEMS (`GROUPS` in
+  profile.lua -- presentation, so a new mark shows under its own name until
+  it is given one).
+- **The CPU is LAPS** (`cpu_profile().lap("name")`): the time since the
+  last lap is that name's, so every microsecond of the frame lands in some
+  section and they add up to it. The window loop laps at its seams and
+  `Renderer::render` inside itself; "wait for the GPU" and "present" are
+  WAITING, and the panel takes them out of "working" and says whether the
+  frame is GPU-bound, CPU-bound or held to the display.
+- **The frame opens before the chunk meshing and closes after the UI** in
+  `render()` (`GpuProfiler::begin_frame` is idempotent within a frame), so
+  the mesher and the overlay are in it; a still's warm-up frames close it
+  in `record_post` as before. New marks split the old "post chain" and
+  "ambient field" catch-alls: atmosphere, mist, clouds, AO, composite, TAA,
+  exposure/tonemap, props, built pieces, particles, forage, characters.
+- **The panel's own cost was the first thing it measured**: rebuilding its
+  markup twice a second put the UI's draw at 2.2 ms a frame with a 35 ms
+  hitch at every refresh. Its rows are built once per mode now and only
+  text and widths that changed are touched (the HUD's rule): 0.7 ms.
+- **What it found on a real save** (bob1, 4K, vsync, dense birch wood):
+  GPU-bound, the CPU working ~3 ms. By the hut at night the GPU frame was
+  19.2 ms and the game sat at **exactly 30.0 fps** -- see "THREE BACK
+  BUFFERS" below. Biggest systems: trees 3-5 ms (the LOD 1 depth prepass
+  alone 1.7-3.0), terrain 1.8-2.4, sun shadows 1.6-1.9, grass 2.7 (before
+  its prepass, below), AO and composite ~0.75 each, TAA and the tonemap
+  ~0.52 each.
+- **THREE BACK BUFFERS** (`kBackBuffers`, `back_` apart from `frame_`;
+  `BIOMES_BACK_BUFFERS=2` is the A/B). With two and vsync, a frame the GPU
+  finishes after the vblank waits for the next one: anything over 16.7 ms
+  is 30 fps -- and **the lock feeds itself**, because a GPU idle half of
+  every frame clocks down: the same fixed view measured 18.8 ms GPU at 30
+  fps with two buffers and 12.0 ms with three. A third buffer lets the GPU
+  go on into the next frame. Walking view: 30.0 -> **58.1 fps**; the hut
+  at night 29.9 -> 50.4 (73 with vsync off). The engine's frame resources
+  are still two in flight. **A waitable swap chain (frame latency 2) was
+  tried on top and cost 5 fps** (53.1); it is not used.
+- **Draw order cannot cut an alpha-tested depth pass's fill here**, and two
+  attempts measured it: sorting the tree instances near to far, and
+  ordering each crown's cards outside in, both left the trees' prepass PS
+  invocations unchanged to 1%. A shader that discards writes its depth
+  LATE, so fragments drawn close together cannot reject each other however
+  they are ordered. What a prepass's fill costs is its rasterised area.
 
 ### Reloading what is data (F12), ADR-015 phase 0
 
@@ -6945,6 +7004,22 @@ The bake kernel is the third time the inlining lesson has bitten: written
 longhand -- five heights and three density probes -- it exceeded FXC's 4096
 temp registers (X4505). One call site per field function, each in a
 `[loop]`, the probes as one loop with a little state machine.
+
+**The ground cover has a depth prepass, as the trees do** (2026-12-13;
+`foliage.hlsl`'s `*_kept` tests, `ps_*_depth` and `[earlydepthstencil]`
+`ps_*_eq`; `--no-grass-prepass` and the Trees group's "Grass depth
+prepass" for A/B). A sward overdraws -- 2.6 shaded fragments a screen
+pixel over a 4K meadow -- and every one paid the full shading (PCSS, GI,
+the local lights) at about 130 ps, so grass was the costliest system in
+the frame. Now every list draws depth only (bit 8 of the draw constant
+skips the per-vertex GI, computed apart from the position so the two
+passes put every vertex in the same place), then again at EQUAL with no
+test. **4K, the bob1 save's meadow: grass 2.65 -> 1.20 ms (0.41 prepass +
+0.79 colour), the frame 13.3 -> 11.7.** The picture is the same: 274
+pixels of 8.3 M differ by more than 2 levels with the trample held still,
+against a drift floor of 864 between two runs of one binary (the trample's
+push is integrated on real frame time, so a variant that runs faster
+leaves the bush at the player's feet in a slightly different place).
 
 **Tufts.** A placed blade draws THREE (`tuft`, `kTuftMax` in `foliage.hlsl`;
 the index ranges hold three strips each): the placed one and two more 2-13

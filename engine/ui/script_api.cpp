@@ -563,6 +563,44 @@ int l_creatures(lua_State* L) {
     return 1;
 }
 
+int l_set_profile(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->set_profile) h->set_profile(lua_toboolean(L, 1) != 0);
+    return 0;
+}
+
+void push_profile_rows(lua_State* L, const std::vector<ProfileRow>& rows, const char* field) {
+    lua_createtable(L, int(rows.size()), 0);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        lua_createtable(L, 0, 3);
+        lua_pushstring(L, rows[i].name.c_str()); lua_setfield(L, -2, "name");
+        lua_pushnumber(L, rows[i].ms);           lua_setfield(L, -2, "ms");
+        lua_pushnumber(L, rows[i].max_ms);       lua_setfield(L, -2, "max");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, field);
+}
+
+int l_profile(lua_State* L) {
+    Host* h = host_of(L);
+    ProfileView v;
+    if (h && h->profile) v = h->profile();
+    lua_createtable(L, 0, 14);
+    lua_pushboolean(L, v.on);              lua_setfield(L, -2, "on");
+    lua_pushboolean(L, v.ready);           lua_setfield(L, -2, "ready");
+    lua_pushboolean(L, v.vsync);           lua_setfield(L, -2, "vsync");
+    lua_pushnumber(L, v.fps);              lua_setfield(L, -2, "fps");
+    lua_pushnumber(L, v.frame_ms);         lua_setfield(L, -2, "frame_ms");
+    lua_pushnumber(L, v.frame_max_ms);     lua_setfield(L, -2, "frame_max_ms");
+    lua_pushnumber(L, v.gpu_ms);           lua_setfield(L, -2, "gpu_ms");
+    lua_pushnumber(L, v.gpu_serial_ms);    lua_setfield(L, -2, "gpu_serial_ms");
+    lua_pushinteger(L, v.width);           lua_setfield(L, -2, "width");
+    lua_pushinteger(L, v.height);          lua_setfield(L, -2, "height");
+    push_profile_rows(L, v.cpu, "cpu");
+    push_profile_rows(L, v.gpu, "gpu");
+    return 1;
+}
+
 int l_map_marks(lua_State* L) {
     Host* h = host_of(L);
     lua_newtable(L);
@@ -722,6 +760,8 @@ void open_engine_module(lua_State* L, Host* host) {
         {"map_to_world", l_map_to_world},
         {"map_marks", l_map_marks},
         {"creatures", l_creatures},
+        {"set_profile", l_set_profile},
+        {"profile", l_profile},
         {"map_pin", l_map_pin},
         {"map_unpin", l_map_unpin},
         {"saves", l_saves},

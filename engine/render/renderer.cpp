@@ -10,6 +10,7 @@
 #include "engine/build/structures.h"
 #include "engine/render/build_gi.h"
 #include "engine/render/wind.h"
+#include "engine/render/cpu_profile.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -665,7 +666,11 @@ bool Renderer::create_swapchain(HWND hwnd, std::string& error) {
     }
 
     DXGI_SWAP_CHAIN_DESC1 sd = {};
-    sd.BufferCount = kFrameCount;
+    if (const char* e = std::getenv("BIOMES_BACK_BUFFERS")) {
+        const int n = std::atoi(e);
+        if (n >= 2 && n <= int(kBackBuffers)) back_count_ = UINT(n);
+    }
+    sd.BufferCount = back_count_;
     sd.Width = width_;
     sd.Height = height_;
     sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -685,10 +690,11 @@ bool Renderer::create_swapchain(HWND hwnd, std::string& error) {
 
     hr = sc1.As(&swapchain_);
     if (FAILED(hr)) { error = hr_text("IDXGISwapChain3 query", hr); return false; }
-    frame_ = swapchain_->GetCurrentBackBufferIndex();
+    frame_ = 0;
+    back_ = swapchain_->GetCurrentBackBufferIndex();
 
     D3D12_DESCRIPTOR_HEAP_DESC hd = {};
-    hd.NumDescriptors = kFrameCount;
+    hd.NumDescriptors = back_count_;
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     hr = device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtv_heap_));
     if (FAILED(hr)) { error = hr_text("CreateDescriptorHeap", hr); return false; }
@@ -698,7 +704,7 @@ bool Renderer::create_swapchain(HWND hwnd, std::string& error) {
 
 bool Renderer::create_rtvs(std::string& error) {
     D3D12_CPU_DESCRIPTOR_HANDLE h = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-    for (UINT i = 0; i < kFrameCount; ++i) {
+    for (UINT i = 0; i < back_count_; ++i) {
         const HRESULT hr = swapchain_->GetBuffer(i, IID_PPV_ARGS(&targets_[i]));
         if (FAILED(hr)) { error = hr_text("GetBuffer", hr); return false; }
         device_->CreateRenderTargetView(targets_[i].Get(), nullptr, h);
@@ -3774,7 +3780,10 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         }
         if (!trees_.init(device_.Get(), queue_.Get(), looks, srv_heap_.Get(), 1, error)) return false;
         trees_.set_scan_sampler(scan_sampler());
-        if (prof_.init(device_.Get(), queue_.Get())) trees_.set_profiler(&prof_);
+        if (prof_.init(device_.Get(), queue_.Get())) {
+            trees_.set_profiler(&prof_);
+            foliage_.set_profiler(&prof_);
+        }
         // The canopy map (ADR-004 L6) from the same models' crowns.
         if (!canopy_.init(device_.Get(), srv_heap_.Get(), error)) return false;
         // The heightfield GI (L6): the diffuse GI.
@@ -4001,7 +4010,8 @@ void Renderer::wait_for_gpu() {
 void Renderer::next_frame() {
     const UINT64 current = fence_values_[frame_];
     queue_->Signal(fence_.Get(), current);
-    frame_ = swapchain_->GetCurrentBackBufferIndex();
+    frame_ = (frame_ + 1) % kFrameCount;
+    back_ = swapchain_->GetCurrentBackBufferIndex();
     wait_fence(fence_values_[frame_], "next_frame");
     fence_values_[frame_] = current + 1;
     read_live_exposure(frame_);   // that slot's frame has finished
@@ -4016,16 +4026,16 @@ void Renderer::resize(UINT width, UINT height) {
     if (width == width_ && height == height_) return;
 
     wait_for_gpu();
-    for (UINT i = 0; i < kFrameCount; ++i) targets_[i].Reset();
+    for (UINT i = 0; i < kBackBuffers; ++i) targets_[i].Reset();
 
     const HRESULT hr = swapchain_->ResizeBuffers(
-        kFrameCount, width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
+        back_count_, width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
         tearing_ok_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     if (FAILED(hr)) return;
 
     width_ = width;
     height_ = height;
-    frame_ = swapchain_->GetCurrentBackBufferIndex();
+    back_ = swapchain_->GetCurrentBackBufferIndex();
 
     std::string ignored;
     create_rtvs(ignored);
@@ -4870,16 +4880,21 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     tr(sky_view_tex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     tr(ap_tex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     tr(hs_tex_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    prof_.mark(cmd_.Get(), "atmosphere (sky, aerial)");
     if (post_queries_) cmd_->EndQuery(post_queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q0 + 1);
     // The mist's froxels (L4), injected and integrated -- or nothing at all.
     if (fog_on_ && !wire) {
         record_fog();
+        prof_.mark(cmd_.Get(), "mist (froxels)");
     } else if (post_queries_) {
         cmd_->EndQuery(post_queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q0 + 2);
         cmd_->EndQuery(post_queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q0 + 3);
     }
     // The clouds (ADR-005), before the composite that lays them over the sky.
-    if (clouds_on_ && clouds_.ready() && !wire) record_clouds();
+    if (clouds_on_ && clouds_.ready() && !wire) {
+        record_clouds();
+        prof_.mark(cmd_.Get(), "clouds");
+    }
     tr(depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
     tr(hdr_direct_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
     tr(hdr_ambient_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
@@ -4905,6 +4920,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     cmd_->SetPipelineState(ao_pso_.Get());
     cmd_->Dispatch(((width_ + 1) / 2 + 7) / 8, ((height_ + 1) / 2 + 7) / 8, 1);
     tr(ao_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+    prof_.mark(cmd_.Get(), "AO");
     // The screen-space bounce (L6), for the NEXT frame's scene to read.
     if (ssgi_on_ && !wire) {
         tr(ssgi_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -4918,6 +4934,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // Direct x contact + ambient x AO.
     cmd_->SetPipelineState(composite_pso_.Get());
     cmd_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+    prof_.mark(cmd_.Get(), "composite (contact shadows, haze, puddles)");
     // The sea and the rain draw onto the scene as a render target.
     // Under the sea neither the rain nor the bolt is seen: they are in the air.
     const bool rain = !cam_under_ && rain_.ready() && (rain_intensity() > 0.001f || drips() > 0.001f);
@@ -4929,13 +4946,18 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     const bool trans = !wire && particles_on_ && particles_.ready() &&
                        particles_.translucent_ready() && particles_.any_translucent();
     if (water_pending_) {
-        prof_.mark(cmd_.Get(), "composite");
         record_water();
         prof_.mark(cmd_.Get(), "sea");
     } else if (rain || bolt || trans) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (trans) record_translucent();
-    if (rain) record_rain();
-    if (bolt) record_lightning();
+    if (rain) {
+        record_rain();
+        prof_.mark(cmd_.Get(), "rain");
+    }
+    if (bolt) {
+        record_lightning();
+        prof_.mark(cmd_.Get(), "lightning bolt");
+    }
     if (water_pending_ || rain || bolt || trans) {
         // Back to the post chain's bindings, which TAA and the meter use.
         bind_shader_heaps(cmd_.Get());
@@ -4969,6 +4991,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     cmd_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
     uavb(cur);
     tr(cur, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+    prof_.mark(cmd_.Get(), "TAA");
 
     // Meter what TAA produced, then choose this frame's exposure from it.
     cmd_->SetPipelineState(hist_clear_pso_.Get());
@@ -5037,9 +5060,45 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         cmd_->ResolveQueryData(post_queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q0, 5, post_query_rb_.Get(), UINT64(q0) * 8);
         post_query_pending_[frame_] = true;
     }
-    prof_.mark(cmd_.Get(), "post chain (sea, clouds, rain, composite, TAA, tonemap)");
-    prof_.end_frame(cmd_.Get());
+    prof_.mark(cmd_.Get(), "exposure, sharpen, tonemap");
+    // In render() the frame closes after the UI is drawn over it; a still's
+    // warm-up frames (step_offscreen, capture) close it here.
+    if (!rendering_) prof_.end_frame(cmd_.Get());
     ++post_frame_;
+}
+
+void Renderer::set_live_profile(bool on) {
+    if (on == live_on_) return;
+    live_on_ = on;
+    live_gpu_ = LiveGpu();
+    live_window_ = 0.0;
+    live_detail_ = false;
+    prof_.set_enabled(on);
+    prof_.set_detail(false);
+    prof_.reset(2);   // frames already in flight were recorded without marks
+}
+
+void Renderer::live_profile_tick(double wall_dt) {
+    if (!live_on_) return;
+    live_window_ += wall_dt;
+    if (live_window_ < 0.5 || prof_.frames() == 0) return;
+    const double n = double(prof_.frames());
+    if (!live_detail_) {
+        live_gpu_.frame_ms = prof_.total_ms() / n;
+    } else {
+        live_gpu_.passes.clear();
+        const std::vector<std::pair<std::string, GpuProfiler::Segment> > segs = prof_.ordered_segments();
+        for (size_t i = 0; i < segs.size(); ++i)
+            live_gpu_.passes.push_back(std::make_pair(segs[i].first,
+                                                      std::make_pair(segs[i].second.ms / n, segs[i].second.ms_max)));
+        live_gpu_.serial_ms = prof_.total_ms() / n;
+        live_gpu_.valid = true;
+    }
+    // The other kind of window next.
+    live_detail_ = !live_detail_;
+    prof_.set_detail(live_detail_);
+    prof_.reset(2);
+    live_window_ = 0.0;
 }
 
 void Renderer::update_weather(double t) {
@@ -5346,6 +5405,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // The heightfield's sky share at the eye, for the haze and the mist.
     if (hfgi_on_ && mode_ != Mode::Wireframe)
         hfgi_.record_camera(cmd_.Get(), UINT(frame_), shadow_cb_[frame_]->GetGPUVirtualAddress());
+    prof_.mark(cmd_.Get(), "heightfield GI at the eye");
 
     D3D12_VIEWPORT vp = {};
     vp.Width = static_cast<float>(width_);
@@ -5520,11 +5580,14 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         prof_.mark(cmd_.Get(), "rocks");
         if (mushrooms_on_ && mushrooms_.ready() && !wire) mushrooms_.record(cmd_.Get(), UINT(frame_));
         if (drops_on_ && drops_.ready() && !wire) drops_.record(cmd_.Get(), UINT(frame_));
+        prof_.mark(cmd_.Get(), "props (mushrooms, drops)");
         if (build_on_ && builds_.ready() && !wire) builds_.record(cmd_.Get(), UINT(frame_));
+        prof_.mark(cmd_.Get(), "built pieces");
         if (particles_on_ && particles_.ready() && !wire) {
             prof_.stat_begin(cmd_.Get(), "particles");
             particles_.record_draw(cmd_.Get());
             prof_.stat_end(cmd_.Get());
+            prof_.mark(cmd_.Get(), "particles draw");
         }
         // Layer C, beside layer B and on the same root: alpha-tested and
         // depth-writing, so it is just another opaque surface.
@@ -5535,8 +5598,10 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             prof_.mark(cmd_.Get(), "ambient field");
         }
         if (forage_on_ && forage_.ready() && !wire) forage_.record(cmd_.Get(), UINT(frame_));
+        prof_.mark(cmd_.Get(), "forage plants");
         // The player's character, on the same root.
         if (!wire) character_.record(cmd_.Get(), UINT(frame_));
+        prof_.mark(cmd_.Get(), "characters and creatures");
     }
     if (trees_drawn && !trees_first) trees_.record_prepass(cmd_.Get(), frame_, ti, tree_settings_);
 
@@ -5970,6 +6035,7 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // identifiable only by counting operations against the source. These
     // name it (dred.h).
     dred_marker(cmd_.Get(), "frame start");
+    prof_.begin_frame(cmd_.Get(), UINT(frame_));
     mesher_.record_to_compute(cmd_.Get());
     mesher_.record_timestamp(cmd_.Get(), 0);
     // Page, upload, then mesh. The order is the whole point: a dispatch that
@@ -6030,6 +6096,7 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     mesher_.record_counter_copy(cmd_.Get());
     mesher_.record_vertex_copy(cmd_.Get());
     mesher_.record_to_draw(cmd_.Get());
+    prof_.mark(cmd_.Get(), "chunk meshing + uploads");
 
     record_scene(view, rtv);
 }
@@ -6041,14 +6108,19 @@ void Renderer::render(const ViewConstants& view) {
     // that touches it.
     if (device_lost_) return;
 
+    CpuProfile& cpu = cpu_profile();
+    cpu.lap("other (window loop)");
+
     patches_added_.clear();
     patches_removed_.clear();
     update_trees(view, false);
+    cpu.lap("render: trees, rocks, props streaming");
     // Only when it will draw this frame: a tile handed a slot is baked by the
     // same frame's record, and a frame that skipped it would leave the slot
     // marked valid over cells nobody wrote.
     if (foliage_on_ && mode_ != Mode::Wireframe)
         foliage_.update(view.cam_pos[0], view.cam_pos[2], foliage_settings_, false);
+    cpu.lap("render: grass tiles");
     streamer_.update(view.cam_pos[0], view.cam_pos[1], view.cam_pos[2]);
     {
         const std::vector<ChunkKey>& gone = streamer_.retired_keys();
@@ -6064,22 +6136,29 @@ void Renderer::render(const ViewConstants& view) {
     stats_.bricks_resident = pager_.resident();
     stats_.brick_evictions = pager_.evictions();
     stats_.brick_misses = pager_.misses();
+    cpu.lap("render: terrain streaming");
 
     allocators_[frame_]->Reset();
     cmd_->Reset(allocators_[frame_].Get(), nullptr);
+    rendering_ = true;
 
     D3D12_RESOURCE_BARRIER to_rt = {};
     to_rt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    to_rt.Transition.pResource = targets_[frame_].Get();
+    to_rt.Transition.pResource = targets_[back_].Get();
     to_rt.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     to_rt.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
     to_rt.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     cmd_->ResourceBarrier(1, &to_rt);
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += static_cast<SIZE_T>(frame_) * rtv_stride_;
+    rtv.ptr += static_cast<SIZE_T>(back_) * rtv_stride_;
     record_frame(view, rtv);
+    cpu.lap("render: record commands");
     if (overlay_) overlay_(cmd_.Get(), rtv, width_, height_);
+    prof_.mark(cmd_.Get(), "UI and map overlay");
+    prof_.end_frame(cmd_.Get());
+    rendering_ = false;
+    cpu.lap("UI draw (record)");
 
     D3D12_RESOURCE_BARRIER to_present = to_rt;
     to_present.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -6113,7 +6192,9 @@ void Renderer::render(const ViewConstants& view) {
     // else notices. Checked now, so the report names the frame it died in
     // rather than whatever stalled afterwards.
     if (FAILED(swapchain_->Present(vsync_ ? 1 : 0, present_flags))) device_lost("Present");
+    cpu.lap(vsync_ ? "present (vsync)" : "present");
     next_frame();
+    cpu.lap("wait for the GPU");
 
     // Read a frame or two stale, deliberately: waiting on these would be a
     // stall in the thing being measured.
@@ -6147,13 +6228,13 @@ void Renderer::step_offscreen(const ViewConstants& view) {
     cmd_->Reset(allocators_[frame_].Get(), nullptr);
     D3D12_RESOURCE_BARRIER wb = {};
     wb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    wb.Transition.pResource = targets_[frame_].Get();
+    wb.Transition.pResource = targets_[back_].Get();
     wb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     wb.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     wb.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
     cmd_->ResourceBarrier(1, &wb);
     D3D12_CPU_DESCRIPTOR_HANDLE wrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-    wrtv.ptr += static_cast<SIZE_T>(frame_) * rtv_stride_;
+    wrtv.ptr += static_cast<SIZE_T>(back_) * rtv_stride_;
     record_scene(view, wrtv);
     wb.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
     wb.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
@@ -6251,7 +6332,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
     if (foliage_on_ && mode_ != Mode::Wireframe)
         foliage_.update(view.cam_pos[0], view.cam_pos[2], foliage_settings_, true);
 
-    const D3D12_RESOURCE_DESC rd = targets_[frame_]->GetDesc();
+    const D3D12_RESOURCE_DESC rd = targets_[back_]->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp = {};
     UINT   rows = 0;
     UINT64 row_bytes = 0, total = 0;
@@ -6302,13 +6383,13 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
             cmd_->Reset(allocators_[frame_].Get(), nullptr);
             D3D12_RESOURCE_BARRIER wb = {};
             wb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            wb.Transition.pResource = targets_[frame_].Get();
+            wb.Transition.pResource = targets_[back_].Get();
             wb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             wb.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
             wb.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
             cmd_->ResourceBarrier(1, &wb);
             D3D12_CPU_DESCRIPTOR_HANDLE wrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-            wrtv.ptr += static_cast<SIZE_T>(frame_) * rtv_stride_;
+            wrtv.ptr += static_cast<SIZE_T>(back_) * rtv_stride_;
             // A forced strike (--lightning) waits for the last four frames, so
             // the meter has settled on the storm first and holds through it.
             flash_suppress_ = lightning_.forced() && warm < 12;
@@ -6332,14 +6413,14 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
 
     D3D12_RESOURCE_BARRIER b = {};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition.pResource = targets_[frame_].Get();
+    b.Transition.pResource = targets_[back_].Get();
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
     cmd_->ResourceBarrier(1, &b);
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += static_cast<SIZE_T>(frame_) * rtv_stride_;
+    rtv.ptr += static_cast<SIZE_T>(back_) * rtv_stride_;
     if (capture_tick_) capture_tick_();
     record_scene(view, rtv);
     if (capture_overlay_ && overlay_) overlay_(cmd_.Get(), rtv, width_, height_);
@@ -6507,7 +6588,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint = fp;
     D3D12_TEXTURE_COPY_LOCATION src = {};
-    src.pResource = targets_[frame_].Get();
+    src.pResource = targets_[back_].Get();
     src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     src.SubresourceIndex = 0;
     cmd_->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);

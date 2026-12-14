@@ -1,0 +1,48 @@
+<rml>
+<!--
+  The frame profile (F2): where a frame's time goes, on the CPU and on the
+  GPU. game/scripts/profile.lua builds the rows once and fills them from
+  engine.profile() twice a second. Nothing here takes the mouse, so the game
+  behind it plays on.
+-->
+<head>
+	<title>Profile</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			position: absolute;
+			left: 12dp;
+			top: 96dp;
+			width: 400dp;
+			padding: 6dp 8dp;
+			background-color: #0b0f15d8;
+			border: 1dp #ffffff22;
+			border-radius: 5dp;
+			font-size: 11dp;
+			pointer-events: none;
+		}
+		div { pointer-events: none; }
+		.hidden { display: none; }
+		#title { font-size: 12dp; font-weight: bold; margin-bottom: 2dp; }
+		#title span { font-size: 10dp; font-weight: normal; color: #8f9aaa; }
+		.head { font-family: "Roboto Mono"; font-size: 10dp; color: #e8ecf2; height: 13dp; }
+		.head span.good { color: #8fe08f; }
+		.head span.warn { color: #f0d070; }
+		.head span.bad  { color: #f08070; }
+		.sec { font-size: 10dp; font-weight: bold; color: #9fb4cc; margin: 4dp 0 1dp 0; height: 12dp; }
+		.prow { display: block; height: 12dp; position: relative; }
+		.bar { position: absolute; left: 0; top: 1dp; height: 10dp; width: 0; background-color: #3a6ea855; }
+		.bar.hot { background-color: #c0503a66; }
+		.bar.cpu { background-color: #5a9a5a55; }
+		.bar.wait { background-color: #ffffff18; }
+		.name { position: absolute; left: 3dp; top: 0; font-size: 10dp; color: #dfe6ee; }
+		.ms { position: absolute; right: 44dp; top: 0; font-family: "Roboto Mono"; font-size: 10dp; color: #ffffff; }
+		.mx { position: absolute; right: 2dp; top: 0; font-family: "Roboto Mono"; font-size: 9dp; color: #8f9aaa; }
+		.note { font-size: 9dp; color: #8f9aaa; margin-top: 3dp; }
+	</style>
+</head>
+<body>
+	<div id="title">Frame profile <span id="mode"></span></div>
+	<div id="body"></div>
+</body>
+</rml>

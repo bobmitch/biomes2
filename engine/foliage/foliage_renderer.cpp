@@ -348,7 +348,9 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         const HRESULT hr = device_->CreateComputePipelineState(&cd, IID_PPV_ARGS(cs_o[k]->GetAddressOf()));
         if (FAILED(hr)) { error = hr_text("foliage compute pso", hr); return false; }
     }
-    auto gfx = [&](const char* vs_e, const char* ps_e, ComPtr<ID3D12PipelineState>& out) -> bool {
+    auto gfx = [&](const char* vs_e, const char* ps_e, ComPtr<ID3D12PipelineState>& out,
+                   D3D12_COMPARISON_FUNC depth_func = D3D12_COMPARISON_FUNC_LESS, bool depth_write = true,
+                   bool colour = true) -> bool {
         ComPtr<ID3DBlob> vs, ps;
         if (!compile_shader(kShader, vs_e, "vs_5_1", vs, error)) return false;
         if (!compile_shader(kShader, ps_e, "ps_5_1", ps, error)) return false;
@@ -362,10 +364,10 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;   // blades and cards from both sides
         pd.RasterizerState.DepthClipEnable = TRUE;
         for (UINT i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
-            pd.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            pd.BlendState.RenderTarget[i].RenderTargetWriteMask = colour ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
         pd.DepthStencilState.DepthEnable = TRUE;
-        pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+        pd.DepthStencilState.DepthWriteMask = depth_write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+        pd.DepthStencilState.DepthFunc = depth_func;
         pd.SampleMask = UINT_MAX;
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         // The renderer's three scene targets: direct, ambient and the puddle
@@ -383,6 +385,13 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
     if (!gfx("vs_blade", "ps_blade", blade_pso_)) return false;
     if (!gfx("vs_card", "ps_card", card_pso_)) return false;
     if (!gfx("vs_bush", "ps_bush", bush_pso_)) return false;
+    const D3D12_COMPARISON_FUNC kLess = D3D12_COMPARISON_FUNC_LESS, kEq = D3D12_COMPARISON_FUNC_EQUAL;
+    if (!gfx("vs_blade", "ps_blade_depth", blade_depth_pso_, kLess, true, false)) return false;
+    if (!gfx("vs_card", "ps_card_depth", card_depth_pso_, kLess, true, false)) return false;
+    if (!gfx("vs_bush", "ps_bush_depth", bush_depth_pso_, kLess, true, false)) return false;
+    if (!gfx("vs_blade", "ps_blade_eq", blade_eq_pso_, kEq, false, true)) return false;
+    if (!gfx("vs_card", "ps_card_eq", card_eq_pso_, kEq, false, true)) return false;
+    if (!gfx("vs_bush", "ps_bush_eq", bush_eq_pso_, kEq, false, true)) return false;
 
     // --- buffers ---
     const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -641,13 +650,30 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
     ibv.SizeInBytes = 204 * 4;
     ibv.Format = DXGI_FORMAT_R32_UINT;
     cmd->IASetIndexBuffer(&ibv);
-    ID3D12PipelineState* pso[4] = {blade_pso_.Get(), blade_pso_.Get(), card_pso_.Get(), bush_pso_.Get()};
+    // With the prepass: every list depth only (bit 8 of the draw constant
+    // skips the per-vertex GI, which nothing reads there), then every list
+    // again over that depth at EQUAL. A blade, a card and a bush each make
+    // their own coverage test once, in the first pass.
     const UINT segs[4] = {5, 2, 0, 0};
-    for (int l = 0; l < 4; ++l) {
-        cmd->SetPipelineState(pso[l]);
-        cmd->SetGraphicsRootShaderResourceView(2, lists_[l]->GetGPUVirtualAddress());
-        cmd->SetGraphicsRoot32BitConstant(4, segs[l], 0);
-        cmd->ExecuteIndirect(cmd_sig_.Get(), 1, args_.Get(), UINT64(l) * 20, nullptr, 0);
+    auto draw_lists = [&](ID3D12PipelineState* const pso[4], UINT flags) {
+        for (int l = 0; l < 4; ++l) {
+            cmd->SetPipelineState(pso[l]);
+            cmd->SetGraphicsRootShaderResourceView(2, lists_[l]->GetGPUVirtualAddress());
+            cmd->SetGraphicsRoot32BitConstant(4, segs[l] | flags, 0);
+            cmd->ExecuteIndirect(cmd_sig_.Get(), 1, args_.Get(), UINT64(l) * 20, nullptr, 0);
+        }
+    };
+    if (prepass_on_) {
+        ID3D12PipelineState* const dp[4] = {blade_depth_pso_.Get(), blade_depth_pso_.Get(), card_depth_pso_.Get(),
+                                            bush_depth_pso_.Get()};
+        ID3D12PipelineState* const eq[4] = {blade_eq_pso_.Get(), blade_eq_pso_.Get(), card_eq_pso_.Get(),
+                                            bush_eq_pso_.Get()};
+        draw_lists(dp, 0x100u);
+        if (prof_) prof_->mark(cmd, "foliage prepass");
+        draw_lists(eq, 0u);
+    } else {
+        ID3D12PipelineState* const pso[4] = {blade_pso_.Get(), blade_pso_.Get(), card_pso_.Get(), bush_pso_.Get()};
+        draw_lists(pso, 0u);
     }
     barrier(cmd, args_.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     for (int l = 0; l < 4; ++l)
