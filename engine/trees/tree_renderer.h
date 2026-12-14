@@ -42,6 +42,9 @@ struct TreeDrawSettings {
     // Towards the key light -- sun, or moon at night -- which an impostor's
     // shadow card faces. The renderer sets it every frame (ADR-004 L2).
     float sun_dir[3] = {-0.465778f, 0.807348f, 0.362271f};   // 14:00 (sky.cpp)
+    // Leaf coverage from the baked masks (leaf_mask.hlsl) rather than
+    // computed per fragment; --no-leaf-mask for A/B.
+    bool leaf_mask = true;
 };
 
 struct TreeFrameInputs {
@@ -179,6 +182,17 @@ private:
     void bind_draw(ID3D12GraphicsCommandList* cmd, UINT f, D3D12_GPU_VIRTUAL_ADDRESS cb,
                    D3D12_GPU_VIRTUAL_ADDRESS shadow_cb);
     void draw_meshes(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, const char* label);
+    bool bake_leaf_mask(ID3D12CommandQueue* queue, std::string& error);
+public:
+    // THE BAKED LEAF MASKS (leaf_mask.hlsl): 3 categories x kLeafVariants
+    // layers of kLeafMaskSize^2 RGBA8 with a full mip chain, ~64 MB. Their
+    // SRV is at kLeafMaskSlot in the renderer's heap -- one of the slots the
+    // RT shadow's denoiser had (renderer.cpp's heap map).
+    static const UINT kLeafVariants = 16, kLeafMaskSize = 512, kLeafMaskMips = 10, kLeafMaskSlot = 76;
+private:
+    ComPtr<ID3D12Resource> leaf_mask_;
+    ComPtr<ID3D12RootSignature> leaf_bake_root_;
+    ComPtr<ID3D12PipelineState> leaf_bake_pso_;
     void draw_impostors(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, const char* label);
     void release(ID3D12GraphicsCommandList* cmd);
     ComPtr<ID3D12PipelineState> mesh_depth_pso_, mesh_eq_pso_;

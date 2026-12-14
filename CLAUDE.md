@@ -611,7 +611,11 @@ Every mode renders at 1280 x 720 unless given `--res W H` (borderless, so
 that will be played -- per-pixel passes scale 4x from 720p to 1440p.
 
 The engine's headless modes all write a text file under `build/` and exit:
-`--shot`, `--flight <s>`, `--walk <s>`, `--overhang`, `--dig`, `--dig-save`,
+`--profile-log <s>` (the WINDOW LOOP itself, with the F2 panel open: <s>
+seconds in it writes `build/profile.txt` -- the CPU's sections and every GPU
+pass -- and `build/profile.bmp` with the panel over the frame, and closes;
+`BIOMES_NO_VSYNC=1` beside it measures the frame instead of the display; see
+"The frame profile (F2)"), `--shot`, `--flight <s>`, `--walk <s>`, `--overhang`, `--dig`, `--dig-save`,
 `--dig-verify`, `--dig-stress`, `--check-dialect`, `--probe-field`,
 `--band-report`, `--sea-report`, `--swim`, `--dig-water`, `--blend-report`, `--tab-test`,
 `--shot ... --emitter-cycle` (a lamp placed into the loaded build, the surface cache settled, the lamp taken away and settled again: what a removal leaves behind, counted inside the lamp's own footprint),
@@ -1291,6 +1295,61 @@ and validate do not see them.
   then quits) and says why in `build/engine_error.txt`.
 - Fonts are RmlUi's sample Lato and Roboto Mono (OFL), read from the
   submodule; the family is `LatoLatin`, not `Lato`.
+
+### The frame profile (F2)
+
+`engine/render/cpu_profile.h`, `gpu_profile.h`'s live windows
+(`Renderer::set_live_profile`, `live_profile_tick`), `game/ui/profile.rml`,
+`game/scripts/profile.lua`. **F2 cycles: by system, every pass, off** (it
+used to write `build/shot.bmp`; F8's snapshot writes a still). Nothing is
+timed until it is open.
+
+- **The GPU alternates half-second windows**: the frame's own time with no
+  barriers between passes (what it really costs), then pass by pass with
+  each serialised behind a NULL UAV barrier (`--gpu-profile`'s marks,
+  where it goes). The panel shows both totals so the serialisation's own
+  cost is seen. The script groups the marks into SYSTEMS (`GROUPS` in
+  profile.lua -- presentation, so a new mark shows under its own name until
+  it is given one).
+- **The CPU is LAPS** (`cpu_profile().lap("name")`): the time since the
+  last lap is that name's, so every microsecond of the frame lands in some
+  section and they add up to it. The window loop laps at its seams and
+  `Renderer::render` inside itself; "wait for the GPU" and "present" are
+  WAITING, and the panel takes them out of "working" and says whether the
+  frame is GPU-bound, CPU-bound or held to the display.
+- **The frame opens before the chunk meshing and closes after the UI** in
+  `render()` (`GpuProfiler::begin_frame` is idempotent within a frame), so
+  the mesher and the overlay are in it; a still's warm-up frames close it
+  in `record_post` as before. New marks split the old "post chain" and
+  "ambient field" catch-alls: atmosphere, mist, clouds, AO, composite, TAA,
+  exposure/tonemap, props, built pieces, particles, forage, characters.
+- **The panel's own cost was the first thing it measured**: rebuilding its
+  markup twice a second put the UI's draw at 2.2 ms a frame with a 35 ms
+  hitch at every refresh. Its rows are built once per mode now and only
+  text and widths that changed are touched (the HUD's rule): 0.7 ms.
+- **What it found on a real save** (bob1, 4K, vsync, dense birch wood):
+  GPU-bound, the CPU working ~3 ms. By the hut at night the GPU frame was
+  19.2 ms and the game sat at **exactly 30.0 fps** -- see "THREE BACK
+  BUFFERS" below. Biggest systems: trees 3-5 ms (the LOD 1 depth prepass
+  alone 1.7-3.0), terrain 1.8-2.4, sun shadows 1.6-1.9, grass 2.7 (before
+  its prepass, below), AO and composite ~0.75 each, TAA and the tonemap
+  ~0.52 each.
+- **THREE BACK BUFFERS** (`kBackBuffers`, `back_` apart from `frame_`;
+  `BIOMES_BACK_BUFFERS=2` is the A/B). With two and vsync, a frame the GPU
+  finishes after the vblank waits for the next one: anything over 16.7 ms
+  is 30 fps -- and **the lock feeds itself**, because a GPU idle half of
+  every frame clocks down: the same fixed view measured 18.8 ms GPU at 30
+  fps with two buffers and 12.0 ms with three. A third buffer lets the GPU
+  go on into the next frame. Walking view: 30.0 -> **58.1 fps**; the hut
+  at night 29.9 -> 50.4 (73 with vsync off). The engine's frame resources
+  are still two in flight. **A waitable swap chain (frame latency 2) was
+  tried on top and cost 5 fps** (53.1); it is not used.
+- **Draw order cannot cut an alpha-tested depth pass's fill here**, and two
+  attempts measured it: sorting the tree instances near to far, and
+  ordering each crown's cards outside in, both left the trees' prepass PS
+  invocations unchanged to 1%. A shader that discards writes its depth
+  LATE, so fragments drawn close together cannot reject each other however
+  they are ordered. What a prepass's fill costs is its rasterised area.
 
 ### Reloading what is data (F12), ADR-015 phase 0
 
@@ -2037,6 +2096,62 @@ trees hidden behind rock (0 PS invocations, which is how it showed).
   wins in thin woods too. Remaining at 4K: post chain 3.3, prepass 3.0,
   tree shadow casters 2.3 (cascade 0's LOD 0 1.3), terrain 1.7, tree colour
   1.3. Cracks 0, as before.
+
+**The leaves come from a BAKED MASK, not from arithmetic per fragment**
+(2026-12-13; `leaf_mask.hlsl`, `TreeRenderer::bake_leaf_mask`,
+`mask_coverage` in trees.hlsl; `--no-leaf-mask` and the Trees group's
+"Baked leaf masks" for A/B). The trees' depth prepass and their first
+shadow cascade tested every leaf fragment against leaf.hlsli's procedural
+pattern -- a hashed leaf per grid cell in two layers, or two octaves of
+value noise for the far clusters -- once per card layer, many layers deep.
+**That arithmetic, not the fill, was the cost**: a cheap pattern that kept
+the holes took the prepass 1.37 -> 0.36 ms (LOD 0) and 1.77 -> 0.48 (LOD 1)
+at the same fragment count, which every crown experiment before it (cores,
+thinning, draw order) had missed. The SAME functions now run once at
+startup into a Texture2DArray -- broad leaves, a willow's and needles, 16
+variants each, 512^2 RGBA8 with every mip baked from the pattern
+supersampled over its texel, ~64 MB, 9 ms -- and the tests read it: R the
+near leaves, G the cluster field, the rim, the hand-over and the cuts as
+before. A card picks its variant from its seed, so the leaves are the same
+shapes in a different arrangement. Its SRV is at heap slot 76 (t7). **The
+shadow test needed an `if`, not `?:`**: HLSL evaluates both sides of a
+ternary, which would have kept paying for the pattern it replaces.
+Measured on bob1's hut view at 4K: tree work 5.18 -> 3.05 ms at 12:00 and
+5.50 -> 3.28 at 22:00, the GPU frame 11.90 -> 9.81 and 12.18 -> 10.23;
+the LOD 0 prepass 1.37 -> 0.51, LOD 1 1.75 -> 0.69, cascade 0's casters
+0.51 -> 0.30; invocations a pixel unchanged (5.75 / 6.55), mean luma the
+same to 0.1 level on every view, conifers checked on seed 0, and the
+frame-to-frame change with the wind running 0.837 against 0.874 (the
+mipped mask is a little steadier). Willows were not looked at: none grows
+near seed 0's spawn or bob1. The bushes' leaf test (foliage.hlsl) still
+computes its pattern.
+
+**A tree LOD budget was built and DROPPED** (2026-12-13): one smoothed
+scale on both LOD switch distances, eased in (to 30 m and 114 m) while the
+camera's cull summed more than 7 screens of mesh-tree area, overlaps
+counted. It saved 1.0-1.1 ms of tree work on bob1's hut view at 4K and
+looked fine in play, but moved trees' detail with the view for a modest
+saving, and the leaf pattern's arithmetic (below, and docs/gaps.md) was the
+bigger and invisible lever.
+
+**Crown cores were built and REMOVED** (2026-12-13; git tag
+`crown-cores-last`). A crown of cards is ~24 layers deep and the trees'
+discarding depth prepass paid its leaf test on every one. A solid, lumpy
+core inside each broadleaf crown, drawn first in the prepass with a pixel
+shader that never discards, let the hardware's coarse depth test reject the
+cards behind it -- which no draw ORDER could do (see "The frame profile"):
+on bob1's hut view at 4K tree work went 5.13 -> 4.24 ms with LOD 1 cores
+and to 3.50 with LOD 0 cores too, the LOD 1 prepass 6.5 -> 3.4 shader
+invocations a pixel. **It passed on stills and looked plainly wrong in
+play**: big low-polygon masses that flickered in and out. Two causes, worth
+knowing before anyone tries it again. A core cannot DITHER (its whole point
+is a pass that does not discard), so it cannot cross-fade with the cards at
+the LOD switches and had to pop in at a hard threshold instead; and it does
+not FLUTTER with the cards, so in motion it reads as a rigid shape behind
+leaves that move. **A still cannot judge a trees change**: stills are
+frozen and taken at one distance, and both faults are about change over
+time. Every shot report keeps the six nearest trees, for framing a tree
+still (`--pick` marches the terrain and never hits a trunk).
 
 **Felling, and what a felled tree is worth** (`TreeFelling`, tuning in
 items.json's `logs` block -- gameplay data, outside the golden hash).
@@ -6945,6 +7060,22 @@ The bake kernel is the third time the inlining lesson has bitten: written
 longhand -- five heights and three density probes -- it exceeded FXC's 4096
 temp registers (X4505). One call site per field function, each in a
 `[loop]`, the probes as one loop with a little state machine.
+
+**The ground cover has a depth prepass, as the trees do** (2026-12-13;
+`foliage.hlsl`'s `*_kept` tests, `ps_*_depth` and `[earlydepthstencil]`
+`ps_*_eq`; `--no-grass-prepass` and the Trees group's "Grass depth
+prepass" for A/B). A sward overdraws -- 2.6 shaded fragments a screen
+pixel over a 4K meadow -- and every one paid the full shading (PCSS, GI,
+the local lights) at about 130 ps, so grass was the costliest system in
+the frame. Now every list draws depth only (bit 8 of the draw constant
+skips the per-vertex GI, computed apart from the position so the two
+passes put every vertex in the same place), then again at EQUAL with no
+test. **4K, the bob1 save's meadow: grass 2.65 -> 1.20 ms (0.41 prepass +
+0.79 colour), the frame 13.3 -> 11.7.** The picture is the same: 274
+pixels of 8.3 M differ by more than 2 levels with the trample held still,
+against a drift floor of 864 between two runs of one binary (the trample's
+push is integrated on real frame time, so a variant that runs faster
+leaves the bush at the player's feet in a slightly different place).
 
 **Tufts.** A placed blade draws THREE (`tuft`, `kTuftMax` in `foliage.hlsl`;
 the index ranges hold three strips each): the placed one and two more 2-13

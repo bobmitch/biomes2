@@ -88,6 +88,16 @@
 // y down); hurt_s is seconds since the player last struck it, -1 never.
 //   engine.creatures() -> { {id, kind, name, stars, health, max_health,
 //                            dist, hurt_s, sx, sy}, ... }
+//
+// The frame profile (F2, game/scripts/profile.lua). Off until asked for;
+// while on the GPU alternates half-second windows of the whole frame and of
+// every pass serialised behind a barrier (renderer.h's LiveGpu). Times in ms,
+// each a mean over the last window with the worst single frame beside it:
+//   engine.set_profile(bool)
+//   engine.profile() -> {on, ready, fps, frame_ms, frame_max_ms, gpu_ms,
+//                        gpu_serial_ms, width, height, vsync,
+//                        cpu = { {name, ms, max}, ... },   in the loop's order
+//                        gpu = { {name, ms, max}, ... }}   in the frame's order
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_UI_SCRIPT_API_H
 #define ENGINE_UI_SCRIPT_API_H
@@ -237,6 +247,17 @@ struct CreatureView {
     float sx = 0.0f, sy = 0.0f;
 };
 
+struct ProfileRow {
+    std::string name;
+    double ms = 0.0, max_ms = 0.0;
+};
+struct ProfileView {
+    bool on = false, ready = false, vsync = false;
+    double fps = 0.0, frame_ms = 0.0, frame_max_ms = 0.0, gpu_ms = 0.0, gpu_serial_ms = 0.0;
+    int width = 0, height = 0;
+    std::vector<ProfileRow> cpu, gpu;
+};
+
 struct MapInfo {
     bool ready = false;
     float extent = 0.0f, radius = 0.0f;
@@ -320,6 +341,9 @@ struct Host {
     std::function<void(float, float, float&, float&)> map_to_world;
     // The nameplates (ADR-017). Unset: an empty list.
     std::function<std::vector<CreatureView>()> creatures;
+    // The frame profile (F2). Unset: off, and nothing to show.
+    std::function<void(bool)> set_profile;
+    std::function<ProfileView()> profile;
     // The session and the main menu. play: "" entered, "relaunch" the engine
     // is starting again for it, else why not. delete_save moves a world or
     // a character to build/saves/trash. regenerate keeps an outdated world

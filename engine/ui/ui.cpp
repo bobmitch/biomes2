@@ -189,7 +189,8 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
         // Tab, J, M and 1-8 too: the inventory, the journal, the map and the
         // hotbar are the script's.
         static const char* kDigits[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
-        const char* name = wp == VK_ESCAPE ? "escape" : wp == VK_F1 ? "f1" : wp == VK_OEM_3 ? "grave"
+        const char* name = wp == VK_ESCAPE ? "escape" : wp == VK_F1 ? "f1" : wp == VK_F2 ? "f2"
+                         : wp == VK_OEM_3 ? "grave"
                          : wp == VK_TAB ? "tab" : wp == 'J' ? "j"
                          // M is the map (ADR-016); Shift + M stays the
                          // window's wireframe toggle and never reaches here.

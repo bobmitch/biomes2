@@ -301,6 +301,59 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - One unexplained init failure, "ocean detail pso cs_cols", once, not
   reproduced. [The sea's ripples]
 
+## Performance (the F2 profile, 2026-12-13)
+
+- **Crown cores were built and removed** (2026-12-13, tag
+  `crown-cores-last`): up to -1.6 ms of tree work, rejected in play -- they
+  popped at the LOD switches (no dither) and stood rigid behind fluttering
+  cards. Untried, if it is ever reopened: a core that sways and flutters
+  with its cards and fades by shrinking rather than dithering; a small
+  puff per leaf cluster instead of one core a crown. Judge any of it in
+  motion, not on stills. [Trees, Crown cores]
+- **Leaf masks: what is left** (2026-12-13; the trees' depth prepass was
+  the procedural leaf pattern's arithmetic, and is now a baked mask --
+  -2.1 ms of tree work on bob1's hut view). Willows not looked at; the
+  bushes (foliage.hlsl's bush_kept) still compute the pattern; 16 variants
+  a category may show as repeats on a large flat crown. [Trees]
+- **`--build-test` 31c is flaky**: two identical captures differ on ~108k
+  pixels, and one run read 67k changed pixels at -7.1% of the frame where
+  every other read 131k at -4.6%. [Building]
+- **A tree LOD budget was built and dropped** (2026-12-13): scaling the LOD
+  switch distances by the mesh trees' screen area saved ~1 ms in a dense
+  wood and was judged not worth moving detail with the view. [Trees]
+- **Thinning LOD 1 crowns by dropping cards does not pay** (2026-12-13,
+  prototyped and removed): each card a random rank (optionally the crown's
+  far side first), the dropped ones eroded away and the kept ones' leaf
+  blobs grown to make up. Ramped with distance across LOD 1 it saved almost
+  nothing (1.78 -> 1.59 ms of LOD 1 prepass on bob1's hut view), because
+  LOD 1's screen area is mostly trees just past 45 m; uniform across the
+  band, 60% kept saved 0.52 ms and 45% kept (far side first) 0.68, with
+  the crowns visibly ragged and see-through on stills -- and the weights
+  would move as the camera does. Thicker blobs cannot replace lost layers.
+- **Tree crowns at LOD 1 cost their CARD AREA, which is LOD 0's.** Per
+  limb LOD 1 has ~43 cards at 1.9x the leaf (3.6x the area) against LOD
+  0's ~155: the same total, so crowns do not thin at the 45 m switch, and
+  a far wood's depth prepass rasterises ~24 layers a covered pixel -- 1.7-
+  3.0 ms at 4K in the bob1 save. Draw order cannot help (CLAUDE.md, "The
+  frame profile"). Shrinking the LOD 1 leaf to 1.6x took the prepass 2.36
+  -> 1.98 ms and to 1.45x -> 1.79, and at 1.45 the far crowns visibly
+  thin: sky through them. A look decision, not taken. Other levers: a
+  LOD 1 made of fewer, more opaque cards; impostors from nearer than
+  170 m. [The frame profile (F2)]
+- **AO is 0.7 ms at 4K for an ambient-only term.** Four steps a direction
+  instead of six saves 0.22 ms and moves the AO itself (4 levels lighter,
+  40% of pixels by more than 4): not taken. A quarter-resolution AO above
+  1440p, or sampling a half-resolution depth for cache locality, are the
+  untried levers. [The frame profile (F2)]
+- **The frame does not reach 60 fps with vsync even with GPU headroom**:
+  the bob1 hut view runs at 73 fps with vsync off and 50-58 with it on
+  and three back buffers. Not run down; two frames in flight on the CPU
+  are the first suspect. [The frame profile (F2)]
+- **The F2 panel still costs ~0.7 ms of CPU a frame** in the UI's draw,
+  with a 7 ms worst frame at each refresh. [The frame profile (F2)]
+- **The composite (0.75 ms at 4K) and the tonemap pass (0.52) have not
+  been looked into**: one fat full-screen shader each.
+
 ## Ground cover, trees and rocks
 
 - **A stump cannot be chopped out.** A felled tree leaves one for good: it

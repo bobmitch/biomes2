@@ -74,8 +74,11 @@ public:
     void set_detail(bool on) { detail_ = on; }
     bool detailed() const { return enabled() && detail_; }
 
+    // Idempotent within a frame: Renderer::render opens the frame before the
+    // chunk meshing, and record_scene -- which a still's warm-up frames run
+    // on its own -- opens it again only if nobody has.
     void begin_frame(ID3D12GraphicsCommandList* cmd, UINT fi) {
-        if (!enabled()) return;
+        if (!enabled() || in_frame_) return;
         fi %= kFramesInFlight;
         harvest(fi);   // the caller has waited for this frame index's fence
         cur_ = fi;
@@ -120,6 +123,8 @@ public:
         cmd->EndQuery(st_heap_.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, cur_ * kMaxStats + UINT(f.open_stat));
         f.open_stat = -1;
     }
+
+    bool in_frame() const { return in_frame_; }
 
     void end_frame(ID3D12GraphicsCommandList* cmd) {
         if (!enabled() || !in_frame_) return;

@@ -11,6 +11,8 @@
 #ifndef ENGINE_FOLIAGE_RENDERER_H
 #define ENGINE_FOLIAGE_RENDERER_H
 
+#include "engine/render/gpu_profile.h"
+
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -94,6 +96,11 @@ public:
     void update(float x, float z, const FoliageSettings& s, bool settle);
     // Bake, emit and draw. Render target, depth, viewport and the shared
     // descriptor heap must already be bound.
+    // The depth prepass (foliage.hlsl): on by default; --no-grass-prepass and
+    // the Ground cover tunable for A/B. The picture is the same either way.
+    void set_prepass(bool on) { prepass_on_ = on; }
+    void set_profiler(GpuProfiler* p) { prof_ = p; }
+    bool prepass() const { return prepass_on_; }
     void record(ID3D12GraphicsCommandList* cmd, UINT frame, const FoliageFrameInputs& in,
                 const FoliageSettings& s);
     bool ready() const { return ready_; }
@@ -145,6 +152,12 @@ private:
     ComPtr<ID3D12RootSignature> compute_root_, draw_root_;
     ComPtr<ID3D12PipelineState> bake_pso_, clear_pso_, emit_pso_, args_pso_;
     ComPtr<ID3D12PipelineState> blade_pso_, card_pso_, bush_pso_;
+    // The depth prepass and the colour pass over it (foliage.hlsl's *_depth
+    // and *_eq): coverage decided once, every pixel shaded once.
+    ComPtr<ID3D12PipelineState> blade_depth_pso_, card_depth_pso_, bush_depth_pso_;
+    ComPtr<ID3D12PipelineState> blade_eq_pso_, card_eq_pso_, bush_eq_pso_;
+    bool prepass_on_ = true;
+    GpuProfiler* prof_ = nullptr;
     ComPtr<ID3D12CommandSignature> cmd_sig_;
 
     ComPtr<ID3D12Resource> pool_, lists_[4], counters_, args_, ib_, ground_;

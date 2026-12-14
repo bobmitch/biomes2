@@ -101,7 +101,8 @@ cbuffer TreeFrame : register(b0) {
     float2 wind_drift;                   // metres the air has moved
     uint2  od_size;                      // the overdraw counter's width, height (tree_renderer.h)
     float  depth_only;                   // 1: the depth prepass -- the vertex shader skips the GI
-    float3 tf_pad;
+    float  leaf_mask_on;                 // 1: leaf coverage from the baked masks (leaf_mask.hlsl), 0 computed
+    float2 tf_pad;
 };
 
 #include "engine/render/shaders/shadow.hlsli"
@@ -114,6 +115,17 @@ StructuredBuffer<SpeciesLook>  g_looks     : register(t4);
 Texture2DArray<float4>         g_imp_albedo : register(t5);
 Texture2DArray<float4>         g_imp_normal : register(t6);
 SamplerState                   g_linear    : register(s0);
+// The baked leaf masks (leaf_mask.hlsl): R the near leaves, G the cluster
+// field, a layer per category (broad, narrow, needle) and variant.
+Texture2DArray<float4>         g_leaf_mask : register(t7);
+static const uint kLeafVariants = 16u;
+
+float leaf_mask_layer(float kind, float narrow, float seed) {
+    const uint cat = kind > 1.5f ? 2u : (narrow > 0.5f ? 1u : 0u);
+    const uint var = uint(frac(seed * 11.37f + 0.29f) * float(kLeafVariants)) % kLeafVariants;
+    return float(cat * kLeafVariants + var);
+}
+
 
 static const float3 kSky = float3(0.40f, 0.50f, 0.66f);
 
@@ -429,13 +441,32 @@ MeshOut vs_mesh_shadow(uint vid : SV_VertexID, uint iid : SV_InstanceID) { retur
 // clusters' eight hashes -- to blend in 2% of the second. With a dead band
 // the near cards evaluate the sharp leaves alone; the coverage test was 70%
 // of the prepass (4.65 ms of a 4K forest frame, 1.4 ms with a trivial test).
+// THE LEAF COVERAGE FROM THE MASK: the same as leaf_coverage / leaf_cluster
+// below -- the same rim, the same hand-over to the clusters, the same cuts --
+// with the patterns read instead of computed. Explicit gradients, taken by
+// the caller where `blur` is.
+float mask_coverage(MeshOut i, float blur, float k, float2 dx, float2 dy) {
+    const float rim = 1.0f - saturate((length(i.uv - 0.5f) - 0.40f) / 0.1f);
+    const float4 m = g_leaf_mask.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed)), dx, dy);
+    if (i.narrow > 0.5f) return rim * m.r;
+    const float avg = i.kind < 1.5f ? 0.55f : 0.5f;
+    float a = k < 1.0f ? rim * lerp(m.r, avg, saturate(blur * 5.0f - 0.25f)) : 0.0f;
+    if (k > 0.0f) {
+        const float cut = i.kind < 1.5f ? 0.485f : 0.5f;
+        a = lerp(a, rim * saturate(0.5f + (m.g - cut) * 8.0f), k);
+    }
+    return a;
+}
+
 float card_coverage(MeshOut i) {
     const float blur = length(fwidth(i.uv));
+    const float2 dx = ddx(i.uv), dy = ddy(i.uv);
     const float k = saturate((blur * 6.0f - 0.1f) / 0.9f);
     // Every pattern below is scaled by the card's round rim, so where the
     // rim is under the 0.5 cut nothing can pass: the corners and the rim's
     // fade, 36% of a card, skip the leaves entirely. Exact, not a look change.
     if (length(i.uv - 0.5f) > 0.45f) return 0.0f;
+    if (leaf_mask_on > 0.5f) return mask_coverage(i, blur, k, dx, dy);
     if (i.narrow > 0.5f) {
         // A willow's strands keep their own fine leaves at every distance,
         // cut at 0.5: the pattern is fixed to the card, so it moves with the
@@ -591,11 +622,17 @@ void ps_mesh_shadow(MeshOut i) {
             return;
         }
         const float blur = length(fwidth(i.uv));
+        const float2 dx = ddx(i.uv), dy = ddy(i.uv);
         const float thr = lerp(0.5f, dither(i.clip.xy), saturate(blur * 6.0f));
         // The coverage is at most the rim: under the threshold, no leaf
         // can pass, so skip them (card_coverage says why).
         if (1.0f - saturate((length(i.uv - 0.5f) - 0.40f) / 0.1f) < thr) discard;
-        const float a = leaf_coverage(i.uv, i.kind, i.seed, blur, i.narrow);
+        // The near leaves alone (k 0), from the mask or computed. An `if`:
+        // HLSL's ?: evaluates both sides, which would pay for the pattern
+        // the mask is here to replace.
+        float a;
+        if (leaf_mask_on > 0.5f) a = mask_coverage(i, blur, 0.0f, dx, dy);
+        else a = leaf_coverage(i.uv, i.kind, i.seed, blur, i.narrow);
         if (a < thr) discard;
     }
 }

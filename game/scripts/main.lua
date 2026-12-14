@@ -28,12 +28,13 @@ require("menu")
 require("mainmenu")     -- what a window opens on: characters, worlds, play
 require("death")
 require("tuning")
+require("profile")     -- F2: where a frame goes
 
 local ctx = rmlui.contexts["main"]
 
 game = {}
 
--- Esc, F1, `, Tab, J, M, 1-9 and the right and middle mouse buttons reach here
+-- Esc, F1, F2, `, Tab, J, M, 1-9 and the right and middle mouse buttons reach here
 -- before anything else sees them (engine/ui/ui.cpp). Return true to consume
 -- the key; the buttons then never reach the window's own bindings.
 function game.on_key(name)
@@ -41,7 +42,8 @@ function game.on_key(name)
 	-- behind the first, and the second goes on its own.
 	if mainmenu.is_open() then
 		if name == "escape" then mainmenu.back() end
-		return name == "escape" or name == "f1" or name == "grave"
+		if name == "f2" then profile.cycle() end
+		return name == "escape" or name == "f1" or name == "grave" or name == "f2"
 	end
 	if death.is_open() then
 		if name == "escape" then death.close() end
@@ -57,6 +59,9 @@ function game.on_key(name)
 		return true
 	elseif name == "f1" or name == "grave" then
 		tuning.toggle()
+		return true
+	elseif name == "f2" then
+		profile.cycle()
 		return true
 	end
 	-- The rest are play's: behind the menu they are the menu's.
@@ -114,6 +119,7 @@ end
 -- Every frame, on the wall clock (it runs while paused).
 function game.on_update(dt)
 	tuning.update(dt)
+	profile.update(dt)
 	menu.update()
 	mainmenu.update()
 	death.update(dt)
@@ -141,5 +147,6 @@ if not menu.init(ctx) then error("the pause menu did not load") end
 if not mainmenu.init(ctx) then error("the main menu did not load") end
 death.init(ctx)
 tuning.init(ctx)
+profile.init(ctx)
 settings.apply(settings.load())
 engine.log("game scripts up")
