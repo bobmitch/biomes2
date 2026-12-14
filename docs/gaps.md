@@ -303,12 +303,13 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 ## Performance (the F2 profile, 2026-12-13)
 
-- **Crown cores are built and their look is not settled** (2026-12-13):
-  -1.64 ms of tree work with cores at both levels, but a LOD 0 core shows
-  through sparse crowns (a birch) at 15 m and crowns lose some sky holes.
-  Untried: a core shaded with a leaf pattern rather than noise; a puff per
-  leaf cluster instead of one per crown; cores per species (none for
-  sparse ones). [Trees, Crown cores]
+- **Crown cores were built and removed** (2026-12-13, tag
+  `crown-cores-last`): up to -1.6 ms of tree work, rejected in play -- they
+  popped at the LOD switches (no dither) and stood rigid behind fluttering
+  cards. Untried, if it is ever reopened: a core that sways and flutters
+  with its cards and fades by shrinking rather than dithering; a small
+  puff per leaf cluster instead of one core a crown. Judge any of it in
+  motion, not on stills. [Trees, Crown cores]
 - **Tree crowns at LOD 1 cost their CARD AREA, which is LOD 0's.** Per
   limb LOD 1 has ~43 cards at 1.9x the leaf (3.6x the area) against LOD
   0's ~155: the same total, so crowns do not thin at the 45 m switch, and

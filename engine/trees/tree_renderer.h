@@ -179,15 +179,9 @@ private:
     void bind_draw(ID3D12GraphicsCommandList* cmd, UINT f, D3D12_GPU_VIRTUAL_ADDRESS cb,
                    D3D12_GPU_VIRTUAL_ADDRESS shadow_cb);
     void draw_meshes(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, const char* label);
-    void draw_split(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, bool core, const char* label);
-    UINT args_count() const { return draw_count_ + 4u * static_cast<UINT>(models_.size()); }
     void draw_impostors(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, const char* label);
     void release(ID3D12GraphicsCommandList* cmd);
     ComPtr<ID3D12PipelineState> mesh_depth_pso_, mesh_eq_pso_;
-    ComPtr<ID3D12PipelineState> core_depth_pso_;   // the crowns' cores in the prepass: no discard
-    ComPtr<ID3D12PipelineState> core_shadow_pso_;  // and in the sun's cascades
-    bool have_cores_ = false;   // some level of some model has a core (tree_mesh.h, kKindCore)
-    bool cores_on_ = true;      // BIOMES_CROWN_CORE_DRAW=0: the cores drawn with the shells, for A/B
     bool prepass_on_ = true, prepassed_ = false;
     GpuProfiler* prof_ = nullptr;
     ComPtr<ID3D12PipelineState> mesh_od_pso_, imp_od_pso_;

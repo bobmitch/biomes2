@@ -323,16 +323,9 @@ MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
     // dropped here, by collapsing every vertex to one point; the bark split
     // at the cut is per pixel, below.
     const bool cap_up = v.kind > 2.5f && v.kind < 3.5f;
-    const bool cap_dn = v.kind > 3.5f && v.kind < 4.5f;
-    const bool core = v.kind > 4.5f;   // the crown's solid middle (tree_mesh.h kKindCore)
-    const bool foliage = (v.kind > 0.5f && v.kind < 2.5f) || core;
+    const bool cap_dn = v.kind > 3.5f;
+    const bool foliage = v.kind > 0.5f && v.kind < 2.5f;
     const uint kind = tree_kind(inst);
-    // The core is drawn with no dither (its prepass does not discard), so it
-    // cannot cross-fade: it belongs to whichever level holds the tree more
-    // than half way through the hand-over, and to a standing or falling tree
-    // only -- a crown's debris is a band of it, and a core cut per pixel into
-    // bands would need the discard it exists to avoid.
-    if (core && (kind >= 2u || float((packed >> 20) & 0xFFu) < 127.5f)) return degenerate();
     if (kind == 0u && (cap_up || cap_dn)) return degenerate();
     if (kind == 1u && cap_up) return degenerate();
     if (kind == 2u && (cap_dn || foliage)) return degenerate();
@@ -472,9 +465,6 @@ bool piece_kept(MeshOut i, float frame) {
     return true;
 }
 
-// How far the crown core's normal is broken up (mesh_pixel's core branch).
-static const float kCoreBumpy = 1.6f;
-
 bool mesh_kept(MeshOut i) {
     const float frame = fmod(l_shadow_frame.x, 64.0f);
     if (!keep_pixel(i.clip.xy, i.packed, frame)) return false;
@@ -517,21 +507,6 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
         } else {
             albedo = bark_albedo(i.bark, i.uv * i.scale, length(fwidth(i.uv)));
         }
-    } else if (i.kind > 4.5f) {
-        // THE CORE (tree_mesh.cpp crown_core): the crown's inside, seen
-        // through the gaps in its cards. Lit as leaves, its colour broken up
-        // in the world at about a leaf's size so it reads as more foliage
-        // rather than as a surface.
-        foliage = true;
-        if (!front) n = -n;
-        // Its normal broken up at a leaf cluster's size too: lit by its own
-        // smooth normal it read as one rounded surface, a blob in the crown.
-        const float3 wp = i.world * 1.9f;
-        n = normalize(n + kCoreBumpy * (float3(vnoise(wp.xz), vnoise(wp.zy + 3.1f), vnoise(wp.yx + 7.7f)) - 0.5f));
-        const float br = vnoise(i.world.xz * 2.3f + i.world.y * 1.7f) * 0.6f +
-                         vnoise(i.world.zy * 5.1f + i.world.x * 0.9f) * 0.4f;
-        albedo = i.leaf * (0.9f + 0.2f * i.tint) * (0.7f + 0.6f * br);
-        albedo = lerp(albedo * float3(0.85f, 0.95f, 1.1f), albedo * float3(1.08f, 1.04f, 0.85f), ao);
     } else if (i.kind < 2.5f) {
         foliage = true;
         const float var = 0.82f + 0.36f * frac(i.seed * 7.31f) ;
@@ -575,13 +550,6 @@ SceneOut ps_mesh_od(MeshOut i, bool front : SV_IsFrontFace) { return mesh_pixel(
 void ps_mesh_depth(MeshOut i) {
     if (!mesh_kept(i)) discard;
 }
-
-// The crowns' cores in the prepass: nothing to test, so nothing discards
-// and depth is tested and written before the shader runs. What it buys is
-// SOLID depth: whole screen tiles covered, which the coarse depth test can
-// then reject the shell's cards behind it against.
-[earlydepthstencil]
-void ps_mesh_core_depth(MeshOut i) {}
 
 // The colour pass over the prepass's depth: EQUAL, no writes, no discard,
 // so depth is tested BEFORE the shader runs.
@@ -850,7 +818,7 @@ BakeOut vs_bake(uint vid : SV_VertexID) {
     const ModelInfo mi = g_models[instance_count];   // the model being baked
     const SpeciesLook lk = g_looks[mi.species];
     BakeOut o = (BakeOut)0;
-    if (v.kind > 2.5f && v.kind < 4.5f) { o.clip = float4(0, 0, 0, 1); return o; }   // caps; the core stays
+    if (v.kind > 2.5f) { o.clip = float4(0, 0, 0, 1); return o; }
     const float3 rel = v.pos - float3(0.0f, bake_centre_y, 0.0f);
     const float x = dot(rel, bake_right) / bake_r;
     const float y = dot(rel, bake_up) / bake_r;
@@ -879,11 +847,6 @@ BakeTargets ps_bake(BakeOut i, bool front : SV_IsFrontFace) {
     if (i.kind < 0.5f) {
         if (!front) n = -n;
         albedo = bark_albedo(i.bark, i.uv, 1.0f);
-    } else if (i.kind > 4.5f) {
-        // The core: solid, the leaves' colour, its own occlusion.
-        if (!front) n = -n;
-        albedo = i.leaf;
-        albedo = lerp(albedo * float3(0.85f, 0.95f, 1.1f), albedo * float3(1.08f, 1.04f, 0.85f), ao);
     } else {
         // The bake is coarse (a frame is a few tens of pixels across a tree),
         // so leaf coverage is judged soft and thresholded low: a crown should

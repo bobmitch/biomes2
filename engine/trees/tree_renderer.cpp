@@ -69,7 +69,7 @@ struct ModelInfoGpu {
     float radius, top, bound, slice;
     UINT  first0, count0, base0;
     UINT  first1, count1, base1;
-    UINT  species, cores;   // the crown core's index count: LOD 0 low 16 bits, LOD 1 high
+    UINT  species, pad;
 };
 static_assert(sizeof(ModelInfoGpu) == 48, "ModelInfo must match the HLSL struct");
 
@@ -433,11 +433,6 @@ bool TreeRenderer::create_pipelines(std::string& error) {
                   D3D12_COMPARISON_FUNC_LESS, true, false)) return false;
     if (!make_pso("vs_mesh", "ps_mesh_eq", 3, mesh_eq_pso_, false, DXGI_FORMAT_R16G16B16A16_FLOAT,
                   D3D12_COMPARISON_FUNC_EQUAL, false, true)) return false;
-    // The crowns' cores in the prepass: a pixel shader that never discards,
-    // so the hardware tests and writes depth before it runs.
-    if (!make_pso("vs_mesh", "ps_mesh_core_depth", 3, core_depth_pso_, false, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                  D3D12_COMPARISON_FUNC_LESS, true, false)) return false;
-    if (!make_pso("vs_mesh_shadow", "ps_mesh_core_depth", 0, core_shadow_pso_, true)) return false;
     return true;
 }
 
@@ -487,8 +482,6 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
             // twisted, caps joined to tubes drew lines to the middle of the
             // screen, and every impostor was baked from an oak. mesh.hlsl's
             // terrain never met it because its indices were absolute already.
-            mi.cores = (m.lod[0].core_count & 0xFFFFu) | ((m.lod[1].core_count & 0xFFFFu) << 16);
-            if (m.lod[0].core_count || m.lod[1].core_count) have_cores_ = true;
             for (int l = 0; l < 2; ++l) {
                 *f[l] = static_cast<UINT>(idx.size());
                 *c[l] = static_cast<UINT>(m.lod[l].idx.size());
@@ -557,22 +550,6 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     // LOD 1 before the near LOD 0 in front of it.
     const UINT nm = static_cast<UINT>(models_.size());
     draw_count_ = nm * 2 + 1;
-    if (const char* e = std::getenv("BIOMES_CROWN_CORE_DRAW")) cores_on_ = e[0] != '0';
-    {
-        size_t cards[2] = {0, 0}, core[2] = {0, 0};
-        for (size_t mi2 = 0; mi2 < models_.size(); ++mi2)
-            for (int l = 0; l < 2; ++l) {
-                core[l] += models_[mi2].lod[l].core_count / 3;
-                for (size_t t = 0; t + 2 < models_[mi2].lod[l].idx.size(); t += 3) {
-                    const float k = models_[mi2].lod[l].v[models_[mi2].lod[l].idx[t]].kind;
-                    if (k > 0.5f && k < 2.5f) ++cards[l];
-                }
-            }
-        char line[200];
-        std::snprintf(line, sizeof line, "trees: card triangles LOD 0 %zu, LOD 1 %zu; core triangles LOD 0 %zu, LOD 1 %zu",
-                      cards[0], cards[1], core[0], core[1]);
-        startup_log().push_back(std::make_pair(std::string(line), 0.0));
-    }
     std::vector<UINT> slots(size_t(draw_count_) * 2);
     UINT off = 0;
     for (UINT d = 0; d < draw_count_; ++d) {
@@ -617,9 +594,7 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, visible_, error, "tree visible")) return false;
     if (!make_buffer(device_, UINT64(draw_count_) * 4, D3D12_HEAP_TYPE_DEFAULT, uav,
                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, counters_, error, "tree counters")) return false;
-    // The counted draws, then every level's shell and every level's core
-    // (tree_cull.hlsl's cs_args).
-    if (!make_buffer(device_, UINT64(args_count()) * 24, D3D12_HEAP_TYPE_DEFAULT, uav,
+    if (!make_buffer(device_, UINT64(draw_count_) * 24, D3D12_HEAP_TYPE_DEFAULT, uav,
                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, args_, error, "tree args")) return false;
     if (!make_buffer(device_, 256, D3D12_HEAP_TYPE_DEFAULT, uav,
                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, stats_, error, "tree stats")) return false;
@@ -969,12 +944,7 @@ void TreeRenderer::record_prepass(ID3D12GraphicsCommandList* cmd, UINT frame, co
     cull(cmd, f, cb_address(f, 0));
     if (prof) prof_->mark(cmd, "trees cull");
     bind_draw(cmd, f, cb_address(f, kPrepassCb), in.shadow_cb);
-    if (have_cores_ && cores_on_) {
-        draw_split(cmd, core_depth_pso_.Get(), true, prof ? "trees prepass core" : nullptr);
-        draw_split(cmd, mesh_depth_pso_.Get(), false, prof ? "trees prepass" : nullptr);
-    } else {
-        draw_meshes(cmd, mesh_depth_pso_.Get(), prof ? "trees prepass" : nullptr);
-    }
+    draw_meshes(cmd, mesh_depth_pso_.Get(), prof ? "trees prepass" : nullptr);
     // The lists stay in their draw states for record(), which draws colour
     // from them and releases them.
     prepassed_ = true;
@@ -1088,7 +1058,7 @@ void TreeRenderer::cull(ID3D12GraphicsCommandList* cmd, UINT f, D3D12_GPU_VIRTUA
     }
     uav_barrier(cmd, counters_.Get());
     cmd->SetPipelineState(args_pso_.Get());
-    cmd->Dispatch((args_count() + 63) / 64, 1, 1);
+    cmd->Dispatch((draw_count_ + 63) / 64, 1, 1);
     barrier(cmd, args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     barrier(cmd, visible_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1140,26 +1110,6 @@ void TreeRenderer::draw_meshes(ID3D12GraphicsCommandList* cmd, ID3D12PipelineSta
     }
 }
 
-// Every level's shell (its indices less the core), or every level's core,
-// from the args cs_args writes after the counted draws.
-void TreeRenderer::draw_split(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, bool core,
-                              const char* label) {
-    const UINT nm = static_cast<UINT>(models_.size());
-    const UINT64 at = (UINT64(draw_count_) + (core ? UINT64(nm) * 2 : 0)) * 24;
-    cmd->SetPipelineState(pso);
-    if (!label || !prof_) {
-        cmd->ExecuteIndirect(cmd_sig_.Get(), nm * 2, args_.Get(), at, nullptr, 0);
-        return;
-    }
-    for (UINT lvl = 0; lvl < 2; ++lvl) {
-        const std::string name = std::string(label) + (lvl == 0 ? " lod0" : " lod1");
-        prof_->stat_begin(cmd, name.c_str());
-        cmd->ExecuteIndirect(cmd_sig_.Get(), nm, args_.Get(), at + UINT64(lvl) * nm * 24, nullptr, 0);
-        prof_->stat_end(cmd);
-        prof_->mark(cmd, name.c_str());
-    }
-}
-
 void TreeRenderer::draw_impostors(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, const char* label) {
     const UINT nm = static_cast<UINT>(models_.size());
     cmd->SetPipelineState(pso);
@@ -1192,15 +1142,8 @@ void TreeRenderer::cull_and_draw(ID3D12GraphicsCommandList* cmd, UINT frame, UIN
     bind_draw(cmd, f, cb, shadow_cb);
     const bool od = od_on_ && !shadow && od_buf_;
     if (od) cmd->SetGraphicsRootUnorderedAccessView(10, od_buf_->GetGPUVirtualAddress());
-    if (shadow && have_cores_ && cores_on_) {
-        // As the camera's prepass: the solid cores first, depth before the
-        // shader, then the shells against them.
-        if (crown_tuning().core_shadow)
-            draw_split(cmd, core_shadow_pso_.Get(), true, prof ? (lab + " core").c_str() : nullptr);
-        draw_split(cmd, mesh_shadow_pso_.Get(), false, prof ? lab.c_str() : nullptr);
-    } else
-        draw_meshes(cmd, shadow ? mesh_shadow_pso_.Get() : (od ? mesh_od_pso_.Get() : mesh_pso_.Get()),
-                    prof ? lab.c_str() : nullptr);
+    draw_meshes(cmd, shadow ? mesh_shadow_pso_.Get() : (od ? mesh_od_pso_.Get() : mesh_pso_.Get()),
+                prof ? lab.c_str() : nullptr);
     draw_impostors(cmd, shadow ? imp_shadow_pso_.Get() : (od ? imp_od_pso_.Get() : imp_pso_.Get()),
                    prof ? lab.c_str() : nullptr);
     release(cmd);
