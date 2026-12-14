@@ -59,11 +59,23 @@ struct SwingVolume {
 // A capsule (segment a-b, radius r) or an axis-aligned box. `owner` is the
 // caller's index: several shapes may share one (a sheep's barrel, neck and
 // head), and the owner is struck once.
+//
+// A BOX MAY CARRY ITS REAL SHAPE: `tris` world-space triangles (nine floats
+// each, `ntris` of them, owned by the caller for the sweep's length). Then
+// the box, swollen by the head, is only the broad phase and a ray reaches
+// the shape where it meets a triangle. A built piece needs this: a roof's
+// box is the whole wedge of air it leans over, and a head standing in a
+// roofed room is INSIDE it -- every ray of the fan was blocked at t = 0 and
+// the swing chipped the roof. The triangles are not swollen by the head, so
+// a thin piece (a post) can sit between two rays at full reach; pieces are
+// only struck by the centre ray anyway, so that is shielding, not aim.
 struct SwingShape {
     bool  box = false;
     float a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
     float r = 0.0f;
     float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+    const float* tris = nullptr;
+    size_t ntris = 0;
     bool  solid = true;            // shields what is behind it along a ray
     uint32_t owner = 0;
 };
@@ -95,6 +107,9 @@ std::vector<SwingHit> sweep(const SwingVolume& v, const std::vector<SwingShape>&
 // distance, 0 if `o` is already inside, < 0 for a miss.
 float ray_capsule(const float o[3], const float d[3], const float a[3], const float b[3], float r);
 float ray_box(const float o[3], const float d[3], const float lo[3], const float hi[3]);
+// The nearest t >= 0 where the ray meets any of `n` triangles (nine floats
+// each, either winding), < 0 for a miss.
+float ray_tris(const float o[3], const float d[3], const float* tris, size_t n);
 
 }  // namespace player
 }  // namespace engine

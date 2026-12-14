@@ -302,12 +302,25 @@ public:
     // Survival::set_stations takes.
     void stations_near(const float player[3],
                        std::vector<std::pair<std::string, int> >& out) const;
-    // The nearest piece along a ray, within `reach` of `hand`.
+    // The nearest piece along a ray, within `reach` of `hand`: the ray meets
+    // the piece's own collision hull, never its box (a roof's box is the
+    // air under it), and nothing nearer the eye than the hand's own place
+    // along the ray, less kAimBehind, counts -- that is behind the player.
     bool aim(const float eye[3], const float dir[3], const float hand[3], float reach,
              uint32_t& out, float& dist) const;
-    // Every piece's world box -- the one `aim` tests -- that comes within
+    static constexpr float kAimBehind = 0.5f;
+    // The nearest t in [tmin, tmax) where a ray meets piece q's hull.
+    bool ray_hull(const Placed& q, const float eye[3], const float dir[3], float tmin, float tmax,
+                  float& t_out) const;
+    // Every piece's world box -- the broad phase `aim` tests -- that comes within
     // `reach` of `hand`: what the swing volume sweeps (main.cpp's swing_query).
-    struct AimBox { uint32_t id = 0; float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0}; };
+    // `tris` is the piece's collision hull in the world, nine floats a
+    // triangle: the box is only a broad phase (a roof's is the air under it).
+    struct AimBox {
+        uint32_t id = 0;
+        float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+        std::vector<float> tris;
+    };
     void boxes_in_reach(const float hand[3], float reach, std::vector<AimBox>& out) const;
 
     bool save(const char* path, uint64_t field_id, std::string& error) const;

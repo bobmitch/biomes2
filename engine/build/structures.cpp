@@ -803,20 +803,87 @@ void Structures::stations_near(const float player[3],
     }
 }
 
+// The nearest point at or past `tmin` where a ray meets a piece's own
+// COLLISION HULL -- the shape physics walks into, in the piece's model
+// frame -- or false. Both windings count: what matters is that the ray
+// met the surface, not which side it came from.
+bool Structures::ray_hull(const Placed& q, const float eye[3], const float dir[3], float tmin,
+                          float tmax, float& t_out) const {
+    const PieceDef& d = (*table_)[q.type];
+    // Into the model frame: the conjugate turns the world back.
+    const float inv[4] = {-q.rot[0], -q.rot[1], -q.rot[2], q.rot[3]};
+    const float rel[3] = {eye[0] - q.pos[0], eye[1] - q.pos[1], eye[2] - q.pos[2]};
+    float o[3], v[3];
+    piece_dir(inv, rel, o);
+    piece_dir(inv, dir, v);
+    bool hit = false;
+    float best = tmax;
+    const std::vector<float>& h = d.hull;
+    for (size_t i = 0; i + 2 < d.hull_idx.size(); i += 3) {
+        const float* a = &h[size_t(d.hull_idx[i]) * 3];
+        const float* b = &h[size_t(d.hull_idx[i + 1]) * 3];
+        const float* c = &h[size_t(d.hull_idx[i + 2]) * 3];
+        // Moller-Trumbore.
+        const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const float p[3] = {v[1] * e2[2] - v[2] * e2[1], v[2] * e2[0] - v[0] * e2[2],
+                            v[0] * e2[1] - v[1] * e2[0]};
+        const float det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+        if (std::fabs(det) < 1e-12f) continue;
+        const float id = 1.0f / det;
+        const float s[3] = {o[0] - a[0], o[1] - a[1], o[2] - a[2]};
+        const float u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * id;
+        if (u < 0.0f || u > 1.0f) continue;
+        const float qv[3] = {s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2],
+                             s[0] * e1[1] - s[1] * e1[0]};
+        const float w = (v[0] * qv[0] + v[1] * qv[1] + v[2] * qv[2]) * id;
+        if (w < 0.0f || u + w > 1.0f) continue;
+        const float t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * id;
+        if (t < tmin || t >= best) continue;
+        best = t;
+        hit = true;
+    }
+    if (hit) t_out = best;
+    return hit;
+}
+
 bool Structures::aim(const float eye[3], const float dir[3], const float hand[3], float reach,
                      uint32_t& out, float& dist) const {
-    // Slab test against each piece's world box. The reach is from the
-    // HAND and the ray is not capped by it: in third person the camera is
-    // metres behind the player (the drops' own lesson).
+    // The reach is from the HAND and the ray is not capped by it: in third
+    // person the camera is metres behind the player (the drops' own
+    // lesson).
+    //
+    // THE RAY MEETS THE PIECE'S OWN SHAPE, NOT ITS BOX, and nothing behind
+    // the player counts. Both were found by a player in third person: the
+    // hammer took down a ROOF BEHIND THEM while they pointed at the floor.
+    // A roof's world box is the whole wedge of air it leans over, so a
+    // camera standing in a roofed room is INSIDE that box -- and the slab
+    // test, clamped at t = 0, called that a hit at the eye itself, which
+    // is nearer than anything and within reach of the hand. Placement asks
+    // this same question for what the crosshair is on, so the ghost
+    // snapped to that roof too. The box survives as the broad phase; the
+    // hull (the shape physics collides with) decides.
+    //
+    // And the ray starts at the PLAYER, not the camera: anything nearer
+    // the camera than the hand's own place along the ray (less a little,
+    // for a piece the player is pressed against) is behind them and is
+    // not what they are pointing at. In first person the eye is the hand
+    // and this cuts nothing.
+    const float vh[3] = {hand[0] - eye[0], hand[1] - eye[1], hand[2] - eye[2]};
+    const float tmin = (std::max)(0.0f, vh[0] * dir[0] + vh[1] * dir[1] + vh[2] * dir[2] - kAimBehind);
     bool found = false;
     float best = 1e30f;
     for (const Placed& q : p_) {
         float lo[3], hi[3];
         box_world(q, lo, hi);
-        const float mid[3] = {0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])};
-        const float hx = mid[0] - hand[0], hy = mid[1] - hand[1], hz = mid[2] - hand[2];
-        if (hx * hx + hy * hy + hz * hz > (reach + 1.5f) * (reach + 1.5f)) continue;
-        float t0 = 0.0f, t1 = 1e30f;
+        // Nothing of it within reach of the hand: no hit can be either.
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            const float e = hand[k] < lo[k] ? lo[k] - hand[k] : (hand[k] > hi[k] ? hand[k] - hi[k] : 0.0f);
+            d2 += e * e;
+        }
+        if (d2 > reach * reach) continue;
+        float t0 = tmin, t1 = 1e30f;
         bool miss = false;
         for (int k = 0; k < 3 && !miss; ++k) {
             if (std::fabs(dir[k]) < 1e-6f) {
@@ -830,13 +897,15 @@ bool Structures::aim(const float eye[3], const float dir[3], const float hand[3]
             if (t0 > t1) miss = true;
         }
         if (miss || t0 >= best) continue;
+        float t = 0.0f;
+        if (!ray_hull(q, eye, dir, tmin, best, t)) continue;
         // The hit itself has to be within reach of the hand.
-        const float h[3] = {eye[0] + dir[0] * t0 - hand[0], eye[1] + dir[1] * t0 - hand[1],
-                            eye[2] + dir[2] * t0 - hand[2]};
+        const float h[3] = {eye[0] + dir[0] * t - hand[0], eye[1] + dir[1] * t - hand[1],
+                            eye[2] + dir[2] * t - hand[2]};
         if (h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > reach * reach) continue;
-        best = t0;
+        best = t;
         out = q.id;
-        dist = t0;
+        dist = t;
         found = true;
     }
     return found;
@@ -853,7 +922,14 @@ void Structures::boxes_in_reach(const float hand[3], float reach, std::vector<Ai
         }
         if (d2 > reach * reach) continue;
         b.id = q.id;
-        out.push_back(b);
+        const PieceDef& d = (*table_)[q.type];
+        b.tris.reserve(d.hull_idx.size() * 3);
+        for (size_t i = 0; i < d.hull_idx.size(); ++i) {
+            float w[3];
+            piece_point(q.pos, q.rot, &d.hull[size_t(d.hull_idx[i]) * 3], w);
+            b.tris.insert(b.tris.end(), w, w + 3);
+        }
+        out.push_back(std::move(b));
     }
 }
 
