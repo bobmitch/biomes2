@@ -3934,8 +3934,9 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
             capsule(w.a, w.b, w.r, true);
         }
     }
+    // Outlives the sweep: the piece shapes point into it.
+    std::vector<engine::build::Structures::AimBox> bs;
     if (g_build_ok) {
-        std::vector<engine::build::Structures::AimBox> bs;
         g_structures.boxes_in_reach(origin, gather, bs);
         for (const engine::build::Structures::AimBox& b : bs) {
             SwingTarget tg;
@@ -3945,6 +3946,13 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
             engine::player::SwingShape sh;
             sh.box = true;
             for (int k = 0; k < 3; ++k) { sh.lo[k] = b.lo[k]; sh.hi[k] = b.hi[k]; }
+            // Its real shape decides (`BIOMES_SWING_BOXES=1`, the A/B, keeps
+            // the bare box -- which a head standing under a roof is inside).
+            static const bool boxes_only = std::getenv("BIOMES_SWING_BOXES") != nullptr;
+            if (!boxes_only && !b.tris.empty()) {
+                sh.tris = b.tris.data();
+                sh.ntris = b.tris.size() / 9;
+            }
             sh.solid = true;
             sh.owner = uint32_t(owners.size() - 1);
             shapes.push_back(sh);
@@ -10629,6 +10637,45 @@ int run_wildlife_test() {
                     std::snprintf(buf, sizeof buf, "W11c ... and with the wall gone the same swing takes it: %.0f -> %.0f",
                                   h1, health(s));
                     check(health(s) >= 0.0f && health(s) < h1 - 1.0f, buf);
+                    g_structures.clear();
+                    build_world_changed();
+                }
+                // W11d. UNDER A ROOF: a sheep 2 m off, and a roof over the
+                // player whose box -- the whole wedge of air under its plate
+                // -- holds their head. A piece shielded the swing as its
+                // BOX, so every ray of the fan was blocked at t = 0 and the
+                // crosshair's first shape was the roof: the axe chipped the
+                // roof and the sheep took nothing. The piece's own hull now
+                // decides; `BIOMES_SWING_BOXES=1` is the mutant.
+                const int t_roof = g_pieces.find("wood_roof_2x2");
+                check(t_roof >= 0, "W11d the roof is in the table");
+                if (t_roof >= 0) {
+                    const uint32_t s = put(2.0f, 0.0f, side);
+                    const engine::build::PieceDef& rd = g_pieces[t_roof];
+                    const float yaw = std::atan2(fx, fz);
+                    const float rr[4] = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
+                    // The box's middle over the head in plan, its floor 0.3 m
+                    // under the head: the head in the air under the plate.
+                    float mid_l[3], mid_w[3];
+                    for (int k = 0; k < 3; ++k) mid_l[k] = 0.5f * (rd.lo[k] + rd.hi[k]);
+                    engine::build::piece_dir(rr, mid_l, mid_w);
+                    const float rp[3] = {player[0] - mid_w[0], head_y - 0.3f - rd.lo[1], player[2] - mid_w[2]};
+                    const uint32_t r = g_structures.place(t_roof, rp, rr, 0.0);
+                    g_renderer.set_structures(&g_structures);
+                    build_world_changed();
+                    pose();
+                    const engine::build::Placed* rq = g_structures.find(r);
+                    const float rh0 = rq ? rq->health : -1.0f, h0 = health(s);
+                    const Mob* sm = C.find_live(s);
+                    const float at[3] = {sm ? sm->pos[0] : 0.0f, (sm ? sm->pos[1] : 0.0f) + barrel_y,
+                                         sm ? sm->pos[2] : 0.0f};
+                    swing_at(at);
+                    rq = g_structures.find(r);
+                    const float rh1 = rq ? rq->health : -1.0f, h1 = health(s);
+                    std::snprintf(buf, sizeof buf, "W11d under a roof whose box holds the head: the sheep %.0f -> %.0f, "
+                                  "the roof %.0f -> %.0f",
+                                  h0, h1, rh0, rh1);
+                    check(sm && rq && h1 >= 0.0f && h1 < h0 - 1.0f && rh1 == rh0, buf);
                     g_structures.clear();
                     build_world_changed();
                 }
@@ -24695,6 +24742,127 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_captured = was_cap;
                 g_camera = was_cam;
             }
+        }
+
+        // --- 6d. THE CROSSHAIR'S PIECE IS THE ONE IN FRONT OF THE PLAYER ------
+        // Found in play: "when attempting to delete a build piece in 3rd
+        // person, it will usually delete something near the camera instead
+        // of what the player is looking at (e.g. a roof piece behind the
+        // player)". `Structures::aim` tested each piece's WORLD BOX from
+        // the camera, clamped at t = 0: a roof's box is the whole wedge of
+        // air under it, so a camera standing in a roofed room was INSIDE a
+        // roof and the slab test called that a hit at the eye itself --
+        // nearer than anything, and within reach of the hand. Placement
+        // asks the same function what the crosshair is on.
+        //
+        // Three aims at one floor 2 m ahead, each with something in the
+        // way that is not what the player is pointing at, and each fails a
+        // different half of the fix: a roof whose AIR holds the third-
+        // person camera (either half fixes it; it is the reported case and
+        // goes through build_remove and build_frame), a roof whose air
+        // holds the player's own head in first person (only the HULL test
+        // fixes that -- nothing is behind a first-person eye), and a wall
+        // standing across the ray between the camera and the player (only
+        // the cut BEHIND THE PLAYER fixes that -- it is a real surface).
+        std::fprintf(f, "\n6d. the crosshair's piece is in front of the player, not near the camera\n");
+        {
+            float head[3];
+            chop_origin(head);
+            // Puts a piece so its local box's middle lands at `mid` (y: the
+            // box's BOTTOM at `bot` when given).
+            auto put_at = [&](int type, const float mid[3], bool by_bottom, float bot) -> uint32_t {
+                const engine::build::PieceDef& pd = g_pieces[type];
+                float p[3];
+                for (int k = 0; k < 3; ++k) p[k] = mid[k] - 0.5f * (pd.lo[k] + pd.hi[k]);
+                if (by_bottom) p[1] = bot - pd.lo[1];
+                const float rot[4] = {0, 0, 0, 1};
+                return g_structures.place(type, p, rot, g_surv.game_seconds(), false);
+            };
+            const engine::build::PieceDef& fd = g_pieces[t_floor];
+            const float fz = head[2] + 2.0f;
+            const float fmid[3] = {head[0], gnd(head[0], fz) + 0.5f * (fd.hi[1] - fd.lo[1]), fz};
+            uint32_t floor_id = put_at(t_floor, fmid, false, 0.0f);
+            const float aimp[3] = {fmid[0], fmid[1] + 0.5f * (fd.hi[1] - fd.lo[1]), fmid[2]};
+            float dir[3] = {aimp[0] - head[0], aimp[1] - head[1], aimp[2] - head[2]};
+            const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            for (int k = 0; k < 3; ++k) dir[k] /= dl;
+            const float back = 4.5f;
+            const float cam[3] = {head[0] - dir[0] * back, head[1] - dir[1] * back, head[2] - dir[2] * back};
+            auto aimed = [&](const float eye[3]) -> uint32_t {
+                uint32_t id = 0;
+                float dist = 0.0f;
+                return g_structures.aim(eye, dir, head, kBuildReach, id, dist) ? id : 0u;
+            };
+            check(floor_id != 0 && aimed(cam) == floor_id && aimed(head) == floor_id,
+                  "a floor 2 m ahead is what the crosshair is on, from either eye, with nothing "
+                  "in the way");
+
+            // (a) The reported case: a roof whose air holds the camera.
+            {
+                const uint32_t roof = put_at(t_roof, cam, true, cam[1] - 0.3f);
+                const uint32_t got = aimed(cam);
+                // The window's own path: the ghost and the middle button.
+                const int was_recipe = g_build_recipe;
+                const bool was_cap = g_captured;
+                const engine::Camera was_cam = g_camera;
+                int wall_recipe = -1;
+                for (size_t i = 0; i < g_build_menu.size(); ++i)
+                    if (g_recipes[g_build_menu[i]].piece == g_pieces[t_wall].id)
+                        wall_recipe = g_build_menu[i];
+                if (wall_recipe >= 0) g_build_recipe = wall_recipe;
+                g_captured = true;
+                g_camera.yaw = std::atan2(dir[0], dir[2]);
+                g_camera.pitch = std::asin(dir[1]);
+                g_camera.x = cam[0];
+                g_camera.y = cam[1];
+                g_camera.z = cam[2];
+                build_frame(0.0f);
+                const uint32_t ghost_on = g_ghost.snapped ? g_ghost.target : 0u;
+                build_remove();
+                const bool floor_gone = g_structures.find(floor_id) == nullptr;
+                const bool roof_stands = g_structures.find(roof) != nullptr;
+                std::snprintf(buf, sizeof buf,
+                              "third person, the camera standing under a roof %.1f m behind the "
+                              "player: the crosshair is on %s, the ghost joined %s, and the hammer "
+                              "took %s",
+                              back, got == floor_id ? "the floor" : (got == roof ? "THE ROOF" : "something else"),
+                              ghost_on == floor_id ? "the floor" : (ghost_on == roof ? "THE ROOF" : "something else"),
+                              floor_gone && roof_stands ? "the floor" : (roof_stands ? "nothing" : "THE ROOF"));
+                check(roof != 0 && got == floor_id && ghost_on == floor_id && floor_gone && roof_stands, buf);
+                g_build_recipe = was_recipe;
+                g_captured = was_cap;
+                g_camera = was_cam;
+                if (roof_stands) g_structures.remove(roof);
+                if (!floor_gone) g_structures.remove(floor_id);
+                floor_id = put_at(t_floor, fmid, false, 0.0f);
+            }
+            // (b) First person, a roof whose air holds the head: nothing
+            // is behind the eye here, so only the hull test can say no.
+            {
+                const uint32_t roof = put_at(t_roof, head, true, head[1] - 0.3f);
+                const uint32_t got = aimed(head);
+                std::snprintf(buf, sizeof buf,
+                              "first person under a roof whose box holds the head: the crosshair is "
+                              "on %s",
+                              got == floor_id ? "the floor" : (got == roof ? "THE ROOF" : "something else"));
+                check(roof != 0 && got == floor_id, buf);
+                if (roof) g_structures.remove(roof);
+            }
+            // (c) A wall across the ray between the camera and the player:
+            // a real surface, but behind them.
+            {
+                const float wmid[3] = {cam[0] + dir[0] * 2.5f, cam[1] + dir[1] * 2.5f,
+                                       cam[2] + dir[2] * 2.5f};
+                const uint32_t wall = put_at(t_wall, wmid, false, 0.0f);
+                const uint32_t got = aimed(cam);
+                std::snprintf(buf, sizeof buf,
+                              "third person, a wall across the ray 2 m behind the player: the "
+                              "crosshair is on %s",
+                              got == floor_id ? "the floor" : (got == wall ? "THE WALL" : "something else"));
+                check(wall != 0 && got == floor_id, buf);
+                if (wall) g_structures.remove(wall);
+            }
+            if (floor_id) g_structures.remove(floor_id);
         }
 
         // --- 7. through a save -------------------------------------------------

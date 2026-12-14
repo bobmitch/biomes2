@@ -78,6 +78,31 @@ float ray_box(const float o[3], const float d[3], const float lo[3], const float
     return t0;
 }
 
+float ray_tris(const float o[3], const float d[3], const float* tris, size_t n) {
+    float best = -1.0f;
+    for (size_t i = 0; i < n; ++i) {
+        const float* a = tris + i * 9;
+        const float* b = a + 3;
+        const float* c = a + 6;
+        // Moller-Trumbore, both windings.
+        const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const float p[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
+        const float det = dot3(e1, p);
+        if (std::fabs(det) < 1e-12f) continue;
+        const float id = 1.0f / det;
+        const float s[3] = {o[0] - a[0], o[1] - a[1], o[2] - a[2]};
+        const float u = dot3(s, p) * id;
+        if (u < 0.0f || u > 1.0f) continue;
+        const float q[3] = {s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]};
+        const float w = dot3(d, q) * id;
+        if (w < 0.0f || u + w > 1.0f) continue;
+        const float t = dot3(e2, q) * id;
+        if (t >= 0.0f && (best < 0.0f || t < best)) best = t;
+    }
+    return best;
+}
+
 void swing_rays(const SwingVolume& v, std::vector<float>& dirs, std::vector<float>& off) {
     dirs.clear();
     off.clear();
@@ -155,6 +180,7 @@ std::vector<SwingHit> sweep(const SwingVolume& v, const std::vector<SwingShape>&
                 const float lo[3] = {sh.lo[0] - hr, sh.lo[1] - hr, sh.lo[2] - hr};
                 const float hi[3] = {sh.hi[0] + hr, sh.hi[1] + hr, sh.hi[2] + hr};
                 t = ray_box(v.origin, d, lo, hi);
+                if (t >= 0.0f && sh.tris) t = ray_tris(v.origin, d, sh.tris, sh.ntris);
             } else {
                 t = ray_capsule(v.origin, d, sh.a, sh.b, sh.r + hr);
             }
