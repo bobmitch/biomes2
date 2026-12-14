@@ -2097,6 +2097,43 @@ trees hidden behind rock (0 PS invocations, which is how it showed).
   tree shadow casters 2.3 (cascade 0's LOD 0 1.3), terrain 1.7, tree colour
   1.3. Cracks 0, as before.
 
+**The leaves come from a BAKED MASK, not from arithmetic per fragment**
+(2026-12-13; `leaf_mask.hlsl`, `TreeRenderer::bake_leaf_mask`,
+`mask_coverage` in trees.hlsl; `--no-leaf-mask` and the Trees group's
+"Baked leaf masks" for A/B). The trees' depth prepass and their first
+shadow cascade tested every leaf fragment against leaf.hlsli's procedural
+pattern -- a hashed leaf per grid cell in two layers, or two octaves of
+value noise for the far clusters -- once per card layer, many layers deep.
+**That arithmetic, not the fill, was the cost**: a cheap pattern that kept
+the holes took the prepass 1.37 -> 0.36 ms (LOD 0) and 1.77 -> 0.48 (LOD 1)
+at the same fragment count, which every crown experiment before it (cores,
+thinning, draw order) had missed. The SAME functions now run once at
+startup into a Texture2DArray -- broad leaves, a willow's and needles, 16
+variants each, 512^2 RGBA8 with every mip baked from the pattern
+supersampled over its texel, ~64 MB, 9 ms -- and the tests read it: R the
+near leaves, G the cluster field, the rim, the hand-over and the cuts as
+before. A card picks its variant from its seed, so the leaves are the same
+shapes in a different arrangement. Its SRV is at heap slot 76 (t7). **The
+shadow test needed an `if`, not `?:`**: HLSL evaluates both sides of a
+ternary, which would have kept paying for the pattern it replaces.
+Measured on bob1's hut view at 4K: tree work 5.18 -> 3.05 ms at 12:00 and
+5.50 -> 3.28 at 22:00, the GPU frame 11.90 -> 9.81 and 12.18 -> 10.23;
+the LOD 0 prepass 1.37 -> 0.51, LOD 1 1.75 -> 0.69, cascade 0's casters
+0.51 -> 0.30; invocations a pixel unchanged (5.75 / 6.55), mean luma the
+same to 0.1 level on every view, conifers checked on seed 0, and the
+frame-to-frame change with the wind running 0.837 against 0.874 (the
+mipped mask is a little steadier). Willows were not looked at: none grows
+near seed 0's spawn or bob1. The bushes' leaf test (foliage.hlsl) still
+computes its pattern.
+
+**A tree LOD budget was built and DROPPED** (2026-12-13): one smoothed
+scale on both LOD switch distances, eased in (to 30 m and 114 m) while the
+camera's cull summed more than 7 screens of mesh-tree area, overlaps
+counted. It saved 1.0-1.1 ms of tree work on bob1's hut view at 4K and
+looked fine in play, but moved trees' detail with the view for a modest
+saving, and the leaf pattern's arithmetic (below, and docs/gaps.md) was the
+bigger and invisible lever.
+
 **Crown cores were built and REMOVED** (2026-12-13; git tag
 `crown-cores-last`). A crown of cards is ~24 layers deep and the trees'
 discarding depth prepass paid its leaf test on every one. A solid, lumpy

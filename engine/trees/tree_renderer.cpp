@@ -54,7 +54,8 @@ struct TreeFrame {
     float wind_drift[2];
     UINT  od_size[2];   // the overdraw counter's width and height; 0 off
     float depth_only;   // 1: the depth prepass's constants
-    float tf_pad[3];
+    float leaf_mask_on; // 1: leaves from the baked masks (leaf_mask.hlsl)
+    float tf_pad[2];
 };
 static_assert(sizeof(TreeFrame) == 368, "TreeFrame must match the HLSL cbuffer");
 const UINT kCbStride = 512;
@@ -192,10 +193,17 @@ bool TreeRenderer::run_and_wait(ID3D12CommandQueue* queue, std::string& error) {
 bool TreeRenderer::create_pipelines(std::string& error) {
     // --- draw root signature: 1 + 2 * 7 + 1 + 1 (the scans' sampler) = 17 DWORDs of the 64 ---
     {
-        D3D12_DESCRIPTOR_RANGE range = {};
+        // The impostor atlases (t5, t6) at srv_slot_, and the baked leaf
+        // masks (t7) at kLeafMaskSlot in the same heap.
+        D3D12_DESCRIPTOR_RANGE range2[2] = {};
+        D3D12_DESCRIPTOR_RANGE& range = range2[0];
         range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         range.NumDescriptors = 2;
         range.BaseShaderRegister = 5;
+        range2[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        range2[1].NumDescriptors = 1;
+        range2[1].BaseShaderRegister = 7;
+        range2[1].OffsetInDescriptorsFromTableStart = kLeafMaskSlot - srv_slot_;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
         D3D12_DESCRIPTOR_RANGE srange[9] = {};
@@ -253,8 +261,8 @@ bool TreeRenderer::create_pipelines(std::string& error) {
             p[2 + k].Descriptor.ShaderRegister = k;
         }
         p[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[7].DescriptorTable.NumDescriptorRanges = 1;
-        p[7].DescriptorTable.pDescriptorRanges = &range;
+        p[7].DescriptorTable.NumDescriptorRanges = 2;
+        p[7].DescriptorTable.pDescriptorRanges = range2;
         p[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[8].Descriptor.ShaderRegister = 2;
         p[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -653,8 +661,113 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     tg0 = startup_now_ms();
     if (!bake(queue, error)) return false;
     startup_log().push_back(std::make_pair(std::string("trees: impostor bake + mips"), startup_now_ms() - tg0));
+    tg0 = startup_now_ms();
+    if (!bake_leaf_mask(queue, error)) return false;
+    startup_log().push_back(std::make_pair(std::string("trees: leaf masks baked"), startup_now_ms() - tg0));
     staging_.clear();
     ready_ = true;
+    return true;
+}
+
+// THE LEAF MASKS (leaf_mask.hlsl): the procedural leaf patterns into a
+// Texture2DArray, every mip baked from the pattern itself. The UAVs live in
+// a small heap of their own for the bake; the draws read one SRV at
+// kLeafMaskSlot in the renderer's heap.
+bool TreeRenderer::bake_leaf_mask(ID3D12CommandQueue* queue, std::string& error) {
+    const UINT layers = 3 * kLeafVariants;
+    D3D12_HEAP_PROPERTIES hp = {};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC rd = {};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = kLeafMaskSize;
+    rd.Height = kLeafMaskSize;
+    rd.DepthOrArraySize = UINT16(layers);
+    rd.MipLevels = UINT16(kLeafMaskMips);
+    rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rd.SampleDesc.Count = 1;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    HRESULT hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                                                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                  IID_PPV_ARGS(&leaf_mask_));
+    if (FAILED(hr)) { error = hr_text("leaf mask texture", hr); return false; }
+    leaf_mask_->SetName(L"tree leaf masks");
+
+    // The bake's own pipeline: four root constants and one UAV table.
+    if (!leaf_bake_root_) {
+        D3D12_DESCRIPTOR_RANGE ur = {};
+        ur.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur.NumDescriptors = 1;
+        D3D12_ROOT_PARAMETER p[2] = {};
+        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p[0].Constants.Num32BitValues = 4;
+        p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[1].DescriptorTable.NumDescriptorRanges = 1;
+        p[1].DescriptorTable.pDescriptorRanges = &ur;
+        D3D12_ROOT_SIGNATURE_DESC rsd = {};
+        rsd.NumParameters = 2;
+        rsd.pParameters = p;
+        ComPtr<ID3DBlob> sig, err;
+        hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err);
+        if (FAILED(hr)) { error = "leaf mask root signature"; return false; }
+        hr = device_->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
+                                          IID_PPV_ARGS(&leaf_bake_root_));
+        if (FAILED(hr)) { error = hr_text("CreateRootSignature (leaf mask)", hr); return false; }
+        ComPtr<ID3DBlob> cs;
+        if (!compile_shader("engine/render/shaders/leaf_mask.hlsl", "cs_bake", "cs_5_1", cs, error)) return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
+        cd.pRootSignature = leaf_bake_root_.Get();
+        cd.CS.pShaderBytecode = cs->GetBufferPointer();
+        cd.CS.BytecodeLength = cs->GetBufferSize();
+        hr = device_->CreateComputePipelineState(&cd, IID_PPV_ARGS(&leaf_bake_pso_));
+        if (FAILED(hr)) { error = hr_text("CreateComputePipelineState (leaf mask)", hr); return false; }
+    }
+    ComPtr<ID3D12DescriptorHeap> uheap;
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = kLeafMaskMips;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    hr = device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&uheap));
+    if (FAILED(hr)) { error = hr_text("leaf mask heap", hr); return false; }
+    const UINT inc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT m = 0; m < kLeafMaskMips; ++m) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        ud.Texture2DArray.MipSlice = m;
+        ud.Texture2DArray.ArraySize = layers;
+        D3D12_CPU_DESCRIPTOR_HANDLE h = uheap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += SIZE_T(m) * inc;
+        device_->CreateUnorderedAccessView(leaf_mask_.Get(), nullptr, &ud, h);
+    }
+    ID3D12DescriptorHeap* heaps[] = {uheap.Get()};
+    init_cmd_->SetDescriptorHeaps(1, heaps);
+    init_cmd_->SetComputeRootSignature(leaf_bake_root_.Get());
+    init_cmd_->SetPipelineState(leaf_bake_pso_.Get());
+    for (UINT m = 0; m < kLeafMaskMips; ++m) {
+        const UINT size = (std::max)(1u, kLeafMaskSize >> m);
+        // Every mip from the pattern itself, over its texel's footprint:
+        // two samples a side at the top, eight from the third mip down.
+        const UINT samples = (std::min)(8u, 2u << m);
+        const UINT c[4] = {size, samples, kLeafVariants, 0};
+        init_cmd_->SetComputeRoot32BitConstants(0, 4, c, 0);
+        D3D12_GPU_DESCRIPTOR_HANDLE g = uheap->GetGPUDescriptorHandleForHeapStart();
+        g.ptr += UINT64(m) * inc;
+        init_cmd_->SetComputeRootDescriptorTable(1, g);
+        init_cmd_->Dispatch((size + 7) / 8, (size + 7) / 8, layers);
+    }
+    barrier(init_cmd_.Get(), leaf_mask_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (!run_and_wait(queue, error)) return false;
+    // Its SRV in the renderer's heap, where every tree table reads t7.
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2DArray.MipLevels = kLeafMaskMips;
+    sd.Texture2DArray.ArraySize = layers;
+    D3D12_CPU_DESCRIPTOR_HANDLE h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += SIZE_T(kLeafMaskSlot) * inc;
+    device_->CreateShaderResourceView(leaf_mask_.Get(), &sd, h);
     return true;
 }
 
@@ -904,6 +1017,7 @@ void fill_common(TreeFrame& tf, UINT count, UINT models, UINT quad_first, UINT q
     tf.wind_drift[1] = s.wind_drift[1];
     tf.cut_height = kCutHeight;
     tf.debug = s.debug;
+    tf.leaf_mask_on = s.leaf_mask ? 1.0f : 0.0f;
 }
 }  // namespace
 

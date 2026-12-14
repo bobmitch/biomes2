@@ -114,6 +114,9 @@ static_assert(sizeof(WaterConstants) == 704, "WaterConstants must match water.hl
 // [74..75] the haze's terrain shadow volume (atmosphere.hlsl's u_hs): SRV,
 // UAV -- two more of the slots the RT shadow's denoiser had (rt-last).
 const UINT kHazeShadowSrv = 74, kHazeShadowUav = 75;
+// [76] the trees' baked leaf masks (TreeRenderer::kLeafMaskSlot, t7 in every
+// tree table) -- another of the denoiser's. [77..78] are free.
+static_assert(TreeRenderer::kLeafMaskSlot == 76, "the heap map above names slot 76 the leaf masks");
 const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapEnd,
            kFogOpenUav = NearField::kHeapEnd, kFogOpenAvgUav = kFogOpenUav + 1, kFogOpenAvgSrv = kFogOpenUav + 2,
            kFoamSrv = kFogOpenUav + 3,   // the foam's bubbles (FoamPattern), t7 in the sea's table

@@ -5940,6 +5940,10 @@ void register_tunables() {
     // Trees: the depth prepass, live, for A/B (--no-tree-prepass).
     toggle("tree_prepass", "Trees", "Depth prepass", [&] { return R.tree_prepass(); },
            [&](bool b) { R.set_tree_prepass(b); });
+    // The baked leaf masks (leaf_mask.hlsl) against the leaves computed per
+    // fragment, live.
+    toggle("leaf_mask", "Trees", "Baked leaf masks", [&] { return R.tree_settings().leaf_mask; },
+           [&](bool b) { R.tree_settings().leaf_mask = b; });
     toggle("grass_prepass", "Trees", "Grass depth prepass", [&] { return R.grass_prepass(); },
            [&](bool b) { R.set_grass_prepass(b); });
     // Terrain: its depth prepass, live, for A/B (--no-terrain-prepass).
@@ -17474,6 +17478,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (tg != std::string::npos) g_renderer.tree_settings().debug = float(std::atof(c2.c_str() + tg + 12));
         if (c2.find("--no-trees") != std::string::npos) g_renderer.set_trees(false);
         if (c2.find("--no-tree-prepass") != std::string::npos) g_renderer.set_tree_prepass(false);
+        if (c2.find("--no-leaf-mask") != std::string::npos) g_renderer.tree_settings().leaf_mask = false;
         if (c2.find("--no-grass-prepass") != std::string::npos) g_renderer.set_grass_prepass(false);
         if (c2.find("--no-terrain-prepass") != std::string::npos) g_renderer.set_terrain_prepass(false);
         if (c2.find("--no-shadows") != std::string::npos) g_renderer.set_shadows(false);
