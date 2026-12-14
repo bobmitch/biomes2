@@ -14,9 +14,14 @@
 // parts:
 //
 //   storm     0..1, the dial: a slow, smooth noise of time (period ~8 min)
-//             pushed towards its ends, so most of the time is a breeze and a
-//             gale comes now and then. The wind speed is wind_min +
-//             (wind_max - wind_min) x storm^2.
+//             run through the CLIMATE -- the share of time the sky is clear,
+//             rains and thunders, authored as shares (archetypes.json
+//             weather.climate) rather than as noise thresholds. The noise is
+//             turned uniform by its own distribution (a quantile table
+//             sampled once) and a piecewise-linear curve through the shares
+//             maps it to the dial, so a share in the data IS the share of
+//             time. The wind speed is wind_min + (wind_max - wind_min) x
+//             storm^2.
 //   wind      a heading that wanders by up to ~+-100 degrees over a quarter
 //             of an hour, and gustiness that rises with the storm.
 //   sea_wind  the wind speed the sea is developed FOR: the wind averaged over
@@ -65,6 +70,14 @@ struct WeatherSettings {
     float soak_s = 120.0f;         // seconds of downpour that wet the ground through
     float puddle_s[2] = {240.0f, 600.0f};  // soak (rain-seconds) where puddles start, and the span to full
     float leaf_dry_s = 300.0f;     // how long the crowns keep dripping after the rain (e-folding)
+    // The climate: shares of time. clear is the dial under kClearStorm (a
+    // fair-weather sky, cover under ~0.3); rain past rain_storm[0]; thunder
+    // past thunder_storm (lightning.storm[0], where strikes start). What is
+    // left between clear and rain is a dry, cloudier sky.
+    float clear = 0.60f;
+    float rain = 0.15f;
+    float thunder = 0.04f;
+    float thunder_storm = 0.78f;
 };
 
 struct WeatherState {
@@ -84,6 +97,11 @@ struct WeatherState {
 
 class Weather {
 public:
+    // The storm dial at the top of a "clear" sky: the clouds' cover is
+    // 0.12 + 0.88 (s / 0.85)^1.3, which is 0.31 here.
+    static constexpr float kClearStorm = 0.3f;
+
+    Weather();
     // Reads archetypes.json's "weather" block; missing is fine (defaults).
     bool load(const char* archetypes_path, std::string& error);
     void set_seed(uint32_t seed) { seed_ = seed; drift_t_ = 0.0; drift_[0] = drift_[1] = 0.0; }
@@ -126,6 +144,12 @@ public:
 
 private:
     float noise(uint32_t stream, double x) const;
+    // The raw two-octave noise's own distribution, so the climate's shares
+    // are shares of time: kCdf + 1 quantiles, built once.
+    static constexpr int kCdf = 256;
+    float quantile_[kCdf + 1];
+    float uniform_of(float n) const;
+    float climate_curve(float u) const;
     void wind_vector(double t, float& x, float& z) const;
 
     WeatherSettings settings_;

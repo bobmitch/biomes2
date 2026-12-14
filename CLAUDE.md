@@ -9834,8 +9834,21 @@ the block added.
   storm^2 m/s; the heading wanders +-100 degrees over 15 min. The wind sea
   answers the wind averaged over 90 s; the swell (0.25-3 m Hs, ~110 m long,
   its own heading) the storm averaged over 10 min, so it outlasts a gale.
-  Six hours of four seeds: calm 31%, light 25%, moderate 13%, fresh 19%,
-  strong 6%, gale 6%.
+- **THE CLIMATE IS SHARES OF TIME, not noise thresholds** (2026-12-14,
+  `weather.climate`: `clear` 0.6, `rain` 0.15, `thunder` 0.04). The raw
+  two-octave noise is made uniform by its own distribution (256 quantiles,
+  sampled from the hash once at construction -- it does not depend on the
+  seed) and a piecewise-linear curve maps that to the dial through (clear,
+  0.3), (1 - rain, `rain_storm[0]`), (1 - thunder, `lightning.storm[0]`),
+  so the number in the data IS the share of time; the loader refuses knots
+  that fold. Before it the noise was stretched and bent by hand and it
+  rained **38%** of the time, thundered 15%, and the sky was clear a third.
+  `--sea-report` 4b measures it over 32 seeds of a day: clear 59.9%, rain
+  15.3%, thunder 4.1%; a shower lasts 5.2 min, the dry spell between 28.3.
+  Wind follows the dial, so the sea and the grass are calmer too -- six
+  hours of four seeds: calm 58%, light 21%, moderate 11%, fresh 7%, strong
+  2%, gale 2% (was 31 / 25 / 13 / 19 / 6 / 6). Still ONE dial for the whole
+  world: nothing about it is per biome yet.
 - **Drift** is the integral of the wind, cached and advanced each call.
   Anything the air CARRIES (the mist's patches, the gust field) moves by it,
   never by wind x t, which jumps as soon as the wind changes.
