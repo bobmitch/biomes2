@@ -5490,14 +5490,17 @@ std::string save_and_quit(bool to_menu) {
 // are this view as a still, its exposure report included (the meter, the
 // histogram), so what the screen showed can be compared with what a rerun
 // shows. Returns the folder, or "" if it could not be written.
+// Where F8 writes: a test points it somewhere of its own, as it points the
+// saves root, so a test's snapshot never lands among the player's.
+std::string g_snapshot_root = "build/snapshots";
 std::string write_snapshot(const engine::ViewConstants& view) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     char name[64];
     std::snprintf(name, sizeof name, "%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour,
                   st.wMinute, st.wSecond);
-    CreateDirectoryA("build/snapshots", nullptr);
-    const std::string dir = std::string("build/snapshots/") + name;
+    engine::saves::make_dirs(g_snapshot_root);
+    const std::string dir = g_snapshot_root + "/" + name;
     if (!CreateDirectoryA(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return "";
     std::string err;
     // A COPY OF THE WORLD (ADR-015 decision 10): every file F6 writes for
@@ -12197,6 +12200,21 @@ int run_progress_test(const char* cmdline) {
     char buf[512];
     const uint32_t fid = g_renderer.world().field_id();
     const std::string root = "build/progress_test";
+    // NOTHING OF THE PLAYER'S IS TOUCHED. This test drives the real F6 / F9
+    // and F8, and with the default root they wrote `progress_test_w` into
+    // build/saves AND build/saves/last.txt -- so the main menu's Continue
+    // then opened the test's world as though it were the player's, a player
+    // built in it without knowing, and the next run of this test saved a
+    // fresh world over the building (2026-12-14). Its saves and its snapshot
+    // live under build/progress_test/ now, as --session-test's do under
+    // build/session_test/.
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(root + "/saves", ec);
+        std::filesystem::remove_all(root + "/snapshots", ec);
+    }
+    engine::saves::set_root(root + "/saves");
+    g_snapshot_root = root + "/snapshots";
     engine::saves::make_dirs(root + "/worlds");
     engine::saves::make_dirs(root + "/characters");
     std::fprintf(f, "--progress-test: ADR-015 phase 5 -- the progression API, sites.json, the save split\n");
@@ -12676,6 +12694,8 @@ int run_progress_carry(const char* cmdline) {
     if (!f) return 1;
     ProgressCheck check{f};
     const std::string root = "build/progress_test";
+    engine::saves::set_root(root + "/saves");   // as the first process: never the player's
+    g_snapshot_root = root + "/snapshots";
     const uint32_t fid = g_renderer.world().field_id();
     engine::saves::WorldMeta am;
     std::string err;
