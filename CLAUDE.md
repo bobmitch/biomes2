@@ -711,7 +711,7 @@ many frames with the clock running, then `raw` consecutive raw frames, 8
 by default and up to 256, `build/shake_000.bmp` onward, to measure whether
 the image moves -- and EIGHT CANNOT SEE A PERIOD, which is what the second
 number is for); every mode takes `--mesh-debug 1|2` (curtain, creases) and
-the streaming A/B switches `--no-lod-align`,
+the streaming A/B switches `--no-lod-align`, `--no-ring-hysteresis`,
 `--no-lod-hold`, `--no-prioritise`, `--adaptive-budget` and
 `--lod-fade <frames>`, and the tree switches `--tree-distance <m>`,
 `--tree-debug 1|2|3|4` (tint by level; only LOD 0 / LOD 1 / impostors),
@@ -1076,6 +1076,30 @@ last run's.
   Overhang-displaced surface outside the core band is meshed after the core
   and does not hold a swap, so it can show a late patch. The hole metric
   probes the 2.5D height and cannot see those.
+- **A coarse chunk asked the edit store about every brick cell it covers**
+  (fixed 2026-12-14, from a player's F8 snapshot that stalled when the camera
+  moved a few metres). `BrickStore::bricks_in_box` hashed each 8 m cell of
+  the box: a LOD 6 chunk spans 1056 m, 2.3 M lookups, a LOD 7 one 18 M --
+  **30-100 ms of CPU for every coarse chunk meshed once the world held a
+  single edit**, all of it under "render: record commands". It now walks the
+  bricks instead when there are fewer of them than cells. And the stall fed
+  itself: the snapshot's camera sat 8 cm from x = 7168 (7 x 1024 m, a LOD 6
+  ring edge), each 100 ms frame let the third-person camera ease across it,
+  and the rings -- a pure function of the camera -- flipped, retiring and
+  re-meshing 24-36 coarse chunks every 0.7 s with the player standing still.
+  **The rings now have HYSTERESIS**: a level keeps its ring while the rule
+  would still choose it within half a chunk of the camera (margin never
+  under 2.5 chunks, 40 m at LOD 0), falling back to the rule if that would
+  stop it containing the finer level. Orbiting the camera over that line:
+  336 chunks re-meshed in 17 s without it, 0 with; a 60 m/s flight meshes 5%
+  fewer chunks, holes 0 and latency unchanged. `--no-ring-hysteresis` is the
+  A/B. **The instrument**: `BIOMES_FRAME_LOG=<path>` writes one line a frame
+  from the window loop (wall time, camera, what the streamer meshed, retired
+  and held, ring moves, edits, and the four CPU sections that frame spent
+  most on), and `BIOMES_AUTO_ORBIT=<rad/s>` turns the walking camera round
+  the feet with no hand on the mouse -- with `--snapshot <dir> --profile-log
+  <s>` and `BIOMES_NO_VSYNC=1`, that reproduces "it hitches when I look
+  about here" from a save.
 - **`column_band` made the engine CPU-bound for its whole life.** 25 full
   height evaluations per column, ~392 columns, every frame, for a static
   world: about 13 ms of a 13.6 ms frame. Every fps figure before this,

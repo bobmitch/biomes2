@@ -17550,6 +17550,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         const std::string c2 = cmdline ? cmdline : "";
         if (c2.find("--no-prioritise") != std::string::npos) g_renderer.set_prioritise(false);
         if (c2.find("--no-lod-align") != std::string::npos) g_renderer.set_lod_align(false);
+        if (c2.find("--no-ring-hysteresis") != std::string::npos) g_renderer.set_ring_hysteresis(false);
         const size_t md = c2.find("--mesh-debug");
         if (md != std::string::npos) g_renderer.set_mesh_debug(float(std::atof(c2.c_str() + md + 12)));
         const size_t tx = c2.find("--texture");
@@ -32648,6 +32649,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     // window LOOP costs -- creatures, physics, the UI, presenting -- which
     // no still can measure, for a person or a script to read afterwards.
     double profile_log_s = 0.0;
+    // BIOMES_FRAME_LOG=<path>: one line a frame -- its wall time, what the
+    // streamer did, and the CPU sections that frame spent most on -- for the
+    // hitches a window's mean and worst cannot place. BIOMES_AUTO_ORBIT
+    // turns the camera with nobody at the mouse.
+    FILE* frame_log = nullptr;
+    float frame_log_orbit = 0.0f;
+    if (const char* fl = std::getenv("BIOMES_FRAME_LOG")) {
+        frame_log = std::fopen(fl, "w");
+        engine::cpu_profile().set_enabled(true);
+        if (frame_log)
+            std::fprintf(frame_log, "t_s frame_ms cam_x cam_y cam_z meshed budget mesh_ms pending resident "
+                                    "free retired held digs deferrals uploaded invalidated ring_moves | top CPU sections\n");
+    }
+    if (const char* ao = std::getenv("BIOMES_AUTO_ORBIT")) frame_log_orbit = float(std::atof(ao));
     {
         const std::string pcl = cmdline ? cmdline : "";
         const size_t at = pcl.find("--profile-log");
@@ -32842,6 +32857,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
         survival_frame(float(dt), walk_moving, walk_sprinting);
 
+        // BIOMES_AUTO_ORBIT=<rad/s>: turn the third-person camera round the
+        // feet as a mouse would, so a stall that comes from LOOKING ABOUT can
+        // be reproduced from a snapshot with no hand on the mouse.
+        if (g_walk && !g_paused && frame_log_orbit != 0.0f) g_camera.yaw += float(dt) * frame_log_orbit;
         // The camera follows the character after the mouse has turned it, so
         // the orbit never lags the look by a frame.
         if (g_walk && !g_paused) place_walk_camera(float(dt));
@@ -33048,6 +33067,25 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.render(view);
 
         g_renderer.live_profile_tick(wall_dt);
+        if (frame_log) {
+            const engine::FrameStats st = g_renderer.stats();
+            const engine::CpuProfile& cp = engine::cpu_profile();
+            std::fprintf(frame_log, "%.3f %.2f %.2f %.2f %.2f %u %u %.3f %zu %zu %zu %zu %zu", elapsed,
+                         wall_dt * 1000.0, g_camera.x, g_camera.y, g_camera.z, st.meshed_this_frame,
+                         st.mesh_budget, st.mesh_ms, st.pending, st.resident, st.free_slots,
+                         g_renderer.streamer().retired_keys().size(), g_renderer.streamer().held_count());
+            unsigned long long moves = 0;
+            for (int l = 0; l < engine::kLodCount; ++l) moves += g_renderer.streamer().ring_moves()[l];
+            std::fprintf(frame_log, " %llu %llu %u %zu %llu |", (unsigned long long)g_renderer.dig_serial(),
+                         st.brick_upload_deferrals, st.bricks_uploaded, st.chunks_invalidated, moves);
+            std::vector<engine::CpuProfile::Row> top = cp.last_frame();
+            std::sort(top.begin(), top.end(),
+                      [](const engine::CpuProfile::Row& a, const engine::CpuProfile::Row& b) { return a.ms > b.ms; });
+            for (size_t i = 0; i < top.size() && i < 4; ++i)
+                std::fprintf(frame_log, " %s %.2f;", top[i].name.c_str(), top[i].ms);
+            std::fputc('\n', frame_log);
+            if (elapsed >= 60.0 && profile_log_s <= 0.0) { std::fclose(frame_log); frame_log = nullptr; }
+        }
         if (profile_log_s > 0.0 && elapsed >= profile_log_s) {
             const engine::CpuProfile& cp = engine::cpu_profile();
             const engine::Renderer::LiveGpu& lg = g_renderer.live_gpu();
