@@ -690,6 +690,10 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     d.item = item;
     d.count = count;
     d.shape = shape;
+    // The despawn clock starts NOW. Left at 0, every drop set down past
+    // despawn_days of game time was born already expired and faded out
+    // within a second (--survival-test B5).
+    d.spawn_s = game_s;
     for (int k = 0; k < 3; ++k) d.pos[k] = pos[k];
     // SET DOWN ON THE GROUND, not dropped onto it. There is no falling
     // phase at all: a dynamic body would have to tumble, settle, be
