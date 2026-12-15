@@ -116,6 +116,7 @@ public:
         bool  own_tint = false;
         float tint[3] = {1, 1, 1};    // linear
         float age = 0.0f, life = 0.0f;
+        float pop = 1.0f;             // 0 just set down, 1 settled (kPopS)
         // A GRAVE (Shape::Grave): everything a character carried when they
         // died, where they fell (Valheim's tombstone). It is a drop in that
         // it lies on the ground, is saved with the world and is taken with
@@ -143,6 +144,24 @@ public:
     void set_tint(const std::string& item, const float srgb[3]);
     // Its shape there (items.json `drop_shape`); anything not named is a bundle.
     void set_shape(const std::string& item, Shape shape);
+    // A BUNDLE OF THIS ITEM WEARS PHOTOGRAPHED WOOD: the CC0 bark scan on
+    // its logs' sides and the grain scan, with rings, on their cut ends --
+    // the scan library's row `scan_row`, retinted to the item's own colour.
+    // Anything not named, or no row (no packs fetched), keeps the flat tint.
+    void set_scanned(const std::string& item) {
+        for (const std::string& s : scanned_) if (s == item) return;   // set again on every F12
+        scanned_.push_back(item);
+    }
+    void set_scan_row(int row) { scan_row_ = row; }
+    static constexpr const char* kBarkScan = "Bark012";
+    static constexpr const char* kGrainScan = "Wood059";
+    // A NEW BUNDLE POPS IN: it is set down at 80% of its size and swells
+    // past full and back over kPopS, so it reads as revealed rather than
+    // as appearing -- and a pile topped up by another bundle gives a
+    // smaller nudge of the same.
+    static constexpr float kPopS = 0.35f;
+    // A still never ticks update(): show every bundle as it ends up.
+    void finish_pops() { for (Drop& d : d_) d.pop = 1.0f; }
     Shape shape_of(const std::string& item) const;
 
     // Puts one on the ground. `vel` may be null. Merges into a bundle of
@@ -236,8 +255,11 @@ public:
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
-    // `mat`: 0 the item's tint, 1 bone, 2 fleece, 3 meat (drops.hlsl).
-    struct Vertex { float pos[3]; float nrm[3]; float mat; };
+    // `mat`: 0 the item's tint, 1 bone, 2 fleece, 3 meat, 4 stone, 5 earth,
+    // 6 a log's BARK and 7 its CUT END (drops.hlsl). `uv` is in metres on
+    // the surface -- along and around a log's side, across its cut end --
+    // and `ax` the log's own axis, the frame a scan's normal map is in.
+    struct Vertex { float pos[3]; float nrm[3]; float mat; float uv[2]; float ax[3]; };
     struct Tint { std::string item; float rgb[3]; };
     struct ShapeOf { std::string item; Shape shape; };
 
@@ -263,6 +285,8 @@ private:
     std::vector<Drop> d_;
     std::vector<Tint> tints_;
     std::vector<ShapeOf> shapes_;
+    std::vector<std::string> scanned_;
+    int scan_row_ = -1;
     int max_gibs_ = 160;
     // Per shape: its index range, its hull (unit scale, the drawn
     // vertices thinned), and its middle in unit space.

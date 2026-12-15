@@ -59,6 +59,14 @@ enum class Draw { Cutout, Additive, Cloud, Flame, Translucent, Glint };
 // triangle is a splinter, which is what comes off wood.
 enum class Cut { Disc, Triangle };
 
+// Which BAKED CARD a translucent kind wears (sixway.h). The six-way bake is
+// one shape per layer of a texture array, made at startup, and a kind picks
+// its layer here: smoke billows, dust is torn and wispy. It rides in the
+// particle's CUT bits, which only cutout kinds read -- a translucent kind
+// has no cut -- so it costs no new bit in a word that has none to spare.
+enum class Card { Smoke, Dust };
+static const int kCardCount = 2;
+
 enum class EmitShape { Point, Cone, Sphere, Disc };
 enum class Collide { None, Bounce, Stick, Die };
 
@@ -152,6 +160,7 @@ struct ParticleKind {
     Layer layer = Layer::Ballistic;
     Draw draw = Draw::Cutout;
     Cut  cut = Cut::Disc;
+    Card card = Card::Smoke;   // translucent only
     // How thick a CLOUD mote is: the share of its pixels it keeps
     // (ADR-008 decision 13). Per kind, because a cloud reads by its
     // motes OVERLAPPING, and an axe chip's puff at arm's length and
@@ -195,6 +204,7 @@ struct ParticleTable {
 const char* layer_name(Layer l);
 const char* draw_name(Draw d);
 const char* cut_name(Cut c);
+const char* card_name(Card c);
 const char* shape_name(EmitShape s);
 const char* collide_name(Collide c);
 const char* light_name(LightMode m);

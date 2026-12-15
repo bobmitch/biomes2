@@ -347,6 +347,7 @@ bool  g_have_last_feet = false;
 // Defined below, where the creature globals are.
 void stamp_trample();
 void corpses_frame(float dt);
+void corpses_pay_all();
 bool read_bmp24(const char* path, int& w, int& h, std::vector<uint8_t>& rgb);
 double wall_s();
 
@@ -1587,11 +1588,10 @@ void drops_frame(float dt) {
     for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
         g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
                                g_renderer.game_time());
-        // The round coming apart: chips where it was, thrown upward and
-        // outward, so the swap from geometry to bundle is covered by
-        // something happening rather than a thing blinking out.
-        const float up[3] = {0.0f, 1.0f, 0.0f};
-        g_renderer.emit_particles("wood_chip", g.pos, up);
+        // The round coming apart is felling's own (firewood_burst: splinters
+        // and bark round its axis, and sawdust over the fade), where the
+        // round's axis and size are known; this used to throw a plain chip
+        // puff straight up.
     }
     g_felling.clear_dropped();
     g_renderer.drops().update(dt, g_renderer.game_time());
@@ -2409,6 +2409,13 @@ struct Corpse {
     float centre[3] = {0, 0, 0};          // its root part now: where it presses the grass
     uint32_t id = 0;                      // the creature it was (its rolls)
     float fade = 0.0f;                    // Gore 0: the share of it already gone
+    // ITS LOOT, OWED UNTIL IT BURSTS. A kill's drops come out of the body
+    // when it pops (corpse_burst), not the instant it dies, so they are
+    // thrown out of the burst rather than lying there before it. The
+    // creature as it died is kept for creature_drops, whose rolls are its
+    // own; corpse_pay settles it on every way a body can leave.
+    bool owes = false;
+    engine::mobs::Mob dead;
 };
 // What the last burst did, and how many there have been (the reports).
 struct BurstReport {
@@ -3042,6 +3049,9 @@ void build_creature_models() {
     g_kind_quad.resize(nk);
     g_kind_rig.assign(nk, engine::QuadRig());
     g_kind_ragdef.assign(nk, engine::RagdollDef());
+    // Bodies owing loot pay it first: the defs are about to be rebuilt, and
+    // the kinds with them, so it cannot wait for a burst.
+    corpses_pay_all();
     for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
     g_corpses.clear();        // their defs are about to be rebuilt
     engine::CharacterRenderer& cr = g_renderer.character();
@@ -3183,6 +3193,8 @@ void set_drop_tints() {
     if (!g_surv_ok) return;
     const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
     g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
+    // ...and what a felled tree leaves wears the photographed bark and grain.
+    g_renderer.drops().set_scanned(g_items.logs.wood_item);
     for (int i = 0; i < g_items.size(); ++i) {
         if (g_items[i].has_drop_colour) g_renderer.drops().set_tint(g_items[i].id, g_items[i].drop_colour);
         // ... and its shape there (ADR-018 decision 2).
@@ -3197,7 +3209,7 @@ uint64_t g_creature_drops = 0;   // items a kill has set down this session (the 
 // where it fell -- a little apart per entry, so two items are two things to
 // aim at. The rolls are a hash of the CREATURE, so a test can predict them.
 // Returns how many items went down.
-int creature_drops(const engine::mobs::Mob& m) {
+int creature_drops(const engine::mobs::Mob& m, const float* from = nullptr) {
     if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) return 0;
     const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
     const float mult = g_creature_table.level(m.stars).drops;
@@ -3234,7 +3246,10 @@ int creature_drops(const engine::mobs::Mob& m) {
     const int cap = g_items.drops.max_thrown;
     float rad = 0.3f, height = 1.0f;
     engine::mobs::body_capsule(K.size, rad, height);
-    const float mid[3] = {m.pos[0], m.pos[1] + height * 0.55f, m.pos[2]};
+    // Out of its middle -- where it stood, or where its body lies now when
+    // the loot comes out of the burst.
+    const float mid[3] = {from ? from[0] : m.pos[0], from ? from[1] + 0.15f : m.pos[1] + height * 0.55f,
+                          from ? from[2] : m.pos[2]};
     int thrown = 0;
     for (size_t e = 0; e < rolled.size(); ++e) {
         const engine::mobs::CreatureKind::Drop& d = K.drops[rolled[e].first];
@@ -3279,9 +3294,11 @@ int creature_drops(const engine::mobs::Mob& m) {
 // gave it, moving as the creature was, and thrown by the blow that killed
 // it if one did a moment ago. Only a creature that has been DRAWN has a
 // pose -- one dying out of sight leaves no body, as before.
-void corpse_from(const engine::mobs::Mob& m) {
+void corpse_pay(Corpse& c, const float* at);
+// True if it left a body (the last of g_corpses).
+bool corpse_from(const engine::mobs::Mob& m) {
     const size_t k = size_t(m.kind);
-    if (k >= g_creature_table.kinds.size()) return;
+    if (k >= g_creature_table.kinds.size()) return false;
     const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
     engine::CharacterRenderer& cr = g_renderer.character();
     Corpse c;
@@ -3294,7 +3311,7 @@ void corpse_from(const engine::mobs::Mob& m) {
     bool quad_fallback = false;
     if (K.quadruped()) {
         const auto q = g_mob_quad.find(m.id);
-        if (q == g_mob_quad.end() || k >= g_kind_model.size() || g_kind_model[k] <= 0) return;
+        if (q == g_mob_quad.end() || k >= g_kind_model.size() || g_kind_model[k] <= 0) return false;
         c.anim = q->second;
         c.model = g_kind_model[k];
         std::memcpy(c.saddle, K.body.saddle_c, sizeof c.saddle);
@@ -3306,7 +3323,7 @@ void corpse_from(const engine::mobs::Mob& m) {
         g_mob_quad.erase(q);
     } else {
         const auto a = g_mob_anim.find(m.id);
-        if (a == g_mob_anim.end() || !cr.ready()) return;
+        if (a == g_mob_anim.end() || !cr.ready()) return false;
         c.model = 0;
         std::memcpy(c.saddle, K.tint, sizeof c.saddle);
         a->second.skin(m.pos, m.yaw, c.skin);
@@ -3331,6 +3348,8 @@ void corpse_from(const engine::mobs::Mob& m) {
         for (Corpse& o : g_corpses) {
             if (live_rags < kMaxRagdolls) break;
             if (!o.rag) continue;
+            // Its loot comes out as it starts to sink, not into the ground.
+            corpse_pay(o, o.centre);
             g_physics.remove_ragdoll(o.rag);
             o.rag = 0;
             o.sink_t = 0.0f;
@@ -3351,16 +3370,37 @@ void corpse_from(const engine::mobs::Mob& m) {
         }
     }
     if (!c.rag) {
-        if (!quad_fallback) return;     // a humanoid with no ragdoll leaves nothing, as before
+        if (!quad_fallback) return false;   // a humanoid with no ragdoll leaves nothing, as before
         c.anim.die();
     }
     g_corpses.push_back(std::move(c));
+    return true;
+}
+
+// A body's loot, out of `at` (its middle where it lies), once.
+void corpse_pay(Corpse& c, const float* at) {
+    if (!c.owes) return;
+    c.owes = false;
+    creature_drops(c.dead, at);
+}
+// Every body still owing loot pays it now, where it lies -- before a SAVE,
+// since bodies are not saved and loot owed by one would be lost with it.
+void corpses_pay_all() {
+    for (Corpse& c : g_corpses) corpse_pay(c, c.centre);
 }
 
 void creature_died(uint32_t id) {
     if (const engine::mobs::Mob* m = g_creatures.find_live(id)) {
-        creature_drops(*m);
-        corpse_from(*m);
+        // A RAGDOLL owes its loot until it bursts (or fades, at Gore 0);
+        // anything else -- a death out of sight, the roll-over fallback --
+        // has no pop to wait for, and drops it now.
+        const engine::mobs::Mob dead = *m;
+        if (corpse_from(dead) && g_corpses.back().rag) {
+            g_corpses.back().owes = true;
+            g_corpses.back().dead = dead;
+        } else {
+            creature_drops(dead);
+        }
         g_mob_anim.erase(id);
     }
     g_last_blow.erase(id);
@@ -3514,12 +3554,17 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
             ++R.splats;
         }
     }
+    // ...AND ITS LOOT, OUT OF THE MIDDLE OF IT, after the blast so the blast
+    // does not throw it a second time: the kill's drops pop out with the
+    // gore rather than lying there before it.
+    corpse_pay(c, centre);
     g_last_burst = R;
     ++g_bursts;
 }
 
 // Every body gone at once, ragdolls and all (a test between sections).
 void corpses_clear() {
+    corpses_pay_all();
     for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
     g_corpses.clear();
 }
@@ -3605,12 +3650,14 @@ void corpses_frame(float dt) {
                 const float since = c.t - c.rest_t - GT.swell_after_s;
                 if (g_gore > 0.0f && since >= GT.swell_s && n > 0) {
                     corpse_burst(c, frames.data(), n);
+                    corpse_pay(c, c.centre);   // a burst that returned early
                     g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
                     continue;
                 }
                 if (g_gore <= 0.0f && since > 0.0f) {
                     c.fade = (std::min)(1.0f, since / GT.fade_s);
                     if (c.fade >= 1.0f) {
+                        corpse_pay(c, c.centre);   // Gore 0: as the body goes
                         g_physics.remove_ragdoll(c.rag);
                         g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
                         ++g_corpse_fades;
@@ -3622,10 +3669,12 @@ void corpses_frame(float dt) {
             if (c.sink_t < 0.0f) c.sink_t = 0.0f;
             c.sink_t += dt;
             if (c.sink_t > kCorpseSink) {
+                corpse_pay(c, c.centre);
                 g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
                 continue;
             }
         } else if (c.t > kCorpseLife) {           // the roll-over fallback
+            corpse_pay(c, nullptr);
             g_corpses.erase(g_corpses.begin() + std::ptrdiff_t(i));
             continue;
         }
@@ -4859,6 +4908,10 @@ bool save_world(const std::string& dir, std::string& err) {
     m.field_id = fid;
     m.clock = g_surv_ok ? g_surv.game_seconds() : double(g_renderer.game_time());
     m.has_clock = true;
+    // Bodies are not saved: loot one still owes comes out now, so a save
+    // between a kill and its burst does not lose it (thrown drops save
+    // mid-flight, DROPS003).
+    corpses_pay_all();
     return engine::saves::write_world_meta(dir, m, err) &&
            g_renderer.save_edits((dir + "/edits.bin").c_str(), err) &&
            g_felling.save((dir + "/trees.bin").c_str(), fid, err) &&
@@ -5437,14 +5490,17 @@ std::string save_and_quit(bool to_menu) {
 // are this view as a still, its exposure report included (the meter, the
 // histogram), so what the screen showed can be compared with what a rerun
 // shows. Returns the folder, or "" if it could not be written.
+// Where F8 writes: a test points it somewhere of its own, as it points the
+// saves root, so a test's snapshot never lands among the player's.
+std::string g_snapshot_root = "build/snapshots";
 std::string write_snapshot(const engine::ViewConstants& view) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     char name[64];
     std::snprintf(name, sizeof name, "%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour,
                   st.wMinute, st.wSecond);
-    CreateDirectoryA("build/snapshots", nullptr);
-    const std::string dir = std::string("build/snapshots/") + name;
+    engine::saves::make_dirs(g_snapshot_root);
+    const std::string dir = g_snapshot_root + "/" + name;
     if (!CreateDirectoryA(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return "";
     std::string err;
     // A COPY OF THE WORLD (ADR-015 decision 10): every file F6 writes for
@@ -10897,15 +10953,24 @@ int run_wildlife_test() {
                 std::fprintf(f, "      %s\n", path);
             };
             int trail_peak = 0, trail_frames = 0;   // chunk trails pressed during the last kill's flight
+            // THE LOOT COMES OUT OF THE BURST (or the fade), not the kill:
+            // items the last kill threw at the moment it died, and by the
+            // time its body was gone.
+            uint64_t loot_at_death = 0, loot_at_end = 0;
+            bool loot_owed = false;
             // One kill and its whole life, at a slider setting; what it did.
             auto kill_one =[&](float gore, bool stills, BurstReport& R, bool& burst, bool& faded) {
                 g_gore = gore;
                 const uint64_t b0 = g_bursts, f0 = g_corpse_fades;
                 const uint32_t id = C.spawn_at(sheep, a, std::atan2(a[2] - player[2], -(a[0] - player[0])), noon);
                 for (int k = 0; k < 30; ++k) publish_creatures(dt, player);
-                // The kill's own loot first, then a joint of meat set down
-                // 1.2 m off the far side, for the blast to throw.
+                // The kill first, then a joint of meat set down 1.2 m off the
+                // far side, for the blast to throw. Its own loot is OWED by
+                // the body now and comes out when it bursts.
+                const uint64_t loot0 = g_creature_drops;
                 creature_died(id);
+                loot_at_death = g_creature_drops - loot0;
+                loot_owed = !g_corpses.empty() && g_corpses.back().owes;
                 for (int k = 0; k < 180 && g_renderer.drops().flying() > 0; ++k) tick();
                 const float fx = a[0] - player[0], fz = a[2] - player[2];
                 const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
@@ -10928,6 +10993,7 @@ int run_wildlife_test() {
                 }
                 burst = g_bursts > b0;
                 faded = g_corpse_fades > f0;
+                loot_at_end = g_creature_drops - loot0;
                 R = g_last_burst;
                 float knocked = 0.0f;
                 // The grass each frame of the flight, as a window frame
@@ -10974,6 +11040,10 @@ int run_wildlife_test() {
             std::snprintf(buf, sizeof buf, "W13 at gore 1 it swells (torso to %.2fx of a %.2f) and bursts", peak1,
                           g_creature_table.gore.swell);
             check(b1 && !f1 && peak1 > 1.0f + 0.9f * (g_creature_table.gore.swell - 1.0f), buf);
+            std::snprintf(buf, sizeof buf, "W13 the loot comes out of the BURST: %llu items at the kill (0 wanted, the body "
+                                           "owes them: %s), %llu by the burst",
+                          (unsigned long long)loot_at_death, loot_owed ? "yes" : "NO", (unsigned long long)loot_at_end);
+            check(loot_at_death == 0 && loot_owed && loot_at_end > 0, buf);
             const engine::mobs::GoreTuning& GT = g_creature_table.gore;
             // The slider's 1 is kGoreScale times the tuned burst.
             const float want = kGoreScale * (std::max)(float(GT.chunks_min),
@@ -11106,6 +11176,9 @@ int run_wildlife_test() {
                           f0 ? 1 : 0, b0 ? 1 : 0, g_renderer.drops().gibs() - gibs_before);
             check(f0 && !b0 && g_renderer.drops().gibs() == gibs_before && g_corpses.empty() &&
                       g_renderer.splats().splats().empty(), buf);
+            std::snprintf(buf, sizeof buf, "W13 ... and its loot comes out as it fades: %llu at the kill, %llu by the end",
+                          (unsigned long long)loot_at_death, (unsigned long long)loot_at_end);
+            check(loot_at_death == 0 && loot_at_end > 0, buf);
             // A splat goes when its life is up.
             {
                 const float p0[3] = {a[0], a[1], a[2]}, up[3] = {0, 1, 0}, red[3] = {0.4f, 0.05f, 0.04f};
@@ -12127,6 +12200,21 @@ int run_progress_test(const char* cmdline) {
     char buf[512];
     const uint32_t fid = g_renderer.world().field_id();
     const std::string root = "build/progress_test";
+    // NOTHING OF THE PLAYER'S IS TOUCHED. This test drives the real F6 / F9
+    // and F8, and with the default root they wrote `progress_test_w` into
+    // build/saves AND build/saves/last.txt -- so the main menu's Continue
+    // then opened the test's world as though it were the player's, a player
+    // built in it without knowing, and the next run of this test saved a
+    // fresh world over the building (2026-12-14). Its saves and its snapshot
+    // live under build/progress_test/ now, as --session-test's do under
+    // build/session_test/.
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(root + "/saves", ec);
+        std::filesystem::remove_all(root + "/snapshots", ec);
+    }
+    engine::saves::set_root(root + "/saves");
+    g_snapshot_root = root + "/snapshots";
     engine::saves::make_dirs(root + "/worlds");
     engine::saves::make_dirs(root + "/characters");
     std::fprintf(f, "--progress-test: ADR-015 phase 5 -- the progression API, sites.json, the save split\n");
@@ -12606,6 +12694,8 @@ int run_progress_carry(const char* cmdline) {
     if (!f) return 1;
     ProgressCheck check{f};
     const std::string root = "build/progress_test";
+    engine::saves::set_root(root + "/saves");   // as the first process: never the player's
+    g_snapshot_root = root + "/snapshots";
     const uint32_t fid = g_renderer.world().field_id();
     engine::saves::WorldMeta am;
     std::string err;
@@ -17767,12 +17857,54 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_renderer.drops().add(item, count < 1 ? 1 : count, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
                 ++dropped;
             }
+            g_renderer.drops().finish_pops();
             // At 1/60 s a tick, as play runs: at 1/15 a rising mote jumps
             // four pixels a frame and TAA throws most of it away, which is
             // a still lying about the picture rather than showing it.
             if (dropped > 0 && c2.find("--burn") == std::string::npos) {
                 g_renderer.set_post_dt_override(1.0f / 60.0f);
                 g_renderer.set_capture_tick([] { drops_cue_frame(1.0f / 60.0f); }, 180);
+            }
+        }
+        // --puff <kind> x z [size] [count] [age s] (repeatable): a burst of a
+        // particle kind on the edited ground at (x, z), aimed up, flown `age`
+        // seconds (1 by default; the LONGEST asked for sets the still) by the
+        // still's own ticks at 1/60 s -- for a still of what felling throws
+        // (the landing dust, a rolling trail, firewood bursting), which --fell
+        // can only ever shoot through whatever wood the tree fell in. A felled
+        // bole's landing is `--puff dust x z 1.6 6`; a round coming apart is
+        // `--puff splinter x z 1 24 0.3 --puff bark_flake x z 1 8 0.3 --puff
+        // sawdust x z 1 2 0.3`.
+        {
+            struct Puff { char kind[64]; float at[3]; float size; int count; };
+            static std::vector<Puff> puffs;
+            static int puff_tick = 0;
+            puffs.clear();
+            float age_max = 0.0f;
+            for (size_t pp = c2.find("--puff "); pp != std::string::npos; pp = c2.find("--puff ", pp + 7)) {
+                Puff pf = {};
+                pf.size = 1.0f;
+                float px = 0.0f, pz = 0.0f, age = 1.0f;
+                if (std::sscanf(c2.c_str() + pp + 7, "%63s %f %f %f %d %f", pf.kind, &px, &pz, &pf.size,
+                                &pf.count, &age) < 3)
+                    continue;
+                pf.at[0] = px;
+                pf.at[2] = pz;
+                pf.at[1] = g_renderer.ground_below(px, pz, g_renderer.world().height(px, pz) + 20.0f) +
+                           0.45f * pf.size;
+                puffs.push_back(pf);
+                age_max = (std::max)(age_max, age);
+            }
+            if (!puffs.empty()) {
+                puff_tick = 0;
+                g_renderer.set_particle_readback(true);
+                g_renderer.set_post_dt_override(1.0f / 60.0f);
+                g_renderer.set_capture_tick([] {
+                    if (puff_tick++ != 0) return;
+                    const float up[3] = {0.0f, 1.0f, 0.0f};
+                    for (const Puff& pf : puffs)
+                        g_renderer.emit_particles(pf.kind, pf.at, up, 0.6f, pf.size, pf.count);
+                }, int(age_max * 60.0f + 0.5f));
             }
         }
         // --fire-ground x z (any number): a campfire on the edited ground
@@ -29944,6 +30076,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
         const float dir[3] = {ex / gap, 0.0f, ez / gap};
         g_felling.clear_impacts();
+        g_felling.reset_fx();
         const bool dropped = g_felling.fell_toward(A.id, dir);
         std::fprintf(f, "\nthe faller is cut and goes straight at it: %s\n", dropped ? "yes" : "FAILED");
 
@@ -30064,8 +30197,21 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // real damage; a big enough one brought a tree down and a smaller
         // one only weakened what it hit; and a log already on the ground
         // was broken up by a tree coming down on it.
+        // WHAT THE BLOWS THREW (2026-12-14): wood meeting wood throws chips
+        // where it struck and leaves out of the crowns, paid out of the energy
+        // a chop at a time -- so a blow is a few bursts, never one a frame
+        // (a pair's blow grows over a dozen frames, and the bound below is
+        // what goes red if the owed rule is lost).
+        const engine::TreeFelling::FxStats& fx = g_felling.fx();
+        const bool fx_ok = fx.impact_bursts > 0 && fx.impact_chips > 0 && fx.impact_leaves > 0 &&
+                           fx.impact_bursts <= 6 * blows && fx.landing_dust > 0;
+        std::fprintf(f, "\nwhat it threw: %d bursts off tree-on-tree blows (%d chips, %d leaves),\n"
+                        "   at most 6 a blow wanted (%d blows); %d dust elements in %d landing\n"
+                        "   bursts, %d leaves off the crowns breaking up: %s\n",
+                     fx.impact_bursts, fx.impact_chips, fx.impact_leaves, blows, fx.landing_dust,
+                     fx.landing_bursts, fx.crown_leaves, fx_ok ? "ok" : "FAIL");
         const bool pass = dropped && !a_standing && blows > 0 && hit_energy > 0.0f &&
-                          chained > 0 && weakened > 0 && saved_chops > 0 && log_breaks > 0;
+                          chained > 0 && weakened > 0 && saved_chops > 0 && log_breaks > 0 && fx_ok;
         (void)hit;
         std::fprintf(f, "\n%s\n", pass ? "PASS" : "FAIL");
         std::fclose(f);
@@ -30108,7 +30254,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // `land_swing` and the real felling, so it is the one place those
         // callers are exercised; it only had to be asked.
         g_renderer.set_particle_readback(true);
-        int max_chips = 0, max_grit = 0, max_turf = 0;
+        int max_chips = 0, max_grit = 0, max_turf = 0, max_dust = 0;
 
         LARGE_INTEGER tf, t0, tp;
         QueryPerformanceFrequency(&tf);
@@ -30134,6 +30280,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (nc > max_chips) max_chips = nc;
             if (nd > max_grit) max_grit = nd;
             if (ncl > max_turf) max_turf = ncl;
+            const int nds = g_renderer.particle_live_kind("dust");
+            if (nds > max_dust) max_dust = nds;
             return true;
         };
 
@@ -30506,12 +30654,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                      max_contacts, max_prop_contacts, grounded_at_walk ? "yes" : "NO -- a void walk",
                      grounded_frames);
         std::fprintf(f, "2. swings to fell: %d of %d needed: %s\n", swings, need, felled ? "felled" : "NOT FELLED");
+        const engine::TreeFelling::FxStats fall_fx = g_felling.fx();
         std::fprintf(f, "   particles the game's own emitters threw: %d wood chips at the bite,\n"
                         "   %d of grit where a chip landed (the on_hit chain), and %d blades of\n"
-                        "   turf torn up where the tree came down. The DUST a landing used to\n"
-                        "   raise is gone: see felling.cpp -- hard alpha cannot draw a cloud\n"
-                        "   anyone believes, so it waits for soft alpha\n",
-                     max_chips, max_grit, max_turf);
+                        "   turf torn up where the tree came down; DUST, soft alpha now: %d\n"
+                        "   elements in %d landing bursts (%d alive at most), and %d leaves off\n"
+                        "   the crown as it broke up\n",
+                     max_chips, max_grit, max_turf, fall_fx.landing_dust, fall_fx.landing_bursts,
+                     max_dust, fall_fx.crown_leaves);
         std::fprintf(f, "3. the log: tipped to %.0f degrees, %s, deepest a trunk midpoint went below the\n"
                         "   ground %.2f m (negative: it lies on it)\n",
                      max_tilt, rested ? "came to rest" : "STILL MOVING after 16 s", mid_sink);
@@ -30554,6 +30704,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         std::fprintf(f, "   (asserted: the axe throws chips, and a tree coming down raises dust)\n");
         const bool fall_pass = grounded_at_walk && blocked && felled && max_tilt > 60.0f && rested &&
                                mid_sink < 0.6f && !standing && max_chips > 0 && max_grit > 0 && max_turf > 0 &&
+                               fall_fx.landing_dust > 0 && max_dust > 0 && fall_fx.crown_leaves > 0 &&
                                shed_at >= 0.0 && shed_at < double(g_items.logs.shed_after_s);
         if (!fall_pass) verdict_fail = 1;
 
@@ -30812,15 +30963,41 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             split_ok = split_ok && after_split == 2;
 
             // 6. One half, chopped through: rounds of firewood.
+            const engine::TreeFelling::FxStats fx_before = g_felling.fx();
+            float pop_first = 2.0f, pop_last = 2.0f;
             for (int i = 0; i < 40 && !billet_ok; ++i) {
                 if (!look_at(0, eye, dir)) break;
                 const int r = g_felling.chop(eye, dir, tsim, axe, &b);
                 if (r == engine::TreeFelling::kChopNothing) break;
                 ++billet_swings;
-                if (r == engine::TreeFelling::kChopBilleted) { billet_ok = true; wood_made = b.wood; }
+                if (r == engine::TreeFelling::kChopBilleted) {
+                    billet_ok = true;
+                    wood_made = b.wood;
+                    // The frame the bundles are set down: they POP in, from
+                    // under full size (drops.h kPopS).
+                    step(1.0f / 60.0f, 0.0f, 0.0f);
+                    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                        pop_first = (std::min)(pop_first, d.pop);
+                }
                 settle(0.25f);
             }
             settle(1.5f);
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                pop_last = (std::min)(pop_last, d.pop);
+            // ...and the rounds burst as they went: splinters and bark round
+            // the axis, and sawdust over the fade (felling.cpp firewood_burst).
+            const engine::TreeFelling::FxStats& fxa = g_felling.fx();
+            const int fw_rounds = fxa.firewood_rounds - fx_before.firewood_rounds;
+            const int fw_splinters = fxa.splinters - fx_before.splinters;
+            const int fw_bark = fxa.bark_flakes - fx_before.bark_flakes;
+            const int fw_dust = fxa.sawdust - fx_before.sawdust;
+            const bool burst_ok = fw_rounds > 0 && fw_splinters > 0 && fw_bark > 0 && fw_dust > 0;
+            const bool pop_ok = pop_first < 0.5f && pop_last >= 1.0f;
+            std::fprintf(f, "   the rounds coming apart: %d rounds threw %d splinters, %d bark flakes and %d\n"
+                            "   sawdust: %s; the bundles popped in (smallest %.2f of the way the frame\n"
+                            "   they landed, %.2f after 1.5 s): %s\n",
+                         fw_rounds, fw_splinters, fw_bark, fw_dust, burst_ok ? "ok" : "FAIL", pop_first,
+                         pop_last, pop_ok ? "ok" : "FAIL");
             // The rounds themselves are gone by now: a billeted log leaves
             // BUNDLES OF WOOD, not rounds (ADR-009 decision 12b), and the
             // rounds fade out over kBilletFade. So what is counted is what
@@ -30848,7 +31025,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                          billet_ok ? "FIREWOOD" : "FAILED",
                          bundle_hit, 1.0f, bundle_solid ? "solid" : "NOT SOLID");
             billet_ok = billet_ok && billets_made >= 2 && wood_made >= 1 && g_felling.pieces() == 1 &&
-                        bundle_solid;
+                        bundle_solid && burst_ok && pop_ok;
 
             // 7. E on a bundle: it goes, and the wood is in the inventory.
             // Aimed as the player aims it -- the camera stood off the
@@ -31344,6 +31521,40 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
         }
         if (!crush_ok || !wall_ok) verdict_fail = 1;
+
+        // 11. A LOG ROLLING (2026-12-14). What it trails is paid for by the
+        //     energy it LOSES to the ground (felling.cpp's roll_frame), so a
+        //     log lying still -- in contact every frame -- must throw nothing,
+        //     and the same log set rolling must throw grit and dust. The
+        //     control comes first: it is the half that catches a trail keyed
+        //     to contact rather than to loss.
+        if (!do_verify) {
+            float t11 = t9 + 40.0f;
+            auto step11 = [&](float dt_s) {
+                t11 += dt_s;
+                sync_physics_terrain();
+                sync_sea(t11);
+                g_physics.update(dt_s, 0.0f, 0.0f, false, 0.0f);
+                g_physics.character_position(g_feet);
+                g_felling.update(g_feet[0], g_feet[2], dt_s);
+                frame(t11);
+            };
+            for (float e = 0.0f; e < 1.5f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
+            g_felling.reset_fx();
+            for (float e = 0.0f; e < 1.0f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
+            const int rest_bursts = g_felling.fx().roll_bursts;
+            const bool kicked = g_felling.roll_piece(tree.id, 4.0f);
+            for (float e = 0.0f; e < 2.5f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
+            const engine::TreeFelling::FxStats& rf = g_felling.fx();
+            const bool roll_ok = kicked && rest_bursts == 0 && rf.roll_bursts > 0 && rf.roll_grit > 0 &&
+                                 rf.roll_dust > 0;
+            std::fprintf(f, "\n11. a log rolling: at rest for a second it threw %d bursts (0 wanted);\n"
+                            "   set rolling at 4 m/s%s it lost %.0f J to the ground and threw %d\n"
+                            "   bursts -- %d grit, %d dust: %s\n",
+                         rest_bursts, kicked ? "" : " (NO PIECE TO ROLL)", rf.roll_joules,
+                         rf.roll_bursts, rf.roll_grit, rf.roll_dust, roll_ok ? "ok" : "FAIL");
+            if (!roll_ok) verdict_fail = 1;
+        }
 
         // A picture of it: from 10 m back, looking at the log's middle.
         {

@@ -325,6 +325,24 @@ public:
     struct BlastResult { int uprooted = 0, knocked = 0; };
     BlastResult blast(const float c[3], float uproot_r, float knock_r, float speed);
 
+    // WHAT FELLING THREW, counted by cause, for the tests. A pixel count
+    // cannot see a soft cloud (ADR-014's lesson), and `--particle-burst`
+    // proves the layer while saying nothing about whether felling USES it --
+    // so the guard asserts on what this class asked the particle layer for.
+    struct FxStats {
+        int landing_bursts = 0, landing_dust = 0;   // a piece meeting the ground
+        int crown_leaves = 0;                        // the crown breaking up
+        int impact_bursts = 0, impact_chips = 0, impact_leaves = 0;   // tree on tree
+        int roll_bursts = 0, roll_dust = 0, roll_grit = 0;   // a log rolling
+        float roll_joules = 0.0f;                    // the energy that paid for them
+        int firewood_rounds = 0, splinters = 0, bark_flakes = 0, sawdust = 0;   // a log into rounds
+    };
+    const FxStats& fx() const { return fx_; }
+    // For --fell: set this tree's first piece ROLLING at `speed` m/s across
+    // its own length, spinning to match, as a kick down a slope would.
+    bool roll_piece(uint32_t id, float speed);
+    void reset_fx() { fx_ = FxStats(); }
+
 private:
     bool target(const float eye[3], const float dir[3], const worldgen::TreeInstance** tree,
                 uint64_t* piece, float* dist) const;
@@ -365,6 +383,11 @@ private:
         static const int kDustMarks = 6;
         float    dust_at[kDustMarks][3] = {};
         int      dust_n = 0;
+        // Rolling (roll_frame): the energy lost to the ground and not yet
+        // spent on a burst, and how long before the next may go.
+        float    roll_owed = 0.0f;
+        float    roll_cool = 0.0f;
+        float    ground_s = 1e9f;   // seconds since it last met the ground
         uint32_t body = 0;
         uint32_t hinge = 0;        // the stump it is still pivoting on, while it falls
         // What each thing it has met has already taken from it, as the
@@ -376,6 +399,11 @@ private:
         // Tree ids and piece keys share the map; piece keys start above
         // every tree id, so the two can never collide.
         std::unordered_map<uint64_t, float> struck;
+        // ...and what of that energy has not yet been PAID OUT as chips and
+        // leaves (impacts_frame). A blow grows over a dozen frames, and a
+        // burst on every frame of it would be a dozen thin sprays; owed and
+        // spent a chop at a time it is two or three that each read.
+        std::unordered_map<uint64_t, float> fx_owed;
     };
     // The crown, coming apart: a band of the mesh on a light sphere, which
     // falls, settles, lies there and fades. Never saved.
@@ -415,6 +443,12 @@ private:
     void   split(Piece& p, float time);
     int    billet(Piece& p, float time);
     void   impacts_frame();
+    // A landing's dust: its count and size from the energy (felling.cpp).
+    void   landing_dust(const float q[3], float joules, float spread);
+    // A rolling log's trail: what it is LOSING, spent in bursts.
+    void   roll_frame(Piece& p, float dt, const float lin[3]);
+    // A round coming apart into firewood (billet): splinters, bark, sawdust.
+    void   firewood_burst(const Piece& q, const float centre[3]);
     std::vector<BuildTarget> build_targets_;
     std::vector<BuildHit>    build_hits_;
     Piece* make_piece(const Piece& from, float lo, float hi, int stage, const float pos[3],
@@ -436,6 +470,7 @@ private:
     std::vector<Dropped>                   dropped_;
     std::vector<Impact>                    impacts_;
     std::vector<PlayerHit>                 player_hits_;
+    FxStats                                fx_;
     float                                  player_[3] = {0, 0, 0};
     float                                  player_h_ = 0.0f;   // 0: no player to hit
     float                                  player_r_ = 0.35f;

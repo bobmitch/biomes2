@@ -164,6 +164,7 @@ void Drops::build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
     for (int l = 0; l < 3; ++l) {
         const float cy = logs[l][0], cz = logs[l][1], yaw = logs[l][2], len = logs[l][3];
         const float cs = std::cos(yaw), sn = std::sin(yaw);
+        const float axis[3] = {cs, 0.0f, sn};   // the log's own length, for the scan's frame
         auto place = [&](float x, float y, float z, float out[3]) {
             // turn about y, then move into the heap
             out[0] = x * cs - z * sn;
@@ -183,12 +184,28 @@ void Drops::build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
                 vx.nrm[0] = n0[0];
                 vx.nrm[1] = n0[1] - cy;
                 vx.nrm[2] = n0[2] - cz;
+                // Bark: ROUND the log in u and ALONG it in v, in metres --
+                // a bark photograph's fissures run down the image, and down
+                // a trunk -- each log starting somewhere else in the scan.
+                vx.mat = 6.0f;
+                for (int k = 0; k < 3; ++k) vx.ax[k] = axis[k];
+                vx.uv[0] = a * r + 0.61f * float(l);
+                vx.uv[1] = x + 0.37f * float(l);
                 v.push_back(vx);
             }
         }
+        // The seam where `around` wraps: the last face's far edge reads the
+        // FIRST vertices again, whose uv is a turn behind, so the bark would
+        // be squeezed into one facet. A duplicated column at a full turn
+        // closes it.
+        for (int e = 0; e < 2; ++e) {
+            Vertex vx = v[base + uint32_t(e)];
+            vx.uv[0] += 2.0f * kPi * r;
+            v.push_back(vx);
+        }
         for (int s = 0; s < kSides; ++s) {
             const uint32_t a0 = base + uint32_t(s) * 2, a1 = a0 + 1;
-            const uint32_t b0 = base + uint32_t((s + 1) % kSides) * 2, b1 = b0 + 1;
+            const uint32_t b0 = base + uint32_t(s + 1) * 2, b1 = b0 + 1;
             idx.push_back(a0); idx.push_back(b0); idx.push_back(a1);
             idx.push_back(a1); idx.push_back(b0); idx.push_back(b1);
         }
@@ -204,11 +221,19 @@ void Drops::build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
             float o[3];
             place(0.0f, 0.0f, 0.0f, o);
             for (int k = 0; k < 3; ++k) c.nrm[k] = ax[k] - o[k];
+            // The cut end: across the disc, centred, so the rings are
+            // circles about (0, 0). Shifted in the scan per log and end.
+            c.mat = 7.0f;
+            for (int k = 0; k < 3; ++k) c.ax[k] = axis[k];
+            c.uv[0] = 0.0f;
+            c.uv[1] = 0.0f;
             v.push_back(c);
             for (int s = 0; s < kSides; ++s) {
                 const float a = 2.0f * kPi * float(s) / float(kSides);
                 Vertex vx = c;
                 place(x, std::cos(a) * r, std::sin(a) * r, vx.pos);
+                vx.uv[0] = std::cos(a) * r;
+                vx.uv[1] = std::sin(a) * r;
                 v.push_back(vx);
             }
             for (int s = 0; s < kSides; ++s) {
@@ -544,13 +569,15 @@ bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSign
     ComPtr<ID3DBlob> vs, ps;
     if (!compile_shader(kShader, "vs_drop", "vs_5_1", vs, error)) return false;
     if (!compile_shader(kShader, "ps_drop", "ps_5_1", ps, error)) return false;
-    const D3D12_INPUT_ELEMENT_DESC layout[3] = {
+    const D3D12_INPUT_ELEMENT_DESC layout[5] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"TEXCOORD", 0, DXGI_FORMAT_R32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 28, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32_FLOAT, 0, 36, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = mesh_root;
-    pd.InputLayout = {layout, 3};
+    pd.InputLayout = {layout, 5};
     pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
     pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -683,6 +710,7 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
         if (dx * dx + dy * dy + dz * dz > m2) continue;
         d.count += count;
         d.spawn_s = game_s;        // a pile kept topped up does not rot from the bottom
+        d.pop = (std::min)(d.pop, 0.55f);   // ...and swells a little as it grows
         return d.id;
     }
     Drop d;
@@ -708,6 +736,7 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     d.rot[2] = 0.0f;
     d.rot[3] = std::cos(yaw * 0.5f);
     add_body(d);
+    if (shape == Shape::Bundle) d.pop = 0.0f;
     d_.push_back(d);
     return d.id;
 }
@@ -994,6 +1023,7 @@ void Drops::within(const float a[3], const float b[3], float body_r, float reach
 }
 
 void Drops::update(float dt, double game_s) {
+    for (Drop& d : d_) d.pop = (std::min)(1.0f, d.pop + dt / kPopS);
     // Thrown drops first: pose from physics, then whether they are in the
     // air, still, or done flying.
     if (physics_) {
@@ -1141,11 +1171,24 @@ void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
             if (!in) continue;
             DropGpu g = {};
             for (int k = 0; k < 3; ++k) g.pos[k] = d.pos[k];
-            g.scale = scale_for(d);
+            // The pop: from 80% through a swell past full and back, eased.
+            {
+                const float t = d.pop;
+                const float e = 1.0f - (1.0f - t) * (1.0f - t);
+                g.scale = scale_for(d) * (0.8f + 0.2f * e + 0.09f * std::sin(3.14159265f * e));
+            }
             for (int k = 0; k < 4; ++k) g.rot[k] = d.rot[k];
             const float* t = d.own_tint ? d.tint : tint_of(d.item);
             for (int k = 0; k < 3; ++k) g.tint[k] = t[k];
             g.fade = d.fade;
+            // The scan row rides in the fade's integer part (DropGpu has no
+            // word to spare): fade + 4 x (row + 1), so 0 means none and the
+            // fade, always in [0, 1], comes back exactly.
+            if (scan_row_ >= 0 && d.shape == Shape::Bundle && !d.own_tint) {
+                bool sc = false;
+                for (const std::string& s : scanned_) if (s == d.item) { sc = true; break; }
+                if (sc) g.fade += 4.0f * float(scan_row_ + 1);
+            }
             out[n++] = g;
             ++here;
         }

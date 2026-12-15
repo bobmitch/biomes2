@@ -52,6 +52,10 @@ namespace engine {
 class SixWay {
 public:
     static const unsigned kSize = 128;  // texels a side; the card is square
+    // One layer per CARD (particle_table.h's Card): 0 smoke, 1 dust. A
+    // Texture2DArray, so a kind picks its shape with one index and the pass
+    // keeps its two descriptors.
+    static const int kLayers = 2;
 
     // Bake and upload. `heap` is the renderer's own, `slot_a` the first of
     // two consecutive descriptors. Threaded over rows, as the forest map's
@@ -68,7 +72,7 @@ public:
     // (+x, -x, +y, -y, +z, -z, coverage). The shader's own blend is
     // `blend` below, so the test exercises the arithmetic that ships.
     struct Texel { float dir[6]; float coverage; };
-    const std::vector<Texel>& texels() const { return texels_; }
+    const std::vector<Texel>& texels(int layer = 0) const { return layer_[layer]; }
     // The shader's blend, in C++: the weights are |l| per axis, normalised,
     // so they sum to one for ANY direction and the result is a convex
     // combination of the six -- which is what makes it energy conserving by
@@ -78,7 +82,7 @@ public:
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     bool ready_ = false;
-    std::vector<Texel> texels_;
+    std::vector<Texel> layer_[kLayers];
     std::vector<unsigned char> rgba_[2];
     ComPtr<ID3D12Resource> tex_[2];
 };

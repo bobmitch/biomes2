@@ -2999,3 +2999,56 @@ that stands outside the ring at a fixed bearing would be the cheap version.
   sprint, a quieter landing, a second jump) needs an effect the engine
   reads first.
 
+## Felling dust, impact chips and a rolling log's trail (built 2026-12-14; what is left)
+
+`engine/trees/felling.cpp` (`landing_dust`, `impact_fx` in `impacts_frame`,
+`roll_frame`), the `dust` row in `game/data/particles.json`, and the six-way
+bake's second layer (`sixway.cpp`'s dust card). `--fell` and `--fell-chain`
+assert them on what felling ASKED the particle layer for (`FxStats`).
+
+- **The dust is one colour everywhere.** A landing on sand, ash or snow
+  throws the same tan cloud. A per-burst tint would need a word in the spawn
+  request, and all four of its spare words are spent (`radius`, `group`,
+  `size`, and the count in `dir_count.w`); the ground's colour is on the CPU
+  (`g_arch`'s materials), so it is a struct change, not a lookup problem.
+- **The contact listener reports a contact only when it BEGINS**
+  (`OnContactAdded`). Landing dust only wants the begin, but the rolling
+  trail counts a piece as on the ground if it touched within the last 0.3 s
+  (`kRollGround`), which is a stand-in for "touching now". Adding
+  `OnContactPersisted` would make it exact, and would record every resting
+  log's contacts every frame now that EVERY piece is watched.
+- **The energy a roll loses is an estimate**: tan(pi/8) m g v, the prism's
+  rolling resistance, whatever the log is actually doing -- sliding loses
+  more and a bounce loses it all at once. It sets how much dust a rolling
+  log trails, not anything physical, so it was not refined.
+- **What a cloud costs is fill**: one landing burst of 6 large elements six
+  metres from the eye is ~0.4 ms of the translucent pass at 4K, and the same
+  row stacked 54 deep is 2.6 ms. A tree landing beside the camera is the
+  worst case and lasts the dust's 3-6 s life. Nothing culls dust by
+  distance or overdraw.
+- **The translucent budgets now sum to 1,870 of the sort's 2,048**
+  (dust 600; `vapour` and `vapour_dark` trimmed to 110 and 40, which is all
+  `--translucent-test` throws). Another translucent kind of any size wants
+  either a budget taken from these or the sort raised (4,096 in one
+  workgroup is the next step; past that it is a multi-pass sort).
+- **Not seen in play yet**: judged on `--shot ... --puff` stills in the
+  open. `--fell`'s own landing still is shot through the wood the tree fell
+  in and shows none of it.
+- **The firewood burst is judged on stills**, not in play. The sawdust is
+  one colour whatever the species, and the bark flakes are too.
+- **A bundle's bark is one species' (`Bark012`, oak) whatever the tree**:
+  the drop knows its item, not the tree it came out of. A birch's bundle
+  should be white. The same row also serves a destroyed wooden wall's
+  refund, which is boards, not logs.
+
+## A kill's loot out of the burst (built 2026-12-14; what is left)
+
+- **An F12 reload of creatures.json while a body lies there pays its loot
+  early**, from `build_creature_models`, with the table already swapped:
+  `creature_drops` reads the kind by INDEX, so if the reload moved the
+  kinds the loot rolls against the wrong row. A few seconds' window, and
+  only while tuning.
+- **Loot comes out of the root part's centre**, not the torso's: the
+  burst uses its own mass-weighted middle, but the fade, the sink and a
+  save use `Corpse::centre`.
+

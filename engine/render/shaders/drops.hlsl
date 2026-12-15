@@ -23,6 +23,7 @@
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/wet.hlsli"
+#include "engine/render/shaders/scan.hlsli"
 
 cbuffer MeshConstants : register(b0) {
     row_major float4x4 view_proj;
@@ -45,6 +46,8 @@ struct VSIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;
     float  mat : TEXCOORD0;
+    float2 uv  : TEXCOORD1;   // metres on the surface (a log's bark and cut ends)
+    float3 ax  : TEXCOORD2;   // the log's own axis, unit model space
 };
 
 struct VSOut {
@@ -55,6 +58,9 @@ struct VSOut {
     nointerpolation float  fade : TEXCOORD3;
     float3 local : TEXCOORD4;   // unit model space: the fleece and the marbling ride on it
     float  mat   : TEXCOORD5;
+    float2 uv    : TEXCOORD6;
+    float3 ax    : TEXCOORD7;   // world
+    nointerpolation float row : TEXCOORD8;   // the scan library's row, -1 none
 };
 
 float drop_hash(float3 p) {
@@ -84,9 +90,15 @@ VSOut vs_drop(VSIn v, uint iid : SV_InstanceID) {
     o.nrm = qrot_drop(d.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.tint = d.tint;
-    o.fade = d.fade;
+    // The scan row rides in the fade's integer part (drops.cpp's prepare):
+    // fade + 4 x (row + 1), so under 4 is no row at all.
+    const float slot = floor(d.fade * 0.25f);
+    o.row = slot - 1.0f;
+    o.fade = d.fade - 4.0f * slot;
     o.local = v.pos;
     o.mat = v.mat;
+    o.uv = v.uv;
+    o.ax = qrot_drop(d.rot, v.ax);
     return o;
 }
 
@@ -104,9 +116,67 @@ SceneOut ps_drop(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
     float3 n = normalize(i.nrm);
     if (dot(n, v) < 0.0f) n = -n;
+    const float3 ng = n;
     float3 albedo = i.tint;
     float rough = 0.78f;
-    if (i.mat > 0.5f && i.mat < 1.5f) {
+    // Screen-space gradients BEFORE any branch on the material: `mat` is
+    // per vertex, so the branch below is not uniform across a pixel quad,
+    // and a derivative inside it is undefined (CLAUDE.md, the cloud mode).
+    const float2 dux = ddx(i.uv), duy = ddy(i.uv);
+    if (i.mat > 5.5f) {
+        // A LOG: photographed bark on its side, photographed grain with
+        // rings on its cut end, both retinted to the item's own colour --
+        // the scan's mean is 1 after the row's tint, so the bundle keeps
+        // the colour it was tuned to and the scan brings the structure.
+        const bool cut = i.mat > 6.5f;
+        const float rr = length(i.uv) * (1.0f / 0.13f);   // 0 at the pith, 1 at the bark
+        float ao = 1.0f;
+        if (cut) {
+            // Rings, wobbled, and a heartwood a little darker; the bark's
+            // own rim round the edge.
+            const float wob = drop_noise(float3(i.uv * 40.0f, i.mat)) * 0.8f;
+            const float ring = 0.5f + 0.5f * cos((rr * 7.0f + wob) * 6.2831853f);
+            albedo = i.tint * 1.3f * lerp(0.84f, 1.05f, ring) * lerp(0.9f, 1.0f, saturate(rr * 1.6f));
+            rough = 0.85f;
+        } else {
+            albedo = i.tint * 0.62f;   // bark is darker than the wood under it
+            rough = 0.9f;
+        }
+        if (i.row >= 0.0f) {
+            const ScanMaterial sm = g_scan_mat[uint(i.row)];
+            const float layer = cut ? sm.rock_layer : sm.ground_layer;
+            if (layer >= 0.0f) {
+                // Bark a little finer than the trunks wear it: a 26 cm log
+                // is a young branch's bark, not an oak's.
+                const float k = cut ? sm.rock_inv_tile : sm.ground_inv_tile * 1.6f;
+                const float2 uv = i.uv * k + (cut ? float2(0.23f, 0.71f) * i.mat : 0.0f);
+                const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(uv, layer), dux * k, duy * k);
+                const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(uv, layer), dux * k, duy * k);
+                // The cut end is the item's colour with the grain's structure;
+                // the BARK keeps the photograph's own colour, a little dark,
+                // because retinted to the wood under it, it came out orange.
+                // FRESH-CUT end grain is pale -- sapwood, a cream tan -- where
+                // the bundle's tint is the colour of the pile seen from off,
+                // which is mostly bark; times that tint it came out red.
+                if (cut) albedo = albedo / max(i.tint * 1.3f, 1e-3f) * float3(0.46f, 0.33f, 0.19f) *
+                                  (a.rgb * sm.rock_tint);
+                else albedo = a.rgb * 0.85f;
+                rough = b.z;
+                ao = b.w;
+                if (!cut) {
+                    // The bark's relief, in the log's own frame: u round
+                    // it, v along its length.
+                    const float3 tv = normalize(i.ax - dot(i.ax, ng) * ng);
+                    const float3 tu = cross(tv, ng);
+                    const float2 tn = b.xy * 2.0f - 1.0f;
+                    n = normalize(tu * tn.x - tv * tn.y + ng * sqrt(saturate(1.0f - dot(tn, tn))));
+                }
+            }
+        }
+        // The bark's rim on a cut end, over the scan.
+        if (cut) albedo = lerp(albedo, i.tint * 0.45f, smoothstep(0.86f, 0.93f, rr));
+        albedo *= lerp(1.0f, ao, 0.6f);
+    } else if (i.mat > 0.5f && i.mat < 1.5f) {
         // Bone: an off-white, a little waxy.
         albedo = float3(0.62f, 0.55f, 0.42f);
         rough = 0.55f;
@@ -132,11 +202,14 @@ SceneOut ps_drop(VSOut i) {
         albedo = lerp(albedo, float3(0.78f, 0.64f, 0.52f) * dot(albedo, 1.0f), fat * 0.7f);
         rough = 0.42f;
     }
-    const float wet = wet_at(i.world, n);
-    wet_surface(albedo, rough, n, n, 0.75f, wet);
+    const float wet = wet_at(i.world, ng);
+    wet_surface(albedo, rough, n, ng, 0.75f, wet);
     const Surface s = make_surface(albedo, rough, n, v);
-    const float lam = dot(n, kSunDir);
-    const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
+    // The GEOMETRIC normal decides whether the sun reaches it and offsets
+    // the shadow lookup; the bark's normal map only shades (CLAUDE.md, "a
+    // normal map must not light what the geometry turns away").
+    const float lam = dot(ng, kSunDir);
+    const float sh = lam > 0.0f ? shadow_factor(i.world, ng) * saturate(lam * 10.0f) : 0.0f;
     const float3 local = local_lights(s, i.world, i.clip);
     return scene_out(sun_light(s, sh),
                      ambient_light(s, i.world) + local + flash_light(s, i.world),

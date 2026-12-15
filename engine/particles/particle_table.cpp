@@ -29,6 +29,12 @@ Cut parse_cut(const std::string& s) {
     throw std::runtime_error("cut '" + s + "': disc or triangle");
 }
 
+Card parse_card(const std::string& s) {
+    if (s == "smoke") return Card::Smoke;
+    if (s == "dust") return Card::Dust;
+    throw std::runtime_error("card '" + s + "': smoke or dust");
+}
+
 Draw parse_draw(const std::string& s) {
     if (s == "cutout") return Draw::Cutout;
     if (s == "additive") return Draw::Additive;
@@ -94,6 +100,7 @@ const char* layer_name(Layer l) {
     }
 }
 const char* cut_name(Cut c) { return c == Cut::Disc ? "disc" : "triangle"; }
+const char* card_name(Card c) { return c == Card::Smoke ? "smoke" : "dust"; }
 
 const char* draw_name(Draw d) {
     switch (d) {
@@ -166,6 +173,14 @@ bool ParticleTable::load(const char* path, std::string& error) {
                     throw std::runtime_error("layer 'medium' is ADR-008 phases 6-7; not built yet");
                 if (e.has("draw")) k.draw = parse_draw(e.string("draw"));
                 if (e.has("cut")) k.cut = parse_cut(e.string("cut"));
+                // A card on anything but a translucent row would be read as
+                // a CUT by the cutout pass, so it is refused rather than
+                // turning a speck into a triangle in silence.
+                if (e.has("card")) {
+                    if (k.draw != Draw::Translucent)
+                        throw std::runtime_error("'card' is for translucent rows only");
+                    k.card = parse_card(e.string("card"));
+                }
                 // A CLOUD mote's share of its pixels. Per kind and not one
                 // constant, because a cloud reads only by its motes
                 // overlapping: the close puff's share leaves a landing
