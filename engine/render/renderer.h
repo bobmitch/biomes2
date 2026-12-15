@@ -325,6 +325,7 @@ public:
     // off -- see adaptive_budget_). Both switchable for A/B.
     void  set_prioritise(bool on) { streamer_.set_prioritise(on); }
     void  set_lod_align(bool on) { streamer_.set_align(on); }
+    void  set_ring_hysteresis(bool on) { streamer_.set_ring_hysteresis(on); }
     // 1 tints the skirt curtain magenta, 2 tints sharp creases cyan.
     void  set_mesh_debug(float m) { mesh_debug_ = m; }
     // Surface texture: 0 flat, 1 noise detail (default), 2 metric grid, 3 both.

@@ -314,6 +314,28 @@ void BrickStore::bricks_in_box(const float lo[3], const float hi[3],
     const int b0z = floor_div(voxel_of(lo[2]), kBrickSide);
     const int b1z = floor_div(voxel_of(hi[2]), kBrickSide);
 
+    // Walk whichever is smaller: the box's brick cells, or the bricks. A
+    // coarse chunk is a BIG box -- LOD 6 spans 1056 m, 132 bricks a side, and
+    // LOD 7 264 -- so walking its cells was 2.3 and 18 MILLION hash lookups to
+    // find a handful of bricks, 30-100 ms of a frame for every coarse chunk
+    // meshed once the world held a single edit. Standing on a LOD 6 ring
+    // boundary re-meshed them every time the camera bobbed across it.
+    // Either way the result is in the cell walk's z, y, x order.
+    const double cells = double(b1x - b0x + 1) * double(b1y - b0y + 1) * double(b1z - b0z + 1);
+    if (cells > double(bricks_.size())) {
+        for (const auto& kv : bricks_) {
+            const BrickKey& k = kv.first;
+            if (k.x < b0x || k.x > b1x || k.y < b0y || k.y > b1y || k.z < b0z || k.z > b1z) continue;
+            out.push_back(k);
+        }
+        std::sort(out.begin(), out.end(), [](const BrickKey& a, const BrickKey& b) {
+            if (a.z != b.z) return a.z < b.z;
+            if (a.y != b.y) return a.y < b.y;
+            return a.x < b.x;
+        });
+        return;
+    }
+
     for (int bz = b0z; bz <= b1z; ++bz) {
         for (int by = b0y; by <= b1y; ++by) {
             for (int bx = b0x; bx <= b1x; ++bx) {

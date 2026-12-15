@@ -151,6 +151,12 @@ public:
     // Rings snapped to the coarser level's grid (default on); off is the
     // camera-centred 7-wide ring, for A/B.
     void set_align(bool on) { align_ = on; }
+    // Keep a level's ring while the camera hovers near the line where the
+    // rule would move it (default on); off re-places every ring every frame.
+    void set_ring_hysteresis(bool on) { hysteresis_ = on; }
+    // How many times each level's ring has moved -- each move retires a row
+    // of chunks and queues another.
+    const unsigned long long* ring_moves() const { return ring_moves_; }
     // Count, each update, surface chunks that are queued with nothing drawn
     // over their footprint. Costs a height query per queued chunk.
     void set_measure_holes(bool on) { measure_holes_ = on; }
@@ -223,6 +229,7 @@ public:
         retire_.clear();
         edit_swap_.clear();
         empty_resident_ = 0;
+        for (int l = 0; l < kLodCount; ++l) have_ring_[l] = false;
     }
 
     // Recompute what should be resident. Fills the queue with what is missing
@@ -259,12 +266,45 @@ public:
             // covered (and the LOD hold cross-fades it out) or fully outside.
             // At least 3 chunks of margin remain on every side of the camera.
             // The outermost level has nothing coarser, so it stays centred.
-            int i0 = ci - kRingHalf, i1 = ci + kRingHalf;
-            int k0 = ck - kRingHalf, k1 = ck + kRingHalf;
-            if (align_ && lod < kLodCount - 1) {
-                i0 = 2 * floor_div2(ci - kRingHalf); i1 = i0 + 2 * kRingHalf + 1;
-                k0 = 2 * floor_div2(ck - kRingHalf); k1 = k0 + 2 * kRingHalf + 1;
+            const bool aligned = align_ && lod < kLodCount - 1;
+            const int width = aligned ? 2 * kRingHalf + 2 : 2 * kRingHalf + 1;
+            int i0 = ring_start(cx, S, aligned);
+            int k0 = ring_start(cz, S, aligned);
+
+            // HYSTERESIS. The rule above is a pure function of the camera, so
+            // a camera that hovers on the line where it changes its answer --
+            // a third-person camera bobbing as its collision eases it in and
+            // out -- flips the whole ring every time it crosses: a row of
+            // chunks retired, the same row queued again, and at a coarse level
+            // the next level's containment flips with it. Measured on a save
+            // whose camera sat 8 cm from x = 7168 (7 x 1024 m, a LOD 6 ring
+            // edge): 24-36 coarse chunks thrown away and re-meshed every
+            // 0.7 s while the player stood still. So the ring a level already
+            // has is kept while the rule would still choose it for SOME
+            // position within half a chunk of the camera, which costs at most
+            // half a chunk of the margin the rule guarantees (3 chunks, so
+            // never under 2.5 -- 40 m at LOD 0).
+            if (hysteresis_ && have_ring_[lod]) {
+                const float h = 0.5f * S;
+                const int pi = ring_i0_[lod], pk = ring_k0_[lod];
+                if (ring_start(cx - h, S, aligned) <= pi && pi <= ring_start(cx + h, S, aligned)) i0 = pi;
+                if (ring_start(cz - h, S, aligned) <= pk && pk <= ring_start(cz + h, S, aligned)) k0 = pk;
+                // A level must still CONTAIN the finer level's box, or the
+                // ground outside it is drawn by this level's neighbour and
+                // the finer level both. The rule's own ring always does (it
+                // reaches 3 coarse chunks = 6 fine ones past the camera, and
+                // the finer ring at most 5.5), so fall back to it.
+                if (have_fine) {
+                    if (float(i0) * S > fine_x0 || float(i0 + width) * S < fine_x1)
+                        i0 = ring_start(cx, S, aligned);
+                    if (float(k0) * S > fine_z0 || float(k0 + width) * S < fine_z1)
+                        k0 = ring_start(cz, S, aligned);
+                }
             }
+            if (i0 != ring_i0_[lod] || k0 != ring_k0_[lod] || !have_ring_[lod]) ++ring_moves_[lod];
+            ring_i0_[lod] = i0; ring_k0_[lod] = k0; have_ring_[lod] = true;
+            const int i1 = i0 + width - 1, k1 = k0 + width - 1;
+            (void)ci; (void)ck;
 
             const float bx0 = float(i0) * S;
             const float bx1 = float(i1 + 1) * S;
@@ -860,6 +900,17 @@ private:
     bool prioritise_ = true;
     bool align_ = true;
     static int floor_div2(int a) { return a >= 0 ? a / 2 : -((1 - a) / 2); }
+    // Where a level's ring starts along one axis, for a camera at `c`: centred
+    // on the camera's chunk, or (aligned) on the coarser level's grid.
+    static int ring_start(float c, float S, bool aligned) {
+        const int ci = int(std::floor(c / S));
+        return aligned ? 2 * floor_div2(ci - kRingHalf) : ci - kRingHalf;
+    }
+    bool hysteresis_ = true;
+    bool have_ring_[kLodCount] = {false, false, false, false, false, false, false, false};
+    int  ring_i0_[kLodCount] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int  ring_k0_[kLodCount] = {0, 0, 0, 0, 0, 0, 0, 0};
+    unsigned long long ring_moves_[kLodCount] = {0, 0, 0, 0, 0, 0, 0, 0};
     std::unordered_map<ChunkKey, UINT, ChunkKeyHash> resident_;
     std::unordered_map<ChunkKey, int, ChunkKeyHash>  wanted_;
     std::vector<Pending> queue_;

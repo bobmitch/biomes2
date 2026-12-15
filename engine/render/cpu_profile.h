@@ -51,8 +51,11 @@ public:
             // Whatever the last frame did after its last lap is still its own.
             add(tail_name_, double(now - last_) * ms_per_tick());
             const double f = double(now - start_) * ms_per_tick();
+            last_rows_.clear();
+            last_frame_ms_ = f;
             for (size_t i = 0; i < acc_.size(); ++i) {
                 Acc& a = acc_[i];
+                if (a.frame > 0.0) last_rows_.push_back(Row{a.name, a.frame, a.frame});
                 a.max = a.frame > a.max ? a.frame : a.max;
                 a.sum += a.frame;
                 a.frame = 0.0;
@@ -80,6 +83,10 @@ public:
     double frame_ms() const { return pub_frame_ms_; }
     double frame_max_ms() const { return pub_frame_max_; }
     double fps() const { return pub_frame_ms_ > 0.0 ? 1000.0 / pub_frame_ms_ : 0.0; }
+    // The frame frame_start() just closed, section by section: what a spike
+    // was spent on, which a window's mean and max cannot say.
+    const std::vector<Row>& last_frame() const { return last_rows_; }
+    double last_frame_ms() const { return last_frame_ms_; }
 
 private:
     struct Acc {
@@ -135,6 +142,8 @@ private:
     double window_ms_ = 0.0, frame_max_ = 0.0;
     std::vector<Row> rows_;
     double pub_frame_ms_ = 0.0, pub_frame_max_ = 0.0;
+    std::vector<Row> last_rows_;
+    double last_frame_ms_ = 0.0;
 };
 
 // One for the process: the window loop and the renderer both lap it.
