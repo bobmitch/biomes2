@@ -16332,6 +16332,39 @@ int run_survival_test(HWND hwnd) {
         }
     }
 
+    // --- B5. a drop made late in a world stays put ----------------------------
+    // Drops::add never stamped a new drop's spawn time, so it stayed 0 and
+    // everything set down after `despawn_days` of game time -- felled wood,
+    // a struck sapling's branches, a refund -- was already "expired" and
+    // faded out within a second. Every other test runs on day 1, under the
+    // threshold, which is how it lived from the first drop to a player's
+    // day-five save. Asked here at day six, through add and update as
+    // drops_frame calls them.
+    std::fprintf(f, "\nB5. a drop made late in a world\n");
+    if (g_renderer.drops().ready()) {
+        engine::Drops& D = g_renderer.drops();
+        const double late = 5.0 * 86400.0 + 10.0 * 3600.0;
+        const double life = double(g_items.drops.despawn_days) * 86400.0;
+        const float at[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z + 3.0f};
+        const uint32_t id = D.add("wood", 2, at, late);
+        auto state = [&](bool& going) {
+            for (const engine::Drops::Drop& d : D.drops())
+                if (d.id == id) { going = d.going; return true; }
+            return false;
+        };
+        for (int i = 0; i < 120; ++i) D.update(1.0f / 60.0f, late + double(i) / 60.0);
+        bool going = true;
+        const bool there = state(going);
+        std::fprintf(f, "      wood set down at day 6, 2 s later: %s%s\n", there ? "there" : "GONE",
+                     there && going ? " (fading)" : "");
+        check(there && !going, "wood set down on day 6 is still there 2 s later, not fading");
+        // ... and it still goes when its own time is up.
+        D.update(1.0f / 60.0f, late + life + 60.0);
+        going = false;
+        check(state(going) && going, "... and starts to go despawn_days after it was set down");
+        for (int i = 0; i < 120; ++i) D.update(1.0f / 60.0f, late + life + 61.0);
+    }
+
     // --- C. stills ------------------------------------------------------------
     std::fprintf(f, "\nC. stills\n");
     if (have_plant) {
