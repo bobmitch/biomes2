@@ -48,7 +48,10 @@ public:
     // listener). `gain` multiplies the row's volume, `pitch` its random pitch.
     // `now` is seconds on any steady clock, for the cooldown. False if it did
     // not start: out of range, inside its cooldown, or silent.
-    bool play(int ev, const float* pos, double now, float gain = 1.0f, float pitch = 1.0f);
+    // `occluded` (phase 3): 0 clear, 1 partly behind something (a low wall,
+    // a trunk), 2 fully (a hill, a closed room): quieter and darker by a
+    // route of its own. Only a placed world voice takes it.
+    bool play(int ev, const float* pos, double now, float gain = 1.0f, float pitch = 1.0f, int occluded = 0);
     void stop_all();
 
     void set_bus_volume(Bus b, float v);
@@ -64,7 +67,12 @@ public:
     // begins `delay_s` from now -- the caller's distance / 343.
     static const int kFires = 4;
     void set_ambience(const AmbienceInput& in);
-    void set_fires(const float pos[][3], const float* lumens, int n);
+    void set_fires(const float pos[][3], const float* lumens, int n, const float* muffle = nullptr);
+    // THE SPACE ROUND THE EAR (phase 3): `cutoff_hz` on everything but the
+    // interface (under water ~450, open 20000), and the room's reverb --
+    // `wet` 0..1 its level, `room` 0..1 its size, `damp` 0..1 how dull.
+    struct Environment { float cutoff_hz = 20000.0f; float wet = 0.0f; float room = 0.5f; float damp = 0.5f; };
+    void set_environment(const Environment& env);
     void thunder(float distance_m, float delay_s);
     int thunder_queued() const;
 

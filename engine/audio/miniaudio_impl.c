@@ -14,3 +14,9 @@
 
 #undef STB_VORBIS_HEADER_ONLY
 #include "extras/stb_vorbis.c"
+
+/* Freeverb (verblib, public domain), for phase 3's room. Its own
+ * implementation here; engine/audio/audio.cpp wraps it in a node that takes
+ * its parameters on the mixer's thread. */
+#define VERBLIB_IMPLEMENTATION
+#include "extras/nodes/ma_reverb_node/verblib.h"

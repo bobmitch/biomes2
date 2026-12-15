@@ -231,6 +231,12 @@ void FireVoice::render(float* out, int frames) {
         return;
     }
     roar_f_.tune(240.0f, fs_, 0.7f);
+    // The muffle: clear is 16 kHz, fully behind something 700 Hz, and 0.45
+    // of the level -- the numbers the sampled voices' routes use.
+    const float mu = clampf(muffle_.step(dt, 0.15f), 0.0f, 1.0f);
+    mf_[0].tune(16000.0f * std::pow(700.0f / 16000.0f, mu), fs_);
+    mf_[1].a = mf_[0].a;
+    const float mgain = 1.0f - 0.55f * mu;
     // A campfire crackles about 20 times a second, a candle hardly at all.
     const float p = (4.0f + 18.0f * clampf(sz, 0.0f, 1.5f)) * (lvl > 1e-4f ? 1.0f : 0.0f) / fs_;
     for (int i = 0; i < frames; ++i) {
@@ -245,7 +251,46 @@ void FireVoice::render(float* out, int frames) {
             start_burst(pop_[slot], fs_, 1400.0f + 3600.0f * rng_.uni(), amp, 0.0015f + 0.003f * rng_.uni(), 0.7f);
         }
         for (int k = 0; k < kPops; ++k) s += burst_sample(pop_[k], rng_);
-        out[i] = s;
+        out[i] = mf_[1].next(mf_[0].next(s)) * mgain;
+    }
+}
+
+// --- under water --------------------------------------------------------------
+void UnderwaterBed::render(float* out, int frames, int ch) {
+    const float dt = float(frames) / fs_;
+    const float u0 = under_.now, u1 = under_.step(dt, 0.15f);
+    bool any = u0 + u1 > 1e-4f;
+    for (int k = 0; k < 4 && !any; ++k) any = bubble_[k].alive();
+    if (!any) {
+        for (int i = 0; i < frames * ch; ++i) out[i] = 0.0f;
+        return;
+    }
+    for (int k = 0; k < 2; ++k) lp_[k].tune(170.0f * (k ? 1.1f : 1.0f), fs_);
+    const float sw_a = 1.0f - std::exp(-1.0f / (1.2f * fs_));
+    const float p_bubble = 0.8f * u1 / fs_;
+    for (int i = 0; i < frames; ++i) {
+        swell_t_ -= 1.0f / fs_;
+        if (swell_t_ <= 0.0f) { swell_t_ = 2.0f + 3.0f * rng_.uni(); swell_target_ = 0.6f + 0.8f * rng_.uni(); }
+        swell_ += (swell_target_ - swell_) * sw_a;
+        const float u = lerpf(u0, u1, float(i) / float(frames));
+        if (rng_.uni() < p_bubble) {
+            for (int k = 0; k < 4; ++k)
+                if (!bubble_[k].alive()) {
+                    start_burst(bubble_[k], fs_, 300.0f + 300.0f * rng_.uni(), 0.05f + 0.06f * rng_.uni(), 0.05f, 0.0f);
+                    bubble_sweep_[k] = 1.0f + 2.5f / fs_;   // the pitch rises as it goes
+                    break;
+                }
+        }
+        float b = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            if (!bubble_[k].alive()) continue;
+            bubble_[k].inc *= bubble_sweep_[k];
+            b += burst_sample(bubble_[k], rng_);
+        }
+        float s[2];
+        for (int k = 0; k < 2; ++k) s[k] = lp_[k].next(brown_[k].next(rng_)) * 0.6f * u * swell_ + b * 0.6f;
+        if (ch == 1) out[i] = 0.5f * (s[0] + s[1]);
+        else { out[i * ch] = s[0]; out[i * ch + 1] = s[1]; for (int c2 = 2; c2 < ch; ++c2) out[i * ch + c2] = 0.0f; }
     }
 }
 

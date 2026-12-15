@@ -1,6 +1,9 @@
 #include "engine/audio/audio.h"
 
 #include "miniaudio.h"
+#include "extras/nodes/ma_reverb_node/verblib.h"
+
+#include <atomic>
 
 #include <algorithm>
 #include <cmath>
@@ -28,7 +31,109 @@ struct EventState {
 // A synthesised bed as a miniaudio data source: the base miniaudio needs
 // first, then which bed and its format. It never ends -- a bed with nothing
 // to say renders silence -- so the sound playing it is started once.
-enum class BedKind { Wind, Rain, Surf, Fire, Thunder };
+enum class BedKind { Wind, Rain, Surf, Fire, Thunder, Under };
+
+// --- THE ENVIRONMENT CHAIN (phase 3) ----------------------------------------
+// Two small nodes of our own rather than miniaudio's filter and reverb
+// nodes, for one reason: their parameters are changed from the MAIN thread
+// every frame, and both of miniaudio's recompute filter state in the
+// caller's thread while the mixer may be inside them. Here the main thread
+// only stores a target in an atomic, and the node eases towards it on the
+// mixer's own thread, block by block.
+
+// A 12 dB/octave low-pass (two one-poles), its cutoff eased. Above 17 kHz it
+// is a straight copy, so an open world is not coloured at all.
+struct LpNode {
+    ma_node_base base;
+    std::atomic<float> target{20000.0f};
+    float now = 20000.0f;
+    float fs = 48000.0f;
+    float y1[2] = {0, 0}, y2[2] = {0, 0};
+};
+void lp_process(ma_node* node, const float** in, ma_uint32* nin, float** out, ma_uint32* nout) {
+    LpNode* n = reinterpret_cast<LpNode*>(node);
+    (void)nin;
+    const ma_uint32 frames = *nout;
+    const float dt = float(frames) / n->fs;
+    const float t = n->target.load(std::memory_order_relaxed);
+    // Eased in the log of the frequency, over about 80 ms.
+    const float k = 1.0f - std::exp(-dt / 0.08f);
+    n->now = std::exp(std::log(n->now) + (std::log((std::max)(t, 20.0f)) - std::log(n->now)) * k);
+    const float* x = in[0];
+    float* y = out[0];
+    if (n->now >= 17000.0f) {
+        for (ma_uint32 i = 0; i < frames * 2; ++i) y[i] = x[i];
+        n->y1[0] = n->y2[0] = x[frames * 2 - 2];
+        n->y1[1] = n->y2[1] = x[frames * 2 - 1];
+        return;
+    }
+    const float a = 1.0f - std::exp(-2.0f * 3.14159265f * n->now / n->fs);
+    for (ma_uint32 i = 0; i < frames; ++i)
+        for (int c = 0; c < 2; ++c) {
+            n->y1[c] += a * (x[i * 2 + c] - n->y1[c]);
+            n->y2[c] += a * (n->y1[c] - n->y2[c]);
+            y[i * 2 + c] = n->y2[c];
+        }
+}
+ma_node_vtable g_lp_vtable = {lp_process, nullptr, 1, 1, 0};
+
+// THE ENVIRONMENT NODE: the low-pass (under water) and the room's reverb in
+// ONE node, out = lp(x) + wet x reverb(lp(x)). It was a splitter feeding a
+// dry path and a reverb node, and miniaudio pulled the splitter's input once
+// per OUTPUT, so everything upstream played at twice the rate -- found by
+// thunder arriving after 1 s where its distance said 2. One input and one
+// output cannot do that. Freeverb is verblib (public domain), its size,
+// damping and level eased here on the mixer's thread; with no room to speak
+// of it is skipped, which outdoors is most of the time.
+struct EnvNode {
+    ma_node_base base;
+    LpNode lp;            // its state only: lp_process's arithmetic is reused below
+    verblib verb;
+    std::atomic<float> t_wet{0.0f}, t_room{0.5f}, t_damp{0.5f};
+    float wet = 0.0f, room = 0.5f, damp = 0.5f;
+    float fs = 48000.0f;
+    bool cold = true;
+    float tmp[2 * 1024];
+};
+void env_process(ma_node* node, const float** in, ma_uint32* nin, float** out, ma_uint32* nout) {
+    EnvNode* e = reinterpret_cast<EnvNode*>(node);
+    e->lp.fs = e->fs;
+    lp_process(reinterpret_cast<ma_node*>(&e->lp), in, nin, out, nout);   // the low-pass, into out
+    const ma_uint32 frames = *nout;
+    const float dt = float(frames) / e->fs;
+    const float k = 1.0f - std::exp(-dt / 0.25f);
+    const float tw = e->t_wet.load(std::memory_order_relaxed), tr = e->t_room.load(std::memory_order_relaxed),
+                td = e->t_damp.load(std::memory_order_relaxed);
+    e->wet += (tw - e->wet) * k;
+    const float room0 = e->room, damp0 = e->damp;
+    e->room += (tr - e->room) * k;
+    e->damp += (td - e->damp) * k;
+    if (e->wet < 1e-4f && tw < 1e-4f) { e->cold = true; return; }
+    if (e->cold || std::fabs(e->room - room0) > 1e-4f) verblib_set_room_size(&e->verb, e->room);
+    if (e->cold || std::fabs(e->damp - damp0) > 1e-4f) verblib_set_damping(&e->verb, e->damp);
+    verblib_set_wet(&e->verb, e->wet);
+    e->cold = false;
+    float* y = out[0];
+    for (ma_uint32 done = 0; done < frames;) {
+        const ma_uint32 n = (std::min)(frames - done, ma_uint32(1024));
+        verblib_process(&e->verb, y + done * 2, e->tmp, n);
+        for (ma_uint32 i = 0; i < n * 2; ++i) y[done * 2 + i] += e->tmp[i];
+        done += n;
+    }
+}
+// Continuous: a reverb's tail must ring on after its input stops.
+ma_node_vtable g_env_vtable = {env_process, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING};
+
+template <class N>
+ma_result init_node(ma_engine* e, N* n, ma_node_vtable* vt) {
+    static const ma_uint32 ch[1] = {2};
+    ma_node_config c = ma_node_config_init();
+    c.vtable = vt;
+    c.pInputChannels = ch;
+    c.pOutputChannels = ch;
+    n->fs = float(ma_engine_get_sample_rate(e));
+    return ma_node_init(ma_engine_get_node_graph(e), &c, nullptr, &n->base);
+}
 struct BedSource {
     ma_data_source_base base;
     BedKind kind;
@@ -52,6 +157,7 @@ ma_result bed_read(ma_data_source* ds, void* out, ma_uint64 frames, ma_uint64* g
         case BedKind::Surf: static_cast<engine::audio::SurfBed*>(b->bed)->render(p, n, int(b->channels)); break;
         case BedKind::Fire: static_cast<engine::audio::FireVoice*>(b->bed)->render(p, n); break;
         case BedKind::Thunder: static_cast<engine::audio::ThunderVoice*>(b->bed)->render(p, n); break;
+        case BedKind::Under: static_cast<engine::audio::UnderwaterBed*>(b->bed)->render(p, n, int(b->channels)); break;
         }
         done += ma_uint64(n);
     }
@@ -99,7 +205,57 @@ struct Audio::Impl {
     std::unique_ptr<engine::audio::SurfBed> surf;
     std::unique_ptr<engine::audio::ThunderVoice> thunder;
     std::unique_ptr<engine::audio::FireVoice> fire[Audio::kFires];
-    std::vector<Bed> beds;   // wind, rain, surf, thunder, then the fires
+    std::unique_ptr<engine::audio::UnderwaterBed> under;
+    std::vector<Bed> beds;   // wind, rain, surf, thunder, the fires, then under water
+
+    // The environment chain (phase 3): the world and ambience buses, and two
+    // OCCLUDED routes (each through its own fixed low-pass), all into the
+    // ENVIRONMENT node (the low-pass under water, and the room's reverb added
+    // to what passes), and so to the endpoint. The interface goes straight to
+    // the endpoint and is never coloured.
+    ma_sound_group occl[2];               // partly and fully behind something
+    bool occl_ok[2] = {false, false};
+    std::unique_ptr<LpNode> occl_lp[2];
+    std::unique_ptr<EnvNode> env;
+    bool nodes_ok = false;
+
+    bool build_chain(std::string& err) {
+        ma_node* endpoint = ma_engine_get_endpoint(&engine);
+        env.reset(new EnvNode);
+        if (!verblib_initialize(&env->verb, (unsigned long)ma_engine_get_sample_rate(&engine), 2)) { err = "verblib"; return false; }
+        verblib_set_dry(&env->verb, 0.0f);
+        verblib_set_wet(&env->verb, 0.0f);
+        verblib_set_width(&env->verb, 1.0f);
+        if (init_node(&engine, env.get(), &g_env_vtable) != MA_SUCCESS) { err = "the environment node"; return false; }
+        const float occl_cut[2] = {1800.0f, 650.0f};
+        for (int i = 0; i < 2; ++i) {
+            occl_lp[i].reset(new LpNode);
+            occl_lp[i]->target = occl_cut[i];
+            occl_lp[i]->now = occl_cut[i];
+            if (init_node(&engine, occl_lp[i].get(), &g_lp_vtable) != MA_SUCCESS) { err = "an occlusion filter"; return false; }
+            if (ma_sound_group_init(&engine, 0, nullptr, &occl[i]) != MA_SUCCESS) { err = "an occlusion group"; return false; }
+            occl_ok[i] = true;
+            ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&occl[i]), 0, &occl_lp[i]->base, 0);
+            ma_node_attach_output_bus(&occl_lp[i]->base, 0, &env->base, 0);
+        }
+        ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&bus[int(Bus::World)]), 0, &env->base, 0);
+        ma_node_attach_output_bus(reinterpret_cast<ma_node*>(&bus[int(Bus::Ambience)]), 0, &env->base, 0);
+        ma_node_attach_output_bus(&env->base, 0, endpoint, 0);
+        nodes_ok = true;
+        return true;
+    }
+
+    void drop_chain() {
+        for (int i = 0; i < 2; ++i)
+            if (occl_ok[i]) { ma_sound_group_uninit(&occl[i]); occl_ok[i] = false; }
+        if (env && nodes_ok) ma_node_uninit(&env->base, nullptr);
+        for (int i = 0; i < 2; ++i)
+            if (occl_lp[i] && nodes_ok) ma_node_uninit(&occl_lp[i]->base, nullptr);
+        nodes_ok = false;
+        env.reset();
+        occl_lp[0].reset();
+        occl_lp[1].reset();
+    }
 
     bool add_bed(BedKind kind, void* bed, ma_uint32 channels, bool spatial, std::string& err) {
         Bed b;
@@ -142,7 +298,8 @@ struct Audio::Impl {
             fire[i].reset(new engine::audio::FireVoice(fs, 0xF14E0000u + uint32_t(i) * 7919u));
             if (!add_bed(BedKind::Fire, fire[i].get(), 1, true, err)) return false;
         }
-        return true;
+        under.reset(new engine::audio::UnderwaterBed(fs));
+        return add_bed(BedKind::Under, under.get(), 2, false, err);
     }
 
     void drop_beds() {
@@ -163,7 +320,12 @@ struct Audio::Impl {
     void apply_bus(int b) {
         if (!bus_ok[b]) return;
         const bool world = b != int(Bus::Ui);
-        ma_sound_group_set_volume(&bus[b], bus_vol[b] * (ducked && world ? 0.25f : 1.0f));
+        const float v = bus_vol[b] * (ducked && world ? 0.25f : 1.0f);
+        ma_sound_group_set_volume(&bus[b], v);
+        // The occluded routes are the world bus's too.
+        if (b == int(Bus::World))
+            for (int i = 0; i < 2; ++i)
+                if (occl_ok[i]) ma_sound_group_set_volume(&occl[i], v);
     }
 
     // One voice of event `e` bound to file `f`, configured from the row.
@@ -245,8 +407,12 @@ bool Audio::init(const AudioTable* table, bool device, std::string& err, uint32_
             return false;
         }
         p.bus_ok[b] = true;
-        p.apply_bus(b);
     }
+    if (!p.build_chain(err)) {
+        shutdown();
+        return false;
+    }
+    for (int b = 0; b < kBusCount; ++b) p.apply_bus(b);
     ma_engine_set_volume(&p.engine, p.master);
     if (!p.build_voices(err) || !p.build_beds(err)) {
         shutdown();
@@ -260,6 +426,7 @@ void Audio::shutdown() {
     if (!p.engine_ok) return;
     p.drop_beds();
     p.drop_voices();
+    p.drop_chain();
     for (int b = 0; b < kBusCount; ++b)
         if (p.bus_ok[b]) {
             ma_sound_group_uninit(&p.bus[b]);
@@ -292,12 +459,15 @@ void Audio::set_listener(const float pos[3], const float fwd[3]) {
     ma_engine_listener_set_direction(&p.engine, 0, fwd[0], fwd[1], fwd[2]);
 }
 
-bool Audio::play(int e, const float* pos, double now, float gain, float pitch) {
+bool Audio::play(int e, const float* pos, double now, float gain, float pitch, int occluded) {
     Impl& p = *p_;
     if (!p.engine_ok || !p.table || e < 0 || e >= p.table->size()) return false;
     const EventDef& d = (*p.table)[e];
     EventState& st = p.ev[size_t(e)];
-    const float vol = d.volume * gain;
+    // Behind something: quieter, and through the route's low-pass. Only a
+    // placed world voice; the interface and anything at the ear never are.
+    const int route = (d.bus == Bus::World && d.spatial && pos) ? (std::max)(0, (std::min)(occluded, 2)) : 0;
+    const float vol = d.volume * gain * (route == 1 ? 0.75f : route == 2 ? 0.45f : 1.0f);
     if (vol <= 0.0f) return false;
     if (now - st.last_play < double(d.cooldown_s)) return false;
     const bool placed = d.spatial && pos;
@@ -353,6 +523,11 @@ bool Audio::play(int e, const float* pos, double now, float gain, float pitch) {
             ma_sound_set_position(s, 0.0f, 0.0f, 0.0f);
         }
     }
+    if (d.bus == Bus::World) {
+        ma_node* to = route == 0 ? reinterpret_cast<ma_node*>(&p.bus[int(Bus::World)])
+                                 : reinterpret_cast<ma_node*>(&p.occl[route - 1]);
+        ma_node_attach_output_bus(reinterpret_cast<ma_node*>(s), 0, to, 0);
+    }
     ma_sound_seek_to_pcm_frame(s, 0);
     ma_sound_start(s);
     use->order = ++p.order;
@@ -367,14 +542,25 @@ void Audio::set_ambience(const AmbienceInput& in) {
     p.wind->set(in);
     p.rain->set(in);
     p.surf->set(in);
+    p.under->set(in);
 }
 
-void Audio::set_fires(const float pos[][3], const float* lumens, int n) {
+void Audio::set_environment(const Environment& env) {
+    Impl& p = *p_;
+    if (!p.engine_ok || !p.nodes_ok) return;
+    p.env->lp.target.store(env.cutoff_hz, std::memory_order_relaxed);
+    p.env->t_wet.store((std::max)(0.0f, (std::min)(env.wet, 1.0f)), std::memory_order_relaxed);
+    p.env->t_room.store((std::max)(0.0f, (std::min)(env.room, 0.98f)), std::memory_order_relaxed);
+    p.env->t_damp.store((std::max)(0.0f, (std::min)(env.damp, 1.0f)), std::memory_order_relaxed);
+}
+
+void Audio::set_fires(const float pos[][3], const float* lumens, int n, const float* muffle) {
     Impl& p = *p_;
     if (!p.engine_ok) return;
     for (int i = 0; i < kFires; ++i) {
         const bool on = i < n && lumens[i] > 0.0f;
         p.fire[i]->set_size(on ? lumens[i] : 0.0f);
+        p.fire[i]->set_muffle(on && muffle ? muffle[i] : 0.0f);
         if (on) ma_sound_set_position(p.beds[size_t(4 + i)].snd.get(), pos[i][0], pos[i][1], pos[i][2]);
     }
 }

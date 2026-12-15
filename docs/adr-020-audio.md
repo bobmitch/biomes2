@@ -1,6 +1,6 @@
 # ADR-020: Audio -- miniaudio, one event table, procedural ambience
 
-Status: phases 1 and 2 built (2026-12-14); phases 3-4 proposed.
+Status: phases 1-3 built (2026-12-14); phase 4 (creature voices) proposed.
 
 The engine has no sound at all. What it has is a NOISE MODEL: `stealth.h`
 gives every action a loudness in dB (a jog 60, the axe 82, a dig 78) that
@@ -213,6 +213,55 @@ plays.
   and loud after; 300 m thunder 2.5x louder and 3x sharper than 3 km; a fire
   3 m right 5x louder on the right; everything at once **1.2% of one core**
   on the mixer's own thread.
+
+## Phase 3 as built: the space round the ear
+
+- **The chain**: the world and ambience buses, and two OCCLUDED routes (a
+  sound group each, through a fixed 12 dB/octave low-pass at 1800 and
+  650 Hz), all into one ENVIRONMENT node -- a low-pass (under water) with the
+  room's reverb (Freeverb, verblib) added to what passes -- and so to the
+  endpoint. The interface goes straight to the endpoint.
+- **Both nodes are ours, not miniaudio's**, because their parameters change
+  from the main thread every frame and miniaudio's filter and reverb nodes
+  recompute their state in the caller's thread while the mixer may be inside
+  them. Ours take an atomic target and ease towards it on the mixer's own
+  thread.
+- **A SPLITTER DOUBLED THE RATE OF EVERYTHING.** The first chain split the
+  environment's output into a dry path and a reverb node; miniaudio pulled
+  the splitter's input once per OUTPUT, so every source upstream advanced
+  twice as fast. Nothing that measures level or brightness could see it --
+  every phase 3 check passed -- and `--audio-test`'s thunder, which asserts a
+  TIME (686 m is 2 s late), caught it: the roll arrived at 1.0 s. One node
+  with one input and one output cannot do it. That check is the guard on
+  the mixer's rate now.
+- **Occlusion**, per placed world sound as it starts: the line from the ear
+  to the source against the physics world's STATIC bodies (terrain chunks,
+  trunks, rocks, everything built), not its last half metre, and past 30 m
+  the generated height marched too. Stopped, a second line over the top (a
+  metre higher at the ear, 1.6 m at the source): clear is PARTLY behind
+  something (0.75, 1800 Hz), stopped is FULLY (0.45, 650 Hz). Two rays at
+  most a sound. The fires, being synthesised, muffle themselves by the same
+  test every frame.
+- **The room**: sixteen rays from the ear, from just below level to nearly
+  straight up (an open field's ground is not a room), against the static
+  bodies out to 40 m. The share that come back is how enclosed the ear is,
+  their mean length how big the space is: reverb level 0.55 x enclosure^2.2,
+  size and damping from the length. No notion of "indoors" -- a hut, a dug
+  tunnel, a cave and a dense wood are the same question. Four times a
+  second.
+- **Under water**: the head below the sea (the half-space: every bit of air
+  below sea level is water), or the camera when flying. The environment
+  low-pass falls to 450 Hz, the reverb goes, the weather beds go silent and
+  an underwater bed fills the ear -- a slow low rumble and a bubble rising
+  now and then.
+- Measured: noise 2 m off clear / partly / fully 0.077 / 0.015 / 0.005 rms
+  at 24k / 3.5k / 1.2k crossings a second; under water the world 0.9k against
+  24k crossings and the interface unchanged; a 20 ms tap's tail half a
+  second on 0 dry, 0.0003 in a small room, 0.004 in a big one; a fire
+  behind a wall half as loud and a third as bright. In `--build-test`'s hut
+  the ear gets 69% of its rays back at 1.8 m (the doorway and the open gable
+  ends let the rest out) and a reverb of 0.24, against 0.01 nine metres
+  outside; outdoors at the spawn (`--walk`) 12% at 25 m, reverb 0.01.
 
 ## Phases
 

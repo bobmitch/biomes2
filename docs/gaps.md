@@ -3072,9 +3072,23 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   seabed all sound like grass; the terrain material under the feet is the
   obvious key, as a data column on archetypes.json's `materials`, never
   a name in code. [Sound]
-- **No occlusion, reverb or underwater filter yet** (phase 3). A chop behind
-  a hill is as clear as one in front, a cave does not echo, and under water
-  the beds simply go silent. [Sound]
+- **Occlusion is decided once, as a sound starts**: a one-shot that plays on
+  while the player steps behind a wall keeps its route. Fine for foley;
+  a long sound would want re-testing. The ambience beds (wind, rain, surf)
+  are not occluded at all -- they are scaled by the ear's openness instead.
+  [Sound]
+- **Physics knows only what is near the player**: occlusion and the room
+  test against static bodies, which exist round the player (terrain LOD
+  0-2, trunks within 40 m), plus the generated height past 30 m. A building
+  far off, or a dug tunnel's walls out of physics range, are not in it.
+  [Sound]
+- **The room has no material**: a hut and a cave of the same size ring the
+  same; damping follows size only. Pieces carry a material now (ADR-009
+  11b); the rays could read it. [Sound]
+- **No waterline**: the ear is under the sea or not, at -0.15 m against a
+  wavy surface, so a swimmer bobbing at the surface can flick between the
+  two. The camera's own underwater test (`--swim`) has the same edge.
+  [Sound]
 - **The beds (phase 2) are first guesses by ear-less arithmetic.** Their
   levels and characters were set against `--audio-test`'s measurements, not
   listened to at length: wind at 18 m/s is 0.15 rms against a footstep's

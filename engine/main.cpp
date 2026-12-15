@@ -656,6 +656,8 @@ void smoke_frame(float dt) {
 // the one way the game makes a noise, and a step heard.
 bool sound(const char* id, const float* pos, float gain = 1.0f, float pitch = 1.0f);
 void footstep_sound();
+void ear_position(float out[3]);
+int sound_occlusion(const float ear[3], const float src[3]);
 
 void footstep_frame() {
     static int   half = -1;       // which foot the animator had down
@@ -1373,7 +1375,17 @@ bool sound(const char* id, const float* pos, float gain, float pitch) {
     if (e < 0) return false;
     if (g_sound_posts.size() != size_t(g_audio_table.size())) g_sound_posts.assign(size_t(g_audio_table.size()), 0);
     ++g_sound_posts[size_t(e)];
-    return g_audio.running() && g_audio.play(e, pos, sound_clock(), gain, pitch);
+    if (!g_audio.running()) return false;
+    // Behind something? (phase 3) Only a placed world sound, and only when
+    // something will hear it: two rays at most.
+    int occl = 0;
+    const engine::audio::EventDef& d = g_audio_table[e];
+    if (pos && d.spatial && d.bus == engine::audio::Bus::World) {
+        float ear[3];
+        ear_position(ear);
+        occl = sound_occlusion(ear, pos);
+    }
+    return g_audio.play(e, pos, sound_clock(), gain, pitch, occl);
 }
 uint32_t sound_posts(const char* id) {
     const int e = g_audio_table_ok ? g_audio_table.find(id) : -1;
@@ -1424,6 +1436,94 @@ void ear_position(float out[3]) {
     }
 }
 
+// THE SPACE ROUND THE EAR (docs/adr-020-audio.md decision 6), from the
+// geometry the game already has: the physics world's STATIC bodies --
+// terrain chunks round the player, trunks, rocks and everything built -- and
+// the generated ground past them.
+
+// Is the straight line from `a` to `b` stopped by something solid? Not the
+// last half metre (the source sits ON its surface: a chop on bark, a step on
+// the ground). Past 30 m physics may have no shape for the ground there,
+// so the generated height is marched too: a hill between is a hill.
+bool sound_line_blocked(const float a[3], const float b[3]) {
+    const float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (d < 0.8f) return false;
+    const float dir[3] = {dx / d, dy / d, dz / d};
+    float n[3];
+    if (g_physics.static_ray(a, dir, d - 0.5f, n) >= 0.0f) return true;
+    if (d > 30.0f) {
+        const engine::WorldGpu& wg = g_renderer.world();
+        for (int k = 1; k < 16; ++k) {
+            const float t = float(k) / 16.0f;
+            const float x = a[0] + dx * t, y = a[1] + dy * t, z = a[2] + dz * t;
+            if (y < wg.height(x, z) - 0.75f) return true;
+        }
+    }
+    return false;
+}
+
+// 0 clear, 1 partly (the direct line is stopped but a line over the top,
+// a metre higher at the ear and 1.6 m at the source, is not: a low wall, a
+// trunk, a boulder), 2 fully (both: a hill, a closed room).
+int sound_occlusion(const float ear[3], const float src[3]) {
+    if (!sound_line_blocked(ear, src)) return 0;
+    const float a2[3] = {ear[0], ear[1] + 1.0f, ear[2]}, b2[3] = {src[0], src[1] + 1.6f, src[2]};
+    return sound_line_blocked(a2, b2) ? 2 : 1;
+}
+
+// Under water: the HEAD below the sea (every bit of air below sea level is
+// water, CLAUDE.md's half-space; a little margin for the waves), or the
+// camera when flying.
+bool ear_underwater() {
+    if (g_walk) {
+        float ear[3];
+        ear_position(ear);
+        return ear[1] < -0.15f;
+    }
+    return g_renderer.camera_underwater();
+}
+
+// The ROOM: sixteen rays out from the ear, from just below level to nearly
+// straight up (the ground under an open field is not a room), against the
+// static bodies, out to 40 m. How many come back is how ENCLOSED the ear
+// is, and how far they went how BIG the space is: a hut returns all of them
+// at two metres, a cave most at ten or twenty, a meadow a few off trunks.
+// That is the reverb, and it needs no notion of "indoors".
+struct RoomProbe {
+    float enclosure = 0.0f;     // share of rays that hit
+    float mean_m = 0.0f;        // their mean length
+    bool under = false;
+    engine::audio::Audio::Environment env;
+};
+RoomProbe room_probe() {
+    RoomProbe r;
+    float ear[3];
+    ear_position(ear);
+    const int kRays = 16;
+    int hits = 0;
+    float sum = 0.0f;
+    for (int i = 0; i < kRays; ++i) {
+        const float sy = -0.1f + 1.05f * (float(i) + 0.5f) / float(kRays);   // sin of the elevation
+        const float cy = std::sqrt((std::max)(0.0f, 1.0f - sy * sy));
+        const float az = float(i) * 2.3999632f;                              // the golden angle
+        const float dir[3] = {cy * std::cos(az), sy, cy * std::sin(az)};
+        float n[3];
+        const float h = g_physics.static_ray(ear, dir, 40.0f, n);
+        if (h >= 0.0f) { ++hits; sum += h; }
+    }
+    r.enclosure = float(hits) / float(kRays);
+    r.mean_m = hits ? sum / float(hits) : 40.0f;
+    r.under = ear_underwater();
+    const float size = (std::max)(0.0f, (std::min)(1.0f, (r.mean_m - 1.5f) / 20.0f));
+    r.env.cutoff_hz = r.under ? 450.0f : 20000.0f;
+    r.env.wet = r.under ? 0.0f : 0.55f * std::pow(r.enclosure, 2.2f);
+    r.env.room = 0.45f + 0.5f * size;
+    r.env.damp = 0.65f - 0.4f * size;
+    return r;
+}
+RoomProbe g_room;
+
 AmbienceProbe ambience_probe(bool slow) {
     AmbienceProbe a = g_amb;
     float ear[3];
@@ -1472,7 +1572,8 @@ AmbienceProbe ambience_probe(bool slow) {
     in.surf = a.shore_m < 0.0f ? 0.0f
                                : (0.35f + 0.3f * (std::min)(a.sea_hs, 3.0f)) /
                                      (1.0f + std::pow(a.shore_m / 30.0f, 1.5f));
-    if (g_renderer.camera_underwater()) { in.wind = in.rain = in.surf = 0.0f; in.drip = 0.0f; }
+    in.under = ear_underwater() ? 1.0f : 0.0f;
+    if (in.under > 0.0f) { in.wind = in.rain = in.surf = 0.0f; in.drip = 0.0f; }
     // Fires: every flame within 30 m, nearest first.
     std::vector<std::pair<float, const engine::LocalLight*> > flames;
     for (const engine::LocalLight& l : g_renderer.lights()) {
@@ -1522,7 +1623,17 @@ void audio_frame() {
     if (slow) slow_t = now;
     g_amb = ambience_probe(slow);
     g_audio.set_ambience(g_amb.in);
-    g_audio.set_fires(g_amb.fire_pos, g_amb.fire_lm, g_amb.fires);
+    // Each fire muffled by what stands between it and the ear.
+    float muffle[engine::audio::Audio::kFires] = {};
+    for (int i = 0; i < g_amb.fires; ++i) muffle[i] = 0.5f * float(sound_occlusion(at, g_amb.fire_pos[i]));
+    g_audio.set_fires(g_amb.fire_pos, g_amb.fire_lm, g_amb.fires, muffle);
+    // The room four times a second (sixteen rays).
+    static double room_t = -1.0;
+    if (now - room_t > 0.25) {
+        room_t = now;
+        g_room = room_probe();
+        g_audio.set_environment(g_room.env);
+    }
     thunder_frame();
 }
 
@@ -14786,7 +14897,7 @@ int run_audio_test() {
     CreateDirectoryA("build", nullptr);
     CreateDirectoryA(dir.c_str(), nullptr);
     check(write_wav(dir + "/tone.wav", 0.5f, false) && write_wav(dir + "/noise.wav", 1.0f, true) &&
-              write_wav(dir + "/noise2.wav", 1.0f, true),
+              write_wav(dir + "/noise2.wav", 1.0f, true) && write_wav(dir + "/tap.wav", 0.02f, true),
           "synthesised the test's own sound files");
     const std::string tpath = dir + "/audio.json";
 
@@ -14819,13 +14930,14 @@ int run_audio_test() {
         "  {\"id\": \"noise\", \"files\": [\"noise.wav\"], \"min_m\": 1, \"max_m\": 30},\n"
         "  {\"id\": \"two\", \"files\": [\"noise.wav\", \"noise2.wav\"], \"voices\": 2, \"max_m\": 30},\n"
         "  {\"id\": \"slow\", \"files\": [\"noise.wav\"], \"cooldown_s\": 0.5, \"max_m\": 30},\n"
-        "  {\"id\": \"click\", \"files\": [\"noise.wav\"], \"bus\": \"ui\"}");
+        "  {\"id\": \"click\", \"files\": [\"noise.wav\"], \"bus\": \"ui\"},\n"
+        "  {\"id\": \"tap\", \"files\": [\"tap.wav\"], \"max_m\": 30}");
     at_write_text(tpath, good);
     AudioTable T;
     std::string err;
     check(T.load(tpath, dir, err), "a good table loads, comment row and all " + err);
-    check(T.size() == 9 && T.find("click") >= 0 && !T[T.find("click")].spatial,
-          "nine events; the ui bus is not placed in the world");
+    check(T.size() == 10 && T.find("click") >= 0 && !T[T.find("click")].spatial,
+          "ten events; the ui bus is not placed in the world");
 
     // --- B. the mix --------------------------------------------------------
     std::fprintf(f, "B. the mix, read back with no device\n");
@@ -14998,6 +15110,8 @@ int run_audio_test() {
         }
         // Thunder: 686 m away is two seconds late.
         {
+            // This check is also the guard on the mixer's RATE: a graph that
+            // pulled its sources twice (a splitter did) puts the roll at 1 s.
             fresh();
             E.thunder(686.0f, 686.0f / engine::audio::kSpeedOfSound);
             double ra, za, rb, zb;
@@ -15055,6 +15169,101 @@ int run_audio_test() {
             const double ms = (sound_clock() - t0) * 1000.0;
             std::snprintf(buf, sizeof buf, "every bed at full, 4 fires and thunder: 10 s of sound in %.1f ms, %.2f%% of a core", ms, ms / 100.0);
             check(ms < 1000.0, buf);
+        }
+        E.shutdown();
+    }
+
+    // --- G. the space round the ear (phase 3) --------------------------------
+    std::fprintf(f, "G. occlusion, the room, under water\n");
+    {
+        Audio E;
+        engine::Camera cam;
+        cam.yaw = 0.6f;
+        float fwd[3], right[3], up[3];
+        cam.basis(fwd, right, up);
+        const float o[3] = {0.0f, 0.0f, 0.0f};
+        const uint64_t rate = 48000;
+        const float at2[3] = {fwd[0] * 2.0f, 0.0f, fwd[2] * 2.0f};
+        auto fresh = [&]() {
+            E.shutdown();
+            std::string e2;
+            E.init(&T, false, e2);
+            E.set_listener(o, fwd);
+        };
+        // A voice through a route, measured over 0.4 s.
+        auto through = [&](const char* id, const float* p, int occl, engine::audio::Audio::Environment env,
+                           double& r, double& z) {
+            fresh();
+            E.set_environment(env);
+            double ig, igz;
+            mono_stats(E, rate / 2, ig, igz);   // the environment eased in
+            E.play(T.find(id), p, 50.0, 1.0f, 1.0f, occl);
+            mono_stats(E, rate * 2 / 5, r, z);
+        };
+        engine::audio::Audio::Environment open_env;
+        double r0, z0, r1, z1, r2, z2;
+        through("noise", at2, 0, open_env, r0, z0);
+        through("noise", at2, 1, open_env, r1, z1);
+        through("noise", at2, 2, open_env, r2, z2);
+        std::snprintf(buf, sizeof buf, "behind something: clear %.4f / %.0f crossings/s, partly %.4f / %.0f, fully %.4f / %.0f",
+                      r0, z0, r1, z1, r2, z2);
+        check(r1 < 0.9 * r0 && r2 < 0.6 * r1 && z1 < 0.6 * z0 && z2 < 0.7 * z1, buf);
+        engine::audio::Audio::Environment wet_env;
+        wet_env.cutoff_hz = 450.0f;
+        double ru, zu, rc, zc, rcu, zcu;
+        through("noise", at2, 0, wet_env, ru, zu);
+        through("click", nullptr, 0, open_env, rc, zc);
+        through("click", nullptr, 0, wet_env, rcu, zcu);
+        std::snprintf(buf, sizeof buf, "under water the world goes dull (%.0f crossings/s against %.0f) and the interface does not (%.0f against %.0f)",
+                      zu, z0, zcu, zc);
+        check(zu < 0.3 * z0 && std::fabs(zcu - zc) < 0.05 * zc, buf);
+        // The room: a 20 ms tap, and what is left of it half a second on.
+        auto tail = [&](float wet, float room) {
+            fresh();
+            engine::audio::Audio::Environment env;
+            env.wet = wet;
+            env.room = room;
+            env.damp = 0.4f;
+            E.set_environment(env);
+            double ig, igz;
+            mono_stats(E, rate, ig, igz);
+            E.play(T.find("tap"), at2, 60.0);
+            mono_stats(E, rate / 2, ig, igz);
+            double r, z;
+            mono_stats(E, rate / 2, r, z);
+            return r;
+        };
+        const double t_dry = tail(0.0f, 0.5f), t_small = tail(0.5f, 0.45f), t_big = tail(0.5f, 0.92f);
+        std::snprintf(buf, sizeof buf, "a tap's tail 0.5-1 s on: dry %.6f, a small room %.5f, a big one %.5f", t_dry, t_small, t_big);
+        check(t_dry < 1e-5 && t_small > 1e-4 && t_big > 1.5 * t_small, buf);
+        // Under water's own bed.
+        {
+            fresh();
+            engine::audio::AmbienceInput uw;
+            uw.under = 1.0f;
+            E.set_ambience(uw);
+            double ig, igz, r, z;
+            mono_stats(E, rate, ig, igz);
+            mono_stats(E, rate * 2, r, z);
+            std::snprintf(buf, sizeof buf, "under water fills the ear with a low rumble: rms %.4f, %.0f crossings/s", r, z);
+            check(r > 1e-3 && z < 400.0, buf);
+        }
+        // A fire behind something muffles itself.
+        {
+            const float fp[1][3] = {{fwd[0] * 3.0f, 0.0f, fwd[2] * 3.0f}};
+            const float lm[1] = {1500.0f};
+            double ra, za, rb, zb, ig, igz;
+            const float clear[1] = {0.0f}, hidden[1] = {1.0f};
+            fresh();
+            E.set_fires(fp, lm, 1, clear);
+            mono_stats(E, rate, ig, igz);
+            mono_stats(E, rate * 2, ra, za);
+            fresh();
+            E.set_fires(fp, lm, 1, hidden);
+            mono_stats(E, rate, ig, igz);
+            mono_stats(E, rate * 2, rb, zb);
+            std::snprintf(buf, sizeof buf, "a fire behind a wall: %.4f / %.0f crossings/s against %.4f / %.0f in sight", rb, zb, ra, za);
+            check(rb < 0.7 * ra && zb < 0.6 * za, buf);
         }
         E.shutdown();
     }
@@ -25218,6 +25427,32 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::snprintf(buf, sizeof buf, "a ray at the east wall hits a prop %.2f m out (the wall is 4 m)", d);
             check(d > 0.0f && prop != 0 && d < 5.0f, buf);
         }
+        {
+            // WHAT THE EAR MAKES OF A ROOM (docs/adr-020-audio.md phase 3),
+            // through the window's own functions: stood inside the hut, the
+            // room probe's rays come back from walls and roof at a couple of
+            // metres and the reverb opens up; stood outside it, beside it,
+            // they do not; and a sound on the far side of a wall is behind it.
+            const bool was_walk = g_walk;
+            const float was_feet[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            g_walk = true;
+            g_feet[0] = hx + 0.8f; g_feet[1] = hy + 0.12f; g_feet[2] = hz + 0.8f;
+            const RoomProbe in_room = room_probe();
+            float ear[3];
+            ear_position(ear);
+            const float outside[3] = {hx + 6.0f, ear[1], hz + 0.8f};
+            const int occl = sound_occlusion(ear, outside);
+            g_feet[0] = hx + 9.0f; g_feet[2] = hz + 9.0f; g_feet[1] = gnd(g_feet[0], g_feet[2]);
+            const RoomProbe out_room = room_probe();
+            g_walk = was_walk;
+            for (int i = 0; i < 3; ++i) g_feet[i] = was_feet[i];
+            std::snprintf(buf, sizeof buf, "the ear in the hut: %.0f%% of rays back at %.1f m, reverb %.2f (room %.2f); "
+                                           "9 m outside it: %.0f%%, reverb %.2f; a sound beyond the east wall is behind it (%d)",
+                          100.0f * in_room.enclosure, in_room.mean_m, in_room.env.wet, in_room.env.room,
+                          100.0f * out_room.enclosure, out_room.env.wet, occl);
+            check(in_room.enclosure > 0.6f && in_room.mean_m < 4.0f && in_room.env.wet > 0.15f &&
+                      out_room.env.wet < 0.5f * in_room.env.wet && occl >= 1, buf);
+        }
 
         // --- 4. walked into, not through ------------------------------------
         std::fprintf(f, "\n4. a character walked at the wall\n");
@@ -33391,6 +33626,21 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fprintf(f, "the ear: %.2f m from the head, %.2f m from the camera (%.1f m behind) -- %s\n", dh, dc,
                              g_cam_dist_now, dh < 0.05f && (g_cam_dist_now < 0.5f || dc > 0.5f) ? "PASS, at the head"
                                                                                                   : "FAIL -- not at the head");
+                // The space round the ear (phase 3), through the window's own
+                // functions: the room the rays find, and occlusion against
+                // the real ground -- a point 12 m under the feet is behind
+                // the whole hill, one 6 m straight up is behind nothing.
+                {
+                    const RoomProbe rp = room_probe();
+                    const float deep[3] = {g_feet[0] + 3.0f, g_feet[1] - 12.0f, g_feet[2]};
+                    const float sky[3] = {ear[0], ear[1] + 6.0f, ear[2]};
+                    const int od = sound_occlusion(ear, deep), os = sound_occlusion(ear, sky);
+                    const bool ok = od == 2 && os == 0 && !rp.under && rp.env.wet < 0.15f;
+                    std::fprintf(f, "the space round the ear: %.0f%% of rays came back, %.1f m on average; reverb %.2f "
+                                    "(room %.2f); under water %s; behind the ground below: %d, the sky above: %d -- %s\n",
+                                 100.0f * rp.enclosure, rp.mean_m, rp.env.wet, rp.env.room, rp.under ? "yes" : "no", od, os,
+                                 ok ? "PASS" : "FAIL");
+                }
                 const AmbienceProbe a = ambience_probe(true);
                 const engine::audio::AmbienceInput& ai = a.in;
                 const bool ok = ai.wind > 0.0f && ai.open > 0.3f;

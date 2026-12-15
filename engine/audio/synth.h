@@ -33,6 +33,7 @@ struct AmbienceInput {
     float open = 1.0f;       // 0..1 how much of the outside reaches the ear
     float surf = 0.0f;       // 0..~1.5 how near and how big the breaking sea is
     float swell_s = 8.0f;    // s between breakers
+    float under = 0.0f;      // 0..1 the ear is under water (phase 3)
 };
 
 // --- small DSP pieces -------------------------------------------------------
@@ -157,10 +158,15 @@ class FireVoice {
 public:
     explicit FireVoice(float fs, uint32_t seed) : fs_(fs) { rng_.s = seed | 1u; }
     void set_size(float lumens);   // 0: silent
+    // Behind something solid (phase 3's occlusion): 0 clear, 1 the crackle
+    // gone to a dull roar. Its own filter, since a synthesised voice can
+    // muffle itself where a sample would need rerouting.
+    void set_muffle(float m) { muffle_.set(m); }
     void render(float* out, int frames);
 private:
     float fs_;
-    Param size_;
+    Param size_, muffle_;
+    OnePole mf_[2];
     Rng rng_;
     Brown roar_;
     Svf roar_f_, pop_f_;
@@ -192,6 +198,25 @@ private:
     mutable std::mutex m_;
     std::vector<Roll> pending_; // posted, not yet begun (under m_)
     std::vector<Roll> live_;    // the mixer's own
+};
+
+// Under water (phase 3): the world above goes to a murmur through the
+// environment filter, and this is what fills the ear -- a low pressure
+// rumble that swells slowly, and now and then a bubble rising past.
+class UnderwaterBed {
+public:
+    explicit UnderwaterBed(float fs) : fs_(fs) { rng_.s = 0xB0BB1E5u; }
+    void set(const AmbienceInput& in) { under_.set(in.under); }
+    void render(float* out, int frames, int ch);
+private:
+    float fs_;
+    Param under_;
+    Rng rng_;
+    Brown brown_[2];
+    OnePole lp_[2];
+    float swell_ = 1.0f, swell_target_ = 1.0f, swell_t_ = 0.0f;
+    Burst bubble_[4];
+    float bubble_sweep_[4] = {};
 };
 
 constexpr float kSpeedOfSound = 343.0f;

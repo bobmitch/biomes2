@@ -1284,8 +1284,8 @@ beyond trees.bin, the clock's own weather.
 
 ### Sound (ADR-020)
 
-`docs/adr-020-audio.md`; phases 1 (foley) and 2 (the synthesised beds)
-are built (2026-12-14), not yet listened to properly in play. **miniaudio** (`third_party/miniaudio`) with the Kenney CC0 packs
+`docs/adr-020-audio.md`; phases 1 (foley), 2 (the synthesised beds) and 3
+(occlusion, the room, under water) are built (2026-12-14). **miniaudio** (`third_party/miniaudio`) with the Kenney CC0 packs
 committed under `assets/audio/` (Interface Sounds was tried and dropped: it read as science fiction, so the menus use quiet leather and paper); the environment (wind, rain, surf, fire,
 thunder) is to be SYNTHESISED from the weather in phase 2, occlusion and
 reverb from the voxel queries in phase 3.
@@ -1323,6 +1323,16 @@ reverb from the voxel queries in phase 3.
   only sets targets (`ambience_probe` in main.cpp, which `--walk` prints).
   Everything scales by `Renderer::ear_openness` (caves, pits, huts). 1.2%
   of a core with every bed at full. `--audio-test` F renders each one.
+- **The space round the ear** (phase 3): a placed sound behind something is
+  quieter and darker by one of two OCCLUDED routes (the line to it against
+  the static bodies, then a line over the top); sixteen rays from the ear
+  give the ROOM (how many come back, how far) and so the reverb, with no
+  notion of indoors; under water everything goes through 450 Hz and an
+  underwater bed takes over. The environment's low-pass and reverb are ONE
+  node of our own: **a splitter there pulled every source twice and played
+  the world at double rate** -- only `--audio-test`'s thunder TIMING caught
+  it, so that check guards the mixer's rate. `--build-test` 3 checks the
+  room in its hut; `--walk` prints the room outdoors.
 - **Options**: an "Audio" group (master, effects, ambience, interface) on the
   options screen, saved with Graphics in `build/settings.lua`.
 - **Vorbis is stb_vorbis**: miniaudio decodes WAV, FLAC and MP3 itself and
