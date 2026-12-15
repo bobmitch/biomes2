@@ -65,6 +65,7 @@ function inventory.show()
 	held = nil
 	shown = {}
 	last_info = nil
+	engine.sound("ui_open")
 	engine.capture_mouse(false)
 	if hud then hud.set_hotbar_hidden(true) end
 	inventory.refresh()
@@ -75,6 +76,7 @@ function inventory.close(recapture)
 	if not open then return end
 	open = false
 	held = nil
+	engine.sound("ui_close")
 	engine.leave_station()
 	doc:Hide()
 	if hud then hud.set_hotbar_hidden(false) end
@@ -92,6 +94,7 @@ end
 
 function inventory.down(event, i)
 	local b = event and event.parameters and tonumber(event.parameters["button"]) or 0
+	engine.sound("ui_click")
 	if b == 1 then
 		held = nil
 		engine.use_slot(i)

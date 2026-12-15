@@ -78,6 +78,8 @@
 #include "engine/map/map_renderer.h"
 #include "engine/map/map_view.h"
 #include "engine/map/explored.h"
+#include "engine/audio/audio.h"
+#include "engine/audio/audio_table.h"
 #include "engine/map/map_tuning.h"
 #include "worldgen/generator_version.h"
 #include <array>
@@ -649,6 +651,11 @@ void smoke_frame(float dt) {
 // out of step with the leg that threw it however fast the player is going.
 // Crouching has a phase of its own, so a sneaking player throws none --
 // which is the right answer for a mechanic built on being unheard.
+// Defined with the sound helpers further down (docs/adr-020-audio.md):
+// the one way the game makes a noise, and a step heard.
+bool sound(const char* id, const float* pos, float gain = 1.0f, float pitch = 1.0f);
+void footstep_sound();
+
 void footstep_frame() {
     static int   half = -1;       // which foot the animator had down
     static float walked = 0.0f;   // ...or how far since the last step, with none
@@ -681,6 +688,10 @@ void footstep_frame() {
         half = -1;
     }
     if (!step) return;
+    // ...and HEARD (docs/adr-020-audio.md): on wood where a built piece is
+    // underfoot, else on the ground, as loud as the gait the stealth model
+    // gives this pace -- one number for the ear and for the mimic.
+    footstep_sound();
     // Up, and BACK the way they came: a planting foot pushes the ground
     // behind it, which is where the grit goes.
     float dir[3] = {0.0f, 1.0f, 0.0f};
@@ -1209,6 +1220,9 @@ void train_named(const std::string& id, float xp) {
 }
 // Picking something up -- by E, caught or by reach -- trains pick-up reach.
 void train_pickup() {
+    // Every way into the bag -- E, a catch, the reach -- comes through here,
+    // so it is where a pick-up is heard.
+    sound("pickup", nullptr);
     if (g_skills_ok) train_action(engine::player::Action::Pickup, g_skills.xp_pickup);
 }
 // The swing count and the last swing's crit (for the reports and tests),
@@ -1327,6 +1341,80 @@ engine::player::Stealth g_stealth;
 bool  g_ev_jumped = false, g_ev_swung = false, g_ev_punched = false, g_ev_dug = false;
 bool  g_stealth_air = false;    // airborne last frame (a landing ends it)
 float g_stealth_peak = 0.0f;    // the feet's highest point since leaving the ground
+
+// --- Sound (engine/audio, docs/adr-020-audio.md) -------------------------------
+// The EVENT TABLE (game/data/audio.json) loads in every mode, because the
+// stealth model's spike levels come from it; the DEVICE opens only in the
+// window (`--no-audio` keeps it shut). `sound()` is the one way anything in
+// the game makes a noise: it counts every post per event whether or not a
+// device is open, so a headless test can assert that the CALLER asked --
+// the lesson of the particle emitters, which went quiet with every check
+// green because the checks called the layer themselves.
+engine::audio::AudioTable g_audio_table;
+bool g_audio_table_ok = false;
+std::string g_audio_table_err;
+engine::audio::Audio g_audio;
+std::vector<uint32_t> g_sound_posts;   // per event, since the table loaded
+
+double sound_clock() {
+    static LARGE_INTEGER f = {}, t0 = {};
+    if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); }
+    LARGE_INTEGER n;
+    QueryPerformanceCounter(&n);
+    return double(n.QuadPart - t0.QuadPart) / double(f.QuadPart);
+}
+
+// Plays event `id` at `pos` (nullptr: at the listener). True if a voice
+// started; the post is counted either way.
+bool sound(const char* id, const float* pos, float gain, float pitch) {
+    if (!g_audio_table_ok) return false;
+    const int e = g_audio_table.find(id);
+    if (e < 0) return false;
+    if (g_sound_posts.size() != size_t(g_audio_table.size())) g_sound_posts.assign(size_t(g_audio_table.size()), 0);
+    ++g_sound_posts[size_t(e)];
+    return g_audio.running() && g_audio.play(e, pos, sound_clock(), gain, pitch);
+}
+uint32_t sound_posts(const char* id) {
+    const int e = g_audio_table_ok ? g_audio_table.find(id) : -1;
+    return e >= 0 && size_t(e) < g_sound_posts.size() ? g_sound_posts[size_t(e)] : 0;
+}
+void sound_posts_reset() { g_sound_posts.assign(size_t(g_audio_table.size()), 0); }
+
+// The ear follows the CAMERA -- it is what the player sees from, and in
+// third person that is metres behind the body -- facing the view's own
+// forward, so left and right are the screen's. Paused, the world ducks.
+void audio_frame() {
+    if (!g_audio.running()) return;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float at[3] = {g_camera.x, g_camera.y, g_camera.z};
+    g_audio.set_listener(at, fwd);
+    g_audio.set_ducked(g_paused);
+}
+
+// A step HEARD (footstep_frame decides when): on wood where a built piece
+// is underfoot, else on the ground, as loud as the gait the stealth model
+// gives this pace -- one number for the ear and for the mimic.
+void footstep_sound() {
+    float lo = 1e30f, hi = -1e30f;
+    if (g_build_ok) g_structures.column_span(g_feet[0] - 0.25f, g_feet[2] - 0.25f, 0.5f, 1, &lo, &hi);
+    const bool on_wood = hi > -1e29f && std::fabs(g_feet[1] - hi) < 0.35f;
+    const float gait = g_stealth.gait_db() > 0.0f ? g_stealth.gait_db() : 50.0f;
+    const float gain = (std::min)(1.6f, std::pow(10.0f, (gait - 60.0f) / 40.0f));
+    sound(on_wood ? "footstep_wood" : "footstep", g_feet, gain);
+}
+
+// THE ONE TABLE: what creatures hear of a jump, a landing, a swing, a punch
+// and a dig is the `db` of the event the player hears. items.json's stealth
+// block keeps the gait levels and the visibility, which are not events.
+engine::player::StealthTuning stealth_tuning(const engine::player::StealthTuning& from_items) {
+    engine::player::StealthTuning s = from_items;
+    if (g_audio_table_ok) engine::audio::apply_to_stealth(g_audio_table, s);
+    return s;
+}
+bool load_audio_table(engine::audio::AudioTable& into, std::string& err) {
+    return into.load("game/data/audio.json", "assets/audio", err);
+}
 
 std::string lower_case(std::string t) {
     for (char& c : t) c = char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -1775,6 +1863,7 @@ void build_place() {
                              "Raised a " + lower_case(pd.name) + ".", std::string(), true);
     }
     hud_say("Built " + lower_case(pd.name));
+    sound("build_place", g_ghost.pos);
     // The navmesh is NOT told yet: stamping a building into it is phase 3
     // (ADR-009 decision 8), along with the near field and the sky-access
     // flood. Until then a creature walks through a wall.
@@ -1818,6 +1907,7 @@ void build_remove() {
         g_build_recipe_of.erase(it);
     }
     cook_spill_at(id);   // what was on a spit goes down beside it
+    if (q) sound("build_remove", q->pos);
     g_structures.remove(id);
     hud_say("Took back the " + lower_case(name));
 }
@@ -2352,6 +2442,9 @@ void stealth_frame(float dt) {
             if (!g_stealth_air || g_feet[1] > g_stealth_peak) g_stealth_peak = g_feet[1];
         } else if (g_stealth_air) {
             in.landed_m = (std::max)(0.0f, g_stealth_peak - g_feet[1]);
+            // A step down is a footstep; a drop is a landing, harder the
+            // further it was.
+            if (in.landed_m > 0.4f) sound("land", g_feet, (std::min)(1.5f, 0.6f + 0.15f * in.landed_m));
         }
         g_stealth_air = air;
         const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
@@ -4106,7 +4199,12 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     float eye[3];
     chop_origin(eye);
     // The axe is heard where it bites, not on the press; a punch, softer.
+    // The sound is the same event the stealth spike reads its level from.
     if (bare_handed()) g_ev_punched = true; else g_ev_swung = true;
+    {
+        const float at[3] = {eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]};
+        sound(bare_handed() ? "punch" : "axe_swing", at);
+    }
     const engine::player::ToolStats& tool0 = g_swing.tool();
     // THE SKILLS ON THE BLOW (docs/adr-019-skills.md). The weapon's TYPE
     // raises what it does to a creature and, from its perk level, may make
@@ -4131,7 +4229,10 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     bool piece = false;
     if (!punch)
         for (const SwingTarget& tg : targets)
-            if (tg.kind == SwingTarget::kPiece && tg.centre_first) piece = strike_piece(tg.id, tg.point, fwd, tool0) || piece;
+            if (tg.kind == SwingTarget::kPiece && tg.centre_first) {
+                piece = strike_piece(tg.id, tg.point, fwd, tool0) || piece;
+                sound("hit_piece", tg.point);
+            }
     // The wood. A punch fells nothing and a WEAPON is for what comes at
     // you, not trees: both still have their swing shielded by it. Every
     // piece the wedge reaches takes the blow; the one nearest the crosshair
@@ -4150,7 +4251,12 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
             engine::TreeFelling::Blow bi;
             const int ri = g_felling.chop_wood(tg.wood, t, dmg, &bi, tool.tier);
             if (ri == engine::TreeFelling::kChopNothing) continue;
-            if (!wood_seen) { r = ri; b = bi; wood_seen = true; }
+            if (!wood_seen) {
+                r = ri; b = bi; wood_seen = true;
+                // One knock a swing, at the bite nearest the crosshair.
+                sound(ri == engine::TreeFelling::kChopTooHard ? "chop_hard" : "chop_wood", tg.point);
+                if (ri == engine::TreeFelling::kChopFelled) sound("tree_fall", tg.point);
+            }
             if (ri == engine::TreeFelling::kChopTooHard) continue;
             ++bites;
             // Wood chips where the axe bit (ADR-008 phase 2), flying back
@@ -4198,6 +4304,7 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
         if (tg.kind == SwingTarget::kCreature && strike_creature(tg.id, tg.point, fwd, tool)) {
             other = true;
             ++hits;
+            sound("hit_creature", tg.point, g_last_crit ? 1.4f : 1.0f);
             if (g_last_crit) {
                 // A crit throws twice the blood.
                 const float back[3] = {-fwd[0] * 0.9f, -fwd[1] * 0.9f + 1.2f, -fwd[2] * 0.9f};
@@ -4313,6 +4420,7 @@ void combat_frame(float dt) {
         g_surv.hit(b.damage);
         g_surv.drain(b.stamina);
         g_hurt = 1.0f;
+        sound("player_hurt", nullptr);
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
         hud_say(K.name + " hits you");
     });
@@ -5677,6 +5785,23 @@ void register_tunables() {
     // reference to a local that dies with this function.
     static engine::Renderer& R = g_renderer;
 
+    // Audio: the options screen too, saved (docs/adr-020-audio.md). The
+    // volumes are kept whether or not a device opened, so a saved setting
+    // survives a run that was silent.
+    {
+        const char* A = "Audio";
+        using engine::audio::Bus;
+        range("vol_master", A, "Master volume", 0.0f, 1.0f, 0.05f, "",
+              [] { return g_audio.master(); }, [](float v) { g_audio.set_master(v); });
+        range("vol_effects", A, "Effects", 0.0f, 1.0f, 0.05f, "",
+              [] { return g_audio.bus_volume(Bus::World); }, [](float v) { g_audio.set_bus_volume(Bus::World, v); });
+        range("vol_ambience", A, "Ambience", 0.0f, 1.0f, 0.05f, "",
+              [] { return g_audio.bus_volume(Bus::Ambience); },
+              [](float v) { g_audio.set_bus_volume(Bus::Ambience, v); });
+        range("vol_interface", A, "Interface", 0.0f, 1.0f, 0.05f, "",
+              [] { return g_audio.bus_volume(Bus::Ui); }, [](float v) { g_audio.set_bus_volume(Bus::Ui, v); });
+    }
+
     // Graphics: the options screen, saved.
     const char* G = "Graphics";
     toggle("shadows", G, "Sun shadows", [&] { return R.shadows(); }, [&](bool b) { R.set_shadows(b); });
@@ -6290,6 +6415,7 @@ void setup_ui(HWND hwnd) {
     g_host.regenerate = [](const std::string& name) { return regenerate_world(name); };
     g_host.save_and_quit = [](bool to_menu) { return save_and_quit(to_menu); };
     g_host.set_paused = [](bool p) { g_paused = p; };
+    g_host.play_sound = [](const std::string& id, const float* p) { return sound(id.c_str(), p); };
     g_host.paused = [] { return g_paused; };
     g_host.capture_mouse = [hwnd](bool on) { set_capture(hwnd, on); };
     g_host.display = [hwnd] { return current_display(hwnd); };
@@ -6433,7 +6559,7 @@ void setup_ui(HWND hwnd) {
             if (!g_recipes_ok) return std::string("no crafting");
             const int r = g_recipes.find(id);
             const engine::player::CraftResult c = g_surv.craft(r);
-            if (c == engine::player::CraftResult::Ok) return std::string();
+            if (c == engine::player::CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
             return g_surv.craft_why(r, c);
         };
         g_host.station = [] { return g_surv_ok && !g_surv.at_station().empty() ? g_station_name : std::string(); };
@@ -6567,6 +6693,7 @@ void watch_data_files() {
     g_watch.watch("pieces", "game/data/pieces.json");
     g_watch.watch("creatures", "game/data/creatures.json");
     g_watch.watch("particles", "game/data/particles.json");
+    g_watch.watch("audio", "game/data/audio.json");
     // ADR-015 phase 5: what a site means and the rules of progress, one key
     // -- the script reads the table, so the two go in together.
     g_watch.watch("progression", "game/data/sites.json");
@@ -6631,7 +6758,7 @@ bool reload_items(std::string& note) {
         }
     }
     // Rule 3: every value copied out of the table at startup.
-    g_stealth.set_tuning(g_items.stealth);
+    g_stealth.set_tuning(stealth_tuning(g_items.stealth));
     g_felling.set_tuning(g_items.logs);
     g_renderer.drops().set_tuning(g_items.drops);
     set_drop_tints();
@@ -6750,6 +6877,27 @@ bool reload_particle_table(std::string& note) {
     return true;
 }
 
+// The sound events (docs/adr-020-audio.md). Phase 0's rule: into a
+// temporary, the old one stays if it will not load -- and the mixer is
+// rebuilt on the new one before it replaces the old, so a file that will
+// not decode is refused too. The stealth spikes are copied out of it, so
+// they are re-pushed (rule 3).
+engine::audio::AudioTable g_audio_table_next;
+bool reload_audio(std::string& note) {
+    engine::audio::AudioTable fresh;
+    std::string err;
+    if (!load_audio_table(fresh, err)) { note = err; return false; }
+    g_audio_table_next = fresh;
+    if (g_audio.running() && !g_audio.set_table(&g_audio_table_next, err)) { note = err; return false; }
+    g_audio_table = g_audio_table_next;   // into it, not over it: the address the mixer holds stays good
+    if (g_audio.running()) g_audio.set_table(&g_audio_table, err);
+    g_audio_table_ok = true;
+    sound_posts_reset();
+    if (g_surv_ok) g_stealth.set_tuning(stealth_tuning(g_items.stealth));
+    note = std::to_string(g_audio_table.size()) + " sound events";
+    return true;
+}
+
 // One press. `lines` gets a line per key attempted; the return is how many
 // failed, so the caller can say so in one HUD line and the test can assert.
 int reload_data(std::vector<std::string>& lines) {
@@ -6768,6 +6916,7 @@ int reload_data(std::vector<std::string>& lines) {
         else if (key == "pieces") ok = reload_pieces(note);
         else if (key == "creatures") ok = reload_creatures(note);
         else if (key == "particles") ok = reload_particle_table(note);
+        else if (key == "audio") ok = reload_audio(note);
         else if (key == "progression") {
             // Phase 0's rule: what will not load is refused and the old one
             // stays. The table into a temporary, and the script tried in a
@@ -14393,6 +14542,309 @@ int run_skills_test() {
     return fails;
 }
 
+// --audio-test (docs/adr-020-audio.md decision 7): the sound layer with NO
+// DEVICE -- miniaudio mixes into memory and the test reads the frames, so it
+// hears exactly what a player would. A. what the event table refuses, on
+// tables it writes itself (and the sound files, which it synthesises);
+// B. the mix: left and right are the VIEW's, distance attenuates, the range,
+// the cooldown, the voice cap, the buses and the pause duck; C. ONE TABLE:
+// an event's db is what stealth raises its spike to; D. the shipping table
+// loads and every file in it decodes, and the spikes it gives stealth are
+// the levels items.json used to carry; E. items.json refuses a spike key
+// left behind. That the GAME POSTS its sounds is asserted by the callers'
+// own modes (--fell, --walk), through the window's paths.
+namespace audio_test {
+
+// A mono 16-bit WAV of `secs` at 48 kHz: white noise (deterministic) or a sine.
+bool write_wav(const std::string& path, float secs, bool noise, float hz = 440.0f) {
+    const uint32_t rate = 48000, n = uint32_t(secs * float(rate));
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+    auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+    std::fwrite("RIFF", 1, 4, f); u32(36 + n * 2); std::fwrite("WAVEfmt ", 1, 8, f);
+    u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+    std::fwrite("data", 1, 4, f); u32(n * 2);
+    uint32_t s = 0x12345678u;
+    for (uint32_t i = 0; i < n; ++i) {
+        float v;
+        if (noise) {
+            s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+            v = (float(s >> 8) / 16777216.0f) * 2.0f - 1.0f;
+        } else {
+            v = std::sin(6.2831853f * hz * float(i) / float(rate));
+        }
+        const int16_t q = int16_t(v * 0.5f * 32767.0f);
+        std::fwrite(&q, 2, 1, f);
+    }
+    std::fclose(f);
+    return true;
+}
+
+bool at_write_text(const std::string& path, const std::string& text) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+    return true;
+}
+
+// The five events stealth reads, so a table is legal; `extra` rows after.
+std::string table_json(const std::string& extra, const std::string& axe_db = "82") {
+    return std::string("{ \"events\": [\n") +
+           "  {\"id\": \"jump\", \"files\": [\"tone.wav\"], \"db\": 62},\n"
+           "  {\"id\": \"land\", \"files\": [\"tone.wav\"], \"db\": 64},\n"
+           "  {\"id\": \"axe_swing\", \"files\": [\"tone.wav\"], \"db\": " + axe_db + "},\n"
+           "  {\"id\": \"punch\", \"files\": [\"tone.wav\"], \"db\": 60},\n"
+           "  {\"id\": \"dig\", \"files\": [\"tone.wav\"], \"db\": 78}" +
+           (extra.empty() ? std::string() : ",\n" + extra) + "\n] }\n";
+}
+
+// RMS of each channel over `frames` frames from now.
+void rms(engine::audio::Audio& a, uint64_t frames, double& l, double& r) {
+    std::vector<float> buf(size_t(frames) * 2, 0.0f);
+    const uint64_t got = a.read(buf.data(), frames);
+    double sl = 0.0, sr = 0.0;
+    for (uint64_t i = 0; i < got; ++i) {
+        sl += double(buf[size_t(i) * 2]) * buf[size_t(i) * 2];
+        sr += double(buf[size_t(i) * 2 + 1]) * buf[size_t(i) * 2 + 1];
+    }
+    l = got ? std::sqrt(sl / double(got)) : 0.0;
+    r = got ? std::sqrt(sr / double(got)) : 0.0;
+}
+
+}  // namespace audio_test
+
+int run_audio_test() {
+    using namespace audio_test;
+    using engine::audio::AudioTable;
+    using engine::audio::Audio;
+    using engine::audio::Bus;
+    std::remove("build/audio_test.txt");
+    FILE* f = std::fopen("build/audio_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    char buf[400];
+    const std::string dir = "build/audio_test";
+    CreateDirectoryA("build", nullptr);
+    CreateDirectoryA(dir.c_str(), nullptr);
+    check(write_wav(dir + "/tone.wav", 0.5f, false) && write_wav(dir + "/noise.wav", 1.0f, true) &&
+              write_wav(dir + "/noise2.wav", 1.0f, true),
+          "synthesised the test's own sound files");
+    const std::string tpath = dir + "/audio.json";
+
+    // --- A. what the table refuses ---------------------------------------
+    std::fprintf(f, "A. the event table's rules\n");
+    auto refuses = [&](const std::string& json, const char* what, const char* needle) {
+        at_write_text(tpath, json);
+        AudioTable t;
+        std::string err;
+        const bool ok = t.load(tpath, dir, err);
+        check(!ok && err.find(needle) != std::string::npos,
+              std::string("refuses ") + what + (ok ? " (it LOADED)" : " -- " + err));
+    };
+    refuses(table_json("  {\"id\": \"a\", \"files\": [\"nope.wav\"]}"), "a missing file", "no file");
+    refuses(table_json("  {\"id\": \"a\", \"files\": [\"tone.wav\"], \"volum\": 1}"), "an unknown key", "unknown key");
+    refuses(table_json("  {\"id\": \"jump\", \"files\": [\"tone.wav\"]}"), "an id twice", "twice");
+    refuses(table_json("  {\"id\": \"a\", \"files\": [\"tone.wav\"], \"pitch\": [1.2, 0.9]}"), "a pitch range backwards", "pitch");
+    refuses(table_json("  {\"id\": \"a\", \"files\": [\"tone.wav\"], \"bus\": \"music\"}"), "an unknown bus", "bus");
+    refuses(table_json("  {\"id\": \"a\", \"files\": []}"), "no files", "no files");
+    refuses("{ \"events\": [ {\"id\": \"jump\", \"files\": [\"tone.wav\"], \"db\": 62} ] }",
+            "a table without the events stealth reads", "stealth reads it");
+    {
+        std::string j = table_json("");
+        const size_t at = j.find(", \"db\": 78");
+        j.erase(at, 10);
+        refuses(j, "a stealth event with no db", "needs a db");
+    }
+    const std::string good = table_json(
+        "  {\"_note\": \"a comment row\"},\n"
+        "  {\"id\": \"noise\", \"files\": [\"noise.wav\"], \"min_m\": 1, \"max_m\": 30},\n"
+        "  {\"id\": \"two\", \"files\": [\"noise.wav\", \"noise2.wav\"], \"voices\": 2, \"max_m\": 30},\n"
+        "  {\"id\": \"slow\", \"files\": [\"noise.wav\"], \"cooldown_s\": 0.5, \"max_m\": 30},\n"
+        "  {\"id\": \"click\", \"files\": [\"noise.wav\"], \"bus\": \"ui\"}");
+    at_write_text(tpath, good);
+    AudioTable T;
+    std::string err;
+    check(T.load(tpath, dir, err), "a good table loads, comment row and all " + err);
+    check(T.size() == 9 && T.find("click") >= 0 && !T[T.find("click")].spatial,
+          "nine events; the ui bus is not placed in the world");
+
+    // --- B. the mix --------------------------------------------------------
+    std::fprintf(f, "B. the mix, read back with no device\n");
+    Audio A;
+    const bool aok = A.init(&T, false, err);
+    check(aok, "the mixer starts with no device " + err);
+    if (aok) {
+        const uint64_t win = 9600;   // 0.2 s at 48 kHz
+        // The ear at the origin, facing the VIEW's forward at yaw 0.6: the
+        // camera's own basis, so this is the handedness the player sees.
+        engine::Camera cam;
+        cam.yaw = 0.6f;
+        cam.pitch = 0.0f;
+        float fwd[3], right[3], up[3];
+        cam.basis(fwd, right, up);
+        const float o[3] = {0.0f, 0.0f, 0.0f};
+        A.set_listener(o, fwd);
+        double now = 0.0;
+        auto hear = [&](const char* id, const float* p, double& l, double& r) {
+            A.stop_all();
+            now += 1.0;
+            const bool started = A.play(T.find(id), p, now);
+            rms(A, win, l, r);
+            return started;
+        };
+        double l = 0, r = 0;
+        const float at_right[3] = {right[0] * 3.0f, 0.0f, right[2] * 3.0f};
+        hear("noise", at_right, l, r);
+        std::snprintf(buf, sizeof buf, "a source 3 m to the VIEW's right is louder on the right: L %.4f R %.4f", l, r);
+        check(r > 1.5 * l && r > 1e-3, buf);
+        const float at_left[3] = {-right[0] * 3.0f, 0.0f, -right[2] * 3.0f};
+        hear("noise", at_left, l, r);
+        std::snprintf(buf, sizeof buf, "... and one to its left on the left: L %.4f R %.4f", l, r);
+        check(l > 1.5 * r && l > 1e-3, buf);
+        double l2 = 0, r2 = 0, l8 = 0, r8 = 0;
+        const float at2[3] = {fwd[0] * 2.0f, 0.0f, fwd[2] * 2.0f}, at8[3] = {fwd[0] * 8.0f, 0.0f, fwd[2] * 8.0f};
+        hear("noise", at2, l2, r2);
+        hear("noise", at8, l8, r8);
+        const double ratio = (l2 + r2) / (l8 + r8 + 1e-12);
+        std::snprintf(buf, sizeof buf, "inverse distance: 2 m against 8 m is %.2fx (min_m 1: 4x)", ratio);
+        check(ratio > 3.4 && ratio < 4.6, buf);
+        const float beyond[3] = {fwd[0] * 40.0f, 0.0f, fwd[2] * 40.0f};
+        A.stop_all();
+        check(!A.play(T.find("noise"), beyond, now += 1.0), "past max_m nothing starts");
+        // The cooldown.
+        A.stop_all();
+        const int slow = T.find("slow");
+        const bool c0 = A.play(slow, at2, 100.0), c1 = A.play(slow, at2, 100.2), c2 = A.play(slow, at2, 100.6);
+        check(c0 && !c1 && c2, "a cooldown of 0.5 s drops a second play at 0.2 s and lets one through at 0.6 s");
+        // The voice cap: five plays of a two-voice event leave two playing.
+        A.stop_all();
+        int started = 0;
+        for (int k = 0; k < 5; ++k) started += A.play(T.find("two"), at2, 200.0 + k) ? 1 : 0;
+        std::snprintf(buf, sizeof buf, "voices 2: five plays all start (the oldest stolen), %d playing", A.playing());
+        check(started == 5 && A.playing() == 2, buf);
+        // The interface bus, and its volume.
+        hear("click", nullptr, l, r);
+        const double ui_on = l + r;
+        std::snprintf(buf, sizeof buf, "the interface is centred: L %.4f R %.4f", l, r);
+        check(std::fabs(l - r) < 0.05 * (l + r) && ui_on > 1e-3, buf);
+        A.set_bus_volume(Bus::Ui, 0.0f);
+        hear("click", nullptr, l, r);
+        const double ui_off = l + r;
+        A.set_bus_volume(Bus::Ui, 1.0f);
+        std::snprintf(buf, sizeof buf, "the interface bus: %.4f, and %.6f with its volume at 0", ui_on, ui_off);
+        check(ui_on > 1e-3 && ui_off < 1e-6, buf);
+        // Paused: the world ducks, the interface does not.
+        hear("noise", at2, l, r);
+        const double w_on = l + r;
+        A.set_ducked(true);
+        hear("noise", at2, l, r);
+        const double w_duck = l + r;
+        hear("click", nullptr, l, r);
+        const double ui_duck = l + r;
+        A.set_ducked(false);
+        std::snprintf(buf, sizeof buf, "paused, the world drops to %.2f of itself and the interface stays at %.2f",
+                      w_duck / (w_on + 1e-12), ui_duck / (ui_on + 1e-12));
+        check(w_duck / (w_on + 1e-12) < 0.35 && ui_duck / (ui_on + 1e-12) > 0.9, buf);
+        A.shutdown();
+    }
+
+    // --- C. one table ------------------------------------------------------
+    std::fprintf(f, "C. what the player hears is what creatures hear\n");
+    {
+        at_write_text(tpath, table_json("", "90"));
+        AudioTable T90;
+        check(T90.load(tpath, dir, err), "a table with the axe at 90 dB loads " + err);
+        engine::player::StealthTuning s;
+        engine::audio::apply_to_stealth(T90, s);
+        check(s.axe_db == 90.0f, "the axe's spike is the axe_swing event's db (90)");
+        engine::player::Stealth st;
+        st.set_tuning(s);
+        engine::player::StealthInput in;
+        in.body = true;
+        in.swung = true;
+        st.update(0.0f, in);
+        // A listener whose range does not cap it (the mimic's 20 m would
+        // hear both at 20 m and say nothing).
+        const float d90 = st.heard_at(5000.0f, 34.0f);
+        engine::player::StealthTuning s82;
+        engine::player::Stealth st82;
+        st82.set_tuning(s82);
+        st82.update(0.0f, in);
+        const float d82 = st82.heard_at(5000.0f, 34.0f);
+        std::snprintf(buf, sizeof buf, "the swing is %.0f dB, and a 34 dB ear hears it from %.0f m where at 82 dB it was %.0f (x2.5 by 20 log10)",
+                      st.level_db(), d90, d82);
+        check(st.level_db() == 90.0f && d90 > 2.4f * d82 && d90 < 2.6f * d82, buf);
+    }
+
+    // --- D. the shipping table -------------------------------------------
+    std::fprintf(f, "D. game/data/audio.json\n");
+    {
+        AudioTable S;
+        const bool sok = S.load("game/data/audio.json", "assets/audio", err);
+        check(sok, "audio.json loads " + err);
+        if (sok) {
+            Audio D;
+            const bool dok = D.init(&S, false, err);
+            int files = 0;
+            for (const engine::audio::EventDef& e : S.events) files += int(e.files.size());
+            std::snprintf(buf, sizeof buf, "every one of its %d files decodes (%d events) %s", files, S.size(), err.c_str());
+            check(dok, buf);
+            D.shutdown();
+            engine::player::StealthTuning was, now;
+            engine::audio::apply_to_stealth(S, now);
+            std::snprintf(buf, sizeof buf, "the spikes it gives stealth are the ones items.json carried: jump %.0f land %.0f axe %.0f punch %.0f dig %.0f",
+                          now.jump_db, now.land_db, now.axe_db, now.punch_db, now.dig_db);
+            check(now.jump_db == was.jump_db && now.land_db == was.land_db && now.axe_db == was.axe_db &&
+                      now.punch_db == was.punch_db && now.dig_db == was.dig_db, buf);
+            // Every event the engine and the scripts name is in it.
+            const char* named[] = {"footstep", "footstep_wood", "jump", "land", "axe_swing", "punch", "dig",
+                                   "chop_wood", "chop_hard", "tree_fall", "log_land", "hit_creature", "hit_piece",
+                                   "pickup", "build_place", "build_remove", "player_hurt", "craft",
+                                   "ui_open", "ui_close", "ui_click", "ui_error"};
+            std::string missing;
+            for (const char* n : named)
+                if (S.find(n) < 0) missing += std::string(" ") + n;
+            check(missing.empty(), "every event the game names is in the table" + (missing.empty() ? std::string() : ": missing" + missing));
+        }
+    }
+
+    // --- E. items.json refuses a spike key left behind --------------------
+    std::fprintf(f, "E. items.json\n");
+    {
+        engine::player::ItemTable I;
+        std::string ierr;
+        check(I.load("game/data/items.json", ierr), "the shipping items.json loads without the spike keys " + ierr);
+        std::FILE* in = std::fopen("game/data/items.json", "rb");
+        std::string text;
+        if (in) {
+            char b[8192];
+            size_t n;
+            while ((n = std::fread(b, 1, sizeof b, in)) > 0) text.append(b, n);
+            std::fclose(in);
+        }
+        const size_t at = text.find("\"land_db_per_m\"");
+        if (at != std::string::npos) text.insert(at, "\"axe_db\": 82, ");
+        at_write_text(dir + "/items.json", text);
+        engine::player::ItemTable J;
+        std::string jerr;
+        const bool jok = J.load((dir + "/items.json").c_str(), jerr);
+        check(at != std::string::npos && !jok && jerr.find("audio.json") != std::string::npos,
+              "... and refuses one with axe_db put back, naming audio.json: " + jerr);
+    }
+
+    std::fprintf(f, "%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
+
 // --craft-test (ADR-009 phase 1): recipes, discovery and the journal, on a
 // TABLE IT WRITES ITSELF -- so retuning game/data/recipes.json moves nothing
 // here -- and then once over the SHIPPING tables, which is the only thing
@@ -17129,6 +17581,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
     const bool craft_mode = hl.find("--craft-test") != std::string::npos;
     const bool skills_mode = hl.find("--skills-test") != std::string::npos;
+    const bool audio_mode = hl.find("--audio-test") != std::string::npos;
     const bool build_mode = hl.find("--build-test") != std::string::npos;
     // --build-stress [n]: a BIG build -- rooms by the hundred -- for what
     // the surface cache's bake costs when a player has built something
@@ -17183,7 +17636,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           dig_seconds > 0.0 || mode_dig_save || mode_dig_verify ||
                           mode_dig_stress || sea_shot ||
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
-                          craft_mode || skills_mode || build_mode || stress_mode ||
+                          craft_mode || skills_mode || audio_mode || build_mode || stress_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos;
 
     // THE MAIN MENU: a window opens on it unless it is reproducing a
@@ -17211,6 +17664,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // that is built, so it runs on a machine with no GPU at all.
     if (craft_mode) return run_craft_test();
     if (skills_mode) return run_skills_test();
+    if (audio_mode) return run_audio_test();
 
     std::string error;
     if (!g_physics.init(error)) {
@@ -17316,6 +17770,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         return 1;
     }
     g_felling.init(&g_renderer, &g_physics);
+    g_felling.set_sound([](const char* id, const float pos[3], float gain) { sound(id, pos, gain); });
     {
         const double ts = engine::startup_now_ms();
         const engine::WorldGpu& wg = g_renderer.world();
@@ -17479,6 +17934,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(sf);
         }
     }
+    // The sound events before the items: the stealth model's spikes are
+    // read out of them (docs/adr-020-audio.md decision 3).
+    g_audio_table_ok = load_audio_table(g_audio_table, g_audio_table_err);
+    if (g_audio_table_ok) sound_posts_reset();
+    if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+        if (g_audio_table_ok) std::fprintf(sf, "           sound events: %d (game/data/audio.json)\n", g_audio_table.size());
+        else std::fprintf(sf, "           sound events NOT loaded (silent, stealth on its defaults): %s\n",
+                          g_audio_table_err.c_str());
+        std::fclose(sf);
+    }
     // The player's survival: the item table, and a fresh game (the window
     // loop sets its clock from --time before it starts it).
     {
@@ -17509,7 +17974,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // shore, while every headless mode keeps 14 and every measured
             // baseline in CLAUDE.md with it.
             g_surv.new_game(g_items.start_hour);
-            g_stealth.set_tuning(g_items.stealth);
+            g_stealth.set_tuning(stealth_tuning(g_items.stealth));
         }
         // What a felled tree is worth and what it takes to break up, even
         // without survival: the defaults in LogTuning stand if it failed.
@@ -31573,6 +32038,25 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::string err;
             g_renderer.capture(v, "build/fell.bmp", err);
         }
+        // SOUND (docs/adr-020-audio.md): what the game POSTED while this
+        // mode drove it through the window's own paths -- the walk, the
+        // swings, the fall, the bundles picked up. No device opens here; the
+        // posts are counted either way, so this says the CALLERS ask, which
+        // is the half --audio-test cannot see.
+        if (!do_verify && g_audio_table_ok) {
+            // Footsteps are --walk's: this mode moves the body without
+            // publish_character, which is where a step is decided.
+            const char* want[] = {"axe_swing", "chop_wood", "tree_fall", "log_land", "pickup"};
+            std::string line;
+            bool all = true;
+            for (const char* id : want) {
+                const uint32_t n = sound_posts(id);
+                line += std::string(" ") + id + " " + std::to_string(n);
+                all = all && n > 0;
+            }
+            std::fprintf(f, "%s  sounds posted:%s\n", all ? "PASS" : "FAIL", line.c_str());
+            if (!all) verdict_fail = 1;
+        }
         // WOODCUTTING (docs/adr-019-skills.md): every swing above went
         // through land_swing, so every bite trained it.
         if (!do_verify && g_skills_ok && g_surv_ok) {
@@ -32582,6 +33066,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // green.
             std::fprintf(f, "footsteps: %d of `grit` alive at the most, %s\n",
                          max_steps, max_steps > 0 ? "thrown" : "NONE -- the emitter never fired");
+            // ...and HEARD, through the same path (docs/adr-020-audio.md):
+            // the posts, counted with no device open.
+            std::fprintf(f, "footsteps heard: %u posted (%u on wood) over %.0f m, %s\n",
+                         sound_posts("footstep"), sound_posts("footstep_wood"), travelled,
+                         sound_posts("footstep") + sound_posts("footstep_wood") > 0 ? "PASS"
+                                                                                  : "FAIL -- no step was ever posted");
             std::fprintf(f, "character: %s; camera %.1f m behind (wanted %.1f)%s; speed %.2f m/s, gait phase %.2f, "
                             "run %.2f, planted-foot drop %.3f m\n",
                          (g_renderer.character().note() + "; " +
@@ -32934,6 +33424,24 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_snap_walk_frames = 90;
         }
     }
+    // THE DEVICE, in the window only (every headless mode stays silent and
+    // never touches one). Before the UI, so its saved volumes land on a
+    // running mixer. A device that will not open leaves the game silent and
+    // says why; the event table, and stealth's numbers in it, are unaffected.
+    {
+        const std::string acl = cmdline ? cmdline : "";
+        if (g_audio_table_ok && acl.find("--no-audio") == std::string::npos) {
+            std::string aerr;
+            const double ta = engine::startup_now_ms();
+            const bool aok = g_audio.init(&g_audio_table, true, aerr);
+            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                if (aok) std::fprintf(sf, "           audio: %d events, %u Hz (%.0f ms to decode)\n",
+                                      g_audio_table.size(), g_audio.sample_rate(), engine::startup_now_ms() - ta);
+                else std::fprintf(sf, "           audio NOT started (silent): %s\n", aerr.c_str());
+                std::fclose(sf);
+            }
+        }
+    }
     setup_ui(hwnd);
     // --profile-log: the panel open too, so its own cost is in what it measures.
     if (profile_log_s > 0.0 && g_ui.ready()) g_ui.run("profile.cycle()");
@@ -33054,6 +33562,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (space && !g_jump_was_down && !swimming && g_physics.character_supported() &&
                 (!g_surv_run || g_surv.stamina() * 2.0f >= jump_cost())) {
                 g_ev_jumped = true;    // a jump is heard (stealth), and stands the player up
+                sound("jump", g_feet);
                 g_crouch = false;
             }
             if (g_surv_run && !swimming) {
@@ -33203,6 +33712,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const engine::Renderer::AimedDig d =
                 g_renderer.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size], g_dig_fill);
             if (d.hit && g_walk) g_ev_dug = true;
+            if (d.hit) sound("dig", d.hit_pos);
             if (d.dug && g_nav_ok) nav_invalidate_around(d.centre, kDigRadii[g_dig_size] + engine::kEditBand + 0.5f);
             if (!d.hit) std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s: no ground within %.0f m",
                                       g_dig_fill ? "fill" : "dig", kDigReach);
@@ -33261,6 +33771,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         breach_frame();
         stealth_frame(float(dt));
         cpu.lap("stealth (light at the player)");
+        audio_frame();
         nav_frame();
         cpu.lap("navmesh");
         creatures_frame(float(dt), g_paused, w / h);
@@ -33407,6 +33918,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     g_renderer.flush();
     g_renderer.set_overlay(nullptr);
     g_ui.shutdown();
+    g_audio.shutdown();
     g_map_draw.shutdown();
     g_renderer.shutdown();
     g_physics.shutdown();

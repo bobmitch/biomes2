@@ -1,0 +1,74 @@
+// ---------------------------------------------------------------------------
+// What the player hears (docs/adr-020-audio.md): miniaudio's ma_engine, the
+// three buses and a pool of voices per event. No GPU and no window.
+//
+// miniaudio mixes on its own thread; everything here is called from the main
+// thread and miniaudio's sound setters are safe against its mixer. With no
+// DEVICE (a test) nothing is played: `read` pulls mixed frames instead, so a
+// headless check hears exactly what a player would.
+//
+// The header keeps miniaudio out (it is ~97k lines): the state is behind a
+// pointer.
+// ---------------------------------------------------------------------------
+#ifndef ENGINE_AUDIO_AUDIO_H
+#define ENGINE_AUDIO_AUDIO_H
+
+#include "engine/audio/audio_table.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace engine {
+namespace audio {
+
+class Audio {
+public:
+    Audio();
+    ~Audio();
+    Audio(const Audio&) = delete;
+    Audio& operator=(const Audio&) = delete;
+
+    // `device` false: no output, `read` pulls the mix (stereo, `rate` Hz).
+    // Every file in the table is decoded here, so a file that will not
+    // decode fails init rather than a first play.
+    bool init(const AudioTable* table, bool device, std::string& err, uint32_t rate = 48000);
+    void shutdown();
+    bool running() const;
+
+    // A reloaded table (F12): every voice stopped and rebuilt for it.
+    bool set_table(const AudioTable* table, std::string& err);
+
+    // The ear: where it is and which way it faces (world up is +y). The
+    // camera's own basis, so left and right are the view's.
+    void set_listener(const float pos[3], const float fwd[3]);
+
+    // Plays event `ev` at `pos` (nullptr, or a non-spatial event: at the
+    // listener). `gain` multiplies the row's volume, `pitch` its random pitch.
+    // `now` is seconds on any steady clock, for the cooldown. False if it did
+    // not start: out of range, inside its cooldown, or silent.
+    bool play(int ev, const float* pos, double now, float gain = 1.0f, float pitch = 1.0f);
+    void stop_all();
+
+    void set_bus_volume(Bus b, float v);
+    float bus_volume(Bus b) const;
+    void set_master(float v);
+    float master() const;
+    // Paused: the world and the ambience drop to a murmur, the interface not.
+    void set_ducked(bool on);
+
+    // No device only: mix `frames` stereo frames into `out` (2 floats each).
+    uint64_t read(float* out, uint64_t frames);
+    uint32_t sample_rate() const;
+    // How many voices are playing now, all events.
+    int playing() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> p_;
+};
+
+}  // namespace audio
+}  // namespace engine
+
+#endif

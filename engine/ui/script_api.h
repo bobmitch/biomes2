@@ -20,6 +20,8 @@
 //   engine.apply_display{width=, height=, mode=, vsync=}
 //   engine.log(text)
 //   engine.time() -> seconds since start (wall clock, runs while paused)
+//   engine.sound(id [, x, y, z]) -> bool   a game/data/audio.json event, at a point or at
+//                                          the listener (docs/adr-020-audio.md)
 //
 // The player (engine/player/survival.h). Slots are 1..32, the hotbar 1..8:
 //   engine.player() -> {health, max_health, stamina, max_stamina, since_stamina, hurt,
@@ -298,6 +300,7 @@ struct Host {
     std::vector<Tunable> tunables;
     std::function<void()> quit;
     std::function<void(bool)> set_paused;
+    std::function<bool(const std::string&, const float*)> play_sound;   // pos nullptr: at the listener
     std::function<bool()> paused;
     std::function<void(bool)> capture_mouse;
     std::function<DisplayState()> display;

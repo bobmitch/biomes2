@@ -45,6 +45,8 @@ end
 
 function craft.click(id)
 	local ok, why = engine.craft(id)
+	-- A craft that worked is heard from the engine ("craft"); one refused here.
+	if not ok then engine.sound("ui_error") end
 	if not ok and why ~= "" then engine.log("craft " .. id .. ": " .. why) end
 	-- The engine says what happened on the HUD's message line; refresh so
 	-- the counts and the greying follow at once.

@@ -129,10 +129,15 @@ function widgets.group(name)
 end
 
 -- Every group name except `skip`, in first-seen order.
+-- `skip` is a group's name or a list of them (the options screen's groups,
+-- which the tuning panel leaves out).
 function widgets.groups(skip)
+	local skipped = {}
+	if type(skip) == "table" then for _, g in ipairs(skip) do skipped[g] = true end
+	elseif skip then skipped[skip] = true end
 	local seen, out = {}, {}
 	for _, t in ipairs(engine.tunables()) do
-		if t.group ~= skip and not seen[t.group] then
+		if not skipped[t.group] and not seen[t.group] then
 			seen[t.group] = true
 			out[#out + 1] = t.group
 		end

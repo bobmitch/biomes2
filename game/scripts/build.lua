@@ -61,6 +61,7 @@ function build.open()
 	if not engine.build_recipes then return end
 	open = true
 	shown, shown_tabs, shown_foot, hover = nil, nil, nil, nil
+	engine.sound("ui_open")
 	engine.capture_mouse(false)
 	build.refresh()
 	doc:Show()
@@ -69,6 +70,7 @@ end
 function build.close(recapture)
 	if not open then return end
 	open = false
+	engine.sound("ui_close")
 	doc:Hide()
 	if recapture ~= false then engine.capture_mouse(true) end
 end
@@ -91,6 +93,7 @@ end
 -- next thing anyone wants is the ghost, and making them close the menu
 -- themselves would be a second click for nothing.
 function build.pick(id)
+	engine.sound("ui_click")
 	engine.build_select(id)
 	build.close()
 end

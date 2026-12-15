@@ -537,6 +537,10 @@ void TreeFelling::release_hinge(Piece& p) {
 void TreeFelling::landing_dust(const float q[3], float joules, float spread) {
     if (!renderer_ || joules < 150.0f) return;
     const float t = (std::max)(0.0f, (std::min)(1.0f, std::log10(joules / 300.0f) / 2.22f));
+    // ...and is HEARD, on the same log scale: a billet's thud to a bole's
+    // slam (docs/adr-020-audio.md). The event's cooldown keeps a tree that
+    // touches down at six places a frame from playing six times.
+    if (sound_) sound_("log_land", q, 0.35f + 0.65f * t);
     const int n = 2 + int(t * 4.0f + 0.5f);
     const float size = 0.6f + 1.0f * t;
     const float at[3] = {q[0], q[1] + 0.45f * size, q[2]};

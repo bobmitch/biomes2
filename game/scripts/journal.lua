@@ -100,6 +100,7 @@ function journal.open()
 	open = true
 	shown = nil
 	shown_tabs = nil
+	engine.sound("ui_open")
 	engine.capture_mouse(false)
 	journal.refresh()
 	doc:Show()
@@ -108,6 +109,7 @@ end
 function journal.close(recapture)
 	if not open then return end
 	open = false
+	engine.sound("ui_close")
 	doc:Hide()
 	if recapture ~= false then engine.capture_mouse(true) end
 end

@@ -106,7 +106,7 @@ if(WIN32 AND EXISTS ${PROJECT_SOURCE_DIR}/engine/main.cpp)
   # Every submodule the engine links. Missing any one skips the engine, for
   # the reason above: the gate must never depend on them.
   set(_missing "")
-  foreach(_sub JoltPhysics/Build lua RmlUi freetype recastnavigation)
+  foreach(_sub JoltPhysics/Build lua RmlUi freetype recastnavigation miniaudio)
     if(NOT EXISTS ${PROJECT_SOURCE_DIR}/third_party/${_sub}/CMakeLists.txt AND
        NOT EXISTS ${PROJECT_SOURCE_DIR}/third_party/${_sub}/lua.h)
       list(APPEND _missing ${_sub})
@@ -150,6 +150,19 @@ if(BIOMES2_ENGINE)
   # round. Needs CMP0091, which cmake_minimum_required(3.20) already sets NEW.
   set_property(TARGET Jolt PROPERTY MSVC_RUNTIME_LIBRARY
                "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
+  # --- Audio: miniaudio (docs/adr-020-audio.md) ---
+  #
+  # Public domain / MIT-0, one header. Its implementation and stb_vorbis's
+  # (the Ogg decoder miniaudio uses when it has one) are compiled ONCE, as C,
+  # in a library of their own, so main.cpp's build never sees 97k lines of
+  # it and no engine warning flag reaches it. Engine only, like the rest.
+  enable_language(C)
+  add_library(biomes2_miniaudio STATIC engine/audio/miniaudio_impl.c)
+  target_include_directories(biomes2_miniaudio PUBLIC ${PROJECT_SOURCE_DIR}/third_party/miniaudio)
+  if(MSVC)
+    target_compile_options(biomes2_miniaudio PRIVATE /W0)
+  endif()
 
   # --- The UI and scripting layer: Lua 5.4 driving RmlUi (engine/ui/) ---
   #
@@ -266,6 +279,8 @@ if(BIOMES2_ENGINE)
     engine/player/skills.cpp
     engine/player/survival.cpp
     engine/player/stealth.cpp
+    engine/audio/audio_table.cpp
+    engine/audio/audio.cpp
     engine/player/swing_volume.cpp
     engine/mobs/combat.cpp
     engine/mobs/creature_table.cpp
@@ -295,7 +310,7 @@ if(BIOMES2_ENGINE)
     third_party/RmlUi/Backends/RmlUi_Platform_Win32.cpp)
   target_include_directories(engine PRIVATE ${PROJECT_SOURCE_DIR}
                              ${PROJECT_SOURCE_DIR}/third_party/RmlUi/Backends)
-  target_link_libraries(engine PRIVATE RmlUi::RmlUi imm32 biomes2_recast biomes2_lua)
+  target_link_libraries(engine PRIVATE RmlUi::RmlUi imm32 biomes2_recast biomes2_lua biomes2_miniaudio)
   # M1: the engine links the generator now. Track B was built against the
   # trivial field precisely so a pipeline bug could never be confused with a
   # worldgen bug; that separation ends here, which is what the milestone is.

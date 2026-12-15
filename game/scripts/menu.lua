@@ -12,6 +12,7 @@ local doc
 local screen = "main"
 local open = false
 local graphics          -- the binder over the "Graphics" tunables
+local audio             -- ... and over the "Audio" ones
 local back_to           -- set: the options screen was opened from elsewhere (the main menu)
 
 -- What the controls screen lists. Kept here rather than read from C++: it is
@@ -118,6 +119,7 @@ function menu.init(ctx)
 	end
 	build_controls()
 	graphics = widgets.build(doc, doc:GetElementById("opt-graphics"), widgets.group("Graphics"))
+	audio = widgets.build(doc, doc:GetElementById("opt-audio"), widgets.group("Audio"))
 	return true
 end
 
@@ -142,6 +144,7 @@ function menu.show_screen(name)
 	if name == "options" then
 		build_display()
 		graphics:refresh()
+		audio:refresh()
 	end
 	screen = name
 end
@@ -149,6 +152,7 @@ end
 function menu.open()
 	if open then return end
 	open = true
+	engine.sound("ui_open")
 	engine.set_paused(true)
 	engine.capture_mouse(false)
 	menu.show_screen("main")
@@ -176,6 +180,7 @@ function menu.resume()
 	if not open then return end
 	if screen ~= "main" then menu.show_screen("main") end
 	open = false
+	engine.sound("ui_close")
 	doc:Hide()
 	engine.set_paused(false)
 	engine.capture_mouse(true)
@@ -192,6 +197,7 @@ end
 
 function menu.update()
 	if open and screen == "options" and graphics then graphics:refresh() end
+	if open and screen == "options" and audio then audio:refresh() end
 end
 
 return menu

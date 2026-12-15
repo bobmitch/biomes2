@@ -3052,3 +3052,31 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   burst uses its own mass-weighted middle, but the fade, the sink and a
   save use `Corpse::centre`.
 
+
+## Sound, phase 1 (ADR-020; built 2026-12-14, what is left)
+
+- **Not yet heard in the window.** `--audio-test` mixes into memory with no
+  device and asserts the levels, the panning, the cap and the duck, and
+  `--fell` asserts the game posts its sounds; nobody has listened to the
+  mix in play. Every volume and pitch in `audio.json` is a first guess.
+  [Sound]
+- **Only the player makes a noise.** Creatures have no voices (phase 4),
+  no footsteps, and their blows on each other and on built pieces are
+  silent; a creature's blow on the PLAYER plays `player_hurt`. [Sound]
+- **No footsteps in water and none crouched.** `footstep_frame` returns
+  off dry ground, and a crouched gait throws no step (as it throws no
+  grit). Wading and swimming want sounds of their own -- Kenney has none,
+  so they belong with the synthesised beds of phase 2. [Sound]
+- **One ground surface.** A step is `footstep` (grass) or `footstep_wood`
+  (a built piece underfoot, by `column_span`). Rock, sand, snow and the
+  seabed all sound like grass; the terrain material under the feet is the
+  obvious key, as a data column on archetypes.json's `materials`, never
+  a name in code. [Sound]
+- **No environment yet**: no ambience (phase 2), no occlusion, reverb or
+  underwater filter (phase 3). A chop behind a hill is as clear as one in
+  front. [Sound]
+- **A jump and a punch are still `db` in the table but nothing else is**:
+  a creature cannot hear a tree land, a log roll or a build placed. Giving
+  those a `db` is a row each; feeding them to `perception` needs a sound
+  at a POINT rather than the player's own level, which stealth does not
+  model yet. [Sound]

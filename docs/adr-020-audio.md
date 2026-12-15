@@ -1,0 +1,178 @@
+# ADR-020: Audio -- miniaudio, one event table, procedural ambience
+
+Status: phase 1 built (2026-12-14); phases 2-4 proposed.
+
+The engine has no sound at all. What it has is a NOISE MODEL: `stealth.h`
+gives every action a loudness in dB (a jog 60, the axe 82, a dig 78) that
+creatures hear through `perception::hears`. This ADR adds what the player
+hears, and makes the two the same numbers.
+
+## Decisions
+
+### 1. miniaudio, as a submodule
+
+`third_party/miniaudio` (mackron/miniaudio, public domain or MIT-0, pinned to
+a release tag), built inside the engine block only, like Lua and RmlUi --
+worldgen and validate never see it. One translation unit,
+`engine/audio/miniaudio_impl.cpp`, holds the implementation define. WASAPI is
+its first backend on Windows.
+
+What it gives us and what it does not:
+
+- `ma_engine`: 3D voices, one listener with orientation, inverse / linear /
+  exponential attenuation, min/max distance, cones, doppler.
+- A node graph with built-in low-pass, high-pass, band-pass, biquad, delay and
+  splitter nodes, and `ma_node_vtable` for nodes of our own.
+- **No occlusion and no HRTF** -- occlusion is ours (decision 6).
+- **No Ogg Vorbis decoder**: WAV, FLAC and MP3 only. Kenney's packs are OGG,
+  so `stb_vorbis.c` (public domain, shipped in miniaudio's `extras/`) is
+  compiled in and miniaudio picks it up. Transcoding at pack time was the
+  alternative; it would need a decoder in the tool instead, and buys nothing.
+- **No reverb in the core.** `extras/nodes/ma_reverb_node` (Freeverb) exists;
+  if it does not suit, an 8-line FDN is a node of our own.
+
+### 2. Content: Kenney CC0 foley, COMMITTED; ambience SYNTHESISED
+
+`assets/audio/kenney/` holds RPG Audio (50 sounds) and Impact Sounds (130),
+CC0, a few MB, committed with their licence files -- unlike the scans, sound
+works on a fresh clone with nothing to run. `assets/audio/README.md` says where
+each pack came from.
+
+Kenney has foley and nothing else: no wind, rain, surf, fire, thunder, birds
+or animals. The ENVIRONMENT is synthesised instead (decision 5), because it is
+already a set of live numbers -- gust speed, precipitation, Hs, a campfire's
+lumens, a strike's distance -- and a synthesiser driven by them follows the
+weather exactly, never loops audibly, and costs no files. Creature voices are
+the one gap neither covers (decision 8).
+
+### 3. ONE EVENT TABLE: what the player hears and what creatures hear
+
+`game/data/audio.json`: a row is an EVENT, the same shape as a particle kind
+-- a row, not a C++ type.
+
+```json
+{ "id": "axe_bite_wood",
+  "files": ["kenney/rpg/chop.ogg", "kenney/impact/impactWood_heavy_000.ogg"],
+  "db": 82,
+  "volume": 1.0, "pitch": [0.92, 1.08],
+  "min_m": 1.5, "max_m": 60,
+  "bus": "world", "cooldown_s": 0.05 }
+```
+
+- **`db` is the stealth spike.** `Stealth` stops carrying `axe_db`,
+  `dig_db`, `jump_db`, `land_db`, `punch_db` in items.json and reads them from
+  the event that sounded. A new noisy action is one row, and the two cannot
+  drift apart. The continuous GAIT level (crouch 35 .. sprint 70) stays in
+  stealth -- it is not an event -- and the footstep events' volume follows it.
+- `files` are picked at random, never the same twice running; `pitch` is a
+  range; a missing file or an unknown id REFUSES the table at load and on F12
+  (the creature drops' rule), never plays silence in silence.
+- C++ names EVENTS, not files (`audio.play("axe_bite_wood", pos)`), and a
+  surface picks among events by data -- `footstep.<material>` where the
+  terrain's materials and pieces.json's materials name their footstep set, so
+  invariant 7 holds: no biome or material name in engine code.
+- Lua: `engine.sound(id, x, y, z)` for scripts, `c:voice(id)` for creatures.
+
+### 4. Architecture: `engine/audio/`, no GPU
+
+- `audio.{h,cpp}` owns the `ma_engine` and the bus graph. miniaudio mixes on
+  its own thread; the main thread sets the listener once a frame and starts
+  voices directly -- miniaudio's sound setters are safe against its mixer,
+  so no queue of our own was needed. Voices are pooled per event, every file
+  decoded once at init (the resource manager shares the data between
+  voices), capped per EVENT (`voices`), the oldest stolen.
+- **Buses**: `world` (spatial foley) and `ambience` (the beds) go through the
+  ENVIRONMENT chain -- low-pass, then a dry/reverb split; `ui` bypasses it.
+  `master` last.
+- **Headless modes open no device.** `--shot`, `--walk` and every test mode
+  run as they do today; `--no-audio` takes it out of the window.
+- **Options**: an "Audio" group in `register_tunables` -- master, effects,
+  ambience, interface -- saved to `build/settings.lua` like Graphics. Paused,
+  the world and ambience buses duck rather than stop.
+
+### 5. Ambience beds, synthesised (custom `ma_node`s)
+
+Each bed is a node driven by numbers the main thread already has:
+
+| bed | source | driven by |
+| --- | --- | --- |
+| wind | pink noise through a swept band-pass | `wind_gust_at` at the listener (so a gust crossing the meadow is HEARD as it bends the grass), shelter (enclosure, canopy) |
+| rain | filtered noise + scattered drop clicks | `precipitation()`; under crowns -> drips; under a roof -> rain on boards (the enclosure says which) |
+| surf | brown noise with a swell envelope | Hs and its period, distance to the shoreline from a ring of height samples round the listener |
+| fire | crackle impulses, spatial | every flickering local light within ~25 m, level from lumens (the rule sparks and flames already follow) |
+| thunder | low-passed noise burst + rumble | each lightning strike, delayed distance / 343 m/s, darker with distance -- the strike schedule is already a pure function |
+
+Birds and insects (by forest cover and the hour) are left for later: they are
+recordings or careful synthesis, not filtered noise.
+
+### 6. Environment DSP, from queries we already make
+
+- **Occlusion**: per spatial voice, a physics ray from listener to source
+  every few frames (budgeted, nearest first) -- blocked lowers the voice's
+  low-pass cutoff and gain, eased. Terrain, trunks, rocks and built pieces are
+  all static bodies already.
+- **Reverb send** from the space round the LISTENER: the near field's distance
+  to the sky (`sky_access`) for caves and tunnels -- long, dark tail; the build
+  enclosure (`BuildField::camera_enclosure`) for huts -- short, bright room;
+  open ground -- none.
+- **Underwater**: `camera_underwater()` -- a hard low-pass on world and
+  ambience, the beds swapped for a submerged rumble.
+
+### 7. Guards: render OFFLINE and assert
+
+`--audio-test` builds the engine with no device and pulls frames itself
+(`ma_engine_read_pcm_frames`), the way `--particle-test` runs the simulation
+without a window:
+
+- the table's refusals (unknown id, missing file, bad range) on a table it
+  writes itself;
+- an event plays, at the attenuation its distance says;
+- a source behind a wall loses high-frequency energy against the same source
+  in the open (a band-energy ratio, with its mutant);
+- underwater does the same to everything;
+- thunder arrives `distance / 343` seconds after its flash;
+- one event's `db` reaches stealth: the axe's row edited, the creature's
+  hearing distance moves with it;
+- **the CALLER, not the layer**: `--fell` asserts its swing, chop, fall,
+  landing and pickup events and `--walk` its footsteps were POSTED through
+  the window's own path (CLAUDE.md:
+  "a test that stands in for the caller tests everything except the caller").
+
+### 8. Creature voices: open
+
+Kenney has no animals. Options: a handful of CC0 recordings (Freesound), or
+synthesis (a formant bleat is feasible and sounds synthetic). The hooks are
+the same either way -- `c:voice(id)` from the behaviour scripts on state
+changes (alarm, charge, hurt, death) -- so this can be decided when the rest
+plays.
+
+## Phase 1 as built
+
+- `third_party/miniaudio` at 0.11.26; `engine/audio/miniaudio_impl.c` is
+  its implementation and stb_vorbis's, as C, in `biomes2_miniaudio`.
+- `engine/audio/audio_table.{h,cpp}` (the table, no device) and
+  `engine/audio/audio.{h,cpp}` (the mixer). `game/data/audio.json`, 22
+  events over 101 files of `assets/audio/kenney/` (RPG Audio, Impact Sounds
+  and Interface Sounds, all CC0, 3.3 MB).
+- `sound(id, pos, gain)` in `main.cpp` is the only way the game makes a
+  noise, and it COUNTS every post per event whether or not a device is
+  open (`sound_posts`), which is what lets a headless mode assert the
+  callers.
+- The stealth spikes: `jump`, `land`, `axe_swing`, `punch`, `dig` must carry
+  a `db` and the table is refused without; `items.json` refuses the old
+  keys. The levels did not move (62, 64, 82, 60, 78).
+- Measured with no device (`--audio-test`): a source 3 m to the view's
+  right reads 0.096 right against 0.019 left; 2 m against 8 m is 3.6x
+  (inverse, min 1 m); the pause duck leaves the world at 0.25 and the
+  interface at 1.00; an axe at 90 dB is heard from 631 m by a 34 dB ear
+  where 82 dB reaches 251 m.
+
+## Phases
+
+1. Plumbing: submodule, `engine/audio/`, `audio.json`, the stealth spikes
+   moved into it, the Audio options, Kenney committed, foley wired (footsteps
+   on the gait phase, axe / fist, tree landing, pickups, building, UI),
+   `--audio-test`.
+2. Ambience beds (decision 5).
+3. Environment DSP (decision 6).
+4. Creature voices (decision 8).

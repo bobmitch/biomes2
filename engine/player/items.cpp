@@ -137,12 +137,14 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("swim_db", s.swim_db);
             num("swim_idle_db", s.swim_idle_db);
             num("wade_add_db", s.wade_add_db);
-            num("jump_db", s.jump_db);
-            num("land_db", s.land_db);
+            // The spikes' levels live in game/data/audio.json now, one table
+            // for what is heard by the player and by creatures. A key left
+            // here would be read by nobody: refused, not ignored.
+            for (const char* moved : {"jump_db", "land_db", "axe_db", "punch_db", "dig_db"})
+                if (p.has(moved))
+                    throw std::runtime_error(std::string("stealth: ") + moved +
+                                             " is an event's db in game/data/audio.json now");
             num("land_db_per_m", s.land_db_per_m);
-            num("axe_db", s.axe_db);
-            num("punch_db", s.punch_db);
-            num("dig_db", s.dig_db);
             num("spike_decay_db_s", s.spike_decay_db_s);
             num("vis_still", s.vis_still);
             num("vis_walk", s.vis_walk);
