@@ -169,7 +169,18 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint g
         d = dir;
     } else if (shape == 2u) {        // sphere: anywhere
         d = cone_dir(dir, 3.14159265f, seed + 23u);
-    } else {                         // cone and disc
+    } else if (shape == 3u) {        // disc: OUTWARD, round the aim
+        // Square to the aim and lifted towards it by up to the half angle:
+        // what a body slapping down on the ground throws, a ring rolling
+        // out along the surface rather than a fountain. A cone round "up"
+        // could only ever do the fountain.
+        float3 up2 = abs(dir.y) < 0.9f ? float3(0, 1, 0) : float3(1, 0, 0);
+        const float3 t = normalize(cross(up2, dir));
+        const float3 b = cross(dir, t);
+        const float ph = rnd(seed + 23u) * 6.2831853f;
+        const float lift = rnd(seed + 29u) * k.emit.y;
+        d = normalize((t * cos(ph) + b * sin(ph)) * cos(lift) + dir * sin(lift));
+    } else {                         // cone
         d = cone_dir(dir, k.emit.y, seed + 23u);
     }
     p.vel = d * sp;

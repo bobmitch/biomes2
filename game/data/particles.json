@@ -468,7 +468,7 @@
       "forces": ["drag", "wind"],
       "drag": 1.2,
       "collide": "none",
-      "budget": 600
+      "budget": 110
     },
     {
       "_note": [
@@ -485,7 +485,12 @@
         "paints the pale one last and it comes out paler. That is a",
         "signed, physical assertion rather than 'the pixels differ'.",
         "",
-        "Nothing in the game emits it, and it is kept small."
+        "Nothing in the game emits it, and it is kept small.",
+        "",
+        "BOTH TEST KINDS ARE BUDGETED FOR THE TEST AND NOTHING MORE (110 and",
+        "40): the translucent budgets share ONE 2048-entry sort",
+        "(particle_sort.h), and these two held 900 of it for a test that",
+        "throws a few dozen. What they gave up is the felling dust's."
       ],
       "id": "vapour_dark",
       "layer": "ballistic",
@@ -504,7 +509,126 @@
       "forces": ["drag", "wind"],
       "drag": 1.2,
       "collide": "none",
-      "budget": 300
+      "budget": 40
+    },
+    {
+      "_note": [
+        "FIREWOOD BREAKING OUT OF A LOG (engine/trees/felling.cpp's",
+        "billet): the three rows a round throws as it turns into a bundle of",
+        "wood. SPLINTERS are the axe's own triangle chips, thrown OUTWARD all",
+        "round the round's own axis (a `disc` about it) -- the log bursting",
+        "open, where a bite's chips fly back at the swinger."
+      ],
+      "id": "splinter",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "cut": "triangle",
+      "size_m": [0.04, 0.11],
+      "colour": [176, 140, 92],
+      "life_s": [2.0, 4.0],
+      "emit": {
+        "shape": "disc",
+        "half_angle_deg": 40,
+        "speed": [1.6, 4.0],
+        "count": [20, 30]
+      },
+      "forces": ["gravity", "drag", "wind"],
+      "drag": 1.1,
+      "collide": "bounce",
+      "restitution": 0.22,
+      "friction": 0.65,
+      "budget": 1500
+    },
+    {
+      "_note": [
+        "BARK FLAKES: flat, dark and light, and they FLUTTER down as a leaf",
+        "does instead of bouncing like a chip -- the tumbling is what says",
+        "the bark is peeling off rather than the wood being cut."
+      ],
+      "id": "bark_flake",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.03, 0.07],
+      "colour": [74, 56, 40],
+      "life_s": [2.5, 5.0],
+      "emit": {
+        "shape": "disc",
+        "half_angle_deg": 50,
+        "speed": [0.8, 2.2],
+        "count": [6, 10]
+      },
+      "forces": ["gravity", "drag", "wind", "flutter"],
+      "drag": 3.5,
+      "flutter": 2.2,
+      "collide": "stick",
+      "budget": 800
+    },
+    {
+      "_note": [
+        "SAWDUST: the dust card, pale and small, and it SINKS -- sawdust",
+        "falls where earth dust hangs. Timed to cover the round's own fade,",
+        "so the log seems to come apart into the puff and leave the bundle",
+        "behind. One or two a round, a second's life: nothing against the",
+        "translucent sort's budget."
+      ],
+      "id": "sawdust",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "card": "dust",
+      "size_m": [0.35, 0.6],
+      "colour": [200, 176, 138],
+      "opacity": 0.42,
+      "life_s": [0.9, 1.6],
+      "emit": {
+        "shape": "sphere",
+        "speed": [0.3, 0.9],
+        "count": [1, 2]
+      },
+      "forces": ["buoyancy", "drag", "wind"],
+      "buoyancy": -0.7,
+      "drag": 2.2,
+      "collide": "none",
+      "budget": 120
+    },
+    {
+      "_note": [
+        "DUST -- what a falling tree throws up where it lands, and what a",
+        "log trails as it rolls (engine/trees/felling.cpp). It was a",
+        "`cloud` row once and was REMOVED: hard alpha spends whole pixels,",
+        "so a cloud wide enough to be a tree coming down needed motes so big",
+        "it stopped looking like dust. Soft alpha (ADR-013) is what it was",
+        "waiting for, so it is LARGE AND FEW like smoke: a landing is a",
+        "handful of elements a metre or two across, not hundreds of specks.",
+        "",
+        "`card: dust` picks the six-way bake's second layer (sixway.cpp):",
+        "many small torn lobes where smoke has five big billows.",
+        "",
+        "A `disc` emitter about UP throws it OUTWARD along the ground, which",
+        "is what a body slapping down does; drag stops the throw within a",
+        "couple of metres and a little buoyancy lets it hang and lift as it",
+        "thins. The COUNT and SIZE are the caller's, from the landing's",
+        "energy -- the same half m v squared that decides turf and soil."
+      ],
+      "id": "dust",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "card": "dust",
+      "size_m": [1.0, 1.8],
+      "colour": [138, 128, 114],
+      "opacity": 0.34,
+      "life_s": [3.0, 6.0],
+      "emit": {
+        "shape": "disc",
+        "half_angle_deg": 24,
+        "radius_m": 0.4,
+        "speed": [1.4, 3.4],
+        "count": [4, 8]
+      },
+      "forces": ["buoyancy", "drag", "wind"],
+      "buoyancy": 0.25,
+      "drag": 1.7,
+      "collide": "none",
+      "budget": 600
     },
     {
       "_note": [

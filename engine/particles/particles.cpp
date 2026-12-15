@@ -197,7 +197,10 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         }
         g.extra[0] = k.flutter_on ? k.flutter : 0.0f;
         g.extra[1] = k.emit_radius_m;
-        g.extra[2] = k.cut == particles::Cut::Triangle ? 1.0f : 0.0f;
+        // The cut bits: a cutout kind's shape, a translucent kind's card.
+        g.extra[2] = k.draw == particles::Draw::Translucent
+                         ? float(int(k.card))
+                         : (k.cut == particles::Cut::Triangle ? 1.0f : 0.0f);
         g.extra[3] = k.light.mode == particles::LightMode::None
                          ? 0.0f
                          : (k.light.mode == particles::LightMode::Group ? 1.0f : 2.0f);
@@ -478,7 +481,9 @@ void Particles::packed_words(int kind, unsigned& kind_word, unsigned& colour_wor
     const unsigned op = unsigned((std::min)(1.0f, (std::max)(0.0f, k.opacity)) *
                                  float(PT_OPACITY_MASK) + 0.5f) & PT_OPACITY_MASK;
     kind_word = (unsigned(kind) & PT_KIND_MASK) |
-                ((k.cut == particles::Cut::Triangle ? PT_CUT_TRIANGLE : PT_CUT_DISC)
+                ((k.draw == particles::Draw::Translucent
+                      ? (unsigned(k.card) & 7u)
+                      : (k.cut == particles::Cut::Triangle ? PT_CUT_TRIANGLE : PT_CUT_DISC))
                  << PT_CUT_SHIFT) |
                 (op << PT_OPACITY_SHIFT) |
                 ((unsigned(draw_code(k.draw) + 0.5f) & PT_MODE_MASK) << PT_MODE_SHIFT);

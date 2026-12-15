@@ -75,8 +75,9 @@ StructuredBuffer<float> g_group : register(t8);
 Texture2D<float>  g_depth_in : register(t1);
 // The SIX-WAY bake (phase 3, engine/particles/sixway.h), two RGBA8 cards:
 // A = (+right, -right, +up, COVERAGE), B = (-up, +towards, -towards, 1).
-Texture2D<float4> g_sixway_a : register(t6);
-Texture2D<float4> g_sixway_b : register(t7);
+// A LAYER PER CARD (particle_table.h's Card): 0 smoke, 1 dust.
+Texture2DArray<float4> g_sixway_a : register(t6);
+Texture2DArray<float4> g_sixway_b : register(t7);
 Texture2D<float4> g_skyview  : register(t2);
 Texture3D<float4> g_ap       : register(t3);
 Texture3D<float4> g_fog      : register(t4);
@@ -105,6 +106,9 @@ static const float kTransGrow = 2.8f;
 // dials and kTransGrow itself (gaps.md).
 static const float kTransBirth  = 0.30f;
 static const float kTransBirthS = 1.6f;
+// The dust card's own (vs_trans says why).
+static const float kDustBirth  = 0.5f;
+static const float kDustBirthS = 0.35f;
 
 struct VSOut {
     float4 clip  : SV_Position;
@@ -116,6 +120,7 @@ struct VSOut {
     nointerpolation float3 cr : TEXCOORD3;
     nointerpolation float3 cu : TEXCOORD4;
     nointerpolation float shade : TEXCOORD5;   // phase 4
+    nointerpolation float card  : TEXCOORD6;   // the bake's layer: pt_cut on a translucent kind
 };
 
 VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
@@ -134,6 +139,7 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.cr = float3(1, 0, 0);
         o.cu = float3(0, 1, 0);
         o.shade = 1.0f;
+        o.card = 0.0f;
         return o;
     }
     const uint pi = g_list[1 + iid].x;
@@ -148,6 +154,7 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.cr = float3(1, 0, 0);
         o.cu = float3(0, 1, 0);
         o.shade = 1.0f;
+        o.card = 0.0f;
         return o;
     }
     const float2 corner[6] = {
@@ -207,8 +214,13 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // visibly slower than the short-lived ones standing right beside them.
     // What the eye reads here is a rate, not a stage of life.
     const float alive = max(p.life0 - p.life, 0.0f);
-    const float bt = saturate(alive / kTransBirthS);
-    const float birth = lerp(kTransBirth, 1.0f, bt * bt * (3.0f - 2.0f * bt));
+    // DUST IS THROWN, NOT BORN (card 1). Smoke leaves a fire as a small knot
+    // and swells as it cools; dust off a log slapping down is a burst that
+    // is already most of its size by the time the eye finds it, so its card
+    // starts at half size and is there in a third of a second.
+    const bool dust_card = pt_cut(p.kind) == 1u;
+    const float bt = saturate(alive / (dust_card ? kDustBirthS : kTransBirthS));
+    const float birth = lerp(dust_card ? kDustBirth : kTransBirth, 1.0f, bt * bt * (3.0f - 2.0f * bt));
     const float r = p.size * 0.5f * lerp(1.0f, kTransGrow, sqrt(age0)) * birth;
     const float3 wp = p.pos + right * (c.x * r) + up * (c.y * r);
     o.world = wp;
@@ -217,6 +229,7 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.cr = right;
     o.cu = up;
     o.shade = g_group[iid];
+    o.card = float(pt_cut(p.kind));
 
     // FADE IN OVER THE FIRST QUARTER, and out over the last third, so
     // nothing appears or vanishes at full strength. Soft alpha is what this
@@ -230,7 +243,10 @@ VSOut vs_trans(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // both ends, puts the alpha's rise under the size's so the puff is
     // faintest while it is smallest.
     const float age = saturate(1.0f - p.life / max(p.life0, 1e-3f));
-    const float in0 = saturate(age * 4.0f);
+    // ...and the dust's alpha is up in the first twelfth, for the same
+    // reason: a quarter of a five-second life is over a second of a puff
+    // that should be there the instant the log lands.
+    const float in0 = saturate(age * (dust_card ? 12.0f : 4.0f));
     const float fade = in0 * in0 * (3.0f - 2.0f * in0) * saturate((1.0f - age) * 3.0f);
     o.tint = float4(pt_unpack_rgb(p.colour), pt_opacity(p.kind) * fade);
     return o;
@@ -242,8 +258,8 @@ float4 ps_trans(VSOut i) : SV_Target {
     // element's own density produced, so the round rim and the volume are
     // the same measurement rather than two that have to be kept in step.
     const float2 uv01 = i.uv * 0.5f + 0.5f;
-    const float4 swa = g_sixway_a.SampleLevel(g_linear, uv01, 0);
-    const float4 swb = g_sixway_b.SampleLevel(g_linear, uv01, 0);
+    const float4 swa = g_sixway_a.SampleLevel(g_linear, float3(uv01, i.card), 0);
+    const float4 swb = g_sixway_b.SampleLevel(g_linear, float3(uv01, i.card), 0);
     const float r2 = dot(i.uv, i.uv);
     if (r2 >= 1.0f) discard;
     float a = i.tint.a * (sixway_on > 0.5f ? swa.a : (1.0f - r2) * (1.0f - r2));

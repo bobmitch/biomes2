@@ -3766,6 +3766,9 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             // ...and what the built pieces wear, named before init by
             // whoever read the piece table (set_extra_scans).
             for (const std::string& n : extra_scans_) bark.push_back(n);
+            // ...and what a bundle of firewood wears (drops.h set_scanned).
+            bark.push_back(Drops::kBarkScan);
+            bark.push_back(Drops::kGrainScan);
             if (!scans_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), mids, bark, error)) return false;
             ground_look_ = scans_.ground_look();
             rock_look_ = scans_.rock_look();
@@ -7842,6 +7845,14 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     // type, its two scans retinted to the piece's own colour. -1 keeps the
     // procedural grain (no scans downloaded, or a kind with a look of its
     // own), so a checkout without the packs draws exactly as before.
+    // A BUNDLE OF FIREWOOD wears photographed bark and grain (drops.h): one
+    // row, claimed here with the pieces' because reload_builds hands every
+    // extra row back and claims them again, and a row claimed anywhere else
+    // would be written over by the first piece type after a reload.
+    {
+        const float white[3] = {1.0f, 1.0f, 1.0f};
+        drops_.set_scan_row(scans_.add_row(Drops::kBarkScan, white, Drops::kGrainScan, white));
+    }
     {
         std::vector<int> rows(size_t(table->size()), -1);
         int got = 0;
