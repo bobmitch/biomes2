@@ -1,0 +1,202 @@
+// ---------------------------------------------------------------------------
+// The environment, SYNTHESISED (docs/adr-020-audio.md decision 5): wind,
+// rain, surf, fire and thunder made live from the numbers the world already
+// has -- the gust at the ear, the precipitation, the sea's height, a fire's
+// lumens, a strike's distance -- rather than from recordings, so they follow
+// the weather exactly and never loop. Kenney's packs are foley only and none
+// of this is in them.
+//
+// Plain C++, no miniaudio: each bed renders float frames into a buffer, so a
+// test can render one directly and audio.cpp wraps it as a data source. The
+// main thread sets TARGETS (atomics); the mixer thread eases every parameter
+// towards its target per block, so a gust or a wall never clicks.
+// ---------------------------------------------------------------------------
+#ifndef ENGINE_AUDIO_SYNTH_H
+#define ENGINE_AUDIO_SYNTH_H
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <vector>
+
+namespace engine {
+namespace audio {
+
+// What the world gives the beds, once a frame (main.cpp's ambience_input).
+struct AmbienceInput {
+    float wind = 0.0f;       // m/s at the ear: the mean times the gust field there
+    float gust = 0.0f;       // 0..1 how gusty (the swell of the wind's level)
+    float rain = 0.0f;       // 0..1 now
+    float drip = 0.0f;       // 0..1 how wet the crowns are (drips after the rain)
+    float canopy = 0.0f;     // 0..1 trees round the ear (leaves in the wind, drips)
+    float roof = 0.0f;       // 0..1 something built over the ear (rain on boards)
+    float open = 1.0f;       // 0..1 how much of the outside reaches the ear
+    float surf = 0.0f;       // 0..~1.5 how near and how big the breaking sea is
+    float swell_s = 8.0f;    // s between breakers
+};
+
+// --- small DSP pieces -------------------------------------------------------
+struct Rng {
+    uint32_t s = 0x2545F491u;
+    float white() {   // -1..1
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        return float(s >> 8) * (2.0f / 16777216.0f) - 1.0f;
+    }
+    float uni() { return 0.5f * (white() + 1.0f); }   // 0..1
+};
+
+// Paul Kellet's economy pink noise: -3 dB/octave, what wind and surf are made of.
+struct Pink {
+    float b0 = 0, b1 = 0, b2 = 0;
+    float next(Rng& r) {
+        const float w = r.white();
+        b0 = 0.99765f * b0 + w * 0.0990460f;
+        b1 = 0.96300f * b1 + w * 0.2965164f;
+        b2 = 0.57000f * b2 + w * 1.0526913f;
+        return (b0 + b1 + b2 + w * 0.1848f) * 0.25f;
+    }
+};
+
+// Brown noise: integrated white, leaking so it cannot wander off.
+struct Brown {
+    float y = 0;
+    float next(Rng& r) { y = 0.996f * y + 0.02f * r.white(); return y * 3.5f; }
+};
+
+// A state-variable filter (Chamberlin): low, band and high at once, tunable
+// per sample without recomputing coefficients.
+struct Svf {
+    float lp = 0, bp = 0;
+    float f = 0.1f, q = 1.0f;   // f = 2 sin(pi fc / fs), q = 1/Q
+    void tune(float fc, float fs, float Q);
+    float band(float x) { const float hp = x - lp - q * bp; bp += f * hp; lp += f * bp; return bp; }
+    float low(float x)  { band(x); return lp; }
+    float high(float x) { const float hp = x - lp - q * bp; bp += f * hp; lp += f * bp; return hp; }
+};
+
+// One-pole low-pass, for easing and for darkening.
+struct OnePole {
+    float y = 0, a = 0.0f;
+    void tune(float fc, float fs);
+    float next(float x) { y += a * (x - y); return y; }
+};
+
+// A parameter the main thread sets and the mixer eases towards.
+struct Param {
+    std::atomic<float> target{0.0f};
+    float now = 0.0f;
+    void set(float v) { target.store(v, std::memory_order_relaxed); }
+    // Towards the target with a time constant of `tau` seconds over `dt`.
+    float step(float dt, float tau);
+};
+
+// A short decaying burst: a raindrop, a crackle, a drip.
+struct Burst {
+    float amp = 0, decay = 0, phase = 0, inc = 0;   // a decaying sine at `inc`, plus noise
+    float noise = 0;
+    bool  alive() const { return amp > 1e-4f; }
+};
+
+// --- the beds ---------------------------------------------------------------
+// Each renders interleaved float frames (`ch` channels) at `fs` Hz, ADDING
+// nothing: it writes. Silent when its inputs are zero, so a bed that is not
+// wanted costs a few multiplies.
+class WindBed {
+public:
+    explicit WindBed(float fs) : fs_(fs) { rng_[1].s = 0x9E3779B9u; }
+    void set(const AmbienceInput& in);
+    void render(float* out, int frames, int ch);
+private:
+    float fs_;
+    Param speed_, gust_, open_, canopy_;
+    Rng rng_[2];
+    Pink pink_[2];
+    Brown rumble_[2];
+    Svf body_[2], leaf_[2];
+    OnePole rlp_[2];
+    float lfo_ = 0, lfo_target_ = 1, lfo_t_ = 0;   // the slow swell of a gusty wind
+    float flutter_ = 0, flutter_target_ = 0, flutter_t_ = 0;
+};
+
+class RainBed {
+public:
+    explicit RainBed(float fs) : fs_(fs) { rng_.s = 0x51F15EEDu; }
+    void set(const AmbienceInput& in);
+    void render(float* out, int frames, int ch);
+private:
+    float fs_;
+    Param rain_, open_, roof_, drip_, canopy_;
+    Rng rng_;
+    Svf hiss_[2], board_[2];
+    static const int kDrops = 24;
+    Burst drop_[kDrops];
+    int drop_ch_[kDrops] = {};
+};
+
+class SurfBed {
+public:
+    explicit SurfBed(float fs) : fs_(fs) { rng_.s = 0xC0FFEE11u; }
+    void set(const AmbienceInput& in);
+    void render(float* out, int frames, int ch);
+private:
+    float fs_;
+    Param surf_, open_, period_;
+    Rng rng_;
+    Brown brown_[2];
+    Pink pink_[2];
+    Svf wash_[2];
+    OnePole dark_[2];
+    float t_ = 0.0f;            // seconds into this breaker
+    float len_ = 8.0f;          // this breaker's length
+    float size_ = 1.0f;         // this breaker's size, varied
+};
+
+// A fire, mono (it is placed in the world): crackle and a low roar, as big
+// as its lumens say.
+class FireVoice {
+public:
+    explicit FireVoice(float fs, uint32_t seed) : fs_(fs) { rng_.s = seed | 1u; }
+    void set_size(float lumens);   // 0: silent
+    void render(float* out, int frames);
+private:
+    float fs_;
+    Param size_;
+    Rng rng_;
+    Brown roar_;
+    Svf roar_f_, pop_f_;
+    static const int kPops = 8;
+    Burst pop_[kPops];
+};
+
+// Thunder, mono and not placed (it comes from everywhere): rumbles queued
+// with a DELAY -- distance over the speed of sound -- each darker and longer
+// the further it was.
+class ThunderVoice {
+public:
+    explicit ThunderVoice(float fs) : fs_(fs) { rng_.s = 0x7A11CE5Du; }
+    void post(float distance_m, float delay_s);
+    void render(float* out, int frames);
+    int queued() const;
+private:
+    struct Roll {
+        double start = 0;       // seconds on this voice's own clock
+        float dist = 0, gain = 0, len = 0;
+        Svf f;
+        OnePole env;
+        float bump_t = 0, bump = 1, bump_target = 1;
+    };
+    float fs_;
+    double clock_ = 0;          // seconds rendered
+    Rng rng_;
+    Brown brown_;
+    mutable std::mutex m_;
+    std::vector<Roll> pending_; // posted, not yet begun (under m_)
+    std::vector<Roll> live_;    // the mixer's own
+};
+
+constexpr float kSpeedOfSound = 343.0f;
+
+}  // namespace audio
+}  // namespace engine
+
+#endif

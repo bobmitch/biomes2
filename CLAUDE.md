@@ -33,7 +33,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `tools/view/` | Native world viewer (Win32), Windows only: seeds as maps plus their gameplay numbers. See "The world viewer". |
 | `tools/shared/` | Presentation (`render.h`) and gameplay measures of a seed (`seed_metrics.h`), shared by the harness and the viewer. |
 | `assets/textures/` | `scans.json`, the CC0 surface scans' manifest. Downloads and packs are fetched, never committed. |
-| `assets/audio/` | The sound files, COMMITTED (CC0, 3.3 MB): Kenney's RPG Audio, Impact Sounds and Interface Sounds under `kenney/`. `README.md` says where each came from. |
+| `assets/audio/` | The sound files, COMMITTED (CC0, 2.1 MB): Kenney's RPG Audio and Impact Sounds under `kenney/`. `README.md` says where each came from. |
 | `engine/audio/` | ADR-020, sound: `audio_table.h` (`game/data/audio.json`, the EVENTS -- no device) and `audio.h` (miniaudio's `ma_engine`, three buses, a voice pool per event). `miniaudio_impl.c` is miniaudio's and stb_vorbis's implementation, compiled once as C. miniaudio is the `third_party/miniaudio` submodule (0.11.26, public domain / MIT-0). |
 | `tools/textures/` | `fetch_scans.py`: downloads the scans and packs them for the engine. |
 | `engine/` | Track B runtime (D3D12, `docs/adr-003-*`). Since M1 it evaluates the REAL field: `engine/field/real_field.hlsl` is the caller's side of ADR-001's line (which cells, rivers and shafts are near a point), and `world_gpu.{h,cpp}` uploads them. |
@@ -1284,9 +1284,9 @@ beyond trees.bin, the clock's own weather.
 
 ### Sound (ADR-020)
 
-`docs/adr-020-audio.md`; phase 1 is built (2026-12-14), not yet listened to
-in play. **miniaudio** (`third_party/miniaudio`) with the Kenney CC0 packs
-committed under `assets/audio/`; the environment (wind, rain, surf, fire,
+`docs/adr-020-audio.md`; phases 1 (foley) and 2 (the synthesised beds)
+are built (2026-12-14), not yet listened to properly in play. **miniaudio** (`third_party/miniaudio`) with the Kenney CC0 packs
+committed under `assets/audio/` (Interface Sounds was tried and dropped: it read as science fiction, so the menus use quiet leather and paper); the environment (wind, rain, surf, fire,
 thunder) is to be SYNTHESISED from the weather in phase 2, occlusion and
 reverb from the voxel queries in phase 3.
 
@@ -1306,10 +1306,23 @@ reverb from the voxel queries in phase 3.
   y, z])`. Felling has a `set_sound` hook, as the build and combat layers
   have theirs.
 - **The device opens in the window only** (`--no-audio` keeps it shut);
-  every headless mode is silent and touches none. The ear is the CAMERA,
-  facing the view's forward, so left and right are the screen's
-  (`--audio-test` asserts it through `Camera::basis`). Paused, the world and
+  every headless mode is silent and touches none. **The ear is the
+  CHARACTER'S HEAD on foot** (`ear_position`: the third-person camera is
+  4.5 m behind and above the body) and the camera when flying, FACING the
+  view's forward, so left and right are the screen's (`--audio-test`
+  asserts the handedness through `Camera::basis`; `--walk` that the ear is
+  at the head with the camera 4.5 m back). Paused, the world and
   ambience buses duck to a quarter; the interface does not.
+- **The environment is SYNTHESISED, not recorded** (`engine/audio/synth.h`,
+  phase 2): wind (pink noise, its band rising with the gust field's speed AT
+  THE EAR, leaves where trees stand), rain (hiss and drops; drumming under
+  anything built overhead; drips under wet crowns), surf (breakers at the
+  swell's period, as loud as the generated shore is near), fire (crackle at
+  the four nearest flames, placed) and thunder (every strike, distance / 343
+  s late). Each is a miniaudio data source the mixer pulls; the main thread
+  only sets targets (`ambience_probe` in main.cpp, which `--walk` prints).
+  Everything scales by `Renderer::ear_openness` (caves, pits, huts). 1.2%
+  of a core with every bed at full. `--audio-test` F renders each one.
 - **Options**: an "Audio" group (master, effects, ambience, interface) on the
   options screen, saved with Graphics in `build/settings.lua`.
 - **Vorbis is stb_vorbis**: miniaudio decodes WAV, FLAC and MP3 itself and

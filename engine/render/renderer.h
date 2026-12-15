@@ -520,6 +520,10 @@ public:
     // What a building leaves of the open sky at the EYE, accumulated: the
     // scalar the haze and the mist in a room are scaled by.
     float build_cam_enclosure() const { return build_cam_enclosure_; }
+    // How much of the OUTSIDE reaches the eye, for the ear (ADR-020): the
+    // heightfield GI's geometric open sky there (a cave or a deep pit is
+    // near 0) times what a building leaves. Geometry only, never light.
+    float ear_openness() const { return (hfgi_on_ ? hfgi_.camera_open() : 1.0f) * build_cam_enclosure_; }
     // WHAT A BUILDING LEAVES THE PLAYER'S BODY this frame (light_bodies):
     // the share of the sky and bounce it keeps, and the lamps' light on it
     // in lux. 1 and 0 in the open, or with the body not drawn.

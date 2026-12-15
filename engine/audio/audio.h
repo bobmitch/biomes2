@@ -14,6 +14,7 @@
 #define ENGINE_AUDIO_AUDIO_H
 
 #include "engine/audio/audio_table.h"
+#include "engine/audio/synth.h"
 
 #include <cstdint>
 #include <memory>
@@ -56,6 +57,16 @@ public:
     float master() const;
     // Paused: the world and the ambience drop to a murmur, the interface not.
     void set_ducked(bool on);
+
+    // THE ENVIRONMENT (decision 5), synthesised: the beds follow `in` from
+    // the next block on, easing so nothing clicks. Fires are placed voices
+    // (at most kFires, nearest first; `lumens` 0 for none). A thunder roll
+    // begins `delay_s` from now -- the caller's distance / 343.
+    static const int kFires = 4;
+    void set_ambience(const AmbienceInput& in);
+    void set_fires(const float pos[][3], const float* lumens, int n);
+    void thunder(float distance_m, float delay_s);
+    int thunder_queued() const;
 
     // No device only: mix `frames` stereo frames into `out` (2 floats each).
     uint64_t read(float* out, uint64_t frames);

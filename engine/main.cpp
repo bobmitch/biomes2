@@ -45,6 +45,7 @@
 #include "engine/render/cpu_profile.h"
 #include "engine/render/water_wave.h"
 #include "engine/render/weather.h"
+#include "engine/render/wind.h"
 #include "engine/render/shader_compile.h"
 #include "engine/render/sky.h"
 #include "engine/camera.h"
@@ -1380,16 +1381,149 @@ uint32_t sound_posts(const char* id) {
 }
 void sound_posts_reset() { g_sound_posts.assign(size_t(g_audio_table.size()), 0); }
 
-// The ear follows the CAMERA -- it is what the player sees from, and in
-// third person that is metres behind the body -- facing the view's own
+// THE ENVIRONMENT (docs/adr-020-audio.md decision 5): what the synthesised
+// beds are told, from numbers the world already has. One function, used by
+// the window every frame and by the reports, so a headless check reads what
+// the player would hear.
+//   wind    the weather's mean speed times the GUST FIELD at the ear -- the
+//           field the grass bends in, so a gust crossing a meadow is heard
+//           as it is seen;
+//   rain, drip   the renderer's own precipitation and the crowns' wetness;
+//   open    how much of the outside reaches the ear: the heightfield GI's
+//           geometric open sky (caves, pits) times what a building leaves;
+//   roof    something BUILT over the ear, which turns the rain to drumming;
+//   canopy  trees within 18 m (leaves in the wind, drips after the rain);
+//   surf    the breaking sea: how near the shore is (rings of the GENERATED
+//           height round the ear, so a pit dug below sea level is no beach)
+//           and how big the sea is; the swell's period paces the breakers.
+// Under water every bed goes quiet; phase 3 gives the sea its own voice.
+struct AmbienceProbe {
+    engine::audio::AmbienceInput in;
+    float shore_m = -1.0f;      // to the nearest sea, -1 none within reach
+    float sea_hs = 0.0f;
+    int trees = 0;
+    int fires = 0;
+    float fire_pos[engine::audio::Audio::kFires][3] = {};
+    float fire_lm[engine::audio::Audio::kFires] = {};
+};
+AmbienceProbe g_amb;
+uint32_t g_thunder_posted = 0;   // rolls asked for, device or not (the reports)
+
+// WHERE THE PLAYER HEARS FROM: the character's head on foot -- the
+// third-person camera is metres behind and above the body, and a fire the
+// character stands beside must be beside the EAR -- and the camera itself
+// when flying, where there is no body. The listener still FACES the
+// camera's way, so left and right stay the screen's.
+void ear_position(float out[3]) {
+    if (g_walk) {
+        out[0] = g_feet[0];
+        out[1] = g_feet[1] + kEyeAboveFeet - kCrouchCamDrop * g_crouch_cam;
+        out[2] = g_feet[2];
+    } else {
+        out[0] = g_camera.x; out[1] = g_camera.y; out[2] = g_camera.z;
+    }
+}
+
+AmbienceProbe ambience_probe(bool slow) {
+    AmbienceProbe a = g_amb;
+    float ear[3];
+    ear_position(ear);
+    const engine::WeatherState& ws = g_renderer.weather_state();
+    const float gust = ::wind_gust_at(ear[0], ear[2], ws.wind_dir[0], ws.wind_dir[1], ws.gust, ws.drift[0],
+                                            ws.drift[1], float(g_renderer.weather_time()));
+    engine::audio::AmbienceInput& in = a.in;
+    in.wind = ws.wind_speed * gust;
+    in.gust = ws.gust;
+    in.rain = g_renderer.rain_on() ? g_renderer.rain_intensity() : 0.0f;
+    in.drip = g_renderer.drips();
+    in.open = g_renderer.ear_openness();
+    in.roof = 0.0f;
+    if (g_build_ok) {
+        float lo = 1e30f, hi = -1e30f;
+        g_structures.column_span(ear[0] - 0.5f, ear[2] - 0.5f, 1.0f, 1, &lo, &hi);
+        if (hi > ear[1] + 0.2f && hi < ear[1] + 10.0f) in.roof = 1.0f;
+    }
+    if (slow) {
+        const engine::WorldGpu& wg = g_renderer.world();
+        // The nearest sea: rings out to 160 m, sixteen bearings each.
+        a.shore_m = -1.0f;
+        if (wg.height(ear[0], ear[2]) < 0.0f) a.shore_m = 0.0f;
+        const float radii[] = {6.0f, 12.0f, 24.0f, 40.0f, 64.0f, 100.0f, 160.0f};
+        for (float rr : radii) {
+            if (a.shore_m >= 0.0f) break;
+            for (int k = 0; k < 16; ++k) {
+                const float th = float(k) * 0.3926991f;
+                if (wg.height(ear[0] + rr * std::cos(th), ear[2] + rr * std::sin(th)) < 0.0f) { a.shore_m = rr; break; }
+            }
+        }
+        // Trees round the ear.
+        a.trees = 0;
+        for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+            const float dx = t.x - ear[0], dz = t.z - ear[2];
+            if (dx * dx + dz * dz < 18.0f * 18.0f) ++a.trees;
+        }
+    }
+    in.canopy = (std::min)(1.0f, float(a.trees) / 12.0f);
+    // The sea's size: the swell and the wind sea (about 0.02 U^2 of
+    // significant height, as --sea-report tabulates it), together.
+    const float windsea = (std::min)(4.0f, 0.02f * ws.sea_wind * ws.sea_wind);
+    a.sea_hs = std::sqrt(ws.swell_hs * ws.swell_hs + windsea * windsea);
+    in.swell_s = (std::min)(13.0f, 5.0f + 1.6f * a.sea_hs);
+    in.surf = a.shore_m < 0.0f ? 0.0f
+                               : (0.35f + 0.3f * (std::min)(a.sea_hs, 3.0f)) /
+                                     (1.0f + std::pow(a.shore_m / 30.0f, 1.5f));
+    if (g_renderer.camera_underwater()) { in.wind = in.rain = in.surf = 0.0f; in.drip = 0.0f; }
+    // Fires: every flame within 30 m, nearest first.
+    std::vector<std::pair<float, const engine::LocalLight*> > flames;
+    for (const engine::LocalLight& l : g_renderer.lights()) {
+        if (l.flicker <= 0.0f) continue;   // a flame, by the engine's own word (spark_frame)
+        const float dx = l.pos[0] - ear[0], dy = l.pos[1] - ear[1], dz = l.pos[2] - ear[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < 30.0f * 30.0f) flames.push_back(std::make_pair(d2, &l));
+    }
+    std::sort(flames.begin(), flames.end(), [](const std::pair<float, const engine::LocalLight*>& x,
+                                           const std::pair<float, const engine::LocalLight*>& y) { return x.first < y.first; });
+    a.fires = (std::min)(int(flames.size()), engine::audio::Audio::kFires);
+    for (int i = 0; i < a.fires; ++i) {
+        for (int k = 0; k < 3; ++k) a.fire_pos[i][k] = flames[size_t(i)].second->pos[k];
+        a.fire_lm[i] = flames[size_t(i)].second->lumens;
+    }
+    return a;
+}
+
+// A strike heard: once per strike, as it begins, delayed by its distance
+// over the speed of sound.
+void thunder_frame() {
+    static uint32_t last_id = 0xFFFFFFFFu;
+    static bool was = false;
+    const engine::Strike& st = g_renderer.strike();
+    if (st.active && (!was || st.id != last_id)) {
+        ++g_thunder_posted;
+        g_audio.thunder(st.distance, st.distance / engine::audio::kSpeedOfSound);
+    }
+    was = st.active;
+    last_id = st.id;
+}
+
+// The ear is at the character's head (ear_position), facing the view's own
 // forward, so left and right are the screen's. Paused, the world ducks.
 void audio_frame() {
     if (!g_audio.running()) return;
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
-    const float at[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float at[3];
+    ear_position(at);
     g_audio.set_listener(at, fwd);
     g_audio.set_ducked(g_paused);
+    // The slow half (the shore's rings, the trees) twice a second.
+    static double slow_t = -1.0;
+    const double now = sound_clock();
+    const bool slow = now - slow_t > 0.5;
+    if (slow) slow_t = now;
+    g_amb = ambience_probe(slow);
+    g_audio.set_ambience(g_amb.in);
+    g_audio.set_fires(g_amb.fire_pos, g_amb.fire_lm, g_amb.fires);
+    thunder_frame();
 }
 
 // A step HEARD (footstep_frame decides when): on wood where a built piece
@@ -14613,6 +14747,24 @@ void rms(engine::audio::Audio& a, uint64_t frames, double& l, double& r) {
     r = got ? std::sqrt(sr / double(got)) : 0.0;
 }
 
+// RMS of the mono mix and its zero-crossing rate (crossings a second), a
+// cheap stand-in for brightness: hiss crosses often, rumble seldom.
+void mono_stats(engine::audio::Audio& a, uint64_t frames, double& rms_out, double& zcr) {
+    std::vector<float> buf(size_t(frames) * 2, 0.0f);
+    const uint64_t got = a.read(buf.data(), frames);
+    double s2 = 0.0;
+    uint64_t cross = 0;
+    float prev = 0.0f;
+    for (uint64_t i = 0; i < got; ++i) {
+        const float m = 0.5f * (buf[size_t(i) * 2] + buf[size_t(i) * 2 + 1]);
+        s2 += double(m) * m;
+        if ((m >= 0.0f) != (prev >= 0.0f)) ++cross;
+        prev = m;
+    }
+    rms_out = got ? std::sqrt(s2 / double(got)) : 0.0;
+    zcr = got ? double(cross) * double(a.sample_rate()) / double(got) : 0.0;
+}
+
 }  // namespace audio_test
 
 int run_audio_test() {
@@ -14753,6 +14905,158 @@ int run_audio_test() {
                       w_duck / (w_on + 1e-12), ui_duck / (ui_on + 1e-12));
         check(w_duck / (w_on + 1e-12) < 0.35 && ui_duck / (ui_on + 1e-12) > 0.9, buf);
         A.shutdown();
+    }
+
+    // --- F. the environment, synthesised (phase 2) -------------------------
+    // Each bed alone, on a fresh mixer so nothing carries over, eased in for
+    // a second before it is measured.
+    std::fprintf(f, "F. the synthesised environment\n");
+    {
+        Audio E;
+        engine::Camera cam;
+        cam.yaw = 0.6f;
+        float fwd[3], right[3], up[3];
+        cam.basis(fwd, right, up);
+        const float o[3] = {0.0f, 0.0f, 0.0f};
+        const uint64_t rate = 48000;
+        auto fresh = [&]() {
+            E.shutdown();
+            std::string e2;
+            const bool ok = E.init(&T, false, e2);
+            E.set_listener(o, fwd);
+            return ok;
+        };
+        // Set the beds, ease for `warm` s, then measure `secs` s.
+        auto bed = [&](const engine::audio::AmbienceInput& in, double& r, double& z, double warm = 1.5, double secs = 2.0) {
+            fresh();
+            E.set_ambience(in);
+            double ignore_r, ignore_z;
+            mono_stats(E, uint64_t(warm * rate), ignore_r, ignore_z);
+            mono_stats(E, uint64_t(secs * rate), r, z);
+        };
+        engine::audio::AmbienceInput quiet;
+        double r0, z0;
+        bed(quiet, r0, z0);
+        std::snprintf(buf, sizeof buf, "every bed silent with nothing to say: rms %.6f", r0);
+        check(r0 < 1e-5, buf);
+        engine::audio::AmbienceInput w;
+        double rw3, zw3, rw9, zw9, rw18, zw18;
+        w.wind = 3.0f; bed(w, rw3, zw3);
+        w.wind = 9.0f; bed(w, rw9, zw9);
+        w.wind = 18.0f; bed(w, rw18, zw18);
+        std::snprintf(buf, sizeof buf, "wind rises with the speed: 3 m/s %.4f, 9 m/s %.4f, 18 m/s %.4f", rw3, rw9, rw18);
+        check(rw3 > 1e-4 && rw9 > 1.5 * rw3 && rw18 > 1.5 * rw9, buf);
+        w.open = 0.0f;
+        double rws, zws;
+        bed(w, rws, zws);
+        std::snprintf(buf, sizeof buf, "sheltered (open 0) the gale is %.4f of itself", rws / (rw18 + 1e-12));
+        check(rws < 0.05 * rw18, buf);
+        w.open = 1.0f; w.wind = 8.0f;
+        double rl0, zl0, rl1, zl1;
+        bed(w, rl0, zl0);
+        w.canopy = 1.0f;
+        bed(w, rl1, zl1);
+        std::snprintf(buf, sizeof buf, "trees round the ear add leaves: brighter (%.0f against %.0f crossings/s) and louder (%.4f against %.4f)",
+                      zl1, zl0, rl1, rl0);
+        check(zl1 > 1.5 * zl0 && rl1 > rl0, buf);
+        engine::audio::AmbienceInput rn;
+        double rr3, zr3, rr10, zr10;
+        rn.rain = 0.3f; bed(rn, rr3, zr3);
+        rn.rain = 1.0f; bed(rn, rr10, zr10);
+        std::snprintf(buf, sizeof buf, "rain rises with the downpour (%.4f, %.4f) and is far brighter than wind (%.0f against %.0f crossings/s)",
+                      rr3, rr10, zr10, zw18);
+        check(rr3 > 1e-4 && rr10 > 1.3 * rr3 && zr10 > 3.0 * zw18, buf);
+        rn.roof = 1.0f;
+        double rrf, zrf;
+        bed(rn, rrf, zrf);
+        std::snprintf(buf, sizeof buf, "under a roof the rain drums duller: %.0f crossings/s against %.0f in the open, rms %.4f", zrf, zr10, rrf);
+        check(zrf < 0.6 * zr10 && rrf > 1e-3, buf);
+        rn.roof = 0.0f; rn.rain = 0.0f; rn.drip = 1.0f; rn.canopy = 1.0f;
+        double rd, zd;
+        bed(rn, rd, zd, 1.5, 4.0);
+        std::snprintf(buf, sizeof buf, "drips off the crowns after the rain: rms %.4f", rd);
+        check(rd > 1e-4, buf);
+        // Surf: breakers come and go. RMS in quarter-second windows over
+        // three periods of a 4 s swell.
+        {
+            fresh();
+            engine::audio::AmbienceInput sf;
+            sf.surf = 1.0f;
+            sf.swell_s = 4.0f;
+            E.set_ambience(sf);
+            double ig, igz;
+            mono_stats(E, rate * 4, ig, igz);
+            double lo = 1e9, hi = 0.0;
+            for (int k = 0; k < 48; ++k) {
+                double r, z;
+                mono_stats(E, rate / 4, r, z);
+                lo = (std::min)(lo, r);
+                hi = (std::max)(hi, r);
+            }
+            std::snprintf(buf, sizeof buf, "surf breaks in waves: quarter-second level %.4f to %.4f (x%.1f) over 12 s", lo, hi, hi / (lo + 1e-12));
+            check(lo > 1e-4 && hi > 2.0 * lo, buf);
+        }
+        // Thunder: 686 m away is two seconds late.
+        {
+            fresh();
+            E.thunder(686.0f, 686.0f / engine::audio::kSpeedOfSound);
+            double ra, za, rb, zb;
+            mono_stats(E, uint64_t(1.85 * rate), ra, za);
+            mono_stats(E, uint64_t(1.5 * rate), rb, zb);
+            std::snprintf(buf, sizeof buf, "thunder 686 m off: %.5f in the first 1.85 s, %.4f after -- 2 s late, as sound is", ra, rb);
+            check(ra < 1e-4 && rb > 5e-3, buf);
+            fresh();
+            E.thunder(300.0f, 0.0f);
+            double rn3, zn3;
+            mono_stats(E, rate * 2, rn3, zn3);
+            fresh();
+            E.thunder(3000.0f, 0.0f);
+            double rf3, zf3;
+            mono_stats(E, rate * 2, rf3, zf3);
+            std::snprintf(buf, sizeof buf, "near thunder is louder and sharper than far: 300 m rms %.4f, %.0f crossings/s; 3 km %.4f, %.0f", rn3, zn3, rf3, zf3);
+            check(rn3 > 2.0 * rf3 && zn3 > 1.5 * zf3, buf);
+        }
+        // A fire, placed: to the right is on the right.
+        {
+            fresh();
+            const float fp[1][3] = {{right[0] * 3.0f, 0.0f, right[2] * 3.0f}};
+            const float lm[1] = {1500.0f};
+            E.set_fires(fp, lm, 1);
+            double l, r;
+            rms(E, rate, l, r);
+            rms(E, rate * 2, l, r);
+            std::snprintf(buf, sizeof buf, "a campfire 3 m to the right crackles on the right: L %.4f R %.4f", l, r);
+            check(r > 1.5 * l && r > 1e-3, buf);
+            // A fire fades out over a couple of seconds (its size eases, so a
+            // voice handed to another fire does not click); listen after.
+            E.set_fires(fp, lm, 0);
+            rms(E, rate * 3, l, r);
+            rms(E, rate, l, r);
+            std::snprintf(buf, sizeof buf, "... and has gone quiet 3 s after it went out: %.6f", l + r);
+            check(l + r < 1e-4, buf);
+        }
+        // WHAT IT COSTS: every bed at full, four fires and a roll of
+        // thunder, ten seconds rendered as fast as it will go. This is the
+        // mixer's own thread, not the frame's, so the measure is the share
+        // of one core it takes in real time.
+        {
+            fresh();
+            engine::audio::AmbienceInput all;
+            all.wind = 16.0f; all.gust = 0.8f; all.rain = 1.0f; all.drip = 1.0f; all.canopy = 1.0f;
+            all.roof = 0.5f; all.surf = 1.2f; all.swell_s = 6.0f;
+            E.set_ambience(all);
+            const float fp[4][3] = {{2, 0, 0}, {-3, 0, 1}, {0, 0, 4}, {5, 0, -2}};
+            const float lm[4] = {1500, 1500, 200, 13};
+            E.set_fires(fp, lm, 4);
+            E.thunder(400.0f, 0.0f);
+            std::vector<float> scratch(size_t(rate) * 2);
+            const double t0 = sound_clock();
+            for (int k = 0; k < 10; ++k) E.read(scratch.data(), rate);
+            const double ms = (sound_clock() - t0) * 1000.0;
+            std::snprintf(buf, sizeof buf, "every bed at full, 4 fires and thunder: 10 s of sound in %.1f ms, %.2f%% of a core", ms, ms / 100.0);
+            check(ms < 1000.0, buf);
+        }
+        E.shutdown();
     }
 
     // --- C. one table ------------------------------------------------------
@@ -33072,6 +33376,30 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                          sound_posts("footstep"), sound_posts("footstep_wood"), travelled,
                          sound_posts("footstep") + sound_posts("footstep_wood") > 0 ? "PASS"
                                                                                   : "FAIL -- no step was ever posted");
+            // What the synthesised beds would be told here (ADR-020 phase 2),
+            // through the same function the window feeds them with.
+            {
+                // The EAR, which is the head and not the camera behind it.
+                float ear[3];
+                ear_position(ear);
+                const float head_y = g_feet[1] + kEyeAboveFeet - kCrouchCamDrop * g_crouch_cam;
+                const float dh = std::sqrt((ear[0] - g_feet[0]) * (ear[0] - g_feet[0]) +
+                                           (ear[1] - head_y) * (ear[1] - head_y) + (ear[2] - g_feet[2]) * (ear[2] - g_feet[2]));
+                const float dc = std::sqrt((ear[0] - g_camera.x) * (ear[0] - g_camera.x) +
+                                           (ear[1] - g_camera.y) * (ear[1] - g_camera.y) +
+                                           (ear[2] - g_camera.z) * (ear[2] - g_camera.z));
+                std::fprintf(f, "the ear: %.2f m from the head, %.2f m from the camera (%.1f m behind) -- %s\n", dh, dc,
+                             g_cam_dist_now, dh < 0.05f && (g_cam_dist_now < 0.5f || dc > 0.5f) ? "PASS, at the head"
+                                                                                                  : "FAIL -- not at the head");
+                const AmbienceProbe a = ambience_probe(true);
+                const engine::audio::AmbienceInput& ai = a.in;
+                const bool ok = ai.wind > 0.0f && ai.open > 0.3f;
+                std::fprintf(f, "ambience: wind %.1f m/s at the ear (gust %.2f), rain %.2f, drips %.2f, open %.2f, roof %.0f, "
+                                "%d trees within 18 m, sea %s (Hs %.1f m, surf %.2f, breakers every %.1f s), %d fires; %s\n",
+                             ai.wind, ai.gust, ai.rain, ai.drip, ai.open, ai.roof, a.trees,
+                             a.shore_m < 0.0f ? "none within 160 m" : (std::to_string(int(a.shore_m)) + " m off").c_str(),
+                             a.sea_hs, ai.surf, ai.swell_s, a.fires, ok ? "PASS" : "FAIL -- the beds would hear no wind outdoors");
+            }
             std::fprintf(f, "character: %s; camera %.1f m behind (wanted %.1f)%s; speed %.2f m/s, gait phase %.2f, "
                             "run %.2f, planted-foot drop %.3f m\n",
                          (g_renderer.character().note() + "; " +

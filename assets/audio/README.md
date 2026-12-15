@@ -9,10 +9,12 @@ the engine never names a file.
 | --- | --- | --- | --- |
 | `kenney/rpg/` | [RPG Audio](https://kenney.nl/assets/rpg-audio), Kenney, 2014 | 51 | CC0 (`License.txt`) |
 | `kenney/impact/` | [Impact Sounds](https://kenney.nl/assets/impact-sounds), Kenney, 2019 | 130 | CC0 (`License.txt`) |
-| `kenney/interface/` | [Interface Sounds](https://kenney.nl/assets/interface-sounds), Kenney | 100 | CC0 (`License.txt`) |
 
 Each folder is the pack's `Audio/` folder as shipped (Ogg Vorbis), plus its
 licence; the previews and shortcuts are left out. Downloaded 2026-12-14.
+Kenney's Interface Sounds were tried for the menus and taken out the same day:
+they read as science fiction in this world, so the interface uses quiet
+leather and paper from RPG Audio instead.
 
 Kenney's site refuses scripted downloads, so a pack is added by hand: download
 it from the page, unzip, copy `Audio/*.ogg` and `License.txt` into a folder

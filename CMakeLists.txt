@@ -281,6 +281,7 @@ if(BIOMES2_ENGINE)
     engine/player/stealth.cpp
     engine/audio/audio_table.cpp
     engine/audio/audio.cpp
+    engine/audio/synth.cpp
     engine/player/swing_volume.cpp
     engine/mobs/combat.cpp
     engine/mobs/creature_table.cpp

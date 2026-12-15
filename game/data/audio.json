@@ -43,14 +43,14 @@
     {"id": "build_remove", "files": ["kenney/impact/impactWood_light_000.ogg", "kenney/impact/impactWood_light_001.ogg", "kenney/impact/impactWood_light_002.ogg", "kenney/impact/impactWood_light_003.ogg", "kenney/impact/impactWood_light_004.ogg"],
      "volume": 0.7, "pitch": [0.8, 0.92], "min_m": 2, "max_m": 50, "voices": 2},
 
-    {"_note": "The interface: never placed, never through the environment."},
-    {"id": "ui_open", "files": ["kenney/interface/open_001.ogg", "kenney/interface/open_002.ogg", "kenney/interface/open_003.ogg", "kenney/interface/open_004.ogg"],
-     "bus": "ui", "volume": 0.5, "voices": 2},
-    {"id": "ui_close", "files": ["kenney/interface/close_001.ogg", "kenney/interface/close_002.ogg", "kenney/interface/close_003.ogg", "kenney/interface/close_004.ogg"],
-     "bus": "ui", "volume": 0.5, "voices": 2},
-    {"id": "ui_click", "files": ["kenney/interface/click_001.ogg", "kenney/interface/click_002.ogg", "kenney/interface/click_003.ogg", "kenney/interface/click_004.ogg", "kenney/interface/click_005.ogg"],
-     "bus": "ui", "volume": 0.45, "cooldown_s": 0.03, "voices": 3},
-    {"id": "ui_error", "files": ["kenney/interface/error_001.ogg", "kenney/interface/error_002.ogg", "kenney/interface/error_003.ogg", "kenney/interface/error_004.ogg"],
-     "bus": "ui", "volume": 0.45, "voices": 2}
+    {"_note": "The interface: never placed, never through the environment. Quiet and made of the world's own stuff -- leather, a strap, paper -- rather than synthetic beeps; the Interface slider in Options takes it to silence."},
+    {"id": "ui_open", "files": ["kenney/rpg/handleSmallLeather.ogg", "kenney/rpg/beltHandle1.ogg"],
+     "bus": "ui", "volume": 0.16, "pitch": [0.95, 1.05], "voices": 2},
+    {"id": "ui_close", "files": ["kenney/rpg/handleSmallLeather2.ogg", "kenney/rpg/beltHandle2.ogg"],
+     "bus": "ui", "volume": 0.13, "pitch": [0.88, 0.95], "voices": 2},
+    {"id": "ui_click", "files": ["kenney/rpg/bookFlip1.ogg", "kenney/rpg/bookFlip2.ogg", "kenney/rpg/bookFlip3.ogg"],
+     "bus": "ui", "volume": 0.07, "pitch": [1.15, 1.3], "cooldown_s": 0.05, "voices": 2},
+    {"id": "ui_error", "files": ["kenney/impact/impactSoft_medium_000.ogg", "kenney/impact/impactSoft_medium_001.ogg", "kenney/impact/impactSoft_medium_002.ogg"],
+     "bus": "ui", "volume": 0.14, "pitch": [0.75, 0.85], "voices": 1}
   ]
 }

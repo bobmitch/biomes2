@@ -3072,9 +3072,30 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   seabed all sound like grass; the terrain material under the feet is the
   obvious key, as a data column on archetypes.json's `materials`, never
   a name in code. [Sound]
-- **No environment yet**: no ambience (phase 2), no occlusion, reverb or
-  underwater filter (phase 3). A chop behind a hill is as clear as one in
-  front. [Sound]
+- **No occlusion, reverb or underwater filter yet** (phase 3). A chop behind
+  a hill is as clear as one in front, a cave does not echo, and under water
+  the beds simply go silent. [Sound]
+- **The beds (phase 2) are first guesses by ear-less arithmetic.** Their
+  levels and characters were set against `--audio-test`'s measurements, not
+  listened to at length: wind at 18 m/s is 0.15 rms against a footstep's
+  peaks, surf at a beach 0.05-0.22. Tune in `synth.cpp`'s constants (they
+  are not in data yet -- a `beds` block in audio.json is the obvious home).
+  [Sound]
+- **No birds, insects or night sounds**: what lives in a biome by the hour
+  is recordings or careful synthesis, not filtered noise. [Sound]
+- **A fire handed to another voice jumps**: the four fire voices go to the
+  four nearest flames each frame, so walking past a camp of six can move a
+  voice's position from one fire to another in a frame (its level eases, its
+  place does not). Sticky assignment by light id would fix it. [Sound]
+- **The ear is at the head, but its SHELTER is measured at the camera**:
+  `Renderer::ear_openness` is the heightfield GI's open sky and the build
+  enclosure, both computed for the camera. In third person, standing in a
+  hut's doorway with the camera outside (or the reverse), the beds take the
+  camera's shelter. Measuring the enclosure at a second point is what
+  `BuildField::body_light` already does for the body's light. [Sound]
+- **Wind does not grow with height** and a hilltop sounds like a valley at
+  the same gust; and the shore probe reads the GENERATED height, so a beach
+  dredged into a harbour still sounds like the beach it was. [Sound]
 - **A jump and a punch are still `db` in the table but nothing else is**:
   a creature cannot hear a tree land, a log roll or a build placed. Giving
   those a `db` is a row each; feeding them to `perception` needs a sound

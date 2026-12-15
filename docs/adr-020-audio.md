@@ -1,6 +1,6 @@
 # ADR-020: Audio -- miniaudio, one event table, procedural ambience
 
-Status: phase 1 built (2026-12-14); phases 2-4 proposed.
+Status: phases 1 and 2 built (2026-12-14); phases 3-4 proposed.
 
 The engine has no sound at all. What it has is a NOISE MODEL: `stealth.h`
 gives every action a loudness in dB (a jog 60, the axe 82, a dig 78) that
@@ -153,7 +153,8 @@ plays.
 - `engine/audio/audio_table.{h,cpp}` (the table, no device) and
   `engine/audio/audio.{h,cpp}` (the mixer). `game/data/audio.json`, 22
   events over 101 files of `assets/audio/kenney/` (RPG Audio, Impact Sounds
-  and Interface Sounds, all CC0, 3.3 MB).
+  CC0; Interface Sounds was tried and dropped -- it read as science
+  fiction -- so the menus use quiet leather and paper from RPG Audio).
 - `sound(id, pos, gain)` in `main.cpp` is the only way the game makes a
   noise, and it COUNTS every post per event whether or not a device is
   open (`sound_posts`), which is what lets a headless mode assert the
@@ -166,6 +167,52 @@ plays.
   (inverse, min 1 m); the pause duck leaves the world at 0.25 and the
   interface at 1.00; an axe at 90 dB is heard from 631 m by a 34 dB ear
   where 82 dB reaches 251 m.
+
+## Phase 2 as built: the beds
+
+- `engine/audio/synth.{h,cpp}`: plain C++ DSP (xorshift white, Kellet pink,
+  leaky brown, a Chamberlin state-variable filter, decaying bursts), no
+  miniaudio, so a bed renders into a buffer anywhere. `audio.cpp` wraps each
+  as a miniaudio DATA SOURCE that never ends and plays it on the ambience
+  bus: wind, rain and surf stereo and unplaced, thunder mono and unplaced,
+  four fire voices mono and PLACED. The main thread sets atomic targets and
+  the mixer eases every parameter per 512-frame block, so nothing clicks.
+- **Wind**: pink noise through a band-pass whose centre rises with the speed
+  (180 Hz + 38 Hz per m/s), swelling every 1.5-4 s by the weather's
+  gustiness, a rumble under it past 8 m/s, and LEAVES -- bright fluttering
+  noise -- scaled by the trees within 18 m.
+- **Rain**: a 5 kHz hiss and sharp drops in the open; under something BUILT
+  overhead a duller drumming on the boards (850 Hz, dull drops); slow fat
+  drips under trees while the crowns are wet.
+- **Surf**: a deep rumble that never stops and a wash per breaker that rises,
+  crashes brighter and drains; breakers come at 5 + 1.6 Hs seconds, each
+  varied. How loud is how near the GENERATED shoreline is (rings to 160 m
+  round the ear, so a pit dug below sea level is no beach) and how big the
+  sea is.
+- **Fire**: crackle (mostly ticks, now and then a snap, ~20 a second at a
+  campfire's 1500 lm) over a low roar, at each of the four nearest flames
+  within 30 m -- `flicker > 0`, the engine's own word for a flame.
+- **Thunder**: every strike, once, `distance / 343` s after the flash; a
+  roll darker and longer the further it was, its level wandering as it
+  rolls, and a CRACK before it inside 900 m.
+- **Shelter**: everything scales by the ear's openness -- the heightfield
+  GI's geometric open sky (caves, pits) times what a building leaves
+  (`Renderer::ear_openness`). Under water every bed is silent until phase 3.
+- **The ear is the character's head** on foot and the camera only when
+  flying (`ear_position`); it faces the camera's forward, so panning stays
+  the screen's. The camera was the first choice and was wrong: in third
+  person it is 4.5 m behind the body, so a fire the character stood beside
+  was heard from somewhere else.
+- `ambience_probe()` in main.cpp builds the input, used by the window every
+  frame and by `--walk`'s report, so a headless check reads what the window
+  feeds the beds.
+- Measured (`--audio-test` F): silent at nothing; wind 0.006 / 0.034 / 0.147
+  rms at 3 / 9 / 18 m/s and gone sheltered; leaves 4x the crossings of bare
+  wind; rain 30k crossings a second against wind's 2k, halved under a roof;
+  surf x4.8 between breaker and trough; thunder 686 m off silent for 1.85 s
+  and loud after; 300 m thunder 2.5x louder and 3x sharper than 3 km; a fire
+  3 m right 5x louder on the right; everything at once **1.2% of one core**
+  on the mixer's own thread.
 
 ## Phases
 

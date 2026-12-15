@@ -25,6 +25,58 @@ struct EventState {
     int last_file = -1;
 };
 
+// A synthesised bed as a miniaudio data source: the base miniaudio needs
+// first, then which bed and its format. It never ends -- a bed with nothing
+// to say renders silence -- so the sound playing it is started once.
+enum class BedKind { Wind, Rain, Surf, Fire, Thunder };
+struct BedSource {
+    ma_data_source_base base;
+    BedKind kind;
+    void* bed;
+    ma_uint32 channels;
+    ma_uint32 rate;
+};
+
+ma_result bed_read(ma_data_source* ds, void* out, ma_uint64 frames, ma_uint64* got) {
+    BedSource* b = static_cast<BedSource*>(ds);
+    float* o = static_cast<float*>(out);
+    // In blocks, so a bed's parameter easing steps at a steady rate however
+    // the mixer slices its reads.
+    ma_uint64 done = 0;
+    while (done < frames) {
+        const int n = int((std::min)(frames - done, ma_uint64(512)));
+        float* p = o + done * b->channels;
+        switch (b->kind) {
+        case BedKind::Wind: static_cast<engine::audio::WindBed*>(b->bed)->render(p, n, int(b->channels)); break;
+        case BedKind::Rain: static_cast<engine::audio::RainBed*>(b->bed)->render(p, n, int(b->channels)); break;
+        case BedKind::Surf: static_cast<engine::audio::SurfBed*>(b->bed)->render(p, n, int(b->channels)); break;
+        case BedKind::Fire: static_cast<engine::audio::FireVoice*>(b->bed)->render(p, n); break;
+        case BedKind::Thunder: static_cast<engine::audio::ThunderVoice*>(b->bed)->render(p, n); break;
+        }
+        done += ma_uint64(n);
+    }
+    if (got) *got = frames;
+    return MA_SUCCESS;
+}
+ma_result bed_seek(ma_data_source*, ma_uint64) { return MA_SUCCESS; }
+ma_result bed_format(ma_data_source* ds, ma_format* fmt, ma_uint32* ch, ma_uint32* rate, ma_channel* map, size_t cap) {
+    BedSource* b = static_cast<BedSource*>(ds);
+    if (fmt) *fmt = ma_format_f32;
+    if (ch) *ch = b->channels;
+    if (rate) *rate = b->rate;
+    if (map) ma_channel_map_init_standard(ma_standard_channel_map_default, map, cap, b->channels);
+    return MA_SUCCESS;
+}
+ma_result bed_cursor(ma_data_source*, ma_uint64* c) { if (c) *c = 0; return MA_NOT_IMPLEMENTED; }
+ma_result bed_length(ma_data_source*, ma_uint64* l) { if (l) *l = 0; return MA_NOT_IMPLEMENTED; }
+ma_data_source_vtable g_bed_vtable = {bed_read, bed_seek, bed_format, bed_cursor, bed_length, nullptr, 0};
+
+// A bed and the sound that plays it.
+struct Bed {
+    std::unique_ptr<BedSource> src;
+    std::unique_ptr<ma_sound> snd;
+};
+
 }  // namespace
 
 struct Audio::Impl {
@@ -41,6 +93,65 @@ struct Audio::Impl {
     uint64_t order = 0;
     uint32_t rng = 0x9E3779B9u;
     float listener[3] = {0.0f, 0.0f, 0.0f};
+    // The environment (decision 5).
+    std::unique_ptr<engine::audio::WindBed> wind;
+    std::unique_ptr<engine::audio::RainBed> rain;
+    std::unique_ptr<engine::audio::SurfBed> surf;
+    std::unique_ptr<engine::audio::ThunderVoice> thunder;
+    std::unique_ptr<engine::audio::FireVoice> fire[Audio::kFires];
+    std::vector<Bed> beds;   // wind, rain, surf, thunder, then the fires
+
+    bool add_bed(BedKind kind, void* bed, ma_uint32 channels, bool spatial, std::string& err) {
+        Bed b;
+        b.src.reset(new BedSource);
+        b.src->kind = kind;
+        b.src->bed = bed;
+        b.src->channels = channels;
+        b.src->rate = ma_engine_get_sample_rate(&engine);
+        ma_data_source_config dc = ma_data_source_config_init();
+        dc.vtable = &g_bed_vtable;
+        if (ma_data_source_init(&dc, &b.src->base) != MA_SUCCESS) { err = "a bed's data source"; return false; }
+        b.snd.reset(new ma_sound);
+        if (ma_sound_init_from_data_source(&engine, &b.src->base, 0, &bus[int(Bus::Ambience)], b.snd.get()) != MA_SUCCESS) {
+            ma_data_source_uninit(&b.src->base);
+            err = "a bed's sound";
+            return false;
+        }
+        ma_sound_set_spatialization_enabled(b.snd.get(), spatial ? MA_TRUE : MA_FALSE);
+        if (spatial) {
+            ma_sound_set_attenuation_model(b.snd.get(), ma_attenuation_model_inverse);
+            ma_sound_set_min_distance(b.snd.get(), 1.5f);
+            ma_sound_set_max_distance(b.snd.get(), 30.0f);
+            ma_sound_set_doppler_factor(b.snd.get(), 0.0f);
+        }
+        ma_sound_start(b.snd.get());
+        beds.push_back(std::move(b));
+        return true;
+    }
+
+    bool build_beds(std::string& err) {
+        const float fs = float(ma_engine_get_sample_rate(&engine));
+        wind.reset(new engine::audio::WindBed(fs));
+        rain.reset(new engine::audio::RainBed(fs));
+        surf.reset(new engine::audio::SurfBed(fs));
+        thunder.reset(new engine::audio::ThunderVoice(fs));
+        if (!add_bed(BedKind::Wind, wind.get(), 2, false, err) || !add_bed(BedKind::Rain, rain.get(), 2, false, err) ||
+            !add_bed(BedKind::Surf, surf.get(), 2, false, err) || !add_bed(BedKind::Thunder, thunder.get(), 1, false, err))
+            return false;
+        for (int i = 0; i < Audio::kFires; ++i) {
+            fire[i].reset(new engine::audio::FireVoice(fs, 0xF14E0000u + uint32_t(i) * 7919u));
+            if (!add_bed(BedKind::Fire, fire[i].get(), 1, true, err)) return false;
+        }
+        return true;
+    }
+
+    void drop_beds() {
+        for (Bed& b : beds) {
+            ma_sound_uninit(b.snd.get());
+            ma_data_source_uninit(&b.src->base);
+        }
+        beds.clear();
+    }
 
     float rand01() {
         rng ^= rng << 13;
@@ -137,7 +248,7 @@ bool Audio::init(const AudioTable* table, bool device, std::string& err, uint32_
         p.apply_bus(b);
     }
     ma_engine_set_volume(&p.engine, p.master);
-    if (!p.build_voices(err)) {
+    if (!p.build_voices(err) || !p.build_beds(err)) {
         shutdown();
         return false;
     }
@@ -147,6 +258,7 @@ bool Audio::init(const AudioTable* table, bool device, std::string& err, uint32_
 void Audio::shutdown() {
     Impl& p = *p_;
     if (!p.engine_ok) return;
+    p.drop_beds();
     p.drop_voices();
     for (int b = 0; b < kBusCount; ++b)
         if (p.bus_ok[b]) {
@@ -248,6 +360,30 @@ bool Audio::play(int e, const float* pos, double now, float gain, float pitch) {
     st.last_file = f;
     return true;
 }
+
+void Audio::set_ambience(const AmbienceInput& in) {
+    Impl& p = *p_;
+    if (!p.engine_ok) return;
+    p.wind->set(in);
+    p.rain->set(in);
+    p.surf->set(in);
+}
+
+void Audio::set_fires(const float pos[][3], const float* lumens, int n) {
+    Impl& p = *p_;
+    if (!p.engine_ok) return;
+    for (int i = 0; i < kFires; ++i) {
+        const bool on = i < n && lumens[i] > 0.0f;
+        p.fire[i]->set_size(on ? lumens[i] : 0.0f);
+        if (on) ma_sound_set_position(p.beds[size_t(4 + i)].snd.get(), pos[i][0], pos[i][1], pos[i][2]);
+    }
+}
+
+void Audio::thunder(float distance_m, float delay_s) {
+    if (p_->engine_ok) p_->thunder->post(distance_m, delay_s);
+}
+
+int Audio::thunder_queued() const { return p_->engine_ok ? p_->thunder->queued() : 0; }
 
 void Audio::stop_all() {
     for (EventState& s : p_->ev)
