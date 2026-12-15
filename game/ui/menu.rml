@@ -66,6 +66,8 @@
 					<button class="small" onclick="menu.apply_display()">Apply display</button>
 					<span id="opt-display-now" class="hint"></span>
 				</div>
+				<h2>AUDIO</h2>
+				<div id="opt-audio"></div>
 				<h2>GRAPHICS</h2>
 				<div id="opt-graphics"></div>
 			</div>

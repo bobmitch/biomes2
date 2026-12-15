@@ -3052,3 +3052,66 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   burst uses its own mass-weighted middle, but the fade, the sink and a
   save use `Corpse::centre`.
 
+
+## Sound, phase 1 (ADR-020; built 2026-12-14, what is left)
+
+- **Not yet heard in the window.** `--audio-test` mixes into memory with no
+  device and asserts the levels, the panning, the cap and the duck, and
+  `--fell` asserts the game posts its sounds; nobody has listened to the
+  mix in play. Every volume and pitch in `audio.json` is a first guess.
+  [Sound]
+- **Only the player makes a noise.** Creatures have no voices (phase 4),
+  no footsteps, and their blows on each other and on built pieces are
+  silent; a creature's blow on the PLAYER plays `player_hurt`. [Sound]
+- **No footsteps in water and none crouched.** `footstep_frame` returns
+  off dry ground, and a crouched gait throws no step (as it throws no
+  grit). Wading and swimming want sounds of their own -- Kenney has none,
+  so they belong with the synthesised beds of phase 2. [Sound]
+- **One ground surface.** A step is `footstep` (grass) or `footstep_wood`
+  (a built piece underfoot, by `column_span`). Rock, sand, snow and the
+  seabed all sound like grass; the terrain material under the feet is the
+  obvious key, as a data column on archetypes.json's `materials`, never
+  a name in code. [Sound]
+- **Occlusion is decided once, as a sound starts**: a one-shot that plays on
+  while the player steps behind a wall keeps its route. Fine for foley;
+  a long sound would want re-testing. The ambience beds (wind, rain, surf)
+  are not occluded at all -- they are scaled by the ear's openness instead.
+  [Sound]
+- **Physics knows only what is near the player**: occlusion and the room
+  test against static bodies, which exist round the player (terrain LOD
+  0-2, trunks within 40 m), plus the generated height past 30 m. A building
+  far off, or a dug tunnel's walls out of physics range, are not in it.
+  [Sound]
+- **The room has no material**: a hut and a cave of the same size ring the
+  same; damping follows size only. Pieces carry a material now (ADR-009
+  11b); the rays could read it. [Sound]
+- **No waterline**: the ear is under the sea or not, at -0.15 m against a
+  wavy surface, so a swimmer bobbing at the surface can flick between the
+  two. The camera's own underwater test (`--swim`) has the same edge.
+  [Sound]
+- **The beds (phase 2) are first guesses by ear-less arithmetic.** Their
+  levels and characters were set against `--audio-test`'s measurements, not
+  listened to at length: wind at 18 m/s is 0.15 rms against a footstep's
+  peaks, surf at a beach 0.05-0.22. Tune in `synth.cpp`'s constants (they
+  are not in data yet -- a `beds` block in audio.json is the obvious home).
+  [Sound]
+- **No birds, insects or night sounds**: what lives in a biome by the hour
+  is recordings or careful synthesis, not filtered noise. [Sound]
+- **A fire handed to another voice jumps**: the four fire voices go to the
+  four nearest flames each frame, so walking past a camp of six can move a
+  voice's position from one fire to another in a frame (its level eases, its
+  place does not). Sticky assignment by light id would fix it. [Sound]
+- **The ear is at the head, but its SHELTER is measured at the camera**:
+  `Renderer::ear_openness` is the heightfield GI's open sky and the build
+  enclosure, both computed for the camera. In third person, standing in a
+  hut's doorway with the camera outside (or the reverse), the beds take the
+  camera's shelter. Measuring the enclosure at a second point is what
+  `BuildField::body_light` already does for the body's light. [Sound]
+- **Wind does not grow with height** and a hilltop sounds like a valley at
+  the same gust; and the shore probe reads the GENERATED height, so a beach
+  dredged into a harbour still sounds like the beach it was. [Sound]
+- **A jump and a punch are still `db` in the table but nothing else is**:
+  a creature cannot hear a tree land, a log roll or a build placed. Giving
+  those a `db` is a row each; feeding them to `perception` needs a sound
+  at a POINT rather than the player's own level, which stealth does not
+  model yet. [Sound]

@@ -35,6 +35,22 @@ int l_set_paused(lua_State* L) {
     return 0;
 }
 
+int l_sound(lua_State* L) {
+    Host* h = host_of(L);
+    const char* id = luaL_checkstring(L, 1);
+    bool ok = false;
+    if (h && h->play_sound) {
+        if (lua_isnumber(L, 2) && lua_isnumber(L, 3) && lua_isnumber(L, 4)) {
+            const float p[3] = {float(lua_tonumber(L, 2)), float(lua_tonumber(L, 3)), float(lua_tonumber(L, 4))};
+            ok = h->play_sound(id, p);
+        } else {
+            ok = h->play_sound(id, nullptr);
+        }
+    }
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
 int l_paused(lua_State* L) {
     Host* h = host_of(L);
     lua_pushboolean(L, h && h->paused && h->paused());
@@ -725,6 +741,7 @@ void open_engine_module(lua_State* L, Host* host) {
     static const luaL_Reg fns[] = {
         {"quit", l_quit},
         {"set_paused", l_set_paused},
+        {"sound", l_sound},
         {"paused", l_paused},
         {"capture_mouse", l_capture_mouse},
         {"tunables", l_tunables},

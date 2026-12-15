@@ -1,4 +1,4 @@
--- The player's settings: the display and the "Graphics" tunables, kept in
+-- The player's settings: the display and the "Graphics" and "Audio" tunables, kept in
 -- build/settings.lua as a Lua table (written here, read back with loadfile).
 -- Under build/ like the saves: per machine, never committed.
 
@@ -46,8 +46,9 @@ end
 -- What there is to save now.
 function settings.capture(widgets)
 	local d = engine.display()
-	local t = {display = {width = d.width, height = d.height, mode = d.mode, vsync = d.vsync}, graphics = {}}
+	local t = {display = {width = d.width, height = d.height, mode = d.mode, vsync = d.vsync}, graphics = {}, audio = {}}
 	for _, tn in ipairs(widgets.group("Graphics")) do t.graphics[tn.id] = engine.get(tn.id) end
+	for _, tn in ipairs(widgets.group("Audio")) do t.audio[tn.id] = engine.get(tn.id) end
 	return t
 end
 
@@ -55,9 +56,11 @@ end
 -- choose one (--res), which must win: it is how a cost is measured at a size.
 function settings.apply(t)
 	if not t then return end
-	if type(t.graphics) == "table" then
-		for id, v in pairs(t.graphics) do
-			if type(v) == "number" then engine.set(id, v) end
+	for _, part in ipairs{t.graphics, t.audio} do
+		if type(part) == "table" then
+			for id, v in pairs(part) do
+				if type(v) == "number" then engine.set(id, v) end
+			end
 		end
 	end
 	if type(t.display) == "table" and not engine.display().forced then

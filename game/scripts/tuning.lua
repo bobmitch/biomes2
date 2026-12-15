@@ -28,7 +28,7 @@ function tuning.init(ctx)
 		engine.log("tuning: could not load game/ui/tuning.rml")
 		return false
 	end
-	groups = widgets.groups("Graphics")
+	groups = widgets.groups{"Graphics", "Audio"}
 	local tabs = {}
 	for i, g in ipairs(groups) do
 		tabs[#tabs + 1] = string.format('<button class="tab" id="tg-%d">%s</button>', i, widgets.escape(g))

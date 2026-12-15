@@ -49,6 +49,7 @@
 #include "engine/player/items.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -116,6 +117,11 @@ public:
     };
 
     void init(Renderer* r, PhysicsWorld* p) { renderer_ = r; physics_ = p; }
+    // What felling SOUNDS like (docs/adr-020-audio.md): an event id, where,
+    // and a gain. Felling knows nothing about audio; the caller hands it
+    // the one function the game makes a noise through.
+    using SoundFn = std::function<void(const char* id, const float pos[3], float gain)>;
+    void set_sound(SoundFn f) { sound_ = std::move(f); }
     // items.json's `logs` block. Without it LogTuning's own defaults stand.
     void set_tuning(const player::LogTuning& t) { tune_ = t; }
     const player::LogTuning& tuning() const { return tune_; }
@@ -458,6 +464,7 @@ private:
     float  tree_health(float trunk_r) const { return float(hits_needed(trunk_r)) * tune_.chop_damage; }
 
     Renderer*     renderer_ = nullptr;
+    SoundFn       sound_;
     PhysicsWorld* physics_ = nullptr;
     player::LogTuning tune_;
     std::unordered_map<uint32_t, uint32_t> colliders_;   // tree id -> body
