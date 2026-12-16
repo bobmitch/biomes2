@@ -456,6 +456,47 @@ float nearest_river(const SeedWorld& w, const WorldParams& wp,
     return best_d;
 }
 
+// ADR-021 decision 7: one segment's section at (x, z), and its signed
+// distance from the waterline. Shared by the carve and the claim.
+static float channel_seg_section(const SeedWorld::ChannelSeg& c, float x, float z, float* waterline) {
+    const float d = river_segment_distance(x, z, c.ax, c.az, c.bx, c.bz);
+    const float t = river_segment_t(x, z, c.ax, c.az, c.bx, c.bz);
+    const float wv = c.wa + (c.wb - c.wa) * t;
+    if (waterline) *waterline = d - wv;
+    const float side = (c.bx - c.ax) * (z - c.az) - (c.bz - c.az) * (x - c.ax) >= 0.0f ? 1.0f : -1.0f;
+    const float u = wv > 0.0f ? d / wv : 1.0f;
+    return channel_section(d, side * (u < 1.0f ? u : 1.0f), wv, c.rim_a + (c.rim_b - c.rim_a) * t,
+                           c.da + (c.db - c.da) * t, c.ka + (c.kb - c.ka) * t, c.slope, c.bend);
+}
+
+float channel_apply(const SeedWorld& w, float x, float z, float h) {
+    if (w.channels.empty() || w.cgrid.empty()) return h;
+    const float R = 0.5f * w.rgrid_cell * static_cast<float>(w.rgrid_n);
+    const int gx = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((x + R) / w.rgrid_cell)));
+    const int gz = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((z + R) / w.rgrid_cell)));
+    const std::vector<int>& bin = w.cgrid[static_cast<size_t>(gz) * w.rgrid_n + gx];
+    for (size_t m = 0; m < bin.size(); ++m) {
+        const float t = channel_seg_section(w.channels[static_cast<size_t>(bin[m])], x, z, nullptr);
+        if (t < h) h = t;
+    }
+    return h;
+}
+
+float channel_distance(const SeedWorld& w, float x, float z) {
+    float best = 3.4e38f;
+    if (w.channels.empty() || w.cgrid.empty()) return best;
+    const float R = 0.5f * w.rgrid_cell * static_cast<float>(w.rgrid_n);
+    const int gx = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((x + R) / w.rgrid_cell)));
+    const int gz = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((z + R) / w.rgrid_cell)));
+    const std::vector<int>& bin = w.cgrid[static_cast<size_t>(gz) * w.rgrid_n + gx];
+    for (size_t m = 0; m < bin.size(); ++m) {
+        float wl = 0.0f;
+        channel_seg_section(w.channels[static_cast<size_t>(bin[m])], x, z, &wl);
+        if (wl < best) best = wl;
+    }
+    return best;
+}
+
 // Ground height with the drainage carved in. The tracing in build_rivers runs
 // against terrain_base, so this is the one place the two must not be confused:
 // carving the surface the rivers were traced on would feed back on itself.
@@ -469,6 +510,9 @@ float terrain_height_nowall(const SeedWorld& w, const WorldParams& wp,
     float rw = 0.0f, rd = 0.0f;
     const float dist = nearest_river(w, wp, x, z, rw, rd);
     if (dist < rw) h = river_carve(h, dist, rw, rd);
+    // ADR-021 decision 7: the channels, after the river's own carve, so a
+    // creek's low reach is cut below the sea inside the dry valley it runs in.
+    h = channel_apply(w, x, z, h);
     // Layer 5b after the carve. A site keeps clear of every channel, so the
     // order only matters to say which wins: the site.
     const int fs = flat_site_at(w, x, z, 0.0f);
@@ -787,6 +831,14 @@ float claimed_distance(const SeedWorld& w, const ArchetypeTable& table,
             if (d < best) best = d;
             if (best < want) return best;
         }
+    }
+    // ADR-021 decision 7: a channel's water claims its ground, as the ring and
+    // the sites do -- trees, rocks, forage, cave mouths, flat sites and sites
+    // all keep off it, and none of them can stamp ground back over it.
+    {
+        const float cd = channel_distance(w, x, z);
+        if (cd < best) best = cd;
+        if (best < want) return best;
     }
     if (!w.flats.empty() && !w.fgrid.empty()) {
         const float R = 0.5f * w.rgrid_cell * static_cast<float>(w.rgrid_n);
@@ -1740,8 +1792,34 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
         s.depth = std::min(3.0f + 2.4f * f, 17.0f);
         w.rivers.push_back(s);
         w.river_seg_level.push_back(filled[k]);
+        w.river_seg_base.push_back(h[k]);
         w.river_seg_drop.push_back(filled[k] - std::max(0.0f, filled[p]));
         if (filled[p] > filled[k]) ++w.river_ascending;
+    }
+
+    // ADR-021 channels: the separate bodies of sea (measurement only).
+    {
+        std::vector<int> body(N, -1);
+        std::vector<int> stack;
+        w.sea_bodies = 0; w.sea_lagoons = 0; w.sea_lagoon_cells.clear();
+        for (int k0 = 0; k0 < N; ++k0) {
+            if (body[k0] >= 0 || !inside[k0] || h[k0] > 0.0f) continue;
+            int cells = 0; bool rim = false;
+            stack.clear(); stack.push_back(k0); body[k0] = w.sea_bodies;
+            while (!stack.empty()) {
+                const int k = stack.back(); stack.pop_back(); ++cells;
+                for (int d = 0; d < 8; ++d) {
+                    const int ni = (k % G) + dxs[d], nj = (k / G) + dzs[d];
+                    if (ni < 0 || ni >= G || nj < 0 || nj >= G) { rim = true; continue; }
+                    const int nk = nj * G + ni;
+                    if (!inside[nk]) { rim = true; continue; }
+                    if (body[nk] >= 0 || h[nk] > 0.0f) continue;
+                    body[nk] = w.sea_bodies; stack.push_back(nk);
+                }
+            }
+            ++w.sea_bodies;
+            if (!rim) { ++w.sea_lagoons; w.sea_lagoon_cells.push_back(cells); }
+        }
     }
 
     // ADR-021 phase 0: the basins the flood filled (measurement only).
@@ -1798,6 +1876,298 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
         }
     }
 
+    // --- ADR-021 decision 7: channels cut below sea level ---------------------
+    w.channels.clear();
+    w.channel_creeks = w.channel_straits = 0;
+    w.channel_m = 0.0f;
+    if (table.channels.present) {
+        const ChannelTable& ct = table.channels;
+        auto cx_of = [&](int k) { return -R + ((k % G) + 0.5f) * step; };
+        auto cz_of = [&](int k) { return -R + ((k / G) + 0.5f) * step; };
+        auto danger_ok = [&](int k) {
+            const float x = cx_of(k), z = cz_of(k);
+            return layer1_danger(x, z, std::sqrt(x * x + z * z) / R, wp, w.s_dang) <= ct.max_danger;
+        };
+        // The separate bodies of sea, and every cell's: the body its flood
+        // path drains to (order puts a parent before its children).
+        std::vector<int> body(N, -1);
+        std::vector<char> rim_body;
+        {
+            std::vector<int> stack;
+            int nb = 0;
+            for (int k0 = 0; k0 < N; ++k0) {
+                if (body[k0] >= 0 || !inside[k0] || h[k0] > 0.0f) continue;
+                bool rim = false;
+                stack.clear(); stack.push_back(k0); body[k0] = nb;
+                while (!stack.empty()) {
+                    const int k = stack.back(); stack.pop_back();
+                    for (int d = 0; d < 8; ++d) {
+                        const int ni = (k % G) + dxs[d], nj = (k / G) + dzs[d];
+                        if (ni < 0 || ni >= G || nj < 0 || nj >= G) { rim = true; continue; }
+                        const int nk = nj * G + ni;
+                        if (!inside[nk]) { rim = true; continue; }
+                        if (body[nk] >= 0 || h[nk] > 0.0f) continue;
+                        body[nk] = nb; stack.push_back(nk);
+                    }
+                }
+                rim_body.push_back(rim ? 1 : 0);
+                ++nb;
+            }
+        }
+        std::vector<int> label(N, -1);
+        for (size_t idx = 0; idx < order.size(); ++idx) {
+            const int k = order[idx];
+            if (!inside[k]) continue;
+            if (h[k] <= 0.0f) label[k] = body[k];
+            else if (parent[k] >= 0) label[k] = label[parent[k]];
+        }
+        // A cell's path down to its sea, the flood's own (valleys first).
+        auto down = [&](int k, std::vector<int>& out) {
+            out.clear();
+            int steps = 0;
+            while (k >= 0 && steps++ < N) {
+                out.push_back(k);
+                if (!inside[k] || h[k] <= 0.0f) break;
+                k = parent[k];
+            }
+        };
+        std::vector<std::vector<int> > chains;     // grid cells, sea end FIRST for creeks
+        std::vector<char> is_strait;
+        std::vector<char> has_head;                 // a creek whose upstream end is its river's head
+        // STRAITS: each enclosed lagoon to its neighbouring sea over the
+        // lowest pass, where two bodies' flood labels meet.
+        {
+            const int nb = static_cast<int>(rim_body.size());
+            std::vector<float> best(nb, 3.4e38f);
+            std::vector<int> bk(nb, -1), bn(nb, -1);
+            for (int k = 0; k < N; ++k) {
+                if (!inside[k] || label[k] < 0) continue;
+                for (int d = 0; d < 8; ++d) {
+                    const int ni = (k % G) + dxs[d], nj = (k / G) + dzs[d];
+                    if (ni < 0 || ni >= G || nj < 0 || nj >= G) continue;
+                    const int nk = nj * G + ni;
+                    if (!inside[nk] || label[nk] < 0 || label[nk] == label[k]) continue;
+                    const int a = label[k];
+                    if (rim_body[a]) continue;             // from each LAGOON
+                    const float sad = std::max(filled[k], filled[nk]);
+                    if (sad < best[a]) { best[a] = sad; bk[a] = k; bn[a] = nk; }
+                }
+            }
+            std::vector<char> joined(nb, 0);
+            std::vector<int> pa, pb;
+            for (int a = 0; a < nb; ++a) {
+                if (bk[a] < 0 || best[a] > ct.max_saddle_m || joined[a]) continue;
+                const int b = label[bn[a]];
+                down(bk[a], pa);
+                down(bn[a], pb);
+                bool ok = true;
+                for (int k : pa) ok = ok && danger_ok(k);
+                for (int k : pb) ok = ok && danger_ok(k);
+                if (!ok) continue;
+                std::vector<int> c(pa.rbegin(), pa.rend());
+                c.insert(c.end(), pb.begin(), pb.end());
+                chains.push_back(c);
+                is_strait.push_back(1);
+                has_head.push_back(0);
+                joined[a] = 1;
+                if (!rim_body[b]) joined[b] = 1;          // two lagoons that chose each other: one strait
+                ++w.channel_straits;
+            }
+        }
+        // CREEKS: each river's low reach, from the sea up while the base
+        // ground stays under creek_max_m, chained between junctions.
+        {
+            std::vector<char> elig(N, 0);
+            for (int k = 0; k < N; ++k)
+                elig[k] = inside[k] && h[k] > 0.0f && h[k] <= ct.creek_max_m && acc[k] >= wp.river_threshold &&
+                          parent[k] >= 0 && danger_ok(k);
+            std::vector<int> kids(N, 0);
+            for (int k = 0; k < N; ++k) if (elig[k]) ++kids[parent[k]];
+            std::vector<char> used(N, 0);
+            for (int k0 = 0; k0 < N; ++k0) {
+                if (!elig[k0] || kids[k0] != 0) continue;   // a chain starts at an upstream end
+                std::vector<int> c;
+                int k = k0;
+                bool sea = false;
+                while (k >= 0) {
+                    c.push_back(k);
+                    if (h[k] <= 0.0f) { sea = true; break; }
+                    if (used[k] && k != k0) { sea = true; break; }   // joins a creek already chained
+                    used[k] = 1;
+                    const int p = parent[k];
+                    if (p < 0 || (!elig[p] && h[p] > 0.0f)) break;
+                    k = p;
+                }
+                if (!sea || c.size() < 3) continue;
+                std::reverse(c.begin(), c.end());                    // sea end first
+                chains.push_back(c);
+                is_strait.push_back(0);
+                has_head.push_back(1);
+                ++w.channel_creeks;
+            }
+            // The downstream parts below a junction: whatever is eligible and
+            // not yet in a chain starts one at its first unused cell.
+            for (int k0 = 0; k0 < N; ++k0) {
+                if (!elig[k0] || used[k0]) continue;
+                bool up_used = false;
+                for (int d = 0; d < 8 && !up_used; ++d) {
+                    const int ni = (k0 % G) + dxs[d], nj = (k0 / G) + dzs[d];
+                    if (ni < 0 || ni >= G || nj < 0 || nj >= G) continue;
+                    const int nk = nj * G + ni;
+                    up_used = elig[nk] && parent[nk] == k0 && used[nk];
+                }
+                if (!up_used) continue;
+                std::vector<int> c;
+                int k = k0;
+                bool sea = false;
+                while (k >= 0) {
+                    c.push_back(k);
+                    if (h[k] <= 0.0f || (used[k] && k != k0)) { sea = true; break; }
+                    used[k] = 1;
+                    const int p = parent[k];
+                    if (p < 0 || (!elig[p] && h[p] > 0.0f)) break;
+                    k = p;
+                }
+                if (!sea || c.size() < 2) continue;
+                // The junction above it, so the two meet.
+                for (int d = 0; d < 8; ++d) {
+                    const int ni = (k0 % G) + dxs[d], nj = (k0 / G) + dzs[d];
+                    if (ni < 0 || ni >= G || nj < 0 || nj >= G) continue;
+                    const int nk = nj * G + ni;
+                    if (elig[nk] && parent[nk] == k0 && used[nk]) { c.insert(c.begin(), nk); break; }
+                }
+                std::reverse(c.begin(), c.end());
+                chains.push_back(c);
+                is_strait.push_back(0);
+                has_head.push_back(0);
+            }
+        }
+        // Each chain: smoothed (Chaikin twice, ends kept), resampled every
+        // node_m, a meander laid sideways to it, widths, depths and the
+        // bend's skew per node, then segments.
+        for (size_t ci = 0; ci < chains.size(); ++ci) {
+            const std::vector<int>& c = chains[ci];
+            std::vector<float> px, pz, pf;
+            for (int k : c) { px.push_back(cx_of(k)); pz.push_back(cz_of(k)); pf.push_back(std::sqrt(acc[k] / wp.river_threshold)); }
+            for (int pass = 0; pass < 2; ++pass) {
+                if (px.size() < 3) break;
+                std::vector<float> qx, qz, qf;
+                qx.push_back(px.front()); qz.push_back(pz.front()); qf.push_back(pf.front());
+                for (size_t i = 0; i + 1 < px.size(); ++i) {
+                    qx.push_back(0.75f * px[i] + 0.25f * px[i + 1]); qz.push_back(0.75f * pz[i] + 0.25f * pz[i + 1]);
+                    qf.push_back(0.75f * pf[i] + 0.25f * pf[i + 1]);
+                    qx.push_back(0.25f * px[i] + 0.75f * px[i + 1]); qz.push_back(0.25f * pz[i] + 0.75f * pz[i + 1]);
+                    qf.push_back(0.25f * pf[i] + 0.75f * pf[i + 1]);
+                }
+                qx.push_back(px.back()); qz.push_back(pz.back()); qf.push_back(pf.back());
+                px.swap(qx); pz.swap(qz); pf.swap(qf);
+            }
+            // Resample by arc length.
+            std::vector<float> rx, rz, rf, rs;
+            {
+                float acc_s = 0.0f, next = 0.0f;
+                for (size_t i = 0; i + 1 < px.size(); ++i) {
+                    const float dx = px[i + 1] - px[i], dz = pz[i + 1] - pz[i];
+                    const float L = std::sqrt(dx * dx + dz * dz);
+                    while (next <= acc_s + L) {
+                        const float t = L > 0.0f ? (next - acc_s) / L : 0.0f;
+                        rx.push_back(px[i] + dx * t); rz.push_back(pz[i] + dz * t);
+                        rf.push_back(pf[i] + (pf[i + 1] - pf[i]) * t); rs.push_back(next);
+                        next += ct.node_m;
+                    }
+                    acc_s += L;
+                }
+                if (rx.empty() || std::fabs(rx.back() - px.back()) + std::fabs(rz.back() - pz.back()) > 0.01f) {
+                    rx.push_back(px.back()); rz.push_back(pz.back()); rf.push_back(pf.back()); rs.push_back(acc_s);
+                }
+            }
+            const size_t n = rx.size();
+            if (n < 2) continue;
+            const float total = rs.back();
+            // Widths and depths per node.
+            const uint32_t cseed = w.s_channels + static_cast<uint32_t>(ci) * 0x9E3779B1u;
+            const float draw = static_cast<float>((cseed >> 8) & 0xffffu) / 65535.0f;
+            std::vector<float> ww(n), dd(n), rim(n, 0.0f);
+            for (size_t i = 0; i < n; ++i) {
+                const float vary = 1.0f + 0.2f * simplex2(rs[i] / 60.0f, 17.3f, cseed);
+                if (is_strait[ci]) {
+                    ww[i] = (ct.strait_half_width[0] + (ct.strait_half_width[1] - ct.strait_half_width[0]) * draw) * vary;
+                    dd[i] = ct.strait_depth[0] + (ct.strait_depth[1] - ct.strait_depth[0]) * draw;
+                } else {
+                    ww[i] = std::min(ct.creek_half_width[0] + ct.creek_half_width[1] * rf[i], ct.creek_half_width[2]) * vary;
+                    dd[i] = std::min(ct.creek_depth[0] + ct.creek_depth[1] * rf[i], ct.creek_depth[2]);
+                }
+            }
+            // A creek's HEAD: over its last head_m the waterline rises from
+            // sea level to just under the dry valley there, so the water ends
+            // where the bed comes up out of it rather than at a cut wall.
+            if (has_head[ci]) {
+                const float hx = rx[n - 1], hz = rz[n - 1];
+                float rw2 = 0.0f, rd2 = 0.0f;
+                const float rdist = nearest_river(w, wp, hx, hz, rw2, rd2);
+                float valley = terrain_base(w, wp, table, hx, hz, std::sqrt(hx * hx + hz * hz) / R);
+                if (rdist < rw2) valley = river_carve(valley, rdist, rw2, rd2);
+                for (size_t i = 0; i < n; ++i) {
+                    const float from_head = total - rs[i];
+                    if (from_head >= ct.head_m) continue;
+                    const float t = 1.0f - from_head / ct.head_m;           // 0 at the head's start, 1 at the end
+                    const float s = t * t * (3.0f - 2.0f * t);
+                    rim[i] = s * std::max(0.0f, valley - 0.2f);
+                    dd[i] = dd[i] * (1.0f - 0.7f * s);
+                    ww[i] = ww[i] * (1.0f - 0.6f * s);
+                }
+            }
+            // The meander, faded to nothing at both ends so mouths and
+            // junctions stay where the drainage put them. Hash noise along
+            // the arc length: no sin (invariant 9).
+            {
+                float wsum = 0.0f;
+                for (size_t i = 0; i < n; ++i) wsum += ww[i];
+                const float wmean = wsum / static_cast<float>(n);
+                const float lambda = ct.meander_wavelength * 2.0f * wmean;
+                float amp = ct.meander_amplitude * 2.0f * wmean;
+                std::vector<float> ox(n, 0.0f), oz(n, 0.0f);
+                for (size_t i = 1; i + 1 < n; ++i) {
+                    float tx = rx[i + 1] - rx[i - 1], tz = rz[i + 1] - rz[i - 1];
+                    const float tl = std::sqrt(tx * tx + tz * tz);
+                    if (tl <= 0.0f) continue;
+                    tx /= tl; tz /= tl;
+                    const float e0 = std::min(1.0f, rs[i] / (0.5f * lambda));
+                    const float e1 = std::min(1.0f, (total - rs[i]) / (0.5f * lambda));
+                    const float fade = e0 * e0 * (3.0f - 2.0f * e0) * e1 * e1 * (3.0f - 2.0f * e1);
+                    const float m = simplex2(rs[i] / lambda, 3.1f, cseed ^ 0x5A5A5A5Au) * amp * fade;
+                    ox[i] = -tz * m; oz[i] = tx * m;
+                }
+                for (size_t i = 0; i < n; ++i) { rx[i] += ox[i]; rz[i] += oz[i]; }
+            }
+            // The bend's skew from the turning of the path at each node.
+            std::vector<float> kk(n, 0.0f);
+            for (size_t i = 1; i + 1 < n; ++i) {
+                float ax = rx[i] - rx[i - 1], az = rz[i] - rz[i - 1];
+                float bx = rx[i + 1] - rx[i], bz = rz[i + 1] - rz[i];
+                const float la = std::sqrt(ax * ax + az * az), lb = std::sqrt(bx * bx + bz * bz);
+                if (la <= 0.0f || lb <= 0.0f) continue;
+                const float cross = (ax * bz - az * bx) / (la * lb);           // sin of the turn
+                const float curv = cross / (0.5f * (la + lb));
+                float sk = -curv * ww[i] * 4.0f;                                // + deepens the outside (the side turned away from)
+                kk[i] = sk > 1.0f ? 1.0f : (sk < -1.0f ? -1.0f : sk);
+            }
+            for (size_t i = 0; i + 1 < n; ++i) {
+                SeedWorld::ChannelSeg sgm;
+                sgm.ax = rx[i]; sgm.az = rz[i]; sgm.bx = rx[i + 1]; sgm.bz = rz[i + 1];
+                sgm.wa = ww[i]; sgm.wb = ww[i + 1];
+                sgm.rim_a = rim[i]; sgm.rim_b = rim[i + 1];
+                sgm.da = dd[i]; sgm.db = dd[i + 1];
+                sgm.ka = kk[i]; sgm.kb = kk[i + 1];
+                sgm.slope = ct.bank_slope;
+                sgm.bend = ct.bend_deepen;
+                sgm.chain = static_cast<int>(ci);
+                w.channels.push_back(sgm);
+                w.channel_m += std::sqrt((rx[i + 1] - rx[i]) * (rx[i + 1] - rx[i]) + (rz[i + 1] - rz[i]) * (rz[i + 1] - rz[i]));
+            }
+        }
+    }
+
     // Bin the segments so the carve only tests the few that could be near.
     w.rgrid_n = std::max(8, G / 4);
     w.rgrid_cell = 2.0f * R / w.rgrid_n;
@@ -1814,6 +2184,19 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
                 w.rgrid[static_cast<size_t>(j) * w.rgrid_n + i].push_back(static_cast<int>(s));
             }
         }
+    }
+    // ADR-021: the channels, filed into every cell their REACH touches, so a
+    // point reads its own cell alone (Valheim's own trick).
+    w.cgrid.assign(static_cast<size_t>(w.rgrid_n) * w.rgrid_n, std::vector<int>());
+    for (size_t s = 0; s < w.channels.size(); ++s) {
+        const SeedWorld::ChannelSeg& c = w.channels[s];
+        const float pad = std::max(c.wa, c.wb) + kChannelReach;
+        const int i0 = std::max(0, static_cast<int>((std::min(c.ax, c.bx) - pad + R) / w.rgrid_cell));
+        const int i1 = std::min(w.rgrid_n - 1, static_cast<int>((std::max(c.ax, c.bx) + pad + R) / w.rgrid_cell));
+        const int j0 = std::max(0, static_cast<int>((std::min(c.az, c.bz) - pad + R) / w.rgrid_cell));
+        const int j1 = std::min(w.rgrid_n - 1, static_cast<int>((std::max(c.az, c.bz) + pad + R) / w.rgrid_cell));
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) w.cgrid[static_cast<size_t>(j) * w.rgrid_n + i].push_back(static_cast<int>(s));
     }
 }
 
@@ -2447,6 +2830,7 @@ SeedWorld build_world(uint64_t world_seed,
     w.s_flats = feature_seed(world_seed, FEATURE_FLATS);
     w.s_sites = feature_seed(world_seed, FEATURE_SITES);
     w.s_wall  = feature_seed(world_seed, FEATURE_WALL);
+    w.s_channels = feature_seed(world_seed, FEATURE_CHANNELS);
     w.wall_noise_on = wp.wall_noise;
     w.wall_face_on  = wp.wall_face;
     w.wall_talus_on = wp.wall_talus;
@@ -2708,6 +3092,8 @@ void build_flats(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
             // along it: the ring's skirt crosses the middle of a shoulder,
             // passes the endpoint test, and validate measured 26.4 rise/run.
             if (wall_near(w, table, x, z, outer + ft.river_clear)) continue;
+            // ADR-021: nor over a channel's water, which a pad would fill.
+            if (channel_distance(w, x, z) < outer + ft.river_clear) continue;
 
             // The pad: centre, half radius, radius. Its mean is the level.
             const float hc = height_at(x, z);

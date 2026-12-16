@@ -625,6 +625,46 @@ criteria follow (the waterwheel one goes, clay near a channel). A version bump.
   still of a strait and a creek from the ground and from the air, judged by
   eye BEFORE anything else -- the reason the last attempt was dropped.
 
+**Built 2026-12-16 as v39** (v38 is deliberately skipped: the archived
+river-level branch was v38 and a world saved there must not load here).
+`archetypes.json` `channels`; `channel_section` in field.h, dual-compiled;
+the builder at the end of `build_rivers`; `channel_apply` after the river
+carve in `terrain_height_nowall` and `real_apply_channels` in the mesher; a
+channel's water claims its ground through `claimed_distance` and the flat
+sites test it too.
+
+- **What the world offered decided the mix.** Phase 0's reading, extended:
+  ~27 enclosed lagoons a seed (low basins already under sea level, so already
+  water) against only 0.5 km of river within 8 m of sea level -- the rivers
+  are steep and their low reaches short. So the channels are mostly STRAITS
+  joining each lagoon to its neighbouring sea over the lowest pass (where two
+  bodies' flood labels meet, along the flood's own downhill paths), with
+  CREEKS up the river mouths.
+- **The carve needs no soft minimum**, unlike the river levels: every
+  segment's section is measured from SEA LEVEL, not from a level of its own,
+  and the ground is min(ground, every section) -- a min of continuous
+  functions is continuous. The bend's skew is zero on the centreline and at
+  the waterline, and the bank's rise runs to infinity at the reach, so it
+  ends on natural ground and never as a step.
+- **Filed by reach, read from one cell** (Valheim's trick): a point asks only
+  its own bin of the river grid, on the CPU and the GPU alike.
+- **Measured** (200 seeds): 9.5 straits and 1.7 creeks a seed, 2.8 km; 0 of
+  35,487 nodes with ground over their bed; the meander reaches danger 0.60 at
+  its furthest against max_danger 0.5 + 0.1 (tight); spawn 198/200 strict and
+  seed 0's start unmoved; flat sites 2.5 -> 2.1 a seed (the channels claim
+  lowland); LOD agreement 0.91; throughput 464 ns/sample (454). CPU/GPU
+  parity on two channel chunks 0.5 mm and 2 um. `--walk`, `--survival-test`,
+  `--progress-test`, `--boss-test`, `--dive-test`, `--swim`, `--dig-water`
+  pass; `--move-test` and `--nav-report` keep only their recorded failures.
+- **Looked at**: from the air and along a strait 200 m from seed 0's start
+  (build/ch_air.bmp, ch_along.bmp) it reads as a meandering estuary with
+  bars and marshy banks, the sea's own shading, no seam. **Not yet judged in
+  play**, which is what killed the last attempt.
+- **Not done**: the spawn's "a waterwheel" and "clay" criteria still read the
+  dry rivers (decision 7 moves them to windmills and channel banks);
+  `validate --river-water` lists the channels nearest raw seed 0's start but
+  its camera aim is off; channels past max_danger simply stop.
+
 ### Phase 6: the rings' look
 
 Old-growth woods, fens, ochre karst, crags; wind-carved arches as a new 3D

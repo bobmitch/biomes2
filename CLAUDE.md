@@ -14,7 +14,11 @@ the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
 (-5, 43.1, 2096) since v37). `validate --river-water` is phase 0's reading.
 Rivers ABOVE sea level were built and dropped (git tag `river-levels-last`):
-see ADR-021 decision 7.
+see ADR-021 decision 7. **v39 cuts CHANNELS below sea level** instead
+(`channels` in archetypes.json, `channel_section`): straits from each lagoon
+to its neighbouring sea and creeks up the river mouths, rings 1-3 only; the
+sea fills them. v38 is skipped on purpose. Seed 0 has a strait 200 m from
+the start: `--cam 193 40 2235 3.1416 -0.35`.
 
 ## Layout
 

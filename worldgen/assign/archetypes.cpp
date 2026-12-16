@@ -674,6 +674,42 @@ ArchetypeTable load_archetypes(const std::string& path) {
                                      " names a site but the table has no sites block");
     }
 
+    if (root.has("channels")) {
+        const jsonlite::Value& cv = root.obj.at("channels");
+        ChannelTable& ct = t.channels;
+        ct.present = true;
+        auto num = [&](const char* k, float& out) { if (cv.has(k)) out = static_cast<float>(cv.number(k)); };
+        auto arr = [&](const char* k, float* out, size_t n) {
+            if (!cv.has(k)) return;
+            const jsonlite::Array& a = cv.array(k);
+            if (a.size() != n) throw std::runtime_error(std::string("archetypes: channels.") + k + " has the wrong length");
+            for (size_t i = 0; i < n; ++i) out[i] = static_cast<float>(a[i].num);
+        };
+        num("max_danger", ct.max_danger);
+        num("max_saddle_m", ct.max_saddle_m);
+        num("creek_max_m", ct.creek_max_m);
+        num("node_m", ct.node_m);
+        num("bank_slope", ct.bank_slope);
+        arr("creek_half_width", ct.creek_half_width, 3);
+        arr("creek_depth", ct.creek_depth, 3);
+        arr("strait_half_width", ct.strait_half_width, 2);
+        arr("strait_depth", ct.strait_depth, 2);
+        num("meander_wavelength", ct.meander_wavelength);
+        num("meander_amplitude", ct.meander_amplitude);
+        num("head_m", ct.head_m);
+        num("bend_deepen", ct.bend_deepen);
+        static const char* const kKnown[] = {"_note", "max_danger", "max_saddle_m", "creek_max_m", "node_m", "bank_slope",
+                                             "creek_half_width", "creek_depth", "strait_half_width", "strait_depth",
+                                             "meander_wavelength", "meander_amplitude", "head_m", "bend_deepen"};
+        for (const auto& kv : cv.obj) {
+            bool ok = false;
+            for (const char* k : kKnown) ok = ok || kv.first == k;
+            if (!ok) throw std::runtime_error("archetypes: channels has an unknown key " + kv.first);
+        }
+        if (!(ct.node_m >= 4.0f && ct.bank_slope > 0.0f && ct.max_danger > 0.0f && ct.head_m > 0.0f))
+            throw std::runtime_error("archetypes: channels needs node_m >= 4, bank_slope > 0, max_danger > 0, head_m > 0");
+    }
+
     if (root.has("spawn")) {
         const jsonlite::Value& sv = root.obj.at("spawn");
         SpawnTable& st = t.spawn;

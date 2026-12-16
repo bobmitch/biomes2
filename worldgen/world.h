@@ -52,7 +52,8 @@ enum FeatureId : uint32_t {
     FEATURE_DETAIL_FINE  = 23u,    // layer 4's fine micro-relief, the 4-16 m band
     FEATURE_SPAWN        = 24u,    // ADR-015 decision 4: the seed's own bearing
     FEATURE_SITES        = 25u,    // ADR-015 decision 6: layer 11's placement rolls
-    FEATURE_WALL         = 26u     // v27: the ring's plan wander and its crest noise
+    FEATURE_WALL         = 26u,    // v27: the ring's plan wander and its crest noise
+    FEATURE_CHANNELS     = 27u     // ADR-021: the channels' meander and width noise, and straits' draws
 };
 
 inline uint64_t hash64(uint64_t x) {
@@ -452,6 +453,7 @@ struct SeedWorld {
     uint32_t s_forage = 0;
     uint32_t s_spawn = 0;
     uint32_t s_wall = 0;
+    uint32_t s_channels = 0;
     // The A/B, carried on the world rather than passed: wall_near has no
     // WorldParams and three other callers would have had to thread one.
     bool wall_noise_on = true;
@@ -510,6 +512,32 @@ struct SeedWorld {
     std::vector<Basin> basins;
     std::vector<float> river_seg_level;   // per segment: filled level at its upstream cell
     std::vector<float> river_seg_drop;    // per segment: filled drop to the next cell, metres
+    std::vector<float> river_seg_base;    // per segment: the BASE height at its upstream cell (ADR-021 channels)
+    // --- ADR-021 decision 7: channels cut below sea level ---
+    // A smoothed, meandering path of segments `node_m` long. `rim` is the
+    // waterline's height (sea level, 0, along a strait and a creek's low reach;
+    // rising above it up a creek's head so the water ends there naturally),
+    // `depth` the bed under it, `skew` the bend (channel_section), `slope` the
+    // bank. Values at a and b, interpolated along the segment.
+    struct ChannelSeg {
+        float ax, az, bx, bz;
+        float wa, wb;          // half width at the waterline
+        float rim_a, rim_b;
+        float da, db;          // depth of the bed under the rim
+        float ka, kb;          // skew, -1..1
+        float slope;
+        float bend;            // how much the bend deepens the outside (channels.bend_deepen)
+        int   chain;           // which channel it belongs to
+    };
+    std::vector<ChannelSeg> channels;
+    std::vector<std::vector<int> > cgrid;   // on the river grid's geometry, filed by REACH: a point reads its own cell
+    int   channel_creeks = 0, channel_straits = 0;
+    float channel_m = 0.0f;                  // their total length
+    // Separate bodies of sea on the river grid (h <= 0, 8-connected): the
+    // outer ocean and every enclosed lagoon. Measurement only.
+    int   sea_bodies = 0;
+    int   sea_lagoons = 0;                // bodies not touching the disc's rim
+    std::vector<int> sea_lagoon_cells;    // each lagoon's size in grid cells
     // --- layer 5b ---
     // Flat sites: level pads, binned on the river grid's geometry (rgrid_n,
     // rgrid_cell) in a grid of their own. terrain_height applies them after
@@ -653,6 +681,12 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
 // terrain_height without the ring: what the 2.5D height and the 3D density
 // both start from, so that wall_apply and wall_face_carve read the same
 // ground. See wall_face_carve in field.h for why the ring has two halves.
+// ADR-021 decision 7: the channels' cut at (x, z): the ground made
+// min(h, every reaching segment's section). And how far (x, z) is from any
+// channel's WATERLINE (negative inside the water), for the claim predicate.
+float channel_apply(const SeedWorld& w, float x, float z, float h);
+float channel_distance(const SeedWorld& w, float x, float z);
+
 float terrain_height_nowall(const SeedWorld& w, const WorldParams& wp,
                             const ArchetypeTable& table, float x, float z, float r,
                             float voxel = 0.0f);

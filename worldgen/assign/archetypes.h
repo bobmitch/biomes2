@@ -597,6 +597,28 @@ struct SpawnRelaxStep {
     float to = 0.0f;      // the new distance, for the two SET verbs
 };
 
+// ADR-021 decision 7 (revised): rivers that hold water are CHANNELS cut
+// below sea level, so the sea fills them. Two kinds: STRAITS joining an
+// enclosed lagoon to its neighbouring sea over the lowest pass, and CREEKS up
+// a river's low reach whose bed then rises to meet the dry valley upstream.
+// Only where danger is under max_danger (the first rings).
+struct ChannelTable {
+    bool  present = false;
+    float max_danger = 0.5f;      // no channel past this danger
+    float max_saddle_m = 12.0f;   // a strait's pass may stand at most this over sea level
+    float creek_max_m = 12.0f;    // a creek runs up its river while the base ground is under this
+    float node_m = 16.0f;         // the smoothed path's node spacing
+    float bank_slope = 0.35f;     // rise over run of a bank, past the waterline
+    float creek_half_width[3] = {4.0f, 3.0f, 18.0f};   // base, per unit of f, at most
+    float creek_depth[3] = {1.2f, 0.4f, 3.5f};
+    float strait_half_width[2] = {9.0f, 16.0f};        // drawn per strait
+    float strait_depth[2] = {2.0f, 3.5f};
+    float meander_wavelength = 11.0f;  // in channel WIDTHS (2 x half width), the natural ratio
+    float meander_amplitude = 1.0f;    // in channel widths
+    float head_m = 140.0f;             // a creek's rise from its waterline to the dry valley
+    float bend_deepen = 0.4f;          // outside of a bend deeper by this share, inside shallower
+};
+
 struct SpawnTable {
     float reach_m = 400.0f;        // how far "near" is, unless a criterion says
     // ADR-021 decision 2: candidates lie within this share of the LAND radius
@@ -619,6 +641,7 @@ struct ArchetypeTable {
     WallTable wall;
     SiteTable sites;
     SpawnTable spawn;
+    ChannelTable channels;
 
     size_t size() const { return biomes.size(); }
     const BiomeArchetype& operator[](size_t i) const { return biomes[i]; }

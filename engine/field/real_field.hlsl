@@ -453,11 +453,41 @@ float real_apply_sites(float h, float x, float z) {
 
 // worldgen::terrain_height_nowall: everything but the ring, which the 2.5D
 // height and the 3D density then apply differently. See wall_face_carve.
+// ADR-021 decision 7: the channels in the point's own bin (filed by reach),
+// each the section channel_section gives it, the ground lowered to the least
+// of them -- world.cpp's channel_apply, entry for entry.
+float real_apply_channels(float h, float x, float z) {
+    const int N = w_river_grid;
+    if (N <= 0) return h;
+    const int gx = clamp((int)((x + w_radius) / w_river_bin_size), 0, N - 1);
+    const int gz = clamp((int)((z + w_radius) / w_river_bin_size), 0, N - 1);
+    const uint bin = (uint)(gz * N + gx);
+    const uint o0 = g_river_off[bin], o1 = g_river_off[bin + 1u];
+    for (uint m = o0; m < o1; ++m) {
+        const uint s = g_river_item[m];
+        const float4 b = g_rivers[s * 2u + 1u];
+        if (b.x > -3.5f || b.x < -4.5f) continue;   // not a channel
+        const float4 a = g_rivers[s * 2u + 0u];
+        const float4 p = g_rivers[(s + 1u) * 2u + 0u];
+        const float4 q = g_rivers[(s + 1u) * 2u + 1u];
+        const float d = river_segment_distance(x, z, a.x, a.y, a.z, a.w);
+        const float t = river_segment_t(x, z, a.x, a.y, a.z, a.w);
+        const float wv = b.y + (b.z - b.y) * t;
+        const float side = (a.z - a.x) * (z - a.y) - (a.w - a.y) * (x - a.x) >= 0.0f ? 1.0f : -1.0f;
+        const float u = wv > 0.0f ? d / wv : 1.0f;
+        const float sec = channel_section(d, side * (u < 1.0f ? u : 1.0f), wv, p.x + (p.y - p.x) * t,
+                                          p.z + (p.w - p.z) * t, b.w + (q.y - b.w) * t, q.z, q.w);
+        h = min(h, sec);
+    }
+    return h;
+}
+
 float real_terrain_height_nowall(float x, float z, float r, float voxel) {
     float h = real_terrain_base(x, z, r, voxel);
     float rw, rd;
     const float dist = real_nearest_river(x, z, rw, rd);
     if (dist < rw) h = river_carve(h, dist, rw, rd);
+    h = real_apply_channels(h, x, z);
     h = real_apply_flats(h, x, z);
     h = real_apply_sites(h, x, z);
     return h;

@@ -127,6 +127,9 @@ struct SeedResult {
     int   caves_breached = 0;   // run out of the rock past the mouth
     int   river_segments = 0;
     int   river_paths_total = 0, river_paths_to_ocean = 0, river_ascending = 0;
+    // ADR-021 decision 7: the channels cut below sea level.
+    int   ch_creeks = 0, ch_straits = 0, ch_nodes = 0, ch_bed_bad = 0;
+    float ch_m = 0.0f, ch_worst_bed = -1e9f, ch_max_danger = 0.0f;
     // Layer 8, sampled: a 32 m square of candidate cells at every land cell's
     // site, counted per biome.
     std::vector<double> tree_count;   // per biome
@@ -710,6 +713,25 @@ static SeedResult eval_seed(uint64_t world_seed,
     out.river_paths_total  = w.river_paths_total;
     out.river_paths_to_ocean = w.river_paths_to_ocean;
     out.river_ascending    = w.river_ascending;
+
+    // --- channels (ADR-021 decision 7) ---
+    // Every node's ground, through the FINISHED terrain_height, at or under
+    // its own section's bed (rim less depth: nothing stamped back over it),
+    // and how far into danger the meander carries a channel.
+    out.ch_creeks = w.channel_creeks;
+    out.ch_straits = w.channel_straits;
+    out.ch_m = w.channel_m;
+    for (size_t k = 0; k < w.channels.size(); ++k) {
+        const SeedWorld::ChannelSeg& c = w.channels[k];
+        const float rr = std::sqrt(c.ax * c.ax + c.az * c.az) / wp.radius;
+        const float h = terrain_height(w, wp, table, c.ax, c.az, rr);
+        const float over = h - (c.rim_a - c.da);
+        ++out.ch_nodes;
+        if (over > 1e-3f) ++out.ch_bed_bad;
+        if (over > out.ch_worst_bed) out.ch_worst_bed = over;
+        const float dg = layer1_danger(c.ax, c.az, rr, wp, w.s_dang);
+        if (dg > out.ch_max_danger) out.ch_max_danger = dg;
+    }
 
     // --- slope budget ---
     // Measured over a 4 m baseline, not the sampling step: walkability is a
@@ -1752,6 +1774,11 @@ struct Summary {
     long  cover_dry = 0, cover_bare = 0;
     float max_cover_bare = 0.0f; // worst seed's share of dry land uncovered
     float mean_cave_fraction = 0.0f, mean_overhang_cols = 0.0f;
+    int channel_failures = 0;
+    double ch_creeks = 0, ch_straits = 0, ch_m = 0;
+    long ch_nodes = 0, ch_bed_bad = 0;
+    float ch_worst_bed = -1e9f, ch_max_danger = 0.0f;
+    int ch_seeds_none = 0;
     int river_failures = 0;      // no rivers, or one that climbs or never reaches the sea
     float mean_river_segments = 0.0f;
     int   entrance_failures = 0;
@@ -1963,6 +1990,12 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         if (r.river_segments == 0 || r.river_ascending > 0 ||
             r.river_paths_to_ocean != r.river_paths_total) ++sm.river_failures;
         sm.mean_river_segments += r.river_segments;
+        sm.ch_creeks += r.ch_creeks; sm.ch_straits += r.ch_straits; sm.ch_m += r.ch_m;
+        sm.ch_nodes += r.ch_nodes; sm.ch_bed_bad += r.ch_bed_bad;
+        sm.ch_worst_bed = (std::max)(sm.ch_worst_bed, r.ch_worst_bed);
+        sm.ch_max_danger = (std::max)(sm.ch_max_danger, r.ch_max_danger);
+        if (r.ch_creeks + r.ch_straits == 0) ++sm.ch_seeds_none;
+        if (r.ch_bed_bad > 0) ++sm.channel_failures;
         if (sm.tree_per_ha.empty()) {
             sm.tree_per_ha.assign(table.size(), 0.0);
             sm.tree_seeds.assign(table.size(), 0);
@@ -3321,7 +3354,34 @@ int main(int argc, char** argv) {
                             r.ax, r.az, w.river_seg_level[idx[k]], w.river_seg_drop[idx[k]], r.width, r.depth,
                             r.ax, w.river_seg_level[idx[k]] + 30.0f, r.az + 40.0f);
             }
-            std::printf("raw seed 0: %zu basins over 0.5 m\n\n", w.basins.size());
+            std::printf("raw seed 0: %zu basins over 0.5 m\n", w.basins.size());
+            // ADR-021: the channels nearest the start, one line each, with a
+            // camera on the bank looking along it.
+            {
+                const float sx = w.spawn.x, sz = w.spawn.z;
+                std::vector<std::pair<float, size_t> > near_ch;
+                std::vector<char> seen(w.channels.empty() ? 0 : static_cast<size_t>(w.channels.back().chain) + 1, 0);
+                for (size_t k = 0; k < w.channels.size(); ++k) {
+                    const SeedWorld::ChannelSeg& c = w.channels[k];
+                    near_ch.push_back(std::make_pair(std::hypot(c.ax - sx, c.az - sz), k));
+                }
+                std::sort(near_ch.begin(), near_ch.end());
+                int shown = 0;
+                for (size_t q = 0; q < near_ch.size() && shown < 6; ++q) {
+                    const SeedWorld::ChannelSeg& c = w.channels[near_ch[q].second];
+                    if (seen[static_cast<size_t>(c.chain)]) continue;
+                    seen[static_cast<size_t>(c.chain)] = 1;
+                    ++shown;
+                    const float dx = c.bx - c.ax, dz = c.bz - c.az, l = std::sqrt(dx * dx + dz * dz);
+                    const float nx = -dz / l, nz = dx / l;
+                    const float camx = c.ax + nx * (c.wa + 25.0f) - dx / l * 30.0f, camz = c.az + nz * (c.wa + 25.0f) - dz / l * 30.0f;
+                    const float yaw = std::atan2(-(c.ax + dx * 3.0f - camx), -(c.az + dz * 3.0f - camz));
+                    std::printf("  channel %d, %.0f m from the start at (%.0f, %.0f): half width %.1f, depth %.1f, rim %.1f"
+                                "   --cam %.0f 14 %.0f %.3f -0.25\n", c.chain, near_ch[q].first, c.ax, c.az, c.wa, c.da,
+                                c.rim_a, camx, camz, yaw);
+                }
+            }
+            std::printf("\n");
         }
         const int ns = nseeds;
         double segs = 0, a1 = 0, a10 = 0, a50 = 0, d2 = 0, d5 = 0, d10 = 0, lvl_sum = 0;
@@ -3364,6 +3424,28 @@ int main(int argc, char** argv) {
         std::printf("  basins (fill > 0.5 m): %.1f a seed, %.2f km2 a seed\n", bas / ns, bas_area / ns * 1e-6);
         std::printf("  basins of 3+ cells and 2+ m deep: %.1f a seed, %.2f km2 a seed\n", bas_big / ns, bas_big_area / ns * 1e-6);
         std::printf("  largest basin %.2f km2, deepest fill %.1f m\n", bas_max_area * 1e-6, bas_max_depth);
+        // ADR-021 channels: what a sea-level channel has to work with.
+        double bodies = 0, lag = 0, lag_cells = 0, c8 = 0, c15 = 0, c25 = 0, seg_len = 0;
+        int lag_max = 0;
+        for (int sd = 0; sd < (std::min)(ns, 40); ++sd) {
+            const SeedWorld w = build_world(0x5EEDull * 1000003ull + static_cast<uint64_t>(sd), wp, table, ap);
+            bodies += w.sea_bodies; lag += w.sea_lagoons;
+            for (int c : w.sea_lagoon_cells) { lag_cells += c; lag_max = (std::max)(lag_max, c); }
+            for (size_t k = 0; k < w.rivers.size(); ++k) {
+                const SeedWorld::RiverSeg& r = w.rivers[k];
+                const float L = std::sqrt((r.bx - r.ax) * (r.bx - r.ax) + (r.bz - r.az) * (r.bz - r.az));
+                seg_len += L;
+                const float b = w.river_seg_base[k];
+                if (b <= 8.0f) c8 += L;
+                if (b <= 15.0f) c15 += L;
+                if (b <= 25.0f) c25 += L;
+            }
+        }
+        const int n40 = (std::min)(ns, 40);
+        std::printf("channels (%d seeds): %.1f sea bodies a seed, %.2f of them enclosed lagoons (%.1f cells each, largest %d)\n",
+                    n40, bodies / n40, lag / n40, lag > 0 ? lag_cells / lag : 0.0, lag_max);
+        std::printf("  river length a seed %.1f km; within 8 m of sea level %.1f km, 15 m %.1f km, 25 m %.1f km\n",
+                    seg_len / n40 * 1e-3, c8 / n40 * 1e-3, c15 / n40 * 1e-3, c25 / n40 * 1e-3);
         return 0;
     }
 
@@ -4185,6 +4267,13 @@ int main(int argc, char** argv) {
         std::snprintf(d, sizeof(d), "%.0f segments/seed, all descending and reaching the sea",
                       s.mean_river_segments);
         line("river sanity", s.river_failures == 0, d);
+        if (table.channels.present) {
+            std::snprintf(d, sizeof(d), "%.1f creeks and %.1f straits a seed, %.1f km; %d seeds with none; of %ld nodes "
+                          "%ld with ground over their bed (worst %.3f m); the meander's furthest into danger %.2f (limit %.2f)",
+                          s.ch_creeks / s.seeds, s.ch_straits / s.seeds, s.ch_m / s.seeds * 1e-3, s.ch_seeds_none,
+                          s.ch_nodes, s.ch_bed_bad, s.ch_worst_bed, s.ch_max_danger, table.channels.max_danger + 0.1f);
+            line("channels", s.channel_failures == 0 && s.ch_max_danger <= table.channels.max_danger + 0.1f, d);
+        }
         {
             std::string per;
             for (size_t b = 0; b < table.size() && b < s.tree_per_ha.size(); ++b) {
@@ -4376,7 +4465,7 @@ int main(int argc, char** argv) {
                          s.boat_failures == 0 &&
                          s.spawn_failures == 0 && s.slope_failures == 0 &&
                          land_mean_ok &&
-                         s.river_failures == 0 && s.lod_failures == 0 &&
+                         s.river_failures == 0 && s.channel_failures == 0 && s.lod_failures == 0 &&
                          s.seam_failures == 0 && s.cover_failures == 0 &&
                          s.tree_failures == 0 &&
                          s.rock_failures == 0 && s.flat_failures == 0 && s.site_failures == 0 &&

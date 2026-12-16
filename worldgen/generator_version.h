@@ -650,7 +650,21 @@ namespace worldgen {
 //  37  Ring 1 was too big and ring 2 too far, in play: meadows 17% ->
 //      12% of land, forest 12% -> 15% (danger_preferred 0.22 -> 0.18, so
 //      it starts closer in), taiga 10% -> 12%.
-static const int kGeneratorVersion = 37;
+//  38  NOT USED on this line: the archived rivers-above-sea-level world
+//      (git tag river-levels-last) was v38, and a world saved there must not
+//      load here as if it were this one.
+//  39  ADR-021 decision 7 (revised): CHANNELS cut below sea level, so the
+//      sea fills them. Straits join each enclosed lagoon to its neighbouring
+//      sea over the lowest pass, along the priority flood's own downhill
+//      paths; creeks run up each river's low reach while the base ground
+//      stays under creek_max_m, their waterline rising to the dry valley over
+//      the last head_m. Smoothed (Chaikin), resampled every node_m, a hash-
+//      noise meander faded to nothing at both ends, deeper outside each bend
+//      with a bar inside; the ground only ever lowered (channel_section,
+//      dual-compiled), and every caller of claimed_distance keeps off the
+//      water. Only where danger is under channels.max_danger. archetypes.json
+//      `channels`; FEATURE_CHANNELS.
+static const int kGeneratorVersion = 39;
 
 }  // namespace worldgen
 

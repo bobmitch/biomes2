@@ -655,6 +655,15 @@ WG_FN float river_segment_distance(float px, float pz, float ax, float az, float
     return sqrt(dx * dx + dz * dz);
 }
 
+// Where along a segment a point projects, 0 at a and 1 at b, clamped.
+WG_FN float river_segment_t(float px, float pz, float ax, float az, float bx, float bz) {
+    const float vx = bx - ax;
+    const float vz = bz - az;
+    const float len2 = vx * vx + vz * vz;
+    if (len2 <= 0.0f) return 0.0f;
+    return wg_saturate(((px - ax) * vx + (pz - az) * vz) / len2);
+}
+
 // Carve the channel out of the surface. Subtracted from the height rather
 // than faked with noise: noise-faked rivers are cheaper and read as fake the
 // moment the player has seen real drainage.
@@ -664,6 +673,39 @@ WG_FN float river_carve(float h, float d, float width, float depth) {
     return h - depth * profile;
 }
 
+
+// --- ADR-021 decision 7: channels cut below sea level ---------------------
+//
+// The section one channel segment asks of the ground at distance d from its
+// centreline, in ABSOLUTE metres (sea level is 0): a bed `depth` under `rim`
+// at the middle rising as a parabola to `rim` at the waterline (half width
+// w), then a bank at `slope` rise over run, then a rational term that runs to
+// infinity at the reach so the carve always ends ON the natural ground and
+// never as a step. The ground becomes min(ground, every segment's section):
+// it only ever LOWERS, and a min of continuous sections is continuous, which
+// is why no soft minimum is needed here (the river levels needed one).
+//
+// The bend: `skew` (-1..1, the segment's curvature x width, signed so +1
+// deepens the side the path turns AWAY from) times `su`, the signed share of
+// the half width out from the centreline, times (1 - u^2) -- zero on the
+// centreline and at the waterline, so it cannot step anywhere: the outside
+// of a bend is cut deeper and a bar rises on the inside.
+static const float kChannelFlat  = 25.0f;   // metres past the waterline before the rise to infinity begins
+static const float kChannelReach = 50.0f;   // ... and where it reaches it
+static const float kChannelRise  = 5.0f;    // the rise term's scale, metres
+
+WG_FN float channel_section(float d, float su, float w, float rim, float depth, float skew,
+                            float slope, float bend) {
+    if (d < w) {
+        const float u = d / w;
+        return rim - depth * (1.0f - u * u) - bend * depth * skew * su * (1.0f - u * u);
+    }
+    const float past = d - w;   // not `out`: an HLSL keyword
+    if (past >= kChannelReach) return 1.0e9f;
+    float t = rim + past * slope;
+    if (past > kChannelFlat) t = t + kChannelRise * (past - kChannelFlat) / (kChannelReach - past);
+    return t;
+}
 
 // --- layer 6: 3D density ----------------------------------------------------
 //

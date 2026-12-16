@@ -303,7 +303,22 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             site_at[i] = nr + nf + nsite_entries;
             nsite_entries += 2 + static_cast<size_t>(world_.sites[i].seg_count);
         }
-        std::vector<float> seg((nr + nf + nsite_entries) * 8, 0.0f);
+        // ADR-021 decision 7: the CHANNELS after the sites, two entries each:
+        // (ax, az, bx, bz | -4, wa, wb, skew_a) and (rim_a, rim_b, da, db |
+        // -3, skew_b, slope, bend). Only the first goes in a bin, filed by
+        // reach (world.cpp's cgrid), and a point reads its own bin alone.
+        const size_t nch = world_.channels.size();
+        const size_t ch_at = nr + nf + nsite_entries;
+        std::vector<float> seg((nr + nf + nsite_entries + 2 * nch) * 8, 0.0f);
+        for (size_t i = 0; i < nch; ++i) {
+            const worldgen::SeedWorld::ChannelSeg& c = world_.channels[i];
+            float* p = &seg[(ch_at + 2 * i) * 8];
+            p[0] = c.ax; p[1] = c.az; p[2] = c.bx; p[3] = c.bz;
+            p[4] = -4.0f; p[5] = c.wa; p[6] = c.wb; p[7] = c.ka;
+            float* q = &seg[(ch_at + 2 * i + 1) * 8];
+            q[0] = c.rim_a; q[1] = c.rim_b; q[2] = c.da; q[3] = c.db;
+            q[4] = -3.0f; q[5] = c.kb; q[6] = c.slope; q[7] = c.bend;
+        }
         for (size_t i = 0; i < nr; ++i) {
             float* p = &seg[i * 8];
             p[0] = world_.rivers[i].ax; p[1] = world_.rivers[i].az;
@@ -351,6 +366,7 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
         std::vector<unsigned> items;
         const bool have_fgrid = world_.fgrid.size() == static_cast<size_t>(N) * N;
         const bool have_sgrid = nsites > 0 && world_.sgrid.size() == static_cast<size_t>(N) * N;
+        const bool have_cgrid = nch > 0 && world_.cgrid.size() == static_cast<size_t>(N) * N;
         for (size_t i = 0; i < static_cast<size_t>(N) * N; ++i) {
             size_t count = world_.rgrid[i].size();
             for (size_t j = 0; j < world_.rgrid[i].size(); ++j) {
@@ -369,6 +385,11 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
                     items.push_back(static_cast<unsigned>(site_at[static_cast<size_t>(world_.sgrid[i][j])]));
                 }
                 count += world_.sgrid[i].size();
+            }
+            if (have_cgrid) {
+                for (size_t j = 0; j < world_.cgrid[i].size(); ++j)
+                    items.push_back(static_cast<unsigned>(ch_at + 2 * static_cast<size_t>(world_.cgrid[i][j])));
+                count += world_.cgrid[i].size();
             }
             offsets[i + 1] = offsets[i] + static_cast<unsigned>(count);
         }
