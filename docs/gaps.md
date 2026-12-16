@@ -2455,6 +2455,35 @@ those guards to level or choose their ground -- a flat site, or a dig --
 rather than for the world to keep providing it.
 
 
+## ADR-021 phase 1: the creature tests bisected (2026-12-16)
+
+Seen on v38 and bisected across v34 (main), v35, v36 and v37:
+
+- **`--nav-report` H2 (the stair) fails on v34 already**, as the entry above
+  says -- not ADR-021's. Still the guard standing a structure on whatever
+  ground the spawn gives.
+- **`--move-test` passed at v35 and v36 and failed two checks from v37**
+  (the ring rebalance moved the spawn into a wood). One was a REAL fault: an
+  off-physics walker's 2 cm slide along the mesh clamped on a polygon edge
+  (Detour's moveAlongSurface searches neighbours within half the step's own
+  length) and froze for a minute while a 6 m slide from the same point
+  crossed it. Fixed in locomotion (the slide looks a metre ahead and takes
+  only the frame's step of it): check C 26.3 m in 17.8 s. Its route choice
+  also now refuses a path over 1.5x the straight line.
+- **Still RED: the head-on pair 70-90 m out at (45, 2145) -> (59, 2160)**.
+  The two meet in a narrow gap beside what looks like a trunk stamped into
+  the mesh, one sidesteps INTO it (its sidestep point lies past an edge it
+  cannot cross) and they never pass. `BIOMES_MOVE_SKIP=1` / `2` takes the
+  next bearings and both pass. A limit of the avoidance steering in a
+  narrow corridor, not of the slide; not fixed.
+- **`--combat-test` E3** (a joint thrown at the player from 3 m is not
+  caught) fails at v37 with or without the locomotion change: another guard
+  on the spawn's ground, not investigated.
+- Instruments added: `--move-test` prints check C's route, the path's
+  corners, where the walker stopped and the mesh along the way;
+  `BIOMES_LOCO_TRACE=1` writes every creature's steering state four times
+  a second to `build/loco_trace.txt`.
+
 ## Mining, capabilities and breath (ADR-015 phase 7; built 2026-12-15, what is left)
 
 A pick breaks an ore node and the Gift grants `dive` (CLAUDE.md, "Mining,

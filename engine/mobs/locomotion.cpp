@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include "engine/mobs/locomotion.h"
 
 #include "engine/nav/nav_world.h"
@@ -189,14 +191,27 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
             }
         } else if (nav_ && (want[0] != 0.0f || want[1] != 0.0f)) {
             const float sw = b.swimming ? tuning_.swim_speed : 1.0f;
-            const float to[3] = {m.pos[0] + want[0] * sw * dt, m.pos[1], m.pos[2] + want[1] * sw * dt};
+            // The slide LOOKS a metre ahead and takes only this frame's step
+            // along what it found. A step of a couple of centimetres starting
+            // ON a polygon edge can clamp there frame after frame -- Detour's
+            // moveAlongSurface searches neighbours within half the step's own
+            // length -- where a longer slide from the same point crosses it
+            // (--move-test at v37's spawn: x frozen at 56.75 m for a minute,
+            // and one 6 m slide from the same spot reached the goal).
+            const float sx = want[0] * sw * dt, sz = want[1] * sw * dt;
+            const float step = std::sqrt(sx * sx + sz * sz);
+            const float ahead = step > 1e-6f ? (std::max)(1.0f, step) / step : 1.0f;
+            const float to[3] = {m.pos[0] + sx * ahead, m.pos[1], m.pos[2] + sz * ahead};
             float q[3];
             unsigned char area = 0;
             if (nav_->move_along(m.pos, to, include, q, &area)) {
                 b.swimming = area == nav::kAreaSwim;
-                m.pos[0] = q[0];
-                m.pos[2] = q[2];
-                m.pos[1] = b.swimming ? sea_ - tuning_.float_depth : q[1];
+                const float gx = q[0] - m.pos[0], gz = q[2] - m.pos[2];
+                const float got = std::sqrt(gx * gx + gz * gz);
+                const float k = got > step && got > 1e-6f ? step / got : 1.0f;
+                m.pos[0] += gx * k;
+                m.pos[2] += gz * k;
+                m.pos[1] = b.swimming ? sea_ - tuning_.float_depth : m.pos[1] + (q[1] - m.pos[1]) * k;
             }
             b.grounded = !b.swimming;
         }
@@ -212,6 +227,18 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
         // aside (away from the nearest creature, else alternately left and
         // right) and plan again from there. Too many and the goal is given
         // up: the behaviour picks another.
+        static FILE* trace_f = std::getenv("BIOMES_LOCO_TRACE") ? std::fopen("build/loco_trace.txt", "w") : nullptr;
+        if (trace_f) {
+            static float acc = 0.0f;
+            acc += dt;
+            if (acc > 0.25f) {
+                acc = 0.0f;
+                std::fprintf(trace_f, "pos %.2f %.2f %.2f next %d/%d v %.2f asked %.2f stuck %.2f detours %d detour_t %.2f gait %d want %.2f %.2f\n",
+                             m.pos[0], m.pos[1], m.pos[2], int(b.next), int(b.corners.size() / 3), v, asked_speed, b.stuck,
+                             int(b.detours), b.detour_t, int(m.gait), want[0], want[1]);
+                std::fflush(trace_f);
+            }
+        }
         if (asked_speed > 0.1f && v < 0.3f * asked_speed) b.stuck += dt;
         else b.stuck = (std::max)(0.0f, b.stuck - dt);
         if (b.stuck > tuning_.stuck_after && b.detour_t <= 0.0f && m.gait > 0 && nav_) {

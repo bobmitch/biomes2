@@ -12138,7 +12138,12 @@ int run_move_test() {
             if (!on_mesh(player[0] + std::sin(ang) * 95.0f, player[2] + std::cos(ang) * 95.0f, c1)) continue;
             std::vector<float> pts;
             bool complete = false;
-            ok = g_nav.path(c0, c1, walk, pts, &len, &complete) && complete && hd(c0, player) > 60.0f;
+            // A WALK, not a maze: the path at most 1.5x the straight line. v37's
+            // spawn put the first bearing's 25 m behind a 103 m detour, which
+            // no walker covers in the 60 s budget -- the test's ground, not
+            // the creature.
+            ok = g_nav.path(c0, c1, walk, pts, &len, &complete) && complete && hd(c0, player) > 60.0f &&
+                 len < 1.5f * hd(c0, c1);
         }
         if (!ok) {
             check(false, "no start 70 m out with a goal beyond");
@@ -12156,6 +12161,30 @@ int run_move_test() {
                           tr.max_off_mesh);
             check(m->gait == 0 && hd(m->pos, c1) < 1.0f && !tr.was_near && v > 0.75f * K.walk_speed &&
                       v < 1.15f * K.walk_speed && tr.max_off_mesh < 0.3f, buf);
+            {
+                std::vector<float> pts;
+                g_nav.path(c0, c1, walk, pts);
+                std::fprintf(f, "  from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f); stopped at (%.1f, %.1f, %.1f); corners:",
+                             c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], m->pos[0], m->pos[1], m->pos[2]);
+                for (size_t q = 0; q + 2 < pts.size(); q += 3) std::fprintf(f, " (%.1f %.1f %.1f)", pts[q], pts[q + 1], pts[q + 2]);
+                std::fprintf(f, "\n");
+                // Where a step from the stop point towards the goal lands, and
+                // the mesh's height and area every 0.5 m along that line.
+                float q1[3];
+                unsigned char ar = 0;
+                const bool mv = g_nav.move_along(m->pos, c1, walk, q1, &ar);
+                std::fprintf(f, "  move_along to the goal from there: %s (%.2f, %.2f, %.2f) area %d\n  along:",
+                             mv ? "ok" : "FAILED", q1[0], q1[1], q1[2], int(ar));
+                for (float tt = 0.0f; tt <= 1.0001f; tt += 0.08f) {
+                    const float pp[3] = {m->pos[0] + (c1[0] - m->pos[0]) * tt, m->pos[1], m->pos[2] + (c1[2] - m->pos[2]) * tt};
+                    float nq[3];
+                    unsigned char na = 0;
+                    const float ext[3] = {0.3f, 4.0f, 0.3f};
+                    const bool on = g_nav.nearest(pp, ext, walk, nq, &na);
+                    std::fprintf(f, " %.1f:%s", tt * hd(m->pos, c1), on ? (std::to_string(int(na)) + "@" + std::to_string(int(nq[1] * 10) / 10.0f).substr(0, 4)).c_str() : "-");
+                }
+                std::fprintf(f, "\n");
+            }
         }
         C.clear();
         run(0.1f, 0, nullptr, false);
@@ -12275,6 +12304,7 @@ int run_move_test() {
     {
         float c0[3], c1[3];
         bool ok = false;
+        int skip = std::getenv("BIOMES_MOVE_SKIP") ? std::atoi(std::getenv("BIOMES_MOVE_SKIP")) : 0;
         for (int k = 0; k < 16 && !ok; ++k) {
             const float ang = float(k) * 0.3926991f;
             if (!on_mesh(player[0] + std::sin(ang) * 70.0f, player[2] + std::cos(ang) * 70.0f, c0)) continue;
@@ -12283,8 +12313,11 @@ int run_move_test() {
             bool complete = false;
             float len = 0.0f;
             ok = g_nav.path(c0, c1, walk, pts, &len, &complete) && complete && len < 26.0f;
+            if (ok && skip > 0) { --skip; ok = false; }
         }
-        if (ok) head_on("head on, 70-90 m out (on the mesh)", c0, c1);
+        char hl[160];
+        std::snprintf(hl, sizeof hl, "head on, 70-90 m out (on the mesh), (%.0f, %.0f) to (%.0f, %.0f)", c0[0], c0[2], c1[0], c1[2]);
+        if (ok) head_on(hl, c0, c1);
         else check(false, "no straight 20 m 70 m out for the head-on test");
     }
     if (found) {
