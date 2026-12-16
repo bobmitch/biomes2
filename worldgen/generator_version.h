@@ -612,7 +612,24 @@ namespace worldgen {
 //      highland and taiga; picked with E for the stone axe and the
 //      campfire, and never come back (the engine's regrow_days 0). What
 //      every golden seed hashes differently is the new stones themselves.
-static const int kGeneratorVersion = 33;
+//  34  The DROWNED AQUEDUCTS are deep: layer 11's trench is cut 11 m under
+//      the lowest ground of its footprint where it was 3, over a shoulder of
+//      at least 8 m where it was 5, and layer 9's tin beds keep to its
+//      floor (below_sea_m 9 where it was 0.3). Tin is gated by DEPTH now
+//      (ADR-015 phase 7): the engine's dive is a free-diver's 1.2 m/s, so
+//      the floor is ~20 s of a 25 s breath away there and back, and the
+//      Satyr Lord's Gift (`dive`, 60 s) is what makes working it possible
+//      -- where it had been a bare `needs` flag over water 3-4 m deep that
+//      the base breath reached anyway. An aqueduct can lie well out in a
+//      shallow lagoon, so tin also asks for standable ground (1 m of water
+//      at most) within 12 m (RockKind::shore_within_m, sixteen fixed
+//      bearings): the gate is vertical, never a long swim. And a trench's
+//      FIRST vertex is now tested against claimed ground like the rest --
+//      it never was, so a channel could start inside a flat site's
+//      shoulder, which 3 m hid and 11 m did not (validate's flat sites,
+//      2.53 rise over run). What every golden seed hashes differently is
+//      the deeper channels; the tin beds are not in the hash's sample.
+static const int kGeneratorVersion = 34;
 
 }  // namespace worldgen
 

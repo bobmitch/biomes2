@@ -81,11 +81,12 @@ public:
     // thrown by this layer because it already does both, and never picked
     // up, caught, merged or saved -- a gib is a moment, not a thing.
     enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3,
-                                 GibMeat = 4, GibBone = 5, GibFleece = 6, Grave = 7 };
-    static const int kShapes = 8;
+                                 GibMeat = 4, GibBone = 5, GibFleece = 6, Grave = 7, Lump = 8 };
+    static const int kShapes = 9;
     static constexpr float kBranchLength = 1.1f;   // metres
     static constexpr float kHaunchSize = 0.36f;    // metres, end to end
     static constexpr float kFleeceSize = 0.34f;    // metres across
+    static constexpr float kLumpSize = 0.28f;      // a chunk of ore, metres across
     // A thrown drop is AIRBORNE while it has touched nothing for this long:
     // what the touch catch asks (ADR-018 decision 3).
     static constexpr float kAirborneGap = 0.1f;
@@ -256,7 +257,8 @@ public:
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     // `mat`: 0 the item's tint, 1 bone, 2 fleece, 3 meat, 4 stone, 5 earth,
-    // 6 a log's BARK and 7 its CUT END (drops.hlsl). `uv` is in metres on
+    // 6 a log's BARK, 7 its CUT END and 8 ORE -- dark stone flecked with
+    // the item's tint (drops.hlsl). `uv` is in metres on
     // the surface -- along and around a log's side, across its cut end --
     // and `ax` the log's own axis, the frame a scan's normal map is in.
     struct Vertex { float pos[3]; float nrm[3]; float mat; float uv[2]; float ax[3]; };
@@ -269,6 +271,7 @@ private:
     void build_fleece(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_grave(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_lump(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
     const float* tint_of(const std::string& item) const;
     float scale_of(Shape s) const;

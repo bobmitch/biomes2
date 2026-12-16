@@ -153,6 +153,26 @@ void RockField::rebuild() {
             if (d != drops_.end()) { r.y -= d->second; r.ground -= d->second; }
         }
     }
+    if (!mined_.empty()) {
+        const worldgen::RockTable& rt = world_->table().rocks;
+        size_t w = 0;
+        for (size_t i = 0; i < rocks_.size(); ++i) {
+            worldgen::RockInstance r = rocks_[i];
+            std::unordered_map<uint64_t, float>::const_iterator m = mined_.find(r.id);
+            if (m != mined_.end()) {
+                if (m->second <= 0.0f) continue;    // mined out
+                // Smaller, with its base as deep in the ground as it was:
+                // the origin was set `sink` x size under the footprint's
+                // lowest ground, so a smaller rock rises by the difference.
+                const float sink = r.kind < rt.kinds.size() ? rt.kinds[r.kind].sink : 0.3f;
+                const float ns = r.size * mined_scale(m->second);
+                r.y += sink * (r.size - ns);
+                r.size = ns;
+            }
+            rocks_[w++] = r;
+        }
+        rocks_.resize(w);
+    }
     drops_dirty_ = false;
     ++version_;
 }

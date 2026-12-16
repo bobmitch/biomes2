@@ -112,6 +112,11 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("heave_cost", t.heave_cost);
             num("bump_transfer", t.bump_transfer);
             num("drown_damage", t.drown_damage);
+            num("breath_s", t.breath_s);
+            num("dive_breath_s", t.dive_breath_s);
+            num("breath_refill", t.breath_refill);
+            if (t.breath_s <= 0.0f || t.dive_breath_s < t.breath_s || t.breath_refill <= 0.0f)
+                throw std::runtime_error("player: breath_s > 0, dive_breath_s >= breath_s, breath_refill > 0");
             num("fall_safe_m", t.fall_safe_m);
             num("fall_lethal_m", t.fall_lethal_m);
             num("fall_max_damage", t.fall_max_damage);
@@ -245,6 +250,15 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (start_hour < 0.0f || start_hour >= 24.0f)
                 throw std::runtime_error("clock.start_hour must be in [0, 24)");
         }
+        capabilities.clear();
+        if (root.has("capabilities")) {
+            const jsonlite::Value& c = root.at("capabilities");
+            for (const auto& kv : c.obj) {
+                if (kv.first.size() && kv.first[0] == '_') continue;
+                capabilities.push_back(std::make_pair(kv.first, kv.second.type == jsonlite::Value::String
+                                                                    ? kv.second.str : std::string()));
+            }
+        }
         const jsonlite::Array& list = root.array("items");
         for (size_t i = 0; i < list.size(); ++i) {
             const jsonlite::Value& e = list[i];
@@ -289,7 +303,8 @@ bool ItemTable::load(const char* path, std::string& error) {
                 else if (use == "dig") d.use = ToolUse::Dig;
                 else if (use == "hammer") d.use = ToolUse::Hammer;
                 else if (use == "weapon") d.use = ToolUse::Weapon;
-                else throw std::runtime_error(d.id + ": a tool's use is axe, torch, dig, hammer or weapon");
+                else if (use == "pick") d.use = ToolUse::Pick;
+                else throw std::runtime_error(d.id + ": a tool's use is axe, torch, dig, hammer, weapon or pick");
                 d.stack = 1;
                 if (e.has("tool")) parse_tool_stats(e.at("tool"), d.id, d.tool);
             }
@@ -311,12 +326,24 @@ bool ItemTable::load(const char* path, std::string& error) {
                 // A closed vocabulary: a typo would otherwise draw a joint
                 // of meat as a heap of logs and nobody would be told.
                 const std::string sh = e.string("drop_shape");
+                // The value is Drops::Shape's: a lump (ore) is 8, after the
+                // gibs and the grave.
                 static const char* kShapes[] = {"bundle", "branch", "haunch", "fleece"};
                 d.drop_shape = -1;
                 for (int k = 0; k < 4; ++k) if (sh == kShapes[k]) d.drop_shape = k;
+                if (sh == "lump") d.drop_shape = 8;
                 if (d.drop_shape < 0)
                     throw std::runtime_error(d.id + ": drop_shape '" + sh +
-                                             "' is not bundle, branch, haunch or fleece");
+                                             "' is not bundle, branch, haunch, fleece or lump");
+            }
+            if (e.has("grants")) {
+                const jsonlite::Array& g = e.array("grants");
+                for (size_t k = 0; k < g.size(); ++k) {
+                    const std::string c = g[k].str;
+                    if (!is_capability(c))
+                        throw std::runtime_error(d.id + ": grants '" + c + "', which is not in `capabilities`");
+                    d.grants.push_back(c);
+                }
             }
             if (e.has("icon")) {
                 const jsonlite::Array& ic = e.array("icon");

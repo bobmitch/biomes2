@@ -13,9 +13,11 @@
 // TreeSpecies::form does: a name the engine maps to a MESH FAMILY, never a
 // placement rule. Nothing here tests for "copper".
 //
-// The harvest block is written and read by nobody: there is no pick, no tool
-// tier and no capability system yet (docs/gaps.md). It is parsed anyway so a
-// typo in it is a load failure rather than a surprise the day picks arrive.
+// The harvest block is what a PICK reads (engine/rocks/mining.h): the item a
+// node breaks into, how much a chunk of it gives, the pick tier that bites,
+// the capability (items.json `capabilities`) the miner must hold, and how
+// hard and how many chunks a node of the kind's MEAN size is -- a bigger
+// one scales both by its area.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_ROCK_LOOK_H
 #define ENGINE_ROCK_LOOK_H
@@ -30,9 +32,12 @@ namespace engine {
 struct RockKindLook {
     bool        boulder = false;        // which mesh family (from the row's `form`)
     float       tint[3] = {1.0f, 1.0f, 1.0f};
-    // harvest, dormant
+    // harvest (a kind with no `item` is not an ore and a pick ignores it)
     std::string item, tool, needs;
     int         yield_min = 1, yield_max = 1, tool_tier = 1;
+    float       health = 160.0f;      // a node of mean_size
+    int         chunks = 4;           // ... breaks into this many
+    float       mean_size = 1.0f;     // the middle of the row's size range
 };
 
 // One entry per row of `rt.kinds`, in the same order. A row with no look

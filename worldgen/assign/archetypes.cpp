@@ -226,6 +226,11 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (k.below_sea_m < 0.0f)
                     throw std::runtime_error("archetypes: rocks " + k.name + ".below_sea_m must be >= 0");
             }
+            if (c.has("shore_within_m")) k.shore_within_m = static_cast<float>(c.number("shore_within_m"));
+            if (c.has("shore_depth_m")) k.shore_depth_m = static_cast<float>(c.number("shore_depth_m"));
+            if (k.shore_within_m < 0.0f || k.shore_within_m > 64.0f || k.shore_depth_m < 0.0f)
+                throw std::runtime_error("archetypes: rocks " + k.name +
+                                         ": 0 <= shore_within_m <= 64 and shore_depth_m >= 0");
             // v30: bound to the RING instead of to a site.
             if (c.has("on_wall")) k.on_wall = c.number("on_wall") > 0.5;
             if (c.has("wall_density")) k.wall_density = static_cast<float>(c.number("wall_density"));

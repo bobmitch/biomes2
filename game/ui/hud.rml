@@ -155,6 +155,16 @@
 		}
 		#stamina .fill { background-color: #e8c440; }
 		#stamina.empty { border-color: #ff6040; }
+		/* Breath: over the stamina, only while the head is under or it is coming back. */
+		#breath-box {
+			position: absolute;
+			left: 50%;
+			margin-left: -120dp;
+			width: 240dp;
+			bottom: 62dp;
+		}
+		#breath .fill { background-color: #6cc8f0; }
+		#breath.empty { border-color: #ff6040; }
 
 		/* ---- stealth: how loud and how visible the player is ---- */
 		#stealth {
@@ -293,6 +303,9 @@
 	<div id="vitals">
 		<div id="foods"></div>
 		<div id="health" class="bar"><div id="health-fill" class="fill"></div><div id="health-text" class="text"></div></div>
+	</div>
+	<div id="breath-box">
+		<div id="breath" class="bar"><div id="breath-fill" class="fill"></div><div id="breath-text" class="text"></div></div>
 	</div>
 	<div id="stamina-box">
 		<div id="stamina" class="bar"><div id="stamina-fill" class="fill"></div><div id="stamina-text" class="text"></div></div>

@@ -178,6 +178,14 @@ local function update_vitals(p)
 	set("stamina-text", string.format("%d / %d", math.floor(p.stamina + 0.5), math.floor(p.max_stamina + 0.5)))
 	set_class("stamina", "empty", p.stamina <= 0.5)
 
+	-- Breath shows while the head is under water or it is still coming back.
+	local mb = p.max_breath or 0
+	local br = p.breath or mb
+	set_opacity("breath-box", (p.walking and mb > 0 and br < mb - 0.05) and 1 or 0)
+	set_width("breath-fill", mb > 0 and br / mb or 0)
+	set("breath-text", string.format("Breath %d s", math.floor(br + 0.5)))
+	set_class("breath", "empty", br <= 0.05)
+
 	local h = math.floor(p.hour)
 	local m = math.floor((p.hour - h) * 60)
 	set("clock", string.format("Day %d &nbsp; %02d:%02d", p.day, h, m))

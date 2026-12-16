@@ -56,6 +56,7 @@
 #include "engine/particles/smoke.h"
 #include "engine/physics/physics_world.h"
 #include "engine/trees/felling.h"
+#include "engine/rocks/mining.h"
 #include "engine/ui/ui.h"
 #include "engine/reload.h"
 #include "engine/player/icons.h"
@@ -108,6 +109,10 @@ engine::Renderer  g_renderer;
 engine::Camera    g_camera;
 engine::PhysicsWorld g_physics;
 engine::TreeFelling  g_felling;
+// What the player has broken out of the ore nodes (engine/rocks/mining.h),
+// saved with the world as mined.bin.
+engine::Mining       g_mining;
+uint64_t g_ore_strikes = 0, g_ore_chunks = 0;   // this session, for the tests
 // Where the player starts: worldgen::find_spawn, the most central point well
 // inside the calmest biome. Every mode that starts "at spawn" starts here.
 worldgen::SpawnPoint g_spawn;
@@ -4246,11 +4251,12 @@ bool strike_piece(uint32_t id, const float at[3], const float dir[3],
 // hit pause and a hit sound will go.
 // ---------------------------------------------------------------------------
 struct SwingTarget {
-    enum Kind { kCreature = 0, kSapling = 1, kWood = 2, kPiece = 3 };
+    enum Kind { kCreature = 0, kSapling = 1, kWood = 2, kPiece = 3, kOre = 4 };
     Kind kind = kCreature;
     uint32_t id = 0;                         // creature, sapling or piece
     int species = -1;                        // a sapling's
     engine::TreeFelling::WoodShape wood;     // kWood
+    worldgen::RockInstance rock = {};        // kOre: the node as it is drawn now
     float point[3] = {0, 0, 0};
     float t = 0.0f, off = 0.0f;
     bool centre_first = false;
@@ -4320,6 +4326,63 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
             owners.push_back(tg);
             capsule(w.a, w.b, w.r, true);
         }
+    }
+    // ORE NODES (engine/rocks/mining.h): every layer 9 rock whose kind has a
+    // harvest item, as its far level's own triangles -- an outcrop's box is
+    // mostly air over its ledges. Solid: a node shields what is behind it.
+    // Outlives the sweep: the shapes point into it.
+    std::vector<std::vector<float> > ore_tris;
+    if (g_renderer.rocks().ready()) {
+        const engine::RockRenderer& RR = g_renderer.rocks();
+        for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks()) {
+            const engine::RockKindLook* lk = RR.look(rk.kind);
+            if (!lk || lk->item.empty()) continue;
+            const float dx = rk.x - origin[0], dz = rk.z - origin[2];
+            if (dx * dx + dz * dz > (gather + rk.size) * (gather + rk.size)) continue;
+            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_is_boulder(rk.kind), rk.variant));
+            const engine::RockMeshes& M = RR.meshes();
+            float q[4];
+            engine::rock_rotation(rk, q);
+            std::vector<float> tri;
+            tri.reserve(size_t(m.count[1]) * 3);
+            float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+            for (uint32_t i = 0; i < m.count[1]; ++i) {
+                const float* v = M.v[M.idx[m.first[1] + i]].pos;
+                const float p[3] = {v[0] * rk.size, v[1] * rk.size, v[2] * rk.size};
+                // p' = p + w t + q x t, t = 2 (q x p)
+                const float t[3] = {2.0f * (q[1] * p[2] - q[2] * p[1]), 2.0f * (q[2] * p[0] - q[0] * p[2]),
+                                    2.0f * (q[0] * p[1] - q[1] * p[0])};
+                const float w[3] = {rk.x + p[0] + q[3] * t[0] + (q[1] * t[2] - q[2] * t[1]),
+                                    rk.y + p[1] + q[3] * t[1] + (q[2] * t[0] - q[0] * t[2]),
+                                    rk.z + p[2] + q[3] * t[2] + (q[0] * t[1] - q[1] * t[0])};
+                for (int k = 0; k < 3; ++k) {
+                    tri.push_back(w[k]);
+                    lo[k] = (std::min)(lo[k], w[k]);
+                    hi[k] = (std::max)(hi[k], w[k]);
+                }
+            }
+            if (tri.empty()) continue;
+            ore_tris.push_back(std::move(tri));
+            SwingTarget tg;
+            tg.kind = SwingTarget::kOre;
+            tg.rock = rk;
+            owners.push_back(tg);
+            engine::player::SwingShape sh;
+            sh.box = true;
+            for (int k = 0; k < 3; ++k) { sh.lo[k] = lo[k]; sh.hi[k] = hi[k]; }
+            sh.solid = true;
+            sh.owner = uint32_t(owners.size() - 1);
+            shapes.push_back(sh);
+        }
+        // The triangles are pointed at only once the vector has stopped
+        // growing (a reallocation would move them).
+        size_t oi = 0;
+        for (engine::player::SwingShape& sh : shapes)
+            if (owners[sh.owner].kind == SwingTarget::kOre) {
+                sh.tris = ore_tris[oi].data();
+                sh.ntris = ore_tris[oi].size() / 9;
+                ++oi;
+            }
     }
     // Outlives the sweep: the piece shapes point into it.
     std::vector<engine::build::Structures::AimBox> bs;
@@ -4437,6 +4500,92 @@ std::string too_hard_text(int need_tier) {
     return "Too hard for this axe -- it needs a " + lower_case(best);
 }
 
+// What a pick that bounced says: the pick that WOULD bite, named from the
+// item table as too_hard_text names an axe.
+std::string pick_too_hard_text(int need_tier) {
+    std::string best;
+    int best_tier = 1 << 30;
+    if (g_surv_ok)
+        for (int i = 0; i < g_items.size(); ++i) {
+            const engine::player::ItemDef& d = g_items[i];
+            if (d.use != engine::player::ToolUse::Pick || d.tool.tier < need_tier || d.tool.tier >= best_tier) continue;
+            best_tier = d.tool.tier;
+            best = d.name;
+        }
+    if (best.empty()) return "Too hard for any pick you can make yet";
+    return "Too hard for this pick -- it needs a " + lower_case(best);
+}
+
+// A blow at an ORE NODE (engine/rocks/mining.h; ADR-015 decision 5). Only a
+// PICK breaks one, of at least the node's tool_tier, in the hands of someone
+// holding the capability it needs; anything else rings off it and says so.
+// Every health / chunks of damage breaks a chunk off, which THROWS its ore
+// (the drop layer's thrown loot, ADR-018 decision 1) back towards the
+// miner, and the node is drawn and collided smaller; the last chunk takes
+// it, for good. 0: not an ore node; 1 it bit; 2 it was refused.
+int strike_ore(const worldgen::RockInstance& r, const float at[3], const float fwd[3],
+               const engine::player::ToolStats& tool, engine::player::ToolUse use, bool say_why) {
+    const engine::RockKindLook* k = g_renderer.rocks().look(r.kind);
+    if (!k || k->item.empty()) return 0;
+    const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
+    g_renderer.emit_particles("grit", at, back);
+    sound("mine_hit", at, use == engine::player::ToolUse::Pick ? 1.0f : 0.6f);
+    const std::string ore = int(g_items.find(k->item)) >= 0 ? g_items[g_items.find(k->item)].name : k->item;
+    if (use != engine::player::ToolUse::Pick) {
+        if (say_why) hud_say("That is " + lower_case(ore) + " -- it wants a pick");
+        return 2;
+    }
+    if (tool.tier < k->tool_tier) {
+        if (say_why) hud_say(pick_too_hard_text(k->tool_tier));
+        return 2;
+    }
+    if (!k->needs.empty() && (!g_surv_ok || !g_surv.has_capability(k->needs))) {
+        if (say_why) {
+            std::string what;
+            if (g_surv_ok)
+                for (const auto& kv : g_items.capabilities) if (kv.first == k->needs) what = kv.second;
+            hud_say("You cannot work this yet: it needs " + (what.empty() ? k->needs : "a gift by which " + what));
+        }
+        return 2;
+    }
+    // Health and chunks from the node's WHOLE size: the field draws it
+    // smaller as it is mined.
+    const float left0 = g_mining.left(r.id);
+    const float size0 = r.size / engine::RockField::mined_scale(left0);
+    const float health = engine::Mining::node_health(*k, size0);
+    const int chunks = engine::Mining::node_chunks(*k, size0);
+    const float dmg = tool.damage * action_effect(engine::player::Action::Mine, engine::player::Effect::DamageMult);
+    const engine::Mining::Strike st = g_mining.strike(r.id, health, chunks, dmg);
+    ++g_ore_strikes;
+    float up[3] = {0.0f, 1.0f, 0.0f};
+    for (int c = st.broken_from; c < st.broken_to; ++c) {
+        const int n = engine::Mining::chunk_yield(*k, r.id, c);
+        // Out of the face towards the miner, up, and a little to one side
+        // of its own, from the node's id and the chunk.
+        const float side = float(int((r.id >> (c * 3)) & 7u) - 3) * 0.25f;
+        const float pos[3] = {at[0] - fwd[0] * 0.35f, at[1] + 0.25f, at[2] - fwd[2] * 0.35f};
+        const float vel[3] = {-fwd[0] * 2.2f + fwd[2] * side, 3.2f + up[1] * 0.2f * float(c & 1), -fwd[2] * 2.2f - fwd[0] * side};
+        const float spin[3] = {5.0f, 3.0f * side, 4.0f};
+        if (g_items.find(k->item) >= 0)
+            g_renderer.drops().throw_out(k->item, n, pos, vel, spin, g_surv_ok ? g_surv.game_seconds() : 0.0);
+        ++g_ore_chunks;
+        g_renderer.emit_particles("grit", pos, up);
+    }
+    if (st.broken_to > st.broken_from) sound("mine_break", at);
+    g_renderer.rock_field().set_mined(r.id, st.left);
+    g_renderer.rock_field().commit_drops();
+    if (st.gone) {
+        const float c[3] = {r.x, r.y, r.z};
+        nav_invalidate_around(c, r.size + 2.0f);
+        hud_say("The " + lower_case(ore) + " is worked out");
+    } else {
+        std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f", lower_case(ore).c_str(),
+                      double(health - g_mining.taken(r.id)), double(health));
+    }
+    if (g_skills_ok) train_action(engine::player::Action::Mine, g_skills.xp_mine);
+    return 1;
+}
+
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     if (out) *out = engine::TreeFelling::Blow();
     float fwd[3], right[3], up[3];
@@ -4468,6 +4617,7 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     const std::vector<SwingTarget> targets = swing_query(eye, fwd, tool);
     const bool punch = bare_handed();
     const bool weapon = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon;
+    const bool pick = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Pick;
     // What they have built: only the crosshair's piece (a wall in the way
     // still shields the creature and the tree behind it, along each ray).
     // A PUNCH breaks nothing anyone built.
@@ -4486,7 +4636,16 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     engine::TreeFelling::Blow b;
     bool wood_seen = false;
     int bites = 0;
-    if (!punch && !weapon) {
+    // ORE: a pick breaks every node the wedge reaches unshielded; anything
+    // else rings off the one under the crosshair and says what it wants.
+    bool ore = false;
+    for (const SwingTarget& tg : targets) {
+        if (tg.kind != SwingTarget::kOre) continue;
+        if (!pick && !tg.centre_first) continue;
+        ore = strike_ore(tg.rock, tg.point, fwd, tool0,
+                         g_surv_ok ? g_surv.hand() : engine::player::ToolUse::None, tg.centre_first || !ore) > 0 || ore;
+    }
+    if (!punch && !weapon && !pick) {
         // What the tool takes off wood. With no item table in hand the
         // reference chop stands, so a chop still fells a tree.
         const float dmg = (tool0.damage > 0.0f ? tool0.damage : g_felling.tuning().chop_damage) *
@@ -4576,7 +4735,7 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
             hud_say("Too thick to break with bare hands -- make an axe");
         else
             std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
-    } else if (!other && !piece && !wood_seen) {
+    } else if (!other && !piece && !wood_seen && !ore) {
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
     }
     return r;
@@ -4888,6 +5047,9 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         m.in_water = g_physics.medium() != engine::Medium::Dry;
         m.grounded = g_physics.character_supported();
         m.feet_y = g_feet[1];
+        // The head under the sea (the half-space: every bit of air below
+        // sea level is water, so a flooded pit or tunnel counts too).
+        m.head_under = ear_underwater();
         // Sneaking trains faster with something near enough to hear it.
         m.crouching = g_crouch;
         if (g_crouch && moving && g_creatures_ok && g_skills_ok) {
@@ -5272,7 +5434,16 @@ bool save_world(const std::string& dir, std::string& err) {
            g_renderer.drops().save((dir + "/drops.bin").c_str(), fid, err) &&
            (!g_build_ok || g_structures.save((dir + "/structures.bin").c_str(), fid, err)) &&
            (!g_creatures_ok || g_creatures.save((dir + "/mobs.bin").c_str(), err)) &&
-           g_world_state.save((dir + "/world_state.txt").c_str(), fid, err);
+           g_world_state.save((dir + "/world_state.txt").c_str(), fid, err) &&
+           g_mining.save((dir + "/mined.bin").c_str(), fid, err);
+}
+
+// What has been mined, onto the rock field: every node part broken or gone.
+void apply_mined() {
+    engine::RockField& rf = g_renderer.rock_field();
+    rf.clear_all_mined();
+    for (const auto& kv : g_mining.all()) rf.set_mined(kv.first, kv.second.left);
+    rf.commit_drops();
 }
 
 struct WorldLoad {
@@ -5329,6 +5500,14 @@ WorldLoad load_world(const std::string& dir) {
     // state of the world LEFT from leaking into the one arrived in.
     const bool ok7 = g_world_state.load((dir + "/world_state.txt").c_str(), fid, err, mis);
     r.mismatch = r.mismatch || mis;
+    // What was mined. A world with no mined.bin is one where nothing has
+    // been (Mining::load clears and says true), so a node mined in the world
+    // LEFT is whole in the one arrived in.
+    mis = false;
+    const bool ok8 = g_mining.load((dir + "/mined.bin").c_str(), fid, err, mis);
+    r.mismatch = r.mismatch || mis;
+    apply_mined();
+    (void)ok8;
     if (g_nav_ok) g_nav.invalidate_all();
     r.any = r.any || ok1 || ok2 || ok3 || ok4 || ok5 || ok6 ||
             engine::saves::file_exists(dir + "/world_state.txt");
@@ -6718,12 +6897,16 @@ void setup_ui(HWND hwnd) {
             for (int k = 0; k < engine::player::kWearSlots; ++k) p.worn[k] = g_surv.worn(k) + 1;
             p.armor = g_surv.armor();
             p.stamina_scale = g_surv.stamina_scale();
+            p.breath = g_surv.breath();
+            p.max_breath = g_surv.max_breath();
+            p.capabilities = g_surv.capabilities();
             switch (g_surv.hand()) {
                 case engine::player::ToolUse::Axe: p.hand = "axe"; break;
                 case engine::player::ToolUse::Torch: p.hand = "torch"; break;
                 case engine::player::ToolUse::Dig: p.hand = "dig"; break;
                 case engine::player::ToolUse::Hammer: p.hand = "hammer"; break;
                 case engine::player::ToolUse::Weapon: p.hand = "weapon"; break;
+                case engine::player::ToolUse::Pick: p.hand = "pick"; break;
                 default: break;
             }
             p.crouching = g_walk && g_crouch;
@@ -16671,8 +16854,10 @@ int run_survival_test(HWND hwnd) {
         std::fprintf(jf, "{\"player\": {\"base_health\": 25, \"base_stamina\": 50, \"regen_interval_s\": 10, "
                          "\"stamina_regen\": 6, \"stamina_regen_delay_s\": 1, \"sprint_drain\": 10, \"swim_drain\": 6, "
                          "\"jump_cost\": 10, \"drown_damage\": 5, \"fall_safe_m\": 4, \"fall_lethal_m\": 20, "
-                         "\"fall_max_damage\": 100, \"food_slots\": 3, \"food_decay_power\": 0.3, \"food_refresh_at\": 0.5},\n"
+                         "\"fall_max_damage\": 100, \"food_slots\": 3, \"food_decay_power\": 0.3, \"food_refresh_at\": 0.5, "
+                         "\"breath_s\": 20, \"dive_breath_s\": 100, \"breath_refill\": 5},\n"
                          " \"clock\": {\"day_length_min\": 30},\n"
+                         " \"capabilities\": {\"dive\": \"you can dive\", \"grapple\": \"you can climb\"},\n"
                          " \"start\": [{\"item\": \"axe\", \"slot\": 0}],\n"
                          " \"items\": [\n"
                          "  {\"id\": \"a\", \"name\": \"A\", \"kind\": \"food\", \"stack\": 50, \"food\": {\"health\": 10, \"stamina\": 20, \"regen\": 2, \"duration_s\": 100}},\n"
@@ -16682,7 +16867,8 @@ int run_survival_test(HWND hwnd) {
                          "  {\"id\": \"axe\", \"name\": \"Axe\", \"kind\": \"tool\", \"use\": \"axe\"},\n"
                          "  {\"id\": \"light\", \"name\": \"Light\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 1, \"stamina_cost\": 0}},\n"
                          "  {\"id\": \"heavy\", \"name\": \"Heavy\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 6, \"stamina_cost\": 0.2}},\n"
-                         "  {\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"armor\": 2, \"stamina_cost\": 0.1}}\n"
+                         "  {\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"armor\": 2, \"stamina_cost\": 0.1}},\n"
+                         "  {\"id\": \"gift\", \"name\": \"Gift\", \"stack\": 1, \"grants\": [\"dive\"]}\n"
                          " ]}\n");
         std::fclose(jf);
         ItemTable T;
@@ -16903,6 +17089,74 @@ int run_survival_test(HWND hwnd) {
             check(w.worn(kWearChest) < 0 && close_to(w.armor(), 2, 1e-4), "using it again takes it off");
             w.strip_inventory();
             check(w.worn(kWearHead) < 0 && w.armor() == 0.0f, "a death's grave takes what was worn with everything else");
+        }
+    }
+
+    // --- A1c. breath, and the capabilities a Gift grants (ADR-015 decision 0) --
+    std::fprintf(f, "\nA1c. breath (20 s, 100 s with `dive`, refilled 5x) and capabilities\n");
+    {
+        ItemTable T;
+        std::string err;
+        T.load("build/survival_test_items.json", err);
+        const int GIFT = T.find("gift");
+        Survival w;
+        w.init(&T);
+        w.new_game(8.0f);
+        Motion under;
+        under.body = true;
+        under.swimming = true;
+        under.in_water = true;
+        under.head_under = true;
+        Motion above = under;
+        above.head_under = false;
+        auto run = [&](Survival& s, float secs, const Motion& m) {
+            for (float t = 0.0f; t < secs - 1e-4f; t += 0.1f) s.update((std::min)(0.1f, secs - t), m);
+        };
+        check(close_to(w.max_breath(), 20, 1e-4) && close_to(w.breath(), 20, 1e-4), "a new character holds 20 s of breath");
+        check(!w.has_capability("dive") && w.has_capability(""), "and cannot dive (a need of nothing is always met)");
+        const float h0 = w.health();
+        run(w, 10.0f, under);
+        check(close_to(w.breath(), 10, 1e-3) && close_to(w.health(), h0, 1e-4),
+              num("10 s with the head under: %.2f s of breath left, no harm", w.breath()));
+        run(w, 12.0f, under);
+        check(w.breath() == 0.0f && close_to(h0 - w.health(), 10.0, 0.6),
+              num("22 s under: out of breath, and 2 s of drowning at 5 a second took %.2f", h0 - w.health()));
+        run(w, 2.0f, above);
+        check(close_to(w.breath(), 10, 1e-3), num("2 s at the surface brings back %.2f s (5x)", w.breath()));
+        const size_t j0 = w.journal().entries().size();
+        w.give(GIFT, 1);
+        check(w.has_capability("dive") && close_to(w.max_breath(), 100, 1e-4),
+              "holding the Gift: `dive`, and 100 s of breath");
+        bool toast = false;
+        for (size_t i = j0; i < w.journal().entries().size(); ++i)
+            toast = toast || w.journal().entries()[i].text.find("you can dive") != std::string::npos;
+        check(toast, "the journal says what it gave");
+        const std::vector<std::string> caps = w.capabilities();
+        check(caps.size() == 1 && caps[0] == "dive", "capabilities() lists dive and nothing else");
+        w.inventory().remove(GIFT, 1);
+        check(w.has_capability("dive"), "dropping it keeps it: a Gift is HELD (the held set), not carried");
+        std::string e2;
+        const bool saved = w.save("build/survival_test_breath.txt", e2);
+        Survival r;
+        r.init(&T);
+        r.new_game(0.0f);
+        const bool loaded = r.load("build/survival_test_breath.txt", e2);
+        check(saved && loaded && r.has_capability("dive"), "and it comes back through a save " + e2);
+        const float rh = r.health();
+        check(close_to(r.breath(), 100, 1e-3), "a character loaded holding it comes up with 100 s");
+        run(r, 60.0f, under);
+        check(close_to(r.breath(), 40, 1e-3) && r.health() >= rh - 1e-3,
+              num("with it, a minute under costs no health (%.1f s left)", r.breath()));
+        // A grant naming no capability is refused, by name.
+        {
+            FILE* bf = std::fopen("build/survival_test_badcap.json", "w");
+            std::fprintf(bf, "{\"capabilities\": {\"dive\": \"\"}, \"items\": [{\"id\": \"x\", \"name\": \"X\", \"grants\": [\"fly\"]}]}\n");
+            std::fclose(bf);
+            ItemTable B;
+            std::string be;
+            const bool refused = !B.load("build/survival_test_badcap.json", be);
+            check(refused && be.find("fly") != std::string::npos,
+                  "a table granting an unknown capability is refused: " + be);
         }
     }
 
@@ -17418,6 +17672,240 @@ int run_survival_test(HWND hwnd) {
         going = false;
         check(state(going) && going, "... and starts to go despawn_days after it was set down");
         for (int i = 0; i < 120; ++i) D.update(1.0f / 60.0f, late + life + 61.0);
+    }
+
+    // --- B6. mining: a pick breaks a copper node (ADR-015 decision 5) -------
+    // Through the window's own swing (g_swing, land_swing), at the copper
+    // node nearest the spawn: an axe rings off it, the horn pick breaks it a
+    // chunk at a time, throwing ore, the node drawn smaller until it is gone
+    // for good; and the record comes back through a save.
+    std::fprintf(f, "\nB6. mining\n");
+    if (g_surv_ok && g_renderer.rocks().ready()) {
+        const engine::RockRenderer& RR = g_renderer.rocks();
+        // Every harvest block against the item table and the capabilities.
+        int ores = 0;
+        bool items_ok = true, needs_ok = true;
+        for (size_t k = 0; k < RR.looks().size(); ++k) {
+            const engine::RockKindLook& lk = RR.looks()[k];
+            if (lk.item.empty()) continue;
+            ++ores;
+            if (g_items.find(lk.item) < 0) { items_ok = false; std::fprintf(f, "      no item %s\n", lk.item.c_str()); }
+            if (!lk.needs.empty() && !g_items.is_capability(lk.needs)) {
+                needs_ok = false;
+                std::fprintf(f, "      `needs` %s is no capability\n", lk.needs.c_str());
+            }
+        }
+        check(ores >= 10 && items_ok, num("every ore kind's harvest item is in items.json (%.0f kinds)", ores));
+        check(needs_ok, "every ore's `needs` is a capability in items.json");
+        const int horn = g_items.find("horn_pick"), cu = g_items.find("copper_ore"), axe = g_items.find("axe");
+        check(horn >= 0 && g_items[horn].use == engine::player::ToolUse::Pick && g_items[horn].tool.tier == 1,
+              "the horn pick is a tier 1 pick");
+        // The copper kind is the one whose harvest is copper ore.
+        int cu_kind = -1;
+        for (size_t k = 0; k < RR.looks().size(); ++k)
+            if (RR.looks()[k].item == "copper_ore") cu_kind = int(k);
+        check(cu_kind >= 0 && cu >= 0 && axe >= 0, "a rock kind gives copper ore");
+        // The nearest copper node, from the placement itself.
+        worldgen::RockInstance node = {};
+        bool found = false;
+        if (cu_kind >= 0) {
+            const engine::WorldGpu& W = g_renderer.world();
+            const float cell = W.table().rocks.kinds[size_t(cu_kind)].cell;
+            const int ci = int(std::floor(g_spawn.x / cell)), cj = int(std::floor(g_spawn.z / cell));
+            float best = 1e30f;
+            for (int ring = 0; ring <= 40 && (!found || float(ring - 1) * cell < std::sqrt(best)); ++ring) {
+                std::vector<worldgen::RockInstance> got;
+                for (int j = cj - ring; j <= cj + ring; ++j)
+                    for (int i = ci - ring; i <= ci + ring; ++i) {
+                        if (std::abs(i - ci) != ring && std::abs(j - cj) != ring) continue;
+                        worldgen::rocks_in_cells(W.world(), W.params(), W.table(), cu_kind, i, j, i + 1, j + 1, got);
+                    }
+                for (const worldgen::RockInstance& r : got) {
+                    const float dx = r.x - g_spawn.x, dz = r.z - g_spawn.z;
+                    if (dx * dx + dz * dz < best) { best = dx * dx + dz * dz; node = r; found = true; }
+                }
+            }
+            std::fprintf(f, "      the nearest copper node: %.0f m from the spawn, %.2f m across, at (%.1f, %.1f, %.1f)\n",
+                         std::sqrt(best), node.size, node.x, node.y, node.z);
+        }
+        check(found, "a copper node within 4.8 km of the spawn");
+        if (found) {
+            const engine::RockKindLook& lk = RR.looks()[size_t(cu_kind)];
+            const float health = engine::Mining::node_health(lk, node.size);
+            const int chunks = engine::Mining::node_chunks(lk, node.size);
+            int ore_due = 0;
+            for (int c = 0; c < chunks; ++c) ore_due += engine::Mining::chunk_yield(lk, node.id, c);
+            std::fprintf(f, "      health %.0f, %d chunks, %d ore in it\n", health, chunks, ore_due);
+            // Stream the rocks round it.
+            engine::RockField& RF = g_renderer.rock_field();
+            for (int i = 0; i < 2000; ++i) {
+                RF.update(node.x, node.z, 120.0f);
+                if (RF.settled() && i > 2) break;
+                Sleep(2);
+            }
+            auto live = [&](worldgen::RockInstance& out) {
+                for (const worldgen::RockInstance& r : RF.rocks())
+                    if (r.id == node.id) { out = r; return true; }
+                return false;
+            };
+            worldgen::RockInstance now = {};
+            check(live(now) && close_to(now.size, node.size, 1e-4), "it is resident, whole");
+            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_is_boulder(node.kind), node.variant));
+            // Stand off its face towards the spawn and look at its middle.
+            auto aim = [&](const worldgen::RockInstance& r) {
+                float dx = g_spawn.x - r.x, dz = g_spawn.z - r.z;
+                const float l = std::sqrt(dx * dx + dz * dz);
+                dx /= l; dz /= l;
+                const float top = r.y + m.height * r.size;
+                const float ty = (std::max)(r.ground, r.y) + 0.5f * (top - (std::max)(r.ground, r.y));
+                const float off = m.radius * r.size + 0.9f;
+                g_camera.x = r.x + dx * off;
+                g_camera.z = r.z + dz * off;
+                g_camera.y = ty + 0.5f;
+                const float ax = r.x - g_camera.x, ay = ty - g_camera.y, az = r.z - g_camera.z;
+                g_camera.yaw = std::atan2(ax, az);
+                g_camera.pitch = std::atan2(ay, std::sqrt(ax * ax + az * az));
+            };
+            auto ore_lying = [&]() {
+                int n = 0;
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    if (d.item == "copper_ore" && !d.going) n += d.count;
+                return n;
+            };
+            auto give_hand = [&](int item) {
+                if (g_surv.inventory().count_of(item) == 0) g_surv.give(item, 1);
+                for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                    if (g_surv.inventory().at(i).item == item) {
+                        if (g_surv.equipped() != i) g_surv.use_slot(i);
+                        break;
+                    }
+            };
+            auto swing = [&]() {
+                g_swing.clear();
+                g_swing.begin(hand_tool());
+                for (int fr = 0; fr < 90; ++fr)
+                    if (g_swing.update(1.0f / 60.0f)) { land_swing(float(t0)); break; }
+                g_swing.clear();
+            };
+            const bool was_walk = g_walk, was_run = g_surv_run;
+            g_walk = false;     // the eye is the camera (chop_origin)
+            g_surv_run = true;  // hand_tool() reads the bag only while survival runs
+            aim(now);
+            {
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                std::string err;
+                check(g_renderer.capture(v, "build/mine_before.bmp", err), "build/mine_before.bmp " + err);
+                std::fprintf(f, "      --cam %.2f %.2f %.2f %.4f %.4f\n", g_camera.x, g_camera.y, g_camera.z,
+                             g_camera.yaw, g_camera.pitch);
+            }
+            g_mining.clear();
+            const int ore0 = ore_lying();
+            // An axe rings off it, and says what it wants.
+            give_hand(axe);
+            g_hud_msgs.clear();
+            swing();
+            const std::string said = g_hud_msgs.empty() ? std::string() : g_hud_msgs.back();
+            check(g_mining.taken(node.id) == 0.0f && said.find("pick") != std::string::npos,
+                  "an axe takes nothing off it: \"" + said + "\"");
+            // A pick of too low a tier rings off it too, and names the pick.
+            {
+                engine::player::ToolStats weak = g_items[horn].tool;
+                weak.tier = 0;
+                g_hud_msgs.clear();
+                const float at[3] = {now.x, now.y + 0.5f, now.z};
+                const float fw[3] = {0.0f, 0.0f, 1.0f};
+                const int r0 = strike_ore(now, at, fw, weak, engine::player::ToolUse::Pick, true);
+                check(r0 == 2 && g_mining.taken(node.id) == 0.0f &&
+                          !g_hud_msgs.empty() && g_hud_msgs.back().find("horn pick") != std::string::npos,
+                      "a pick under its tier is refused and the horn pick named: \"" +
+                          (g_hud_msgs.empty() ? std::string() : g_hud_msgs.back()) + "\"");
+            }
+            // A capability it needs, which the miner has not got: the
+            // look's `needs` for a moment.
+            {
+                std::vector<engine::RockKindLook> saved = RR.looks();
+                std::vector<engine::RockKindLook> tmp = saved;
+                tmp[size_t(cu_kind)].needs = "dive";
+                g_renderer.rocks().set_looks(tmp);
+                const bool had = g_surv.has_capability("dive");
+                const float at[3] = {now.x, now.y + 0.5f, now.z};
+                const float fw[3] = {0.0f, 0.0f, 1.0f};
+                if (!had) {
+                    const int r1 = strike_ore(now, at, fw, g_items[horn].tool, engine::player::ToolUse::Pick, true);
+                    check(r1 == 2 && g_mining.taken(node.id) == 0.0f,
+                          "a node that needs `dive` refuses a miner without it");
+                }
+                g_renderer.rocks().set_looks(saved);
+            }
+            // The horn pick: swing until it is gone.
+            give_hand(horn);
+            check(g_surv.hand() == engine::player::ToolUse::Pick, "the horn pick is in hand");
+            const float xp0 = g_surv.skills().value(g_surv.skill_for(engine::player::Action::Mine));
+            int swings = 0;
+            bool half_shot = false;
+            float smallest = now.size;
+            const uint64_t chunks0 = g_ore_chunks;
+            for (; swings < 60; ++swings) {
+                worldgen::RockInstance cur = {};
+                if (!live(cur)) break;
+                smallest = (std::min)(smallest, cur.size);
+                aim(cur);
+                swing();
+                if (!half_shot && g_mining.left(node.id) < 0.55f && g_mining.left(node.id) > 0.0f) {
+                    worldgen::RockInstance h = {};
+                    if (live(h)) {
+                        aim(h);
+                        engine::ViewConstants v = {};
+                        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                        std::string err;
+                        g_renderer.capture(v, "build/mine_half.bmp", err);
+                        half_shot = true;
+                    }
+                }
+            }
+            for (int i = 0; i < 120; ++i) g_renderer.drops().update(1.0f / 60.0f, t0);
+            const int ore1 = ore_lying();
+            worldgen::RockInstance cur = {};
+            const bool gone = !live(cur);
+            const int want = int(std::ceil(health / g_items[horn].tool.damage - 1e-3f));
+            std::fprintf(f, "      %d swings of the horn pick (%.0f a swing; %d by arithmetic), %d ore thrown, "
+                            "drawn down to %.2f m before it went\n",
+                         swings, double(g_items[horn].tool.damage), want, ore1 - ore0, smallest);
+            check(gone && g_mining.left(node.id) == 0.0f, "the node is worked out: gone from the field");
+            check(swings == want, num("it took %.0f swings, health / damage = %.0f", swings, want));
+            check(int(g_ore_chunks - chunks0) == chunks && ore1 - ore0 == ore_due,
+                  num("%.0f chunks came off it and %.0f ore lies on the ground", double(g_ore_chunks - chunks0), ore1 - ore0));
+            check(smallest < node.size * 0.9f, "it was drawn smaller as it broke");
+            check(g_surv.skills().value(g_surv.skill_for(engine::player::Action::Mine)) > xp0,
+                  "the swings trained the pick's skill");
+            check(half_shot, "build/mine_half.bmp");
+            // Recipes: copper ore teaches the furnace; the furnace smelts it.
+            g_surv.give(cu, 1);
+            g_surv.give(g_items.find("stone"), 1);
+            const int fr = g_recipes.find("furnace"), sm = g_recipes.find("smelt_copper");
+            check(fr >= 0 && g_surv.known(fr) && g_recipes[fr].builds(), "holding copper ore teaches the furnace");
+            check(sm >= 0 && g_surv.known(sm) && g_recipes[sm].station == "furnace",
+                  "and copper, smelted AT a furnace");
+            // Save, clear, load: still gone. Another world's is refused.
+            std::string err;
+            bool mm = false;
+            const uint32_t fid = g_renderer.world().field_id();
+            const bool saved = g_mining.save("build/survival_test_mined.bin", fid, err);
+            g_mining.clear();
+            apply_mined();
+            check(live(cur), "with the record cleared the node is back");
+            const bool loaded = g_mining.load("build/survival_test_mined.bin", fid, err, mm);
+            apply_mined();
+            check(saved && loaded && !live(cur), "through a save it stays worked out " + err);
+            check(!g_mining.load("build/survival_test_mined.bin", fid ^ 1u, err, mm) && mm,
+                  "another world's record is refused");
+            g_mining.load("build/survival_test_mined.bin", fid, err, mm);
+            g_mining.clear();
+            apply_mined();
+            g_walk = was_walk;
+            g_surv_run = was_run;
+        }
     }
 
     // --- C. stills ------------------------------------------------------------
@@ -18092,6 +18580,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool leak_mode = hl.find("--leak-test") != std::string::npos;
     const bool pit_mode = hl.find("--dig-water") != std::string::npos;
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
+    // --dive-test (ADR-015 phase 7): the tin bed nearest the spawn, dived to
+    // with and without the Gift, through the real physics.
+    const bool dive_mode = hl.find("--dive-test") != std::string::npos;
     const bool craft_mode = hl.find("--craft-test") != std::string::npos;
     const bool skills_mode = hl.find("--skills-test") != std::string::npos;
     const bool audio_mode = hl.find("--audio-test") != std::string::npos;
@@ -18141,7 +18632,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
+                          pit_mode || survival_mode || dive_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
@@ -33317,6 +33808,204 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.shutdown();
         g_physics.shutdown();
         return 0;
+    }
+
+    if (dive_mode) {
+        // --dive-test: is TIN gated by depth, as ADR-015 phase 7 says? The
+        // tin bed nearest the spawn, on the floor of a drowned aqueduct;
+        // the character floated over it and dived with Ctrl to the bottom,
+        // held there and brought up with Space, through PhysicsWorld's own
+        // dive and Survival's own breath. Without the Gift it must run out
+        // of breath within seconds of arriving; with it, half a minute at
+        // the bottom must cost nothing. And none of it may cost stamina:
+        // the dive is vertical, and only swimming UNDER WAY drains it.
+        FILE* f = std::fopen("build/dive_test.txt", "w");
+        int fails = 0;
+        auto check = [&](bool ok, const std::string& what) {
+            std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+            if (!ok) ++fails;
+        };
+        auto fmt = [](const char* t, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, t, a, b, c, d);
+            return std::string(buf);
+        };
+        const engine::WorldGpu& wg = g_renderer.world();
+        const float sea = wg.params().sea_level;
+        const engine::RockRenderer& RR = g_renderer.rocks();
+        int tin = -1;
+        for (size_t k = 0; k < RR.looks().size(); ++k)
+            if (RR.looks()[k].item == "tin_ore") tin = int(k);
+        worldgen::RockInstance node = {};
+        bool found = false;
+        if (tin >= 0) {
+            const float cell = wg.table().rocks.kinds[size_t(tin)].cell;
+            float best = 1e30f;
+            const worldgen::SeedWorld& W = wg.world();
+            for (const worldgen::SeedWorld::Site& si : W.sites) {
+                float lo[2] = {si.x, si.z}, hi[2] = {si.x, si.z};
+                for (int q = 0; q < si.seg_count; ++q) {
+                    const worldgen::SeedWorld::SiteSeg& g = W.site_segs[size_t(si.seg_begin + q)];
+                    lo[0] = (std::min)(lo[0], (std::min)(g.ax, g.bx)); hi[0] = (std::max)(hi[0], (std::max)(g.ax, g.bx));
+                    lo[1] = (std::min)(lo[1], (std::min)(g.az, g.bz)); hi[1] = (std::max)(hi[1], (std::max)(g.az, g.bz));
+                }
+                const float cx = 0.5f * (lo[0] + hi[0]) - g_spawn.x, cz = 0.5f * (lo[1] + hi[1]) - g_spawn.z;
+                if (std::sqrt(cx * cx + cz * cz) - 200.0f > std::sqrt(best)) continue;
+                std::vector<worldgen::RockInstance> got;
+                worldgen::rocks_in_cells(W, wg.params(), wg.table(), tin, int(std::floor((lo[0] - 30.0f) / cell)),
+                                         int(std::floor((lo[1] - 30.0f) / cell)), int(std::ceil((hi[0] + 30.0f) / cell)),
+                                         int(std::ceil((hi[1] + 30.0f) / cell)), got);
+                for (const worldgen::RockInstance& r : got) {
+                    const float dx = r.x - g_spawn.x, dz = r.z - g_spawn.z;
+                    if (dx * dx + dz * dz < best) { best = dx * dx + dz * dz; node = r; found = true; }
+                }
+            }
+            if (found)
+                std::fprintf(f, "the nearest tin bed: %.0f m from the spawn, %.2f m across, at (%.1f, %.1f, %.1f), "
+                                "the ground under it %.1f m below sea level\n",
+                             std::sqrt(best), node.size, node.x, node.y, node.z, sea - node.ground);
+        }
+        check(found, "a tin bed in this world");
+        if (found) {
+            const float depth = sea - node.ground;
+            check(depth >= 9.0f, fmt("it lies %.1f m down (9 m or more: the floor of a deep channel)", depth));
+            // The nearest ground a body can stand on with its head out (1 m
+            // of water at most), along 32 bearings.
+            float bank = 1e30f;
+            for (int a = 0; a < 32; ++a) {
+                const float ang = 6.2831853f * float(a) / 32.0f;
+                for (float r = 0.5f; r < 60.0f; r += 0.5f)
+                    if (wg.height(node.x + std::sin(ang) * r, node.z + std::cos(ang) * r) > sea - 1.0f) {
+                        bank = (std::min)(bank, r);
+                        break;
+                    }
+            }
+            check(bank <= 12.5f, fmt("standable ground is %.1f m off (12 m at most: no long swim out to it)", bank));
+
+            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_is_boulder(node.kind), node.variant));
+            const float off = m.radius * node.size + 0.9f;
+            const float sx = node.x + off, sz = node.z;
+            g_renderer.set_vsync(false);
+            g_walk = true;
+            g_physics.place_character(sx, sea - 0.5f, sz);
+            g_physics.character_position(g_feet);
+            engine::player::Survival S;
+            S.init(&g_items);
+            S.new_character();
+            double t = 0.0;
+            const float dt = 1.0f / 60.0f;
+            // One simulated frame: physics with the given input, the body's
+            // breath through Survival, and a rendered frame so the ground
+            // streams in under it.
+            auto step = [&](bool jump, float swim) {
+                sync_physics_terrain();
+                sync_sea(float(t));
+                g_physics.update(dt, 0.0f, 0.0f, jump, swim);
+                g_physics.character_position(g_feet);
+                engine::player::Motion mo;
+                mo.body = true;
+                mo.swimming = g_physics.medium() == engine::Medium::Swimming;
+                mo.in_water = g_physics.medium() != engine::Medium::Dry;
+                mo.grounded = g_physics.character_supported();
+                mo.feet_y = g_feet[1];
+                mo.head_under = g_physics.sea_present() &&
+                                g_physics.water_surface() > g_feet[1] + g_physics.character_height();
+                S.update(dt, mo);
+                g_camera.x = g_feet[0];
+                g_camera.y = g_feet[1] + kEyeAboveFeet;
+                g_camera.z = g_feet[2];
+                const float ax = node.x - g_camera.x, ay = node.y + 0.6f * node.size - g_camera.y, az = node.z - g_camera.z;
+                g_camera.yaw = std::atan2(ax, az);
+                g_camera.pitch = std::atan2(ay, std::sqrt(ax * ax + az * az));
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, float(t), v);
+                g_renderer.render(v);
+                t += dt;
+                return mo.head_under;
+            };
+            for (int i = 0; i < 360; ++i) step(false, 0.0f);   // stream, float at the surface
+            auto bottomed = [&]() { return g_physics.character_grounded() || g_feet[1] <= node.ground + 0.15f; };
+            struct Dive { double down = 0, up = 0, bottom = 0, out_after = -1; float hp_lost = 0, st_lost = 0, drift = 0; bool reached = false; };
+            auto dive = [&](double hold, bool until_out) {
+                Dive d;
+                const float hp0 = S.health(), st0 = S.stamina();
+                double t0 = t;
+                while (!bottomed() && t - t0 < 40.0) step(false, -1.0f);
+                d.down = t - t0;
+                d.reached = bottomed();
+                const float y0 = g_feet[1];
+                t0 = t;
+                while (t - t0 < hold || (until_out && S.breath() > 0.0f && t - t0 < 200.0)) {
+                    step(false, 0.0f);
+                    if (d.out_after < 0.0 && S.breath() <= 0.0f) d.out_after = t - t0;
+                }
+                if (until_out) for (int i = 0; i < 120; ++i) step(false, 0.0f);   // two seconds of drowning
+                d.bottom = t - t0;
+                d.drift = std::fabs(g_feet[1] - y0);
+                t0 = t;
+                while (step(true, 0.0f) && t - t0 < 40.0) {}
+                d.up = t - t0;
+                d.hp_lost = hp0 - S.health();
+                d.st_lost = st0 - S.stamina();
+                return d;
+            };
+            // 1. Without the Gift: down, and wait on the bottom until the
+            // breath is gone.
+            const Dive a = dive(0.0, true);
+            std::fprintf(f, "\nwithout the Gift (%.0f s of breath): down in %.1f s, out of breath %.1f s after "
+                            "reaching the bottom, up in %.1f s; %.1f health lost\n",
+                         double(S.max_breath()), a.down, a.out_after, a.up, double(a.hp_lost));
+            check(a.reached, "the dive reaches the bottom");
+            const double rate = double(depth - 1.0f) / (a.down > 0.0 ? a.down : 1.0);
+            check(rate > 0.8 && rate < 1.2, fmt("it goes down at a free-diver's pace: %.2f m/s", rate));
+            // What a breath buys on the bottom with the way back paid for.
+            const double spare = double(S.tuning().breath_s) - a.down - a.up;
+            check(spare < 6.0, fmt("without the Gift a breath leaves %.1f s on the bottom with the ascent paid for (under 6)", spare));
+            check(a.hp_lost > 0.0f, fmt("... and staying on costs health (%.1f)", a.hp_lost));
+            check(a.drift < 0.1f, fmt("a diver with no input holds its depth (%.2f m)", a.drift));
+            check(std::fabs(a.st_lost) < 0.01f, fmt("diving straight down and up costs no stamina (%.2f)", a.st_lost));
+            // 2. With it: refill at the surface, then half a minute on the bottom.
+            // (Drowning on the way up from the first may well have killed it.)
+            if (S.dead()) S.respawn();
+            S.give(g_items.find("naiads_breath"), 1);
+            check(S.has_capability("dive") && S.max_breath() >= 59.0f,
+                  fmt("Naiad's Breath held: `dive`, %.0f s of breath", S.max_breath()));
+            for (int i = 0; i < 60 * 12; ++i) step(false, 0.0f);
+            const float hp1 = S.health();
+            Dive b;
+            {
+                const float hp0 = S.health();
+                double t0 = t;
+                while (!bottomed() && t - t0 < 40.0) step(false, -1.0f);
+                b.down = t - t0;
+                t0 = t;
+                while (t - t0 < 30.0) step(false, 0.0f);
+                b.bottom = t - t0;
+                // The still, from the bottom: the tin bed in front.
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, float(t), v);
+                std::string err;
+                check(g_renderer.capture(v, "build/dive_bottom.bmp", err), "build/dive_bottom.bmp " + err);
+                const float breath_left = S.breath();
+                t0 = t;
+                while (step(true, 0.0f) && t - t0 < 40.0) {}
+                b.up = t - t0;
+                b.hp_lost = hp0 - S.health();
+                std::fprintf(f, "\nwith the Gift (%.0f s): down in %.1f s, %.0f s on the bottom, %.1f s of breath left "
+                                "there, up in %.1f s; %.1f health lost\n",
+                             double(S.max_breath()), b.down, b.bottom, double(breath_left), b.up, double(b.hp_lost));
+                check(breath_left > 0.0f && b.hp_lost <= 0.0f && S.health() >= hp1 - 0.01f,
+                      fmt("with it, 30 s on the bottom and back up cost nothing (%.1f s of breath to spare)", breath_left));
+            }
+            std::fprintf(f, "\nthe floor is %.1f s down and %.1f s up: a round trip of %.1f s against %.0f s of breath "
+                            "without the Gift and %.0f with it\n",
+                         a.down, a.up, a.down + a.up, double(S.tuning().breath_s), double(S.tuning().dive_breath_s));
+        }
+        std::fprintf(f, fails ? "\nFAILED: %d failed\n" : "\nALL PASSED: %d failed\n", fails);
+        std::fclose(f);
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return fails;
     }
 
     if (std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos) {

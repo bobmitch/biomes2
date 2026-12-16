@@ -1310,6 +1310,7 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
         const float f = submerged_ / kSwimEnter;
         hscale = 1.0f - (1.0f - kSwimSpeed) * (f > 1.0f ? 1.0f : f);
     }
+    if (medium_ != Medium::Swimming) b.diving = false;
     if (medium_ == Medium::Swimming) {
         // Archimedes, linearised: lift in proportion to how much of the body
         // is under, balancing gravity exactly at kFloatDepth. That is a spring
@@ -1323,6 +1324,25 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
         float intent = swim + (jump ? 1.0f : 0.0f);
         if (intent > 1.0f) intent = 1.0f;
         if (intent < -1.0f) intent = -1.0f;
+        // Diving: the head under (the body's top below the surface), and the
+        // swimmer asked to go down to get there -- a crest washing over a
+        // floating head is not a dive. Out again, it ends.
+        {
+            const float body = 2.0f * (half_height_ + radius_);
+            const float head_under = water_y_ - (float(c->GetPosition().GetY()) + body);
+            // BIOMES_NO_DIVE=1 is the A/B: the surface swimmer's rules all the
+            // way down, as before ADR-015 phase 7.
+            static const bool no_dive = std::getenv("BIOMES_NO_DIVE") != nullptr;
+            if (head_under <= 0.0f || no_dive) b.diving = false;
+            else if (intent < 0.0f) b.diving = true;
+        }
+        if (b.diving) {
+            // With no input a diver holds its depth -- standing on a channel's
+            // floor to work the ore there, or hanging beside a face.
+            const float target = kDiveSpeed * intent;
+            const float k = 6.0f * dt > 1.0f ? 1.0f : 6.0f * dt;
+            v.SetY(v.GetY() + (target - v.GetY()) * k);
+        } else {
         // Thrust pushes against water, so it stops working once the body is
         // nearly out of it: a swimmer can lunge onto a ledge about a metre up
         // and cannot fly.
@@ -1335,6 +1355,7 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
         // body is in the water, so a swimmer thrown clear falls like one.
         const float drag = 6.0f * (wet > 1.0f ? 1.0f : wet);
         v.SetY((v.GetY() + (ay + drag * water_rate_) * dt) / (1.0f + drag * dt));
+        }
     } else {
         if (on_ground) {
             v.SetY(0.0f);

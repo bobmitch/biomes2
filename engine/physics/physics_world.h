@@ -364,6 +364,17 @@ public:
     static constexpr float kSwimLeave = 0.85f;
     // Horizontal speed in water as a fraction of the asked-for speed.
     static constexpr float kSwimSpeed = 0.5f;
+    // DIVING (ADR-015 phase 7): once the head is under and the swimmer has
+    // chosen to go down, the vertical is a free-diver's -- kDiveSpeed down
+    // (Ctrl) or up (Space), and with neither the diver HOLDS its depth, on
+    // the bottom or off it -- in place of the surface swimmer's buoyancy
+    // spring and its 30 m/s^2 of thrust, which took a body down at ~4 m/s and
+    // made depth cost no breath. Depth is what gates what lies at the bottom
+    // (tin, under the drowned aqueducts), so it has to take time: 1 m/s, a
+    // real free-diver's pace, puts an 11 m floor ~21 s of a 25 s breath away
+    // there and back. It ends when the head is out again.
+    static constexpr float kDiveSpeed = 1.0f;
+    bool diving() const { return player_.diving; }
 
     // --- Creatures' bodies (ADR-007): the player's capsule and rules -- ground,
     // slopes, steps, buoyancy, swimming -- for as many as are near. Each is a
@@ -417,6 +428,7 @@ public:
         // silently undone on the next step.
         float  pending_launch = 0.0f;
         float  knock[2] = {0.0f, 0.0f};   // knock_character's horizontal part, decaying
+        bool   diving = false;            // under, by choice (kDiveSpeed)
     };
 
 private:

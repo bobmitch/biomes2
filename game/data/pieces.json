@@ -12,6 +12,12 @@
       "_note": "Dry sawn softwood. Its luminance, 0.096, is the MEAN of the thirteen per-row colours it replaces (0.075 to 0.141), so moving the bounce off the paint and onto the timber changes how the light is spread without changing how much there is."
     },
     {
+      "id": "stone",
+      "albedo": "#77726a",
+      "scans": {"boards": "Rock060", "timber": "Rock060"},
+      "_note": "Dressed stone: a furnace's. The ring's own rock scan, retinted to each piece's colour."
+    },
+    {
       "id": "thatch",
       "albedo": "#9a8450",
       "scans": {
@@ -480,6 +486,28 @@
       "cook": {"slots": 4, "fire_m": 1.3,
                "foods": [{"raw": "raw_mutton", "cooked": "cooked_mutton", "burnt": "burnt_meat", "cook_s": 25, "burn_s": 25}]},
       "occludes_light": false,
+      "placement": "surface"
+    },
+    {
+      "id": "furnace",
+      "material": "stone",
+      "name": "Furnace",
+      "category": "stations",
+      "colour": "#6e665c",
+      "health": 300,
+      "_note": "A STATION, as the workbench is: E on it opens what is made AT it -- copper, from its ore (recipes.json, `station: furnace`). A stone box with a fire burning at its mouth: the light is ABOVE the box, because a light may not sit inside its own piece (the loader refuses it), and being a flame it throws sparks, flames and smoke with nothing more said here. Smelting is instant and takes its wood in the recipe; there is no charcoal and no fuel to keep it lit (docs/gaps.md).",
+      "shape": {
+        "kind": "floor",
+        "w": 1.0,
+        "h": 1.0,
+        "thickness": 1.2
+      },
+      "light": {"lumens": 700.0, "range": 18.0, "height": 1.35, "colour": "#ff8a3c", "flicker": 0.8, "shadow": true},
+      "station": {
+        "name": "furnace",
+        "level": 1,
+        "radius_m": 6
+      },
       "placement": "surface"
     },
     {

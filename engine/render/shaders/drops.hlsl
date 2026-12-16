@@ -123,7 +123,14 @@ SceneOut ps_drop(VSOut i) {
     // per vertex, so the branch below is not uniform across a pixel quad,
     // and a derivative inside it is undefined (CLAUDE.md, the cloud mode).
     const float2 dux = ddx(i.uv), duy = ddy(i.uv);
-    if (i.mat > 5.5f) {
+    if (i.mat > 7.5f) {
+        // ORE: dark country rock, flecked and veined with the item's own
+        // colour -- the mineral -- which catches the light a little.
+        const float m = drop_noise(i.local * 11.0f) * 0.6f + drop_noise(i.local * 37.0f) * 0.4f;
+        const float vein = smoothstep(0.58f, 0.7f, drop_noise(i.local * 23.0f + 1.7f));
+        albedo = lerp(float3(0.16f, 0.15f, 0.14f) * lerp(0.75f, 1.2f, m), i.tint, vein);
+        rough = lerp(0.85f, 0.35f, vein);
+    } else if (i.mat > 5.5f) {
         // A LOG: photographed bark on its side, photographed grain with
         // rings on its cut end, both retinted to the item's own colour --
         // the scan's mean is 1 after the row's tint, so the bundle keeps

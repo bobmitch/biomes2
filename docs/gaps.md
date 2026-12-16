@@ -76,10 +76,9 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
     a punch at a log lying about says "too thick" as a standing trunk does.
 - **Stones, axe tiers and campfire fuel (2026-12-12; see CLAUDE.md's
   Forage, Felling and Building).** Not done:
-  - **The conifers (hardness 3) cannot be felled at all** -- pine, fir and
-    spruce wait for a third axe. Highland and taiga are therefore woods the
-    player can only walk through, and a pine in the start forest (weight
-    0.6) is a tree the swing bounces off.
+  - ~~The conifers (hardness 3) cannot be felled at all.~~ The copper axe
+    (tier 3, ADR-015 phase 7) fells them; it needs copper, so the boss and a
+    pick come first.
   - **The stone axe needs no binding**: 3 wood and 2 stone, where a real one
     wants cordage. And no axe wears out.
   - **Stones lie only in meadows, forest, wetland, highland and taiga**;
@@ -2456,36 +2455,62 @@ those guards to level or choose their ground -- a flat site, or a dig --
 rather than for the world to keep providing it.
 
 
-## ADR-015 phase 3: nothing harvests an ore node
+## Mining, capabilities and breath (ADR-015 phase 7; built 2026-12-15, what is left)
 
-Layer 9 places nine ore kinds since generator_version 24 and nothing
-picks one up. Each row of `archetypes.json`'s `rocks.kinds` carries a
-`harvest` block -- `item`, `yield`, `tool`, `tool_tier`, `needs` -- and
-`engine/rocks/rock_look.cpp` PARSES it, so a typo is a load failure
-rather than a surprise, and then nobody reads it.
+A pick breaks an ore node and the Gift grants `dive` (CLAUDE.md, "Mining,
+capabilities and breath"). What it leaves:
 
-What is missing is upstream of this layer and is ADR-015 decision 0's
-capabilities, which do not exist:
-
-- **There is no pick.** `ToolUse` has `axe`, `weapon`, `torch`, `dig` and
-  `hammer` and no mining verb; `items.json` has no pick.
-- **There is no tool TIER.** A tool has `damage` and a `tool` block, and
-  nothing compares a tool's tier with a node's.
-- **There is no capability.** `fulgurite` and `aether_seam` ask for
-  `aegis_ward`; nothing in the engine holds a set of capabilities, so
-  that string names nothing today.
-- **And no item exists for any of them.** `copper_ore`, `sulphur`,
-  `obsidian`, `garnet`, `iron_ore`, `coal`, `onyx`, `fulgurite` and
-  `aether_ore` are not rows of `items.json`, so even a working pick
-  would have nowhere to put what it took. `RecipeTable::reachable` does
-  not see them either, because no recipe names them.
-
-The one thing that IS there is the path a harvest would take: a node is
-a `RockInstance` with a stable 64-bit `rock_id`, a static collider
-within `kColliderRadius`, and `engine/props/drops.h` already turns a
-destroyed thing into a bundle on the ground. A pick would aim as the axe
-does and spend through the drop layer, which is why decision 5 says the
-rock layer reuses the pick-up paths.
+- **Not yet played in the window.** `--survival-test` B6 swings the pick
+  through `g_swing` and `land_swing`, the window's own path, at a real
+  node; nobody has walked to one, mined it by hand and smelted the ore.
+- **Smelting is instant**, a wood of fuel a bar, at a furnace that never
+  goes out. No charcoal, no kiln, no time, no fuel block on the furnace.
+  Coal is placed (layer 9) and used by nothing.
+- **Ore reads as tinted rock, not as ore** (the entry below), and grass
+  grows through a node's footprint, so a 2 m copper node -- the one 41 m
+  from seed 0's spawn -- is mostly hidden in a meadow. A node a player
+  cannot see is a node they cannot find.
+- **A node SHRINKS uniformly as it breaks**: no fragments, no cracks, no
+  pieces knocked off the mesh. It reads as "smaller", not as "broken".
+- **Tin is dived to but never MINED by a test**: `--dive-test` takes the
+  real physics to the nearest tin bed and back with and without the Gift,
+  and swings nothing. Meteoric iron, in crater floors, is visited by
+  nothing. The `needs` refusal is tested on copper with its look edited for
+  the moment (no shipping ore asks for a capability a player can get).
+- **The golden hash cannot see tin**: v34's `shore_within_m` moved which
+  tin beds exist and every golden seed hashed the same, because the pinned
+  rock sample (24 sites, boulders and outcrops) holds no tin bed. CLAUDE.md's
+  own rule -- a layer whose features are smaller than the hash grid must be
+  pinned by its buffer -- applies to the site-bound ore kinds and is not
+  done; validate's rocks check only asserts that tin GROWS.
+- **A deep channel carries the deep sea's waves**: the wave layer is
+  weighted by the GENERATED depth, and an 11 m aqueduct reads as 11 m of sea
+  however enclosed it is, so some swell runs along a drowned channel inland.
+- **`--move-test` G, a creature's swim, FAILS** (found 2026-12-15): the
+  swimmer reaches its goal over 6.1 m of water with its feet 2.33 m under
+  where it floats at 1.35. Not this phase's: identical with the dive regime
+  off (`BIOMES_NO_DIVE=1`) and with the site stamps off
+  (`BIOMES_L0="site_stamp=0"`); CLAUDE.md records this swim at 3.7 m of
+  water, so the course moved at some earlier version. Not investigated.
+- **A diver hovers**: with no input it holds its depth anywhere, which is
+  what makes working a channel's floor possible and is not buoyancy.
+- **The dive is the player's alone**: creatures pass no dive intent and
+  float as before.
+- **`RecipeTable::reachable` cannot see tools**: copper ore is a `world`
+  item, so the furnace reads as reachable whether or not a pick can be
+  made. Decision 0's capabilities exist now; a tool-reachability rule does
+  not.
+- **Five capabilities are names without verbs**: `carry_hot`, `grapple`,
+  `ground_lightning`, `work_steel`, `aegis_ward`. Fulgurite and the aether
+  seam need the last, and nothing grants it.
+- **Breath has no waterline**: it follows the ear's under-water test
+  (-0.15 m), so a swimmer bobbing at the surface spends and refills it in
+  turns. It is not saved (a character comes up full), and a creature has
+  none.
+- **The copper tools' numbers are first guesses**: the pick's 22 and 34, the
+  copper axe's 70 (median 3 swings round the spawn, against the stone
+  axe's 4). Nothing measured them as play.
+- **Picks do not wear out**, like every other tool.
 
 ## ADR-015 phase 3: the trace bar has 20% of headroom
 
@@ -2674,10 +2699,9 @@ something, which is phase 5.
 - ~~`game/data/sites.json` does not exist.~~ **Built in phase 5** (below):
   the table, the `offer` / `read` verbs at a site, and the script that hears
   them. Who is SUMMONED where is still phase 6.
-- **Nothing harvests tin or meteoric iron**, for the same reason nothing
-  harvests the other nine ore kinds: there is no pick, no tool tier and no
-  capability system, so each row's `harvest` block is parsed (a typo is a
-  load failure) and read by nobody. See the phase 3 entry above.
+- ~~Nothing harvests tin or meteoric iron.~~ A pick does since phase 7:
+  tin lies 11 m down, which the `dive` Gift's breath makes workable (the
+  phase 7 entry).
 - **A site does not keep caves off it, only the other way round.** Layer 11
   runs after the caves and gives way to them, because the cave layer carries
   a density GUARANTEE and the sites do not. A site rejects any footprint with
@@ -2725,8 +2749,8 @@ CLAUDE.md's "Saves and progression" has what was built. What it leaves:
   7,504 pixels against 250 -- but a still is lying about the night, and
   anything else that jumps the hour may be too. Not investigated.
 - **ADR-015 phase 6 leaves four things** (2026-12-10). The Gift (Naiad's
-  Breath, `dive`) is held and does NOTHING: there is no breath limit to
-  lift and no tin under the sea to dive for. A large creature's PHYSICS
+  Breath) grants `dive` since phase 7, which lifts the breath limit from
+  20 s to 60 -- what working tin 11 m down takes (`--dive-test`). A large creature's PHYSICS
   body is the player's own capsule -- `Locomotion` calls `add_walker` with
   no size -- so the Satyr Lord is drawn and struck at 2.4 m and collides
   at 1.7. Where the ring meets the ground near sea level the bolt's outer

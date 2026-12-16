@@ -207,6 +207,14 @@ int l_player(lua_State* L) {
     set_str(L, "hand", p.hand);
     set_num(L, "armor", p.armor);
     set_num(L, "stamina_scale", p.stamina_scale);
+    set_num(L, "breath", p.breath);
+    set_num(L, "max_breath", p.max_breath);
+    lua_newtable(L);
+    for (size_t k = 0; k < p.capabilities.size(); ++k) {
+        lua_pushstring(L, p.capabilities[k].c_str());
+        lua_rawseti(L, -2, lua_Integer(k + 1));
+    }
+    lua_setfield(L, -2, "capabilities");
     lua_newtable(L);
     for (int k = 0; k < 3; ++k) {
         lua_pushinteger(L, lua_Integer(p.worn[k]));

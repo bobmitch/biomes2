@@ -18,7 +18,7 @@ Procedural voxel world generator for a bounded disc world. Full design in
 | `game/` | What the UI and scripts ARE: `scripts/*.lua` (entry `main.lua`) and `ui/*.rml`, `*.rcss`. |
 | `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017), and any of these bodies going limp (`ragdoll.h`, ADR-018). |
 | `tools/models/` | `pack_character.py`: the rigged glTF characters and the animation library in `assets/models/` (not in git) to `assets/models/packed/` (`*.chr`, `ual.anim`). |
-| `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders, and `rock_look.h` -- the half of a rock KIND worldgen never reads (its tint, and the dormant harvest block). |
+| `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders, `rock_look.h` -- the half of a rock KIND worldgen never reads (its tint, and the harvest block) -- and `mining.h`, an ore node breaking under a pick (ADR-015 phase 7). |
 | `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), layer 10's forage plants (`forage.h`) -- streaming in 64 m zones, picks and regrowth, drawing, picking with E -- and items lying on the GROUND (`drops.h`), which is where a billeted log's wood goes and, later, a destroyed building piece's refund. |
 | `engine/player/` | The player's survival: items (`items.h`), the 8 x 4 inventory, health / stamina / food / the game clock (`survival.h`), item icons painted from data (`icons.h`), the player as heard and seen (`stealth.h`), what can be made (`recipes.h`), what the player is good at (`skills.h`), the log of what has happened (`journal.h`) and what one swing reaches (`swing_volume.h`). No GPU. |
 | `engine/nav/` | The navmesh (ADR-007): `nav_tile.h` builds one Recast/Detour tile from the field's solid spans, the water and the obstacles; `nav_world.h` streams tiles round the player on workers and answers queries. Recast/Detour is the `third_party/recastnavigation` submodule (v1.6.0, zlib). |
@@ -629,6 +629,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--smoke-test` (ADR-014 phase 1: a campfire's plume, asserted on the elements' own POSITIONS -- a pixel count cannot see smoke),
 `--skills-test` (ADR-019: the curve, effects, perks, death, a save and the refusals, on a table it writes itself and the shipping one; no device),
 `--audio-test` (ADR-020: the event table's refusals, the mix READ BACK with no audio device -- panning, distance, cooldown, voice cap, buses, the pause duck -- an event's `db` reaching stealth, and every shipping file decoding; see "Sound"),
+`--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
 `--reload-test` (ADR-015 phase 0: the F12 reload driven through `reload_data` itself -- live state carried across a table whose indices all moved, and a table that will not load refused with the old one still running),
 `--session-test` (the main menu's session: the version gate, entering a world in place, the grave and the bed, the atomic save, and two more processes it starts itself -- `--session-carry 2` back into the same world, `--session-carry 3` the character into a new world of another seed; saves under `build/session_test/`; see "Saves and progression"),
@@ -669,7 +670,7 @@ configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-
 `--crater-test [diameter] [depth]` (ADR-015's breach: Zeus' bolt, the blast and the crater, every stage timed; see Digging),
 `--boss-test` (ADR-015 phase 6, the tier-1 loop end to end: the tablet, the summon, the Gift in radius and not outside it, the breach bored once; see Saves and progression),
 `--map-test` (ADR-016: the map's paint, its orientation and a still of it; see The map) and
-`--survival-test` (the player's rules and the forage layer; see Survival).
+`--survival-test` (the player's rules -- breath and capabilities in A1c -- the forage layer, and B6, a copper node mined through the window's swing; see Survival and Mining).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
 measured in this file is seed 0), `--character male|female` (which pack; male by default) and
 `--time <hours>` (ADR-004 L2: 14 by default, which is the
@@ -2966,9 +2967,8 @@ percentages summed to 99% and hid the test that was binding.
   is in the geography -- copper 939 m, garnet 1.1 km, obsidian 1.6 km, sulphur 1.8
   km, iron 3.0 km, coal 3.4 km, onyx 3.5 km, fulgurite 3.9 km, aether
   5.7 km.
-- **Not done**: nothing HARVESTS a node. There is no pick, no tool tier
-  and no capability, so a row's `harvest` block is parsed (a typo is a
-  load failure) and read by nobody. gaps.md.
+- **A PICK harvests a node** since ADR-015 phase 7: see "Mining,
+  capabilities and breath" below.
 
 **Engine** (`engine/rocks/`): `RockField` streams 64 m tiles (the FINEST
 kind's cell x 8) on two workers, every kind owned by the tile its CELL
@@ -3056,6 +3056,87 @@ level's top.
   `--no-hfgi`, `--no-foliage` and `--no-ao` left it; `--no-contact` removed
   it. Fixed in the post chain's `contact_shadow` (see the frame section).
   Turn things off one at a time before believing which pass a pattern is.
+
+### Mining, capabilities and breath (ADR-015 phase 7)
+
+`engine/rocks/mining.{h,cpp}`, `strike_ore` in main.cpp; the `harvest`
+blocks in archetypes.json's `rocks.kinds`, items.json's `capabilities`,
+the furnace in pieces.json. Built 2026-12-15; `--survival-test` A1c and B6
+are the guards. ADR-015's phase 7 has the reasoning.
+
+- **An ore node is a BREAKABLE MESH, not voxels** (Valheim's copper): a
+  layer 9 rock whose kind has a harvest `item`. Health is the row's
+  `health` at the kind's mean size times (size / mean)^2, and so are its
+  `chunks`; every health / chunks of damage throws one chunk's `yield` of
+  ore (rolled from the node's id, so a node always holds the same ore)
+  through `Drops::throw_out`, as kill loot is thrown. Copper: 160 health
+  and 4 chunks at 3.25 m, 2-4 ore a chunk. Ore lies as a LUMP
+  (`drop_shape: "lump"`, `Drops::Shape::Lump`, mat 8 in drops.hlsl: dark
+  rock veined with the item's `drop_colour`).
+- **The node is drawn and collided SMALLER as it breaks**
+  (`RockField::set_mined`, down to 0.35 of its size, its base kept as deep
+  as it was) and is GONE for good with the last chunk: left out of
+  `rocks()` entirely, its collider removed and the navmesh round it
+  rebuilt. `RockRenderer`'s colliders rebuild on a change of size as well
+  as height now.
+- **What is saved is what changed**: damage taken and the share left, by
+  rock id, in the world's `mined.bin` (MINED001, under the field id;
+  another world's is refused, a missing one is a world where nothing was
+  mined). `load_world` applies it (`apply_mined`).
+- **The PICK is a tool use** (`"use": "pick"`; `swings()` is true -- it
+  fights -- and it fells no tree). It breaks every node its wedge reaches
+  unshielded, if its `tool.tier` is at least the node's `tool_tier` and the
+  miner holds the capability the node `needs`. Anything else -- an axe, a
+  fist, a pick under the tier -- rings off the node under the crosshair
+  and SAYS what it wants ("it wants a pick", "it needs a horn pick", named
+  from the item table). A node is SOLID in the swing volume: it shields
+  what is behind it. The damage is the tool's times the `mine` action's
+  skill (`pickaxes`), which each bite trains.
+- **Tools**: the horn pick (tier 1: copper, tin) from the Satyr Lord's
+  trophy at a workbench; the copper pick (tier 2) and the copper AXE (tier
+  3 -- the conifers, which nothing felled before) from copper.
+- **The furnace** is a station (`station: furnace`) of the new `stone`
+  material, a box with a 700 lm flame ABOVE it (a light may not sit inside
+  its own piece), so it throws sparks, flames and smoke with nothing more
+  said. Copper ore teaches it; copper is smelted at it, instant, a wood of
+  fuel a bar.
+- **CAPABILITIES** (ADR-015 decision 0): an item's `grants` names entries
+  of items.json's CLOSED `capabilities` list (a typo is refused at load,
+  and so is an ore `needs` the list lacks); a character has one if any
+  item it has EVER HELD grants it (`Survival::has_capability`, derived
+  from the held set and never stored, so a Gift survives dropping it,
+  death and a reload). Gaining one is a journal toast with the list's own
+  text. Naiad's Breath grants `dive`; the other five names wait for verbs.
+- **BREATH, AND TIN GATED BY DEPTH (v34)**: the head under the sea
+  (`ear_underwater`, so a flooded pit or tunnel counts) spends it --
+  `player.breath_s` 20, `dive_breath_s` 60 -- and it comes back
+  `breath_refill` (6) times as fast; out of it the swimmer drowns at
+  `drown_damage`. Not saved: a character comes up full. Once the head is
+  under BY CHOICE (Ctrl), the body is a free-DIVER (`PhysicsWorld::
+  kDiveSpeed`, 1 m/s down or up, holding its depth with no input) until the
+  head is out again; the surface swimmer, a crest washing over a floating
+  head and every creature keep the old buoyancy (`BIOMES_NO_DIVE=1` is the
+  A/B). The drowned aqueducts are cut 11 m deep and tin keeps to their floor
+  (`below_sea_m` 9) within 12 m of ground standable with the head out
+  (`shore_within_m`, a new layer 9 rock field), so tin needs no long swim and
+  `needs` is empty: DEPTH is the gate. Stamina is spent only swimming UNDER
+  WAY -- never diving down or up or holding still -- and never comes back in
+  the water, so the Gift does not lengthen how far anyone can swim. The HUD's
+  breath bar sits over the stamina while it is below full (`engine.player()`'s
+  `breath`, `max_breath`, `capabilities`).
+- **`--dive-test`** (`build/dive_test.txt`, `dive_bottom.bmp`, exit code =
+  failures): the tin bed nearest the spawn, dived to through the real
+  physics. Seed 0: 1.2 km out, 10.5 m down, standable ground 5.5 m off;
+  down in 8.0 s and up in 8.2 s, so a 20 s breath leaves 3.8 s of work on
+  the bottom and the Gift's 60 s leaves 22 s after half a minute there; no
+  stamina spent.
+- **Measured** (`--survival-test` B6, seed 0): the copper node nearest the
+  spawn is 41 m off and 2.00 m across -- 61 health, 2 chunks, 7 ore -- and
+  the horn pick takes it in 3 swings, health / damage exactly.
+- **Not done**: see gaps.md -- smelting is instant with no charcoal; ore
+  is a tinted outcrop, not a mineral; grass grows through a node, which
+  hides a small one; no test visits meteoric iron; and the copper tools'
+  numbers are first guesses.
 
 ### Sites (layer 11)
 

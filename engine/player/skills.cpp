@@ -12,7 +12,7 @@ namespace {
 const char* const kEffects[int(Effect::kCount)] = {
     "stamina_mult", "damage_mult", "noise_db", "visibility_mult", "radius_m", "crit_chance", "crit_mult",
 };
-const char* const kActions[int(Action::kCount)] = {"sprint", "jump", "sneak", "swim", "chop", "pickup"};
+const char* const kActions[int(Action::kCount)] = {"sprint", "jump", "sneak", "swim", "chop", "pickup", "mine"};
 
 Effect effect_from(const std::string& n, const std::string& who) {
     for (int i = 0; i < int(Effect::kCount); ++i)
@@ -52,7 +52,7 @@ bool SkillTable::load(const char* path, std::string& error) {
             const jsonlite::Value& x = root.at("xp");
             struct K { const char* n; float* v; } keys[] = {
                 {"sprint_per_s", &xp_sprint_s}, {"jump", &xp_jump}, {"sneak_per_s", &xp_sneak_s},
-                {"swim_per_s", &xp_swim_s}, {"chop", &xp_chop}, {"pickup", &xp_pickup}, {"hit", &xp_hit},
+                {"swim_per_s", &xp_swim_s}, {"chop", &xp_chop}, {"pickup", &xp_pickup}, {"hit", &xp_hit}, {"mine", &xp_mine},
                 {"sneak_near_m", &sneak_near_m}, {"sneak_near_mult", &sneak_near_mult},
             };
             for (const K& k : keys)

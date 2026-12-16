@@ -5,12 +5,12 @@
   "_note_xp": "XP an action gives: per second of sprinting, sneaking (moving crouched) and swimming under way, and per jump, per piece of wood a swing bites, per stack picked up and per creature a swing strikes. Sneaking with a creature within sneak_near_m trains sneak_near_mult times as fast.",
   "xp": {
     "sprint_per_s": 0.5, "jump": 1.0, "sneak_per_s": 0.6, "swim_per_s": 0.5,
-    "chop": 1.0, "pickup": 1.0, "hit": 1.0,
+    "chop": 1.0, "pickup": 1.0, "mine": 1.0, "hit": 1.0,
     "sneak_near_m": 20.0, "sneak_near_mult": 2.0
   },
   "actions": {
     "sprint": "sprinting", "jump": "jumping", "sneak": "sneaking", "swim": "swimming",
-    "chop": "woodcutting", "pickup": "pickup"
+    "chop": "woodcutting", "mine": "pickaxes", "pickup": "pickup"
   },
   "skills": [
     {"_note": "Movement."},
@@ -66,6 +66,11 @@
     {"id": "woodcutting", "name": "Woodcutting", "group": "gathering",
      "description": "An axe bites deeper into wood, so trees and logs take fewer swings.",
      "effects": [{"effect": "damage_mult", "at0": 1.0, "at100": 1.6}]},
+    {"id": "pickaxes", "name": "Pickaxes", "group": "gathering",
+     "description": "A pick bites deeper into ore, so a node breaks in fewer swings -- and swung at something alive, harder blows and from 50 a chance of a critical hit.",
+     "effects": [{"effect": "damage_mult", "at0": 1.0, "at100": 1.6},
+                 {"effect": "crit_chance", "from": 50, "start": 0.05, "end": 0.2, "name": "critical hits"},
+                 {"effect": "crit_mult", "from": 50, "start": 2.0, "end": 2.0}]},
     {"id": "pickup", "name": "Pick-up reach", "group": "gathering",
      "description": "Things you knocked down, felled or killed are swept into your bag from this far away.",
      "effects": [{"effect": "radius_m", "at0": 0.5, "at100": 5.0}]}
