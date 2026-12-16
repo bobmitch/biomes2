@@ -115,7 +115,7 @@ These are two different things and the ADR keeps them apart:
   iron seam is wherever highland is, near the start or not.
 - **Creature DIFFICULTY may follow danger even though the creature KIND
   follows the biome** (proposed, not decided): today a spawn rule names a
-  biome and star level is a flat roll (`roll_stars`, items 90/9/1%), nothing
+  biome and star level is a flat roll (`roll_stars`: 90%, 9%, 1%), nothing
   reads D. Letting the star chance (and later the kinds a rule may pick)
   rise with the local D would make a calm-looking meadow pocket deep in the
   world dangerous, so a player cannot treat it as a safe haven. A creature
