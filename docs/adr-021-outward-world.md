@@ -1,4 +1,4 @@
-# ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and water above sea level
+# ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and channels to the sea
 
 Status: **proposed**, 2026-12-16. Nothing here is built. Written with Mitch
 in a design session (no code was run but reads); it is meant to be picked up
@@ -306,95 +306,77 @@ root** into that summit's approach.
   through a wall's root) can open one pass wall. Which boss triggers it, if
   any, is open.
 
-### 7. Water above sea level: the local water level
+### 7. Water is the sea: channels cut to sea level (revised 2026-12-16)
 
-**Water is any air below the LOCAL water level**, where the level is the
-highest of:
+**Rivers ABOVE sea level were built and dropped** (phases 5a-5c, git tag
+`river-levels-last`). Every segment carried a water level from the priority
+flood's filled surface, the channel was carved relative to it, physics, the
+eye, the ear and the navmesh read it, and the sea's shading drew it -- and in
+play it read as artificial from the ground and worse from above: straight 78 m
+runs with angular bends, a designed cross-section of constant width that read
+as a canal, water a flat ribbon. Making procedural rivers BELIEVABLE (fine
+meanders, pools and riffles, falls, spray, wet banks) is weeks of art-tech
+with no sure result, and it would have kept a second kind of water beside the
+half-space the whole engine is built round. What it taught is kept in that
+tag's ADR text: the level as a soft minimum over nearby segments (taken from
+the nearest alone it stepped up to 9.45 m on the inside of bends), counting a
+segment once however many bins it spans, and that a step check must sample
+lines PARALLEL to each segment or it never crosses an inner bend's handover.
 
-- sea level, everywhere (unchanged);
-- a **river's surface**, within a band round its channel;
-- a **lake's surface**, inside a basin the priority flood filled.
+**Decided instead: there is ONE water level, the sea's, everywhere.** Digging
+keeps working for free -- any air under sea level is water, nothing is
+simulated -- and a channel the player digs from one fills like any other.
+Rivers are CHANNELS CUT BELOW SEA LEVEL, so they hold the sea, in the first
+rings only. Inspired by Valheim (its rivers are a pass that lowers the ground
+between low basins under its one waterline) and fitted to what we have that it
+does not: a real drainage solution.
 
-Everything that asks "is this water" asks one function instead of comparing
-with sea level: physics (`ww_sea_at` and its callers: swimming, wading,
-breath, `ear_underwater`), the camera (`camera_underwater`), the sea pass's
-per-pixel edge and contact foam, the terrain's wet band, creatures' swim
-areas in the navmesh (`nav_tile.h`), spawn and placement rules that test
-"dry". A pit dug within a river's band fills to the river's level, which
-reads as a water table; a channel dug elsewhere stays dry (no flow
-simulation -- the same trade the sea already makes).
-
-- **One continuous, STATIC level per river, decided 2026-12-16.** A chain
-  of flat pools was proposed after phase 0 (flat surfaces like the sea's) and
-  rejected: with terraforming encouraged, every water body must stay a pure
-  function of the generated world, as the sea is, and a river whose level is
-  one monotone function along its channel keeps "narrow water runs downhill
-  until it meets a lake" true everywhere with nothing dynamic. A pit dug in a
-  river's band fills to the level at the nearest point of its channel; a
-  channel dug from a river does NOT carry water out of the band. No flow is
-  simulated, ever.
-- **The level IS the priority flood's filled surface** (decided
-  2026-12-16). Layer 5 already depression-fills the heightfield to trace the
-  drainage; that filled surface is exactly where water stands with nothing
-  simulated -- descending along every river, flat at the spill height over
-  every basin. So a LAKE is where the filled surface stands over the base by
-  more than a freeboard, its level that spill height, and its outflow is the
-  next river down. Rivers run to the NEAREST sea, as the flood's outlets make
-  them: off the range's inner flank that is inward on average, from a
-  continental middle it is outward to its own coast. Nothing forces them
-  toward the centre.
-- **Stored per river NODE, not per segment**: every segment interpolates the
-  filled level of its two end nodes, so segments meeting at a junction share
-  one level and no step appears there. Lakes are stored as their fill-grid
-  cells and one spill level each. Worldgen, under the golden hash: a version
-  bump.
-- **The carve becomes level-referenced** (phase 0's finding). Today it is
-  `h - depth * profile`, a fixed depth under whatever terrain is there, so
-  between the 78 m flood-grid points the banks can fall below the level
-  (water would spill) or the bed rise above it (dry patches mid-river). Now:
-  the bed is cut to `level - water_depth`, the banks inside the band are
-  pulled down to at most `level + freeboard`, and the VALLEY above the
-  waterline keeps a profile of its own. The `river water` check then holds
-  by construction rather than by luck.
-- **Water depth is not carve depth.** Today's carve is 3-17 m deep over
-  38-170 m; water that deep everywhere makes every river a swimming barrier.
-  Water depth grows with the upstream area but stays wadeable on most
-  streams, with deep crossings only on the big rivers. Data, tuned against
-  the walk and the navmesh's wade areas.
-- **No 3D overhang inside a river's or lake's band**: layer 6 is faded out
-  there, so water never stands under rock. Phase 0 found seed 0's highest
-  rivers running through Olympus's overhang field; the range will do the
-  same without this.
-- **Sites and flat sites keep clear of lakes**, as they already keep clear
-  of channels (`claimed_distance` learns the lakes).
-- **Flow is implied, never simulated.** Every segment knows its direction
-  and its drop; the shader scrolls the ripple detail along it at a speed set
-  by the slope, foams it as rapids past a slope threshold, and over a larger
-  drop the level STEPS -- the step stamped, a plunge pool carved under it --
-  which is a waterfall. Phase 0: 37% of segments drop over 10 m, so falls and
-  rapids are common; that is the geography showing, not a fault. Lakes do
-  not scroll.
-- **One question, everywhere**: `water_level(x, z)` -- the highest of sea
-  level, the river level within its band and the lake level in its basin --
-  written dual-compile in the field's own headers, so the CPU (physics, the
-  camera, spawn and placement, the navmesh) and the GPU (the water's edge,
-  foam, the wet band) cannot disagree. The river and lake records ride in the
-  river buffers the mesher already binds.
-- **Drawing**: river ribbons at their node levels and flat lake patches, both
-  through `water.hlsl` with the deep sea's trains off, using the sea's own
-  per-pixel edge fade against the ground behind each pixel, so the shoreline
-  is the sea's machinery reused. Spray at falls through the translucent layer
-  (ADR-013).
-- **Order**: phase 5 splits into 5a (worldgen: levels, lakes, the new carve,
-  the `river water` check), 5b (`water_level`, physics, the camera, navmesh)
-  and 5c (drawing). None of it depends on the layout, so it survives phases
-  2-4 moving the rivers.
-- **What it buys the game**: waterwheel power from a river's real slope,
-  width and depth (the automation power ladder becomes geography), fishing
-  water, crossings, a river bed in the audio synth (ADR-020 phase 2).
-- **Streams in the meadows** need more, smaller rivers: a lower
-  `river_threshold` or a finer river grid. Measured against the river
-  sanity check and the throughput guard, not guessed.
+- **Where a channel goes is where water would go.**
+  - **Straits along valleys.** Run layer 5's priority flood with every
+    separate body of SEA labelled (the landmass components already find
+    them); where two labels meet is the lowest PASS between those two seas.
+    A pass under `max_saddle_m` becomes a channel: the flood's own downhill
+    path from the pass to each sea. Valheim joins two lakes by a straight
+    line it rejects if any sample is too high; ours follows the valleys,
+    which is the physically real version, and on an archipelago reads as a
+    river joining two bays (and gives the start islands water routes).
+  - **Creeks from real drainage.** Each traced river's lower reach, from the
+    sea upstream while the base ground stays under `creek_max_m` of sea
+    level, is cut below it and fills. Upstream the valley goes on as a
+    shallow DRY bed -- a gully, the karst's dry riverbeds -- as today's carve
+    already makes it.
+  - **Rings 1-3 only**: no channel where danger passes `max_danger` (data).
+- **What makes it organic rather than a canal**:
+  - the 78 m drainage path smoothed into nodes every 8-10 m, so no straight
+    runs and no angular bends;
+  - a MEANDER sideways to it, wavelength about 11 channel widths (the
+    natural ratio), amplitude from the width, phase from the seed -- written
+    with our own hash noise along the arc length, NOT Valheim's product of
+    sines, which is libm upstream of the golden hash (invariant 9);
+  - width and depth varying smoothly along it (noise, not Valheim's fresh
+    random width per point);
+  - DEEPER on the outside of each bend and shallow on the inside, where a
+    sand or gravel bar rises -- from the path's own curvature;
+  - banks bent by low-frequency noise so the waterline wanders, blending
+    back into the natural ground with no designed section; the bed only ever
+    LOWERS the ground, never raises it (Valheim's rule, and ours).
+- **Water itself needs nothing**: the sea's half-space, shading, swash and
+  edge, physics, swimming, the navmesh and digging all just work.
+- **Waterwheels become WINDMILLS** (a separate piece of work, not this
+  phase): power from the wind field at the mill's height and exposure -- the
+  gust field, the mean, storms, cover -- so the automation ladder is still
+  geography (exposed coasts and hilltops beat sheltered valleys), with weather
+  to plan round. The spawn's "a waterwheel" criterion goes; "clay" becomes
+  near a channel's bank. Tidal mills only if a tide ever exists.
+- **Pools that DRAIN (later, prototype only)**: phase 0's ~52 basins a seed
+  as STATIC water at their spill level, like the sea, and a drain rule asked
+  only when an edit lands near one: a bounded search of the dug space within
+  that pool's footprint for a connection under its level to lower ground
+  outside it, and if found the pool's level drops to the breach (saved in the
+  world state; it never refills, nothing flows). This is the kind of
+  connectivity search the abandoned dynamic water rested on (ADR-006), so it
+  stays one pool, on edits inside its footprint, and is prototyped after the
+  channels.
 
 ### 8. Bosses and gates, one ring at a time (direction, not data yet)
 
@@ -432,7 +414,7 @@ did at v27-v28: re-baseline them, do not chase them.
 | 2 Cells | More cells at R 12 km (`cell_area_target` constant) | `world.cpp` |
 | 3 Quotas | Ten rows retuned per the table; glacier and olympus placed by geometry | `archetypes.json`, `assign/` |
 | 4 Heights | Ring 4 relief up (amplitude, ridge blend); marble strata; range term composed after biome heights | per-biome rows; `field.h` |
-| 5 Rivers | Water levels per segment; lower threshold or finer grid for streams; lakes from the fill; waterfall steps; per-biome opt-out (dry karst beds) | `build_rivers`, `RiverSeg`, `river_carve` |
+| 5 Rivers | Channels cut to sea level: straits along the valleys between two seas, creeks up each river's low reach, smoothed and meandering, rings 1-3 only; upstream stays a dry bed | `build_rivers`, a labelled flood, `river_carve` |
 | 5b Flats | More in the meadows (ring 1 is where people build first) | `flats` per biome |
 | 6 Overhang | Karst overhangs in rings 2-3; crags in ring 4. Watch the fold condition | `overhang_strength` |
 | 7 Caves | Meadows down, woods and karst up, crags on; tunnels through summits reuse the capsule carve | `caves` per biome |
@@ -627,21 +609,21 @@ left behind a flag, once this passes.
   `--boss-test`'s breach rewired to open a pass wall; `--nav-report
   --nav-from` across an opened pass.
 
-### Phase 5: water above sea level
+### Phase 5: sea-level channels (decision 7, revised)
 
-Decision 7. Ship rivers first and lakes after if the basin count from phase
-0 says lakes are worth it.
+The labelled flood and its passes, creeks from the drainage, the smoothed and
+meandering paths, the carve (only lowering), the ring limit; then the spawn's
+criteria follow (the waterwheel one goes, clay near a channel). A version bump.
 
-- **validate**, new `river water` check: along every segment the carved bed
-  is below the stored level and the banks above it; levels monotone; no
-  level below sea level where the segment is above it.
-- **Engine**, a new `--river-test`: a character walked into a river above
-  sea level swims; the eye under its surface renders underwater; a pit dug
-  inside the band fills to the river's level and one outside it stays dry;
-  the sea and `--dig-water`'s stills unchanged; `--swim` unchanged. Stills
-  of a river, rapids and a waterfall. **Cost**: walking at 1440p beside a
-  river and away from one, a flight along a river, `--gpu-profile` with the
-  river pass marked.
+- **validate**, new `channels` check: every channel's bed is under sea level
+  and joined to the sea all along (sampled through `terrain_height`); no
+  channel where danger passes `max_danger`; counts, lengths and the share of
+  them that are straits; LOD agreement and blend seams over the new carve
+  (sampled on lines parallel to each channel, which is where a step hides);
+  the spawn's strict rate.
+- **Engine**: nothing new for water. `--swim` and `--dig-water` unchanged; a
+  still of a strait and a creek from the ground and from the air, judged by
+  eye BEFORE anything else -- the reason the last attempt was dropped.
 
 ### Phase 6: the rings' look
 
