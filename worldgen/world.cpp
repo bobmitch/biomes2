@@ -3697,7 +3697,11 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     // The band a start may sit in: outside the ring, inside the land's edge.
     const float r_lo = (w.r_wall_m > 0.0f ? w.r_wall_m + 0.5f * table.wall.width_m + kWallClear
                                           : 0.0f);
-    const float r_hi = 0.9f * R;
+    // ADR-021 decision 2: a central start. The sweep already runs OUTWARD
+    // from r_lo (0 with no ring), so the band is only its far end -- and the
+    // shore march below is capped by the same r_hi, so it cannot carry the
+    // start out of the band either.
+    const float r_hi = st.band > 0.0f ? st.band * wp.r_land * R : 0.9f * R;
 
     // v27: THE START IS ON THE SHORE, as far out as its own landmass goes.
     //

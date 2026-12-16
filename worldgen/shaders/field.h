@@ -184,8 +184,11 @@ WG_FN float layer1_danger(float x, float z, float r, float w, float freq, int oc
         const float t = r / r_land;
         return wg_saturate(1.0f - t * t + wobble);
     }
-    const float r2 = r * r;
-    return wg_saturate(r2 + wobble);
+    // ADR-021 decision 1: outward again, and normalised to where land
+    // actually ends (r_land), so D reaches 1 at the land's edge rather than
+    // at the disc's, and the five rings are equal shares of the LAND.
+    const float t = r / r_land;
+    return wg_saturate(t * t + wobble);
 }
 
 // --- ADR-015 decision 3: the wall ------------------------------------------

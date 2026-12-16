@@ -106,6 +106,8 @@ struct SeedResult {
     bool  spawn_calmest = false;
     float slope_gentle = 1.0f;  // share of land under 30 degrees
     float lod_worst = 0.0f;     // worst |h(LOD) - h(0)| as a multiple of that voxel
+    float lod_x = 0.0f, lod_z = 0.0f, lod_voxel = 0.0f;   // where, for the report
+    int   adj_a = -1, adj_b = -1;   // the first authored adjacency pair broken
     float seam_h = 0.0f;        // worst heightfield STEP where the nearest-4 cell set changes
     float seam_t = 0.0f;        // the same for the layer-6 3D term
     int   seam_crossings = 0;   // places measured
@@ -266,7 +268,10 @@ static SeedResult eval_seed(uint64_t world_seed,
         for (int k = graph.offset[i]; k < graph.offset[i + 1]; ++k) {
             const int j = graph.list[k];
             if (j <= i || biome[j] < 0) continue;
-            if ((table[biome[i]].adjacency_mask >> biome[j]) & 1u) ++out.adj_violations;
+            if ((table[biome[i]].adjacency_mask >> biome[j]) & 1u) {
+                if (out.adj_violations == 0) { out.adj_a = biome[i]; out.adj_b = biome[j]; }
+                ++out.adj_violations;
+            }
         }
     }
 
@@ -755,7 +760,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                 for (int L = 0; L < 8; ++L) {          // 0.5 m through 64 m
                     const float hl = terrain_height(w, wp, table, x, z, rr, voxel);
                     const float ratio = std::fabs(hl - h0) / voxel;
-                    if (ratio > worst) worst = ratio;
+                    if (ratio > worst) { worst = ratio; out.lod_x = x; out.lod_z = z; out.lod_voxel = voxel; }
                     voxel = voxel * 2.0f;
                 }
             }
@@ -1898,7 +1903,15 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.wall_target = r.wall_target;
         if (r.spawn_cell < 0 || !r.spawn_coastal || !r.spawn_calmest) ++sm.spawn_failures;
         if (r.slope_gentle < 0.60f) ++sm.slope_failures;
-        if (r.lod_worst > 1.0f) ++sm.lod_failures;
+        if (r.lod_worst > 1.0f) {
+            ++sm.lod_failures;
+            std::fprintf(stderr, "  LOD: seed index %d, %.2f voxels at (%.0f, %.0f), voxel %.1f m\n",
+                         s, r.lod_worst, r.lod_x, r.lod_z, r.lod_voxel);
+        }
+        if (r.adj_violations > 0 && r.adj_a >= 0)
+            std::fprintf(stderr, "  adjacency: seed index %d, %s next to %s (%d edges)\n",
+                         s, table[r.adj_a].name.c_str(),
+                         table[r.adj_b].name.c_str(), r.adj_violations);
         sm.max_lod_worst = std::max(sm.max_lod_worst, r.lod_worst);
         // 5 cm: a tenth of a LOD 0 voxel, and two orders of magnitude above
         // what the continuous blend measures (worst 7 mm, which is slope
@@ -2201,7 +2214,7 @@ static const double kRockTraceSigma = 2.0;
             // leaks. The thing worth asserting about it is that it grows,
             // which it must do on the apron of a ring every seed has.
             if (kind < table.rocks.kinds.size() && table.rocks.kinds[kind].on_wall) {
-                if (max_ha <= 0.0) ++fails;
+                if (table.wall.present && max_ha <= 0.0) ++fails;
                 continue;
             }
             // v31: NOR IS ONE BOUND TO AN ANCHORED SITE. The oracle tablet
@@ -2223,12 +2236,21 @@ static const double kRockTraceSigma = 2.0;
                 const float d = kind < table[b].rock_density.size()
                                 ? table[b].rock_density[kind] : 0.0f;
                 const double cfg = d * table[b].rock_cover;
-                if (cfg > 0.0 && sm.rock_per_ha[kind][b] <= 0.0) ++fails;
+                if (cfg > 0.0 && sm.rock_per_ha[kind][b] <= 0.0) {
+                    ++fails;
+                    std::fprintf(stderr, "  rocks: %s configured in %s and never grown\n",
+                                 table.rocks.kinds[kind].name.c_str(), table[b].name.c_str());
+                }
                 if (cfg > 0.0 || sm.rock_per_ha[kind][b] <= 0.05 * max_ha) continue;
                 const double seen = kind < sm.rock_total.size() && b < sm.rock_total[kind].size()
                                     ? sm.rock_total[kind][b] : 0.0;
                 const double se = seen > 0.0 ? sm.rock_per_ha[kind][b] / std::sqrt(seen) : 1e30;
-                if (sm.rock_per_ha[kind][b] - 0.05 * max_ha > kRockTraceSigma * se) ++fails;
+                if (sm.rock_per_ha[kind][b] - 0.05 * max_ha > kRockTraceSigma * se) {
+                    ++fails;
+                    std::fprintf(stderr, "  rocks: %s leaks into %s at %.3g/ha against %.3g in its busiest\n",
+                                 table.rocks.kinds[kind].name.c_str(), table[b].name.c_str(),
+                                 sm.rock_per_ha[kind][b], max_ha);
+                }
                 else ++sm.rock_thin;
             }
         }

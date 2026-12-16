@@ -599,6 +599,9 @@ struct SpawnRelaxStep {
 
 struct SpawnTable {
     float reach_m = 400.0f;        // how far "near" is, unless a criterion says
+    // ADR-021 decision 2: candidates lie within this share of the LAND radius
+    // (WorldParams::r_land x R) of the centre. 0 is the old 0.9 R sweep.
+    float band = 0.0f;
     std::vector<SpawnCriterion> require;
     std::vector<SpawnRelaxStep> relax;
     bool  present = false;
