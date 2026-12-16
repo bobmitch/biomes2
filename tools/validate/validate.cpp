@@ -15,6 +15,7 @@
 #include "tools/shared/reach.h"
 
 #include <algorithm>
+#include <map>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -45,6 +46,12 @@ static const float kLandMeanTarget = 0.294f;
 static const float kLandSeedMin = 0.25f;
 
 // --- per-seed evaluation ---------------------------------------------------
+// ADR-021 decision 7: how far the river level may differ across a handover
+// (the nearest segment or the bin changing), measured over the last 8 mm of a
+// bisection. A continuous level moves under a centimetre there even on a
+// reach falling 0.6 m a metre; a step does not shrink with the bisection.
+static const float kRiverStepLimit = 0.03f;
+
 struct SeedResult {
     int   cells = 0, land_cells = 0;
     float land_fraction = 0.0f;
@@ -127,6 +134,14 @@ struct SeedResult {
     int   caves_breached = 0;   // run out of the rock past the mouth
     int   river_segments = 0;
     int   river_paths_total = 0, river_paths_to_ocean = 0, river_ascending = 0;
+    // ADR-021 decision 7, `river water`: what the level and the carve promise.
+    int   rw_level_bad = 0;      // a level under sea level or rising downstream
+    int   rw_joint_bad = 0;      // two segments sharing an end disagree on its level
+    int   rw_bed_bad = 0;        // a point in the water whose ground is over the level
+    int   rw_bank_bad = 0;       // a point on the bank ramp whose ground is under it
+    int   rw_samples = 0;
+    float rw_max_step = 0.0f;    // the largest jump in the level between samples 1 m apart
+    float rw_step_x = 0.0f, rw_step_z = 0.0f;
     // Layer 8, sampled: a 32 m square of candidate cells at every land cell's
     // site, counted per biome.
     std::vector<double> tree_count;   // per biome
@@ -710,6 +725,131 @@ static SeedResult eval_seed(uint64_t world_seed,
     out.river_paths_total  = w.river_paths_total;
     out.river_paths_to_ocean = w.river_paths_to_ocean;
     out.river_ascending    = w.river_ascending;
+
+    // --- river water (ADR-021 decision 7) ---
+    // The level is the flood's filled surface, so it may never rise
+    // downstream or sit under the sea; segments meeting at a point share it;
+    // and the carve makes the ground under the water lower than the level and
+    // the bank ramp higher -- asked of the FINISHED terrain_height, so a
+    // stamp applied after the carve that broke it would show here. Sampled on
+    // lines across each segment's middle and along its axis past both ends,
+    // a metre apart, which is also where a STEP in the level would be: where
+    // the nearest segment changes hands between two that disagree.
+    {
+        std::map<std::pair<long long, long long>, float> ends;
+        auto key = [](float x, float z) {
+            return std::make_pair(static_cast<long long>(std::floor(x * 100.0f + 0.5f)),
+                                  static_cast<long long>(std::floor(z * 100.0f + 0.5f)));
+        };
+        for (size_t k = 0; k < w.rivers.size(); ++k) {
+            const SeedWorld::RiverSeg& s = w.rivers[k];
+            if (s.level_a < 0.0f || s.level_b < 0.0f || s.level_b > s.level_a) ++out.rw_level_bad;
+            const std::pair<long long, long long> ka = key(s.ax, s.az), kb = key(s.bx, s.bz);
+            auto ia = ends.find(ka);
+            if (ia == ends.end()) ends[ka] = s.level_a;
+            else if (std::fabs(ia->second - s.level_a) > 1e-3f) ++out.rw_joint_bad;
+            auto ib = ends.find(kb);
+            if (ib == ends.end()) ends[kb] = s.level_b;
+            else if (std::fabs(ib->second - s.level_b) > 1e-3f) ++out.rw_joint_bad;
+        }
+        const float ws = kRiverWaterShare, rs = kRiverWaterShare + kRiverRampShare;
+        // The nearest segment AND which one it is, which nearest_river_level
+        // does not say: a step is where that changes hands between two whose
+        // levels disagree at the same point, which a level difference between
+        // neighbouring samples cannot tell from a steep reach's own slope.
+        auto nearest_seg = [&](float x, float z, float& dist) {
+            dist = 3.4e38f;
+            int best = -1;
+            const int gx = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((x + wp.radius) / w.rgrid_cell)));
+            const int gz = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((z + wp.radius) / w.rgrid_cell)));
+            for (int j = gz - 1; j <= gz + 1; ++j) {
+                if (j < 0 || j >= w.rgrid_n) continue;
+                for (int i = gx - 1; i <= gx + 1; ++i) {
+                    if (i < 0 || i >= w.rgrid_n) continue;
+                    const std::vector<int>& bin = w.rgrid[static_cast<size_t>(j) * w.rgrid_n + i];
+                    for (size_t m = 0; m < bin.size(); ++m) {
+                        const SeedWorld::RiverSeg& q = w.rivers[bin[m]];
+                        const float d = river_segment_distance(x, z, q.ax, q.az, q.bx, q.bz);
+                        if (d < dist) { dist = d; best = bin[m]; }
+                    }
+                }
+            }
+            return best;
+        };
+        auto level_of = [&](int k, float x, float z) {
+            const SeedWorld::RiverSeg& q = w.rivers[static_cast<size_t>(k)];
+            const float t = river_segment_t(x, z, q.ax, q.az, q.bx, q.bz);
+            return q.level_a + (q.level_b - q.level_a) * t;
+        };
+        for (size_t k = 0; k < w.rivers.size(); k += 2) {
+            const SeedWorld::RiverSeg& s = w.rivers[k];
+            const float dx = s.bx - s.ax, dz = s.bz - s.az;
+            const float len = std::sqrt(dx * dx + dz * dz);
+            if (len <= 0.0f) continue;
+            const float ux = dx / len, uz = dz / len;
+            const float mx = 0.5f * (s.ax + s.bx), mz = 0.5f * (s.az + s.bz);
+            // Lines across the segment near both ends and at its middle, and
+            // lines PARALLEL to it at four offsets inside the water band, 30 m
+            // past each end. The parallel ones are what cross the handover on
+            // the INSIDE of a bend -- a line out from the joint between the
+            // two segments, which neither a cross-line at the middle nor the
+            // axis itself ever meets (the first version of this check sampled
+            // only those two, and passed a mutant with the blend switched off).
+            const float cross_t[3] = {0.1f, 0.5f, 0.9f};
+            const float par_off[4] = {-0.8f, -0.3f, 0.3f, 0.8f};
+            for (int line = 0; line < 7; ++line) {
+                const bool cross = line < 3;
+                const float lx = cross ? -uz : ux, lz = cross ? ux : uz;
+                const float half = cross ? rs * s.width : 0.5f * len + 30.0f;
+                const float cx0 = cross ? s.ax + dx * cross_t[line] : mx - uz * par_off[line - 3] * rs * s.width;
+                const float cz0 = cross ? s.az + dz * cross_t[line] : mz + ux * par_off[line - 3] * rs * s.width;
+                int prev_key = -1;
+                float px = 0.0f, pz = 0.0f;
+                // Which segment is nearest and which bin the point is in: the
+                // two things whose change could make the soft minimum step.
+                auto handover_key = [&](float x, float z) {
+                    float d = 0.0f;
+                    const int sk = nearest_seg(x, z, d);
+                    const int gx = static_cast<int>((x + wp.radius) / w.rgrid_cell);
+                    const int gz = static_cast<int>((z + wp.radius) / w.rgrid_cell);
+                    return (sk * 4096 + gx) * 4096 + gz;   // rgrid_n is 64: no overlap
+                };
+                auto blended = [&](float x, float z, float& lvl) {
+                    float rw = 0.0f, rd = 0.0f;
+                    const float d = nearest_river_level(w, wp, x, z, rw, rd, lvl);
+                    return d < rs * rw;
+                };
+                for (float o = -half; o <= half; o += 1.0f) {
+                    const float x = cx0 + lx * o, z = cz0 + lz * o;
+                    float rl = 0.0f;
+                    float rw = 0.0f, rd = 0.0f;
+                    const float d = nearest_river_level(w, wp, x, z, rw, rd, rl);
+                    const bool in = d < rs * rw;
+                    if (!in) { prev_key = -1; continue; }
+                    const float rr = std::sqrt(x * x + z * z) / wp.radius;
+                    const float h = terrain_height(w, wp, table, x, z, rr);
+                    ++out.rw_samples;
+                    if (d < ws * rw) { if (h > rl + 1e-3f) ++out.rw_bed_bad; }
+                    else if (h < rl - 1e-3f) ++out.rw_bank_bad;
+                    const int key = handover_key(x, z);
+                    if (prev_key >= 0 && key != prev_key) {
+                        // Bisect to the handover, then compare either side of it.
+                        float ax = px, az = pz, bx = x, bz = z;
+                        for (int it = 0; it < 7; ++it) {
+                            const float cx = 0.5f * (ax + bx), cz = 0.5f * (az + bz);
+                            if (handover_key(cx, cz) == prev_key) { ax = cx; az = cz; } else { bx = cx; bz = cz; }
+                        }
+                        float la = 0.0f, lb = 0.0f;
+                        if (blended(ax, az, la) && blended(bx, bz, lb)) {
+                            const float step = std::fabs(la - lb);
+                            if (step > out.rw_max_step) { out.rw_max_step = step; out.rw_step_x = bx; out.rw_step_z = bz; }
+                        }
+                    }
+                    prev_key = key; px = x; pz = z;
+                }
+            }
+        }
+    }
 
     // --- slope budget ---
     // Measured over a 4 m baseline, not the sampling step: walkability is a
@@ -1752,6 +1892,9 @@ struct Summary {
     long  cover_dry = 0, cover_bare = 0;
     float max_cover_bare = 0.0f; // worst seed's share of dry land uncovered
     float mean_cave_fraction = 0.0f, mean_overhang_cols = 0.0f;
+    int river_water_failures = 0;
+    long rw_level_bad = 0, rw_joint_bad = 0, rw_bed_bad = 0, rw_bank_bad = 0, rw_samples = 0;
+    float rw_max_step = 0.0f;
     int river_failures = 0;      // no rivers, or one that climbs or never reaches the sea
     float mean_river_segments = 0.0f;
     int   entrance_failures = 0;
@@ -1963,6 +2106,16 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         if (r.river_segments == 0 || r.river_ascending > 0 ||
             r.river_paths_to_ocean != r.river_paths_total) ++sm.river_failures;
         sm.mean_river_segments += r.river_segments;
+        sm.rw_level_bad += r.rw_level_bad;  sm.rw_joint_bad += r.rw_joint_bad;
+        sm.rw_bed_bad += r.rw_bed_bad;      sm.rw_bank_bad += r.rw_bank_bad;
+        sm.rw_samples += r.rw_samples;
+        if (r.rw_max_step > sm.rw_max_step) {
+            sm.rw_max_step = r.rw_max_step;
+            std::fprintf(stderr, "  river water: seed index %d, the level steps %.2f m at (%.0f, %.0f)\n",
+                         s, r.rw_max_step, r.rw_step_x, r.rw_step_z);
+        }
+        if (r.rw_level_bad > 0 || r.rw_joint_bad > 0 || r.rw_bed_bad > 0 || r.rw_bank_bad > 0 ||
+            r.rw_max_step > kRiverStepLimit) ++sm.river_water_failures;
         if (sm.tree_per_ha.empty()) {
             sm.tree_per_ha.assign(table.size(), 0.0);
             sm.tree_seeds.assign(table.size(), 0);
@@ -4185,6 +4338,11 @@ int main(int argc, char** argv) {
         std::snprintf(d, sizeof(d), "%.0f segments/seed, all descending and reaching the sea",
                       s.mean_river_segments);
         line("river sanity", s.river_failures == 0, d);
+        std::snprintf(d, sizeof(d), "%d seeds fail; levels %ld bad, joints %ld disagree; of %ld samples "
+                      "%ld beds over the level, %ld banks under it; worst level step %.2f m (limit %.2f)",
+                      s.river_water_failures, s.rw_level_bad, s.rw_joint_bad, s.rw_samples,
+                      s.rw_bed_bad, s.rw_bank_bad, s.rw_max_step, kRiverStepLimit);
+        line("river water", s.river_water_failures == 0, d);
         {
             std::string per;
             for (size_t b = 0; b < table.size() && b < s.tree_per_ha.size(); ++b) {
@@ -4376,7 +4534,8 @@ int main(int argc, char** argv) {
                          s.boat_failures == 0 &&
                          s.spawn_failures == 0 && s.slope_failures == 0 &&
                          land_mean_ok &&
-                         s.river_failures == 0 && s.lod_failures == 0 &&
+                         s.river_failures == 0 && s.river_water_failures == 0 &&
+                         s.lod_failures == 0 &&
                          s.seam_failures == 0 && s.cover_failures == 0 &&
                          s.tree_failures == 0 &&
                          s.rock_failures == 0 && s.flat_failures == 0 && s.site_failures == 0 &&

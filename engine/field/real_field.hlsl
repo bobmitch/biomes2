@@ -350,14 +350,17 @@ float real_terrain_base(float x, float z, float r, float voxel) {
 }
 
 // Distance to the nearest river, with that channel's shape.
-float real_nearest_river(float x, float z, out float out_w, out float out_d) {
+float real_nearest_river(float x, float z, out float out_w, out float out_d, out float out_level) {
     out_w = 0.0f;
     out_d = 0.0f;
+    out_level = 0.0f;
     const int N = w_river_grid;
     if (N <= 0) return 3.0e38f;
     const int gx = clamp((int)((x + w_radius) / w_river_bin_size), 0, N - 1);
     const int gz = clamp((int)((z + w_radius) / w_river_bin_size), 0, N - 1);
 
+    // worldgen::nearest_river_level, pass for pass: the nearest distance, then
+    // the soft minimum of width, depth and level (field.h, kRiverLevelBlend).
     float best = 3.0e38f;
     for (int j = gz - 1; j <= gz + 1; ++j) {
         if (j < 0 || j >= N) continue;
@@ -371,9 +374,41 @@ float real_nearest_river(float x, float z, out float out_w, out float out_d) {
                 const float4 b = g_rivers[s * 2u + 1u];
                 if (b.x < 0.0f) continue;   // a flat site or a layer-11 site, not a channel
                 const float d = river_segment_distance(x, z, a.x, a.y, a.z, a.w);
-                if (d < best) { best = d; out_w = b.x; out_d = b.y; }
+                if (d < best) best = d;
             }
         }
+    }
+    float ws = 0.0f, sw = 0.0f, sd = 0.0f, sl = 0.0f;
+    for (int j2 = gz - 1; j2 <= gz + 1; ++j2) {
+        if (j2 < 0 || j2 >= N) continue;
+        for (int i2 = gx - 1; i2 <= gx + 1; ++i2) {
+            if (i2 < 0 || i2 >= N) continue;
+            const uint bin = (uint)(j2 * N + i2);
+            const uint o0 = g_river_off[bin], o1 = g_river_off[bin + 1u];
+            for (uint m = o0; m < o1; ++m) {
+                const uint s = g_river_item[m];
+                const float4 a = g_rivers[s * 2u + 0u];
+                const float4 b = g_rivers[s * 2u + 1u];
+                if (b.x < 0.0f) continue;
+                if (!river_bin_first(i2, j2, gx, gz,
+                                     river_bin_lo(min(a.x, a.z), b.x, w_radius, w_river_bin_size),
+                                     river_bin_lo(min(a.y, a.w), b.x, w_radius, w_river_bin_size))) continue;
+                const float d = river_segment_distance(x, z, a.x, a.y, a.z, a.w);
+                const float wt = river_blend_weight(d, best);
+                if (wt <= 0.0f) continue;
+                const float t = river_segment_t(x, z, a.x, a.y, a.z, a.w);
+                ws += wt;
+                sw += wt * b.x;
+                sd += wt * b.y;
+                sl += wt * (b.z + (b.w - b.z) * t);
+            }
+        }
+    }
+    if (ws > 0.0f) {
+        const float inv = 1.0f / ws;
+        out_w = sw * inv;
+        out_d = sd * inv;
+        out_level = sl * inv;
     }
     return best;
 }
@@ -453,14 +488,23 @@ float real_apply_sites(float h, float x, float z) {
 
 // worldgen::terrain_height_nowall: everything but the ring, which the 2.5D
 // height and the 3D density then apply differently. See wall_face_carve.
-float real_terrain_height_nowall(float x, float z, float r, float voxel) {
+float real_terrain_height_nowall_k(float x, float z, float r, float voxel, out float overhang_keep) {
     float h = real_terrain_base(x, z, r, voxel);
-    float rw, rd;
-    const float dist = real_nearest_river(x, z, rw, rd);
-    if (dist < rw) h = river_carve(h, dist, rw, rd);
+    float rw, rd, rl;
+    const float dist = real_nearest_river(x, z, rw, rd, rl);
+    overhang_keep = 1.0f;
+    if (dist < rw) {
+        h = river_level_carve(h, dist, rw, rd, rl);
+        overhang_keep = river_overhang_keep(dist, rw);
+    }
     h = real_apply_flats(h, x, z);
     h = real_apply_sites(h, x, z);
     return h;
+}
+
+float real_terrain_height_nowall(float x, float z, float r, float voxel) {
+    float keep;
+    return real_terrain_height_nowall_k(x, z, r, voxel, keep);
 }
 
 float real_terrain_height(float x, float z, float r, float voxel) {
@@ -504,7 +548,8 @@ float real_terrain_density(float x, float y, float z, float voxel) {
     const float r = sqrt(x * x + z * z) / w_radius;
     // v29, exactly as world.cpp's terrain_density does it: the ring in 2.5D
     // here and its 3D FACE cut out of the finished density below.
-    const float h_ground = real_terrain_height_nowall(x, z, r, voxel);
+    float overhang_keep;
+    const float h_ground = real_terrain_height_nowall_k(x, z, r, voxel, overhang_keep);
     const float h = wall_apply(h_ground, x, z, r * w_radius, real_wall_params(), voxel);
 
     const float wx = x + w_warp_amp * fbm(x * w_warp_freq, z * w_warp_freq, 2, 2.0f, 0.5f, w_s_wx);
@@ -534,6 +579,7 @@ float real_terrain_density(float x, float y, float z, float voxel) {
     if (div > 0.0f) {
         const float inv = 1.0f / div;
         p.overhang_strength *= inv;
+        p.overhang_strength *= overhang_keep;
         p.cave_density *= inv;
         p.cave_depth_min *= inv;
         p.cave_depth_max *= inv;

@@ -487,7 +487,13 @@ struct SeedWorld {
     // the few that could be near a sample.
     struct RiverSeg {
         float ax, az, bx, bz;
-        float width, depth;
+        float width;      // half width of the carve band, metres
+        float depth;      // since v38 the WATER's depth at the channel's middle
+        // ADR-021 decision 7: the water level at a and at b, the priority
+        // flood's filled surface averaged at the shared cell edges, so two
+        // segments meeting at a point agree on it. Never below sea level and
+        // never rising downstream.
+        float level_a, level_b;
     };
     std::vector<RiverSeg> rivers;
     int   rgrid_n = 0;
@@ -644,6 +650,9 @@ float terrain_base(const SeedWorld& w, const WorldParams& wp,
 // Distance to the nearest river segment, with that channel's shape.
 float nearest_river(const SeedWorld& w, const WorldParams& wp,
                     float x, float z, float& out_w, float& out_d);
+// ... and the water level of that channel where the point projects onto it.
+float nearest_river_level(const SeedWorld& w, const WorldParams& wp,
+                          float x, float z, float& out_w, float& out_d, float& out_level);
 
 // Ground height with the drainage carved in.
 float terrain_height(const SeedWorld& w, const WorldParams& wp,
@@ -655,7 +664,7 @@ float terrain_height(const SeedWorld& w, const WorldParams& wp,
 // ground. See wall_face_carve in field.h for why the ring has two halves.
 float terrain_height_nowall(const SeedWorld& w, const WorldParams& wp,
                             const ArchetypeTable& table, float x, float z, float r,
-                            float voxel = 0.0f);
+                            float voxel = 0.0f, float* overhang_keep = nullptr);
 
 void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
 

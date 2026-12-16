@@ -650,7 +650,16 @@ namespace worldgen {
 //  37  Ring 1 was too big and ring 2 too far, in play: meadows 17% ->
 //      12% of land, forest 12% -> 15% (danger_preferred 0.22 -> 0.18, so
 //      it starts closer in), taiga 10% -> 12%.
-static const int kGeneratorVersion = 37;
+//  38  ADR-021 phase 5a, rivers: every segment carries a WATER LEVEL at
+//      each end (the priority flood's filled surface, averaged at the cell
+//      edges it runs between, so segments meeting at a point share it), and
+//      the channel is carved RELATIVE TO IT (river_level_carve) -- the bed
+//      under the level by the water's depth, the banks held just over it,
+//      then a fade to the natural ground -- where it was a fixed 3-17 m
+//      under whatever ground was there. `depth` is now the water's depth,
+//      0.75 + 0.3 f up to 3 m. Layer 6's overhang fades out over the water
+//      and its bank. Rivers drawn and swum in are 5b and 5c; lakes later.
+static const int kGeneratorVersion = 38;
 
 }  // namespace worldgen
 

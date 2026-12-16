@@ -429,16 +429,29 @@ void apply_land_knee(Layer0Params& l0, const WorldParams& wp,
 // the carve and the relief renderer, so the water is drawn where it is.
 float nearest_river(const SeedWorld& w, const WorldParams& wp,
                            float x, float z, float& out_w, float& out_d) {
+    float level = 0.0f;
+    const float d = nearest_river_level(w, wp, x, z, out_w, out_d, level);
+    return d;
+}
+
+float nearest_river_level(const SeedWorld& w, const WorldParams& wp,
+                          float x, float z, float& out_w, float& out_d, float& out_level) {
     out_w = 0.0f;
     out_d = 0.0f;
+    out_level = 0.0f;
     if (w.rivers.empty()) return 3.4e38f;
 
     const float R = wp.radius;
     const int   gx = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((x + R) / w.rgrid_cell)));
     const int   gz = std::min(w.rgrid_n - 1, std::max(0, static_cast<int>((z + R) / w.rgrid_cell)));
 
+    // Two passes over the same bins: the nearest distance, then the soft
+    // minimum of width, depth and level over everything within
+    // kRiverLevelBlend of it (field.h says why). A segment can sit in more
+    // than one bin, so it may be counted twice; the weights are a ratio and
+    // the mesher's copy below walks the same bins the same way, so both
+    // sides agree on it.
     float best_d = 3.4e38f;
-    float best_w = 0.0f, best_depth = 0.0f;
     for (int j = gz - 1; j <= gz + 1; ++j) {
         if (j < 0 || j >= w.rgrid_n) continue;
         for (int i = gx - 1; i <= gx + 1; ++i) {
@@ -447,12 +460,38 @@ float nearest_river(const SeedWorld& w, const WorldParams& wp,
             for (size_t m = 0; m < bin.size(); ++m) {
                 const SeedWorld::RiverSeg& s = w.rivers[bin[m]];
                 const float d = river_segment_distance(x, z, s.ax, s.az, s.bx, s.bz);
-                if (d < best_d) { best_d = d; best_w = s.width; best_depth = s.depth; }
+                if (d < best_d) best_d = d;
             }
         }
     }
-    out_w = best_w;
-    out_d = best_depth;
+    float ws = 0.0f, sw = 0.0f, sd = 0.0f, sl = 0.0f;
+    for (int j = gz - 1; j <= gz + 1; ++j) {
+        if (j < 0 || j >= w.rgrid_n) continue;
+        for (int i = gx - 1; i <= gx + 1; ++i) {
+            if (i < 0 || i >= w.rgrid_n) continue;
+            const std::vector<int>& bin = w.rgrid[static_cast<size_t>(j) * w.rgrid_n + i];
+            for (size_t m = 0; m < bin.size(); ++m) {
+                const SeedWorld::RiverSeg& s = w.rivers[bin[m]];
+                if (!river_bin_first(i, j, gx, gz,
+                                     river_bin_lo(std::min(s.ax, s.bx), s.width, R, w.rgrid_cell),
+                                     river_bin_lo(std::min(s.az, s.bz), s.width, R, w.rgrid_cell))) continue;
+                const float d = river_segment_distance(x, z, s.ax, s.az, s.bx, s.bz);
+                const float wt = river_blend_weight(d, best_d);
+                if (wt <= 0.0f) continue;
+                const float t = river_segment_t(x, z, s.ax, s.az, s.bx, s.bz);
+                ws = ws + wt;
+                sw = sw + wt * s.width;
+                sd = sd + wt * s.depth;
+                sl = sl + wt * (s.level_a + (s.level_b - s.level_a) * t);
+            }
+        }
+    }
+    if (ws > 0.0f) {
+        const float inv = 1.0f / ws;
+        out_w = sw * inv;
+        out_d = sd * inv;
+        out_level = sl * inv;
+    }
     return best_d;
 }
 
@@ -464,11 +503,15 @@ float nearest_river(const SeedWorld& w, const WorldParams& wp,
 // both read the same pre-wall ground -- recovering it from the walled height
 // means dividing by (1 - shape), which is singular on the ring's flat top.
 float terrain_height_nowall(const SeedWorld& w, const WorldParams& wp,
-                            const ArchetypeTable& table, float x, float z, float r, float voxel) {
+                            const ArchetypeTable& table, float x, float z, float r, float voxel,
+                            float* overhang_keep) {
     float h = terrain_base(w, wp, table, x, z, r, voxel);
-    float rw = 0.0f, rd = 0.0f;
-    const float dist = nearest_river(w, wp, x, z, rw, rd);
-    if (dist < rw) h = river_carve(h, dist, rw, rd);
+    float rw = 0.0f, rd = 0.0f, rl = 0.0f;
+    const float dist = nearest_river_level(w, wp, x, z, rw, rd, rl);
+    if (dist < rw) h = river_level_carve(h, dist, rw, rd, rl);
+    // ADR-021 decision 7: no overhang over water. Handed back rather than
+    // asked again, so the density pays for one river lookup, not two.
+    if (overhang_keep) *overhang_keep = dist < rw ? river_overhang_keep(dist, rw) : 1.0f;
     // Layer 5b after the carve. A site keeps clear of every channel, so the
     // order only matters to say which wins: the site.
     const int fs = flat_site_at(w, x, z, 0.0f);
@@ -870,7 +913,8 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
     // The ring in 2.5D, exactly as terrain_height has it. Its 3D FACE is cut
     // out of the finished DENSITY further down (wall_face_carve), because a
     // cut in the HEIGHT folds the field: see that function's comment.
-    const float h_ground = terrain_height_nowall(w, wp, table, x, z, r, voxel);
+    float overhang_keep = 1.0f;
+    const float h_ground = terrain_height_nowall(w, wp, table, x, z, r, voxel, &overhang_keep);
     float h = h_ground;
     if (w.wall_crest_m > 0.0f) {
         h = wall_apply(h, x, z, r * wp.radius, wall_params(w, table), voxel);
@@ -916,6 +960,7 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
     if (div > 0.0f) {
         const float inv = 1.0f / div;
         p.overhang_strength = p.overhang_strength * inv;
+        p.overhang_strength = p.overhang_strength * overhang_keep;
         p.cave_density      = p.cave_density * inv;
         p.cave_depth_min    = p.cave_depth_min * inv;
         p.cave_depth_max    = p.cave_depth_max * inv;
@@ -1737,7 +1782,18 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
         }
         const float f = std::sqrt(acc[k] / wp.river_threshold);
         s.width = std::min(38.0f + 26.0f * f, 170.0f);
-        s.depth = std::min(3.0f + 2.4f * f, 17.0f);
+        // v38: the WATER's depth, no longer the trench's (3-17 m made every
+        // river a swimming barrier). About a metre on the smallest -- the
+        // spawn's waterwheel criterion asks for 1 m -- and 3 m at most.
+        s.depth = std::min(0.75f + 0.3f * f, 3.0f);
+        // ADR-021 decision 7: the level is the filled surface, taken at the
+        // two cell EDGES the segment runs between (where it meets its
+        // neighbours), so every segment sharing an end shares its level.
+        {
+            const float fk = filled[k], fp = std::max(0.0f, filled[p]);
+            s.level_a = std::max(0.0f, 0.5f * (fk + fp));
+            s.level_b = g >= 0 ? std::max(0.0f, 0.5f * (fp + std::max(0.0f, filled[g]))) : fp;
+        }
         w.rivers.push_back(s);
         w.river_seg_level.push_back(filled[k]);
         w.river_seg_drop.push_back(filled[k] - std::max(0.0f, filled[p]));
@@ -1805,9 +1861,9 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
     for (size_t s = 0; s < w.rivers.size(); ++s) {
         const SeedWorld::RiverSeg& seg = w.rivers[s];
         const float pad = seg.width;
-        const int i0 = std::max(0, static_cast<int>((std::min(seg.ax, seg.bx) - pad + R) / w.rgrid_cell));
+        const int i0 = river_bin_lo(std::min(seg.ax, seg.bx), pad, R, w.rgrid_cell);
         const int i1 = std::min(w.rgrid_n - 1, static_cast<int>((std::max(seg.ax, seg.bx) + pad + R) / w.rgrid_cell));
-        const int j0 = std::max(0, static_cast<int>((std::min(seg.az, seg.bz) - pad + R) / w.rgrid_cell));
+        const int j0 = river_bin_lo(std::min(seg.az, seg.bz), pad, R, w.rgrid_cell);
         const int j1 = std::min(w.rgrid_n - 1, static_cast<int>((std::max(seg.az, seg.bz) + pad + R) / w.rgrid_cell));
         for (int j = j0; j <= j1; ++j) {
             for (int i = i0; i <= i1; ++i) {

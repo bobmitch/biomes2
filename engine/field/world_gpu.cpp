@@ -309,6 +309,9 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             p[0] = world_.rivers[i].ax; p[1] = world_.rivers[i].az;
             p[2] = world_.rivers[i].bx; p[3] = world_.rivers[i].bz;
             p[4] = world_.rivers[i].width; p[5] = world_.rivers[i].depth;
+            // ADR-021 decision 7: the water level at each end, in the two
+            // words a channel's record had spare.
+            p[6] = world_.rivers[i].level_a; p[7] = world_.rivers[i].level_b;
         }
         for (size_t i = 0; i < nf; ++i) {
             float* p = &seg[(nr + i) * 8];

@@ -13,6 +13,10 @@ disabled in the data (`wall.enabled` false) and the breach off. The v23-v30 entr
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
 (-5, 43.1, 2096) since v37). `validate --river-water` is phase 0's reading.
+**Phase 5a is built (v38)**: river segments carry water levels and the
+channel is carved relative to them (`river_level_carve`, a soft minimum over
+nearby segments); `validate`'s `river water` check guards it. Nothing draws or
+floats on river water yet (5b, 5c); lakes are a later step.
 
 ## Layout
 

@@ -223,8 +223,12 @@ void cs_bake(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
         else if (k5 == 1) hx += hk; else if (k5 == 2) hx -= hk;
         else if (k5 == 3) hz += hk; else hz -= hk;
     }
-    float rw, rd;
-    if (h < sea_level + 0.25f || real_nearest_river(x, z, rw, rd) < rw + 0.5f) {
+    // Two statements: an out parameter read beside the call that writes it
+    // is the bug CLAUDE.md's gotcha names twice. (And HLSL's || does not
+    // short-circuit, so the lookup ran either way.)
+    float rw, rd, rl;
+    const float rdist = real_nearest_river(x, z, rw, rd, rl);
+    if (h < sea_level + 0.25f || rdist < rw + 0.5f) {
         g_pool[slot * 256u + ci] = c; return;
     }
     float y = h;

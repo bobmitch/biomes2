@@ -643,6 +643,52 @@ Decision 7. Ship rivers first and lakes after if the basin count from phase
   river and away from one, a flight along a river, `--gpu-profile` with the
   river pass marked.
 
+**5a built (rivers) 2026-12-16 as v38.** Every `RiverSeg` carries
+`level_a` / `level_b` (the filled surface averaged at the two cell edges the
+segment runs between, so segments meeting at a point share it, clamped at
+sea level) and `depth` is now the WATER's depth, 0.75 + 0.3 f up to 3 m.
+`river_level_carve` (field.h, dual-compiled) cuts the section relative to
+the level: the water is 0.20 of the old band's half width, the bank ramp the
+next 0.15, freeboard 0.6 m, then a fade to the natural ground -- constants in
+field.h for now, data once tuned. Layer 6's overhang fades out over the
+water and its ramp (`river_overhang_keep`). The record's two spare words
+carry the levels to the mesher. **Lakes are NOT in 5a**: a basin needs its
+own rim guarantee or water hangs over low ground at its edge, so they follow
+as their own step.
+
+- **THE LEVEL IS A SOFT MINIMUM, not the nearest segment's**, and the first
+  version was the nearest's. On the inside of a bend a point projects
+  upstream on one segment and downstream on the other, so where the nearest
+  changes hands a reach falling 0.6 m a metre put up to **9.45 m** of cliff in
+  the water. Width, depth and level are now weighted over every segment within
+  `kRiverLevelBlend` (24 m) of the nearest one's distance, each counted once
+  however many bins it spans (a segment counted once per bin of the 3 x 3
+  window is ALSO a step, at bin edges).
+- **`validate`'s `river water` check**: levels never under sea level or rising
+  downstream, segments sharing an end agree, every sampled point in the water
+  has its ground under the level and every point on the bank ramp over it
+  (through the finished `terrain_height`), and the level does not step where
+  the nearest segment or the bin changes hands -- bisected to 8 mm and limited
+  to 3 cm. **Its first two versions could not see the fault**: sampling only
+  across each segment's middle and along its axis never crosses an inner
+  bend's handover, and the mutant with the blend off PASSED. Sampling lines
+  parallel to each segment inside the band, it fails all 20 seeds of the
+  mutant (9.45 m) and passes the shipping blend (0.01 m).
+- **Measured**: 200 seeds pass everything, river water over 5.0 M samples
+  with 0 bad beds, 0 bad banks, worst handover 0.01 m; throughput 458
+  ns/sample (455 before); spawn unchanged (198/200 strict). CPU/GPU parity on
+  two river chunks of raw seed 0, 15 and 31 um. `--boss-test`,
+  `--progress-test`, `--survival-test`, `--craft-test`, `--dive-test`,
+  `--walk` pass; cracks 0.
+- **Seen, not fixed**: the level and the carve are continuous but not
+  SMOOTH -- a kink in slope wherever the nearest segment changes (the min
+  distance has one there, as the old carve did) and where a blend weight
+  reaches zero -- and on a dead-flat channel floor under a high sun the kinks
+  show as faint straight crease lines (`build/river_5a_top.bmp`). A
+  smoothstep weight would take the second; the first wants a smooth minimum
+  of the distance. Water drawn over the floor in 5c will hide most of it.
+- Nothing yet draws the water or floats on it: 5b and 5c.
+
 ### Phase 6: the rings' look
 
 Old-growth woods, fens, ochre karst, crags; wind-carved arches as a new 3D

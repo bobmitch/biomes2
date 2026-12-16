@@ -655,13 +655,90 @@ WG_FN float river_segment_distance(float px, float pz, float ax, float az, float
     return sqrt(dx * dx + dz * dz);
 }
 
+// Where along a segment a point projects, 0 at a and 1 at b, clamped: what
+// the water level is interpolated by.
+WG_FN float river_segment_t(float px, float pz, float ax, float az, float bx, float bz) {
+    const float vx = bx - ax;
+    const float vz = bz - az;
+    const float len2 = vx * vx + vz * vz;
+    if (len2 <= 0.0f) return 0.0f;
+    return wg_saturate(((px - ax) * vx + (pz - az) * vz) / len2);
+}
+
 // Carve the channel out of the surface. Subtracted from the height rather
 // than faked with noise: noise-faked rivers are cheaper and read as fake the
-// moment the player has seen real drainage.
+// moment the player has seen real drainage. Kept for the dialect probe; the
+// terrain uses river_level_carve since v38.
 WG_FN float river_carve(float h, float d, float width, float depth) {
     const float t = wg_saturate(1.0f - d / width);
     const float profile = t * t * (3.0f - 2.0f * t);
     return h - depth * profile;
+}
+
+// ADR-021 decision 7 (v38): the channel is cut RELATIVE TO THE WATER LEVEL,
+// not to whatever ground is there. `width` is the old carve band's half
+// width; inside a share of it is the WATER (kRiverWaterShare), then a bank
+// ramp (kRiverRampShare) held just over the level, then a fade back to the
+// natural ground over the rest of the band. Inside the water and the ramp the
+// ground is EXACTLY the designed section -- bed `depth` under the level at
+// the middle, the level at the waterline, `kRiverFreeboard` over it at the
+// ramp's end -- whether that lowers a hillside or raises a levee across a
+// hollow, so "the bed is under the water and the banks are over it" holds by
+// construction (validate's `river water` check asserts it). The numbers are
+// shared constants, so the CPU and the mesher cannot disagree; data once tuned.
+static const float kRiverWaterShare = 0.20f;
+static const float kRiverRampShare  = 0.15f;
+static const float kRiverFreeboard  = 0.60f;
+// The level, width and water depth are a SOFT minimum over every segment
+// whose distance is within this of the nearest one's: weight
+// 1 - (d_i - d_min) / kRiverLevelBlend. Taken from the nearest alone they
+// STEP wherever the nearest changes hands -- on the inside of a bend a point
+// projects upstream on one segment and downstream on the other, and on a reach
+// falling 0.6 m a metre that was up to 6 m of cliff in the water (v38's first
+// measurement). Every d_i and d_min is continuous, so the blend is too.
+static const float kRiverLevelBlend = 24.0f;
+
+// The first river bin a segment is filed in along one axis: layer 5's own
+// binning rule (its box padded by its band), in one place so the binning and
+// the de-duplication below cannot disagree about it.
+WG_FN int river_bin_lo(float lo, float pad, float radius, float cell) {
+    const int i = (int)((lo - pad + radius) / cell);
+    return i > 0 ? i : 0;
+}
+
+// A segment spanning several bins is met once per bin of the 3 x 3 window,
+// and a soft minimum would count it that many times -- a count that changes
+// as the point crosses a bin edge, which is a step. It is counted only in the
+// FIRST window bin that holds it, row-major, which is the window's corner
+// clamped into the segment's own rectangle of bins.
+WG_FN bool river_bin_first(int i, int j, int gx, int gz, int i0, int j0) {
+    const int fi = i0 > gx - 1 ? i0 : gx - 1;
+    const int fj = j0 > gz - 1 ? j0 : gz - 1;
+    return i == fi && j == fj;
+}
+
+WG_FN float river_blend_weight(float d, float d_min) {
+    return wg_saturate(1.0f - (d - d_min) / kRiverLevelBlend);
+}
+
+WG_FN float river_level_carve(float h, float d, float width, float depth, float level) {
+    const float ww = kRiverWaterShare * width;
+    const float rr = ww + kRiverRampShare * width;
+    if (d < ww) {
+        const float u = d / ww;
+        return level - depth * (1.0f - u * u);
+    }
+    if (d < rr) return level + kRiverFreeboard * wg_smoothstep(ww, rr, d);
+    const float k = 1.0f - wg_smoothstep(rr, width, d);
+    return h + (level + kRiverFreeboard - h) * k;
+}
+
+// How much of layer 6's overhang survives at distance d from a channel: none
+// inside the water and its bank ramp (water never stands under rock), all of
+// it at the band's edge.
+WG_FN float river_overhang_keep(float d, float width) {
+    const float rr = (kRiverWaterShare + kRiverRampShare) * width;
+    return wg_smoothstep(rr, width, d);
 }
 
 
