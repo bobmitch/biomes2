@@ -190,6 +190,7 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "centre_radius") p.centre_radius = v;
         else if (k == "dome_amp") p.dome_amp = v;
         else if (k == "danger_invert") p.danger_invert = v != 0.0f;
+        else if (k == "river_water") p.river_water = v != 0.0f;
         else if (k == "r_land") p.r_land = v;
         else if (k == "land_offset") p.land_offset = v;
         else if (k == "fine_feat") p.fine_freq = 1.0f / size;
@@ -493,6 +494,15 @@ float nearest_river_level(const SeedWorld& w, const WorldParams& wp,
         out_level = sl * inv;
     }
     return best_d;
+}
+
+bool river_water(const SeedWorld& w, const WorldParams& wp, float x, float z, float& out_level) {
+    out_level = 0.0f;
+    if (!wp.river_water) return false;
+    float rw = 0.0f, rd = 0.0f, rl = 0.0f;
+    const float d = nearest_river_level(w, wp, x, z, rw, rd, rl);
+    out_level = rl;
+    return rw > 0.0f && d < (kRiverWaterShare + kRiverRampShare) * rw;
 }
 
 // Ground height with the drainage carved in. The tracing in build_rivers runs

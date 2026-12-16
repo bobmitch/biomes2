@@ -16,7 +16,10 @@ stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
 **Phase 5a is built (v38)**: river segments carry water levels and the
 channel is carved relative to them (`river_level_carve`, a soft minimum over
 nearby segments); `validate`'s `river water` check guards it. Nothing draws or
-floats on river water yet (5b, 5c); lakes are a later step.
+floats on river water yet (5b, 5c); lakes are a later step. **5b is built**:
+`worldgen::river_water` is water to physics, the eye, the ear and the
+navmesh; `--river-test` is its guard and `BIOMES_L0="river_water=0"` the A/B.
+Nothing DRAWS river water yet (5c).
 
 ## Layout
 

@@ -106,6 +106,11 @@ struct WorldParams {
     // the samples, so which half sees what is measured rather than assumed.
     bool  sites = true;
     bool  site_stamp = true;
+    // ADR-021 phase 5b's A/B: river water off. Only river_water() reads it --
+    // the carve and its levels are untouched, so it moves no hash -- and every
+    // caller (physics, the eye, the ear, the navmesh) asks through that one
+    // function, so one switch takes all of them. BIOMES_L0="river_water=0".
+    bool  river_water = true;
 
     // v27's A/B: `wall_noise` off makes the ring a true circle with a flat
     // top again, which is what every measurement before v27 was taken
@@ -653,6 +658,13 @@ float nearest_river(const SeedWorld& w, const WorldParams& wp,
 // ... and the water level of that channel where the point projects onto it.
 float nearest_river_level(const SeedWorld& w, const WorldParams& wp,
                           float x, float z, float& out_w, float& out_d, float& out_level);
+
+// ADR-021 phase 5b: is (x, z) inside a river's WATER BAND -- the water and its
+// bank ramp, where river_level_carve made the ground exactly the designed
+// section -- and if so, the level. Any air under that level there is water:
+// the river, or a pit dug beside it, which fills to it. Outside the band a
+// river's level means nothing, so a channel dug out of one stays dry.
+bool river_water(const SeedWorld& w, const WorldParams& wp, float x, float z, float& out_level);
 
 // Ground height with the drainage carved in.
 float terrain_height(const SeedWorld& w, const WorldParams& wp,

@@ -160,9 +160,17 @@ bool build_tile(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp, c
         if (b <= a) b = a + 1;
         rcAddSpan(&ctx, *s.hf, x, z, (unsigned short)a, (unsigned short)b, area, climb);
     };
+    // ADR-021 phase 5b: the water over a column is the sea's, or a river's
+    // level over its band -- wading and swimming follow whichever is higher.
+    auto water_at = [&](float px, float pz) {
+        float level = in.sea_level, rl = 0.0f;
+        if (worldgen::river_water(w, wp, px, pz, rl) && rl > level) level = rl;
+        return level;
+    };
+    float water = in.sea_level;
     auto floor_area = [&](float top) -> unsigned char {
-        if (top >= in.sea_level) return kAreaGround;
-        if (top >= in.sea_level - in.wade_depth) return kAreaWade;
+        if (top >= water) return kAreaGround;
+        if (top >= water - in.wade_depth) return kAreaWade;
         return RC_NULL_AREA;
     };
 
@@ -180,6 +188,7 @@ bool build_tile(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp, c
                 return worldgen::terrain_density(w, wp, t, px, float(vy) * kEditVoxel, pz, kEditVoxel);
             };
             ++out.columns;
+            water = water_at(px, pz);
             float top_y = 0.0f, highest = -1e30f;
             float y_prev = float(v_hi) * kEditVoxel;
             float d_prev = dens(v_hi);
@@ -207,8 +216,8 @@ bool build_tile(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp, c
                 highest = (std::max)(highest, top_y);
             }
             // Deep water over the column's top floor: the surface to swim.
-            if (highest > -1e29f && highest < in.sea_level - in.wade_depth)
-                add(x, z, in.sea_level - 0.7f, in.sea_level - 0.5f, kAreaSwim);
+            if (highest > -1e29f && highest < water - in.wade_depth)
+                add(x, z, water - 0.7f, water - 0.5f, kAreaSwim);
         }
 
     // --- obstacles: solid, never walkable ------------------------------------

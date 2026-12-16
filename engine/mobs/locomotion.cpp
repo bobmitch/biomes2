@@ -196,7 +196,10 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
                 b.swimming = area == nav::kAreaSwim;
                 m.pos[0] = q[0];
                 m.pos[2] = q[2];
-                m.pos[1] = b.swimming ? sea_ - tuning_.float_depth : q[1];
+                // A swim polygon lies 0.5 m under its OWN water (nav_tile's
+                // swim span), the sea's or a river's (ADR-021 phase 5b), so
+                // the water is read off the mesh rather than assumed at sea level.
+                m.pos[1] = b.swimming ? q[1] + 0.5f - tuning_.float_depth : q[1];
             }
             b.grounded = !b.swimming;
         }
@@ -282,7 +285,7 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
                     if (nav_->move_along(m.pos, to, include_for(m.kind), q, &area)) {
                         m.pos[0] = q[0];
                         m.pos[2] = q[2];
-                        m.pos[1] = area == nav::kAreaSwim ? sea_ - tuning_.float_depth : q[1];
+                        m.pos[1] = area == nav::kAreaSwim ? q[1] + 0.5f - tuning_.float_depth : q[1];
                     }
                     (void)b;
                 };

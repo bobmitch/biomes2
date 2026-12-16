@@ -689,6 +689,36 @@ as their own step.
   of the distance. Water drawn over the floor in 5c will hide most of it.
 - Nothing yet draws the water or floats on it: 5b and 5c.
 
+**5b built 2026-12-16 (no version: nothing upstream of the hash moved).**
+`worldgen::river_water(w, wp, x, z, level)` is the one question: inside a
+river's water band (the water and its bank ramp) it answers the level. Every
+caller takes the higher of it and the sea: `PhysicsWorld::step_body` through
+`set_river_level` (so swimming, wading, the dive and breath follow), the eye
+(`Renderer`'s `cam_under_` and its depth -- NOT `wc.cam_water`, which the
+sea's projected grid places its plane by), the ear (`ear_underwater`), and
+the navmesh (`nav_tile`'s wade and swim areas per column). Creatures off
+physics float on the swim POLYGON's own height (0.5 m under its water)
+instead of a fixed depth under sea level. `BIOMES_L0="river_water=0"` turns
+it all off through the one function, the carve untouched.
+
+- **`--river-test`** (build/river_test.txt, exit code = failures): the
+  segment nearest the spawn 1.25 m deep and 3 m over the sea -- on seed 0,
+  5.6 km out, level 21.5 m, 1.38 m deep -- walked into from a dry bank
+  (wades, then swims, its surface 0.016 m off the level), an eye 0.8 m under
+  the level under water and 0.8 m over it not, a pit dug on the bank ramp
+  filled to the level (0.000 m), a pit as deep 100 m out dry, and the
+  navmesh over the channel SWIM. **The mutant (`river_water=0`) fails five
+  of the nine**, and its first version VOIDED instead -- it chose its river
+  through the switch it was meant to test.
+- `--swim` (0 frames on the seabed, the eye never under), `--dig-water`,
+  `--dive-test` and `--walk` pass. **`--nav-report` (the 2x2x1 stair's top
+  tread off the mesh) and `--move-test` (a far walk stopping 34 m short, a
+  head-on pass) fail IDENTICALLY with river water off**, so not by 5b; both
+  are subjects on the ground near the spawn, which v36-v38 moved. Not
+  bisected.
+- **Nothing draws river water yet** (5c): in play a river is a smooth valley
+  you can swim in.
+
 ### Phase 6: the rings' look
 
 Old-growth woods, fens, ochre karst, crags; wind-carved arches as a new 3D

@@ -1266,6 +1266,11 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
             const float ground = column_height_(fx, fz);
             const float depth = sea_.level - ground;
             water_y_ = sea_.level + ww_sea_at(fx, fz, sea_.time, sea_.sea, sea_.swash, depth, ground - fy);
+            // ADR-021 phase 5b: a river is water too, flat at its own level
+            // over its band -- the higher of the two wins, so where a river
+            // meets the sea it hands over to the waves without a seam.
+            float rl = 0.0f;
+            if (river_level_ && river_level_(fx, fz, rl) && rl > water_y_) water_y_ = rl;
             // "Here" while the surface is within a body's height under the
             // feet too: a swimmer a crest throws clear is still over water,
             // and the surface's rate (below) must not restart.

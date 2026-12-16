@@ -5763,9 +5763,16 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             const float cx = view.cam_pos[0], cy = view.cam_pos[1], cz = view.cam_pos[2];
             const float ground = world_.height(cx, cz);
             wc.cam_water = wc.sea_level + ww_sea_at(cx, cz, view.time, sea_, swash_, wc.sea_level - ground, ground - cy);
-            cam_under_ = cy < wc.cam_water;
+            // ADR-021 phase 5b: a river is water to the EYE as well as to
+            // physics. Only the eye's answer takes it: wc.cam_water stays the
+            // SEA's, because the sea's projected grid decides its plane from
+            // it, and a river's level 150 m up would move the sea.
+            float eye_water = wc.cam_water;
+            float rl = 0.0f;
+            if (worldgen::river_water(world_.world(), world_.params(), cx, cz, rl) && rl > eye_water) eye_water = rl;
+            cam_under_ = cy < eye_water;
             wc.foam_mean = foam_.mean();
-            if (cam_under_) cam_under_depth_ = wc.cam_water - cy;
+            if (cam_under_) cam_under_depth_ = eye_water - cy;
         }
         // What the post chain knows, for the haze and the sky (haze.hlsli).
         wc.inv_size[0] = 1.0f / float(width_ ? width_ : 1);

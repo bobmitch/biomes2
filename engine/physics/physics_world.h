@@ -332,6 +332,12 @@ public:
     void set_column_height(std::function<float(float, float)> fn) {
         column_height_ = fn;
     }
+    // ADR-021 phase 5b: a river's water. True with the level where (x, z) is
+    // in a river's water band (worldgen::river_water); the water there is the
+    // higher of that and the sea's. Unset, there are no rivers.
+    void set_river_level(std::function<bool(float, float, float&)> fn) {
+        river_level_ = fn;
+    }
 
     // Diagnostics: what physics actually has. A ray straight up, once
     // ignoring back faces and once not, and what kind of body it met; and
@@ -459,6 +465,7 @@ private:
     float     bump_transfer_ = 1.0f;
     SeaParams sea_;
     std::function<float(float, float)> column_height_;
+    std::function<bool(float, float, float&)> river_level_;
 
     // THE PLAYER IS 1.80 M TALL. Jolt's capsule takes the half height of
     // its CYLINDER, so the body is 2 x (half_height_ + radius_) -- and at

@@ -1484,7 +1484,12 @@ bool ear_underwater() {
     if (g_walk) {
         float ear[3];
         ear_position(ear);
-        return ear[1] < -0.15f;
+        // The local water: the sea, or a river's level over its band
+        // (ADR-021 phase 5b), with the same margin for the surface's motion.
+        float level = 0.0f, rl = 0.0f;
+        const engine::WorldGpu& wg = g_renderer.world();
+        if (worldgen::river_water(wg.world(), wg.params(), ear[0], ear[2], rl) && rl > level) level = rl;
+        return ear[1] < level - 0.15f;
     }
     return g_renderer.camera_underwater();
 }
@@ -18591,6 +18596,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool lights_mode = hl.find("--lights-report") != std::string::npos;
     const bool leak_mode = hl.find("--leak-test") != std::string::npos;
     const bool pit_mode = hl.find("--dig-water") != std::string::npos;
+    // --river-test (ADR-021 phase 5b): a river above sea level is water to
+    // physics, the eye, a pit dug beside it and the navmesh.
+    const bool river_mode = hl.find("--river-test") != std::string::npos;
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
     // --dive-test (ADR-015 phase 7): the tin bed nearest the spawn, dived to
     // with and without the Gift, through the real physics.
@@ -18644,7 +18652,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || dive_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
+                          pit_mode || river_mode || survival_mode || dive_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
@@ -19571,6 +19579,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     if (lod_fade >= 0) g_renderer.set_lod_fade_frames(lod_fade);
     g_physics.set_column_height([](float x, float z) {
         return g_renderer.world().height(x, z);
+    });
+    g_physics.set_river_level([](float x, float z, float& level) {
+        const engine::WorldGpu& wg = g_renderer.world();
+        return worldgen::river_water(wg.world(), wg.params(), x, z, level);
     });
 
     if (sea_shot) {
@@ -33203,6 +33215,227 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.shutdown();
         g_physics.shutdown();
         return fell ? 1 : 0;
+    }
+
+    if (river_mode) {
+        // --river-test (ADR-021 phase 5b): rivers stand ABOVE sea level and
+        // since v38 carry a water level, carved relative to it (5a). Is that
+        // level water to everything that asks? From the river segment nearest
+        // the spawn that is deep enough to swim (1.25 m: a body floats past 1.05) and clearly above the
+        // sea (3 m), at its middle:
+        //   the bank is dry, and a character walked in from it wades and then
+        //   swims, its water's surface the river's level;
+        //   an eye under that level is drawn as under water, one over it not;
+        //   a pit dug on the bank ramp (inside the water band) fills to the
+        //   river's level, and one dug outside the band, as deep, stays dry;
+        //   the navmesh calls the channel wade or swim, not ground.
+        // build/river_test.txt (exit code = failures), river_test.bmp.
+        const engine::WorldGpu& wg = g_renderer.world();
+        const worldgen::SeedWorld& W = wg.world();
+        const float sea = wg.params().sea_level;
+        g_renderer.set_vsync(false);
+        g_walk = true;
+        std::remove("build/river_test.txt");
+        FILE* f = std::fopen("build/river_test.txt", "w");
+        if (!f) return 1;
+        int fails = 0;
+        auto check = [&](bool ok, const std::string& what) {
+            std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+            if (!ok) ++fails;
+        };
+        auto fmt = [](const char* t, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, t, a, b, c, d);
+            return std::string(buf);
+        };
+        // The segment: deep and high enough, and the river's own level at its
+        // middle (the soft minimum agrees with the segment there).
+        int best = -1;
+        float best_d = 1e30f;
+        for (size_t k = 0; k < W.rivers.size(); ++k) {
+            const worldgen::SeedWorld::RiverSeg& r = W.rivers[k];
+            if (r.depth < 1.25f || (std::min)(r.level_a, r.level_b) < sea + 3.0f) continue;
+            const float mx = 0.5f * (r.ax + r.bx), mz = 0.5f * (r.az + r.bz);
+            // Chosen through the LEVEL, not river_water(), which the A/B
+            // switch turns off: the mutant must fail the checks, not void them.
+            float qw = 0.0f, qd = 0.0f, ql = 0.0f;
+            const float qdist = worldgen::nearest_river_level(W, wg.params(), mx, mz, qw, qd, ql);
+            if (qdist >= kRiverWaterShare * qw) continue;
+            const float dd = std::hypot(mx - g_spawn.x, mz - g_spawn.z);
+            if (dd < best_d) { best_d = dd; best = int(k); }
+        }
+        if (best < 0) {
+            std::fprintf(f, "VOID RUN: no river segment 1.25 m deep and 3 m over the sea in this world\n");
+            std::fclose(f);
+            g_renderer.shutdown();
+            g_physics.shutdown();
+            return 1;
+        }
+        const worldgen::SeedWorld::RiverSeg& R = W.rivers[size_t(best)];
+        const float mx = 0.5f * (R.ax + R.bx), mz = 0.5f * (R.az + R.bz);
+        float rw = 0.0f, rd = 0.0f, level = 0.0f;
+        worldgen::nearest_river_level(W, wg.params(), mx, mz, rw, rd, level);
+        const float sl = std::hypot(R.bx - R.ax, R.bz - R.az);
+        const float px = -(R.bz - R.az) / sl, pz = (R.bx - R.ax) / sl;   // across the river
+        const float ww = kRiverWaterShare * rw;
+        const float rr = (kRiverWaterShare + kRiverRampShare) * rw;
+        auto at = [&](float o, float out[2]) { out[0] = mx + px * o; out[1] = mz + pz * o; };
+        std::fprintf(f, "the river: segment %d, %.0f m from the spawn, at (%.1f, %.1f); level %.2f m (%.1f m over the "
+                        "sea), water %.2f m deep and %.1f m wide, its band %.1f m either side\n",
+                     best, best_d, mx, mz, level, level - sea, rd, 2.0f * ww, rr);
+
+        float t = 0.0f;
+        const float kDt = 1.0f / 60.0f;
+        float vin[2] = {0.0f, 0.0f};
+        auto frame = [&]() {
+            MSG m = {};
+            while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+            sync_physics_terrain();
+            sync_sea(t);
+            g_physics.update(kDt, vin[0], vin[1], false);
+            g_physics.character_position(g_feet);
+            nav_frame();
+            g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + kEyeAboveFeet; g_camera.z = g_feet[2];
+            t += kDt;
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, t, v);
+            g_renderer.render(v);
+        };
+
+        // 1. The bank, then walked in.
+        float bank[2];
+        at(rr + 6.0f, bank);
+        g_physics.place_character(bank[0], Spawn::above(bank[0], bank[1]) + 0.5f, bank[1]);
+        for (int i = 0; i < 300; ++i) frame();
+        check(g_physics.medium() == engine::Medium::Dry,
+              fmt("the bank %.0f m out is dry (ground %.2f m over the level)", rr + 6.0f,
+                  wg.height(bank[0], bank[1]) - level));
+        bool waded = false, swam = false;
+        float stray = 0.0f;
+        vin[0] = -px * 2.5f; vin[1] = -pz * 2.5f;
+        for (int i = 0; i < 900; ++i) {
+            frame();
+            if (g_physics.medium() == engine::Medium::Wading) waded = true;
+            if (g_physics.medium() == engine::Medium::Swimming) swam = true;
+            if (g_physics.sea_present() && g_physics.medium() != engine::Medium::Dry)
+                stray = (std::max)(stray, std::fabs(g_physics.water_surface() - level));
+            if (std::hypot(g_feet[0] - mx, g_feet[2] - mz) < 1.0f) break;
+        }
+        vin[0] = vin[1] = 0.0f;
+        for (int i = 0; i < 60; ++i) frame();
+        check(waded, "walked in from the bank, it WADES");
+        check(swam, "... and in the middle, 1.25 m and more deep, it SWIMS");
+        check(stray < 0.25f, fmt("its water's surface is the river's level (worst %.3f m off; the level slopes along "
+                                 "the reach)", stray));
+
+        // 2. The eye.
+        {
+            engine::Camera c = g_camera;
+            c.x = mx; c.z = mz; c.pitch = 0.3f;
+            c.yaw = std::atan2(R.bx - R.ax, R.bz - R.az);
+            int under = 0, over = 0;
+            for (int i = 0; i < 16; ++i) {
+                c.y = i < 8 ? level - 0.8f : level + 0.8f;
+                sync_sea(t);
+                engine::ViewConstants cv = {};
+                fill_view(c, g_res_w, g_res_h, t, cv);
+                g_renderer.render(cv);
+                t += kDt;
+                if (i < 8 && g_renderer.camera_underwater()) ++under;
+                if (i >= 8 && !g_renderer.camera_underwater()) ++over;
+            }
+            check(under == 8, fmt("an eye 0.8 m under the level is under water (%.0f of 8 frames)", under));
+            check(over == 8, fmt("an eye 0.8 m over it is not (%.0f of 8 frames)", over));
+        }
+
+        // 3. Pits: one on the bank ramp, inside the band; one outside it.
+        auto pit = [&](float o, float floor_y) {
+            float p[2];
+            at(o, p);
+            const float top = wg.height(p[0], p[1]);
+            for (float y = floor_y + 2.5f; y <= top + 2.5f; y += 1.5f) g_renderer.dig(p[0], y, p[1], 2.5f, -4.0f, 1);
+        };
+        const float in_o = 0.5f * (ww + rr) + 1.0f;
+        float out_o = rw + 8.0f;
+        {
+            // The outside pit wants ground no more than 14 m over the level, or
+            // the dig is a shaft; try the other bank if this one is a cliff.
+            float p[2];
+            at(out_o, p);
+            if (wg.height(p[0], p[1]) > level + 14.0f) out_o = -out_o;
+        }
+        const float pit_floor = level - 2.0f;
+        pit(in_o, pit_floor);
+        pit(out_o, pit_floor);
+        auto stand_in = [&](float o, int& wet, int& frames, float& off) {
+            float p[2];
+            at(o, p);
+            g_physics.place_character(p[0], pit_floor + 0.4f, p[1]);
+            wet = frames = 0;
+            off = 0.0f;
+            for (int i = 0; i < 120; ++i) {
+                frame();
+                if (i < 30) continue;
+                ++frames;
+                if (g_physics.medium() != engine::Medium::Dry) {
+                    ++wet;
+                    if (g_physics.sea_present()) off = (std::max)(off, std::fabs(g_physics.water_surface() - level));
+                }
+            }
+        };
+        {
+            float p[2];
+            at(in_o, p);
+            g_physics.place_character(p[0], Spawn::above(p[0], p[1]) + 1.0f, p[1]);
+            for (int i = 0; i < 240; ++i) frame();   // the dug meshes reach physics
+        }
+        int wet = 0, frames = 0;
+        float off = 0.0f;
+        stand_in(in_o, wet, frames, off);
+        check(frames > 0 && wet == frames && off < 0.25f,
+              fmt("a pit dug on the bank, inside the band, fills to the river's level: wet %.0f of %.0f frames, "
+                  "%.3f m off it", wet, frames, off));
+        stand_in(out_o, wet, frames, off);
+        check(frames > 0 && wet == 0,
+              fmt("a pit dug %.0f m out, outside the band and as deep, stays dry: wet %.0f of %.0f frames",
+                  std::fabs(out_o), wet, frames));
+
+        // 4. The navmesh over the channel.
+        {
+            for (int i = 0; i < 600 && !g_nav.has_tile(mx, mz); ++i) frame();
+            const float p[3] = {mx, level - 0.5f, mz};
+            const float ext[3] = {2.0f, 4.0f, 2.0f};
+            float q[3];
+            unsigned char area = 0;
+            const bool on = g_nav.has_tile(mx, mz) &&
+                            g_nav.nearest(p, ext, engine::nav::kFlagWalk | engine::nav::kFlagWade | engine::nav::kFlagSwim,
+                                          q, &area);
+            const char* what = area == engine::nav::kAreaSwim ? "SWIM" : area == engine::nav::kAreaWade ? "WADE" : "not water";
+            check(on && (area == engine::nav::kAreaSwim || area == engine::nav::kAreaWade),
+                  std::string("the navmesh over the channel is ") + what +
+                      fmt(" (its surface %.2f m against the level %.2f)", on ? q[1] : 0.0, level));
+        }
+
+        // A still: over the bank, looking across the river.
+        {
+            float b2[2];
+            at(rr + 14.0f, b2);
+            engine::Camera c = g_camera;
+            c.x = b2[0]; c.z = b2[1]; c.y = level + 9.0f;
+            c.yaw = std::atan2(-px, -pz);
+            c.pitch = -0.35f;
+            engine::ViewConstants cv = {};
+            fill_view(c, g_res_w, g_res_h, t, cv);
+            std::string e;
+            g_renderer.capture(cv, "build/river_test.bmp", e);
+            std::fprintf(f, "still: build/river_test.bmp -- --cam %.2f %.2f %.2f %.4f %.2f\n", c.x, c.y, c.z, c.yaw,
+                         c.pitch);
+        }
+        std::fprintf(f, "\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
+        std::fclose(f);
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return fails;
     }
 
     if (pit_mode) {
