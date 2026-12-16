@@ -113,19 +113,65 @@ These are two different things and the ADR keeps them apart:
 - **Gating is by biome content**, so a pocket is self-consistent: a meadow
   pocket in the middle ring holds meadow trees, copper and strawberries; an
   iron seam is wherever highland is, near the start or not.
-- **Creature DIFFICULTY may follow danger even though the creature KIND
-  follows the biome** (proposed, not decided): today a spawn rule names a
-  biome and star level is a flat roll (`roll_stars`: 90%, 9%, 1%), nothing
-  reads D. Letting the star chance (and later the kinds a rule may pick)
-  rise with the local D would make a calm-looking meadow pocket deep in the
-  world dangerous, so a player cannot treat it as a safe haven. A creature
-  rule would carry an optional `danger` scale; nothing else changes.
+- **Creature DIFFICULTY follows danger; the creature KIND follows the
+  biome** (decided 2026-12-16). A calm-looking meadow pocket deep in the
+  world is dangerous, so it is not a safe haven. See decision 0b.
 - **The start is chosen by biome and criteria** (ADR-015 decision 4) within
   a band near the centre: "near the centre" is geometry, "calm" is the
   biome.
 - **New `validate` reading (phase 1)**: per biome, its land area by danger
   decile and the count and size of its pockets outside its home band, so
   "rarer and smaller" is a number that can be tuned, not a look.
+
+### 0b. Creature difficulty scales with the EXCESS danger where it spawns
+
+Today a spawn rule names a biome (`creatures.json` `spawns`, `min_weight`),
+and quality stars are a flat conditional roll (`roll_stars` in
+`engine/mobs/creatures.cpp`; `stars` rows at 0.10 and 0.10, so 90% none, 9%
+one, 1% two), capped by a kind's `max_stars`. Nothing reads D.
+
+- **The input is EXCESS danger, not raw danger**: `e = max(0, D(spawn point)
+  - danger_preferred of the rule's biome)`. Raw D would double-count: a
+  highland creature in highland is already tuned for highland's danger by
+  its kind's own numbers. Excess is zero where a biome is at home and grows
+  only where the biome has strayed outward -- the meadow pocket in ring 3.
+  A biome stranded INWARD of home (an iron seam near the start) gets e = 0
+  and its creatures exactly as tuned, which is the bold-player case working.
+- **D is read once, at spawn**, on the CPU through `worldgen::layer1_danger`
+  (already exposed in `world.h`) with the world's own `WorldParams`. The
+  stars are already saved on the `Mob` (mobs.bin v4), so a frozen and
+  thawed creature keeps what it rolled and no save format moves. No libm:
+  the excess and the curve below are `+ - * /` and a clamp.
+- **What it changes, all data** (a top-level `danger` block in
+  `creatures.json`, read by `CreatureTable`; refused on unknown keys like the
+  rest of the table):
+  - `star_gain`: each star row's conditional chance becomes
+    `min(max_chance, chance + star_gain * e)`. Proposed `star_gain` 1.5,
+    `max_chance` 0.75: at e = 0.3 a meadow pocket rolls one star 55% of the
+    time and two about 30%.
+  - `extra_star_from`: past this excess (proposed 0.3) a kind may roll ONE
+    star above its own `max_stars`. Needs a third `stars` row (health 4x,
+    damage 2.5x, scale 1.3 as a first guess) that only danger can reach.
+    Bosses keep `max_stars` 0 and are never raised.
+  - `group_gain` (optional): group size and spawn `chance` scaled by
+    `1 + group_gain * e`, under the rule's existing caps.
+- **Later, not now**: a spawn rule may carry `danger` [min, max] on its own,
+  so a biome grows VARIANTS far from home (a dire wolf only where forest's
+  excess is high). It is the same input and needs nothing new.
+- **The player sees it**: nameplates already draw stars (`hud.lua`, the
+  `icon:ui.star` images); a third star needs no UI work beyond the count.
+
+**Guard**: `--wildlife-test` (or `--combat-test` D, where the star roll's
+distribution is already measured over 200,000 spawns) gains: at e = 0 the
+distribution equals today's to the same tolerance (0.0893 against 0.0900);
+at e = 0.3 it matches the formula; the extra star appears only past
+`extra_star_from` and never on a kind with `max_stars` 0; a creature spawned
+at a point and thawed after a save keeps its stars. Mutation: with the
+excess forced to 0 the e = 0.3 assertions must go red.
+
+**It can be built FIRST**, on today's world, independent of every other
+phase: it reads whatever danger field the world has. The numbers are
+retuned once phase 1 turns danger outward.
 
 ### 1. Danger runs outward again
 
@@ -369,6 +415,12 @@ A/B flag must gate BOTH the CPU and GPU sides (CLAUDE.md, layer 11's lesson).
 - **Prototype in `view.exe`**: the outward danger field plus the radial
   regime bias (decision 3) and a range term (decision 4), as sliders. Shots
   of 8 seeds, and `--scan 32` rows, saved under `build/` and quoted here.
+
+### Phase 0b: creature difficulty by excess danger (independent)
+
+Decision 0b, on today's world: the `danger` block in `creatures.json`, the
+excess read at spawn in `Creatures` (beside `roll_stars`), a third `stars`
+row, and its guard. No generator version moves. Retune after phase 1.
 
 ### Phase 1: danger outward, tiers retuned, the start near the centre
 
