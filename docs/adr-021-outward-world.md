@@ -23,7 +23,7 @@ rewires.
 
 Mitch's draft, refined in discussion:
 
-| Ring | Biome and mythic flavour | Look and shape | Contrast with the ring before |
+| Home ring | Biome and mythic flavour | Look and shape | Contrast with the ring before |
 | --- | --- | --- | --- |
 | 1 Centre | Heartland Meadows (pan-European pastoral) | Rolling hills, wildflowers, birch and apple groves, streams, gentle limestone outcrops | Open sightlines, bright, easy building and orientation |
 | 2 Inner | Hercynian / old-growth woods (Celtic, Germanic, Slavic deep forest) | Towering dark conifers and ancient oaks, dense canopy, mossy karst overhangs, sunken barrows | Darkness and enclosure; ravines and caves bring verticality and mining |
@@ -84,6 +84,49 @@ seats. Walking outward is walking backward through myth.
 
 ## Decisions
 
+### 0. Rings are danger; biomes are content
+
+These are two different things and the ADR keeps them apart:
+
+- **A ring is a band of the DANGER field** (layer 1): `D = r^2 + w * fbm`,
+  the radial term plus a wobble (`danger_w` 0.6, `danger_feat` ~2 km). A
+  ring is where D is EXPECTED to lie, not a region anything is drawn in.
+  Only the outer range, its passes, walls, tunnels and summits are placed by
+  geometry; everything else follows D.
+- **A biome is content.** Layer 3 sorts land cells by their D and fills
+  each biome's quota, cost `|D - danger_preferred|`, and only swaps a cell
+  to a biome whose `danger_band` contains its D. Trees, rocks and ores,
+  forage, caves, sites, mist, ground materials and creature spawn rules are
+  all keyed by BIOME (the biome-blend weights), never by ring.
+- **So a meadow can appear in the middle ring**: wherever the wobble pulls D
+  low, and only if D stays inside meadows' band. **How rare and how small**
+  is three dials, all data: `danger_band` (how far out a biome may stray:
+  meadows is [0, 0.34] today), `danger_w` (how often D dips) and
+  `danger_feat` (how big a dip is). The same holds the other way: a pocket
+  of a ring 3 or 4 biome near the start, which is the "bold player" case,
+  gated by tool tier and wood hardness rather than by distance.
+- **"Ring 1's biome" below means its HOME ring** (where its
+  `danger_preferred` puts most of it), not a boundary.
+
+**What follows from that, decided or proposed:**
+
+- **Gating is by biome content**, so a pocket is self-consistent: a meadow
+  pocket in the middle ring holds meadow trees, copper and strawberries; an
+  iron seam is wherever highland is, near the start or not.
+- **Creature DIFFICULTY may follow danger even though the creature KIND
+  follows the biome** (proposed, not decided): today a spawn rule names a
+  biome and star level is a flat roll (`roll_stars`, items 90/9/1%), nothing
+  reads D. Letting the star chance (and later the kinds a rule may pick)
+  rise with the local D would make a calm-looking meadow pocket deep in the
+  world dangerous, so a player cannot treat it as a safe haven. A creature
+  rule would carry an optional `danger` scale; nothing else changes.
+- **The start is chosen by biome and criteria** (ADR-015 decision 4) within
+  a band near the centre: "near the centre" is geometry, "calm" is the
+  biome.
+- **New `validate` reading (phase 1)**: per biome, its land area by danger
+  decile and the count and size of its pockets outside its home band, so
+  "rarer and smaller" is a number that can be tuned, not a look.
+
 ### 1. Danger runs outward again
 
 `danger_invert = false`, with `r` measured against the NEW land radius
@@ -101,7 +144,7 @@ karst takes `rift`'s slot and the range absorbs rift's content. Renaming is
 cosmetic (invariant 7: nothing reads a name), but the RENAMED row keeps its
 index, which is what the material slots, `rock_id`s and saved worlds key on.
 
-| Ring | Row now | Becomes | Main changes |
+| Home ring | Row now | Becomes | Main changes |
 | --- | --- | --- | --- |
 | 1 | `meadows` | Heartland Meadows | Larger share (it is ring 1 alone now: 0.14 -> ~0.18); trees open groves -- birch and a NEW apple species, fewer oaks; more streams (decision 7); flats up; caves down (1 -> ~0.3/km2); keeps copper, the satyr shrine (-> ring 1's boss site) and the oracle tablet, all anchored near the spawn |
 | 2 | `forest` | Old-growth woods | Ancient oaks (oak with an age/scale range well past today's), beech; denser canopy BROKEN by glades and ravines (the trees' cost, phase 6); karst overhangs (`overhang_strength` up); caves stay 2/km2 with longer tunnels; copper stays; NEW barrow site kind |
