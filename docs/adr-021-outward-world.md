@@ -91,18 +91,38 @@ seats. Walking outward is walking backward through myth.
 biomes share a band so layer 3 interleaves them; adjacency and quota checks
 are re-measured, not assumed.
 
-**Mapping onto today's rows** (so phase 1 is a data edit, not new biomes):
+**The rows, and what moves between them.** Today's rows do NOT map one to
+one: `badlands` and `ashlands` are volcanic (meteor craters, lava fissures,
+sulphur vents, obsidian, basalt columns), which is ring 4's titan-scarred
+ground and not ring 3's ochre karst; and the sunken aqueducts -- with the tin
+inside them -- live in `wetland` today, where the draft puts them in the
+karst. **The twelve-slot material limit caps the table at ten rows**, so the
+karst takes `rift`'s slot and the range absorbs rift's content. Renaming is
+cosmetic (invariant 7: nothing reads a name), but the RENAMED row keeps its
+index, which is what the material slots, `rock_id`s and saved worlds key on.
 
-| Ring | Rows (today's name -> role) |
-| --- | --- |
-| 1 | `meadows` (Heartland) |
-| 2 | `forest` -> old-growth woods; `taiga` -> dark conifer woods |
-| 3 | `wetland` -> Sunken Fens; `badlands` -> Ochre Karst |
-| 4 | `highland`, `ashlands`, `rift` -> crags (basalt, marble strata, storm) |
-| 5 | `glacier`, `olympus` -> the range |
+| Ring | Row now | Becomes | Main changes |
+| --- | --- | --- | --- |
+| 1 | `meadows` | Heartland Meadows | Larger share (it is ring 1 alone now: 0.14 -> ~0.18); trees open groves -- birch and a NEW apple species, fewer oaks; more streams (decision 7); flats up; caves down (1 -> ~0.3/km2); keeps copper, the satyr shrine (-> ring 1's boss site) and the oracle tablet, all anchored near the spawn |
+| 2 | `forest` | Old-growth woods | Ancient oaks (oak with an age/scale range well past today's), beech; denser canopy BROKEN by glades and ravines (the trees' cost, phase 6); karst overhangs (`overhang_strength` up); caves stay 2/km2 with longer tunnels; copper stays; NEW barrow site kind |
+| 2 | `taiga` | Dark conifer woods | Towering spruce and fir (taller height ranges); loses iron and coal to ring 4; danger down from 0.80 to ring 2's band |
+| 3 | `wetland` | Sunken Fens | Dead grey willows (a willow variant and more snags), peat ground, mist up (fog density ~1.5x); drowned TEMPLES stay; drowned AQUEDUCTS and tin move to the karst; NEW sunken megalith rock kind bound to a site |
+| 3 | `rift` slot | Ochre Karst and Sunken Aqueducts | A NEW row in rift's slot: terracotta and limestone ground and rock scans, terraced overhangs (`terraces` stamps, overhang), dry riverbeds (decision 7's water opts OUT per biome), classical ruins; drowned aqueducts and tin move here; NEW cypress and olive species; limestone caves (~1.5/km2) |
+| 4 | `badlands` | Titan-scarred basalt | Unchanged content (craters, fissures, sulphur, obsidian, garnet, basalt, meteoric iron); danger up into ring 4; wind-carved arches (phase 6's new stamp); caves on (deep caverns) |
+| 4 | `ashlands` | The caldera fringe | As today; the cold forge stays; it is the approach to the Tartarean summit |
+| 4 | `highland` | Marble crags | Fractured marble strata (the wall face's bedding term, reused on a biome); iron, coal and onyx move here from taiga; war temple stays (ring 4 boss site) |
+| 5 | `glacier` | The range's snow | Placed by the RANGE, not by quota (decision 4): its share of the high ground |
+| 5 | `olympus` | The range itself | Its `centre_radius` placement becomes the range term; fulgurite and aether (from rift) move here; `sky_temple` becomes FOUR summit temples, one per summit, anchored to the summits (a new anchor target) |
 
-Renaming rows is cosmetic (invariant 7: the engine never reads a name); the
-LOOK of each is phase 6.
+The danger bands are retuned in that order (proposals, to be swept):
+meadows 0.06, forest 0.22, taiga 0.28, wetland 0.42, karst 0.46, badlands
+0.62, ashlands 0.70, highland 0.66, with glacier and olympus outside the
+quota sort.
+
+**This re-tiers the item catalogue**: copper is ring 1-2; tin ring 3;
+sulphur, obsidian, meteoric iron, iron, coal and onyx ring 4; fulgurite and
+aether ring 5. `tools/progression/data.py` and the catalogue's tiers follow
+the world, not the other way round.
 
 ### 2. The start is near the centre, and still varies
 
@@ -242,6 +262,49 @@ data in `sites.json` / `progression.lua` / `creatures.json`:
 
 Ring 3: either boss is proposed to open ring 4 (two routes, two toolsets);
 not decided.
+
+## What moves, layer by layer
+
+Every row below moves the golden hashes; each phase bumps the generator
+version, and **every saved world becomes outdated** (the menu greys it and
+offers Regenerate). Engine tests built at the spawn (`--build-test`,
+`--leak-test`, `--nav-report`, `--fell`) will move with the ground, as they
+did at v27-v28: re-baseline them, do not chase them.
+
+| Layer | Change | Where |
+| --- | --- | --- |
+| 0 Continents | Radial regime bias (continental centre, broken middle, mountainous rim); maybe per-seed draws on; `edge_drop` / the taper refit to R 12 km | `Layer0Params`, `layer0_noise` in `field.h`; `WorldParams` |
+| 1 Danger | Outward (`danger_invert = false`), measured against the new land radius | `layer1_danger` |
+| 1b Wall | The ring deleted; walls become SEGMENTS across passes; tunnels through summits | `wall_apply`, `wall_face_carve`, talus, `claimed_distance`, `wall_near`, `solve_wall_crest` |
+| NEW Range | Outer range: inner ridge, passes, high valleys, outer flank to sea, per-seed height factor; summit search; true-summit hash | new, beside layer 1b |
+| 2 Cells | More cells at R 12 km (`cell_area_target` constant) | `world.cpp` |
+| 3 Quotas | Ten rows retuned per the table; glacier and olympus placed by geometry | `archetypes.json`, `assign/` |
+| 4 Heights | Ring 4 relief up (amplitude, ridge blend); marble strata; range term composed after biome heights | per-biome rows; `field.h` |
+| 5 Rivers | Water levels per segment; lower threshold or finer grid for streams; lakes from the fill; waterfall steps; per-biome opt-out (dry karst beds) | `build_rivers`, `RiverSeg`, `river_carve` |
+| 5b Flats | More in the meadows (ring 1 is where people build first) | `flats` per biome |
+| 6 Overhang | Karst overhangs in rings 2-3; crags in ring 4. Watch the fold condition | `overhang_strength` |
+| 7 Caves | Meadows down, woods and karst up, crags on; tunnels through summits reuse the capsule carve | `caves` per biome |
+| 8 Trees | NEW species: apple, cypress, olive (and age ranges on oak, height on spruce/fir); each new species is mesh work in `tree_mesh.cpp`, an impostor bake and a `hardness` | `trees.species`, `engine/trees/` |
+| 9 Rocks | Ores re-homed per the table; NEW kinds: sunken megalith, barrow stone; arches are a stamp, not a rock | `rocks.kinds` |
+| 10 Forage | Apples and wildflowers in the meadows; fen and karst forage | `forage.species` |
+| 11 Sites | Re-homed: aqueducts to karst, shrine to meadows only; NEW kinds: barrow, summit temple (x4, anchored to summits), pass wall, megalith ring; `sky_temple` retired | `sites.kinds` |
+| Spawn | Outward sweep from a central band; `far_from_wall` retired | `find_spawn`, `spawn` block |
+
+**Engine consumers that follow the data, but must be checked:**
+
+- **Materials and scans**: the karst row needs limestone/terracotta ground
+  and rock scans, the fens peat, the crags marble; new entries in
+  `assets/textures/scans.json` (fetched, not committed).
+- **The forest map, the fog map and the map paint** rebake per seed
+  automatically; their texel sizes change with R.
+- **Weather is ONE dial for the whole world today.** "Storm-lit skies" over
+  the crags and mist-choked fens need weather that varies by place: a
+  regional term over the storm dial (cloud coverage, rain, lightning rate)
+  keyed by biome or danger. This is engine work (`weather.{h,cpp}`,
+  `clouds`), not data, and has no phase yet -- it belongs beside phase 6.
+- **`sites.json`, `progression.lua`, `creatures.json`**: rows keyed by site
+  kind names follow the renames; boss spawn rules move rings.
+- **The Gift and tool tiers** in `items.json` follow the re-tiered ores.
 
 ## Phases, each with a test
 
