@@ -146,9 +146,12 @@ one, 1% two), capped by a kind's `max_stars`. Nothing reads D.
   `creatures.json`, read by `CreatureTable`; refused on unknown keys like the
   rest of the table):
   - `star_gain`: each star row's conditional chance becomes
-    `min(max_chance, chance + star_gain * e)`. Proposed `star_gain` 1.5,
-    `max_chance` 0.75: at e = 0.3 a meadow pocket rolls one star 55% of the
-    time and two about 30%.
+    `min(max_chance, chance + star_gain * e)`. **The excess is capped by the
+    band**: a biome only stands where D is inside its `danger_band`, so e
+    can never exceed `band_max - danger_preferred` -- 0.28 for meadows,
+    forest and wetland today. The numbers (`star_gain`, `max_chance`,
+    `extra_star_from`) are tuned against that cap after phase 1, not
+    guessed now (decided 2026-12-16).
   - `extra_star_from`: past this excess (proposed 0.3) a kind may roll ONE
     star above its own `max_stars`. Needs a third `stars` row (health 4x,
     damage 2.5x, scale 1.3 as a first guess) that only danger can reach.
@@ -254,9 +257,14 @@ other layer 0 part.
 - **Summit flavours are SITES and STAMPS, not biome rows** (the twelve-slot
   limit above). If a flavour needs its own ground material, widening the
   weight packing is its own decision with its own cost measurement.
-- **Building over the range is the bypass to plan for.** Proposed answer:
-  lightning (already deterministic per cell, `Lightning`) preferentially
-  strikes placed pieces on the range. Not decided.
+- **The range is not sealed, and that is decided** (2026-12-16). Its outer
+  flank falls to the sea, so a boat can land outside it and climb; a player
+  can dig a pass or build over it. None of that is closed off: the range's
+  real gate is its CONTENT -- flora, fauna, cold and weather that a player
+  without the right tier cannot survive -- and **fast-running past the gates
+  is a niche the game deliberately allows**. So `range closed` (phase 3) is a
+  reading of how hard the walk is, not a seal, and nothing is built to stop
+  boats, digging or building.
 
 ### 5. The edge, and a slightly larger disc
 
@@ -316,6 +324,24 @@ areas in the navmesh (`nav_tile.h`), spawn and placement rules that test
 reads as a water table; a channel dug elsewhere stays dry (no flow
 simulation -- the same trade the sea already makes).
 
+- **One continuous, STATIC level per river, decided 2026-12-16.** A chain
+  of flat pools was proposed after phase 0 (flat surfaces like the sea's) and
+  rejected: with terraforming encouraged, every water body must stay a pure
+  function of the generated world, as the sea is, and a river whose level is
+  one monotone function along its channel keeps "narrow water runs downhill
+  until it meets a lake" true everywhere with nothing dynamic. A pit dug in a
+  river's band fills to the level at the nearest point of its channel; a
+  channel dug from a river does NOT carry water out of the band. No flow is
+  simulated, ever.
+- **The carve must become level-referenced** (phase 0's finding). Today it is
+  `h - depth * profile`, a fixed depth under whatever terrain is there, so
+  between the 78 m flood-grid points the banks can fall below a level
+  interpolated along the segment (water would spill) or the bed rise above it
+  (dry patches mid-river). The bed is cut to `level - depth` and the banks
+  are pulled down to at most `level + freeboard` inside the band, so the
+  `river water` check holds by construction rather than by luck. Rapids and
+  falls come from the level's own slope: over a threshold the level steps,
+  the step is stamped, and a plunge pool is carved under it.
 - **The level is stored per segment** (`level_a`, `level_b` on `RiverSeg`,
   monotone by construction) and per lake (a polygon or the fill grid's
   cells and their spill height). Worldgen, under the golden hash: a version
@@ -452,7 +478,12 @@ row, and its guard. No generator version moves. Retune after phase 1.
 `find_spawn` sweeping outward from the band; `far_from_wall` retired; the
 ring wall switched OFF for this phase (`wall` inert, as `--no-wall`) so the
 start is not measured against a ring that is going away. Olympus's centre
-placement (`centre_radius`) set to 0.
+placement (`centre_radius`) set to 0. **The breach is removed for now**
+(decided 2026-12-16): with no wall there is nothing for `bore_breach` to
+open, so the satyr lord's death drops its Gift and trophy and bores nothing,
+and `--boss-test`'s breach checks are taken out rather than left red. The
+code stays (it is proven on v34) and comes back with phase 4's pass walls or
+later as its own activity.
 
 - **validate, 200 seeds**: radial ordering in the new direction; quotas;
   adjacency (ring 3's pair must touch each other and ring 2/4); spawn strict
@@ -540,6 +571,13 @@ extended to the new rings.
 
 ## Open questions
 
+- **Which way rivers run.** They descend to the NEAREST sea by construction
+  (the priority flood's outlets are the sea and the rim), so on an
+  archipelago they run to each landmass's own coast -- outward from a
+  continental centre, not toward it. Rivers from the range toward the centre
+  need the centre LOWER than the land round it (a central lake or inland
+  sea, or a lowland basin that the flood fills) -- decision 3's continental
+  centre pulls the other way. Decide before phase 2.
 - Ring 3: does either boss open ring 4, or are both required?
 - Radius of the start band, and whether the start must be on a landmass
   with a river.
