@@ -719,6 +719,34 @@ it all off through the one function, the carve untouched.
 - **Nothing draws river water yet** (5c): in play a river is a smooth valley
   you can swim in.
 
+**5c built 2026-12-16 (no version).** River water is DRAWN by the sea
+pass's own shading. `vs_river` (water.hlsl) is a world grid -- 32 m cells,
+16 x 16 quads, indexed, over every cell a river's water band touches within
+1.5 km of the camera (`Renderer::prepare_river_cells`, the set found once
+from the segments, listed nearest first into the sea's constant buffer at
+b3) -- whose vertices take their height from the mesher's own soft minimum
+(`real_nearest_river`), so what is drawn is where physics floats a swimmer.
+`ps_main` learned a sheet's own LEVEL and uses it wherever it measured
+water against sea level (the edge, the contact foam, the seabed's depth,
+dug water, the eye under it); a river has no trains and no swash, its
+ripples are CARRIED downhill by the level's own gradient (a two-phase flow
+map, 3 s cycle), and from a 4% fall it foams as RAPIDS in a lace carried
+the same way. It drops itself outside its band and where its level reaches
+the sea. `--no-river-draw` is the A/B (the water stays water to physics).
+
+- **An offset of flow x time is wrong, and the first rapids showed it**:
+  where the flow varies from place to place an unbounded offset shears what
+  it carries, and the foam came out as marbled swirls. Both the ripples and
+  the foam take the two-phase offsets now.
+- **Cost**: at 2560 x 1440 from the river test's bank, a third of the frame
+  river, the sea pass 0.96 ms against 0.39 with the rivers off. The first
+  version was 1.15 ms over: non-indexed (each vertex shaded six times) and
+  asking the full terrain height per vertex for the water's depth, which the
+  carve already defines -- now from its own section, analytically.
+- Not done: no waterfall step or plunge pool yet (a steep reach is rapids),
+  no spray, rivers are not drawn past 1.5 km (the height fog has most of them
+  by then), and no lakes.
+
 ### Phase 6: the rings' look
 
 Old-growth woods, fens, ochre karst, crags; wind-carved arches as a new 3D

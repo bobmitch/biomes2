@@ -144,6 +144,22 @@ struct VSOut {
     float  hs     : TEXCOORD6;   // significant height the grid carries here (the foam's yardstick)
     float2 cap_q  : TEXCOORD7;   // ww_local's breaking scale and Q, for the pixel's own normal
     float  gen    : TEXCOORD8;   // the GENERATED column's water here (sea level less real_terrain_height; negative on land)
+    // ADR-021 phase 5c: the sheet's own water LEVEL (sea level for the sea,
+    // the river's level for a river), whether this is a river (x) and how
+    // far out in its water band (y, 1 at the band's edge), the way the water
+    // FLOWS (m/s, downhill along the level), and how steep the level is.
+    float  level  : TEXCOORD9;
+    float2 rb     : TEXCOORD10;
+    float2 flow   : TEXCOORD11;
+    float  slope  : TEXCOORD12;
+};
+
+// ADR-021 phase 5c: the river cells to draw this frame -- 32 m squares over
+// every river's water band near the camera, chosen on the CPU from the
+// segments (Renderer::prepare_river_cells): x0, z0, the vertex spacing.
+#define kRiverCellQuads 16
+cbuffer RiverCells : register(b3) {
+    float4 river_cell[1024];
 };
 
 // A PROJECTED grid: the vertices are laid out on the SCREEN and dropped onto
@@ -304,6 +320,64 @@ VSOut vs_main(uint vid : SV_VertexID) {
     o.hs = loc.z / max(fade, 1e-4f);
     o.cap_q = loc.xy;
     o.gen = depth_gen;
+    o.level = sea_level;
+    o.rb = float2(0.0f, 0.0f);
+    o.flow = float2(0.0f, 0.0f);
+    o.slope = 0.0f;
+    return o;
+}
+
+// ADR-021 phase 5c: a river's water. A world-space grid, 16 x 16 quads a
+// 32 m cell, over the cells the CPU listed; every vertex takes its height
+// from the SAME soft minimum physics floats a swimmer on (real_nearest_river,
+// worldgen::river_water), so what is drawn is where the water is. Outside
+// the water band the pixel shader drops it; the terrain's banks, which the
+// carve holds over the level, hide its edges. Flat to the trains (no waves:
+// depth 0), its slope says which way it runs and how fast.
+VSOut vs_river(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    VSOut o;
+    const float4 cell = river_cell[iid];
+    // Indexed: vid is the vertex of the cell's 17 x 17 (Renderer's index
+    // buffer, after the sea's), so each is shaded once.
+    const uint vx = vid % uint(kRiverCellQuads + 1), vz = vid / uint(kRiverCellQuads + 1);
+    const float x = cell.x + float(vx) * cell.z;
+    const float z = cell.y + float(vz) * cell.z;
+
+    float rw, rd, rl;
+    const float d = real_nearest_river(x, z, rw, rd, rl);
+    float rw1, rd1, lx, lz;
+    real_nearest_river(x + 1.0f, z, rw1, rd1, lx);
+    real_nearest_river(x, z + 1.0f, rw1, rd1, lz);
+    const float2 g = float2(lx - rl, lz - rl);           // the level's gradient, per metre
+    const float sl = length(g);
+    const float band = rw > 0.0f ? d / ((kRiverWaterShare + kRiverRampShare) * rw) : 2.0f;
+
+    const float3 world = float3(x, rl, z);
+    // The water's generated depth from the carve's own section (field.h
+    // river_level_carve), with no field evaluation: the bed under the level
+    // in the water, the bank over it past the waterline.
+    const float ww = kRiverWaterShare * rw;
+    const float u = ww > 0.0f ? d / ww : 2.0f;
+    const float gen = u < 1.0f ? rd * (1.0f - u * u)
+                               : -kRiverFreeboard * smoothstep(ww, (kRiverWaterShare + kRiverRampShare) * rw, d);
+    o.world = world;
+    o.clip = mul(float4(world, 1.0f), view_proj);
+    o.nrm = normalize(float3(-g.x, 1.0f, -g.y));
+    o.depth = 0.0f;              // no trains: a river has no swell
+    o.dist = length(world - cam_pos);
+    o.fade = 1.0f;
+    o.minwl = 0.35f;
+    o.hs = 0.0f;
+    o.cap_q = float2(0.0f, 0.0f);
+    o.gen = gen;                 // the generated water here
+    o.level = rl;
+    o.rb = float2(1.0f, band);
+    // Downhill, a slow current on the flat and a fast one down a steep reach
+    // (0.4 m/s plus 8 m/s a unit of slope, at most 3.5): the speed is a look,
+    // not a hydraulic model.
+    const float speed = sl > 1e-4f ? min(0.4f + 8.0f * sl, 3.5f) : 0.0f;
+    o.flow = sl > 1e-4f ? -g / sl * speed : float2(0.0f, 0.0f);
+    o.slope = sl;
     return o;
 }
 
@@ -448,6 +522,13 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // whether the water here is dug, and sets the contact foam.
     const float2 px = i.clip.xy;
     const float2 uv = px * inv_size;
+    // ADR-021 phase 5c: the sheet's own level -- sea level for the sea, the
+    // river's for a river -- wherever the sea's shading measured water
+    // against sea level. A river's sheet ends where its water band does, and
+    // gives way to the sea where it reaches it.
+    const float river = i.rb.x;
+    const float L = i.level;
+    if (river > 0.5f && (i.rb.y >= 1.0f || L < sea_level + 0.05f)) discard;
     const float3 v = normalize(cam_pos - i.world);
     const float zb0 = g_depth_in[int2(px)];
     float3 P = i.world;   // the point shaded
@@ -479,10 +560,10 @@ float4 ps_main(VSOut i) : SV_Target0 {
     float2 hv = gp.xz - i.world.xz;
     const float hd = length(hv);
     if (hd > 20.0f) hv *= 20.0f / hd;
-    const float gen_ground = sea_level - (i.gen + dot(ggen, hv));
+    const float gen_ground = L - (i.gen + dot(ggen, hv));
     const float dug = zb0 < 1.0f ? saturate((gen_ground - gp.y - 0.3f - 0.03f * hd) / 0.3f) : 0.0f;
-    if (dug > 0.0f && P.y > sea_level + 1e-3f && v.y > 1e-3f) {
-        P = lerp(P, cam_pos - v * ((cam_pos.y - sea_level) / v.y), dug);
+    if (dug > 0.0f && P.y > L + 1e-3f && v.y > 1e-3f) {
+        P = lerp(P, cam_pos - v * ((cam_pos.y - L) / v.y), dug);
         dist = length(P - cam_pos);
         vz = max(dot(P - cam_pos, cam_fwd), near_plane);
         under_len = zb0 < 1.0f ? max(linear_depth(zb0) - vz, 0.0f) * dist / vz : 1e6f;
@@ -490,13 +571,13 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // The water over the ground behind, VERTICALLY (to the swash's surface on
     // the beach): the edge fades over its last 8 cm, and the contact foam lies
     // in its first 10-30 cm.
-    const float gdepth = sea_level - gp.y;
+    const float gdepth = L - gp.y;
     float thick = 1e4f;
     if (zb0 < 1.0f) {
         thick = gdepth;
         if (gdepth < 1.6f)
             thick += ww_swash(gp.x, gp.z, time, frame_swash()) * ww_swash_reach(gdepth) *
-                     ww_swash_band(i.gen, swash_runup) * (1.0f - dug);
+                     ww_swash_band(i.gen, swash_runup) * (1.0f - dug) * (1.0f - river);
     }
 
     // The normal is recomputed HERE rather than interpolated from the
@@ -528,8 +609,28 @@ float4 ps_main(VSOut i) : SV_Target0 {
     const float fp = sqrt(lateral * lateral / max(abs(dot(v, gn)), 0.02f));
     const float f0 = detail_on * saturate(2.0f - fp / 0.15f);
     const float f1 = detail_on * saturate(2.0f - fp / 0.015f);
-    const float4 d0 = f0 > 0.0f ? g_detail.SampleLevel(g_wrap, float3(P.xz / od_tile[0], 0.0f), 0) : float4(0, 0, 0, 0);
-    const float4 d1 = f1 > 0.0f ? g_detail.SampleLevel(g_wrap, float3(P.xz / od_tile[1], 1.0f), 0) : float4(0, 0, 0, 0);
+    float4 d0 = float4(0, 0, 0, 0), d1 = float4(0, 0, 0, 0);
+    // A river's ripples -- and its rapids' foam, below -- are CARRIED
+    // downstream: the classic two-phase flow map, two samples offset by the
+    // flow over a 3 s cycle, half a cycle apart, each faded out as its offset
+    // resets. An offset of flow x time instead grows without bound, and where
+    // the flow varies from place to place it shears whatever it carries into
+    // marbled streaks (the first rapids did exactly that).
+    const float kCycle = 3.0f;
+    const float ph0 = frac(time / kCycle), ph1 = frac(time / kCycle + 0.5f);
+    const float w0 = 1.0f - abs(2.0f * ph0 - 1.0f);
+    const float2 o0 = i.flow * (ph0 * kCycle), o1 = i.flow * (ph1 * kCycle);
+    if (river > 0.5f) {
+        if (f0 > 0.0f)
+            d0 = g_detail.SampleLevel(g_wrap, float3((P.xz - o0) / od_tile[0], 0.0f), 0) * w0 +
+                 g_detail.SampleLevel(g_wrap, float3((P.xz - o1 + 11.3f) / od_tile[0], 0.0f), 0) * (1.0f - w0);
+        if (f1 > 0.0f)
+            d1 = g_detail.SampleLevel(g_wrap, float3((P.xz - o0) / od_tile[1], 1.0f), 0) * w0 +
+                 g_detail.SampleLevel(g_wrap, float3((P.xz - o1 + 3.7f) / od_tile[1], 1.0f), 0) * (1.0f - w0);
+    } else {
+        if (f0 > 0.0f) d0 = g_detail.SampleLevel(g_wrap, float3(P.xz / od_tile[0], 0.0f), 0);
+        if (f1 > 0.0f) d1 = g_detail.SampleLevel(g_wrap, float3(P.xz / od_tile[1], 1.0f), 0);
+    }
     // --- the wind on the water --------------------------------------------
     // Ripples answer the wind in seconds, so the gust field the grass and
     // trees bend in (wind.hlsli: carried by the air, at p - drift) also
@@ -614,7 +715,7 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // along the view ray: both legs attenuate. Beer-Lambert per channel --
     // red goes first, which is the whole colour of shallow water.
     const float3 seabed_p = cam_pos - v * (dist + min(under_len, 1e4f));
-    const float down = below ? 0.0f : max(sea_level - seabed_p.y, 0.0f);
+    const float down = below ? 0.0f : max(L - seabed_p.y, 0.0f);
     // A rough sea is a murky one: breaking waves stir up the bottom and fill
     // the water with bubbles. Without this a gale over sand showed the
     // seabed through every trough as pale blobs.
@@ -711,7 +812,7 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // Where the natural sea reaches, the band widens with the weather too, to
     // ~0.8 m of water in a gale: surf breaks over a wider strip than calm
     // water's scum.
-    const float sea_w = saturate(i.gen + 1.0f) * (1.0f - dug);
+    const float sea_w = saturate(i.gen + 1.0f) * (1.0f - dug) * (1.0f - river);
     const float rough_w = sea_w * saturate(2.0f * sea_state);
     const float contact = 0.7f * (1.0f - smoothstep(0.1f, 0.3f + 0.5f * rough_w, thick)) *
                           (1.0f - smoothstep(2.0f, 6.0f, under0));
@@ -743,7 +844,16 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // and never in dug water. The ripples' folding and the wind's streaks are
     // in the base layer everywhere, and unweighted they laid gale whitecaps on
     // a pit dug into a beach.
-    const float crest_raw = saturate(breaking * (0.55f + 0.9f * d0.w) + 0.25f * trail) * saturate(i.gen) * (1.0f - dug);
+    float crest_raw = saturate(breaking * (0.55f + 0.9f * d0.w) + 0.25f * trail) * saturate(i.gen) * (1.0f - dug) * (1.0f - river);
+    // RAPIDS: where a river's level falls steeply the water breaks white, in a
+    // lace carried by the current. From a 4% fall, full by 16%.
+    if (river > 0.5f) {
+        const float rapid = saturate((i.slope - 0.04f) / 0.12f);
+        const float2 pa = P.xz - o0, pb = P.xz - o1 + 5.3f;
+        const float rl = w0 * (0.6f * wnoise(pa * 0.5f) + 0.4f * wnoise(pa * 1.9f + 7.1f)) +
+                         (1.0f - w0) * (0.6f * wnoise(pb * 0.5f) + 0.4f * wnoise(pb * 1.9f + 7.1f));
+        crest_raw = max(crest_raw, rapid * saturate(0.25f + 0.9f * rl));
+    }
 
     // --- foam's fine structure, by the pixel's footprint ----------------------
     // Up close sea foam is a froth of holes of many sizes in a white film, and
@@ -840,7 +950,7 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // post.hlsl's cs_underwater lays over the whole view after this. Only for
     // an eye under the water: from above, a pixel that sees a crest's
     // underside keeps the old shading, so no view from the air changes.
-    if (below && cam_pos.y < cam_water) {
+    if (below && cam_pos.y < (river > 0.5f ? L : cam_water)) {
         // The water's in-scatter just under the surface, as cs_underwater has
         // it (level water's light: deep_in above took the flipped normal).
         const float3 s0 = deep_colour * (kSunLux * (max(kSunDir.y, 0.0f) * (0.25f + 0.75f * saturate(l.y)) * cls) +
@@ -851,7 +961,7 @@ float4 ps_main(VSOut i) : SV_Target0 {
         // water's own glow along that ray (cs_underwater's closed form). A
         // flat deep colour here drew a navy ceiling over bright sand.
         const float3 r = reflect(-v, n);
-        const float bed_d = max(i.depth, cam_water - cam_pos.y);   // a pit's generated depth is none
+        const float bed_d = max(i.depth, (river > 0.5f ? L : cam_water) - cam_pos.y);   // a pit's generated depth is none
         const float lr = bed_d / max(-r.y, 0.15f);
         const float rup = 1.0f - r.y;
         const float4 bh = ssr(P + gn * 0.05f, r, px);

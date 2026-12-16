@@ -14,6 +14,7 @@
 
 #include <d3dcompiler.h>
 #include <algorithm>
+#include <unordered_set>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -101,6 +102,12 @@ struct WaterConstants {
     float haze_shade[4];   // the haze's terrain shadow (haze.hlsli), as PostConstants
 };
 static_assert(sizeof(WaterConstants) == 704, "WaterConstants must match water.hlsl");
+// ADR-021 phase 5c: where the river cells sit in the water constant buffer,
+// and how many (water.hlsl's RiverCells). 32 m cells, 16 quads a side.
+const UINT  kRiverCellOffset = 1024;
+const UINT  kMaxRiverCells = 1024;
+const float kRiverCellSize = 32.0f;
+const float kRiverDrawDist = 1500.0f;
 
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
@@ -770,7 +777,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         // initialise, and because that path ends in a modal message box the
         // headless run simply hung. A descriptor costs 2 DWORDs however big
         // the struct behind it is.
-        D3D12_ROOT_PARAMETER params[13] = {};
+        D3D12_ROOT_PARAMETER params[14] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         params[0].Descriptor.ShaderRegister = 0;
@@ -802,6 +809,11 @@ bool Renderer::create_water_pipeline(std::string& error) {
         params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         params[12].DescriptorTable.NumDescriptorRanges = 10;
         params[12].DescriptorTable.pDescriptorRanges = wr;
+        // ADR-021 phase 5c: b3, the river cells (water.hlsl RiverCells), in the
+        // same per-frame buffer as WaterConstants at kRiverCellOffset.
+        params[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[13].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+        params[13].Descriptor.ShaderRegister = 3;
         D3D12_STATIC_SAMPLER_DESC ss[4] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         ss[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
@@ -817,7 +829,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         ss[3].AddressU = ss[3].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;   // the ripples' tiles repeat
 
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 13;
+        rsd.NumParameters = 14;
         rsd.pParameters = params;
         rsd.NumStaticSamplers = 4;
         rsd.pStaticSamplers = ss;
@@ -874,6 +886,19 @@ bool Renderer::create_water_pipeline(std::string& error) {
     if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (water)", hr); return false; }
     water_pso_ = pso;
 
+    // ADR-021 phase 5c: the rivers, the same state with their own vertex
+    // shader (a world grid, not the projected one).
+    {
+        ComPtr<ID3DBlob> rvs;
+        if (!compile_shader(kWaterShaderPath, "vs_river", "vs_5_1", rvs, error)) return false;
+        pd.VS.pShaderBytecode = rvs->GetBufferPointer();
+        pd.VS.BytecodeLength  = rvs->GetBufferSize();
+        ComPtr<ID3D12PipelineState> rpso;
+        const HRESULT rh = device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&rpso));
+        if (FAILED(rh)) { error = hr_text("CreateGraphicsPipelineState (rivers)", rh); return false; }
+        river_pso_ = rpso;
+    }
+
     // The LOD fade state, one per frame in flight for the same reason as the
     // constant buffer below. kSlots float2s, rewritten every frame.
     if (!fade_buf_[0]) {
@@ -905,7 +930,9 @@ bool Renderer::create_water_pipeline(std::string& error) {
         hp.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC rd = {};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = 1024;                // CBVs are 256-byte aligned; 560 bytes since the sea moved after the composite
+        // CBVs are 256-byte aligned; WaterConstants is 704 bytes, and the
+        // river cells (1024 float4, ADR-021 phase 5c) follow at kRiverCellOffset.
+        rd.Width = kRiverCellOffset + kMaxRiverCells * 16;
         rd.Height = 1;
         rd.DepthOrArraySize = 1;
         rd.MipLevels = 1;
@@ -936,6 +963,15 @@ bool Renderer::create_water_pipeline(std::string& error) {
             }
         }
         water_index_count_ = static_cast<UINT>(idx.size());
+        // ADR-021 phase 5c: the river cell's 16 x 16 quads after the sea's,
+        // over its 17 x 17 vertices -- indexed, so each vertex (three river
+        // lookups) is shaded once and not six times. Absolute ids, base 0.
+        for (UINT z = 0; z < 16u; ++z)
+            for (UINT x = 0; x < 16u; ++x) {
+                const UINT a = z * 17u + x, b = a + 1u, c = a + 17u, d = c + 1u;
+                idx.push_back(a); idx.push_back(c); idx.push_back(b);
+                idx.push_back(b); idx.push_back(c); idx.push_back(d);
+            }
         const UINT64 bytes = UINT64(idx.size()) * 4;
 
         D3D12_HEAP_PROPERTIES hp = {};
@@ -4346,6 +4382,58 @@ bool Renderer::create_post_pipelines(std::string& error) {
     return true;
 }
 
+// ADR-021 phase 5c: which 32 m cells to draw river water over. Every cell any
+// river's water band touches is found ONCE (the rivers are generated, so the
+// set never changes); each frame takes those within kRiverDrawDist of the
+// camera, nearest first, into the constant buffer.
+void Renderer::prepare_river_cells(const float cam[3]) {
+    river_cell_count_ = 0;
+    if (!rivers_on_ || !world_.world().rivers.size()) return;
+    const worldgen::SeedWorld& W = world_.world();
+    const worldgen::WorldParams& WP = world_.params();
+    if (!river_cells_built_) {
+        river_cells_built_ = true;
+        std::unordered_set<long long> seen;
+        const float S = kRiverCellSize;
+        for (const worldgen::SeedWorld::RiverSeg& r : W.rivers) {
+            const float reach = (kRiverWaterShare + kRiverRampShare) * r.width + 2.0f;
+            const int i0 = int(std::floor(((std::min)(r.ax, r.bx) - reach) / S));
+            const int i1 = int(std::floor(((std::max)(r.ax, r.bx) + reach) / S));
+            const int j0 = int(std::floor(((std::min)(r.az, r.bz) - reach) / S));
+            const int j1 = int(std::floor(((std::max)(r.az, r.bz) + reach) / S));
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i) {
+                    // The cell's middle within its half diagonal of the band.
+                    const float cx = (float(i) + 0.5f) * S, cz = (float(j) + 0.5f) * S;
+                    if (river_segment_distance(cx, cz, r.ax, r.az, r.bx, r.bz) > reach + 0.71f * S) continue;
+                    const long long key = (long long(i) << 32) ^ (long long(j) & 0xffffffffll);
+                    if (seen.insert(key).second) river_cells_all_.push_back(std::make_pair(i, j));
+                }
+        }
+        (void)WP;
+    }
+    struct C { float d2; int i, j; };
+    // Not `near`: a Windows macro, as `far` is.
+    std::vector<C> cand;
+    cand.reserve(river_cells_all_.size());
+    const float S = kRiverCellSize, lim2 = kRiverDrawDist * kRiverDrawDist;
+    for (const auto& c : river_cells_all_) {
+        const float dx = (float(c.first) + 0.5f) * S - cam[0], dz = (float(c.second) + 0.5f) * S - cam[2];
+        const float d2 = dx * dx + dz * dz;
+        if (d2 < lim2) cand.push_back({d2, c.first, c.second});
+    }
+    std::sort(cand.begin(), cand.end(), [](const C& a, const C& b) { return a.d2 < b.d2; });
+    const size_t n = (std::min)(cand.size(), size_t(kMaxRiverCells));
+    float* out = reinterpret_cast<float*>(static_cast<char*>(water_cb_cpu_[frame_]) + kRiverCellOffset);
+    for (size_t k = 0; k < n; ++k) {
+        out[k * 4 + 0] = float(cand[k].i) * S;
+        out[k * 4 + 1] = float(cand[k].j) * S;
+        out[k * 4 + 2] = S / 16.0f;
+        out[k * 4 + 3] = 0.0f;
+    }
+    river_cell_count_ = UINT(n);
+}
+
 // The sea, onto the composited scene (water.hlsl). Entered with scene_ in
 // UNORDERED_ACCESS (the composite just wrote it) and depth_ readable; leaves
 // scene_ a RENDER_TARGET and depth_ readable, with the sea's own depth in it.
@@ -4417,8 +4505,14 @@ void Renderer::record_water() {
     D3D12_GPU_DESCRIPTOR_HANDLE table = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     table.ptr += UINT64(3) * inc;
     cmd_->SetGraphicsRootDescriptorTable(12, table);
+    cmd_->SetGraphicsRootConstantBufferView(13, water_cb_[frame_]->GetGPUVirtualAddress() + kRiverCellOffset);
     cmd_->IASetIndexBuffer(&water_ibv_);
     cmd_->DrawIndexedInstanced(water_index_count_, 1, 0, 0, 0);
+    // ADR-021 phase 5c: the rivers, after the sea, through the same shading.
+    if (river_cell_count_ > 0 && river_pso_) {
+        cmd_->SetPipelineState(river_pso_.Get());
+        cmd_->DrawIndexedInstanced(6u * 16u * 16u, river_cell_count_, water_index_count_, 0, 0);
+    }
 
     tr(sky_view_tex_.Get(), read, nps);
     tr(ap_tex_.Get(), read, nps);
@@ -5812,6 +5906,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         haze_shade(wc.haze_shade);
         wc.frame = float(post_frame_ % 64);
         std::memcpy(water_cb_cpu_[frame_], &wc, sizeof wc);
+        prepare_river_cells(view.cam_pos);
         water_pending_ = true;
     }
 

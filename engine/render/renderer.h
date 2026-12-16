@@ -1058,6 +1058,9 @@ public:
         wait_for_gpu();
         return trees_.read_counts(queue_.Get(), per_draw, overflow, error);
     }
+    // ADR-021 phase 5c: draw river water (--no-river-draw for the A/B).
+    void set_rivers_drawn(bool on) { rivers_on_ = on; }
+    UINT river_cells_drawn() const { return river_cell_count_; }
     bool dig(float x, float y, float z, float radius, float strength,
              unsigned char material);
     // A dig worked out on a WORKER: the plan (the gather, the field, the
@@ -1224,6 +1227,14 @@ private:
     bool terrain_prepass_ = true;
     ComPtr<ID3D12RootSignature> water_root_;
     ComPtr<ID3D12PipelineState> water_pso_;
+    // ADR-021 phase 5c: river water, the sea pass's own shading on a world
+    // grid of 32 m cells over every river band near the camera.
+    ComPtr<ID3D12PipelineState> river_pso_;
+    std::vector<std::pair<int, int> > river_cells_all_;   // every cell a river's band touches
+    bool  river_cells_built_ = false;
+    UINT  river_cell_count_ = 0;                          // listed for this frame
+    bool  rivers_on_ = true;
+    void  prepare_river_cells(const float cam[3]);
     ComPtr<ID3D12Resource>      water_indices_;
     ComPtr<ID3D12Resource>      water_cb_[kFrameCount];
     ComPtr<ID3D12Resource>      fade_buf_[kFrameCount];

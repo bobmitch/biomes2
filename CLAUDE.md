@@ -19,7 +19,8 @@ nearby segments); `validate`'s `river water` check guards it. Nothing draws or
 floats on river water yet (5b, 5c); lakes are a later step. **5b is built**:
 `worldgen::river_water` is water to physics, the eye, the ear and the
 navmesh; `--river-test` is its guard and `BIOMES_L0="river_water=0"` the A/B.
-Nothing DRAWS river water yet (5c).
+**5c draws it** through the sea's own shading (`vs_river`, a world grid
+over the bands within 1.5 km; `--no-river-draw` the A/B).
 
 ## Layout
 
