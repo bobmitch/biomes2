@@ -1,5 +1,9 @@
 # ADR-015: The Olympus world -- inverted danger, the wall, spawn, sites and boss progress
 
+**Decisions 1 (danger inward), 2 (Olympus at the centre) and 3 (the wall as
+one ring) are superseded by [ADR-021](adr-021-outward-world.md)**, proposed
+2026-12-16; decisions 4 and 7 change geometry there.
+
 Status: **proposed**, 2026-12-08. Nothing here is built. It turns the
 Olympus design (rim start, Zeus at the centre, Valheim-style boss tiers)
 into decisions the generator and the game can be built against. The item

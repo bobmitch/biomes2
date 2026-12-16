@@ -3,6 +3,12 @@
 Procedural voxel world generator for a bounded disc world. Full design in
 `docs/worldgen-design.md` — read it before changing anything in `worldgen/`.
 
+**ADR-021 (`docs/adr-021-outward-world.md`, proposed 2026-12-16) reshapes
+the world layout** -- danger outward again, a central start, an outer
+mountain range with walled passes and decoy summits, water above sea level
+-- and supersedes ADR-015 decisions 1-3. Read it before starting any of its
+phases.
+
 ## Layout
 
 | Path | What |
