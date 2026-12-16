@@ -7,7 +7,12 @@ Procedural voxel world generator for a bounded disc world. Full design in
 the world layout** -- danger outward again, a central start, an outer
 mountain range with walled passes and decoy summits, water above sea level
 -- and supersedes ADR-015 decisions 1-3. Read it before starting any of its
-phases.
+phases. **Phase 1 is built (v35)**: danger outward, five rings, a central
+start (`spawn.band`), the ring wall disabled in the data (`wall.enabled`
+false) and the breach off. The v23-v30 entries below describe the ring and
+the rim start, which are not in the world any more; their coordinates are
+stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
+(2086, 6.0, 331)). `validate --river-water` is phase 0's reading.
 
 ## Layout
 

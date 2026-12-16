@@ -16071,6 +16071,17 @@ int run_boss_test() {
         check(dead && held(gift) && held(trophy),
               num("killed from 2 m (%.0f swings): Naiad's Breath and the horns are HELD", swings));
         const engine::progress::WorldState::Value* done = g_world_state.get("breach.done");
+        // ADR-021 phase 1: the breach is OFF until there is a wall to breach
+        // (phase 4's pass walls). With no ring, or a shrine whose row does
+        // not ask for one, the kill must bore NOTHING -- and the rest of
+        // this section, which measures the bore, has nothing to measure.
+        const engine::progress::SiteMeaning* mrow = g_site_meanings.of(shrine->kind);
+        const bool wants_breach = mrow && mrow->row.has("breach") && mrow->row.boolean("breach") &&
+                                  wg.world().r_wall_m > 0.0f;
+        if (!wants_breach) {
+            check(!done && g_bores_started == bores0,
+                  "and NO breach: the world has no ring to bore (ADR-021 phase 1)");
+        } else {
         check(done && done->b && g_bores_started == bores0 + 1, "and Zeus' bolt starts the breach: breach.done, one bore");
         // Land it: each dig is planned on a worker and written here.
         const double t0 = engine::startup_now_ms();
@@ -16119,6 +16130,7 @@ int run_boss_test() {
         const float sr = std::hypot(shrine->x, shrine->z), br = std::hypot(bx, bz);
         const float dot = (shrine->x * bx + shrine->z * bz) / (sr * br);
         check(dot > 0.9999f, num("it is on the ring at the point nearest the killing shrine (cos %.5f)", dot));
+        }   // wants_breach
 
         // E. AGAIN, FROM OUTSIDE THE RADIUS: a second Lord at the same shrine,
         // killed from 60 m. No Gift (they held none: a fresh character),
@@ -33925,7 +33937,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             };
             for (int i = 0; i < 360; ++i) step(false, 0.0f);   // stream, float at the surface
             auto bottomed = [&]() { return g_physics.character_grounded() || g_feet[1] <= node.ground + 0.15f; };
-            struct Dive { double down = 0, up = 0, bottom = 0, out_after = -1; float hp_lost = 0, st_lost = 0, drift = 0; bool reached = false; };
+            struct Dive { double down = 0, up = 0, bottom = 0, out_after = -1; float hp_lost = 0, st_lost = 0, drift = 0; bool reached = false, rested = false; };
             auto dive = [&](double hold, bool until_out) {
                 Dive d;
                 const float hp0 = S.health(), st0 = S.stamina();
@@ -33942,6 +33954,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 if (until_out) for (int i = 0; i < 120; ++i) step(false, 0.0f);   // two seconds of drowning
                 d.bottom = t - t0;
                 d.drift = std::fabs(g_feet[1] - y0);
+                d.rested = g_physics.character_grounded();
                 t0 = t;
                 while (step(true, 0.0f) && t - t0 < 40.0) {}
                 d.up = t - t0;
@@ -33962,7 +33975,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const double spare = double(S.tuning().breath_s) - a.down - a.up;
             check(spare < 6.0, fmt("without the Gift a breath leaves %.1f s on the bottom with the ascent paid for (under 6)", spare));
             check(a.hp_lost > 0.0f, fmt("... and staying on costs health (%.1f)", a.hp_lost));
-            check(a.drift < 0.1f, fmt("a diver with no input holds its depth (%.2f m)", a.drift));
+            // "On the bottom" is the feet within 0.15 m of the floor, so a
+            // diver that arrived by that rule and then came to REST on the
+            // rock has settled up to 0.15 m, which is not drift (ADR-021
+            // phase 1's world put the nearest bed 12.5 m down, where it did).
+            check(a.drift < (a.rested ? 0.16f : 0.1f),
+                  fmt(a.rested ? "a diver with no input holds its depth, resting on the floor (%.2f m)"
+                               : "a diver with no input holds its depth (%.2f m)", a.drift));
             check(std::fabs(a.st_lost) < 0.01f, fmt("diving straight down and up costs no stamina (%.2f)", a.st_lost));
             // 2. With it: refill at the surface, then half a minute on the bottom.
             // (Drowning on the way up from the first may well have killed it.)

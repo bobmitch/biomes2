@@ -532,6 +532,42 @@ later as its own activity.
   anchored to the spawn and moves with it), `--dive-test` (tin needs a
   drowned aqueduct near enough).
 
+**Built 2026-12-16 as v35.** `danger_invert` false with the outward field
+normalised to `r_land`; the rows retuned (meadows 0.06 tier 1, forest 0.22
+and taiga 0.28 tier 2, wetland 0.42 and rift 0.46 tier 3, badlands 0.62,
+highland 0.66 and ashlands 0.70 tier 4, glacier 0.84 and olympus 0.94 tier
+5; meadows 17% of land, olympus a 7% quota row); `wall.enabled` false;
+`spawn.band` 0.25; layer 0's centre floor and dome 0; iron and coal out of
+taiga, fulgurite and aether out of rift; the satyr shrine's `breach` false.
+Measured over 200 seeds, every check passes: spawn 198/200 strict, mean
+1.33 km from the centre; radial order 0.88 outward; quota within 5.2%;
+34.4 landmasses a seed, the spawn's holding 22.6% of the land (0.1% at
+worst: a bare islet start is allowed); every biome on foot from the start
+on 77 of 200 seeds. Engine: `--boss-test` (asserting no breach), `--progress-
+test`, `--survival-test`, `--craft-test`, `--dive-test` and `--walk` pass.
+
+What the new layout surfaced, and how each was settled (data unless said):
+
+- **A tall biome that meets the sea fails LOD agreement**: `layer4_height`
+  ramps relief in over 0.12 units of the land mask, so layer 0's coarse-LOD
+  coastline error is multiplied by the biome's height -- olympus (240 m
+  base, 210 m relief) read 1.44 voxels at 64 m once it sat on the coast.
+  It is 140 / 150 m for now (0.91). **Phase 3's seaward flank must be
+  designed against this**: a range that falls into the sea is exactly this
+  case, at more height.
+- Adjacency: rift (the karst-to-be, ring 3) and olympus may touch meadows --
+  decision 0's pocket, not a fault. Glacier still may not.
+- Forest's caves fell to 1.79/km2 against the 1.80 floor (`caves.tries`
+  48 -> 64); fulgurite leaked into highland past its trace bar
+  (`rocks.blend_sharpen` 2 -> 3).
+- `--dive-test`'s hold check allows the settle onto the floor that "on the
+  bottom" (feet within 0.15 m) leaves: the nearest tin bed is now 3.3 km
+  out and 12.5 m down.
+- **The v27 shore march still runs**, outward to the band's edge: seed 0
+  starts 2.11 km out where the band ends at 2.13. Turning it off is one
+  flag (`--no-shore-spawn`, `BIOMES_L0="shore_spawn=0"`) and not yet
+  measured.
+
 ### Phase 2: continent structure and R = 12 km
 
 The radial regime bias and the larger disc, separately flagged.
