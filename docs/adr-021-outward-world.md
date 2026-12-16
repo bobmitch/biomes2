@@ -1,0 +1,532 @@
+# ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and water above sea level
+
+Status: **proposed**, 2026-12-16. Nothing here is built. Written with Mitch
+in a design session (no code was run but reads); it is meant to be picked up
+by a session that CAN build and run the test suites, a phase at a time.
+
+It reshapes ADR-015's world layout. It **supersedes ADR-015 decisions 1
+(danger inward), 2 (Olympus at the centre) and 3 (the wall as one ring)**
+and changes the geometry of 4 (spawn) and 7 (the breach). Everything else in
+ADR-015 stands: decision 0 (data and Lua first, C++ provides verbs), 5 (ore
+rides the rocks layer), 6 (the sites layer), the boss candidates and the
+oracle reveal in 7, 8 (progress is world state, Gifts per player), 9 and 10
+(character and world saved apart).
+
+**Read before building any phase**: `docs/worldgen-design.md`, CLAUDE.md's
+invariants (above all 9: no libm upstream of the hash -- every new radial or
+angular term below must be written with `+ - * / sqrt floor`, using the
+projection trick `wall_ring_radius` already uses instead of an angle), and
+the v23-v30 entries in CLAUDE.md, which are the history of the code this ADR
+rewires.
+
+## Context: what the session decided, and why
+
+Mitch's draft, refined in discussion:
+
+| Home ring | Biome and mythic flavour | Look and shape | Contrast with the ring before |
+| --- | --- | --- | --- |
+| 1 Centre | Heartland Meadows (pan-European pastoral) | Rolling hills, wildflowers, birch and apple groves, streams, gentle limestone outcrops | Open sightlines, bright, easy building and orientation |
+| 2 Inner | Hercynian / old-growth woods (Celtic, Germanic, Slavic deep forest) | Towering dark conifers and ancient oaks, dense canopy, mossy karst overhangs, sunken barrows | Darkness and enclosure; ravines and caves bring verticality and mining |
+| 3 Middle | Split sideways: **Sunken Fens** (northern myth) and **Ochre Karst and Sunken Aqueducts** (Mediterranean frontier) | Peat bogs, dead grey willows, misty pools, sunken megaliths / terracotta cliffs, terraced limestone overhangs, dry riverbeds, classical ruins | Exposure and environmental friction; both at one difficulty |
+| 4 Outer foothills | Titan-scarred crags (primordial, elemental) | Black basalt, fractured marble strata, deep caverns, wind-carved arches, storm-lit skies | Hostile geometry and extreme weather |
+| 5 Perimeter | The Pantheon Peaks: an outer MOUNTAIN RANGE whose summits are rival seats -- Olympus, a Hyperborean ice spire, a Tartarean caldera, a Celtic sky-tor | Each summit a distinct apex | Endgame; only one summit is the true Zeus summit |
+
+Answers given on 2026-12-16, which this ADR treats as decisions:
+
+1. **The meadows are islands like everywhere else**, with streams and rivers
+   carved in. **Water in rivers above sea level** is wanted if it can be done
+   at a reasonable cost: it is something Valheim does not have.
+2. **The start is roughly central**, with the seed still free to give a large
+   landmass or a tiny starter island.
+3. **Archipelago-like, with continent-scale structure** overall.
+4. **The summits are decoys**: the true one cannot be guessed ahead of time.
+   The perimeter is a whole **mountain range**, its height driven by a
+   per-seed factor, so summits are not bolted on later; then the range falls
+   away to the world's edge, **widening the disc a little if needed**.
+5. **The story** (ADR-015's amnesiac war god) is parked: maybe endgame, too
+   early to say.
+6. **The wall becomes walls across the range's PASSES**, not a ring.
+
+The framing that ties the pantheons together (proposed, not yet agreed):
+every culture drawn on has **giants before the gods** -- Titans, Jotnar,
+Fomorians -- so ring 4 is the primordial giants' ground and ring 5 the gods'
+seats. Walking outward is walking backward through myth.
+
+### Facts that shape the design
+
+- **The world is a disc of R = 10 km** (`WorldParams::radius`), land within
+  about `r_land` 0.85, an archipelago of ~29% land and ~34 landmasses a seed.
+- **The outward danger field still exists**: `D = saturate(r^2 + w fbm)` is
+  `danger_invert = false` (`BIOMES_L0="danger_invert=0"`, `validate
+  --no-invert`), bit for bit the pre-v23 field.
+- **Layer 3 already interleaves two biomes of similar danger sideways**
+  (badlands/ashlands, highland/taiga), so ring 3's split is native.
+- **The terrain material weights hold TWELVE slots** (a `uint3` in
+  `surface_nets.hlsl`; `engine/field/world_gpu.cpp` refuses more): ten
+  biomes, the seabed and the wall's rock. **A biome row per summit flavour
+  does not fit** without widening that packing.
+- **Water is a half-space at sea level** (ADR-006 superseded, CLAUDE.md "the
+  shoreline"). As read from the code, a river channel above sea level is a
+  DRY channel: `SeedWorld::RiverSeg` stores `ax az bx bz width depth` and no
+  water level, and nothing draws or floats on river water. **Phase 0
+  confirms this before anything is built on it.**
+- **Rivers are traced on a depression-filled surface** (priority flood), so
+  every traced path descends monotonically to the sea by construction. The
+  fill itself is information: where the filled surface stands over the base
+  surface, the tracer found a basin -- a lake -- and its spill level.
+- **The river grid is 256 cells over the disc** (~78 m), `river_threshold`
+  70 upstream cells; seed counts are in the tens of segments.
+- **The ring wall's code is reusable as segments**: `wall_apply` (2.5D
+  profile), `wall_face_carve` (3D face in the density, with its no-fold and
+  no-shell proofs), the talus apron, the wall rock material, the crest mist,
+  `claimed_distance` (the one "this ground is claimed" predicate) and
+  `bore_breach` (a passage dug through the root).
+
+## Decisions
+
+### 0. Rings are danger; biomes are content
+
+These are two different things and the ADR keeps them apart:
+
+- **A ring is a band of the DANGER field** (layer 1): `D = r^2 + w * fbm`,
+  the radial term plus a wobble (`danger_w` 0.6, `danger_feat` ~2 km). A
+  ring is where D is EXPECTED to lie, not a region anything is drawn in.
+  Only the outer range, its passes, walls, tunnels and summits are placed by
+  geometry; everything else follows D.
+- **A biome is content.** Layer 3 sorts land cells by their D and fills
+  each biome's quota, cost `|D - danger_preferred|`, and only swaps a cell
+  to a biome whose `danger_band` contains its D. Trees, rocks and ores,
+  forage, caves, sites, mist, ground materials and creature spawn rules are
+  all keyed by BIOME (the biome-blend weights), never by ring.
+- **So a meadow can appear in the middle ring**: wherever the wobble pulls D
+  low, and only if D stays inside meadows' band. **How rare and how small**
+  is three dials, all data: `danger_band` (how far out a biome may stray:
+  meadows is [0, 0.34] today), `danger_w` (how often D dips) and
+  `danger_feat` (how big a dip is). The same holds the other way: a pocket
+  of a ring 3 or 4 biome near the start, which is the "bold player" case,
+  gated by tool tier and wood hardness rather than by distance.
+- **"Ring 1's biome" below means its HOME ring** (where its
+  `danger_preferred` puts most of it), not a boundary.
+
+**What follows from that, decided or proposed:**
+
+- **Gating is by biome content**, so a pocket is self-consistent: a meadow
+  pocket in the middle ring holds meadow trees, copper and strawberries; an
+  iron seam is wherever highland is, near the start or not.
+- **Creature DIFFICULTY follows danger; the creature KIND follows the
+  biome** (decided 2026-12-16). A calm-looking meadow pocket deep in the
+  world is dangerous, so it is not a safe haven. See decision 0b.
+- **The start is chosen by biome and criteria** (ADR-015 decision 4) within
+  a band near the centre: "near the centre" is geometry, "calm" is the
+  biome.
+- **New `validate` reading (phase 1)**: per biome, its land area by danger
+  decile and the count and size of its pockets outside its home band, so
+  "rarer and smaller" is a number that can be tuned, not a look.
+
+### 0b. Creature difficulty scales with the EXCESS danger where it spawns
+
+Today a spawn rule names a biome (`creatures.json` `spawns`, `min_weight`),
+and quality stars are a flat conditional roll (`roll_stars` in
+`engine/mobs/creatures.cpp`; `stars` rows at 0.10 and 0.10, so 90% none, 9%
+one, 1% two), capped by a kind's `max_stars`. Nothing reads D.
+
+- **The input is EXCESS danger, not raw danger**: `e = max(0, D(spawn point)
+  - danger_preferred of the rule's biome)`. Raw D would double-count: a
+  highland creature in highland is already tuned for highland's danger by
+  its kind's own numbers. Excess is zero where a biome is at home and grows
+  only where the biome has strayed outward -- the meadow pocket in ring 3.
+  A biome stranded INWARD of home (an iron seam near the start) gets e = 0
+  and its creatures exactly as tuned, which is the bold-player case working.
+- **D is read once, at spawn**, on the CPU through `worldgen::layer1_danger`
+  (already exposed in `world.h`) with the world's own `WorldParams`. The
+  stars are already saved on the `Mob` (mobs.bin v4), so a frozen and
+  thawed creature keeps what it rolled and no save format moves. No libm:
+  the excess and the curve below are `+ - * /` and a clamp.
+- **What it changes, all data** (a top-level `danger` block in
+  `creatures.json`, read by `CreatureTable`; refused on unknown keys like the
+  rest of the table):
+  - `star_gain`: each star row's conditional chance becomes
+    `min(max_chance, chance + star_gain * e)`. Proposed `star_gain` 1.5,
+    `max_chance` 0.75: at e = 0.3 a meadow pocket rolls one star 55% of the
+    time and two about 30%.
+  - `extra_star_from`: past this excess (proposed 0.3) a kind may roll ONE
+    star above its own `max_stars`. Needs a third `stars` row (health 4x,
+    damage 2.5x, scale 1.3 as a first guess) that only danger can reach.
+    Bosses keep `max_stars` 0 and are never raised.
+  - `group_gain` (optional): group size and spawn `chance` scaled by
+    `1 + group_gain * e`, under the rule's existing caps.
+- **Later, not now**: a spawn rule may carry `danger` [min, max] on its own,
+  so a biome grows VARIANTS far from home (a dire wolf only where forest's
+  excess is high). It is the same input and needs nothing new.
+- **The player sees it**: nameplates already draw stars (`hud.lua`, the
+  `icon:ui.star` images); a third star needs no UI work beyond the count.
+
+**Guard**: `--wildlife-test` (or `--combat-test` D, where the star roll's
+distribution is already measured over 200,000 spawns) gains: at e = 0 the
+distribution equals today's to the same tolerance (0.0893 against 0.0900);
+at e = 0.3 it matches the formula; the extra star appears only past
+`extra_star_from` and never on a kind with `max_stars` 0; a creature spawned
+at a point and thawed after a save keeps its stars. Mutation: with the
+excess forced to 0 the e = 0.3 assertions must go red.
+
+**It can be built FIRST**, on today's world, independent of every other
+phase: it reads whatever danger field the world has. The numbers are
+retuned once phase 1 turns danger outward.
+
+### 1. Danger runs outward again
+
+`danger_invert = false`, with `r` measured against the NEW land radius
+(decision 5). `danger_preferred` is retuned into the five rings. Ring 3's two
+biomes share a band so layer 3 interleaves them; adjacency and quota checks
+are re-measured, not assumed.
+
+**The rows, and what moves between them.** Today's rows do NOT map one to
+one: `badlands` and `ashlands` are volcanic (meteor craters, lava fissures,
+sulphur vents, obsidian, basalt columns), which is ring 4's titan-scarred
+ground and not ring 3's ochre karst; and the sunken aqueducts -- with the tin
+inside them -- live in `wetland` today, where the draft puts them in the
+karst. **The twelve-slot material limit caps the table at ten rows**, so the
+karst takes `rift`'s slot and the range absorbs rift's content. Renaming is
+cosmetic (invariant 7: nothing reads a name), but the RENAMED row keeps its
+index, which is what the material slots, `rock_id`s and saved worlds key on.
+
+| Home ring | Row now | Becomes | Main changes |
+| --- | --- | --- | --- |
+| 1 | `meadows` | Heartland Meadows | Larger share (it is ring 1 alone now: 0.14 -> ~0.18); trees open groves -- birch and a NEW apple species, fewer oaks; more streams (decision 7); flats up; caves down (1 -> ~0.3/km2); keeps copper, the satyr shrine (-> ring 1's boss site) and the oracle tablet, all anchored near the spawn |
+| 2 | `forest` | Old-growth woods | Ancient oaks (oak with an age/scale range well past today's), beech; denser canopy BROKEN by glades and ravines (the trees' cost, phase 6); karst overhangs (`overhang_strength` up); caves stay 2/km2 with longer tunnels; copper stays; NEW barrow site kind |
+| 2 | `taiga` | Dark conifer woods | Towering spruce and fir (taller height ranges); loses iron and coal to ring 4; danger down from 0.80 to ring 2's band |
+| 3 | `wetland` | Sunken Fens | Dead grey willows (a willow variant and more snags), peat ground, mist up (fog density ~1.5x); drowned TEMPLES stay; drowned AQUEDUCTS and tin move to the karst; NEW sunken megalith rock kind bound to a site |
+| 3 | `rift` slot | Ochre Karst and Sunken Aqueducts | A NEW row in rift's slot: terracotta and limestone ground and rock scans, terraced overhangs (`terraces` stamps, overhang), dry riverbeds (decision 7's water opts OUT per biome), classical ruins; drowned aqueducts and tin move here; NEW cypress and olive species; limestone caves (~1.5/km2) |
+| 4 | `badlands` | Titan-scarred basalt | Unchanged content (craters, fissures, sulphur, obsidian, garnet, basalt, meteoric iron); danger up into ring 4; wind-carved arches (phase 6's new stamp); caves on (deep caverns) |
+| 4 | `ashlands` | The caldera fringe | As today; the cold forge stays; it is the approach to the Tartarean summit |
+| 4 | `highland` | Marble crags | Fractured marble strata (the wall face's bedding term, reused on a biome); iron, coal and onyx move here from taiga; war temple stays (ring 4 boss site) |
+| 5 | `glacier` | The range's snow | Placed by the RANGE, not by quota (decision 4): its share of the high ground |
+| 5 | `olympus` | The range itself | Its `centre_radius` placement becomes the range term; fulgurite and aether (from rift) move here; `sky_temple` becomes FOUR summit temples, one per summit, anchored to the summits (a new anchor target) |
+
+The danger bands are retuned in that order (proposals, to be swept):
+meadows 0.06, forest 0.22, taiga 0.28, wetland 0.42, karst 0.46, badlands
+0.62, ashlands 0.70, highland 0.66, with glacier and olympus outside the
+quota sort.
+
+**This re-tiers the item catalogue**: copper is ring 1-2; tin ring 3;
+sulphur, obsidian, meteoric iron, iron, coal and onyx ring 4; fulgurite and
+aether ring 5. `tools/progression/data.py` and the catalogue's tiers follow
+the world, not the other way round.
+
+### 2. The start is near the centre, and still varies
+
+`find_spawn` keeps its bearing, criteria and relax ladder (ADR-015 decision
+4), but the candidate sweep runs **outward from a central band** (proposed:
+candidates within `spawn.band` of the land radius, 0.25 to start) instead of
+inward from the rim. `far_from_wall` is retired (no ring); a criterion that
+the start is not on the ring 1/ring 2 boundary may replace it. Small starter
+islands stay legal: `home landmass` remains a reading. **New reading, not a
+check at first**: whether tier 1's essentials (wood, stone, flint, copper,
+clay, a river) are on the start's landmass, or within raft reach of it.
+
+### 3. Continent-scale structure inside an archipelago
+
+Layer 0's 7 km regime field already swings regions between continental and
+archipelagic. Add a **radial bias** to it (more continental near the centre,
+broken up through rings 2-4, mountainous at the rim), and consider turning
+on the per-seed draws (built, off). Tuned in `view.exe` first; shipped as
+`WorldParams` fields with `validate` flags and `BIOMES_L0` keys, like every
+other layer 0 part.
+
+### 4. The outer range, its summits, and the decoys
+
+- **A range is a height term of radius** (normalised area or radius --
+  decide which and say why; CLAUDE.md's first gotcha), ridged and
+  noise-shaped, scaled by a **per-seed height factor** drawn from the seed.
+  Its noise is sampled at the point PROJECTED onto the nominal ring, as
+  `wall_ring_radius` does, so there is no angle and no libm.
+- **It has an inner ridge, high interior valleys, and an outer flank that
+  falls into the sea.** The inner ridge is the barrier; its low points are
+  the PASSES (decision 6).
+- **Summits are found after the range exists**: the N highest local maxima
+  on it, at least `spread_cos` apart (layer 11's own separation test).
+  N = 4 to start.
+- **The true summit is chosen by a hash of the seed that reads nothing
+  visible** -- not height rank, not bearing, not distance from the start --
+  so it cannot be inferred from the map. Every summit gets the same
+  temple-site kind and a tunnel, so all four look like the finale. The ring
+  4 boss reveals the true one (ADR-015 decision 7's oracle, reused).
+- **Summit flavours are SITES and STAMPS, not biome rows** (the twelve-slot
+  limit above). If a flavour needs its own ground material, widening the
+  weight packing is its own decision with its own cost measurement.
+- **Building over the range is the bypass to plan for.** Proposed answer:
+  lightning (already deterministic per cell, `Lightning`) preferentially
+  strikes placed pieces on the range. Not decided.
+
+### 5. The edge, and a slightly larger disc
+
+The land currently tapers to sea from about r 0.8 to 1.0, which leaves no
+room for a range plus its outer flank plus a fall-off. **Proposed: R = 12
+km**, keeping the inner rings' absolute size and putting the range and its
+flank in the added area. The edge beyond is open sea (Oceanus, with the
+existing storm weather and, later, a serpent). Costs to measure, not
+assume: validate's time (more cells: `cell_area_target` is held constant),
+the 1024 sample grid (~23 m a sample), the map paint (2048^2 -> ~11.7 m a
+texel), the forest map (~23 m), the fog map.
+
+**"Constant expansion" is NOT a bigger disc.** The bounded disc carries the
+equal-area quotas, the golden hash and residency. Expansion, if wanted, is
+**sailing past Oceanus into a new world seed** -- characters and worlds are
+already saved apart and any character enters any world (`--session-test`
+already carries one into a new seed).
+
+### 6. Walls in the passes, tunnels through the summits
+
+The ring wall is replaced by **short god-built walls across each pass** in
+the range's inner ridge, plus **one carved tunnel through each summit's
+root** into that summit's approach.
+
+- The wall's machinery is generalised from "distance to a ring" to
+  "distance to a segment": `wall_apply`'s profile, `wall_face_carve`, the
+  talus, the rock material, the crest mist and `claimed_distance` all take a
+  segment set. The closure proof changes shape (below).
+- **Width is data and narrower**: proposed 80-120 m against today's 300.
+  Recompute the face carve's rim band (`2 x ((1 - taper) x half_width -
+  kFaceRim)`) and keep it positive; that band is what keeps a wall closed.
+- **Tunnels are worldgen, not edits**: capsule chains like the placed caves
+  (layer 7's buffers, the cave carve), so they are base terrain, saved by
+  nothing, and identical on every machine. They are SEALED at first --
+  proposed: a door or seal that is a progression gate (world state), not
+  geometry -- so the tunnel is one piece of generated terrain whether or not
+  it is open.
+- **The breach set piece moves**: `bore_breach` (Zeus' bolt, a passage dug
+  through a wall's root) can open one pass wall. Which boss triggers it, if
+  any, is open.
+
+### 7. Water above sea level: the local water level
+
+**Water is any air below the LOCAL water level**, where the level is the
+highest of:
+
+- sea level, everywhere (unchanged);
+- a **river's surface**, within a band round its channel;
+- a **lake's surface**, inside a basin the priority flood filled.
+
+Everything that asks "is this water" asks one function instead of comparing
+with sea level: physics (`ww_sea_at` and its callers: swimming, wading,
+breath, `ear_underwater`), the camera (`camera_underwater`), the sea pass's
+per-pixel edge and contact foam, the terrain's wet band, creatures' swim
+areas in the navmesh (`nav_tile.h`), spawn and placement rules that test
+"dry". A pit dug within a river's band fills to the river's level, which
+reads as a water table; a channel dug elsewhere stays dry (no flow
+simulation -- the same trade the sea already makes).
+
+- **The level is stored per segment** (`level_a`, `level_b` on `RiverSeg`,
+  monotone by construction) and per lake (a polygon or the fill grid's
+  cells and their spill height). Worldgen, under the golden hash: a version
+  bump.
+- **Drawing is the one new piece**: the sea is a projected grid at one
+  plane, rivers slope. Rivers draw as ribbons along their segments, lakes as
+  flat patches, through `water.hlsl` with the deep sea's trains off and the
+  FFT detail scrolled along the flow. Rapids foam from the segment's slope;
+  where a segment drops steeply, a stamped step and plunge pool make a
+  waterfall, with the translucent layer (ADR-013) as spray.
+- **What it buys the game**: waterwheel power from a river's real slope,
+  width and depth (the automation power ladder becomes geography), fishing
+  water, crossings, a river bed in the audio synth (ADR-020 phase 2).
+- **Streams in the meadows** need more, smaller rivers: a lower
+  `river_threshold` or a finer river grid. Measured against the river
+  sanity check and the throughput guard, not guessed.
+
+### 8. Bosses and gates, one ring at a time (direction, not data yet)
+
+The rule from the session: **the gate is the terrain; a Gift or tool is the
+counter to the NEXT ring's contrast**. Tin at v34 already works this way
+(depth is the gate, Naiad's Breath only extends it). Candidates, all to be
+data in `sites.json` / `progression.lua` / `creatures.json`:
+
+| Ring | Boss (pantheon) | Fight, on systems that exist | Gives | Counters |
+| --- | --- | --- | --- | --- |
+| 1 | Donn Cuailnge, the Brown Bull (Irish) | Herd boss on the mouflon charge and the herd alarm | Horn lantern: hands-free light that does not gutter | Ring 2's darkness |
+| 2 | Leshy (Slavic) | Hides in canopy, found by sound; fells trees onto the player (`--fell-chain`'s blows) | Wayfinder stones that reveal the map round them | Ring 3 fens' mist |
+| 3a | Grendel's Mother (Beowulf) | Underwater in her mere: breath, free-diving, darkness | Bog iron; breath and quench | Ring 4 metal and heat |
+| 3b | Cacus (Roman) | Sealed smoky cave; dig or blast the roof so daylight and the smoke-escape system open it | Blasting powder that digs terrain | Ring 4 cliffs |
+| 4 | Balor of the Evil Eye (Fomorian) | His gaze is a perception cone; break sight with terrain and builds; kill with a sling | Reveals the true summit | The tunnels |
+| 5 | Zeus, Typhon, Boreas/Skadi, Taranis | Summoned strikes, lightning rods | -- | -- |
+
+Ring 3: either boss is proposed to open ring 4 (two routes, two toolsets);
+not decided.
+
+## What moves, layer by layer
+
+Every row below moves the golden hashes; each phase bumps the generator
+version, and **every saved world becomes outdated** (the menu greys it and
+offers Regenerate). Engine tests built at the spawn (`--build-test`,
+`--leak-test`, `--nav-report`, `--fell`) will move with the ground, as they
+did at v27-v28: re-baseline them, do not chase them.
+
+| Layer | Change | Where |
+| --- | --- | --- |
+| 0 Continents | Radial regime bias (continental centre, broken middle, mountainous rim); maybe per-seed draws on; `edge_drop` / the taper refit to R 12 km | `Layer0Params`, `layer0_noise` in `field.h`; `WorldParams` |
+| 1 Danger | Outward (`danger_invert = false`), measured against the new land radius | `layer1_danger` |
+| 1b Wall | The ring deleted; walls become SEGMENTS across passes; tunnels through summits | `wall_apply`, `wall_face_carve`, talus, `claimed_distance`, `wall_near`, `solve_wall_crest` |
+| NEW Range | Outer range: inner ridge, passes, high valleys, outer flank to sea, per-seed height factor; summit search; true-summit hash | new, beside layer 1b |
+| 2 Cells | More cells at R 12 km (`cell_area_target` constant) | `world.cpp` |
+| 3 Quotas | Ten rows retuned per the table; glacier and olympus placed by geometry | `archetypes.json`, `assign/` |
+| 4 Heights | Ring 4 relief up (amplitude, ridge blend); marble strata; range term composed after biome heights | per-biome rows; `field.h` |
+| 5 Rivers | Water levels per segment; lower threshold or finer grid for streams; lakes from the fill; waterfall steps; per-biome opt-out (dry karst beds) | `build_rivers`, `RiverSeg`, `river_carve` |
+| 5b Flats | More in the meadows (ring 1 is where people build first) | `flats` per biome |
+| 6 Overhang | Karst overhangs in rings 2-3; crags in ring 4. Watch the fold condition | `overhang_strength` |
+| 7 Caves | Meadows down, woods and karst up, crags on; tunnels through summits reuse the capsule carve | `caves` per biome |
+| 8 Trees | NEW species: apple, cypress, olive (and age ranges on oak, height on spruce/fir); each new species is mesh work in `tree_mesh.cpp`, an impostor bake and a `hardness` | `trees.species`, `engine/trees/` |
+| 9 Rocks | Ores re-homed per the table; NEW kinds: sunken megalith, barrow stone; arches are a stamp, not a rock | `rocks.kinds` |
+| 10 Forage | Apples and wildflowers in the meadows; fen and karst forage | `forage.species` |
+| 11 Sites | Re-homed: aqueducts to karst, shrine to meadows only; NEW kinds: barrow, summit temple (x4, anchored to summits), pass wall, megalith ring; `sky_temple` retired | `sites.kinds` |
+| Spawn | Outward sweep from a central band; `far_from_wall` retired | `find_spawn`, `spawn` block |
+
+**Engine consumers that follow the data, but must be checked:**
+
+- **Materials and scans**: the karst row needs limestone/terracotta ground
+  and rock scans, the fens peat, the crags marble; new entries in
+  `assets/textures/scans.json` (fetched, not committed).
+- **The forest map, the fog map and the map paint** rebake per seed
+  automatically; their texel sizes change with R.
+- **Weather is ONE dial for the whole world today.** "Storm-lit skies" over
+  the crags and mist-choked fens need weather that varies by place: a
+  regional term over the storm dial (cloud coverage, rain, lightning rate)
+  keyed by biome or danger. This is engine work (`weather.{h,cpp}`,
+  `clouds`), not data, and has no phase yet -- it belongs beside phase 6.
+- **`sites.json`, `progression.lua`, `creatures.json`**: rows keyed by site
+  kind names follow the renames; boss spawn rules move rings.
+- **The Gift and tool tiers** in `items.json` follow the re-tiered ores.
+
+## Phases, each with a test
+
+Each phase is its own generator version where it moves the world, blessed
+deliberately (`validate --bless` refuses moved hashes under an unchanged
+version). Every A/B flag is added in both `validate` and `BIOMES_L0`, and an
+A/B flag must gate BOTH the CPU and GPU sides (CLAUDE.md, layer 11's lesson).
+
+### Phase 0: measure, no version bump
+
+- **Confirm river water**: find a river segment well above sea level on seed
+  0 (`validate --closeup 0`, the viewer's rivers overlay), stand in it
+  (`--walk-from x z`, `--shot --cam ... --ground`) and record whether
+  physics or the picture shows water. Count segments above sea level per
+  seed over 200 seeds. If rivers DO hold water somewhere already, decision 7
+  is rewritten before anything is built.
+- **Count basins**: from `build_rivers`' filled surface, how many and how
+  big are the depressions (filled minus base) per seed -- the lake budget.
+- **Prototype in `view.exe`**: the outward danger field plus the radial
+  regime bias (decision 3) and a range term (decision 4), as sliders. Shots
+  of 8 seeds, and `--scan 32` rows, saved under `build/` and quoted here.
+
+### Phase 0b: creature difficulty by excess danger (independent)
+
+Decision 0b, on today's world: the `danger` block in `creatures.json`, the
+excess read at spawn in `Creatures` (beside `roll_stars`), a third `stars`
+row, and its guard. No generator version moves. Retune after phase 1.
+
+### Phase 1: danger outward, tiers retuned, the start near the centre
+
+`danger_invert = false`; `danger_preferred` per decision 1's table;
+`find_spawn` sweeping outward from the band; `far_from_wall` retired; the
+ring wall switched OFF for this phase (`wall` inert, as `--no-wall`) so the
+start is not measured against a ring that is going away. Olympus's centre
+placement (`centre_radius`) set to 0.
+
+- **validate, 200 seeds**: radial ordering in the new direction; quotas;
+  adjacency (ring 3's pair must touch each other and ring 2/4); spawn strict
+  rate at or above the 95% bar; the spawn's radius distribution (median and
+  tails); the new tier-1-essentials reading; trees, rocks, forage, sites and
+  caves passing per biome; golden blessed.
+- **Engine**: `startup.txt`'s spawn and `--cam`; `--walk`, `--survival-test`,
+  `--craft-test`, `--progress-test`, `--boss-test` (the satyr shrine is
+  anchored to the spawn and moves with it), `--dive-test` (tin needs a
+  drowned aqueduct near enough).
+
+### Phase 2: continent structure and R = 12 km
+
+The radial regime bias and the larger disc, separately flagged.
+
+- **validate**: islandness readings (landmasses, the spawn's share, reach
+  on foot with wading), land fraction mean and floor, LOD agreement (must
+  stay under 1.00 of a voxel), blend seams, throughput (ns/sample), total
+  harness time against today's.
+- **Engine**: `--map-test` (the paint's time and texel), the forest map's
+  bake time and `BIOMES_FOREST_CHECK=1`, `--band-report`, `--flight 15
+  --settle --holes` (0 holes), cracks 0, walking frame time at 1440p.
+
+### Phase 3: the outer range and its summits
+
+Range term, inner ridge, passes, high valleys, outer flank to the sea;
+summit search; true-summit hash.
+
+- **validate**, new checks: **range closed** -- a walkable flood (the
+  character's 50 degree climb, the same slope rule the viewer draws) from
+  ring 4 reaches the range interior ONLY through a pass, on every seed;
+  passes counted and spaced; summits N, separated, each on the range; the
+  true summit's INDEX uniform over 200 seeds and uncorrelated with height
+  rank and bearing (print the contingency table); the outer flank reaches
+  the sea all round; LOD agreement on the range (the radial-metre probe
+  from `wall face` if the faces are carved).
+- **Engine**: `--probe-field --probe-at` on a summit and a pass (CPU/GPU
+  parity against the usual ~50 um control); `--flight` over the range,
+  holes 0; cracks 0; `--nav-from` into a pass.
+
+### Phase 4: walls in the passes, tunnels through the summits
+
+The ring wall's code generalised to segments; the ring itself deleted, not
+left behind a flag, once this passes.
+
+- **validate**, replacing `wall closed`: with every tunnel sealed, the
+  walkable flood from ring 4 reaches NO range interior (every pass walled);
+  with one tunnel open, it reaches that summit's approach and no other;
+  every tunnel's capsule axis air end to end (the `cave entrances` check's
+  method); wall face LOD agreement in radial metres; talus checks as `wall
+  talus`.
+- **Engine**: parity on a pass wall's face; `--crater-test` /
+  `--boss-test`'s breach rewired to open a pass wall; `--nav-report
+  --nav-from` across an opened pass.
+
+### Phase 5: water above sea level
+
+Decision 7. Ship rivers first and lakes after if the basin count from phase
+0 says lakes are worth it.
+
+- **validate**, new `river water` check: along every segment the carved bed
+  is below the stored level and the banks above it; levels monotone; no
+  level below sea level where the segment is above it.
+- **Engine**, a new `--river-test`: a character walked into a river above
+  sea level swims; the eye under its surface renders underwater; a pit dug
+  inside the band fills to the river's level and one outside it stays dry;
+  the sea and `--dig-water`'s stills unchanged; `--swim` unchanged. Stills
+  of a river, rapids and a waterfall. **Cost**: walking at 1440p beside a
+  river and away from one, a flight along a river, `--gpu-profile` with the
+  river pass marked.
+
+### Phase 6: the rings' look
+
+Old-growth woods, fens, ochre karst, crags; wind-carved arches as a new 3D
+stamp in the density (the wall face carve's precedent and its no-fold rule).
+**Old-growth is the trees' worst case**: measure `--gpu-profile` in the
+densest stand at 4K before and after, and keep ring 2 broken by glades and
+ravines.
+
+### Phase 7: progression rewired
+
+Decision 8's bosses as data and scripts; `sites.json` rows; the oracle
+reveal pointed at the true summit; `--boss-test` and `--progress-test`
+extended to the new rings.
+
+## Open questions
+
+- Ring 3: does either boss open ring 4, or are both required?
+- Radius of the start band, and whether the start must be on a landmass
+  with a river.
+- What opens a summit tunnel: the ring 4 boss for all four, or each its own
+  trial?
+- Whether a pass wall is ever breached (Zeus' bolt, sapper charges), and by
+  what.
+- The pantheon framing ("giants before gods") and the story (ADR-015's
+  amnesiac war god) -- parked.
+- Whether the range takes a per-summit ground material (the twelve-slot
+  limit).
+- How lightning treats building on the range.
+- Boats: ring crossings on an archipelago may need them earlier than the
+  catalogue (`docs/olympus/catalogue.md`) assumes.
