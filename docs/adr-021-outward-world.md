@@ -333,25 +333,62 @@ simulation -- the same trade the sea already makes).
   river's band fills to the level at the nearest point of its channel; a
   channel dug from a river does NOT carry water out of the band. No flow is
   simulated, ever.
-- **The carve must become level-referenced** (phase 0's finding). Today it is
-  `h - depth * profile`, a fixed depth under whatever terrain is there, so
-  between the 78 m flood-grid points the banks can fall below a level
-  interpolated along the segment (water would spill) or the bed rise above it
-  (dry patches mid-river). The bed is cut to `level - depth` and the banks
-  are pulled down to at most `level + freeboard` inside the band, so the
-  `river water` check holds by construction rather than by luck. Rapids and
-  falls come from the level's own slope: over a threshold the level steps,
-  the step is stamped, and a plunge pool is carved under it.
-- **The level is stored per segment** (`level_a`, `level_b` on `RiverSeg`,
-  monotone by construction) and per lake (a polygon or the fill grid's
-  cells and their spill height). Worldgen, under the golden hash: a version
+- **The level IS the priority flood's filled surface** (decided
+  2026-12-16). Layer 5 already depression-fills the heightfield to trace the
+  drainage; that filled surface is exactly where water stands with nothing
+  simulated -- descending along every river, flat at the spill height over
+  every basin. So a LAKE is where the filled surface stands over the base by
+  more than a freeboard, its level that spill height, and its outflow is the
+  next river down. Rivers run to the NEAREST sea, as the flood's outlets make
+  them: off the range's inner flank that is inward on average, from a
+  continental middle it is outward to its own coast. Nothing forces them
+  toward the centre.
+- **Stored per river NODE, not per segment**: every segment interpolates the
+  filled level of its two end nodes, so segments meeting at a junction share
+  one level and no step appears there. Lakes are stored as their fill-grid
+  cells and one spill level each. Worldgen, under the golden hash: a version
   bump.
-- **Drawing is the one new piece**: the sea is a projected grid at one
-  plane, rivers slope. Rivers draw as ribbons along their segments, lakes as
-  flat patches, through `water.hlsl` with the deep sea's trains off and the
-  FFT detail scrolled along the flow. Rapids foam from the segment's slope;
-  where a segment drops steeply, a stamped step and plunge pool make a
-  waterfall, with the translucent layer (ADR-013) as spray.
+- **The carve becomes level-referenced** (phase 0's finding). Today it is
+  `h - depth * profile`, a fixed depth under whatever terrain is there, so
+  between the 78 m flood-grid points the banks can fall below the level
+  (water would spill) or the bed rise above it (dry patches mid-river). Now:
+  the bed is cut to `level - water_depth`, the banks inside the band are
+  pulled down to at most `level + freeboard`, and the VALLEY above the
+  waterline keeps a profile of its own. The `river water` check then holds
+  by construction rather than by luck.
+- **Water depth is not carve depth.** Today's carve is 3-17 m deep over
+  38-170 m; water that deep everywhere makes every river a swimming barrier.
+  Water depth grows with the upstream area but stays wadeable on most
+  streams, with deep crossings only on the big rivers. Data, tuned against
+  the walk and the navmesh's wade areas.
+- **No 3D overhang inside a river's or lake's band**: layer 6 is faded out
+  there, so water never stands under rock. Phase 0 found seed 0's highest
+  rivers running through Olympus's overhang field; the range will do the
+  same without this.
+- **Sites and flat sites keep clear of lakes**, as they already keep clear
+  of channels (`claimed_distance` learns the lakes).
+- **Flow is implied, never simulated.** Every segment knows its direction
+  and its drop; the shader scrolls the ripple detail along it at a speed set
+  by the slope, foams it as rapids past a slope threshold, and over a larger
+  drop the level STEPS -- the step stamped, a plunge pool carved under it --
+  which is a waterfall. Phase 0: 37% of segments drop over 10 m, so falls and
+  rapids are common; that is the geography showing, not a fault. Lakes do
+  not scroll.
+- **One question, everywhere**: `water_level(x, z)` -- the highest of sea
+  level, the river level within its band and the lake level in its basin --
+  written dual-compile in the field's own headers, so the CPU (physics, the
+  camera, spawn and placement, the navmesh) and the GPU (the water's edge,
+  foam, the wet band) cannot disagree. The river and lake records ride in the
+  river buffers the mesher already binds.
+- **Drawing**: river ribbons at their node levels and flat lake patches, both
+  through `water.hlsl` with the deep sea's trains off, using the sea's own
+  per-pixel edge fade against the ground behind each pixel, so the shoreline
+  is the sea's machinery reused. Spray at falls through the translucent layer
+  (ADR-013).
+- **Order**: phase 5 splits into 5a (worldgen: levels, lakes, the new carve,
+  the `river water` check), 5b (`water_level`, physics, the camera, navmesh)
+  and 5c (drawing). None of it depends on the layout, so it survives phases
+  2-4 moving the rivers.
 - **What it buys the game**: waterwheel power from a river's real slope,
   width and depth (the automation power ladder becomes geography), fishing
   water, crossings, a river bed in the audio synth (ADR-020 phase 2).
