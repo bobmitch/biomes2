@@ -12,7 +12,7 @@ central start (`spawn.band`, no shore march since v36), the ring wall
 disabled in the data (`wall.enabled` false) and the breach off. The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
-(2086, 6.0, 331)). `validate --river-water` is phase 0's reading.
+(-5, 43.1, 2096) since v37). `validate --river-water` is phase 0's reading.
 
 ## Layout
 

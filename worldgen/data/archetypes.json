@@ -21,7 +21,7 @@
     ]
   },
   "_note_rocks": "Layer 9, under the golden hash like layer 8. An open LIST of KINDS, each on a candidate grid of its own: the plain boulder and outcrop, and since v24 ADR-015 decision 5 ore nodes. A biome rocks block is cover (the share of the biome inside a rock patch) and kinds (per kind, the chance a candidate cell inside a patch holds one; a kind the biome does not name grows none there, and a name no kind has is refused). size is metres across, skewed to the small end by a cube; sink is the share of the size set below the lowest ground under the rock (the lowest of four heights at its edge); a rock wants no steeper ground than max_slope (rise over run), and a kind with slope_lo < slope_hi is kept with a chance rising from 0 to 1 between them, so outcrops and seams stand in slopes. Every kind keeps clear of rivers, the shore, flat sites, the wall, cave mouths and every tree trunk, and of every kind of strictly HIGHER priority -- so a boulder gives way to an outcrop and both give way to an ore node. form says which mesh family draws it and worldgen ignores it; look and harvest are the ENGINE own, outside the hash: tint multiplies the biome rock scan, and harvest is what a node gives (item, yield), what it takes (tool, tool_tier) and what capability unlocks it. TIN BEDS and METEORIC IRON are deliberately absent: they want drowned-aqueduct and crater SITES (decision 6), which is phase 4.",
-  "rocks": {"patch_freq": 0.006, "patch_edge": 0.12, "shore": 0.3, "blend_sharpen": 3, "kinds": [
+  "rocks": {"patch_freq": 0.006, "patch_edge": 0.12, "shore": 0.3, "blend_sharpen": 4, "kinds": [
     {"name": "boulder", "form": "boulder", "priority": 0,
      "cell": 8.0, "size": [0.4, 4.0], "sink": 0.25, "max_slope": 1.5},
     {"_note": "v30: the ring's own rubble. BOUND TO THE RING the way shrine_stone is bound to its site -- same candidate grid, same rock_id, exempt from the ring's own claim, and it skips the rock patch noise because an apron is already clumped, by the cliff. Its density is the ROW's: the ring crosses every biome and the rubble under a cliff does not care which. wall_grade is the size at the foot rising to 1 at the toe, because big blocks roll further. The tint takes meadows' tan rock to the ring's own grey."},
@@ -253,7 +253,7 @@
   "biomes": [
     {
       "name": "meadows", "tier": 1, "map_colour": [0.56, 0.70, 0.36],
-      "area_fraction": 0.17, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
+      "area_fraction": 0.12, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
       "adjacency_forbid": ["glacier"], "allow_island": true,
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.5,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [8.0, 120.0],
@@ -267,7 +267,7 @@
     },
     {
       "name": "forest", "tier": 2, "map_colour": [0.24, 0.45, 0.22],
-      "area_fraction": 0.12, "danger_band": [0.04, 0.44], "danger_preferred": 0.22,
+      "area_fraction": 0.15, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [10.0, 160.0],
@@ -316,7 +316,7 @@
     },
     {
       "name": "taiga", "tier": 2, "map_colour": [0.32, 0.47, 0.43],
-      "area_fraction": 0.10, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
+      "area_fraction": 0.12, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 55.0, "amplitude": 60.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.30, "flatness": 1.20,
       "overhang_strength": 0.15, "cave_density": 0.00, "cave_depth_band": [10.0, 150.0],

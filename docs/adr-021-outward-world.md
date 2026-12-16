@@ -573,6 +573,16 @@ What the new layout surfaced, and how each was settled (data unless said):
   here: the first candidate along its bearing that meets every criterion
   is simply that far out.
 
+- **Ring 1 too big, ring 2 too far (v37, from play)**: meadows 17% -> 12%
+  of land, forest 12% -> 15% with `danger_preferred` 0.22 -> 0.18, taiga
+  10% -> 12%, and `rocks.blend_sharpen` 3 -> 4 (the trees' own) when
+  fulgurite leaked into highland again. Over the viewer's 32-seed scan the
+  nearest ring-2 ground (forest or taiga) went from a median of 833 m from
+  the start to 704 m (p75 1254 -> 949 m) and is on foot from it on 25 of 32
+  seeds against 23; on seed 0, forest 3.6 km on foot -> 181 m. 200 seeds
+  all pass, 198/200 strict, mean start 966 m from the centre. Ring 2's
+  LOOK (old-growth, glades, ravines) is still phase 6.
+
 ### Phase 2: continent structure and R = 12 km
 
 The radial regime bias and the larger disc, separately flagged.

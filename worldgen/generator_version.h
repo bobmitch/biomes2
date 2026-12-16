@@ -647,7 +647,10 @@ namespace worldgen {
 //      central start to the band's edge. The start is now the first
 //      candidate the outward sweep finds that meets the criteria. The
 //      spawn moves, and the satyr shrine and oracle tablet anchored to it.
-static const int kGeneratorVersion = 36;
+//  37  Ring 1 was too big and ring 2 too far, in play: meadows 17% ->
+//      12% of land, forest 12% -> 15% (danger_preferred 0.22 -> 0.18, so
+//      it starts closer in), taiga 10% -> 12%.
+static const int kGeneratorVersion = 37;
 
 }  // namespace worldgen
 
