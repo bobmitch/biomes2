@@ -179,6 +179,14 @@ struct RockKind {
     // "above", and "tin beds only below sea level" is the other half of the
     // rule the site test does not carry. 0 means the kind does not ask.
     float below_sea_m = 0.0f;
+    // v34: a BANK within reach. Ground standable with the head out -- no
+    // deeper than shore_depth_m under sea level -- must lie within
+    // shore_within_m of the rock, on one of sixteen bearings. Tin is worked
+    // by diving DOWN to it, and ADR-015 phase 7 keeps that from ever being a
+    // long swim out: stamina, which only swimming under way spends, is what
+    // bounds how far a player can go from land. 0 means the kind does not ask.
+    float shore_within_m = 0.0f;
+    float shore_depth_m = 1.0f;
     // --- v30: BOUND TO THE RING, the same shape as `site` above -----------
     // The ring's apron is the ring's own furniture, exactly as a shrine's
     // stone is the shrine's: a kind with this set grows ONLY on the talus,

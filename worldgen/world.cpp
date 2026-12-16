@@ -1373,6 +1373,25 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     // the placement happened to test.
     if (rc.below_sea_m > 0.0f &&
         ground - drop - rc.sink * size > table.sea_level - rc.below_sea_m) ROCK_NO(ROCK_SHORE);
+    // v34: a bank within reach (RockKind::shore_within_m). Sixteen bearings
+    // as fixed unit vectors -- no angle, so no libm -- stepped a metre at a
+    // time, the first standable ground ending the search. Only the rare
+    // kinds that ask pay for it, and only once every cheaper test passed.
+    if (rc.shore_within_m > 0.0f) {
+        static const float c1 = 0.92387953f, s1 = 0.38268343f, dg = 0.70710678f;
+        static const float bx[16] = {1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1, 0.0f, s1, dg, c1};
+        static const float bz[16] = {0.0f, s1, dg, c1, 1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1};
+        const float stand = table.sea_level - rc.shore_depth_m;
+        bool bank = false;
+        for (int a = 0; a < 16 && !bank; ++a) {
+            for (float d = 1.0f; d <= rc.shore_within_m && !bank; d += 1.0f) {
+                const float qx = x + bx[a] * d, qz = z + bz[a] * d;
+                const float qr = std::sqrt(qx * qx + qz * qz) / wp.radius;
+                if (terrain_height(w, wp, table, qx, qz, qr) >= stand) bank = true;
+            }
+        }
+        if (!bank) ROCK_NO(ROCK_SHORE);
+    }
 
     // Set below the LOWEST ground under the footprint, not the centre's: on
     // a slope or a crest the ground falls away at the edge, and a rock set
@@ -3006,25 +3025,33 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                         g.bx = px; g.bz = pz;
                         segs.push_back(g);
                         // Every vertex answers the same questions the middle
-                        // did: claimed ground, a channel, and the disc.
-                        if (g.bx * g.bx + g.bz * g.bz > 0.81f * R * R) bad = true;
-                        if (!bad && ground_claimed(w, table, g.bx, g.bz, claim)) bad = true;
-                        if (!bad) {
-                            // TWO STATEMENTS, not one, for the reason the
-                            // comment at `trees` spells out and this line
-                            // ignored: `nearest_river(...) < rw2 + ...` reads
-                            // rw2 beside the call that WRITES it, and C++
-                            // leaves the operands' order unspecified. MSVC
-                            // read it first (still 0) and GCC called first,
-                            // so seed 0 placed a different aqueduct on each
-                            // OS -- every layer that stands on the ground
-                            // moved with it, and the two-OS matrix is the
-                            // only thing that sees it.
-                            float rw2 = 0.0f, rd2 = 0.0f;
-                            const float river_d2 =
-                                nearest_river(w, wp, g.bx, g.bz, rw2, rd2);
-                            if (river_d2 < rw2 + outer + st.river_clear)
-                                bad = true;
+                        // did: claimed ground, a channel, and the disc --
+                        // the START too (the first segment's `a`), which
+                        // until v34 nothing asked: a channel could begin
+                        // inside a flat site's shoulder, which a 3 m trench
+                        // hid and an 11 m one did not (validate's flat
+                        // sites, 2.53 rise over run).
+                        for (int vi = e == 0 ? 0 : 1; vi < 2 && !bad; ++vi) {
+                            const float vx = vi == 0 ? g.ax : g.bx, vz = vi == 0 ? g.az : g.bz;
+                            if (vx * vx + vz * vz > 0.81f * R * R) bad = true;
+                            if (!bad && ground_claimed(w, table, vx, vz, claim)) bad = true;
+                            if (!bad) {
+                                // TWO STATEMENTS, not one, for the reason the
+                                // comment at `trees` spells out and this line
+                                // ignored: `nearest_river(...) < rw2 + ...` reads
+                                // rw2 beside the call that WRITES it, and C++
+                                // leaves the operands' order unspecified. MSVC
+                                // read it first (still 0) and GCC called first,
+                                // so seed 0 placed a different aqueduct on each
+                                // OS -- every layer that stands on the ground
+                                // moved with it, and the two-OS matrix is the
+                                // only thing that sees it.
+                                float rw2 = 0.0f, rd2 = 0.0f;
+                                const float river_d2 =
+                                    nearest_river(w, wp, vx, vz, rw2, rd2);
+                                if (river_d2 < rw2 + outer + st.river_clear)
+                                    bad = true;
+                            }
                         }
                     }
                     cd.seg_count = k.segments;

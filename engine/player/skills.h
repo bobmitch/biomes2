@@ -49,7 +49,7 @@ float effect_neutral(Effect e);
 
 // The actions the engine reports. A weapon hit is not here: the weapon
 // names its own skills.
-enum class Action { Sprint = 0, Jump, Sneak, Swim, Chop, Pickup, kCount };
+enum class Action { Sprint = 0, Jump, Sneak, Swim, Chop, Pickup, Mine, kCount };
 const char* action_name(Action a);
 
 struct EffectDef {
@@ -74,10 +74,10 @@ struct SkillTable {
     // XP an action gives: per second for sprint, sneak and swim; per event
     // for the rest. `hit` is per creature a swing strikes.
     float xp_sprint_s = 0.5f, xp_jump = 1.0f, xp_sneak_s = 0.5f, xp_swim_s = 0.5f;
-    float xp_chop = 1.0f, xp_pickup = 1.0f, xp_hit = 1.0f;
+    float xp_chop = 1.0f, xp_pickup = 1.0f, xp_hit = 1.0f, xp_mine = 1.0f;
     float sneak_near_m = 20.0f;    // sneaking with a creature this close trains double
     float sneak_near_mult = 2.0f;
-    int action_skill[int(Action::kCount)] = {-1, -1, -1, -1, -1, -1};
+    int action_skill[int(Action::kCount)] = {-1, -1, -1, -1, -1, -1, -1};
 
     bool load(const char* path, std::string& error);
     int find(const std::string& id) const;

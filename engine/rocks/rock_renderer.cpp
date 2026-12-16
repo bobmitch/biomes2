@@ -305,6 +305,7 @@ void RockRenderer::sync_colliders(PhysicsWorld* physics, const std::vector<world
         phys_mesh_.clear();
         colliders_.clear();
         collider_y_.clear();
+        collider_s_.clear();
         for (const RockModel& rm : meshes_.models) {
             std::vector<float> v(size_t(rm.vcount[1]) * 3);
             for (uint32_t i = 0; i < rm.vcount[1]; ++i)
@@ -336,7 +337,9 @@ void RockRenderer::sync_colliders(PhysicsWorld* physics, const std::vector<world
             // Kept while the rock stays put; one dropped into a dug hole
             // gets a new body at its new height.
             auto yi = collider_y_.find(r.id);
-            if (yi != collider_y_.end() && std::fabs(yi->second - r.y) < 0.01f) {
+            auto si = collider_s_.find(r.id);
+            if (yi != collider_y_.end() && std::fabs(yi->second - r.y) < 0.01f &&
+                si != collider_s_.end() && std::fabs(si->second - r.size) < 0.005f) {
                 keep[r.id] = it->second;
                 colliders_.erase(it);
                 continue;
@@ -350,9 +353,13 @@ void RockRenderer::sync_colliders(PhysicsWorld* physics, const std::vector<world
         rock_rotation(r, q);
         const float pos[3] = {r.x, r.y, r.z};
         const uint32_t h = physics->add_static_prop(pm, pos, q, r.size);
-        if (h) { keep[r.id] = h; collider_y_[r.id] = r.y; }
+        if (h) { keep[r.id] = h; collider_y_[r.id] = r.y; collider_s_[r.id] = r.size; }
     }
-    for (auto& kv : colliders_) { physics->remove_body(kv.second); collider_y_.erase(kv.first); }
+    for (auto& kv : colliders_) {
+        physics->remove_body(kv.second);
+        collider_y_.erase(kv.first);
+        collider_s_.erase(kv.first);
+    }
     colliders_.swap(keep);
 }
 

@@ -38,6 +38,7 @@ void Survival::new_character() {
     since_use_ = 100.0f;
     health_ = tuning().base_health;
     stamina_ = tuning().base_stamina;
+    breath_ = tuning().breath_s;
     held_.clear();
     journal_.clear();
     skills_.reset();
@@ -151,6 +152,7 @@ void Survival::respawn() {
     airborne_ = false;
     health_ = tuning().base_health;
     stamina_ = tuning().base_stamina;
+    breath_ = max_breath();
     regen_timer_ = 0.0f;
 }
 
@@ -245,7 +247,18 @@ void Survival::update(float dt, const Motion& m) {
             stamina_ = std::max(0.0f, stamina_ - drain * stamina_scale() * dt);
             since_use_ = 0.0f;
         }
-        if (m.swimming && stamina_ <= 0.0f) {
+        // Breath: spent while the head is under, refilled faster above.
+        // Out of it -- or swimming with no stamina left -- they drown, the
+        // one rate either way.
+        const float mb = max_breath();
+        if (m.head_under) {
+            const bool had = breath_ > 0.0f;
+            breath_ = std::max(0.0f, breath_ - dt);
+            if (had && breath_ <= 0.0f) say("Out of breath");
+        } else {
+            breath_ = std::min(mb, breath_ + t.breath_refill * dt);
+        }
+        if ((m.swimming && stamina_ <= 0.0f) || (m.head_under && breath_ <= 0.0f)) {
             if (health_ > 0.0f && health_ - t.drown_damage * dt <= 0.0f) say("You drowned");
             damage(t.drown_damage * dt);
         }
@@ -268,6 +281,7 @@ void Survival::update(float dt, const Motion& m) {
         }
     } else {
         airborne_ = false;
+        breath_ = max_breath();
     }
     if (dead_) return;
     if (since_use_ >= t.stamina_regen_delay_s && !m.swimming)
@@ -407,9 +421,44 @@ bool Survival::known(int recipe) const {
 
 void Survival::note_held(int item, bool announce) {
     if (!table_ || !table_->valid(item)) return;
-    const std::string& id = (*table_)[item].id;
-    if (!held_.insert(id).second) return;        // already known of old
-    refresh_known(announce, (*table_)[item].name);
+    const ItemDef& def = (*table_)[item];
+    std::vector<std::string> fresh;              // capabilities this brings, new
+    if (announce)
+        for (const std::string& c : def.grants)
+            if (!has_capability(c)) fresh.push_back(c);
+    if (!held_.insert(def.id).second) return;    // already known of old
+    for (const std::string& c : fresh) {
+        std::string what;
+        for (const auto& kv : table_->capabilities) if (kv.first == c) what = kv.second;
+        journal_.add(clock_, JournalCat::Milestone,
+                     def.name + " -- " + (what.empty() ? std::string("you can now ") + c : what) + ".", c, true);
+    }
+    refresh_known(announce, def.name);
+}
+
+bool Survival::has_capability(const std::string& c) const {
+    if (c.empty()) return true;    // "needs nothing"
+    if (!table_) return false;
+    for (const std::string& id : held_) {
+        const int i = table_->find(id);
+        if (i < 0) continue;
+        for (const std::string& g : (*table_)[i].grants)
+            if (g == c) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> Survival::capabilities() const {
+    std::vector<std::string> out;
+    if (!table_) return out;
+    for (const auto& kv : table_->capabilities)
+        if (has_capability(kv.first)) out.push_back(kv.first);
+    return out;
+}
+
+float Survival::max_breath() const {
+    if (!table_) return 25.0f;
+    return has_capability("dive") ? tuning().dive_breath_s : tuning().breath_s;
 }
 
 void Survival::refresh_known(bool announce, const std::string& because) {
@@ -851,6 +900,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     fix_slots();
     if (health_ <= 0.0f) respawn();
     clamp_to_max();
+    breath_ = max_breath();   // breath is not saved: a character comes up full
     return true;
 }
 

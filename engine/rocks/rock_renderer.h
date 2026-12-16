@@ -60,6 +60,10 @@ public:
     // Set once after init, from archetypes.json; a kind with no entry draws
     // as an untinted outcrop.
     void set_looks(const std::vector<RockKindLook>& looks) { looks_ = looks; }
+    const RockKindLook* look(int kind) const {
+        return kind >= 0 && size_t(kind) < looks_.size() ? &looks_[size_t(kind)] : nullptr;
+    }
+    const std::vector<RockKindLook>& looks() const { return looks_; }
     bool kind_is_boulder(int kind) const {
         return kind >= 0 && size_t(kind) < looks_.size() && looks_[size_t(kind)].boulder;
     }
@@ -112,6 +116,7 @@ private:
     PhysicsWorld* phys_ = nullptr;
     std::unordered_map<uint64_t, uint32_t> colliders_;
     std::unordered_map<uint64_t, float>    collider_y_;   // the height each was built at
+    std::unordered_map<uint64_t, float>    collider_s_;   // ... and the size (a mined node shrinks)
     float last_x_ = 1e30f, last_z_ = 1e30f;
     unsigned long long seen_version_ = ~0ull;
 };

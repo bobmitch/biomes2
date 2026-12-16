@@ -27,6 +27,7 @@
 //   engine.player() -> {health, max_health, stamina, max_stamina, since_stamina, hurt,
 //                       dead, walking, day, hour, equipped (slot or 0),
 //                       worn = {head, chest, legs} (slots or 0), armor, stamina_scale,
+//                       breath, max_breath, capabilities = {"dive", ...},
 //                       foods = { {id, name, value, share, time_left, can_eat}, ... }}
 //   engine.inventory() -> { {id, name, count}, ... } 32 of them, id "" empty
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
@@ -169,6 +170,10 @@ struct PlayerView {
     // the last one went: a grave was left, and they woke in their bed.
     int deaths = 0;
     bool death_grave = false, death_bed = false;
+    // BREATH (seconds left, and the most there can be) and the CAPABILITIES
+    // held (ADR-015 decision 0): what Gifts this character carries.
+    float breath = 0.0f, max_breath = 0.0f;
+    std::vector<std::string> capabilities;
 };
 
 struct SlotView {

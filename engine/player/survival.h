@@ -60,6 +60,8 @@ struct Motion {
     // as fast with a creature within the table's sneak_near_m.
     bool  crouching = false;
     bool  creature_near = false;
+    // The HEAD is under water: breath runs down, and out of it they drown.
+    bool  head_under = false;
 };
 
 enum class EatResult { Eaten, Refreshed, Replaced, SameFood, TooFull, NotFood };
@@ -129,6 +131,19 @@ public:
     const std::string& at_station() const { return at_station_; }
     // craft_message with the station named: "Made at a tanning rack".
     std::string craft_why(int recipe, CraftResult r) const;
+
+    // CAPABILITIES (ADR-015 decision 0): what this character can do because
+    // of something they have HELD -- an item's `grants`. Derived from the
+    // held set, never stored, so a Gift survives dropping it and death
+    // ("holding is permanent", decision 8), and a capability moved to
+    // another item in the table moves in every save.
+    bool has_capability(const std::string& c) const;
+    std::vector<std::string> capabilities() const;
+
+    // BREATH: seconds of it left, and how long the head may be under at all
+    // (longer with `dive`). Not saved: a character comes up full.
+    float breath() const { return breath_; }
+    float max_breath() const;
 
     // Has this item ever been held? The discovery set, saved.
     bool held(const std::string& id) const { return held_.count(id) != 0; }
@@ -339,6 +354,7 @@ private:
     Inventory inv_;
     std::vector<ActiveFood> foods_;
     float health_ = 25.0f, stamina_ = 50.0f;
+    float breath_ = 25.0f;
     float regen_timer_ = 0.0f;
     float since_use_ = 100.0f;
     int   equipped_ = -1;

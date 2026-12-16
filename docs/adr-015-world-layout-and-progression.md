@@ -1061,6 +1061,77 @@ read-only copies now; the repo is the source.
    same way through `on_item_received`, so the tier 1 tablet needs only its
    script.
 
+7. **Mining, capabilities and breath** (decisions 0 and 5). **BUILT**
+   2026-12-15. What the breach opens onto needed something to do with
+   it: ore nodes were placed since v24 and nothing could take anything
+   out of them, and the Gift the Satyr Lord hands over did nothing.
+   - **A node is a BREAKABLE MESH, not a voxel seam** -- Valheim's copper.
+     It has health (the kind's `harvest.health` at its mean size, scaled
+     by its own area) and breaks into `chunks`; every health / chunks of
+     damage throws a chunk's `yield` of ore out through the drop layer's
+     thrown loot (ADR-018 decision 1), and the node is drawn and collided
+     smaller (`RockField::set_mined`), its base kept as deep in the ground
+     as it was. The last chunk takes it for good. Nothing upstream of the
+     hash moved: the harvest block is the engine's half of the row, and
+     the generator never reads it. A voxel seam was weighed and left for a
+     deep-tier ore a player tunnels after: ore as a terrain material is a
+     field-function change, CPU and GPU, and a generator bump.
+   - **What is SAVED is what changed**: damage taken and the share left,
+     by rock id, in the world's `mined.bin` (`engine/rocks/mining.h`) --
+     the forage picks' shape, since a node is a pure function of the seed.
+   - **The PICK is a tool use** (`"use": "pick"`), tier-checked against
+     the node's `tool_tier` as an axe is against a species' hardness, and
+     it fights and fells nothing. Anything else rings off a node and says
+     what it wants; a pick under the tier names the one that would bite.
+     The first is the **horn pick**, from the Satyr Lord's trophy: the
+     first boss pays for the first pick, as Eikthyr's antler does.
+   - **CAPABILITIES are what decision 0 said**: an item's `grants`, given
+     by having HELD it (the held set, so it survives dropping and death),
+     from a CLOSED list in items.json's `capabilities` -- a `grants` or a
+     `needs` naming anything else is refused. `Survival::has_capability`
+     derives them from the held set; nothing new is saved. Naiad's Breath
+     grants `dive`.
+   - **BREATH, AND TIN GATED BY DEPTH -- not by a flag.** The first cut
+     gave tin `needs: dive` over channels 3-4 m deep, which a 25 s breath
+     reached anyway, and diving took a body down at ~4 m/s: the Gift was a
+     rule by decree. Now the head under water spends breath (20 s, 60 with
+     `dive`) and a DIVER moves like one: once the head is under by choice,
+     1 m/s down (Ctrl) or up (Space), holding its depth with neither
+     (`PhysicsWorld::kDiveSpeed`; the surface swimmer is unchanged). The
+     drowned aqueducts are cut 11 m deep (v34) and tin keeps to their floor
+     -- so the floor is ~16 s of a 20 s breath there and back. Without the
+     Gift a breath leaves ~4 s of work on the bottom; with it, half a minute
+     on the bottom leaves 22 s to spare (`--dive-test`). Out of breath, the
+     diver drowns at the rate an exhausted swimmer does.
+   - **AND NEVER A LONG SWIM.** Stamina is spent only by swimming UNDER WAY,
+     never by diving down or up or by holding still, and it does not come
+     back in the water -- so how far anyone can go from land is unchanged,
+     Gift or none. A drowned aqueduct can lie well out in a shallow lagoon,
+     so tin carries a rule of its own (`shore_within_m` 12, v34): standable
+     ground -- no more than 1 m of water -- within 12 m on one of sixteen
+     bearings, or no tin. The nearest to seed 0's spawn is 5.5 m from it.
+   - **Building it found a placement bug**: a trench's FIRST vertex was
+     never tested against claimed ground, so a channel could begin inside
+     a flat site's shoulder. At 3 m deep it hid under validate's 0.6
+     rise-over-run bound; at 11 m it read 2.53. Fixed in the same bump.
+   - **The copper loop closes**: copper ore teaches the FURNACE (a stone
+     station with a fire at its mouth), copper is smelted there, and a
+     copper pick (tier 2) and a copper AXE (tier 3, the conifers) are made
+     from it.
+   - `--survival-test` A1c (breath and capabilities, on its own table), B6
+     (the copper node nearest the spawn mined through `land_swing`: an axe
+     refused, a pick under its tier refused, a `needs` refused, the horn
+     pick breaking it in health / damage swings with every chunk's ore on
+     the ground, the node drawn smaller and then gone, the record through a
+     save) and `--dive-test` (the tin bed nearest the spawn: its depth, its
+     bank, the dive's pace, the breath it leaves with and without the Gift,
+     and no stamina spent) are the guards.
+   **Not done**: smelting is instant (no charcoal, no time, no fuel);
+   ore is a tinted outcrop rather than a mineral; meteoric iron is
+   unvisited by any test; and `RecipeTable::reachable` still cannot
+   ask whether the TOOL to gather a material can be reached
+   (docs/gaps.md).
+
 ## Open questions
 
 - The ring's profile, and whether it carries story gates (sealed, opened

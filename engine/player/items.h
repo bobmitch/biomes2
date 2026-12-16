@@ -41,11 +41,13 @@ const char* wear_slot_name(int slot);   // "head", "chest", "legs"
 // tool's business, and digging was the one verb bolted to the mouse.
 // Hammer places and removes construction pieces (ADR-009 phase 2) and does
 // nothing yet; Weapon swings at creatures but fells no trees.
-enum class ToolUse { None, Axe, Torch, Dig, Hammer, Weapon };
+// Pick breaks ore out of a node (archetypes.json's `harvest` blocks, ADR-015
+// decision 5) and fights; it fells no tree.
+enum class ToolUse { None, Axe, Torch, Dig, Hammer, Weapon, Pick };
 
-// Can this tool be swung at a creature? The axe and a weapon can; a torch,
-// a jackhammer and a hammer cannot.
-inline bool swings(ToolUse u) { return u == ToolUse::Axe || u == ToolUse::Weapon; }
+// Can this tool be swung at a creature? The axe, a pick and a weapon can; a
+// torch, a jackhammer and a hammer cannot.
+inline bool swings(ToolUse u) { return u == ToolUse::Axe || u == ToolUse::Weapon || u == ToolUse::Pick; }
 
 struct FoodStats {
     float health = 0.0f;       // added to max health while it lasts (at full value)
@@ -82,9 +84,10 @@ struct ToolStats {
     float recover_s = 0.32f;   // ... and after that, before the next swing
     std::string anim = "Sword_Attack";   // the clip the upper body plays
     float anim_s = 0.0f;       // how much of that clip to play, 0 for all
-    // An AXE's material tier: it bites into wood whose species `hardness`
-    // (archetypes.json) is at most this -- 1 wood, 2 stone. 0 is no gate,
-    // which only a test or an item table with no axes ever uses.
+    // The material tier: an AXE bites into wood whose species `hardness`
+    // (archetypes.json) is at most this -- 1 wood, 2 stone, 3 copper; a PICK
+    // breaks an ore node whose harvest `tool_tier` is at most this. 0 is no
+    // gate, which only a test or an item table with no axes ever uses.
     int   tier = 0;
     // THE SKILLS A HIT TRAINS (docs/adr-019-skills.md): its TYPE (axes,
     // clubs, spears, unarmed -- damage and crits) and its USE (one_handed,
@@ -128,6 +131,12 @@ struct ItemDef {
     // 2): 0 bundle (three logs, the default), 1 branch, 2 haunch (a joint
     // of meat on a bone), 3 fleece. Drops::Shape's values.
     int drop_shape = 0;
+    // CAPABILITIES (ADR-015 decision 0): what HOLDING this item lets its
+    // holder do -- `"grants": ["dive"]`. A Gift is a capability, never an
+    // item id: a harvest block asks for `"needs": "dive"`, and moving the
+    // capability to another boss or a potion is a data edit. Names come
+    // from the table's closed `capabilities` list.
+    std::vector<std::string> grants;
 };
 
 // One icon shape from its JSON ({"c": "#rrggbb", "e"|"r"|"p": [...]}), for
@@ -170,7 +179,13 @@ struct PlayerTuning {
     // is why it is a knob; it made WALKING into a log worth a centimetre a
     // knock, which is the one thing this was built for.
     float bump_transfer = 1.0f;
-    float drown_damage = 5.0f;          // a second, swimming with no stamina left
+    float drown_damage = 5.0f;          // a second, swimming with no stamina left -- or out of breath
+    // BREATH (ADR-015 decision 0's `dive`): seconds the head may be under
+    // water before it starts to drown, and what the `dive` capability makes
+    // of it. Refilled breath_refill times as fast as it is spent.
+    float breath_s = 20.0f;
+    float dive_breath_s = 60.0f;
+    float breath_refill = 6.0f;
     float fall_safe_m = 4.0f;           // a fall up to this does nothing ...
     float fall_lethal_m = 20.0f;        // ... rising linearly to fall_max_damage here
     float fall_max_damage = 100.0f;
@@ -270,6 +285,13 @@ public:
     // 75 real seconds, so a start hour is a short wait, not a long one.
     float start_hour = 14.0f;
     std::vector<StartItem> start;
+    // The closed list of capabilities (items.json `capabilities`): an item's
+    // `grants` and an ore's `needs` must name one. id -> what it means.
+    std::vector<std::pair<std::string, std::string> > capabilities;
+    bool is_capability(const std::string& c) const {
+        for (const auto& kv : capabilities) if (kv.first == c) return true;
+        return false;
+    }
 
 private:
     std::vector<ItemDef> items_;

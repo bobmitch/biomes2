@@ -475,6 +475,15 @@ void Drops::build_grave(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
     lumpy(v, idx, s1, s1r, 0.2f, 617u, 4.0f, 5, 8);
 }
 
+// A lump of ore: two craggy lobes (mat 8), a unit across, base at y = 0.
+// Drawn at kLumpSize.
+void Drops::build_lump(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    const float c0[3] = {-0.06f, 0.24f, 0.0f}, r0[3] = {0.36f, 0.26f, 0.30f};
+    const float c1[3] = {0.2f, 0.2f, 0.1f}, r1[3] = {0.24f, 0.2f, 0.22f};
+    lumpy(v, idx, c0, r0, 0.22f, 701u, 8.0f, 7, 10);
+    lumpy(v, idx, c1, r1, 0.25f, 709u, 8.0f, 6, 9);
+}
+
 bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
                  std::string& error) {
     std::vector<Vertex> verts;
@@ -491,6 +500,7 @@ bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSign
             case Shape::GibBone: build_gib(1, verts, idx); break;
             case Shape::GibFleece: build_gib(2, verts, idx); break;
             case Shape::Grave: build_grave(verts, idx); break;
+            case Shape::Lump: build_lump(verts, idx); break;
         }
         count_[sh] = uint32_t(idx.size()) - first_[sh];
         // The hull and the middle, in unit space, from the same vertices:
@@ -632,6 +642,7 @@ float Drops::scale_of(Shape s) const {
         case Shape::Branch: return kBranchLength;
         case Shape::Haunch: return kHaunchSize;
         case Shape::Fleece: return kFleeceSize;
+        case Shape::Lump: return kLumpSize;
         case Shape::Grave: return kGraveScale;
         default: return tune_.size;
     }
@@ -643,6 +654,7 @@ float Drops::radius_of(Shape s) const {
         case Shape::Branch: return 0.35f;
         case Shape::Haunch: return 0.2f + kHaunchSize * 0.3f;
         case Shape::Fleece: return 0.2f + kFleeceSize * 0.3f;
+        case Shape::Lump: return 0.2f + kLumpSize * 0.3f;
         case Shape::Grave: return 0.6f * kGraveScale;
         default: return pick_radius();
     }
@@ -806,6 +818,7 @@ void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
     if (d.shape == Shape::Haunch) mass = 1.2f;
     else if (d.shape == Shape::Fleece) mass = 0.6f;
     else if (d.shape == Shape::Branch) mass = 0.4f;
+    else if (d.shape == Shape::Lump) mass = 4.0f;
     if (d.gib) mass = 520.0f * sc * sc * sc;   // flesh: a sphere of it, near enough
     d.body = physics_->add_convex(pts.data(), unsigned(pts.size() / 3), d.pos, d.rot, mass, vel, spin);
     if (d.body) physics_->watch_contacts(d.body, true);
@@ -1301,8 +1314,8 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         if (magic[7] >= '2') {
             uint8_t shape = 0;
             if (std::fread(&shape, 1, 1, f) != 1) break;
-            d.shape = shape <= uint8_t(Shape::Fleece) || shape == uint8_t(Shape::Grave) ? Shape(shape)
-                                                                                        : Shape::Bundle;
+            d.shape = shape <= uint8_t(Shape::Fleece) || shape == uint8_t(Shape::Grave) ||
+                              shape == uint8_t(Shape::Lump) ? Shape(shape) : Shape::Bundle;
         }
         if (magic[7] >= '3' && std::fread(&flags, 1, 1, f) != 1) break;
         if (d.shape == Shape::Grave) {

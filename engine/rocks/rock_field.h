@@ -47,6 +47,21 @@ public:
     void set_drop(uint64_t id, float drop) { drops_[id] = drop; drops_dirty_ = true; }
     void clear_drop(uint64_t id) { if (drops_.erase(id)) drops_dirty_ = true; }
     void commit_drops() { if (drops_dirty_) rebuild(); }
+    // An ORE NODE being mined (engine/rocks/mining.h): `left` is the share
+    // of it still there -- 1 whole, 0 gone (left out of rocks() entirely,
+    // so it is neither drawn nor collided with). Between, it is drawn and
+    // collided SMALLER, its base kept as deep in the ground as before:
+    // chunks have come off it. Applied by rebuild, like the drops.
+    void set_mined(uint64_t id, float left) {
+        if (left >= 1.0f) { clear_mined(id); return; }
+        mined_[id] = left < 0.0f ? 0.0f : left;
+        drops_dirty_ = true;
+    }
+    void clear_mined(uint64_t id) { if (mined_.erase(id)) drops_dirty_ = true; }
+    void clear_all_mined() { if (!mined_.empty()) { mined_.clear(); drops_dirty_ = true; } }
+    // How a share left scales a node: never under 0.35 of its size, so the
+    // last chunk is still a rock you can see and aim at.
+    static float mined_scale(float left) { return 0.35f + 0.65f * left; }
     unsigned long long version() const { return version_; }
     bool settled() const { return settled_; }
     size_t tiles_resident() const { return tiles_.size(); }
@@ -73,6 +88,7 @@ private:
     std::unordered_map<TileKey, Tile, TileKeyHash> tiles_;
     std::vector<worldgen::RockInstance> rocks_;
     std::unordered_map<uint64_t, float> drops_;
+    std::unordered_map<uint64_t, float> mined_;
     bool drops_dirty_ = false;
     unsigned long long version_ = 0;
     bool dirty_ = false;

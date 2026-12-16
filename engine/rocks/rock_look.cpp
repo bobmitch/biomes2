@@ -9,7 +9,10 @@ namespace engine {
 bool load_rock_looks(const char* path, const worldgen::RockTable& rt,
                      std::vector<RockKindLook>& out, std::string& error) {
     out.assign(rt.kinds.size(), RockKindLook());
-    for (size_t i = 0; i < rt.kinds.size(); ++i) out[i].boulder = rt.kinds[i].form == "boulder";
+    for (size_t i = 0; i < rt.kinds.size(); ++i) {
+        out[i].boulder = rt.kinds[i].form == "boulder";
+        out[i].mean_size = 0.5f * (rt.kinds[i].size_min + rt.kinds[i].size_max);
+    }
     if (!rt.present) return true;
     try {
         const jsonlite::Value root = jsonlite::parse_file(path);
@@ -51,6 +54,12 @@ bool load_rock_looks(const char* path, const worldgen::RockTable& rt,
                 k.tool = h.has("tool") ? h.string("tool") : std::string();
                 k.needs = h.has("needs") ? h.string("needs") : std::string();
                 k.tool_tier = h.has("tool_tier") ? int(h.number("tool_tier")) : 1;
+                if (h.has("health")) k.health = float(h.number("health"));
+                if (h.has("chunks")) k.chunks = int(h.number("chunks"));
+                if (k.health <= 0.0f || k.chunks < 1 || k.chunks > 16)
+                    throw std::runtime_error(nm + ".harvest: health > 0 and 1 <= chunks <= 16");
+                if (!k.tool.empty() && k.tool != "pick")
+                    throw std::runtime_error(nm + ".harvest.tool is \"pick\" (the only mining verb)");
                 if (h.has("yield")) {
                     const jsonlite::Array& y = h.array("yield");
                     if (y.size() != 2) throw std::runtime_error(rt.kinds[i].name + ".harvest.yield wants [min, max]");
