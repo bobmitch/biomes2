@@ -563,10 +563,15 @@ What the new layout surfaced, and how each was settled (data unless said):
 - `--dive-test`'s hold check allows the settle onto the floor that "on the
   bottom" (feet within 0.15 m) leaves: the nearest tin bed is now 3.3 km
   out and 12.5 m down.
-- **The v27 shore march still runs**, outward to the band's edge: seed 0
-  starts 2.11 km out where the band ends at 2.13. Turning it off is one
-  flag (`--no-shore-spawn`, `BIOMES_L0="shore_spawn=0"`) and not yet
-  measured.
+- **The v27 shore march is removed (v36)**, code and flag: it marched
+  each candidate out to its own coast, which suited a rim start. Without
+  it the mean start is **951 m** from the centre (1.33 km with it), every
+  check still passes and 198/200 starts are strict; `--boss-test`,
+  `--progress-test`, `--survival-test`, `--craft-test`, `--dive-test` and
+  `--walk` pass. **Seed 0 did not move** -- (2086, 6.0, 331), 2.11 km out --
+  so the march was not what put it at the band's edge, as first written
+  here: the first candidate along its bearing that meets every criterion
+  is simply that far out.
 
 ### Phase 2: continent structure and R = 12 km
 

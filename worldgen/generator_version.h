@@ -641,7 +641,13 @@ namespace worldgen {
 //      from the centre within spawn.band (0.25 of the land radius), and
 //      far_from_wall left the criteria with the ring. Iron and coal leave
 //      taiga, fulgurite and aether leave rift.
-static const int kGeneratorVersion = 35;
+//  36  The v27 shore march is REMOVED, with its flag (shore_spawn): it
+//      marched every spawn candidate out along its radial to its own
+//      coast, which suited a rim start walking inward and pushed v35's
+//      central start to the band's edge. The start is now the first
+//      candidate the outward sweep finds that meets the criteria. The
+//      spawn moves, and the satyr shrine and oracle tablet anchored to it.
+static const int kGeneratorVersion = 36;
 
 }  // namespace worldgen
 

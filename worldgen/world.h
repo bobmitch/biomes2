@@ -107,13 +107,9 @@ struct WorldParams {
     bool  sites = true;
     bool  site_stamp = true;
 
-    // v27 A/Bs, and they are separate on purpose: the ring moved inward AND
-    // the start moved outward, and a single switch could not say which of the
-    // two bought the walk. `shore_spawn` off puts the start back where the
-    // radial sweep first found it, nearest the ring; `wall_noise` off makes
-    // the ring a true circle with a flat top again, which is what every
-    // measurement before v27 was taken against.
-    bool  shore_spawn = true;
+    // v27's A/B: `wall_noise` off makes the ring a true circle with a flat
+    // top again, which is what every measurement before v27 was taken
+    // against. (Its partner, shore_spawn, went with the shore march in v36.)
     bool  wall_noise  = true;
     // v29: the ring's 3D face. Off is v28's bare cone, bit for bit.
     bool  wall_face   = true;
@@ -427,10 +423,6 @@ struct SpawnPoint {
     // the last step, where the old rule picked the point.
     int   relax_used = 0;
     bool  relaxed_out = false;
-    // v27: how far out along its own radial the winning candidate was
-    // marched to reach the shore. A diagnostic, so the projection can be
-    // read rather than inferred from where the spawn ended up.
-    float shore_move = 0.0f;
     // Per criterion, whether it was met at the point chosen, and what it
     // measured. Indexed like SpawnTable::require; -1 is "not asked".
     bool  met[8] = {false, false, false, false, false, false, false, false};

@@ -216,7 +216,6 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "danger_feat") p.danger_freq = 1.0f / size;
         else if (k == "land_cell_share") p.land_cell_share = v;
         else if (k == "sites") p.sites = v != 0.0f;
-        else if (k == "shore_spawn") p.shore_spawn = v != 0.0f;
         else if (k == "wall_noise") p.wall_noise = v != 0.0f;
         else if (k == "wall_face") p.wall_face = v != 0.0f;
         else if (k == "wall_talus") p.wall_talus = v != 0.0f;
@@ -3698,57 +3697,14 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     const float r_lo = (w.r_wall_m > 0.0f ? w.r_wall_m + 0.5f * table.wall.width_m + kWallClear
                                           : 0.0f);
     // ADR-021 decision 2: a central start. The sweep already runs OUTWARD
-    // from r_lo (0 with no ring), so the band is only its far end -- and the
-    // shore march below is capped by the same r_hi, so it cannot carry the
-    // start out of the band either.
+    // from r_lo (0 with no ring), so the band is only its far end.
     const float r_hi = st.band > 0.0f ? st.band * wp.r_land * R : 0.9f * R;
 
-    // v27: THE START IS ON THE SHORE, as far out as its own landmass goes.
-    //
-    // The radial sweep below runs from r_lo OUTWARD, so the point it finds
-    // first is the one nearest the RING -- 286 m from it on seed 0, under a
-    // minute's walk, which is the opposite of a world meant to be travelled
-    // inwards. Every candidate is therefore marched out along its own radial
-    // to the last point that still passes the ground tests and is still on
-    // the landmass it started on, which on any island is the coast.
-    //
-    // PROJECTED BEFORE THE CRITERIA ARE TESTED, and that is the whole reason
-    // it lives inside the sweep rather than after it. Every criterion is a
-    // distance measured on foot from the start within reach_m; projecting
-    // afterwards would qualify a point on what is near the spot the player
-    // never stands on, and the strict rate would describe a world nobody
-    // starts in.
-    //
-    // The landmass test is what stops the march hopping a strait onto the
-    // next island, where "on foot" would quietly mean something else.
-    float moved = 0.0f;
-    auto to_shore = [&](float& x, float& z, float& g) {
-        const float r0 = std::sqrt(x * x + z * z);
-        if (r0 <= 1.0f) return;
-        const float ux = x / r0, uz = z / r0;
-        const int home = landmass_at(w, comp, x, z);
-        float bx = x, bz = z, bg = g;
-        // WHAT STOPS THE MARCH IS LEAVING THE LAND, not failing to be a good
-        // start. passes() is the spawn's own suitability test -- calm, dry,
-        // gentle, and eight ring points around -- and stopping on it read as
-        // "project to the shore" while doing nothing at all: one hill, one
-        // stream or one steep step on the radial ended the march, and six of
-        // twelve seeds moved 0 m. So the march runs while the point is still
-        // land and still the SAME landmass, and remembers the furthest point
-        // that also passes. The hill in the middle is walked over; the strait
-        // is not crossed.
-        for (float r = r0 + kStep; r <= r_hi; r += kStep) {
-            const float nx = ux * r, nz = uz * r;
-            if (!land_mask(nx, nz)) break;
-            if (home >= 0 && landmass_at(w, comp, nx, nz) != home) break;
-            float ng = 0.0f;
-            if (!passes(nx, nz, ng)) continue;
-            bx = nx; bz = nz; bg = ng;
-        }
-        const float dx2 = bx - x, dz2 = bz - z;
-        moved = std::sqrt(dx2 * dx2 + dz2 * dz2);
-        x = bx; z = bz; g = bg;
-    };
+    // v27 marched every candidate out to its own shore, which made sense
+    // when the start was at the rim walking inward and pushed a central
+    // start to the band's edge (seed 0: 2.11 km of a 2.13 km band). Removed
+    // in v36 with its flag: the start is the first candidate the outward
+    // sweep finds that meets the criteria.
 
     // One sweep, at one rung of the relax ladder. Bearings outward from the
     // seed's own, alternating sides, and radii across the band; the first
@@ -3821,7 +3777,6 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
         }
         if (!all) return false;
         out.x = x; out.z = z; out.ground = g;
-        out.shore_move = moved;
         out.weight = calm_weight(w, wp, calm, x, z);
         for (int c = 0; c < 8; ++c) { out.met[c] = hit[c]; out.measured[c] = meas[c]; }
         return true;
@@ -3845,8 +3800,6 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
                     if (!land_mask(x, z)) continue;
                     float g = 0.0f;
                     if (!passes(x, z, g)) continue;
-                    moved = 0.0f;
-                    if (wp.shore_spawn) to_shore(x, z, g);
                     if (have_rung0 && try_criteria(st.require, st.reach_m, want0, true, x, z, g)) {
                         out.strict = true;
                         out.relax_used = 0;

@@ -2961,7 +2961,6 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--site-reasons"))                 site_reasons = true;
         else if (!std::strcmp(argv[i], "--no-sites"))                     wp.sites = false;
         else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
-        else if (!std::strcmp(argv[i], "--no-shore-spawn"))               wp.shore_spawn = false;
         else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
         else if (!std::strcmp(argv[i], "--no-wall-face"))                 wp.wall_face = false;
         else if (!std::strcmp(argv[i], "--no-talus"))                     wp.wall_talus = false;
@@ -3463,8 +3462,8 @@ int main(int argc, char** argv) {
                 gap.push_back(wall_gap);
             }
             std::printf("  seed %3d  (%7.0f, %7.0f)  %5.0f m from centre, ground %5.1f m, calm weight %.2f"
-                        "  wall %5.0f m away  shore +%4.0f m  relax %d%s  [%s] %d cand of %d tested%s\n",
-                        s, sp.x, sp.z, d, sp.ground, sp.weight, wall_gap, sp.shore_move, sp.relax_used,
+                        "  wall %5.0f m away  relax %d%s  [%s] %d cand of %d tested%s\n",
+                        s, sp.x, sp.z, d, sp.ground, sp.weight, wall_gap, sp.relax_used,
                         sp.relaxed_out ? "!" : "", crit.c_str(), sp.candidates, sp.tested,
                         sp.strict ? "" : "  RELAXED");
         }
