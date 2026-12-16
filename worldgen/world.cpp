@@ -1740,7 +1740,43 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
         s.width = std::min(38.0f + 26.0f * f, 170.0f);
         s.depth = std::min(3.0f + 2.4f * f, 17.0f);
         w.rivers.push_back(s);
+        w.river_seg_level.push_back(filled[k]);
+        w.river_seg_drop.push_back(filled[k] - std::max(0.0f, filled[p]));
         if (filled[p] > filled[k]) ++w.river_ascending;
+    }
+
+    // ADR-021 phase 0: the basins the flood filled (measurement only).
+    {
+        const float kBasinMinDepth = 0.5f;
+        std::vector<int> stack;
+        std::vector<char> seen(N, 0);
+        w.basins.clear();
+        for (int k0 = 0; k0 < N; ++k0) {
+            if (seen[k0] || !inside[k0] || h[k0] <= 0.0f || filled[k0] - h[k0] <= kBasinMinDepth) continue;
+            SeedWorld::Basin b = {0, 0.0f, filled[k0], 0.0f, 0.0f};
+            stack.clear();
+            stack.push_back(k0);
+            seen[k0] = 1;
+            while (!stack.empty()) {
+                const int k = stack.back();
+                stack.pop_back();
+                ++b.cells;
+                b.depth = std::max(b.depth, filled[k] - h[k]);
+                b.cx += -R + ((k % G) + 0.5f) * step;
+                b.cz += -R + ((k / G) + 0.5f) * step;
+                for (int d = 0; d < 4; ++d) {
+                    const int ni = (k % G) + dxs[d], nj = (k / G) + dzs[d];
+                    if (ni < 0 || ni >= G || nj < 0 || nj >= G) continue;
+                    const int nk = nj * G + ni;
+                    if (seen[nk] || !inside[nk] || h[nk] <= 0.0f || filled[nk] - h[nk] <= kBasinMinDepth) continue;
+                    seen[nk] = 1;
+                    stack.push_back(nk);
+                }
+            }
+            b.cx /= b.cells;
+            b.cz /= b.cells;
+            w.basins.push_back(b);
+        }
     }
 
     // Every river head followed to its outlet, as the harness asserts.

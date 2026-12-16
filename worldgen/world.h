@@ -498,6 +498,20 @@ struct SeedWorld {
     int   river_paths_to_ocean = 0;
     int   river_paths_total = 0;
     int   river_ascending = 0;   // segments that climb on the filled surface
+    // ADR-021 phase 0, MEASUREMENT ONLY (nothing reads these and nothing
+    // hashes them): how much of the drainage stands above sea level, how
+    // steep it runs, and the basins the priority flood filled -- the lake
+    // budget. A basin is a 4-connected group of land cells whose filled
+    // surface stands over the base surface by more than kBasinMinDepth.
+    struct Basin {
+        int   cells;        // river-grid cells (step^2 each)
+        float depth;        // deepest fill, metres
+        float spill;        // the filled surface's level, metres
+        float cx, cz;       // centroid
+    };
+    std::vector<Basin> basins;
+    std::vector<float> river_seg_level;   // per segment: filled level at its upstream cell
+    std::vector<float> river_seg_drop;    // per segment: filled drop to the next cell, metres
     // --- layer 5b ---
     // Flat sites: level pads, binned on the river grid's geometry (rgrid_n,
     // rgrid_cell) in a grid of their own. terrain_height applies them after

@@ -416,6 +416,30 @@ A/B flag must gate BOTH the CPU and GPU sides (CLAUDE.md, layer 11's lesson).
   regime bias (decision 3) and a range term (decision 4), as sliders. Shots
   of 8 seeds, and `--scan 32` rows, saved under `build/` and quoted here.
 
+**Measured 2026-12-16** (`validate --river-water`, 200 salted seeds on v34;
+`build/adr021_river_water.txt`):
+
+- **Rivers are dry, confirmed by the code**: `RiverSeg` has no level and
+  `ww_sea_at` knows only sea level. And it is not an edge case: **98.6% of
+  segments stand more than 1 m above sea level**, 60.7% more than 50 m;
+  median 72.5 m. A seed has ~102 segments, 34 to 203 of them above sea.
+- **The carve is RELATIVE, not level-referenced**: `river_carve` is
+  `h - depth * profile`, so the bed follows the base terrain down by 3-17 m
+  and is monotone only on the 78 m flood grid. Between grid points the bank
+  can stand below a linear level (water spills) or the bed above it. Phase
+  5 has to change the carve, not only add a level -- see the pool proposal
+  under decision 7.
+- **The rivers are steep**: one segment (~78-110 m) drops more than 2 m on
+  57.8% of segments, more than 5 m on 48.4%, more than 10 m on 36.9%. Drawn
+  as one sloping ribbon, a third of every river is a torrent.
+- **Basins (the lake budget)**: 208 a seed over 0.5 m of fill (3.47 km2),
+  **51.6 a seed of 3+ cells and 2+ m deep (2.32 km2)**, the largest 0.70 km2,
+  the deepest fill 190 m. On raw seed 0 the six highest segments run ACROSS
+  a filled basin at 417 m -- inside Olympus's overhang field at the centre,
+  where a river is a dry trench through 3D rock (moot once phase 1 moves
+  Olympus, but rivers are traced on the 2.5D base and will cross the range
+  the same way).
+
 ### Phase 0b: creature difficulty by excess danger (independent)
 
 Decision 0b, on today's world: the `danger` block in `creatures.json`, the
