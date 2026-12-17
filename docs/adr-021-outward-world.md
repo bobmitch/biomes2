@@ -308,6 +308,32 @@ root** into that summit's approach.
 
 ### 7. Water is the sea: channels cut to sea level (revised 2026-12-16)
 
+**SHELVED 2026-12-16, after both versions were built and played.** Water is
+the sea and nothing else; rivers stay what they were before ADR-021, dry
+valleys carved by layer 5. Neither attempt did anything meaningful or natural
+enough to be worth its complexity, and the decision is to revisit rivers
+later rather than tune either further. Both are archived:
+
+- **`river-levels-last`**: rivers ABOVE sea level (phases 5a-5c, v38) --
+  levels from the priority flood, a level-referenced carve, river water for
+  physics, the eye, the navmesh and the sea's shading. Read as artificial
+  from the ground and worse from above.
+- **`channels-last`**: channels cut BELOW sea level (v39) -- straits from
+  each enclosed lagoon (about 27 a seed) to its neighbouring sea over the
+  lowest pass, creeks up the river mouths, and cross-island cuts in three
+  measured variants (2.8 / 4.2 / 6.1 km a seed, landmasses 53.5 / 55.1 /
+  55.5, the start's walkable share 16.8 / 16.7 / 16.0%). They looked natural
+  as estuaries, but stayed short and coastal: our lowest passes are necks and
+  isthmuses, so nothing cut across the country.
+  `validate --channel-reach` (walking through the carved terrain) and the
+  lagoon and creek readings are in that tag.
+
+What still holds from this decision when rivers come back: one water level,
+the sea's, so digging keeps working for free; waterwheels give way to
+WINDMILLS on the wind field; draining pools stay a later prototype. The rest
+of this section is the channel design as it was written, kept as the starting
+point.
+
 **Rivers ABOVE sea level were built and dropped** (phases 5a-5c, git tag
 `river-levels-last`). Every segment carried a water level from the priority
 flood's filled surface, the channel was carved relative to it, physics, the
@@ -609,7 +635,7 @@ left behind a flag, once this passes.
   `--boss-test`'s breach rewired to open a pass wall; `--nav-report
   --nav-from` across an opened pass.
 
-### Phase 5: sea-level channels (decision 7, revised)
+### Phase 5: sea-level channels (decision 7, revised) -- SHELVED, see decision 7
 
 The labelled flood and its passes, creeks from the drainage, the smoothed and
 meandering paths, the carve (only lowering), the ring limit; then the spawn's
