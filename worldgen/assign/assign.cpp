@@ -22,7 +22,7 @@ float placement_cost(size_t b,
 
     // ADR-015: a row above outside_tier pays to sit outside the ring. See
     // WallTable::inside_pull for why this is a cost and not a bar.
-    if (outside_wall && params.inside_pull > 0.0f && table[b].centre_radius <= 0.0f &&
+    if (outside_wall && params.inside_pull > 0.0f && !table[b].placed_by_geometry() &&
         table[b].tier > params.outside_tier) {
         cost += params.inside_pull;
     }
@@ -100,7 +100,7 @@ void repair_patches(const std::vector<CellRecord>& cells,
     // contiguity it would buy.
     std::vector<char> frozen(nb, 0), outside_only(nb, 0);
     for (size_t b = 0; b < nb; ++b) {
-        frozen[b] = table[b].centre_radius > 0.0f ? 1 : 0;
+        frozen[b] = table[b].placed_by_geometry() ? 1 : 0;
         outside_only[b] = (!frozen[b] && params.r_wall > 0.0f && params.outside_tier > 0 &&
                            table[b].tier > 0 && table[b].tier <= params.outside_tier) ? 1 : 0;
     }
@@ -246,6 +246,32 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         }
     }
 
+    // ADR-021 phase 3: the OUTER RANGE's rows, by geometry too. A land cell
+    // that is more than half range land is the range's: the highest
+    // high_share of them by mean range height go to the high row (the snow),
+    // the rest to the low row. Ordered by height, ties by index, so it is a
+    // pure function of the cells. Out of the quota denominator, as the
+    // centre's are, so the rings keep sharing exactly the rest.
+    if (table.range.present && table.range.high_row >= 0 && table.range.low_row >= 0) {
+        std::vector<int> rc;
+        for (size_t i = 0; i < n; ++i) {
+            if (!cells[i].is_land || claimed[i]) continue;
+            if (cells[i].range_land > 0.5f * cells[i].land_area) rc.push_back(static_cast<int>(i));
+        }
+        std::sort(rc.begin(), rc.end(), [&cells](int a, int b) {
+            if (cells[a].range_m != cells[b].range_m) return cells[a].range_m > cells[b].range_m;
+            return a < b;
+        });
+        const size_t high = static_cast<size_t>(table.range.high_share * static_cast<float>(rc.size()) + 0.5f);
+        for (size_t k = 0; k < rc.size(); ++k) {
+            const size_t i = static_cast<size_t>(rc[k]);
+            out_biome[i] = k < high ? table.range.high_row : table.range.low_row;
+            claimed[i] = 1;
+            ++stats.range_cells;
+            stats.range_area += static_cast<double>(cells[i].land_area);
+        }
+    }
+
     // land_cells = cells where the layer-0 height clears sea level.
     std::vector<int> land;
     land.reserve(n);
@@ -263,7 +289,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
     std::vector<char> outside_only(nb_biomes, 0);
     if (params.r_wall > 0.0f && params.outside_tier > 0) {
         for (size_t b = 0; b < nb_biomes; ++b) {
-            outside_only[b] = (table[b].centre_radius <= 0.0f && table[b].tier > 0 &&
+            outside_only[b] = (!table[b].placed_by_geometry() && table[b].tier > 0 &&
                                table[b].tier <= params.outside_tier) ? 1 : 0;
         }
     }
@@ -278,7 +304,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         // A geometric row has no quota: it has already taken what it takes,
         // and total_land_area above no longer counts that land, so the rows
         // that DO have quotas still share exactly all of what is left.
-        target[b] = table[b].centre_radius > 0.0f
+        target[b] = table[b].placed_by_geometry()
                   ? 0.0
                   : static_cast<double>(table[b].area_fraction) * total_land_area;
         quota[b]  = target[b];

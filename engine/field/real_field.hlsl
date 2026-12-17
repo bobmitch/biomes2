@@ -127,6 +127,40 @@ cbuffer WorldConstants : register(b1) {
     float w_regime_bias_inner_t;
     float w_regime_bias_outer_t;
     float w_regime_bias_rim_t;
+
+    // ADR-021 phase 3: the outer range, whole rows.
+    int   w_range_on;
+    float w_range_r;
+    float w_range_half_w;
+    float w_range_wander;
+
+    float w_range_wander_period;
+    float w_range_crest_period;
+    float w_range_u_in;
+    float w_range_u_val;
+
+    float w_range_u_out;
+    float w_range_foot_in;
+    float w_range_foot_out;
+    float w_range_h_in;
+
+    float w_range_h_val;
+    float w_range_h_out;
+    float w_range_n_in;
+    float w_range_n_out;
+
+    float w_range_fall;
+    int   w_range_passes;
+    float w_range_pass_w;
+    int   w_range_summits;
+
+    float w_range_summit_w;
+    float w_range_summit_h;
+    uint  w_range_seed;
+    float w_range_spare;
+
+    float4 w_range_pass[4];       // (x, z) pairs
+    float4 w_range_summit[2];
 };
 
 // The CPU's worldgen::wall_params, rebuilt from the constants. One place on
@@ -154,6 +188,48 @@ WallParams real_wall_params() {
     p.talus_curve   = w_wall_talus_curve;
     p.talus_vary    = w_wall_talus_vary;
     p.seed          = w_s_wall;
+    return p;
+}
+
+// The CPU's SeedWorld::l0.range, rebuilt from the constants. The arrays are
+// filled by unrolled loops, so they are only ever indexed by constants.
+RangeParams real_range() {
+    RangeParams p;
+    p.on = w_range_on;
+    p.r_m = w_range_r;
+    p.half_w = w_range_half_w;
+    p.wander_m = w_range_wander;
+    p.wander_period = w_range_wander_period;
+    p.crest_period = w_range_crest_period;
+    p.u_in = w_range_u_in;
+    p.u_val = w_range_u_val;
+    p.u_out = w_range_u_out;
+    p.foot_in = w_range_foot_in;
+    p.foot_out = w_range_foot_out;
+    p.h_in = w_range_h_in;
+    p.h_val = w_range_h_val;
+    p.h_out = w_range_h_out;
+    p.n_in = w_range_n_in;
+    p.n_out = w_range_n_out;
+    p.fall = w_range_fall;
+    p.passes = w_range_passes;
+    p.pass_w = w_range_pass_w;
+    p.summits = w_range_summits;
+    p.summit_w = w_range_summit_w;
+    p.summit_h = w_range_summit_h;
+    p.seed = w_range_seed;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        p.px[2 * i] = w_range_pass[i].x;
+        p.pz[2 * i] = w_range_pass[i].y;
+        p.px[2 * i + 1] = w_range_pass[i].z;
+        p.pz[2 * i + 1] = w_range_pass[i].w;
+    }
+    [unroll] for (int j = 0; j < 2; ++j) {
+        p.sx[2 * j] = w_range_summit[j].x;
+        p.sz[2 * j] = w_range_summit[j].y;
+        p.sx[2 * j + 1] = w_range_summit[j].z;
+        p.sz[2 * j + 1] = w_range_summit[j].w;
+    }
     return p;
 }
 
@@ -186,6 +262,7 @@ Layer0Params real_layer0() {
     p.bias_inner_t = w_regime_bias_inner_t;
     p.bias_outer_t = w_regime_bias_outer_t;
     p.bias_rim_t = w_regime_bias_rim_t;
+    p.range = real_range();
     p.seed = w_s_cont;
     p.seed_fine = w_s_fine;
     p.seed_regime = w_s_regime;
@@ -318,7 +395,9 @@ int cell_nearest4(float x, float z, out int4 out_idx, out float4 out_dist, out f
 float real_terrain_base(float x, float z, float r, float voxel) {
     const Layer0Params l0 = real_layer0();
     const Layer0Noise l0n = layer0_noise(x, z, l0, voxel);
-    const float continent = layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop, l0.land_edge);
+    const float continent = layer0_with_range(
+        layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop, l0.land_edge),
+        x, z, l0);
     const float shelf_w = layer0_shelf_width(l0, l0n.regime);
 
     // The boundary warp is what makes cell edges read as coastlines.

@@ -45,7 +45,8 @@ inline float land_fraction_for(const worldgen::WorldParams& wp, uint64_t seed, i
             const float rr = std::sqrt(x * x + z * z) / R;
             if (rr > l0.land_edge) continue;   // the land's disc (v38), as build_world counts it
             ++disc;
-            if (layer0_height(x, z, rr, l0) > wp.sea_level) ++land;
+            // The archipelago's mask: the land fraction leaves the range out.
+            if (layer0_mask_base(x, z, rr, l0, 0.0f) > wp.sea_level) ++land;
         }
     }
     return disc > 0 ? static_cast<float>(static_cast<double>(land) / disc) : 0.0f;

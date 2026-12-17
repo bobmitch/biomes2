@@ -75,11 +75,24 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     l0.bias_inner_t = 0.12f;
     l0.bias_outer_t = 0.40f;
     l0.bias_rim_t = 0.80f;
+    // ADR-021 phase 3: the outer range.
+    RangeParams rp;
+    rp.on = 1;
+    rp.r_m = 8800.0f; rp.half_w = 1100.0f; rp.wander_m = 250.0f; rp.wander_period = 4000.0f;
+    rp.crest_period = 1600.0f; rp.u_in = -0.77f; rp.u_val = -0.2f; rp.u_out = 0.35f;
+    rp.foot_in = -0.3f; rp.foot_out = -1.0f; rp.h_in = 2.7f; rp.h_val = 1.8f; rp.h_out = 3.3f;
+    rp.n_in = 0.25f; rp.n_out = 0.25f; rp.fall = 12.0f;
+    rp.passes = 6; rp.pass_w = 500.0f; rp.summits = 4; rp.summit_w = 700.0f; rp.summit_h = 1.9f;
+    rp.seed = 0x456789ABu;
+    [unroll] for (int ri = 0; ri < kRangePassMax; ++ri) { rp.px[ri] = 8800.0f; rp.pz[ri] = float(ri) * 10.0f; }
+    [unroll] for (int rj = 0; rj < kRangeSummitMax; ++rj) { rp.sx[rj] = -8800.0f; rp.sz[rj] = float(rj) * 10.0f; }
+    l0.range = rp;
     l0.seed = 0x12345678u;
     l0.seed_fine = 0x2345678Au;
     l0.seed_regime = 0x345678ABu;
     const Layer0Noise l0n = layer0_noise(x, z, l0, 0.0f);
     acc += layer0_mask(x, z, r, l0, 0.0f) + layer0_shelf_width(l0, l0n.regime);
+    acc += range_mask(x, z, rp);
 
     // Layer 5: the river channel.
     acc += river_segment_distance(x, z, 0.0f, 0.0f, 100.0f, 100.0f);

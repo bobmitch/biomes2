@@ -1398,6 +1398,40 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   spreading the blast over a few frames is the lever. ADR-015 decision 7
   lists what else the breach still wants. [Digging, Felling]
 
+## ADR-021 phase 3: the outer range (built v39; what is left)
+
+- **The summit temples are not built.** Decision 4 wants the same temple
+  site on each of the four summits (a new anchor target) and a tunnel; the
+  sites table still has one `sky_temple` in olympus. The summits' apexes
+  are `worldgen::range_points`.
+- **Nothing reads the true summit** (`SeedWorld::true_summit`) yet: the ring
+  4 boss's reveal is phase 7.
+- **The navmesh on the range is 66% of its gentle ground** at pass 0's
+  ramp (lowland ~98%), with the range rows' overhang cut to 0.12 / 0.10 for
+  it; at olympus' old 0.55 it was 5.5%. Its tiles cost 1.6 s on a worker
+  against 0.3 on lowland (478 thousand field samples a tile, tall columns).
+  The navmesh's view of a craggy biome is a design question for phase 6's
+  look, which wants crags.
+- **The walk-in reading is a 30 m grid**, so it says the passes are the way
+  in and nothing finer: the 0.5 m navmesh and the character's step-up see
+  ledges it averages away.
+- **695 river segments a seed** (41 in v38): the range's valleys are
+  catchments, and the harness went 3m29s -> 4m32s with the range's land.
+  Rivers are dry valleys while ADR-021 decision 7 is shelved; whether they
+  should cross the range at all is open.
+- **The range is 57% of all land**: a continuous 2.2 km ring at 8.8 km is
+  bigger than the archipelago inside it. `half_width_m` is the lever; the
+  inner face's steepness is (u_inner + 1) x half width, so narrowing it
+  wants the knots re-set too.
+- **The viewer draws no range overlay** (passes, summits, the true one), and
+  its "This seed" panel still counts the range as land: seed 0 reads 18
+  landmasses, the biggest 85% of land, where validate's archipelago reading
+  says 35 and 34%. `tools/shared/seed_metrics.h` wants validate's split.
+- **An inner sea rings the archipelago**: ring 4's land mostly ends short of
+  the range's inner foot (7.7 km), so the passes are reached by swimming or
+  by boat (the walk-in reading allows swimming). ADR-021's open question on
+  boats arriving earlier than the catalogue assumes is now concrete.
+
 ## Placed caves (v19)
 
 - **Only meadows and forest have caves**, and nothing is in them yet: no

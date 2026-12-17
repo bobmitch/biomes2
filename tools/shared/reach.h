@@ -57,6 +57,15 @@ inline FootReach foot_reach(const SeedWorld& w, const WorldParams& wp,
             if (r > 1.0f) continue;
             const float d = still_water_depth(w, wp, x, z, r);
             unsigned char c = 1;
+            // ADR-021 phase 3: the OUTER RANGE is not part of this reading.
+            // Its inner face is a cliff everywhere but at a pass, which a
+            // reach that ignores slope cannot see, and its ring would join
+            // every island it touches into one landmass. Its own walk is
+            // validate's `range` check; here it is a barrier, like deep water.
+            if (w.l0.range.on != 0 && d <= 0.0f) {
+                const float hr = range_mask(x, z, w.l0.range);
+                if (hr > wp.sea_level && hr >= layer0_mask_base(x, z, r, w.l0, 0.0f)) continue;
+            }
             if (d <= 0.0f) { c = 3; out.land_km2 += cell_km2; }
             else if (d < kWadeDepth) { c = 2; out.shelf_km2 += cell_km2; }
             cls[static_cast<size_t>(j) * G + i] = c;
@@ -90,6 +99,7 @@ inline FootReach foot_reach(const SeedWorld& w, const WorldParams& wp,
     // placed (a cell has a biome if any of it is land; v22).
     for (size_t c = 0; c < w.cells.size(); ++c) {
         const int b = w.biome[c];
+        if (w.cells[c].range_land > 0.5f * w.cells[c].land_area) continue;   // the range's, as above
         if (b >= 0 && b < 64 && w.cells[c].is_land) biome_any[b] = 1;
     }
 

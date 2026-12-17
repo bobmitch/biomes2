@@ -146,6 +146,40 @@ struct WorldConstants {
     float    regime_bias_inner_t;
     float    regime_bias_outer_t;
     float    regime_bias_rim_t;
+
+    // ADR-021 phase 3: the outer range (field.h RangeParams), whole rows.
+    int      range_on;
+    float    range_r;
+    float    range_half_w;
+    float    range_wander;
+
+    float    range_wander_period;
+    float    range_crest_period;
+    float    range_u_in;
+    float    range_u_val;
+
+    float    range_u_out;
+    float    range_foot_in;
+    float    range_foot_out;
+    float    range_h_in;
+
+    float    range_h_val;
+    float    range_h_out;
+    float    range_n_in;
+    float    range_n_out;
+
+    float    range_fall;
+    int      range_passes;
+    float    range_pass_w;
+    int      range_summits;
+
+    float    range_summit_w;
+    float    range_summit_h;
+    uint32_t range_seed;
+    float    range_spare;
+
+    float    range_pass[16];      // (x, z) pairs, eight passes: four float4s
+    float    range_summit[8];     // four summits: two float4s
 };
 
 class WorldGpu {

@@ -17,6 +17,16 @@ regime has a RADIAL BIAS (continental centre, broken middle rings, the rim
 left alone). `validate --radius 10000` / `--no-regime-bias` and `BIOMES_L0`
 `radius=10000` / `regime_bias=0` are the A/Bs. Anything that means "where the
 land ends" reads `land_radius` (or `worldgen::land_edge`), not `radius`.
+**Phase 3 is built (v39)**: the OUTER RANGE, a term of layer 0's mask
+(`range_sample` in field.h, archetypes.json `range`) -- a ring of mountains
+at 8.8 km with an inner cliff, six seeded passes, a high valley, four seeded
+summits (one TRUE, by a hash nothing visible reads) and a flank into the
+sea. Glacier and olympus are placed by it, not by quota. validate's `range`
+check and its walk-in reading; `--no-range` / `range=0` is the A/B, and
+`startup.txt` lists every summit and pass as a `--cam`. Validate's
+archipelago readings (islandness, reach, land fraction, slope budget) leave
+the range out on purpose; anything that means "the archipelago's mask"
+reads `layer0_mask_base`.
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

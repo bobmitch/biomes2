@@ -669,7 +669,20 @@ namespace worldgen {
 //      and the drowned temple's max_slope is 0.30 (it came up short on 2
 //      seeds of 200). validate --radius 10000 --no-regime-bias is v37's land,
 //      rings and start; 5 of 8 golden seeds differ from v37 by those fixes.
-static const int kGeneratorVersion = 38;
+//  39  ADR-021 phase 3: THE OUTER RANGE. A ring of mountains at 8.8 km
+//      (wandering 250 m), 2.2 km across, written as a term of layer 0's
+//      mask and joined to the continent by a max(), so layer 3 sees its
+//      land and LOD agreement cannot bite at its coasts: an inner foot in the
+//      sea, an INNER RIDGE that is a cliff (its noise one-sided, so it never
+//      sags), a high VALLEY, an OUTER RIDGE and a flank into the open sea.
+//      Six seeded PASSES notch the inner ridge into a ramp; four seeded
+//      SUMMIT massifs stand on the outer ridge; one of them is the true one by
+//      a hash that reads nothing visible. A per-seed height factor in [0.85,
+//      1.2]. Glacier and olympus leave the quota: the range places them,
+//      glacier the highest 35% of its cells; the other eight rows' fractions
+//      are rescaled to sum to 1, and olympus and glacier lose most of their
+//      base elevation, which the range now carries.
+static const int kGeneratorVersion = 39;
 
 }  // namespace worldgen
 

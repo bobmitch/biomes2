@@ -1,6 +1,6 @@
 # ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and channels to the sea
 
-Status: **proposed**, 2026-12-16; phases 1 (v35-v37) and 2 (v38) built,
+Status: **proposed**, 2026-12-16; phases 1 (v35-v37), 2 (v38) and 3 (v39) built,
 decision 7 shelved. Written with Mitch
 in a design session (no code was run but reads); it is meant to be picked up
 by a session that CAN build and run the test suites, a phase at a time.
@@ -702,6 +702,86 @@ summit search; true-summit hash.
 - **Engine**: `--probe-field --probe-at` on a summit and a pass (CPU/GPU
   parity against the usual ~50 um control); `--flight` over the range,
   holes 0; cracks 0; `--nav-from` into a pass.
+
+**Built 2026-12-16 as v39.**
+
+- **The range is a term of LAYER 0'S MASK** (`range_sample` in field.h),
+  joined to the continent noise by a `max()`, and that placement is the
+  design decision. Added after layer 4 as the wall was, it would stand in
+  cells the raster calls sea (no biome, seabed sand on a 700 m peak, land
+  coverage red all round). In the mask layer 3 sees it, rivers and every
+  height reader get it free, and LOD agreement cannot bite at its coasts:
+  every range term is sampled at voxel 0 with periods the coarsest LOD
+  resolves, and the max hands the coastline to them. LOD agreement 0.76.
+- **Across it, five knots** in half widths from the (wandering) ring:
+  inner foot under the inner sea, INNER RIDGE, high VALLEY, OUTER RIDGE,
+  outer foot in the open sea; smoothstep between, so every slope is the
+  knots' arithmetic. **The inner ridge's noise is one-sided** (the wall's
+  v27 rule) so the cliff never sags into a slope. **Passes** are seeded
+  notches where the ridge knot slides to the valley's and the face becomes
+  one long ramp; **summits** are seeded massifs on the outer ridge; both on
+  the nominal ring by rejection-sampled directions and chord distances, no
+  angle anywhere, placed a whole set at a time (one seed in 200 drew three
+  summits near 120 degrees apart, which leaves no room for a fourth 60 from
+  them all). A per-seed height factor in [0.85, 1.2]. The true summit is
+  `hash64(seed ^ FEATURE_TRUE_SUMMIT) % summits`, reading nothing visible.
+- **Numbers** (`archetypes.json` `range`): ring 8.8 km wandering 250 m,
+  half width 1.1 km (inner foot 7.7 km, where ring 4 ends); knots -0.77 /
+  -0.20 / +0.35; inner ridge 380 m, valley 250, outer ridge 460, summits
+  +260; 6 passes 40 degrees apart, 4 summits 60 degrees apart. Rings 1-4
+  keep their place: ring 5's archipelago land is now range.
+- **Glacier and olympus are placed by the range**, not by quota (decision
+  1): a cell more than half range land is the range's, the highest 35% by
+  range height glacier and the rest olympus. The other eight rows'
+  fractions are rescaled to sum to 1; highland's and ashlands' danger bands
+  reach 1.0 so a high-danger pocket inside the rings still has a row. The
+  two rows lose their base elevation (the range carries the mountains) and
+  **most of their crag**: olympus' six ridged octaves at gain 0.55 and
+  overhang 0.55 broke a pass into 0.5 m ledges -- 5.5% of its gentle ground
+  on the navmesh -- and layer 6's overhang was most of it (92% with it off).
+  At overhang 0.12 / 0.10 and four octaves at 0.5: 66.5%, and paths run
+  along the pass both ways.
+- **Validate's readings count the archipelago apart from the range**:
+  islandness, reach on foot, the land fraction (a share of the land's disc,
+  `layer0_mask_base`) and the slope budget. Counted together, the range's
+  ring joins every outer island into one landmass and its cliffs fail a
+  budget meant for walkable land.
+
+**Measured, 200 seeds**: every check passes. The new `range` check: no seed
+short of passes or summits; every summit higher than the outer ridge
+anywhere clear of the massifs (closest margin 90 m); the outer flank in the
+sea on all 720 bearings of every seed; summits 608-963 m; the range 57% of
+all land, 18% of it over 50 degrees. **The walk in** -- a 30 m flood from
+inside the inner foot at the character's 50 degrees (the GROUND's gradient,
+not the step's: by the step's own slope it zig-zagged up any face under 59
+degrees), swimming allowed, kept inside the outer ridge -- reaches 99.2% of
+the valley through all 6 passes and **0.0% with every pass blocked**, so
+the passes are the way in. The true summit's index, height rank and
+quadrant are flat (chi-square 8.1, 5.7, 4.7 over 200 seeds; the index's
+hash is 2.6 over 20,000). Archipelago readings unchanged from v38 (34.9
+landmasses, the start's 34% of land); spawn 197/200 strict; LOD 0.76;
+blend seams 0.015 m 3D; throughput 474 ns/sample; **harness 4m32s against
+3m29s** -- the range's land and **695 river segments a seed** (41 in v38),
+the range's valleys being catchments; rivers are dry valleys while decision
+7 is shelved.
+
+**Engine** (seed 0: height factor 0.86, summits 644-711 m; `startup.txt`
+lists every summit and pass as a `--cam`): parity 0.9 mm at a summit and 4.7
+mm at a pass; `--flight 15 --settle --holes` from 600 m over the range 0
+holes, median 4.16 ms at 1440p; cracks 0; `--nav-report --nav-from` on pass
+0's ramp 66.5% of gentle ground meshed, its tiles 1.6 s each against 0.3 on
+lowland (tall columns, 478 thousand field samples a tile); world build 3.83
+s against v38's 3.30; `--survival-test`, `--progress-test`, `--boss-test`,
+`--dive-test`, `--craft-test` and `--map-test` pass. One false alarm
+worth keeping: a still 900 m in front of a pass showed dark ribbons in the
+air -- the mesh's skirts, seen from INSIDE an island hill the eye had been
+put in. `startup.txt`'s `--cam` lines now lift the eye clear of the ground
+under it.
+
+**Not done** (gaps.md): the summit temples (`sky_temple` is still one
+olympus site; decision 4's four anchored temples are not built); the
+viewer draws no range overlay; the walk reading is 30 m and cannot see what
+the 0.5 m navmesh sees; nothing reads the true summit yet.
 
 ### Phase 4: walls in the passes, tunnels through the summits
 

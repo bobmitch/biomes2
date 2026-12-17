@@ -135,6 +135,20 @@
       {"drop": 2}
     ]
   },
+  "_note_range": "ADR-021 decision 4 (phase 3, v39): the OUTER RANGE, a term of layer 0's mask (field.h range_sample). A ring of mountains at radius_m (wandering by wander_m), half_width_m either side; across it five knots in u (half widths): the inner foot (-1, foot_inner_m, under the inner sea), the INNER RIDGE (u_inner, inner_m), the high VALLEY (u_valley, valley_m), the OUTER RIDGE (u_outer, outer_m) and the outer foot (+1, foot_outer_m, the open sea). Heights over the sea scale by a per-seed factor in `factor`. PASSES are seeded notches in the inner ridge, where the ridge slides to the valley and the inner face becomes one long ramp; SUMMITS are seeded massifs on the outer ridge; validate reports both. The range's land is placed by geometry: high_biome takes the highest high_share of its cells, low_biome the rest, and neither has a quota. inner_m over (u_inner + 1) half widths sets the inner face: at 380 m over 330 m it is a cliff (52 degrees on average, 62 at its steepest) except at a pass.",
+  "range": {
+    "enabled": true,
+    "radius_m": 8800.0, "half_width_m": 1100.0, "wander_m": 250.0, "wander_period_m": 4000.0,
+    "crest_period_m": 1600.0,
+    "u_inner": -0.77, "u_valley": -0.20, "u_outer": 0.35,
+    "foot_inner_m": -40.0, "foot_outer_m": -140.0,
+    "inner_m": 380.0, "valley_m": 250.0, "outer_m": 460.0,
+    "inner_noise": 0.25, "outer_noise": 0.25,
+    "factor": [0.85, 1.20],
+    "passes": 6, "pass_spread_cos": 0.766, "pass_width_m": 500.0,
+    "summits": 4, "summit_spread_cos": 0.5, "summit_width_m": 700.0, "summit_m": 260.0,
+    "high_biome": "glacier", "low_biome": "olympus", "high_share": 0.35
+  },
   "wall": {"enabled": false, "outside_tier": 1, "pocket": 0.35, "width_m": 300.0, "taper": 0.15, "rise_m": 90.0, "abs_m": 110.0, "inside_pull": 0.3,
     "wander_m": 60.0,
     "wander_period_m": 600.0,
@@ -253,7 +267,7 @@
   "biomes": [
     {
       "name": "meadows", "tier": 1, "map_colour": [0.56, 0.70, 0.36],
-      "area_fraction": 0.12, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
+      "area_fraction": 0.14, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
       "adjacency_forbid": ["glacier"], "allow_island": true,
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.5,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [8.0, 120.0],
@@ -267,7 +281,7 @@
     },
     {
       "name": "forest", "tier": 2, "map_colour": [0.24, 0.45, 0.22],
-      "area_fraction": 0.15, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
+      "area_fraction": 0.18, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [10.0, 160.0],
@@ -281,7 +295,7 @@
     },
     {
       "name": "wetland", "tier": 3, "map_colour": [0.42, 0.54, 0.44],
-      "area_fraction": 0.10, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
+      "area_fraction": 0.12, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 3.0, "amplitude": 8.0, "octaves": 4, "lacunarity": 2.1, "gain": 0.45, "ridge_blend": 0.00, "flatness": 1.80, "detail": 2.8, "flats": 0.3,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [6.0, 60.0],
@@ -293,7 +307,7 @@
     },
     {
       "name": "highland", "tier": 4, "map_colour": [0.60, 0.58, 0.48],
-      "area_fraction": 0.09, "danger_band": [0.46, 0.88], "danger_preferred": 0.66,
+      "area_fraction": 0.105, "danger_band": [0.46, 1.00], "danger_preferred": 0.66,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 90.0, "amplitude": 140.0, "octaves": 6, "lacunarity": 2.0, "gain": 0.52, "ridge_blend": 0.70, "flatness": 0.85,
       "overhang_strength": 0.35, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
@@ -305,7 +319,7 @@
     },
     {
       "name": "badlands", "tier": 4, "map_colour": [0.76, 0.52, 0.33],
-      "area_fraction": 0.09, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
+      "area_fraction": 0.105, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 45.0, "amplitude": 70.0, "octaves": 5, "lacunarity": 2.2, "gain": 0.48, "ridge_blend": 0.55, "flatness": 1.10,
       "overhang_strength": 0.45, "cave_density": 0.00, "cave_depth_band": [12.0, 180.0],
@@ -316,7 +330,7 @@
     },
     {
       "name": "taiga", "tier": 2, "map_colour": [0.32, 0.47, 0.43],
-      "area_fraction": 0.12, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
+      "area_fraction": 0.14, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 55.0, "amplitude": 60.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.30, "flatness": 1.20,
       "overhang_strength": 0.15, "cave_density": 0.00, "cave_depth_band": [10.0, 150.0],
@@ -328,7 +342,7 @@
     },
     {
       "name": "ashlands", "tier": 4, "map_colour": [0.44, 0.28, 0.24],
-      "area_fraction": 0.08, "danger_band": [0.50, 0.92], "danger_preferred": 0.70,
+      "area_fraction": 0.095, "danger_band": [0.50, 1.00], "danger_preferred": 0.70,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 35.0, "amplitude": 85.0, "octaves": 5, "lacunarity": 2.3, "gain": 0.55, "ridge_blend": 0.80, "flatness": 0.95,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [15.0, 220.0],
@@ -338,16 +352,16 @@
     },
     {
       "name": "glacier", "tier": 5, "map_colour": [0.88, 0.92, 0.96],
-      "area_fraction": 0.08, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
+      "area_fraction": 0.0, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
       "adjacency_forbid": ["meadows"], "allow_island": true,
-      "base_elevation": 110.0, "amplitude": 95.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.48, "ridge_blend": 0.45, "flatness": 1.05,
-      "overhang_strength": 0.25, "cave_density": 0.00, "cave_depth_band": [18.0, 200.0],
+      "base_elevation": 20.0, "amplitude": 70.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.48, "ridge_blend": 0.45, "flatness": 1.05,
+      "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [18.0, 200.0],
       "fog": {"density": 0.0008, "height": 100.0}, "detail_fine": 0.35, "material_id": 7, "water_level_offset": 0.0,
-      "rocks": {"cover": 0.40, "kinds": {"boulder": 0.08, "outcrop": 0.20, "fulgurite": 0.20, "ruin_block": 0.50}}
+      "rocks": {"cover": 0.40, "kinds": {"boulder": 0.08, "outcrop": 0.20, "fulgurite": 0.20, "aether_seam": 0.20, "ruin_block": 0.50}}
     },
     {
       "name": "rift", "tier": 3, "map_colour": [0.46, 0.34, 0.54],
-      "area_fraction": 0.10, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
+      "area_fraction": 0.115, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 70.0, "amplitude": 165.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.56, "ridge_blend": 0.90, "flatness": 0.75,
       "overhang_strength": 0.70, "cave_density": 0.00, "cave_depth_band": [25.0, 320.0],
@@ -358,11 +372,11 @@
     {
       "_note": "ADR-015 decision 2. The one row placed by GEOMETRY rather than by quota: centre_radius claims every land cell whose centroid is inside r 0.12 and no other cell, and its land leaves the quota denominator before the other nine are computed. It has no area_fraction and the loader refuses one. Why not a quota: this disc is a FIXED 4.5 km2 while a seed's total land runs 84-107 km2, so its share swings plus or minus 13% around any fixed fraction, against a quota tolerance of 10% -- it would fail the check on both tails. The danger band is nearly redundant beside the claim and is kept so the table still says where this row belongs in the ordering.",
       "name": "olympus", "tier": 5, "map_colour": [0.82, 0.78, 0.64],
-      "area_fraction": 0.07, "danger_band": [0.80, 1.00], "danger_preferred": 0.94,
+      "area_fraction": 0.0, "danger_band": [0.80, 1.00], "danger_preferred": 0.94,
       "adjacency_forbid": [], "allow_island": false,
-      "base_elevation": 140.0, "amplitude": 150.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.55, "ridge_blend": 0.95, "flatness": 0.70,
-      "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [30.0, 400.0],
-      "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.10, "material_id": 7, "water_level_offset": 0.0,
+      "base_elevation": 30.0, "amplitude": 80.0, "octaves": 4, "lacunarity": 2.1, "gain": 0.50, "ridge_blend": 0.95, "flatness": 0.70,
+      "overhang_strength": 0.12, "cave_density": 0.00, "cave_depth_band": [30.0, 400.0],
+      "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 0.60, "material_id": 7, "water_level_offset": 0.0,
       "rocks": {"cover": 0.55, "kinds": {"boulder": 0.12, "outcrop": 0.35, "fulgurite": 0.25, "aether_seam": 0.35}},
       "ground": {"grass": 0.0, "cover": 0.0, "height": [0.05, 0.15], "color": [0.55, 0.56, 0.52], "dry_color": [0.62, 0.62, 0.60], "dry": 0.80, "narrow": 0, "flowers": 0.0, "bushes": 0.0}
     }

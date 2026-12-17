@@ -119,7 +119,9 @@ std::vector<std::pair<float, float> > scatter_cells(const WorldParams& wp, uint3
 float terrain_base(const SeedWorld& w, const WorldParams& wp,
                    const ArchetypeTable& table, float x, float z, float r, float voxel) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, voxel);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge);
+    const float cont = layer0_with_range(
+        layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge),
+        x, z, w.l0);
 
     const float wx = x + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wx);
     const float wz = z + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wz);
@@ -164,7 +166,9 @@ float terrain_base(const SeedWorld& w, const WorldParams& wp,
 
 float still_water_depth(const SeedWorld& w, const WorldParams& wp, float x, float z, float r) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, 0.0f);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge);
+    const float cont = layer0_with_range(
+        layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge),
+        x, z, w.l0);
     if (cont > wp.sea_level) return 0.0f;
     const float bed = layer4_height_shelf(cont, wp.continent_scale, 0.0f, wp.sea_level,
                                           w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime));
@@ -229,6 +233,8 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "regime_bias_outer_t") p.regime_bias_outer_t = v;
         else if (k == "regime_bias_land") p.regime_bias_land = v;
         else if (k == "regime_bias_rim_t") p.regime_bias_rim_t = v;
+        else if (k == "range") p.range = v != 0.0f;
+        else if (k == "range_wander") p.range_wander = v != 0.0f;
         else continue;
         ++applied;
     }
@@ -292,6 +298,144 @@ Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed) {
     p.seed = feature_seed(world_seed, FEATURE_CONTINENT);
     p.seed_fine = feature_seed(world_seed, FEATURE_CONTINENT_FINE);
     p.seed_regime = feature_seed(world_seed, FEATURE_REGIME);
+    // Off here: the range needs the archetype table, so build_world fills it
+    // (make_range). A layer 0 made without a table -- the land solve's -- is
+    // the archipelago alone, which is what the land fraction counts anyway.
+    p.range = RangeParams();
+    p.range.on = 0;
+    return p;
+}
+
+float range_ring_radius(const RangeParams& rp, float dx, float dz) {
+    float rr = rp.r_m;
+    if (rp.wander_m > 0.0f) {
+        const float f = 1.0f / rp.wander_period;
+        rr += rp.wander_m * fbm_lod(dx * rp.r_m * f, dz * rp.r_m * f, 3, 2.0f, 0.5f, rp.seed, rp.wander_period, 0.0f);
+    }
+    return rr;
+}
+
+void range_points(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                  std::vector<RangePoint>& summits, std::vector<RangePoint>& passes) {
+    summits.clear();
+    passes.clear();
+    const RangeParams& rp = w.l0.range;
+    if (rp.on == 0) return;
+    const float R = wp.radius;
+    auto hat = [&](float x, float z) {
+        return terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / R);
+    };
+    for (int s = 0; s < rp.summits; ++s) {
+        const float dx = rp.sx[s] / rp.r_m, dz = rp.sz[s] / rp.r_m;
+        const float tx = -dz, tz = dx;
+        const float rr = range_ring_radius(rp, dx, dz);
+        RangePoint best = {0.0f, -1.0e9f, 0.0f};
+        for (int a = -12; a <= 12; ++a) {
+            for (int b = -10; b <= 8; ++b) {
+                const float along = rp.summit_w * 0.6f * static_cast<float>(a) / 12.0f;
+                const float across = rr + rp.half_w * (rp.u_out + 0.45f * static_cast<float>(b) / 10.0f);
+                const float x = dx * across + tx * along, z = dz * across + tz * along;
+                const float h = hat(x, z);
+                if (h > best.y) { best.x = x; best.y = h; best.z = z; }
+            }
+        }
+        summits.push_back(best);
+    }
+    for (int p = 0; p < rp.passes; ++p) {
+        const float dx = rp.px[p] / rp.r_m, dz = rp.pz[p] / rp.r_m;
+        const float across = range_ring_radius(rp, dx, dz) + rp.half_w * rp.u_in;
+        RangePoint q = {dx * across, 0.0f, dz * across};
+        q.y = hat(q.x, q.z);
+        passes.push_back(q);
+    }
+}
+
+static_assert(kRangePassMax == 8 && kRangeSummitMax == 4,
+              "archetypes.cpp's range loader bounds passes and summits by these numbers");
+
+// ADR-021 decision 4: the range's parameters for one seed. Rejection-sampled
+// directions (no angle), each pass and summit no closer to another than its
+// spread_cos; a draw that cannot find room after 256 tries is not placed,
+// and validate reports the count, so a crowded table shows rather than
+// silently holds fewer.
+RangeParams make_range(const ArchetypeTable& table, const WorldParams& wp, uint64_t world_seed,
+                       float& factor_out) {
+    RangeParams p = RangeParams();
+    p.on = 0;
+    factor_out = 0.0f;
+    const RangeTable& rt = table.range;
+    if (!rt.present || !wp.range) return p;
+    Rng rng(hash64(world_seed ^ static_cast<uint64_t>(FEATURE_RANGE)) ^ 0x52414E47ull);
+    const float factor = rt.factor_lo + (rt.factor_hi - rt.factor_lo) * rng.uniform();
+    factor_out = factor;
+    const float inv = 1.0f / wp.continent_scale;
+    p.on = 1;
+    p.r_m = rt.radius_m;
+    p.half_w = rt.half_width_m;
+    p.wander_m = wp.range_wander ? rt.wander_m : 0.0f;
+    p.wander_period = rt.wander_period_m;
+    p.crest_period = rt.crest_period_m;
+    p.u_in = rt.u_inner;
+    p.u_val = rt.u_valley;
+    p.u_out = rt.u_outer;
+    p.foot_in = rt.foot_inner_m * inv;
+    p.foot_out = rt.foot_outer_m * inv;
+    p.h_in = rt.inner_m * factor * inv;
+    p.h_val = rt.valley_m * factor * inv;
+    p.h_out = rt.outer_m * factor * inv;
+    p.n_in = rt.inner_noise;
+    p.n_out = rt.outer_noise;
+    p.fall = 12.0f;   // past the feet, so the max() hands back to the continent within ~0.4 half widths
+    p.pass_w = rt.pass_width_m;
+    p.summit_w = rt.summit_width_m;
+    p.summit_h = rt.summit_m * factor * inv;
+    p.seed = feature_seed(world_seed, FEATURE_RANGE);
+
+    auto draw = [&](float& dx, float& dz) {
+        for (int t = 0; t < 64; ++t) {
+            const float ux = rng.uniform() * 2.0f - 1.0f;
+            const float uz = rng.uniform() * 2.0f - 1.0f;
+            const float q = ux * ux + uz * uz;
+            if (q > 0.05f && q <= 1.0f) {
+                const float s = 1.0f / std::sqrt(q);
+                dx = ux * s; dz = uz * s;
+                return true;
+            }
+        }
+        return false;
+    };
+    // A whole SET at a time, started again when it boxes itself in: placed
+    // one by one, three summits near 120 degrees apart leave no room for a
+    // fourth 60 degrees from all of them, which one seed in 200 drew. Each
+    // restart draws on from the same generator, so the answer is still a
+    // pure function of the seed.
+    auto place = [&](int want, float spread, float* ox, float* oz) {
+        int got = 0;
+        for (int restart = 0; restart < 32; ++restart) {
+            float d[kRangePassMax][2];
+            got = 0;
+            for (int i = 0; i < want; ++i) {
+                for (int t = 0; t < 64; ++t) {
+                    float dx = 0.0f, dz = 0.0f;
+                    if (!draw(dx, dz)) continue;
+                    bool ok = true;
+                    for (int k = 0; k < got && ok; ++k)
+                        if (dx * d[k][0] + dz * d[k][1] > spread) ok = false;
+                    if (!ok) continue;
+                    d[got][0] = dx; d[got][1] = dz;
+                    ++got;
+                    break;
+                }
+            }
+            if (got == want) {
+                for (int k = 0; k < got; ++k) { ox[k] = d[k][0] * rt.radius_m; oz[k] = d[k][1] * rt.radius_m; }
+                return got;
+            }
+        }
+        return 0;   // validate's `range` check reports a seed short
+    };
+    p.passes = place(rt.passes, rt.pass_spread_cos, p.px, p.pz);
+    p.summits = place(rt.summits, rt.summit_spread_cos, p.sx, p.sz);
     return p;
 }
 
@@ -2492,6 +2636,12 @@ SeedWorld build_world(uint64_t world_seed,
     if (wp.knee) {
         apply_land_knee(w.l0, wp, w.knee_raw_land, w.knee_land, w.knee_ms);
     }
+    // ADR-021 phase 3: the range, after the knee (which measures the
+    // archipelago alone) and before the raster, which has to see its land.
+    w.l0.range = make_range(table, wp, world_seed, w.range_factor);
+    if (w.l0.range.on != 0 && w.l0.range.summits > 0)
+        w.true_summit = static_cast<int>(hash64(world_seed ^ static_cast<uint64_t>(FEATURE_TRUE_SUMMIT)) %
+                                         static_cast<uint64_t>(w.l0.range.summits));
     const uint32_t s_cell = feature_seed(world_seed, FEATURE_CELLS);
 
     w.pts = scatter_cells(wp, s_cell);
@@ -2521,7 +2671,8 @@ SeedWorld build_world(uint64_t world_seed,
     // The land fraction is a share of the LAND's disc (ADR-021 phase 2), so
     // the same land reads the same fraction in a bigger sea: 29.4% stays
     // 29.4% when R grows past land_radius and nothing else moves.
-    double disc_area = 0.0, land_area = 0.0, land_disc_area = 0.0;
+    double disc_area = 0.0, land_area = 0.0, land_disc_area = 0.0, arch_land = 0.0;
+    std::vector<double> acc_range(n, 0.0), acc_range_m(n, 0.0);
     const float edge = land_edge(wp);
 
     for (int gj = 0; gj < G; ++gj) {
@@ -2543,7 +2694,17 @@ SeedWorld build_world(uint64_t world_seed,
             acc_x[ci] += x;
             acc_z[ci] += z;
 
-            const float h = layer0_height(x, z, rr, w.l0);
+            // The archipelago and the range apart: the land FRACTION counts
+            // the first alone (the range is geometry, nobody's quota), the
+            // cells count both.
+            const float hb = layer0_mask_base(x, z, rr, w.l0, 0.0f);
+            const float hr = w.l0.range.on != 0 ? range_mask(x, z, w.l0.range) : -1.0e9f;
+            const float h = hr > hb ? hr : hb;
+            if (hb > wp.sea_level && rr <= edge) arch_land += sample_area;
+            if (hr >= hb && hr > wp.sea_level) {
+                acc_range[ci] += sample_area;
+                acc_range_m[ci] += static_cast<double>(hr) * sample_area;
+            }
             if (rr > 0.95f && h > w.max_h_outer) w.max_h_outer = h;
             if (h > wp.sea_level) {
                 acc_land[ci] += sample_area;
@@ -2566,7 +2727,7 @@ SeedWorld build_world(uint64_t world_seed,
         row_prev.swap(row_cur);
     }
 
-    w.land_fraction = land_disc_area > 0.0 ? static_cast<float>(land_area / land_disc_area) : 0.0f;
+    w.land_fraction = land_disc_area > 0.0 ? static_cast<float>(arch_land / land_disc_area) : 0.0f;
     if (!wp.knee) { w.knee_raw_land = w.land_fraction; w.knee_land = w.land_fraction; }
 
     // Build cell records from the rasterised truth.
@@ -2576,6 +2737,8 @@ SeedWorld build_world(uint64_t world_seed,
         CellRecord& c = cells[i];
         c.total_area = static_cast<float>(acc_total[i]);
         c.land_area  = static_cast<float>(acc_land[i]);
+        c.range_land = static_cast<float>(acc_range[i]);
+        c.range_m    = acc_range[i] > 0.0 ? static_cast<float>(acc_range_m[i] / acc_range[i]) : 0.0f;
         if (acc_total[i] > 0.0) {
             c.cx = static_cast<float>(acc_x[i] / (acc_total[i] / sample_area));
             c.cz = static_cast<float>(acc_z[i] / (acc_total[i] / sample_area));
@@ -2594,7 +2757,7 @@ SeedWorld build_world(uint64_t world_seed,
         double outside = 0.0;
         for (size_t b = 0; b < table.size(); ++b) {
             const BiomeArchetype& a = table[b];
-            if (a.centre_radius > 0.0f || a.tier <= 0 || a.tier > table.wall.outside_tier) continue;
+            if (a.placed_by_geometry() || a.tier <= 0 || a.tier > table.wall.outside_tier) continue;
             outside += static_cast<double>(a.area_fraction);
         }
         // area_fraction is a share of the QUOTA land -- what is left once the
@@ -2904,7 +3067,7 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
             double share = 0.0;
             for (size_t b = 0; b < table.size() && b < k.biome_min.size(); ++b)
                 if (k.biome_min[b] > 0.0f)
-                    share += table[b].centre_radius > 0.0f
+                    share += table[b].placed_by_geometry()
                              ? 0.04 : static_cast<double>(table[b].area_fraction);
             if (share < 0.02) share = 0.02;
             const double want = static_cast<double>(k.count_max) * kSiteOversample;

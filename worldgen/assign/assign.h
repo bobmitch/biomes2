@@ -22,6 +22,12 @@ struct CellRecord {
     // of land, which is ANY land since v22, so a coast's mostly-sea cells
     // count and every dry point has a land cell in reach.
     bool  is_land = false;
+    // ADR-021 phase 3: the land in this cell that the OUTER RANGE made (the
+    // range term above both the sea and the continent noise), and its mean
+    // range height in mask units. A cell more than half range land is the
+    // range's, placed by geometry; the height orders it for the high row.
+    float range_land = 0.0f;
+    float range_m = 0.0f;
 
     // More than half land: what `is_land` meant before v22. The tools'
     // cell-graph readings (landmasses, the spawn cell, the per-biome density
@@ -109,6 +115,8 @@ struct AssignStats {
     // loop, and the land area taken out of the quota denominator with them.
     int    centre_cells  = 0;
     double centre_area   = 0.0;
+    int    range_cells   = 0;     // ADR-021 phase 3: placed by the outer range
+    double range_area    = 0.0;
     // Cells outside the ring that an outside-tier row did NOT take: the
     // pocket reading, which is what the allowance in r_wall is spent on.
     double outside_area  = 0.0;        // land outside the ring that was assigned

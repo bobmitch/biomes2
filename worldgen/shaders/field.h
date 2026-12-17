@@ -82,6 +82,170 @@ WG_FN float layer0_height(float x, float z, float r, float freq, int octaves, fl
 // them across space within one world.
 static const float kRegimeNorm = 4.0f;
 
+// --- ADR-021 decision 4: THE OUTER RANGE -------------------------------------
+//
+// A ring of mountains round the rings, written as a term of LAYER 0'S MASK,
+// in mask units (continent_scale metres each), and joined to the continent
+// noise by a max(). Three reasons it lives here and not as a height added
+// after layer 4, as the ring wall was:
+//
+//  - Layer 3 sees it. A range added after the biomes would stand in cells the
+//    raster calls sea: no biome, no profile, seabed sand on a 700 m peak, and
+//    validate's land coverage red everywhere on it.
+//  - LOD agreement cannot bite at its coasts. The range's own terms are
+//    sampled at voxel 0 with every period long enough for the coarsest LOD
+//    (wall_ring_radius's rule), and the max() hands its coastline to them --
+//    the continent noise, whose faded octaves are what moved a tall biome's
+//    coast at a coarse LOD (phase 1's olympus at 1.44 voxels), is far below
+//    it there. The steep outer flank pins the coast besides.
+//  - Rivers, the flats, the sites and everything else that reads the
+//    heightfield get it for nothing.
+//
+// The profile across the range is five knots in u, the radial offset from
+// the (wandering) ring over its half width: the inner foot (u -1, just under
+// the sea), the INNER RIDGE (u_in), the high VALLEY (u_val), the OUTER RIDGE
+// (u_out) and the outer foot (u +1, sea). Smoothstep between knots, so the
+// profile is C1 and every slope is the knots' arithmetic. Past the feet it
+// keeps falling, steeply, so the max() hands back to the continent noise with
+// no step.
+//
+// PASSES are seeded notches in the inner ridge: at a pass the ridge knot
+// slides to the valley's and takes its height, so the inner face becomes one
+// long ramp from the foot to the valley -- a walkable way in where everywhere
+// else the face is a cliff. SUMMITS are seeded massifs on the outer ridge.
+// Both are placed by the seed on the nominal ring (directions by rejection
+// sampling), and the notch and the massif read the CHORD between the point
+// projected onto the ring and theirs, so there is no angle anywhere
+// (invariant 9). The arrays are fixed size and only ever indexed by an
+// unrolled loop counter (CLAUDE.md: never by a run-time value in a shader).
+static const int kRangePassMax = 8;
+static const int kRangeSummitMax = 4;
+
+struct RangeParams {
+    int   on;
+    float r_m;             // the nominal ring, metres
+    float half_w;          // metres
+    float wander_m;        // plan wander of the ring's radius, 0 = a circle
+    float wander_period;
+    float crest_period;    // along-ring noise on the two ridges
+    float u_in, u_val, u_out;   // the knots, in half widths
+    float foot_in, foot_out;    // mask units, under the sea
+    float h_in, h_val, h_out;   // mask units, the seed's height factor applied
+    float n_in, n_out;          // the ridges' noise, as a share of their height
+    float fall;                 // mask units per half width past the feet
+    int   passes;
+    float pass_w;               // chord metres
+    int   summits;
+    float summit_w;             // chord metres
+    float summit_h;             // mask units, factor applied
+    float px[kRangePassMax];
+    float pz[kRangePassMax];
+    float sx[kRangeSummitMax];
+    float sz[kRangeSummitMax];
+    uint  seed;
+};
+
+// (1 - (c / w)^2)^2 inside w, 0 outside: a rational bump, C1, on the squared
+// chord so it needs no sqrt.
+WG_FN float range_bump(float c2, float w) {
+    const float w2 = w * w;
+    if (c2 >= w2) return 0.0f;
+    const float t = 1.0f - c2 / w2;
+    return t * t;
+}
+
+WG_FN float range_lerp_ss(float a, float b, float t) {
+    return a + (b - a) * wg_smoothstep(0.0f, 1.0f, t);
+}
+
+// Everything the range term knows at a point: the mask, where across it the
+// point is, and how much of a pass or a summit it stands in. validate and the
+// biome assignment read the parts; the field reads .m.
+struct RangeSample {
+    float m;        // mask units; -1e9 well away from the range
+    float u;        // across, in half widths (meaningless where m is -1e9)
+    float notch;    // 0..1, a pass
+    float summit;   // 0..1, a summit massif
+};
+
+WG_FN RangeSample range_sample(float x, float z, RangeParams p) {
+    RangeSample o;
+    o.m = -1.0e9f; o.u = 0.0f; o.notch = 0.0f; o.summit = 0.0f;
+    if (p.on == 0) return o;
+    const float r2 = x * x + z * z;
+    const float reach = 1.5f * p.half_w + p.wander_m;
+    const float lo = p.r_m - reach;
+    const float hi = p.r_m + reach;
+    if (lo <= 1.0f || r2 < lo * lo || r2 > hi * hi) return o;
+    const float r = sqrt(r2);
+    const float k = p.r_m / r;
+    const float qx = x * k;
+    const float qz = z * k;
+    float rr = p.r_m;
+    if (p.wander_m > 0.0f) {
+        const float wf = 1.0f / p.wander_period;
+        rr = rr + p.wander_m * fbm_lod(qx * wf, qz * wf, 3, 2.0f, 0.5f, p.seed, p.wander_period, 0.0f);
+    }
+    const float u = (r - rr) / p.half_w;
+    o.u = u;
+
+    float notch = 0.0f;
+    WG_UNROLL for (int i = 0; i < kRangePassMax; i = i + 1) {
+        if (i < p.passes) {
+            const float dx = qx - p.px[i];
+            const float dz = qz - p.pz[i];
+            const float b = range_bump(dx * dx + dz * dz, p.pass_w);
+            if (b > notch) notch = b;
+        }
+    }
+    float summit = 0.0f;
+    WG_UNROLL for (int j = 0; j < kRangeSummitMax; j = j + 1) {
+        if (j < p.summits) {
+            const float dx = qx - p.sx[j];
+            const float dz = qz - p.sz[j];
+            const float b = range_bump(dx * dx + dz * dz, p.summit_w);
+            if (b > summit) summit = b;
+        }
+    }
+    o.notch = notch;
+    o.summit = summit;
+
+    const float cf = 1.0f / p.crest_period;
+    const float ni = fbm_lod(qx * cf, qz * cf, 3, 2.0f, 0.5f, p.seed + 0x9E3779B1u, p.crest_period, 0.0f);
+    const float no = fbm_lod(qx * cf, qz * cf, 3, 2.0f, 0.5f, p.seed + 0x3C6EF372u, p.crest_period, 0.0f);
+    const float hval = p.h_val;
+    // ONE-SIDED on the inner ridge (the wall's v27 rule): its noise only
+    // lifts, so the cliff that is the barrier never sags into a slope a
+    // character can climb. The outer ridge's is two-sided; nothing needs it
+    // closed.
+    const float hin0 = p.h_in * (1.0f + p.n_in * 0.5f * (1.0f + ni));
+    const float hin = hin0 + (hval - hin0) * notch;
+    const float uin = p.u_in + (p.u_val - p.u_in) * notch;
+    const float hout = p.h_out * (1.0f + p.n_out * no) + p.summit_h * summit;
+
+    float h = 0.0f;
+    if (u <= -1.0f) {
+        h = p.foot_in - p.fall * (-1.0f - u);
+    } else if (u < uin) {
+        h = range_lerp_ss(p.foot_in, hin, (u + 1.0f) / (uin + 1.0f));
+    } else if (u < p.u_val) {
+        const float wv = p.u_val - uin;
+        h = wv > 1.0e-4f ? range_lerp_ss(hin, hval, (u - uin) / wv) : hval;
+    } else if (u < p.u_out) {
+        h = range_lerp_ss(hval, hout, (u - p.u_val) / (p.u_out - p.u_val));
+    } else if (u < 1.0f) {
+        h = range_lerp_ss(hout, p.foot_out, (u - p.u_out) / (1.0f - p.u_out));
+    } else {
+        h = p.foot_out - p.fall * (u - 1.0f);
+    }
+    o.m = h;
+    return o;
+}
+
+WG_FN float range_mask(float x, float z, RangeParams p) {
+    return range_sample(x, z, p).m;
+}
+
 struct Layer0Params {
     float freq;            // coarse continent noise, 1 / feature size
     int   octaves;
@@ -125,6 +289,8 @@ struct Layer0Params {
     uint  seed;
     uint  seed_fine;
     uint  seed_regime;
+    // ADR-021 phase 3: the outer range, joined to the mask by a max().
+    RangeParams range;
 };
 
 // ADR-021 decision 3: more continental near the centre, broken up through
@@ -170,9 +336,23 @@ WG_FN Layer0Noise layer0_noise(float x, float z, Layer0Params p, float voxel) {
     return o;
 }
 
-WG_FN float layer0_mask(float x, float z, float r, Layer0Params p, float voxel) {
+// The archipelago alone, without the range: what the LAND FRACTION counts,
+// since the range is placed by geometry and is nobody's quota.
+WG_FN float layer0_mask_base(float x, float z, float r, Layer0Params p, float voxel) {
     const Layer0Noise o = layer0_noise(x, z, p, voxel);
     return layer0_shape(o.n + p.land_offset, r, p.centre_floor, p.centre_radius, p.dome_amp, p.edge_drop, p.land_edge);
+}
+
+// The range joined on. A max(): continuous, never lowers anything, and where
+// the range is off or far away it returns -1e9 and changes nothing.
+WG_FN float layer0_with_range(float base, float x, float z, Layer0Params p) {
+    if (p.range.on == 0) return base;
+    const float m = range_mask(x, z, p.range);
+    return m > base ? m : base;
+}
+
+WG_FN float layer0_mask(float x, float z, float r, Layer0Params p, float voxel) {
+    return layer0_with_range(layer0_mask_base(x, z, r, p, voxel), x, z, p);
 }
 
 // The shelf's width where the regime reads `regime`. Never below a tenth of

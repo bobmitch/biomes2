@@ -22,7 +22,7 @@ void validate_archetypes(const ArchetypeTable& t) {
     //    land comes out of the denominator before the quotas are computed,
     //    and the nine that remain still share exactly 1.
     double sum = 0.0;
-    for (const auto& b : t.biomes) if (b.centre_radius <= 0.0f) sum += b.area_fraction;
+    for (const auto& b : t.biomes) if (!b.placed_by_geometry()) sum += b.area_fraction;
     if (std::fabs(sum - 1.0) > 1e-4) {
         std::ostringstream o;
         o << "area_fraction over the quota rows sums to " << sum << ", expected 1.0 +/- 1e-4";
@@ -46,6 +46,9 @@ void validate_archetypes(const ArchetypeTable& t) {
             if (b.centre_radius >= 1.0f) {
                 errs.push_back(b.name + ": centre_radius is a normalised radius and must be under 1");
             }
+        } else if (b.on_range) {
+            if (b.area_fraction != 0.0f)
+                errs.push_back(b.name + ": placed by the range, so area_fraction must be 0");
         } else if (b.area_fraction <= 0.0f) {
             errs.push_back(b.name + ": area_fraction must be positive");
         }
@@ -61,7 +64,7 @@ void validate_archetypes(const ArchetypeTable& t) {
         double outside = 0.0;
         int    rows = 0;
         for (const auto& b : t.biomes) {
-            if (b.centre_radius > 0.0f || b.tier <= 0 || b.tier > t.wall.outside_tier) continue;
+            if (b.placed_by_geometry() || b.tier <= 0 || b.tier > t.wall.outside_tier) continue;
             outside += b.area_fraction;
             ++rows;
         }
@@ -929,6 +932,80 @@ ArchetypeTable load_archetypes(const std::string& path) {
             t.biomes[i].adjacency_mask |= (1u << j);
             t.biomes[j].adjacency_mask |= (1u << i);
         }
+    }
+
+    // ADR-021 decision 4: the outer range, read after the biomes so its two
+    // rows resolve by name; an unknown name refuses the table, as every name
+    // here does. Absent or `enabled` false is no range at all.
+    if (root.has("range")) {
+        const jsonlite::Value& rv = root.obj.at("range");
+        RangeTable& rt = t.range;
+        rt.present = !rv.has("enabled") || rv.boolean("enabled");
+        auto num = [&](const char* k, float& v) { if (rv.has(k)) v = static_cast<float>(rv.number(k)); };
+        num("radius_m", rt.radius_m);
+        num("half_width_m", rt.half_width_m);
+        num("wander_m", rt.wander_m);
+        num("wander_period_m", rt.wander_period_m);
+        num("crest_period_m", rt.crest_period_m);
+        num("u_inner", rt.u_inner);
+        num("u_valley", rt.u_valley);
+        num("u_outer", rt.u_outer);
+        num("foot_inner_m", rt.foot_inner_m);
+        num("foot_outer_m", rt.foot_outer_m);
+        num("inner_m", rt.inner_m);
+        num("valley_m", rt.valley_m);
+        num("outer_m", rt.outer_m);
+        num("inner_noise", rt.inner_noise);
+        num("outer_noise", rt.outer_noise);
+        num("pass_spread_cos", rt.pass_spread_cos);
+        num("pass_width_m", rt.pass_width_m);
+        num("summit_spread_cos", rt.summit_spread_cos);
+        num("summit_width_m", rt.summit_width_m);
+        num("summit_m", rt.summit_m);
+        num("high_share", rt.high_share);
+        if (rv.has("passes")) rt.passes = static_cast<int>(rv.number("passes"));
+        if (rv.has("summits")) rt.summits = static_cast<int>(rv.number("summits"));
+        if (rv.has("factor")) {
+            const jsonlite::Array& f = rv.array("factor");
+            if (f.size() != 2) throw std::runtime_error("archetypes: range factor needs [lo, hi]");
+            rt.factor_lo = static_cast<float>(f[0].num);
+            rt.factor_hi = static_cast<float>(f[1].num);
+        }
+        auto row = [&](const char* k) {
+            const std::string nm = rv.string(k);
+            for (size_t e = 0; e < t.size(); ++e) if (t.biomes[e].name == nm) return static_cast<int>(e);
+            throw std::runtime_error(std::string("archetypes: range ") + k + " names unknown biome " + nm);
+        };
+        rt.high_row = row("high_biome");
+        rt.low_row  = row("low_biome");
+        if (rt.high_row == rt.low_row)
+            throw std::runtime_error("archetypes: range high_biome and low_biome must differ");
+        if (rt.present) {
+            t.biomes[size_t(rt.high_row)].on_range = true;
+            t.biomes[size_t(rt.low_row)].on_range = true;
+        }
+        // The knots in order inside the feet, or a segment runs backwards;
+        // the counts inside the field's fixed arrays, or they are cut off in
+        // silence; the factor ordered; and the inner ridge's run long enough
+        // that the profile is a slope, not a step.
+        if (!(-1.0f < rt.u_inner && rt.u_inner < rt.u_valley && rt.u_valley < rt.u_outer && rt.u_outer < 1.0f))
+            throw std::runtime_error("archetypes: range needs -1 < u_inner < u_valley < u_outer < 1");
+        if (rt.passes < 0 || rt.passes > 8 || rt.summits < 0 || rt.summits > 4)   // field.h kRangePassMax, kRangeSummitMax (static_assert in world.cpp)
+            throw std::runtime_error("archetypes: range passes and summits must fit the field's arrays");
+        if (!(rt.radius_m > 0.0f && rt.half_width_m > 0.0f && rt.wander_period_m > 0.0f &&
+              rt.crest_period_m > 0.0f && rt.pass_width_m > 0.0f && rt.summit_width_m > 0.0f &&
+              rt.factor_lo > 0.0f && rt.factor_lo <= rt.factor_hi &&
+              rt.high_share > 0.0f && rt.high_share < 1.0f &&
+              rt.foot_inner_m < 0.0f && rt.foot_outer_m < 0.0f))
+            throw std::runtime_error("archetypes: range sizes, periods and widths must be positive, the feet "
+                                     "under the sea, factor 0 < lo <= hi, high_share in (0, 1)");
+        // Its noise is sampled at voxel 0 (it moves the coast and a ridge's
+        // position, wall_ring_radius's rule), so every period must still be
+        // resolved at the coarsest LOD: four 64 m voxels over the finest
+        // octave of a 3-octave fbm.
+        if (rt.wander_period_m < 4.0f * 256.0f || rt.crest_period_m < 4.0f * 256.0f)
+            throw std::runtime_error("archetypes: range wander_period_m and crest_period_m must be at least "
+                                     "1024 m, or a coarse LOD cannot resolve the unfaded noise");
     }
 
     // ADR-015 decision 6: a site kind's biome list, resolved now that the

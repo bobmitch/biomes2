@@ -18963,6 +18963,46 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  ux * cr, sw.wall_crest_m * 0.45f, uz * cr, yaw);
                 }
             }
+            // ADR-021 phase 3: the outer range -- the seed's height factor,
+            // each summit's apex (which one is TRUE is printed: this is the
+            // engine's report, not the player's map) and each pass, as --cam
+            // lines. A summit is seen from 2.5 km inside it, a pass from 900 m
+            // inside its notch, both looking out; forward = (sin yaw, cos yaw).
+            {
+                const worldgen::SeedWorld& sw = g_renderer.world().world();
+                if (sw.l0.range.on != 0) {
+                    std::vector<worldgen::RangePoint> sp, pp;
+                    worldgen::range_points(sw, wg.params(), wg.table(), sp, pp);
+                    std::fprintf(sf, "           range: ring %.0f m, half width %.0f m, height factor %.2f, "
+                                     "%zu summits (the true one is %d), %zu passes\n",
+                                 sw.l0.range.r_m, sw.l0.range.half_w, sw.range_factor, sp.size(),
+                                 sw.true_summit, pp.size());
+                    // Each eye clear of the ground UNDER IT as well: 900 m in
+                    // front of a pass is often an island hill, and an eye
+                    // inside rock sees only the mesh's skirts.
+                    auto eye = [&](float x, float z, float want) {
+                        const float g = worldgen::terrain_height(sw, wg.params(), wg.table(), x, z,
+                                                                 std::sqrt(x * x + z * z) / wg.params().radius);
+                        return (std::max)(want, (std::max)(g, 0.0f) + 40.0f);
+                    };
+                    for (size_t k = 0; k < sp.size(); ++k) {
+                        const float d = std::sqrt(sp[k].x * sp[k].x + sp[k].z * sp[k].z);
+                        const float ux = sp[k].x / d, uz = sp[k].z / d;
+                        const float cx = sp[k].x - ux * 2500.0f, cz = sp[k].z - uz * 2500.0f;
+                        std::fprintf(sf, "             summit %zu%s %4.0f m  at (%.0f, %.0f)  --cam %.0f %.0f %.0f %.3f 0.12\n",
+                                     k, int(k) == sw.true_summit ? "*" : " ", sp[k].y, sp[k].x, sp[k].z,
+                                     cx, eye(cx, cz, sp[k].y * 0.55f), cz, std::atan2(ux, uz));
+                    }
+                    for (size_t k = 0; k < pp.size(); ++k) {
+                        const float d = std::sqrt(pp[k].x * pp[k].x + pp[k].z * pp[k].z);
+                        const float ux = pp[k].x / d, uz = pp[k].z / d;
+                        const float cx = pp[k].x - ux * 900.0f, cz = pp[k].z - uz * 900.0f;
+                        std::fprintf(sf, "             pass %zu    %4.0f m  at (%.0f, %.0f)  --cam %.0f %.0f %.0f %.3f 0.05\n",
+                                     k, pp[k].y, pp[k].x, pp[k].z, cx,
+                                     eye(cx, cz, (std::max)(pp[k].y, 0.0f) + 60.0f), cz, std::atan2(ux, uz));
+                    }
+                }
+            }
             // Placed caves: the nearest few to spawn, each as a --cam that
             // stands 25 m behind its mouth looking in. Insert in the window
             // jumps from cave to cave.

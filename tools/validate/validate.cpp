@@ -113,6 +113,23 @@ struct SeedResult {
     bool  spawn_coastal = false;
     bool  spawn_calmest = false;
     float slope_gentle = 1.0f;  // share of land under 30 degrees
+    float range_cliff = 0.0f;   // ADR-021 phase 3: share of the range's land over 50 degrees
+    float range_share = 0.0f;   // the range's land as a share of all land (geometry, no quota)
+    // ADR-021 phase 3: the outer range.
+    bool  range_on = false;
+    int   range_passes = 0, range_summits = 0;        // placed
+    int   range_true = -1;                           // the true summit's index
+    int   range_true_rank = -1;                      // its rank by apex height (0 highest)
+    int   range_true_quad = -1;                      // its bearing's quadrant
+    float range_apex_min = 0.0f, range_apex_max = 0.0f;   // summit apex heights, metres
+    float range_ridge_max = 0.0f;   // the outer ridge's highest point outside the summits
+    float range_sep_max = -1.0f;    // the largest dot between two summit directions
+    int   range_flank_dry = 0;      // bearings where the outer flank does not reach the sea
+    int   range_flank_n = 0;
+    float range_valley_open = 0.0f;     // share of the valley the inner walk reaches
+    float range_valley_leak = 0.0f;     // ... with every pass blocked
+    int   range_passes_open = 0;        // passes the walk climbs through into the valley
+    float range_factor = 0.0f;
     float lod_worst = 0.0f;     // worst |h(LOD) - h(0)| as a multiple of that voxel
     float lod_x = 0.0f, lod_z = 0.0f, lod_voxel = 0.0f;   // where, for the report
     int   adj_a = -1, adj_b = -1;   // the first authored adjacency pair broken
@@ -246,19 +263,23 @@ static SeedResult eval_seed(uint64_t world_seed,
     // (count == 0 is a failure for every row), and its area is a reading.
     double quota_land = total_land;
     for (size_t b = 0; b < nb; ++b)
-        if (table[b].centre_radius > 0.0f) quota_land -= got[b];
+        if (table[b].placed_by_geometry()) quota_land -= got[b];
 
     out.biome_cells.assign(nb, 0);
     out.biome_share.assign(nb, 0.0f);
     for (size_t b = 0; b < nb; ++b) {
-        const bool geometric = table[b].centre_radius > 0.0f;
+        const bool geometric = table[b].placed_by_geometry();
         const double denom = geometric ? total_land : quota_land;
         const double actual = denom > 0.0 ? got[b] / denom : 0.0;
         out.biome_cells[b] = count[b];
         out.biome_share[b] = static_cast<float>(actual);
         if (count[b] == 0) { out.missing_biomes += 1; }
         else { mean_na[b] /= count[b]; }
-        if (geometric) { out.centre_share = static_cast<float>(actual); continue; }
+        if (geometric) {
+            if (table[b].on_range) out.range_share += static_cast<float>(actual);
+            else out.centre_share = static_cast<float>(actual);
+            continue;
+        }
         const double target = table[b].area_fraction;
         const double rel = std::fabs(actual - target) / target;
         if (rel > out.max_quota_err) {
@@ -343,10 +364,17 @@ static SeedResult eval_seed(uint64_t world_seed,
     {
         std::vector<int> comp(n, -1);
         std::vector<int> stack;
+        // ADR-021 phase 3: the archipelago's landmasses. The range is one
+        // ring of land touching most of the outer islands, so counted it
+        // would make one landmass of nearly everything -- through cliffs a
+        // player cannot climb except at a pass. Its own reading is `range`.
+        auto arch_land = [&cells](int i) {
+            return cells[i].mostly_land() && !(cells[i].range_land > 0.5f * cells[i].land_area);
+        };
         int land_total = 0;
-        for (int i = 0; i < n; ++i) if (cells[i].mostly_land()) ++land_total;
+        for (int i = 0; i < n; ++i) if (arch_land(i)) ++land_total;
         for (int i = 0; i < n; ++i) {
-            if (!cells[i].mostly_land() || comp[i] >= 0) continue;
+            if (!arch_land(i) || comp[i] >= 0) continue;
             const int id = out.landmasses++;
             int size = 0;
             comp[i] = id;
@@ -356,7 +384,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                 ++size;
                 for (int k = graph.offset[c]; k < graph.offset[c + 1]; ++k) {
                     const int nb2 = graph.list[k];
-                    if (comp[nb2] >= 0 || !cells[nb2].mostly_land()) continue;
+                    if (comp[nb2] >= 0 || !arch_land(nb2)) continue;
                     comp[nb2] = id;
                     stack.push_back(nb2);
                 }
@@ -745,14 +773,30 @@ static SeedResult eval_seed(uint64_t world_seed,
     {
         const int   SG = 192;
         const float R = wp.radius, ss = 2.0f * R / SG, e = 4.0f;
-        int land_n = 0, gentle = 0;
+        int land_n = 0, gentle = 0, range_n = 0, range_steep = 0;
         for (int gj = 0; gj < SG; ++gj) {
             const float z = -R + (gj + 0.5f) * ss;
             for (int gi = 0; gi < SG; ++gi) {
                 const float x = -R + (gi + 0.5f) * ss;
                 const float rr = std::sqrt(x * x + z * z) / R;
                 if (rr > 1.0f) continue;
-                if (layer0_height(x, z, rr, w.l0) <= wp.sea_level) continue;
+                // The archipelago's walkability (ADR-021 phase 3): the range is
+                // steep by design, its inner face a cliff, so it is counted
+                // apart -- range_cliff is the share of its land over 50 degrees,
+                // the character's climb.
+                const float hb = layer0_mask_base(x, z, rr, w.l0, 0.0f);
+                const float hr = w.l0.range.on != 0 ? range_mask(x, z, w.l0.range) : -1.0e9f;
+                const bool on_range = hr > wp.sea_level && hr >= hb;
+                if (on_range) {
+                    ++range_n;
+                    const float h0 = terrain_height(w, wp, table, x, z, rr);
+                    const float hx = terrain_height(w, wp, table, x + e, z, std::sqrt((x + e) * (x + e) + z * z) / R);
+                    const float hz = terrain_height(w, wp, table, x, z + e, std::sqrt(x * x + (z + e) * (z + e)) / R);
+                    const float gx = (hx - h0) / e, gz = (hz - h0) / e;
+                    if (gx * gx + gz * gz > 1.4202f) ++range_steep;   // tan(50 deg)^2
+                    continue;
+                }
+                if (hb <= wp.sea_level) continue;
                 ++land_n;
                 const float h0 = terrain_height(w, wp, table, x, z, rr);
                 const float hx = terrain_height(w, wp, table, x + e, z,
@@ -765,6 +809,168 @@ static SeedResult eval_seed(uint64_t world_seed,
             }
         }
         out.slope_gentle = land_n > 0 ? static_cast<float>(gentle) / land_n : 1.0f;
+        out.range_cliff = range_n > 0 ? static_cast<float>(range_steep) / range_n : 0.0f;
+    }
+
+    // --- ADR-021 phase 3: the outer range ---
+    // What the ADR asks of it: its summits placed, apart, and the highest
+    // points it has; its outer flank in the sea all round; the true summit
+    // chosen by nothing visible (its index, rank and bearing tallied over
+    // the seeds); and how hard the WALK in is -- a flood from inside the inner
+    // foot at the character's 50 degree climb, swimming allowed, kept to the
+    // inner side of the outer ridge, run once as built and once with every
+    // pass blocked. A reading, not a seal (decision 4: boats, digging and
+    // building over it are allowed); what it says is whether the passes are
+    // the way in.
+    if (w.l0.range.on != 0) {
+        const RangeParams& rp = w.l0.range;
+        const RangeTable& rt = table.range;
+        const float R = wp.radius;
+        out.range_on = true;
+        out.range_passes = rp.passes;
+        out.range_summits = rp.summits;
+        out.range_true = w.true_summit;
+        out.range_factor = w.range_factor;
+        auto hat = [&](float x, float z) {
+            return terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / R);
+        };
+        auto ring_r = [&](float dx, float dz) { return range_ring_radius(rp, dx, dz); };
+        // Summit apexes: the highest terrain over a window round each massif.
+        std::vector<RangePoint> sp, pp;
+        range_points(w, wp, table, sp, pp);
+        std::vector<float> apex(static_cast<size_t>(rp.summits), -1.0e9f);
+        for (int s = 0; s < rp.summits; ++s) {
+            const float dx = rp.sx[s] / rp.r_m, dz = rp.sz[s] / rp.r_m;
+            apex[static_cast<size_t>(s)] = sp[static_cast<size_t>(s)].y;
+            for (int t = 0; t < s; ++t) {
+                const float d = dx * rp.sx[t] / rp.r_m + dz * rp.sz[t] / rp.r_m;
+                if (d > out.range_sep_max) out.range_sep_max = d;
+            }
+        }
+        if (rp.summits > 0) {
+            out.range_apex_min = *std::min_element(apex.begin(), apex.end());
+            out.range_apex_max = *std::max_element(apex.begin(), apex.end());
+            if (w.true_summit >= 0) {
+                int rank = 0;
+                for (int s = 0; s < rp.summits; ++s)
+                    if (apex[static_cast<size_t>(s)] > apex[static_cast<size_t>(w.true_summit)]) ++rank;
+                out.range_true_rank = rank;
+                const float ang = std::atan2(rp.sz[w.true_summit], rp.sx[w.true_summit]);
+                out.range_true_quad = static_cast<int>(std::floor((ang + 3.14159265f) / (0.5f * 3.14159265f))) & 3;
+            }
+        }
+        // Round the ring: the outer ridge's highest point clear of every
+        // summit's massif, and whether the outer flank is in the sea.
+        const int NB = 720;
+        for (int k = 0; k < NB; ++k) {
+            const float ang = 6.2831853f * static_cast<float>(k) / NB;
+            const float dx = std::cos(ang), dz = std::sin(ang);
+            const float rr = ring_r(dx, dz);
+            bool near_summit = false;
+            for (int s = 0; s < rp.summits; ++s) {
+                const float cx = dx * rp.r_m - rp.sx[s], cz = dz * rp.r_m - rp.sz[s];
+                if (cx * cx + cz * cz < rp.summit_w * rp.summit_w) near_summit = true;
+            }
+            if (!near_summit) {
+                for (int b = -6; b <= 6; ++b) {
+                    const float across = rr + rp.half_w * (rp.u_out + 0.4f * static_cast<float>(b) / 6.0f);
+                    const float h = hat(dx * across, dz * across);
+                    if (h > out.range_ridge_max) out.range_ridge_max = h;
+                }
+            }
+            const float fx = dx * (rr + 1.05f * rp.half_w), fz = dz * (rr + 1.05f * rp.half_w);
+            ++out.range_flank_n;
+            if (hat(fx, fz) >= wp.sea_level) ++out.range_flank_dry;
+        }
+        // The walk in. A 30 m grid over the annulus from well inside the
+        // inner foot to the outer ridge's crest; heights once.
+        const float cell = 30.0f;
+        const float outer = rp.r_m + rp.wander_m + rp.half_w * rp.u_out;
+        const float inner = rp.r_m - rp.wander_m - 1.6f * rp.half_w;
+        const int G = static_cast<int>(std::ceil(2.0f * outer / cell));
+        std::vector<float> hg(static_cast<size_t>(G) * G, 0.0f);
+        std::vector<signed char> zone(static_cast<size_t>(G) * G, -1);   // -1 out, 0 inside/seed, 1 range, 2 valley
+        std::vector<char> pass_zone(static_cast<size_t>(G) * G, 0);
+        std::vector<float> uu(static_cast<size_t>(G) * G, 0.0f);
+        for (int j = 0; j < G; ++j) {
+            const float z = -outer + (j + 0.5f) * cell;
+            for (int i = 0; i < G; ++i) {
+                const float x = -outer + (i + 0.5f) * cell;
+                const float r2 = x * x + z * z;
+                if (r2 > outer * outer || r2 < inner * inner) continue;
+                const RangeSample rs = range_sample(x, z, rp);
+                const float rr = std::sqrt(r2);
+                const float u = rs.m > -1.0e8f ? rs.u : (rr < rp.r_m ? -2.0f : 2.0f);
+                if (u > rp.u_out) continue;
+                const size_t k = static_cast<size_t>(j) * G + i;
+                const float h = hat(x, z);
+                hg[k] = h > wp.sea_level ? h : wp.sea_level;   // the water's surface: swimming
+                uu[k] = u;
+                zone[k] = u <= -1.0f ? 0 : (u > rp.u_in + 0.1f && u < rp.u_out - 0.1f && h > wp.sea_level ? 2 : 1);
+                pass_zone[k] = (rs.notch > 0.02f && u > -1.0f && u < rp.u_val) ? 1 : 0;
+            }
+        }
+        // Walkable is a property of the GROUND, not of the step: a character
+        // cannot stand on ground steeper than 50 degrees whichever way it
+        // faces, and testing each step's own slope let the flood zig-zag
+        // diagonally up any face under about 59 degrees (the passes-blocked
+        // walk reached 95% of the valley). Central differences over the grid;
+        // water is swum.
+        std::vector<char> walk(hg.size(), 0);
+        for (int j = 1; j + 1 < G; ++j) {
+            for (int i = 1; i + 1 < G; ++i) {
+                const size_t k = static_cast<size_t>(j) * G + i;
+                if (zone[k] < 0) continue;
+                if (hg[k] <= wp.sea_level) { walk[k] = 1; continue; }
+                const float gx = (hg[k + 1] - hg[k - 1]) / (2.0f * cell);
+                const float gz = (hg[k + static_cast<size_t>(G)] - hg[k - static_cast<size_t>(G)]) / (2.0f * cell);
+                walk[k] = (gx * gx + gz * gz <= 1.4202f) ? 1 : 0;   // tan(50 deg)^2
+            }
+        }
+        auto flood = [&](bool block_passes, std::vector<char>& seen) {
+            seen.assign(hg.size(), 0);
+            std::vector<int> st;
+            for (size_t k = 0; k < hg.size(); ++k)
+                if (zone[k] == 0) { seen[k] = 1; st.push_back(static_cast<int>(k)); }
+            const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+            while (!st.empty()) {
+                const int k = st.back(); st.pop_back();
+                const int i = k % G, j = k / G;
+                for (int q = 0; q < 8; ++q) {
+                    const int ni = i + di[q], nj = j + dj[q];
+                    if (ni < 0 || nj < 0 || ni >= G || nj >= G) continue;
+                    const size_t nk = static_cast<size_t>(nj) * G + ni;
+                    if (seen[nk] || zone[nk] < 0 || !walk[nk]) continue;
+                    if (block_passes && pass_zone[nk]) continue;
+                    seen[nk] = 1;
+                    st.push_back(static_cast<int>(nk));
+                }
+            }
+        };
+        std::vector<char> seen_a, seen_b;
+        flood(false, seen_a);
+        flood(true, seen_b);
+        long long valley = 0, va = 0, vb = 0;
+        std::vector<char> pass_open(static_cast<size_t>(rp.passes), 0);
+        for (size_t k = 0; k < hg.size(); ++k) {
+            if (zone[k] != 2) continue;
+            ++valley;
+            if (seen_a[k]) {
+                ++va;
+                const int i = static_cast<int>(k % G), j = static_cast<int>(k / G);
+                const float x = -outer + (i + 0.5f) * cell, z = -outer + (j + 0.5f) * cell;
+                const float k2 = rp.r_m / std::sqrt(x * x + z * z);
+                for (int p = 0; p < rp.passes; ++p) {
+                    const float cx = x * k2 - rp.px[p], cz = z * k2 - rp.pz[p];
+                    if (cx * cx + cz * cz < rp.pass_w * rp.pass_w) pass_open[static_cast<size_t>(p)] = 1;
+                }
+            }
+            if (seen_b[k]) ++vb;
+        }
+        out.range_valley_open = valley > 0 ? static_cast<float>(va) / valley : 0.0f;
+        out.range_valley_leak = valley > 0 ? static_cast<float>(vb) / valley : 0.0f;
+        for (int p = 0; p < rp.passes; ++p) out.range_passes_open += pass_open[static_cast<size_t>(p)];
+        (void)rt;
     }
 
     // --- LOD agreement ---
@@ -1897,6 +2103,13 @@ struct Summary {
     float mean_knee_ms = 0.0f, max_knee_ms = 0.0f;
     float mean_reach = 0.0f, min_reach = 2.0f, max_reach = 0.0f;
     double ring_land[5] = {0, 0, 0, 0, 0}, ring_cells[5] = {0, 0, 0, 0, 0}, ring_mass[5] = {0, 0, 0, 0, 0};
+    // ADR-021 phase 3: the outer range.
+    int    range_seeds = 0, range_failures = 0;
+    int    range_short_passes = 0, range_short_summits = 0, range_low_summit = 0, range_dry_flank = 0;
+    int    range_true_idx[4] = {0, 0, 0, 0}, range_true_rank[4] = {0, 0, 0, 0}, range_true_quad[4] = {0, 0, 0, 0};
+    double range_open = 0.0, range_leak = 0.0, range_passes_open = 0.0, range_share = 0.0, range_cliff = 0.0;
+    float  range_leak_max = 0.0f, range_open_min = 2.0f, range_margin_min = 1.0e9f;
+    float  range_apex_lo = 1.0e9f, range_apex_hi = 0.0f;
     float mean_shelf_km2 = 0.0f, max_shelf_km2 = 0.0f;
     int   reach_biome_hist[16] = {0};   // seeds by biomes reachable on foot
     int   reach_all_biomes = 0;         // seeds where every present biome is reachable
@@ -2167,6 +2380,38 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.mean_knee_ms += r.knee_ms;
         sm.max_knee_ms = std::max(sm.max_knee_ms, r.knee_ms);
         sm.mean_reach += r.reach_share;
+        if (r.range_on) {
+            ++sm.range_seeds;
+            bool bad = false;
+            if (r.range_passes < table.range.passes) { ++sm.range_short_passes; bad = true; }
+            if (r.range_summits < table.range.summits) { ++sm.range_short_summits; bad = true; }
+            if (r.range_summits > 0 && r.range_apex_min <= r.range_ridge_max) {
+                ++sm.range_low_summit; bad = true;
+                std::fprintf(stderr, "  range: seed index %d, a summit at %.0f m against the ridge's %.0f m\n",
+                             s, r.range_apex_min, r.range_ridge_max);
+            }
+            if (r.range_flank_dry > 0) {
+                ++sm.range_dry_flank; bad = true;
+                std::fprintf(stderr, "  range: seed index %d, the outer flank stays dry on %d of %d bearings\n",
+                             s, r.range_flank_dry, r.range_flank_n);
+            }
+            if (bad) ++sm.range_failures;
+            if (r.range_true >= 0 && r.range_true < 4) ++sm.range_true_idx[r.range_true];
+            if (r.range_true_rank >= 0 && r.range_true_rank < 4) ++sm.range_true_rank[r.range_true_rank];
+            if (r.range_true_quad >= 0 && r.range_true_quad < 4) ++sm.range_true_quad[r.range_true_quad];
+            sm.range_open += r.range_valley_open;
+            sm.range_leak += r.range_valley_leak;
+            sm.range_passes_open += r.range_passes_open;
+            sm.range_share += r.range_share;
+            sm.range_cliff += r.range_cliff;
+            sm.range_leak_max = std::max(sm.range_leak_max, r.range_valley_leak);
+            sm.range_open_min = std::min(sm.range_open_min, r.range_valley_open);
+            if (r.range_summits > 0) {
+                sm.range_margin_min = std::min(sm.range_margin_min, r.range_apex_min - r.range_ridge_max);
+                sm.range_apex_lo = std::min(sm.range_apex_lo, r.range_apex_min);
+                sm.range_apex_hi = std::max(sm.range_apex_hi, r.range_apex_max);
+            }
+        }
         for (int k = 0; k < 5; ++k) {
             sm.ring_land[k] += r.ring_land[k];
             sm.ring_cells[k] += r.ring_cells[k];
@@ -3007,6 +3252,9 @@ int main(int argc, char** argv) {
         // amplitudes (std at the centre, std through the middle and out) and
         // its two knots (shares of the land's area).
         else if (!std::strcmp(argv[i], "--no-regime-bias"))         wp.regime_bias = false;
+        // ADR-021 phase 3: the outer range, and its plan wander on its own.
+        else if (!std::strcmp(argv[i], "--no-range"))               wp.range = false;
+        else if (!std::strcmp(argv[i], "--no-range-wander"))        wp.range_wander = false;
         else if (!std::strcmp(argv[i], "--regime-bias") && i + 2 < argc) {
             wp.regime_bias_centre = static_cast<float>(std::atof(argv[++i]));
             wp.regime_bias_outer = static_cast<float>(std::atof(argv[++i]));
@@ -4227,6 +4475,37 @@ int main(int argc, char** argv) {
                       s.mean_landmasses, s.max_landmasses,
                       100.0 * s.mean_home_share, 100.0 * s.min_home_share);
         std::printf("  %-18s %-6s %s\n", "islandness", "n/a", d);
+        if (s.range_seeds > 0) {
+            const double inv = 1.0 / s.range_seeds;
+            std::snprintf(d, sizeof(d), "%d seeds short of passes, %d of summits, %d with a summit no higher than "
+                          "the ridge (closest %.0f m over it), %d with a dry outer flank; summits %.0f-%.0f m; "
+                          "%.1f%% of land, %.0f%% of it over 50 degrees",
+                          s.range_short_passes, s.range_short_summits, s.range_low_summit,
+                          static_cast<double>(s.range_margin_min), s.range_dry_flank,
+                          static_cast<double>(s.range_apex_lo), static_cast<double>(s.range_apex_hi),
+                          100.0 * s.range_share * inv, 100.0 * s.range_cliff * inv);
+            std::printf("  %-18s %-6s %s\n", "range", s.range_failures == 0 ? "PASS" : "FAIL", d);
+            std::snprintf(d, sizeof(d), "the walk in (50 degrees, swimming, from inside): %.1f%% of the valley "
+                          "(min %.1f%%), %.1f of %d passes climbed; with every pass blocked %.1f%% (max %.1f%%)",
+                          100.0 * s.range_open * inv, 100.0 * s.range_open_min, s.range_passes_open * inv,
+                          table.range.passes, 100.0 * s.range_leak * inv, 100.0 * s.range_leak_max);
+            std::printf("  %-18s %-6s %s\n", "", "", d);
+            // chi-square against flat, 3 degrees of freedom: 7.8 is p 0.05,
+            // 11.3 p 0.01. Over the seeds with every summit placed.
+            auto chi = [&](const int* h) {
+                const double e = 0.25 * (h[0] + h[1] + h[2] + h[3]);
+                double c = 0.0;
+                for (int q = 0; q < 4; ++q) c += e > 0.0 ? (h[q] - e) * (h[q] - e) / e : 0.0;
+                return c;
+            };
+            std::snprintf(d, sizeof(d), "true summit by index %d/%d/%d/%d, by height rank %d/%d/%d/%d, by "
+                          "quadrant %d/%d/%d/%d (each should be flat: chi-square %.1f, %.1f, %.1f; p 0.01 at 11.3)",
+                          s.range_true_idx[0], s.range_true_idx[1], s.range_true_idx[2], s.range_true_idx[3],
+                          s.range_true_rank[0], s.range_true_rank[1], s.range_true_rank[2], s.range_true_rank[3],
+                          s.range_true_quad[0], s.range_true_quad[1], s.range_true_quad[2], s.range_true_quad[3],
+                          chi(s.range_true_idx), chi(s.range_true_rank), chi(s.range_true_quad));
+            std::printf("  %-18s %-6s %s\n", "", "", d);
+        }
         {
             // ADR-021 phase 2: the same by ring, centre outward. Land is the
             // share of cells that are mostly land; mass is the size of the
@@ -4522,6 +4801,7 @@ int main(int argc, char** argv) {
                          land_mean_ok &&
                          s.river_failures == 0 && s.lod_failures == 0 &&
                          s.seam_failures == 0 && s.cover_failures == 0 &&
+                         s.range_failures == 0 &&
                          s.tree_failures == 0 &&
                          s.rock_failures == 0 && s.flat_failures == 0 && s.site_failures == 0 &&
                          s.forage_failures == 0 &&

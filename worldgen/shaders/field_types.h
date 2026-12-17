@@ -22,6 +22,15 @@
 #define WG_FN
 #endif
 
+// A loop over a fixed-size array the shader must unroll, so the array is only
+// ever indexed by a compile-time constant (CLAUDE.md: an index known only at
+// run time puts the array in scratch memory). Nothing in C++.
+#ifdef __cplusplus
+#define WG_UNROLL
+#else
+#define WG_UNROLL [unroll]
+#endif
+
 #ifdef __cplusplus
 
 #include <algorithm>

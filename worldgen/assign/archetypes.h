@@ -35,6 +35,12 @@ struct BiomeArchetype {
     // minus 13% around any fixed area_fraction, against a quota tolerance of
     // 10%. A fixed fraction fails the quota check on both tails.
     float    centre_radius    = 0.0f;
+    // ADR-021 phase 3: a row placed by the OUTER RANGE (RangeTable's high
+    // and low rows). Like centre_radius, geometry and not a quota: its land
+    // is out of the denominator and area_fraction must be 0. Set by the
+    // loader from the range block, not read from the row.
+    bool     on_range         = false;
+    bool placed_by_geometry() const { return centre_radius > 0.0f || on_range; }
 
     // --- height profile (layer 4) ---
     float    base_elevation = 0.0f;
@@ -607,6 +613,47 @@ struct SpawnTable {
     bool  present = false;
 };
 
+// ADR-021 decision 4: the outer range. Metres throughout; the field takes
+// them in mask units (worldgen::make_range divides by continent_scale and
+// applies the seed's height factor). field.h's RangeParams has the profile.
+struct RangeTable {
+    bool  present = false;
+    float radius_m        = 8800.0f;   // the nominal ring
+    float half_width_m    = 1100.0f;
+    float wander_m        = 250.0f;    // plan wander of the ring's radius
+    float wander_period_m = 4000.0f;
+    float crest_period_m  = 1600.0f;   // along-ring noise on the two ridges
+    // The profile's knots, in half widths from the ring's centre line
+    // (-1 inner foot, +1 outer foot), and their heights in metres.
+    float u_inner  = -0.70f;
+    float u_valley = -0.20f;
+    float u_outer  =  0.35f;
+    float foot_inner_m = -40.0f;
+    float foot_outer_m = -140.0f;
+    float inner_m  = 380.0f;
+    float valley_m = 250.0f;
+    float outer_m  = 460.0f;
+    float inner_noise = 0.25f;         // share of the ridge's height
+    float outer_noise = 0.25f;
+    // Per seed, every height over the sea is scaled by a factor drawn
+    // uniformly in [lo, hi] (decision 4's "per-seed height factor").
+    float factor_lo = 0.85f, factor_hi = 1.20f;
+    // Passes: notches in the inner ridge, seeded on the ring, no two closer
+    // than spread_cos (a dot product, so no angle).
+    int   passes = 6;
+    float pass_spread_cos = 0.766f;
+    float pass_width_m = 500.0f;       // chord half width of the notch
+    // Summits: massifs on the outer ridge, the same way.
+    int   summits = 4;
+    float summit_spread_cos = 0.5f;
+    float summit_width_m = 700.0f;
+    float summit_m = 260.0f;
+    // Which biome rows the range takes: `high_row` the highest high_share of
+    // the range's land cells by height, `low_row` the rest. Indices.
+    int   high_row = -1, low_row = -1;
+    float high_share = 0.35f;
+};
+
 struct ArchetypeTable {
     std::vector<BiomeArchetype> biomes;
     float sea_level = 0.0f;
@@ -617,6 +664,7 @@ struct ArchetypeTable {
     CaveTable caves;
     ForageTable forage;
     WallTable wall;
+    RangeTable range;
     SiteTable sites;
     SpawnTable spawn;
 

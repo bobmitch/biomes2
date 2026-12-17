@@ -52,7 +52,9 @@ enum FeatureId : uint32_t {
     FEATURE_DETAIL_FINE  = 23u,    // layer 4's fine micro-relief, the 4-16 m band
     FEATURE_SPAWN        = 24u,    // ADR-015 decision 4: the seed's own bearing
     FEATURE_SITES        = 25u,    // ADR-015 decision 6: layer 11's placement rolls
-    FEATURE_WALL         = 26u     // v27: the ring's plan wander and its crest noise
+    FEATURE_WALL         = 26u,    // v27: the ring's plan wander and its crest noise
+    FEATURE_RANGE        = 27u,    // ADR-021 phase 3: the range's noise, passes, summits, height factor
+    FEATURE_TRUE_SUMMIT  = 28u     // ... and which summit is the true one: its own id, so nothing visible reads it
 };
 
 inline uint64_t hash64(uint64_t x) {
@@ -125,6 +127,11 @@ struct WorldParams {
     // v29: the ring's 3D face. Off is v28's bare cone, bit for bit.
     bool  wall_face   = true;
     bool  wall_talus  = true;
+    // ADR-021 phase 3: the outer range (archetypes.json `range`), and its
+    // plan wander on its own. Off is phase 2's world with the range's two
+    // rows taking nothing (validate --no-range, BIOMES_L0 range=0).
+    bool  range        = true;
+    bool  range_wander = true;
 
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
@@ -304,6 +311,18 @@ struct WorldParams {
 // the knee (if on) and keeps the result in SeedWorld::l0, which is what every
 // caller of layer 0 reads -- CPU here, and the GPU through world_gpu.cpp.
 Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed);
+
+// ADR-021 decision 4: the outer range for one seed -- the table's metres in
+// mask units, the seed's height factor applied (returned too), the passes
+// and summits placed. Off (on == 0) when the table has none or wp.range is
+// false.
+RangeParams make_range(const ArchetypeTable& table, const WorldParams& wp, uint64_t world_seed,
+                       float& factor_out);
+
+// The range's ring radius along a unit direction, wander included, exactly
+// as range_sample reads it.
+float range_ring_radius(const RangeParams& rp, float dx, float dz);
+
 
 // The land knee. Measures the raw land fraction on a knee_grid^2 layer-0
 // grid and, when it is over knee_k, bisects l0.land_offset down until the
@@ -522,6 +541,12 @@ struct SeedWorld {
     bool wall_face_on  = true;
     bool wall_talus_on = true;
     float    land_fraction = 0.0f;
+    // ADR-021 phase 3: the seed's draw of the range's height factor, and
+    // which of the summits is the true one -- a hash of the seed that reads
+    // nothing visible (decision 4); -1 with no range. The passes and summits
+    // themselves are l0.range's.
+    float    range_factor = 0.0f;
+    int      true_summit = -1;
     // --- ADR-015 decision 3: the wall ---
     // Solved per seed between the raster and layer 3, so the engine, the
     // viewer and validate all read one number rather than three guesses.
@@ -1045,5 +1070,14 @@ void land_components(const SeedWorld& w, std::vector<int>& comp, int& count);
 // The landmass at a point, or -1. Its cell's component.
 int landmass_at(const SeedWorld& w, const std::vector<int>& comp, float x, float z);
 SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
+
+// ADR-021 phase 3. Where each summit's apex is: the highest finished ground
+// over a window round its massif (along the ring +-0.6 of its width, across
+// from u_out - 0.45 to + 0.36). And where each pass crosses the inner ridge's
+// line (u_in, on the ground). Host-side, after the world is built; validate
+// and the engine's startup report read them.
+struct RangePoint { float x, y, z; };
+void range_points(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                  std::vector<RangePoint>& summits, std::vector<RangePoint>& passes);
 
 }  // namespace worldgen

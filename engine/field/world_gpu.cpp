@@ -480,6 +480,42 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.regime_bias_inner_t = world_.l0.bias_inner_t;
     constants_.regime_bias_outer_t = world_.l0.bias_outer_t;
     constants_.regime_bias_rim_t = world_.l0.bias_rim_t;
+    // ADR-021 phase 3: the seed's own range, as the CPU built it.
+    {
+        const RangeParams& rp = world_.l0.range;
+        constants_.range_on = rp.on;
+        constants_.range_r = rp.r_m;
+        constants_.range_half_w = rp.half_w;
+        constants_.range_wander = rp.wander_m;
+        constants_.range_wander_period = rp.wander_period;
+        constants_.range_crest_period = rp.crest_period;
+        constants_.range_u_in = rp.u_in;
+        constants_.range_u_val = rp.u_val;
+        constants_.range_u_out = rp.u_out;
+        constants_.range_foot_in = rp.foot_in;
+        constants_.range_foot_out = rp.foot_out;
+        constants_.range_h_in = rp.h_in;
+        constants_.range_h_val = rp.h_val;
+        constants_.range_h_out = rp.h_out;
+        constants_.range_n_in = rp.n_in;
+        constants_.range_n_out = rp.n_out;
+        constants_.range_fall = rp.fall;
+        constants_.range_passes = rp.passes;
+        constants_.range_pass_w = rp.pass_w;
+        constants_.range_summits = rp.summits;
+        constants_.range_summit_w = rp.summit_w;
+        constants_.range_summit_h = rp.summit_h;
+        constants_.range_seed = rp.seed;
+        constants_.range_spare = 0.0f;
+        for (int i = 0; i < kRangePassMax; ++i) {
+            constants_.range_pass[2 * i] = rp.px[i];
+            constants_.range_pass[2 * i + 1] = rp.pz[i];
+        }
+        for (int i = 0; i < kRangeSummitMax; ++i) {
+            constants_.range_summit[2 * i] = rp.sx[i];
+            constants_.range_summit[2 * i + 1] = rp.sz[i];
+        }
+    }
     constants_.cell_buckets = world_.lookup.B;
     constants_.cell_bucket_size = world_.lookup.bucket;
     constants_.river_grid = world_.rgrid_n;
@@ -674,8 +710,18 @@ void WorldGpu::band(float& lo, float& hi) const {
         const float b = -table_[i].base_elevation - table_[i].amplitude;
         if (b > amp) amp = b;
     }
-    // layer0_height runs roughly -edge_drop .. +1 before scaling.
-    const float top = params_.continent_scale * 1.2f + amp + params_.overhang_scale;
+    // layer0_height runs roughly -edge_drop .. +1 before scaling, and the
+    // outer range lifts it to its outer ridge plus a summit (ADR-021 phase 3;
+    // its noise can lift a ridge by its own share).
+    float mask_top = 1.2f;
+    const RangeParams& rp = world_.l0.range;
+    if (rp.on != 0) {
+        const float rt = rp.h_out * (1.0f + rp.n_out) + rp.summit_h;
+        const float ri = rp.h_in * (1.0f + rp.n_in);
+        if (rt > mask_top) mask_top = rt;
+        if (ri > mask_top) mask_top = ri;
+    }
+    const float top = params_.continent_scale * mask_top + amp + params_.overhang_scale;
     const float bottom = -params_.continent_scale * (params_.edge_drop + 0.6f) - amp -
                          params_.overhang_scale;
     lo = bottom;
