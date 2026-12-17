@@ -113,6 +113,15 @@ struct SeedResult {
     bool  spawn_coastal = false;
     bool  spawn_calmest = false;
     float slope_gentle = 1.0f;  // share of land under 30 degrees
+    // ADR-021 decision 4 (revised): the mountains.
+    bool  mt_on = false;
+    int   mt_parents = 0, mt_count = 0, mt_candidates = 0, mt_true = -1, mt_true_quad = -1;
+    int   mt_near_spawn = 0;          // massifs (not satellites) whose centre is within 5 km of the start
+    float mt_cand_prom_min = 0.0f;    // the smallest boss candidate's measured prominence, metres
+    float mt_prom_max = 0.0f, mt_prom_min = 1.0e9f;
+    float mt_lod = 0.0f;              // worst LOD disagreement over the massifs, voxels
+    float mt_cliff = 0.0f;            // share of mountain-row ground over 50 degrees
+    float mt_share = 0.0f;            // the mountain row's share of land
     float lod_worst = 0.0f;     // worst |h(LOD) - h(0)| as a multiple of that voxel
     float lod_x = 0.0f, lod_z = 0.0f, lod_voxel = 0.0f;   // where, for the report
     int   adj_a = -1, adj_b = -1;   // the first authored adjacency pair broken
@@ -246,12 +255,16 @@ static SeedResult eval_seed(uint64_t world_seed,
     // (count == 0 is a failure for every row), and its area is a reading.
     double quota_land = total_land;
     for (size_t b = 0; b < nb; ++b)
-        if (table[b].centre_radius > 0.0f) quota_land -= got[b];
+        if (table[b].placed_by_geometry()) quota_land -= got[b];
 
     out.biome_cells.assign(nb, 0);
     out.biome_share.assign(nb, 0.0f);
     for (size_t b = 0; b < nb; ++b) {
-        const bool geometric = table[b].centre_radius > 0.0f;
+        // ADR-021: a RESERVED row (olympus) has no place in the generated
+        // world at all -- a mountain becomes it only when the final boss is
+        // triggered -- so it is neither a quota nor required present.
+        if (table[b].reserved) continue;
+        const bool geometric = table[b].placed_by_geometry();
         const double denom = geometric ? total_land : quota_land;
         const double actual = denom > 0.0 ? got[b] / denom : 0.0;
         out.biome_cells[b] = count[b];
@@ -767,6 +780,90 @@ static SeedResult eval_seed(uint64_t world_seed,
         out.slope_gentle = land_n > 0 ? static_cast<float>(gentle) / land_n : 1.0f;
     }
 
+    // --- ADR-021 decision 4 (revised): the mountains ---
+    // Every candidate placed and as tall as it was asked to be (MEASURED,
+    // as the finished ground has it: apex over the lowest ground just
+    // outside the footprint), how many stand near the start, LOD agreement
+    // over the massifs themselves (the main check's 22 x 22 probes rarely
+    // land on one), and how steep the mountain row is.
+    if (w.mountains.count > 0) {
+        const MountainParams& mp = w.mountains;
+        const float R = wp.radius;
+        out.mt_on = true;
+        out.mt_parents = w.mountain_parents;
+        out.mt_count = mp.count;
+        out.mt_candidates = w.boss_candidates;
+        out.mt_true = w.true_summit;
+        std::vector<MountainPeak> pk;
+        mountain_peaks(w, wp, table, pk);
+        out.mt_cand_prom_min = 1.0e9f;
+        for (size_t i = 0; i < pk.size(); ++i) {
+            const float prom = pk[i].y - pk[i].base;
+            if (static_cast<int>(i) < w.boss_candidates) out.mt_cand_prom_min = std::min(out.mt_cand_prom_min, prom);
+            if (static_cast<int>(i) < w.mountain_parents) {
+                out.mt_prom_max = std::max(out.mt_prom_max, prom);
+                out.mt_prom_min = std::min(out.mt_prom_min, prom);
+            }
+        }
+        if (w.boss_candidates == 0) out.mt_cand_prom_min = 0.0f;
+        if (w.true_summit >= 0) {
+            const float ang = std::atan2(mp.cz[w.true_summit], mp.cx[w.true_summit]);
+            out.mt_true_quad = static_cast<int>(std::floor((ang + 3.14159265f) / (0.5f * 3.14159265f))) & 3;
+        }
+        const SpawnPoint spn = find_spawn(w, wp, table);
+        for (int i = 0; i < w.mountain_parents; ++i) {
+            const float dx = mp.cx[i] - spn.x, dz = mp.cz[i] - spn.z;
+            if (dx * dx + dz * dz < 5000.0f * 5000.0f) ++out.mt_near_spawn;
+        }
+        // LOD over each massif: its centre and eight points half way out and
+        // eight at four fifths, at every LOD from 0.5 m to 64 m.
+        static const float c8[8] = {1.0f, 0.7071f, 0.0f, -0.7071f, -1.0f, -0.7071f, 0.0f, 0.7071f};
+        static const float s8[8] = {0.0f, 0.7071f, 1.0f, 0.7071f, 0.0f, -0.7071f, -1.0f, -0.7071f};
+        for (int i = 0; i < mp.count; ++i) {
+            for (int q = 0; q < 17; ++q) {
+                const float f = q == 0 ? 0.0f : (q <= 8 ? 0.5f : 0.8f);
+                const float x = mp.cx[i] + c8[q % 8] * f * mp.rb[i];
+                const float z = mp.cz[i] + s8[q % 8] * f * mp.rb[i];
+                const float rr = std::sqrt(x * x + z * z) / R;
+                const float h0 = terrain_height(w, wp, table, x, z, rr, 0.0f);
+                float voxel = 0.5f;
+                for (int L = 0; L < 8; ++L) {
+                    const float hl = terrain_height(w, wp, table, x, z, rr, voxel);
+                    out.mt_lod = std::max(out.mt_lod, std::fabs(hl - h0) / voxel);
+                    voxel *= 2.0f;
+                }
+            }
+        }
+        // The mountain row's own steepness, on a 60 m grid over its cells.
+        if (table.mountains.row >= 0) {
+            double row_land = 0.0, all_land = 0.0;
+            for (int i = 0; i < n; ++i) {
+                if (biome[i] < 0) continue;
+                all_land += cells[i].land_area;
+                if (biome[i] == table.mountains.row) row_land += cells[i].land_area;
+            }
+            out.mt_share = all_land > 0.0 ? static_cast<float>(row_land / all_land) : 0.0f;
+            int steep = 0, tot = 0;
+            const float e = 4.0f;
+            for (int i = 0; i < mp.count; ++i) {
+                const float span = mp.rb[i];
+                for (int a = -6; a <= 6; ++a) {
+                    for (int b = -6; b <= 6; ++b) {
+                        const float x = mp.cx[i] + span * a / 6.0f, z = mp.cz[i] + span * b / 6.0f;
+                        if (mountain_lift(x, z, mp, 0.0f) < table.mountains.snowline_m) continue;
+                        const float h0 = terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / R);
+                        const float hx = terrain_height(w, wp, table, x + e, z, std::sqrt((x + e) * (x + e) + z * z) / R);
+                        const float hz = terrain_height(w, wp, table, x, z + e, std::sqrt(x * x + (z + e) * (z + e)) / R);
+                        const float gx = (hx - h0) / e, gz = (hz - h0) / e;
+                        ++tot;
+                        if (gx * gx + gz * gz > 1.4202f) ++steep;   // tan(50 deg)^2
+                    }
+                }
+            }
+            out.mt_cliff = tot > 0 ? static_cast<float>(steep) / tot : 0.0f;
+        }
+    }
+
     // --- LOD agreement ---
     // The design doc calls this a correctness property, not a performance
     // tweak: if a chunk meshed at 2 m disagrees with the same ground meshed at
@@ -1058,9 +1155,14 @@ static SeedResult eval_seed(uint64_t world_seed,
             // footprints are sampled too. These kinds are only asserted to
             // GROW (no density rule reads them), so the extra area biases
             // nothing that is judged.
+            // v40: every SITE-BOUND kind, not only the anchored ones. The
+            // ruins' blocks were read "configured in highland and never
+            // grown" on one world and grown there on the next with nothing
+            // changed but where the cell windows fell; a site-bound kind's
+            // density per biome is the sites', so sampling their footprints
+            // makes it a reading of the sites rather than of the windows.
             const RockKind& rkd = table.rocks.kinds[kind];
-            if (rkd.site >= 0 && size_t(rkd.site) < table.sites.kinds.size() &&
-                table.sites.kinds[size_t(rkd.site)].anchor_spawn) {
+            if (rkd.site >= 0 && size_t(rkd.site) < table.sites.kinds.size()) {
                 const float reach = table.sites.kinds[size_t(rkd.site)].radius_m + cell;
                 const int sh = static_cast<int>(std::ceil(reach / cell));
                 for (size_t si = 0; si < w.sites.size(); ++si) {
@@ -1752,7 +1854,11 @@ static SeedResult eval_seed(uint64_t world_seed,
     // Spearman over biomes that got cells.
     {
         std::vector<int> idx;
-        for (size_t b = 0; b < nb; ++b) if (count[b] > 0) idx.push_back(static_cast<int>(b));
+        // Over the rows the DANGER field places. A row placed by geometry
+        // (ADR-021's mountain row, which stands wherever a massif does,
+        // near the start included) has no radial order to keep.
+        for (size_t b = 0; b < nb; ++b)
+            if (count[b] > 0 && !table[b].placed_by_geometry()) idx.push_back(static_cast<int>(b));
         const int m = static_cast<int>(idx.size());
         if (m >= 3) {
             std::vector<int> ra(m), rb(m);
@@ -1897,6 +2003,12 @@ struct Summary {
     float mean_knee_ms = 0.0f, max_knee_ms = 0.0f;
     float mean_reach = 0.0f, min_reach = 2.0f, max_reach = 0.0f;
     double ring_land[5] = {0, 0, 0, 0, 0}, ring_cells[5] = {0, 0, 0, 0, 0}, ring_mass[5] = {0, 0, 0, 0, 0};
+    // ADR-021 decision 4 (revised): the mountains.
+    int    mt_seeds = 0, mt_failures = 0, mt_short = 0, mt_low = 0, mt_lod_fail = 0;
+    int    mt_near_hist[5] = {0, 0, 0, 0, 0};
+    int    mt_true_idx[4] = {0, 0, 0, 0}, mt_true_quad[4] = {0, 0, 0, 0};
+    double mt_parents = 0.0, mt_count = 0.0, mt_cliff = 0.0, mt_share = 0.0;
+    float  mt_lod = 0.0f, mt_cand_min = 1.0e9f, mt_prom_lo = 1.0e9f, mt_prom_hi = 0.0f;
     float mean_shelf_km2 = 0.0f, max_shelf_km2 = 0.0f;
     int   reach_biome_hist[16] = {0};   // seeds by biomes reachable on foot
     int   reach_all_biomes = 0;         // seeds where every present biome is reachable
@@ -2167,6 +2279,36 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.mean_knee_ms += r.knee_ms;
         sm.max_knee_ms = std::max(sm.max_knee_ms, r.knee_ms);
         sm.mean_reach += r.reach_share;
+        if (r.mt_on) {
+            ++sm.mt_seeds;
+            bool bad = false;
+            if (r.mt_candidates < table.mountains.outer_count) {
+                ++sm.mt_short; bad = true;
+                std::fprintf(stderr, "  mountains: seed index %d placed %d of %d boss candidates\n",
+                             s, r.mt_candidates, table.mountains.outer_count);
+            }
+            if (r.mt_candidates > 0 && r.mt_cand_prom_min < table.mountains.outer_min_m) {
+                ++sm.mt_low; bad = true;
+                std::fprintf(stderr, "  mountains: seed index %d, a boss candidate stands %.0f m over its foot\n",
+                             s, r.mt_cand_prom_min);
+            }
+            if (r.mt_lod > 1.0f) {
+                ++sm.mt_lod_fail; bad = true;
+                std::fprintf(stderr, "  mountains: seed index %d, LOD %.2f voxels on a massif\n", s, r.mt_lod);
+            }
+            if (bad) ++sm.mt_failures;
+            ++sm.mt_near_hist[std::min(r.mt_near_spawn, 4)];
+            if (r.mt_true >= 0 && r.mt_true < 4) ++sm.mt_true_idx[r.mt_true];
+            if (r.mt_true_quad >= 0) ++sm.mt_true_quad[r.mt_true_quad];
+            sm.mt_parents += r.mt_parents;
+            sm.mt_count += r.mt_count;
+            sm.mt_cliff += r.mt_cliff;
+            sm.mt_share += r.mt_share;
+            sm.mt_lod = std::max(sm.mt_lod, r.mt_lod);
+            if (r.mt_candidates > 0) sm.mt_cand_min = std::min(sm.mt_cand_min, r.mt_cand_prom_min);
+            sm.mt_prom_lo = std::min(sm.mt_prom_lo, r.mt_prom_min);
+            sm.mt_prom_hi = std::max(sm.mt_prom_hi, r.mt_prom_max);
+        }
         for (int k = 0; k < 5; ++k) {
             sm.ring_land[k] += r.ring_land[k];
             sm.ring_cells[k] += r.ring_cells[k];
@@ -3090,6 +3232,8 @@ int main(int argc, char** argv) {
         // (what the SAMPLED half must notice, and mostly does not).
         else if (!std::strcmp(argv[i], "--site-reasons"))                 site_reasons = true;
         else if (!std::strcmp(argv[i], "--no-sites"))                     wp.sites = false;
+        // ADR-021 decision 4 (revised): the mountains, off.
+        else if (!std::strcmp(argv[i], "--no-mountains"))                 wp.mountains = false;
         else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
         else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
         else if (!std::strcmp(argv[i], "--no-wall-face"))                 wp.wall_face = false;
@@ -4227,6 +4371,23 @@ int main(int argc, char** argv) {
                       s.mean_landmasses, s.max_landmasses,
                       100.0 * s.mean_home_share, 100.0 * s.min_home_share);
         std::printf("  %-18s %-6s %s\n", "islandness", "n/a", d);
+        if (s.mt_seeds > 0) {
+            const double inv = 1.0 / s.mt_seeds;
+            std::snprintf(d, sizeof(d), "%.1f massifs/seed (%.1f with satellites); %d seeds short of boss "
+                          "candidates, %d with one under %.0f m (smallest %.0f m); prominence %.0f-%.0f m; LOD %.2f "
+                          "of a voxel over the massifs; the mountain row %.1f%% of land, %.0f%% of it over 50 degrees",
+                          s.mt_parents * inv, s.mt_count * inv, s.mt_short, s.mt_low,
+                          static_cast<double>(table.mountains.outer_min_m), static_cast<double>(s.mt_cand_min),
+                          static_cast<double>(s.mt_prom_lo), static_cast<double>(s.mt_prom_hi),
+                          static_cast<double>(s.mt_lod), 100.0 * s.mt_share * inv, 100.0 * s.mt_cliff * inv);
+            std::printf("  %-18s %-6s %s\n", "mountains", s.mt_failures == 0 ? "PASS" : "FAIL", d);
+            std::snprintf(d, sizeof(d), "massifs within 5 km of the start -> seeds: 0:%d 1:%d 2:%d 3:%d 4+:%d; "
+                          "true summit by index %d/%d/%d, by quadrant %d/%d/%d/%d",
+                          s.mt_near_hist[0], s.mt_near_hist[1], s.mt_near_hist[2], s.mt_near_hist[3], s.mt_near_hist[4],
+                          s.mt_true_idx[0], s.mt_true_idx[1], s.mt_true_idx[2],
+                          s.mt_true_quad[0], s.mt_true_quad[1], s.mt_true_quad[2], s.mt_true_quad[3]);
+            std::printf("  %-18s %-6s %s\n", "", "", d);
+        }
         {
             // ADR-021 phase 2: the same by ring, centre outward. Land is the
             // share of cells that are mostly land; mass is the size of the
@@ -4522,6 +4683,7 @@ int main(int argc, char** argv) {
                          land_mean_ok &&
                          s.river_failures == 0 && s.lod_failures == 0 &&
                          s.seam_failures == 0 && s.cover_failures == 0 &&
+                         s.mt_failures == 0 &&
                          s.tree_failures == 0 &&
                          s.rock_failures == 0 && s.flat_failures == 0 && s.site_failures == 0 &&
                          s.forage_failures == 0 &&

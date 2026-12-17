@@ -105,6 +105,11 @@
     {"kind": "mouflon", "biome": "forest", "min_weight": 0.5,
      "max_per_zone": 2, "max_active": 3,
      "interval_h": 2.0, "chance": 0.3, "hours": [0, 24], "group": [1, 2], "group_r": 6,
-     "min_player_m": 35, "min_same_m": 50, "slope": [0.15, 0.6]}
+     "min_player_m": 35, "min_same_m": 50, "slope": [0.15, 0.6]},
+    {"kind": "mouflon", "biome": "glacier", "min_weight": 0.5,
+     "_note": "ADR-021 decision 4 (revised): the mountains' own fauna, over the whole mountain row.",
+     "max_per_zone": 2, "max_active": 3,
+     "interval_h": 2.0, "chance": 0.35, "hours": [0, 24], "group": [1, 3], "group_r": 8,
+     "min_player_m": 35, "min_same_m": 50, "slope": [0.10, 0.9]}
   ]
 }

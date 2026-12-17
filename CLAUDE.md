@@ -4,9 +4,11 @@ Procedural voxel world generator for a bounded disc world. Full design in
 `docs/worldgen-design.md` — read it before changing anything in `worldgen/`.
 
 **ADR-021 (`docs/adr-021-outward-world.md`, proposed 2026-12-16) reshapes
-the world layout** -- danger outward again, a central start, an outer
-mountain range with walled passes and decoy summits, rivers as channels cut
-to sea level (water is the sea, everywhere) -- and supersedes ADR-015 decisions 1-3. Read it before starting any of its
+the world layout** -- danger outward again, a central start, MOUNTAINS
+scattered by the seed (decision 4, revised 2026-12-17: the ring range with
+walled passes was built, read as a wall, and dropped -- tag
+`range-ring-last`), water as the sea everywhere -- and supersedes ADR-015
+decisions 1-3. Read it before starting any of its
 phases. **Phase 1 is built (v35, v36)**: danger outward, five rings, a
 central start (`spawn.band`, no shore march since v36), the ring wall
 disabled in the data (`wall.enabled` false) and the breach off. **Phase 2
@@ -17,6 +19,19 @@ regime has a RADIAL BIAS (continental centre, broken middle rings, the rim
 left alone). `validate --radius 10000` / `--no-regime-bias` and `BIOMES_L0`
 `radius=10000` / `regime_bias=0` are the A/Bs. Anything that means "where the
 land ends" reads `land_radius` (or `worldgen::land_edge`), not `radius`.
+**Phase 3 is built as MOUNTAINS (v40)**: ~15 massifs a seed
+(archetypes.json `mountains`, `field.h` `mountain_one`), 61-610 m over
+their foot, more and taller outward, LAND ONLY so no coast moves -- except
+the three boss candidates of 305 m+ in ring 5, which are in layer 0's MASK
+and may grow their island (one island, no new islet, 240 m clear of any
+other). `glacier` is the mountain row, placed by geometry above a 50 m
+snowline, with trees, forage and mouflon; `olympus` is RESERVED (no land
+until the final boss transforms a mountain -- engine work not done). On the
+GPU each massif is two float4s of `WorldConstants` read by index
+(`WG_MOUNTAIN_A/B`); in C++ `MountainParams` is passed by reference
+(`WG_IN`) -- a struct of eight 32-float arrays by value cost the field 15%.
+`startup.txt` lists every massif with a `--cam`, the boss ones marked.
+`validate --no-mountains` / `BIOMES_L0="mountains=0"` are the A/Bs.
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

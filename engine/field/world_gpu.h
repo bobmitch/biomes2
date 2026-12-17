@@ -146,6 +146,26 @@ struct WorldConstants {
     float    regime_bias_inner_t;
     float    regime_bias_outer_t;
     float    regime_bias_rim_t;
+
+    // ADR-021 decision 4 (revised), v40: the seed's massifs. MountainParams'
+    // scalars, then each massif as two rows (real_field.hlsl w_mt_a / w_mt_b).
+    int      mt_count;
+    int      mt_boss;
+    float    mt_scale;
+    float    mt_warp;
+
+    float    mt_spur_k;
+    float    mt_spur_depth;
+    float    mt_crag;
+    float    mt_crag_period;
+
+    float    mt_land_margin;
+    uint32_t mt_seed;
+    float    mt_pad0;
+    float    mt_pad1;
+
+    float    mt_a[32][4];   // cx, cz, h, rb
+    float    mt_b[32][4];   // ax, az, e, asym
 };
 
 class WorldGpu {

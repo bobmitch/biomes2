@@ -22,6 +22,23 @@
 #define WG_FN
 #endif
 
+// A loop the shader must NOT unroll: its body is a whole field term and its
+// count is data. Nothing in C++.
+#ifdef __cplusplus
+#define WG_LOOP
+#else
+#define WG_LOOP [loop]
+#endif
+
+// A read-only struct parameter: by reference in C++, where a struct carrying
+// arrays is a kilobyte to copy per call, and by value in HLSL, which has no
+// references (and inlines everything anyway).
+#ifdef __cplusplus
+#define WG_IN(T) const T&
+#else
+#define WG_IN(T) T
+#endif
+
 #ifdef __cplusplus
 
 #include <algorithm>

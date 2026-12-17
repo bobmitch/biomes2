@@ -13,8 +13,8 @@
 #ifndef ENGINE_REAL_FIELD_HLSL
 #define ENGINE_REAL_FIELD_HLSL
 
-#include "worldgen/shaders/field.h"
-
+// The cbuffer comes FIRST since v40: field.h's mountains read each massif
+// through WG_MOUNTAIN_FETCH, defined below from these constants.
 cbuffer WorldConstants : register(b1) {
     float w_radius;
     float w_continent_freq;
@@ -127,7 +127,31 @@ cbuffer WorldConstants : register(b1) {
     float w_regime_bias_inner_t;
     float w_regime_bias_outer_t;
     float w_regime_bias_rim_t;
+
+    // ADR-021 decision 4 (revised), v40: the seed's massifs (MountainParams).
+    int   w_mt_count;
+    int   w_mt_boss;
+    float w_mt_scale;
+    float w_mt_warp;
+
+    float w_mt_spur_k;
+    float w_mt_spur_depth;
+    float w_mt_crag;
+    float w_mt_crag_period;
+
+    float w_mt_land_margin;
+    uint  w_mt_seed;
+    float w_mt_pad0;
+    float w_mt_pad1;
+
+    float4 w_mt_a[32];   // cx, cz, h, rb
+    float4 w_mt_b[32];   // ax, az, e, asym
 };
+
+#define WG_MOUNTAIN_A(i) w_mt_a[i]
+#define WG_MOUNTAIN_B(i) w_mt_b[i]
+
+#include "worldgen/shaders/field.h"
 
 // The CPU's worldgen::wall_params, rebuilt from the constants. One place on
 // this side too, for the same reason it is one place on the other.
@@ -155,6 +179,23 @@ WallParams real_wall_params() {
     p.talus_vary    = w_wall_talus_vary;
     p.seed          = w_s_wall;
     return p;
+}
+
+// The CPU's SeedWorld::mountains: the scalars; each massif is read by index
+// from w_mt_a / w_mt_b (WG_MOUNTAIN_A above).
+MountainParams real_mountains() {
+    MountainParams m;
+    m.count = w_mt_count;
+    m.boss = w_mt_boss;
+    m.scale = w_mt_scale;
+    m.warp = w_mt_warp;
+    m.spur_k = w_mt_spur_k;
+    m.spur_depth = w_mt_spur_depth;
+    m.crag = w_mt_crag;
+    m.crag_period = w_mt_crag_period;
+    m.land_margin = w_mt_land_margin;
+    m.seed = w_mt_seed;
+    return m;
 }
 
 // The CPU's SeedWorld::l0, rebuilt from the constants.
@@ -189,6 +230,7 @@ Layer0Params real_layer0() {
     p.seed = w_s_cont;
     p.seed_fine = w_s_fine;
     p.seed_regime = w_s_regime;
+    p.mt = real_mountains();
     return p;
 }
 
@@ -318,7 +360,9 @@ int cell_nearest4(float x, float z, out int4 out_idx, out float4 out_dist, out f
 float real_terrain_base(float x, float z, float r, float voxel) {
     const Layer0Params l0 = real_layer0();
     const Layer0Noise l0n = layer0_noise(x, z, l0, voxel);
-    const float continent = layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop, l0.land_edge);
+    const float continent = layer0_with_mountains(
+        layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop, l0.land_edge),
+        x, z, l0.mt, voxel);
     const float shelf_w = layer0_shelf_width(l0, l0n.regime);
 
     // The boundary warp is what makes cell edges read as coastlines.
@@ -327,7 +371,8 @@ float real_terrain_base(float x, float z, float r, float voxel) {
 
     int4 idx; float4 dist; float d5;
     const int found = cell_nearest4(wx, wz, idx, dist, d5);
-    if (found == 0) return layer4_height_shelf(continent, w_continent_scale, 0.0f, w_sea_level, l0.shelf_depth, shelf_w);
+    if (found == 0) return mountain_apply(layer4_height_shelf(continent, w_continent_scale, 0.0f, w_sea_level, l0.shelf_depth, shelf_w),
+                                          continent, w_sea_level, x, z, l0.mt, voxel);
 
     // The micro-relief once; each biome scales it (world.cpp's terrain_base).
     const float dn = layer4_detail(x, z, w_detail_period, w_detail_octaves, w_detail_gain,
@@ -359,7 +404,10 @@ float real_terrain_base(float x, float z, float r, float voxel) {
     }
 
     const float blended = layer4_blend(h[0], wt[0], h[1], wt[1], h[2], wt[2], h[3], wt[3], wall);
-    return layer4_height_shelf(continent, w_continent_scale, blended, w_sea_level, l0.shelf_depth, shelf_w);
+    // ADR-021 decision 4 (revised): the massifs that are not in the mask, on
+    // land only (world.cpp terrain_base).
+    return mountain_apply(layer4_height_shelf(continent, w_continent_scale, blended, w_sea_level, l0.shelf_depth, shelf_w),
+                          continent, w_sea_level, x, z, l0.mt, voxel);
 }
 
 // Distance to the nearest river, with that channel's shape.

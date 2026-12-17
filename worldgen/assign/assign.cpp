@@ -22,7 +22,7 @@ float placement_cost(size_t b,
 
     // ADR-015: a row above outside_tier pays to sit outside the ring. See
     // WallTable::inside_pull for why this is a cost and not a bar.
-    if (outside_wall && params.inside_pull > 0.0f && table[b].centre_radius <= 0.0f &&
+    if (outside_wall && params.inside_pull > 0.0f && table[b].has_quota() &&
         table[b].tier > params.outside_tier) {
         cost += params.inside_pull;
     }
@@ -100,7 +100,7 @@ void repair_patches(const std::vector<CellRecord>& cells,
     // contiguity it would buy.
     std::vector<char> frozen(nb, 0), outside_only(nb, 0);
     for (size_t b = 0; b < nb; ++b) {
-        frozen[b] = table[b].centre_radius > 0.0f ? 1 : 0;
+        frozen[b] = table[b].has_quota() ? 0 : 1;
         outside_only[b] = (!frozen[b] && params.r_wall > 0.0f && params.outside_tier > 0 &&
                            table[b].tier > 0 && table[b].tier <= params.outside_tier) ? 1 : 0;
     }
@@ -246,6 +246,22 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         }
     }
 
+    // ADR-021 decision 4 (revised): the MOUNTAIN row, by geometry too. A land
+    // cell whose mean mountain lift clears the snowline is the mountain's,
+    // and out of the quota denominator as the centre's are, so the other
+    // rows still share exactly the rest. Its vegetation and fauna are the
+    // row's own, over all of it.
+    if (table.mountains.present && table.mountains.row >= 0) {
+        for (size_t i = 0; i < n; ++i) {
+            if (!cells[i].is_land || claimed[i]) continue;
+            if (cells[i].mountain_lift < table.mountains.snowline_m) continue;
+            out_biome[i] = table.mountains.row;
+            claimed[i] = 1;
+            ++stats.mountain_cells;
+            stats.mountain_area += static_cast<double>(cells[i].land_area);
+        }
+    }
+
     // land_cells = cells where the layer-0 height clears sea level.
     std::vector<int> land;
     land.reserve(n);
@@ -263,7 +279,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
     std::vector<char> outside_only(nb_biomes, 0);
     if (params.r_wall > 0.0f && params.outside_tier > 0) {
         for (size_t b = 0; b < nb_biomes; ++b) {
-            outside_only[b] = (table[b].centre_radius <= 0.0f && table[b].tier > 0 &&
+            outside_only[b] = (table[b].has_quota() && table[b].tier > 0 &&
                                table[b].tier <= params.outside_tier) ? 1 : 0;
         }
     }
@@ -278,7 +294,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         // A geometric row has no quota: it has already taken what it takes,
         // and total_land_area above no longer counts that land, so the rows
         // that DO have quotas still share exactly all of what is left.
-        target[b] = table[b].centre_radius > 0.0f
+        target[b] = !table[b].has_quota()
                   ? 0.0
                   : static_cast<double>(table[b].area_fraction) * total_land_area;
         quota[b]  = target[b];
@@ -312,6 +328,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
 
         int candidates = 0;
         for (size_t b = 0; b < nb_biomes; ++b) {
+            if (!table[b].has_quota()) continue;   // geometry's, or reserved
             if (inside_wall && outside_only[b]) continue;
             if (rec.danger < table[b].danger_band_min || rec.danger > table[b].danger_band_max) continue;
             if (params.quota_mode != QUOTA_SOFT_FILL && quota[b] <= floor_area) continue;
@@ -333,6 +350,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
         // are wrong rather than the seed being unusual.
         if (best < 0) {
             for (size_t b = 0; b < nb_biomes; ++b) {
+                if (!table[b].has_quota()) continue;
                 if (inside_wall && outside_only[b]) continue;
                 if (quota[b] <= floor_area) continue;
                 const float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
@@ -353,6 +371,7 @@ void assign_biomes(const std::vector<CellRecord>& cells,
                 // happened would look fine and play wrong. It cannot
                 // deadlock: the higher tiers are never filtered, so every
                 // cell inside the wall keeps a candidate.
+                if (!table[b].has_quota()) continue;
                 if (inside_wall && outside_only[b]) continue;
                 const float c = placement_cost(b, cell, rec, graph, table, params, out_biome, !inside_wall);
                 if (c < best_cost) { best_cost = c; best = static_cast<int>(b); }

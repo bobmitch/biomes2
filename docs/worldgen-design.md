@@ -270,6 +270,25 @@ Each biome supplies a height profile: base elevation, amplitude, octave count, a
 
 Which cells are near a point is an index question, not a field one, so the lookup and the weights sit in the caller while every metre comes out of the dialect. That split is what lets the harness and the GPU share the arithmetic without sharing a spatial index.
 
+### Layer 4b — mountains (ADR-021 decision 4, v40)
+
+About fifteen massifs a seed, scattered by `make_mountains` (world.cpp) from
+archetypes.json's `mountains` block, are added to layer 4's height before
+layer 5 traces the drainage. Each is a pure function of its record
+(`field.h` `mountain_one`): a warped, elongated, lopsided ellipse; a rounded
+summit over concave flanks; spurs from noise in the direction from the
+summit; crags faded with the voxel; satellites along a parent's long axis.
+Several combine by max(). Placement is by rejection on the land, more and
+taller outward (`density`, `skew`), none near the start (`near`), each
+footprint land at its edge and inland out to nine tenths of its radius, so
+the lift is LAND ONLY and no coastline moves. The three boss candidates in
+the outermost ring (`outer`) are the exception: they are added to layer 0's
+MASK (`layer0_with_mountains`), may grow their island, and are placed only
+where that grows ONE island and raises no new one. Layer 3 then gives every
+cell whose mean lift clears `snowline_m` to the mountain row (`glacier`),
+by geometry, outside the quotas. A seed's records are uploaded to the GPU in
+`WorldConstants` and read by index.
+
 ### Layer 5 — rivers
 
 After the heightfield is defined, trace steepest-descent paths from high cells to the ocean on a coarse grid (256² over the world is ample), then carve the result with a distance-to-polyline SDF subtracted from the height.

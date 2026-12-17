@@ -10022,8 +10022,11 @@ int run_combat_test() {
             const engine::build::Placed* wq = g_structures.find(w);
             const float hp0 = wq ? wq->health : 0.0f;
 
-            // C1. THE AXE. Swung at the wall from the player's own eye.
-            float eye2[3] = {g_feet[0], g_feet[1] + 1.6f, g_feet[2]};
+            // C1. THE AXE. Swung at the wall from the player's own place, at
+            // the height of the wall's middle: from the eye it read the
+            // ground and not the wall wherever the ground rose 1.6 m in the
+            // 2 m between (v40's spawn), which says nothing about walls.
+            float eye2[3] = {g_feet[0], wy + 1.0f, g_feet[2]};
             float dir2[3] = {1.0f, 0.0f, 0.0f};
             const bool took = swing_at_build(eye2, dir2, at2);
             const engine::build::Placed* w1 = g_structures.find(w);
@@ -11702,6 +11705,10 @@ int run_wildlife_test() {
                 // ... with the ground cover off: a meadow sways between two
                 // captures of one camera (22,712 pixels over 60 levels, more
                 // than the blood) and hides most of a splat anyway.
+                // ... and with the WEATHER PINNED calm: the weather is a
+                // function of the field id, so a generator bump moves it, and
+                // v40's put this still in rain and mist that hid the blood.
+                g_renderer.weather().set_storm(0.0f);
                 const bool fol = g_renderer.foliage_on();
                 g_renderer.set_foliage(false);
                 g_renderer.set_splats(false);
@@ -11712,6 +11719,7 @@ int run_wildlife_test() {
                 still("build/gore_splats_off2.bmp", a);
                 g_renderer.set_splats(true);
                 g_renderer.set_foliage(fol);
+                g_renderer.weather().set_auto();
                 auto diff = [](const char* pa, const char* pb, long& darker) -> long {
                     int w0 = 0, h0 = 0, w1 = 0, h1 = 0;
                     std::vector<uint8_t> i0, i1;
@@ -14610,6 +14618,9 @@ int run_mob_test() {
         now += 60.0;
         C.update(now, home, env);
         for (const Mob& m : C.live()) {
+            // The mimic's rule is the one being checked: the wildlife's own
+            // rules (a mouflon from the forest's, at 0.5) are not held to it.
+            if (m.kind != mimic) continue;
             if (known.count(m.id)) continue;
             known[m.id] = true;
             ++born;
@@ -16396,8 +16407,14 @@ int run_map_test(HWND hwnd) {
         bool path = true;
         for (int k = 0; k <= 200; k += 10) path = path && at(float(k), 0.0f) >= 1.0f;
         check(path, "walking 200 m reveals every point of the path");
-        const float in = R - 0.5f * g_map_tuning.explore_fade_m - 6.0f;
-        const float out = R + 0.5f * g_map_tuning.explore_fade_m + 6.0f;
+        // A texel's own width of slack each way: a reveal is graded over the
+        // fade and read back at a texel, so the 6 m this used to be was a
+        // texel at R 10 km (9.8 m) and less than one at 12 km (11.7 m) --
+        // and failed on a v40 spawn whose path crossed the grid at the
+        // wrong phase.
+        const float texel = 2.0f * wg.params().radius / float(g_explored.size() > 0 ? g_explored.size() : 2048);
+        const float in = R - 0.5f * g_map_tuning.explore_fade_m - texel;
+        const float out = R + 0.5f * g_map_tuning.explore_fade_m + texel;
         check(at(100.0f, in) >= 1.0f && at(100.0f, -in) >= 1.0f,
               num("%.0f m either side of it is revealed: %.2f and %.2f", in, at(100.0f, in), at(100.0f, -in)));
         check(at(100.0f, out) == 0.0f && at(100.0f, -out) == 0.0f && at(200.0f + out, 0.0f) == 0.0f &&
@@ -18916,6 +18933,46 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                              fl[best].radius, fl[best].shoulder, std::sqrt(bd2));
             } else {
                 std::fprintf(sf, "           flat sites: none\n");
+            }
+            // ADR-021 decision 4 (revised): the massifs, nearest first, each
+            // with a --cam that stands off its foot looking up at it. The
+            // boss candidates are marked; which is TRUE is a hash nothing
+            // visible reads, and is printed here for testing only.
+            {
+                const worldgen::SeedWorld& sw = wg.world();
+                std::vector<worldgen::MountainPeak> pk;
+                worldgen::mountain_peaks(sw, wg.params(), wg.table(), pk);
+                std::vector<size_t> ord;
+                for (size_t i = 0; i < pk.size() && int(i) < sw.mountain_parents; ++i) ord.push_back(i);
+                std::sort(ord.begin(), ord.end(), [&](size_t a2, size_t b2) {
+                    const float da = (pk[a2].x - g_spawn.x) * (pk[a2].x - g_spawn.x) + (pk[a2].z - g_spawn.z) * (pk[a2].z - g_spawn.z);
+                    const float db = (pk[b2].x - g_spawn.x) * (pk[b2].x - g_spawn.x) + (pk[b2].z - g_spawn.z) * (pk[b2].z - g_spawn.z);
+                    return da < db;
+                });
+                std::fprintf(sf, "           mountains: %d massifs (%d with satellites), %d boss candidates (the true one: %d)\n",
+                             sw.mountain_parents, sw.mountains.count, sw.boss_candidates, sw.true_summit);
+                for (size_t k = 0; k < ord.size(); ++k) {
+                    const size_t i = ord[k];
+                    const worldgen::MountainPeak& m = pk[i];
+                    const float dx = m.x - g_spawn.x, dz = m.z - g_spawn.z;
+                    const float d = std::sqrt(dx * dx + dz * dz);
+                    // Stand back on the line from the spawn, beyond the foot,
+                    // eye 30 m over the ground there (never under the sea).
+                    const float back = sw.mountains.rb[i] * 1.6f + 300.0f;
+                    const float ux = d > 1.0f ? dx / d : 1.0f, uz = d > 1.0f ? dz / d : 0.0f;
+                    const float vx = m.x - ux * back, vz = m.z - uz * back;
+                    float gy = wg.height(vx, vz);
+                    if (gy < 0.0f) gy = 0.0f;
+                    const float ey = gy + 30.0f;
+                    // Yaw so the view faces the peak: Camera::forward is
+                    // (sin yaw, cos yaw) in x and z.
+                    const float yaw = std::atan2(ux, uz);
+                    const float pitch = std::atan2(m.y - ey, back) * 0.6f;
+                    std::fprintf(sf, "             %s%2zu apex (%.0f, %.0f, %.0f), %.0f m over its foot, %.1f km from spawn"
+                                     "  --cam %.0f %.1f %.0f %.3f %.3f\n",
+                                 int(i) < sw.boss_candidates ? (int(i) == sw.true_summit ? "BOSS*" : "boss ") : "     ",
+                                 i, m.x, m.y, m.z, m.y - m.base, d / 1000.0f, vx, ey, vz, yaw, pitch);
+                }
             }
             // ADR-015 decision 6: layer 11's sites, and the nearest of each
             // kind, because a site is a thing a player walks to and has to be
@@ -31890,7 +31947,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!g_felling.tree_info(st[i].id, base, height, tr, hits)) continue;
             if (tr < 0.12f || height < 8.0f) continue;
             if (fell_tier > 0 && g_felling.species_hardness(int(st[i].species)) > fell_tier) continue;
-            const float d = st[i].x * st[i].x + st[i].z * st[i].z;
+            // From the SPAWN: from the origin it read the trees nearest the
+            // centre, which since ADR-021 put the start near it (1.2 km off on
+            // v40's seed 0) is the edge of the field streamed round the
+            // spawn -- 630 m away, where no physics had loaded: a void walk.
+            const float d = (st[i].x - g_spawn.x) * (st[i].x - g_spawn.x) + (st[i].z - g_spawn.z) * (st[i].z - g_spawn.z);
             if (d >= best) continue;
             for (int k = 0; k < 8; ++k) {
                 const float a = 0.785398f * k;

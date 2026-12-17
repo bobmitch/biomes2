@@ -119,7 +119,7 @@ std::vector<std::pair<float, float> > scatter_cells(const WorldParams& wp, uint3
 float terrain_base(const SeedWorld& w, const WorldParams& wp,
                    const ArchetypeTable& table, float x, float z, float r, float voxel) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, voxel);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge);
+    const float cont = layer0_with_mountains(layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge), x, z, w.mountains, voxel);
 
     const float wx = x + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wx);
     const float wz = z + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wz);
@@ -158,13 +158,16 @@ float terrain_base(const SeedWorld& w, const WorldParams& wp,
     }
 
     const float blended = layer4_blend(h[0], wt[0], h[1], wt[1], h[2], wt[2], h[3], wt[3], wall);
-    return layer4_height_shelf(cont, wp.continent_scale, blended, wp.sea_level,
-                               w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime));
+    // ADR-021 decision 4 (revised): the massifs, on land only, before the
+    // drainage is traced so the rivers cut gullies down them.
+    return mountain_apply(layer4_height_shelf(cont, wp.continent_scale, blended, wp.sea_level,
+                                              w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime)),
+                          cont, wp.sea_level, x, z, w.mountains, voxel);
 }
 
 float still_water_depth(const SeedWorld& w, const WorldParams& wp, float x, float z, float r) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, 0.0f);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge);
+    const float cont = layer0_with_mountains(layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge), x, z, w.mountains, 0.0f);
     if (cont > wp.sea_level) return 0.0f;
     const float bed = layer4_height_shelf(cont, wp.continent_scale, 0.0f, wp.sea_level,
                                           w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime));
@@ -220,6 +223,7 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "wall_face") p.wall_face = v != 0.0f;
         else if (k == "wall_talus") p.wall_talus = v != 0.0f;
         else if (k == "site_stamp") p.site_stamp = v != 0.0f;
+        else if (k == "mountains") p.mountains = v != 0.0f;
         else if (k == "radius") p.radius = v;
         else if (k == "land_radius") p.land_radius = v;
         else if (k == "regime_bias") p.regime_bias = v != 0.0f;
@@ -241,7 +245,7 @@ static float unit_draw(uint64_t world_seed, uint32_t feature) {
 }
 
 Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed) {
-    Layer0Params p;
+    Layer0Params p = Layer0Params();   // value-initialised: mt.count and mt.boss 0 until build_world sets them
     p.freq = wp.continent_freq;
     p.octaves = wp.continent_octaves;
     p.centre_floor = wp.centre_floor;
@@ -293,6 +297,376 @@ Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed) {
     p.seed_fine = feature_seed(world_seed, FEATURE_CONTINENT_FINE);
     p.seed_regime = feature_seed(world_seed, FEATURE_REGIME);
     return p;
+}
+
+static_assert(kMountainMax == 32, "archetypes.cpp's mountains loader bounds the count by this number");
+
+// --- ADR-021 decision 4 (revised): the mountains -----------------------------
+//
+// Placed on the archipelago layer 0 makes, never on the sea: a footprint must
+// be land at its (warped) edge and inland by land_margin at seven tenths of
+// the way out, so the lift's fade at a coast acts only where the lift is
+// already small -- which is what keeps islandness exactly as it was AND keeps
+// a coarse LOD's coastline error from being multiplied by a mountain.
+//
+// Directions without angles: the sixteen compass points as constants, and
+// axes by rejection sampling. Every roll from one generator in a fixed order,
+// so the list is a pure function of the seed.
+MountainParams make_mountains(const ArchetypeTable& table, const WorldParams& wp, const Layer0Params& l0,
+                              uint64_t world_seed, int& candidates, int& parents) {
+    MountainParams p = MountainParams();
+    p.count = 0;
+    candidates = 0;
+    parents = 0;
+    const MountainTable& mt = table.mountains;
+    if (!mt.present || !wp.mountains) return p;
+    p.warp = mt.warp;
+    p.spur_k = mt.spur_k;
+    p.spur_depth = mt.spur_depth;
+    p.crag = mt.crag;
+    p.crag_period = mt.crag_period_m;
+    p.land_margin = mt.land_margin;
+    p.seed = feature_seed(world_seed, FEATURE_MOUNTAINS);
+    Rng rng(hash64(world_seed ^ static_cast<uint64_t>(FEATURE_MOUNTAINS)) ^ 0x4D4F554E54ull);
+
+    const float R = wp.radius;
+    const float ring = wp.r_land * wp.land_radius;   // the danger rings' scale
+    const float sea = wp.sea_level;
+    auto mask = [&](float x, float z) {
+        return layer0_mask(x, z, std::sqrt(x * x + z * z) / R, l0, 0.0f);
+    };
+    static const float c1 = 0.92387953f, s1 = 0.38268343f, dg = 0.70710678f;
+    static const float dx16[16] = {1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1, 0.0f, s1, dg, c1};
+    static const float dz16[16] = {0.0f, s1, dg, c1, 1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1};
+
+    struct Shape { float e, asym, ax, az; };
+    auto draw_shape = [&](Shape& sh) {
+        sh.e = mt.elong_lo + (mt.elong_hi - mt.elong_lo) * rng.uniform();
+        sh.asym = mt.asym_hi * rng.uniform();
+        for (int t = 0; t < 64; ++t) {
+            const float ux = rng.uniform() * 2.0f - 1.0f, uz = rng.uniform() * 2.0f - 1.0f;
+            const float q = ux * ux + uz * uz;
+            if (q > 0.05f && q <= 1.0f) {
+                const float s = 1.0f / std::sqrt(q);
+                sh.ax = ux * s; sh.az = uz * s;
+                return;
+            }
+        }
+        sh.ax = 1.0f; sh.az = 0.0f;
+    };
+    auto reach_of = [&](float rb, const Shape& sh) {
+        return rb * (1.0f + mt.warp) * std::sqrt(sh.e) * (1.0f + sh.asym);
+    };
+    // The edge is tested where the UNWARPED ellipse ends: the warp moves it
+    // both ways, and where it pushes past a coast the lift there is already
+    // nearly nothing (the profile is 0 at q = 1) and land_fac takes the rest
+    // -- no coastline moves either way.
+    auto fits = [&](float cx, float cz, float rb, const Shape& sh) {
+        if (mask(cx, cz) <= sea + 2.0f * mt.land_margin) return false;
+        const float se = std::sqrt(sh.e);
+        for (int k = 0; k < 16; ++k) {
+            const float along = dx16[k] * sh.ax + dz16[k] * sh.az;
+            const float across = dz16[k] * sh.ax - dx16[k] * sh.az;
+            const float ra = rb * se * (along > 0.0f ? 1.0f - sh.asym : 1.0f + sh.asym);
+            const float rc = rb / se;
+            const float inv = std::sqrt((along / ra) * (along / ra) + (across / rc) * (across / rc));
+            const float edge = 1.0f / inv;
+            const float x1 = cx + dx16[k] * edge, z1 = cz + dz16[k] * edge;
+            if (mask(x1, z1) <= sea + 0.01f) return false;
+            // Inland by land_margin out to nine tenths of the radius, where
+            // the profile is down to 3% of the summit: at seven tenths it is
+            // still 22%, and a coast inside that ring faded 70 m of a 330 m
+            // massif's flank away over a few metres -- a sea cliff.
+            const float x9 = cx + dx16[k] * edge * 0.9f, z9 = cz + dz16[k] * edge * 0.9f;
+            if (mask(x9, z9) <= sea + mt.land_margin) return false;
+            const float x7 = cx + dx16[k] * edge * 0.7f, z7 = cz + dz16[k] * edge * 0.7f;
+            if (mask(x7, z7) <= sea + mt.land_margin) return false;
+        }
+        return true;
+    };
+    // A boss candidate is part of the MASK and may raise land out of the sea
+    // round its island (decided 2026-12-17: ring 5's islands leave a natural
+    // 305 m massif no room). What it may not do is change the landmass COUNT:
+    // on a 50 m grid over its footprint, the land it makes connected to its
+    // centre (a flood) must hold the original land of ONE island only (one
+    // component of the old land inside the flood), and it may raise no
+    // separate islet. Conservative: two parts of one island that join outside
+    // the box read as two, and are refused. The mask is sampled once per
+    // centre (`gmask`, at the widest reach tried there) and shared.
+    std::vector<unsigned char> glift, gflood;
+    std::vector<float> gmask;
+    std::vector<int> gstack;
+    const float gcell = 60.0f;
+    int ghalf = 0;
+    float gcx = 1.0e30f, gcz = 1.0e30f;
+    auto sample_mask = [&](float cx, float cz, float reach_m) {
+        const int half = static_cast<int>(reach_m / gcell) + 1;
+        if (cx == gcx && cz == gcz && half <= ghalf) return;
+        gcx = cx; gcz = cz; ghalf = half;
+        const int n = 2 * half + 1;
+        gmask.assign(size_t(n) * n, 0.0f);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                gmask[size_t(j) * n + i] = mask(cx + static_cast<float>(i - half) * gcell,
+                                                cz + static_cast<float>(j - half) * gcell);
+    };
+    auto boss_fits = [&](float cx, float cz, float h, float rb, const Shape& sh, float reach_m, int& added) {
+        if (mask(cx, cz) <= sea + 2.0f * mt.land_margin) return false;
+        if (std::sqrt(cx * cx + cz * cz) + reach_m > 0.92f * R) return false;
+        sample_mask(cx, cz, reach_m);
+        const int half = static_cast<int>(reach_m / gcell) + 1;
+        const int n = 2 * half + 1, gn = 2 * ghalf + 1, off = ghalf - half;
+        glift.assign(size_t(n) * n, 0); gflood.assign(size_t(n) * n, 0);
+        const uint32_t s_i = p.seed + static_cast<uint32_t>(p.count) * 0x9E3779B1u;
+        auto base_at = [&](int c) { return gmask[size_t((c / n) + off) * gn + size_t((c % n) + off)] > sea; };
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const float x = cx + static_cast<float>(i - half) * gcell, z = cz + static_cast<float>(j - half) * gcell;
+                const float m = gmask[size_t(j + off) * gn + size_t(i + off)];
+                if (m <= sea - 10.0f * h / wp.continent_scale) continue;   // no lift can raise it
+                const float l = mountain_one(x, z, cx, cz, h, rb, sh.ax, sh.az, sh.e, sh.asym, s_i, p, 0.0f);
+                glift[size_t(j) * n + i] = m + l / wp.continent_scale > sea ? 1 : 0;
+            }
+        }
+        // The flood of the new land from the centre.
+        const int c0 = half * n + half;
+        if (!glift[size_t(c0)]) return false;
+        gstack.clear(); gstack.push_back(c0); gflood[size_t(c0)] = 1;
+        while (!gstack.empty()) {
+            const int c = gstack.back(); gstack.pop_back();
+            const int i = c % n, j = c / n;
+            const int nb[4] = {i > 0 ? c - 1 : -1, i < n - 1 ? c + 1 : -1, j > 0 ? c - n : -1, j < n - 1 ? c + n : -1};
+            for (int q = 0; q < 4; ++q)
+                if (nb[q] >= 0 && glift[size_t(nb[q])] && !gflood[size_t(nb[q])]) { gflood[size_t(nb[q])] = 1; gstack.push_back(nb[q]); }
+        }
+        // A new islet: land the lift made that the flood did not reach.
+        for (int c = 0; c < n * n; ++c)
+            if (glift[size_t(c)] && !gflood[size_t(c)] && !base_at(c)) return false;
+        // The old land inside the flood: one component.
+        int comps = 0;
+        for (int c = 0; c < n * n; ++c) {
+            if (!(gflood[size_t(c)] == 1 && base_at(c))) continue;
+            if (++comps > 1) return false;
+            gstack.clear(); gstack.push_back(c); gflood[size_t(c)] = 2;
+            while (!gstack.empty()) {
+                const int k = gstack.back(); gstack.pop_back();
+                const int i = k % n, j = k / n;
+                const int nb[4] = {i > 0 ? k - 1 : -1, i < n - 1 ? k + 1 : -1, j > 0 ? k - n : -1, j < n - 1 ? k + n : -1};
+                for (int q = 0; q < 4; ++q)
+                    if (nb[q] >= 0 && gflood[size_t(nb[q])] == 1 && base_at(nb[q])) { gflood[size_t(nb[q])] = 2; gstack.push_back(nb[q]); }
+            }
+        }
+        // And the new land keeps `buffer` clear of any other island, so the
+        // islands round it stay as apart as they were and no coarser reading
+        // of the coast (layer 3's cells) joins them either.
+        const int buf = 4;   // 240 m
+        added = 0;
+        for (int c = 0; c < n * n; ++c) {
+            if (!glift[size_t(c)] || base_at(c)) continue;
+            ++added;
+            const int i = c % n, j = c / n;
+            for (int b = -buf; b <= buf; ++b) {
+                const int jj = j + b;
+                if (jj < 0 || jj >= n) continue;
+                for (int a = -buf; a <= buf; ++a) {
+                    const int ii = i + a;
+                    if (ii < 0 || ii >= n || a * a + b * b > buf * buf) continue;
+                    const int k = jj * n + ii;
+                    if (base_at(k) && gflood[size_t(k)] != 2) return false;
+                }
+            }
+        }
+        return true;
+    };
+    std::vector<float> reach;
+    auto clear = [&](float cx, float cz, float rr) {
+        for (int i = 0; i < p.count; ++i) {
+            const float dx = cx - p.cx[i], dz = cz - p.cz[i];
+            const float lim = 0.85f * (rr + reach[size_t(i)]);
+            if (dx * dx + dz * dz < lim * lim) return false;
+        }
+        return true;
+    };
+    auto add = [&](float cx, float cz, float h, float rb, const Shape& sh) {
+        const int i = p.count;
+        p.cx[i] = cx; p.cz[i] = cz; p.h[i] = h; p.rb[i] = rb;
+        p.ax[i] = sh.ax; p.az[i] = sh.az; p.e[i] = sh.e; p.asym[i] = sh.asym;
+        reach.push_back(reach_of(rb, sh));
+        ++p.count;
+    };
+    auto point = [&](float& x, float& z) {
+        for (int t = 0; t < 64; ++t) {
+            x = (rng.uniform() * 2.0f - 1.0f) * ring;
+            z = (rng.uniform() * 2.0f - 1.0f) * ring;
+            if (x * x + z * z <= ring * ring) return;
+        }
+        x = 0.0f; z = 0.0f;
+    };
+    auto radius = [&](float h, float ratio) {
+        const float rb = h * ratio;
+        return rb > mt.radius_min_m ? rb : mt.radius_min_m;
+    };
+
+    // 1. The boss candidates: the outermost ring's big ones. A height is
+    //    drawn over [outer_min, hi]; a footprint that will not fit is tried
+    //    steeper (down to two thirds of radius_lo) before the spot is given up.
+    //    Of up to kOptions that fit, the one that raises the least new land
+    //    out of the sea is taken: the growth is a concession, kept small.
+    std::vector<std::pair<float, float> > bearings;
+    for (int c = 0; c < mt.outer_count && p.count < kMountainMax; ++c) {
+        struct Option { float x, z, h, rb, bx, bz; Shape sh; int added; };
+        Option best = Option();
+        int found = 0;
+        const int kTries = 6000, kOptions = 6;
+        for (int t = 0; t < kTries && found < kOptions; ++t) {
+            // Uniform over the outer annulus: a direction by rejection, the
+            // radius from r^2 uniform over [outer_t, 1] of ring^2.
+            float bx = 1.0f, bz = 0.0f;
+            for (int d = 0; d < 32; ++d) {
+                const float ux = rng.uniform() * 2.0f - 1.0f, uz = rng.uniform() * 2.0f - 1.0f;
+                const float q = ux * ux + uz * uz;
+                if (q > 0.01f && q <= 1.0f) { const float sq = 1.0f / std::sqrt(q); bx = ux * sq; bz = uz * sq; break; }
+            }
+            const float r = ring * std::sqrt(mt.outer_t + (1.0f - mt.outer_t) * rng.uniform());
+            const float x = bx * r, z = bz * r;
+            bool apart = true;
+            for (size_t k = 0; k < bearings.size() && apart; ++k)
+                if (bx * bearings[k].first + bz * bearings[k].second > mt.outer_spread_cos) apart = false;
+            if (!apart) continue;
+            if (mask(x, z) <= sea + 2.0f * mt.land_margin) continue;
+            // Taller with the tries left: the first half asks for anything up to
+            // the top, the second settles towards the minimum, since a small
+            // outer island can carry a 305 m peak and not a 600 m one.
+            const float u = rng.uniform();
+            const float top = t < kTries / 2 ? mt.height_hi_m
+                                      : mt.outer_min_m + (mt.height_hi_m - mt.outer_min_m) *
+                                        static_cast<float>(kTries - t) / static_cast<float>(kTries / 2);
+            const float h = mt.outer_min_m + (top - mt.outer_min_m) * u * std::sqrt(u);
+            // Compact: a candidate is the island's peak, and an elongated
+            // footprint needs a long island.
+            Shape sh;
+            draw_shape(sh);
+            sh.e = 1.0f + 0.35f * (sh.e - 1.0f);
+            sh.asym *= 0.5f;
+            // Widest first, so one sample of the mask serves all three.
+            const float ratios[3] = {mt.radius_lo + (mt.radius_hi - mt.radius_lo) * rng.uniform(),
+                                     mt.radius_lo, mt.radius_lo * 0.8f};
+            for (int q = 0; q < 3; ++q) {
+                const float rb = radius(h, ratios[q]);
+                if (!clear(x, z, reach_of(rb, sh))) continue;
+                int added = 0;
+                if (!boss_fits(x, z, h, rb, sh, reach_of(rb, sh), added)) continue;
+                if (found == 0 || added < best.added) {
+                    best.x = x; best.z = z; best.h = h; best.rb = rb; best.bx = bx; best.bz = bz;
+                    best.sh = sh; best.added = added;
+                }
+                ++found;
+                break;
+            }
+        }
+        if (found > 0) {
+            add(best.x, best.z, best.h, best.rb, best.sh);
+            bearings.push_back(std::make_pair(best.bx, best.bz));
+            ++candidates;
+        }
+    }
+
+    // 2. The rest, to `count` massifs in all: kept with a chance that grows
+    //    from the centre to the rim, heights skewed small and less so outward.
+    int made = p.count;
+    for (int t = 0; t < 40000 && made < mt.count && p.count < kMountainMax; ++t) {
+        float x = 0.0f, z = 0.0f;
+        point(x, z);
+        float tt = (x * x + z * z) / (ring * ring);
+        if (tt > 1.0f) tt = 1.0f;
+        // Cubed: linear in t kept 37% of candidates 5 km from the centre,
+        // which with the centre's continental land put 4 or more massifs by
+        // the start on most seeds.
+        const float keep = mt.density_centre + (mt.density_rim - mt.density_centre) * tt * tt * tt;
+        if (rng.uniform() >= keep) continue;
+        const float d2 = x * x + z * z;
+        if (d2 < mt.near_clear_m * mt.near_clear_m) continue;
+        if (d2 < mt.near_within_m * mt.near_within_m) {
+            int near = 0;
+            for (int i = 0; i < p.count; ++i)
+                if (p.cx[i] * p.cx[i] + p.cz[i] * p.cz[i] < mt.near_within_m * mt.near_within_m) ++near;
+            if (near >= mt.near_max) continue;
+        }
+        if (mask(x, z) <= sea + 2.0f * mt.land_margin) continue;
+        // u^k by repeated multiplication and one fractional step, no pow:
+        // k = skew_centre .. skew_rim; lo + (hi - lo) u^k, written as u^floor(k)
+        // times a linear blend to u for the fraction.
+        const float k = mt.skew_centre + (mt.skew_rim - mt.skew_centre) * tt;
+        const float u = rng.uniform();
+        float uk = 1.0f;
+        int ki = static_cast<int>(k);
+        for (int m = 0; m < ki; ++m) uk *= u;
+        const float frac = k - static_cast<float>(ki);
+        uk = uk * (1.0f - frac + frac * u);
+        const float h = mt.height_lo_m + (mt.height_hi_m - mt.height_lo_m) * uk;
+        Shape sh;
+        draw_shape(sh);
+        const float rb = radius(h, mt.radius_lo + (mt.radius_hi - mt.radius_lo) * rng.uniform());
+        if (!fits(x, z, rb, sh) || !clear(x, z, reach_of(rb, sh))) continue;
+        add(x, z, h, rb, sh);
+        ++made;
+    }
+    parents = p.count;
+
+    // 3. Satellites: a lesser peak beside some massifs, along the parent's
+    //    long axis, so the two make one ridge with two summits. Inside the
+    //    parent's footprint, so only the satellite's own centre is tested.
+    // Not beside a boss candidate: its land may be grown out of the sea, and a
+    // satellite's land-only lift would meet that coast's fade.
+    for (int i = 0; i < parents && p.count < kMountainMax; ++i) {
+        if (rng.uniform() >= mt.satellite_chance) continue;
+        if (i < candidates) continue;
+        const float side = rng.uniform() < 0.5f ? -1.0f : 1.0f;
+        const float off = (0.45f + 0.3f * rng.uniform()) * p.rb[i] * std::sqrt(p.e[i]);
+        const float x = p.cx[i] + side * p.ax[i] * off, z = p.cz[i] + side * p.az[i] * off;
+        if (mask(x, z) <= sea + 2.0f * mt.land_margin) continue;
+        Shape sh;
+        draw_shape(sh);
+        sh.e = 1.0f + 0.5f * (sh.e - 1.0f);
+        const float h = p.h[i] * (0.45f + 0.35f * rng.uniform());
+        const float rb = p.rb[i] * (0.45f + 0.2f * rng.uniform());
+        add(x, z, h, rb, sh);
+    }
+    return p;
+}
+
+void mountain_peaks(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                    std::vector<MountainPeak>& out) {
+    out.clear();
+    const MountainParams& mp = w.mountains;
+    const float R = wp.radius;
+    auto hat = [&](float x, float z) {
+        return terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / R);
+    };
+    static const float c1 = 0.92387953f, s1 = 0.38268343f, dg = 0.70710678f;
+    static const float dx16[16] = {1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1, 0.0f, s1, dg, c1};
+    static const float dz16[16] = {0.0f, s1, dg, c1, 1.0f, c1, dg, s1, 0.0f, -s1, -dg, -c1, -1.0f, -c1, -dg, -s1};
+    for (int i = 0; i < mp.count; ++i) {
+        MountainPeak pk = {mp.cx[i], -1.0e9f, mp.cz[i], 0.0f};
+        const float span = 0.6f * mp.rb[i];
+        for (int a = -12; a <= 12; ++a) {
+            for (int b = -12; b <= 12; ++b) {
+                const float x = mp.cx[i] + span * static_cast<float>(a) / 12.0f;
+                const float z = mp.cz[i] + span * static_cast<float>(b) / 12.0f;
+                const float h = hat(x, z);
+                if (h > pk.y) { pk.x = x; pk.y = h; pk.z = z; }
+            }
+        }
+        // The foot: the lowest ground on a ring just outside the footprint.
+        float base = 1.0e9f;
+        const float rr = mp.rb[i] * (1.0f + mp.warp) * std::sqrt(mp.e[i]) * (1.0f + mp.asym[i]) * 1.05f;
+        for (int k = 0; k < 16; ++k) {
+            const float h = hat(mp.cx[i] + dx16[k] * rr, mp.cz[i] + dz16[k] * rr);
+            if (h < base) base = h;
+        }
+        pk.base = base > wp.sea_level ? base : wp.sea_level;
+        out.push_back(pk);
+    }
 }
 
 // --- ADR-015 decision 3: the wall's radius, solved per seed ----------------
@@ -2492,6 +2866,17 @@ SeedWorld build_world(uint64_t world_seed,
     if (wp.knee) {
         apply_land_knee(w.l0, wp, w.knee_raw_land, w.knee_land, w.knee_ms);
     }
+    // ADR-021 decision 4 (revised): the massifs, on layer 0's land and
+    // before the raster, which reads their lift into the cells.
+    w.mountains = make_mountains(table, wp, w.l0, world_seed, w.boss_candidates, w.mountain_parents);
+    // The boss candidates (the first of them) go into the MASK, so their land
+    // is layer 0's: every reader of the continent sees it.
+    w.mountains.boss = w.boss_candidates;
+    w.mountains.scale = wp.continent_scale;
+    w.l0.mt = w.mountains;
+    if (w.boss_candidates > 0)
+        w.true_summit = static_cast<int>(hash64(world_seed ^ static_cast<uint64_t>(FEATURE_TRUE_SUMMIT)) %
+                                         static_cast<uint64_t>(w.boss_candidates));
     const uint32_t s_cell = feature_seed(world_seed, FEATURE_CELLS);
 
     w.pts = scatter_cells(wp, s_cell);
@@ -2522,6 +2907,7 @@ SeedWorld build_world(uint64_t world_seed,
     // the same land reads the same fraction in a bigger sea: 29.4% stays
     // 29.4% when R grows past land_radius and nothing else moves.
     double disc_area = 0.0, land_area = 0.0, land_disc_area = 0.0;
+    std::vector<double> acc_lift(n, 0.0);
     const float edge = land_edge(wp);
 
     for (int gj = 0; gj < G; ++gj) {
@@ -2548,6 +2934,10 @@ SeedWorld build_world(uint64_t world_seed,
             if (h > wp.sea_level) {
                 acc_land[ci] += sample_area;
                 land_area += sample_area;
+                if (w.mountains.count > 0)
+                    acc_lift[ci] += static_cast<double>(mountain_apply(0.0f, h, wp.sea_level, x, z, w.mountains, 0.0f) +
+                                                        mountain_lift_span(x, z, w.mountains, 0.0f, 0, w.mountains.boss)) *
+                                    sample_area;
                 int wb = static_cast<int>(rr * static_cast<float>(SeedWorld::kWallBins));
                 if (wb < 0) wb = 0;
                 if (wb >= SeedWorld::kWallBins) wb = SeedWorld::kWallBins - 1;
@@ -2576,6 +2966,7 @@ SeedWorld build_world(uint64_t world_seed,
         CellRecord& c = cells[i];
         c.total_area = static_cast<float>(acc_total[i]);
         c.land_area  = static_cast<float>(acc_land[i]);
+        c.mountain_lift = acc_land[i] > 0.0 ? static_cast<float>(acc_lift[i] / acc_land[i]) : 0.0f;
         if (acc_total[i] > 0.0) {
             c.cx = static_cast<float>(acc_x[i] / (acc_total[i] / sample_area));
             c.cz = static_cast<float>(acc_z[i] / (acc_total[i] / sample_area));
@@ -2594,7 +2985,7 @@ SeedWorld build_world(uint64_t world_seed,
         double outside = 0.0;
         for (size_t b = 0; b < table.size(); ++b) {
             const BiomeArchetype& a = table[b];
-            if (a.centre_radius > 0.0f || a.tier <= 0 || a.tier > table.wall.outside_tier) continue;
+            if (!a.has_quota() || a.tier <= 0 || a.tier > table.wall.outside_tier) continue;
             outside += static_cast<double>(a.area_fraction);
         }
         // area_fraction is a share of the QUOTA land -- what is left once the
@@ -2904,7 +3295,7 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
             double share = 0.0;
             for (size_t b = 0; b < table.size() && b < k.biome_min.size(); ++b)
                 if (k.biome_min[b] > 0.0f)
-                    share += table[b].centre_radius > 0.0f
+                    share += table[b].placed_by_geometry()
                              ? 0.04 : static_cast<double>(table[b].area_fraction);
             if (share < 0.02) share = 0.02;
             const double want = static_cast<double>(k.count_max) * kSiteOversample;

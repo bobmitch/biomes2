@@ -480,6 +480,26 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.regime_bias_inner_t = world_.l0.bias_inner_t;
     constants_.regime_bias_outer_t = world_.l0.bias_outer_t;
     constants_.regime_bias_rim_t = world_.l0.bias_rim_t;
+    {
+        const ::MountainParams& m = world_.mountains;
+        constants_.mt_count = m.count;
+        constants_.mt_boss = m.boss;
+        constants_.mt_scale = m.scale;
+        constants_.mt_warp = m.warp;
+        constants_.mt_spur_k = m.spur_k;
+        constants_.mt_spur_depth = m.spur_depth;
+        constants_.mt_crag = m.crag;
+        constants_.mt_crag_period = m.crag_period;
+        constants_.mt_land_margin = m.land_margin;
+        constants_.mt_seed = m.seed;
+        static_assert(kMountainMax == 32, "WorldConstants holds 32 massifs");
+        for (int i = 0; i < kMountainMax; ++i) {
+            constants_.mt_a[i][0] = m.cx[i]; constants_.mt_a[i][1] = m.cz[i];
+            constants_.mt_a[i][2] = m.h[i];  constants_.mt_a[i][3] = m.rb[i];
+            constants_.mt_b[i][0] = m.ax[i]; constants_.mt_b[i][1] = m.az[i];
+            constants_.mt_b[i][2] = m.e[i];  constants_.mt_b[i][3] = m.asym[i];
+        }
+    }
     constants_.cell_buckets = world_.lookup.B;
     constants_.cell_bucket_size = world_.lookup.bucket;
     constants_.river_grid = world_.rgrid_n;
@@ -674,8 +694,11 @@ void WorldGpu::band(float& lo, float& hi) const {
         const float b = -table_[i].base_elevation - table_[i].amplitude;
         if (b > amp) amp = b;
     }
-    // layer0_height runs roughly -edge_drop .. +1 before scaling.
-    const float top = params_.continent_scale * 1.2f + amp + params_.overhang_scale;
+    // layer0_height runs roughly -edge_drop .. +1 before scaling; the
+    // tallest massif rides on top of it.
+    float mt = 0.0f;
+    for (int i = 0; i < world_.mountains.count; ++i) if (world_.mountains.h[i] > mt) mt = world_.mountains.h[i];
+    const float top = params_.continent_scale * 1.2f + amp + params_.overhang_scale + mt * 1.1f;
     const float bottom = -params_.continent_scale * (params_.edge_drop + 0.6f) - amp -
                          params_.overhang_scale;
     lo = bottom;

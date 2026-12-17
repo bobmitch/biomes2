@@ -22,7 +22,7 @@ void validate_archetypes(const ArchetypeTable& t) {
     //    land comes out of the denominator before the quotas are computed,
     //    and the nine that remain still share exactly 1.
     double sum = 0.0;
-    for (const auto& b : t.biomes) if (b.centre_radius <= 0.0f) sum += b.area_fraction;
+    for (const auto& b : t.biomes) if (b.has_quota()) sum += b.area_fraction;
     if (std::fabs(sum - 1.0) > 1e-4) {
         std::ostringstream o;
         o << "area_fraction over the quota rows sums to " << sum << ", expected 1.0 +/- 1e-4";
@@ -46,6 +46,9 @@ void validate_archetypes(const ArchetypeTable& t) {
             if (b.centre_radius >= 1.0f) {
                 errs.push_back(b.name + ": centre_radius is a normalised radius and must be under 1");
             }
+        } else if (b.on_mountain || b.reserved) {
+            if (b.area_fraction != 0.0f)
+                errs.push_back(b.name + ": placed by the mountains or reserved, so area_fraction must be 0");
         } else if (b.area_fraction <= 0.0f) {
             errs.push_back(b.name + ": area_fraction must be positive");
         }
@@ -61,7 +64,7 @@ void validate_archetypes(const ArchetypeTable& t) {
         double outside = 0.0;
         int    rows = 0;
         for (const auto& b : t.biomes) {
-            if (b.centre_radius > 0.0f || b.tier <= 0 || b.tier > t.wall.outside_tier) continue;
+            if (!b.has_quota() || b.tier <= 0 || b.tier > t.wall.outside_tier) continue;
             outside += b.area_fraction;
             ++rows;
         }
@@ -796,6 +799,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
         b.allow_island     = e.boolean("allow_island");
         b.tier             = e.has("tier") ? static_cast<int>(e.number("tier")) : 0;
         b.centre_radius    = e.has("centre_radius") ? static_cast<float>(e.number("centre_radius")) : 0.0f;
+        b.reserved         = e.has("reserved") && e.boolean("reserved");
 
         b.base_elevation = static_cast<float>(e.number("base_elevation"));
         b.amplitude      = static_cast<float>(e.number("amplitude"));
@@ -929,6 +933,78 @@ ArchetypeTable load_archetypes(const std::string& path) {
             t.biomes[i].adjacency_mask |= (1u << j);
             t.biomes[j].adjacency_mask |= (1u << i);
         }
+    }
+
+    // ADR-021 decision 4 (revised): the mountains, read after the biomes so
+    // the mountain row resolves by name.
+    if (root.has("mountains")) {
+        const jsonlite::Value& mv = root.obj.at("mountains");
+        MountainTable& mt = t.mountains;
+        mt.present = !mv.has("enabled") || mv.boolean("enabled");
+        auto num = [&](const char* k, float& v) { if (mv.has(k)) v = static_cast<float>(mv.number(k)); };
+        auto pair = [&](const char* k, float& lo, float& hi) {
+            if (!mv.has(k)) return;
+            const jsonlite::Array& a = mv.array(k);
+            if (a.size() != 2) throw std::runtime_error(std::string("archetypes: mountains ") + k + " needs [lo, hi]");
+            lo = static_cast<float>(a[0].num);
+            hi = static_cast<float>(a[1].num);
+        };
+        if (mv.has("count")) mt.count = static_cast<int>(mv.number("count"));
+        pair("height_m", mt.height_lo_m, mt.height_hi_m);
+        pair("skew", mt.skew_centre, mt.skew_rim);
+        pair("density", mt.density_centre, mt.density_rim);
+        pair("radius", mt.radius_lo, mt.radius_hi);
+        pair("elongation", mt.elong_lo, mt.elong_hi);
+        num("radius_min_m", mt.radius_min_m);
+        num("asym", mt.asym_hi);
+        num("warp", mt.warp);
+        num("spur_k", mt.spur_k);
+        num("spur_depth", mt.spur_depth);
+        num("crag", mt.crag);
+        num("crag_period_m", mt.crag_period_m);
+        num("land_margin", mt.land_margin);
+        num("satellite_chance", mt.satellite_chance);
+        num("snowline_m", mt.snowline_m);
+        if (mv.has("outer")) {
+            const jsonlite::Value& ov = mv.obj.at("outer");
+            if (ov.has("count")) mt.outer_count = static_cast<int>(ov.number("count"));
+            if (ov.has("min_m")) mt.outer_min_m = static_cast<float>(ov.number("min_m"));
+            if (ov.has("t")) mt.outer_t = static_cast<float>(ov.number("t"));
+            if (ov.has("spread_cos")) mt.outer_spread_cos = static_cast<float>(ov.number("spread_cos"));
+        }
+        if (mv.has("near")) {
+            const jsonlite::Value& nv = mv.obj.at("near");
+            if (nv.has("clear_m")) mt.near_clear_m = static_cast<float>(nv.number("clear_m"));
+            if (nv.has("within_m")) mt.near_within_m = static_cast<float>(nv.number("within_m"));
+            if (nv.has("max")) mt.near_max = static_cast<int>(nv.number("max"));
+            if (!(mt.near_clear_m >= 0.0f && mt.near_within_m >= mt.near_clear_m && mt.near_max >= 0))
+                throw std::runtime_error("archetypes: mountains.near wants 0 <= clear_m <= within_m and max >= 0");
+        }
+        const std::string nm = mv.string("biome");
+        for (size_t e = 0; e < t.size(); ++e) if (t.biomes[e].name == nm) mt.row = static_cast<int>(e);
+        if (mt.row < 0) throw std::runtime_error("archetypes: mountains biome names unknown biome " + nm);
+        if (mt.present) t.biomes[size_t(mt.row)].on_mountain = true;
+        // The field's arrays hold 32 massifs, satellites included (field.h
+        // kMountainMax; static_assert in world.cpp): a parent may bring up to
+        // two, so the count is bounded at a third of that and refused past.
+        // count is every massif but the satellites, the outer ones among it;
+        // a parent brings at most one satellite.
+        if (mt.count < 0 || mt.outer_count < 0 || mt.outer_count > mt.count || mt.count * 2 > 32)
+            throw std::runtime_error("archetypes: mountains count (outer included) must be at most 16, with "
+                                     "outer count at most count, so it fits the field's 32 with satellites");
+        if (!(mt.height_lo_m > 0.0f && mt.height_lo_m <= mt.height_hi_m && mt.radius_lo > 0.0f &&
+              mt.radius_lo <= mt.radius_hi && mt.elong_lo >= 1.0f && mt.elong_lo <= mt.elong_hi &&
+              mt.asym_hi >= 0.0f && mt.asym_hi < 0.6f && mt.warp >= 0.0f && mt.warp < 0.5f &&
+              mt.spur_depth >= 0.0f && mt.spur_depth < 1.0f && mt.crag >= 0.0f && mt.crag_period_m > 0.0f &&
+              mt.land_margin > 0.0f && mt.density_centre >= 0.0f && mt.density_rim > 0.0f &&
+              mt.outer_min_m <= mt.height_hi_m && mt.snowline_m >= 0.0f))
+            throw std::runtime_error("archetypes: mountains needs 0 < height lo <= hi, radius lo <= hi, elongation "
+                                     ">= 1, asym under 0.6, warp under 0.5, spur_depth under 1, outer min_m within "
+                                     "the heights, and positive periods and margins");
+        // The crags are a HEIGHT that fades with the voxel; a crag period
+        // under four voxels of LOD 0 is noise nothing can resolve.
+        if (mt.crag_period_m < 2.0f)
+            throw std::runtime_error("archetypes: mountains crag_period_m must be at least 2 m");
     }
 
     // ADR-015 decision 6: a site kind's biome list, resolved now that the
