@@ -617,6 +617,13 @@ struct ChannelTable {
     float meander_amplitude = 1.0f;    // in channel widths
     float head_m = 140.0f;             // a creek's rise from its waterline to the dry valley
     float bend_deepen = 0.4f;          // outside of a bend deeper by this share, inside shallower
+    // ACROSS: channels cutting an island between two coasts of the same sea,
+    // where they are close across land, along the cheapest valley path.
+    int   across_max = 0;                          // at most this many a seed (0: none)
+    float across_len_m[2] = {400.0f, 2500.0f};     // straight-line span between the two coasts
+    float across_land_share = 0.6f;                // of the straight line that must be land
+    float across_spacing_m = 1500.0f;              // between two across channels' middles
+    float across_max_pass_m = 12.0f;               // the highest base ground the path may cross
 };
 
 struct SpawnTable {

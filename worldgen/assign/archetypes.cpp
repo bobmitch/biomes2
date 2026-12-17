@@ -698,9 +698,16 @@ ArchetypeTable load_archetypes(const std::string& path) {
         num("meander_amplitude", ct.meander_amplitude);
         num("head_m", ct.head_m);
         num("bend_deepen", ct.bend_deepen);
+        if (cv.has("across_max")) ct.across_max = static_cast<int>(cv.number("across_max"));
+        arr("across_len_m", ct.across_len_m, 2);
+        num("across_land_share", ct.across_land_share);
+        num("across_spacing_m", ct.across_spacing_m);
+        num("across_max_pass_m", ct.across_max_pass_m);
         static const char* const kKnown[] = {"_note", "max_danger", "max_saddle_m", "creek_max_m", "node_m", "bank_slope",
                                              "creek_half_width", "creek_depth", "strait_half_width", "strait_depth",
-                                             "meander_wavelength", "meander_amplitude", "head_m", "bend_deepen"};
+                                             "meander_wavelength", "meander_amplitude", "head_m", "bend_deepen",
+                                             "across_max", "across_len_m", "across_land_share", "across_spacing_m",
+                                             "across_max_pass_m"};
         for (const auto& kv : cv.obj) {
             bool ok = false;
             for (const char* k : kKnown) ok = ok || kv.first == k;

@@ -125,7 +125,8 @@
     "max_danger": 0.5, "max_saddle_m": 12.0, "creek_max_m": 12.0, "node_m": 16.0, "bank_slope": 0.35,
     "creek_half_width": [4.0, 3.0, 18.0], "creek_depth": [1.2, 0.4, 3.5],
     "strait_half_width": [9.0, 16.0], "strait_depth": [2.0, 3.5],
-    "meander_wavelength": 11.0, "meander_amplitude": 1.0, "head_m": 140.0, "bend_deepen": 0.4
+    "meander_wavelength": 11.0, "meander_amplitude": 1.0, "head_m": 140.0, "bend_deepen": 0.4,
+    "across_max": 0, "across_len_m": [400.0, 2500.0], "across_land_share": 0.6, "across_spacing_m": 1500.0, "across_max_pass_m": 12.0
   },
   "spawn": {
     "reach_m": 4000.0,

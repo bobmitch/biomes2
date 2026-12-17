@@ -690,8 +690,8 @@ WG_FN float river_carve(float h, float d, float width, float depth) {
 // the half width out from the centreline, times (1 - u^2) -- zero on the
 // centreline and at the waterline, so it cannot step anywhere: the outside
 // of a bend is cut deeper and a bar rises on the inside.
-static const float kChannelFlat  = 25.0f;   // metres past the waterline before the rise to infinity begins
-static const float kChannelReach = 50.0f;   // ... and where it reaches it
+static const float kChannelFlat  = 40.0f;   // metres past the waterline before the rise to infinity begins
+static const float kChannelReach = 70.0f;   // ... and where it reaches it
 static const float kChannelRise  = 5.0f;    // the rise term's scale, metres
 
 WG_FN float channel_section(float d, float su, float w, float rim, float depth, float skew,

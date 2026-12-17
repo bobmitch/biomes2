@@ -531,7 +531,7 @@ struct SeedWorld {
     };
     std::vector<ChannelSeg> channels;
     std::vector<std::vector<int> > cgrid;   // on the river grid's geometry, filed by REACH: a point reads its own cell
-    int   channel_creeks = 0, channel_straits = 0;
+    int   channel_creeks = 0, channel_straits = 0, channel_across = 0;
     float channel_m = 0.0f;                  // their total length
     // Separate bodies of sea on the river grid (h <= 0, 8-connected): the
     // outer ocean and every enclosed lagoon. Measurement only.

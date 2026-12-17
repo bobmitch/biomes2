@@ -1974,6 +1974,105 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
                 ++w.channel_straits;
             }
         }
+        // ACROSS: an island cut between two coasts of the same sea that are
+        // close across land -- Valheim's lake-to-lake rivers, but along the
+        // cheapest VALLEY path (a Dijkstra whose step costs more the higher
+        // the ground, and refuses ground over across_max_pass_m) rather than
+        // a straight line. Coastal sea cells thinned by hash; pairs whose
+        // straight line is mostly land; the cheapest few, spaced apart.
+        std::vector<int> across_cells_total;
+        if (ct.across_max > 0) {
+            std::vector<int> coast;
+            for (int k = 0; k < N; ++k) {
+                if (!inside[k] || h[k] > 0.0f) continue;
+                bool land = false;
+                for (int d = 0; d < 8 && !land; ++d) {
+                    const int ni = (k % G) + dxs[d], nj = (k / G) + dzs[d];
+                    if (ni < 0 || ni >= G || nj < 0 || nj >= G) continue;
+                    const int nk = nj * G + ni;
+                    land = inside[nk] && h[nk] > 0.0f;
+                }
+                if (land && (hash2i(k % G, k / G, w.s_channels) & 3u) == 0u) coast.push_back(k);
+            }
+            struct Cand { float score; int a, b; };
+            std::vector<Cand> cands;
+            const float l0 = ct.across_len_m[0], l1 = ct.across_len_m[1];
+            for (size_t i = 0; i < coast.size(); ++i) {
+                for (size_t j = i + 1; j < coast.size(); ++j) {
+                    const int a = coast[i], b = coast[j];
+                    const float dx = cx_of(b) - cx_of(a), dz = cz_of(b) - cz_of(a);
+                    const float L = std::sqrt(dx * dx + dz * dz);
+                    if (L < l0 || L > l1) continue;
+                    const int ns = static_cast<int>(L / (0.5f * step)) + 1;
+                    int landn = 0;
+                    for (int q = 1; q < ns; ++q) {
+                        const float t = static_cast<float>(q) / static_cast<float>(ns);
+                        const int gi = static_cast<int>((cx_of(a) + dx * t + R) / step);
+                        const int gj = static_cast<int>((cz_of(a) + dz * t + R) / step);
+                        if (gi < 0 || gi >= G || gj < 0 || gj >= G) continue;
+                        if (inside[gj * G + gi] && h[gj * G + gi] > 0.0f) ++landn;
+                    }
+                    if (static_cast<float>(landn) < ct.across_land_share * static_cast<float>(ns - 1)) continue;
+                    const float jit = 0.75f + 0.5f * static_cast<float>(hash2i(a, b, w.s_channels ^ 0xA11CEu) & 0xffffu) / 65535.0f;
+                    cands.push_back({L * jit, a, b});
+                }
+            }
+            std::sort(cands.begin(), cands.end(), [](const Cand& x, const Cand& y) { return x.score < y.score; });
+            std::vector<float> mids;
+            std::vector<float> dist(N);
+            std::vector<int> from(N);
+            int tried = 0;
+            for (size_t ci2 = 0; ci2 < cands.size() && w.channel_across < ct.across_max && tried < 64; ++ci2) {
+                const Cand& cd = cands[ci2];
+                const float mx = 0.5f * (cx_of(cd.a) + cx_of(cd.b)), mz = 0.5f * (cz_of(cd.a) + cz_of(cd.b));
+                bool spaced = true;
+                for (size_t q = 0; q + 1 < mids.size(); q += 2)
+                    spaced = spaced && std::hypot(mids[q] - mx, mids[q + 1] - mz) >= ct.across_spacing_m;
+                if (!spaced) continue;
+                ++tried;
+                // Dijkstra over land from a to b, in a box round the pair.
+                const int ai = cd.a % G, aj = cd.a / G, bi = cd.b % G, bj = cd.b / G;
+                const int pad = 12;
+                const int i0 = std::max(0, std::min(ai, bi) - pad), i1 = std::min(G - 1, std::max(ai, bi) + pad);
+                const int j0 = std::max(0, std::min(aj, bj) - pad), j1 = std::min(G - 1, std::max(aj, bj) + pad);
+                for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i) { dist[j * G + i] = 3.4e38f; from[j * G + i] = -1; }
+                typedef std::pair<float, int> DQ;
+                std::priority_queue<DQ, std::vector<DQ>, std::greater<DQ> > dq;
+                dist[cd.a] = 0.0f; dq.push(DQ(0.0f, cd.a));
+                bool reached = false;
+                while (!dq.empty()) {
+                    const DQ cur = dq.top(); dq.pop();
+                    const int k = cur.second;
+                    if (cur.first > dist[k]) continue;
+                    if (k == cd.b) { reached = true; break; }
+                    for (int d = 0; d < 8; ++d) {
+                        const int ni = (k % G) + dxs[d], nj = (k / G) + dzs[d];
+                        if (ni < i0 || ni > i1 || nj < j0 || nj > j1) continue;
+                        const int nk = nj * G + ni;
+                        if (!inside[nk]) continue;
+                        const bool sea = h[nk] <= 0.0f;
+                        if (sea && nk != cd.b) continue;                 // over land, not round by water
+                        if (!sea && h[nk] > ct.across_max_pass_m) continue;
+                        const float hh = sea ? 0.0f : h[nk] / 6.0f;
+                        const float len = (d < 4) ? step : step * 1.41421356f;
+                        const float nd = cur.first + len * (1.0f + hh * hh);
+                        if (nd < dist[nk]) { dist[nk] = nd; from[nk] = k; dq.push(DQ(nd, nk)); }
+                    }
+                }
+                if (!reached) continue;
+                std::vector<int> c;
+                for (int k = cd.b; k >= 0; k = (k == cd.a ? -1 : from[k])) c.push_back(k);
+                std::reverse(c.begin(), c.end());
+                bool ok = c.size() >= 4;
+                for (int k : c) ok = ok && danger_ok(k);
+                if (!ok) continue;
+                chains.push_back(c);
+                is_strait.push_back(1);
+                has_head.push_back(0);
+                mids.push_back(mx); mids.push_back(mz);
+                ++w.channel_across;
+            }
+        }
         // CREEKS: each river's low reach, from the sea up while the base
         // ground stays under creek_max_m, chained between junctions.
         {
@@ -2047,23 +2146,26 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
         // bend's skew per node, then segments.
         for (size_t ci = 0; ci < chains.size(); ++ci) {
             const std::vector<int>& c = chains[ci];
-            std::vector<float> px, pz, pf;
-            for (int k : c) { px.push_back(cx_of(k)); pz.push_back(cz_of(k)); pf.push_back(std::sqrt(acc[k] / wp.river_threshold)); }
+            std::vector<float> px, pz, pf, ph;
+            for (int k : c) {
+                px.push_back(cx_of(k)); pz.push_back(cz_of(k)); pf.push_back(std::sqrt(acc[k] / wp.river_threshold));
+                ph.push_back(h[k] > 0.0f ? h[k] : 0.0f);
+            }
             for (int pass = 0; pass < 2; ++pass) {
                 if (px.size() < 3) break;
-                std::vector<float> qx, qz, qf;
-                qx.push_back(px.front()); qz.push_back(pz.front()); qf.push_back(pf.front());
+                std::vector<float> qx, qz, qf, qh;
+                qx.push_back(px.front()); qz.push_back(pz.front()); qf.push_back(pf.front()); qh.push_back(ph.front());
                 for (size_t i = 0; i + 1 < px.size(); ++i) {
                     qx.push_back(0.75f * px[i] + 0.25f * px[i + 1]); qz.push_back(0.75f * pz[i] + 0.25f * pz[i + 1]);
-                    qf.push_back(0.75f * pf[i] + 0.25f * pf[i + 1]);
+                    qf.push_back(0.75f * pf[i] + 0.25f * pf[i + 1]); qh.push_back(0.75f * ph[i] + 0.25f * ph[i + 1]);
                     qx.push_back(0.25f * px[i] + 0.75f * px[i + 1]); qz.push_back(0.25f * pz[i] + 0.75f * pz[i + 1]);
-                    qf.push_back(0.25f * pf[i] + 0.75f * pf[i + 1]);
+                    qf.push_back(0.25f * pf[i] + 0.75f * pf[i + 1]); qh.push_back(0.25f * ph[i] + 0.75f * ph[i + 1]);
                 }
-                qx.push_back(px.back()); qz.push_back(pz.back()); qf.push_back(pf.back());
-                px.swap(qx); pz.swap(qz); pf.swap(qf);
+                qx.push_back(px.back()); qz.push_back(pz.back()); qf.push_back(pf.back()); qh.push_back(ph.back());
+                px.swap(qx); pz.swap(qz); pf.swap(qf); ph.swap(qh);
             }
             // Resample by arc length.
-            std::vector<float> rx, rz, rf, rs;
+            std::vector<float> rx, rz, rf, rs, rh;
             {
                 float acc_s = 0.0f, next = 0.0f;
                 for (size_t i = 0; i + 1 < px.size(); ++i) {
@@ -2073,12 +2175,14 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
                         const float t = L > 0.0f ? (next - acc_s) / L : 0.0f;
                         rx.push_back(px[i] + dx * t); rz.push_back(pz[i] + dz * t);
                         rf.push_back(pf[i] + (pf[i + 1] - pf[i]) * t); rs.push_back(next);
+                        rh.push_back(ph[i] + (ph[i + 1] - ph[i]) * t);
                         next += ct.node_m;
                     }
                     acc_s += L;
                 }
                 if (rx.empty() || std::fabs(rx.back() - px.back()) + std::fabs(rz.back() - pz.back()) > 0.01f) {
                     rx.push_back(px.back()); rz.push_back(pz.back()); rf.push_back(pf.back()); rs.push_back(acc_s);
+                    rh.push_back(ph.back());
                 }
             }
             const size_t n = rx.size();
@@ -2159,7 +2263,14 @@ void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tab
                 sgm.rim_a = rim[i]; sgm.rim_b = rim[i + 1];
                 sgm.da = dd[i]; sgm.db = dd[i + 1];
                 sgm.ka = kk[i]; sgm.kb = kk[i + 1];
-                sgm.slope = ct.bank_slope;
+                // The bank's slope scales with the ground it has to climb out
+                // through: a cut through a 20 m pass with the shallow slope
+                // of a low creek would end at the reach's wall as a slot.
+                {
+                    const float climb = std::max(rh[i], rh[i + 1]) + 3.0f - std::max(rim[i], rim[i + 1]);
+                    const float need = climb / (0.85f * kChannelFlat);
+                    sgm.slope = std::min(1.0f, std::max(ct.bank_slope, need));
+                }
                 sgm.bend = ct.bend_deepen;
                 sgm.chain = static_cast<int>(ci);
                 w.channels.push_back(sgm);

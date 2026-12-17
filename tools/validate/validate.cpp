@@ -128,7 +128,7 @@ struct SeedResult {
     int   river_segments = 0;
     int   river_paths_total = 0, river_paths_to_ocean = 0, river_ascending = 0;
     // ADR-021 decision 7: the channels cut below sea level.
-    int   ch_creeks = 0, ch_straits = 0, ch_nodes = 0, ch_bed_bad = 0;
+    int   ch_creeks = 0, ch_straits = 0, ch_across = 0, ch_nodes = 0, ch_bed_bad = 0;
     float ch_m = 0.0f, ch_worst_bed = -1e9f, ch_max_danger = 0.0f;
     // Layer 8, sampled: a 32 m square of candidate cells at every land cell's
     // site, counted per biome.
@@ -720,6 +720,7 @@ static SeedResult eval_seed(uint64_t world_seed,
     // and how far into danger the meander carries a channel.
     out.ch_creeks = w.channel_creeks;
     out.ch_straits = w.channel_straits;
+    out.ch_across = w.channel_across;
     out.ch_m = w.channel_m;
     for (size_t k = 0; k < w.channels.size(); ++k) {
         const SeedWorld::ChannelSeg& c = w.channels[k];
@@ -1775,7 +1776,7 @@ struct Summary {
     float max_cover_bare = 0.0f; // worst seed's share of dry land uncovered
     float mean_cave_fraction = 0.0f, mean_overhang_cols = 0.0f;
     int channel_failures = 0;
-    double ch_creeks = 0, ch_straits = 0, ch_m = 0;
+    double ch_creeks = 0, ch_straits = 0, ch_across = 0, ch_m = 0;
     long ch_nodes = 0, ch_bed_bad = 0;
     float ch_worst_bed = -1e9f, ch_max_danger = 0.0f;
     int ch_seeds_none = 0;
@@ -1990,7 +1991,7 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         if (r.river_segments == 0 || r.river_ascending > 0 ||
             r.river_paths_to_ocean != r.river_paths_total) ++sm.river_failures;
         sm.mean_river_segments += r.river_segments;
-        sm.ch_creeks += r.ch_creeks; sm.ch_straits += r.ch_straits; sm.ch_m += r.ch_m;
+        sm.ch_creeks += r.ch_creeks; sm.ch_straits += r.ch_straits; sm.ch_across += r.ch_across; sm.ch_m += r.ch_m;
         sm.ch_nodes += r.ch_nodes; sm.ch_bed_bad += r.ch_bed_bad;
         sm.ch_worst_bed = (std::max)(sm.ch_worst_bed, r.ch_worst_bed);
         sm.ch_max_danger = (std::max)(sm.ch_max_danger, r.ch_max_danger);
@@ -2896,6 +2897,7 @@ int main(int argc, char** argv) {
     bool tree_quantiles = false;
     bool tree_reasons = false;
     bool river_water = false;
+    int  channel_reach = 0;
     bool spawns = false;
     bool flatness = false;
     bool tree_sites = false;
@@ -2948,6 +2950,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--tree-quantiles"))          tree_quantiles = true;
         else if (!std::strcmp(argv[i], "--tree-reasons"))            tree_reasons = true;
         else if (!std::strcmp(argv[i], "--river-water"))             river_water = true;
+        else if (!std::strcmp(argv[i], "--channel-reach") && i + 1 < argc) channel_reach = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--spawns"))                  spawns = true;
         else if (!std::strcmp(argv[i], "--flatness"))                flatness = true;
         else if (!std::strcmp(argv[i], "--tree-sites") && i + 1 < argc) {
@@ -3335,6 +3338,76 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (channel_reach > 0) {
+        // ADR-021: what the channels do to walking. Land is ground over sea
+        // level through the FINISHED terrain_height (channels and all) on a
+        // 19.5 m grid, flooded 4-connected from the start; against the same
+        // flood on the layer-0 land mask the islandness readings use, which
+        // cannot see a channel. Swimming one is a swim: this is on FOOT.
+        const int G = 1024;
+        double foot_ch = 0, foot_l0 = 0, mass_ch = 0, mass_l0 = 0, across = 0, splits = 0;
+        for (int sd = 0; sd < channel_reach; ++sd) {
+            const SeedWorld w = build_world(0x5EEDull * 1000003ull + static_cast<uint64_t>(sd), wp, table, ap);
+            const float R = wp.radius, step = 2.0f * R / G;
+            std::vector<unsigned char> land_ch(static_cast<size_t>(G) * G, 0), land_l0(static_cast<size_t>(G) * G, 0);
+            for (int j = 0; j < G; ++j) {
+                const float z = -R + (j + 0.5f) * step;
+                for (int i = 0; i < G; ++i) {
+                    const float x = -R + (i + 0.5f) * step;
+                    const float r = std::sqrt(x * x + z * z) / R;
+                    if (r > 1.0f) continue;
+                    land_l0[static_cast<size_t>(j) * G + i] = still_water_depth(w, wp, x, z, r) <= 0.0f;
+                    if (land_l0[static_cast<size_t>(j) * G + i])
+                        land_ch[static_cast<size_t>(j) * G + i] = terrain_height(w, wp, table, x, z, r) > 0.0f;
+                }
+            }
+            auto measure = [&](const std::vector<unsigned char>& land, double& foot, double& masses) {
+                std::vector<int> comp(land.size(), -1);
+                std::vector<int> size_of;
+                std::vector<int> stack;
+                long total = 0;
+                for (size_t k0 = 0; k0 < land.size(); ++k0) {
+                    if (!land[k0] || comp[k0] >= 0) continue;
+                    const int id = static_cast<int>(size_of.size());
+                    int n = 0;
+                    stack.clear(); stack.push_back(static_cast<int>(k0)); comp[k0] = id;
+                    while (!stack.empty()) {
+                        const int k = stack.back(); stack.pop_back(); ++n;
+                        const int i = k % G, j = k / G;
+                        const int nb[4] = {i > 0 ? k - 1 : -1, i < G - 1 ? k + 1 : -1, j > 0 ? k - G : -1, j < G - 1 ? k + G : -1};
+                        for (int q = 0; q < 4; ++q)
+                            if (nb[q] >= 0 && land[nb[q]] && comp[nb[q]] < 0) { comp[nb[q]] = id; stack.push_back(nb[q]); }
+                    }
+                    size_of.push_back(n);
+                    total += n;
+                }
+                int big = 0;
+                for (int sz : size_of) if (sz >= 40) ++big;   // landmasses over ~1.5 ha
+                masses += big;
+                const int si = static_cast<int>((w.spawn.x + R) / step), sj = static_cast<int>((w.spawn.z + R) / step);
+                int sc = -1;
+                for (int dj = -2; dj <= 2 && sc < 0; ++dj)
+                    for (int di = -2; di <= 2 && sc < 0; ++di) {
+                        const int ii = si + di, jj = sj + dj;
+                        if (ii >= 0 && ii < G && jj >= 0 && jj < G && comp[static_cast<size_t>(jj) * G + ii] >= 0)
+                            sc = comp[static_cast<size_t>(jj) * G + ii];
+                    }
+                foot += sc >= 0 && total > 0 ? static_cast<double>(size_of[static_cast<size_t>(sc)]) / total : 0.0;
+            };
+            double f0 = 0, f1 = 0, m0 = 0, m1 = 0;
+            measure(land_l0, f0, m0);
+            measure(land_ch, f1, m1);
+            foot_l0 += f0; foot_ch += f1; mass_l0 += m0; mass_ch += m1;
+            across += w.channel_across;
+            if (m1 > m0) splits += m1 - m0;
+        }
+        const double n = channel_reach;
+        std::printf("channel reach over %d seeds: landmasses %.1f -> %.1f a seed (%.1f more from the channels); "
+                    "the start reaches %.1f%% -> %.1f%% of the land on foot; %.2f across channels a seed\n",
+                    channel_reach, mass_l0 / n, mass_ch / n, splits / n, 100 * foot_l0 / n, 100 * foot_ch / n, across / n);
+        return 0;
+    }
+
     if (river_water) {
         // ADR-021 phase 0: how much drainage runs above sea level (which is
         // DRY channel today -- RiverSeg has no water level), how steeply it
@@ -3367,7 +3440,7 @@ int main(int argc, char** argv) {
                 }
                 std::sort(near_ch.begin(), near_ch.end());
                 int shown = 0;
-                for (size_t q = 0; q < near_ch.size() && shown < 6; ++q) {
+                for (size_t q = 0; q < near_ch.size() && shown < 24; ++q) {
                     const SeedWorld::ChannelSeg& c = w.channels[near_ch[q].second];
                     if (seen[static_cast<size_t>(c.chain)]) continue;
                     seen[static_cast<size_t>(c.chain)] = 1;
@@ -3376,8 +3449,10 @@ int main(int argc, char** argv) {
                     const float nx = -dz / l, nz = dx / l;
                     const float camx = c.ax + nx * (c.wa + 25.0f) - dx / l * 30.0f, camz = c.az + nz * (c.wa + 25.0f) - dz / l * 30.0f;
                     const float yaw = std::atan2(-(c.ax + dx * 3.0f - camx), -(c.az + dz * 3.0f - camz));
-                    std::printf("  channel %d, %.0f m from the start at (%.0f, %.0f): half width %.1f, depth %.1f, rim %.1f"
-                                "   --cam %.0f 14 %.0f %.3f -0.25\n", c.chain, near_ch[q].first, c.ax, c.az, c.wa, c.da,
+                    const char* kind = c.chain < w.channel_straits ? "strait"
+                                     : c.chain < w.channel_straits + w.channel_across ? "ACROSS" : "creek";
+                    std::printf("  %s %d, %.0f m from the start at (%.0f, %.0f): half width %.1f, depth %.1f, rim %.1f"
+                                "   --cam %.0f 14 %.0f %.3f -0.25\n", kind, c.chain, near_ch[q].first, c.ax, c.az, c.wa, c.da,
                                 c.rim_a, camx, camz, yaw);
                 }
             }
@@ -4268,9 +4343,9 @@ int main(int argc, char** argv) {
                       s.mean_river_segments);
         line("river sanity", s.river_failures == 0, d);
         if (table.channels.present) {
-            std::snprintf(d, sizeof(d), "%.1f creeks and %.1f straits a seed, %.1f km; %d seeds with none; of %ld nodes "
+            std::snprintf(d, sizeof(d), "%.1f creeks, %.1f straits and %.1f across a seed, %.1f km; %d seeds with none; of %ld nodes "
                           "%ld with ground over their bed (worst %.3f m); the meander's furthest into danger %.2f (limit %.2f)",
-                          s.ch_creeks / s.seeds, s.ch_straits / s.seeds, s.ch_m / s.seeds * 1e-3, s.ch_seeds_none,
+                          s.ch_creeks / s.seeds, s.ch_straits / s.seeds, s.ch_across / s.seeds, s.ch_m / s.seeds * 1e-3, s.ch_seeds_none,
                           s.ch_nodes, s.ch_bed_bad, s.ch_worst_bed, s.ch_max_danger, table.channels.max_danger + 0.1f);
             line("channels", s.channel_failures == 0 && s.ch_max_danger <= table.channels.max_danger + 0.1f, d);
         }
