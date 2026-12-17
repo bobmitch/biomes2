@@ -756,6 +756,30 @@ stamp in the density (the wall face carve's precedent and its no-fold rule).
 densest stand at 4K before and after, and keep ring 2 broken by glades and
 ravines.
 
+Built as separate steps, cheapest and most gameplay-relevant first, so a
+look-only step can be reverted on its own:
+
+- **6a (v41), the content moves.** A biome's trees block takes a per-SPECIES
+  `scale` on the height band (layer 8, and the forest map's canopy height;
+  the mesh is built at the species' nominal height and scaled per instance,
+  so it needs nothing), blended across a border by each biome's share of the
+  species picked: forest's oaks x1.45, taiga's spruce and fir x1.3.
+  Meadows: oak 3 -> 1 and birch 2 -> 3, flats 0.5 -> 0.65, caves 1 -> 0.3 a
+  km2. Wetland: snags planted, mist x1.5.
+  The drowned AQUEDUCTS and tin move from wetland to rift (the karst), the
+  temples stay. **Rift is steep**, so the aqueduct's `max_slope` had to go
+  0.22 -> 0.50 (at 0.22, 5.5 candidates a seed and 6 of 8 golden seeds short
+  of 6; slope was 744 of 750 rejects): a trench cut through karst rather
+  than laid in a fen. **Forest's overhang was NOT raised**: placed caves
+  charge `overhang_strength x overhang_scale` against their rock cover (the
+  guard against daylight leaking through a thin roof), so forest's
+  guaranteed 2 caves a km2 fell to 1.93 -> 1.72 at 0.15 and 0.43 at 0.30 over
+  30 seeds (floor 1.8), and deeper caves made it WORSE -- the binding stretch
+  is just behind the mouth, shallow whatever the tunnel's final depth. Karst
+  overhangs in the woods need the cave rule or the guarantee to give.
+- 6b new species; 6c barrow, sunken megalith, karst ruins; 6d karst
+  terraces; 6e highland strata and badlands arches; 6f ground scans.
+
 ### Phase 7: progression rewired
 
 Decision 8's bosses as data and scripts; `sites.json` rows; the oracle

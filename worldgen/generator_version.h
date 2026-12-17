@@ -684,7 +684,18 @@ namespace worldgen {
 //      with conifers, forage and mouflon; olympus is RESERVED (no place in
 //      the generated world until the final boss transforms a mountain). The
 //      other eight rows are rescaled to share all the quota land.
-static const int kGeneratorVersion = 40;
+//  41  ADR-021 phase 6a: the rings' CONTENT, before their look. A biome's
+//      trees block takes a per-species `scale` on the height band (layer 8,
+//      blended by each biome's share of the species picked): forest's oaks
+//      x1.45 (ancient), taiga's spruce and fir x1.3. Meadows: oak 3 -> 1 and
+//      birch 2 -> 3 (open birch groves), flats 0.5 -> 0.65, caves 1 -> 0.3 a
+//      km2. Wetland: snags planted (1.5), mist x1.5 (engine only), tin and
+//      the drowned AQUEDUCTS move out to rift (the karst; the aqueduct's
+//      max_slope 0.22 -> 0.50, since rift is steep), the drowned temples
+//      stay. Forest's overhang is NOT raised: placed caves charge
+//      overhang_strength x overhang_scale against their rock cover, so 0.15
+//      already took forest's guaranteed 2 caves a km2 to 1.72 (floor 1.8).
+static const int kGeneratorVersion = 41;
 
 }  // namespace worldgen
 

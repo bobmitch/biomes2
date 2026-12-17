@@ -856,6 +856,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
         b.water_level_offset = static_cast<float>(e.number("water_level_offset"));
 
         b.tree_species.assign(t.trees.species.size(), 0.0f);
+        b.tree_scale.assign(t.trees.species.size(), 1.0f);
         b.forage.assign(t.forage.species.size(), 0.0f);
         b.rock_density.assign(t.rocks.kinds.size(), 0.0f);
         if (e.has("forage")) {
@@ -889,6 +890,25 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (it->second.num < 0.0)
                     throw std::runtime_error("archetypes: " + b.name + " has a negative weight for " + it->first);
                 b.tree_species[k] = static_cast<float>(it->second.num);
+            }
+            if (tb.has("scale")) {
+                const jsonlite::Value& sc = tb.obj.at("scale");
+                for (jsonlite::Object::const_iterator it = sc.obj.begin(); it != sc.obj.end(); ++it) {
+                    if (it->first.size() > 0 && it->first[0] == '_') continue;
+                    size_t k = t.trees.species.size();
+                    for (size_t m = 0; m < t.trees.species.size(); ++m) {
+                        if (t.trees.species[m].name == it->first) { k = m; break; }
+                    }
+                    if (k == t.trees.species.size())
+                        throw std::runtime_error("archetypes: " + b.name + " scales unknown tree " + it->first);
+                    // A scale on a species the biome does not plant does
+                    // nothing, which is a typo that would never be noticed.
+                    if (!(b.tree_species[k] > 0.0f))
+                        throw std::runtime_error("archetypes: " + b.name + " scales " + it->first + ", which it does not plant");
+                    if (!(it->second.num >= 0.5 && it->second.num <= 3.0))
+                        throw std::runtime_error("archetypes: " + b.name + " tree scale for " + it->first + " must be in [0.5, 3]");
+                    b.tree_scale[k] = static_cast<float>(it->second.num);
+                }
             }
         }
         if (e.has("rocks")) {

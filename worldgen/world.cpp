@@ -1550,7 +1550,19 @@ bool tree_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     out.x = x;
     out.y = ground;
     out.z = z;
-    out.height = (sp.height_min + (sp.height_max - sp.height_min) * u_h) * stunt;
+    // ADR-021 phase 6: the biomes' own scale on this species, weighted by
+    // each one's share of it -- the same weights that picked it -- so a tree
+    // on a border between an old-growth wood and a meadow is between them.
+    float sc_w = 0.0f, sc_sum = 0.0f;
+    for (int k = 0; k < nb; ++k) {
+        const BiomeArchetype& a = table[bio[k]];
+        if (a.tree_density <= 0.0f || pick >= a.tree_species.size()) continue;
+        const float wk = bw[k] * a.tree_species[pick];
+        sc_w = sc_w + wk;
+        sc_sum = sc_sum + wk * a.tree_scale[pick];
+    }
+    const float scale = sc_w > 0.0f ? sc_sum / sc_w : 1.0f;
+    out.height = (sp.height_min + (sp.height_max - sp.height_min) * u_h) * stunt * scale;
     out.yaw01 = tree_unit(tree_hash(i, j, w.s_trees, 6u));
     out.lean01 = tree_unit(tree_hash(i, j, w.s_trees, 7u));
     out.id = tree_id(i, j);

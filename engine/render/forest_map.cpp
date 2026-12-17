@@ -147,11 +147,12 @@ bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks,
                 float total = 0.0f, best_fit = 0.0f, hsum = 0.0f, csum = 0.0f, con = 0.0f;
                 float lsum[3] = {0.0f, 0.0f, 0.0f};
                 for (size_t s = 0; s < ns && s < 64; ++s) {
-                    float ws = 0.0f;
+                    float ws = 0.0f, ws_scaled = 0.0f;
                     for (int k = 0; k < nb; ++k) {
                         const worldgen::BiomeArchetype& arch = table[bio[k]];
                         if (arch.tree_density <= 0.0f || s >= arch.tree_species.size()) continue;
                         ws += bw[k] * arch.tree_species[s];
+                        ws_scaled += bw[k] * arch.tree_species[s] * arch.tree_scale[s];
                     }
                     const worldgen::TreeSpecies& sp = tt.species[s];
                     const float fit = tree_altitude_fit(h - table.sea_level, sp.alt_lo, sp.alt_hi, tt.altitude_ramp);
@@ -159,7 +160,9 @@ bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks,
                     if (wsp <= 0.0f) continue;
                     best_fit = (std::max)(best_fit, fit);
                     total += wsp;
-                    const float ht = h_mean[s] * (0.55f + 0.45f * fit);
+                    // The biomes' own scale on the species (ADR-021 phase 6),
+                    // weighted as tree_at_cell weights it.
+                    const float ht = h_mean[s] * (0.55f + 0.45f * fit) * (ws > 0.0f ? ws_scaled / ws : 1.0f);
                     hsum += wsp * ht;
                     csum += wsp * crown[s] * ht;
                     con += wsp * conifer[s];

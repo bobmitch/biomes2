@@ -3120,6 +3120,7 @@ int main(int argc, char** argv) {
     bool flatness = false;
     bool tree_sites = false;
     uint64_t tree_sites_seed = 0;
+    float tree_sites_cx = 0.0f, tree_sites_cz = 0.0f;   // --tree-sites-at: search round here
     bool entrance_section = false;
     bool cave_sites = false;
     bool rock_sites = false;
@@ -3192,6 +3193,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--tree-sites") && i + 1 < argc) {
             tree_sites = true;
             tree_sites_seed = std::strtoull(argv[++i], nullptr, 10);
+        }
+        else if (!std::strcmp(argv[i], "--tree-sites-at") && i + 2 < argc) {
+            tree_sites_cx = static_cast<float>(std::atof(argv[++i]));
+            tree_sites_cz = static_cast<float>(std::atof(argv[++i]));
         }
         else if (!std::strcmp(argv[i], "--entrance-section") && i + 1 < argc) {
             entrance_section = true;
@@ -3546,12 +3551,16 @@ int main(int argc, char** argv) {
         const size_t ns = table.trees.species.size();
         std::vector<float> best_d(ns, 3.4e38f);
         std::vector<TreeInstance> best_t(ns);
+        std::vector<TreeInstance> tall_t(ns);   // the tallest of each species in the search
+        std::vector<float> tall_h(ns, 0.0f);
+        const float cx = tree_sites_cx, cz = tree_sites_cz;
+        const int ci = static_cast<int>(std::floor(cx / cell)), cj = static_cast<int>(std::floor(cz / cell));
         int dense_n = 0;
         float dense_x = 0.0f, dense_z = 0.0f;
         const int span = static_cast<int>(2000.0f / cell);
         std::vector<TreeInstance> ts;
-        for (int tj = -span; tj < span; tj += 8) {
-            for (int ti = -span; ti < span; ti += 8) {
+        for (int tj = cj - span; tj < cj + span; tj += 8) {
+            for (int ti = ci - span; ti < ci + span; ti += 8) {
                 ts.clear();
                 trees_in_cells(w, wp, table, ti, tj, ti + 8, tj + 8, ts);
                 if (static_cast<int>(ts.size()) > dense_n) {
@@ -3560,8 +3569,9 @@ int main(int argc, char** argv) {
                     dense_z = (tj + 4) * cell;
                 }
                 for (size_t k = 0; k < ts.size(); ++k) {
-                    const float d = std::sqrt(ts[k].x * ts[k].x + ts[k].z * ts[k].z);
+                    const float d = std::sqrt((ts[k].x - cx) * (ts[k].x - cx) + (ts[k].z - cz) * (ts[k].z - cz));
                     if (d < best_d[ts[k].species]) { best_d[ts[k].species] = d; best_t[ts[k].species] = ts[k]; }
+                    if (ts[k].height > tall_h[ts[k].species]) { tall_h[ts[k].species] = ts[k].height; tall_t[ts[k].species] = ts[k]; }
                 }
             }
         }
@@ -3570,8 +3580,9 @@ int main(int argc, char** argv) {
         for (size_t s = 0; s < ns; ++s) {
             if (best_d[s] > 1e30f) { std::printf("  %-8s none within 2 km\n", table.trees.species[s].name.c_str()); continue; }
             const TreeInstance& t = best_t[s];
-            std::printf("  %-8s at (%.1f, %.1f, %.1f), %.1f m tall, %.0f m from the origin\n",
-                        table.trees.species[s].name.c_str(), t.x, t.y, t.z, t.height, best_d[s]);
+            std::printf("  %-8s at (%.1f, %.1f, %.1f), %.1f m tall, %.0f m from (%.0f, %.0f); tallest %.1f m at (%.1f, %.1f, %.1f)\n",
+                        table.trees.species[s].name.c_str(), t.x, t.y, t.z, t.height, best_d[s], cx, cz,
+                        tall_t[s].height, tall_t[s].x, tall_t[s].y, tall_t[s].z);
         }
         return 0;
     }

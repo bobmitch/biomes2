@@ -32,6 +32,16 @@ GPU each massif is two float4s of `WorldConstants` read by index
 (`WG_IN`) -- a struct of eight 32-float arrays by value cost the field 15%.
 `startup.txt` lists every massif with a `--cam`, the boss ones marked.
 `validate --no-mountains` / `BIOMES_L0="mountains=0"` are the A/Bs.
+**Phase 6a is built (v41)**, the rings' content before their look: a
+biome's `trees.scale` (a map by species, on the height band, blended by each
+biome's share of the species picked) makes forest's oaks x1.45 and taiga's
+spruce and fir x1.3; meadows grow birch groves (fewer oaks), more flats,
+fewer caves; wetland has snags and 1.5x mist;
+drowned aqueducts and tin moved to rift (their `max_slope` 0.50, since rift
+is steep). Forest's overhang is NOT raised: a placed cave charges
+`overhang_strength x overhang_scale` against its rock cover, and 0.15 already
+cost forest its guaranteed caves (ADR-021 phase 6). `validate --tree-sites <seed> --tree-sites-at x z` lists the
+nearest and TALLEST tree of each species round a point.
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

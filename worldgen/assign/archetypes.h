@@ -98,6 +98,13 @@ struct BiomeArchetype {
     float    tree_cover   = 0.0f;
     // Relative weight per species, indexed like TreeTable::species.
     std::vector<float> tree_species;
+    // ADR-021 phase 6: a multiplier on a species' height band where THIS
+    // biome plants it (`trees.scale`, a map by species name; 1 where absent),
+    // so forest's oaks are ancient and taiga's spruce towers while the same
+    // species elsewhere keeps its own band. Blended across a border by each
+    // biome's share of the species picked (tree_at_cell), so a tree on the
+    // line is neither. Indexed like TreeTable::species.
+    std::vector<float> tree_scale;
 
     // --- rocks (layer 9) ---
     // The chance a candidate cell inside a rock patch holds one, per kind,
