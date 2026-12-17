@@ -27,7 +27,16 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
                               0x12345678u, 0.0f);
     acc += layer1_danger(x, z, r, 0.60f, 1.0f / 2000.0f, 3, 0x9E3779B1u, 1, 0.85f);
     // ADR-015's ring, so the dialect check covers it too.
-    acc += wall_apply(acc, r * 10000.0f, 6886.0f, 150.0f, 0.15f, 300.0f);
+    // (Rewritten for v40: wall_apply took a WallParams since v27 and this
+    // line had not compiled since -- the check was red on main.)
+    WallParams wpr;
+    wpr.r_wall_m = 6886.0f; wpr.half_width = 150.0f; wpr.taper = 0.15f; wpr.crest_m = 300.0f;
+    wpr.wander_m = 60.0f; wpr.wander_period = 600.0f; wpr.crest_noise_m = 22.0f; wpr.crest_period = 90.0f;
+    wpr.face_relief_m = 6.0f; wpr.face_period = 55.0f; wpr.face_stretch = 2.8f; wpr.face_keep = 0.45f;
+    wpr.face_octaves = 5; wpr.strata_m = 3.0f; wpr.strata_period = 40.0f; wpr.strata_tilt = 0.1f;
+    wpr.talus_rise_m = 18.0f; wpr.talus_run_m = 42.0f; wpr.talus_curve = 0.6f; wpr.talus_vary = 0.35f;
+    wpr.seed = 0x5A5A5A5Au;
+    acc += wall_apply(acc, x, z, r * 10000.0f, wpr, 0.0f);
 
     // Layer 4: a biome profile and the cross-boundary blend.
     BiomeProfile p;
@@ -78,6 +87,18 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     l0.seed = 0x12345678u;
     l0.seed_fine = 0x2345678Au;
     l0.seed_regime = 0x345678ABu;
+    // v40: the mountains, served by field.h's flat default fetch here.
+    l0.mt.count = 1;
+    l0.mt.boss = 1;
+    l0.mt.scale = 140.0f;
+    l0.mt.warp = 0.13f;
+    l0.mt.spur_k = 1.3f;
+    l0.mt.spur_depth = 0.3f;
+    l0.mt.crag = 0.035f;
+    l0.mt.crag_period = 220.0f;
+    l0.mt.land_margin = 0.05f;
+    l0.mt.seed = 0x456789ABu;
+    acc += mountain_apply(1.0f, 0.2f, 0.0f, x, z, l0.mt, 0.0f) + mountain_lift(x, z, l0.mt, 0.0f);
     const Layer0Noise l0n = layer0_noise(x, z, l0, 0.0f);
     acc += layer0_mask(x, z, r, l0, 0.0f) + layer0_shelf_width(l0, l0n.regime);
 

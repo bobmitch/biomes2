@@ -52,7 +52,9 @@ enum FeatureId : uint32_t {
     FEATURE_DETAIL_FINE  = 23u,    // layer 4's fine micro-relief, the 4-16 m band
     FEATURE_SPAWN        = 24u,    // ADR-015 decision 4: the seed's own bearing
     FEATURE_SITES        = 25u,    // ADR-015 decision 6: layer 11's placement rolls
-    FEATURE_WALL         = 26u     // v27: the ring's plan wander and its crest noise
+    FEATURE_WALL         = 26u,    // v27: the ring's plan wander and its crest noise
+    FEATURE_MOUNTAINS    = 27u,    // ADR-021 decision 4 (revised): where the massifs stand, and their shapes
+    FEATURE_TRUE_SUMMIT  = 28u     // ... which boss candidate is the true one: its own id, nothing visible reads it
 };
 
 inline uint64_t hash64(uint64_t x) {
@@ -125,6 +127,10 @@ struct WorldParams {
     // v29: the ring's 3D face. Off is v28's bare cone, bit for bit.
     bool  wall_face   = true;
     bool  wall_talus  = true;
+    // ADR-021 decision 4 (revised): the mountains (archetypes.json
+    // `mountains`). Off is v38's world with the mountain row taking nothing
+    // (validate --no-mountains, BIOMES_L0 mountains=0).
+    bool  mountains   = true;
 
     // layer 0 stand-in
     float continent_freq    = 1.0f / 5200.0f;
@@ -304,6 +310,13 @@ struct WorldParams {
 // the knee (if on) and keeps the result in SeedWorld::l0, which is what every
 // caller of layer 0 reads -- CPU here, and the GPU through world_gpu.cpp.
 Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed);
+
+// ADR-021 decision 4 (revised): the seed's mountains, placed on the land
+// layer 0 makes (`l0`, after the knee). The outermost ring's big ones first
+// (boss candidates, their count returned), then the rest by a density that
+// grows outward, then satellites beside some of them.
+MountainParams make_mountains(const ArchetypeTable& table, const WorldParams& wp, const Layer0Params& l0,
+                              uint64_t world_seed, int& candidates, int& parents);
 
 // The land knee. Measures the raw land fraction on a knee_grid^2 layer-0
 // grid and, when it is over knee_k, bisects l0.land_offset down until the
@@ -522,6 +535,14 @@ struct SeedWorld {
     bool wall_face_on  = true;
     bool wall_talus_on = true;
     float    land_fraction = 0.0f;
+    // ADR-021 decision 4 (revised): the seed's massifs (field.h), the first
+    // `boss_candidates` of them the outermost ring's big ones -- the potential
+    // final-battle summits -- and which of those is the true one, by a hash of
+    // the seed that reads nothing visible (-1 with none).
+    MountainParams mountains = MountainParams();
+    int      boss_candidates = 0;
+    int      true_summit = -1;
+    int      mountain_parents = 0;     // massifs that are not satellites
     // --- ADR-015 decision 3: the wall ---
     // Solved per seed between the raster and layer 3, so the engine, the
     // viewer and validate all read one number rather than three guesses.
@@ -1045,5 +1066,13 @@ void land_components(const SeedWorld& w, std::vector<int>& comp, int& count);
 // The landmass at a point, or -1. Its cell's component.
 int landmass_at(const SeedWorld& w, const std::vector<int>& comp, float x, float z);
 SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table);
+
+// ADR-021 decision 4 (revised). Each massif's summit as the finished ground
+// has it -- the highest point over a window round its centre (+-0.6 of its
+// base radius) -- host-side, after the world is built. validate and the
+// engine's startup report read them.
+struct MountainPeak { float x, y, z; float base; };
+void mountain_peaks(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                    std::vector<MountainPeak>& out);
 
 }  // namespace worldgen

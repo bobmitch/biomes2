@@ -35,6 +35,16 @@ struct BiomeArchetype {
     // minus 13% around any fixed area_fraction, against a quota tolerance of
     // 10%. A fixed fraction fails the quota check on both tails.
     float    centre_radius    = 0.0f;
+    // ADR-021 decision 4 (revised): the MOUNTAIN row, placed by geometry --
+    // every land cell whose mean mountain lift clears the snowline -- and not
+    // by quota. Set by the loader from the mountains block.
+    bool     on_mountain      = false;
+    // A row with no place in the generated world at all: olympus, which a
+    // mountain becomes only when the final boss is triggered (engine work,
+    // later). Not placed, not a quota, not required present.
+    bool     reserved         = false;
+    bool placed_by_geometry() const { return centre_radius > 0.0f || on_mountain; }
+    bool has_quota() const { return !placed_by_geometry() && !reserved; }
 
     // --- height profile (layer 4) ---
     float    base_elevation = 0.0f;
@@ -607,6 +617,48 @@ struct SpawnTable {
     bool  present = false;
 };
 
+// ADR-021 decision 4, revised 2026-12-17: mountains scattered by the seed,
+// lifting land only (field.h mountain_one has the shape). Metres throughout.
+struct MountainTable {
+    bool  present = false;
+    int   count = 15;                   // parents a world, satellites extra
+    float height_lo_m = 61.0f;          // prominence over the land at the foot
+    float height_hi_m = 610.0f;
+    // Skewed small, growing outward: a height is lo + (hi - lo) u^k with k
+    // going from skew_centre at the centre to skew_rim at the land's edge, in
+    // the danger rings' area coordinate t.
+    float skew_centre = 3.5f, skew_rim = 1.4f;
+    // The chance a candidate is kept, from the centre (t 0) to the rim (t 1).
+    float density_centre = 0.12f, density_rim = 1.0f;
+    float radius_lo = 2.6f, radius_hi = 4.0f;   // base radius / height
+    float radius_min_m = 220.0f;
+    float elong_lo = 1.0f, elong_hi = 2.2f;
+    float asym_hi = 0.35f;
+    float warp = 0.22f;
+    float spur_k = 1.3f;
+    float spur_depth = 0.35f;
+    float crag = 0.10f;
+    float crag_period_m = 160.0f;
+    float land_margin = 0.10f;          // continent mask units the lift fades in over
+    float satellite_chance = 0.45f;
+    // The boss candidates: at least `outer_count` mountains of outer_min_m
+    // or more in the outermost ring (t >= outer_t), no two closer in bearing
+    // than outer_spread_cos.
+    int   outer_count = 3;
+    float outer_min_m = 305.0f;
+    float outer_t = 0.8f;
+    float outer_spread_cos = 0.5f;
+    float snowline_m = 50.0f;           // the mountain row takes cells whose lift clears this
+    // Near the start (the centre, since ADR-021 phase 1): no massif's centre
+    // within near_clear_m of the origin, and at most near_max within
+    // near_within_m. The centre is the continental land, so without a cap
+    // the count is made up there once the outer islands are full.
+    float near_clear_m = 3000.0f;
+    float near_within_m = 5000.0f;
+    int   near_max = 3;
+    int   row = -1;                     // which biome row the mountains are
+};
+
 struct ArchetypeTable {
     std::vector<BiomeArchetype> biomes;
     float sea_level = 0.0f;
@@ -617,6 +669,7 @@ struct ArchetypeTable {
     CaveTable caves;
     ForageTable forage;
     WallTable wall;
+    MountainTable mountains;
     SiteTable sites;
     SpawnTable spawn;
 

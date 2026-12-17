@@ -3182,3 +3182,42 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   those a `db` is a row each; feeding them to `perception` needs a sound
   at a POINT rather than the player's own level, which stealth does not
   model yet. [Sound]
+
+## ADR-021 phase 3: mountains (v40, built 2026-12-17; what is left)
+
+- **Olympus has no place in the world.** It is RESERVED: the final boss is
+  meant to turn one of the three boss mountains (the true one) into the
+  final level's biome when triggered. That needs a runtime override of a
+  placed biome -- the materials, the trees, the forage, the creatures and
+  the map all read the generated biome -- and is not built. Until then
+  nothing in the world is olympus, and its fulgurite and aether grow only in
+  glacier and rift.
+- **Tier-5 ground near the start.** The mountain row is `glacier`, tier 5,
+  and a small massif can stand 3-5 km from the start, so tier-5 ground (and
+  whatever the creature difficulty rule spawns there, decision 0b) can be
+  reached early. Gentle by construction (the heights are skewed small at the
+  centre), but the fauna is not -- decide whether a centre mountain should
+  carry ring-1 danger.
+- **Badlands overhangs on a mountain's flank.** Layer 6's overhang term is
+  the biome's, and a massif's lower flank (under the 50 m snowline) is
+  whatever biome it stands in: on badlands that is holes and arches cut
+  through a steep slope. Natural enough on badlands; fading the overhang
+  with the lift is the lever if it reads wrong.
+- **The spawn-anchored engine tests moved with the ground again** (v40's
+  quotas moved seed 0's start 30 m): `--build-test` 21b and 25f,
+  `--nav-report` H2's stair, `--move-test`'s unseen log and `--fell`
+  phase 8's jog-against-bole kick fail at the new spawn, and fail as well
+  (some differently) with `BIOMES_L0="mountains=0"`, whose spawn is
+  elsewhere again -- weathervanes, not the mountains. Four others that
+  failed for the same reason were TEST bugs and are fixed: `--fell` chose
+  its tree nearest the ORIGIN (630 m from a central start, outside the
+  physics), `--mob-test` held every creature to the mimic's rule,
+  `--combat-test` C1 swung from an eye level with a rising ground, and
+  `--map-test`'s reveal slack was a texel at R 10 km (now the texel's own
+  width), and `--wildlife-test` W13 now pins the weather calm for its splat
+  stills (the weather is a function of the field id, which a bump moves).
+- **The boss candidates' growth test is conservative**: two parts of one
+  island that join outside the 60 m box read as two islands and the spot is
+  refused. And it is measured at 60 m, so an islet under that can be
+  touched; validate's cell-level landmass count (39.2 against 39.8 with the
+  mountains off) is the reading that would catch a merge.

@@ -669,7 +669,22 @@ namespace worldgen {
 //      and the drowned temple's max_slope is 0.30 (it came up short on 2
 //      seeds of 200). validate --radius 10000 --no-regime-bias is v37's land,
 //      rings and start; 5 of 8 golden seeds differ from v37 by those fixes.
-static const int kGeneratorVersion = 38;
+//  39  (never merged: tag range-ring-last) ADR-021 phase 3 as a RING range
+//      of mountains with walled passes. Played and dropped: it read as a
+//      wall. The number is spent, since local saves were written under it.
+//  40  ADR-021 decision 4, revised 2026-12-17: MOUNTAINS. Massifs scattered
+//      by the seed (archetypes.json `mountains`), lifting land only -- each a
+//      warped, elongated, lopsided footprint, a rounded summit over concave
+//      flanks, spur ridges with valleys between them, crags, and satellites
+//      beside some -- added to layer 4's ground before the drainage, so the
+//      rivers cut their gullies. About 15 a world, more and taller outward,
+//      at least 3 of 305 m or more in the outermost ring (the potential
+//      final-battle summits, one true by a hash). Glacier is the MOUNTAIN ROW,
+//      placed by geometry on every cell whose lift clears a 50 m snowline,
+//      with conifers, forage and mouflon; olympus is RESERVED (no place in
+//      the generated world until the final boss transforms a mountain). The
+//      other eight rows are rescaled to share all the quota land.
+static const int kGeneratorVersion = 40;
 
 }  // namespace worldgen
 

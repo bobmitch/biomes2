@@ -22,6 +22,9 @@ struct CellRecord {
     // of land, which is ANY land since v22, so a coast's mostly-sea cells
     // count and every dry point has a land cell in reach.
     bool  is_land = false;
+    // ADR-021 decision 4 (revised): the mean mountain lift over this cell's
+    // land, metres. Over the snowline the cell is the mountain row's.
+    float mountain_lift = 0.0f;
 
     // More than half land: what `is_land` meant before v22. The tools'
     // cell-graph readings (landmasses, the spawn cell, the per-biome density
@@ -109,6 +112,8 @@ struct AssignStats {
     // loop, and the land area taken out of the quota denominator with them.
     int    centre_cells  = 0;
     double centre_area   = 0.0;
+    int    mountain_cells = 0;    // ADR-021: placed by the mountains' snowline
+    double mountain_area  = 0.0;
     // Cells outside the ring that an outside-tier row did NOT take: the
     // pocket reading, which is what the allowance in r_wall is spent on.
     double outside_area  = 0.0;        // land outside the ring that was assigned

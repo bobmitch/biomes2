@@ -204,8 +204,8 @@ index, which is what the material slots, `rock_id`s and saved worlds key on.
 | 4 | `badlands` | Titan-scarred basalt | Unchanged content (craters, fissures, sulphur, obsidian, garnet, basalt, meteoric iron); danger up into ring 4; wind-carved arches (phase 6's new stamp); caves on (deep caverns) |
 | 4 | `ashlands` | The caldera fringe | As today; the cold forge stays; it is the approach to the Tartarean summit |
 | 4 | `highland` | Marble crags | Fractured marble strata (the wall face's bedding term, reused on a biome); iron, coal and onyx move here from taiga; war temple stays (ring 4 boss site) |
-| 5 | `glacier` | The range's snow | Placed by the RANGE, not by quota (decision 4): its share of the high ground |
-| 5 | `olympus` | The range itself | Its `centre_radius` placement becomes the range term; fulgurite and aether (from rift) move here; `sky_temple` becomes FOUR summit temples, one per summit, anchored to the summits (a new anchor target) |
+| 5 | `glacier` | The mountains | Placed by the MASSIFS, not by quota (decision 4, revised): every land cell whose lift clears the snowline, anywhere on the disc |
+| 5 | `olympus` | The final level | RESERVED since v40: no place in the generated world until the final boss transforms a mountain (decision 4, revised); fulgurite and aether (from rift) move here; `sky_temple` becomes FOUR summit temples, one per summit, anchored to the summits (a new anchor target) |
 
 The danger bands are retuned in that order (proposals, to be swept):
 meadows 0.06, forest 0.22, taiga 0.28, wetland 0.42, karst 0.46, badlands
@@ -237,35 +237,63 @@ on the per-seed draws (built, off). Tuned in `view.exe` first; shipped as
 `WorldParams` fields with `validate` flags and `BIOMES_L0` keys, like every
 other layer 0 part.
 
-### 4. The outer range, its summits, and the decoys
+### 4. Mountains, scattered by the seed (REVISED 2026-12-17)
 
-- **A range is a height term of radius** (normalised area or radius --
-  decide which and say why; CLAUDE.md's first gotcha), ridged and
-  noise-shaped, scaled by a **per-seed height factor** drawn from the seed.
-  Its noise is sampled at the point PROJECTED onto the nominal ring, as
-  `wall_ring_radius` does, so there is no angle and no libm.
-- **It has an inner ridge, high interior valleys, and an outer flank that
-  falls into the sea.** The inner ridge is the barrier; its low points are
-  the PASSES (decision 6).
-- **Summits are found after the range exists**: the N highest local maxima
-  on it, at least `spread_cos` apart (layer 11's own separation test).
-  N = 4 to start.
-- **The true summit is chosen by a hash of the seed that reads nothing
-  visible** -- not height rank, not bearing, not distance from the start --
-  so it cannot be inferred from the map. Every summit gets the same
-  temple-site kind and a tunnel, so all four look like the finale. The ring
-  4 boss reveals the true one (ADR-015 decision 7's oracle, reused).
-- **Summit flavours are SITES and STAMPS, not biome rows** (the twelve-slot
-  limit above). If a flavour needs its own ground material, widening the
-  weight packing is its own decision with its own cost measurement.
-- **The range is not sealed, and that is decided** (2026-12-16). Its outer
-  flank falls to the sea, so a boat can land outside it and climb; a player
-  can dig a pass or build over it. None of that is closed off: the range's
-  real gate is its CONTENT -- flora, fauna, cold and weather that a player
-  without the right tier cannot survive -- and **fast-running past the gates
-  is a niche the game deliberately allows**. So `range closed` (phase 3) is a
-  reading of how hard the walk is, not a seal, and nothing is built to stop
-  boats, digging or building.
+**The first version of this decision was built and dropped.** A RING range
+round ring 5, with an inner ridge, passes, walled gates and four summits on
+it, was built on a branch (tag `range-ring-last`) and read in play as a wall
+again -- "the range feels like too much of a ring itself". What replaced it,
+decided with the user the same day:
+
+- **Massifs, not a range.** The seed scatters about 15 (`mountains.count`),
+  each a prominence of 61-610 m (200-2000 ft) over the land at its foot.
+  **There is always a chance of one anywhere**, and both the chance and the
+  height grow outward: kept with `density` [0.02 centre .. 1 rim] x t^3, the
+  height `lo + (hi - lo) u^k` with k from `skew` [3.5 centre .. 1.4 rim], so
+  most are small and the big ones are out. Near the start: none within 3 km
+  of the centre and at most 3 within 5.8 km (`near`), which over 200 seeds
+  puts 0-3 within 5 km of the start on 195 of them.
+- **Natural, not cones** (`field.h` `mountain_one`): an elongated, lopsided
+  ellipse warped by two octaves at its own scale; a rounded summit over
+  concave flanks (smoothstep in the radius); SPUR ridges from noise in the
+  DIRECTION from the summit, so crests run downhill and valleys sit between
+  them; ridged crags on the upper slopes, faded with the voxel; SATELLITE
+  peaks along a parent's long axis, so two summits make one ridge. They are
+  added to layer 4's ground BEFORE the drainage, so layer 5's valleys cut
+  them. Most of a massif is under 45 degrees (8% of the mountain row is over
+  50, by a 4 m gradient over 200 seeds); steeper ground is left as it falls,
+  to make paths.
+- **Land only, and the islandness unchanged.** The lift is scaled by how far
+  the continent is over the sea, and a footprint must be land at its edge
+  and `land_margin` inland out to nine tenths of its radius -- so no
+  coastline moves, and no flank meets a coast steeply (at seven tenths a
+  330 m massif's flank lost 70 m over a few metres: a sea cliff).
+- **The final battle's candidates are the outermost ring's big ones**:
+  `outer.count` (3) of `outer.min_m` (305 m, 1000 ft) or more in ring 5
+  (t >= 0.8), at least 60 degrees apart in bearing. **They are the one
+  exception to "land only"**: ring 5's islands leave a natural 305 m massif
+  no room (the third-best spot's inscribed radius is ~390 m against the
+  800-1200 m one wants), so the user chose to let these three grow their
+  island -- they are written into layer 0's MASK, in mask units, so they may
+  raise land out of the sea and layer 3 sees it. On a 60 m grid over the
+  footprint the new land must hold ONE old island, raise no new islet and
+  keep 240 m clear of any other island; of up to six that fit, the one
+  raising the least new land is taken. Land 30.1% against 29.5% with the
+  mountains off, landmasses 39.2 against 39.8 (the cell-level reading).
+- **The true summit is a hash of the seed that reads nothing visible**
+  (`FEATURE_TRUE_SUMMIT`), as before: index 62 / 72 / 66 and quadrant
+  55 / 49 / 54 / 42 over 200 seeds. Revealed during play, as before.
+- **The mountain row is `glacier`, placed by geometry**: every land cell
+  whose mean lift clears `snowline_m` (50 m over the massif's base). It
+  grows conifers, ground cover and forage over all of it, and mouflon spawn
+  on it (creatures.json). Snow and mountain biome near the centre are
+  therefore possible, and gentle.
+- **Olympus is RESERVED**: no place in the generated world. A mountain
+  becomes the final level's biome only when the final boss is triggered --
+  an engine-side override of a placed biome at runtime, which is its own
+  phase (gaps.md). The `sky_temple` site moves to the mountain row.
+- **Not sealed**, as decided 2026-12-16: the outer ring's gate is its
+  content, and a boat, a dig or a build past it is allowed.
 
 ### 5. The edge, and a slightly larger disc
 
@@ -284,28 +312,13 @@ equal-area quotas, the golden hash and residency. Expansion, if wanted, is
 already saved apart and any character enters any world (`--session-test`
 already carries one into a new seed).
 
-### 6. Walls in the passes, tunnels through the summits
+### 6. Walls in the passes, tunnels through the summits -- DROPPED (2026-12-17)
 
-The ring wall is replaced by **short god-built walls across each pass** in
-the range's inner ridge, plus **one carved tunnel through each summit's
-root** into that summit's approach.
-
-- The wall's machinery is generalised from "distance to a ring" to
-  "distance to a segment": `wall_apply`'s profile, `wall_face_carve`, the
-  talus, the rock material, the crest mist and `claimed_distance` all take a
-  segment set. The closure proof changes shape (below).
-- **Width is data and narrower**: proposed 80-120 m against today's 300.
-  Recompute the face carve's rim band (`2 x ((1 - taper) x half_width -
-  kFaceRim)`) and keep it positive; that band is what keeps a wall closed.
-- **Tunnels are worldgen, not edits**: capsule chains like the placed caves
-  (layer 7's buffers, the cave carve), so they are base terrain, saved by
-  nothing, and identical on every machine. They are SEALED at first --
-  proposed: a door or seal that is a progression gate (world state), not
-  geometry -- so the tunnel is one piece of generated terrain whether or not
-  it is open.
-- **The breach set piece moves**: `bore_breach` (Zeus' bolt, a passage dug
-  through a wall's root) can open one pass wall. Which boss triggers it, if
-  any, is open.
+There is no range, so there are no passes to wall and no summit roots to
+tunnel. The ring wall stays disabled (`wall.enabled` false since phase 1)
+and its code stays until something replaces it or it is deleted; the outer
+ring is gated by its content alone. The ring-range version of this decision
+is in tag `range-ring-last`.
 
 ### 7. Water is the sea: channels cut to sea level (revised 2026-12-16)
 
@@ -686,37 +699,38 @@ against 3.20. `--band-report` found ground **13.3 m over its band** at LOD
   anchored site only by luck. Kinds bound to an anchored site are sampled
   round their own sites too.
 
-### Phase 3: the outer range and its summits
+### Phase 3: mountains (BUILT, v40; the ring range built and dropped)
 
-Range term, inner ridge, passes, high valleys, outer flank to the sea;
-summit search; true-summit hash.
+**A ring range was built first** (v39, never merged, tag `range-ring-last`:
+an inner ridge, passes, high valleys, four summits on the ring) and read as
+a wall in play. Decision 4 was revised the same day; v40 is the scattered
+massifs it describes.
 
-- **validate**, new checks: **range closed** -- a walkable flood (the
-  character's 50 degree climb, the same slope rule the viewer draws) from
-  ring 4 reaches the range interior ONLY through a pass, on every seed;
-  passes counted and spaced; summits N, separated, each on the range; the
-  true summit's INDEX uniform over 200 seeds and uncorrelated with height
-  rank and bearing (print the contingency table); the outer flank reaches
-  the sea all round; LOD agreement on the range (the radial-metre probe
-  from `wall face` if the faces are carved).
-- **Engine**: `--probe-field --probe-at` on a summit and a pass (CPU/GPU
-  parity against the usual ~50 um control); `--flight` over the range,
-  holes 0; cracks 0; `--nav-from` into a pass.
+- **validate** `mountains`: massifs a seed, every seed with its three boss
+  candidates and each MEASURED over 305 m (apex over the lowest ground just
+  outside the footprint, never under sea level), LOD agreement on the
+  massifs themselves (17 probes each, every LOD) under a voxel; readings:
+  prominence range, the mountain row's share of land and its share over 50
+  degrees, massifs within 5 km of the start per seed, and the true summit's
+  index and quadrant. `--no-mountains` is the A/B (`BIOMES_L0="mountains=0"`
+  for the engine and the viewer).
+- **Measured over 200 seeds** (v40): 14.2 massifs a seed (19.1 with
+  satellites), 0 seeds short of candidates, the smallest candidate 330 m
+  over its foot, prominence 64-611 m, LOD 0.73 of a voxel on the massifs
+  (0.79 overall), the mountain row 5.0% of land and 9% of it over 50 degrees;
+  within 5 km of the start 0:16 1:43 2:84 3:52 4+:5 seeds. Land 30.1%
+  (29.5% with them off), landmasses 39.2 (39.8), spawn strict 198 of 200.
+  Throughput 458 ns/sample against 465 with them off (16 seeds): `MountainParams` is passed by
+  reference in C++ (`WG_IN`) and its massifs are read by index on the GPU
+  (`WG_MOUNTAIN_A/B` from `WorldConstants`), never as a 256-float struct.
+- **Engine**: CPU/GPU parity at three massifs 0.37 mm / 1.15 mm / 8.8 mm
+  worst (a boss peak), against 0.03 mm at the spawn; flight over a boss
+  island 0 holes; `startup.txt` lists every massif nearest first with a
+  `--cam` from its foot, the boss candidates marked and the true one starred.
 
-### Phase 4: walls in the passes, tunnels through the summits
+### Phase 4: walls in the passes, tunnels through the summits -- DROPPED
 
-The ring wall's code generalised to segments; the ring itself deleted, not
-left behind a flag, once this passes.
-
-- **validate**, replacing `wall closed`: with every tunnel sealed, the
-  walkable flood from ring 4 reaches NO range interior (every pass walled);
-  with one tunnel open, it reaches that summit's approach and no other;
-  every tunnel's capsule axis air end to end (the `cave entrances` check's
-  method); wall face LOD agreement in radial metres; talus checks as `wall
-  talus`.
-- **Engine**: parity on a pass wall's face; `--crater-test` /
-  `--boss-test`'s breach rewired to open a pass wall; `--nav-report
-  --nav-from` across an opened pass.
+With decision 6. The ring wall's code is disabled, not deleted.
 
 ### Phase 5: sea-level channels (decision 7, revised) -- SHELVED, see decision 7
 

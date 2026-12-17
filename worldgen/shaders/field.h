@@ -82,6 +82,193 @@ WG_FN float layer0_height(float x, float z, float r, float freq, int octaves, fl
 // them across space within one world.
 static const float kRegimeNorm = 4.0f;
 
+// --- ADR-021 decision 4 (revised 2026-12-17): MOUNTAINS ----------------------
+//
+// Massifs, scattered by the seed, lifting LAND only -- each one a height in
+// metres added to the finished layer 4 ground before the drainage is traced,
+// so the rivers cut gullies down its flanks. Never a cone; what each is made
+// of, inside its own footprint:
+//
+//  - a FOOTPRINT that is an ellipse (elongation e along a seeded axis, the
+//    same area as the circle of its base radius), lopsided (the slope on one
+//    side of the summit is steeper: a scarp and a dip slope) and domain
+//    warped, so no outline is a circle;
+//  - a PROFILE 1 - 3q^2 + 2q^3 over q, the warped elliptic distance: a
+//    rounded summit and concave lower flanks, flat into the plain at q = 1;
+//  - SPURS: ridges radiating from the summit with valleys cut between them,
+//    from noise read in the DIRECTION from the summit (the point divided by
+//    its own distance -- no angle), so a ray from the top keeps its value and
+//    the crests run downhill; faded in away from the summit, where the
+//    direction is meaningless;
+//  - CRAGS: a ridged fbm over the upper slopes, faded with the voxel like any
+//    octave. Everything else is sampled at voxel 0 with periods a coarse LOD
+//    resolves (the footprint and spurs are hundreds of metres at least).
+//
+// Several massifs combine by max(), which is continuous, so a satellite peak
+// set beside a parent makes one ridge with two summits.
+//
+// LAND ONLY, and that is the islandness rule: the lift is scaled by how far
+// the continent mask is over the sea (land_fac, over `land_margin` mask
+// units), so no coastline moves, and placement keeps every footprint inside
+// its landmass so the fade is near zero where it acts -- a large lift times a
+// steep fade at a coast is the coarse-LOD failure phase 1's olympus had.
+//
+// THE BOSS CANDIDATES ARE THE ONE EXCEPTION (decided 2026-12-17): the
+// outermost ring's islands leave a natural 305 m massif no room (a third-best
+// spot's inscribed radius is ~390 m against the 800-1200 m one wants), so the
+// first `boss` massifs are written into layer 0's MASK instead, additively, in
+// mask units -- so they may raise land out of the sea round their island, and
+// layer 3 sees that land. Placement keeps them from touching any other
+// landmass, so the landmass count never changes.
+//
+// THE MASSIFS' OWN NUMBERS ARE READ BY INDEX (mountain_get). In C++ they are
+// arrays in MountainParams. In HLSL they are NOT: a struct of eight
+// 32-float arrays is 256 floats of temporaries wherever it is passed, and the
+// field function is already at FXC's register budget -- so the including
+// shader defines WG_MOUNTAIN_FETCH and serves them from its own constants
+// (engine/field/real_field.hlsl), and the loop over them is a real loop.
+static const int kMountainMax = 32;
+
+struct MountainOne {
+    float cx, cz;
+    float h;       // metres of lift at the summit
+    float rb;      // base radius, metres
+    float ax, az;  // the long axis, a unit vector
+    float e;       // elongation >= 1: semi-axes rb*sqrt(e), rb/sqrt(e)
+    float asym;    // 0..0.5: the +axis side is that much steeper
+};
+
+struct MountainParams {
+    int   count;
+    int   boss;          // the first `boss` massifs are in the mask (may make land)
+    float scale;         // metres per mask unit (continent_scale), for those
+    float warp;          // footprint warp, a share of the base radius
+    float spur_k;        // how many spurs: the direction noise's frequency
+    float spur_depth;    // how deep the valleys between them cut, a share
+    float crag;          // crag amplitude, a share of the mountain's height
+    float crag_period;   // metres
+    float land_margin;   // mask units over the sea the lift fades in over
+    uint  seed;
+#ifdef __cplusplus
+    float cx[kMountainMax];
+    float cz[kMountainMax];
+    float h[kMountainMax];
+    float rb[kMountainMax];
+    float ax[kMountainMax];
+    float az[kMountainMax];
+    float e[kMountainMax];
+    float asym[kMountainMax];
+#endif
+};
+
+#ifdef __cplusplus
+WG_FN MountainOne mountain_get(WG_IN(MountainParams) p, int i) {
+    MountainOne m;
+    m.cx = p.cx[i]; m.cz = p.cz[i]; m.h = p.h[i]; m.rb = p.rb[i];
+    m.ax = p.ax[i]; m.az = p.az[i]; m.e = p.e[i]; m.asym = p.asym[i];
+    return m;
+}
+#else
+// The including shader serves each massif as two float4s, (cx, cz, h, rb) and
+// (ax, az, e, asym). One with no mountain constants gets a flat nothing; its
+// count is 0, so nothing reads it.
+#ifndef WG_MOUNTAIN_A
+#define WG_MOUNTAIN_A(i) float4(0.0f, 0.0f, 0.0f, 1.0f)
+#define WG_MOUNTAIN_B(i) float4(1.0f, 0.0f, 1.0f, 0.0f)
+#endif
+MountainOne mountain_get(MountainParams p, int i) {
+    const float4 a = WG_MOUNTAIN_A(i);
+    const float4 b = WG_MOUNTAIN_B(i);
+    MountainOne m;
+    m.cx = a.x; m.cz = a.y; m.h = a.z; m.rb = a.w;
+    m.ax = b.x; m.az = b.y; m.e = b.z; m.asym = b.w;
+    return m;
+}
+#endif
+
+// One massif's lift at (x, z), metres; 0 outside its footprint.
+WG_FN float mountain_one(float x, float z, float cx, float cz, float h, float rb, float ax, float az,
+                         float e, float asym, uint s, WG_IN(MountainParams) p, float voxel) {
+    const float dx = x - cx;
+    const float dz = z - cz;
+    const float reach = rb * (1.0f + p.warp) * (e > 1.0f ? sqrt(e) : 1.0f) * (1.0f + asym);
+    if (dx * dx + dz * dz >= reach * reach) return 0.0f;
+    // The warp: two low octaves at the footprint's own scale, so the outline
+    // wanders by up to `warp` of the radius.
+    const float wf = 1.6f / rb;
+    const float wx = dx + p.warp * rb * fbm_lod(x * wf, z * wf, 2, 2.0f, 0.5f, s, rb / 1.6f, 0.0f);
+    const float wz = dz + p.warp * rb * fbm_lod(x * wf + 37.1f, z * wf - 19.7f, 2, 2.0f, 0.5f, s + 1u, rb / 1.6f, 0.0f);
+    const float se = sqrt(e);
+    const float along = wx * ax + wz * az;
+    const float across = wz * ax - wx * az;
+    // Lopsided: the +axis side's radius is shorter, so that flank is steeper.
+    const float ra = rb * se * (along > 0.0f ? (1.0f - asym) : (1.0f + asym));
+    const float rc = rb / se;
+    const float ua = along / ra;
+    const float uc = across / rc;
+    const float q2 = ua * ua + uc * uc;
+    if (q2 >= 1.0f) return 0.0f;
+    const float q = sqrt(q2);
+    const float env = 1.0f - 3.0f * q2 + 2.0f * q2 * q;
+    // Spurs: noise in the direction from the summit. Faded in from q 0.15 to
+    // 0.55, so the summit itself is whole and the direction's rapid turning
+    // close to it never shows.
+    float prof = env;
+    if (q > 0.15f) {
+        const float nx = ua / q;
+        const float nz = uc / q;
+        const float n = fbm(nx * p.spur_k, nz * p.spur_k, 2, 2.0f, 0.5f, s + 2u);
+        float crest = 1.0f - 2.0f * abs(n);        // 1 on a spur, falling into the valleys
+        crest = wg_saturate(crest);
+        const float sw = wg_smoothstep(0.15f, 0.55f, q);
+        prof = env * (1.0f - p.spur_depth * sw * (1.0f - crest));
+    }
+    // Crags, over the upper slopes, faded with the voxel.
+    const float cf = 1.0f / p.crag_period;
+    const float c = 1.0f - 2.0f * abs(fbm_lod(x * cf, z * cf, 3, 2.0f, 0.5f, s + 3u, p.crag_period, voxel));
+    return h * (prof + p.crag * env * env * (c - 0.5f));
+}
+
+// The highest lift of massifs i0 <= i < i1 at (x, z), metres.
+WG_FN float mountain_lift_span(float x, float z, WG_IN(MountainParams) p, float voxel, int i0, int i1) {
+    float lift = 0.0f;
+    WG_LOOP for (int i = i0; i < i1; i = i + 1) {
+        const MountainOne m = mountain_get(p, i);
+        // The reach test first and here, so a point far from every massif
+        // costs a subtract and a compare per massif and nothing else.
+        const float dx = x - m.cx, dz = z - m.cz;
+        const float reach = m.rb * (1.0f + p.warp) * (m.e > 1.0f ? sqrt(m.e) : 1.0f) * (1.0f + m.asym);
+        if (dx * dx + dz * dz < reach * reach) {
+            const float l = mountain_one(x, z, m.cx, m.cz, m.h, m.rb, m.ax, m.az, m.e, m.asym,
+                                         p.seed + asuint(i) * 0x9E3779B1u, p, voxel);
+            if (l > lift) lift = l;
+        }
+    }
+    return lift;
+}
+
+WG_FN float mountain_lift(float x, float z, WG_IN(MountainParams) p, float voxel) {
+    return mountain_lift_span(x, z, p, voxel, 0, p.count);
+}
+
+// The lift as the ground takes it, for every massif but the boss
+// candidates: only over land, faded in over land_margin of the continent
+// mask so no coastline moves.
+WG_FN float mountain_apply(float h, float continent, float sea_level, float x, float z,
+                           WG_IN(MountainParams) p, float voxel) {
+    if (p.count <= p.boss) return h;
+    const float lf = wg_smoothstep(sea_level, sea_level + p.land_margin, continent);
+    if (lf <= 0.0f) return h;
+    return h + lf * mountain_lift_span(x, z, p, voxel, p.boss, p.count);
+}
+
+// The boss candidates, in the mask: added in mask units, over land and sea
+// alike, so they may raise land round their island.
+WG_FN float layer0_with_mountains(float base, float x, float z, WG_IN(MountainParams) p, float voxel) {
+    if (p.boss <= 0) return base;
+    return base + mountain_lift_span(x, z, p, voxel, 0, p.boss) / p.scale;
+}
+
 struct Layer0Params {
     float freq;            // coarse continent noise, 1 / feature size
     int   octaves;
@@ -125,6 +312,10 @@ struct Layer0Params {
     uint  seed;
     uint  seed_fine;
     uint  seed_regime;
+    // ADR-021 decision 4 (revised): the seed's massifs. Only the boss
+    // candidates are part of the MASK (layer0_with_mountains); the rest are a
+    // land-only height after layer 4 (mountain_apply).
+    MountainParams mt;
 };
 
 // ADR-021 decision 3: more continental near the centre, broken up through
@@ -133,7 +324,7 @@ struct Layer0Params {
 // (islets or continents) -- so the bias is added to the REGIME rather than
 // to either, and the two move together as they do everywhere else. A
 // smooth radial function, so it needs no LOD fade; + - * / only.
-WG_FN float layer0_regime_bias(float x, float z, Layer0Params p) {
+WG_FN float layer0_regime_bias(float x, float z, WG_IN(Layer0Params) p) {
     const float t = (x * x + z * z) * p.inv_ring_r2;
     return p.bias_centre * (1.0f - wg_smoothstep(0.0f, p.bias_inner_t, t))
          + p.bias_outer * wg_smoothstep(p.bias_inner_t, p.bias_outer_t, t)
@@ -148,7 +339,7 @@ struct Layer0Noise {
     float regime;
 };
 
-WG_FN Layer0Noise layer0_noise(float x, float z, Layer0Params p, float voxel) {
+WG_FN Layer0Noise layer0_noise(float x, float z, WG_IN(Layer0Params) p, float voxel) {
     Layer0Noise o;
     float n = fbm_lod(x * p.freq, z * p.freq, p.octaves, 2.0f, 0.5f, p.seed, 1.0f / p.freq, voxel);
     float regime = 0.0f;
@@ -170,14 +361,20 @@ WG_FN Layer0Noise layer0_noise(float x, float z, Layer0Params p, float voxel) {
     return o;
 }
 
-WG_FN float layer0_mask(float x, float z, float r, Layer0Params p, float voxel) {
+// The archipelago alone, without the boss candidates' land: what the LAND
+// FRACTION counts, so the boss peaks' growth is not read as a land change.
+WG_FN float layer0_mask_base(float x, float z, float r, WG_IN(Layer0Params) p, float voxel) {
     const Layer0Noise o = layer0_noise(x, z, p, voxel);
     return layer0_shape(o.n + p.land_offset, r, p.centre_floor, p.centre_radius, p.dome_amp, p.edge_drop, p.land_edge);
 }
 
+WG_FN float layer0_mask(float x, float z, float r, WG_IN(Layer0Params) p, float voxel) {
+    return layer0_with_mountains(layer0_mask_base(x, z, r, p, voxel), x, z, p.mt, voxel);
+}
+
 // The shelf's width where the regime reads `regime`. Never below a tenth of
 // the set width, so a shelf that is on stays continuous at the coast.
-WG_FN float layer0_shelf_width(Layer0Params p, float regime) {
+WG_FN float layer0_shelf_width(WG_IN(Layer0Params) p, float regime) {
     if (p.shelf_width <= 0.0f) return 0.0f;
     const float w = p.shelf_width * (1.0f - p.shelf_regime * regime);
     const float lo = 0.1f * p.shelf_width;

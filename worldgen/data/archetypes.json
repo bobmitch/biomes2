@@ -135,6 +135,16 @@
       {"drop": 2}
     ]
   },
+  "_note_mountains": "ADR-021 decision 4, revised 2026-12-17 (the ring range read as a wall: tag range-ring-last). MASSIFS scattered by the seed, lifting land only (field.h mountain_one): `count` a world, satellites extra; a prominence over the land at the foot in height_m, u^k with k from skew [centre, rim] so most are small and they grow outward; kept with a chance from density [centre, rim]; a base radius of radius [lo, hi] x the height (never under radius_min_m), elongated, lopsided, warped, with spurs and crags. `outer`: at least `count` of min_m or more in the outermost ring (t from `t`), apart in bearing -- the potential final-battle summits, one of them true by a hash nothing visible reads. The mountain row (`biome`) takes every cell whose mean lift clears snowline_m. A footprint must be land at its edge and land_margin inland at seven tenths of the way out, so no coastline moves.",
+  "mountains": {
+    "enabled": true, "count": 15, "height_m": [61.0, 610.0], "skew": [3.5, 1.4], "density": [0.02, 1.0],
+    "radius": [3.4, 4.8], "radius_min_m": 220.0, "elongation": [1.0, 2.2], "asym": 0.35,
+    "warp": 0.13, "spur_k": 1.3, "spur_depth": 0.30, "crag": 0.035, "crag_period_m": 220.0,
+    "land_margin": 0.05, "satellite_chance": 0.45,
+    "outer": {"count": 3, "min_m": 305.0, "t": 0.8, "spread_cos": 0.5},
+    "near": {"clear_m": 3000.0, "within_m": 5800.0, "max": 3},
+    "snowline_m": 50.0, "biome": "glacier"
+  },
   "wall": {"enabled": false, "outside_tier": 1, "pocket": 0.35, "width_m": 300.0, "taper": 0.15, "rise_m": 90.0, "abs_m": 110.0, "inside_pull": 0.3,
     "wander_m": 60.0,
     "wander_period_m": 600.0,
@@ -208,7 +218,7 @@
        "needs": {"max_slope": 0.70, "above_sea_m": 10.0, "on_saddle": true},
        "stamp": {"kind": "terraces", "steps": 3, "rise_m": 1.8}},
       {"name": "sky_temple", "radius_m": 12.0, "count": [1, 1], "where": "inside", "order": "highest",
-       "biomes": {"olympus": 0.35},
+       "biomes": {"glacier": 0.35},
        "needs": {"max_slope": 0.70, "above_sea_m": 20.0},
        "stamp": {"kind": "pad"}},
       {"_note": "v31, ADR-015 phase 6: the tier-1 ORACLE TABLET (decision 7: 'its first tablet stands at the spawn point and marks the shrine'). ANCHORED to the spawn, 12-80 m from it, as the shrine is 180-1500 m; one a world; it changes no ground (no stamp), so only its claim -- trees and rocks keep off its 4 m -- moves anything. spacing_m 12, not the table's 160: that spacing keeps STAMPS from overlapping and a tablet has none, and at 160 a ruin within 170 m of the spawn blocked every candidate it had, which validate read as twelve seeds relaxed and some placed 300 m out. Appended LAST so every other kind keeps its index, and so its candidates."},
@@ -253,8 +263,8 @@
   "biomes": [
     {
       "name": "meadows", "tier": 1, "map_colour": [0.56, 0.70, 0.36],
-      "area_fraction": 0.12, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
-      "adjacency_forbid": ["glacier"], "allow_island": true,
+      "area_fraction": 0.14, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
+      "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.5,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [8.0, 120.0],
       "fog": {"density": 0.0012, "height": 90.0}, "detail_fine": 0.75, "material_id": 0, "water_level_offset": 0.0,
@@ -267,7 +277,7 @@
     },
     {
       "name": "forest", "tier": 2, "map_colour": [0.24, 0.45, 0.22],
-      "area_fraction": 0.15, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
+      "area_fraction": 0.18, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [10.0, 160.0],
@@ -281,7 +291,7 @@
     },
     {
       "name": "wetland", "tier": 3, "map_colour": [0.42, 0.54, 0.44],
-      "area_fraction": 0.10, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
+      "area_fraction": 0.12, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 3.0, "amplitude": 8.0, "octaves": 4, "lacunarity": 2.1, "gain": 0.45, "ridge_blend": 0.00, "flatness": 1.80, "detail": 2.8, "flats": 0.3,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [6.0, 60.0],
@@ -293,7 +303,7 @@
     },
     {
       "name": "highland", "tier": 4, "map_colour": [0.60, 0.58, 0.48],
-      "area_fraction": 0.09, "danger_band": [0.46, 0.88], "danger_preferred": 0.66,
+      "area_fraction": 0.105, "danger_band": [0.46, 1.00], "danger_preferred": 0.66,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 90.0, "amplitude": 140.0, "octaves": 6, "lacunarity": 2.0, "gain": 0.52, "ridge_blend": 0.70, "flatness": 0.85,
       "overhang_strength": 0.35, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
@@ -305,7 +315,7 @@
     },
     {
       "name": "badlands", "tier": 4, "map_colour": [0.76, 0.52, 0.33],
-      "area_fraction": 0.09, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
+      "area_fraction": 0.105, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 45.0, "amplitude": 70.0, "octaves": 5, "lacunarity": 2.2, "gain": 0.48, "ridge_blend": 0.55, "flatness": 1.10,
       "overhang_strength": 0.45, "cave_density": 0.00, "cave_depth_band": [12.0, 180.0],
@@ -316,7 +326,7 @@
     },
     {
       "name": "taiga", "tier": 2, "map_colour": [0.32, 0.47, 0.43],
-      "area_fraction": 0.12, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
+      "area_fraction": 0.14, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 55.0, "amplitude": 60.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.30, "flatness": 1.20,
       "overhang_strength": 0.15, "cave_density": 0.00, "cave_depth_band": [10.0, 150.0],
@@ -328,7 +338,7 @@
     },
     {
       "name": "ashlands", "tier": 4, "map_colour": [0.44, 0.28, 0.24],
-      "area_fraction": 0.08, "danger_band": [0.50, 0.92], "danger_preferred": 0.70,
+      "area_fraction": 0.095, "danger_band": [0.50, 1.00], "danger_preferred": 0.70,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 35.0, "amplitude": 85.0, "octaves": 5, "lacunarity": 2.3, "gain": 0.55, "ridge_blend": 0.80, "flatness": 0.95,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [15.0, 220.0],
@@ -338,16 +348,20 @@
     },
     {
       "name": "glacier", "tier": 5, "map_colour": [0.88, 0.92, 0.96],
-      "area_fraction": 0.08, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
-      "adjacency_forbid": ["meadows"], "allow_island": true,
-      "base_elevation": 110.0, "amplitude": 95.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.48, "ridge_blend": 0.45, "flatness": 1.05,
-      "overhang_strength": 0.25, "cave_density": 0.00, "cave_depth_band": [18.0, 200.0],
+      "_note": "ADR-021 decision 4 (revised 2026-12-17): THE MOUNTAIN ROW. Placed by the mountains block, not by quota: every land cell whose mean mountain lift clears its snowline. Its height is the massif's (field.h mountain_one), so its own profile is only texture -- a base of 110 m here was a plateau under every snowline. Grows conifers and its own forage over all of it, and mouflon spawn on it (creatures.json).",
+      "area_fraction": 0.0, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
+      "adjacency_forbid": [], "allow_island": true,
+      "base_elevation": 10.0, "amplitude": 30.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.48, "ridge_blend": 0.45, "flatness": 1.05,
+      "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [18.0, 200.0],
       "fog": {"density": 0.0008, "height": 100.0}, "detail_fine": 0.35, "material_id": 7, "water_level_offset": 0.0,
-      "rocks": {"cover": 0.40, "kinds": {"boulder": 0.08, "outcrop": 0.20, "fulgurite": 0.20, "ruin_block": 0.50}}
+      "rocks": {"cover": 0.40, "kinds": {"boulder": 0.10, "outcrop": 0.25, "fulgurite": 0.20, "aether_seam": 0.20}},
+      "ground": {"grass": 0.10, "cover": 0.25, "height": [0.06, 0.18], "color": [0.38, 0.42, 0.30], "dry_color": [0.62, 0.62, 0.58], "dry": 0.50, "narrow": 1, "flowers": 0.0, "bushes": 0.02},
+      "trees": {"density": 0.30, "cover": 0.55, "species": {"spruce": 4, "fir": 4, "snag": 0.5}},
+      "forage": {"fallen_branch": 0.3, "stone": 0.6}
     },
     {
       "name": "rift", "tier": 3, "map_colour": [0.46, 0.34, 0.54],
-      "area_fraction": 0.10, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
+      "area_fraction": 0.115, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 70.0, "amplitude": 165.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.56, "ridge_blend": 0.90, "flatness": 0.75,
       "overhang_strength": 0.70, "cave_density": 0.00, "cave_depth_band": [25.0, 320.0],
@@ -358,7 +372,8 @@
     {
       "_note": "ADR-015 decision 2. The one row placed by GEOMETRY rather than by quota: centre_radius claims every land cell whose centroid is inside r 0.12 and no other cell, and its land leaves the quota denominator before the other nine are computed. It has no area_fraction and the loader refuses one. Why not a quota: this disc is a FIXED 4.5 km2 while a seed's total land runs 84-107 km2, so its share swings plus or minus 13% around any fixed fraction, against a quota tolerance of 10% -- it would fail the check on both tails. The danger band is nearly redundant beside the claim and is kept so the table still says where this row belongs in the ordering.",
       "name": "olympus", "tier": 5, "map_colour": [0.82, 0.78, 0.64],
-      "area_fraction": 0.07, "danger_band": [0.80, 1.00], "danger_preferred": 0.94,
+      "reserved": true,
+      "area_fraction": 0.0, "danger_band": [0.80, 1.00], "danger_preferred": 0.94,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 140.0, "amplitude": 150.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.55, "ridge_blend": 0.95, "flatness": 0.70,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [30.0, 400.0],
