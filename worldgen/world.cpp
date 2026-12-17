@@ -119,7 +119,7 @@ std::vector<std::pair<float, float> > scatter_cells(const WorldParams& wp, uint3
 float terrain_base(const SeedWorld& w, const WorldParams& wp,
                    const ArchetypeTable& table, float x, float z, float r, float voxel) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, voxel);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop);
+    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge);
 
     const float wx = x + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wx);
     const float wz = z + wp.warp_amp * fbm(x * wp.warp_freq, z * wp.warp_freq, 2, 2.0f, 0.5f, w.s_wz);
@@ -164,7 +164,7 @@ float terrain_base(const SeedWorld& w, const WorldParams& wp,
 
 float still_water_depth(const SeedWorld& w, const WorldParams& wp, float x, float z, float r) {
     const Layer0Noise l0n = layer0_noise(x, z, w.l0, 0.0f);
-    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop);
+    const float cont = layer0_shape(l0n.n + w.l0.land_offset, r, w.l0.centre_floor, w.l0.centre_radius, w.l0.dome_amp, w.l0.edge_drop, w.l0.land_edge);
     if (cont > wp.sea_level) return 0.0f;
     const float bed = layer4_height_shelf(cont, wp.continent_scale, 0.0f, wp.sea_level,
                                           w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime));
@@ -220,6 +220,15 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "wall_face") p.wall_face = v != 0.0f;
         else if (k == "wall_talus") p.wall_talus = v != 0.0f;
         else if (k == "site_stamp") p.site_stamp = v != 0.0f;
+        else if (k == "radius") p.radius = v;
+        else if (k == "land_radius") p.land_radius = v;
+        else if (k == "regime_bias") p.regime_bias = v != 0.0f;
+        else if (k == "regime_bias_centre") p.regime_bias_centre = v;
+        else if (k == "regime_bias_outer") p.regime_bias_outer = v;
+        else if (k == "regime_bias_inner_t") p.regime_bias_inner_t = v;
+        else if (k == "regime_bias_outer_t") p.regime_bias_outer_t = v;
+        else if (k == "regime_bias_land") p.regime_bias_land = v;
+        else if (k == "regime_bias_rim_t") p.regime_bias_rim_t = v;
         else continue;
         ++applied;
     }
@@ -260,10 +269,26 @@ Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed) {
     p.shelf_depth = wp.shelf_depth;
     p.shelf_width = wp.shelf_width;
     p.shelf_regime = wp.shelf_regime;
+    // ADR-021 phase 2: the land's own edge, and the regime's radial bias.
+    p.land_edge = land_edge(wp);
+    // Over where the land actually ends (r_land of it), which is how the
+    // danger rings are laid out: t = 0.2 is the first ring's edge before the
+    // wobble moves it.
+    const float ring_r = wp.r_land * wp.land_radius;
+    p.inv_ring_r2 = ring_r > 0.0f ? 1.0f / (ring_r * ring_r) : 0.0f;
+    p.bias_centre = wp.regime_bias ? wp.regime_bias_centre : 0.0f;
+    if (wp.regime_bias) p.land_offset = wp.land_offset + wp.regime_bias_land;
+    p.bias_outer  = wp.regime_bias ? wp.regime_bias_outer : 0.0f;
+    // smoothstep divides by the gap between its edges: keep both apart.
+    p.bias_inner_t = wp.regime_bias_inner_t > 1e-4f ? wp.regime_bias_inner_t : 1e-4f;
+    p.bias_outer_t = wp.regime_bias_outer_t > p.bias_inner_t + 1e-4f ? wp.regime_bias_outer_t
+                                                                    : p.bias_inner_t + 1e-4f;
+    p.bias_rim_t = wp.regime_bias_rim_t < 0.9999f ? wp.regime_bias_rim_t : 0.9999f;
     // The regime is evaluated only if something reads it; off, the mask is
     // today's bit for bit.
     p.regime_on = (p.regime_mean != 0.0f || p.regime_amp != 0.0f || p.fine_regime != 0.0f ||
-                   (p.shelf_width > 0.0f && p.shelf_regime != 0.0f)) ? 1 : 0;
+                   (p.shelf_width > 0.0f && p.shelf_regime != 0.0f) ||
+                   p.bias_centre != 0.0f || p.bias_outer != 0.0f) ? 1 : 0;
     p.seed = feature_seed(world_seed, FEATURE_CONTINENT);
     p.seed_fine = feature_seed(world_seed, FEATURE_CONTINENT_FINE);
     p.seed_regime = feature_seed(world_seed, FEATURE_REGIME);
@@ -390,7 +415,7 @@ void apply_land_knee(Layer0Params& l0, const WorldParams& wp,
         for (int i = 0; i < G; ++i) {
             const float x = -R + (i + 0.5f) * step;
             const float r = std::sqrt(x * x + z * z) / R;
-            if (r > 1.0f) continue;
+            if (r > l0.land_edge) continue;   // the land's disc, as land_fraction counts it
             nn.push_back(layer0_noise(x, z, l0, 0.0f).n);
             rr.push_back(r);
         }
@@ -399,7 +424,7 @@ void apply_land_knee(Layer0Params& l0, const WorldParams& wp,
     auto land_at = [&](float off) {
         long long land = 0;
         for (size_t k = 0; k < nn.size(); ++k) {
-            if (layer0_shape(nn[k] + off, rr[k], l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop) > wp.sea_level) ++land;
+            if (layer0_shape(nn[k] + off, rr[k], l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop, l0.land_edge) > wp.sea_level) ++land;
         }
         return land;
     };
@@ -1004,6 +1029,15 @@ static bool real_ground(const SeedWorld& w, const WorldParams& wp, const Archety
         if (terrain_density(w, wp, table, x, ym, z) > 0.0f) y_rock = ym; else y_air = ym;
     }
     ground = y_rock;
+    // v38: and a SINGLE surface there. Where layer 6's term nearly cancels
+    // the vertical gradient (an overhang's lip) the density can cross zero
+    // more than once inside the bracket, and the bisection lands on any of
+    // them: v38 stood a stone 1.5 cm under a skin of rock 5 cm over it
+    // (validate's forage seat test, seed 24301072914). What every caller is
+    // promised -- and validate asserts -- is air 5 cm up and rock 5 cm down,
+    // so that is tested here rather than hoped for.
+    if (terrain_density(w, wp, table, x, ground + 0.05f, z) > 0.0f ||
+        terrain_density(w, wp, table, x, ground - 0.05f, z) <= 0.0f) return false;
     return true;
 }
 
@@ -1645,7 +1679,7 @@ float nearest_entrance(const SeedWorld& w, const WorldParams& wp,
 // direction makes "descends monotonically and terminates in ocean" true by
 // construction rather than something to test for and patch up.
 void build_rivers(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table) {
-    const int   G = wp.river_grid;
+    const int   G = river_grid_n(wp);
     const int   N = G * G;
     const float R = wp.radius;
     const float step = 2.0f * R / G;
@@ -2484,7 +2518,11 @@ SeedWorld build_world(uint64_t world_seed,
     std::vector<char> adj(static_cast<size_t>(n) * n, 0);
     std::vector<int> row_prev(G, -1), row_cur(G, -1);
 
-    double disc_area = 0.0, land_area = 0.0;
+    // The land fraction is a share of the LAND's disc (ADR-021 phase 2), so
+    // the same land reads the same fraction in a bigger sea: 29.4% stays
+    // 29.4% when R grows past land_radius and nothing else moves.
+    double disc_area = 0.0, land_area = 0.0, land_disc_area = 0.0;
+    const float edge = land_edge(wp);
 
     for (int gj = 0; gj < G; ++gj) {
         const float z = -R + (gj + 0.5f) * step;
@@ -2500,6 +2538,7 @@ SeedWorld build_world(uint64_t world_seed,
             if (ci < 0) continue;
 
             disc_area += sample_area;
+            if (rr <= edge) land_disc_area += sample_area;
             acc_total[ci] += sample_area;
             acc_x[ci] += x;
             acc_z[ci] += z;
@@ -2527,7 +2566,7 @@ SeedWorld build_world(uint64_t world_seed,
         row_prev.swap(row_cur);
     }
 
-    w.land_fraction = disc_area > 0.0 ? static_cast<float>(land_area / disc_area) : 0.0f;
+    w.land_fraction = land_disc_area > 0.0 ? static_cast<float>(land_area / land_disc_area) : 0.0f;
     if (!wp.knee) { w.knee_raw_land = w.land_fraction; w.knee_land = w.land_fraction; }
 
     // Build cell records from the rasterised truth.
@@ -2804,7 +2843,8 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
         return terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / R);
     };
 
-    const double disc_area = 3.14159265358979 * static_cast<double>(R) * static_cast<double>(R);
+    // land_fraction is a share of the land's own disc (v38).
+    const double disc_area = 3.14159265358979 * static_cast<double>(wp.land_radius) * static_cast<double>(wp.land_radius);
     const double land_m2   = disc_area * static_cast<double>(w.land_fraction);
 
     struct Cand {
@@ -3698,7 +3738,8 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
                                           : 0.0f);
     // ADR-021 decision 2: a central start. The sweep already runs OUTWARD
     // from r_lo (0 with no ring), so the band is only its far end.
-    const float r_hi = st.band > 0.0f ? st.band * wp.r_land * R : 0.9f * R;
+    // A share of where the LAND ends, which is not the disc's rim since v38.
+    const float r_hi = st.band > 0.0f ? st.band * wp.r_land * wp.land_radius : 0.9f * wp.land_radius;
 
     // v27 marched every candidate out to its own shore, which made sense
     // when the start was at the rim walking inward and pushed a central

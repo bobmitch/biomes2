@@ -92,6 +92,14 @@ struct SeedResult {
     float home_share = 0.0f;    // share of land cells on the spawn landmass
     int   home_cells = 0;       // cells on the spawn landmass
     int   landmasses = 0;       // connected land components on the cell graph
+    // ADR-021 phase 2: islandness BY RING. Five bands of equal area out to
+    // where land ends (t = (r / (r_land x land_radius))^2 in fifths, which is
+    // how the danger rings are laid out before the wobble): land cells, cells,
+    // and the summed
+    // size of the landmass each land cell is on, as a share of all land.
+    int   ring_land[5] = {0, 0, 0, 0, 0};
+    int   ring_cells[5] = {0, 0, 0, 0, 0};
+    float ring_mass[5] = {0, 0, 0, 0, 0};
     bool  boat_all_biomes = false;
     // Layer 0 prototype readings (docs/worldgen-design.md, "Layer 0,
     // proposed"). Printed, never asserted: the reach is never aimed.
@@ -125,6 +133,8 @@ struct SeedResult {
     std::vector<int> cave_cells, cave_filled, cave_count;
     int   caves_built = 0;
     int   caves_breached = 0;   // run out of the rock past the mouth
+    float seam_tx = 0.0f, seam_ty = 0.0f, seam_tz = 0.0f;   // where the worst 3D seam step is
+    float breach_x = 0.0f, breach_y = 0.0f, breach_z = 0.0f, breach_cover = 0.0f;
     int   river_segments = 0;
     int   river_paths_total = 0, river_paths_to_ocean = 0, river_ascending = 0;
     // Layer 8, sampled: a 32 m square of candidate cells at every land cell's
@@ -355,6 +365,21 @@ static SeedResult eval_seed(uint64_t world_seed,
         }
         out.home_share = land_total > 0
                        ? static_cast<float>(out.home_cells) / land_total : 0.0f;
+        // By ring: which fifth of the land's area each cell's centroid is in.
+        std::vector<int> comp_size(out.landmasses, 0);
+        for (int i = 0; i < n; ++i) if (comp[i] >= 0) ++comp_size[comp[i]];
+        const float ring_r = wp.r_land * wp.land_radius;   // the danger rings' own scale
+        const float inv_l2 = 1.0f / (ring_r * ring_r);
+        for (int i = 0; i < n; ++i) {
+            if (cells[i].total_area <= 0.0f) continue;
+            const float t = (cells[i].cx * cells[i].cx + cells[i].cz * cells[i].cz) * inv_l2;
+            if (t >= 1.0f) continue;
+            const int k = std::min(4, static_cast<int>(t * 5.0f));
+            ++out.ring_cells[k];
+            if (comp[i] < 0) continue;
+            ++out.ring_land[k];
+            out.ring_mass[k] += land_total > 0 ? static_cast<float>(comp_size[comp[i]]) / land_total : 0.0f;
+        }
     }
 
     // --- ADR-015 decision 3: is the ring CLOSED, and who is outside it? ---
@@ -687,8 +712,11 @@ static SeedResult eval_seed(uint64_t world_seed,
                     const int nb = biome_mix(w, wp, px, pz, bio, bw);
                     float ov = 0.0f;
                     for (int b2 = 0; b2 < nb; ++b2) ov += bw[b2] * table[bio[b2]].overhang_strength;
-                    if (terrain_height(w, wp, table, px, pz, rr) - ov * wp.overhang_scale - (py + r) < 1.0f)
+                    const float cover = terrain_height(w, wp, table, px, pz, rr) - ov * wp.overhang_scale - (py + r);
+                    if (cover < 1.0f) {
                         breached = true;
+                        out.breach_x = px; out.breach_y = py; out.breach_z = pz; out.breach_cover = cover;
+                    }
                 }
             }
             if (breached) ++out.caves_breached;
@@ -747,12 +775,16 @@ static SeedResult eval_seed(uint64_t world_seed,
     {
         const float R = wp.radius;
         const int   LG = 22;
-        const float ls = 2.0f * R / LG;
+        // Over the LAND's disc (v38): the same 22 x 22 probes the check has
+        // always taken, rather than a sparser grid that spends a third of
+        // itself on open sea when the disc grows past the land.
+        const float L = wp.land_radius;
+        const float ls = 2.0f * L / LG;
         float worst = 0.0f;
         for (int gj = 0; gj < LG; ++gj) {
-            const float z = -R + (gj + 0.5f) * ls;
+            const float z = -L + (gj + 0.5f) * ls;
             for (int gi = 0; gi < LG; ++gi) {
-                const float x = -R + (gi + 0.5f) * ls;
+                const float x = -L + (gi + 0.5f) * ls;
                 const float rr = std::sqrt(x * x + z * z) / R;
                 if (rr > 1.0f) continue;
                 const float h0 = terrain_height(w, wp, table, x, z, rr, 0.0f);
@@ -832,11 +864,27 @@ static SeedResult eval_seed(uint64_t world_seed,
                     const float h1 = hgt(cx + dx * r1, cz + dz * r1) - hgt(cx - dx * r1, cz - dz * r1);
                     const float h2 = hgt(cx + dx * r2, cz + dz * r2) - hgt(cx - dx * r2, cz - dz * r2);
                     const float y0 = hgt(cx, cz);
-                    const float t1 = term(cx + dx * r1, y0, cz + dz * r1) - term(cx - dx * r1, y0, cz - dz * r1);
-                    const float t2 = term(cx + dx * r2, y0, cz + dz * r2) - term(cx - dx * r2, y0, cz - dz * r2);
+                    // The 3D step at THREE heights, and the median of them.
+                    // Layer 6's simplex noise has small jumps of its own at
+                    // its simplex boundaries (the classic kernel's radius^2
+                    // 0.6 reaches past the simplex; gaps.md), and v38 put a
+                    // crossing within a centimetre of one: 0.055 m, 34 m under
+                    // the sea, with the blended strength identical on both
+                    // sides. A blend step scales the noise at every height; a
+                    // boundary is a plane, and passes within 1 cm of the
+                    // crossing at one height, not three.
+                    float stv[3];
+                    const float ys[3] = {y0, y0 + 3.1f, y0 - 2.3f};
+                    for (int q = 0; q < 3; ++q) {
+                        const float t1 = term(cx + dx * r1, ys[q], cz + dz * r1) - term(cx - dx * r1, ys[q], cz - dz * r1);
+                        const float t2 = term(cx + dx * r2, ys[q], cz + dz * r2) - term(cx - dx * r2, ys[q], cz - dz * r2);
+                        stv[q] = std::fabs(t1 - t2 * 0.1f) / 0.9f;
+                    }
+                    std::sort(stv, stv + 3);
                     const float sh = std::fabs(h1 - h2 * 0.1f) / 0.9f;
-                    const float st = std::fabs(t1 - t2 * 0.1f) / 0.9f;
+                    const float st = stv[1];
                     worst_h = std::max(worst_h, sh);
+                    if (st > worst_t) { out.seam_tx = cx; out.seam_tz = cz; out.seam_ty = y0; }
                     worst_t = std::max(worst_t, st);
                     ++crossings;
                     prev = cur;
@@ -998,6 +1046,40 @@ static SeedResult eval_seed(uint64_t world_seed,
                         RockInstance rk;
                         if (rock_at_cell(w, wp, table, static_cast<int>(kind), ii, jj, rk)) out.rock_count[kind][bb[dom]] += 1.0;
                         out.rock_area[kind][bb[dom]] += cell * cell;
+                    }
+                }
+            }
+            // A kind bound to an ANCHORED site (the oracle tablet's stones,
+            // the satyr shrine's) stands at a handful of places a world, and
+            // the cell windows above catch it only when some cell's point
+            // happens to fall beside the anchor: the same 200 seeds read
+            // tablet_stone at 0.018/ha, 0.004 and "nowhere" as v38's world
+            // moved round them, with every tablet placed. So its own sites'
+            // footprints are sampled too. These kinds are only asserted to
+            // GROW (no density rule reads them), so the extra area biases
+            // nothing that is judged.
+            const RockKind& rkd = table.rocks.kinds[kind];
+            if (rkd.site >= 0 && size_t(rkd.site) < table.sites.kinds.size() &&
+                table.sites.kinds[size_t(rkd.site)].anchor_spawn) {
+                const float reach = table.sites.kinds[size_t(rkd.site)].radius_m + cell;
+                const int sh = static_cast<int>(std::ceil(reach / cell));
+                for (size_t si = 0; si < w.sites.size(); ++si) {
+                    if (w.sites[si].kind != rkd.site) continue;
+                    const int ci = static_cast<int>(std::floor(w.sites[si].x / cell));
+                    const int cj = static_cast<int>(std::floor(w.sites[si].z / cell));
+                    for (int jj = cj - sh; jj <= cj + sh; ++jj) {
+                        for (int ii = ci - sh; ii <= ci + sh; ++ii) {
+                            const float cx = (ii + 0.5f) * cell, cz = (jj + 0.5f) * cell;
+                            int bb[4];
+                            float bw[4];
+                            const int m = biome_mix(w, wp, cx, cz, bb, bw);
+                            if (m == 0) continue;
+                            int dom = 0;
+                            for (int k = 1; k < m; ++k) if (bw[k] > bw[dom]) dom = k;
+                            RockInstance rk;
+                            if (rock_at_cell(w, wp, table, static_cast<int>(kind), ii, jj, rk)) out.rock_count[kind][bb[dom]] += 1.0;
+                            out.rock_area[kind][bb[dom]] += cell * cell;
+                        }
                     }
                 }
             }
@@ -1339,7 +1421,13 @@ static SeedResult eval_seed(uint64_t world_seed,
                             static_cast<uint64_t>(static_cast<int64_t>(f.yaw01 * 4096.0f))};
                         for (int k = 0; k < 6; ++k) { h = fnv1a(h, q[k]); lh[5] = fnv1a(lh[5], q[k]); }
                         if (terrain_density(w, wp, table, f.x, f.y + 0.05f, f.z) > 0.0f ||
-                            terrain_density(w, wp, table, f.x, f.y - 0.05f, f.z) <= 0.0f) ++out.forage_unseated;
+                            terrain_density(w, wp, table, f.x, f.y - 0.05f, f.z) <= 0.0f) {
+                            ++out.forage_unseated;
+                            std::fprintf(stderr, "  forage unseated: seed %llu species %d at (%.2f, %.3f, %.2f), density +5 cm %.4f, -5 cm %.4f\n",
+                                         static_cast<unsigned long long>(world_seed), static_cast<int>(f.species), f.x, f.y, f.z,
+                                         terrain_density(w, wp, table, f.x, f.y + 0.05f, f.z),
+                                         terrain_density(w, wp, table, f.x, f.y - 0.05f, f.z));
+                        }
                     }
                     out.golden_forage += static_cast<int>(fs.size());
                 }
@@ -1582,8 +1670,12 @@ static SeedResult eval_seed(uint64_t world_seed,
         }
 
         for (size_t k = 0; k < nk; ++k)
-            if (sit.kinds[k].per_km2 <= 0.0f && out.site_by_kind[k] < sit.kinds[k].count_min)
+            if (sit.kinds[k].per_km2 <= 0.0f && out.site_by_kind[k] < sit.kinds[k].count_min) {
                 out.site_short_seed[k] = 1;
+                std::fprintf(stderr, "  sites: seed %llu placed %d %s of %d\n",
+                             static_cast<unsigned long long>(world_seed), out.site_by_kind[k],
+                             sit.kinds[k].name.c_str(), sit.kinds[k].count_min);
+            }
 
         // The spread, measured ONLY where the placement did not relax it: a
         // count met by dropping `spread` is a count check passing while it
@@ -1804,6 +1896,7 @@ struct Summary {
     float mean_raw_land = 0.0f, max_raw_land = 0.0f, mean_knee_land = 0.0f, max_knee_land = 0.0f;
     float mean_knee_ms = 0.0f, max_knee_ms = 0.0f;
     float mean_reach = 0.0f, min_reach = 2.0f, max_reach = 0.0f;
+    double ring_land[5] = {0, 0, 0, 0, 0}, ring_cells[5] = {0, 0, 0, 0, 0}, ring_mass[5] = {0, 0, 0, 0, 0};
     float mean_shelf_km2 = 0.0f, max_shelf_km2 = 0.0f;
     int   reach_biome_hist[16] = {0};   // seeds by biomes reachable on foot
     int   reach_all_biomes = 0;         // seeds where every present biome is reachable
@@ -1916,7 +2009,11 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         // 5 cm: a tenth of a LOD 0 voxel, and two orders of magnitude above
         // what the continuous blend measures (worst 7 mm, which is slope
         // leaking through the 2 mm arm on steep ground, not a step).
-        if (r.seam_h > 0.05f || r.seam_t > 0.05f) ++sm.seam_failures;
+        if (r.seam_h > 0.05f || r.seam_t > 0.05f) {
+            ++sm.seam_failures;
+            std::fprintf(stderr, "  blend seam: seed index %d, %.3f m base, %.3f m 3D at (%.1f, %.1f, %.1f)\n",
+                         s, r.seam_h, r.seam_t, r.seam_tx, r.seam_ty, r.seam_tz);
+        }
         sm.max_seam_h = std::max(sm.max_seam_h, r.seam_h);
         sm.max_seam_t = std::max(sm.max_seam_t, r.seam_t);
         sm.seam_crossings += r.seam_crossings;
@@ -1937,6 +2034,9 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
             if (r.entrance_mouth_sealed > 0 || r.entrance_pinched > 0 || r.caves_breached > 0)
                 ++sm.entrance_failures;
             sm.caves_breached += r.caves_breached;
+            if (r.caves_breached > 0)
+                std::fprintf(stderr, "  cave breach: seed index %d at (%.0f, %.1f, %.0f), %.2f m of cover\n",
+                             s, r.breach_x, r.breach_y, r.breach_z, r.breach_cover);
             if (sm.cave_cells.empty()) {
                 sm.cave_cells.assign(r.cave_cells.size(), 0);
                 sm.cave_filled.assign(r.cave_filled.size(), 0);
@@ -2067,6 +2167,11 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.mean_knee_ms += r.knee_ms;
         sm.max_knee_ms = std::max(sm.max_knee_ms, r.knee_ms);
         sm.mean_reach += r.reach_share;
+        for (int k = 0; k < 5; ++k) {
+            sm.ring_land[k] += r.ring_land[k];
+            sm.ring_cells[k] += r.ring_cells[k];
+            sm.ring_mass[k] += r.ring_mass[k];
+        }
         sm.min_reach = std::min(sm.min_reach, r.reach_share);
         sm.max_reach = std::max(sm.max_reach, r.reach_share);
         sm.mean_shelf_km2 += r.shelf_km2;
@@ -2514,6 +2619,12 @@ static void land_report_row(float target, int nseeds, const WorldParams& base,
                 s.quota_failures, s.presence_failures, s.boat_failures,
                 (s.quota_failures || s.presence_failures || s.boat_failures)
                     ? "  <-- fails" : "");
+    // ADR-021 phase 2: by ring, the land share and the landmass a land cell is on.
+    std::printf("         rings land");
+    for (int k = 0; k < 5; ++k) std::printf(" %4.1f%%", s.ring_cells[k] > 0 ? 100.0 * s.ring_land[k] / s.ring_cells[k] : 0.0);
+    std::printf("   mass");
+    for (int k = 0; k < 5; ++k) std::printf(" %4.1f%%", s.ring_land[k] > 0 ? 100.0 * s.ring_mass[k] / s.ring_land[k] : 0.0);
+    std::printf("   on foot %.1f%%\n", 100.0 * s.mean_reach);
 }
 
 // --- adjacency test --------------------------------------------------------
@@ -2888,7 +2999,26 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--seeds") && i + 1 < argc)       nseeds = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--grid") && i + 1 < argc)   wp.grid = std::atoi(argv[++i]);
+        // ADR-021 phase 2: the disc and the land separately. --radius 10000
+        // with the shipping land radius is the pre-v38 world bit for bit.
         else if (!std::strcmp(argv[i], "--radius") && i + 1 < argc) wp.radius = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--land-radius") && i + 1 < argc) wp.land_radius = static_cast<float>(std::atof(argv[++i]));
+        // ADR-021 decision 3, the regime's radial bias: off, or its two
+        // amplitudes (std at the centre, std through the middle and out) and
+        // its two knots (shares of the land's area).
+        else if (!std::strcmp(argv[i], "--no-regime-bias"))         wp.regime_bias = false;
+        else if (!std::strcmp(argv[i], "--regime-bias") && i + 2 < argc) {
+            wp.regime_bias_centre = static_cast<float>(std::atof(argv[++i]));
+            wp.regime_bias_outer = static_cast<float>(std::atof(argv[++i]));
+        }
+        else if (!std::strcmp(argv[i], "--regime-bias-land") && i + 1 < argc)
+            wp.regime_bias_land = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--regime-bias-t") && i + 2 < argc) {
+            wp.regime_bias_inner_t = static_cast<float>(std::atof(argv[++i]));
+            wp.regime_bias_outer_t = static_cast<float>(std::atof(argv[++i]));
+        }
+        else if (!std::strcmp(argv[i], "--regime-bias-rim") && i + 1 < argc)
+            wp.regime_bias_rim_t = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--w") && i + 1 < argc)      wp.danger_w = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--contiguity") && i + 1 < argc) ap.contiguity_bonus = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--repair") && i + 1 < argc)    ap.repair_passes = std::atoi(argv[++i]);
@@ -3308,7 +3438,7 @@ int main(int argc, char** argv) {
         // falls (waterfall candidates), and the basins the priority flood
         // filled (the lake budget). Measurement only; asserts nothing. The
         // engine's own seed 0 (raw, unsalted) is listed first for a --cam.
-        const float step = 2.0f * wp.radius / wp.river_grid;
+        const float step = 2.0f * wp.radius / river_grid_n(wp);
         {
             const SeedWorld w = build_world(0, wp, table, ap);
             std::vector<int> idx(w.rivers.size());
@@ -4097,6 +4227,20 @@ int main(int argc, char** argv) {
                       s.mean_landmasses, s.max_landmasses,
                       100.0 * s.mean_home_share, 100.0 * s.min_home_share);
         std::printf("  %-18s %-6s %s\n", "islandness", "n/a", d);
+        {
+            // ADR-021 phase 2: the same by ring, centre outward. Land is the
+            // share of cells that are mostly land; mass is the size of the
+            // landmass the average land cell there is on, as % of all land.
+            std::string a = "by ring, land:", b = "landmass a land cell is on:";
+            for (int k = 0; k < 5; ++k) {
+                char t[32];
+                std::snprintf(t, sizeof(t), " %4.1f%%", s.ring_cells[k] > 0 ? 100.0 * s.ring_land[k] / s.ring_cells[k] : 0.0);
+                a += t;
+                std::snprintf(t, sizeof(t), " %4.1f%%", s.ring_land[k] > 0 ? 100.0 * s.ring_mass[k] / s.ring_land[k] : 0.0);
+                b += t;
+            }
+            std::printf("  %-18s %-6s %s;  %s\n", "", "", a.c_str(), b.c_str());
+        }
         // Layer 0 prototype readings (docs/worldgen-design.md, "Layer 0,
         // proposed"), on the same terms: measured, never asserted.
         std::snprintf(d, sizeof(d), "on foot from spawn %.1f%% of land (min %.1f%%, max %.1f%%), "

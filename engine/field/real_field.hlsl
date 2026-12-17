@@ -118,9 +118,15 @@ cbuffer WorldConstants : register(b1) {
     float w_wall_talus_curve;
 
     float w_wall_talus_vary;
-    float w_world_spare0;
-    float w_world_spare1;
-    float w_world_spare2;
+    // ADR-021 phase 2: the land's own edge and the regime's radial bias.
+    float w_land_edge;
+    float w_inv_ring_r2;
+    float w_regime_bias_centre;
+
+    float w_regime_bias_outer;
+    float w_regime_bias_inner_t;
+    float w_regime_bias_outer_t;
+    float w_regime_bias_rim_t;
 };
 
 // The CPU's worldgen::wall_params, rebuilt from the constants. One place on
@@ -173,6 +179,13 @@ Layer0Params real_layer0() {
     p.shelf_depth = w_shelf_depth;
     p.shelf_width = w_shelf_width;
     p.shelf_regime = w_shelf_regime;
+    p.land_edge = w_land_edge;
+    p.inv_ring_r2 = w_inv_ring_r2;
+    p.bias_centre = w_regime_bias_centre;
+    p.bias_outer = w_regime_bias_outer;
+    p.bias_inner_t = w_regime_bias_inner_t;
+    p.bias_outer_t = w_regime_bias_outer_t;
+    p.bias_rim_t = w_regime_bias_rim_t;
     p.seed = w_s_cont;
     p.seed_fine = w_s_fine;
     p.seed_regime = w_s_regime;
@@ -305,7 +318,7 @@ int cell_nearest4(float x, float z, out int4 out_idx, out float4 out_dist, out f
 float real_terrain_base(float x, float z, float r, float voxel) {
     const Layer0Params l0 = real_layer0();
     const Layer0Noise l0n = layer0_noise(x, z, l0, voxel);
-    const float continent = layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop);
+    const float continent = layer0_shape(l0n.n + l0.land_offset, r, l0.centre_floor, l0.centre_radius, l0.dome_amp, l0.edge_drop, l0.land_edge);
     const float shelf_w = layer0_shelf_width(l0, l0n.regime);
 
     // The boundary warp is what makes cell edges read as coastlines.

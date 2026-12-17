@@ -1,6 +1,7 @@
 # ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and channels to the sea
 
-Status: **proposed**, 2026-12-16. Nothing here is built. Written with Mitch
+Status: **proposed**, 2026-12-16; phases 1 (v35-v37) and 2 (v38) built,
+decision 7 shelved. Written with Mitch
 in a design session (no code was run but reads); it is meant to be picked up
 by a session that CAN build and run the test suites, a phase at a time.
 
@@ -602,6 +603,88 @@ The radial regime bias and the larger disc, separately flagged.
 - **Engine**: `--map-test` (the paint's time and texel), the forest map's
   bake time and `BIOMES_FOREST_CHECK=1`, `--band-report`, `--flight 15
   --settle --holes` (0 holes), cracks 0, walking frame time at 1440p.
+
+**Built 2026-12-16 as v38.** Two parts, each with its own switch.
+
+- **The disc and the land are two radii.** `WorldParams::radius` is 12 km
+  and `land_radius` 10 km. Layer 0's taper (`smoothstep(0.8 e, e, r)`, `e =
+  L / R`), `r_land`, the start's band and the land fraction are shares of
+  the LAND, so the land, the five rings and the start keep their absolute
+  size and the added 2 km is open sea: decision 5's room for phase 3's range
+  and its flank. At `R = L` all of it is the old arithmetic bit for bit.
+  The river flood's grid became a CELL (`river_cell` 78.125 m) instead of
+  256 cells: left as a count the cell grew to 94 m, a river needed 1.44x
+  the catchment and rivers fell from 70 a seed to 30. The forest map spans
+  the land's disc, not the disc (at 24 km its texel was 23 m and the
+  shell's own check fell from 0.98 grown/expected to 0.92; over the land it
+  is 0.98 again).
+- **The regime has a radial bias** (decision 3; `layer0_regime_bias`):
+  standard deviations of the regime over `t = (r / (r_land L))^2`, the
+  danger rings' own coordinate -- +1.5 at the centre fading out by t 0.12,
+  -1.0 from 0.12 to 0.40, held, and faded out again over ring 5 (0.8 to 1).
+  The regime already moves both halves of "continental" (the mask's offset
+  and the fine noise's weight), so the bias goes on the regime and not on
+  either. Its own land offset (`regime_bias_land`, +0.0162) keeps the 29.4%
+  mean. **Ring 5 is left alone on purpose**: held to the edge, the bias
+  breaks the rim into islets of its tallest biomes, which is phase 1's
+  coastline-times-height LOD failure again (1.07 voxels at 7.7 km out).
+  The rim is phase 3's range anyway. Tuned by measurement, not by eye: a
+  48-seed sweep with the land re-solved each time, centre / middle -> the
+  start's landmass as % of land and landmasses a seed: 0 / 0 20%, 34.6;
+  1.0 / -0.5 25%, 37.7; 1.5 / -0.75 29%, 38.6; 1.5 / -1.0 30%, 39.3;
+  2.0 / -1.0 32%, 39.6; 1.5 / -1.25 33%, 39.4. The centre saturates near
+  +1.85, where the fine noise's weight reaches 0. The viewer's Layer 0
+  window has the five sliders; **the look has not been judged in it yet**.
+- **A/Bs**: `validate --radius 10000` (`BIOMES_L0="radius=10000"`) and
+  `--no-regime-bias` (`regime_bias=0`); `--land-radius`, `--regime-bias c
+  o`, `--regime-bias-t inner outer`, `--regime-bias-rim t`,
+  `--regime-bias-land k`. New reading: islandness BY RING (land share, and
+  the size of the landmass a land cell is on, per fifth of the rings'
+  area).
+
+**Measured, 200 seeds** (v37 -> v38): every check passes. Landmasses 34.4
+-> 39.8 a seed; the start's landmass 22.6% -> 30.7% of land; on foot from
+the start 21.4% -> 28.1%; every biome on foot on 78 -> 92 seeds. By ring,
+centre outward, the landmass a land cell is on: 23 / 20 / 15 / 12 / -- ->
+28 / 20 / 14 / 11 / 8 % of all land, and land share 41% -> 45% in ring 1.
+Land fraction 29.5% (26.4-33.0%); spawn 197/200 strict, mean 836 m from
+the centre (966); LOD agreement 0.97 (0.91); blend seams 0.008 m base,
+0.021 m 3D; throughput 469 ns/sample (459); harness 3m29s (3m19s); cells
+2432 -> 3492 a seed (the cell area is held, and the added ring is sea).
+**Rivers 70 -> 41 a seed** -- not the disc (R 12 km without the bias keeps
+69) but the bias: smaller islands in the middle rings hold fewer
+catchments that reach the threshold. Rivers are layer 5's dry valleys while
+decision 7 is shelved, so it is noted rather than tuned.
+
+**Engine** (seed 0, which now starts at (243, 18.5, 1240), 1.26 km out):
+`--map-test` PASS, the paint 592 ms on 16 threads at 11.7 m a texel;
+`BIOMES_FOREST_CHECK` 0.98; cracks 0; `--flight 15 --settle --holes` 0
+holes, median 5.63 ms at 1440p; walking at 1440p from one place 6.66 / 6.67
+ms against 6.63 / 6.63 with `radius=10000` (null); world build 3.30 s
+against 3.20. `--band-report` found ground **13.3 m over its band** at LOD
+7, 8.4 km out -- the bias's islets of tall biomes between a 2 km column's
+512 m samples -- so `column_band` samples no further apart than 256 m
+(LOD 7 takes 9 x 9; LOD 0-6 are unchanged): contained everywhere again.
+
+**What the new world surfaced, and how each was settled**:
+
+- **Layer 6's 3D simplex noise jumps at simplex boundaries** (the classic
+  kernel, radius squared 0.6): validate's blend-seam check charged a 5.4
+  cm jump, 34 m under the sea, to the blend because a seam crossing fell
+  within a centimetre of one. The check now takes the median of the 3D
+  step over three heights; the noise is in gaps.md, because fixing it
+  reshapes every overhang and wants its own version and an engine look.
+- **`real_ground` could bisect onto the lower of two crossings** on an
+  overhang's lip (a stone 1.5 cm under a skin of rock 5 cm over it). It
+  now refuses a surface that is not air 5 cm up and rock 5 cm down, which
+  is what validate asserts of every pinned tree, rock and plant.
+- **The drowned temple came up short on 2 seeds** (2-3 surviving
+  candidates against a count of 3): `max_slope` 0.22 -> 0.30. Lowering
+  its wetland threshold did not help -- slope and depth were binding.
+- **`tablet_stone` read "nowhere"** in the rocks check with every tablet
+  placed: the check's 64 m windows round land cells catch a one-a-world
+  anchored site only by luck. Kinds bound to an anchored site are sampled
+  round their own sites too.
 
 ### Phase 3: the outer range and its summits
 

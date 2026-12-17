@@ -33912,8 +33912,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
         check(found, "a tin bed in this world");
         if (found) {
-            const float depth = sea - node.ground;
-            check(depth >= 9.0f, fmt("it lies %.1f m down (9 m or more: the floor of a deep channel)", depth));
+            // Where the node SITS (its base, sunk into the floor), which is
+            // what layer 9's below_sea_m promises -- not the ground at its
+            // middle, which v38's world put 8.99 m down under a node seated
+            // at 9.6.
+            const float seat = sea - node.y;
+            const float depth = sea - node.ground;   // the floor a diver lands on, which the rates below use
+            check(seat >= 9.0f, fmt("it sits %.1f m down (9 m or more: the floor of a deep channel), "
+                                    "the ground at its middle %.2f m", seat, depth));
             // The nearest ground a body can stand on with its head out (1 m
             // of water at most), along 32 bearings.
             float bank = 1e30f;

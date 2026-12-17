@@ -42,7 +42,11 @@ bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks,
     const worldgen::WorldParams& wp = world.params();
     const worldgen::ArchetypeTable& table = world.table();
     const worldgen::TreeTable& tt = table.trees;
-    extent_ = 2.0f * wp.radius;
+    // Over the LAND's disc (v38), not the disc's: trees grow on land only,
+    // and spanning the 24 km disc put a texel at 23 m where the shell had
+    // been matched at 20 (BIOMES_FOREST_CHECK grown / expected 0.98 -> 0.92).
+    // Past it the shell is off (forest.hlsli's uv test), which is open sea.
+    extent_ = 2.0f * wp.land_radius;
     const size_t ns = tt.species.size();
     const int N = kSize;
     std::vector<float> a(size_t(N) * N * 4, 0.0f), b(size_t(N) * N * 4, 0.0f);
@@ -67,7 +71,7 @@ bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks,
             for (int i = 0; i < N; ++i) {
                 const float x = -0.5f * extent_ + (float(i) + 0.5f) * extent_ / N;
                 const float z = -0.5f * extent_ + (float(j) + 0.5f) * extent_ / N;
-                if (x * x + z * z > wp.radius * wp.radius) continue;
+                if (x * x + z * z > wp.land_radius * wp.land_radius) continue;
                 int bio[4];
                 float bw[4];
                 const int nb = worldgen::biome_mix(w, wp, x, z, bio, bw);

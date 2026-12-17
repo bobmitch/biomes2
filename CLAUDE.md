@@ -9,10 +9,18 @@ mountain range with walled passes and decoy summits, rivers as channels cut
 to sea level (water is the sea, everywhere) -- and supersedes ADR-015 decisions 1-3. Read it before starting any of its
 phases. **Phase 1 is built (v35, v36)**: danger outward, five rings, a
 central start (`spawn.band`, no shore march since v36), the ring wall
-disabled in the data (`wall.enabled` false) and the breach off. The v23-v30 entries below describe the ring and
+disabled in the data (`wall.enabled` false) and the breach off. **Phase 2
+is built (v38)**: the DISC is R 12 km and the LAND keeps a radius of its own
+(`WorldParams::land_radius`, 10 km), so the land, the rings and the start
+keep their size and the outer 2 km is sea for phase 3's range; and layer 0's
+regime has a RADIAL BIAS (continental centre, broken middle rings, the rim
+left alone). `validate --radius 10000` / `--no-regime-bias` and `BIOMES_L0`
+`radius=10000` / `regime_bias=0` are the A/Bs. Anything that means "where the
+land ends" reads `land_radius` (or `worldgen::land_edge`), not `radius`.
+The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
-(-5, 43.1, 2096) since v37). `validate --river-water` is phase 0's reading.
+(243, 18.5, 1240) since v38). `validate --river-water` is phase 0's reading.
 Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
 `river-levels-last`) and cut below it (tag `channels-last`) were both built,
 played and dropped. Water is the sea; rivers are layer 5's dry valleys.
@@ -593,8 +601,11 @@ ships in part since v18: no centre floor, a 7 km regime field (0.028 mask
 per std) and a fine 1564 m continent noise weighted 0.63 - 0.34 x regime,
 chosen by eye in the viewer -- 34 landmasses a seed, the spawn's holding
 22% of the land, 29.4% land, 2.8 flat sites (rare on purpose: building
-sites are meant to be dug). The per-seed draws, the shelf and the knee are
-still prototype, off by default. `view.exe` has a slider for each part
+sites are meant to be dug). Since v38 the regime takes ADR-021's radial bias
+(+1.5 std at the centre, -1.0 through the middle rings, none on the rim):
+39.8 landmasses, the spawn's holding 31%. The land fraction is a share of
+the LAND's disc (`land_radius`), not the 12 km disc. The per-seed draws, the
+shelf and the knee are still prototype, off by default. `view.exe` has a slider for each part
 ("Layer 0 prototype..."); `validate` takes a flag for each and prints the
 readings under `islandness` (reach on foot, biomes on foot, shelf area,
 knee, draws); the engine builds a variant from

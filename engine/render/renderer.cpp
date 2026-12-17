@@ -6892,7 +6892,7 @@ void Renderer::band_report(const char* path) const {
     if (!f) return;
 
     std::fprintf(f, "Residency cost per column, and whether the band actually\n"
-                    "contains the surface. The band samples 5x5; this checks it\n"
+                    "contains the surface. The band samples 5x5 (9x9 at LOD 7); this checks it\n"
                     "against 17x17, at every level.\n\n");
     std::fprintf(f, "%-5s %-9s %9s %9s %9s %9s\n",
                  "LOD", "column", "band", "relief", "chunks", "worst miss");
