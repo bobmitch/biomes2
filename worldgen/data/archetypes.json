@@ -21,7 +21,7 @@
     ]
   },
   "_note_rocks": "Layer 9, under the golden hash like layer 8. An open LIST of KINDS, each on a candidate grid of its own: the plain boulder and outcrop, and since v24 ADR-015 decision 5 ore nodes. A biome rocks block is cover (the share of the biome inside a rock patch) and kinds (per kind, the chance a candidate cell inside a patch holds one; a kind the biome does not name grows none there, and a name no kind has is refused). size is metres across, skewed to the small end by a cube; sink is the share of the size set below the lowest ground under the rock (the lowest of four heights at its edge); a rock wants no steeper ground than max_slope (rise over run), and a kind with slope_lo < slope_hi is kept with a chance rising from 0 to 1 between them, so outcrops and seams stand in slopes. Every kind keeps clear of rivers, the shore, flat sites, the wall, cave mouths and every tree trunk, and of every kind of strictly HIGHER priority -- so a boulder gives way to an outcrop and both give way to an ore node. form says which mesh family draws it and worldgen ignores it; look and harvest are the ENGINE own, outside the hash: tint multiplies the biome rock scan, and harvest is what a node gives (item, yield), what it takes (tool, tool_tier) and what capability unlocks it. TIN BEDS and METEORIC IRON are deliberately absent: they want drowned-aqueduct and crater SITES (decision 6), which is phase 4.",
-  "rocks": {"patch_freq": 0.006, "patch_edge": 0.12, "shore": 0.3, "blend_sharpen": 2, "kinds": [
+  "rocks": {"patch_freq": 0.006, "patch_edge": 0.12, "shore": 0.3, "blend_sharpen": 4, "kinds": [
     {"name": "boulder", "form": "boulder", "priority": 0,
      "cell": 8.0, "size": [0.4, 4.0], "sink": 0.25, "max_slope": 1.5},
     {"_note": "v30: the ring's own rubble. BOUND TO THE RING the way shrine_stone is bound to its site -- same candidate grid, same rock_id, exempt from the ring's own claim, and it skips the rock patch noise because an apron is already clumped, by the cliff. Its density is the ROW's: the ring crosses every biome and the rubble under a cliff does not care which. wall_grade is the size at the foot rising to 1 at the toe, because big blocks roll further. The tint takes meadows' tan rock to the ring's own grey."},
@@ -119,29 +119,23 @@
   "detail": {"period": 72.0, "octaves": 3, "gain": 0.5, "fine_period": 16.0, "fine_octaves": 3},
   "_note_flats": "Layer 5b, flat sites, under the golden hash: rare level ground to build on. One candidate per cell (metres), jittered inside its middle 56% so no two touch; a biome's 'flats' is the chance its candidate holds a site (absent is 0). A site's pad radius is drawn from radius; its shoulder, where the ground eases back to the terrain, is shoulder x radius but never under shoulder_min. Kept only where the land is already gentle -- no steeper than max_grade (rise over run) across the pad and out to the shoulder -- dry (shore metres above sea), and river_clear metres from any channel. The pad is pulled level to the mean of its own heights. Trees and rocks keep tree_clear metres past the shoulder, so each site is a glade.",
   "_note_wall": "ADR-015 decision 3: the wall. One closed ring over land and sea alike, at a radius SOLVED PER SEED so that the land outside it is the outside tiers' own quota plus a pocket allowance -- outside_tier 1 and pocket 0.15 make that 28% x 1.15 = 32.2% of land, which lands near r 0.69 (measured 0.656-0.715 over 40 seeds, 0.81 of r_land). A fixed radius cannot do it: r 0.7 leaves 29.8% of land outside on average and the per-seed spread is about 600 m. The profile is a trapezoid, flat across the top and sheer down the last `taper` of its half width; the crest is lifted to max(abs_m over sea level, rise_m over the ground under it), which is what makes the ring closed by construction rather than by hoping. Tuning: ADR-015 leaves width, height and any story gates to the sweep; this is the first setting, chosen to be closed and sheer.",
-  "_note_spawn": "ADR-015 decision 4: the one spawn a seed has. A CLOSED VOCABULARY of checks the data composes -- near_shore_or_river, near_river, near_ore_kind, near_site_kind, same_landmass -- each measured from the spawn, within reach_m unless it names its own within_m, and all of them ON FOOT on the spawn's own landmass. The seed draws a BEARING (a direction, not an angle: rejection sampling normalised with sqrt, so there is no libm anywhere in the search and the spawn is the same point on every machine) and the first candidate in bearing order that meets every check wins. Nothing meets them, and the relax ladder is applied a step at a time and which steps were used is recorded: three verbs, set_within / set_reach / drop, so a step is data rather than a path expression. Past the last step the old rule picks the point. BOTH FAKES ARE GONE: copper_outcrop was any layer-9 outcrop until the ore kinds landed at v24, and satyr_shrine was any flat site until layer 11 landed at v25. near_site_kind is what makes decision 6's guarantee -- a shrine within 1.5 km of spawn -- true, and from the right end: the shrine is placed by its own scatter and the SPAWN is chosen near one, so the check is ON FOOT on the spawn's own landmass rather than merely near it across water. Only 12.6% of a seed's land is on foot from spawn, over 32 landmasses, so a shrine placed near the spawn after the fact would be across water as often as not.",
+  "_note_spawn": "ADR-021 decision 2 (v35): the start is CENTRAL -- candidates lie within `band` of the land radius from the centre, swept outward -- and far_from_wall went with the ring. ADR-015 decision 4: the one spawn a seed has. A CLOSED VOCABULARY of checks the data composes -- near_shore_or_river, near_river, near_ore_kind, near_site_kind, same_landmass -- each measured from the spawn, within reach_m unless it names its own within_m, and all of them ON FOOT on the spawn's own landmass. The seed draws a BEARING (a direction, not an angle: rejection sampling normalised with sqrt, so there is no libm anywhere in the search and the spawn is the same point on every machine) and the first candidate in bearing order that meets every check wins. Nothing meets them, and the relax ladder is applied a step at a time and which steps were used is recorded: three verbs, set_within / set_reach / drop, so a step is data rather than a path expression. Past the last step the old rule picks the point. BOTH FAKES ARE GONE: copper_outcrop was any layer-9 outcrop until the ore kinds landed at v24, and satyr_shrine was any flat site until layer 11 landed at v25. near_site_kind is what makes decision 6's guarantee -- a shrine within 1.5 km of spawn -- true, and from the right end: the shrine is placed by its own scatter and the SPAWN is chosen near one, so the check is ON FOOT on the spawn's own landmass rather than merely near it across water. Only 12.6% of a seed's land is on foot from spawn, over 32 landmasses, so a shrine placed near the spawn after the fact would be across water as often as not.",
   "spawn": {
     "reach_m": 4000.0,
+    "band": 0.25,
     "require": [
       {"check": "near_shore_or_river", "what": "flint"},
       {"check": "near_ore_kind", "kind": "copper_outcrop", "what": "copper"},
       {"check": "near_river", "bank": true, "what": "clay"},
-      {"check": "near_river", "min_depth_m": 1.0, "what": "a waterwheel"},
-  {
-   "check": "far_from_wall",
-   "min_m": 800.0,
-   "what": "room to walk inward"
-  }
+      {"check": "near_river", "min_depth_m": 1.0, "what": "a waterwheel"}
     ],
     "relax": [
       {"set_reach": 6000.0},
-      {"set_within": 4, "to": 300.0},
       {"drop": 3},
-      {"drop": 2},
-      {"drop": 4}
+      {"drop": 2}
     ]
   },
-  "wall": {"outside_tier": 1, "pocket": 0.35, "width_m": 300.0, "taper": 0.15, "rise_m": 90.0, "abs_m": 110.0, "inside_pull": 0.3,
+  "wall": {"enabled": false, "outside_tier": 1, "pocket": 0.35, "width_m": 300.0, "taper": 0.15, "rise_m": 90.0, "abs_m": 110.0, "inside_pull": 0.3,
     "wander_m": 60.0,
     "wander_period_m": 600.0,
     "crest_noise_m": 22.0,
@@ -255,12 +249,12 @@
   "weather": {"period_s": 480.0, "wind_min": 0.5, "wind_max": 24.0, "veer_period_s": 900.0, "veer": 1.75, "sea_lag_s": 90.0, "fetch_km": 150.0, "peak_shift": 1.4, "swell_min": 0.25, "swell_max": 3.0, "swell_wavelength": 110.0, "swell_lag_s": 600.0, "mist_drift": 0.5, "rain_storm": [0.55, 0.9], "dry_s": 900.0, "leaf_dry_s": 300.0, "soak_s": 120.0, "puddle_s": [240.0, 600.0], "climate": {"clear": 0.6, "rain": 0.15, "thunder": 0.04}, "lightning": {"storm": [0.78, 1.0], "per_minute": 14.0, "candela": 5e10, "range_m": 6000.0, "ground_share": 0.4}},
   "sea_level": 0.0,
   "_note_placed_caves": "Placed caves (layer 7 since v19, docs/worldgen-design.md): each biome's caves.per_km2 is a GUARANTEED density -- a jittered candidate grid of 1 km / sqrt(per_km2) cells, one cave per cell, retried at up to `tries` spots. 0 or no block = none. On since generator_version 19; BIOMES_L0 caves=0 turns them off for A/B.",
-  "caves": {"tries": 48, "cover": 2.0, "max_slope": 0.6, "shore": 3.0, "river_clear": 10.0, "segment": 8.0, "wall_noise": 0.8, "wall_period": 5.0, "max_grade": 0.6},
+  "caves": {"tries": 64, "cover": 2.0, "max_slope": 0.6, "shore": 3.0, "river_clear": 10.0, "segment": 8.0, "wall_noise": 0.8, "wall_period": 5.0, "max_grade": 0.6},
   "biomes": [
     {
       "name": "meadows", "tier": 1, "map_colour": [0.56, 0.70, 0.36],
-      "area_fraction": 0.14, "danger_band": [0.00, 0.34], "danger_preferred": 0.06,
-      "adjacency_forbid": ["glacier", "rift"], "allow_island": true,
+      "area_fraction": 0.12, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
+      "adjacency_forbid": ["glacier"], "allow_island": true,
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.5,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [8.0, 120.0],
       "fog": {"density": 0.0012, "height": 90.0}, "detail_fine": 0.75, "material_id": 0, "water_level_offset": 0.0,
@@ -272,8 +266,8 @@
       "caves": {"per_km2": 1.0, "mouth": [5.0, 7.0], "tunnel": [12.0, 24.0], "radius": [1.8, 2.4], "turn": 0.30, "depth": [8.0, 13.0], "chambers": 1, "chamber": [10.0, 15.0], "chamber_height": [4.0, 6.0], "sealed": 0.0}
     },
     {
-      "name": "forest", "tier": 1, "map_colour": [0.24, 0.45, 0.22],
-      "area_fraction": 0.14, "danger_band": [0.00, 0.46], "danger_preferred": 0.18,
+      "name": "forest", "tier": 2, "map_colour": [0.24, 0.45, 0.22],
+      "area_fraction": 0.15, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [10.0, 160.0],
@@ -286,8 +280,8 @@
       "caves": {"per_km2": 2.0, "mouth": [3.0, 4.5], "tunnel": [60.0, 150.0], "radius": [1.6, 2.2], "turn": 0.45, "depth": [15.0, 35.0], "chambers": 1, "chamber": [25.0, 40.0], "chamber_height": [9.0, 14.0], "sealed": 0.0}
     },
     {
-      "name": "wetland", "tier": 2, "map_colour": [0.42, 0.54, 0.44],
-      "area_fraction": 0.10, "danger_band": [0.08, 0.68], "danger_preferred": 0.40,
+      "name": "wetland", "tier": 3, "map_colour": [0.42, 0.54, 0.44],
+      "area_fraction": 0.10, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 3.0, "amplitude": 8.0, "octaves": 4, "lacunarity": 2.1, "gain": 0.45, "ridge_blend": 0.00, "flatness": 1.80, "detail": 2.8, "flats": 0.3,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [6.0, 60.0],
@@ -299,7 +293,7 @@
     },
     {
       "name": "highland", "tier": 4, "map_colour": [0.60, 0.58, 0.48],
-      "area_fraction": 0.11, "danger_band": [0.40, 1.00], "danger_preferred": 0.72,
+      "area_fraction": 0.09, "danger_band": [0.46, 0.88], "danger_preferred": 0.66,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 90.0, "amplitude": 140.0, "octaves": 6, "lacunarity": 2.0, "gain": 0.52, "ridge_blend": 0.70, "flatness": 0.85,
       "overhang_strength": 0.35, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
@@ -310,8 +304,8 @@
       "forage": {"fallen_branch": 0.5, "stone": 0.5}
     },
     {
-      "name": "badlands", "tier": 3, "map_colour": [0.76, 0.52, 0.33],
-      "area_fraction": 0.11, "danger_band": [0.20, 0.80], "danger_preferred": 0.52,
+      "name": "badlands", "tier": 4, "map_colour": [0.76, 0.52, 0.33],
+      "area_fraction": 0.09, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 45.0, "amplitude": 70.0, "octaves": 5, "lacunarity": 2.2, "gain": 0.48, "ridge_blend": 0.55, "flatness": 1.10,
       "overhang_strength": 0.45, "cave_density": 0.00, "cave_depth_band": [12.0, 180.0],
@@ -321,20 +315,20 @@
       "trees": {"density": 0.08, "cover": 0.25, "species": {"scrub": 3, "snag": 1}}
     },
     {
-      "name": "taiga", "tier": 4, "map_colour": [0.32, 0.47, 0.43],
-      "area_fraction": 0.11, "danger_band": [0.48, 1.00], "danger_preferred": 0.80,
+      "name": "taiga", "tier": 2, "map_colour": [0.32, 0.47, 0.43],
+      "area_fraction": 0.12, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 55.0, "amplitude": 60.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.30, "flatness": 1.20,
       "overhang_strength": 0.15, "cave_density": 0.00, "cave_depth_band": [10.0, 150.0],
       "fog": {"density": 0.0007, "height": 90.0}, "detail_fine": 0.90, "material_id": 5, "water_level_offset": 0.0,
-      "rocks": {"cover": 0.50, "kinds": {"boulder": 0.10, "outcrop": 0.15, "iron_seam": 0.20, "coal_seam": 0.25, "ruin_block": 0.50}},
+      "rocks": {"cover": 0.50, "kinds": {"boulder": 0.10, "outcrop": 0.15, "ruin_block": 0.50}},
       "ground": {"grass": 0.35, "cover": 0.50, "height": [0.12, 0.30], "color": [0.24, 0.34, 0.14], "dry_color": [0.48, 0.44, 0.26], "dry": 0.30, "narrow": 0, "flowers": 0.01, "bushes": 0.08},
       "trees": {"density": 0.55, "cover": 0.75, "species": {"spruce": 4, "fir": 3, "pine": 1.5, "birch": 0.5}},
       "forage": {"fallen_branch": 0.5, "stone": 0.5}
     },
     {
-      "name": "ashlands", "tier": 3, "map_colour": [0.44, 0.28, 0.24],
-      "area_fraction": 0.10, "danger_band": [0.30, 0.90], "danger_preferred": 0.62,
+      "name": "ashlands", "tier": 4, "map_colour": [0.44, 0.28, 0.24],
+      "area_fraction": 0.08, "danger_band": [0.50, 0.92], "danger_preferred": 0.70,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 35.0, "amplitude": 85.0, "octaves": 5, "lacunarity": 2.3, "gain": 0.55, "ridge_blend": 0.80, "flatness": 0.95,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [15.0, 220.0],
@@ -344,7 +338,7 @@
     },
     {
       "name": "glacier", "tier": 5, "map_colour": [0.88, 0.92, 0.96],
-      "area_fraction": 0.10, "danger_band": [0.56, 1.00], "danger_preferred": 0.88,
+      "area_fraction": 0.08, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
       "adjacency_forbid": ["meadows"], "allow_island": true,
       "base_elevation": 110.0, "amplitude": 95.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.48, "ridge_blend": 0.45, "flatness": 1.05,
       "overhang_strength": 0.25, "cave_density": 0.00, "cave_depth_band": [18.0, 200.0],
@@ -352,21 +346,21 @@
       "rocks": {"cover": 0.40, "kinds": {"boulder": 0.08, "outcrop": 0.20, "fulgurite": 0.20, "ruin_block": 0.50}}
     },
     {
-      "name": "rift", "tier": 5, "map_colour": [0.46, 0.34, 0.54],
-      "area_fraction": 0.09, "danger_band": [0.64, 1.00], "danger_preferred": 0.94,
-      "adjacency_forbid": ["meadows"], "allow_island": false,
+      "name": "rift", "tier": 3, "map_colour": [0.46, 0.34, 0.54],
+      "area_fraction": 0.10, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
+      "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 70.0, "amplitude": 165.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.56, "ridge_blend": 0.90, "flatness": 0.75,
       "overhang_strength": 0.70, "cave_density": 0.00, "cave_depth_band": [25.0, 320.0],
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.20, "material_id": 8, "water_level_offset": 0.0,
-      "rocks": {"cover": 0.60, "kinds": {"boulder": 0.15, "outcrop": 0.30, "fulgurite": 0.25, "aether_seam": 0.30, "ruin_block": 0.50}},
+      "rocks": {"cover": 0.60, "kinds": {"boulder": 0.15, "outcrop": 0.30, "ruin_block": 0.50}},
       "ground": {"grass": 0.05, "cover": 0.20, "height": [0.10, 0.25], "color": [0.40, 0.40, 0.22], "dry_color": [0.58, 0.52, 0.32], "dry": 0.90, "narrow": 0, "flowers": 0.0, "bushes": 0.0}
     },
     {
       "_note": "ADR-015 decision 2. The one row placed by GEOMETRY rather than by quota: centre_radius claims every land cell whose centroid is inside r 0.12 and no other cell, and its land leaves the quota denominator before the other nine are computed. It has no area_fraction and the loader refuses one. Why not a quota: this disc is a FIXED 4.5 km2 while a seed's total land runs 84-107 km2, so its share swings plus or minus 13% around any fixed fraction, against a quota tolerance of 10% -- it would fail the check on both tails. The danger band is nearly redundant beside the claim and is kept so the table still says where this row belongs in the ordering.",
-      "name": "olympus", "tier": 5, "map_colour": [0.82, 0.78, 0.64], "centre_radius": 0.12,
-      "danger_band": [0.95, 1.00], "danger_preferred": 0.97,
-      "adjacency_forbid": ["meadows", "forest"], "allow_island": false,
-      "base_elevation": 240.0, "amplitude": 210.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.55, "ridge_blend": 0.95, "flatness": 0.70,
+      "name": "olympus", "tier": 5, "map_colour": [0.82, 0.78, 0.64],
+      "area_fraction": 0.07, "danger_band": [0.80, 1.00], "danger_preferred": 0.94,
+      "adjacency_forbid": [], "allow_island": false,
+      "base_elevation": 140.0, "amplitude": 150.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.55, "ridge_blend": 0.95, "flatness": 0.70,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [30.0, 400.0],
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.10, "material_id": 7, "water_level_offset": 0.0,
       "rocks": {"cover": 0.55, "kinds": {"boulder": 0.12, "outcrop": 0.35, "fulgurite": 0.25, "aether_seam": 0.35}},

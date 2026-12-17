@@ -106,6 +106,8 @@ struct SeedResult {
     bool  spawn_calmest = false;
     float slope_gentle = 1.0f;  // share of land under 30 degrees
     float lod_worst = 0.0f;     // worst |h(LOD) - h(0)| as a multiple of that voxel
+    float lod_x = 0.0f, lod_z = 0.0f, lod_voxel = 0.0f;   // where, for the report
+    int   adj_a = -1, adj_b = -1;   // the first authored adjacency pair broken
     float seam_h = 0.0f;        // worst heightfield STEP where the nearest-4 cell set changes
     float seam_t = 0.0f;        // the same for the layer-6 3D term
     int   seam_crossings = 0;   // places measured
@@ -266,7 +268,10 @@ static SeedResult eval_seed(uint64_t world_seed,
         for (int k = graph.offset[i]; k < graph.offset[i + 1]; ++k) {
             const int j = graph.list[k];
             if (j <= i || biome[j] < 0) continue;
-            if ((table[biome[i]].adjacency_mask >> biome[j]) & 1u) ++out.adj_violations;
+            if ((table[biome[i]].adjacency_mask >> biome[j]) & 1u) {
+                if (out.adj_violations == 0) { out.adj_a = biome[i]; out.adj_b = biome[j]; }
+                ++out.adj_violations;
+            }
         }
     }
 
@@ -755,7 +760,7 @@ static SeedResult eval_seed(uint64_t world_seed,
                 for (int L = 0; L < 8; ++L) {          // 0.5 m through 64 m
                     const float hl = terrain_height(w, wp, table, x, z, rr, voxel);
                     const float ratio = std::fabs(hl - h0) / voxel;
-                    if (ratio > worst) worst = ratio;
+                    if (ratio > worst) { worst = ratio; out.lod_x = x; out.lod_z = z; out.lod_voxel = voxel; }
                     voxel = voxel * 2.0f;
                 }
             }
@@ -1898,7 +1903,15 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.wall_target = r.wall_target;
         if (r.spawn_cell < 0 || !r.spawn_coastal || !r.spawn_calmest) ++sm.spawn_failures;
         if (r.slope_gentle < 0.60f) ++sm.slope_failures;
-        if (r.lod_worst > 1.0f) ++sm.lod_failures;
+        if (r.lod_worst > 1.0f) {
+            ++sm.lod_failures;
+            std::fprintf(stderr, "  LOD: seed index %d, %.2f voxels at (%.0f, %.0f), voxel %.1f m\n",
+                         s, r.lod_worst, r.lod_x, r.lod_z, r.lod_voxel);
+        }
+        if (r.adj_violations > 0 && r.adj_a >= 0)
+            std::fprintf(stderr, "  adjacency: seed index %d, %s next to %s (%d edges)\n",
+                         s, table[r.adj_a].name.c_str(),
+                         table[r.adj_b].name.c_str(), r.adj_violations);
         sm.max_lod_worst = std::max(sm.max_lod_worst, r.lod_worst);
         // 5 cm: a tenth of a LOD 0 voxel, and two orders of magnitude above
         // what the continuous blend measures (worst 7 mm, which is slope
@@ -2201,7 +2214,7 @@ static const double kRockTraceSigma = 2.0;
             // leaks. The thing worth asserting about it is that it grows,
             // which it must do on the apron of a ring every seed has.
             if (kind < table.rocks.kinds.size() && table.rocks.kinds[kind].on_wall) {
-                if (max_ha <= 0.0) ++fails;
+                if (table.wall.present && max_ha <= 0.0) ++fails;
                 continue;
             }
             // v31: NOR IS ONE BOUND TO AN ANCHORED SITE. The oracle tablet
@@ -2223,12 +2236,21 @@ static const double kRockTraceSigma = 2.0;
                 const float d = kind < table[b].rock_density.size()
                                 ? table[b].rock_density[kind] : 0.0f;
                 const double cfg = d * table[b].rock_cover;
-                if (cfg > 0.0 && sm.rock_per_ha[kind][b] <= 0.0) ++fails;
+                if (cfg > 0.0 && sm.rock_per_ha[kind][b] <= 0.0) {
+                    ++fails;
+                    std::fprintf(stderr, "  rocks: %s configured in %s and never grown\n",
+                                 table.rocks.kinds[kind].name.c_str(), table[b].name.c_str());
+                }
                 if (cfg > 0.0 || sm.rock_per_ha[kind][b] <= 0.05 * max_ha) continue;
                 const double seen = kind < sm.rock_total.size() && b < sm.rock_total[kind].size()
                                     ? sm.rock_total[kind][b] : 0.0;
                 const double se = seen > 0.0 ? sm.rock_per_ha[kind][b] / std::sqrt(seen) : 1e30;
-                if (sm.rock_per_ha[kind][b] - 0.05 * max_ha > kRockTraceSigma * se) ++fails;
+                if (sm.rock_per_ha[kind][b] - 0.05 * max_ha > kRockTraceSigma * se) {
+                    ++fails;
+                    std::fprintf(stderr, "  rocks: %s leaks into %s at %.3g/ha against %.3g in its busiest\n",
+                                 table.rocks.kinds[kind].name.c_str(), table[b].name.c_str(),
+                                 sm.rock_per_ha[kind][b], max_ha);
+                }
                 else ++sm.rock_thin;
             }
         }
@@ -2840,6 +2862,7 @@ int main(int argc, char** argv) {
     bool entrances_probe = false;
     bool tree_quantiles = false;
     bool tree_reasons = false;
+    bool river_water = false;
     bool spawns = false;
     bool flatness = false;
     bool tree_sites = false;
@@ -2891,6 +2914,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--entrances"))               entrances_probe = true;
         else if (!std::strcmp(argv[i], "--tree-quantiles"))          tree_quantiles = true;
         else if (!std::strcmp(argv[i], "--tree-reasons"))            tree_reasons = true;
+        else if (!std::strcmp(argv[i], "--river-water"))             river_water = true;
         else if (!std::strcmp(argv[i], "--spawns"))                  spawns = true;
         else if (!std::strcmp(argv[i], "--flatness"))                flatness = true;
         else if (!std::strcmp(argv[i], "--tree-sites") && i + 1 < argc) {
@@ -2937,7 +2961,6 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--site-reasons"))                 site_reasons = true;
         else if (!std::strcmp(argv[i], "--no-sites"))                     wp.sites = false;
         else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
-        else if (!std::strcmp(argv[i], "--no-shore-spawn"))               wp.shore_spawn = false;
         else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
         else if (!std::strcmp(argv[i], "--no-wall-face"))                 wp.wall_face = false;
         else if (!std::strcmp(argv[i], "--no-talus"))                     wp.wall_talus = false;
@@ -3279,6 +3302,71 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (river_water) {
+        // ADR-021 phase 0: how much drainage runs above sea level (which is
+        // DRY channel today -- RiverSeg has no water level), how steeply it
+        // falls (waterfall candidates), and the basins the priority flood
+        // filled (the lake budget). Measurement only; asserts nothing. The
+        // engine's own seed 0 (raw, unsalted) is listed first for a --cam.
+        const float step = 2.0f * wp.radius / wp.river_grid;
+        {
+            const SeedWorld w = build_world(0, wp, table, ap);
+            std::vector<int> idx(w.rivers.size());
+            for (size_t k = 0; k < idx.size(); ++k) idx[k] = static_cast<int>(k);
+            std::sort(idx.begin(), idx.end(), [&](int a, int b) { return w.river_seg_level[a] > w.river_seg_level[b]; });
+            std::printf("raw seed 0: %zu segments; the highest (level on the filled surface):\n", w.rivers.size());
+            for (size_t k = 0; k < idx.size() && k < 6; ++k) {
+                const SeedWorld::RiverSeg& r = w.rivers[idx[k]];
+                std::printf("  (%.0f, %.0f) level %.1f m, drop %.1f m, width %.0f, depth %.1f   --cam %.0f %.0f %.0f 0 -0.4\n",
+                            r.ax, r.az, w.river_seg_level[idx[k]], w.river_seg_drop[idx[k]], r.width, r.depth,
+                            r.ax, w.river_seg_level[idx[k]] + 30.0f, r.az + 40.0f);
+            }
+            std::printf("raw seed 0: %zu basins over 0.5 m\n\n", w.basins.size());
+        }
+        const int ns = nseeds;
+        double segs = 0, a1 = 0, a10 = 0, a50 = 0, d2 = 0, d5 = 0, d10 = 0, lvl_sum = 0;
+        double bas = 0, bas_big = 0, bas_area = 0, bas_big_area = 0;
+        float bas_max_area = 0.0f, bas_max_depth = 0.0f;
+        std::vector<float> levels;
+        std::vector<double> per_seed_above;
+        for (int sd = 0; sd < ns; ++sd) {
+            const SeedWorld w = build_world(0x5EEDull * 1000003ull + static_cast<uint64_t>(sd), wp, table, ap);
+            int above = 0;
+            for (size_t k = 0; k < w.rivers.size(); ++k) {
+                const float L = w.river_seg_level[k], D = w.river_seg_drop[k];
+                segs += 1; lvl_sum += L; levels.push_back(L);
+                if (L > 1.0f) { ++a1; ++above; }
+                if (L > 10.0f) ++a10;
+                if (L > 50.0f) ++a50;
+                if (D > 2.0f) ++d2;
+                if (D > 5.0f) ++d5;
+                if (D > 10.0f) ++d10;
+            }
+            per_seed_above.push_back(above);
+            for (size_t b = 0; b < w.basins.size(); ++b) {
+                const float area = w.basins[b].cells * step * step;
+                bas += 1; bas_area += area;
+                if (w.basins[b].cells >= 3 && w.basins[b].depth >= 2.0f) { bas_big += 1; bas_big_area += area; }
+                bas_max_area = std::max(bas_max_area, area);
+                bas_max_depth = std::max(bas_max_depth, w.basins[b].depth);
+            }
+        }
+        std::sort(levels.begin(), levels.end());
+        std::sort(per_seed_above.begin(), per_seed_above.end());
+        const double n = std::max(1.0, segs);
+        std::printf("over %d seeds (salted), %.1f segments a seed (grid step %.0f m)\n", ns, segs / ns, step);
+        std::printf("  level above 1 m: %.1f%%   10 m: %.1f%%   50 m: %.1f%%   median %.1f m, mean %.1f m\n",
+                    100 * a1 / n, 100 * a10 / n, 100 * a50 / n, levels.empty() ? 0.0f : levels[levels.size() / 2], lvl_sum / n);
+        std::printf("  segments above 1 m a seed: min %.0f, median %.0f, max %.0f\n",
+                    per_seed_above.front(), per_seed_above[per_seed_above.size() / 2], per_seed_above.back());
+        std::printf("  drop over one segment > 2 m: %.1f%%   > 5 m: %.1f%%   > 10 m: %.1f%%  (%.1f, %.1f, %.1f a seed)\n",
+                    100 * d2 / n, 100 * d5 / n, 100 * d10 / n, d2 / ns, d5 / ns, d10 / ns);
+        std::printf("  basins (fill > 0.5 m): %.1f a seed, %.2f km2 a seed\n", bas / ns, bas_area / ns * 1e-6);
+        std::printf("  basins of 3+ cells and 2+ m deep: %.1f a seed, %.2f km2 a seed\n", bas_big / ns, bas_big_area / ns * 1e-6);
+        std::printf("  largest basin %.2f km2, deepest fill %.1f m\n", bas_max_area * 1e-6, bas_max_depth);
+        return 0;
+    }
+
     if (tree_reasons) {
         // Where layer 8's candidates go, per biome of the sampled cell's site:
         // the same 32 m squares the trees check samples, over a few seeds.
@@ -3374,8 +3462,8 @@ int main(int argc, char** argv) {
                 gap.push_back(wall_gap);
             }
             std::printf("  seed %3d  (%7.0f, %7.0f)  %5.0f m from centre, ground %5.1f m, calm weight %.2f"
-                        "  wall %5.0f m away  shore +%4.0f m  relax %d%s  [%s] %d cand of %d tested%s\n",
-                        s, sp.x, sp.z, d, sp.ground, sp.weight, wall_gap, sp.shore_move, sp.relax_used,
+                        "  wall %5.0f m away  relax %d%s  [%s] %d cand of %d tested%s\n",
+                        s, sp.x, sp.z, d, sp.ground, sp.weight, wall_gap, sp.relax_used,
                         sp.relaxed_out ? "!" : "", crit.c_str(), sp.candidates, sp.tested,
                         sp.strict ? "" : "  RELAXED");
         }

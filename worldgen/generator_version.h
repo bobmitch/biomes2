@@ -629,7 +629,28 @@ namespace worldgen {
 //      shoulder, which 3 m hid and 11 m did not (validate's flat sites,
 //      2.53 rise over run). What every golden seed hashes differently is
 //      the deeper channels; the tin beds are not in the hash's sample.
-static const int kGeneratorVersion = 34;
+//  35  ADR-021 phase 1: the world turns OUTWARD again. Danger runs from
+//      the centre, now normalised to the land radius (D = (r / r_land)^2 +
+//      wobble); every biome row's danger_preferred, band and tier is
+//      retuned into five rings (meadows alone in ring 1, forest and taiga
+//      in 2, wetland and rift in 3, badlands, highland and ashlands in 4,
+//      glacier and olympus in 5); olympus is a quota row again, no longer
+//      placed at the centre, and layer 0's centre floor and dome are off.
+//      The ring wall is switched off in the data (wall.enabled false), so
+//      no radius is solved and nothing is claimed. The spawn sweeps outward
+//      from the centre within spawn.band (0.25 of the land radius), and
+//      far_from_wall left the criteria with the ring. Iron and coal leave
+//      taiga, fulgurite and aether leave rift.
+//  36  The v27 shore march is REMOVED, with its flag (shore_spawn): it
+//      marched every spawn candidate out along its radial to its own
+//      coast, which suited a rim start walking inward and pushed v35's
+//      central start to the band's edge. The start is now the first
+//      candidate the outward sweep finds that meets the criteria. The
+//      spawn moves, and the satyr shrine and oracle tablet anchored to it.
+//  37  Ring 1 was too big and ring 2 too far, in play: meadows 17% ->
+//      12% of land, forest 12% -> 15% (danger_preferred 0.22 -> 0.18, so
+//      it starts closer in), taiga 10% -> 12%.
+static const int kGeneratorVersion = 37;
 
 }  // namespace worldgen
 

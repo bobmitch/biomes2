@@ -364,7 +364,11 @@ ArchetypeTable load_archetypes(const std::string& path) {
     if (root.has("wall")) {
         const jsonlite::Value& wv = root.obj.at("wall");
         WallTable& wt = t.wall;
-        wt.present      = true;
+        // ADR-021 phase 1: the ring is switched OFF while its numbers stay in
+        // the table (phase 4 reuses them for the pass walls; the engine reads
+        // `material` and the crest mist out of the same block). Disabled, it
+        // is exactly --no-wall: no radius, no crest, nothing claimed.
+        wt.present      = !wv.has("enabled") || wv.boolean("enabled");
         wt.outside_tier = static_cast<int>(wv.number("outside_tier"));
         wt.pocket       = static_cast<float>(wv.number("pocket"));
         wt.width_m      = static_cast<float>(wv.number("width_m"));
@@ -660,7 +664,9 @@ ArchetypeTable load_archetypes(const std::string& path) {
         // v30: a ring-bound kind needs a ring with an apron on it, and the
         // wall block is read after the rocks are, so the check lives here
         // with the site names' resolution rather than in the row's loader.
-        if (t.rocks.kinds[q].on_wall && (!t.wall.present || t.wall.talus_rise_m <= 0.0f))
+        // A disabled wall leaves the kind growing nothing, which is the
+        // honest reading of "bound to a ring that is not built".
+        if (t.rocks.kinds[q].on_wall && t.wall.present && t.wall.talus_rise_m <= 0.0f)
             throw std::runtime_error("archetypes: rocks " + t.rocks.kinds[q].name + " is on_wall, but there "
                                      "is no wall with a talus apron for it to stand on");
         if (!t.rocks.kinds[q].site_name.empty() && t.rocks.kinds[q].site < 0)
@@ -673,6 +679,11 @@ ArchetypeTable load_archetypes(const std::string& path) {
         SpawnTable& st = t.spawn;
         st.present = true;
         st.reach_m = static_cast<float>(sv.number("reach_m"));
+        if (sv.has("band")) {
+            st.band = static_cast<float>(sv.number("band"));
+            if (!(st.band > 0.0f && st.band <= 1.0f))
+                throw std::runtime_error("archetypes: spawn.band is a share of the land radius, in (0, 1]");
+        }
         const jsonlite::Array& req = sv.array("require");
         for (size_t k = 0; k < req.size(); ++k) {
             const jsonlite::Value& c = req[k];

@@ -107,13 +107,9 @@ struct WorldParams {
     bool  sites = true;
     bool  site_stamp = true;
 
-    // v27 A/Bs, and they are separate on purpose: the ring moved inward AND
-    // the start moved outward, and a single switch could not say which of the
-    // two bought the walk. `shore_spawn` off puts the start back where the
-    // radial sweep first found it, nearest the ring; `wall_noise` off makes
-    // the ring a true circle with a flat top again, which is what every
-    // measurement before v27 was taken against.
-    bool  shore_spawn = true;
+    // v27's A/B: `wall_noise` off makes the ring a true circle with a flat
+    // top again, which is what every measurement before v27 was taken
+    // against. (Its partner, shore_spawn, went with the shore march in v36.)
     bool  wall_noise  = true;
     // v29: the ring's 3D face. Off is v28's bare cone, bit for bit.
     bool  wall_face   = true;
@@ -129,7 +125,10 @@ struct WorldParams {
     // is the endgame and is meant to be in the same place on every seed. The
     // islandness the design cares about is the rim's, and the lift reaches
     // nowhere near it.
-    float centre_floor      = 0.20f;
+    // ADR-021 phase 1: 0 again, as v18-v22 had it. The floor was the skirt
+    // of ADR-015's central Olympus, which has gone to the rim; a central
+    // start lands on whatever the seed puts there, islet or mainland.
+    float centre_floor      = 0.0f;
     // How far out the floor (and the dome below it) blend away. 0.40 is the
     // literal layer0_shape carried from the start.
     //
@@ -153,7 +152,8 @@ struct WorldParams {
     // Olympus that is the specification. 0.50 leaves the claimed disc at
     // 98.4% land and 1.00 at 100.0%; 0.70 reaches 99.7% and is where it
     // sits, with the look to be judged in the viewer.
-    float dome_amp          = 0.70f;
+    // ADR-021 phase 1: 0, Olympus is no longer at the centre.
+    float dome_amp          = 0.0f;
     float edge_drop         = 1.60f;      // B
     float sea_level         = 0.0f;
     // Shifts the continent mask, which sets how much of the disc is land.
@@ -202,7 +202,9 @@ struct WorldParams {
     // ADR-015 decision 1: danger runs INWARD, D = 1 - (r / r_land)^2 + wobble.
     // Off is the old world, bit for bit, and is what --no-invert compares
     // against.
-    bool  danger_invert     = true;
+    // ADR-021 decision 1 supersedes it: false, danger runs OUTWARD, now
+    // normalised to r_land as well (layer1_danger).
+    bool  danger_invert     = false;
     // Where land actually ends, which is what the inverted field normalises
     // to so that the calm band is the outer land ring and not the tapered
     // sea. Measured: 99.5% of land lies inside r 0.85 (max 1.05% past it on
@@ -421,10 +423,6 @@ struct SpawnPoint {
     // the last step, where the old rule picked the point.
     int   relax_used = 0;
     bool  relaxed_out = false;
-    // v27: how far out along its own radial the winning candidate was
-    // marched to reach the shore. A diagnostic, so the projection can be
-    // read rather than inferred from where the spawn ended up.
-    float shore_move = 0.0f;
     // Per criterion, whether it was met at the point chosen, and what it
     // measured. Indexed like SpawnTable::require; -1 is "not asked".
     bool  met[8] = {false, false, false, false, false, false, false, false};
@@ -498,6 +496,20 @@ struct SeedWorld {
     int   river_paths_to_ocean = 0;
     int   river_paths_total = 0;
     int   river_ascending = 0;   // segments that climb on the filled surface
+    // ADR-021 phase 0, MEASUREMENT ONLY (nothing reads these and nothing
+    // hashes them): how much of the drainage stands above sea level, how
+    // steep it runs, and the basins the priority flood filled -- the lake
+    // budget. A basin is a 4-connected group of land cells whose filled
+    // surface stands over the base surface by more than kBasinMinDepth.
+    struct Basin {
+        int   cells;        // river-grid cells (step^2 each)
+        float depth;        // deepest fill, metres
+        float spill;        // the filled surface's level, metres
+        float cx, cz;       // centroid
+    };
+    std::vector<Basin> basins;
+    std::vector<float> river_seg_level;   // per segment: filled level at its upstream cell
+    std::vector<float> river_seg_drop;    // per segment: filled drop to the next cell, metres
     // --- layer 5b ---
     // Flat sites: level pads, binned on the river grid's geometry (rgrid_n,
     // rgrid_cell) in a grid of their own. terrain_height applies them after

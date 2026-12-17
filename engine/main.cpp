@@ -12138,7 +12138,12 @@ int run_move_test() {
             if (!on_mesh(player[0] + std::sin(ang) * 95.0f, player[2] + std::cos(ang) * 95.0f, c1)) continue;
             std::vector<float> pts;
             bool complete = false;
-            ok = g_nav.path(c0, c1, walk, pts, &len, &complete) && complete && hd(c0, player) > 60.0f;
+            // A WALK, not a maze: the path at most 1.5x the straight line. v37's
+            // spawn put the first bearing's 25 m behind a 103 m detour, which
+            // no walker covers in the 60 s budget -- the test's ground, not
+            // the creature.
+            ok = g_nav.path(c0, c1, walk, pts, &len, &complete) && complete && hd(c0, player) > 60.0f &&
+                 len < 1.5f * hd(c0, c1);
         }
         if (!ok) {
             check(false, "no start 70 m out with a goal beyond");
@@ -12156,6 +12161,30 @@ int run_move_test() {
                           tr.max_off_mesh);
             check(m->gait == 0 && hd(m->pos, c1) < 1.0f && !tr.was_near && v > 0.75f * K.walk_speed &&
                       v < 1.15f * K.walk_speed && tr.max_off_mesh < 0.3f, buf);
+            {
+                std::vector<float> pts;
+                g_nav.path(c0, c1, walk, pts);
+                std::fprintf(f, "  from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f); stopped at (%.1f, %.1f, %.1f); corners:",
+                             c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], m->pos[0], m->pos[1], m->pos[2]);
+                for (size_t q = 0; q + 2 < pts.size(); q += 3) std::fprintf(f, " (%.1f %.1f %.1f)", pts[q], pts[q + 1], pts[q + 2]);
+                std::fprintf(f, "\n");
+                // Where a step from the stop point towards the goal lands, and
+                // the mesh's height and area every 0.5 m along that line.
+                float q1[3];
+                unsigned char ar = 0;
+                const bool mv = g_nav.move_along(m->pos, c1, walk, q1, &ar);
+                std::fprintf(f, "  move_along to the goal from there: %s (%.2f, %.2f, %.2f) area %d\n  along:",
+                             mv ? "ok" : "FAILED", q1[0], q1[1], q1[2], int(ar));
+                for (float tt = 0.0f; tt <= 1.0001f; tt += 0.08f) {
+                    const float pp[3] = {m->pos[0] + (c1[0] - m->pos[0]) * tt, m->pos[1], m->pos[2] + (c1[2] - m->pos[2]) * tt};
+                    float nq[3];
+                    unsigned char na = 0;
+                    const float ext[3] = {0.3f, 4.0f, 0.3f};
+                    const bool on = g_nav.nearest(pp, ext, walk, nq, &na);
+                    std::fprintf(f, " %.1f:%s", tt * hd(m->pos, c1), on ? (std::to_string(int(na)) + "@" + std::to_string(int(nq[1] * 10) / 10.0f).substr(0, 4)).c_str() : "-");
+                }
+                std::fprintf(f, "\n");
+            }
         }
         C.clear();
         run(0.1f, 0, nullptr, false);
@@ -12275,6 +12304,7 @@ int run_move_test() {
     {
         float c0[3], c1[3];
         bool ok = false;
+        int skip = std::getenv("BIOMES_MOVE_SKIP") ? std::atoi(std::getenv("BIOMES_MOVE_SKIP")) : 0;
         for (int k = 0; k < 16 && !ok; ++k) {
             const float ang = float(k) * 0.3926991f;
             if (!on_mesh(player[0] + std::sin(ang) * 70.0f, player[2] + std::cos(ang) * 70.0f, c0)) continue;
@@ -12283,8 +12313,11 @@ int run_move_test() {
             bool complete = false;
             float len = 0.0f;
             ok = g_nav.path(c0, c1, walk, pts, &len, &complete) && complete && len < 26.0f;
+            if (ok && skip > 0) { --skip; ok = false; }
         }
-        if (ok) head_on("head on, 70-90 m out (on the mesh)", c0, c1);
+        char hl[160];
+        std::snprintf(hl, sizeof hl, "head on, 70-90 m out (on the mesh), (%.0f, %.0f) to (%.0f, %.0f)", c0[0], c0[2], c1[0], c1[2]);
+        if (ok) head_on(hl, c0, c1);
         else check(false, "no straight 20 m 70 m out for the head-on test");
     }
     if (found) {
@@ -16071,6 +16104,17 @@ int run_boss_test() {
         check(dead && held(gift) && held(trophy),
               num("killed from 2 m (%.0f swings): Naiad's Breath and the horns are HELD", swings));
         const engine::progress::WorldState::Value* done = g_world_state.get("breach.done");
+        // ADR-021 phase 1: the breach is OFF until there is a wall to breach
+        // (phase 4's pass walls). With no ring, or a shrine whose row does
+        // not ask for one, the kill must bore NOTHING -- and the rest of
+        // this section, which measures the bore, has nothing to measure.
+        const engine::progress::SiteMeaning* mrow = g_site_meanings.of(shrine->kind);
+        const bool wants_breach = mrow && mrow->row.has("breach") && mrow->row.boolean("breach") &&
+                                  wg.world().r_wall_m > 0.0f;
+        if (!wants_breach) {
+            check(!done && g_bores_started == bores0,
+                  "and NO breach: the world has no ring to bore (ADR-021 phase 1)");
+        } else {
         check(done && done->b && g_bores_started == bores0 + 1, "and Zeus' bolt starts the breach: breach.done, one bore");
         // Land it: each dig is planned on a worker and written here.
         const double t0 = engine::startup_now_ms();
@@ -16119,6 +16163,7 @@ int run_boss_test() {
         const float sr = std::hypot(shrine->x, shrine->z), br = std::hypot(bx, bz);
         const float dot = (shrine->x * bx + shrine->z * bz) / (sr * br);
         check(dot > 0.9999f, num("it is on the ring at the point nearest the killing shrine (cos %.5f)", dot));
+        }   // wants_breach
 
         // E. AGAIN, FROM OUTSIDE THE RADIUS: a second Lord at the same shrine,
         // killed from 60 m. No Gift (they held none: a fresh character),
@@ -33925,7 +33970,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             };
             for (int i = 0; i < 360; ++i) step(false, 0.0f);   // stream, float at the surface
             auto bottomed = [&]() { return g_physics.character_grounded() || g_feet[1] <= node.ground + 0.15f; };
-            struct Dive { double down = 0, up = 0, bottom = 0, out_after = -1; float hp_lost = 0, st_lost = 0, drift = 0; bool reached = false; };
+            struct Dive { double down = 0, up = 0, bottom = 0, out_after = -1; float hp_lost = 0, st_lost = 0, drift = 0; bool reached = false, rested = false; };
             auto dive = [&](double hold, bool until_out) {
                 Dive d;
                 const float hp0 = S.health(), st0 = S.stamina();
@@ -33942,6 +33987,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 if (until_out) for (int i = 0; i < 120; ++i) step(false, 0.0f);   // two seconds of drowning
                 d.bottom = t - t0;
                 d.drift = std::fabs(g_feet[1] - y0);
+                d.rested = g_physics.character_grounded();
                 t0 = t;
                 while (step(true, 0.0f) && t - t0 < 40.0) {}
                 d.up = t - t0;
@@ -33962,7 +34008,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const double spare = double(S.tuning().breath_s) - a.down - a.up;
             check(spare < 6.0, fmt("without the Gift a breath leaves %.1f s on the bottom with the ascent paid for (under 6)", spare));
             check(a.hp_lost > 0.0f, fmt("... and staying on costs health (%.1f)", a.hp_lost));
-            check(a.drift < 0.1f, fmt("a diver with no input holds its depth (%.2f m)", a.drift));
+            // "On the bottom" is the feet within 0.15 m of the floor, so a
+            // diver that arrived by that rule and then came to REST on the
+            // rock has settled up to 0.15 m, which is not drift (ADR-021
+            // phase 1's world put the nearest bed 12.5 m down, where it did).
+            check(a.drift < (a.rested ? 0.16f : 0.1f),
+                  fmt(a.rested ? "a diver with no input holds its depth, resting on the floor (%.2f m)"
+                               : "a diver with no input holds its depth (%.2f m)", a.drift));
             check(std::fabs(a.st_lost) < 0.01f, fmt("diving straight down and up costs no stamina (%.2f)", a.st_lost));
             // 2. With it: refill at the surface, then half a minute on the bottom.
             // (Drowning on the way up from the first may well have killed it.)

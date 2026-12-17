@@ -1,4 +1,4 @@
-# ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and water above sea level
+# ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and channels to the sea
 
 Status: **proposed**, 2026-12-16. Nothing here is built. Written with Mitch
 in a design session (no code was run but reads); it is meant to be picked up
@@ -146,9 +146,12 @@ one, 1% two), capped by a kind's `max_stars`. Nothing reads D.
   `creatures.json`, read by `CreatureTable`; refused on unknown keys like the
   rest of the table):
   - `star_gain`: each star row's conditional chance becomes
-    `min(max_chance, chance + star_gain * e)`. Proposed `star_gain` 1.5,
-    `max_chance` 0.75: at e = 0.3 a meadow pocket rolls one star 55% of the
-    time and two about 30%.
+    `min(max_chance, chance + star_gain * e)`. **The excess is capped by the
+    band**: a biome only stands where D is inside its `danger_band`, so e
+    can never exceed `band_max - danger_preferred` -- 0.28 for meadows,
+    forest and wetland today. The numbers (`star_gain`, `max_chance`,
+    `extra_star_from`) are tuned against that cap after phase 1, not
+    guessed now (decided 2026-12-16).
   - `extra_star_from`: past this excess (proposed 0.3) a kind may roll ONE
     star above its own `max_stars`. Needs a third `stars` row (health 4x,
     damage 2.5x, scale 1.3 as a first guess) that only danger can reach.
@@ -254,9 +257,14 @@ other layer 0 part.
 - **Summit flavours are SITES and STAMPS, not biome rows** (the twelve-slot
   limit above). If a flavour needs its own ground material, widening the
   weight packing is its own decision with its own cost measurement.
-- **Building over the range is the bypass to plan for.** Proposed answer:
-  lightning (already deterministic per cell, `Lightning`) preferentially
-  strikes placed pieces on the range. Not decided.
+- **The range is not sealed, and that is decided** (2026-12-16). Its outer
+  flank falls to the sea, so a boat can land outside it and climb; a player
+  can dig a pass or build over it. None of that is closed off: the range's
+  real gate is its CONTENT -- flora, fauna, cold and weather that a player
+  without the right tier cannot survive -- and **fast-running past the gates
+  is a niche the game deliberately allows**. So `range closed` (phase 3) is a
+  reading of how hard the walk is, not a seal, and nothing is built to stop
+  boats, digging or building.
 
 ### 5. The edge, and a slightly larger disc
 
@@ -298,40 +306,103 @@ root** into that summit's approach.
   through a wall's root) can open one pass wall. Which boss triggers it, if
   any, is open.
 
-### 7. Water above sea level: the local water level
+### 7. Water is the sea: channels cut to sea level (revised 2026-12-16)
 
-**Water is any air below the LOCAL water level**, where the level is the
-highest of:
+**SHELVED 2026-12-16, after both versions were built and played.** Water is
+the sea and nothing else; rivers stay what they were before ADR-021, dry
+valleys carved by layer 5. Neither attempt did anything meaningful or natural
+enough to be worth its complexity, and the decision is to revisit rivers
+later rather than tune either further. Both are archived:
 
-- sea level, everywhere (unchanged);
-- a **river's surface**, within a band round its channel;
-- a **lake's surface**, inside a basin the priority flood filled.
+- **`river-levels-last`**: rivers ABOVE sea level (phases 5a-5c, v38) --
+  levels from the priority flood, a level-referenced carve, river water for
+  physics, the eye, the navmesh and the sea's shading. Read as artificial
+  from the ground and worse from above.
+- **`channels-last`**: channels cut BELOW sea level (v39) -- straits from
+  each enclosed lagoon (about 27 a seed) to its neighbouring sea over the
+  lowest pass, creeks up the river mouths, and cross-island cuts in three
+  measured variants (2.8 / 4.2 / 6.1 km a seed, landmasses 53.5 / 55.1 /
+  55.5, the start's walkable share 16.8 / 16.7 / 16.0%). They looked natural
+  as estuaries, but stayed short and coastal: our lowest passes are necks and
+  isthmuses, so nothing cut across the country.
+  `validate --channel-reach` (walking through the carved terrain) and the
+  lagoon and creek readings are in that tag.
 
-Everything that asks "is this water" asks one function instead of comparing
-with sea level: physics (`ww_sea_at` and its callers: swimming, wading,
-breath, `ear_underwater`), the camera (`camera_underwater`), the sea pass's
-per-pixel edge and contact foam, the terrain's wet band, creatures' swim
-areas in the navmesh (`nav_tile.h`), spawn and placement rules that test
-"dry". A pit dug within a river's band fills to the river's level, which
-reads as a water table; a channel dug elsewhere stays dry (no flow
-simulation -- the same trade the sea already makes).
+What still holds from this decision when rivers come back: one water level,
+the sea's, so digging keeps working for free; waterwheels give way to
+WINDMILLS on the wind field; draining pools stay a later prototype. The rest
+of this section is the channel design as it was written, kept as the starting
+point.
 
-- **The level is stored per segment** (`level_a`, `level_b` on `RiverSeg`,
-  monotone by construction) and per lake (a polygon or the fill grid's
-  cells and their spill height). Worldgen, under the golden hash: a version
-  bump.
-- **Drawing is the one new piece**: the sea is a projected grid at one
-  plane, rivers slope. Rivers draw as ribbons along their segments, lakes as
-  flat patches, through `water.hlsl` with the deep sea's trains off and the
-  FFT detail scrolled along the flow. Rapids foam from the segment's slope;
-  where a segment drops steeply, a stamped step and plunge pool make a
-  waterfall, with the translucent layer (ADR-013) as spray.
-- **What it buys the game**: waterwheel power from a river's real slope,
-  width and depth (the automation power ladder becomes geography), fishing
-  water, crossings, a river bed in the audio synth (ADR-020 phase 2).
-- **Streams in the meadows** need more, smaller rivers: a lower
-  `river_threshold` or a finer river grid. Measured against the river
-  sanity check and the throughput guard, not guessed.
+**Rivers ABOVE sea level were built and dropped** (phases 5a-5c, git tag
+`river-levels-last`). Every segment carried a water level from the priority
+flood's filled surface, the channel was carved relative to it, physics, the
+eye, the ear and the navmesh read it, and the sea's shading drew it -- and in
+play it read as artificial from the ground and worse from above: straight 78 m
+runs with angular bends, a designed cross-section of constant width that read
+as a canal, water a flat ribbon. Making procedural rivers BELIEVABLE (fine
+meanders, pools and riffles, falls, spray, wet banks) is weeks of art-tech
+with no sure result, and it would have kept a second kind of water beside the
+half-space the whole engine is built round. What it taught is kept in that
+tag's ADR text: the level as a soft minimum over nearby segments (taken from
+the nearest alone it stepped up to 9.45 m on the inside of bends), counting a
+segment once however many bins it spans, and that a step check must sample
+lines PARALLEL to each segment or it never crosses an inner bend's handover.
+
+**Decided instead: there is ONE water level, the sea's, everywhere.** Digging
+keeps working for free -- any air under sea level is water, nothing is
+simulated -- and a channel the player digs from one fills like any other.
+Rivers are CHANNELS CUT BELOW SEA LEVEL, so they hold the sea, in the first
+rings only. Inspired by Valheim (its rivers are a pass that lowers the ground
+between low basins under its one waterline) and fitted to what we have that it
+does not: a real drainage solution.
+
+- **Where a channel goes is where water would go.**
+  - **Straits along valleys.** Run layer 5's priority flood with every
+    separate body of SEA labelled (the landmass components already find
+    them); where two labels meet is the lowest PASS between those two seas.
+    A pass under `max_saddle_m` becomes a channel: the flood's own downhill
+    path from the pass to each sea. Valheim joins two lakes by a straight
+    line it rejects if any sample is too high; ours follows the valleys,
+    which is the physically real version, and on an archipelago reads as a
+    river joining two bays (and gives the start islands water routes).
+  - **Creeks from real drainage.** Each traced river's lower reach, from the
+    sea upstream while the base ground stays under `creek_max_m` of sea
+    level, is cut below it and fills. Upstream the valley goes on as a
+    shallow DRY bed -- a gully, the karst's dry riverbeds -- as today's carve
+    already makes it.
+  - **Rings 1-3 only**: no channel where danger passes `max_danger` (data).
+- **What makes it organic rather than a canal**:
+  - the 78 m drainage path smoothed into nodes every 8-10 m, so no straight
+    runs and no angular bends;
+  - a MEANDER sideways to it, wavelength about 11 channel widths (the
+    natural ratio), amplitude from the width, phase from the seed -- written
+    with our own hash noise along the arc length, NOT Valheim's product of
+    sines, which is libm upstream of the golden hash (invariant 9);
+  - width and depth varying smoothly along it (noise, not Valheim's fresh
+    random width per point);
+  - DEEPER on the outside of each bend and shallow on the inside, where a
+    sand or gravel bar rises -- from the path's own curvature;
+  - banks bent by low-frequency noise so the waterline wanders, blending
+    back into the natural ground with no designed section; the bed only ever
+    LOWERS the ground, never raises it (Valheim's rule, and ours).
+- **Water itself needs nothing**: the sea's half-space, shading, swash and
+  edge, physics, swimming, the navmesh and digging all just work.
+- **Waterwheels become WINDMILLS** (a separate piece of work, not this
+  phase): power from the wind field at the mill's height and exposure -- the
+  gust field, the mean, storms, cover -- so the automation ladder is still
+  geography (exposed coasts and hilltops beat sheltered valleys), with weather
+  to plan round. The spawn's "a waterwheel" criterion goes; "clay" becomes
+  near a channel's bank. Tidal mills only if a tide ever exists.
+- **Pools that DRAIN (later, prototype only)**: phase 0's ~52 basins a seed
+  as STATIC water at their spill level, like the sea, and a drain rule asked
+  only when an edit lands near one: a bounded search of the dug space within
+  that pool's footprint for a connection under its level to lower ground
+  outside it, and if found the pool's level drops to the breach (saved in the
+  world state; it never refills, nothing flows). This is the kind of
+  connectivity search the abandoned dynamic water rested on (ADR-006), so it
+  stays one pool, on edits inside its footprint, and is prototyped after the
+  channels.
 
 ### 8. Bosses and gates, one ring at a time (direction, not data yet)
 
@@ -369,7 +440,7 @@ did at v27-v28: re-baseline them, do not chase them.
 | 2 Cells | More cells at R 12 km (`cell_area_target` constant) | `world.cpp` |
 | 3 Quotas | Ten rows retuned per the table; glacier and olympus placed by geometry | `archetypes.json`, `assign/` |
 | 4 Heights | Ring 4 relief up (amplitude, ridge blend); marble strata; range term composed after biome heights | per-biome rows; `field.h` |
-| 5 Rivers | Water levels per segment; lower threshold or finer grid for streams; lakes from the fill; waterfall steps; per-biome opt-out (dry karst beds) | `build_rivers`, `RiverSeg`, `river_carve` |
+| 5 Rivers | Channels cut to sea level: straits along the valleys between two seas, creeks up each river's low reach, smoothed and meandering, rings 1-3 only; upstream stays a dry bed | `build_rivers`, a labelled flood, `river_carve` |
 | 5b Flats | More in the meadows (ring 1 is where people build first) | `flats` per biome |
 | 6 Overhang | Karst overhangs in rings 2-3; crags in ring 4. Watch the fold condition | `overhang_strength` |
 | 7 Caves | Meadows down, woods and karst up, crags on; tunnels through summits reuse the capsule carve | `caves` per biome |
@@ -416,6 +487,30 @@ A/B flag must gate BOTH the CPU and GPU sides (CLAUDE.md, layer 11's lesson).
   regime bias (decision 3) and a range term (decision 4), as sliders. Shots
   of 8 seeds, and `--scan 32` rows, saved under `build/` and quoted here.
 
+**Measured 2026-12-16** (`validate --river-water`, 200 salted seeds on v34;
+`build/adr021_river_water.txt`):
+
+- **Rivers are dry, confirmed by the code**: `RiverSeg` has no level and
+  `ww_sea_at` knows only sea level. And it is not an edge case: **98.6% of
+  segments stand more than 1 m above sea level**, 60.7% more than 50 m;
+  median 72.5 m. A seed has ~102 segments, 34 to 203 of them above sea.
+- **The carve is RELATIVE, not level-referenced**: `river_carve` is
+  `h - depth * profile`, so the bed follows the base terrain down by 3-17 m
+  and is monotone only on the 78 m flood grid. Between grid points the bank
+  can stand below a linear level (water spills) or the bed above it. Phase
+  5 has to change the carve, not only add a level -- see the pool proposal
+  under decision 7.
+- **The rivers are steep**: one segment (~78-110 m) drops more than 2 m on
+  57.8% of segments, more than 5 m on 48.4%, more than 10 m on 36.9%. Drawn
+  as one sloping ribbon, a third of every river is a torrent.
+- **Basins (the lake budget)**: 208 a seed over 0.5 m of fill (3.47 km2),
+  **51.6 a seed of 3+ cells and 2+ m deep (2.32 km2)**, the largest 0.70 km2,
+  the deepest fill 190 m. On raw seed 0 the six highest segments run ACROSS
+  a filled basin at 417 m -- inside Olympus's overhang field at the centre,
+  where a river is a dry trench through 3D rock (moot once phase 1 moves
+  Olympus, but rivers are traced on the 2.5D base and will cross the range
+  the same way).
+
 ### Phase 0b: creature difficulty by excess danger (independent)
 
 Decision 0b, on today's world: the `danger` block in `creatures.json`, the
@@ -428,7 +523,12 @@ row, and its guard. No generator version moves. Retune after phase 1.
 `find_spawn` sweeping outward from the band; `far_from_wall` retired; the
 ring wall switched OFF for this phase (`wall` inert, as `--no-wall`) so the
 start is not measured against a ring that is going away. Olympus's centre
-placement (`centre_radius`) set to 0.
+placement (`centre_radius`) set to 0. **The breach is removed for now**
+(decided 2026-12-16): with no wall there is nothing for `bore_breach` to
+open, so the satyr lord's death drops its Gift and trophy and bores nothing,
+and `--boss-test`'s breach checks are taken out rather than left red. The
+code stays (it is proven on v34) and comes back with phase 4's pass walls or
+later as its own activity.
 
 - **validate, 200 seeds**: radial ordering in the new direction; quotas;
   adjacency (ring 3's pair must touch each other and ring 2/4); spawn strict
@@ -439,6 +539,57 @@ placement (`centre_radius`) set to 0.
   `--craft-test`, `--progress-test`, `--boss-test` (the satyr shrine is
   anchored to the spawn and moves with it), `--dive-test` (tin needs a
   drowned aqueduct near enough).
+
+**Built 2026-12-16 as v35.** `danger_invert` false with the outward field
+normalised to `r_land`; the rows retuned (meadows 0.06 tier 1, forest 0.22
+and taiga 0.28 tier 2, wetland 0.42 and rift 0.46 tier 3, badlands 0.62,
+highland 0.66 and ashlands 0.70 tier 4, glacier 0.84 and olympus 0.94 tier
+5; meadows 17% of land, olympus a 7% quota row); `wall.enabled` false;
+`spawn.band` 0.25; layer 0's centre floor and dome 0; iron and coal out of
+taiga, fulgurite and aether out of rift; the satyr shrine's `breach` false.
+Measured over 200 seeds, every check passes: spawn 198/200 strict, mean
+1.33 km from the centre; radial order 0.88 outward; quota within 5.2%;
+34.4 landmasses a seed, the spawn's holding 22.6% of the land (0.1% at
+worst: a bare islet start is allowed); every biome on foot from the start
+on 77 of 200 seeds. Engine: `--boss-test` (asserting no breach), `--progress-
+test`, `--survival-test`, `--craft-test`, `--dive-test` and `--walk` pass.
+
+What the new layout surfaced, and how each was settled (data unless said):
+
+- **A tall biome that meets the sea fails LOD agreement**: `layer4_height`
+  ramps relief in over 0.12 units of the land mask, so layer 0's coarse-LOD
+  coastline error is multiplied by the biome's height -- olympus (240 m
+  base, 210 m relief) read 1.44 voxels at 64 m once it sat on the coast.
+  It is 140 / 150 m for now (0.91). **Phase 3's seaward flank must be
+  designed against this**: a range that falls into the sea is exactly this
+  case, at more height.
+- Adjacency: rift (the karst-to-be, ring 3) and olympus may touch meadows --
+  decision 0's pocket, not a fault. Glacier still may not.
+- Forest's caves fell to 1.79/km2 against the 1.80 floor (`caves.tries`
+  48 -> 64); fulgurite leaked into highland past its trace bar
+  (`rocks.blend_sharpen` 2 -> 3).
+- `--dive-test`'s hold check allows the settle onto the floor that "on the
+  bottom" (feet within 0.15 m) leaves: the nearest tin bed is now 3.3 km
+  out and 12.5 m down.
+- **The v27 shore march is removed (v36)**, code and flag: it marched
+  each candidate out to its own coast, which suited a rim start. Without
+  it the mean start is **951 m** from the centre (1.33 km with it), every
+  check still passes and 198/200 starts are strict; `--boss-test`,
+  `--progress-test`, `--survival-test`, `--craft-test`, `--dive-test` and
+  `--walk` pass. **Seed 0 did not move** -- (2086, 6.0, 331), 2.11 km out --
+  so the march was not what put it at the band's edge, as first written
+  here: the first candidate along its bearing that meets every criterion
+  is simply that far out.
+
+- **Ring 1 too big, ring 2 too far (v37, from play)**: meadows 17% -> 12%
+  of land, forest 12% -> 15% with `danger_preferred` 0.22 -> 0.18, taiga
+  10% -> 12%, and `rocks.blend_sharpen` 3 -> 4 (the trees' own) when
+  fulgurite leaked into highland again. Over the viewer's 32-seed scan the
+  nearest ring-2 ground (forest or taiga) went from a median of 833 m from
+  the start to 704 m (p75 1254 -> 949 m) and is on foot from it on 25 of 32
+  seeds against 23; on seed 0, forest 3.6 km on foot -> 181 m. 200 seeds
+  all pass, 198/200 strict, mean start 966 m from the centre. Ring 2's
+  LOOK (old-growth, glades, ravines) is still phase 6.
 
 ### Phase 2: continent structure and R = 12 km
 
@@ -484,21 +635,21 @@ left behind a flag, once this passes.
   `--boss-test`'s breach rewired to open a pass wall; `--nav-report
   --nav-from` across an opened pass.
 
-### Phase 5: water above sea level
+### Phase 5: sea-level channels (decision 7, revised) -- SHELVED, see decision 7
 
-Decision 7. Ship rivers first and lakes after if the basin count from phase
-0 says lakes are worth it.
+The labelled flood and its passes, creeks from the drainage, the smoothed and
+meandering paths, the carve (only lowering), the ring limit; then the spawn's
+criteria follow (the waterwheel one goes, clay near a channel). A version bump.
 
-- **validate**, new `river water` check: along every segment the carved bed
-  is below the stored level and the banks above it; levels monotone; no
-  level below sea level where the segment is above it.
-- **Engine**, a new `--river-test`: a character walked into a river above
-  sea level swims; the eye under its surface renders underwater; a pit dug
-  inside the band fills to the river's level and one outside it stays dry;
-  the sea and `--dig-water`'s stills unchanged; `--swim` unchanged. Stills
-  of a river, rapids and a waterfall. **Cost**: walking at 1440p beside a
-  river and away from one, a flight along a river, `--gpu-profile` with the
-  river pass marked.
+- **validate**, new `channels` check: every channel's bed is under sea level
+  and joined to the sea all along (sampled through `terrain_height`); no
+  channel where danger passes `max_danger`; counts, lengths and the share of
+  them that are straits; LOD agreement and blend seams over the new carve
+  (sampled on lines parallel to each channel, which is where a step hides);
+  the spawn's strict rate.
+- **Engine**: nothing new for water. `--swim` and `--dig-water` unchanged; a
+  still of a strait and a creek from the ground and from the air, judged by
+  eye BEFORE anything else -- the reason the last attempt was dropped.
 
 ### Phase 6: the rings' look
 
@@ -516,6 +667,13 @@ extended to the new rings.
 
 ## Open questions
 
+- **Which way rivers run.** They descend to the NEAREST sea by construction
+  (the priority flood's outlets are the sea and the rim), so on an
+  archipelago they run to each landmass's own coast -- outward from a
+  continental centre, not toward it. Rivers from the range toward the centre
+  need the centre LOWER than the land round it (a central lake or inland
+  sea, or a lowland basin that the flood fills) -- decision 3's continental
+  centre pulls the other way. Decide before phase 2.
 - Ring 3: does either boss open ring 4, or are both required?
 - Radius of the start band, and whether the start must be on a landmass
   with a river.

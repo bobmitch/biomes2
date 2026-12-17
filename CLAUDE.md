@@ -5,9 +5,17 @@ Procedural voxel world generator for a bounded disc world. Full design in
 
 **ADR-021 (`docs/adr-021-outward-world.md`, proposed 2026-12-16) reshapes
 the world layout** -- danger outward again, a central start, an outer
-mountain range with walled passes and decoy summits, water above sea level
--- and supersedes ADR-015 decisions 1-3. Read it before starting any of its
-phases.
+mountain range with walled passes and decoy summits, rivers as channels cut
+to sea level (water is the sea, everywhere) -- and supersedes ADR-015 decisions 1-3. Read it before starting any of its
+phases. **Phase 1 is built (v35, v36)**: danger outward, five rings, a
+central start (`spawn.band`, no shore march since v36), the ring wall
+disabled in the data (`wall.enabled` false) and the breach off. The v23-v30 entries below describe the ring and
+the rim start, which are not in the world any more; their coordinates are
+stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
+(-5, 43.1, 2096) since v37). `validate --river-water` is phase 0's reading.
+Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
+`river-levels-last`) and cut below it (tag `channels-last`) were both built,
+played and dropped. Water is the sea; rivers are layer 5's dry valleys.
 
 ## Layout
 
@@ -247,10 +255,11 @@ moves the other.
   headless mode takes it and every measured view in this file was shot at
   it. One game hour is 75 real seconds at a 30-minute day, so 04:30 is 47
   real seconds before sunrise at 05:08; 05:00 would have been ten.
-- **A/Bs**: `validate --no-shore-spawn` / `--no-wall-noise`, the engine
-  and viewer's `BIOMES_L0="shore_spawn=0,wall_noise=0"`, and the engine's
-  `--no-wall-mist`. `validate --spawns` prints the walk to the ring per
-  seed and how far the shore march moved the point.
+- **A/Bs**: `validate --no-wall-noise`, the engine and viewer's
+  `BIOMES_L0="wall_noise=0"`, and the engine's `--no-wall-mist`.
+  `validate --spawns` prints the walk to the ring per seed. **The shore
+  march and its flag (`shore_spawn`) were REMOVED in v36** (ADR-021): it
+  pushed a central start out to the band's edge.
 **v28 KEEPS THE START CLEAR OF THE RING BY ASKING, not by widening the
 band.** `pocket` is a share of land outside the ring, so it moves the
 walk's MEDIAN and can promise nothing about the seed that starts closest:
@@ -603,8 +612,8 @@ The engine and the viewer reach the same four through `BIOMES_L0`
 (`danger_invert`, `dome_amp`, `centre_radius`, `r_land`). **v27 adds two
 more**, deliberately separate because the ring moved inward AND the start
 moved outward and one switch could not say which bought the walk:
-`validate --no-shore-spawn` / `--no-wall-noise`, or
-`BIOMES_L0="shore_spawn=0,wall_noise=0"`. **v29 adds one more**, separate
+`validate --no-wall-noise`, or `BIOMES_L0="wall_noise=0"` (the shore
+march's `--no-shore-spawn` went with the march in v36). **v29 adds one more**, separate
 again because the ring's 3D FACE is a different layer from its plan and its
 top: `validate --no-wall-face`, or `BIOMES_L0="wall_face=0"`. **v30 adds the
 last**, separate for the same reason -- the apron at the foot is a
