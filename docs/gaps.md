@@ -1328,6 +1328,20 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **The river carve steps up to 0.37 m** where two segments of different
   widths meet; all five cases were within 35 m of an axis, unexplained.
   [Gotchas: the river carve]
+- **Layer 6's 3D simplex noise is not continuous** (found 2026-12-16, ADR-021
+  phase 2). `simplex3` (worldgen/shaders/noise.h) is Gustavson's classic
+  kernel, radius squared 0.6, which reaches past the simplex it is evaluated
+  in, so the noise JUMPS where a point crosses a simplex boundary. On v38's
+  seed index 115 at (-5708.6, -34, -2781.5) the overhang term's ridged value
+  went 0.5045 -> 0.5064 inside one centimetre with the blended strength
+  identical on both sides: a 5.4 cm step in the density, 34 m under the sea.
+  It is everywhere layer 6, the ring's face and the caves' wall noise read
+  simplex3, at a few centimetres at most -- under a 0.5 m voxel, invisible --
+  and validate's blend-seam check now takes the 3D step's median over three
+  heights so a boundary plane is not charged to the blend. The fix is a 0.5
+  kernel (and a new normalising constant), which reshapes every overhang and
+  is a generator version of its own; it should be judged in the engine, not
+  slipped into another change. [The engine's own checks; v38]
 - The near-black patches on distant coarse-LOD terrain are geometry, not a
   fault, but their cause is not settled. [The engine's own checks]
 - `--adaptive-budget`'s CPU cost that grows with chunks a frame was never

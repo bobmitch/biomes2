@@ -188,7 +188,7 @@
                  "length_m": 180.0, "segments": 8, "turn": 0.18}},
       {"name": "drowned_temple", "radius_m": 14.0, "count": [3, 4], "spread_cos": 0.342,
        "where": "either", "biomes": {"wetland": 0.15},
-       "needs": {"max_slope": 0.22, "below_sea_m": 0.4},
+       "needs": {"max_slope": 0.30, "below_sea_m": 0.4},
        "stamp": {"kind": "sunken_floor", "from": "min", "depth_m": 2.5}},
       {"name": "meteor_crater", "radius_m": 22.0, "shoulder_min_m": 8.0, "count": [8, 12],
        "where": "either", "biomes": {"badlands": 0.45, "ashlands": 0.45},

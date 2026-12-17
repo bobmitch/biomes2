@@ -471,10 +471,15 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.wall_talus_vary    = wpar.talus_vary;
     constants_.s_wall             = wpar.seed;
     constants_.danger_invert = params_.danger_invert ? 1 : 0;
-    constants_.r_land = params_.r_land;
-    constants_.world_spare0 = 0.0f;
-    constants_.world_spare1 = 0.0f;
-    constants_.world_spare2 = 0.0f;
+    constants_.r_land = worldgen::r_land_norm(params_);   // a share of the disc, as the field reads r
+    // ADR-021 phase 2: from the seed's own layer 0, as the CPU reads them.
+    constants_.land_edge = world_.l0.land_edge;
+    constants_.inv_ring_r2 = world_.l0.inv_ring_r2;
+    constants_.regime_bias_centre = world_.l0.bias_centre;
+    constants_.regime_bias_outer = world_.l0.bias_outer;
+    constants_.regime_bias_inner_t = world_.l0.bias_inner_t;
+    constants_.regime_bias_outer_t = world_.l0.bias_outer_t;
+    constants_.regime_bias_rim_t = world_.l0.bias_rim_t;
     constants_.cell_buckets = world_.lookup.B;
     constants_.cell_bucket_size = world_.lookup.bucket;
     constants_.river_grid = world_.rgrid_n;
@@ -573,10 +578,17 @@ void WorldGpu::column_band(float x0, float z0, float x1, float z1,
         // it needed, and 37 chunks of air per column at LOD 0 against a pool
         // of 768. Measured by --band-report, which is also where the margin
         // below comes from.
-        for (int j = 0; j <= 4; ++j) {
-            for (int i = 0; i <= 4; ++i) {
-                const float x = x0 + (x1 - x0) * float(i) * 0.25f;
-                const float z = z0 + (z1 - z0) * float(j) * 0.25f;
+        // At least 5 x 5, and never further apart than 256 m: v38's broken
+        // middle rings put islets of tall biomes between the 512 m samples of
+        // a LOD 7 column, and --band-report found ground 13.3 m over its band
+        // (8.4 km out). LOD 0-6 sample exactly as before; LOD 7 takes 9 x 9.
+        int steps = int(std::ceil((x1 - x0) / 256.0f));
+        if (steps < 4) steps = 4;
+        const float inv_steps = 1.0f / float(steps);
+        for (int j = 0; j <= steps; ++j) {
+            for (int i = 0; i <= steps; ++i) {
+                const float x = x0 + (x1 - x0) * float(i) * inv_steps;
+                const float z = z0 + (z1 - z0) * float(j) * inv_steps;
                 const float h = height(x, z);
                 if (h < mn) mn = h;
                 if (h > mx) mx = h;

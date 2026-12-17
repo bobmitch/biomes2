@@ -43,17 +43,23 @@
 // place on every seed. That is what Olympus IS. It is behind a branch rather
 // than multiplied by zero so that dome_amp 0 is bit-identical to the world
 // before it existed -- the same shape the regime switch has.
+//
+// `land_edge` is where the LAND ends, as a share of the disc's radius (ADR-021
+// phase 2): the taper runs over its last fifth, 0.8 to 1.0 of it. It was the
+// disc's own rim until the disc grew past the land (R 12 km, the land still
+// 10 km), and at land_edge 1 the arithmetic is the old taper's bit for bit:
+// 0.80f * 1.0f is 0.80f exactly.
 WG_FN float layer0_shape(float base, float r, float centre_floor, float centre_radius,
-                         float dome_amp, float edge_drop) {
+                         float dome_amp, float edge_drop, float land_edge) {
     const float t = wg_smoothstep(0.0f, centre_radius, r);
     float lifted = wg_smax(base, centre_floor, 0.01f) * (1.0f - t) + base * t;
     if (dome_amp > 0.0f) lifted = lifted + dome_amp * (1.0f - t);
-    return lifted - edge_drop * wg_smoothstep(0.80f, 1.0f, r);
+    return lifted - edge_drop * wg_smoothstep(0.80f * land_edge, land_edge, r);
 }
 
 WG_FN float layer0_height(float x, float z, float r, float freq, int octaves, float centre_floor, float edge_drop, float land_offset, uint seed, float voxel) {
     const float base = fbm_lod(x * freq, z * freq, octaves, 2.0f, 0.5f, seed, 1.0f / freq, voxel) + land_offset;
-    return layer0_shape(base, r, centre_floor, 0.40f, 0.0f, edge_drop);
+    return layer0_shape(base, r, centre_floor, 0.40f, 0.0f, edge_drop, 1.0f);
 }
 
 // --- layer 0, PROTOTYPE: land as a lottery with fences ----------------------
@@ -96,10 +102,43 @@ struct Layer0Params {
     float shelf_depth;     // metres the shelf levels at under sea level
     float shelf_width;     // mask units below sea level the shelf spans; 0 is off
     float shelf_regime;    // how much the regime widens the shelf, per std
+    // ADR-021 phase 2. Where the land ends, as a share of the disc's radius
+    // (layer0_shape's taper), and 1 / (r_land x land radius)^2 in m^-2: the
+    // area coordinate the danger rings are laid out in, which the regime's
+    // radial bias reads.
+    float land_edge;
+    float inv_ring_r2;
+    // The regime's RADIAL BIAS, in standard deviations of the regime, as a
+    // function of t = (r / (r_land x land radius))^2, the danger field's own
+    // radial term -- area, never radius (CLAUDE.md's first gotcha).
+    // `bias_centre` at the centre fading out by t = inner_t, and `bias_outer`
+    // coming in from inner_t to outer_t, held, and going again from rim_t to
+    // the land's end at t = 1: the rim is the outer range's (phase 3), and
+    // islets there are a tall biome meeting the sea, which is what LOD
+    // agreement cannot pass. Both 0 is the world without it, and then it is
+    // never evaluated (the branch, not a multiply by zero, as the dome's is).
+    float bias_centre;
+    float bias_outer;
+    float bias_inner_t;
+    float bias_outer_t;
+    float bias_rim_t;
     uint  seed;
     uint  seed_fine;
     uint  seed_regime;
 };
+
+// ADR-021 decision 3: more continental near the centre, broken up through
+// the middle rings. The regime already sets both halves of that locally --
+// its offset on the mask (more land or less) and the fine noise's weight
+// (islets or continents) -- so the bias is added to the REGIME rather than
+// to either, and the two move together as they do everywhere else. A
+// smooth radial function, so it needs no LOD fade; + - * / only.
+WG_FN float layer0_regime_bias(float x, float z, Layer0Params p) {
+    const float t = (x * x + z * z) * p.inv_ring_r2;
+    return p.bias_centre * (1.0f - wg_smoothstep(0.0f, p.bias_inner_t, t))
+         + p.bias_outer * wg_smoothstep(p.bias_inner_t, p.bias_outer_t, t)
+                        * (1.0f - wg_smoothstep(p.bias_rim_t, 1.0f, t));
+}
 
 // Layer 0's noise before the radial shape and the offset: n is the blended
 // continent noise with the regime's offset added; regime is the regime in
@@ -115,6 +154,7 @@ WG_FN Layer0Noise layer0_noise(float x, float z, Layer0Params p, float voxel) {
     float regime = 0.0f;
     if (p.regime_on != 0) {
         regime = kRegimeNorm * fbm_lod(x * p.regime_freq, z * p.regime_freq, p.regime_octaves, 2.0f, 0.5f, p.seed_regime, 1.0f / p.regime_freq, voxel);
+        if (p.bias_centre != 0.0f || p.bias_outer != 0.0f) regime = regime + layer0_regime_bias(x, z, p);
     }
     const float wf = wg_saturate(p.fine_weight - p.fine_regime * regime);
     if (wf > 0.0f) {
@@ -132,7 +172,7 @@ WG_FN Layer0Noise layer0_noise(float x, float z, Layer0Params p, float voxel) {
 
 WG_FN float layer0_mask(float x, float z, float r, Layer0Params p, float voxel) {
     const Layer0Noise o = layer0_noise(x, z, p, voxel);
-    return layer0_shape(o.n + p.land_offset, r, p.centre_floor, p.centre_radius, p.dome_amp, p.edge_drop);
+    return layer0_shape(o.n + p.land_offset, r, p.centre_floor, p.centre_radius, p.dome_amp, p.edge_drop, p.land_edge);
 }
 
 // The shelf's width where the regime reads `regime`. Never below a tenth of

@@ -43,7 +43,7 @@ inline float land_fraction_for(const worldgen::WorldParams& wp, uint64_t seed, i
         for (int i = 0; i < grid; ++i) {
             const float x = -R + (i + 0.5f) * step;
             const float rr = std::sqrt(x * x + z * z) / R;
-            if (rr > 1.0f) continue;
+            if (rr > l0.land_edge) continue;   // the land's disc (v38), as build_world counts it
             ++disc;
             if (layer0_height(x, z, rr, l0) > wp.sea_level) ++land;
         }

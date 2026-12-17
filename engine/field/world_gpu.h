@@ -136,9 +136,16 @@ struct WorldConstants {
     float    wall_talus_run;
     float    wall_talus_curve;
     float    wall_talus_vary;
-    float    world_spare0;
-    float    world_spare1;
-    float    world_spare2;
+    // ADR-021 phase 2: the land's own edge and the regime's radial bias
+    // (Layer0Params' fields of the same names).
+    float    land_edge;
+    float    inv_ring_r2;
+    float    regime_bias_centre;
+
+    float    regime_bias_outer;
+    float    regime_bias_inner_t;
+    float    regime_bias_outer_t;
+    float    regime_bias_rim_t;
 };
 
 class WorldGpu {

@@ -68,6 +68,13 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     l0.shelf_depth = 0.5f;
     l0.shelf_width = 0.05f;
     l0.shelf_regime = 0.2f;
+    l0.land_edge = 0.8333f;
+    l0.inv_ring_r2 = 1.0f / (10000.0f * 10000.0f);
+    l0.bias_centre = 1.5f;
+    l0.bias_outer = -0.75f;
+    l0.bias_inner_t = 0.12f;
+    l0.bias_outer_t = 0.40f;
+    l0.bias_rim_t = 0.80f;
     l0.seed = 0x12345678u;
     l0.seed_fine = 0x2345678Au;
     l0.seed_regime = 0x345678ABu;

@@ -650,7 +650,26 @@ namespace worldgen {
 //  37  Ring 1 was too big and ring 2 too far, in play: meadows 17% ->
 //      12% of land, forest 12% -> 15% (danger_preferred 0.22 -> 0.18, so
 //      it starts closer in), taiga 10% -> 12%.
-static const int kGeneratorVersion = 37;
+//  38  ADR-021 phase 2: continents and a 12 km disc. The DISC grows to R
+//      12 km while the LAND keeps a radius of its own (WorldParams::
+//      land_radius, 10 km): layer 0's edge taper, r_land and the start's
+//      band are shares of the land now, so the land, the rings and the start
+//      keep their absolute size and the 2 km between them is sea, room for
+//      phase 3's outer range. The land fraction is a share of the land's disc,
+//      so 29.4% still means what it meant. More cells (the cell area is held),
+//      and the river flood's grid is a 78.125 m CELL rather than 256 cells,
+//      so rivers keep their catchment. And the regime takes a RADIAL BIAS
+//      (decision 3): +1.5 std at the centre fading out by a twelfth of the
+//      rings' area, -1.0 std from there to 0.40 and out, with the land offset
+//      re-solved for the same mean (regime_bias_land). The start's landmass
+//      goes from 22.5% of land to 30.7%, the outer rings break into smaller
+//      islands. Two placement fixes the new world surfaced also move it:
+//      real_ground refuses a surface that is not air 5 cm up and rock 5 cm
+//      down (a stone stood 1.5 cm under a skin of rock on an overhang's lip),
+//      and the drowned temple's max_slope is 0.30 (it came up short on 2
+//      seeds of 200). validate --radius 10000 --no-regime-bias is v37's land,
+//      rings and start; 5 of 8 golden seeds differ from v37 by those fixes.
+static const int kGeneratorVersion = 38;
 
 }  // namespace worldgen
 

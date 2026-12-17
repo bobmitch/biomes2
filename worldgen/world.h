@@ -83,7 +83,18 @@ struct Rng {
 
 // --- world parameters ------------------------------------------------------
 struct WorldParams {
-    float radius            = 10000.0f;   // R, metres
+    // R, metres: the DISC -- the sample grid, the cells, the map, residency.
+    // 12 km since v38 (ADR-021 decision 5). It was 10 km, and the land filled
+    // it; the land keeps its own radius below, so the 2 km ring between them
+    // is the room phase 3's outer range and its flank to the sea are built in.
+    float radius            = 12000.0f;
+    // Where the LAND ends, metres (ADR-021 phase 2): layer 0's edge taper runs
+    // over its last fifth, and the danger field (r_land) and the start's band
+    // are shares of it. Held at 10 km so the inner rings keep their absolute
+    // size when the disc grows -- which is decision 5's "keeping the inner
+    // rings' absolute size". radius == land_radius (validate --radius 10000)
+    // is the pre-v38 disc's arithmetic bit for bit.
+    float land_radius       = 10000.0f;
     // m^2, held constant across R. 0.32e6 rather than the 1.28e6 the scale
     // table implies: the rule of thumb assumes a centred quota error, and it
     // is not centred, so R = 10 km needs about 4x the cells. R = 20 km passes
@@ -177,6 +188,36 @@ struct WorldParams {
     int   regime_octaves    = 3;
     float regime_mean       = 0.0f;   // mask offset where the regime is average
     float regime_amp        = 0.028f; // mask offset per std of the regime
+    // ADR-021 decision 3: the regime's RADIAL BIAS (layer0_regime_bias), in
+    // standard deviations of the regime, over t = (r / (r_land x
+    // land_radius))^2, the danger field's own radial term, so t = 0.2 is the
+    // first ring's edge before the wobble:
+    // `centre` at the middle fading out by t = inner_t, `outer` coming in
+    // from inner_t to outer_t and held to the land's edge. Positive is
+    // continental (less fine noise, more land), negative archipelagic.
+    // `regime_bias` false is the world without it, bit for bit
+    // (validate --no-regime-bias, BIOMES_L0 regime_bias=0).
+    bool  regime_bias         = true;
+    // Swept over 48 seeds with the land re-solved to 29.4% each time
+    // (validate --land-target 29.4 --regime-bias c o), centre/outer -> the
+    // start's landmass as % of land, landmasses a seed, the landmass a land
+    // cell is on by ring (centre..rim): 0/0 20%, 34.6, 22/21/17/14/11;
+    // 1.0/-0.5 25%, 37.7; 1.5/-0.75 29%, 38.6; 1.5/-1.0 30%, 39.3,
+    // 27/19/13/10/7; 2.0/-1.0 32%, 39.6; 1.5/-1.25 33%, 39.4. The centre
+    // saturates near +1.85 std, where the fine noise's weight reaches 0.
+    float regime_bias_centre  = 1.5f;
+    float regime_bias_outer   = -1.0f;
+    // What the bias adds to land_offset while it is on, so the world keeps
+    // its 29.4% mean land (re-solved: validate --land-target 29.4 solves the
+    // total to -0.0382). The bias's own, so switching it off is the old world
+    // and not the old world with the new offset.
+    float regime_bias_land    = 0.0162f;
+    float regime_bias_inner_t = 0.12f;
+    float regime_bias_outer_t = 0.40f;
+    // ... and back out over the rim's ring, rim_t to 1 (where land ends): the
+    // rim is phase 3's range, and its biomes are the tallest, so islets there
+    // are what LOD agreement fails on (1.07 voxels held to the edge).
+    float regime_bias_rim_t   = 0.80f;
     // Per-seed draws: when on, the three values above are drawn per seed,
     // uniformly in these ranges, each from its own feature seed.
     bool  regime_draw       = false;
@@ -221,7 +262,12 @@ struct WorldParams {
     float blend_width       = 500.0f;     // metres of cross-boundary height blend
 
     // layer 5
-    int   river_grid        = 256;        // the doc's figure; ample over the disc
+    // The flood grid's CELL, metres: the doc's 256 cells over a 20 km disc.
+    // A cell and not a count since v38 (river_grid_n), so the drainage area
+    // river_threshold means holds when the disc grows: left at 256 cells over
+    // 24 km, a cell was 94 m, a river needed 1.44x the catchment, and rivers
+    // fell from 70 a seed to 30.
+    float river_cell        = 78.125f;
     float river_threshold   = 70.0f;      // upstream cells before it is a river
 
     // layer 6
@@ -281,9 +327,27 @@ static inline float layer0_height(float x, float z, float r, const Layer0Params&
     return ::layer0_mask(x, z, r, l0, voxel);
 }
 
+// The flood grid's side, in cells: 256 at R 10 km, 307 at 12 km.
+static inline int river_grid_n(const WorldParams& wp) {
+    const int n = static_cast<int>(2.0f * wp.radius / wp.river_cell + 0.5f);
+    return n > 8 ? n : 8;
+}
+
+// ADR-021 phase 2: where the land ends, as a share of the disc's radius. 1
+// when the two are the same, which is every world before v38.
+static inline float land_edge(const WorldParams& wp) {
+    return wp.radius > 0.0f ? wp.land_radius / wp.radius : 1.0f;
+}
+
+// r_land is a share of the LAND's radius; the field takes it as a share of
+// the disc's, like every other r it reads.
+static inline float r_land_norm(const WorldParams& wp) {
+    return wp.r_land * land_edge(wp);
+}
+
 static inline float layer1_danger(float x, float z, float r, const WorldParams& wp, uint32_t seed) {
     return ::layer1_danger(x, z, r, wp.danger_w, wp.danger_freq, wp.danger_octaves, seed,
-                           wp.danger_invert ? 1 : 0, wp.r_land);
+                           wp.danger_invert ? 1 : 0, r_land_norm(wp));
 }
 
 // ADR-015 decision 3. The land area outside radius r, as a share of all of

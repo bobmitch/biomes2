@@ -256,6 +256,10 @@ bool same_layer0(const WorldParams& a, const WorldParams& b) {
            a.regime_amp_lo == b.regime_amp_lo && a.regime_amp_hi == b.regime_amp_hi &&
            a.shelf_width == b.shelf_width && a.shelf_depth == b.shelf_depth &&
            a.shelf_regime == b.shelf_regime &&
+           a.regime_bias == b.regime_bias &&
+           a.regime_bias_centre == b.regime_bias_centre && a.regime_bias_outer == b.regime_bias_outer &&
+           a.regime_bias_inner_t == b.regime_bias_inner_t && a.regime_bias_outer_t == b.regime_bias_outer_t &&
+           a.regime_bias_land == b.regime_bias_land && a.regime_bias_rim_t == b.regime_bias_rim_t &&
            a.knee == b.knee && a.knee_k == b.knee_k && a.knee_c == b.knee_c;
 }
 
@@ -1360,6 +1364,13 @@ void build_l0_window(HINSTANCE inst) {
     ya += 24;
     slider(xa, ya, "knee k", 250, 450, 0.001f, &p.knee_k, false, "%.3f");
     slider(xa, ya, "knee ceiling c", 300, 550, 0.001f, &p.knee_c, false, "%.3f");
+    // ADR-021 decision 3: the regime's radial bias, over the land's area.
+    ya += 4;
+    slider(xa, ya, "bias: centre (std)", -300, 300, 0.01f, &p.regime_bias_centre, false, "%+.2f");
+    slider(xa, ya, "bias: middle and out (std)", -300, 300, 0.01f, &p.regime_bias_outer, false, "%+.2f");
+    slider(xa, ya, "bias: centre fades by (area)", 1, 100, 0.01f, &p.regime_bias_inner_t, false, "%.2f");
+    slider(xa, ya, "bias: middle full from (area)", 1, 100, 0.01f, &p.regime_bias_outer_t, false, "%.2f");
+    slider(xa, ya, "bias: middle fades from (area)", 1, 100, 0.01f, &p.regime_bias_rim_t, false, "%.2f");
 
     int xb = COL + 16, yb = 8;
     g.l0_draw = ctl("BUTTON", "draw regime per seed", BS_AUTOCHECKBOX, xb + 4, yb, COL - 8, 20, ID_L0_DRAW);
@@ -1446,6 +1457,11 @@ std::string l0_env() {
         e += fmt(",shelf_width=%.3f,shelf_depth=%.2f,shelf_regime=%.2f",
                  p.shelf_width, p.shelf_depth, p.shelf_regime);
     if (p.knee) e += fmt(",knee=1,knee_k=%.3f,knee_c=%.3f", p.knee_k, p.knee_c);
+    if (!p.regime_bias) e += ",regime_bias=0";
+    else e += fmt(",regime_bias_centre=%.2f,regime_bias_outer=%.2f,regime_bias_inner_t=%.2f,"
+                  "regime_bias_outer_t=%.2f,regime_bias_land=%.4f,regime_bias_rim_t=%.2f", p.regime_bias_centre,
+                  p.regime_bias_outer, p.regime_bias_inner_t, p.regime_bias_outer_t, p.regime_bias_land,
+                  p.regime_bias_rim_t);
     if (!p.placed_caves) e += ",caves=0";
     return e;
 }
@@ -1467,6 +1483,11 @@ std::string validate_command() {
         v += fmt(" --shelf-width %.3f --shelf-depth %.2f --shelf-regime %.2f",
                  p.shelf_width, p.shelf_depth, p.shelf_regime);
     if (p.knee) v += fmt(" --knee --knee-k %.3f --knee-c %.3f", p.knee_k, p.knee_c);
+    if (!p.regime_bias) v += " --no-regime-bias";
+    else v += fmt(" --regime-bias %.2f %.2f --regime-bias-t %.2f %.2f --regime-bias-land %.4f"
+                  " --regime-bias-rim %.2f",
+                  p.regime_bias_centre, p.regime_bias_outer, p.regime_bias_inner_t,
+                  p.regime_bias_outer_t, p.regime_bias_land, p.regime_bias_rim_t);
     return v;
 }
 
