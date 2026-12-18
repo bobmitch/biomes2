@@ -97,7 +97,7 @@ bool make_default(ID3D12Device* d, UINT64 bytes, ComPtr<ID3D12Resource>& out,
 
 // Floats per biome in the archetype buffer: 3 float4 of shape, 2 of
 // material. real_field.hlsl's kArchRows must agree.
-static const size_t kArchFloats = 24;
+static const size_t kArchFloats = 28;
 
 bool WorldGpu::diag_no_overhang = false;
 uint64_t WorldGpu::world_seed = 0;
@@ -253,6 +253,7 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             p[21] = table_[i].terrace_step;     // ADR-021 6d
             p[22] = table_[i].terrace_riser;
             p[23] = table_[i].terrace_fine;
+            p[24] = table_[i].strata_m;          // row 6, ADR-021 6e
         }
         UPLOAD(archetypes_, a.data(), a.size() * 4, "archetype buffer");
     }
@@ -287,7 +288,7 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
         // the enum has to fail HERE rather than silently draw a crater as a
         // pad on the GPU and as a crater on the CPU.
         static_assert(worldgen::SITE_STAMP_TRENCH == 3 && worldgen::SITE_STAMP_BOWL == 4 &&
-                      worldgen::SITE_STAMP_TERRACES == 5,
+                      worldgen::SITE_STAMP_TERRACES == 5 && worldgen::SITE_STAMP_ARCH == 6,
                       "real_field.hlsl hard-codes the SiteStamp values");
         const size_t nr = world_.rivers.size();
         const size_t nf = world_.flats.size();
@@ -341,7 +342,8 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             q[6] = static_cast<float>(si.seg_count);
             // v44: whether layer 6's overhang fades over this site's floor
             // (field.h site_overhang_keep), so the flag needs no constant.
-            q[7] = (params_.site_flatten && k.stamp != worldgen::SITE_STAMP_NONE) ? 1.0f : 0.0f;
+            q[7] = (params_.site_flatten && k.stamp != worldgen::SITE_STAMP_NONE &&
+                    k.stamp != worldgen::SITE_STAMP_ARCH) ? 1.0f : 0.0f;
             for (int e = 0; e < si.seg_count; ++e) {
                 const worldgen::SeedWorld::SiteSeg& g =
                     world_.site_segs[static_cast<size_t>(si.seg_begin + e)];
@@ -499,6 +501,8 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
         constants_.mt_crag_period = m.crag_period;
         constants_.mt_land_margin = m.land_margin;
         constants_.mt_seed = m.seed;
+        constants_.strata_period = table_.strata_period;   // ADR-021 6e
+        constants_.strata_tilt = table_.strata_tilt;
         static_assert(kMountainMax == 32, "WorldConstants holds 32 massifs");
         for (int i = 0; i < kMountainMax; ++i) {
             constants_.mt_a[i][0] = m.cx[i]; constants_.mt_a[i][1] = m.cz[i];

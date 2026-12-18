@@ -52,11 +52,14 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     p.terrace_step = 8.0f;
     p.terrace_riser = 0.35f;
     p.terrace_fine = 0.3f;
+    p.strata_m = 0.0f;
     p.overhang_strength = 0.4f;
     p.cave_density = 0.5f;
     p.cave_depth_min = 8.0f;
     p.cave_depth_max = 220.0f;
     acc += layer4_profile(x, z, 1.0f / 900.0f, p, 0xABCDEF01u, 0.0f);
+    acc += strata_carve(0.5f, x, 3.0f, z, 1.4f, 12.0f, 0.12f, 0x1234u, 0.0f);
+    acc += site_arch_density(-1.0f, x, 5.0f, z, -10.0f, 0.0f, 10.0f, 0.0f, 2.0f, 2.4f, 0x4321u, 0.0f);
     acc += layer4_blend(1.0f, 0.5f, 2.0f, 0.25f, 3.0f, 0.125f, 4.0f, 0.125f, 1.0f);
     acc += layer4_height(0.3f, 140.0f, 12.0f, 0.0f);
     acc += layer4_height_shelf(-0.02f, 140.0f, 0.0f, 0.0f, 0.5f, 0.05f);

@@ -141,8 +141,8 @@ cbuffer WorldConstants : register(b1) {
 
     float w_mt_land_margin;
     uint  w_mt_seed;
-    float w_mt_pad0;
-    float w_mt_pad1;
+    float w_strata_period;   // ADR-021 6e
+    float w_strata_tilt;
 
     float4 w_mt_a[32];   // cx, cz, h, rb
     float4 w_mt_b[32];   // ax, az, e, asym
@@ -254,7 +254,7 @@ RWStructuredBuffer<uint>   g_ent_item     : register(u20);
 // (ADR-004 L1), which only the mesher reads, then one more of shape that
 // did not fit in the first three. world_gpu.cpp's kArchFloats must agree;
 // --probe-field is the check that it does.
-static const int kArchRows = 6;
+static const int kArchRows = 7;
 
 BiomeProfile profile_of(int b) {
     BiomeProfile p;
@@ -262,6 +262,7 @@ BiomeProfile profile_of(int b) {
     const float4 a1 = g_arch[b * kArchRows + 1];
     const float4 a2 = g_arch[b * kArchRows + 2];
     const float4 a5 = g_arch[b * kArchRows + 5];
+    const float4 a6 = g_arch[b * kArchRows + 6];
     p.base_elevation = a0.x;
     p.amplitude = a0.y;
     p.octaves = (int)a0.z;
@@ -278,6 +279,7 @@ BiomeProfile profile_of(int b) {
     p.terrace_step = a5.y;
     p.terrace_riser = a5.z;
     p.terrace_fine = a5.w;
+    p.strata_m = a6.x;
     return p;
 }
 
@@ -295,6 +297,7 @@ BiomeProfile empty_profile() {
     p.terrace_step = 0.0f;
     p.terrace_riser = 1.0f;
     p.terrace_fine = 1.0f;
+    p.strata_m = 0.0f;
     p.overhang_strength = 0.0f;
     p.cave_density = 0.0f;
     p.cave_depth_min = 0.0f;
@@ -497,7 +500,14 @@ float real_site_distance(uint s, float x, float z) {
 // survives here (field.h site_overhang_keep), from the site whose footprint
 // holds the point. The parameter entry's w says whether the site flattens
 // (stamped, and the A/B not set).
-float real_site_overhang_keep(float x, float z) {
+//
+// ADR-021 6e: the SAME walk also finds the arch whose footprint holds the
+// point (arch_seg its span, arch.x its level and arch.y its rib, arch.y 0 if
+// none), so a second bin walk is not inlined into every field evaluation:
+// two of them took cs_vertices over FXC's 4096 temp registers (X4505).
+float real_site_overhang_keep(float x, float z, out float4 arch_seg, out float2 arch) {
+    arch_seg = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    arch = float2(0.0f, 0.0f);
     const int N = w_river_grid;
     if (N <= 0) return 1.0f;
     const int gx = clamp((int)((x + w_radius) / w_river_bin_size), 0, N - 1);
@@ -518,8 +528,16 @@ float real_site_overhang_keep(float x, float z) {
         }
         if (b.x > -1.5f || b.x < -2.5f) continue;   // not a site header
         const float4 q = g_rivers[(s + 1u) * 2u + 1u];
-        if (q.w < 0.5f) continue;
         const float4 a = g_rivers[s * 2u + 0u];
+        if ((int)b.w == 6) {
+            // An arch: noted when its footprint holds the point, not faded.
+            if (real_site_distance(s, x, z) < a.z + a.w) {
+                arch_seg = g_rivers[(s + 2u) * 2u + 0u];
+                arch = float2(b.y, q.y);
+            }
+            continue;
+        }
+        if (q.w < 0.5f) continue;
         const float r = ((int)b.w == 3) ? q.y : a.z;   // a trench's half width
         const float k = site_overhang_keep(real_site_distance(s, x, z), r, a.w);
         if (k < keep) keep = k;
@@ -560,7 +578,8 @@ float real_apply_sites(float h, float x, float z) {
         const float radius = a.z, shoulder = a.w;
         const float level = b.y, floor_y = b.z;
         const int   stamp = (int)b.w;
-        if (stamp == 3)        h = site_level(h, d, q.y, shoulder, floor_y);          // trench
+        if (stamp == 6)        { }                                                    // an arch: 3D only
+        else if (stamp == 3)   h = site_level(h, d, q.y, shoulder, floor_y);          // trench
         else if (stamp == 4)   h = site_bowl(h, d, radius, shoulder, level, p.x, p.y);// bowl
         else if (stamp == 5)   h = site_terraces(h, d, radius, shoulder, level, (int)p.z, p.w);
         else if (stamp != 0)   h = site_level(h, d, radius, shoulder, floor_y);       // pad, sunken
@@ -642,6 +661,7 @@ float real_terrain_density(float x, float y, float z, float voxel) {
         if (wt <= 0.0f) continue;
         const BiomeProfile q = profile_of(b);
         p.overhang_strength += wt * q.overhang_strength;
+        p.strata_m          += wt * q.strata_m;
         p.cave_density      += wt * q.cave_density;
         p.cave_depth_min    += wt * q.cave_depth_min;
         p.cave_depth_max    += wt * q.cave_depth_max;
@@ -651,6 +671,7 @@ float real_terrain_density(float x, float y, float z, float voxel) {
     if (div > 0.0f) {
         const float inv = 1.0f / div;
         p.overhang_strength *= inv;
+        p.strata_m *= inv;
         p.cave_density *= inv;
         p.cave_depth_min *= inv;
         p.cave_depth_max *= inv;
@@ -658,13 +679,21 @@ float real_terrain_density(float x, float y, float z, float voxel) {
 
     // v44: no overhang over a stamped site's floor. Inside an `if`: HLSL's
     // && does not short-circuit, and the bin walk is not free.
-    if (p.overhang_strength > 0.0f) p.overhang_strength *= real_site_overhang_keep(x, z);
+    float4 arch_seg; float2 arch;
+    const float site_keep = real_site_overhang_keep(x, z, arch_seg, arch);
+    if (p.overhang_strength > 0.0f) p.overhang_strength *= site_keep;
 
     float d = layer6_density(x, y, z, h, p, w_overhang_freq, w_overhang_scale,
                              w_cave_freq, w_cave_carve, w_s_overhang, w_s_cave, voxel);
 
     // v29's face, where world.cpp's terrain_density cuts it.
     d = wall_face_carve(d, h_ground, x, y, z, r * w_radius, real_wall_params(), voxel);
+
+    // ADR-021 6e, as world.cpp: strata, then an arch's rib over its site.
+    if (p.strata_m > 0.0f)
+        d = strata_carve(d, x, y, z, p.strata_m, w_strata_period, w_strata_tilt, w_s_overhang + kStrataSalt, voxel);
+    if (arch.y > 0.0f)
+        d = site_arch_density(d, x, y, z, arch_seg.x, arch_seg.y, arch_seg.z, arch_seg.w, arch.x, arch.y, w_s_overhang + kArchSalt, voxel);
 
     // Layer 7 last and outside the depth mask: the shaft is the one thing
     // allowed to reach daylight.

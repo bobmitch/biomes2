@@ -673,6 +673,7 @@ struct BiomeProfile {
     float terrace_fine;     // how much of the fine octaves rides on the treads
     // layer 6
     float overhang_strength;
+    float strata_m;         // ADR-021 6e: the bedding cut's depth, metres of density (strata_carve)
     float cave_density;
     float cave_depth_min;
     float cave_depth_max;
@@ -1293,6 +1294,58 @@ WG_FN float wall_face_carve(float d, float h_ground, float x, float y, float z,
     const float band = 1.0f - ad / (2.0f * q);
     if (band <= 0.0f) return d;
     return d - q * band;
+}
+
+// ADR-021 phase 6e: STRATA on a biome -- the ring face's bedding term
+// (wall_face_cut's second half), reused. x and z are sampled `tilt` times
+// SLOWER than y, so the sheets lie nearly level and wander slowly in plan;
+// on flat ground the cut is near uniform, on a slope the beds outcrop as
+// ledges. A CUT, never a bulge (the ring's measured lesson), applied in the
+// ring's band: with q the cut, the perturbation q (1 - |d| / 2q) is under |d|
+// once |d| > 2q/3, so the surface moves and nothing detaches. And no fold:
+// the loader refuses strata_m over an EIGHTH of the period, the ring's own
+// bound, which keeps |d cut / dy| well under 1. The band test comes FIRST, so
+// the noise is paid only within two cuts of the surface.
+// Salts on the overhang seed for 6e's two fields, shared by both sides.
+static const uint kStrataSalt = 0x5157A7A5u;
+static const uint kArchSalt   = 0x0A7C4E15u;
+WG_FN float strata_carve(float d, float x, float y, float z, float strata_m, float period, float tilt, uint seed, float voxel) {
+    if (strata_m <= 0.0f || period <= 0.0f) return d;
+    const float ad = d < 0.0f ? -d : d;
+    if (ad >= 2.0f * strata_m) return d;
+    const float fy = 1.0f / period;
+    const float ft = fy * tilt;
+    const float rg = ridged3(x * ft, y * fy, z * ft, 3, 2.0f, 0.5f, seed, period, voxel, kCrestRound);
+    const float cut = strata_m * 0.5f * (1.0f - rg);
+    if (cut <= 0.0f) return d;
+    const float band = 1.0f - ad / (2.0f * cut);
+    if (band <= 0.0f) return d;
+    return d - cut * band;
+}
+
+// ADR-021 phase 6e: a natural ARCH, the 3D stamp of a site whose one-segment
+// polyline (ax, az) -> (bx, bz) is its span. A rib of rock round a vertical
+// circle through both ends, centred `rib` under the site's level so the feet
+// are buried, thicker towards the ground, unioned into the density: the rib
+// is a signed distance (gradient 1) and the union is a max, so the field can
+// neither fold nor leave a shell. No noise of its own: an octave of ridged
+// noise here took the mesher's cs_vertices over FXC's register budget.
+WG_FN float site_arch_density(float d, float x, float y, float z, float ax, float az,
+                              float bx, float bz, float level, float rib, uint seed, float voxel) {
+    const float ux = bx - ax, uz = bz - az;
+    const float L = sqrt(ux * ux + uz * uz);
+    if (L <= 0.0f || rib <= 0.0f) return d;
+    const float ix = ux / L, iz = uz / L;
+    const float px = x - 0.5f * (ax + bx), pz = z - 0.5f * (az + bz);
+    const float along = px * ix + pz * iz;
+    const float side  = pz * ix - px * iz;
+    const float R = 0.5f * L;
+    const float vy = y - (level - rib);
+    if (vy < -2.0f * rib) return d;
+    const float rr = sqrt(along * along + vy * vy) - R;
+    const float thick = rib * (1.0f + 0.5f * wg_saturate(1.0f - vy / R));
+    const float tube = thick - sqrt(rr * rr + side * side);
+    return tube > d ? tube : d;
 }
 
 // Tunnels, as the intersection of two ridged fields. Each field's crest is a

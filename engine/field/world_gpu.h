@@ -161,8 +161,8 @@ struct WorldConstants {
 
     float    mt_land_margin;
     uint32_t mt_seed;
-    float    mt_pad0;
-    float    mt_pad1;
+    float    strata_period;   // ADR-021 6e (were mt_pad0 / mt_pad1)
+    float    strata_tilt;
 
     float    mt_a[32][4];   // cx, cz, h, rb
     float    mt_b[32][4];   // ax, az, e, asym

@@ -511,6 +511,13 @@ ArchetypeTable load_archetypes(const std::string& path) {
     // Before the spawn block, which resolves near_site_kind against it, and
     // before the biomes, whose names the kinds' biome lists are resolved
     // against once those are read.
+    if (root.has("strata")) {
+        const jsonlite::Value& sv = root.obj.at("strata");
+        t.strata_period = static_cast<float>(sv.number("period_m"));
+        t.strata_tilt   = static_cast<float>(sv.number("tilt"));
+        if (!(t.strata_period > 0.0f && t.strata_tilt > 0.0f && t.strata_tilt <= 1.0f))
+            throw std::runtime_error("archetypes: strata needs period_m > 0 and 0 < tilt <= 1");
+    }
     if (root.has("sites")) {
         const jsonlite::Value& sv = root.obj.at("sites");
         SiteTable& st = t.sites;
@@ -621,6 +628,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 // stamp enum, site_bowl and its dual compile are untouched.
                 // Its own name so a sign is never the thing a row says.
                 else if (sn == "mound")        k.stamp = SITE_STAMP_BOWL;
+                else if (sn == "arch")         k.stamp = SITE_STAMP_ARCH;
                 else throw std::runtime_error("archetypes: sites " + k.name + " has an unknown stamp");
                 if (pv.has("depth_m")) k.depth_m = static_cast<float>(pv.number("depth_m"));
                 const bool mound = sn == "mound";
@@ -641,6 +649,12 @@ ArchetypeTable load_archetypes(const std::string& path) {
                     if      (fn == "mean") k.level_from = SITE_LEVEL_MEAN;
                     else if (fn == "min")  k.level_from = SITE_LEVEL_MIN;
                     else throw std::runtime_error("archetypes: sites " + k.name + " stamp.from is not mean or min");
+                }
+                if (k.stamp == SITE_STAMP_ARCH) {
+                    // A span is one straight segment; the rib is half_width_m.
+                    if (!(k.length_m > 0.0f && k.half_width_m > 0.0f && k.segments == 1 && k.radius_m >= k.half_width_m))
+                        throw std::runtime_error("archetypes: sites " + k.name +
+                                                 " arch needs length_m > 0, half_width_m > 0 within radius_m, and segments 1");
                 }
                 if (k.stamp == SITE_STAMP_TRENCH) {
                     if (!(k.length_m > 0.0f && k.half_width_m > 0.0f &&
@@ -833,6 +847,13 @@ ArchetypeTable load_archetypes(const std::string& path) {
         b.flatness       = static_cast<float>(e.number("flatness"));
         b.detail_amp     = e.has("detail") ? static_cast<float>(e.number("detail")) : 0.0f;
         b.detail_fine_amp = e.has("detail_fine") ? static_cast<float>(e.number("detail_fine")) : 0.0f;
+        if (e.has("strata_m")) {
+            b.strata_m = static_cast<float>(e.number("strata_m"));
+            // The ring's own no-fold bound: a cut over an eighth of its
+            // period makes |d cut / dy| reach 1 and the field folds.
+            if (!(b.strata_m >= 0.0f && b.strata_m <= 0.125f * t.strata_period))
+                throw std::runtime_error("archetypes: " + b.name + " strata_m must be 0 .. strata.period_m / 8");
+        }
         if (e.has("terrace")) {
             const jsonlite::Value& tv = e.obj.at("terrace");
             b.terrace_step  = static_cast<float>(tv.number("step_m"));

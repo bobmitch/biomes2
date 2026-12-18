@@ -721,7 +721,13 @@ namespace worldgen {
 //      the risers kept sharp until a step is a voxel tall -- widening them
 //      sooner failed LOD agreement), rift's overhang 0.70 -> 0.25 and its
 //      detail_fine 1.2 -> 0.6 so the steps read.
-static const int kGeneratorVersion = 46;
+//  47  ADR-021 phase 6e: STRATA (one field, archetypes.json `strata`, a
+//      biome's strata_m; highland 1.4 m with its overhang 0.35 -> 0.20 so the
+//      beds read) -- the ring face's bedding term as a cut at the surface --
+//      and the badlands' wind-carved ARCH, a layer 11 site whose stamp is 3D
+//      only: a rib of rock over a one-segment polyline, unioned into the
+//      density on the CPU and the GPU.
+static const int kGeneratorVersion = 47;
 
 }  // namespace worldgen
 

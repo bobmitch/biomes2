@@ -63,7 +63,13 @@ biome's own coarse octaves into treads before the blend (field.h
 risers do NOT widen with the voxel: that changed the terrace's shape between
 LODs and failed LOD agreement (1.46 at 4 voxels); at 1 it is 0.79.
 `layer4_profile` is one fbm loop now (three blew FXC's register budget),
-bit-identical for every biome without terraces. `validate --height-line x0 z0
+bit-identical for every biome without terraces. **Phase 6e is built (v47)**:
+STRATA (archetypes.json `strata` and a biome's `strata_m`; highland 2.5 m on
+20 m beds, field.h `strata_carve`, the ring face's bedding term as a cut at
+the surface, refused over period / 8) and the badlands' ARCH, a layer 11 site
+whose stamp is 3D only (`site_arch_density`, a rib unioned into the density,
+SITE_STAMP_ARCH 6). On the GPU one site bin walk returns both the overhang
+fade and the arch: two walks blew cs_vertices' register budget. `validate --height-line x0 z0
 x1 z1` prints terrain_height along a line on seed 0; `--site-list <seed>`
 lists every layer 11 site.
 The v23-v30 entries below describe the ring and

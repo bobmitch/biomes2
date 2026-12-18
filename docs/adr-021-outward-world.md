@@ -839,7 +839,24 @@ look-only step can be reverted on its own:
   21 m of 3D lumps, more than a tread, and the steps did not read; at 0.25
   (7.5 m) the risers keep undercut karst ledges and the treads read. Rift's
   `detail_fine` 1.2 -> 0.6, for the same reason. 200 seeds pass.
-- 6e highland strata and badlands arches; 6f ground scans.
+- **6e (v47), highland strata and badlands arches, both in the 3D density.**
+  **Strata**: one field (`strata`: beds `period_m` 20 apart, `tilt` 0.12)
+  that a biome's `strata_m` scales, blended like `overhang_strength` -- the
+  ring face's bedding term on a biome, a cut in a band at the surface and
+  never a bulge, refused over period / 8 (the ring's no-fold bound). Highland
+  2.5 m, its overhang 0.35 -> 0.20 so the beds read; 1.4 m on 12 m beds was
+  measured first and barely showed. **Arches**: a layer 11 site kind, `arch`
+  (badlands, 6-10 a world, 8.1 on average), whose stamp is 3D only -- a rib
+  of rock round a vertical circle over a one-segment polyline 26 m long,
+  2.4 m thick and thicker at its feet, unioned (max) into the density, so it
+  can neither fold nor leave a shell; it changes no height and is kept out of
+  the overhang fade. **The GPU's register budget bit twice**: a second site
+  bin walk and the arch's own noise each took cs_vertices over X4505, so one
+  walk now returns both the overhang fade and the arch, and the arch has no
+  noise of its own. CPU/GPU parity at an arch 0.19 mm; at the highland chunk
+  21 mm, the same to the digit with the strata off (it is that ground's own
+  overhang). 200 seeds pass, LOD agreement 0.79, throughput 461 ns/sample.
+- 6f ground scans.
 
 ### Phase 7: progression rewired
 

@@ -28,6 +28,7 @@ static BiomeProfile profile_of(const BiomeArchetype& a) {
     p.terrace_step   = a.terrace_step;
     p.terrace_riser  = a.terrace_riser;
     p.terrace_fine   = a.terrace_fine;
+    p.strata_m       = a.strata_m;
     p.overhang_strength = a.overhang_strength;
     p.cave_density      = a.cave_density;
     p.cave_depth_min    = a.cave_depth_min;
@@ -1248,7 +1249,7 @@ float site_apply(const SeedWorld& w, const ArchetypeTable& table,
                  float x, float z, float h, int si) {
     const SeedWorld::Site& s = w.sites[static_cast<size_t>(si)];
     const SiteKind& k = table.sites.kinds[static_cast<size_t>(s.kind)];
-    if (k.stamp == SITE_STAMP_NONE) return h;
+    if (k.stamp == SITE_STAMP_NONE || k.stamp == SITE_STAMP_ARCH) return h;   // an arch is 3D only
     const float d  = site_shape_distance(w, s, x, z);
     const float sh = site_shoulder(k);
     if (k.stamp == SITE_STAMP_TRENCH)
@@ -1299,6 +1300,7 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
     p.terrace_step = 0.0f;
     p.terrace_riser = 1.0f;
     p.terrace_fine = 1.0f;
+    p.strata_m = 0.0f;
     p.overhang_strength = 0.0f;
     p.cave_density = 0.0f;
     p.cave_depth_min = 0.0f;
@@ -1313,6 +1315,7 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
         if (wt <= 0.0f) continue;
         const BiomeArchetype& a = table[b];
         p.overhang_strength = p.overhang_strength + wt * a.overhang_strength;
+        p.strata_m          = p.strata_m          + wt * a.strata_m;
         p.cave_density      = p.cave_density      + wt * a.cave_density;
         p.cave_depth_min    = p.cave_depth_min    + wt * a.cave_depth_min;
         p.cave_depth_max    = p.cave_depth_max    + wt * a.cave_depth_max;
@@ -1322,6 +1325,7 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
     if (div > 0.0f) {
         const float inv = 1.0f / div;
         p.overhang_strength = p.overhang_strength * inv;
+        p.strata_m          = p.strata_m * inv;
         p.cave_density      = p.cave_density * inv;
         p.cave_depth_min    = p.cave_depth_min * inv;
         p.cave_depth_max    = p.cave_depth_max * inv;
@@ -1341,12 +1345,15 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
                 site_overhang_keep(std::sqrt(dx * dx + dz * dz), f.radius, f.shoulder);
         }
     }
-    if (wp.site_stamp && wp.site_flatten && p.overhang_strength > 0.0f) {
-        const int st = site_at(w, table, x, z, 0.0f);
+    // The site whose footprint holds the point, once: the fade below and
+    // 6e's arches both ask. Sites never overlap.
+    const int st = wp.site_stamp ? site_at(w, table, x, z, 0.0f) : -1;
+    if (wp.site_flatten && p.overhang_strength > 0.0f) {
         if (st >= 0) {
             const SeedWorld::Site& s = w.sites[static_cast<size_t>(st)];
             const SiteKind& k = table.sites.kinds[static_cast<size_t>(s.kind)];
-            if (k.stamp != SITE_STAMP_NONE) {
+            // An arch is 3D rock over its ground, not a floor: no fade.
+            if (k.stamp != SITE_STAMP_NONE && k.stamp != SITE_STAMP_ARCH) {
                 const float r = k.stamp == SITE_STAMP_TRENCH ? k.half_width_m : k.radius_m;
                 p.overhang_strength = p.overhang_strength *
                     site_overhang_keep(site_shape_distance(w, s, x, z), r, site_shoulder(k));
@@ -1363,6 +1370,22 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
     if (w.wall_crest_m > 0.0f) {
         d = wall_face_carve(d, h_ground, x, y, z, r * wp.radius,
                             wall_params(w, table), voxel);
+    }
+
+    // ADR-021 6e: strata, after layer 6 so the band is the surface a player
+    // meets (the ring face's own reasoning), and an arch's rib over its site.
+    if (p.strata_m > 0.0f) {
+        d = strata_carve(d, x, y, z, p.strata_m, table.strata_period, table.strata_tilt,
+                         w.s_overhang + kStrataSalt, voxel);
+    }
+    if (st >= 0) {
+        const SeedWorld::Site& s = w.sites[static_cast<size_t>(st)];
+        const SiteKind& k = table.sites.kinds[static_cast<size_t>(s.kind)];
+        if (k.stamp == SITE_STAMP_ARCH && s.seg_count > 0) {
+            const SeedWorld::SiteSeg& g = w.site_segs[static_cast<size_t>(s.seg_begin)];
+            d = site_arch_density(d, x, y, z, g.ax, g.az, g.bx, g.bz, s.level, k.half_width_m,
+                                  w.s_overhang + kArchSalt, voxel);
+        }
     }
 
     // Layer 7 last, and outside cave_depth_mask entirely. Every other carve in
@@ -3520,7 +3543,7 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                 cd.ridge = ridge_ok;
                 cd.seg_begin = 0;
                 cd.seg_count = 0;
-                if (k.stamp == SITE_STAMP_TRENCH) {
+                if (k.stamp == SITE_STAMP_TRENCH || k.stamp == SITE_STAMP_ARCH) {
                     cd.seg_begin = static_cast<int>(segs.size());
                     float hx = tree_unit(tree_hash(i, j, w.s_sites, k0 + 5u)) * 2.0f - 1.0f;
                     float hz = tree_unit(tree_hash(i, j, w.s_sites, k0 + 6u)) * 2.0f - 1.0f;

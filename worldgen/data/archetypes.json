@@ -195,6 +195,8 @@
     }
   },
   "flats": {"cell": 320.0, "radius": [14.0, 36.0], "shoulder": 0.6, "shoulder_min": 10.0, "max_grade": 0.08, "river_clear": 15.0, "shore": 2.0, "tree_clear": 3.0},
+  "_note_strata": "ADR-021 phase 6e: ONE strata field (field.h strata_carve) -- beds period_m apart, x and z sampled `tilt` times slower than y so the sheets lie nearly level -- which a biome row's strata_m (metres of density) scales, blended across borders like overhang_strength. The ring face's bedding term on a biome: a CUT in a band at the surface, never a bulge, and strata_m is refused over period_m / 8, the ring's own no-fold bound. Highland's marble.",
+  "strata": {"period_m": 20.0, "tilt": 0.12},
   "_note_sites": "ADR-015 decision 6, LAYER 11, under the golden hash: the places the world is about -- shrines, ruins, aqueducts, temples, craters, fissures, forges and the sky-temple. A kind is a ROW, so a new kind of site is data and only a new kind of ground CHANGE is code. count [min, max] a world, or per_km2 for scatter kinds; biomes maps a name to the minimum blended weight the kind needs there (an unknown name is refused, as the rocks refuse one); where is outside / inside / either the ring -- an enum and not a bool, so a story gate standing AT the wall is one more value later rather than a schema change; order is hash (a deterministic random subset, no positional bias) or highest (what makes \"the Olympus summit\" true rather than approximated); spread_cos is the minimum angular separation between two sites of a kind as the COSINE of the angle -- 0.342 is 70 degrees -- because turning degrees into a cosine at load would be libm feeding an ordered search, which is exactly what invariant 9 forbids. needs is the closed set max_slope / above_sea_m / below_sea_m / near_river_m / on_high_ground / on_saddle; the two sea tests are measured on the FLOOR the stamp cuts, which is what both \"drowned\" and \"does not fill with seawater\" mean, since water is a half-space (ADR-006). on_ridge is split in two because a summit and a pass are different places and gate-shaped content belongs on a route. stamp is a BLOCK from none / pad / sunken_floor / trench / bowl / terraces, and a row without one places a record and leaves the ground alone -- which is what a RUIN does, because 48 levelled pads a world would be 28x the count of level ground layer 5b hands out and rare level ground is the whole point of layer 5b. from is mean or min: where a sunken floor takes its level.",
   "sites": {
     "spacing_m": 160.0, "river_clear": 15.0, "clear": 4.0, "shore": 1.0, "blend_sharpen": 2,
@@ -254,7 +256,12 @@
       {"name": "karst_ruin", "radius_m": 9.0, "shoulder_min_m": 6.0, "count": [4, 6],
        "where": "either", "biomes": {"rift": 0.35},
        "needs": {"max_slope": 0.50, "above_sea_m": 3.0},
-       "stamp": {"kind": "pad"}}
+       "stamp": {"kind": "pad"}},
+      {"_note": "ADR-021 phase 6e: the badlands' wind-carved ARCH, appended LAST. Its stamp is 3D only (field.h site_arch_density): a rib of rock half_width_m thick round a vertical circle spanning a one-segment polyline length_m long, its feet buried under the site's level, unioned into the density. It changes no height, so nothing 2.5D (trees, rocks, the navmesh's columns, flat sites) sees it but its claim; the claim is the polyline's, radius_m round it."},
+      {"name": "arch", "radius_m": 6.0, "count": [6, 10],
+       "where": "either", "biomes": {"badlands": 0.40},
+       "needs": {"max_slope": 0.35, "above_sea_m": 2.0},
+       "stamp": {"kind": "arch", "length_m": 26.0, "half_width_m": 2.4, "segments": 1, "turn": 0.0}}
     ]
   },
   "_note_ground": "Ground cover -- grass, flowers, bushes -- drawn by the engine on the GPU from the seed. Presentation only: nothing here reaches the golden hash or a save, and a missing block means bare ground. grass is blade density at full patch (1 = the engine's maximum), cover the share of the biome inside a grass patch, dry how far the colour leans to dry_color, narrow 1 for reeds; flowers and bushes are chances per 1 m cell. Grass thins under a tree canopy by the same patch noise layer 8 plants trees with.",
@@ -335,7 +342,7 @@
       "area_fraction": 0.105, "danger_band": [0.46, 1.00], "danger_preferred": 0.66,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 90.0, "amplitude": 140.0, "octaves": 6, "lacunarity": 2.0, "gain": 0.52, "ridge_blend": 0.70, "flatness": 0.85,
-      "overhang_strength": 0.35, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
+      "overhang_strength": 0.20, "strata_m": 2.50, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
       "fog": {"density": 0.0005, "height": 150.0}, "detail_fine": 1.10, "material_id": 3, "water_level_offset": 0.0,
       "rocks": {"cover": 0.60, "kinds": {"boulder": 0.20, "outcrop": 0.35, "iron_seam": 0.40, "coal_seam": 0.35, "onyx_face": 0.25, "ruin_block": 0.50}},
       "ground": {"grass": 0.65, "cover": 0.65, "height": [0.10, 0.30], "color": [0.34, 0.42, 0.16], "dry_color": [0.55, 0.48, 0.26], "dry": 0.45, "narrow": 0, "flowers": 0.04, "bushes": 0.05},

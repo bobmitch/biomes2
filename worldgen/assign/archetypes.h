@@ -65,6 +65,8 @@ struct BiomeArchetype {
     // step_m between treads, riser the share of a step that is the riser);
     // step 0 is none. field.h layer4_terrace.
     float    terrace_step = 0.0f, terrace_riser = 1.0f, terrace_fine = 1.0f;
+    // ADR-021 6e: strata (field.h strata_carve), metres of density cut; 0 none.
+    float    strata_m = 0.0f;
     // Chance a flat-site candidate cell (FlatTable) in this biome holds a
     // site, before the terrain tests. 0 = none.
     float    flat_chance    = 0.0f;
@@ -452,7 +454,8 @@ enum SiteStamp {
     SITE_STAMP_SUNKEN   = 2,   // a pad whose level is `depth_m` under the ground
     SITE_STAMP_TRENCH   = 3,   // a sunken channel along a wandering polyline
     SITE_STAMP_BOWL     = 4,
-    SITE_STAMP_TERRACES = 5
+    SITE_STAMP_TERRACES = 5,
+    SITE_STAMP_ARCH     = 6    // ADR-021 6e: 3D only -- a rock arch over a one-segment polyline
 };
 
 // Where a sunken stamp takes its floor from. Decision 6 leaves this open and
@@ -686,6 +689,9 @@ struct ArchetypeTable {
     MountainTable mountains;
     SiteTable sites;
     SpawnTable spawn;
+    // ADR-021 6e: the ONE strata field every biome's `strata_m` scales -- a
+    // period (metres between beds) and how much slower x and z run than y.
+    float strata_period = 0.0f, strata_tilt = 0.1f;
 
     size_t size() const { return biomes.size(); }
     const BiomeArchetype& operator[](size_t i) const { return biomes[i]; }

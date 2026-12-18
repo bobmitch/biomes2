@@ -57,6 +57,10 @@
     "karst_ruin": {
       "name": "Karst ruin",
       "tier": 3
+    },
+    "arch": {
+      "name": "Wind-carved arch",
+      "tier": 4
     }
   }
 }
