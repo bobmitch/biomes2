@@ -75,7 +75,11 @@ lists every layer 11 site.
 **Phase 6f is built** (presentation only, no version bump): wetland
 ground is peat (Ground051), rift ground terracotta clay (Ground025) under
 limestone rock (Rock052), highland rock marble (Rock026) -- `scans.json`
-and archetypes.json's `materials`.
+and archetypes.json's `materials`. **Phase 7 (progression rewired) is
+DEFERRED** (2026-12-18): the early game is refined on prototype feedback
+first. Its reveal now points at the TRUE MOUNTAIN (`true_summit`, one of the
+three boss candidates), not a summit reached by tunnels, and turning that
+massif into the reserved `olympus` at the final boss is not built (gaps.md).
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

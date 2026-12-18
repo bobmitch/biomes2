@@ -3283,3 +3283,16 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   resting rule taking any floor contact during the hold (not only at the
   end), a little slack on the pace (1.25), or the test choosing a bed whose
   floor is level.
+
+## ADR-021: the final level -- a massif becoming Olympus (nothing built)
+
+`olympus` is RESERVED since v40: no land is placed for it. The final fight
+is meant to happen on the TRUE MOUNTAIN -- the one of ring 5's three boss
+candidates `true_summit` names -- after the final boss TRANSFORMS that massif
+into the `olympus` biome. Nothing in the engine can do that: a biome is a
+pure function of the seed, upstream of the golden hash, and changing one at
+runtime means an override the field reads (outside the hash, like the edit
+store), re-meshing every resident chunk under it, its materials, sites,
+trees and creatures re-derived, and the override saved with the world.
+ADR-021 phase 7, which would wire the reveal to the true mountain, is
+DEFERRED (2026-12-18) while the early game is refined.

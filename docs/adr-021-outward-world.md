@@ -1,7 +1,10 @@
-# ADR-021: The outward world -- a central start, rings of myth, an outer range with walled passes, and channels to the sea
+# ADR-021: The outward world -- a central start, rings of myth, and mountains scattered by the seed
 
-Status: **proposed**, 2026-12-16; phases 1 (v35-v37) and 2 (v38) built,
-decision 7 shelved. Written with Mitch
+Status: **proposed**, 2026-12-16; phases 1 (v35-v37), 2 (v38), 3 as
+mountains (v40) and 6 (v41-v47) built; decision 4 REVISED to scattered
+mountains (2026-12-17), so phases 4 and 5's range work is dropped;
+decision 7 shelved; **phase 7 DEFERRED (2026-12-18)** while the early game is
+refined on prototype feedback. Written with Mitch
 in a design session (no code was run but reads); it is meant to be picked up
 by a session that CAN build and run the test suites, a phase at a time.
 
@@ -31,6 +34,11 @@ Mitch's draft, refined in discussion:
 | 3 Middle | Split sideways: **Sunken Fens** (northern myth) and **Ochre Karst and Sunken Aqueducts** (Mediterranean frontier) | Peat bogs, dead grey willows, misty pools, sunken megaliths / terracotta cliffs, terraced limestone overhangs, dry riverbeds, classical ruins | Exposure and environmental friction; both at one difficulty |
 | 4 Outer foothills | Titan-scarred crags (primordial, elemental) | Black basalt, fractured marble strata, deep caverns, wind-carved arches, storm-lit skies | Hostile geometry and extreme weather |
 | 5 Perimeter | The Pantheon Peaks: an outer MOUNTAIN RANGE whose summits are rival seats -- Olympus, a Hyperborean ice spire, a Tartarean caldera, a Celtic sky-tor | Each summit a distinct apex | Endgame; only one summit is the true Zeus summit |
+
+*(The draft as written. The range was built and dropped on 2026-12-17: ring
+5 is now scattered MASSIFS, the three tallest out there being the final
+battle's candidates, one of them chosen by the seed -- decision 4 as
+revised. Olympus is reserved: no land is placed for it.)*
 
 Answers given on 2026-12-16, which this ADR treats as decisions:
 
@@ -431,8 +439,16 @@ data in `sites.json` / `progression.lua` / `creatures.json`:
 | 2 | Leshy (Slavic) | Hides in canopy, found by sound; fells trees onto the player (`--fell-chain`'s blows) | Wayfinder stones that reveal the map round them | Ring 3 fens' mist |
 | 3a | Grendel's Mother (Beowulf) | Underwater in her mere: breath, free-diving, darkness | Bog iron; breath and quench | Ring 4 metal and heat |
 | 3b | Cacus (Roman) | Sealed smoky cave; dig or blast the roof so daylight and the smoke-escape system open it | Blasting powder that digs terrain | Ring 4 cliffs |
-| 4 | Balor of the Evil Eye (Fomorian) | His gaze is a perception cone; break sight with terrain and builds; kill with a sling | Reveals the true summit | The tunnels |
+| 4 | Balor of the Evil Eye (Fomorian) | His gaze is a perception cone; break sight with terrain and builds; kill with a sling | Reveals the TRUE MOUNTAIN: which of ring 5's boss candidates the seed chose (`true_summit`) | Ring 5's heights: the climb, its cold and its lightning |
 | 5 | Zeus, Typhon, Boreas/Skadi, Taranis | Summoned strikes, lightning rods | -- | -- |
+
+*(Reworded 2026-12-18. The ring 4 row read "reveals the true summit" and
+"counters the tunnels" -- both from the ring range dropped on 2026-12-17,
+whose summits stood on one ring and were reached through tunnels. There is
+no range and no tunnel now: the true one is a massif among the three boss
+candidates, reached overland or by boat. The ring 5 row's final fight on
+OLYMPUS needs the final boss to transform that massif into the reserved
+`olympus` biome at runtime, which the engine does not do yet (gaps.md).)*
 
 Ring 3: either boss is proposed to open ring 4 (two routes, two toolsets);
 not decided.
@@ -449,19 +465,19 @@ did at v27-v28: re-baseline them, do not chase them.
 | --- | --- | --- |
 | 0 Continents | Radial regime bias (continental centre, broken middle, mountainous rim); maybe per-seed draws on; `edge_drop` / the taper refit to R 12 km | `Layer0Params`, `layer0_noise` in `field.h`; `WorldParams` |
 | 1 Danger | Outward (`danger_invert = false`), measured against the new land radius | `layer1_danger` |
-| 1b Wall | The ring deleted; walls become SEGMENTS across passes; tunnels through summits | `wall_apply`, `wall_face_carve`, talus, `claimed_distance`, `wall_near`, `solve_wall_crest` |
-| NEW Range | Outer range: inner ridge, passes, high valleys, outer flank to sea, per-seed height factor; summit search; true-summit hash | new, beside layer 1b |
+| 1b Wall | The ring disabled in the data (`wall.enabled` false); the pass walls and tunnels were DROPPED with the range | `wall_apply`, `wall_face_carve`, talus, `claimed_distance`, `wall_near`, `solve_wall_crest` |
+| NEW Mountains | Was the outer range; built instead as scattered massifs (decision 4 revised, v40): `mountains` block, `mountain_one`, three boss candidates in ring 5 and the true-one hash (`FEATURE_TRUE_SUMMIT`) | `field.h`, `world.cpp` |
 | 2 Cells | More cells at R 12 km (`cell_area_target` constant) | `world.cpp` |
 | 3 Quotas | Ten rows retuned per the table; glacier and olympus placed by geometry | `archetypes.json`, `assign/` |
 | 4 Heights | Ring 4 relief up (amplitude, ridge blend); marble strata; range term composed after biome heights | per-biome rows; `field.h` |
 | 5 Rivers | Channels cut to sea level: straits along the valleys between two seas, creeks up each river's low reach, smoothed and meandering, rings 1-3 only; upstream stays a dry bed | `build_rivers`, a labelled flood, `river_carve` |
 | 5b Flats | More in the meadows (ring 1 is where people build first) | `flats` per biome |
 | 6 Overhang | Karst overhangs in rings 2-3; crags in ring 4. Watch the fold condition | `overhang_strength` |
-| 7 Caves | Meadows down, woods and karst up, crags on; tunnels through summits reuse the capsule carve | `caves` per biome |
+| 7 Caves | Meadows down, woods and karst up, crags on (the summit tunnels went with the range) | `caves` per biome |
 | 8 Trees | NEW species: apple, cypress, olive (and age ranges on oak, height on spruce/fir); each new species is mesh work in `tree_mesh.cpp`, an impostor bake and a `hardness` | `trees.species`, `engine/trees/` |
 | 9 Rocks | Ores re-homed per the table; NEW kinds: sunken megalith, barrow stone; arches are a stamp, not a rock | `rocks.kinds` |
 | 10 Forage | Apples and wildflowers in the meadows; fen and karst forage | `forage.species` |
-| 11 Sites | Re-homed: aqueducts to karst, shrine to meadows only; NEW kinds: barrow, summit temple (x4, anchored to summits), pass wall, megalith ring; `sky_temple` retired | `sites.kinds` |
+| 11 Sites | Re-homed: aqueducts to karst, shrine to meadows only; NEW kinds: barrow, megalith ring, karst ruin, arch (built, 6c/6e). The summit temples and pass walls went with the range; `sky_temple` stays, on the mountain row | `sites.kinds` |
 | Spawn | Outward sweep from a central band; `far_from_wall` retired | `find_spawn`, `spawn` block |
 
 **Engine consumers that follow the data, but must be checked:**
@@ -870,11 +886,22 @@ look-only step can be reverted on its own:
   peat as tan dirt -- and were pulled down on the stills. Not done: the map
   paint's `map_colour` for rift and wetland still shows the old palette.
 
-### Phase 7: progression rewired
+### Phase 7: progression rewired -- DEFERRED (2026-12-18)
 
-Decision 8's bosses as data and scripts; `sites.json` rows; the oracle
-reveal pointed at the true summit; `--boss-test` and `--progress-test`
-extended to the new rings.
+Deferred by the user: the early game's systems are refined first, on
+prototype feedback, and broader changes follow from what that shows. What
+the phase would be, reworded for the world as built:
+
+Decision 8's bosses as data and scripts; `sites.json` rows; the oracle's
+reveal pointed at the TRUE MOUNTAIN -- the one of ring 5's three boss
+candidates `true_summit` names (a seed hash nothing visible reads); and
+`--boss-test` and `--progress-test` extended to the new rings. It assumed a
+summit on a ring reached through tunnels, which no longer exists: the
+reveal marks a massif, and the way there is overland or by boat. The final
+level cannot be built inside this phase as things stand: **Olympus is
+reserved**, and turning the chosen massif into it when the final boss is
+summoned is an engine-side override of a placed biome at runtime that does
+not exist yet (gaps.md).
 
 ## Open questions
 
@@ -888,14 +915,15 @@ extended to the new rings.
 - Ring 3: does either boss open ring 4, or are both required?
 - Radius of the start band, and whether the start must be on a landmass
   with a river.
-- What opens a summit tunnel: the ring 4 boss for all four, or each its own
-  trial?
-- Whether a pass wall is ever breached (Zeus' bolt, sapper charges), and by
-  what.
+- ~~What opens a summit tunnel~~ and ~~whether a pass wall is ever
+  breached~~: moot since 2026-12-17 -- no range, so no tunnels and no pass
+  walls. What gates ring 5 instead (its heights alone, or a boss) is open.
 - The pantheon framing ("giants before gods") and the story (ADR-015's
   amnesiac war god) -- parked.
-- Whether the range takes a per-summit ground material (the twelve-slot
-  limit).
-- How lightning treats building on the range.
+- Whether the boss candidates take a ground material of their own (the
+  twelve-slot limit; `glacier` is the mountain row today).
+- How lightning treats building on the mountains.
+- How a massif becomes Olympus at runtime: re-meshing its chunks under a
+  runtime biome override, its materials, sites and creatures, and saving it.
 - Boats: ring crossings on an archipelago may need them earlier than the
   catalogue (`docs/olympus/catalogue.md`) assumes.
