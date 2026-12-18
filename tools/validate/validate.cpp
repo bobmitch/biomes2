@@ -1672,9 +1672,8 @@ static SeedResult eval_seed(uint64_t world_seed,
                 if (best < 0.0f || d < best) best = d;
             }
 
-            // Nothing overlaps a channel or a flat site.
-            float rw = 0.0f, rd = 0.0f;
-            if (nearest_river(w, wp, si.x, si.z, rw, rd) < rw + outer) ++out.site_river_fails;
+            // Nothing overlaps a flat site. (A channel was refused too until
+            // v48; layer 5's channels are dry valleys now.)
             if (flat_site_at(w, si.x, si.z, outer) >= 0) ++out.site_flat_fails;
 
             // ... nor another site. Measured between FOOTPRINTS, which is
@@ -2401,7 +2400,6 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         }
         if (sm.site_overlaps > 0) ++fails;
         if (sm.site_spread_fails > 0) ++fails;
-        if (sm.site_river_fails > 0) ++fails;
         if (sm.site_flat_fails > 0) ++fails;
         if (sm.site_wet_fails > 0) ++fails;
         if (sm.site_drowned_fails > 0) ++fails;
@@ -4663,7 +4661,7 @@ int main(int argc, char** argv) {
                 }
             }
             std::snprintf(d, sizeof(d),
-                          "%.0f sites/seed: %s; overlaps %d%s, river %d, flat-site %d, "
+                          "%.0f sites/seed: %s; overlaps %d%s, flat-site %d, "
                           "spread %d (measured only where no rung was used), dry-floor-wet %d, "
                           "drowned-floor-dry %d, ore outside its site %d; ANCHORED sites (every kind "
                           "with an anchor: the shrine, and since v31 the oracle tablet) within their anchor on "
@@ -4674,7 +4672,6 @@ int main(int argc, char** argv) {
                           "through terrain_density, which layer 6 lumps on top",
                           s.mean_sites, per.c_str(), s.site_overlaps,
                           s.site_overlap_pair.empty() ? "" : (" (" + s.site_overlap_pair + ")").c_str(),
-                          s.site_river_fails,
                           s.site_flat_fails, s.site_spread_fails, s.site_wet_fails,
                           s.site_drowned_fails, s.site_ore_fails,
                           anchored_pairs - s.site_shrine_far, anchored_pairs, anchored_pairs - s.site_shrine_offshore,

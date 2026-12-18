@@ -709,10 +709,8 @@ void FoliageRenderer::grass_at(float x, float z, float& height_m, float& density
     canopy = (std::min)(1.0f, canopy / 0.45f);
     const float h = world_->height(x, z);
     if (h < sea_level_ + 0.25f) return;
-    float rw = 0.0f, rd = 0.0f;
-    // Two statements: never read an out-parameter in the expression that sets it.
-    const float rdist = worldgen::nearest_river(w, wp, x, z, rw, rd);
-    if (rdist < rw + 0.5f) return;
+    // No channel test since v48: layer 5's channels are dry valleys and the
+    // bake grows grass in them (foliage.hlsl), so this expectation does too.
     const float hx = world_->height(x + 0.5f, z) - world_->height(x - 0.5f, z);
     const float hz = world_->height(x, z + 0.5f) - world_->height(x, z - 0.5f);
     const float slope = std::sqrt(hx * hx + hz * hz);

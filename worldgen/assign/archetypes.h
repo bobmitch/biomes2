@@ -261,7 +261,7 @@ struct FlatTable {
     float shoulder     = 0.6f;    // shoulder width as a share of the radius ...
     float shoulder_min = 10.0f;   // ... never under this, metres
     float max_grade    = 0.08f;   // rise over run the ground may already have across it
-    float river_clear  = 15.0f;   // metres between the shoulder and a channel's edge
+    float river_clear  = 15.0f;   // metres between the shoulder and the ring (named when it was a channel's too, until v48)
     float shore        = 2.0f;    // metres above sea level the pad needs
     float tree_clear   = 3.0f;    // metres past the pad no tree or rock stands
     bool  present      = false;
@@ -412,7 +412,6 @@ struct CaveTable {
     float cover       = 3.0f;   // metres of rock kept over everything past the mouth
     float max_slope   = 0.6f;   // rise over run at the mouth
     float shore       = 3.0f;   // metres above sea level the mouth needs
-    float river_clear = 10.0f;  // metres between the mouth and a channel's edge
     float segment     = 8.0f;   // metres per tunnel segment
     float wall_noise  = 0.8f;   // metres of wall roughness
     float wall_period = 5.0f;   // metres
@@ -472,7 +471,6 @@ struct SiteNeeds {
     float max_slope   = 1.0e9f;   // rise over run across the footprint
     float above_sea_m = -1.0e9f;  // the FLOOR this far above sea level
     float below_sea_m = -1.0e9f;  // ... or this far below it
-    float near_river_m = 0.0f;    // within this of a channel's edge; 0 = no ask
     bool  on_high_ground = false; // a local maximum: most directions descend
     bool  on_saddle      = false; // a pass: one axis descends, the other rises
 };
@@ -564,7 +562,6 @@ struct SiteKind {
 struct SiteTable {
     std::vector<SiteKind> kinds;
     float spacing_m   = 150.0f;  // between any two sites, unless a kind says
-    float river_clear = 15.0f;   // metres a footprint keeps from a channel's edge
     float clear       = 4.0f;    // metres past a footprint nothing else is placed
     float shore       = 1.0f;    // metres above sea level a dry site's ground needs
     int   blend_sharpen = 2;     // biome blend weights to this power, as rocks
@@ -578,8 +575,9 @@ struct SiteTable {
 // Every check is measured from the spawn and, since a start you cannot walk
 // out of is no start, on the same landmass as it.
 enum SpawnCheck {
-    SPAWN_NEAR_SHORE_OR_RIVER = 0,  // flint: a beach or a gravel bank
-    SPAWN_NEAR_RIVER          = 1,  // clay on a bank, or depth for a waterwheel
+    SPAWN_NEAR_SHORE          = 0,  // flint: a beach. Was near_shore_or_river until v48
+    // 1 was near_river (clay on a bank, depth for a waterwheel), retired at
+    // v48 with the rivers' water: layer 5's channels are dry valleys.
     SPAWN_NEAR_ORE_KIND       = 2,  // an ore node of a named kind
     SPAWN_NEAR_SITE_KIND      = 3,  // a site of a named kind (the first shrine)
     SPAWN_SAME_LANDMASS       = 4,  // explicit, for a check that wants only that
@@ -593,7 +591,7 @@ enum SpawnCheck {
 };
 
 struct SpawnCriterion {
-    int         check = SPAWN_NEAR_SHORE_OR_RIVER;
+    int         check = SPAWN_NEAR_SHORE;
     std::string what;        // diagnostics: what the player is meant to find
     std::string kind;        // the ore or site kind, for the two that take one
     // `kind` resolved to an INDEX at load -- a row of RockTable::kinds for
@@ -609,8 +607,6 @@ struct SpawnCriterion {
     // that check by lowering the distance it demands, exactly as it loosens
     // the others by raising theirs, and the ladder needs no fourth verb.
     float       within_m = 0.0f;
-    float       min_depth_m = 0.0f;
-    bool        bank = false;
 };
 
 // One step of the relax ladder, applied in order when nothing meets the full

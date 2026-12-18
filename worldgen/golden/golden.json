@@ -3,12 +3,12 @@
   "_note": "Pinned by tools/validate --bless. A diff here is a world change: revert it, or bump generator_version. Hashes come from the C++ build with contraction disabled, which ADR-001 makes the determinism authority -- a GPU cannot produce a stable hash.",
   "seeds": [
     { "seed": 0, "hash": "0xa31c226119bacdb9" },
-    { "seed": 1, "hash": "0x267f7afe3ff6e476" },
-    { "seed": 2, "hash": "0x64f11975132d6f9f" },
-    { "seed": 3, "hash": "0xc87915d64eafb739" },
+    { "seed": 1, "hash": "0xd2429823e5d1e766" },
+    { "seed": 2, "hash": "0x034194c227d8182e" },
+    { "seed": 3, "hash": "0x203da602cb33a219" },
     { "seed": 4, "hash": "0xcce5dda02c05934e" },
-    { "seed": 5, "hash": "0xdee14b794eaf89fd" },
+    { "seed": 5, "hash": "0xf3312de4b21fbc24" },
     { "seed": 6, "hash": "0x4f9f5d39b8ead407" },
-    { "seed": 7, "hash": "0x79565d326033d459" }
+    { "seed": 7, "hash": "0x8aed093c916828a8" }
   ]
 }

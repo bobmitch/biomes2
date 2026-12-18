@@ -83,7 +83,7 @@ massif into the reserved `olympus` at the final boss is not built (gaps.md).
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
-(243, 18.5, 1240) since v38). `validate --river-water` is phase 0's reading.
+(237, 20.8, 1209) since v48). `validate --river-water` is phase 0's reading.
 Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
 `river-levels-last`) and cut below it (tag `channels-last`) were both built,
 played and dropped. Water is the sea; rivers are layer 5's dry valleys.
@@ -91,7 +91,12 @@ played and dropped. Water is the sea; rivers are layer 5's dry valleys.
 in it (they had kept clear of a ~70 m strip down every one), the grass bake
 and the forest map follow, and the map no longer paints it blue. A valley cut
 below sea level holds the sea by the half-space rule and draws as water.
-`validate --site-list <seed>` also lists the ten valleys nearest the spawn.
+Nor do cave mouths, flat sites, layer 11's sites (the aqueduct's trench
+included) or the spawn keep clear of a valley, and the spawn's criteria are
+`near_shore` (flint) and copper: `near_shore_or_river` and `near_river` (clay
+on a bank, a waterwheel's depth) are retired and REFUSED by the loader, as is
+a site's `needs.near_river_m`. `validate --site-list <seed>` also lists the
+ten valleys nearest the spawn.
 
 ## Layout
 

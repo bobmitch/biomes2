@@ -3296,3 +3296,11 @@ store), re-meshing every resident chunk under it, its materials, sites,
 trees and creatures re-derived, and the override saved with the world.
 ADR-021 phase 7, which would wire the reveal to the true mountain, is
 DEFERRED (2026-12-18) while the early game is refined.
+
+## `--fell` phase 11 is intermittent (2026-12-18)
+
+"A log rolling: at rest for a second it threw 0 bursts" read 1 burst on one
+run in three at v48 with nothing changed between the runs: whether the half
+has fully settled when the second starts is the physics' own run-to-run
+variance. The fix is to wait for `rest_body` (or a speed under the roll
+threshold) before the second is timed, rather than a fixed delay.

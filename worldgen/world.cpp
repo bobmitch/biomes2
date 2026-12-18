@@ -2827,10 +2827,8 @@ void build_caves(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                     const float sx = (height_at(x + 6.0f, z) - height_at(x - 6.0f, z)) / 12.0f;
                     const float sz = (height_at(x, z + 6.0f) - height_at(x, z - 6.0f)) / 12.0f;
                     if (sx * sx + sz * sz > ct.max_slope * ct.max_slope) { ++why[3]; continue; }
-                    // Two statements: see the river exclusion in tree_at_cell.
-                    float rw = 0.0f, rd = 0.0f;
-                    const float river_d = nearest_river(w, wp, x, z, rw, rd);
-                    if (river_d < rw + ct.river_clear + a.cave_mouth[1]) { ++why[4]; continue; }
+                    // No river clearance since v48: layer 5's channels are dry
+                    // valleys (see tree_at_cell). why[4] is no longer counted.
                     if (ground_claimed(w, table, x, z, a.cave_mouth[1] + 5.0f)) { ++why[5]; continue; }
 
                     Rng rng(static_cast<uint64_t>(tree_hash(i, j, seed, k0 + 2u)) |
@@ -3191,16 +3189,12 @@ void build_flats(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
             const float shoulder = sh > ft.shoulder_min ? sh : ft.shoulder_min;
             const float outer = radius + shoulder;
 
-            // Clear of every channel, edge to edge. Two statements: see the
-            // river exclusion in tree_at_cell.
-            float rw = 0.0f, rd = 0.0f;
-            const float river_d = nearest_river(w, wp, x, z, rw, rd);
-            if (river_d < rw + outer + ft.river_clear) continue;
-            // ADR-015: and clear of the ring, the same way and for the same
-            // reason. river_clear rather than a knob of its own: it is the
-            // same question -- how far a pad's eased shoulder must stay from
-            // something that cuts the ground -- and two numbers for one rule
-            // is how they drift apart. The gate has to be here rather than in
+            // No river clearance since v48: layer 5's channels are dry valleys
+            // (see tree_at_cell), and the grade test below already refuses a
+            // pad over a valley's banks. ADR-015: clear of the ring, by
+            // `river_clear` (named when it served the channels too): how far a
+            // pad's eased shoulder must stay from something that cuts the
+            // ground. The gate has to be here rather than in
             // the grade test below, because that test compares the shoulder's
             // FAR END against the level and says nothing about the gradient
             // along it: the ring's skirt crosses the middle of a shoulder,
@@ -3441,11 +3435,9 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                 }
                 if (!fits) { ++why[3]; continue; }
 
-                // Clear of every channel, footprint edge to channel edge.
-                float rw = 0.0f, rd = 0.0f;
-                const float river_d = nearest_river(w, wp, x, z, rw, rd);
-                if (river_d < rw + outer + st.river_clear) { ++why[4]; continue; }
-                if (k.needs.near_river_m > 0.0f && river_d > rw + k.needs.near_river_m) { ++why[4]; continue; }
+                // No channel test since v48: layer 5's channels are dry valleys
+                // (see tree_at_cell), so a site may stand in one and none needs
+                // to be near one. why[4] is no longer counted.
 
                 // A cave under the footprint. A crater is metres deep and a
                 // cave's whole guarantee is `cover` metres of rock over it,
@@ -3569,23 +3561,8 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                             const float vx = vi == 0 ? g.ax : g.bx, vz = vi == 0 ? g.az : g.bz;
                             if (vx * vx + vz * vz > 0.81f * R * R) bad = true;
                             if (!bad && ground_claimed(w, table, vx, vz, claim)) bad = true;
-                            if (!bad) {
-                                // TWO STATEMENTS, not one, for the reason the
-                                // comment at `trees` spells out and this line
-                                // ignored: `nearest_river(...) < rw2 + ...` reads
-                                // rw2 beside the call that WRITES it, and C++
-                                // leaves the operands' order unspecified. MSVC
-                                // read it first (still 0) and GCC called first,
-                                // so seed 0 placed a different aqueduct on each
-                                // OS -- every layer that stands on the ground
-                                // moved with it, and the two-OS matrix is the
-                                // only thing that sees it.
-                                float rw2 = 0.0f, rd2 = 0.0f;
-                                const float river_d2 =
-                                    nearest_river(w, wp, vx, vz, rw2, rd2);
-                                if (river_d2 < rw2 + outer + st.river_clear)
-                                    bad = true;
-                            }
+                            // A trench crossing a channel was refused until
+                            // v48; channels are dry valleys now.
                         }
                     }
                     cd.seg_count = k.segments;
@@ -3966,9 +3943,7 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
             const float dh = h - ground;
             if (dh > kMaxGrade * kRing || -dh > kMaxGrade * kRing) return false;
         }
-        float rw = 0.0f, rd = 0.0f;
-        const float dr = nearest_river(w, wp, x, z, rw, rd);
-        if (dr < rw + 10.0f) return false;
+        // A valley is no longer kept clear of (v48): it is dry ground.
         // Nobody starts inside a crater, on a shrine's pad or on the ring.
         // The ring was already excluded by the search band; the rest arrive
         // with layer 11, through the one claim question.
@@ -3996,37 +3971,8 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
     if (out.criteria > 8) out.criteria = 8;
 
     // The sea's edge, by marching outward in eight directions until the
-    // ground drops under sea level. Only asked when no river is near, since
-    // near_shore_or_river is satisfied by either and the river is a lookup.
-    // The nearest river WITHIN a radius, walking as many river bins as that
-    // radius covers.
-    //
-    // nearest_river cannot answer this and silently says "no river" when
-    // asked: it searches the 3 x 3 bins round the point, which at a 256-wide
-    // grid over 20 km is about 234 m, and returns 3e38 beyond that. It is
-    // built for the CARVE, where only segments that could touch the sample
-    // matter. Using it for "is there a river within 400 m" made the criterion
-    // fail identically at reach 400, 800, 1500 and 3000 -- four sweeps that
-    // read the same to the digit, which is what said the distance was not
-    // what was being tested.
-    auto river_within = [&](float x, float z, float max_r, float& out_w, float& out_d) {
-        (void)max_r;
-        out_w = 0.0f; out_d = 0.0f;
-        float best = 3.4e38f;
-        // THE WHOLE LIST, not the bin grid. A seed has about a hundred river
-        // segments, so the scan is a hundred distances; walking the bins a
-        // 3 km radius covers is 78 x 78 of them, and at 4096 candidates and
-        // three criteria that came to 25 million bin visits -- 700 ms of the
-        // 705 ms a seed. The bin grid exists for the per-sample CARVE, where
-        // a hundred segments is not affordable and 3 x 3 bins is.
-        for (size_t m = 0; m < w.rivers.size(); ++m) {
-            const SeedWorld::RiverSeg& sg = w.rivers[m];
-            const float dd = river_segment_distance(x, z, sg.ax, sg.az, sg.bx, sg.bz);
-            if (dd < best) { best = dd; out_w = sg.width; out_d = sg.depth; }
-        }
-        return best;
-    };
-
+    // ground drops under sea level (near_shore). Until v48 a river within
+    // reach answered first (near_shore_or_river); channels are dry now.
     auto land_mask = [&](float x, float z) {
         const float r = std::sqrt(x * x + z * z) / R;
         return layer0_mask(x, z, r, w.l0, 0.0f) > wp.sea_level;
@@ -4141,22 +4087,12 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
             return measured >= sc.within_m;
         }
         const float within = sc.within_m > 0.0f ? sc.within_m : reach;
-        float rw = 0.0f, rd = 0.0f;
-        const float dr = river_within(x, z, within, rw, rd);
-        if (sc.check == SPAWN_NEAR_SHORE_OR_RIVER) {
-            if (dr <= within) { measured = dr; return true; }
+        // v48: near_shore, the SEA's edge only. It was near_shore_or_river,
+        // and near_river (clay on a bank, depth for a waterwheel) is gone:
+        // layer 5's channels are dry valleys and hold no water.
+        if (sc.check == SPAWN_NEAR_SHORE) {
             measured = shore_distance(x, z, within);
             return measured <= within;
-        }
-        if (sc.check == SPAWN_NEAR_RIVER) {
-            measured = dr;
-            if (dr > within) return false;
-            if (sc.min_depth_m > 0.0f && rd < sc.min_depth_m) return false;
-            // `bank` wants the bank rather than the water: outside the
-            // channel, which the spawn always is (passes() keeps 10 m clear
-            // of one), so it is the clearance that matters.
-            if (sc.bank && dr < rw) return false;
-            return true;
         }
         if (sc.check == SPAWN_NEAR_ORE_KIND) {
             measured = ore_distance(sc.kind_index, x, z);

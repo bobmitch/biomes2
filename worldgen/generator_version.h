@@ -731,6 +731,9 @@ namespace worldgen {
 //      7), so trees, rocks and forage no longer keep clear of them as water:
 //      every valley had been a ~70 m bare strip. The engine follows (the
 //      grass bake, the forest map, and the map, which painted them blue).
+//      Nor do cave mouths, flat sites, layer 11's sites or the spawn keep
+//      clear of one; the spawn's criteria are near_shore (flint) and copper,
+//      near_shore_or_river and near_river (clay, a waterwheel) retired.
 static const int kGeneratorVersion = 48;
 
 }  // namespace worldgen

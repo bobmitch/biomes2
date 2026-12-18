@@ -340,7 +340,6 @@ ArchetypeTable load_archetypes(const std::string& path) {
         ct.cover       = static_cast<float>(c.number("cover"));
         ct.max_slope   = static_cast<float>(c.number("max_slope"));
         ct.shore       = static_cast<float>(c.number("shore"));
-        ct.river_clear = static_cast<float>(c.number("river_clear"));
         ct.segment     = static_cast<float>(c.number("segment"));
         ct.wall_noise  = static_cast<float>(c.number("wall_noise"));
         ct.wall_period = static_cast<float>(c.number("wall_period"));
@@ -523,7 +522,6 @@ ArchetypeTable load_archetypes(const std::string& path) {
         SiteTable& st = t.sites;
         st.present = true;
         if (sv.has("spacing_m"))   st.spacing_m   = static_cast<float>(sv.number("spacing_m"));
-        if (sv.has("river_clear")) st.river_clear = static_cast<float>(sv.number("river_clear"));
         if (sv.has("clear"))       st.clear       = static_cast<float>(sv.number("clear"));
         if (sv.has("shore"))       st.shore       = static_cast<float>(sv.number("shore"));
         if (sv.has("blend_sharpen")) st.blend_sharpen = static_cast<int>(sv.number("blend_sharpen"));
@@ -598,7 +596,9 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (nv.has("max_slope"))      k.needs.max_slope      = static_cast<float>(nv.number("max_slope"));
                 if (nv.has("above_sea_m"))    k.needs.above_sea_m    = static_cast<float>(nv.number("above_sea_m"));
                 if (nv.has("below_sea_m"))    k.needs.below_sea_m    = static_cast<float>(nv.number("below_sea_m"));
-                if (nv.has("near_river_m"))   k.needs.near_river_m   = static_cast<float>(nv.number("near_river_m"));
+                if (nv.has("near_river_m"))
+                    throw std::runtime_error("archetypes: a site's needs.near_river_m was retired at v48 -- "
+                                             "layer 5's channels are dry valleys");
                 if (nv.has("on_high_ground")) k.needs.on_high_ground = nv.boolean("on_high_ground");
                 if (nv.has("on_saddle"))      k.needs.on_saddle      = nv.boolean("on_saddle");
                 if (k.needs.above_sea_m > -1.0e8f && k.needs.below_sea_m > -1.0e8f)
@@ -729,8 +729,10 @@ ArchetypeTable load_archetypes(const std::string& path) {
             const jsonlite::Value& c = req[k];
             SpawnCriterion sc;
             const std::string nm = c.string("check");
-            if      (nm == "near_shore_or_river") sc.check = SPAWN_NEAR_SHORE_OR_RIVER;
-            else if (nm == "near_river")          sc.check = SPAWN_NEAR_RIVER;
+            if (nm == "near_shore_or_river" || nm == "near_river")
+                throw std::runtime_error("archetypes: spawn check '" + nm + "' was retired at v48 -- rivers hold no "
+                                         "water (layer 5's channels are dry valleys); near_shore is the sea's edge");
+            if      (nm == "near_shore")          sc.check = SPAWN_NEAR_SHORE;
             else if (nm == "near_ore_kind")       sc.check = SPAWN_NEAR_ORE_KIND;
             else if (nm == "near_site_kind")      sc.check = SPAWN_NEAR_SITE_KIND;
             else if (nm == "same_landmass")       sc.check = SPAWN_SAME_LANDMASS;
@@ -739,8 +741,6 @@ ArchetypeTable load_archetypes(const std::string& path) {
             sc.what        = c.has("what") ? c.string("what") : std::string();
             sc.kind        = c.has("kind") ? c.string("kind") : std::string();
             sc.within_m    = c.has("within_m") ? static_cast<float>(c.number("within_m")) : 0.0f;
-            sc.min_depth_m = c.has("min_depth_m") ? static_cast<float>(c.number("min_depth_m")) : 0.0f;
-            sc.bank        = c.has("bank") && c.boolean("bank");
             // far_from_wall reads `min_m` into the same field the near
             // checks read `within_m` into, so the relax ladder's set_within
             // loosens every check with one verb. It is REFUSED without one:
