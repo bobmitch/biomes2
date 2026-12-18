@@ -3580,6 +3580,20 @@ int main(int argc, char** argv) {
             std::printf("%-18s (%.0f, %.1f, %.0f)\n", table.sites.kinds[static_cast<size_t>(st.kind)].name.c_str(),
                         st.x, st.level, st.z);
         }
+        // And the ten layer 5 segments (the dry valleys) nearest the spawn,
+        // their middles, widths and depths -- to frame a still on one.
+        std::vector<std::pair<float, size_t> > rs;
+        for (size_t i = 0; i < w.rivers.size(); ++i) {
+            const SeedWorld::RiverSeg& r = w.rivers[i];
+            const float mx = 0.5f * (r.ax + r.bx) - w.spawn.x, mz = 0.5f * (r.az + r.bz) - w.spawn.z;
+            rs.push_back(std::make_pair(mx * mx + mz * mz, i));
+        }
+        std::sort(rs.begin(), rs.end());
+        for (size_t k = 0; k < rs.size() && k < 10; ++k) {
+            const SeedWorld::RiverSeg& r = w.rivers[rs[k].second];
+            std::printf("valley             (%.0f, %.0f) to (%.0f, %.0f), %.1f m wide, %.1f m deep, %.0f m from the spawn\n",
+                        r.ax, r.az, r.bx, r.bz, r.width, r.depth, std::sqrt(rs[k].first));
+        }
         return 0;
     }
 

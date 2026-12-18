@@ -1546,14 +1546,10 @@ bool tree_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     const float hz = terrain_height(w, wp, table, x, z + e, r) - terrain_height(w, wp, table, x, z - e, r);
     const float slope2 = (hx * hx + hz * hz) / (4.0f * e * e);
     if (slope2 > tt.max_slope * tt.max_slope) TREE_NO(TREE_SLOPE);
-    float rw = 0.0f, rd = 0.0f;
-    // Two statements, not one. `nearest_river(...) < rw + 1.0f` reads rw in
-    // the same expression as the call that writes it, and C++ leaves that
-    // order unspecified: MSVC read rw first (still 0, so almost nothing was
-    // ever rejected) and GCC called first (the real width). v12 grew 95
-    // trees in a tile on Windows and 42 on Linux from this line alone.
-    const float river_d = nearest_river(w, wp, x, z, rw, rd);
-    if (river_d < rw + 1.0f) TREE_NO(TREE_RIVER);
+    // Layer 5's channels are DRY VALLEYS since rivers were shelved (ADR-021
+    // decision 7), so nothing keeps clear of them any more (v48): a valley
+    // grows trees, rocks and forage like the land beside it. Before v48 they
+    // were kept clear as water, which left a 70 m bare strip down every one.
 
     // Which species: biome weight times altitude fit. The fit is what moves
     // a forest from oak to fir uphill, and what makes the treeline.
@@ -1795,10 +1791,7 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
         want = want < 0.0f ? 0.0f : (want > 1.0f ? 1.0f : want);
         if (tree_unit(tree_hash(i, j, w.s_rocks, k0 + 4u)) >= want) ROCK_NO(ROCK_SLOPE);
     }
-    float rw = 0.0f, rd = 0.0f;
-    // Two statements: see the river exclusion in tree_at_cell.
-    const float river_d = nearest_river(w, wp, x, z, rw, rd);
-    if (river_d < rw + rad + 1.0f) ROCK_NO(ROCK_RIVER);
+    // No river clearance since v48: see tree_at_cell.
 
     float ground = 0.0f;
     if (!real_ground(w, wp, table, x, z, h, nb, bio, bw, ground)) ROCK_NO(ROCK_SURFACE);
@@ -1971,10 +1964,7 @@ bool forage_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTa
     const float fit = 1.0f - slope / sp.max_slope;
     if (fit <= 0.0f) FORAGE_NO(FORAGE_SLOPE);
     if (u_keep >= density * fit) FORAGE_NO(FORAGE_SLOPE);
-    float rw = 0.0f, rd = 0.0f;
-    // Two statements: see the river exclusion in tree_at_cell.
-    const float river_d = nearest_river(w, wp, cx, cz, rw, rd);
-    if (river_d < rw + sp.patch_radius + 1.0f) FORAGE_NO(FORAGE_RIVER);
+    // No river clearance since v48: see tree_at_cell.
 
     // What a plant must keep clear of, gathered once for the patch: every
     // trunk and rock whose footprint can reach it. Trees and rocks are

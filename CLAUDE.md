@@ -87,6 +87,11 @@ stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
 Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
 `river-levels-last`) and cut below it (tag `channels-last`) were both built,
 played and dropped. Water is the sea; rivers are layer 5's dry valleys.
+**Since v48 nothing treats a valley as water**: trees, rocks and forage grow
+in it (they had kept clear of a ~70 m strip down every one), the grass bake
+and the forest map follow, and the map no longer paints it blue. A valley cut
+below sea level holds the sea by the half-space rule and draws as water.
+`validate --site-list <seed>` also lists the ten valleys nearest the spawn.
 
 ## Layout
 

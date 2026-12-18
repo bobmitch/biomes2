@@ -727,7 +727,11 @@ namespace worldgen {
 //      and the badlands' wind-carved ARCH, a layer 11 site whose stamp is 3D
 //      only: a rib of rock over a one-segment polyline, unioned into the
 //      density on the CPU and the GPU.
-static const int kGeneratorVersion = 47;
+//  48  Layer 5's channels are DRY VALLEYS (rivers shelved, ADR-021 decision
+//      7), so trees, rocks and forage no longer keep clear of them as water:
+//      every valley had been a ~70 m bare strip. The engine follows (the
+//      grass bake, the forest map, and the map, which painted them blue).
+static const int kGeneratorVersion = 48;
 
 }  // namespace worldgen
 

@@ -28,7 +28,6 @@ float enc(float c) {
 const float kDeep[3] = {0.012f, 0.040f, 0.095f};      // open ocean
 const float kShelf[3] = {0.035f, 0.120f, 0.210f};     // a few metres down
 const float kShallow[3] = {0.140f, 0.360f, 0.380f};   // wadeable (under 0.85 m)
-const float kRiver[3] = {0.050f, 0.160f, 0.300f};
 const float kShallowDepth = 0.85f;                    // PhysicsWorld::kSwimLeave
 const float kShelfDepth = 12.0f;                      // the shelf's colour runs to here
 const float kDeepDepth = 120.0f;                      // and the deep's from here
@@ -168,17 +167,11 @@ bool paint_map(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp,
                 // shoreline reads as a line at any zoom.
                 if (at(i + 1, j) <= 0.0f || at(i - 1, j) <= 0.0f || at(i, j + 1) <= 0.0f || at(i, j - 1) <= 0.0f)
                     for (int q = 0; q < 3; ++q) c[q] *= kCoastDark;
-                // Rivers, by the share of the texel inside the channel, so a
-                // stream narrower than a texel still draws as a faint line.
-                float rw = 0.0f, rd = 0.0f;
-                // Two statements: never read an out-parameter beside the call
-                // that sets it (CLAUDE.md).
-                const float rdist = worldgen::nearest_river(w, wp, x, z, rw, rd);
-                const float half = 0.5f * rw;
-                if (half > 0.0f) {
-                    const float cov = std::clamp((half - rdist) / texel + 0.5f, 0.0f, 1.0f);
-                    if (cov > 0.0f) mix3(c, c, kRiver, cov);
-                }
+                // No river lines since v48: layer 5's channels are DRY
+                // valleys (rivers shelved, ADR-021 decision 7), and painting
+                // them as water drew blue lines inland where there is none.
+                // A valley cut below sea level holds the sea, and the height
+                // test above already draws that as water.
             }
             uint8_t* p = &out.rgba[(size_t(j) * N + i) * 4];
             for (int q = 0; q < 3; ++q) p[q] = uint8_t(enc(c[q]) * 255.0f + 0.5f);

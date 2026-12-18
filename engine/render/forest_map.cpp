@@ -113,21 +113,11 @@ bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks,
                 // the share kept falls off over 0.7 to 1.3 x the limit.
                 const float slope_keep = std::clamp((1.3f * tt.max_slope - slope) / (0.6f * tt.max_slope), 0.0f, 1.0f);
                 if (slope_keep <= 0.0f) continue;
-                // Rivers: layer 8 plants nothing within a channel's width + 1 m
-                // of it, and channels up to ~40 m wide run through woods.
-                // Left out at first ("narrower than a texel"), the shell laid
-                // canopy straight over them -- the check's main source of
-                // texels the map called wood and layer 8 left bare. The share
-                // of the texel inside the exclusion goes, not the whole texel.
+                // Rivers: none since v48 -- layer 5's channels are dry valleys
+                // and layer 8 plants in them, so the shell carries canopy over
+                // them too. (Until v48 the share of a texel inside a channel's
+                // width + 1 m was taken out here, as layer 8 left it bare.)
                 float river_keep = 1.0f;
-                {
-                    float rw = 0.0f, rd = 0.0f;
-                    // Two statements: see the river exclusion in tree_at_cell.
-                    const float river_d = worldgen::nearest_river(w, wp, x, z, rw, rd);
-                    const float edge = rw + 1.0f;
-                    river_keep = std::clamp((river_d - edge) / (2.0f * e) + 0.5f, 0.0f, 1.0f);
-                    if (river_keep <= 0.0f) continue;
-                }
                 // ADR-015's ring, for exactly the river's reason. This map
                 // re-derives layer 8's terms rather than calling
                 // tree_at_cell, so an exclusion added there does NOT arrive

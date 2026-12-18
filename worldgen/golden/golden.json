@@ -1,5 +1,5 @@
 {
-  "generator_version": 47,
+  "generator_version": 48,
   "_note": "Pinned by tools/validate --bless. A diff here is a world change: revert it, or bump generator_version. Hashes come from the C++ build with contraction disabled, which ADR-001 makes the determinism authority -- a GPU cannot produce a stable hash.",
   "seeds": [
     { "seed": 0, "hash": "0xa31c226119bacdb9" },
