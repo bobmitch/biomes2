@@ -335,6 +335,9 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             q[3] = k.rise_m;
             q[4] = -3.0f;           q[5] = k.half_width_m;
             q[6] = static_cast<float>(si.seg_count);
+            // v44: whether layer 6's overhang fades over this site's floor
+            // (field.h site_overhang_keep), so the flag needs no constant.
+            q[7] = (params_.site_flatten && k.stamp != worldgen::SITE_STAMP_NONE) ? 1.0f : 0.0f;
             for (int e = 0; e < si.seg_count; ++e) {
                 const worldgen::SeedWorld::SiteSeg& g =
                     world_.site_segs[static_cast<size_t>(si.seg_begin + e)];

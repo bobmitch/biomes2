@@ -740,6 +740,17 @@ WG_FN float site_level(float h, float d, float inner, float shoulder, float leve
 // level - depth and at u = 1 it is level + rim, with no seam to tune. Past
 // the rim the TARGET holds at level + rim and the WEIGHT eases, which is the
 // pad's own rule and what keeps the join smooth.
+// ADR-021 phase 6c+ (v44): how much of layer 6's overhang survives at
+// distance d from a STAMPED site's middle (its centre, or its polyline): none
+// inside the footprint, easing back over the shoulder, all of it past. A
+// stamp makes a floor in the HEIGHT, and layer 6 then added its 3D lumps on
+// top of it -- 25 m of relief over a pad level to 0.000 m, 7 m of rock over a
+// karst ruin's floor, a drowned aqueduct's trench filled back in. The site's
+// own footprint and shoulder, so the fade is exactly as wide as the stamp.
+WG_FN float site_overhang_keep(float d, float radius, float shoulder) {
+    return wg_smoothstep(radius, radius + shoulder, d);
+}
+
 WG_FN float site_bowl(float h, float d, float radius, float shoulder,
                       float level, float depth, float rim) {
     const float outer = radius + shoulder;

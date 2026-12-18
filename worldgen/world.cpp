@@ -223,6 +223,7 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "wall_face") p.wall_face = v != 0.0f;
         else if (k == "wall_talus") p.wall_talus = v != 0.0f;
         else if (k == "site_stamp") p.site_stamp = v != 0.0f;
+        else if (k == "site_flatten") p.site_flatten = v != 0.0f;
         else if (k == "mountains") p.mountains = v != 0.0f;
         else if (k == "radius") p.radius = v;
         else if (k == "land_radius") p.land_radius = v;
@@ -1318,6 +1319,22 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
         p.cave_density      = p.cave_density * inv;
         p.cave_depth_min    = p.cave_depth_min * inv;
         p.cave_depth_max    = p.cave_depth_max * inv;
+    }
+
+    // v44: no overhang over a stamped site's floor (field.h site_overhang_keep).
+    // Sites never overlap, so the one whose footprint holds the point is the
+    // only one that can fade it.
+    if (wp.site_stamp && wp.site_flatten && p.overhang_strength > 0.0f) {
+        const int st = site_at(w, table, x, z, 0.0f);
+        if (st >= 0) {
+            const SeedWorld::Site& s = w.sites[static_cast<size_t>(st)];
+            const SiteKind& k = table.sites.kinds[static_cast<size_t>(s.kind)];
+            if (k.stamp != SITE_STAMP_NONE) {
+                const float r = k.stamp == SITE_STAMP_TRENCH ? k.half_width_m : k.radius_m;
+                p.overhang_strength = p.overhang_strength *
+                    site_overhang_keep(site_shape_distance(w, s, x, z), r, site_shoulder(k));
+            }
+        }
     }
 
     float d = layer6_density(x, y, z, h, p, wp.overhang_freq, wp.overhang_scale,

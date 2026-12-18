@@ -119,6 +119,9 @@ struct WorldParams {
     // the samples, so which half sees what is measured rather than assumed.
     bool  sites = true;
     bool  site_stamp = true;
+    // v44's A/B: `site_flatten` off lets layer 6's overhang lump over a
+    // stamped site again (field.h site_overhang_keep), which is v43's ground.
+    bool  site_flatten = true;
 
     // v27's A/B: `wall_noise` off makes the ring a true circle with a flat
     // top again, which is what every measurement before v27 was taken

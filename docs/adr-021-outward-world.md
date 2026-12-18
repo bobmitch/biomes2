@@ -812,6 +812,13 @@ look-only step can be reverted on its own:
   rift's overhang term (0.70) heaps 7 m of rock lumps over its levelled pad
   (the heightfield 216.9 m, the real surface 224), exactly as it buries the
   aqueduct's trench, so the columns stand among karst lumps with no floor.
+- **v44: the overhang fades out over a stamped site.** Layer 6's
+  `overhang_strength` is multiplied by field.h's `site_overhang_keep` (0 in
+  the footprint, easing back over the shoulder) on the CPU and the GPU, so a
+  stamped floor is the real floor. Site pads' 3D relief 25.00 m -> 0.25 m; the
+  aqueduct is a flooded channel; the karst ruin's floor is level with its
+  colonnade on it, in a hollow (its level is the heightfield's mean, the
+  rock round it still lumped). It fixes what every stamp had since layer 11.
 - 6d karst
   terraces; 6e highland strata and badlands arches; 6f ground scans.
 

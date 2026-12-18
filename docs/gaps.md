@@ -2667,7 +2667,15 @@ is 0.00005, and that is the TERRAIN's own float error at a 35 m base and an
 sides, where the same chunk reads 0.0020. Nothing to do; it is noted because
 the number looks out of family until it is explained.
 
-## ADR-015 phase 4: a stamped pad is not level in 3D
+## ADR-015 phase 4: a stamped pad is not level in 3D -- FIXED for sites in v44
+
+**v44 fades layer 6's overhang out over every STAMPED site's footprint and
+shoulder** (field.h `site_overhang_keep`, CPU and GPU), and validate's
+`sites` line reads **0.25 m** of 3D relief over a pad where it read 25.00 m.
+Layer 5b's FLAT sites are not included and still read 4.25 m (`flat sites`):
+the same fade would apply, through `flat_site_at`. What is below is the
+record of the finding.
+
 
 `terrain_density` adds layer 6's overhang term ON TOP of the height
 `terrain_height` returns, so a site pad level to **0.000 m** in the
@@ -3240,18 +3248,18 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   cave has to budget for. Or a cover rule that charges the overhang only
   where the term can actually drop the surface over the path.
 
-## ADR-021 phase 6c: rift's overhang buries its stamped sites (2026-12-17)
+## ADR-021 phase 6c: rift's overhang buried its stamped sites -- FIXED in v44
 
-- **The karst ruin's pad and the drowned aqueduct's trench are under rock.**
-  Both are stamps in `terrain_height`, and layer 6's overhang term (rift's
-  `overhang_strength` 0.70) then adds its 3D lumps on top: `--pick` reads
-  the ruin's pad at 216.9 m in the heightfield and the real surface at 224,
-  the aqueduct's floor at -11.7 m and the surface 8.6 m above it. From the
-  ground the ruin is broken columns among karst lumps with no floor, and the
-  trench a pocked groove with pools in it. It is the same thing the sites
-  layer already records for every stamp ("a stamped pad is not level in
-  3D", 25 m of relief over a pad), at its worst in the steepest biome.
-- **Two levers, for phase 6d**: fade layer 6's overhang inside a stamped
-  site's footprint (a bin lookup in the field function, CPU and GPU, and it
-  levels every site's pad in 3D, shrines included), or lower rift's own
-  overhang where 6d's terraces give the karst its shape instead.
+- **Fixed by fading layer 6's overhang over every stamped site's footprint
+  and shoulder** (field.h `site_overhang_keep`; `validate --no-site-flatten`
+  and `BIOMES_L0="site_flatten=0"` are v43's ground). The drowned aqueduct is
+  a flooded straight channel now where it was a pocked groove, and a site pad
+  carries 0.25 m of 3D relief against 25.00 m. CPU/GPU parity 0.26 mm at the
+  ruin and the aqueduct (`--probe-field --probe-at`).
+- **What is left: the karst ruin is a SUNKEN court.** Its floor is levelled
+  to the HEIGHTFIELD's mean over the footprint, and the rock round it still
+  carries rift's overhang (up to ~7 m above the heightfield), so the floor
+  sits in a hollow with the colonnade on it and karst walls round it. Fine
+  for a ruin in the karst; a site that wants to sit ON the rock rather than
+  in it would need its level taken from the real (3D) surface, or rift's
+  overhang lowered by phase 6d's terraces.

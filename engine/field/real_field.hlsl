@@ -471,6 +471,48 @@ float real_apply_flats(float h, float x, float z) {
 // one moves the ground, and the loop could stop at the first; it does not,
 // because "at most one" is a property of the records and this is the half
 // that would be silently wrong if it ever stopped being true.
+// A site's distance from its middle -- the centre for a disc, the polyline
+// for a trench -- from its header at entry s.
+float real_site_distance(uint s, float x, float z) {
+    const float4 a = g_rivers[s * 2u + 0u];
+    const float4 q = g_rivers[(s + 1u) * 2u + 1u];
+    const int nseg = (int)q.z;
+    if (nseg <= 0) return sqrt((x - a.x) * (x - a.x) + (z - a.y) * (z - a.y));
+    float d = 3.0e38f;
+    for (int e = 0; e < nseg; ++e) {
+        const float4 t = g_rivers[(s + 2u + (uint)e) * 2u + 0u];
+        const float dd = site_seg_distance(x, z, t.x, t.y, t.z, t.w);
+        if (dd < d) d = dd;
+    }
+    return d;
+}
+
+// v44, world.cpp's terrain_density exactly: how much of layer 6's overhang
+// survives here (field.h site_overhang_keep), from the site whose footprint
+// holds the point. The parameter entry's w says whether the site flattens
+// (stamped, and the A/B not set).
+float real_site_overhang_keep(float x, float z) {
+    const int N = w_river_grid;
+    if (N <= 0) return 1.0f;
+    const int gx = clamp((int)((x + w_radius) / w_river_bin_size), 0, N - 1);
+    const int gz = clamp((int)((z + w_radius) / w_river_bin_size), 0, N - 1);
+    const uint bin = (uint)(gz * N + gx);
+    const uint o0 = g_river_off[bin], o1 = g_river_off[bin + 1u];
+    float keep = 1.0f;
+    for (uint m = o0; m < o1; ++m) {
+        const uint s = g_river_item[m];
+        const float4 b = g_rivers[s * 2u + 1u];
+        if (b.x > -1.5f || b.x < -2.5f) continue;   // not a site header
+        const float4 q = g_rivers[(s + 1u) * 2u + 1u];
+        if (q.w < 0.5f) continue;
+        const float4 a = g_rivers[s * 2u + 0u];
+        const float r = ((int)b.w == 3) ? q.y : a.z;   // a trench's half width
+        const float k = site_overhang_keep(real_site_distance(s, x, z), r, a.w);
+        if (k < keep) keep = k;
+    }
+    return keep;
+}
+
 float real_apply_sites(float h, float x, float z) {
     const int N = w_river_grid;
     if (N <= 0) return h;
@@ -599,6 +641,10 @@ float real_terrain_density(float x, float y, float z, float voxel) {
         p.cave_depth_min *= inv;
         p.cave_depth_max *= inv;
     }
+
+    // v44: no overhang over a stamped site's floor. Inside an `if`: HLSL's
+    // && does not short-circuit, and the bin walk is not free.
+    if (p.overhang_strength > 0.0f) p.overhang_strength *= real_site_overhang_keep(x, z);
 
     float d = layer6_density(x, y, z, h, p, w_overhang_freq, w_overhang_scale,
                              w_cave_freq, w_cave_carve, w_s_overhang, w_s_cave, voxel);

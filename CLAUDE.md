@@ -51,8 +51,11 @@ default so every existing tree builds the mesh it did.
 a negative depth), a sunken stone circle (wetland) and a classical karst ruin
 (rift; a pad), each with a site-bound stone kind kept to a RING round the
 site (`site_ring_m`: the kerb, the circle, the colonnade); rock kinds have two
-more mesh families, `standing` and `column`. Rift's 0.70 overhang buries the
-ruin's pad and the aqueduct's trench (gaps.md).
+more mesh families, `standing` and `column`. **Since v44 layer 6's overhang
+fades out over every stamped site's footprint and shoulder** (field.h
+`site_overhang_keep`, CPU and GPU), so a stamped floor is the real floor: a
+site pad's 3D relief 25.00 m -> 0.25 m, the aqueduct a flooded channel again.
+`validate --no-site-flatten` / `BIOMES_L0="site_flatten=0"` is the A/B.
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

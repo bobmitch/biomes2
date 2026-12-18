@@ -3240,6 +3240,7 @@ int main(int argc, char** argv) {
         // ADR-021 decision 4 (revised): the mountains, off.
         else if (!std::strcmp(argv[i], "--no-mountains"))                 wp.mountains = false;
         else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
+        else if (!std::strcmp(argv[i], "--no-site-flatten"))              wp.site_flatten = false;
         else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
         else if (!std::strcmp(argv[i], "--no-wall-face"))                 wp.wall_face = false;
         else if (!std::strcmp(argv[i], "--no-talus"))                     wp.wall_talus = false;

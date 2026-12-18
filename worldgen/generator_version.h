@@ -707,7 +707,13 @@ namespace worldgen {
 //      wetland, and a classical karst ruin in rift (a pad). A rock kind may
 //      keep to a RING round its site's middle (site_ring_m): the barrow's
 //      kerb, the circle, the colonnade.
-static const int kGeneratorVersion = 43;
+//  44  Layer 6's overhang FADES OUT over a stamped site's footprint and
+//      shoulder (field.h site_overhang_keep, CPU and GPU), so a stamped floor
+//      is the real floor: a pad level to 0.000 m in the heightfield carried up
+//      to 25 m of 3D relief since layer 11 shipped, the karst ruin's pad 7 m
+//      of rock and the aqueduct's trench was filled back in. `site_flatten=0`
+//      / validate --no-site-flatten is v43's ground.
+static const int kGeneratorVersion = 44;
 
 }  // namespace worldgen
 
