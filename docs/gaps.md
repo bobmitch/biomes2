@@ -3297,7 +3297,14 @@ trees and creatures re-derived, and the override saved with the world.
 ADR-021 phase 7, which would wire the reveal to the true mountain, is
 DEFERRED (2026-12-18) while the early game is refined.
 
-## `--fell` phase 11 is intermittent (2026-12-18)
+## `--fell` phase 11 is intermittent (2026-12-18) -- FIXED the same day
+
+The phase now waits until every felled piece is asleep (the navmesh's
+`resting`, which is `rest_body`'s verdict), up to 12 s, before its quiet
+second starts, and fails as NEVER SETTLED if one never sleeps. Four runs
+pass; one of them waited 6.33 s for a piece still creeping, which the fixed
+1.5 s would have counted. What it said before:
+
 
 "A log rolling: at rest for a second it threw 0 bursts" read 1 burst on one
 run in three at v48 with nothing changed between the runs: whether the half

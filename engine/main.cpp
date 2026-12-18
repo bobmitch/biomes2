@@ -33165,18 +33165,36 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_felling.update(g_feet[0], g_feet[2], dt_s);
                 frame(t11);
             };
-            for (float e = 0.0f; e < 1.5f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
+            // WAIT FOR REST, not for a fixed time. Whether the half has
+            // fully settled after a fixed 1.5 s was the physics' own
+            // run-to-run variance, and a log still creeping over kRestSpeed
+            // owes a burst -- correctly -- which failed the control one run
+            // in three. Every piece asleep (rest_body's verdict, the
+            // navmesh's `resting`), up to 12 s, then a second of quiet.
+            std::vector<engine::TreeFelling::Shape> sh11;
+            float waited11 = 0.0f;
+            bool settled11 = false;
+            for (; waited11 < 12.0f; waited11 += 1.0f / 60.0f) {
+                sh11.clear();
+                g_felling.shapes(sh11);
+                bool all = true;
+                for (size_t i = 0; i < sh11.size(); ++i)
+                    if (sh11[i].capsule && !sh11[i].resting) { all = false; break; }
+                if (all && waited11 >= 0.5f) { settled11 = true; break; }
+                step11(1.0f / 60.0f);
+            }
             g_felling.reset_fx();
             for (float e = 0.0f; e < 1.0f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
             const int rest_bursts = g_felling.fx().roll_bursts;
             const bool kicked = g_felling.roll_piece(tree.id, 4.0f);
             for (float e = 0.0f; e < 2.5f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
             const engine::TreeFelling::FxStats& rf = g_felling.fx();
-            const bool roll_ok = kicked && rest_bursts == 0 && rf.roll_bursts > 0 && rf.roll_grit > 0 &&
+            const bool roll_ok = settled11 && kicked && rest_bursts == 0 && rf.roll_bursts > 0 && rf.roll_grit > 0 &&
                                  rf.roll_dust > 0;
-            std::fprintf(f, "\n11. a log rolling: at rest for a second it threw %d bursts (0 wanted);\n"
-                            "   set rolling at 4 m/s%s it lost %.0f J to the ground and threw %d\n"
+            std::fprintf(f, "\n11. a log rolling: every piece asleep after %.2f s%s; at rest for a second\n"
+                            "   it threw %d bursts (0 wanted); set rolling at 4 m/s%s it lost %.0f J to the ground and threw %d\n"
                             "   bursts -- %d grit, %d dust: %s\n",
+                         double(waited11), settled11 ? "" : " (NEVER SETTLED)",
                          rest_bursts, kicked ? "" : " (NO PIECE TO ROLL)", rf.roll_joules,
                          rf.roll_bursts, rf.roll_grit, rf.roll_dust, roll_ok ? "ok" : "FAIL");
             if (!roll_ok) verdict_fail = 1;
