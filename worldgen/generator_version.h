@@ -695,7 +695,13 @@ namespace worldgen {
 //      stay. Forest's overhang is NOT raised: placed caves charge
 //      overhang_strength x overhang_scale against their rock cover, so 0.15
 //      already took forest's guaranteed 2 caves a km2 to 1.72 (floor 1.8).
-static const int kGeneratorVersion = 41;
+//  42  ADR-021 phase 6b: four species APPENDED to layer 8 (so every older
+//      id holds): apple (meadows, beside the birch), cypress and olive (rift,
+//      which had no trees: density 0.22, cover 0.45) and grey_willow
+//      (wetland's dead grey willow; snag 1.5 -> 0.5 beside it). A species
+//      added to the list moves every biome's species pick where it is
+//      planted, and the pick feeds the hash.
+static const int kGeneratorVersion = 42;
 
 }  // namespace worldgen
 

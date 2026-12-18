@@ -3221,3 +3221,21 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   refused. And it is measured at 60 m, so an islet under that can be
   touched; validate's cell-level landmass count (39.2 against 39.8 with the
   mountains off) is the reading that would catch a merge.
+
+## ADR-021 phase 6: forest's karst overhangs wait for 6e (2026-12-17)
+
+- **Forest's `overhang_strength` stays 0.10.** ADR-021's table asks for
+  karst overhangs in the old-growth woods ("overhang_strength up"), and
+  phase 6a tried 0.15, 0.20 and 0.30. The placed-cave cover rule
+  (`shape_cave`'s `covered`) charges `overhang_strength x overhang_scale`
+  against every path point's rock cover -- the guard against daylight
+  through a roof thinner than the near field's 1 m grid -- so forest's
+  guaranteed 2 caves a km2 fell to 1.93 -> 1.72 at 0.15, 1.26 at 0.20 and
+  0.43 at 0.30 over 30 seeds, against a 1.8 floor. Deeper caves made it
+  worse: the binding stretch is just behind the mouth, shallow whatever the
+  tunnel's final depth.
+- **What unblocks it**: phase 6e's 3D density work (highland strata,
+  badlands arches) -- a karst carve in the density, bounded and placed away
+  from cave mouths, instead of layer 6's global overhang reach that every
+  cave has to budget for. Or a cover rule that charges the overhang only
+  where the term can actually drop the surface over the path.

@@ -26,7 +26,10 @@
 
 namespace engine {
 
-enum class TreeForm : uint32_t { Broadleaf = 0, Weeping, Conifer, Pine, Shrub, Snag };
+// Columnar (ADR-021 phase 6b): a narrow spindle of upswept sprays, the
+// cypress. Gnarled: a short twisting trunk splitting into leaning stems under a
+// low broad crown, the olive.
+enum class TreeForm : uint32_t { Broadleaf = 0, Weeping, Conifer, Pine, Shrub, Snag, Columnar, Gnarled };
 
 // Vertex kinds, read by the shader.
 enum TreeVertexKind : uint32_t {
@@ -49,6 +52,12 @@ struct TreeLook {
     float nominal_height = 15.0f; // metres the mesh is built at
     float bend = 1.0f;            // how far the wind bends it: a birch more, a spruce less (tree_sway.h)
     float roots = 1.0f;           // the root flare and buttresses at the base: a beech's more, a birch's less
+    // ADR-021 phase 6b, all 0 / false by default so every existing species
+    // builds exactly the mesh it did. `spread` lays a broadleaf's limbs
+    // flatter (0 as before, 1 near level: an apple); `twist` multiplies how
+    // far the trunk's axis wanders (by 1 + 4 x twist: an olive's).
+    float spread = 0.0f;
+    float twist = 0.0f;
     // How hard the wood is to cut: the least axe `tier` (items.json's
     // tool.tier) that bites into it -- 1 a wooden axe, 2 stone, 3 none yet.
     // Gameplay, read by felling; worldgen never sees it.

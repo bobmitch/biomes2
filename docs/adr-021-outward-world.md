@@ -777,7 +777,27 @@ look-only step can be reverted on its own:
   30 seeds (floor 1.8), and deeper caves made it WORSE -- the binding stretch
   is just behind the mouth, shallow whatever the tunnel's final depth. Karst
   overhangs in the woods need the cave rule or the guarantee to give.
-- 6b new species; 6c barrow, sunken megalith, karst ruins; 6d karst
+- **6b (v42), four species APPENDED** (every older id holds). **apple**
+  (meadows, weight 2 beside the birch): the broadleaf form with a new
+  `shape.spread`, which ends the trunk lower and lays the limbs flatter, so
+  it forks low into a broad crown; hardness 1. **cypress** (rift): a new
+  `columnar` form, a spindle of steeply upswept sprays carrying clumps of
+  scale foliage; hardness 3. **olive** (rift): a new `gnarled` form, a short
+  trunk whose axis wanders far (`shape.twist`) splitting into two or three
+  kinked, leaning stems under a low, broad, grey-green crown; hardness 2.
+  **grey_willow** (wetland, the dead grey willow): the existing `snag` form
+  with its own numbers -- pale bleached bark, a thick trunk, nine broken
+  limbs -- because a snag is already a dead tree and costs no mesh code,
+  where a sparse weeping willow would need a strand-thinning path and would
+  still read as living. Rift gets its first trees block (0.22, 0.45: 24
+  trees a hectare over 200 seeds, from 3). Two things found on the way:
+  the willow's narrow leaf masks are cut for long STRAND cards, and on a
+  broadleaf's square clusters they cut nearly everything away (an olive
+  with them drew bare); and **an aqueduct's trench is buried by rift's
+  overhang term** -- at the trench floor the heightfield reads -11.7 m and
+  layer 6 lifts the real surface 8.6 m back up (overhang 0.70), so from the
+  air it is a pocked groove with pools in it, not a flooded channel (6d).
+- 6c barrow, sunken megalith, karst ruins; 6d karst
   terraces; 6e highland strata and badlands arches; 6f ground scans.
 
 ### Phase 7: progression rewired

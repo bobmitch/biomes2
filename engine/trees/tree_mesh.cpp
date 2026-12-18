@@ -329,7 +329,7 @@ void build_trunk(Builder& b, TreeMesh& m, const TreeLook& L, float H, float top_
     V3 off(0, 0, 0);
     for (int i = 1; i <= segs; ++i) {
         const float y = kCutHeight + (top - kCutHeight) * float(i) / float(segs);
-        off = off + V3(rng.range(-1, 1), 0, rng.range(-1, 1)) * (0.012f * H / segs * 3.0f);
+        off = off + V3(rng.range(-1, 1), 0, rng.range(-1, 1)) * (0.012f * H / segs * 3.0f * (1.0f + 4.0f * L.twist));
         Node k;
         k.p = V3(off.x, y, off.z);
         k.r = rad_at(y);
@@ -425,17 +425,22 @@ void twig_clusters(Builder& b, const std::vector<Node>& br, float leaf, int twig
 
 void build_broadleaf(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, bool weeping, Rng& rng) {
     std::vector<V3> axis; std::vector<float> rad;
-    build_trunk(b, m, L, H, 0.88f, 0.3f, lod == 0 ? 10 : 6, rng, axis, rad);
+    // `spread` also ends the trunk lower, so the limbs fork from a short bole
+    // (an apple's); at 0 this is exactly the old 0.88.
+    const float ttop = 0.88f - 0.48f * L.spread;
+    build_trunk(b, m, L, H, ttop, 0.3f + 0.3f * L.spread, lod == 0 ? 10 : 6, rng, axis, rad);
     const float cb = L.crown_start * H;
     Crown cr; cr.cy = 0.5f * (cb + H); cr.rx = L.crown_radius * H; cr.ry = 0.5f * (H - cb);
     const int limbs = L.limbs + int(rng.uni() * 3.0f);
     const float leaf = L.leaf_size * (lod == 0 ? 1.0f : 1.9f);
     for (int k = 0; k < limbs; ++k) {
-        const float y = cb + (0.88f * H - cb) * (0.04f + 0.86f * (float(k) + rng.uni() * 0.6f) / float(limbs));
+        const float y = cb + (ttop * H - cb) * (0.04f + 0.86f * (float(k) + rng.uni() * 0.6f) / float(limbs));
         V3 sp; float sr;
         trunk_at(axis, rad, y, sp, sr);
         const float az = float(k) * 2.39996f + rng.range(-0.3f, 0.3f);
-        const float rise = weeping ? rng.range(0.15f, 0.45f) : rng.range(0.45f, 1.0f) + 0.4f * (y - cb) / (H - cb);
+        // `spread` flattens the limbs (an apple's), with no change to the draws.
+        const float rise = weeping ? rng.range(0.15f, 0.45f)
+                                   : (rng.range(0.45f, 1.0f) + 0.4f * (y - cb) / (H - cb)) * (1.0f - 0.45f * L.spread);
         const V3 d = norm(V3(std::cos(az), rise, std::sin(az)));
         float Ln = cr.fit(sp, d, cr.rx * 1.6f) * rng.range(0.8f, 1.0f);
         // Limbs a third of the trunk where they leave it, twigs a third of
@@ -615,6 +620,92 @@ void build_snag(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, Rn
     }
 }
 
+// ADR-021 phase 6b: the cypress. A narrow spindle -- widest a third of the
+// way up the crown, closing to a point at the top -- of short, steeply
+// upswept branches each carrying dense clumps of scale foliage (needle
+// cards in random planes, which is what reads as a column of dark fuzz rather
+// than the conifer's tiers).
+void build_columnar(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, Rng& rng) {
+    std::vector<V3> axis; std::vector<float> rad;
+    build_trunk(b, m, L, H, 0.97f, 0.1f, lod == 0 ? 8 : 5, rng, axis, rad);
+    const float cb = L.crown_start * H;
+    const float rmax = L.crown_radius * H;
+    Crown cr; cr.cy = 0.5f * (cb + H); cr.rx = rmax; cr.ry = 0.5f * (H - cb);
+    const float leaf = L.leaf_size * (lod == 0 ? 1.0f : 1.7f);
+    auto profile = [&](float y) {
+        const float t = clamp01((y - cb) / std::max(1e-3f, H - cb));
+        const float u = t < 0.3f ? 0.6f + 0.4f * t / 0.3f : (1.0f - t) / 0.7f;
+        return rmax * std::sqrt(std::max(0.0f, u)) + 0.1f;
+    };
+    const float step = lod == 0 ? std::max(0.35f, H / 42.0f) : std::max(0.7f, H / 21.0f);
+    for (float y = cb; y < 0.97f * H; y += step * rng.range(0.85f, 1.15f)) {
+        V3 sp; float sr;
+        trunk_at(axis, rad, y, sp, sr);
+        const int nb = (lod == 0 ? 4 : 3) + int(rng.uni() * 2.0f);
+        const float az0 = rng.range(0.0f, 2.0f * kPi);
+        for (int k = 0; k < nb; ++k) {
+            const float az = az0 + 2.0f * kPi * (float(k) + rng.range(-0.25f, 0.25f)) / float(nb);
+            const V3 d = norm(V3(std::cos(az), rng.range(1.4f, 2.6f), std::sin(az)));
+            const float horiz = std::sqrt(d.x * d.x + d.z * d.z);
+            const float Ln = profile(y) * rng.range(0.8f, 1.1f) / std::max(0.3f, horiz);
+            std::vector<Node> br = branch_nodes(sp, d, Ln, std::max(0.012f, sr * 0.3f), 0.006f, 0.1f, 3, 0.15f, 0.55f, &cr, rng);
+            if (lod == 0 && Ln > 0.9f) b.tube(br, 3);
+            const int clumps = lod == 0 ? 2 : 1;
+            for (int c = 0; c < clumps; ++c) {
+                const size_t ni = br.size() - 1 - std::min<size_t>(br.size() - 1, size_t(c * 2));
+                leaf_cluster(b, br[ni].p, leaf, lod == 0 ? 3 : 2, kKindNeedle, cr, 0.6f, rng);
+            }
+        }
+    }
+    // The tip.
+    leaf_cluster(b, V3(axis.back().x, 0.97f * H, axis.back().z), leaf * 0.8f, 3, kKindNeedle, cr, 0.8f, rng);
+}
+
+// ADR-021 phase 6b: the olive. A short, thick trunk whose axis wanders far
+// (TreeLook::twist), splitting at about a third of the height into two or
+// three stems that lean out and wander as they go, under a low, broad,
+// open crown of small narrow leaves. The trunk keeps build_trunk's profile
+// and cut, so felling, stumps and logs need nothing new; the stems are
+// branches to them, as a broadleaf's limbs are.
+void build_gnarled(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, Rng& rng) {
+    std::vector<V3> axis; std::vector<float> rad;
+    build_trunk(b, m, L, H, 0.36f, 0.8f, lod == 0 ? 10 : 6, rng, axis, rad);
+    const V3 fork = axis.back();
+    const float fr = rad.back();
+    const float cb = L.crown_start * H;
+    Crown cr; cr.cy = 0.5f * (cb + H); cr.rx = L.crown_radius * H; cr.ry = 0.5f * (H - cb);
+    const float leaf = L.leaf_size * (lod == 0 ? 1.0f : 1.9f);
+    const int stems = 2 + int(rng.uni() * 2.0f);
+    const float az0 = rng.range(0.0f, 2.0f * kPi);
+    for (int s = 0; s < stems; ++s) {
+        const float az = az0 + 2.0f * kPi * (float(s) + rng.range(-0.2f, 0.2f)) / float(stems);
+        const V3 d = norm(V3(std::cos(az), rng.range(0.9f, 1.6f), std::sin(az)));
+        const float Ls = cr.fit(fork, d, 0.75f * H) * rng.range(0.7f, 0.9f);
+        std::vector<Node> stem = branch_nodes(fork, d, Ls, fr * 0.72f, fr * 0.22f, 0.15f, 6, 0.1f, 0.4f, &cr, rng);
+        // Wander the stem harder than branch_nodes does: an olive's limbs kink.
+        for (size_t i = 2; i < stem.size(); ++i)
+            stem[i].p = stem[i].p + V3(rng.range(-1, 1), rng.range(-0.4f, 0.4f), rng.range(-1, 1)) * (0.06f * Ls * L.twist);
+        b.tube(stem, lod == 0 ? 8 : 5);
+        const int limbs = std::max(2, L.limbs / stems) + int(rng.uni() * 2.0f);
+        for (int k = 0; k < limbs; ++k) {
+            const float t = 0.45f + 0.5f * (float(k) + rng.uni() * 0.6f) / float(limbs);
+            const size_t ni = std::min(stem.size() - 2, size_t(t * (stem.size() - 1)));
+            const V3 at = stem[ni].p;
+            const V3 sd0 = norm(stem[ni + 1].p - stem[ni].p);
+            V3 ld = rotate(sd0, perp(sd0), rng.range(0.5f, 1.1f));
+            ld = rotate(ld, sd0, rng.range(0.0f, 2.0f * kPi));
+            ld = norm(ld + norm(V3(at.x, 0.0f, at.z) + V3(1e-3f, 0, 0)) * 0.6f + V3(0, 0.25f, 0));
+            const float Ll = cr.fit(at, ld, 0.4f * H) * rng.range(0.6f, 1.0f);
+            std::vector<Node> limb = branch_nodes(at, ld, Ll, (std::min)(stem[ni].r * 0.5f, 0.03f * Ll + 0.02f), 0.008f,
+                                                  0.2f, 4, 0.4f, 0.8f, &cr, rng);
+            if (lod == 0 || limb[0].r > 0.05f) b.tube(limb, lod == 0 ? 5 : 3);
+            twig_clusters(b, limb, leaf, lod == 0 ? 4 : 2, lod == 0 ? 4 : 3, kKindLeaf, cr, rng);
+            leaf_cluster(b, limb.back().p, leaf, lod == 0 ? 4 : 3, kKindLeaf, cr, 0.85f, rng);
+        }
+        leaf_cluster(b, stem.back().p, leaf, lod == 0 ? 5 : 3, kKindLeaf, cr, 0.8f, rng);
+    }
+}
+
 }  // namespace
 
 bool load_tree_looks(const worldgen::ArchetypeTable& table, const char* json_path,
@@ -633,6 +724,8 @@ bool load_tree_looks(const worldgen::ArchetypeTable& table, const char* json_pat
             else if (f == "pine") l.form = TreeForm::Pine;
             else if (f == "shrub") l.form = TreeForm::Shrub;
             else if (f == "snag") l.form = TreeForm::Snag;
+            else if (f == "columnar") l.form = TreeForm::Columnar;
+            else if (f == "gnarled") l.form = TreeForm::Gnarled;
             else { error = "tree form '" + f + "' is not one the mesh generator knows"; return false; }
             if (sp[i].has("shape")) {
                 const jsonlite::Value& s = sp[i].at("shape");
@@ -651,6 +744,10 @@ bool load_tree_looks(const worldgen::ArchetypeTable& table, const char* json_pat
                 if (s.has("bark_scan")) l.bark_scan = s.string("bark_scan");
                 if (s.has("bend")) l.bend = float(s.number("bend"));
                 if (s.has("roots")) l.roots = float(s.number("roots"));
+                if (s.has("spread")) l.spread = float(s.number("spread"));
+                if (s.has("twist")) l.twist = float(s.number("twist"));
+                if (l.spread < 0.0f || l.spread > 1.0f || l.twist < 0.0f || l.twist > 2.0f)
+                    throw std::runtime_error("tree species " + std::to_string(i) + ": spread is 0 to 1 and twist 0 to 2");
             }
             if (sp[i].has("hardness")) {
                 l.hardness = int(sp[i].number("hardness"));
@@ -685,6 +782,8 @@ TreeModel build_tree_model(const TreeLook& look, uint32_t species, uint32_t vari
         case TreeForm::Pine:      build_pine(b, m, look, H, lod, rng); break;
         case TreeForm::Shrub:     build_shrub(b, m, look, H, lod, rng); break;
         case TreeForm::Snag:      build_snag(b, m, look, H, lod, rng); break;
+        case TreeForm::Columnar:  build_columnar(b, m, look, H, lod, rng); break;
+        case TreeForm::Gnarled:   build_gnarled(b, m, look, H, lod, rng); break;
         }
     }
     float rmax = 0.0f, top = 0.0f;

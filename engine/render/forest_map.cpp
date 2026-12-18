@@ -60,7 +60,7 @@ bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks,
         const TreeLook* lk = s < looks.size() ? &looks[s] : nullptr;
         crown[s] = lk ? lk->crown_radius : 0.35f;
         for (int k = 0; k < 3; ++k) leaf[s * 3 + k] = lk ? srgb_lin(lk->leaf[k]) : 0.05f;
-        conifer[s] = lk && (lk->form == TreeForm::Conifer || lk->form == TreeForm::Pine) ? 1.0f : 0.0f;
+        conifer[s] = lk && (lk->form == TreeForm::Conifer || lk->form == TreeForm::Pine || lk->form == TreeForm::Columnar) ? 1.0f : 0.0f;
     }
 
     std::atomic<int> next_row(0), forested(0), land(0);

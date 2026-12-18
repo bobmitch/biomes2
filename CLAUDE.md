@@ -42,6 +42,11 @@ is steep). Forest's overhang is NOT raised: a placed cave charges
 `overhang_strength x overhang_scale` against its rock cover, and 0.15 already
 cost forest its guaranteed caves (ADR-021 phase 6). `validate --tree-sites <seed> --tree-sites-at x z` lists the
 nearest and TALLEST tree of each species round a point.
+**Phase 6b is built (v42)**: apple (meadows), cypress and olive (rift, its
+first trees) and grey_willow (wetland's dead grey willow, the `snag` form
+with pale bark), appended so no older species id moves. Two new mesh forms
+(`columnar`, `gnarled`) and two shape numbers (`spread`, `twist`), all 0 by
+default so every existing tree builds the mesh it did.
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
