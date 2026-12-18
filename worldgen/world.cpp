@@ -25,6 +25,9 @@ static BiomeProfile profile_of(const BiomeArchetype& a) {
     p.flatness       = a.flatness;
     p.detail_amp     = a.detail_amp;
     p.detail_fine_amp = a.detail_fine_amp;
+    p.terrace_step   = a.terrace_step;
+    p.terrace_riser  = a.terrace_riser;
+    p.terrace_fine   = a.terrace_fine;
     p.overhang_strength = a.overhang_strength;
     p.cave_density      = a.cave_density;
     p.cave_depth_min    = a.cave_depth_min;
@@ -1293,6 +1296,9 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
     p.flatness = 1.0f;
     p.detail_amp = 0.0f;
     p.detail_fine_amp = 0.0f;
+    p.terrace_step = 0.0f;
+    p.terrace_riser = 1.0f;
+    p.terrace_fine = 1.0f;
     p.overhang_strength = 0.0f;
     p.cave_density = 0.0f;
     p.cave_depth_min = 0.0f;

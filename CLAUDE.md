@@ -56,6 +56,16 @@ fades out over every stamped site's footprint and shoulder** (field.h
 `site_overhang_keep`, CPU and GPU), so a stamped floor is the real floor: a
 site pad's 3D relief 25.00 m -> 0.25 m, the aqueduct a flooded channel again.
 `validate --no-site-flatten` / `BIOMES_L0="site_flatten=0"` is the A/B.
+**Phase 6d is built (v46)**: karst TERRACES as a biome height profile -- a
+row's `terrace` (`step_m`, `riser`, `fine`; rift 16 m, 0.3, 0.1) quantises the
+biome's own coarse octaves into treads before the blend (field.h
+`layer4_terrace`), and rift's overhang is 0.25 (was 0.70) so they read. The
+risers do NOT widen with the voxel: that changed the terrace's shape between
+LODs and failed LOD agreement (1.46 at 4 voxels); at 1 it is 0.79.
+`layer4_profile` is one fbm loop now (three blew FXC's register budget),
+bit-identical for every biome without terraces. `validate --height-line x0 z0
+x1 z1` prints terrain_height along a line on seed 0; `--site-list <seed>`
+lists every layer 11 site.
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

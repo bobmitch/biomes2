@@ -3121,6 +3121,10 @@ int main(int argc, char** argv) {
     bool tree_sites = false;
     uint64_t tree_sites_seed = 0;
     float tree_sites_cx = 0.0f, tree_sites_cz = 0.0f;   // --tree-sites-at: search round here
+    bool height_line = false;                            // --height-line x0 z0 x1 z1: raw seed 0, every 2 m
+    float hl[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    bool site_list = false;                              // --site-list <seed>: every layer 11 site, raw seed
+    unsigned long long site_list_seed = 0;
     bool entrance_section = false;
     bool cave_sites = false;
     bool rock_sites = false;
@@ -3193,6 +3197,14 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--tree-sites") && i + 1 < argc) {
             tree_sites = true;
             tree_sites_seed = std::strtoull(argv[++i], nullptr, 10);
+        }
+        else if (!std::strcmp(argv[i], "--height-line") && i + 4 < argc) {
+            height_line = true;
+            for (int k = 0; k < 4; ++k) hl[k] = static_cast<float>(std::atof(argv[++i]));
+        }
+        else if (!std::strcmp(argv[i], "--site-list") && i + 1 < argc) {
+            site_list = true;
+            site_list_seed = std::strtoull(argv[++i], nullptr, 10);
         }
         else if (!std::strcmp(argv[i], "--tree-sites-at") && i + 2 < argc) {
             tree_sites_cx = static_cast<float>(std::atof(argv[++i]));
@@ -3540,6 +3552,34 @@ int main(int argc, char** argv) {
                     sum_count, mouth_sealed, mouth_shallow);
         std::printf("mean reach: a shaft finds cave air %.0f m below the surface\n",
                     sum_count > 0.0 ? sum_reach / sum_count : 0.0);
+        return 0;
+    }
+
+    if (height_line) {
+        // terrain_height along a line on the engine's seed 0, every 2 m, at
+        // full detail (voxel 0): what the heightfield itself holds, so a
+        // shape in the field can be told from what the mesher makes of it.
+        const SeedWorld w = build_world(0, wp, table, ap);
+        const float dx = hl[2] - hl[0], dz = hl[3] - hl[1];
+        const float L = std::sqrt(dx * dx + dz * dz);
+        const int n = static_cast<int>(L / 2.0f);
+        for (int k = 0; k <= n; ++k) {
+            const float t = n > 0 ? static_cast<float>(k) / n : 0.0f;
+            const float x = hl[0] + dx * t, z = hl[1] + dz * t;
+            std::printf("%7.1f  %8.2f\n", L * t, terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / wp.radius));
+        }
+        return 0;
+    }
+
+    if (site_list) {
+        // Every layer 11 site of a RAW seed (the engine's), kind and middle,
+        // with the level -- to frame a still on one, or on two together.
+        const SeedWorld w = build_world(site_list_seed, wp, table, ap);
+        for (size_t i = 0; i < w.sites.size(); ++i) {
+            const SeedWorld::Site& st = w.sites[i];
+            std::printf("%-18s (%.0f, %.1f, %.0f)\n", table.sites.kinds[static_cast<size_t>(st.kind)].name.c_str(),
+                        st.x, st.level, st.z);
+        }
         return 0;
     }
 

@@ -275,6 +275,9 @@ BiomeProfile profile_of(int b) {
     p.cave_depth_max = a2.z;
     p.detail_amp = a2.w;
     p.detail_fine_amp = a5.x;
+    p.terrace_step = a5.y;
+    p.terrace_riser = a5.z;
+    p.terrace_fine = a5.w;
     return p;
 }
 
@@ -289,6 +292,9 @@ BiomeProfile empty_profile() {
     p.flatness = 1.0f;
     p.detail_amp = 0.0f;
     p.detail_fine_amp = 0.0f;
+    p.terrace_step = 0.0f;
+    p.terrace_riser = 1.0f;
+    p.terrace_fine = 1.0f;
     p.overhang_strength = 0.0f;
     p.cave_density = 0.0f;
     p.cave_depth_min = 0.0f;

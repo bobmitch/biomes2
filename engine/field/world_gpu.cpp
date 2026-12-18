@@ -250,6 +250,9 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             // Row 5: shape that did not fit in rows 0-2 (rows 3-4 are the
             // surface material, which the mesher reads at a fixed offset).
             p[20] = table_[i].detail_fine_amp;
+            p[21] = table_[i].terrace_step;     // ADR-021 6d
+            p[22] = table_[i].terrace_riser;
+            p[23] = table_[i].terrace_fine;
         }
         UPLOAD(archetypes_, a.data(), a.size() * 4, "archetype buffer");
     }

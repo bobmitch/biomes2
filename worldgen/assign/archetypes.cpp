@@ -833,6 +833,15 @@ ArchetypeTable load_archetypes(const std::string& path) {
         b.flatness       = static_cast<float>(e.number("flatness"));
         b.detail_amp     = e.has("detail") ? static_cast<float>(e.number("detail")) : 0.0f;
         b.detail_fine_amp = e.has("detail_fine") ? static_cast<float>(e.number("detail_fine")) : 0.0f;
+        if (e.has("terrace")) {
+            const jsonlite::Value& tv = e.obj.at("terrace");
+            b.terrace_step  = static_cast<float>(tv.number("step_m"));
+            b.terrace_riser = static_cast<float>(tv.number("riser"));
+            b.terrace_fine  = static_cast<float>(tv.number("fine"));
+            if (!(b.terrace_step > 0.0f && b.terrace_riser > 0.0f && b.terrace_riser < 1.0f &&
+                  b.terrace_fine >= 0.0f && b.terrace_fine <= 1.0f))
+                throw std::runtime_error("archetypes: " + b.name + " terrace needs step_m > 0, 0 < riser < 1 and 0 <= fine <= 1");
+        }
         b.flat_chance    = e.has("flats") ? static_cast<float>(e.number("flats")) : 0.0f;
         if (b.detail_amp < 0.0f || b.detail_fine_amp < 0.0f || b.flat_chance < 0.0f || b.flat_chance > 1.0f)
             throw std::runtime_error("archetypes: " + b.name +

@@ -47,6 +47,11 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     p.gain = 0.5f;
     p.ridge_blend = 0.3f;
     p.flatness = 1.2f;
+    p.detail_amp = 0.0f;
+    p.detail_fine_amp = 0.0f;
+    p.terrace_step = 8.0f;
+    p.terrace_riser = 0.35f;
+    p.terrace_fine = 0.3f;
     p.overhang_strength = 0.4f;
     p.cave_density = 0.5f;
     p.cave_depth_min = 8.0f;

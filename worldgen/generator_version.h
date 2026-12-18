@@ -715,7 +715,11 @@ namespace worldgen {
 //      / validate --no-site-flatten is v43's ground.
 //  45  The same fade over layer 5b's FLAT sites, pad and shoulder (v44 did
 //      layer 11's sites only), gated on the same `site_flatten` A/B.
-static const int kGeneratorVersion = 45;
+//  46  ADR-021 phase 6d: karst TERRACES in rift's height profile (a
+//      biome's `terrace`: step_m, riser; field.h layer4_terrace, applied to
+//      the biome's own height before the blend and faded with the voxel so
+//      LODs agree), and rift's overhang 0.70 -> 0.25 so the steps read.
+static const int kGeneratorVersion = 46;
 
 }  // namespace worldgen
 

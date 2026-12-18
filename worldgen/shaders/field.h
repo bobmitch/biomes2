@@ -667,6 +667,10 @@ struct BiomeProfile {
     float flatness;
     float detail_amp;    // metres of the shared micro-relief (layer4_detail)
     float detail_fine_amp;  // ... and of the fine band, a second field of its own
+    // ADR-021 phase 6d: karst TERRACES (layer4_terrace); step 0 is none.
+    float terrace_step;     // metres between treads
+    float terrace_riser;    // the share of a step that is the riser, 0..1
+    float terrace_fine;     // how much of the fine octaves rides on the treads
     // layer 6
     float overhang_strength;
     float cave_density;
@@ -674,12 +678,77 @@ struct BiomeProfile {
     float cave_depth_max;
 };
 
+// ADR-021 phase 6d: karst TERRACES. A height quantised into treads `step`
+// metres apart, each joined to the next by a riser that is `riser` of a
+// step wide (smoothstep across it), centred on the half step so the mean
+// height is kept. A riser multiplies the slope by 1 / riser -- and with it
+// any difference the octave fade leaves between LODs -- so the riser WIDENS
+// with the voxel (never under kTerraceVoxels voxels of height) and at a voxel
+// a step's size the terraces are gone: they fade like an octave does, which
+// is the LOD gotcha's rule. floor is in the dialect (invariant 9); applied to
+// one biome's height before the blend, never to a noise parameter.
+//
+// kTerraceVoxels is ONE, and that was measured, not reasoned: the input is
+// the coarse octaves alone (kTerraceDrop), which are the same at every LOD
+// finer than ~50 m, so a sharp riser costs LOD agreement nothing there --
+// what costs it is a DIFFERENT terrace shape at a coarse LOD than at LOD 0.
+// Over 200 seeds the worst LOD reads 0.98 of a voxel at 3 and 1.46 at 4
+// (FAIL); at 1 the terraces keep their shape until a step is a voxel tall.
+#define kTerraceVoxels 1.0f
+// The terraces are cut from all but the last kTerraceDrop octaves: rift's
+// rough upper octaves (gain 0.56, ridged) carried a height back and forth
+// across a riser every few metres, so a tread read as a jitter of +-3 m.
+#define kTerraceDrop 3
+
+WG_FN float layer4_terrace(float h, float base, float step, float riser, float voxel) {
+    if (step <= 0.0f) return h;
+    float w = riser;
+    const float wmin = kTerraceVoxels * voxel / step;
+    if (w < wmin) w = wmin;
+    if (w >= 1.0f) return h;
+    const float k = (h - base) / step;
+    const float f = floor(k);
+    const float t = k - f;
+    const float u = wg_saturate((t - 0.5f + 0.5f * w) / w);
+    const float s = u * u * (3.0f - 2.0f * u);
+    // At w -> 1 this is base + step * (f + smooth t): the identity's shape,
+    // so the fade into "no terraces" has no step of its own.
+    return base + step * (f + s);
+}
+
 // One biome's profile, in metres.
+//
+// ONE loop, written out here rather than calling fbm_shaped twice, because
+// FXC inlines everything and this function is inlined per biome cell and per
+// field evaluation: a second and third fbm loop for the terraced path took a
+// shader over the 4096 temp-register limit (X4505, CLAUDE.md). The loop is
+// fbm_shaped's own arithmetic in fbm_shaped's order, so for a biome without
+// terraces (oc == octaves, every octave into `sc`) the result is the same to
+// the bit and nothing else moves.
 WG_FN float layer4_profile(float x, float z, float freq, BiomeProfile p, uint seed, float voxel) {
-    const float n = fbm_shaped(x * freq, z * freq, p.octaves, p.lacunarity, p.gain, p.ridge_blend, seed, 1.0f / freq, voxel);
-    const float t = wg_saturate(n * 0.5f + 0.5f);
-    const float shaped = flatness_curve(t, p.flatness);
-    return p.base_elevation + p.amplitude * (shaped * 2.0f - 1.0f);
+    const int oc = (p.terrace_step > 0.0f && p.octaves > kTerraceDrop) ? p.octaves - kTerraceDrop : p.octaves;
+    const float bx = x * freq, bz = z * freq, bp = 1.0f / freq;
+    float amp = 1.0f, f = 1.0f, sc = 0.0f, sf = 0.0f, norm = 0.0f;
+    for (int o = 0; o < p.octaves; o = o + 1) {
+        const float n = simplex2(bx * f, bz * f, seed + asuint(o) * 0x9E3779B1u);
+        const float ridged = 1.0f - 2.0f * crest_abs(n, kCrestRound);
+        const float v = n * (1.0f - p.ridge_blend) + ridged * p.ridge_blend;
+        const float w = octave_weight(bp / f, voxel);
+        if (o < oc) sc = sc + amp * w * v;
+        else        sf = sf + amp * w * v;
+        norm = norm + amp;
+        amp = amp * p.gain;
+        f = f * p.lacunarity;
+    }
+    const float nc = norm > 0.0f ? sc / norm : 0.0f;
+    const float hc = p.base_elevation + p.amplitude * (flatness_curve(wg_saturate(nc * 0.5f + 0.5f), p.flatness) * 2.0f - 1.0f);
+    if (oc == p.octaves) return hc;
+    // ADR-021 6d: terrace the COARSE octaves, then lay terrace_fine of the
+    // fine ones back on top, so they roughen a tread rather than flip it
+    // across a riser.
+    const float nf = sf / norm;
+    const float hf = p.base_elevation + p.amplitude * (flatness_curve(wg_saturate((nc + nf) * 0.5f + 0.5f), p.flatness) * 2.0f - 1.0f);
+    return layer4_terrace(hc, p.base_elevation, p.terrace_step, p.terrace_riser, voxel) + (hf - hc) * p.terrace_fine;
 }
 
 // Layer 4's micro-relief: one field for every biome, which each scales by its

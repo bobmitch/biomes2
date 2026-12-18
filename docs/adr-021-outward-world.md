@@ -819,8 +819,27 @@ look-only step can be reverted on its own:
   aqueduct is a flooded channel; the karst ruin's floor is level with its
   colonnade on it, in a hollow (its level is the heightfield's mean, the
   rock round it still lumped). It fixes what every stamp had since layer 11.
-- 6d karst
-  terraces; 6e highland strata and badlands arches; 6f ground scans.
+- **6d (v46), karst terraces as a height profile.** A biome row's `terrace`
+  (`step_m`, `riser`, `fine`) quantises that biome's OWN height into treads
+  before the blend (field.h `layer4_terrace` in `layer4_profile`): rift's are
+  16 m steps whose risers are 0.3 of a step. Three things had to be found:
+  **the input must be the coarse octaves only** -- rift's ridged upper
+  octaves (46 and 22 m, gain 0.56) flipped a height across a riser every few
+  metres, and terraces of that read as jitter, so the treads are cut from all
+  but the last three octaves and `fine` (0.1) of those laid back on top;
+  **the riser must NOT widen with the voxel** -- widening it (the obvious
+  "fade like an octave") changes the terrace's SHAPE between LODs, which is
+  what LOD agreement measures: 0.98 of a voxel at 3 voxels, 1.46 (FAIL) at 4,
+  and 0.79 -- v45's own worst -- at 1, because the coarse input is the same
+  at every LOD finer than ~50 m; and **the shader has a register budget** --
+  three fbm loops in `layer4_profile` failed X4505, so it is one loop that
+  splits the octaves into two sums, bit-identical to `fbm_shaped` for every
+  biome without terraces (proved: v45's data at v45's version matches all 8
+  golden seeds). **Rift's overhang 0.70 -> 0.25**: at 0.70 it heaped up to
+  21 m of 3D lumps, more than a tread, and the steps did not read; at 0.25
+  (7.5 m) the risers keep undercut karst ledges and the treads read. Rift's
+  `detail_fine` 1.2 -> 0.6, for the same reason. 200 seeds pass.
+- 6e highland strata and badlands arches; 6f ground scans.
 
 ### Phase 7: progression rewired
 

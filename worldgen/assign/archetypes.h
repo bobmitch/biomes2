@@ -61,6 +61,10 @@ struct BiomeArchetype {
     // hummocks and tussock-scale lumps under the detail field's own 18 m
     // floor. Its own field and seed, so this and detail_amp are independent.
     float    detail_fine_amp = 0.0f;
+    // ADR-021 phase 6d: karst terraces in this biome's height (`terrace`:
+    // step_m between treads, riser the share of a step that is the riser);
+    // step 0 is none. field.h layer4_terrace.
+    float    terrace_step = 0.0f, terrace_riser = 1.0f, terrace_fine = 1.0f;
     // Chance a flat-site candidate cell (FlatTable) in this biome holds a
     // site, before the terrain tests. 0 = none.
     float    flat_chance    = 0.0f;

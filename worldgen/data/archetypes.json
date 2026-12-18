@@ -393,8 +393,10 @@
       "area_fraction": 0.115, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 70.0, "amplitude": 165.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.56, "ridge_blend": 0.90, "flatness": 0.75,
-      "overhang_strength": 0.70, "cave_density": 0.00, "cave_depth_band": [25.0, 320.0],
-      "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.20, "material_id": 8, "water_level_offset": 0.0,
+      "_terrace": "ADR-021 phase 6d: the karst's TERRACES -- treads step_m apart, joined by risers that are `riser` of a step wide (field.h layer4_terrace), widening with the voxel so LODs agree. overhang_strength 0.70 -> 0.25 with them: at 0.70 layer 6 heaped up to 21 m of 3D lumps (overhang_scale 30), twice a tread's height, and the steps did not read; at 0.25 (7.5 m) the risers keep undercut karst ledges over treads that still read as treads.",
+      "terrace": {"step_m": 16.0, "riser": 0.3, "fine": 0.1},
+      "overhang_strength": 0.25, "cave_density": 0.00, "cave_depth_band": [25.0, 320.0],
+      "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 0.60, "material_id": 8, "water_level_offset": 0.0,
       "rocks": {"cover": 0.60, "kinds": {"boulder": 0.15, "outcrop": 0.30, "tin_bed": 1.00, "ruin_block": 0.50, "ruin_column": 1.00}},
       "trees": {"density": 0.22, "cover": 0.45, "species": {"cypress": 2, "olive": 3}},
       "ground": {"grass": 0.05, "cover": 0.20, "height": [0.10, 0.25], "color": [0.40, 0.40, 0.22], "dry_color": [0.58, 0.52, 0.32], "dry": 0.90, "narrow": 0, "flowers": 0.0, "bushes": 0.0}
