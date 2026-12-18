@@ -1324,6 +1324,17 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
     // v44: no overhang over a stamped site's floor (field.h site_overhang_keep).
     // Sites never overlap, so the one whose footprint holds the point is the
     // only one that can fade it.
+    // v45: and over layer 5b's flat sites, the same fade over the pad and its
+    // shoulder. A flat site and a layer-11 site never overlap.
+    if (wp.site_flatten && p.overhang_strength > 0.0f) {
+        const int fs = flat_site_at(w, x, z, 0.0f);
+        if (fs >= 0) {
+            const SeedWorld::FlatSite& f = w.flats[static_cast<size_t>(fs)];
+            const float dx = x - f.x, dz = z - f.z;
+            p.overhang_strength = p.overhang_strength *
+                site_overhang_keep(std::sqrt(dx * dx + dz * dz), f.radius, f.shoulder);
+        }
+    }
     if (wp.site_stamp && wp.site_flatten && p.overhang_strength > 0.0f) {
         const int st = site_at(w, table, x, z, 0.0f);
         if (st >= 0) {

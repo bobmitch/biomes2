@@ -502,6 +502,14 @@ float real_site_overhang_keep(float x, float z) {
     for (uint m = o0; m < o1; ++m) {
         const uint s = g_river_item[m];
         const float4 b = g_rivers[s * 2u + 1u];
+        if (b.x < -0.5f && b.x > -1.5f) {
+            // v45: a layer 5b flat site, its flag in b.z.
+            if (b.z < 0.5f) continue;
+            const float4 f = g_rivers[s * 2u + 0u];
+            const float fk = site_overhang_keep(sqrt((x - f.x) * (x - f.x) + (z - f.y) * (z - f.y)), f.z, f.w);
+            if (fk < keep) keep = fk;
+            continue;
+        }
         if (b.x > -1.5f || b.x < -2.5f) continue;   // not a site header
         const float4 q = g_rivers[(s + 1u) * 2u + 1u];
         if (q.w < 0.5f) continue;

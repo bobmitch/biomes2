@@ -2928,6 +2928,11 @@ the median.
   `max_grade * outer` and does not bound the local gradient at all. Sites
   went 2.8 -> 2.6 a seed, slope budget 67.3% -> 67.0% of land under 30
   degrees.
+- **Layer 6's overhang fades out over a flat site** (v45, pad and shoulder;
+  field.h `site_overhang_keep`, the v44 fade layer 11's sites already take):
+  a pad level to 0.000 m in the heightfield carried 4.25 m of 3D relief
+  before it and 0.00 m after (validate's `flat sites` line).
+  `--no-site-flatten` / `BIOMES_L0="site_flatten=0"` A/Bs both.
 - **Flat sites are layer 5b** (`build_flats`, after the rivers): one
   candidate per 320 m cell, jittered inside its middle 56% so no two touch
   (the load checks that), kept by the blended biome's `flats` chance where

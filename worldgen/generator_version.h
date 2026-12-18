@@ -713,7 +713,9 @@ namespace worldgen {
 //      to 25 m of 3D relief since layer 11 shipped, the karst ruin's pad 7 m
 //      of rock and the aqueduct's trench was filled back in. `site_flatten=0`
 //      / validate --no-site-flatten is v43's ground.
-static const int kGeneratorVersion = 44;
+//  45  The same fade over layer 5b's FLAT sites, pad and shoulder (v44 did
+//      layer 11's sites only), gated on the same `site_flatten` A/B.
+static const int kGeneratorVersion = 45;
 
 }  // namespace worldgen
 

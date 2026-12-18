@@ -2667,14 +2667,15 @@ is 0.00005, and that is the TERRAIN's own float error at a 35 m base and an
 sides, where the same chunk reads 0.0020. Nothing to do; it is noted because
 the number looks out of family until it is explained.
 
-## ADR-015 phase 4: a stamped pad is not level in 3D -- FIXED for sites in v44
+## ADR-015 phase 4: a stamped pad is not level in 3D -- FIXED (v44 sites, v45 flat sites)
 
 **v44 fades layer 6's overhang out over every STAMPED site's footprint and
 shoulder** (field.h `site_overhang_keep`, CPU and GPU), and validate's
 `sites` line reads **0.25 m** of 3D relief over a pad where it read 25.00 m.
-Layer 5b's FLAT sites are not included and still read 4.25 m (`flat sites`):
-the same fade would apply, through `flat_site_at`. What is below is the
-record of the finding.
+**v45 does the same over layer 5b's FLAT sites**, pad and shoulder (through
+`flat_site_at` on the CPU and the flats' own entries in the river bins on
+the GPU, gated on the same `site_flatten`): `flat sites` reads **0.00 m**
+where it read 4.25 m. What is below is the record of the finding.
 
 
 `terrain_density` adds layer 6's overhang term ON TOP of the height

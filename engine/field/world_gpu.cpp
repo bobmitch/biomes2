@@ -315,6 +315,7 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             p[0] = world_.flats[i].x; p[1] = world_.flats[i].z;
             p[2] = world_.flats[i].radius; p[3] = world_.flats[i].shoulder;
             p[4] = -1.0f; p[5] = world_.flats[i].level;
+            p[6] = params_.site_flatten ? 1.0f : 0.0f;   // v45: fade layer 6 over the pad
         }
         for (size_t i = 0; i < nsites; ++i) {
             const worldgen::SeedWorld::Site& si = world_.sites[i];
