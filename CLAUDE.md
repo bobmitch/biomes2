@@ -2148,6 +2148,21 @@ Trees use the terrain's sun, sky term and fog. The draw-distance slider is
 `-`/`=` (100-2000 m, default 500); terrain is unaffected. Cost, uncapped:
 ~0.4 ms a frame at spawn, ~0.6 ms over the densest forest.
 
+**The instance list has a CAP and a cap cuts its END** (`TreeRenderer::
+kInstanceCap`, 262,144 since 2026-12-18). A felled tree, its stump, its
+logs and the crown's clumps ride in the same list as the standing trees
+(`set_tree_extras`), and they used to be appended LAST: at a 2 km draw
+distance, once phase 6a/6b thickened the woods, a player's world held
+135,808 standing trees against the old 131,072, the cut took every felled
+thing, and a tree vanished the moment it was chopped while its body, dust
+and trample carried on. Felled things go FIRST now, and a list still over
+the cap keeps the NEAREST standing trees (`update_trees`' nth_element, only
+on a list that is over). The shot report's `trees:` line prints standing,
+felled, the cap and what was cut. A still now draws a loaded save's felled
+trees too (`TreeFelling::publish`, after `load_world`): they reached the
+renderer only from `update`, which a still never runs. `--fell` takes
+`BIOMES_FELL_SPECIES=<index>` to fell the nearest tree of one species.
+
 **Trunks stand on roots** (`root_flare` in `tree_mesh.cpp`): a lobed tube
 round the base, from 0.6 m under the ground to 3.5 x the trunk's radius +
 0.25 m up, widening concave to (1 + 0.85 x `shape.roots`) at the ground in

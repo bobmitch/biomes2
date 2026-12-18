@@ -1391,6 +1391,12 @@ private:
     CanopyMap canopy_;
     bool canopy_on_ = true, canopy_built_ = false;
     unsigned long long tree_list_version_ = 0;   // bumped whenever tree_all_ is rebuilt
+    size_t tree_standing_count_ = 0, tree_extras_drawn_ = 0;   // the last list's two parts (shot report)
+public:
+    // The tree list as last handed to the tree renderer: standing trees,
+    // what felling owns, and the instance cap the renderer cuts it to.
+    void tree_list_counts(size_t& standing, size_t& felled, size_t& cap) const;
+private:
     float canopy_origin_[3] = {0.0f, 0.0f, 0.0f};
     FogMap fog_map_;
     Weather      weather_;

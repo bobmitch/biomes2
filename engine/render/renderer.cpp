@@ -3984,6 +3984,16 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
     const std::vector<worldgen::TreeInstance>& st = tree_field_.standing();
     tree_all_.clear();
     tree_all_.reserve(st.size() + tree_extras_.size());
+    // What felling owns FIRST -- stumps, logs, pieces, a tree on its way
+    // down, the crown's clumps. The tree renderer caps the list at
+    // kMaxInstances (131,072) by cutting its END, and these used to be
+    // appended after every standing tree: in a dense enough wood (6a/6b's
+    // meadows, birch and apple) the standing trees filled the cap and every
+    // felled thing was cut -- a tree vanished the moment it was chopped,
+    // while its body, its dust and its trample went on. First, the cut can
+    // only ever take far standing trees.
+    tree_all_.insert(tree_all_.end(), tree_extras_.begin(), tree_extras_.end());
+    tree_extras_drawn_ = tree_extras_.size();
     for (size_t i = 0; i < st.size(); ++i) {
         const worldgen::TreeInstance& t = st[i];
         TreeGpuInstance g = {};
@@ -3997,9 +4007,31 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         g.id = t.id;
         tree_all_.push_back(g);
     }
-    tree_all_.insert(tree_all_.end(), tree_extras_.begin(), tree_extras_.end());
+    tree_standing_count_ = st.size();
+    // Still over the cap: keep the NEAREST standing trees, so what is lost is
+    // the far edge of the draw distance and never a hole somewhere in the
+    // middle (the field's own order is by tile, not by distance). Only on a
+    // list that is over, so the ordinary rebuild pays nothing for it.
+    const size_t cap = TreeRenderer::kInstanceCap;
+    if (tree_all_.size() > cap) {
+        const size_t first = tree_extras_drawn_;
+        const float cx = view.cam_pos[0], cz = view.cam_pos[2];
+        std::nth_element(tree_all_.begin() + first, tree_all_.begin() + cap, tree_all_.end(),
+                         [cx, cz](const TreeGpuInstance& a, const TreeGpuInstance& b) {
+                             const float ax = a.pos[0] - cx, az = a.pos[2] - cz;
+                             const float bx = b.pos[0] - cx, bz = b.pos[2] - cz;
+                             return ax * ax + az * az < bx * bx + bz * bz;
+                         });
+        tree_all_.resize(cap);
+    }
     trees_.set_instances(tree_all_);
     ++tree_list_version_;
+}
+
+void Renderer::tree_list_counts(size_t& standing, size_t& felled, size_t& cap) const {
+    standing = tree_standing_count_;
+    felled = tree_extras_drawn_;
+    cap = TreeRenderer::kInstanceCap;
 }
 
 void Renderer::wait_for_gpu() {

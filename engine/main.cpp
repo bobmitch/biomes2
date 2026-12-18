@@ -5494,6 +5494,7 @@ WorldLoad load_world(const std::string& dir) {
     mis = false;
     const bool ok2 = g_felling.load((dir + "/trees.bin").c_str(), fid, err, mis);
     r.mismatch = r.mismatch || mis;
+    if (ok2) g_felling.publish();   // drawn now, not on the first update a still never runs
     const bool ok3 = g_renderer.forage().load((dir + "/forage.bin").c_str(), fid, err);
     mis = false;
     const bool ok4 = g_renderer.drops().load((dir + "/drops.bin").c_str(), fid, err, mis);
@@ -22762,6 +22763,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             {
+                // The tree list: standing, what felling owns, and the cap the
+                // renderer cuts it to (felled things go first since 2026-12-18,
+                // so a cut takes far standing trees only).
+                size_t ts = 0, tf = 0, tc = 0;
+                g_renderer.tree_list_counts(ts, tf, tc);
+                const size_t tot = ts + tf;
+                std::fprintf(f, "trees: %zu standing + %zu felled (stumps, pieces, debris) in the list, cap %zu: %zu cut%s\n",
+                             ts, tf, tc, tot > tc ? tot - tc : size_t(0),
+                             tot > tc ? " (the farthest standing trees)" : "");
+            }
+            {
                 // What the ground cover drew in this still.
                 uint32_t fc[5] = {0, 0, 0, 0, 0};
                 std::string ferr;
@@ -31956,6 +31968,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!g_felling.tree_info(st[i].id, base, height, tr, hits)) continue;
             if (tr < 0.12f || height < 8.0f) continue;
             if (fell_tier > 0 && g_felling.species_hardness(int(st[i].species)) > fell_tier) continue;
+            // BIOMES_FELL_SPECIES=<index>: fell the nearest tree of one species
+            // (a birch is 3), to look at a species' own fall and pieces.
+            if (const char* fs = std::getenv("BIOMES_FELL_SPECIES"))
+                if (int(st[i].species) != std::atoi(fs)) continue;
             // From the SPAWN: from the origin it read the trees nearest the
             // centre, which since ADR-021 put the start near it (1.2 km off on
             // v40's seed 0) is the edge of the field streamed round the

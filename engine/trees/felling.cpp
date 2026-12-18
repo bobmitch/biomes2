@@ -424,8 +424,14 @@ void TreeFelling::update(float x, float z, float dt) {
         }
     }
 
-    // What the renderer draws of all of it: a stump per felled tree, a band
-    // of the mesh per piece, and a band of the crown per clump of debris.
+    publish();
+}
+
+// What the renderer draws of all of it: a stump per felled tree, a band of
+// the mesh per piece, and a band of the crown per clump of debris. Its own
+// function so a still -- which never runs update -- can draw a loaded save.
+void TreeFelling::publish() {
+    if (!renderer_) return;
     std::vector<TreeGpuInstance> extra;
     extra.reserve(stumps_.size() + pieces_.size() + debris_.size());
     for (std::unordered_map<uint32_t, Stump>::const_iterator it = stumps_.begin(); it != stumps_.end(); ++it) {

@@ -194,6 +194,9 @@ public:
     // a falling trunk hurt what it lands on, and hand the lot to the
     // renderer. Every frame; `dt` ages the debris and nothing else.
     void update(float x, float z, float dt = 0.0f);
+    // Hands the renderer the stumps, pieces and debris as they are now
+    // (update does this every frame; a still calls it after a load).
+    void publish();
 
     // One swing from `eye` along `dir`, taking `damage` health off whatever
     // it meets -- items.json's tool.damage, of which the reference axe's

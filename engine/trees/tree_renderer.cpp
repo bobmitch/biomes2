@@ -27,7 +27,7 @@ const UINT kAtlasMips = 5;                // 640 .. 40; a frame is 5 px at the l
 const UINT kCapLod0 = 1024;
 const UINT kCapLod1 = 4096;
 const UINT kCapImp = 98304;
-const UINT kMaxInstances = 131072;        // 20 bits of index in a visible entry
+const UINT kMaxInstances = TreeRenderer::kInstanceCap;   // 20 bits of index in a visible entry
 
 // Matches cbuffer TreeFrame in trees.hlsl (368 bytes) and tree_cull.hlsl,
 // which declares the first 352 and reads nothing after them.

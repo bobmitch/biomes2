@@ -69,6 +69,14 @@ struct TreeShadowInputs {
 
 class TreeRenderer {
 public:
+    // How many instances the list may hold (the visible entry has 20 bits of
+    // index, so up to 1 M would pack). set_instances CUTS a longer list at
+    // its end, so the caller orders it: felled things first, then standing
+    // trees nearest first once the list is over (Renderer::refresh_trees).
+    // 131,072 was exceeded by a 2 km draw distance once ADR-021 phase 6a/6b
+    // thickened the woods (135,808 on a player's world), and the cut took
+    // the felled tree appended last. 21 MB a frame in flight at 80 bytes.
+    static const unsigned kInstanceCap = 262144;
     // Builds the models, uploads them and bakes the impostors. Uses its own
     // command list and fence, because the mip chain is built on the CPU from
     // a readback of the bake.
