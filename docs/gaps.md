@@ -3264,3 +3264,22 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   for a ruin in the karst; a site that wants to sit ON the rock rather than
   in it would need its level taken from the real (3D) surface, or rift's
   overhang lowered by phase 6d's terraces.
+
+## ADR-021 phase 6: `--dive-test` sits on its thresholds (2026-12-17)
+
+- **v47 fails one check of `--dive-test`: "a diver with no input holds its
+  depth (0.12 m)" against 0.1.** The diver settles 0.12 m during its hold --
+  inside the 0.15 m "on the bottom" band -- but is not grounded when the
+  drift is read, so it is held to 0.1 m and not the resting 0.16 m.
+- **It is the SUBJECT, not the physics.** Phase 6a moved tin from the
+  wetland to rift's drowned aqueducts, so the nearest tin bed is a different
+  trench: (1756, -10.5, 5282) on seed 0 at v47. With `BIOMES_L0=
+  "site_flatten=0"` the nearest bed moves to (1774, -10.7, 5328), the drift
+  check passes (0.02 m, resting) and a different one fails instead: the
+  descent at 1.22 m/s against a 1.2 limit. Both readings are marginal; which
+  one trips depends on which bed is nearest -- the "spawn-anchored tests are
+  weathervanes" class (ADR-021 phase 3 above), now live for the dive.
+- **Not changed**: the thresholds are a decision. The options are the
+  resting rule taking any floor contact during the hold (not only at the
+  end), a little slack on the pace (1.25), or the test choosing a bed whose
+  floor is level.
