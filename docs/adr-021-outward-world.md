@@ -797,7 +797,22 @@ look-only step can be reverted on its own:
   overhang term** -- at the trench floor the heightfield reads -11.7 m and
   layer 6 lifts the real surface 8.6 m back up (overhang 0.70), so from the
   air it is a pocked groove with pools in it, not a flooded channel (6d).
-- 6c barrow, sunken megalith, karst ruins; 6d karst
+- **6c (v43), three sites and their stones**, appended so every older
+  site and rock kind keeps its index. **barrow** (forest, 4-6 a world): a
+  `mound` stamp, which is the bowl's paraboloid with a negative depth -- no
+  new stamp code and no change to the GPU's stamp enum -- kerbed by
+  `barrow_stone`. **megalith_ring** (wetland, 4-7): no stamp, a circle of
+  `sunken_megalith`, half sunk and some leaning. **karst_ruin** (rift, 4-6): a
+  levelled pad inside a colonnade of `ruin_column` (stumps, broken shafts,
+  fallen drums). A site-bound rock kind may keep to a RING round its site's
+  middle (`site_ring_m`), which is what makes a kerb, a circle and a
+  colonnade from one rule. Two new rock MESH FAMILIES, `standing` and
+  `column` (engine/rocks/rock_mesh.h; a kind's family was a boulder flag).
+  The barrow and the circle read as they should. **The karst ruin does not**:
+  rift's overhang term (0.70) heaps 7 m of rock lumps over its levelled pad
+  (the heightfield 216.9 m, the real surface 224), exactly as it buries the
+  aqueduct's trench, so the columns stand among karst lumps with no floor.
+- 6d karst
   terraces; 6e highland strata and badlands arches; 6f ground scans.
 
 ### Phase 7: progression rewired

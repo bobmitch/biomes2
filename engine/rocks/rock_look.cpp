@@ -11,6 +11,8 @@ bool load_rock_looks(const char* path, const worldgen::RockTable& rt,
     out.assign(rt.kinds.size(), RockKindLook());
     for (size_t i = 0; i < rt.kinds.size(); ++i) {
         out[i].boulder = rt.kinds[i].form == "boulder";
+        const std::string& f = rt.kinds[i].form;
+        out[i].family = f == "boulder" ? 0 : f == "standing" ? 2 : f == "column" ? 3 : 1;
         out[i].mean_size = 0.5f * (rt.kinds[i].size_min + rt.kinds[i].size_max);
     }
     if (!rt.present) return true;

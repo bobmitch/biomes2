@@ -192,6 +192,9 @@ struct RockKind {
     std::string site_name;     // diagnostics, and what the loader resolves
     int   site       = -1;
     float site_margin_m = 0.0f;   // how far outside the stamp it may still sit
+    // ADR-021 phase 6c: a ring round the site's middle the kind keeps to
+    // (`site_ring_m`), metres from its centre or polyline; hi 0 is none.
+    float site_ring_lo = 0.0f, site_ring_hi = 0.0f;
     // Metres BELOW sea level the base needs. RockTable::shore only ever says
     // "above", and "tin beds only below sea level" is the other half of the
     // rule the site test does not carry. 0 means the kind does not ask.

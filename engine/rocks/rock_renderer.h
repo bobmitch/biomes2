@@ -64,6 +64,9 @@ public:
         return kind >= 0 && size_t(kind) < looks_.size() ? &looks_[size_t(kind)] : nullptr;
     }
     const std::vector<RockKindLook>& looks() const { return looks_; }
+    int kind_family(int kind) const {
+        return kind >= 0 && size_t(kind) < looks_.size() ? looks_[size_t(kind)].family : 1;
+    }
     bool kind_is_boulder(int kind) const {
         return kind >= 0 && size_t(kind) < looks_.size() && looks_[size_t(kind)].boulder;
     }

@@ -34,11 +34,21 @@ struct RockModel {
 
 static const uint32_t kBoulderModels = 8;
 static const uint32_t kOutcropModels = 4;
+// ADR-021 phase 6c: a STANDING stone (a tall rounded slab, tapering, two of
+// the four leaning -- menhirs, kerb stones) and a fluted COLUMN (a stump, a
+// broken shaft, a taller one and a fallen drum -- classical ruins). Unit size
+// is still one metre ACROSS; both are taller than that, which is the point.
+static const uint32_t kStandingModels = 4;
+static const uint32_t kColumnModels = 4;
+
+// A kind's MESH FAMILY, from its row's `form`: boulder, outcrop (and every
+// form the engine does not know, as ore nodes always were), standing, column.
+enum RockFamily : int { kRockBoulder = 0, kRockOutcrop = 1, kRockStanding = 2, kRockColumn = 3 };
 
 struct RockMeshes {
     std::vector<RockVertex> v;
     std::vector<uint32_t>   idx;
-    std::vector<RockModel>  models;   // boulders, then outcrops
+    std::vector<RockModel>  models;   // boulders, outcrops, standing stones, columns
 };
 
 void build_rock_meshes(RockMeshes& out);
@@ -46,9 +56,14 @@ void build_rock_meshes(RockMeshes& out);
 // Which model a rock is drawn with. By the kind's MESH FAMILY -- the row's
 // `form` -- not by its index: layer 9 is an open list of kinds now and every
 // ore node is drawn as an outcrop.
-inline uint32_t rock_model(bool boulder_form, int variant) {
-    return boulder_form ? uint32_t(variant) % kBoulderModels
-                        : kBoulderModels + uint32_t(variant) % kOutcropModels;
+inline uint32_t rock_model(int family, int variant) {
+    const uint32_t v = uint32_t(variant);
+    switch (family) {
+    case kRockBoulder:  return v % kBoulderModels;
+    case kRockStanding: return kBoulderModels + kOutcropModels + v % kStandingModels;
+    case kRockColumn:   return kBoulderModels + kOutcropModels + kStandingModels + v % kColumnModels;
+    default:            return kBoulderModels + v % kOutcropModels;
+    }
 }
 
 }  // namespace engine

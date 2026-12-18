@@ -47,6 +47,12 @@ first trees) and grey_willow (wetland's dead grey willow, the `snag` form
 with pale bark), appended so no older species id moves. Two new mesh forms
 (`columnar`, `gnarled`) and two shape numbers (`spread`, `twist`), all 0 by
 default so every existing tree builds the mesh it did.
+**Phase 6c is built (v43)**: a barrow (forest; a `mound` stamp, the bowl with
+a negative depth), a sunken stone circle (wetland) and a classical karst ruin
+(rift; a pad), each with a site-bound stone kind kept to a RING round the
+site (`site_ring_m`: the kerb, the circle, the colonnade); rock kinds have two
+more mesh families, `standing` and `column`. Rift's 0.70 overhang buries the
+ruin's pad and the aqueduct's trench (gaps.md).
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

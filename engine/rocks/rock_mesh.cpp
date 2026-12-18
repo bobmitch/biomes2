@@ -85,7 +85,7 @@ struct Shape {
     std::vector<std::pair<V3, float> > planes;   // normal, distance
     V3 stretch;
 
-    explicit Shape(int k, uint32_t s) : kind(k), seed(s) {
+    explicit Shape(int k, uint32_t s, int sub_ = 0) : kind(k), seed(s), sub(sub_) {
         uint32_t h = hash(s);
         auto next = [&]() { h = hash(h + 0x9E3779B9u); return unit(h); };
         const int np = kind == 0 ? 7 + int(next() * 4.0f) : 5 + int(next() * 3.0f);
@@ -114,6 +114,66 @@ struct Shape {
             bed = 0.06f + 0.025f * next();
             dip = 0.15f * (next() * 2.0f - 1.0f);
         }
+        if (kind == 2) {
+            // A standing stone: a rounded slab, a little thinner than wide,
+            // two to three times as tall as it is across; odd variants lean.
+            box = V3{0.40f + 0.06f * next(), 1.05f + 0.35f * next(), 0.22f + 0.06f * next()};
+            lean = (sub & 1) ? (0.10f + 0.12f * next()) * (next() < 0.5f ? -1.0f : 1.0f) : 0.0f;
+            top_tilt = 0.35f * (next() * 2.0f - 1.0f);
+        }
+        if (kind == 3) {
+            // A fluted column: 0 a stump, 1 a broken shaft, 2 a taller one,
+            // 3 a fallen drum lying on its side. Half-heights in metres at
+            // unit size, which is one metre ACROSS -- a 0.85 m column.
+            static const float kHalf[4] = {0.32f, 1.05f, 1.75f, 0.9f};
+            col_half = kHalf[sub & 3];
+            break_dir = norm(V3{next() * 2.0f - 1.0f, 0.0f, next() * 2.0f - 1.0f});
+        }
+    }
+    int sub = 0;
+    float lean = 0.0f, top_tilt = 0.0f, col_half = 1.0f;
+    V3 break_dir = {1.0f, 0.0f, 0.0f};
+
+    // A standing stone (ADR-021 6c): a superellipse slab tapering to its top,
+    // the top cut on a slant, weathered, and sheared over if it leans.
+    V3 standing_point(V3 d) const {
+        auto pw = [](float x) { const float a = std::fabs(x); const float a2 = a * a; return a2 * a2; };
+        const float s = pw(d.x / box.x) + pw(d.y / box.y) + pw(d.z / box.z);
+        const float r = std::pow(1.0f / std::max(s, 1e-12f), 0.25f);
+        V3 p = mul(d, r);
+        const float h01 = (p.y + box.y) / (2.0f * box.y);
+        const float taper = 1.0f - 0.28f * h01;
+        p.x *= taper; p.z *= taper;
+        const float top = box.y * 0.86f + top_tilt * p.x;
+        if (p.y > top) p.y = top + (p.y - top) * 0.25f;
+        const float rough = 1.0f + 0.05f * fbm(mul(p, 2.5f), seed, 3) + 0.02f * fbm(mul(p, 11.0f), seed + 7u, 2);
+        p = {p.x * rough, p.y, p.z * rough};
+        p.x += lean * (p.y + box.y);
+        return p;
+    }
+
+    // A fluted column (ADR-021 6c): a cylinder (superellipse in height) with
+    // twenty shallow flutes, a broken top on a jagged slant unless it is the
+    // stump, and the fallen drum the same shaft turned onto its side.
+    V3 column_point(V3 d) const {
+        const bool fallen = (sub & 3) == 3;
+        const V3 c = fallen ? V3{d.y, -d.x, d.z} : d;
+        const float R = 0.42f, H = col_half;
+        auto pw = [](float x) { const float a = std::fabs(x); const float a2 = a * a; return a2 * a2 * a2; };
+        const float rxz = std::sqrt(c.x * c.x + c.z * c.z);
+        const float sv = pw(rxz / R) + pw(c.y / H);
+        const float r = std::pow(1.0f / std::max(sv, 1e-12f), 1.0f / 6.0f);
+        V3 p = mul(c, r);
+        const float th = std::atan2(p.z, p.x);
+        const float flute = 1.0f - 0.04f * (0.5f + 0.5f * std::cos(20.0f * th));
+        const float chip = 1.0f + 0.03f * fbm(mul(p, 3.0f), seed, 3);
+        p.x *= flute * chip; p.z *= flute * chip;
+        if ((sub & 3) == 1 || (sub & 3) == 2) {
+            const float slope = 0.45f * (p.x * break_dir.x + p.z * break_dir.z);
+            const float top = H * 0.9f - slope + 0.12f * fbm(mul(p, 4.0f), seed + 13u, 3);
+            if (p.y > top) p.y = top;
+        }
+        return fallen ? V3{-p.y, p.x, p.z} : p;
     }
     V3 box = {0.5f, 0.4f, 0.35f};
     std::vector<std::pair<V3, float> > joints;   // vertical joint planes: horizontal normal, distance
@@ -150,6 +210,8 @@ struct Shape {
 
     V3 point(V3 d) const {
         if (kind == 1) return outcrop_point(d);
+        if (kind == 2) return standing_point(d);
+        if (kind == 3) return column_point(d);
         float r = 0.5f * (1.0f + 0.12f * fbm(mul(d, 2.2f), seed, 3));
         for (const auto& pl : planes) {
             const float c = dot(d, pl.first);
@@ -206,14 +268,17 @@ void emit_level(const Shape& sh, int subdiv, RockMeshes& out, uint32_t& first, u
 
 void build_rock_meshes(RockMeshes& out) {
     out = RockMeshes();
-    const uint32_t nm = kBoulderModels + kOutcropModels;
+    const uint32_t n0 = kBoulderModels, n1 = n0 + kOutcropModels, n2 = n1 + kStandingModels;
+    const uint32_t nm = n2 + kColumnModels;
     for (uint32_t m = 0; m < nm; ++m) {
-        const int kind = m < kBoulderModels ? 0 : 1;
-        const Shape sh(kind, 0xA5A5u + m * 7919u);
+        const int kind = m < n0 ? 0 : m < n1 ? 1 : m < n2 ? 2 : 3;
+        const int sub = kind == 2 ? int(m - n1) : kind == 3 ? int(m - n2) : 0;
+        const Shape sh(kind, 0xA5A5u + m * 7919u, sub);
         RockModel rm = {};
         float base_y = 0.0f;
-        emit_level(sh, kind == 0 ? 3 : 5, out, rm.first[0], rm.count[0], rm.vfirst[0], rm.vcount[0], base_y, true);
-        emit_level(sh, kind == 0 ? 2 : 3, out, rm.first[1], rm.count[1], rm.vfirst[1], rm.vcount[1], base_y, false);
+        static const int kNear[4] = {3, 5, 4, 5}, kFar[4] = {2, 3, 3, 3};
+        emit_level(sh, kNear[kind], out, rm.first[0], rm.count[0], rm.vfirst[0], rm.vcount[0], base_y, true);
+        emit_level(sh, kFar[kind], out, rm.first[1], rm.count[1], rm.vfirst[1], rm.vcount[1], base_y, false);
         float top = 0.0f, reach = 0.0f;
         for (uint32_t i = rm.vfirst[0]; i < rm.vfirst[0] + rm.vcount[0]; ++i) {
             const RockVertex& v = out.v[i];

@@ -223,6 +223,16 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (c.has("site_margin_m")) k.site_margin_m = static_cast<float>(c.number("site_margin_m"));
                 if (k.site_margin_m < 0.0f)
                     throw std::runtime_error("archetypes: rocks " + k.name + ".site_margin_m must be >= 0");
+                // ADR-021 phase 6c: a RING round the site's middle (its
+                // centre, or its polyline), [lo, hi] metres: a barrow's kerb, a
+                // stone circle, a colonnade. Absent, anywhere in the stamp.
+                if (c.has("site_ring_m")) {
+                    const jsonlite::Array& rr = c.array("site_ring_m");
+                    if (rr.size() != 2 || !(rr[0].num >= 0.0 && rr[1].num > rr[0].num))
+                        throw std::runtime_error("archetypes: rocks " + k.name + ".site_ring_m must be [lo, hi], 0 <= lo < hi");
+                    k.site_ring_lo = static_cast<float>(rr[0].num);
+                    k.site_ring_hi = static_cast<float>(rr[1].num);
+                }
             }
             if (c.has("below_sea_m")) {
                 k.below_sea_m = static_cast<float>(c.number("below_sea_m"));
@@ -604,8 +614,21 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 else if (sn == "trench")       k.stamp = SITE_STAMP_TRENCH;
                 else if (sn == "bowl")         k.stamp = SITE_STAMP_BOWL;
                 else if (sn == "terraces")     k.stamp = SITE_STAMP_TERRACES;
+                // ADR-021 phase 6c: a MOUND (a barrow) is the bowl's own
+                // paraboloid turned over -- level + height x (1 - u^2) inside
+                // the radius, eased back over the shoulder -- so it is the
+                // bowl with a NEGATIVE depth and costs no new stamp: the GPU's
+                // stamp enum, site_bowl and its dual compile are untouched.
+                // Its own name so a sign is never the thing a row says.
+                else if (sn == "mound")        k.stamp = SITE_STAMP_BOWL;
                 else throw std::runtime_error("archetypes: sites " + k.name + " has an unknown stamp");
                 if (pv.has("depth_m")) k.depth_m = static_cast<float>(pv.number("depth_m"));
+                const bool mound = sn == "mound";
+                if (mound) {
+                    if (pv.has("depth_m") || pv.has("rim_m") || !pv.has("height_m") || !(pv.number("height_m") > 0.0))
+                        throw std::runtime_error("archetypes: sites " + k.name + " mound needs height_m > 0 and no depth_m or rim_m");
+                    k.depth_m = -static_cast<float>(pv.number("height_m"));
+                }
                 if (pv.has("rim_m"))   k.rim_m   = static_cast<float>(pv.number("rim_m"));
                 if (pv.has("steps"))   k.steps   = static_cast<int>(pv.number("steps"));
                 if (pv.has("rise_m"))  k.rise_m  = static_cast<float>(pv.number("rise_m"));
@@ -633,7 +656,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (k.stamp == SITE_STAMP_TERRACES && !(k.steps >= 1 && k.steps <= 8))
                     throw std::runtime_error("archetypes: sites " + k.name + " terraces needs 1..8 steps");
                 if ((k.stamp == SITE_STAMP_SUNKEN || k.stamp == SITE_STAMP_TRENCH ||
-                     k.stamp == SITE_STAMP_BOWL) && !(k.depth_m > 0.0f))
+                     k.stamp == SITE_STAMP_BOWL) && !mound && !(k.depth_m > 0.0f))
                     throw std::runtime_error("archetypes: sites " + k.name + " needs stamp.depth_m > 0");
             }
             if (!(k.radius_m > 0.0f && k.shoulder >= 0.0f && k.shoulder_min_m >= 0.0f))

@@ -45,6 +45,18 @@
       "tier": 1,
       "reveals": "satyr_shrine",
       "interact": {"verb": "read", "prompt": "Read the tablet"}
+    },
+    "barrow": {
+      "name": "Barrow",
+      "tier": 2
+    },
+    "megalith_ring": {
+      "name": "Sunken stones",
+      "tier": 3
+    },
+    "karst_ruin": {
+      "name": "Karst ruin",
+      "tier": 3
     }
   }
 }

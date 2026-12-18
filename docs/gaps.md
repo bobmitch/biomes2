@@ -3239,3 +3239,19 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   from cave mouths, instead of layer 6's global overhang reach that every
   cave has to budget for. Or a cover rule that charges the overhang only
   where the term can actually drop the surface over the path.
+
+## ADR-021 phase 6c: rift's overhang buries its stamped sites (2026-12-17)
+
+- **The karst ruin's pad and the drowned aqueduct's trench are under rock.**
+  Both are stamps in `terrain_height`, and layer 6's overhang term (rift's
+  `overhang_strength` 0.70) then adds its 3D lumps on top: `--pick` reads
+  the ruin's pad at 216.9 m in the heightfield and the real surface at 224,
+  the aqueduct's floor at -11.7 m and the surface 8.6 m above it. From the
+  ground the ruin is broken columns among karst lumps with no floor, and the
+  trench a pocked groove with pools in it. It is the same thing the sites
+  layer already records for every stamp ("a stamped pad is not level in
+  3D", 25 m of relief over a pad), at its worst in the steepest biome.
+- **Two levers, for phase 6d**: fade layer 6's overhang inside a stamped
+  site's footprint (a bin lookup in the field function, CPU and GPU, and it
+  levels every site's pad in 3D, shrines included), or lower rift's own
+  overhang where 6d's terraces give the karst its shape instead.

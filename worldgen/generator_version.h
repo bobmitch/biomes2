@@ -701,7 +701,13 @@ namespace worldgen {
 //      (wetland's dead grey willow; snag 1.5 -> 0.5 beside it). A species
 //      added to the list moves every biome's species pick where it is
 //      planted, and the pick feeds the hash.
-static const int kGeneratorVersion = 42;
+//  43  ADR-021 phase 6c: three sites and their stones, APPENDED (older
+//      site kinds and rock kinds keep their indices): a barrow in forest (a
+//      new `mound` stamp, the bowl turned over), a sunken stone circle in
+//      wetland, and a classical karst ruin in rift (a pad). A rock kind may
+//      keep to a RING round its site's middle (site_ring_m): the barrow's
+//      kerb, the circle, the colonnade.
+static const int kGeneratorVersion = 43;
 
 }  // namespace worldgen
 

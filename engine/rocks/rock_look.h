@@ -31,6 +31,7 @@ namespace engine {
 
 struct RockKindLook {
     bool        boulder = false;        // which mesh family (from the row's `form`)
+    int         family = 1;             // RockFamily (rock_mesh.h): boulder 0, outcrop 1, standing 2, column 3
     float       tint[3] = {1.0f, 1.0f, 1.0f};
     // harvest (a kind with no `item` is not an ore and a pick ignores it)
     std::string item, tool, needs;

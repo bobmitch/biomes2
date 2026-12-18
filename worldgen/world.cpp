@@ -1609,8 +1609,17 @@ bool rock_at_cell(const SeedWorld& w, const WorldParams& wp, const ArchetypeTabl
     // biome blend or a field evaluation; the rolls are keyed rather than
     // sequential (k0 + n), so moving a test changes nothing it draws.
     if (rc.site >= 0) {
-        if (site_distance_at(w, table, x, z, rc.site, -3.4e38f) > rc.site_margin_m)
+        const float sd = site_distance_at(w, table, x, z, rc.site, -3.4e38f);
+        if (sd > rc.site_margin_m)
             ROCK_NO(ROCK_CLEARING);
+        // ADR-021 phase 6c: a kerb, a stone circle, a colonnade -- a band
+        // round the site's own middle. site_distance_at measures from the
+        // footprint's edge (radius + shoulder), so that is added back.
+        if (rc.site_ring_hi > 0.0f) {
+            const SiteKind& sk = table.sites.kinds[static_cast<size_t>(rc.site)];
+            const float from_mid = sd + sk.radius_m + site_shoulder(sk);
+            if (from_mid < rc.site_ring_lo || from_mid > rc.site_ring_hi) ROCK_NO(ROCK_CLEARING);
+        }
     }
 
     // v30: a kind BOUND TO THE RING grows on the talus apron and nowhere

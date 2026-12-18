@@ -880,7 +880,7 @@ void write_rock_report(FILE* f, float x, float z, bool probe) {
         if (!probe) continue;
         g_renderer.rocks().sync_colliders(&g_physics, rs, g_renderer.rock_field().version() + 1000u + kind,
                                           best->x, best->z);
-        const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_is_boulder(best->kind), best->variant));
+        const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_family(best->kind), best->variant));
         const float top = best->y + rm.height * best->size;
         const float from[3] = {best->x, top + 30.0f, best->z};
         const float down[3] = {0.0f, -1.0f, 0.0f};
@@ -2841,9 +2841,18 @@ void gather_nav(engine::nav::TileInput& in) {
         o.a[0] = o.b[0] = rk.x;
         o.a[2] = o.b[2] = rk.z;
         o.a[1] = rk.ground - 0.5f;
-        // Boulders are flattened balls, every other form a wide low box.
-        o.b[1] = rk.y + rk.size * (g_renderer.rocks().kind_is_boulder(rk.kind) ? 0.6f : 0.45f);
-        o.r = rk.size * 0.5f;
+        // Boulders are flattened balls, outcrops a wide low box; the tall
+        // families (ADR-021 6c: standing stones, columns) take their model's
+        // own height and reach, or a menhir would be a knee-high obstacle.
+        const int fam = g_renderer.rocks().kind_family(rk.kind);
+        if (fam >= engine::kRockStanding) {
+            const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(fam, rk.variant));
+            o.b[1] = rk.y + rk.size * rm.height;
+            o.r = rk.size * (std::max)(0.5f, rm.radius);
+        } else {
+            o.b[1] = rk.y + rk.size * (fam == engine::kRockBoulder ? 0.6f : 0.45f);
+            o.r = rk.size * 0.5f;
+        }
         in.obstacles.push_back(o);
     }
     std::vector<engine::TreeFelling::Shape> sh;
@@ -4339,7 +4348,7 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
             if (!lk || lk->item.empty()) continue;
             const float dx = rk.x - origin[0], dz = rk.z - origin[2];
             if (dx * dx + dz * dz > (gather + rk.size) * (gather + rk.size)) continue;
-            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_is_boulder(rk.kind), rk.variant));
+            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_family(rk.kind), rk.variant));
             const engine::RockMeshes& M = RR.meshes();
             float q[4];
             engine::rock_rotation(rk, q);
@@ -17812,7 +17821,7 @@ int run_survival_test(HWND hwnd) {
             };
             worldgen::RockInstance now = {};
             check(live(now) && close_to(now.size, node.size, 1e-4), "it is resident, whole");
-            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_is_boulder(node.kind), node.variant));
+            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_family(node.kind), node.variant));
             // Stand off its face towards the spawn and look at its middle.
             auto aim = [&](const worldgen::RockInstance& r) {
                 float dx = g_spawn.x - r.x, dz = g_spawn.z - r.z;
@@ -31481,7 +31490,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fprintf(f, "rock: VOID, no boulder over 1.5 m resident near spawn\n");
             } else {
                 const worldgen::RockInstance rock = *bp;
-                const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_is_boulder(rock.kind), rock.variant));
+                const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_family(rock.kind), rock.variant));
                 std::fprintf(f, "boulder %016llx, %.2f m across, origin y %.2f, ground %.2f, %.0f m from spawn\n",
                              (unsigned long long)rock.id, rock.size, rock.y, rock.ground, std::sqrt(bd));
                 const float R = 0.6f * rock.size + 1.5f;
@@ -33994,7 +34003,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
             check(bank <= 12.5f, fmt("standable ground is %.1f m off (12 m at most: no long swim out to it)", bank));
 
-            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_is_boulder(node.kind), node.variant));
+            const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_family(node.kind), node.variant));
             const float off = m.radius * node.size + 0.9f;
             const float sx = node.x + off, sz = node.z;
             g_renderer.set_vsync(false);

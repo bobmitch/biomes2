@@ -197,7 +197,7 @@ void RockRenderer::prepare(UINT frame, const std::vector<worldgen::RockInstance>
     for (size_t i = 0; i < rocks.size(); ++i) {
         const worldgen::RockInstance& r = rocks[i];
         const bool boulder = kind_is_boulder(r.kind);
-        const uint32_t m = rock_model(boulder, r.variant);
+        const uint32_t m = rock_model(kind_family(r.kind), r.variant);
         const RockModel& rm = meshes_.models[m];
         const float hh = 0.5f * rm.height * r.size;
         const float c[3] = {r.x, r.y + hh, r.z};
@@ -347,7 +347,7 @@ void RockRenderer::sync_colliders(PhysicsWorld* physics, const std::vector<world
             physics->remove_body(it->second);
             colliders_.erase(it);
         }
-        const int pm = phys_mesh_[rock_model(kind_is_boulder(r.kind), r.variant)];
+        const int pm = phys_mesh_[rock_model(kind_family(r.kind), r.variant)];
         if (pm < 0) continue;
         float q[4];
         rock_rotation(r, q);
