@@ -72,6 +72,10 @@ SITE_STAMP_ARCH 6). On the GPU one site bin walk returns both the overhang
 fade and the arch: two walks blew cs_vertices' register budget. `validate --height-line x0 z0
 x1 z1` prints terrain_height along a line on seed 0; `--site-list <seed>`
 lists every layer 11 site.
+**Phase 6f is built** (presentation only, no version bump): wetland
+ground is peat (Ground051), rift ground terracotta clay (Ground025) under
+limestone rock (Rock052), highland rock marble (Rock026) -- `scans.json`
+and archetypes.json's `materials`.
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at

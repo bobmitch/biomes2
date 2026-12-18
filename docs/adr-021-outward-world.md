@@ -856,7 +856,19 @@ look-only step can be reverted on its own:
   noise of its own. CPU/GPU parity at an arch 0.19 mm; at the highland chunk
   21 mm, the same to the digit with the strata off (it is that ground's own
   overhang). 200 seeds pass, LOD agreement 0.79, throughput 461 ns/sample.
-- 6f ground scans.
+- **6f, ground scans: BUILT (2026-12-18)**, presentation only -- the golden
+  hashes do not move and there is no version bump. Four CC0 ambientCG sets
+  at 1K, the size every other set is: wetland ground is PEAT (Ground051,
+  colour (0.19, 0.16, 0.12)), rift ground TERRACOTTA clay (Ground025, (0.55,
+  0.38, 0.28)) under bedded LIMESTONE rock (Rock052, (0.72, 0.67, 0.56), a
+  6 m tile), and highland rock fractured MARBLE (Rock026, (0.74, 0.73,
+  0.70)). A scan is retinted to its material's colour and brings only
+  structure, so a scan is picked by its structure: ambientCG's "marble" and
+  "limestone" are polished floor tiles, and the crags wear a white cliff
+  scan instead. Glacier keeps Rock058, which highland used to share. The
+  first colours were too strong -- terracotta read as cartoon orange and
+  peat as tan dirt -- and were pulled down on the stills. Not done: the map
+  paint's `map_colour` for rift and wetland still shows the old palette.
 
 ### Phase 7: progression rewired
 

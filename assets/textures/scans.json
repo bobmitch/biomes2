@@ -152,6 +152,30 @@
       "depth_m": 0.005,
       "use": "built wood: timber grain (posts, beams)",
       "sha256": "59ecd3701ec7f15369b30ad884b56aba57b41a9a6deb6d5fbc3f273876b37e84"
+    },
+    "Ground051": {
+      "tile_m": 2.5,
+      "depth_m": 0.04,
+      "use": "wetland ground: peat (ADR-021 phase 6f)",
+      "sha256": "884f8d718e12715d2eb2ca332541e5a743a3f1606557775bd980b748008cf7fe"
+    },
+    "Ground025": {
+      "tile_m": 2.5,
+      "depth_m": 0.04,
+      "use": "rift ground: terracotta clay (ADR-021 phase 6f)",
+      "sha256": "67dd86ad8372dd53b7378c4895ca7e44cb63dd9811a47353b951dcb14f715f71"
+    },
+    "Rock052": {
+      "tile_m": 6.0,
+      "depth_m": 0.18,
+      "use": "rift rock: bedded limestone (ADR-021 phase 6f)",
+      "sha256": "a765912933b9a8274729f2ed8bf32d04c10255361cd4bef3c09dd14f9341c1ac"
+    },
+    "Rock026": {
+      "tile_m": 5.0,
+      "depth_m": 0.16,
+      "use": "highland rock: fractured marble (ADR-021 phase 6f)",
+      "sha256": "42217ec3ac5798b423ad86811062a247e7324c993b04d755889a0a8fbdf0381b"
     }
   }
 }
