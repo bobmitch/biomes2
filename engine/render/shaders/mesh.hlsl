@@ -266,21 +266,22 @@ ScanResult scan_surface(VSOut i, float3 n, float level, float3 v, float3 dpx, fl
 
     // Parallax (pom.hlsli): the heaviest candidate's height map, in the
     // plane the normal faces most; its shift moves every candidate's sample
-    // point, and its self-shadow darkens the key light. Not on hex-tiled
-    // ground: the march reads the height map straight, and under a scan
-    // turned and offset per hex its shift would not match what is drawn.
-    // Ground parallax is 3-5 cm out to ~10 m, barely seen under grass.
+    // point, and its self-shadow darkens the key light. Hex-tiled ground
+    // marches in the frame of the hex the point is most in, as hex-tiled
+    // rock always has (scan_pom_shift's `hexed`, any turn): it was left out
+    // here, so bare ground -- most of the world -- had no parallax at all.
+    // Ground is 3-5 cm out to ~10-15 m.
     float wmax = w0;
     bool d_second = false, d_rock = false;
     if (w1 > wmax) { wmax = w1; d_second = false; d_rock = true; }
     if (w2 > wmax) { wmax = w2; d_second = true; d_rock = false; }
     if (w3 > wmax) { wmax = w3; d_second = true; d_rock = true; }
-    if (d_rock || !hex) {
+    {
         ScanMaterial MD = M0;   // FXC takes no ternary on a struct
         if (d_second) MD = M1;
         p += scan_pom_shift(d_rock ? MD.rock_layer : MD.ground_layer, d_rock ? MD.rock_inv_tile : MD.ground_inv_tile,
                             d_rock ? MD.rock_depth : MD.ground_depth, p, n, v, bw, dpx, dpy,
-                            length(cam_pos - i.world), psh, d_rock && rhex, rrot);
+                            length(cam_pos - i.world), psh, d_rock ? rhex : hex, d_rock ? rrot : -1.0f);
     }
     // Hex-tiling for the heaviest GROUND candidate only: the second biome's
     // share at a boundary and the rock on a slope show no grid worth three

@@ -1601,7 +1601,8 @@ void Renderer::record_shadows(const ViewConstants& view) {
     const bool on = shadows_on_ && mode_ != Mode::Wireframe;
     if (!on) sc.res = -sc.res;
     sc.shadow_frame[0] = float(post_frame_ % 1024u);
-    sc.shadow_frame[1] = pom_on_ ? 1.0f : 0.0f;   // parallax on the scans (pom.hlsli)
+    // Parallax on the scans (pom.hlsli): 0 off, else the depth multiplier.
+    sc.shadow_frame[1] = pom_on_ ? pom_depth_ : 0.0f;
     sc.shadow_frame[2] = 0.0f;   // the first cascade drawn (was 2 under RT shadows; rt-last)
     // Which rotation the PCSS taps are turned by (shadow.hlsli): 2, per
     // pixel, so TAA can average the estimate's error. 0 is the old

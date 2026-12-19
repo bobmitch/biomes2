@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // The CC0 scans, sampled the same way on everything that wears them: the
 // terrain (mesh.hlsl) and the rocks (rocks.hlsl). Needs the shadow constants
-// (shadow.hlsli: l_shadow_frame.y is the parallax switch) and kSunDir before
+// (shadow.hlsli: l_shadow_frame.y is the parallax depth multiplier, 0 off) and kSunDir before
 // it is included.
 // ---------------------------------------------------------------------------
 // The CC0 scans (scan_library.h): A sRGB albedo + height, B normal xy,
@@ -283,7 +283,8 @@ float3 scan_far_ratio(float layer, float inv_tile, float scale, float3 p, float3
 // cliff's crease.
 //
 // `hexed`: the scan in that plane is drawn through the hex lattice (rock,
-// scan_rock, turned by `rot`). The march then reads the
+// scan_rock, turned by `rot`; bare ground, scan_triplanar's heaviest plane,
+// rot -1: any turn). The march then reads the
 // height map in the frame of the hex the point is most in -- the uv turned
 // by its R and moved by its offset, the view and light steps turned with
 // it. Where hexes blend (a narrow band, weights to the 7th) the drawn height
@@ -291,9 +292,11 @@ float3 scan_far_ratio(float layer, float inv_tile, float scale, float3 p, float3
 float3 scan_pom_shift(float layer, float inv_tile, float depth_m, float3 p, float3 n, float3 v, float3 bw,
                       float3 dpx, float3 dpy, float dist, out float psh, bool hexed, float rot) {
     psh = 1.0f;
-    if (l_shadow_frame.y < 0.5f || dist >= 45.0f || layer < 0.0f) return float3(0.0f, 0.0f, 0.0f);
+    if (l_shadow_frame.y <= 0.0f || dist >= 45.0f || layer < 0.0f) return float3(0.0f, 0.0f, 0.0f);
     const float dom = saturate((max(bw.x, max(bw.y, bw.z)) - 0.55f) / 0.3f);
-    const float depth = depth_m * pom_fade(dist, depth_m) * dom;
+    // The reach follows the set's authored depth; the option scales only how
+    // deep it reads, so turning it up costs no extra distance.
+    const float depth = depth_m * l_shadow_frame.y * pom_fade(dist, depth_m) * dom;
     if (depth <= 0.0005f) return float3(0.0f, 0.0f, 0.0f);
     const float3 sg = float3(n.x < 0.0f ? -1.0f : 1.0f, n.y < 0.0f ? -1.0f : 1.0f, n.z < 0.0f ? -1.0f : 1.0f);
     float3 U, V, A;
@@ -314,7 +317,11 @@ float3 scan_pom_shift(float layer, float inv_tile, float depth_m, float3 p, floa
     const float scale = depth * inv_tile;
     const float vz = max(dot(v, A), 0.2f);
     const float2 view_step = -float2(dot(v, U), dot(v, V)) / vz * scale;
-    const int steps = int(lerp(6.0f, 20.0f, saturate(1.0f - dot(v, A))));
+    // Steps by how deep the set is as well as how grazing the view: a 3-5 cm
+    // ground map resolves in half the layers 15 cm of rock wants, and 20
+    // steps over every bare-ground pixel cost the terrain +0.56 ms at 4K.
+    const float smax = depth_m >= 0.1f ? 20.0f : 8.0f;
+    const int steps = int(lerp(4.0f, smax, saturate(1.0f - dot(v, A))));
     float2 lstep = 0.0f;
     const float lz = dot(kSunDir, A);
     if (lz > 0.05f) lstep = float2(dot(kSunDir, U), dot(kSunDir, V)) / lz * scale;

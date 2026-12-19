@@ -956,6 +956,11 @@ public:
     // Parallax occlusion on the scans' height (pom.hlsli; --no-pom, P).
     void set_pom(bool on) { pom_on_ = on; }
     bool pom() const { return pom_on_; }
+    // How deep the parallax reads: a multiplier on every scan set's own
+    // depth_m (assets/textures/scans.json), terrain, rocks, bark and the
+    // built wood alike. Graphics, "Parallax depth".
+    void set_pom_depth(float k) { pom_depth_ = k < 0.05f ? 0.05f : (k > 3.0f ? 3.0f : k); }
+    float pom_depth() const { return pom_depth_; }
     // The scans' anisotropic filtering (terrain, rocks, character, bark): 1
     // trilinear, 2, 4 (default), 8 or 16 -- rounded to a power of two. Live:
     // it picks which of the sampler heap's fixed samplers s5's table points
@@ -1363,6 +1368,7 @@ private:
     bool hfgi_on_ = true;
     bool near_on_ = true;
     bool pom_on_ = true;
+    float pom_depth_ = 0.75f;
     float scan_aniso_ = 4.0f;
     ComPtr<ID3D12PipelineState> mesh_top_pso_;
     void record_hfgi(const float vp[16]);

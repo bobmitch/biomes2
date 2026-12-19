@@ -6245,6 +6245,8 @@ void register_tunables() {
     toggle("contact", G, "Contact shadows", [&] { return R.contact(); }, [&](bool b) { R.set_contact(b); });
     toggle("taa", G, "Temporal anti-aliasing", [&] { return R.taa(); }, [&](bool b) { R.set_taa(b); });
     toggle("pom", G, "Parallax occlusion", [&] { return R.pom(); }, [&](bool b) { R.set_pom(b); });
+    range("pom_depth", G, "Parallax depth", 0.25f, 2.0f, 0.05f, "x",
+          [&] { return R.pom_depth(); }, [&](float v) { R.set_pom_depth(v); });
     toggle("hfgi", G, "Terrain bounce light", [&] { return R.hfgi(); }, [&](bool b) { R.set_hfgi(b); });
     toggle("canopy", G, "Canopy shade", [&] { return R.canopy(); }, [&](bool b) { R.set_canopy(b); });
     toggle("foliage", G, "Grass and flowers", [&] { return R.foliage_on(); }, [&](bool b) { R.set_foliage(b); });
@@ -19520,6 +19522,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         if (c2.find("--no-far-shadow") != std::string::npos) g_renderer.set_far_shadow(false);
         if (c2.find("--no-pom") != std::string::npos) g_renderer.set_pom(false);
+        {
+            const size_t pd = c2.find("--pom-depth ");   // the parallax depth multiplier
+            if (pd != std::string::npos) g_renderer.set_pom_depth(float(std::atof(c2.c_str() + pd + 12)));
+        }
         {
             // The scans' anisotropic filtering (1 trilinear, 2, 4, 8, 16).
             const size_t an = c2.find("--aniso ");

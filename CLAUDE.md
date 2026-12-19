@@ -2069,6 +2069,20 @@ count, physics) sees it. `depth_m` per set in `scans.json` says how many
 metres the height map's range stands for: ground 3-5 cm, rock 15-18 cm,
 bark 1.5-3 cm.
 
+- **Since 2026-12-18 it reaches the bare ground and the built wood, and has a
+  DEPTH.** It had been left OFF on hex-tiled ground -- every patch of bare
+  ground -- because the march read the map straight under a turned scan;
+  it now marches in the heaviest hex's frame as rock always has
+  (`scan_pom_shift`'s `hexed`, rot -1). The built pieces' scans march too
+  (`build_scan`, the view and key light taken into model space by the
+  piece's inverse quaternion; its self-shadow on the sun). Graphics,
+  "Parallax depth" (`--pom-depth <k>`, 0.25-2, **0.75** by default): a
+  multiplier on every set's own `depth_m`, carried in the shadow constants'
+  `l_shadow_frame.y` (0 is off); the REACH stays on the authored depth, so
+  turning it up costs no distance. A set under 10 cm takes at most 8 steps
+  where rock takes 20: twenty over every bare-ground pixel cost the terrain
+  +0.56 ms at 4K in a meadow, eight +0.38, and look the same.
+
 - **Terrain**: the heaviest of the four candidates, in the triplanar plane
   the normal faces most; its shift moves every candidate's sample point.
   Not when that candidate is hex-tiled ground (in practice, rock only):

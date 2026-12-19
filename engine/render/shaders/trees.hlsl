@@ -190,7 +190,7 @@ float3 bark_scan(float3 n, float3 world, float2 uv, float layer, float inv_tile,
     const float inv = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20f));
     psh = 1.0f;
     const float3 v = normalize(cam_pos - world);
-    const float fade = pom_fade(length(cam_pos - world), depth_m) * (l_shadow_frame.y > 0.5f ? 1.0f : 0.0f);
+    const float fade = pom_fade(length(cam_pos - world), depth_m) * max(l_shadow_frame.y, 0.0f);
     if (depth_m * fade > 0.0005f && dot(T, T) > 1e-20f && dot(B, B) > 1e-20f) {
         const float3 Tu = normalize(T), Bu = normalize(B);
         const float vz = max(dot(v, n), 0.2f);

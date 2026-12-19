@@ -620,12 +620,15 @@ void fire_look(float mat, float3 p, float3 dl, out float3 albedo, out float roug
 // grain's: clapboard runs across a wall's outside, sheathing up its inside,
 // planks along a floor's own x, shakes in rows across a roof with their
 // butts down the slope, grain down a post and along a beam.
-struct BuildScan { float3 albedo; float rough; float ao; float3 n; bool ok; };
+struct BuildScan { float3 albedo; float rough; float ao; float3 n; float psh; bool ok; };
 
+// PARALLAX (pom.hlsli) on a face: `vl` and `sl` are the view and the key
+// light in MODEL space, so they project onto the face's own tu / tv exactly
+// as the uv does. tv runs DOWN the image, and so does the uv's v.
 BuildScan build_scan(float kind, float mat, float3 shape, float row, float3 p, float3 lg,
-                     float3 dlx, float3 dly, float2 off) {
+                     float3 dlx, float3 dly, float2 off, float3 vl, float3 sl, float dist) {
     BuildScan o;
-    o.albedo = float3(0, 0, 0); o.rough = 0.8f; o.ao = 1.0f; o.n = lg; o.ok = false;
+    o.albedo = float3(0, 0, 0); o.rough = 0.8f; o.ao = 1.0f; o.n = lg; o.psh = 1.0f; o.ok = false;
     const ScanMaterial sm = g_scan_mat[uint(row)];
     const float3 an = abs(lg);
     float3 tu = float3(1, 0, 0), tv = float3(0, -1, 0);
@@ -699,9 +702,24 @@ BuildScan build_scan(float kind, float mat, float3 shape, float row, float3 p, f
     const float layer = second ? sm.rock_layer : sm.ground_layer;
     if (layer < 0.0f) return o;
     const float k = second ? sm.rock_inv_tile : sm.ground_inv_tile;
-    const float2 uv = float2(dot(p, tu), dot(p, tv)) * k + off;
+    float2 uv = float2(dot(p, tu), dot(p, tv)) * k + off;
     const float2 gx = float2(dot(dlx, tu), dot(dlx, tv)) * k;
     const float2 gy = float2(dot(dly, tu), dot(dly, tv)) * k;
+    {
+        const float depth_m = second ? sm.rock_depth : sm.ground_depth;
+        const float depth = depth_m * max(l_shadow_frame.y, 0.0f) * pom_fade(dist, depth_m);
+        const float vz = dot(vl, lg);
+        if (depth > 0.0005f && vz > 0.0f) {
+            const float scale = depth * k;
+            const float2 view_step = -float2(dot(vl, tu), dot(vl, tv)) / max(vz, 0.2f) * scale;
+            const int steps = int(lerp(6.0f, 16.0f, saturate(1.0f - vz)));
+            const float th = pom_march(uv, layer, view_step, gx, gy, steps);
+            uv += view_step * th;
+            const float lz = dot(sl, lg);
+            if (lz > 0.05f)
+                o.psh = pom_shadow_faded(uv, th, layer, float2(dot(sl, tu), dot(sl, tv)) / lz * scale, lz, gx, gy);
+        }
+    }
     const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(uv, layer), gx, gy);
     const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(uv, layer), gx, gy);
     const float2 tn = b.xy * 2.0f - 1.0f;
@@ -996,13 +1014,17 @@ SceneOut ps_build(VSOut i) {
     // procedural look knows stays -- the studs on a wall's inside, laid
     // over the sheathing, and the rings on a sawn end.
     float scan_ao = 1.0f;
+    float scan_psh = 1.0f;   // the scan's parallax self-shadow, on the sun
     if (i.mode < -0.5f) {
         const BuildScan sc =
-            build_scan(kind, i.mat, shape, -i.mode - 1.0f, i.local, lg, dlx, dly, i.uvoff);
+            build_scan(kind, i.mat, shape, -i.mode - 1.0f, i.local, lg, dlx, dly, i.uvoff,
+                       qrot_build(float4(-i.qrot.xyz, i.qrot.w), v),
+                       qrot_build(float4(-i.qrot.xyz, i.qrot.w), kSunDir), length(cam_pos - i.world));
         if (sc.ok) {
             albedo = sc.albedo;
             rough = sc.rough;
             scan_ao = sc.ao;
+            scan_psh = sc.psh;
             float3 sn = sc.n;
             if (kind < 0.5f && lg.z < -0.5f && i.mat > -0.5f) {
                 // The studs, as grain_look draws them: half a metre apart,
@@ -1024,7 +1046,7 @@ SceneOut ps_build(VSOut i) {
     wet_surface(albedo, rough, n, n, 0.7f, wet);
     const Surface s = make_surface(albedo, rough, n, v);
     const float lam = dot(n, kSunDir);
-    const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
+    const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) * scan_psh : 0.0f;
     const float3 local = local_lights(s, i.world, i.clip);
     // THE SURFACE CACHE (docs/adr-012). Phase 0 reads a CONSTANT, and at
     // 1.0 this line is the identity -- the plumbing is proved and the
