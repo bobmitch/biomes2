@@ -61,7 +61,7 @@ uint32_t Rafts::add(int type, const float pos[3], float yaw) {
     if (!d.is_vessel()) return 0;
     Raft r;
     r.id = next_id_++;
-    r.type = d.sail_types[0] >= 0 ? d.sail_types[0] : type;
+    r.type = d.vessel_base >= 0 ? d.vessel_base : type;
     for (int k = 0; k < 3; ++k) r.pos[k] = pos[k];
     r.yaw = yaw;
     r.health = d.health;
@@ -99,10 +99,25 @@ const Raft* Rafts::find(uint32_t id) const {
     return nullptr;
 }
 
-int Rafts::draw_type(const Raft& r) const {
+int Rafts::hull_type(const Raft& r) const {
     const PieceDef& d = def(r);
-    const int t = d.sail_types[r.sail()];
-    return t >= 0 ? t : r.type;
+    return d.hull_type >= 0 ? d.hull_type : r.type;
+}
+
+int Rafts::rig_type(const Raft& r) const {
+    const PieceDef& d = def(r);
+    const int f = std::max(0, std::min(PieceDef::kRigFills - 1,
+                                       int(std::floor(r.fill * float(PieceDef::kRigFills - 1) + 0.5f))));
+    return d.rig_types[r.sail()][f];
+}
+
+void Rafts::rig_pose(const Raft& r, float pos[3], float rot[4]) const {
+    const float mast[3] = {0.0f, 0.0f, kRaftMastZ};
+    to_world(r, mast, pos);
+    float q[4];
+    rotation(r, q);
+    const float qb[4] = {0.0f, std::sin(0.5f * r.brace), 0.0f, std::cos(0.5f * r.brace)};
+    qmul(q, qb, rot);
 }
 
 void Rafts::board(uint32_t id) {
@@ -111,6 +126,13 @@ void Rafts::board(uint32_t id) {
     aboard_ = id;
     r->ladder = 0;
     r->tiller = 0.0f;
+}
+
+void Rafts::push(uint32_t id, const float force[2]) {
+    Raft* r = find(id);
+    if (!r || r->sinking) return;
+    r->push[0] += force[0];
+    r->push[1] += force[1];
 }
 
 void Rafts::steer(float tiller) {
@@ -272,6 +294,7 @@ void Rafts::step(float dt) {
     const float h = dt / float(sub);
     for (int s = 0; s < sub; ++s)
         for (size_t i = 0; i < rafts_.size(); ++i) step_one(rafts_[i], h);
+    for (Raft& r : rafts_) r.push[0] = r.push[1] = 0.0f;
     // What has gone under for good.
     for (size_t i = 0; i < rafts_.size();) {
         const Raft& r = rafts_[i];
@@ -295,7 +318,10 @@ void Rafts::step_one(Raft& r, float dt) {
     const float hw = 0.5f * d.w, hl = 0.5f * d.h;
     const float sy = std::sin(r.yaw), cy = std::cos(r.yaw);
     const float fwd[2] = {sy, cy};     // model +z
-    const float right[2] = {cy, -sy};  // model +x, the starboard side
+    // Model +x, which is the PORT side: the view is right-handed, and the
+    // raft's right as the camera behind it sees it is model -x. Only the
+    // names below say "starboard" for +x; the arithmetic does not care.
+    const float right[2] = {cy, -sy};
 
     // --- THE WATER: five points, a plane fitted, springs towards it ------
     {
@@ -335,46 +361,75 @@ void Rafts::step_one(Raft& r, float dt) {
 
     // --- THE FORCES ------------------------------------------------------
     const float vf = r.vel[0] * fwd[0] + r.vel[1] * fwd[1];
-    const float vs = r.vel[0] * right[0] + r.vel[1] * right[1];
     float F[2] = {0.0f, 0.0f};
     r.drive = 0.0f;
-    if (manned) {
-        float w[2];
-        wind_(r.pos[0], r.pos[2], w);
-        r.wind[0] = w[0]; r.wind[1] = w[1];
-        const float app[2] = {w[0] - r.vel[0], w[1] - r.vel[1]};
+    // The wind at the raft, whoever is aboard: the rig is trimmed to it
+    // (and an empty raft's sail still fills, though she is held).
+    float w[2];
+    wind_(r.pos[0], r.pos[2], w);
+    r.wind[0] = w[0]; r.wind[1] = w[1];
+    {
+        const float app[2] = {w[0] - (manned ? r.vel[0] : 0.0f), w[1] - (manned ? r.vel[1] : 0.0f)};
         const float A = std::sqrt(app[0] * app[0] + app[1] * app[1]);
         const float share = V.sail_levels[r.sail()];
-        if (share > 0.0f && A > 1e-3f) {
-            // How well a square sail takes this wind: all of it from dead
-            // astern, falling through the beam, nothing within dead_deg of
-            // the wind's eye -- it cannot beat upwind.
-            const float c = (app[0] * fwd[0] + app[1] * fwd[1]) / A;
-            const float c0 = std::cos(V.dead_deg * kPi / 180.0f);
-            const float eff = clampf((c + c0) / (1.0f + c0), 0.0f, 1.0f);
-            const float push = V.sail_force * share * A * A * eff;
-            r.drive = push;
-            F[0] += fwd[0] * push; F[1] += fwd[1] * push;
-            // ... and leeway: the side of the apparent wind pushes it over.
-            const float side = app[0] * right[0] + app[1] * right[1];
-            const float lee = V.sail_force * share * V.sail_side * A * side;
-            F[0] += right[0] * lee; F[1] += right[1] * lee;
+        float brace_t = 0.0f, fill_t = 0.0f;
+        if (A > 1e-3f) {
+            // The APPARENT wind off the bow, 0 ahead to 180 astern, and the
+            // side it comes over: starboard is model -x, so a wind FROM the
+            // starboard side is one moving towards +x (right[]).
+            const float c = clampf(-(app[0] * fwd[0] + app[1] * fwd[1]) / A, -1.0f, 1.0f);
+            const float beta = std::acos(c) * 180.0f / kPi;
+            const bool from_starboard = app[0] * right[0] + app[1] * right[1] > 0.0f;
+            float delta, cn;
+            const float drive = sail_trim(V, beta, delta, cn);
+            if (manned && share > 0.0f) {
+                const float push = V.sail_force * share * A * A * drive;
+                r.drive = push;
+                F[0] += fwd[0] * push; F[1] += fwd[1] * push;
+            }
+            // THE YARD BRACED ROUND: square across running, turned towards
+            // the centreline as the wind comes forward, the windward
+            // yardarm going forward -- a turn of (90 - delta) about the
+            // mast, + with the wind from starboard (raft.h).
+            if (share > 0.0f) {
+                brace_t = (90.0f - delta) * kPi / 180.0f * (from_starboard ? 1.0f : -1.0f);
+                // How full: the push on the cloth against what fills it taut.
+                fill_t = drive > 0.0f ? clampf(std::sqrt(cn / V.drag_flat) * A / V.fill_wind, 0.0f, 1.0f) : 0.0f;
+            }
         }
-        // Windage at every sail: the hull and the passenger.
-        F[0] += app[0] * V.windage * A;
-        F[1] += app[1] * V.windage * A;
+        r.brace += (brace_t - r.brace) * (1.0f - std::exp(-dt / V.brace_tau));
+        r.fill += (fill_t - r.fill) * (1.0f - std::exp(-dt / 0.6f));
+        // Windage at every sail, along the bow when she is piloted.
+        if (manned) {
+            const float along = (app[0] * fwd[0] + app[1] * fwd[1]) * V.windage * A;
+            F[0] += fwd[0] * along; F[1] += fwd[1] * along;
+        }
+    }
+    if (manned) {
         // THE RUDDER SCULLED, with the sail stowed.
         if (r.ladder == 1) { F[0] += fwd[0] * V.paddle_n; F[1] += fwd[1] * V.paddle_n; }
         if (r.ladder == -1) { F[0] -= fwd[0] * V.paddle_back_n; F[1] -= fwd[1] * V.paddle_back_n; }
     } else {
-        // AN EMPTY RAFT HOLDS ITS PLACE (decision 18): it bobs, and what
-        // way it had dies away. Tied up, as it were.
-        const float k = std::exp(-dt / 0.6f);
+        // AN EMPTY RAFT HOLDS ITS PLACE (decision 18): no wind moves it,
+        // and what way it had -- a shove's -- dies away over moored_tau_s.
+        const float k = std::exp(-dt / V.moored_tau_s);
         r.vel[0] *= k; r.vel[1] *= k;
-        r.wind[0] = r.wind[1] = 0.0f;
+        r.yaw_rate *= k;
+    }
+    // A SHOVE, easing off as she reaches push_speed along it.
+    {
+        const float pl = std::sqrt(r.push[0] * r.push[0] + r.push[1] * r.push[1]);
+        if (pl > 1e-3f) {
+            const float d[2] = {r.push[0] / pl, r.push[1] / pl};
+            const float along = r.vel[0] * d[0] + r.vel[1] * d[1];
+            const float k = clampf(1.0f - along / V.push_speed, 0.0f, 1.0f);
+            F[0] += r.push[0] * k;
+            F[1] += r.push[1] * k;
+        }
     }
     // Drag, quadratic and a little linear, much heavier abeam.
     {
+        const float vs = r.vel[0] * right[0] + r.vel[1] * right[1];
         const float df = V.drag_fwd * vf * std::fabs(vf) + V.drag_lin * vf;
         const float ds = V.drag_side * vs * std::fabs(vs) + 4.0f * V.drag_lin * vs;
         F[0] -= fwd[0] * df + right[0] * ds;
@@ -382,6 +437,16 @@ void Rafts::step_one(Raft& r, float dt) {
     }
     r.vel[0] += F[0] / V.mass_kg * dt;
     r.vel[1] += F[1] / V.mass_kg * dt;
+    // GROUNDED IT RUBS: friction for the share of the hull aground, never
+    // more than stops it.
+    if (r.contacts > 0) {
+        const float sp = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1]);
+        if (sp > 1e-5f) {
+            const float dv = (std::min)(sp, V.ground_friction * 9.81f * float(r.contacts) / float(kHullPts) * dt);
+            r.vel[0] -= r.vel[0] / sp * dv;
+            r.vel[1] -= r.vel[1] / sp * dv;
+        }
+    }
     {
         const float sp = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1]);
         if (sp > V.max_speed) { r.vel[0] *= V.max_speed / sp; r.vel[1] *= V.max_speed / sp; }
@@ -402,9 +467,17 @@ void Rafts::step_one(Raft& r, float dt) {
     const float prev[3] = {r.pos[0], r.pos[1], r.pos[2]};
     const float prev_yaw = r.yaw;
     const int before = r.contacts;
+    r.yaw += r.yaw_rate * dt;
+    // PILOTED, SHE GOES WHERE SHE POINTS: her way is turned with her bow, the
+    // logs acting as a keel, so the wind only says how hard she is driven.
+    if (manned) {
+        const float f2[2] = {std::sin(r.yaw), std::cos(r.yaw)};
+        const float along = r.vel[0] * f2[0] + r.vel[1] * f2[1];
+        r.vel[0] = f2[0] * along;
+        r.vel[1] = f2[1] * along;
+    }
     r.pos[0] += r.vel[0] * dt;
     r.pos[2] += r.vel[1] * dt;
-    r.yaw += r.yaw_rate * dt;
     const int now = count_aground(r, r.water_y);
     if (now > 0) {
         float pts[kHullPts][2];
@@ -455,6 +528,78 @@ void Rafts::step_one(Raft& r, float dt) {
         r.contacts = 0;
     }
     if (r.ram_cd > 0.0f) r.ram_cd -= dt;
+}
+
+void Rafts::sail_coef(const VesselDef& V, float alpha_deg, float& cl, float& cd) {
+    if (alpha_deg <= 0.0f) {          // luffing: the wind along it or on its wrong face
+        cl = 0.0f;
+        cd = V.drag_min;
+        return;
+    }
+    if (alpha_deg <= V.stall_deg) {   // attached: lift rising with the angle
+        const float t = alpha_deg / V.stall_deg;
+        cl = V.lift_max * t;
+        cd = V.drag_min + 0.25f * t * t;
+        return;
+    }
+    // Stalled: the lift falls away to nothing square to the wind, where it
+    // is a flat plate and all drag.
+    const float u = clampf((alpha_deg - V.stall_deg) / (90.0f - V.stall_deg), 0.0f, 1.0f);
+    cl = V.lift_max * std::cos(u * 0.5f * kPi);
+    const float knee = V.drag_min + 0.25f;
+    cd = knee + (V.drag_flat - knee) * std::sin(u * 0.5f * kPi);
+}
+
+float Rafts::sail_trim(const VesselDef& V, float beta_deg, float& delta_deg, float& cn) {
+    const float b = beta_deg * kPi / 180.0f;
+    const float sb = std::sin(b), cb = std::cos(b);
+    float best = -1e30f;
+    delta_deg = 90.0f;
+    cn = 0.0f;
+    // From square across inwards, no further than the brace allows and
+    // never so far that the wind meets the sail past square (attack over
+    // 90 degrees is the same sail taken aback): the first of equals wins,
+    // so a running sail stays square rather than braced hard over for
+    // nothing.
+    const int lo = int(std::ceil(V.brace_deg));
+    const int lo_a = int(std::ceil(beta_deg - 90.0f));
+    for (int d = 90; d >= lo && d >= lo_a; --d) {
+        float cl, cd;
+        sail_coef(V, beta_deg - float(d), cl, cd);
+        const float x = cl * sb - cd * cb;
+        if (x > best + 1e-6f) {
+            best = x;
+            delta_deg = float(d);
+            cn = std::sqrt(cl * cl + cd * cd);
+        }
+    }
+    return best / V.drag_flat;   // a running sail drives drag_flat
+}
+
+float Rafts::steady_speed(const VesselDef& V, float wind, float from_rad, float share) {
+    // Along the bow only: piloted, she goes where she points. The air moves
+    // along -(cos, sin) in (fore-aft, abeam), at `wind`; the APPARENT wind is
+    // that less her own way, and the sail is trimmed to it.
+    const float ax = -std::cos(from_rad) * wind, ay = -std::sin(from_rad) * wind;
+    auto net = [&](float v) {
+        const float px = ax - v, py = ay;
+        const float A = std::sqrt(px * px + py * py);
+        float f = 0.0f;
+        if (A > 1e-4f) {
+            const float beta = std::acos(clampf(-px / A, -1.0f, 1.0f)) * 180.0f / kPi;
+            float delta, cn;
+            f += V.sail_force * share * A * A * sail_trim(V, beta, delta, cn) + V.windage * A * px;
+        }
+        return f - (V.drag_fwd * v * std::fabs(v) + V.drag_lin * v);
+    };
+    float lo = -V.max_speed, hi = V.max_speed;
+    if (net(hi) >= 0.0f) return hi;
+    if (net(lo) <= 0.0f) return lo;
+    for (int i = 0; i < 40; ++i) {
+        const float m = 0.5f * (lo + hi);
+        if (net(m) > 0.0f) lo = m; else hi = m;
+    }
+    return 0.5f * (lo + hi);
 }
 
 bool Rafts::save(const std::string& path, uint64_t field_id, std::string& err) const {

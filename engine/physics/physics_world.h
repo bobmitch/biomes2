@@ -140,6 +140,12 @@ public:
     // takes the shape with the body.
     uint32_t add_static_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     const std::string& prop_error() const { return prop_error_; }
+    // A KINEMATIC BOX (a raft's hull, ADR-023): half extents, its middle
+    // and rotation. The caller moves it every frame (move_kinematic, which
+    // gives it the velocity of the move so what stands on it is carried);
+    // `remove_body` takes it away.
+    uint32_t add_kinematic_box(const float half[3], const float pos[3], const float rot[4]);
+    void     move_kinematic(uint32_t handle, const float pos[3], const float rot[4], float dt);
     void     remove_body(uint32_t handle);
 
     // A RAGDOLL (ADR-018 decision 5): a body per part -- a capsule along
@@ -320,6 +326,12 @@ public:
         if (on && feet) for (int k = 0; k < 3; ++k) held_at_[k] = feet[k];
     }
     bool character_held() const { return held_; }
+    // What the character stands on: the body's handle, 0 for none or not
+    // supported. A raft's kinematic box is one (ADR-023).
+    uint32_t character_ground_body() const;
+    // CARRIED by what it stands on: moved by `d` without touching its
+    // velocity, so a body walking on a moving raft keeps walking.
+    void carry_character(const float d[3]);
     // A KNOCK (ADR-018): `v` m/s added to the player's own motion, its
     // horizontal part dying away over about a third of a second and its
     // vertical part a launch. What a blast does to whoever is standing in it.

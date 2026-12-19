@@ -16,7 +16,7 @@
     600.0
   ],
   "minimap_span": 1,
-  "_note_marks": "Marks (phase 4). discover_m is how near a site the player must come for on_site_discovered (raised once per character per site; progression.lua decides whether it pins). icons are a mark's picture by its KIND, in the items' shape language (unit square, y down; e ellipse [cx, cy, rx, ry], r rect [x0, y0, x1, y1], p polygon x, y pairs, c #rrggbb[aa]); a kind with no row draws as mark. pip is the arrow on the minimap's edge pointing at a mark outside it.",
+  "_note_marks": "Marks (phase 4). discover_m is how near a site the player must come for on_site_discovered (raised once per character per site; progression.lua decides whether it pins). icons are a mark's picture by its KIND, in the items' shape language (unit square, y down; e ellipse [cx, cy, rx, ry], r rect [x0, y0, x1, y1], p polygon x, y pairs, c #rrggbb[aa]); a kind with no row draws as mark. pip is the arrow on the minimap's edge pointing at a mark outside it. wind is the wind panel's arrow (ADR-023), drawn pointing right (+x) and turned the way the air goes.",
   "discover_m": 100.0,
   "icons": {
     "mark": [
@@ -282,6 +282,38 @@
         ],
         "c": "#5a5448"
       }
+    ],
+    "wind": [
+      {
+        "p": [0.04, 0.38, 0.54, 0.38, 0.54, 0.14, 0.98, 0.5, 0.54, 0.86, 0.54, 0.62, 0.04, 0.62],
+        "c": "#101418e0"
+      },
+      {
+        "p": [0.1, 0.43, 0.59, 0.43, 0.59, 0.26, 0.89, 0.5, 0.59, 0.74, 0.59, 0.57, 0.1, 0.57],
+        "c": "#bfe4ff"
+      }
+    ],
+    "wind_dead": [
+      {
+        "p": [0.04, 0.38, 0.54, 0.38, 0.54, 0.14, 0.98, 0.5, 0.54, 0.86, 0.54, 0.62, 0.04, 0.62],
+        "c": "#101418e0"
+      },
+      {
+        "p": [0.1, 0.43, 0.59, 0.43, 0.59, 0.26, 0.89, 0.5, 0.59, 0.74, 0.59, 0.57, 0.1, 0.57],
+        "c": "#7c8088"
+      }
+    ],
+    "raft_top": [
+      {"r": [0.24, 0.1, 0.76, 0.92], "c": "#101418e0"},
+      {"r": [0.28, 0.12, 0.36, 0.9], "c": "#d9a64a"},
+      {"r": [0.38, 0.08, 0.46, 0.9], "c": "#e6b456"},
+      {"r": [0.48, 0.1, 0.56, 0.9], "c": "#d9a64a"},
+      {"r": [0.58, 0.07, 0.66, 0.9], "c": "#e6b456"},
+      {"r": [0.67, 0.11, 0.73, 0.9], "c": "#d9a64a"},
+      {"r": [0.22, 0.28, 0.78, 0.33], "c": "#6b4a22"},
+      {"r": [0.22, 0.74, 0.78, 0.79], "c": "#6b4a22"},
+      {"r": [0.3, 0.4, 0.7, 0.45], "c": "#f3e2b8"},
+      {"e": [0.5, 0.43, 0.05, 0.05], "c": "#3a2a14"}
     ],
     "pip": [
       {

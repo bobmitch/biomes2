@@ -16,6 +16,7 @@
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
 #include <Jolt/Skeleton/Skeleton.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
@@ -374,6 +375,34 @@ uint32_t PhysicsWorld::add_static_prop(int mesh, const float pos[3], const float
     const uint32_t h = id.GetIndexAndSequenceNumber();
     props_[h] = id;
     return h;
+}
+
+// A KINEMATIC BOX (a raft, ADR-023): moved by the caller every frame
+// (move_kinematic), so the character and whatever else is in the world
+// collide with it and can stand on it, while its motion stays the
+// caller's own integration rather than Jolt's.
+uint32_t PhysicsWorld::add_kinematic_box(const float half[3], const float pos[3], const float rot[4]) {
+    if (!impl_) return 0;
+    JPH::BodyCreationSettings bcs(new JPH::BoxShape(JPH::Vec3(half[0], half[1], half[2]), 0.02f),
+                                  JPH::RVec3(pos[0], pos[1], pos[2]),
+                                  JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
+                                  JPH::EMotionType::Kinematic, Layers::MOVING);
+    const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(bcs, JPH::EActivation::Activate);
+    if (id.IsInvalid()) return 0;
+    const uint32_t h = id.GetIndexAndSequenceNumber();
+    props_[h] = id;
+    return h;
+}
+
+void PhysicsWorld::move_kinematic(uint32_t handle, const float pos[3], const float rot[4], float dt) {
+    if (!impl_) return;
+    std::unordered_map<uint32_t, JPH::BodyID>::iterator it = props_.find(handle);
+    if (it == props_.end()) return;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    const JPH::RVec3 p(pos[0], pos[1], pos[2]);
+    const JPH::Quat q = JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized();
+    if (dt > 1e-5f) bi.MoveKinematic(it->second, p, q, dt);
+    else bi.SetPositionAndRotation(it->second, p, q, JPH::EActivation::Activate);
 }
 
 uint32_t PhysicsWorld::add_static_capsule(const float a[3], const float b[3], float radius) {
@@ -1040,6 +1069,17 @@ int PhysicsWorld::character_ground_lod() const {
     std::unordered_map<JPH::uint32, int>::const_iterator it =
         body_lod_.find(id.GetIndexAndSequenceNumber());
     return it == body_lod_.end() ? -1 : it->second;
+}
+
+uint32_t PhysicsWorld::character_ground_body() const {
+    if (!impl_ || !impl_->character || !impl_->character->IsSupported()) return 0;
+    const JPH::BodyID id = impl_->character->GetGroundBodyID();
+    return id.IsInvalid() ? 0 : id.GetIndexAndSequenceNumber();
+}
+
+void PhysicsWorld::carry_character(const float d[3]) {
+    if (!impl_ || !impl_->character) return;
+    impl_->character->SetPosition(impl_->character->GetPosition() + JPH::Vec3(d[0], d[1], d[2]));
 }
 
 void PhysicsWorld::place_character(float x, float y, float z) {

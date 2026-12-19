@@ -663,6 +663,44 @@ int l_map_marks(lua_State* L) {
     return 1;
 }
 
+int l_raft(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->raft) { lua_pushnil(L); return 1; }
+    const RaftView v = h->raft();
+    if (!v.aboard) { lua_pushnil(L); return 1; }
+    lua_createtable(L, 0, 20);
+    lua_pushnumber(L, v.wind_x);        lua_setfield(L, -2, "wind_x");
+    lua_pushnumber(L, v.wind_z);        lua_setfield(L, -2, "wind_z");
+    lua_pushnumber(L, v.wind_speed);    lua_setfield(L, -2, "wind_speed");
+    lua_pushnumber(L, v.head_x);        lua_setfield(L, -2, "head_x");
+    lua_pushnumber(L, v.head_z);        lua_setfield(L, -2, "head_z");
+    lua_pushnumber(L, v.speed);         lua_setfield(L, -2, "speed");
+    lua_pushnumber(L, v.off_wind_deg);  lua_setfield(L, -2, "off_wind_deg");
+    lua_pushnumber(L, v.drive);         lua_setfield(L, -2, "drive");
+    lua_pushnumber(L, v.sail_share);    lua_setfield(L, -2, "sail_share");
+    lua_pushnumber(L, v.hull);          lua_setfield(L, -2, "hull");
+    lua_pushnumber(L, v.hull_max);      lua_setfield(L, -2, "hull_max");
+    lua_pushinteger(L, v.ladder);       lua_setfield(L, -2, "ladder");
+    lua_pushstring(L, v.sail.c_str());      lua_setfield(L, -2, "sail");
+    lua_pushstring(L, v.point.c_str());     lua_setfield(L, -2, "point");
+    lua_pushstring(L, v.relation.c_str());  lua_setfield(L, -2, "relation");
+    lua_pushstring(L, v.tack.c_str());      lua_setfield(L, -2, "tack");
+    lua_pushstring(L, v.turning.c_str());   lua_setfield(L, -2, "turning");
+    lua_pushstring(L, v.beaufort.c_str());  lua_setfield(L, -2, "beaufort");
+    lua_pushnumber(L, v.from_deg);      lua_setfield(L, -2, "from_deg");
+    lua_pushnumber(L, v.north_deg);     lua_setfield(L, -2, "north_deg");
+    lua_pushnumber(L, v.dead_deg);      lua_setfield(L, -2, "dead_deg");
+    lua_pushnumber(L, v.polar_best);    lua_setfield(L, -2, "polar_best");
+    lua_pushboolean(L, v.polar_full);   lua_setfield(L, -2, "polar_full");
+    lua_createtable(L, int(v.polar.size()), 0);
+    for (size_t i = 0; i < v.polar.size(); ++i) {
+        lua_pushnumber(L, v.polar[i]);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "polar");
+    return 1;
+}
+
 int l_map_pin(lua_State* L) {
     Host* h = host_of(L);
     const float x = float(luaL_checknumber(L, 1)), z = float(luaL_checknumber(L, 2));
@@ -806,6 +844,7 @@ void open_engine_module(lua_State* L, Host* host) {
         {"map_to_world", l_map_to_world},
         {"map_marks", l_map_marks},
         {"creatures", l_creatures},
+        {"raft", l_raft},
         {"set_profile", l_set_profile},
         {"profile", l_profile},
         {"map_pin", l_map_pin},

@@ -39,10 +39,54 @@
 			color: #ffffffc0;
 			text-align: center;
 		}
+		/* THE SAILING GAUGE (ADR-023), shown only while piloting a raft
+		   (map.lua): BOAT-RELATIVE, the bow always up. The ring is the
+		   raft's own POLAR -- each segment lit by how fast she would go
+		   with the wind from that side, dark where the sail cannot draw --
+		   and the pointer on it is where the wind comes from. */
+		#wind {
+			position: absolute;
+			right: 18dp;
+			top: 278dp;
+			width: 200dp;
+			height: 236dp;
+			background-color: #10141ab8;
+			border-radius: 3dp;
+			display: none;
+		}
+		#wg { position: absolute; left: 30dp; top: 22dp; width: 140dp; height: 140dp; }
+		.seg { position: absolute; width: 12dp; height: 7dp; border-radius: 2dp; }
+		#wg-boat { position: absolute; left: 52dp; top: 36dp; width: 36dp; height: 50dp; }
+		#wg-speed {
+			position: absolute; left: 30dp; top: 88dp; width: 80dp;
+			font-size: 12dp; color: #ffffffe0; text-align: center;
+		}
+		#wg-ptr { position: absolute; width: 26dp; height: 26dp; }
+		#wg-ptr img { position: absolute; left: 0; top: 0; width: 26dp; height: 26dp; }
+		#wg-n {
+			position: absolute; width: 12dp; height: 12dp;
+			font-size: 10dp; color: #ffffff90; text-align: center;
+		}
+		#wind-txt {
+			position: absolute; left: 8dp; top: 170dp; width: 184dp;
+			font-size: 11dp; line-height: 13dp; color: #ffffffe0; text-align: center;
+		}
+		#wl { position: absolute; left: 7dp; top: 213dp; width: 186dp; height: 16dp; }
+		.wl {
+			position: absolute; top: 0; width: 29dp; height: 14dp;
+			font-size: 9dp; line-height: 14dp; text-align: center;
+			color: #ffffff80; background-color: #ffffff14; border-radius: 2dp;
+		}
+		.wl-on { color: #10141a; background-color: #f0c860; }
 	</style>
 </head>
 <body>
 	<div id="mm"></div>
 	<div id="mm-n">north up &#183; numpad + / -</div>
+	<div id="wind">
+		<div id="wg"></div>
+		<div id="wind-txt"></div>
+		<div id="wl"></div>
+	</div>
 </body>
 </rml>

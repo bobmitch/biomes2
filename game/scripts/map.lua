@@ -161,6 +161,138 @@ local function update_mini_marks(list, e)
 	end
 end
 
+-- THE SAILING GAUGE (ADR-023), under the minimap while piloting a raft.
+-- BOAT-RELATIVE: the raft's silhouette in the middle always points up, its
+-- bow. The ring round it is the raft's own POLAR (engine.raft().polar, from
+-- the same sail, windage and drag the raft sails by): each of 36 segments
+-- lit by how fast she would settle with the wind coming from that side, at
+-- this wind and this sail -- dark where the sail cannot draw, deep gold to
+-- white towards the fastest, dimmed when the sail is stowed (it then shows
+-- what full sail would do). The POINTER on the ring is where the wind comes
+-- FROM, pointing in the way the air goes: lit while the sail is drawing,
+-- grey in the dead zone or with the sail stowed. A small N on the ring is
+-- north. Below: the wind, the point of sail and the tack, and the ladder.
+local G_R, G_C = 60, 70          -- the ring's radius and the gauge's middle, dp
+local LADDER = {"back", "stop", "row", "reef", "half", "full"}
+local gauge_built, wind_shown = false, false
+local seg_colour = {}
+local wind_text, ladder_at = "", nil
+
+local function lerp(a, b, t) return a + (b - a) * t end
+local function seg_rgba(v, best, dead, dim)
+	if dead or v <= 0.05 or best <= 0.05 then return "#1c1f25e8" end
+	local t = math.max(0, math.min(1, v / best))
+	local r, g, b
+	if t < 0.6 then
+		local u = t / 0.6
+		r, g, b = lerp(0x5a, 0xe8, u), lerp(0x45, 0xb4, u), lerp(0x1a, 0x38, u)
+	else
+		local u = (t - 0.6) / 0.4
+		r, g, b = lerp(0xe8, 0xff, u), lerp(0xb4, 0xf4, u), lerp(0x38, 0xd2, u)
+	end
+	return string.format("#%02x%02x%02x%s", math.floor(r + 0.5), math.floor(g + 0.5), math.floor(b + 0.5), dim and "70" or "f0")
+end
+
+-- A point on the ring at `deg` off the bow, starboard (right) positive.
+local function on_ring(deg, radius)
+	local a = math.rad(deg)
+	return G_C + radius * math.sin(a), G_C - radius * math.cos(a)
+end
+
+local function build_gauge()
+	local g = mini_doc:GetElementById("wg")
+	if not g then return end
+	local out = {}
+	for k = 0, 35 do
+		local x, y = on_ring(k * 10, G_R)
+		out[#out + 1] = string.format('<div class="seg" id="ws%d" style="left: %.1fdp; top: %.1fdp; transform: rotate(%ddeg);"></div>',
+			k, x - 6, y - 3.5, k * 10)
+	end
+	out[#out + 1] = '<img id="wg-boat" src="icon:map.raft_top"/>'
+	out[#out + 1] = '<div id="wg-speed"></div>'
+	out[#out + 1] = '<div id="wg-n">N</div>'
+	out[#out + 1] = '<div id="wg-ptr"><img id="wg-ptr-i" src="icon:map.wind"/></div>'
+	g.inner_rml = table.concat(out)
+	local l = mini_doc:GetElementById("wl")
+	if l then
+		local o = {}
+		for i, name in ipairs(LADDER) do
+			o[#o + 1] = string.format('<div class="wl" id="wl%d" style="left: %ddp;">%s</div>', i, (i - 1) * 31, name)
+		end
+		l.inner_rml = table.concat(o)
+	end
+	gauge_built = true
+	seg_colour, wind_text, ladder_at = {}, "", nil
+end
+
+local function update_wind()
+	local panel = mini_doc and mini_doc:GetElementById("wind")
+	if not panel then return end
+	local r = engine.raft()
+	if not r then
+		if wind_shown then panel.style.display = "none"; wind_shown = false end
+		return
+	end
+	if not wind_shown then panel.style.display = "block"; wind_shown = true end
+	if not gauge_built then build_gauge() end
+	-- The ring: the polar, segment by segment, touched only where it changed.
+	for k = 0, 35 do
+		local deg = k * 10
+		local off = deg > 180 and 360 - deg or deg
+		local c = seg_rgba(r.polar[k + 1] or 0, r.polar_best, off < r.dead_deg, r.polar_full)
+		if seg_colour[k] ~= c then
+			seg_colour[k] = c
+			local e = mini_doc:GetElementById("ws" .. k)
+			if e then e.style["background-color"] = c end
+		end
+	end
+	-- The pointer: where the wind comes from, pointing in.
+	local ptr = mini_doc:GetElementById("wg-ptr")
+	local pimg = mini_doc:GetElementById("wg-ptr-i")
+	if ptr and pimg then
+		local x, y = on_ring(r.from_deg, G_R + 11)
+		ptr.style.left = string.format("%.1fdp", x - 13)
+		ptr.style.top = string.format("%.1fdp", y - 13)
+		local a = math.rad(r.from_deg)
+		pimg.style.transform = string.format("rotate(%ddeg)", math.floor(math.deg(math.atan(math.cos(a), -math.sin(a))) + 0.5))
+		local drawing = r.sail_share > 0 and r.drive > 0.02 and r.wind_speed >= 0.5
+		local src = drawing and "icon:map.wind" or "icon:map.wind_dead"
+		if pimg:GetAttribute("src") ~= src then pimg:SetAttribute("src", src) end
+	end
+	local n = mini_doc:GetElementById("wg-n")
+	if n then
+		local x, y = on_ring(r.north_deg, G_R - 14)
+		n.style.left = string.format("%.1fdp", x - 6)
+		n.style.top = string.format("%.1fdp", y - 6)
+	end
+	local sp = mini_doc:GetElementById("wg-speed")
+	if sp then
+		local t = string.format("%.1f m/s", r.speed)
+		if sp.inner_rml ~= t then sp.inner_rml = t end
+	end
+	-- The words.
+	local how = r.turning ~= "" and r.turning or (r.tack ~= "" and (r.tack .. " tack") or "")
+	local rel = r.wind_speed < 0.5 and "becalmed" or r.relation
+	local text = string.format('Wind %.1f m/s, %s<br/>%s%s<br/><span style="color: %s;">%s</span>',
+		r.wind_speed, esc(r.beaufort), esc(r.point), how ~= "" and (", " .. esc(how)) or "",
+		({["with the wind"] = "#9fe39a", ["across the wind"] = "#f0d27a", ["against the wind"] = "#f08a7a"})[rel] or "#ffffffc0",
+		esc(rel))
+	if text ~= wind_text then
+		wind_text = text
+		local t = mini_doc:GetElementById("wind-txt")
+		if t then t.inner_rml = text end
+	end
+	-- The ladder: back, stop, row, reef, half, full -- this rung lit.
+	local at = r.ladder + 2
+	if at ~= ladder_at then
+		ladder_at = at
+		for i = 1, #LADDER do
+			local e = mini_doc:GetElementById("wl" .. i)
+			if e then e:SetClass("wl-on", i == at) end
+		end
+	end
+end
+
 local function hide_mini()
 	if mini_shown then
 		mini_shown = false
@@ -193,6 +325,7 @@ local function update_mini(show)
 		cx = m.x, cz = m.z, mpp = span / e.client_width,
 	}
 	update_mini_marks(engine.map_marks(), e)
+	update_wind()
 end
 
 function map.is_open() return open end

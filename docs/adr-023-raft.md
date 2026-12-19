@@ -189,3 +189,153 @@ failures) is the guard: 39 checks, all passing on seed 0, about two minutes.
   keeping: on the gust field a 40 s run crosses several gust cells of 0.3 to
   2.2 times the mean, and the first readings had full sail SLOWER than half
   (1.96 against 2.74). The crossing sails in the gusts.
+
+## The second pass (2026-12-19, after the first play)
+
+Asked for after playing it: a wind panel, a collider to shove and stand on,
+a faster paddle, a safe drop when leaving, and Space to stand up. The turn
+rate was liked as it is.
+
+- **The wind panel** (game/ui/minimap.rml `#wind`, map.lua `update_wind`,
+  `engine.raft()` -> main.cpp `raft_view`): under the minimap, only while
+  piloting. A north-up dial with the wind's arrow (map.json's `wind` icon,
+  turned to where the air GOES, in the minimap's own frame), the speed and
+  its Beaufort name, the POINT OF SAIL (running from 155 degrees off the
+  wind, broad reach from 110, beam reach from 75, close-hauled from
+  `dead_deg`, in irons inside it), the TACK (the side the wind comes over),
+  WITH / ACROSS / AGAINST the wind in green, amber and red, "going about" or
+  "gybing" for four seconds after the wind crosses the bow or the stern, the
+  sail and the way on her, and a bar of how hard the sail is drawing (its
+  share of the area times how well it takes the apparent wind).
+- **STARBOARD IS MODEL -X**, which the first pass had the other way round in
+  its comments and in the rudder's side. The view is right-handed: facing
+  +z, the screen's right is -x (Camera::basis). The tiller itself was always
+  right (D turns to the camera's right); only names and the rudder moved.
+- **The hull is a body**: a Jolt KINEMATIC box per raft (the hull's box,
+  `PhysicsWorld::add_kinematic_box` / `move_kinematic`, kept by main.cpp's
+  `raft_bodies`), so the player and everything else collide with it and can
+  stand on it. It goes when the raft starts to sink.
+- **Shoving**: walking or swimming into a raft nobody is piloting pushes it
+  with `push_n` (800 N) along the walk asked for, easing off at `push_speed`
+  (1.5 m/s). An empty raft's way dies away over `moored_tau_s` (3 s), so a
+  shove glides it a couple of metres and it holds its place again. AGROUND
+  it rubs: `ground_friction` (0.3) x g times the share of its 13 hull
+  points aground, so a raft half up a beach takes a hard shove and one just
+  touching a little.
+- **The paddle is half as fast again**: `paddle_n` 105 and `paddle_back_n`
+  60 -- 1.47 m/s forward and 1.02 back, measured.
+- **Leaving puts the body down at the SURFACE**: over the side abeam (then
+  port, astern, ahead, the first with room) at the water's height or the
+  ground's, whichever is higher, and physics drops it; ashore, at the ground
+  or the water, whichever is higher. It had been put 1.2 m UNDER the
+  surface, which in the shallows a raft runs aground in is inside the
+  seabed. A raft breaking up throws its passenger the same way.
+- **Space stops piloting and stands the player on the deck** (and is not
+  also a jump); E there takes the tiller again.
+- **`--shot ... --put raft x z yaw --raft-board [rung]`** launches a raft
+  for a still (it had gone into the Structures), boards it at that rung of
+  the ladder, and refreshes the UI so `--ui "map.update(true)"` shows the
+  panel.
+- **Measured** (`--raft-test`, 47 checks): the panel's words for the wind
+  from 180, 130, -90, 60 and 10 degrees; "going about" said when the bow is
+  turned through the wind; the deck under a ray 0.00 m from its box; Space
+  leaves the feet on the deck, dry; E takes the tiller again from it; over
+  the side put down 0.05 m over the surface, in the clear, swimming;
+  swimming into the stern for 4 s shoves it 2.6 m, and it is still 10 s
+  after; aground on 1 of 13 points a 3 s shove moves it 1.66 m against
+  1.74 afloat. The crossing this run: 53 s.
+
+## The third pass (2026-12-19): carried on deck, and a boat-relative gauge
+
+- **A player standing on a moving raft is carried.** Jolt's character put on
+  a kinematic box stays where it stood while the deck slides away. main.cpp's
+  `raft_frame` now finds the raft whose box is the character's GROUND BODY
+  (`PhysicsWorld::character_ground_body`), and after the step moves the body
+  by the raft's move and its turn about its own middle
+  (`PhysicsWorld::carry_character`: the position only, so a walk on deck
+  keeps its velocity). Measured: a raft gliding 2.4 m and turning 33 degrees
+  under someone standing on it leaves their feet 0.00 m from where the deck
+  took them and 0.00 m over it.
+- **The north-up wind panel is replaced by a BOAT-RELATIVE GAUGE** under the
+  minimap, after Valheim's but drawn from our own physics rather than from a
+  rule of thumb:
+  - the raft's silhouette in the middle always points up, its bow;
+  - the RING is the raft's own POLAR: 36 segments, each lit by the speed she
+    would settle to with the wind from that side at this wind and this sail
+    (`Rafts::steady_speed`, the step's own sail, windage and drag balanced
+    fore and aft AND abeam) -- dark where the sail cannot draw (the dead
+    zone, `dead_deg` either side of the bow), deep gold to white towards
+    the fastest, dimmed when the sail is stowed, when it shows what full
+    sail would do. Valheim's ring is a fixed rule (side winds best); ours is
+    whatever the raft really does, so retuning the vessel retunes the ring;
+  - the POINTER on the ring is where the wind comes FROM, pointing the way
+    the air goes: lit while the sail is drawing, grey in the dead zone or
+    with the sail stowed;
+  - a small N on the ring is north;
+  - the speed under the silhouette; the wind and its Beaufort name, the
+    point of sail and the tack (or "going about" / "gybing"), with / across
+    / against in colour; and the ladder -- back, stop, row, reef, half, full
+    -- with the rung in force lit.
+- **The polar is checked against the trials**: at 6 m/s and full sail it
+  predicts 3.14 running against 3.14 measured, 2.26 on the beam against
+  2.26, and drifting astern dead ahead. Leaving leeway out of it put the beam
+  at 2.84.
+- `--shot ... --put raft x z yaw --raft-board [rung]` now steps the raft once
+  at the still's weather, so the gauge reads the wind the still is shot in:
+  `build/raft_gauge_run.bmp`, `raft_gauge_beam.bmp`, `raft_gauge_irons.bmp`
+  are the three it was judged on.
+
+## The fourth pass (2026-12-19): she goes where she points; the sail is a wing
+
+Asked for: always travel where the craft points, the wind only deciding how
+much drive there is; the sail turned to the wind by proper sailing
+technique; and the sail billowing with the wind.
+
+- **A KEEL.** Piloted, her velocity is turned with her bow every step (the
+  logs act as a keel): the wind no longer pushes her sideways at all. Empty,
+  she still takes a shove sideways (with the heavy abeam drag), since a
+  raft on a beach has to be shoved off it. `sail_side` and `dead_deg` are
+  gone from the data; the dead zone now comes out of the trim.
+- **THE SAIL AS A WING, TRIMMED.** Read up first: a square rig is limited by
+  how far its yard can be BRACED round before it fouls the rigging, which
+  keeps it from pointing much closer than 60-67 degrees to the true wind;
+  a sail drives by lift at a modest angle of attack, stalls past it, and is
+  all drag square to the wind (running); its power goes as the apparent
+  wind squared. So: lift rises to `lift_max` (0.9) at `stall_deg` (18) of
+  attack and falls away past it, drag runs from `drag_min` (0.06) to
+  `drag_flat` (1.3); the yard may be braced from square across down to
+  `brace_deg` (45) from the centreline; and `Rafts::sail_trim` finds, for
+  the APPARENT wind's angle, the brace that drives hardest along the bow
+  (preferring square, so a running sail is not braced over for nothing).
+  The drive is `sail_force` x share x A^2 x that over a running sail's.
+- **What that gives**, at 6 m/s of wind and full sail (measured, and the
+  gauge's polar predicts every figure to 0.01): astern 2.80 m/s, the quarter
+  3.31, the beam 3.70, 60 degrees off 1.53, 45 degrees off nothing (drifting
+  back), dead ahead -0.94 -- a REACH is fastest, as in real sailing, and it
+  does not beat upwind. `drag_fwd` went 30 -> 70 and `sail_force` 45 -> 60
+  to keep a reach from running away (apparent wind grows on a reach); the
+  paddle went 105 -> 195 N forward and 60 -> 95 back to keep its 1.5 and
+  1.0 m/s.
+- **THE YARD IS BRACED ROUND, VISIBLY.** The rig (yard, what is rolled on
+  it, the sail and its sheets) is drawn APART from the hull and turned about
+  the mast (`kRaftMastZ`) by the raft's `brace`: square across running,
+  turned (90 - trim angle) as the wind comes forward, the WINDWARD yardarm
+  forward, hauled round over `brace_tau` (1 s). Measured on a beam reach
+  from starboard: braced 45 degrees off square (the apparent wind is well
+  forward of the beam at speed), sideways 0.000 m/s; from port, the other
+  way; running, square.
+- **THE SAIL FILLS.** `fill` 0..1 eases (0.6 s) to the push on the cloth --
+  the trimmed sail's normal-force coefficient and the apparent wind against
+  `fill_wind` (8 m/s) -- and is 0 when the sail cannot draw or is stowed.
+  The loader derives a rig for each sail level and each of six steps of
+  fill (`id@s<level>b<fill>`, 19 in all with the stowed one) beside the
+  hull alone (`id@hull`); the row's own type is still the whole raft
+  stowed, for the ghost and the menu. A slack sail hangs nearly flat and
+  rippled; a taut one bellies a third of a metre to leeward.
+- **The gauge** reads the trim: "in irons" is the sail unable to fill at the
+  apparent wind it has, the pointer is lit while it draws, and the ring's
+  dark zone is wherever the polar is not moving her.
+- Stills: `build/raft_rig_beam.bmp`, `raft_rig_run.bmp`,
+  `raft_rig_light.bmp`, `raft_rig_close.bmp` (`--shot ... --put raft x z
+  yaw --raft-board`, which now sails the raft three seconds in place so the
+  yard and the sail are where the wind puts them).

@@ -6651,7 +6651,7 @@ nearest the crosshair and the way to pick another is to point at it.
 
 `docs/adr-023-raft.md`; `engine/build/raft.{h,cpp}` (`Rafts`), the `raft` row
 in pieces.json (its `vessel` block holds every number) and recipes.json, the
-glue in main.cpp's "The raft". `--raft-test` is the guard (39 checks, seed 0).
+glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
 
 - **A piece TYPE and a VESSEL.** The menu, the recipe, the ghost
   (`placement: "water"`, `Placement::solve_water`: sea level, 0.5 m of EDITED
@@ -6662,13 +6662,19 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (39 checks, seed 0).
   loader derives `raft@1..3` to draw the sail reefed, half and full; its six
   lightmap faces, its GI box and its snap point are TOKENS (it is never
   placed), and `lo`/`hi` -- what the draw culls on -- are the whole raft.
-- **Its physics is its own, with no Jolt body**: sail (share of area x the
-  APPARENT wind squared x how a square sail takes it -- none within 45
-  degrees of the wind's eye), windage, the rudder sculled, quadratic drag
-  heavier abeam, in substeps of 1/60 s; heave, pitch and roll are springs to
-  the plane fitted to `ww_sea_at` at five points, the tilt CLAMPED (that is
-  "never capsizes"). The wind is the weather's mean times `wind_gust_at`
-  there. An EMPTY raft holds its place and only bobs.
+- **Its physics is its own** (the hull's Jolt body is only kinematic):
+  PILOTED SHE GOES WHERE SHE POINTS (a keel: her way is turned with her bow);
+  the sail is a WING braced to its best trim against the APPARENT wind
+  (`Rafts::sail_trim`: lift to `lift_max` at `stall_deg`, drag to `drag_flat`
+  square to the wind, the yard no closer than `brace_deg` to the centreline)
+  -- so a reach is fastest and nothing drives within ~50 degrees of the true
+  wind -- plus windage, the rudder sculled and drag, in substeps of 1/60 s;
+  heave, pitch and roll are springs to the plane fitted to `ww_sea_at` at
+  five points, the tilt CLAMPED (that is "never capsizes"). The wind is the
+  weather's mean times `wind_gust_at` there. An EMPTY raft holds its place
+  and only bobs. The RIG is drawn apart from the hull, BRACED round the mast
+  by the trim (windward yardarm forward) and its sail FILLED by the wind
+  (`id@hull`, `id@s<level>b<fill>`).
 - **Ramming**: 13 hull-bottom points against the edited field under the
   fitted water; a step that closes on land is undone, and the closing speed
   past `ram_safe_ms` is `ram_damage` a m/s. Paddled onto a beach it grounds
@@ -6681,11 +6687,25 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (39 checks, seed 0).
   health it sinks over `sink_s` and the passenger swims with everything.
 - **Saved** in the world's `rafts.txt` (RAFT001, types by id, the passenger's
   raft), F12-reloaded by id. The hammer's middle click takes one back in full.
+- **The second and third passes** (after play): a BOAT-RELATIVE SAILING
+  GAUGE under the minimap while piloting (`engine.raft()`, map.lua
+  `update_wind`: the bow up, a ring that is the raft's own POLAR --
+  `Rafts::steady_speed`, checked against the trials -- dark in the dead
+  zone, a pointer where the wind comes from, N, the ladder's rung, point of
+  sail, tack, with / across / against); a player standing on a moving raft
+  CARRIED by it (`character_ground_body`, `carry_character`); the hull a Jolt KINEMATIC box
+  (`add_kinematic_box`, `raft_bodies`) to stand on and SHOVE (`push_n`,
+  `moored_tau_s`, `ground_friction` when aground); the paddle half as fast
+  again; leaving puts the body down at the water's SURFACE, never under it;
+  Space stands up on the deck. **STARBOARD IS MODEL -X** (the view is
+  right-handed). `--shot ... --put raft x z yaw --raft-board [rung] --ui
+  "map.update(true)"` photographs the panel.
 - **The sailing trials take the MEAN wind**: across the gust field's cells a
   40 s run measured the gusts (full sail read slower than half).
-- **Measured**: before 6 m/s, stopped 0.40 / reefed 2.29 / half 2.82 / full
-  3.14 m/s, beam 2.26, head -0.40; paddle 0.99 and -0.69; a 210 m strait from
-  seed 0's spawn crossed in 72 s and stepped off dry. gaps.md has what is open.
+- **Measured** at 6 m/s, full sail: astern 2.80, quarter 3.31, beam 3.70,
+  60 degrees off 1.53, 45 off and dead ahead nothing; reefed / half running
+  2.00 / 2.50; paddle 1.49 and -1.00; a 210 m strait from seed 0's spawn
+  crossed in about 80 s and stepped off dry. gaps.md has what is open.
 
 ### Skills (ADR-019)
 

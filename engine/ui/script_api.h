@@ -89,6 +89,10 @@
 // head is on screen and in clear view, nearest first, for the nameplates.
 // sx, sy are the head's place on screen as a FRACTION of the view (0..1,
 // y down); hurt_s is seconds since the player last struck it, -1 never.
+//   engine.raft() -> nil, or (aboard a raft, ADR-023) {wind_x, wind_z,
+//                    wind_speed, beaufort, head_x, head_z, speed, off_wind_deg,
+//                    drive, sail_share, sail, ladder, point, relation, tack,
+//                    turning, hull, hull_max} -- RaftView says what each is
 //   engine.creatures() -> { {id, kind, name, stars, npc, health, max_health,
 //                            dist, hurt_s, sx, sy}, ... }
 //
@@ -253,6 +257,35 @@ struct MapMarkView {
     bool mine = false;
 };
 
+// A raft being piloted (ADR-023), for the wind panel by the minimap. The
+// directions are WORLD x and z (the minimap is north-up, east right, so a
+// direction (x, z) is drawn at atan2(z, x) on screen). `point` is the point
+// of sail ("running", "broad reach", "beam reach", "close-hauled", "in
+// irons"), `relation` with / across / against the wind, `tack` "port" or
+// "starboard" (the side the wind comes over), `turning` "going about" or
+// "gybing" for a few seconds after the wind crosses the bow or the stern,
+// else "". `drive` 0..1 is how well the sail takes the wind it has.
+struct RaftView {
+    bool aboard = false;
+    float wind_x = 1.0f, wind_z = 0.0f, wind_speed = 0.0f;   // where the air goes, m/s
+    float head_x = 0.0f, head_z = 1.0f, speed = 0.0f;        // the bow, and the way on her
+    float off_wind_deg = 0.0f;   // from the bow to where the wind comes FROM, 0..180
+    float drive = 0.0f, sail_share = 0.0f;
+    float hull = 0.0f, hull_max = 0.0f;
+    int ladder = 0;
+    std::string sail, point, relation, tack, turning, beaufort;
+    // THE GAUGE (boat-relative, bow up): where the wind comes FROM and where
+    // north is, in degrees off the bow towards starboard (-180..180); the
+    // dead zone's half width; and the POLAR -- the speed she would settle to
+    // with the wind from every 10 degrees off the bow (polar[1] is dead
+    // ahead, clockwise to starboard), at this wind and this sail, or at full
+    // sail when it is stowed (polar_full). polar_best is its fastest.
+    float from_deg = 0.0f, north_deg = 0.0f, dead_deg = 45.0f;
+    std::vector<float> polar;
+    float polar_best = 0.0f;
+    bool polar_full = false;
+};
+
 struct DialogueView {
     bool open = false;
     std::string speaker, text;
@@ -364,6 +397,7 @@ struct Host {
     // The nameplates (ADR-017). Unset: an empty list.
     std::function<std::vector<CreatureView>()> creatures;
     std::function<DialogueView()> dialogue;
+    std::function<RaftView()> raft;     // unset or not aboard: engine.raft() is nil
     std::function<void()> dialogue_next;
     // The frame profile (F2). Unset: off, and nothing to show.
     std::function<void(bool)> set_profile;

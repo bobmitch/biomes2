@@ -8,12 +8,13 @@
 // collider, the BVH, the surface cache, the navmesh and the grass all
 // assume a piece never moves, and a raft moves every frame.
 //
-// ITS PHYSICS IS ITS OWN AND HAS NO JOLT BODY. A heading, a horizontal
-// velocity and a yaw rate, integrated against forces in substeps of at most
-// 1/60 s: the sail (its share of the area times the APPARENT wind squared
-// times how well a square sail takes that wind -- all of it from astern,
-// none within `dead_deg` of the wind's eye), windage, the rudder sculled as
-// a paddle, and quadratic drag fore and aft and much heavier abeam. Heave,
+// ITS PHYSICS IS ITS OWN. A heading, a speed ALONG IT and a yaw rate --
+// piloted, she goes where her bow points, the logs acting as a keel --
+// integrated in substeps of at most 1/60 s against: the sail (its share of
+// the area times the APPARENT wind squared times what a square sail braced
+// to its best trim drives along the bow, sail_trim), windage, the rudder
+// sculled as a paddle, and drag. Empty, she holds her place and only a
+// shove moves her, sideways too. Heave,
 // pitch and roll are springs towards the plane fitted to the water at five
 // points of the hull, and the tilt is CLAMPED -- which is what "it never
 // capsizes" is, by construction.
@@ -63,6 +64,13 @@ struct Raft {
     float wind[2] = {0, 0};     // the air at the raft, m/s
     float drive = 0.0f;         // the sail's push along the heading, N
     float water_y = 0.0f;       // the fitted water's height at the middle
+    float push[2] = {0, 0};     // newtons, this frame's shove (Rafts::push)
+    // THE RIG, as it is drawn: the yard's turn about the mast from square
+    // across (radians, + when the wind is on the starboard side: the
+    // windward yardarm goes forward), and how full the sail is (0 slack, 1
+    // taut). Both eased towards what the wind asks, as a crew hauls them.
+    float brace = 0.0f;
+    float fill = 0.0f;
     int sail() const { return ladder >= 2 ? ladder - 1 : 0; }
 };
 
@@ -92,8 +100,11 @@ public:
     const Raft* find(uint32_t id) const;
     const std::vector<Raft>& list() const { return rafts_; }
     const PieceDef& def(const Raft& r) const { return (*table_)[r.type]; }
-    // The type drawn for its sail level.
-    int draw_type(const Raft& r) const;
+    // What is drawn: the hull's type, and the rig's for this sail and fill,
+    // posed at the mast and turned by the brace.
+    int hull_type(const Raft& r) const;
+    int rig_type(const Raft& r) const;
+    void rig_pose(const Raft& r, float pos[3], float rot[4]) const;
 
     // THE PASSENGER: one, the player.
     uint32_t aboard() const { return aboard_; }
@@ -106,6 +117,9 @@ public:
 
     // A frame. Substeps itself at 1/60 s or less.
     void step(float dt);
+    // A SHOVE this frame (a player walking or swimming into it), newtons,
+    // world x and z. Cleared by the next step.
+    void push(uint32_t id, const float force[2]);
     // A blow (a creature's, decision 12): true if it sank it.
     bool damage(uint32_t id, float dmg);
 
@@ -132,6 +146,22 @@ public:
     // Where to step off: the nearest DRY ground within `leave_m` of the
     // hull, with room to stand. False if there is none.
     bool step_off_point(const Raft& r, float out[3]) const;
+
+    // THE SPEED SHE SETTLES TO, fore and aft, in a wind of `wind` m/s coming
+    // FROM `from_rad` off the bow (0 dead ahead, either side the same) with
+    // `share` of the sail set: the step's own sail, windage and drag, solved
+    // for no net force (leeway and the turn left out). Negative is drifting
+    // astern. The gauge's polar ring is drawn from it.
+    static float steady_speed(const VesselDef& V, float wind, float from_rad, float share);
+    // THE SAIL AS A WING: lift and drag at `alpha_deg` of attack.
+    static void sail_coef(const VesselDef& V, float alpha_deg, float& cl, float& cd);
+    // TRIMMED: with the APPARENT wind `beta_deg` off the bow (0 dead ahead,
+    // 180 astern), the sail angle from the centreline -- no less than
+    // brace_deg, at most 90 (square across) -- that drives hardest. Returns
+    // the drive along the bow over a running sail's (so 1 is dead astern;
+    // <= 0 is a sail that cannot fill), with that angle and the sail's
+    // normal force coefficient.
+    static float sail_trim(const VesselDef& V, float beta_deg, float& delta_deg, float& cn);
 
     // Saved with the world (decision 13), types by id.
     bool save(const std::string& path, uint64_t field_id, std::string& err) const;

@@ -3416,9 +3416,11 @@ What it leaves open:
   hammer and rebuilt.
 - **The tiller and the rudder are not animated**, and the passenger sits in
   the crouch pose (no sitting clip is used).
-- **It has no collider**: the player cannot stand on it unboarded, logs and
-  creatures pass through it, and nothing but the passenger's own blow
-  probe knows it is there. Creatures do not target it.
+- **Its collider is a kinematic box**: the player stands on it, is carried
+  by it and shoves it, but creatures and logs riding it are not carried
+  (only the player is), creatures do not target it, and the navmesh does not
+  know it is there. An empty raft holds its place, so it moves under someone
+  standing on it only while a shove's glide lasts.
 - **The passenger cannot fall off** in a storm, and nothing aboard gets
   wet.
 - **Only one raft has a passenger** (one player).
@@ -3428,6 +3430,9 @@ What it leaves open:
   field: a thin spit of rock between them is missed.
 - **The map does not mark a raft**, so one left on a far shore can be
   lost.
+- **The sailing gauge has been judged in stills** (`--shot ... --put raft
+  ... --raft-board --ui "map.update(true)"`), not in play. Its polar leaves
+  out the turn and the waves.
 
 ## Placed rocks and terrain inside a room are lit as open ground
 

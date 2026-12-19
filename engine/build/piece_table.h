@@ -62,7 +62,12 @@ enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
 
 // HOW A RAFT SAILS (pieces.json `vessel`, ADR-023). Every speed is data,
 // because they get tuned in play. Forces in newtons, speeds in m/s, the
-// model's +z is the bow and +x the starboard side.
+// model's +z is the bow and -x the STARBOARD side (the view is right-handed:
+// facing +z, screen right is -x).
+// Where a raft's mast is stepped, along its length from the middle: the
+// rig turns about the vertical through it.
+static constexpr float kRaftMastZ = 0.35f;
+
 struct VesselDef {
     float mass_kg = 1000.0f;      // with the water it drags along (added mass)
     float draft_m = 0.16f;        // the hull's bottom under the waterline (the origin)
@@ -70,15 +75,30 @@ struct VesselDef {
     // The four sail levels as shares of the sail's area: stowed, reefed,
     // half, full. Stowed must be 0 -- the paddle steps are the stowed sail.
     float sail_levels[4] = {0.0f, 1.0f / 3.0f, 2.0f / 3.0f, 1.0f};
-    float sail_force = 45.0f;     // N per (m/s)^2 of apparent wind, full sail, dead astern
-    float sail_side = 0.35f;      // the share of it that pushes sideways on a reach
-    float dead_deg = 45.0f;       // no drive within this of the wind's eye
+    float sail_force = 60.0f;     // N per (m/s)^2 of apparent wind, full sail, dead astern
+    // THE SAIL AS A WING (the third pass): a square sail BRACED round to
+    // the wind -- the yard turned as far as `brace_deg` from the centreline
+    // at the sharpest, square across when running -- trimmed to whatever
+    // angle drives hardest. Lift rises to `lift_max` at `stall_deg` of
+    // attack and falls away past it; drag runs from `drag_min` to `drag_flat`
+    // (a flat plate square to the wind, which is running). A wind within
+    // about brace_deg of the bow cannot fill it at all: that is the dead
+    // zone, and it comes out of the trim rather than being a number.
+    float brace_deg = 45.0f;
+    float lift_max = 0.9f;
+    float stall_deg = 18.0f;
+    float drag_min = 0.06f;
+    float drag_flat = 1.3f;
+    float brace_tau = 1.0f;       // seconds for the yard to be hauled round to a new trim
+    float fill_wind = 8.0f;       // m/s of apparent wind that fills the sail out taut
+    // Derived (not data): the APPARENT wind's dead zone, brace_deg.
+    float dead_deg = 45.0f;
     float windage = 0.6f;          // N per (m/s)^2: the hull and the passenger, at any sail
-    float drag_fwd = 30.0f;       // N per (m/s)^2, fore and aft
+    float drag_fwd = 70.0f;       // N per (m/s)^2, fore and aft
     float drag_side = 240.0f;     // ... and abeam: the logs resist sliding sideways
     float drag_lin = 25.0f;       // N per m/s, both ways, so it comes to a stop
-    float paddle_n = 70.0f;       // the rudder sculled forward
-    float paddle_back_n = 45.0f;  // ... and backward
+    float paddle_n = 195.0f;      // the rudder sculled forward
+    float paddle_back_n = 95.0f;  // ... and backward
     float max_speed = 6.0f;
     float turn_still = 0.18f;     // rad/s of turn sculling in still water
     float turn_per_ms = 0.30f;    // ... and more per m/s of way on her
@@ -94,6 +114,15 @@ struct VesselDef {
     float min_depth_m = 0.5f;     // water under the hull to be placed
     float leave_m = 5.0f;         // how far off the hull dry ground may be to step onto
     float board_m = 3.2f;         // reach from the hand to the hull to board it
+    // PUSHED (a player walking or swimming into it): up to push_n newtons,
+    // easing off as the raft reaches push_speed. An EMPTY raft's way dies
+    // away over moored_tau_s, so a shove glides it a few metres and it
+    // holds its place again. GROUNDED it rubs: ground_friction x g, times
+    // the share of the hull aground, takes its speed away.
+    float push_n = 800.0f;
+    float push_speed = 1.5f;
+    float moored_tau_s = 3.0f;
+    float ground_friction = 0.3f;
 };
 
 // ---------------------------------------------------------------------------
@@ -473,9 +502,21 @@ struct PieceDef {
     // derives `id@1` .. `id@3` from the row; they have no recipe and are
     // never in the menu. -1 for every other kind.
     VesselDef vessel;
-    int sail = 0;
-    int sail_types[4] = {-1, -1, -1, -1};
+    // THE RIG IS DRAWN APART from the hull (the third pass): it turns about
+    // the mast as the yard is braced, and its sail fills with the wind. The
+    // row's own type is the whole raft, stowed -- what the ghost and the
+    // menu show -- and the loader derives `id@hull` (the hull alone) and
+    // `id@s<level>b<fill>` (the rig with the sail at that level, 0 stowed,
+    // filled to that step of kRigFills, 0 slack). `vessel_base` is the row.
+    static const int kRigFills = 6;
+    int sail = 0, fill = 0;
+    int vessel_base = -1;
+    int hull_type = -1;
+    int rig_types[4][kRigFills] = {{-1, -1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1, -1},
+                                   {-1, -1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1, -1}};
     bool vessel_variant = false;   // derived, not a row of its own
+    enum class VesselPart { Whole, Hull, Rig };
+    VesselPart vessel_part = VesselPart::Whole;
     bool is_vessel() const { return kind == PieceKind::Raft; }
     std::vector<SnapPoint> snaps;
     // THE SCANS THIS TYPE WEARS, from its material by its kind: the
