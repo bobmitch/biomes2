@@ -2341,6 +2341,42 @@ mipped mask is a little steadier). Willows were not looked at: none grows
 near seed 0's spawn or bob1. The bushes' leaf test (foliage.hlsl) still
 computes its pattern.
 
+**Conifer needles are baked SPRAYS** (2026-12-18; leaf.hlsli
+`needle_spray`, leaf_mask.hlsl, `needle_tuft` and `build_conifer` in
+tree_mesh.cpp). A needle card used to be a twig with nine evenly spaced
+chevron strokes clipped to a disc -- every card in a crown the same fishbone
+plate, read up close as geometry. The mask now holds FOUR categories (~85 MB,
+40 ms to bake): broad leaves, a willow's, a FROND (fir, spruce, cypress: a
+main twig, ten pairs of side twigs shortening to the tip, the longer ones
+branching again, short needles in two ranks on all of them) and a pine TUFT
+(a whorl of nine to twelve short bottlebrush shoots round a leader, bare at
+their base). Every needle is jittered in angle and projected length, which is
+a ring of needles flattened onto a card. G is the spray's SILHOUETTE, so a far
+card keeps a frond's shape instead of a blob (the near leaves fade into it too,
+where broad leaves fade to their 0.55 average), and B A a needle's normal tilt
+across the card: a needle is round, and `mesh_pixel` adds the tilt in the
+card's own frame (from the uv derivatives) on top of the crown-shaped normal
+the vertex carries ("Needle normals", Trees group, `--needle-normals <k>`, 0.6;
+0 lights a spray by the crown alone). The style rides in the VERTEX KIND, so no
+struct grew: `mesh_vertex` adds 0.25 x the species' `needle` (SpeciesLook's
+spare word, 1 for the `pine` form) to a needle card's kind 2, and every
+`kind < 2.5` test still calls it foliage. Only a unit that defines
+`LEAF_NEEDLE_SPRAYS` gets the sprays: the ground cover's needled bushes keep the
+old strokes, which they evaluate per pixel. The layout changed with it: a
+frond lies along its branch, one card nearly flat and at LOD 0 a narrower
+second rolled steeply to one side -- a V of two flat-ish cards read as well and
+cost the first shadow cascade **53% more fill**, because seen from the sun a
+steep card is a sliver. A pine's limbs grow side branches over their outer
+part, each ending in a tuft of cards whose plane holds the shoot, turned up.
+**Measured** at 4K in a spruce stand (`--cam -5 22 3945 0 0.12`, seed 0):
+the frame 8.90 -> 9.00 ms (tree passes 3.88 -> 4.35, terrain 0.56 -> 0.36 as
+the denser crowns hide more). **Four sprays a pine was too few**: with four or
+five shoots a tuft read as fingers, a palm's frond; and a tuft of three long
+feathers radiating was a palm from a distance. `BIOMES_TREE_SPECIES=<index>`
+draws every standing tree as one species (pine 6) -- drawing only -- because a
+species that grows as a few among taller trees cannot otherwise be looked at:
+seed 0's pines stand under 40 m spruces and over-topped by oaks.
+
 **A tree LOD budget was built and DROPPED** (2026-12-13): one smoothed
 scale on both LOD switch distances, eased in (to 30 m and 114 m) while the
 camera's cull summed more than 7 screens of mesh-tree area, overlaps

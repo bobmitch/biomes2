@@ -3996,13 +3996,22 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
     // only ever take far standing trees.
     tree_all_.insert(tree_all_.end(), tree_extras_.begin(), tree_extras_.end());
     tree_extras_drawn_ = tree_extras_.size();
+    // BIOMES_TREE_SPECIES=<index> draws every standing tree as that species
+    // (archetypes.json's order, pine 6): an inspection aid, because a species
+    // that grows as a few among taller trees cannot otherwise be looked at.
+    // Drawing only -- placement, felling and the hash never see it.
+    static const int draw_as = [] {
+        const char* e = std::getenv("BIOMES_TREE_SPECIES");
+        return e ? std::atoi(e) : -1;
+    }();
     for (size_t i = 0; i < st.size(); ++i) {
         const worldgen::TreeInstance& t = st[i];
         TreeGpuInstance g = {};
         g.pos[0] = t.x; g.pos[1] = t.y; g.pos[2] = t.z;
-        g.scale = t.height / trees_.look(t.species).nominal_height;
+        const uint32_t sp = draw_as >= 0 && draw_as < trees_.species_count() ? uint32_t(draw_as) : t.species;
+        g.scale = t.height / trees_.look(sp).nominal_height;
         tree_standing_rotation(t, g.rot);
-        g.model = t.species * kTreeVariants + (t.variant % kTreeVariants);
+        g.model = sp * kTreeVariants + (t.variant % kTreeVariants);
         g.mode = 0;
         std::unordered_map<uint32_t, float>::const_iterator h = tree_hits_.find(t.id);
         g.hit_time = h == tree_hits_.end() ? -100.0f : h->second;

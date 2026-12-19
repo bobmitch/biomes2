@@ -423,6 +423,28 @@ void twig_clusters(Builder& b, const std::vector<Node>& br, float leaf, int twig
     }
 }
 
+// A pine's TUFT: cards whose plane holds the shoot's direction, turned round
+// it, so the baked tuft (leaf.hlsli needle_spray, style 1) fans out from the
+// branch end and reads as a brush from every side. The card's v runs from the
+// tip (0, along +dir) to the branch (1); the tuft's base sits at v 0.86, so
+// the card is moved forward to put that on `base`. Lit by the crown's normal, as
+// every leaf is: the needles' own roundness comes from the mask.
+void needle_tuft(Builder& b, const V3& base, const V3& dir, float size, int cards,
+                 const Crown& cr, float sway, Rng& rng) {
+    const float depth = clamp01(cr.depth(base));
+    const float ao = 0.3f + 0.7f * depth * depth;
+    const V3 ln = norm(cr.outward(base) * 0.75f + V3(0, 0.45f, 0));
+    const V3 d = norm(dir);
+    const V3 s0 = perp(d);
+    const float roll0 = rng.range(0.0f, kPi);
+    for (int c = 0; c < cards; ++c) {
+        const V3 sd = rotate(s0, d, roll0 + kPi * (float(c) + rng.range(-0.15f, 0.15f)) / float(cards));
+        const float hl = size * 0.65f * rng.range(0.85f, 1.15f);
+        const float hw = hl * rng.range(0.9f, 1.05f);
+        b.card(base + d * (hl * 0.72f), sd * hw, d * hl, ln, kKindNeedle, rng.uni(), sway, ao);
+    }
+}
+
 void build_broadleaf(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, bool weeping, Rng& rng) {
     std::vector<V3> axis; std::vector<float> rad;
     // `spread` also ends the trunk lower, so the limbs fork from a short bole
@@ -524,26 +546,33 @@ void build_conifer(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod,
             const V3 d = norm(V3(std::cos(az), -droop * rng.range(0.6f, 1.3f), std::sin(az)));
             std::vector<Node> br = branch_nodes(sp, d, Ln, std::max(0.015f, sr * 0.35f), 0.008f, 0.12f, 3, 0.2f, 0.75f, nullptr, rng);
             if (lod == 0 && Ln > 0.6f) b.tube(br, 3);
-            // Needle sprays along the branch: flat-ish cards along it, with a
-            // crossed second card at LOD 0 so it has volume from the side.
-            const int cards = std::max(1, int(Ln / (leaf * 0.75f)));
+            // Needle FRONDS along the branch (leaf.hlsli needle_spray, style
+            // 0), each card's v along the branch, its tip outward: one lying
+            // nearly flat, and at LOD 0 a narrower second rolled steeply to
+            // one side, for volume from the side. Two flat-ish cards (a V) read
+            // as well and cost the first shadow cascade 53% more fill: seen
+            // from the sun, a steep card is a sliver.
+            const int cards = std::max(1, int(Ln / (leaf * 0.7f)));
             for (int c = 0; c < cards; ++c) {
                 const float t = (float(c) + 0.6f) / float(cards);
                 const size_t ni = std::min(br.size() - 2, size_t(t * (br.size() - 1)));
                 const V3 bd = norm(br[ni + 1].p - br[ni].p);
                 const V3 ctr = br[ni].p + (br[ni + 1].p - br[ni].p) * (t * (br.size() - 1) - float(ni));
-                V3 side = norm(cross(bd, V3(0, 1, 0)));
-                side = rotate(side, bd, rng.range(-0.5f, 0.5f));
-                const float hw = leaf * 0.5f * (0.7f + 0.5f * (1.0f - t)), hl = leaf * 0.65f;
+                // Fronds droop at their tips, more so further out.
+                const V3 fd = norm(bd + V3(0, -0.25f * t * rng.range(0.5f, 1.5f), 0));
+                const V3 side = norm(cross(fd, V3(0, 1, 0)));
+                const float hw = leaf * 0.5f * (0.75f + 0.45f * (1.0f - t)), hl = leaf * 0.66f;
                 const float dist = std::sqrt(ctr.x * ctr.x + ctr.z * ctr.z);
                 const float local_r = rcone * rel + 0.2f;
                 const float depth = clamp01(dist / std::max(0.2f, local_r));
                 const float ao = 0.35f + 0.65f * depth;
                 const V3 ln = norm(norm(V3(ctr.x, 0, ctr.z) + V3(1e-3f, 0, 0)) * 0.7f + V3(0, 0.55f, 0));
-                b.card(ctr, side * hw, bd * hl, ln, kKindNeedle, rng.uni(), 0.5f + 0.4f * t, ao);
+                const V3 flat = rotate(side, fd, rng.range(-0.25f, 0.25f));
+                b.card(ctr + fd * (hl * 0.3f), flat * hw, fd * hl, ln, kKindNeedle, rng.uni(), 0.5f + 0.4f * t, ao);
                 if (lod == 0) {
-                    const V3 up = norm(cross(side, bd));
-                    b.card(ctr, up * (hw * 0.6f), bd * hl, ln, kKindNeedle, rng.uni(), 0.5f + 0.4f * t, ao);
+                    const float roll = (rng.uni() < 0.5f ? -1.0f : 1.0f) * rng.range(0.85f, 1.15f);
+                    const V3 sd = rotate(side, fd, roll);
+                    b.card(ctr + fd * (hl * 0.3f), sd * (hw * 0.75f), fd * hl, ln, kKindNeedle, rng.uni(), 0.5f + 0.4f * t, ao);
                 }
             }
         }
@@ -572,14 +601,49 @@ void build_pine(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, Rn
         const float Ln = cr.fit(sp, d, cr.rx * 1.5f) * rng.range(0.75f, 1.0f);
         std::vector<Node> limb = branch_nodes(sp, d, Ln, sr * 0.45f, sr * 0.1f, 0.15f, 4, 0.25f, 0.6f, &cr, rng);
         b.tube(limb, lod == 0 ? 5 : 3);
-        // Tufts: a star of needle cards at the end and partway along.
-        const int tufts = lod == 0 ? 3 : 2;
-        for (int t = 0; t < tufts; ++t) {
-            const V3 at = limb[limb.size() - 1 - std::min<size_t>(limb.size() - 1, size_t(t))].p;
-            leaf_cluster(b, at, leaf, lod == 0 ? 4 : 3, kKindNeedle, cr, 0.75f, rng);
+        // TUFTS (needle_tuft): a pine is bare inside and carries its needles
+        // as brushes at the ends of its shoots, so the limb grows side
+        // branches over its outer part and every branch end holds a tuft,
+        // turned up as a pine's shoots turn. That, and not a ball of cards,
+        // is what reads as one.
+        const int cards = lod == 0 ? 3 : 2;
+        const V3 tipd = norm(norm(limb.back().p - limb[limb.size() - 2].p) + V3(0, 0.55f, 0));
+        needle_tuft(b, limb.back().p, tipd, leaf * 1.05f, cards, cr, 0.8f, rng);
+        for (int t = 0; t < 2; ++t) {
+            const float f = 0.55f + 0.35f * (float(t) + rng.uni() * 0.7f) / 2.0f;
+            const size_t ni = std::min(limb.size() - 2, size_t(f * (limb.size() - 1)));
+            const V3 ld = norm(limb[ni + 1].p - limb[ni].p);
+            V3 sd = rotate(perp(ld), ld, rng.range(0.0f, 2.0f * kPi));
+            sd = norm(ld * 0.6f + sd + cr.outward(limb[ni].p) * 0.5f + V3(0, 0.6f, 0));
+            needle_tuft(b, limb[ni].p + sd * (leaf * 0.1f), sd, leaf * rng.range(0.8f, 1.0f), cards, cr, 0.75f, rng);
+        }
+        const int subs = lod == 0 ? 4 : 3;
+        for (int j = 0; j < subs; ++j) {
+            const float f = 0.35f + 0.55f * (float(j) + rng.uni() * 0.6f) / float(subs);
+            const size_t ni = std::min(limb.size() - 2, size_t(f * (limb.size() - 1)));
+            const V3 at = limb[ni].p;
+            const V3 ld = norm(limb[ni + 1].p - limb[ni].p);
+            V3 sd = rotate(perp(ld), ld, rng.range(0.0f, 2.0f * kPi));
+            sd = norm(sd + ld * 0.5f + cr.outward(at) * 0.4f + V3(0, 0.45f, 0));
+            const float sl = cr.fit(at, sd, Ln * rng.range(0.30f, 0.50f));
+            std::vector<Node> sub = branch_nodes(at, sd, sl, (std::min)(limb[ni].r * 0.45f, 0.012f * sl + 0.012f),
+                                                 0.006f, 0.2f, 3, 0.4f, 0.8f, &cr, rng);
+            if (lod == 0) b.tube(sub, 4);
+            const V3 sdir = norm(norm(sub.back().p - sub[sub.size() - 2].p) + V3(0, 0.5f, 0));
+            needle_tuft(b, sub.back().p, sdir, leaf * rng.range(0.85f, 1.05f), cards, cr, 0.85f, rng);
+            if (lod == 0) {
+                const V3 mid = sub[sub.size() / 2].p;
+                needle_tuft(b, mid, norm(sdir + V3(0, 0.3f, 0)), leaf * rng.range(0.7f, 0.9f), cards, cr, 0.8f, rng);
+            }
         }
     }
-    leaf_cluster(b, V3(axis.back().x, 0.95f * H, axis.back().z), leaf, 4, kKindNeedle, cr, 0.7f, rng);
+    // The leader and its whorl at the top.
+    const V3 top(axis.back().x, 0.93f * H, axis.back().z);
+    needle_tuft(b, top, V3(0, 1, 0), leaf * 0.9f, 3, cr, 0.7f, rng);
+    for (int t = 0; t < 3; ++t) {
+        const float az = rng.range(0.0f, 2.0f * kPi);
+        needle_tuft(b, top, norm(V3(std::cos(az), 0.9f, std::sin(az))), leaf * 0.75f, 2, cr, 0.7f, rng);
+    }
 }
 
 void build_shrub(Builder& b, TreeMesh& m, const TreeLook& L, float H, int lod, Rng& rng) {

@@ -63,7 +63,8 @@ struct SpeciesLook {
     float  bark_inv_tile;   // 1 / the scan's tile in metres
     float  bark_depth;      // the scan's parallax depth, metres (pom.hlsli)
     float  bend;            // how far the wind bends it (archetypes.json shape.bend; tree_sway.h)
-    float2 pad;
+    float  needle;          // the needle spray's style: 0 a frond, 1 a pine tuft (leaf.hlsli)
+    float  pad;
 };
 
 // The CC0 scans (scan_library.h): A sRGB albedo + height, B normal xy,
@@ -102,7 +103,8 @@ cbuffer TreeFrame : register(b0) {
     uint2  od_size;                      // the overdraw counter's width, height (tree_renderer.h)
     float  depth_only;                   // 1: the depth prepass -- the vertex shader skips the GI
     float  leaf_mask_on;                 // 1: leaf coverage from the baked masks (leaf_mask.hlsl), 0 computed
-    float2 tf_pad;
+    float  needle_normals;               // how far a needle's roundness tilts the normal (0 off)
+    float  tf_pad;
 };
 
 #include "engine/render/shaders/shadow.hlsli"
@@ -116,12 +118,15 @@ Texture2DArray<float4>         g_imp_albedo : register(t5);
 Texture2DArray<float4>         g_imp_normal : register(t6);
 SamplerState                   g_linear    : register(s0);
 // The baked leaf masks (leaf_mask.hlsl): R the near leaves, G the cluster
-// field, a layer per category (broad, narrow, needle) and variant.
+// field (for needles their silhouette), B A a needle's normal tilt; a layer
+// per category (broad, narrow, frond, tuft) and variant.
 Texture2DArray<float4>         g_leaf_mask : register(t7);
 static const uint kLeafVariants = 16u;
 
+// A needle card's kind is 2 for a frond and 2.25 for a pine tuft (mesh_vertex
+// adds the species' style), which every `kind < 2.5` test still calls foliage.
 float leaf_mask_layer(float kind, float narrow, float seed) {
-    const uint cat = kind > 1.5f ? 2u : (narrow > 0.5f ? 1u : 0u);
+    const uint cat = kind > 2.1f ? 3u : (kind > 1.5f ? 2u : (narrow > 0.5f ? 1u : 0u));
     const uint var = uint(frac(seed * 11.37f + 0.29f) * float(kLeafVariants)) % kLeafVariants;
     return float(cat * kLeafVariants + var);
 }
@@ -129,6 +134,7 @@ float leaf_mask_layer(float kind, float narrow, float seed) {
 
 static const float3 kSky = float3(0.40f, 0.50f, 0.66f);
 
+#define LEAF_NEEDLE_SPRAYS 1
 #include "engine/render/shaders/leaf.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
@@ -402,7 +408,7 @@ MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
     o.nrm = qrot(inst.rot, v.nrm);
     o.uv = v.uv;
     o.ao = v.ao;
-    o.kind = v.kind;
+    o.kind = v.kind + (v.kind > 1.5f && v.kind < 2.5f ? 0.25f * lk.needle : 0.0f);
     o.seed = v.seed;
     o.local_y = kind >= 3u ? p.y : v.pos.y;
     o.packed = packed;
@@ -449,7 +455,9 @@ float mask_coverage(MeshOut i, float blur, float k, float2 dx, float2 dy) {
     const float rim = 1.0f - saturate((length(i.uv - 0.5f) - 0.40f) / 0.1f);
     const float4 m = g_leaf_mask.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed)), dx, dy);
     if (i.narrow > 0.5f) return rim * m.r;
-    const float avg = i.kind < 1.5f ? 0.55f : 0.5f;
+    // A spray's needles fill in towards its own silhouette as it shrinks;
+    // the broad leaves towards their pattern's average fill.
+    const float avg = i.kind < 1.5f ? 0.55f : m.g;
     float a = k < 1.0f ? rim * lerp(m.r, avg, saturate(blur * 5.0f - 0.25f)) : 0.0f;
     if (k > 0.0f) {
         const float cut = i.kind < 1.5f ? 0.485f : 0.5f;
@@ -525,6 +533,9 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
     float3 albedo;
     bool foliage = false;
     float ao = i.ao;
+    // Taken before any branch: derivatives in non-uniform flow are undefined.
+    const float3 wdx = ddx(i.world), wdy = ddy(i.world);
+    const float2 udx = ddx(i.uv), udy = ddy(i.uv);
     float bark_psh = 1.0f;   // the bark scan's parallax self-shadow
     float3 ng = n;           // the geometric normal: the shadow lookup's offset
     if (i.kind < 0.5f) {
@@ -542,6 +553,25 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
         foliage = true;
         const float var = 0.82f + 0.36f * frac(i.seed * 7.31f) ;
         albedo = i.leaf * var * (0.9f + 0.2f * i.tint);
+        if (i.kind > 1.5f && leaf_mask_on > 0.5f && needle_normals > 0.0f) {
+            // A NEEDLE IS ROUND: the baked tilt across each needle, in the
+            // card's own frame (its uv's world directions, from the
+            // derivatives), on top of the crown-shaped normal the vertex
+            // carries -- so a spray shades as needles catching the light
+            // rather than as one flat cut-out. Faded out as the needles go
+            // sub-pixel, where the crown's normal is the whole answer.
+            const float4 m = g_leaf_mask.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed)), udx, udy);
+            const float det = udx.x * udy.y - udx.y * udy.x;
+            if (abs(det) > 1e-12f) {
+                const float3 T = (wdx * udy.y - wdy * udx.y) / det;
+                const float3 B = (wdy * udx.x - wdx * udy.x) / det;
+                const float near = 1.0f - saturate((length(fwidth(i.uv)) * 6.0f - 0.1f) / 0.9f);
+                const float2 tilt = (m.ba * 2.0f - 1.0f) * (needle_normals * near);
+                n = normalize(n + normalize(T) * tilt.x + normalize(B) * tilt.y);
+                // The spray's inside is in its own shade: needles over needles.
+                ao *= lerp(1.0f, 0.75f + 0.25f * saturate(1.5f - m.g), near);
+            }
+        }
         // Sunlit cards a touch yellower, shaded ones bluer: the cheapest
         // depth cue a crown has.
         albedo = lerp(albedo * float3(0.85f, 0.95f, 1.1f), albedo * float3(1.08f, 1.04f, 0.85f), ao);
@@ -864,7 +894,7 @@ BakeOut vs_bake(uint vid : SV_VertexID) {
     o.nrm = v.nrm;
     o.uv = v.uv;
     o.ao = v.ao;
-    o.kind = v.kind;
+    o.kind = v.kind + (v.kind > 1.5f && v.kind < 2.5f ? 0.25f * lk.needle : 0.0f);
     o.seed = v.seed;
     o.bark = lk.bark;
     o.leaf = lk.leaf;
@@ -890,7 +920,9 @@ BakeTargets ps_bake(BakeOut i, bool front : SV_IsFrontFace) {
         // stay as dense as the mesh reads from the same distance.
         // Near-solid cards: at a few tens of pixels per tree the leaf pattern
         // is sub-pixel, and its gaps averaged through the mips into speckle.
-        const float a = leaf_coverage(i.uv, i.kind, i.seed, 0.6f, i.narrow);
+        // A needle card by its spray's silhouette, as the far mesh draws it.
+        const float a = i.kind > 1.5f ? leaf_cluster(i.uv, i.kind, i.seed, i.narrow)
+                                      : leaf_coverage(i.uv, i.kind, i.seed, 0.6f, i.narrow);
         if (a < 0.08f) discard;
         albedo = i.leaf * (0.82f + 0.36f * frac(i.seed * 7.31f));
         albedo = lerp(albedo * float3(0.85f, 0.95f, 1.1f), albedo * float3(1.08f, 1.04f, 0.85f), ao);

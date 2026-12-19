@@ -1317,6 +1317,23 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   see the macro variation or far detail. [Surface texture; Bare ground:
   hex-tiling and far detail; Cliffs]
 
+## Conifer needle sprays (built 2026-12-18; what is left)
+
+- **Judged in stills only.** The sprays sway with their cards, but how a
+  frond's fine needles hold up in motion under TAA, and at the LOD 0 -> 1
+  switch (LOD 1 cards are 1.7x bigger, so the needles get bigger with them),
+  has not been looked at in play.
+- **A pine tuft's far silhouette is scalloped**, a fan with lobes at its rim,
+  and from 20-40 m a tuft can still read a little like a broad leaf. More
+  shoots, or an envelope rounder than the shoots' own reach, would close it.
+- **No twig colour.** The mask's four channels are coverage, silhouette and
+  the normal, so twigs and needles are one colour; a brown twig and paler new
+  growth at the tips would want a fifth channel (a second texture).
+- **The impostors** take a needle card's silhouette from the procedural
+  `leaf_cluster` at bake time, not the needles, which is right at their
+  distance but not compared against the mesh at the switch.
+- **Cypress** shares the frond, where a real cypress is scale foliage.
+
 ## Terrain
 
 - **The CPU and GPU disagree by up to 2 cm in layer 6's overhang term** on

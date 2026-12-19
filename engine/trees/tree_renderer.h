@@ -45,6 +45,10 @@ struct TreeDrawSettings {
     // Leaf coverage from the baked masks (leaf_mask.hlsl) rather than
     // computed per fragment; --no-leaf-mask for A/B.
     bool leaf_mask = true;
+    // How far a needle's baked roundness tilts a spray's normal (leaf_mask.hlsl
+    // B A); 0 lights every spray by the crown's normal alone.
+    // --needle-normals <k>, the Trees group's "Needle normals".
+    float needle_normals = 0.6f;
 };
 
 struct TreeFrameInputs {
@@ -192,11 +196,12 @@ private:
     void draw_meshes(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, const char* label);
     bool bake_leaf_mask(ID3D12CommandQueue* queue, std::string& error);
 public:
-    // THE BAKED LEAF MASKS (leaf_mask.hlsl): 3 categories x kLeafVariants
-    // layers of kLeafMaskSize^2 RGBA8 with a full mip chain, ~64 MB. Their
+    // THE BAKED LEAF MASKS (leaf_mask.hlsl): 4 categories (broad leaves, a
+    // willow's, a conifer's frond, a pine's tuft) x kLeafVariants layers of
+    // kLeafMaskSize^2 RGBA8 with a full mip chain, ~85 MB. Their
     // SRV is at kLeafMaskSlot in the renderer's heap -- one of the slots the
     // RT shadow's denoiser had (renderer.cpp's heap map).
-    static const UINT kLeafVariants = 16, kLeafMaskSize = 512, kLeafMaskMips = 10, kLeafMaskSlot = 76;
+    static const UINT kLeafCategories = 4, kLeafVariants = 16, kLeafMaskSize = 512, kLeafMaskMips = 10, kLeafMaskSlot = 76;
 private:
     ComPtr<ID3D12Resource> leaf_mask_;
     ComPtr<ID3D12RootSignature> leaf_bake_root_;

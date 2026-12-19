@@ -55,7 +55,8 @@ struct TreeFrame {
     UINT  od_size[2];   // the overdraw counter's width and height; 0 off
     float depth_only;   // 1: the depth prepass's constants
     float leaf_mask_on; // 1: leaves from the baked masks (leaf_mask.hlsl)
-    float tf_pad[2];
+    float needle_normals; // how far a needle's roundness tilts the normal (0 off)
+    float tf_pad;
 };
 static_assert(sizeof(TreeFrame) == 368, "TreeFrame must match the HLSL cbuffer");
 const UINT kCbStride = 512;
@@ -78,7 +79,8 @@ struct LookGpu {
     float bark[3]; float leaf_kind;
     float leaf[3]; float bark_layer;   // the bark scan's layer, -1 procedural
     float bark_tint[3]; float bark_inv_tile;
-    float bark_depth; float bend; float pad[2];   // the bark scan's parallax depth, metres; the wind's give (tree_sway.h)
+    float bark_depth; float bend;      // the bark scan's parallax depth, metres; the wind's give (tree_sway.h)
+    float needle; float pad;           // the needle spray's style: 0 a frond, 1 a pine tuft (leaf.hlsli)
 };
 static_assert(sizeof(LookGpu) == 64, "SpeciesLook must match trees.hlsl");
 
@@ -544,6 +546,8 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
         // Narrow leaves for the weeping form; the shader reads this, the
         // generator chose the form.
         lk[s].leaf_kind = looks_[s].form == TreeForm::Weeping ? 1.0f : 0.0f;
+        // A pine's needles are tufts; every other needled form's are fronds.
+        lk[s].needle = looks_[s].form == TreeForm::Pine ? 1.0f : 0.0f;
         lk[s].bark_layer = looks_[s].bark_layer;
         lk[s].bark_inv_tile = looks_[s].bark_inv_tile;
         lk[s].bark_depth = looks_[s].bark_depth;
@@ -674,7 +678,7 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
 // a small heap of their own for the bake; the draws read one SRV at
 // kLeafMaskSlot in the renderer's heap.
 bool TreeRenderer::bake_leaf_mask(ID3D12CommandQueue* queue, std::string& error) {
-    const UINT layers = 3 * kLeafVariants;
+    const UINT layers = kLeafCategories * kLeafVariants;
     D3D12_HEAP_PROPERTIES hp = {};
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC rd = {};
@@ -1018,6 +1022,7 @@ void fill_common(TreeFrame& tf, UINT count, UINT models, UINT quad_first, UINT q
     tf.cut_height = kCutHeight;
     tf.debug = s.debug;
     tf.leaf_mask_on = s.leaf_mask ? 1.0f : 0.0f;
+    tf.needle_normals = s.needle_normals;
 }
 }  // namespace
 
