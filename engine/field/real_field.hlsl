@@ -145,7 +145,7 @@ cbuffer WorldConstants : register(b1) {
     float w_strata_tilt;
 
     float w_detail_land;
-    float w_dl_pad0, w_dl_pad1, w_dl_pad2;
+    float w_l0_fine_centre, w_l0_sea_bias, w_l0_sea_t0;   // v51 (were w_dl_pad0..2)
 
     float4 w_mt_a[32];   // cx, cz, h, rb
     float4 w_mt_b[32];   // ax, az, e, asym
@@ -230,6 +230,9 @@ Layer0Params real_layer0() {
     p.bias_inner_t = w_regime_bias_inner_t;
     p.bias_outer_t = w_regime_bias_outer_t;
     p.bias_rim_t = w_regime_bias_rim_t;
+    p.fine_bias_centre = w_l0_fine_centre;
+    p.sea_bias = w_l0_sea_bias;
+    p.sea_bias_t0 = w_l0_sea_t0;
     p.seed = w_s_cont;
     p.seed_fine = w_s_fine;
     p.seed_regime = w_s_regime;

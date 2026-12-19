@@ -110,7 +110,24 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
             const size_t n = b.corners.size() / 3;
             while (b.next < n) {
                 const bool last = b.next + 1 == n;
-                if (hdist(m.pos, &b.corners[b.next * 3]) > (last ? tuning_.arrive : tuning_.corner)) break;
+                // A corner is passed within `corner` -- or within half the
+                // way to the next one or from the last, if that is shorter. Detour's corners
+                // round an obstacle's corner can be 0.4 m apart, and taking
+                // both at 0.5 m left the walker on the wrong side of the
+                // turn, heading straight for the next corner into the
+                // obstacle's edge: on the mesh it stood there for good, each
+                // re-plan moving it back before its stall could sidestep
+                // (--move-test on v51's seed 0, 26 m of jitter in a minute).
+                float reach = last ? tuning_.arrive : tuning_.corner;
+                if (!last) {
+                    const float gap = hdist(&b.corners[b.next * 3], &b.corners[(b.next + 1) * 3]);
+                    reach = (std::min)(reach, (std::max)(0.05f, 0.5f * gap));
+                    if (b.next > 0) {
+                        const float back = hdist(&b.corners[(b.next - 1) * 3], &b.corners[b.next * 3]);
+                        reach = (std::min)(reach, (std::max)(0.05f, 0.5f * back));
+                    }
+                }
+                if (hdist(m.pos, &b.corners[b.next * 3]) > reach) break;
                 ++b.next;
                 b.detours = 0;   // progress
             }

@@ -31,7 +31,8 @@
         {"piece": "campfire", "at": [0.0, 0.0, -5.2], "ground": true}
       ],
       "marks": {
-        "hermit": [1.8, 0.0, -4.6]
+        "_hermit": "Beside his fire, not in it: 3.2 m from its middle, the other side from the door. He potters 1.2 m about this (creatures/hermit.lua), so he never comes within 2 m of the flames -- put down 1.9 m off and pottering 3 m, a player found him standing on them.",
+        "hermit": [3.2, 0.0, -5.2]
       }
     }
   }

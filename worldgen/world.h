@@ -221,15 +221,39 @@ struct WorldParams {
     // 1.0/-0.5 25%, 37.7; 1.5/-0.75 29%, 38.6; 1.5/-1.0 30%, 39.3,
     // 27/19/13/10/7; 2.0/-1.0 32%, 39.6; 1.5/-1.25 33%, 39.4. The centre
     // saturates near +1.85 std, where the fine noise's weight reaches 0.
-    float regime_bias_centre  = 1.5f;
+    // v51: the centre 1.5 -> 0.3 (with the fine noise's own centre bias
+    // below, it keeps land but breaks it into islands).
+    float regime_bias_centre  = 0.3f;
     float regime_bias_outer   = -1.0f;
     // What the bias adds to land_offset while it is on, so the world keeps
     // its 29.4% mean land (re-solved: validate --land-target 29.4 solves the
     // total to -0.0382). The bias's own, so switching it off is the old world
     // and not the old world with the new offset.
-    float regime_bias_land    = 0.0162f;
+    // v51: 0.0162 -> 0.02162, re-solved to 27% land (was 29.4%) with the
+    // terms below on: validate --land-target 27 solves the base to -0.0490.
+    float regime_bias_land    = 0.02162f;
     float regime_bias_inner_t = 0.12f;
     float regime_bias_outer_t = 0.40f;
+    // v51 (feedback after ADR-022 was played: the start "too landmassy, not
+    // island / archipelago enough", water travel wanted early, further to
+    // reach the later biomes). Two terms the regime cannot give, because it
+    // moves land and islets TOGETHER (more of one is less of the other):
+    // `regime_fine_centre` adds to the FINE noise's weight over the centre,
+    // fading out by inner_t as the bias does -- the land stays, broken into
+    // islands by narrow channels; and `sea_bias` is a land offset (mask
+    // units) coming in from t = sea_bias_t0 to the land's end, so the seas
+    // between islands WIDEN outward. Both 0 is v50 bit for bit.
+    // Swept over 48 seeds at 27% land, centre / fine / sea -> the start's
+    // landmass as % of land, landmasses, the landmass a land cell is on by
+    // ring: v50's 1.5 / 0 / 0 at 29.4% 27.9%, 38.9, 25/18/13/10/7; shipped
+    // 0.3 / 0.4 / -0.06 19.0%, 48.5, 20/14/8/7/5.5, land by ring
+    // 45/34/30/36/36% where v50 had 46/41/39/41/35. The sea term is full
+    // from outer_t and gone by rim_t, so the outermost ring keeps its land:
+    // faded across that ring instead, 2 seeds in 200 came up short of a boss
+    // candidate.
+    float regime_fine_centre  = 0.4f;
+    float sea_bias            = -0.06f;
+    float sea_bias_t0         = 0.10f;
     // ... and back out over the rim's ring, rim_t to 1 (where land ends): the
     // rim is phase 3's range, and its biomes are the tallest, so islets there
     // are what LOD agreement fails on (1.07 voxels held to the edge).

@@ -589,8 +589,10 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 if (av.has("landmass")) {
                     const std::string lm = av.string("landmass");
                     if (lm == "any") k.anchor_any_landmass = true;
+                    else if (lm == "prefer") k.anchor_prefer_home = true;
                     else if (lm != "home")
-                        throw std::runtime_error("archetypes: sites " + k.name + ".anchor.landmass is home or any");
+                        throw std::runtime_error("archetypes: sites " + k.name +
+                                                 ".anchor.landmass is home, prefer or any");
                 }
             }
             if (c.has("order")) {

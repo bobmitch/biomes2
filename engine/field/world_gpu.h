@@ -165,7 +165,9 @@ struct WorldConstants {
     float    strata_tilt;
 
     float    detail_land;     // the micro-relief's coast fade (field.h kDetailLand), 0 = the profiles' 0.12
-    float    dl_pad0, dl_pad1, dl_pad2;
+    // v51: Layer0Params' fine_bias_centre, sea_bias and sea_bias_t0 (were
+    // dl_pad0..2), the centre's islands and the seas widening outward.
+    float    l0_fine_centre, l0_sea_bias, l0_sea_t0;
 
     float    mt_a[32][4];   // cx, cz, h, rb
     float    mt_b[32][4];   // ax, az, e, asym

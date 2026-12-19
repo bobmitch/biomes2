@@ -309,6 +309,13 @@ struct Layer0Params {
     float bias_inner_t;
     float bias_outer_t;
     float bias_rim_t;
+    // v51: the fine noise's weight added over the centre (fading out by
+    // bias_inner_t, as the centre's bias does), and a land offset coming in
+    // from t = sea_bias_t0 to the land's end: islands broken by narrow
+    // channels in the middle, the seas between them widening outward.
+    float fine_bias_centre;
+    float sea_bias;
+    float sea_bias_t0;
     uint  seed;
     uint  seed_fine;
     uint  seed_regime;
@@ -347,7 +354,21 @@ WG_FN Layer0Noise layer0_noise(float x, float z, WG_IN(Layer0Params) p, float vo
         regime = kRegimeNorm * fbm_lod(x * p.regime_freq, z * p.regime_freq, p.regime_octaves, 2.0f, 0.5f, p.seed_regime, 1.0f / p.regime_freq, voxel);
         if (p.bias_centre != 0.0f || p.bias_outer != 0.0f) regime = regime + layer0_regime_bias(x, z, p);
     }
-    const float wf = wg_saturate(p.fine_weight - p.fine_regime * regime);
+    // v51: the centre broken up by the fine noise, and the seas widening
+    // outward -- each a smooth radial function, so no LOD fade; + - * / only.
+    float fine_bias = 0.0f, sea = 0.0f;
+    if (p.fine_bias_centre != 0.0f || p.sea_bias != 0.0f) {
+        const float t = (x * x + z * z) * p.inv_ring_r2;
+        fine_bias = p.fine_bias_centre * (1.0f - wg_smoothstep(0.0f, p.bias_inner_t, t));
+        // In from t0 to the regime's outer_t, held, and out again by the
+        // rim band's start: the outermost ring (t > rim_t) keeps its land for
+        // the boss massifs -- faded ACROSS that ring, two seeds in 200 came
+        // up short of a boss candidate.
+        const float mid = 0.5f * (p.bias_outer_t + p.bias_rim_t);
+        sea = p.sea_bias * wg_smoothstep(p.sea_bias_t0, p.bias_outer_t, t) *
+              (1.0f - wg_smoothstep(mid, p.bias_rim_t, t));
+    }
+    const float wf = wg_saturate(p.fine_weight - p.fine_regime * regime + fine_bias);
     if (wf > 0.0f) {
         const float fine = fbm_lod(x * p.fine_freq, z * p.fine_freq, p.fine_octaves, 2.0f, 0.5f, p.seed_fine, 1.0f / p.fine_freq, voxel);
         const float wc = 1.0f - wf;
@@ -356,6 +377,8 @@ WG_FN Layer0Noise layer0_noise(float x, float z, WG_IN(Layer0Params) p, float vo
     if (p.regime_on != 0) {
         n = n + (p.regime_mean + p.regime_amp * regime);
     }
+    // After the blend, which rescales what it mixes: an offset on the mask.
+    n = n + sea;
     o.n = n;
     o.regime = regime;
     return o;

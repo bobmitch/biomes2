@@ -10,7 +10,10 @@
 local POTTER, HEED = 0, 1
 
 local HEED_M = 5.0        -- he turns to face anyone this near
-local AMBLE_M = 3.0       -- how far from home he potters
+-- How far from home he potters. Home is 3.2 m from his fire (prefabs.json's
+-- mark), and the fire's top is low enough for the navmesh to call it ground:
+-- at 3 m he walked onto it.
+local AMBLE_M = 1.2
 local AMBLE_EVERY = 12.0  -- seconds between steps, about
 
 local M = {}

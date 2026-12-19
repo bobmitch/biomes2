@@ -458,3 +458,20 @@ Each phase leaves the game playable and has its own guard.
   `on_session_start` also asks for the hermit's visit when a pick is already
   held -- the event is a moment, and saves made before the fix had passed it.
 
+## After the first play (2026-12-19, v51)
+
+Played through and working. Three things changed:
+
+- **The hut is 600-3000 m out** (was 1000-4000: "a touch too far to
+  reach"), and the forest is still required. Because the anchor takes the
+  NEAREST candidate in range, the minimum is what moves it.
+- **He prefers the start's own landmass** (`anchor.landmass: "prefer"`, a
+  new option): home within range, then any landmass within range, then
+  further. v51 made the world more archipelagic, and there is no boat: with
+  `any`, his hut was across water on 109 seeds in 200, and a swim is about
+  eight seconds of stamina. With `prefer` it is on the start's island on 183.
+  Where the start's island has no forest in range he is still across water.
+  That waits on a boat (gaps.md).
+- **He stands beside his fire, not in it**: the prefab's mark is 3.2 m from
+  the fire (was 1.8 m off at an angle that his 3 m amble walked into the
+  fire), and he ambles 1.2 m. `--guide-test` E asserts 2.5-4.5 m.

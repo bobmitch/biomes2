@@ -3393,3 +3393,20 @@ that. With phase 1 on top it read 3,455 vs 2,591 and 1,949 vs 1,727, so the
 floor itself moves a lot run to run. Every other W13 check passes (nine
 splats laid, on the ground). Probably the subject's framing on v49's ground,
 like the three tests `ded7f03` re-aimed; not looked into.
+
+## No boat, and v51's archipelago (2026-12-19)
+
+v51 made layer 0 more archipelagic (straits of 200-500 m round the start on
+seed 0), and nothing in the game crosses water but swimming: about eight
+seconds of stamina, then drowning. The copper, the satyr shrine and the
+oracle tablet are on the start's own landmass by construction; the hermit's
+hut prefers it (183 of 200 seeds) but needs forest, so on the rest he is
+across water and cannot be reached. A raft or boat is the next piece of the
+early game this world now asks for. `validate`'s "on foot from spawn" is 18%
+of land (was 27%).
+
+## Placed rocks and terrain inside a room are lit as open ground
+
+A boulder inside a built room is lit by the open air's rules, as terrain
+there is (ADR-012): neither reads the surface cache. `--build-test` 26b hides
+rocks for its measurement since v51 put one inside its hut on seed 0.

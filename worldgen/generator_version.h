@@ -745,7 +745,16 @@ namespace worldgen {
 //      landmass (a new anchor option, `landmass: any`), its pad levelled for
 //      the hut the engine builds on it. Its pad and its claim move trees,
 //      rocks and forage off it, so the hashes move.
-static const int kGeneratorVersion = 50;
+//  51  A more ARCHIPELAGIC layer 0, after ADR-022 was played ("too
+//      landmassy"): the centre's regime bias 1.5 -> 0.3 and the fine noise
+//      given back over the centre (regime_fine_centre 0.4), so the start's
+//      land breaks into islands with narrow channels; a land offset coming in
+//      from t 0.1 to outer_t and gone by rim_t (sea_bias -0.06), so the seas
+//      widen through the middle rings and the boss ring keeps its land; land
+//      re-solved to 27% (was 29.4%). 48.7 landmasses a seed (38.9), the
+//      start's holding 20% of land (28%). And the hermit's hut 600-3000 m out
+//      (was 1000-4000), still in forest.
+static const int kGeneratorVersion = 51;
 
 }  // namespace worldgen
 

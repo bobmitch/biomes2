@@ -545,6 +545,11 @@ struct SiteKind {
     // getting there is part of the journey). "home", the default, keeps the
     // spawn's own landmass until the last rung, which is the shrine's rule.
     bool  anchor_any_landmass = false;
+    // v51: "prefer" -- the spawn's own landmass within [min_m, max_m] first,
+    // then ANY landmass in that range, and only then past max_m. The hermit:
+    // with no boat yet a hut across a 300 m strait cannot be reached, so a
+    // forest on the start's own island wins when there is one in range.
+    bool  anchor_prefer_home = false;
 
     // How many a world. Either an absolute count drawn per seed from
     // [count_min, count_max], or a density over the kind's own biomes' land.

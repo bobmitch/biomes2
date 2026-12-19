@@ -491,6 +491,9 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.regime_bias_inner_t = world_.l0.bias_inner_t;
     constants_.regime_bias_outer_t = world_.l0.bias_outer_t;
     constants_.regime_bias_rim_t = world_.l0.bias_rim_t;
+    constants_.l0_fine_centre = world_.l0.fine_bias_centre;
+    constants_.l0_sea_bias = world_.l0.sea_bias;
+    constants_.l0_sea_t0 = world_.l0.sea_bias_t0;
     {
         const ::MountainParams& m = world_.mountains;
         constants_.mt_count = m.count;

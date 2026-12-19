@@ -161,13 +161,17 @@ void RockField::rebuild() {
             std::unordered_map<uint64_t, float>::const_iterator m = mined_.find(r.id);
             if (m != mined_.end()) {
                 if (m->second <= 0.0f) continue;    // mined out
-                // Smaller, with its base as deep in the ground as it was:
-                // the origin was set `sink` x size under the footprint's
-                // lowest ground, so a smaller rock rises by the difference.
-                const float sink = r.kind < rt.kinds.size() ? rt.kinds[r.kind].sink : 0.3f;
-                const float ns = r.size * mined_scale(m->second);
-                r.y += sink * (r.size - ns);
-                r.size = ns;
+                // Smaller, about the point where it meets the ground at its
+                // middle, so what stands out of the ground shrinks with it
+                // and stays out. It was kept `sink` x size under the
+                // footprint's LOWEST ground, and on a slope that put a squat
+                // node's top under the uphill ground by half size: a 2 m
+                // copper node on v51's seed 0 went under at 1.08 m with a
+                // chunk still in it, and no pick could reach it again.
+                (void)rt;
+                const float s = mined_scale(m->second);
+                r.y = r.ground - (r.ground - r.y) * s;
+                r.size = r.size * s;
             }
             rocks_[w++] = r;
         }

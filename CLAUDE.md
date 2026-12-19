@@ -83,7 +83,21 @@ massif into the reserved `olympus` at the final boss is not built (gaps.md).
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
-(237, 20.8, 1209) since v48). `validate --river-water` is phase 0's reading.
+(370, 38.8, 331) since v51). `validate --river-water` is phase 0's reading.
+**v51 is a more ARCHIPELAGIC layer 0** (after ADR-022 was played: "too
+landmassy"): the centre's regime bias 1.5 -> 0.3 with the FINE noise given
+back over the centre (`regime_fine_centre` 0.4), so the start's land breaks
+into islands with narrow channels, and a land offset (`sea_bias` -0.06) full
+from the regime's outer_t and gone by rim_t, so the seas widen through the
+middle rings while the boss ring keeps its land (faded across it, 2 seeds in
+200 came up short of a boss candidate); land re-solved to 27% (was 29.4%,
+validate's target moved with it). 48.7 landmasses a seed (38.9), the start's
+holding 20% of land (28%), the landmass a land cell is on by ring
+20/13/8/7/6% (25/18/13/10/7). Both terms are WorldParams and `BIOMES_L0`
+keys, 0 being v50's world; `validate` now reads `BIOMES_L0` too. A seed
+with no valley is a reading, not a failure (6 in 200: valleys need a
+landmass big enough to drain). **There is no boat**, and a swim is ~8 s of
+stamina: see gaps.md.
 Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
 `river-levels-last`) and cut below it (tag `channels-last`) were both built,
 played and dropped. Water is the sea; rivers are layer 5's dry valleys.
@@ -101,7 +115,7 @@ ten valleys nearest the spawn.
 **ADR-022 (`docs/adr-022-guide-and-hermit.md`, 2026-12-19)** adds Aetos
 Dios, the eagle who guides, and the hermit who marks the copper. Phases 1
 (talking, `player_state`, `rocks.nearest`, the hermit's rules) and 2 (his
-hut, a v50 layer 11 site 1-4 km from the spawn, put up from WORLD-OWNED
+hut, a v50 layer 11 site 600-3000 m from the spawn since v51, put up from WORLD-OWNED
 pieces), 3 (the eagle's procedural body and animator) and 4 (his visits,
 the three story gates) are built -- not yet played; see "Talking" below.
 
@@ -1428,9 +1442,12 @@ beyond trees.bin, the clock's own weather.
 - `--shot ... --creature hermit 2.5 --talk hermit_copper 2 --ui
   "dialogue.update(false)"` draws the panel.
 - **His hut is a layer 11 site (v50)**, `hermit_hut`: one a world in forest,
-  anchored to the spawn 1000-4000 m out on ANY landmass (the anchor's new
-  `landmass: "any"`), levelled by a pad. Seed 0's is at (-895, 59.9, 616),
-  1.28 km; `startup.txt` gives a `--cam` at its door. sites.json's row names
+  anchored to the spawn 600-3000 m out (v51; was 1000-4000), PREFERRING the
+  start's own landmass (`landmass: "prefer"`, v51: home in range, then any
+  landmass in range, then further -- on 183 of 200 seeds he is on the start's
+  island, where `any` gave 91), levelled by a pad. Seed 0's is at (-830,
+  69.3, 985), 1.37 km; `startup.txt` gives a `--cam` at its door. He stands
+  3.2 m from his fire and ambles 1.2 m about that mark (he stood IN it). sites.json's row names
   a `prefab` and an `npc`, and progression.lua puts both up the first time
   anyone comes within discover_m on foot (`build.prefab`,
   `game/data/prefabs.json`).
@@ -6924,7 +6941,7 @@ behaviour scripts): every phase of the ADR.**
 - **Movement** (`engine/mobs/locomotion.h`): a creature with a gait (1
   walk, 2 run; saved on the Mob with its goal, so a frozen chase resumes)
   follows a navmesh path to its goal -- re-planned when the goal moves 0.5
-  m or every 1.5 s (3 s far off), corners passed within 0.5 m, the goal
+  m or every 1.5 s (3 s far off), corners passed within 0.5 m (or within half the gap to the corner before or after, if shorter: Detour rounds an obstacle with corners 0.4 m apart, and taking both at 0.5 m left a walker on the mesh heading into the obstacle for good -- found on v51's seed 0), the goal
   within 0.6 m, easing in over the last 1.5 m -- at its kind's speed,
   filtered by how it moves (walkers walk and wade, the mimic swims too).
 - **Creatures and each other**: pushed apart within 1.2 m; one ahead within

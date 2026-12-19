@@ -371,6 +371,7 @@ public:
     RockField&             rock_field() { return rock_field_; }
     RockRenderer&          rocks() { return rocks_; }
     void set_rocks(bool on) { rocks_on_ = on; }
+    bool rocks_on() const { return rocks_on_; }
     // Glowing mushrooms in the caves (engine/props/glow_mushrooms.h;
     // --no-mushrooms): populated near the camera, a light per cluster.
     GlowMushrooms&         mushrooms() { return mushrooms_; }

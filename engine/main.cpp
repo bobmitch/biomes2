@@ -11542,8 +11542,17 @@ int run_wildlife_test() {
         g_combat.clear();
         present = false;
         float a[3], b[3];
-        const bool ok = spot(25.0f, 4.8f, a) && spot(25.0f, 4.8f + 0.4f, b);
-        check(ok, "two spots 25 m out");
+        // A pair that can SEE each other: spot() asks only the player's line
+        // to each, and on v51's seed 0 something stood between the first
+        // pair -- the sheep, rightly, never saw the goat.
+        bool ok = false;
+        for (int t = 0; t < 12 && !ok; ++t) {
+            const float a0 = 4.8f + 0.5236f * float(t);
+            if (!spot(25.0f, a0, a) || !spot(25.0f, a0 + 0.4f, b)) continue;
+            const float ea[3] = {a[0], a[1] + 0.7f, a[2]}, eb[3] = {b[0], b[1] + 0.7f, b[2]};
+            ok = flat_dist(a, b) > 6.0f && minds_clear(ea, eb) && minds_clear(eb, ea);
+        }
+        check(ok, "two spots 25 m out that see each other");
         if (ok) {
             const uint32_t mf = C.spawn_at(mouf, a, facing(a, b), noon);
             const uint32_t sh = C.spawn_at(sheep, b, facing(b, a), noon);
@@ -11556,6 +11565,8 @@ int run_wildlife_test() {
                           "goat's state %d (0 grazing)", d0, d1, x ? x->health : -1.0f,
                           T.kinds[size_t(sheep)].health, y ? y->state : -1);
             check(x && y && d1 > d0 + 12.0f && x->health == T.kinds[size_t(sheep)].health && y->state == 0, buf);
+            std::fprintf(f, "  the goat at (%.1f, %.1f, %.1f), the sheep at (%.1f, %.1f, %.1f) in state %d\n", a[0], a[1],
+                         a[2], b[0], b[1], b[2], x ? x->state : -1);
         }
     }
 
@@ -17208,9 +17219,11 @@ int run_guide_test() {
         if (hut)
             for (const worldgen::SeedWorld::Site& ws : sw.sites)
                 if (ws.id == hut->id && ws.biome >= 0) biome = g_renderer.world().table()[size_t(ws.biome)].name;
-        check(nhut == 1 && hd >= 1000.0f && hd <= 4000.0f && biome == "forest",
-              num("one hut in the world, %.0f m from the spawn (1000-4000), in ", hd) + biome);
-        (void)st;
+        float amin = 0.0f, amax = 0.0f;
+        for (const worldgen::SiteKind& sk : st.kinds)
+            if (sk.name == "hermit_hut") { amin = sk.anchor_min_m; amax = sk.anchor_max_m; }
+        check(nhut == 1 && hd >= amin && hd <= amax && biome == "forest",
+              num("one hut in the world, %.0f m from the spawn (%.0f-%.0f), in ", hd, amin, amax) + biome);
         if (hut) {
             std::fprintf(f, "  the hut's site %u at (%.1f, %.1f, %.1f)\n", hut->id, hut->x, hut->y, hut->z);
             g_world_state.clear();
@@ -17258,8 +17271,9 @@ int run_guide_test() {
             const engine::mobs::Mob* hm = hid ? g_creatures.find_live(hid) : nullptr;
             const engine::build::Placed* fire = a_fire ? g_structures.find(a_fire) : nullptr;
             const float fd = hm && fire ? std::hypot(hm->pos[0] - fire->pos[0], hm->pos[2] - fire->pos[2]) : -1.0f;
-            check(hm && hk >= 0 && hm->kind == hk && fd >= 0.0f && fd < 2.5f,
-                  num("the hermit is put down by his fire (%.1f m from it)", fd));
+            // Beside it, not in it (a player found him standing on the flames).
+            check(hm && hk >= 0 && hm->kind == hk && fd >= 2.5f && fd < 4.5f,
+                  num("the hermit is put down beside his fire, not in it (%.1f m from it)", fd));
             // The fire never burns down: full now, and a hundred days on.
             const double now = g_surv.game_seconds();
             g_structures.tick_fuel(now + 100.0 * 86400.0);
@@ -17642,15 +17656,49 @@ int run_guide_test() {
         check(perched() && g_guide.follows() == 0, "60 m off and ignored, he waits where he landed");
         const int f0 = g_guide.follows();
         const float d1s[2] = {150.0f, 400.0f};
+        // Dry, gentle ground that far off with a landing spot in view:
+        // straight ahead first, then round from it. Since v51's islands
+        // straight ahead is as often the sea, where he is right not to land,
+        // and the check measured the map.
+        auto dry_at = [&](float d, float& ox, float& oz) {
+            const float sea = g_renderer.world().table().sea_level;
+            for (int k = 0; k < 32; ++k) {
+                const float a = 3.14159265f * float((k + 1) / 2) / 16.0f * ((k & 1) ? 1.0f : -1.0f);
+                const float c = std::cos(a), sn = std::sin(a);
+                const float dx = fw[0] * c - fw[2] * sn, dz = fw[0] * sn + fw[2] * c;
+                const float x = home[0] + dx * d, z = home[2] + dz * d;
+                const float h = g_renderer.world().height(x, z);
+                if (h < sea + 1.5f) continue;
+                const float h1 = g_renderer.world().height(x + 3.0f, z), h2 = g_renderer.world().height(x, z + 3.0f);
+                if (std::fabs(h1 - h) > 1.5f || std::fabs(h2 - h) > 1.5f) continue;
+                // And somewhere he can come down in front of them: in a close
+                // wood he circles (gaps.md), which is not what this measures.
+                const float feet[3] = {x, g_renderer.ground_below(x, z, h + 30.0f), z};
+                float spot[3];
+                if (!guide_landing_spot(feet, fw, g_guide_table.flight(), spot)) continue;
+                ox = x; oz = z;
+                return true;
+            }
+            ox = home[0] + fw[0] * d; oz = home[2] + fw[2] * d;
+            return false;
+        };
         for (int leg = 0; leg < 2; ++leg) {
-            stand_at(home[0] + fw[0] * d1s[leg], home[2] + fw[2] * d1s[leg]);
+            float lx = 0.0f, lz = 0.0f;
+            const bool dry = dry_at(d1s[leg], lx, lz);
+            stand_at(lx, lz);
             g_camera.pitch = 0.0f;
+            std::fprintf(f, "  leg %d: %s ground %.0f m off at (%.0f, %.0f)\n", leg, dry ? "dry" : "NO dry",
+                         d1s[leg], lx, lz);
             bool left = false;
             const float t_f = run(150.0f, [&] {
                 if (!perched()) left = true;
                 return left && perched();
             });
             const bool ok_f = t_f > 0.0f && landed_ok(said);
+            if (!ok_f)
+                std::fprintf(f, "  leg %d ended: state %d, left %d, held by '%s', eagle at (%.0f, %.0f, %.0f)\n", leg,
+                             int(g_guide.state()), int(left), guide_held_by().c_str(), g_guide.pos()[0],
+                             g_guide.pos()[1], g_guide.pos()[2]);
             check(ok_f && g_guide.follows() == f0 + leg + 1,
                   num("moved %.0f m off, he follows and is down beside them %.0f s later: ", d1s[leg], t_f) + said);
         }
@@ -27952,7 +28000,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                                            "9 m outside it: %.0f%%, reverb %.2f; a sound beyond the east wall is behind it (%d)",
                           100.0f * in_room.enclosure, in_room.mean_m, in_room.env.wet, in_room.env.room,
                           100.0f * out_room.enclosure, out_room.env.wet, occl);
-            check(in_room.enclosure > 0.6f && in_room.mean_m < 4.0f && in_room.env.wet > 0.15f &&
+            // The mean's bound is the room's own size: from (0.8, 0.8) the
+            // farthest corner of the 4 m hut is about 4.5 m. It was 4.0, and
+            // on v51's ground the rays out of the doorway met a rise beyond
+            // it and came back from 5-10 m, which took the mean to 4.2.
+            check(in_room.enclosure > 0.6f && in_room.mean_m < 4.6f && in_room.env.wet > 0.15f &&
                       out_room.env.wet < 0.5f * in_room.env.wet && occl >= 1, buf);
         }
 
@@ -30814,7 +30866,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // no camera, so nothing about the grid's phase can hide it.
             {
                 const float cx = bx + 80.0f, cz = bz;
-                const float gy = gnd(cx, cz);
+                // A pad of its own, as 21a-c have: on bare ground v51's
+                // slope there left 7 pixels of no ambient at all where the
+                // walls went into it.
+                const float gy = level_pad(cx, cz, 6.0f, 6.0f);
                 // Three heights up the crossing column, which is the
                 // 0.12 x 0.12 m of plan where both walls hold the point.
                 auto worst_at = [&]() {
@@ -32167,10 +32222,19 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const bool had_taa6 = g_renderer.taa();
             const bool had_tr6 = g_renderer.trees_on();
             const bool had_fo6 = g_renderer.foliage_on();
+            const bool had_fg6 = g_renderer.forage_on();
+            const bool had_rk6 = g_renderer.rocks_on();
             const float had_ev6 = g_renderer.ev100_fixed();
             g_renderer.set_taa(false);
             g_renderer.set_trees(false);
             g_renderer.set_foliage(false);
+            // And the rocks and forage: on v51's seed 0 a boulder stands
+            // inside the hut, lit as open ground (placed rocks do not read
+            // the surface cache, as terrain in a room does not: gaps.md),
+            // and took the room's ratio from 2.1x to 1.86x. What is measured
+            // here is the PIECES' light.
+            g_renderer.set_forage(false);
+            g_renderer.set_rocks(false);
             g_renderer.set_post_debug(7.0f);
             // The exposure does NOT reach this measurement and setting it is
             // very nearly a no-op here: post_debug 7 writes sqrt(ambient)/16
@@ -32235,6 +32299,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_renderer.set_taa(had_taa6);
             g_renderer.set_trees(had_tr6);
             g_renderer.set_foliage(had_fo6);
+            g_renderer.set_forage(had_fg6);
+            g_renderer.set_rocks(had_rk6);
             g_renderer.set_ev100_fixed(had_ev6);
 
             std::vector<unsigned char> RW, R1, R2, RF, O1, OF;
@@ -34876,8 +34942,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // bole's own length it arrives nowhere -- the crown
                     // sheds at about eighty degrees, so the tip of the
                     // STANDING tree is not where the FALLEN one reaches.
-                    const float wx = stand[0] + vdir[0] * 2.0f;
-                    const float wz = stand[2] + vdir[2] * 2.0f;
+                    // v51: 1.5 m IN FRONT of them, not 2 m past. Past them
+                    // was past the bole on v51's ground: the crown landed
+                    // first (and came off) and the 9 m bole left reached
+                    // nothing at 11.8 m.
+                    const float wx = stand[0] - vdir[0] * 1.5f;
+                    const float wz = stand[2] - vdir[2] * 1.5f;
                     const float wyh = wg.height(wx, wz);
                     const float wpos[3] = {wx, wyh, wz};
                     // Square to the fall, so the tree meets its face.
@@ -35087,16 +35157,21 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_felling.reset_fx();
             for (float e = 0.0f; e < 1.0f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
             const int rest_bursts = g_felling.fx().roll_bursts;
-            const bool kicked = g_felling.roll_piece(tree.id, 4.0f);
+            // 7 m/s, not 4: a 137 kg half rolling at 4 m/s carries about
+            // 1.1 kJ, under one burst's 1200 J, so it only ever threw on a
+            // slope steep enough to feed it -- v51's ground moved the slope.
+            // At 7 it has about 5 kJ to lose on level ground.
+            const float kick11 = 7.0f;
+            const bool kicked = g_felling.roll_piece(tree.id, kick11);
             for (float e = 0.0f; e < 2.5f; e += 1.0f / 60.0f) step11(1.0f / 60.0f);
             const engine::TreeFelling::FxStats& rf = g_felling.fx();
             const bool roll_ok = settled11 && kicked && rest_bursts == 0 && rf.roll_bursts > 0 && rf.roll_grit > 0 &&
                                  rf.roll_dust > 0;
             std::fprintf(f, "\n11. a log rolling: every piece asleep after %.2f s%s; at rest for a second\n"
-                            "   it threw %d bursts (0 wanted); set rolling at 4 m/s%s it lost %.0f J to the ground and threw %d\n"
+                            "   it threw %d bursts (0 wanted); set rolling at %.0f m/s%s it lost %.0f J to the ground and threw %d\n"
                             "   bursts -- %d grit, %d dust: %s\n",
                          double(waited11), settled11 ? "" : " (NEVER SETTLED)",
-                         rest_bursts, kicked ? "" : " (NO PIECE TO ROLL)", rf.roll_joules,
+                         rest_bursts, double(kick11), kicked ? "" : " (NO PIECE TO ROLL)", rf.roll_joules,
                          rf.roll_bursts, rf.roll_grit, rf.roll_dust, roll_ok ? "ok" : "FAIL");
             if (!roll_ok) verdict_fail = 1;
         }

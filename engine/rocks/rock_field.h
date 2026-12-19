@@ -50,7 +50,8 @@ public:
     // An ORE NODE being mined (engine/rocks/mining.h): `left` is the share
     // of it still there -- 1 whole, 0 gone (left out of rocks() entirely,
     // so it is neither drawn nor collided with). Between, it is drawn and
-    // collided SMALLER, its base kept as deep in the ground as before:
+    // collided SMALLER, about the point where it meets the ground at its
+    // middle, so its part above ground shrinks and stays above ground:
     // chunks have come off it. Applied by rebuild, like the drops.
     void set_mined(uint64_t id, float left) {
         if (left >= 1.0f) { clear_mined(id); return; }

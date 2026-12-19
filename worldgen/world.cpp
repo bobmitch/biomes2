@@ -245,6 +245,9 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "regime_bias_outer_t") p.regime_bias_outer_t = v;
         else if (k == "regime_bias_land") p.regime_bias_land = v;
         else if (k == "regime_bias_rim_t") p.regime_bias_rim_t = v;
+        else if (k == "regime_fine_centre") p.regime_fine_centre = v;
+        else if (k == "sea_bias") p.sea_bias = v;
+        else if (k == "sea_bias_t0") p.sea_bias_t0 = v;
         else continue;
         ++applied;
     }
@@ -300,6 +303,12 @@ Layer0Params make_layer0(const WorldParams& wp, uint64_t world_seed) {
     p.bias_outer_t = wp.regime_bias_outer_t > p.bias_inner_t + 1e-4f ? wp.regime_bias_outer_t
                                                                     : p.bias_inner_t + 1e-4f;
     p.bias_rim_t = wp.regime_bias_rim_t < 0.9999f ? wp.regime_bias_rim_t : 0.9999f;
+    // v51: the fine noise over the centre, and the seas widening outward.
+    p.fine_bias_centre = wp.regime_bias ? wp.regime_fine_centre : 0.0f;
+    p.sea_bias = wp.regime_bias ? wp.sea_bias : 0.0f;
+    // Kept under outer_t, which is where it is full.
+    const float t0_hi = p.bias_outer_t - 1e-3f;
+    p.sea_bias_t0 = wp.sea_bias_t0 < t0_hi ? (wp.sea_bias_t0 > 0.0f ? wp.sea_bias_t0 : 0.0f) : t0_hi;
     // The regime is evaluated only if something reads it; off, the mask is
     // today's bit for bit.
     p.regime_on = (p.regime_mean != 0.0f || p.regime_amp != 0.0f || p.fine_regime != 0.0f ||
@@ -3654,15 +3663,18 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
             // cells and some of those hold no ground a shrine can stand on.
             // What survives on every seed is "the nearest shrine to the
             // spawn", and the report says which rung each seed used.
+            // `prefer` swaps the middle rung: off the landmass before past
+            // max_m (home in range, any in range, then anything).
             for (int widen = 0; widen < 3 && best < 0; ++widen) {
                 const float lo = k.anchor_min_m;
-                const float hi = widen == 0 ? k.anchor_max_m : 3.4e38f;
+                const float hi = widen == 0 || (k.anchor_prefer_home && widen == 1) ? k.anchor_max_m : 3.4e38f;
+                const bool home_only = k.anchor_prefer_home ? widen == 0 : widen < 2;
                 for (size_t m = 0; m < cand.size(); ++m) {
                     const float dx = cand[m].x - spawn->x, dz = cand[m].z - spawn->z;
                     const float d = std::sqrt(dx * dx + dz * dz);
                     if (!cand[m].ridge) continue;
                     if (d < lo || d > hi) continue;
-                    if (widen < 2 && !k.anchor_any_landmass &&
+                    if (home_only && !k.anchor_any_landmass &&
                         landmass_at(w, comp, cand[m].x, cand[m].z) != spawn_home)
                         continue;
                     // The anchored pick is still a PLACEMENT and obeys the

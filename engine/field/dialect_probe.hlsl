@@ -92,6 +92,9 @@ void cs_probe(uint3 id : SV_DispatchThreadID) {
     l0.bias_inner_t = 0.12f;
     l0.bias_outer_t = 0.40f;
     l0.bias_rim_t = 0.80f;
+    l0.fine_bias_centre = 0.5f;
+    l0.sea_bias = -0.03f;
+    l0.sea_bias_t0 = 0.1f;
     l0.seed = 0x12345678u;
     l0.seed_fine = 0x2345678Au;
     l0.seed_regime = 0x345678ABu;

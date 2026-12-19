@@ -40,9 +40,11 @@ static const int kHomeMinCells = 16;
 
 // Land fraction: the MEAN over seeds within 2 points of this, and every seed
 // in [kLandSeedMin, 45%]. v18's layer 0 measured 29.4%, seeds 25.5-33.3%,
-// over 200 seeds (32% and 26% through v17).
-static const float kLandMeanTarget = 0.294f;
-static const float kLandSeedMin = 0.25f;
+// over 200 seeds (32% and 26% through v17). v51 takes it to 27% (a more
+// archipelagic world, after ADR-022 was played), seeds about 2.5 points
+// lower with it, so the floor moves the same way.
+static const float kLandMeanTarget = 0.27f;
+static const float kLandSeedMin = 0.23f;
 
 // --- per-seed evaluation ---------------------------------------------------
 struct SeedResult {
@@ -1953,6 +1955,7 @@ struct Summary {
     float max_cover_bare = 0.0f; // worst seed's share of dry land uncovered
     float mean_cave_fraction = 0.0f, mean_overhang_cols = 0.0f;
     int river_failures = 0;      // no rivers, or one that climbs or never reaches the sea
+    int river_none = 0, river_climb = 0, river_stranded = 0;   // which of the three, by seed
     float mean_river_segments = 0.0f;
     int   entrance_failures = 0;
     int   entrance_mouths_sealed = 0, entrance_segs_pinched = 0;
@@ -2175,8 +2178,15 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.min_entrance_trunks = std::min(sm.min_entrance_trunks, r.entrance_trunks);
         sm.mean_entrance_trunks += r.entrance_trunks;
         sm.mean_entrance_reach += r.entrance_reach;
-        if (r.river_segments == 0 || r.river_ascending > 0 ||
+        // v51: a seed with NO valley is a reading, not a failure. Rivers are
+        // shelved (ADR-021 decision 7) and layer 5 is dry valleys, which only
+        // form on a landmass big enough to drain; the more archipelagic v51
+        // has 6 seeds in 200 with none. One that climbs or strands still fails.
+        if (r.river_ascending > 0 ||
             r.river_paths_to_ocean != r.river_paths_total) ++sm.river_failures;
+        if (r.river_segments == 0) ++sm.river_none;
+        if (r.river_ascending > 0) ++sm.river_climb;
+        if (r.river_paths_to_ocean != r.river_paths_total) ++sm.river_stranded;
         sm.mean_river_segments += r.river_segments;
         if (sm.tree_per_ha.empty()) {
             sm.tree_per_ha.assign(table.size(), 0.0);
@@ -3147,6 +3157,13 @@ int main(int argc, char** argv) {
     const char* sheet_path = "build/contact_sheet.bmp";
     WorldParams wp;
     AssignParams ap;
+    // BIOMES_L0, the engine's and the viewer's own layer 0 spec (one parser,
+    // worldgen::apply_param_spec), so a sweep reads the same keys; any flag
+    // after it on the command line still wins.
+    if (const char* l0 = std::getenv("BIOMES_L0")) {
+        const int n = apply_param_spec(wp, l0);
+        if (n > 0) std::printf("BIOMES_L0: %d setting%s applied (%s)\n", n, n == 1 ? "" : "s", l0);
+    }
 
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--seeds") && i + 1 < argc)       nseeds = std::atoi(argv[++i]);
@@ -4560,8 +4577,13 @@ int main(int argc, char** argv) {
                       "%ld of %ld samples, worst seed %.2f%%",
                       s.cover_failures, s.cover_bare, s.cover_dry, 100.0 * s.max_cover_bare);
         line("land coverage", s.cover_failures == 0, d);
-        std::snprintf(d, sizeof(d), "%.0f segments/seed, all descending and reaching the sea",
-                      s.mean_river_segments);
+        if (s.river_failures == 0)
+            std::snprintf(d, sizeof(d), "%.0f segments/seed, all descending and reaching the sea "
+                          "(%d seeds with no valley)", s.mean_river_segments, s.river_none);
+        else
+            std::snprintf(d, sizeof(d), "%.0f segments/seed; %d seeds with none, %d with one climbing, "
+                          "%d with one not reaching the sea", s.mean_river_segments, s.river_none,
+                          s.river_climb, s.river_stranded);
         line("river sanity", s.river_failures == 0, d);
         {
             std::string per;
