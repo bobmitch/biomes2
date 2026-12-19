@@ -102,7 +102,8 @@ ten valleys nearest the spawn.
 Dios, the eagle who guides, and the hermit who marks the copper. Phases 1
 (talking, `player_state`, `rocks.nearest`, the hermit's rules) and 2 (his
 hut, a v50 layer 11 site 1-4 km from the spawn, put up from WORLD-OWNED
-pieces) are built; see "Talking" below.
+pieces) and 3 (the eagle's procedural body and animator) are built; see
+"Talking" below.
 
 ## Layout
 
@@ -1399,9 +1400,8 @@ beyond trees.bin, the clock's own weather.
 
 ### Talking: the hermit, and the eagle to come (ADR-022)
 
-`docs/adr-022-guide-and-hermit.md`; **phases 1 and 2 are built**
-(2026-12-19), 3-4 (the eagle's body, its visits) are not. `--guide-test` is
-the guard.
+`docs/adr-022-guide-and-hermit.md`; **phases 1-3 are built** (2026-12-19),
+4 (the eagle's visits) is not. `--guide-test` is the guard.
 
 - **What is said is `game/data/dialogue.json`** (`engine/progress/dialogue.h`):
   conversations (a speaker and lines) and an `npcs` block handed WHOLE to
@@ -1438,6 +1438,16 @@ the guard.
   BUILD004): no blow takes them down, the hammer refuses ("That is not yours
   to take down"), nothing refunds, and a world-owned fire never burns out.
   `--guide-test` E shoots `build/guide_hut.bmp` and `guide_hut_dusk.bmp`.
+- **Aetos Dios's body** (phase 3, `engine/character/bird.{h,cpp}`) is built
+  from `game/data/guide.json`'s numbers at startup, as a quadruped is from
+  its row -- 19 joints, a 3.05 m span at the drawn `scale` 1.45 -- and the
+  quadruped's mesh builder now lives in `proc_body.h` for both. A packed
+  FEATHER class (5) in character.hlsl shades rows of feathers and the flight
+  feathers' bars. `BirdAnimator` cross-fades PERCH, SOAR, FLAP, GLIDE, FLARE
+  and TAKEOFF; talking works the beak. A folded wing narrows across its chord
+  (a rigid membrane folded at elbow and wrist read as a shield). Guide bodies
+  in `g_guide_bodies` draw beside the creatures; `--shot ... --guide-pose
+  perch 3.2 2 0 1` stands one in a still. `--guide-test` F measures it.
 
 ### Sound (ADR-020)
 

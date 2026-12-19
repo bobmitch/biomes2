@@ -1,0 +1,13 @@
+{
+  "_note": "Aetos Dios, Zeus's great golden eagle (docs/adr-022-guide-and-hermit.md). Gameplay and presentation data, outside the golden hash. `body` is the bird at a real golden eagle's size, in metres, built into a skeleton and a skinned mesh at startup (engine/character/bird.h) -- no model files; `scale` is how much bigger he is DRAWN (1.45: a 2.1 m span becomes about 3 m, the god's bird, and big enough to be seen landing). Colours are sRGB as typed. Phase 4's visits will add their own blocks here.",
+  "scale": 1.45,
+  "body": {
+    "span": 2.1, "length": 0.86, "body_r": 0.12, "head_r": 0.055, "beak": 0.08,
+    "tail": 0.30, "tail_w": 0.30, "leg": 0.38, "chord": 0.40, "primaries": 6,
+    "colours": {
+      "body": "#4a3321", "nape": "#cc943d", "flight": "#2b2117", "bar": "#857d6e",
+      "tail": "#54452f", "legs": "#80613d", "cere": "#ebb833", "beak": "#383533",
+      "talon": "#141210", "eye": "#b3731a"
+    }
+  }
+}

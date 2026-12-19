@@ -50,6 +50,7 @@
 #include "engine/render/sky.h"
 #include "engine/camera.h"
 #include "engine/character/quadruped.h"
+#include "engine/character/bird.h"
 #include "engine/character/ragdoll.h"
 #include "engine/particles/env_probe.h"
 #include "engine/particles/particle_test.h"
@@ -2803,6 +2804,23 @@ int g_trample_gore_splats = 0;   // ... of which splats (each presses once, as i
 int g_trample_gore_trail = 0;    // ... of which chunks moving along the ground (their path)
 uint64_t g_bursts = 0, g_corpse_fades = 0;
 std::vector<Corpse> g_corpses;
+
+// --- Aetos Dios, the eagle (ADR-022 phase 3): his body, built from
+// game/data/guide.json's numbers at startup, and the guide bodies drawn this
+// frame -- each an animator and where it is. Phase 4's visits fill the list;
+// a still fills it with --guide-pose.
+engine::BirdBody g_guide_body;
+float g_guide_scale = 1.45f;
+std::unique_ptr<engine::CharacterModel> g_guide_model;
+engine::BirdRig g_guide_rig;
+int g_guide_model_index = -1;
+std::string g_guide_err;
+struct GuideBody {
+    engine::BirdAnimator anim;
+    float pos[3] = {0, 0, 0};          // the feet's point
+    float yaw = 0, pitch = 0, roll = 0;
+};
+std::vector<GuideBody> g_guide_bodies;
 std::vector<engine::RagdollDef> g_kind_ragdef;   // per kind; a humanoid's is g_human_ragdef
 engine::RagdollDef g_human_ragdef;
 // The last blow each creature took, for the impulse that throws its body
@@ -3527,6 +3545,17 @@ void publish_creatures(float dt, const float from[3]) {
         models.push_back(k.model);
         ++drawn;
     }
+    // The guide's bodies (ADR-022): posed by whoever owns them, drawn here.
+    // The tint record is the flight feathers' bars (character.hlsl).
+    for (const GuideBody& gb : g_guide_bodies) {
+        if (g_guide_model_index < 0 || drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
+        gb.anim.skin(gb.pos, gb.yaw, gb.pitch, gb.roll, one);
+        bones.insert(bones.end(), one.begin(), one.end());
+        tints.insert(tints.end(), g_guide_body.bar, g_guide_body.bar + 3);
+        models.push_back(g_guide_model_index);
+        fades.push_back(0.0f);
+        ++drawn;
+    }
     for (const uint32_t id : g_combat.take_started()) {
         const auto a = g_mob_anim.find(id);
         if (a != g_mob_anim.end()) a->second.trigger_action();
@@ -3541,6 +3570,32 @@ void publish_creatures(float dt, const float from[3]) {
     for (auto it = g_mob_quad.begin(); it != g_mob_quad.end();)
         it = seen.count(it->first) ? std::next(it) : g_mob_quad.erase(it);
     cr.set_creatures(bones, tints, models, drawn, &fades);
+}
+
+// The eagle's body (ADR-022 phase 3), once: from guide.json's numbers, handed
+// to the renderer beside the creatures' models.
+void build_guide_model() {
+    if (g_guide_model) return;   // a model is never taken back (the GPU may draw it)
+    engine::CharacterRenderer& cr = g_renderer.character();
+    g_guide_err.clear();
+    engine::BirdBody b;
+    float scale = 1.45f;
+    if (!engine::load_bird_body("game/data/guide.json", b, scale, g_guide_err)) {
+        if (g_guide_err.empty()) g_guide_err = "game/data/guide.json missing: the defaults";
+    }
+    g_guide_body = b;
+    g_guide_scale = scale;
+    g_guide_model.reset(new engine::CharacterModel());
+    engine::build_bird(b, *g_guide_model, g_guide_rig);
+    std::string err;
+    g_guide_model_index = cr.can_draw() ? cr.add_model(*g_guide_model, err) : -1;
+    if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+        std::fprintf(sf, "      the eagle: %zu joints, %zu vertices, %zu triangles, %.2f m span at x%.2f%s%s%s\n",
+                     g_guide_model->joints.size(), g_guide_model->vertices.size(), g_guide_model->indices.size() / 3,
+                     b.span * scale, scale, g_guide_model_index < 0 ? " -- NOT drawn: " : "",
+                     g_guide_model_index < 0 ? err.c_str() : "", g_guide_err.empty() ? "" : (" (" + g_guide_err + ")").c_str());
+        std::fclose(sf);
+    }
 }
 
 // Each kind's body (ADR-017 decision 5): a quadruped's model is BUILT from
@@ -17101,6 +17156,122 @@ int run_guide_test() {
         }
     }
 
+    // --- F. the eagle's body (phase 3): measured on its skinned vertices ------
+    std::fprintf(f, "\nF. Aetos Dios's body and poses (CPU-skinned, in metres as drawn)\n");
+    if (!g_guide_model) {
+        check(false, "the eagle's model was built " + g_guide_err);
+    } else {
+        const engine::CharacterModel& M = *g_guide_model;
+        check(M.joints.size() == 19 && M.vertices.size() > 1000, num("built from guide.json: %.0f joints, %.0f vertices",
+                                                                       double(M.joints.size()), double(M.vertices.size())));
+        // Every vertex through this frame's bones, as the vertex shader does.
+        struct Box { float lo[3], hi[3]; };
+        auto skinned = [&](const engine::BirdAnimator& an) {
+            std::vector<float> bones;
+            const float at[3] = {0, 0, 0};
+            an.skin(at, 0.0f, 0.0f, 0.0f, bones);
+            Box bx = {{1e9f, 1e9f, 1e9f}, {-1e9f, -1e9f, -1e9f}};
+            for (const engine::CharacterVertex& v : M.vertices) {
+                float p[3] = {0, 0, 0};
+                for (int k = 0; k < 4; ++k) {
+                    if (!v.weights[k]) continue;
+                    const float w = float(v.weights[k]) / 255.0f, *m = &bones[size_t(v.joints[k]) * 12];
+                    for (int r = 0; r < 3; ++r)
+                        p[r] += w * (m[r * 4] * v.pos[0] + m[r * 4 + 1] * v.pos[1] + m[r * 4 + 2] * v.pos[2] + m[r * 4 + 3]);
+                }
+                for (int r = 0; r < 3; ++r) { bx.lo[r] = (std::min)(bx.lo[r], p[r]); bx.hi[r] = (std::max)(bx.hi[r], p[r]); }
+            }
+            return bx;
+        };
+        engine::BirdAnimator an;
+        an.bind(&M, g_guide_rig);
+        an.set_scale(g_guide_scale);
+        // Spread: soaring, tip to tip is the body's span at the drawn scale.
+        an.snap(engine::BirdAnimator::kSoar);
+        an.update(1.0f / 30.0f, engine::BirdAnimator::kSoar, false);
+        const Box soar = skinned(an);
+        const float span = soar.hi[0] - soar.lo[0], want = g_guide_body.span * g_guide_scale;
+        check(span > 0.9f * want && span < 1.06f * want, num("soaring he spans %.2f m (guide.json %.2f)", span, want));
+        // Perched: on his feet, the wings folded to his sides.
+        an.snap(engine::BirdAnimator::kPerch);
+        an.update(1.0f / 30.0f, engine::BirdAnimator::kPerch, false);
+        const Box perch = skinned(an);
+        const float width = (std::max)(-perch.lo[0], perch.hi[0]);
+        check(perch.lo[1] > -0.025f && perch.lo[1] < 0.025f,
+              num("perched his talons are on the ground (lowest %.3f m)", perch.lo[1]));
+        check(perch.hi[1] > 0.9f && perch.hi[1] < 1.4f, num("... and he stands %.2f m tall", perch.hi[1]));
+        check(width < 0.40f, num("... with his wings folded within %.2f m of his middle", width));
+        // Flapping: the wrist rises and falls through a beat.
+        an.snap(engine::BirdAnimator::kFlap);
+        float wlo = 1e9f, whi = -1e9f;
+        for (int k = 0; k < 30; ++k) {
+            an.update(1.0f / 60.0f, engine::BirdAnimator::kFlap, false);
+            float w[3];
+            an.joint_pos(g_guide_rig.wing[0][2], w);
+            wlo = (std::min)(wlo, w[1] * g_guide_scale);
+            whi = (std::max)(whi, w[1] * g_guide_scale);
+        }
+        check(whi - wlo > 0.5f, num("a wingbeat swings his wrist through %.2f m", whi - wlo));
+        // Talking works the beak; silent, it closes.
+        an.snap(engine::BirdAnimator::kPerch);
+        float jaw = 0.0f;
+        for (int k = 0; k < 60; ++k) {
+            an.update(1.0f / 60.0f, engine::BirdAnimator::kPerch, true);
+            jaw = (std::max)(jaw, an.jaw_open());
+        }
+        for (int k = 0; k < 30; ++k) an.update(1.0f / 60.0f, engine::BirdAnimator::kPerch, false);
+        check(jaw > 0.15f && an.jaw_open() < 0.02f, num("talking opens his beak (%.2f rad), silent it closes (%.3f)", jaw,
+                                                        an.jaw_open()));
+        // The cross-fade: a moment in, two poses; two seconds in, one.
+        an.snap(engine::BirdAnimator::kPerch);
+        for (int k = 0; k < 5; ++k) an.update(1.0f / 30.0f, engine::BirdAnimator::kFlare, false);
+        const float mid = an.weight(engine::BirdAnimator::kFlare);
+        for (int k = 0; k < 60; ++k) an.update(1.0f / 30.0f, engine::BirdAnimator::kFlare, false);
+        check(mid > 0.1f && mid < 0.9f && an.weight(engine::BirdAnimator::kFlare) > 0.99f,
+              num("poses cross-fade: a sixth of a second in %.2f of the flare, two seconds in %.2f", mid,
+                  an.weight(engine::BirdAnimator::kFlare)));
+        // Stills, at the spawn: perched and talking, and soaring.
+        if (g_guide_model_index >= 0) {
+            g_walk = false;
+            g_camera.x = g_spawn.x;
+            g_camera.z = g_spawn.z;
+            g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, g_spawn.ground + 40.0f) + 1.9f;
+            g_camera.yaw = 0.5f;
+            g_camera.pitch = -0.10f;
+            float fw[3], rt[3], upv[3];
+            g_camera.basis(fw, rt, upv);
+            const float fl = std::hypot(fw[0], fw[2]);
+            const float fx = fw[0] / fl, fz = fw[2] / fl;
+            const char* names[2] = {"build/guide_eagle_perch.bmp", "build/guide_eagle_soar.bmp"};
+            const int poses[2] = {engine::BirdAnimator::kPerch, engine::BirdAnimator::kSoar};
+            const float hour0 = g_renderer.time_of_day();
+            g_renderer.set_time_of_day(11.0f);
+            for (int i = 0; i < 2; ++i) {
+                GuideBody gb;
+                gb.anim.bind(&M, g_guide_rig);
+                gb.anim.set_scale(g_guide_scale);
+                gb.anim.snap(poses[i]);
+                const float ahead = i == 0 ? 3.2f : 5.5f;
+                gb.pos[0] = g_camera.x + fx * ahead;
+                gb.pos[2] = g_camera.z + fz * ahead;
+                gb.pos[1] = g_renderer.ground_below(gb.pos[0], gb.pos[2], g_camera.y + 30.0f) + (i == 0 ? 0.0f : 0.6f);
+                gb.yaw = std::atan2(-fx, -fz) + (i == 0 ? 0.35f : 3.6f);
+                for (int k = 0; k < 30; ++k) gb.anim.update(1.0f / 30.0f, poses[i], i == 0);
+                g_guide_bodies.clear();
+                g_guide_bodies.push_back(gb);
+                const float from[3] = {g_camera.x, g_camera.y, g_camera.z};
+                publish_creatures(0.0f, from);
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                std::string e2;
+                const bool shot = g_renderer.capture(v, names[i], e2);
+                std::fprintf(f, "  %s: %s %s\n", names[i], shot ? "written" : "NOT written", e2.c_str());
+            }
+            g_guide_bodies.clear();
+            g_renderer.set_time_of_day(hour0);
+        }
+    }
+
     g_captured = was_cap;
     g_paused = was_pause;
     g_walk = was_walk;
@@ -19997,6 +20168,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_creatures.set_world(wg.field_id());
                 build_creature_models();
             }
+            build_guide_model();
             std::string nerr;
             g_nav_ok = g_nav.init(&wg.world(), &wg.params(), &wg.table(), g_creature_table.zones.size_m, 3, nerr);
             g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
@@ -20999,6 +21171,47 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         }
                     publish_creatures(1.0f / 30.0f, from);
                 }
+            }
+        }
+
+        // --guide-pose <pose> [ahead m] [t s] [turn deg] [talk 0|1] [up m]
+        // (ADR-022 phase 3): the eagle in front of the camera, in a pose
+        // (perch, soar, flap, glide, flare, takeoff), `t` seconds into it,
+        // facing the camera turned `turn` degrees; perched on the ground,
+        // flying `up` metres over it (1 by default). Repeatable.
+        {
+            const std::string cl = cmdline ? cmdline : "";
+            int placed = 0;
+            for (size_t gp = cl.find("--guide-pose "); gp != std::string::npos && g_guide_model_index >= 0;
+                 gp = cl.find("--guide-pose ", gp + 13)) {
+                char pn[32] = {};
+                float ahead = 6.0f, t = 1.5f, turn = 0.0f, talk = 0.0f, up = 1.0f;
+                if (std::sscanf(cl.c_str() + gp + 13, "%31s %f %f %f %f %f", pn, &ahead, &t, &turn, &talk, &up) < 1)
+                    continue;
+                const int pose = engine::BirdAnimator::pose_from(pn);
+                if (pose < 0) { std::fprintf(stderr, "--guide-pose: no pose '%s'\n", pn); continue; }
+                float fwd[3], right[3], upv[3];
+                g_camera.basis(fwd, right, upv);
+                float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+                if (fl < 1e-4f) fl = 1.0f;
+                const float fx = fwd[0] / fl, fz = fwd[2] / fl;
+                GuideBody gb;
+                gb.anim.bind(g_guide_model.get(), g_guide_rig);
+                gb.anim.set_scale(g_guide_scale);
+                gb.anim.snap(pose);
+                gb.pos[0] = g_camera.x + fx * ahead;
+                gb.pos[2] = g_camera.z + fz * ahead;
+                gb.pos[1] = g_renderer.ground_below(gb.pos[0], gb.pos[2], g_camera.y + 50.0f) +
+                            (pose == engine::BirdAnimator::kPerch ? 0.0f : up);
+                gb.yaw = std::atan2(-fx, -fz) + turn * 0.017453293f;
+                const int frames = int(t * 30.0f + 0.5f);
+                for (int k = 0; k < frames; ++k) gb.anim.update(1.0f / 30.0f, pose, talk > 0.5f);
+                g_guide_bodies.push_back(gb);
+                ++placed;
+            }
+            if (placed) {
+                const float from[3] = {g_camera.x, g_camera.y, g_camera.z};
+                publish_creatures(0.0f, from);
             }
         }
 

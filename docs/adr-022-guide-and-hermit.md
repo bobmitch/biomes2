@@ -1,7 +1,8 @@
 # ADR-022: Aetos Dios, the guide, and the hermit who knows where the copper is
 
-Status: **proposed**, 2026-12-19; **phases 1 and 2 built** the same day
-(`--guide-test`; see "Phase 1 as built" and "Phase 2 as built" at the end). Written with Mitch in a design session
+Status: **proposed**, 2026-12-19; **phases 1, 2 and 3 built** the same day
+(`--guide-test`; see "Phase 1 as built", "Phase 2 as built" and "Phase 3 as
+built" at the end). Written with Mitch in a design session
 (questions asked and answered; no code changed). Meant to be built a phase
 at a time by a session that can run the test suites.
 
@@ -349,4 +350,51 @@ Each phase leaves the game playable and has its own guard.
   is still a pop if someone is watching that way; a world built before the
   script could put it up (no pieces table) never tries again for a character
   who already discovered the site.
+
+## Phase 3 as built (2026-12-19)
+
+- **The body** is `engine/character/bird.{h,cpp}`, from `game/data/guide.json`'s
+  `body` (a real golden eagle's numbers: span 2.1 m, length 0.86) drawn at
+  `scale` 1.45 -- 3.05 m across, standing 0.98 m. 19 joints (root, pelvis,
+  chest, neck, head, a JAW for the lower mandible, tail, three a wing, three
+  a leg), about 2,000 vertices. The REST pose is flying level, wings spread,
+  legs hanging; every bind is the identity, as the quadrupeds'. The wing is
+  a flattened, skinned tube out to the hand with six fingered primaries
+  curling up at their tips; the tail a fan; the legs feathered to the toes,
+  yellow toes and black talons; a hooked beak with a yellow cere; golden
+  crown and nape.
+- **The quadruped's mesh builder moved** to `engine/character/proc_body.h`
+  (unchanged: rings, tubes, skin weights, the packed material) so the eagle
+  could share it rather than copy it.
+- **Shading**: a new packed class, FEATHER (5), in `character.hlsl`: uv.x
+  counts rows of overlapping feathers (each darker toward its tip, its edge
+  pale, the row's step bumped), uv.y >= 0 bars a flight feather in the tint
+  record's grey (the body's `bar` colour).
+- **The animator** (`BirdAnimator`) is pose parameters cross-faded over a
+  third of a second: PERCH, SOAR, FLAP (a 55% downstroke, the hand folding
+  on the upstroke, at `set_flap_hz`), GLIDE, FLARE and TAKEOFF (a crouch,
+  then harder beats). Perched the head turns in quick steps and holds;
+  talking the beak works about four syllables a second with a small nod.
+  `skin` takes a yaw, pitch and roll about the pelvis, for banking in
+  phase 4.
+- **A folded wing narrows across its chord** (`Params::chord`, 0.32
+  perched): a rigid membrane folded at the elbow and wrist stacked three
+  full-depth panels and read as a shield, where a real wing's feathers slide
+  over each other. The joints scale the skinning matrix across the chord
+  (never the joints' places), and the wing is rolled chord-UP before it is
+  swept back, or it stood out sideways like a cape.
+- **Drawn** through the character renderer as one more model beside the
+  creatures' (`build_guide_model`, startup.txt's `the eagle:` line); phase
+  4's visits put bodies in `g_guide_bodies`, which `publish_creatures` draws.
+  `--shot ... --guide-pose <pose> [ahead] [t] [turn] [talk] [up]` stands one
+  in a still.
+- **Guard**: `--guide-test` F, on CPU-skinned vertices: the span soaring
+  (3.09 m against guide.json's 3.05), perched talons on the ground (1 mm) and
+  wings folded within 0.28 m of the middle, a wingbeat's 0.90 m of wrist
+  travel, the beak opening when he talks and closing when he stops, and the
+  cross-fade; it writes `build/guide_eagle_perch.bmp` and `guide_eagle_soar.bmp`.
+- **Not done**: the folded wing's membrane still creases where it folds; the
+  primaries are rigid slats; nothing animates the tail's fan or the
+  feathers in the wind; the eagle casts into the cascades but not into a
+  local light's faces unless they are redrawn anyway (the creatures' rule).
 

@@ -156,6 +156,7 @@ struct QuadSample {
     float dhx, dhy;  // and its screen derivatives
     float3 sx, sy;   // the world position's screen derivatives
     float clump, crimp, hair, ridge, kr;
+    float kb;        // how resolved uv.y's bars are (a feather's barring)
 };
 
 QuadSample quad_sample(VSOut i) {
@@ -167,6 +168,7 @@ QuadSample quad_sample(VSOut i) {
     q.crimp = q_noise(i.rest * 95.0f);
     q.hair = q_noise(i.rest * float3(140.0f, 40.0f, 18.0f));
     q.kr = saturate(0.25f / max(fwidth(i.uv.x), 1e-4f) - 0.5f);
+    q.kb = saturate(0.25f / max(fwidth(i.uv.y), 1e-4f) - 0.5f);
     q.ridge = 0.5f + 0.5f * sin(i.uv.x * 6.2831853f);
     const float fl = saturate(i.uv.x);
     // Only the SMOOTH noise is bumped: value noise's derivative jumps at
@@ -175,7 +177,10 @@ QuadSample quad_sample(VSOut i) {
     const float h_coat = q.clump * lerp(0.25f, 1.0f, fl) * k1;
     const float h_skin = 0.0f;
     const float h_horn = q.ridge * q.kr;
-    q.h = q.cls == 0u ? h_coat : (q.cls == 1u ? h_skin : (q.cls == 2u ? h_horn : 0.0f));
+    // A FEATHER row is a step: raised at the tip of each, where it lies
+    // over the next.
+    const float h_feather = (1.0f - frac(i.uv.x)) * q.kr;
+    q.h = q.cls == 0u ? h_coat : (q.cls == 1u ? h_skin : (q.cls == 2u ? h_horn : (q.cls == 5u ? h_feather : 0.0f)));
     q.dhx = ddx(q.h);
     q.dhy = ddy(q.h);
     q.sx = ddx(i.world);
@@ -225,6 +230,22 @@ void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float 
         ns = q_bump(n, q, 0.012f);
     } else if (q.cls == 3u) {
         rough = 0.45f;                           // HOOF
+    } else if (q.cls == 5u) {
+        // FEATHER (the eagle, ADR-022; engine/character/bird.h): uv.x counts
+        // rows of overlapping feathers, 0 at each one's tip -- darker towards
+        // the tip, its very edge pale, a fine streak along the vane -- and
+        // uv.y >= 0 bars a flight feather in the body's tint record's grey.
+        const float row = frac(i.uv.x);
+        const float shade = lerp(1.0f, lerp(0.74f, 1.0f, smoothstep(0.0f, 0.45f, row)), q.kr);
+        const float fringe = (1.0f - smoothstep(0.0f, 0.07f, row)) * q.kr;
+        albedo *= shade * (0.93f + 0.07f * lerp(0.5f, q.hair, k2));
+        albedo = lerp(albedo, albedo * 1.45f + 0.015f, fringe * 0.55f);
+        if (i.uv.y >= 0.0f) {
+            const float bar = smoothstep(0.3f, 0.7f, 0.5f + 0.5f * sin(i.uv.y * 6.2831853f));
+            albedo = lerp(albedo, srgb_to_linear(i.tint), bar * q.kb * 0.55f);
+        }
+        rough = 0.72f;
+        ns = q_bump(n, q, 0.004f);
     } else {
         rough = 0.12f;                           // EYE: wet and glossy
     }

@@ -3370,6 +3370,11 @@ threshold) before the second is timed, rather than a fixed delay.
   triggers it again (discovery is once per character).
 - **The hermit does not go into his hut at night** (ADR-022 decision 8); he
   potters by the fire round the clock.
+- **Phase 3's eagle**: the folded wing's membrane creases where it folds
+  (scaled across its chord, not re-laid); the primaries are rigid slats;
+  nothing moves the tail's fan or the feathers in the wind; the upper wing
+  reads paler tawny than the body in full sun (the coverts' shading, left as
+  it is: a real golden eagle's are paler).
 - **An npc's death is not impossible, only unreached**: no blow lands, but
   anything that sets health directly (a script, a future fall or fire)
   could still kill him. Nothing does today.
