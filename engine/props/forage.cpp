@@ -3,6 +3,7 @@
 #endif
 #include "engine/props/forage.h"
 #include "engine/render/shader_compile.h"
+#include "engine/render/wind.h"
 #include "worldgen/assign/json_lite.h"
 
 #include <windows.h>
@@ -402,8 +403,13 @@ struct Woody {
     void tri(uint32_t a, uint32_t b, uint32_t c) { idx->push_back(a); idx->push_back(b); idx->push_back(c); }
     // A tube from r0 to r1 along `path`, `sides` round, its normals radial;
     // `caps` closes both ends (a branch's broken butt shows).
+    // The ring has a SEAM column (sides + 1, the last at u = 1) so a texture
+    // wrapped round it does not run backwards across the last face, and the
+    // kind's fraction is the radius there (nominal metres; forage.hlsl wraps
+    // the bark scan by it).
     void tube(const std::vector<V3>& path, float r0, float r1, int sides, const float* c, bool caps) {
         const size_t v0 = v->size();
+        const int cols = sides + 1;
         float along = 0.0f;
         for (size_t k = 0; k < path.size(); ++k) {
             if (k > 0) along += std::sqrt(dot(path[k] - path[k - 1], path[k] - path[k - 1]));
@@ -414,16 +420,16 @@ struct Woody {
             const V3 a2 = norm(cross(t, a1));
             const float f = float(k) / float(path.size() - 1);
             const float r = r0 + (r1 - r0) * f;
-            for (int s = 0; s < sides; ++s) {
+            for (int s = 0; s < cols; ++s) {
                 const float ang = 2.0f * kPi * float(s) / float(sides);
                 const V3 o = a1 * std::cos(ang) + a2 * std::sin(ang);
-                add(path[k] + o * r, o, float(s) / float(sides), along, 6.0f, c);
+                add(path[k] + o * r, o, float(s) / float(sides), along, 6.0f + std::min(r, 0.4f), c);
             }
         }
         for (size_t k = 0; k + 1 < path.size(); ++k) {
-            const uint32_t a = uint32_t(v0 + k * size_t(sides)), b = a + uint32_t(sides);
+            const uint32_t a = uint32_t(v0 + k * size_t(cols)), b = a + uint32_t(cols);
             for (int s = 0; s < sides; ++s) {
-                const uint32_t s1 = uint32_t((s + 1) % sides);
+                const uint32_t s1 = uint32_t(s + 1);
                 tri(a + uint32_t(s), b + uint32_t(s), b + s1);
                 tri(a + uint32_t(s), b + s1, a + s1);
             }
@@ -435,7 +441,7 @@ struct Woody {
             // The cut end is paler wood.
             const float wood[3] = {c[0] * 1.9f + 0.05f, c[1] * 1.8f + 0.04f, c[2] * 1.5f + 0.02f};
             const uint32_t mid = add(path[k], t, 0.5f, 0.0f, 6.0f, wood);
-            const uint32_t ring = uint32_t(v0 + k * size_t(sides));
+            const uint32_t ring = uint32_t(v0 + k * size_t(cols));
             const size_t r0i = v->size();
             for (int s = 0; s < sides; ++s) {
                 const Forage::Vertex& q = (*v)[ring + uint32_t(s)];
@@ -446,20 +452,31 @@ struct Woody {
         }
     }
     // A leaf along `dir` from `base`: an ellipse three across, folded a
-    // little at its midrib (kind 0, uv as the strawberry's leaflets).
-    void leaf(V3 base, V3 dir, float len, float wid, const float* c) {
+    // little at its midrib (kind 0, uv as the strawberry's leaflets). Kind 8
+    // is a sapling's: OVATE -- widest a third of the way out, drawn to a
+    // point -- and bent down along its length, as a real leaf hangs; the
+    // shader cuts its teeth and draws its veins.
+    void leaf(V3 base, V3 dir, float len, float wid, const float* c, float kind = 0.0f) {
         const size_t v0 = v->size();
         V3 side = cross(v3(0, 1, 0), dir);
         if (dot(side, side) < 1e-6f) side = v3(1, 0, 0);
         side = norm(side);
         const V3 up = norm(cross(dir, side));
-        const int R = 5;
+        const bool ovate = kind > 7.5f;
+        const int R = ovate ? 7 : 5;
         for (int r = 0; r <= R; ++r) {
             const float t = float(r) / float(R);
-            const float w = wid * 0.5f * std::sqrt(std::max(0.0f, std::sin(kPi * (0.06f + 0.94f * t))));
-            const V3 mid = base + dir * (len * t);
+            float w;
+            V3 mid = base + dir * (len * t);
+            if (ovate) {
+                // sin(pi t^0.7): the widest point a third of the way out.
+                w = wid * 0.5f * std::max(0.0f, std::sin(kPi * std::pow(0.04f + 0.96f * t, 0.7f)));
+                mid = mid - v3(0, 1, 0) * (0.12f * len * t * t);   // it hangs
+            } else {
+                w = wid * 0.5f * std::sqrt(std::max(0.0f, std::sin(kPi * (0.06f + 0.94f * t))));
+            }
             for (int q = -1; q <= 1; ++q)
-                add(mid + side * (w * float(q)) + up * (q != 0 ? 0.15f * w : 0.0f), up, float(q), t, 0.0f, c);
+                add(mid + side * (w * float(q)) + up * (q != 0 ? 0.15f * w : 0.0f), up, float(q), t, kind, c);
         }
         for (int r = 0; r < R; ++r) {
             const uint32_t a = uint32_t(v0 + 3 * size_t(r));
@@ -494,41 +511,79 @@ void Forage::build_sapling(const Species& sp, std::vector<Vertex>& vtx, std::vec
         bark[k] = srgb_to_linear(sp.bark[k]);
     }
     Woody w = {&vtx, &idx};
+    // One leaf's colour: each its own shade, a few yellowing, as on any
+    // young tree -- the plant's tint goes over all of them in the shader.
+    auto leaf_col = [&](Rng& rng, float* c) {
+        const float k = rng.in(0.82f, 1.12f);
+        const float yel = rng.uni() < 0.12f ? rng.in(0.15f, 0.45f) : 0.0f;
+        c[0] = leaf[0] * k * (1.0f + 1.6f * yel);
+        c[1] = leaf[1] * k * (1.0f + 0.35f * yel);
+        c[2] = leaf[2] * k * (1.0f - 0.5f * yel);
+    };
+    // Leaves alternate along a shoot, hanging off it to either side, the
+    // biggest a little past its middle and small at its tip.
+    auto leaves_along = [&](Rng& rng, V3 a, V3 b, V3 c, int nl, float size, V3 out) {
+        const V3 side = norm(cross(v3(0, 1, 0), out));
+        for (int l = 0; l < nl; ++l) {
+            const float u = 0.25f + 0.75f * float(l) / float(std::max(1, nl - 1));
+            const V3 p = quad_bezier(a, b, c, u);
+            const float sgn = (l & 1) ? 1.0f : -1.0f;
+            const V3 d = norm(out * rng.in(0.45f, 0.8f) + side * (sgn * rng.in(0.6f, 0.9f)) +
+                              v3(0, rng.in(-0.05f, 0.35f), 0));
+            const float k = 0.65f + 0.55f * std::sin(kPi * std::min(1.0f, u * 1.15f));
+            const float ll = size * k * rng.in(0.85f, 1.1f);
+            float col[3];
+            leaf_col(rng, col);
+            w.leaf(p, d, ll, ll * rng.in(0.5f, 0.6f), col, 8.0f);
+        }
+    };
     for (int var = 0; var < kVariants; ++var) {
         Rng rng(0x534150ull * uint64_t(var + 1) ^ uint64_t(std::hash<std::string>()(sp.name)));
         Model m;
         m.first = uint32_t(idx.size());
+        // The leader: a slight S as it finds the light, thickening into a
+        // small flare where it meets the ground.
         const V3 lean = v3(rng.in(-0.045f, 0.045f), 0.0f, rng.in(-0.045f, 0.045f));
-        const V3 s0 = v3(0, -0.01f, 0), s1 = lean * 0.25f + v3(0, 0.3f, 0), s2 = lean + v3(0, 0.6f, 0);
-        w.tube(bezier_path(s0, s1, s2, 7), 0.0075f, 0.0016f, 6, bark, false);
+        const V3 kink = v3(rng.in(-0.02f, 0.02f), 0.0f, rng.in(-0.02f, 0.02f));
+        const V3 s0 = v3(0, -0.01f, 0), s1 = lean * 0.2f + kink + v3(0, 0.3f, 0), s2 = lean + v3(0, 0.6f, 0);
+        w.tube(bezier_path(s0, s1, s2, 9), 0.0085f, 0.0012f, 7, bark, false);
+        w.tube(bezier_path(v3(0, -0.012f, 0), v3(0, 0.0f, 0), v3(0, 0.02f, 0), 3), 0.0125f, 0.0088f, 7, bark,
+               false);
+        // Side shoots in a loose spiral, going up and out, longest low down;
+        // the bigger ones fork once.
         const int nb = 6 + var;
         for (int b = 0; b < nb; ++b) {
-            const float t = 0.36f + 0.5f * (float(b) + rng.in(0.0f, 0.7f)) / float(nb);
+            const float t = 0.32f + 0.55f * (float(b) + rng.in(0.0f, 0.7f)) / float(nb);
             const V3 at = quad_bezier(s0, s1, s2, t);
             const float az = 2.39996f * float(b) + rng.in(-0.4f, 0.4f);   // the golden angle round the stem
             const V3 out = v3(std::cos(az), 0, std::sin(az));
-            const float len = rng.in(0.08f, 0.14f) * (1.25f - 0.6f * t);
-            const V3 end = at + out * len + v3(0, len * rng.in(0.35f, 0.75f), 0);
-            const std::vector<V3> path = bezier_path(at, at + out * (0.5f * len) + v3(0, 0.08f * len, 0), end, 4);
-            w.tube(path, 0.0026f, 0.0007f, 5, bark, false);
-            const V3 side = norm(cross(v3(0, 1, 0), out));
-            const int nl = 6 + int(rng.uni() * 3.0f);
-            for (int l = 0; l < nl; ++l) {
-                const float u = 0.2f + 0.8f * float(l) / float(nl - 1);
-                const V3 p = quad_bezier(at, at + out * (0.5f * len) + v3(0, 0.08f * len, 0), end, u);
-                const float sgn = (l & 1) ? 1.0f : -1.0f;
-                const V3 d = norm(out * 0.6f + side * (sgn * 0.8f) + v3(0, rng.in(-0.25f, 0.2f), 0));
-                // A young broadleaf's leaves are big for the stem: 15-20 cm.
-                const float ll = rng.in(0.042f, 0.056f);
-                w.leaf(p, d, ll, ll * 0.55f, leaf);
+            const float len = rng.in(0.09f, 0.15f) * (1.3f - 0.75f * t);
+            const V3 mid = at + out * (0.5f * len) + v3(0, 0.12f * len, 0);
+            const V3 end = at + out * len + v3(0, len * rng.in(0.3f, 0.7f), 0);
+            w.tube(bezier_path(at, mid, end, 5), 0.0028f, 0.0007f, 5, bark, false);
+            leaves_along(rng, at, mid, end, 6 + int(rng.uni() * 3.0f), 0.058f, out);
+            if (len > 0.10f && rng.uni() < 0.8f) {
+                // A twig off it, its own few leaves.
+                const V3 fa = quad_bezier(at, mid, end, 0.55f);
+                const float az2 = az + (rng.uni() < 0.5f ? 0.7f : -0.7f);
+                const V3 o2 = v3(std::cos(az2), 0, std::sin(az2));
+                const float l2 = len * rng.in(0.35f, 0.5f);
+                const V3 e2 = fa + o2 * l2 + v3(0, l2 * 0.5f, 0);
+                const V3 m2 = fa + o2 * (0.5f * l2) + v3(0, 0.1f * l2, 0);
+                w.tube(bezier_path(fa, m2, e2, 3), 0.0014f, 0.0005f, 4, bark, false);
+                leaves_along(rng, fa, m2, e2, 4, 0.048f, o2);
             }
-            w.leaf(end, norm(out + v3(0, 0.3f, 0)), 0.048f, 0.026f, leaf);
         }
-        // The leader's own tuft.
-        for (int l = 0; l < 7; ++l) {
-            const float az = 2.0f * kPi * float(l) / 7.0f + rng.in(-0.3f, 0.3f);
-            const V3 d = norm(v3(std::cos(az), rng.in(0.2f, 0.6f), std::sin(az)));
-            w.leaf(s2 - v3(0, rng.in(0.01f, 0.05f), 0), d, rng.in(0.04f, 0.052f), 0.025f, leaf);
+        // Leaves straight off the upper leader, and the leading tuft.
+        leaves_along(rng, quad_bezier(s0, s1, s2, 0.55f), quad_bezier(s0, s1, s2, 0.78f), s2, 7, 0.052f,
+                     norm(lean + v3(0.3f, 0, 0.1f)));
+        for (int l = 0; l < 6; ++l) {
+            const float az = 2.0f * kPi * float(l) / 6.0f + rng.in(-0.3f, 0.3f);
+            const V3 d = norm(v3(std::cos(az), rng.in(0.35f, 0.8f), std::sin(az)));
+            float col[3];
+            leaf_col(rng, col);
+            const float ll = rng.in(0.032f, 0.044f);
+            w.leaf(s2 - v3(0, rng.in(0.005f, 0.03f), 0), d, ll, ll * 0.55f, col, 8.0f);
         }
         m.count = uint32_t(idx.size()) - m.first;
         models_.push_back(m);
@@ -956,6 +1011,54 @@ double Forage::ripe_at(uint32_t id) const {
     return it->second + double(days) * kDay;
 }
 
+// How a plant bends this frame (ForageGpu::sway): the wind where it
+// stands -- the weather's gust field, the field the grass and the trees
+// bend in -- as a LEAN downwind growing with the square of the speed and a
+// slower SWING about it, plus a struck sapling's SHAKE, a damped
+// oscillation the way the blow drove it. Fallen branches and stones are
+// rigid. Displacement of the crown in world metres; the shader bends each
+// vertex by the square of its height over the model's.
+void Forage::plant_sway(const worldgen::ForageInstance& f, float out[4]) {
+    const Form fm = form_of(f);
+    out[0] = out[1] = 0.0f;
+    out[2] = 0.0f;
+    out[3] = (fm == Form::Sapling || fm == Form::Branch) ? float(scan_row_) : -1.0f;
+    if (fm == Form::Branch || fm == Form::Stone) return;
+    const bool sap = fm == Form::Sapling;
+    const float H = sap ? 0.6f : 0.2f;                    // nominal model height
+    const float h = H * scale_of(f);                      // metres
+    const float t = wind_t_;
+    const float g = wind_gust_at(f.x, f.z, wind_v_[0], wind_v_[1], wind_v_[3], wind_drift_[0], wind_drift_[1], t);
+    const float U = wind_v_[2] * g;
+    const uint64_t hh = mix64(uint64_t(f.id) * 0x51ull);
+    const float ph = float(hh & 0xFFFF) / 65535.0f * 6.2832f;
+    const float ph2 = float((hh >> 16) & 0xFFFF) / 65535.0f * 6.2832f;
+    const float lean = std::min(0.0016f * U * U, 0.3f) * h;
+    const float hz = sap ? 1.3f : 2.4f;                   // a small thing swings faster
+    const float swing = (0.25f * lean + 0.010f * h * U) * std::sin(6.2832f * hz * t + ph);
+    const float flutter = 0.004f * h * U * std::sin(6.2832f * 3.7f * t + ph2);
+    const float k = sap ? 1.0f : 0.6f;
+    const float along = k * (lean + swing), across = k * (0.4f * swing * std::sin(ph2) + flutter);
+    out[0] = wind_v_[0] * along - wind_v_[1] * across;
+    out[1] = wind_v_[1] * along + wind_v_[0] * across;
+    if (sap) {
+        const auto it = shakes_.find(f.id);
+        if (it != shakes_.end()) {
+            const float dt = t - it->second.t0;
+            if (dt < 0.0f || dt > 3.0f) {
+                shakes_.erase(it);
+            } else {
+                // A whip, not a wobble: out fast the way it was hit, back
+                // through, a few smaller swings, gone in two seconds.
+                const float a = 0.22f * h * std::exp(-dt / 0.55f) * std::sin(6.2832f * 2.2f * dt);
+                out[0] += it->second.dx * a;
+                out[1] += it->second.dz * a;
+            }
+        }
+    }
+    out[2] = H;
+}
+
 void Forage::prepare(UINT frame, const float cam[3], const float view_proj[16], double now) {
     groups_[frame].clear();
     drawn_ = 0;
@@ -1003,6 +1106,7 @@ void Forage::prepare(UINT frame, const float cam[3], const float view_proj[16], 
             g.tint[1] = 0.90f + 0.20f * u;
             g.tint[2] = 0.80f + 0.30f * (1.0f - t);
             g.fade = kDrawDist;
+            plant_sway(f, g.sway);
             out[n++] = g;
         }
         if (n > first) groups_[frame].push_back(Group{m, uint32_t(first), uint32_t(n - first)});
@@ -1133,9 +1237,14 @@ void Forage::strike_shapes(const float p[3], float radius, double now, std::vect
     }
 }
 
-Forage::Strike Forage::strike(uint32_t id, double now) {
+Forage::Strike Forage::strike(uint32_t id, double now, float push_x, float push_z) {
     Strike r;
     if (!ripe(id, now)) return r;
+    {
+        const float l = std::sqrt(push_x * push_x + push_z * push_z);
+        Shake sh = {wind_t_, l > 1e-4f ? push_x / l : 1.0f, l > 1e-4f ? push_z / l : 0.0f};
+        shakes_[id] = sh;
+    }
     for (const worldgen::ForageInstance& f : plants_) {
         if (f.id != id) continue;
         if (f.species >= species_.size()) return r;

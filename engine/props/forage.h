@@ -53,8 +53,14 @@ struct ForageGpu {
     float rot[4];      // quaternion
     float tint[3];     // the leaves' colour, linear
     float fade;        // draw distance, flat metres (the dithered fade)
+    // How the plant BENDS this frame: (x, z) its crown's displacement in
+    // world metres -- the wind at the plant plus a struck sapling's shake --
+    // at model height `sway[2]` (0: rigid); `sway[3]` the scan library row
+    // its bark wears, -1 none. Worked out on the CPU (Forage::prepare): the
+    // forage draw has no wind constants, and a few hundred plants are cheap.
+    float sway[4];
 };
-static_assert(sizeof(ForageGpu) == 48, "ForageInst in forage.hlsl");
+static_assert(sizeof(ForageGpu) == 64, "ForageInst in forage.hlsl");
 
 class Forage {
 public:
@@ -90,8 +96,9 @@ public:
     };
 
     // A mesh vertex (public for the mesh builders in forage.cpp). kind: 0
-    // leaf, 1 stalk, 2 berry, 3 calyx, 4 petal, 5 a flower's middle, 6 bark,
-    // 7 stone.
+    // leaf, 1 stalk, 2 berry, 3 calyx, 4 petal, 5 a flower's middle, 6 bark
+    // (its fraction the tube's radius, nominal metres: the bark scan wraps
+    // by it), 7 stone, 8 a sapling's leaf (toothed, veined).
     struct Vertex { float pos[3]; float nrm[3]; float uv[2]; float kind; float col[3]; };
 
     struct Hit {
@@ -121,6 +128,17 @@ public:
     // This frame's instances (frustum, draw distance), ripe or not by `now`
     // (game seconds).
     void prepare(UINT frame, const float cam[3], const float view_proj[16], double now);
+    // The weather's wind for this frame's sway (weather.h): (dir x, dir z,
+    // mean m/s, gustiness), the drift, and the render clock in seconds.
+    void set_wind(const float wv[4], const float drift[2], float t) {
+        for (int k = 0; k < 4; ++k) wind_v_[k] = wv[k];
+        wind_drift_[0] = drift[0]; wind_drift_[1] = drift[1];
+        wind_t_ = t;
+    }
+    // The scan library row the bark wears (Renderer::init_builds claims it
+    // beside the firewood's), -1: the procedural bark.
+    void set_scan_row(int row) { scan_row_ = row; }
+    static constexpr const char* kBarkScan = "Bark011";
     // The terrain's root signature, constants, shadow CBV and table bound.
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
 
@@ -157,7 +175,9 @@ public:
         float pos[3] = {0, 0, 0};      // its foot
         float height = 0.0f;           // foot to crown, metres
     };
-    Strike strike(uint32_t id, double now);
+    // (push_x, push_z): the way the blow drove it, for its shake; zero
+    // shakes it towards +x.
+    Strike strike(uint32_t id, double now, float push_x = 0.0f, float push_z = 0.0f);
     int blows_taken(uint32_t id) const;
     bool ripe(uint32_t id, double now) const;
     // When a picked plant bears again (game seconds); 0 if it is ripe.
@@ -206,6 +226,7 @@ private:
     void build_branch(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_stone(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     float pick_height(const worldgen::ForageInstance& f) const;
+    void plant_sway(const worldgen::ForageInstance& f, float out[4]);
     float scale_of(const worldgen::ForageInstance& f) const;
     Form form_of(const worldgen::ForageInstance& f) const {
         return f.species < species_.size() ? species_[f.species].form : Form::Plant;
@@ -221,6 +242,13 @@ private:
     std::vector<worldgen::ForageInstance> plants_;
     std::unordered_map<uint32_t, double> picked_;   // id -> game seconds picked (or stripped)
     std::unordered_map<uint32_t, int> struck_;      // id -> blows a sapling has taken, until stripped
+    // A struck sapling's shake: when (the render clock) and which way.
+    struct Shake { float t0, dx, dz; };
+    std::unordered_map<uint32_t, Shake> shakes_;
+    float wind_v_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float wind_drift_[2] = {0.0f, 0.0f};
+    float wind_t_ = 0.0f;
+    int scan_row_ = -1;
     int last_cx_ = 1 << 30, last_cz_ = 1 << 30;
     bool settled_ = false;
 

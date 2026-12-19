@@ -3770,6 +3770,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             // ...and what a bundle of firewood wears (drops.h set_scanned).
             bark.push_back(Drops::kBarkScan);
             bark.push_back(Drops::kGrainScan);
+            bark.push_back(Forage::kBarkScan);   // a sapling's, a fallen branch's
             if (!scans_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), mids, bark, error)) return false;
             ground_look_ = scans_.ground_look();
             rock_look_ = scans_.rock_look();
@@ -5317,6 +5318,11 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     if (forage_on_ && forage_.ready() && mode_ != Mode::Wireframe) {
         float fvp[16];
         build_view_proj(view, fvp);
+        {
+            const float wv[4] = {weather_now_.wind_dir[0], weather_now_.wind_dir[1],
+                                 weather_now_.wind_speed, weather_now_.gust};
+            forage_.set_wind(wv, weather_now_.drift, float(cur_time_));
+        }
         forage_.prepare(UINT(frame_), view.cam_pos, fvp, game_time_);
     }
     if (drops_on_ && drops_.ready() && mode_ != Mode::Wireframe) {
@@ -7885,6 +7891,9 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     {
         const float white[3] = {1.0f, 1.0f, 1.0f};
         drops_.set_scan_row(scans_.add_row(Drops::kBarkScan, white, Drops::kGrainScan, white));
+        // ...and a sapling's or a fallen branch's bark (forage.h), white so
+        // the vertex's own bark colour does the retint.
+        forage_.set_scan_row(scans_.add_row(Forage::kBarkScan, white, Forage::kBarkScan, white));
     }
     {
         std::vector<int> rows(size_t(table->size()), -1);

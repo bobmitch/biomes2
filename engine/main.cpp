@@ -3499,7 +3499,8 @@ bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUs
 int g_sapling_leaves = 0;   // leaf particles the strikes threw, for --survival-test
 // A blow at one sapling the swing reached (swing_query's target).
 bool strike_sapling(uint32_t id, int species, const float dir[3]) {
-    const engine::Forage::Strike s = g_renderer.forage().strike(id, g_renderer.game_time());
+    // It shakes the way the blow drove it (Forage::prepare's sway).
+    const engine::Forage::Strike s = g_renderer.forage().strike(id, g_renderer.game_time(), dir[0], dir[2]);
     if (s.gives <= 0) return false;
     const engine::Forage::Species& sp = g_renderer.forage().species(species);
     // Leaves shaken loose from the crown, falling -- the tree's own burst.

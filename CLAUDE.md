@@ -7239,6 +7239,20 @@ not a timer: ripe when the clock is `regrow_days` game days past the pick
   inventory; a full inventory refuses before the plant is picked.
   Mushrooms (E in caves) go into the inventory too: archetypes.json
   `glow_mushrooms.item`.
+- **Saplings BEND and SHAKE, and wear bark** (2026-12-18). A plant's
+  instance carries `sway` (forage.h `ForageGpu`, 64 bytes): its crown's
+  displacement in world metres, worked out on the CPU each frame
+  (`Forage::plant_sway`) from the weather's gust field AT THE PLANT -- a lean
+  downwind with the square of the speed, a slower swing about it -- plus a
+  struck sapling's SHAKE (`strike`'s push direction, a damped 2.2 Hz whip
+  over two seconds); the vertex shader bends each vertex by the square of its
+  height up the model. Branches and stones are rigid. A sapling's and a fallen
+  branch's bark is the `Bark011` scan (a scan library row claimed in
+  `init_builds` beside the firewood's), wrapped by the tube's own radius (the
+  kind's fraction) over a seam column; its leaves are kind 8 -- ovate, hanging,
+  their teeth cut and their veins drawn in forage.hlsl, paler underneath, each
+  its own shade. The shake has been seen only through its arithmetic, not in
+  motion.
 - **Wood before the axe (v32): saplings and fallen branches** are two more
   species, appended after the strawberry so its ids did not move. A
   species' `form` (engine-side) is `plant` (E picks it, it grows back),

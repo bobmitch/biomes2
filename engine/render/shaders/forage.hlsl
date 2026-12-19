@@ -16,6 +16,7 @@
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/wet.hlsli"
+#include "engine/render/shaders/scan.hlsli"   // a sapling's and a branch's bark
 
 cbuffer MeshConstants : register(b0) {
     row_major float4x4 view_proj;
@@ -29,6 +30,7 @@ struct ForageInst {
     float3 pos;  float scale;
     float4 rot;               // quaternion
     float3 tint; float fade;  // the leaves' tint; the draw distance, flat metres
+    float4 sway;              // crown displacement x, z (world m) at model height z; w the bark's scan row
 };
 StructuredBuffer<ForageInst> g_forage : register(t0);
 
@@ -48,6 +50,7 @@ struct VSOut {
     nointerpolation float kind : TEXCOORD3;
     float3 col   : TEXCOORD4;
     nointerpolation float fade : TEXCOORD5;
+    nointerpolation float2 bk  : TEXCOORD6;   // the plant's scale, its bark's scan row
 };
 
 float3 qrot(float4 q, float3 v) {
@@ -67,15 +70,25 @@ VSOut vs_forage(VSIn v, uint iid : SV_InstanceID) {
     const ForageInst m = g_forage[iid];
     VSOut o;
     o.world = m.pos + qrot(m.rot, v.pos * m.scale);
+    // THE BEND (Forage::plant_sway): the crown's displacement, taken by each
+    // vertex as the square of its height up the model -- a stem bends from
+    // its foot -- and dropped a little so the stem keeps its length.
+    if (m.sway.z > 0.0f) {
+        const float f = saturate(v.pos.y / m.sway.z);
+        const float2 d = m.sway.xy * (f * f);
+        o.world.xz += d;
+        o.world.y -= 0.5f * dot(d, d) / max(m.sway.z * m.scale, 0.1f);
+    }
     o.nrm = qrot(m.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.uv = v.uv;
     o.kind = v.kind;
     // Leaves and stalks take the plant's own tint; berries and flowers keep
     // theirs; bark a little of it, so no two branches are quite alike.
-    o.col = v.kind < 1.5f || abs(v.kind - 3.0f) < 0.5f ? v.col * m.tint
+    o.col = v.kind < 1.5f || abs(v.kind - 3.0f) < 0.5f || v.kind > 7.5f ? v.col * m.tint
           : v.kind > 5.5f ? v.col * lerp(1.0f, m.tint, 0.5f) : v.col;
     o.fade = m.fade;
+    o.bk = float2(m.scale, m.sway.w);
     return o;
 }
 
@@ -96,6 +109,22 @@ SceneOut ps_forage(VSOut i) {
         const float vein = saturate(1.0f - across * 12.0f) + 0.35f * saturate(1.0f - abs(frac(i.uv.y * 4.0f + across * 2.0f) - 0.5f) * 10.0f) * (1.0f - across);
         albedo *= lerp(1.05f, 0.82f, across) * (1.0f + 0.25f * vein);
         rough = 0.55f;
+    } else if (kind == 8) {
+        // A SAPLING'S LEAF: its TEETH cut into the margin (uv.x is -1..1
+        // across, uv.y 0..1 along), a pale midrib and paired side veins
+        // curving out to the edge, darker and glossier on top, paler
+        // underneath -- the face the geometry calls up is the top.
+        const float across = abs(i.uv.x);
+        const float saw = frac(i.uv.y * 11.0f + across * 0.6f);
+        const float tooth = 0.16f * saw * saturate(i.uv.y * 5.0f) * saturate((1.0f - i.uv.y) * 6.0f);
+        clip(1.0f - across - tooth);
+        const float mid = saturate(1.0f - across * 16.0f);
+        const float side = saturate(1.0f - abs(frac(i.uv.y * 6.0f - across * 1.6f) - 0.5f) * 9.0f) *
+                           (1.0f - across) * saturate(i.uv.y * 8.0f);
+        const bool top = dot(normalize(i.nrm), v) >= 0.0f;
+        albedo *= lerp(1.0f, 0.85f, across * across) * (1.0f + 0.35f * mid + 0.18f * side);
+        if (!top) albedo = lerp(albedo, dot(albedo, float3(0.3f, 0.6f, 0.1f)).xxx, 0.25f) * 1.25f;
+        rough = top ? 0.42f : 0.7f;
     } else if (kind == 2) {
         // A berry: glossy, its seeds in offset rows, paler towards the shoulder.
         const float rows = 7.0f;
@@ -106,6 +135,33 @@ SceneOut ps_forage(VSOut i) {
         rough = lerp(0.28f, 0.6f, seed);
     } else if (kind == 5) {
         rough = 0.7f;
+    } else if (kind == 6 && i.bk.y >= 0.0f) {
+        // BARK FROM THE SCAN (forage.h kBarkScan), wrapped round the tube in
+        // metres: uv.x the way round times its circumference (the kind's
+        // fraction is the radius), uv.y along. Its normal through the
+        // derivative frame, as the trees' bark (trees.hlsl bark_scan).
+        const ScanMaterial sm = g_scan_mat[uint(i.bk.y)];
+        if (sm.ground_layer >= 0.0f) {
+            const float r = max(i.kind - 6.0f, 0.001f);
+            float2 t2 = float2(i.uv.x * 6.2832f * r, i.uv.y) * (i.bk.x * sm.ground_inv_tile);
+            const float3 dp1 = ddx(i.world), dp2 = ddy(i.world);
+            const float2 du1 = ddx(t2), du2 = ddy(t2);
+            const float3 dp2p = cross(dp2, ng), dp1p = cross(ng, dp1);
+            const float3 T = dp2p * du1.x + dp1p * du2.x;
+            const float3 B = dp2p * du1.y + dp1p * du2.y;
+            const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(t2, sm.ground_layer), du1, du2);
+            const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(t2, sm.ground_layer), du1, du2);
+            albedo *= a.rgb * sm.ground_tint;
+            rough = b.z;
+            if (dot(T, T) > 1e-20f && dot(B, B) > 1e-20f) {
+                const float2 tn = b.xy * 2.0f - 1.0f;
+                const float inv = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20f));
+                const float3 q = T * inv * tn.x + B * inv * tn.y + ng * sqrt(saturate(1.0f - dot(tn, tn)));
+                if (dot(q, q) > 1e-8f) n = normalize(q);
+            }
+        } else {
+            rough = 0.85f;
+        }
     } else if (kind == 6) {
         // Bark: fine grain along the wood (uv.y in nominal metres), a little
         // darker in the furrows round it.
@@ -127,6 +183,7 @@ SceneOut ps_forage(VSOut i) {
     const float wet = wet_at(i.world, ng);
     float3 ns = n;
     wet_surface(albedo, rough, ns, ng, kind == 2 ? 0.1f : kind == 6 ? 0.6f : kind == 7 ? 0.3f : 0.5f, wet);
+    // (kind 8, a sapling's leaf, is lit as a leaf below with the rest)
 
     const float lam = dot(ng, kSunDir);
     const float sh = shadow_factor(i.world, ng) * saturate(abs(lam) * 10.0f + 0.2f);
