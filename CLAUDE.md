@@ -25,7 +25,7 @@ their foot, more and taller outward, LAND ONLY so no coast moves -- except
 the three boss candidates of 305 m+ in ring 5, which are in layer 0's MASK
 and may grow their island (one island, no new islet, 240 m clear of any
 other). `glacier` is the mountain row, placed by geometry above a 50 m
-snowline, with trees, forage and mouflon; `olympus` is RESERVED (no land
+snowline, with trees, forage and goats; `olympus` is RESERVED (no land
 until the final boss transforms a mountain -- engine work not done). On the
 GPU each massif is two float4s of `WorldConstants` read by index
 (`WG_MOUNTAIN_A/B`); in C++ `MountainParams` is passed by reference
@@ -740,7 +740,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
 `--mimic-test` (the mimic's script: heard, unheard, seen, chased, stared, lost, by moonlight and torchlight),
 `--combat-test` (blows both ways: a windup that lands or is stepped out of, the player's axe, a death),
-`--wildlife-test` (ADR-017: sheep fleeing, a herd's alarm, a mouflon charging the player and fighting a mimic, loot from a creature's kill),
+`--wildlife-test` (ADR-017: sheep fleeing, a herd's alarm, a goat ignoring the player at 15 m and butting them at 4, fighting a mimic, a knife's sneak attack, loot from a creature's kill),
 `--clock-jump` (with `--shot`: the light under the ground after the clock
 jumps or runs, `build/time_jump.txt`; see The near field),
 `--sky-report` (CPU only, no device: the atmosphere against clear-sky
@@ -4198,8 +4198,8 @@ nearest the crosshair and the way to pick another is to point at it.
   station in every refusal, which closes the "always says workbench" gap.
   The second station is the **tanning rack** (`kind: rack` -- two posts, two
   rails and a hide, `build_rack`; the hide is `mat` 3.3 in build.hlsl, pale
-  rawhide): built near a bench from 6 wood and a skin, and at it a mouflon's
-  `skin` (creatures.json `drops`, one a mouflon) becomes `leather`. Holding
+  rawhide): built near a bench from 6 wood and a skin, and at it a goat's
+  `skin` (creatures.json `drops`, one a goat) becomes `leather`. Holding
   a skin teaches both. `--craft-test` B and `--build-test` 1b (E on the
   real bench through `pick_up` and `update_prompt`, the stone axe refused
   then made, walking off) are the guards; `--combat-test` D5 counts the
@@ -7091,7 +7091,7 @@ behaviour scripts): every phase of the ADR.**
   creatures at startup and on F12 (and an item reload that would lose one
   is refused). An item's `drop_colour` tints its bundle on the ground.
   Two kinds exist with no spawn rule and no script yet: `amalthea` (wool and
-  raw mutton) and `mouflon` (raw mutton), on the player's mesh as
+  raw mutton) and the goat (raw goat meat; the `mouflon` then), on the player's mesh as
   placeholders. **Nameplates**: `engine.creatures()` lists every creature
   within 40 m in clear view with its head's place on screen as a FRACTION
   of the view, and `hud.lua` shows a name, `icon:ui.star`s (Lato has no
@@ -7117,7 +7117,7 @@ behaviour scripts): every phase of the ADR.**
   applied after its update (`apply_creature_blows`), since a kill takes the
   victim out of the list it walks. Eyes are by size class now (0.7 / 1.6 /
   2.2 m). `amalthea.lua` grazes about its herd's middle and flees anything
-  it fears, telling the herd; `mouflon.lua` stamps, charges and butts what
+  it fears, telling the herd; `goat.lua` stamps, charges and butts what
   it hunts; the mimic fights back when a creature strikes it.
   `--wildlife-test` (`build/wildlife_test.txt`, exit code = failures) is the
   guard, and its herd check goes red with the alarm deleted (1 of 3 runs).
@@ -7156,7 +7156,7 @@ behaviour scripts): every phase of the ADR.**
   the MASS-WEIGHTED speed and puts it to sleep, then it swells and
   bursts (below); at most 8 in physics, a death past that sinking the
   oldest. Bodies press the grass. `--wildlife-test`
-  W12 is the guard: a sheep, a mouflon and a mimic killed together, 82 /
+  W12 is the guard: a sheep, a goat and a mimic killed together, 82 /
   101 / 79 kg, at rest in 1.1 / 1.0 / 1.8 s, thrown 0.6-0.9 m from the
   blow, no part centre under the ground, all gone after; +0.09 ms of
   physics for three falling. Stills `build/ragdoll_falling.bmp`,
@@ -7252,9 +7252,34 @@ behaviour scripts): every phase of the ADR.**
   never be more than one -- the mutant reads "7 herds, biggest 1"). `slope`
   [min, max] (rise over run) and `clear_of_trees_m` say what ground a
   rule wants (`SpawnEnv::slope` / `trees_within`). The amalthea spawns 3-5
-  on open meadow by day, the mouflon 1-2 on slopes in meadow and forest.
+  on open meadow by day, the goat 1-2 on slopes in meadow and forest.
   `--wildlife-test` W10 runs 24 game hours at the spawn: 10 sheep in 3
-  herds within 6.8 m, 3 mouflon, caps, slopes, trees and distances held.
+  herds within 6.8 m, 3 goats, caps, slopes, trees and distances held.
+- **THE GOAT, ITS HORN AND THE HUNTING KNIFE** (2026-12-19). The mouflon is
+  the GOAT now -- it always looked like one -- and a row's `was` list
+  (`"was": ["mouflon"]`, answered by `CreatureTable::find`) carries an old
+  save's mouflons over. It drops `raw_goat` (roast goat: health 22, stamina
+  24, where mutton is 30 / 10; the spit cooks both), its `skin`, and a
+  `goat_horn` at 25% -- a drop's `star_chance` is added a star, so 50% at
+  one and 75% at two (`roll_drops`, which rolls without setting anything
+  down; `--combat-test` D5b measures 2000 goats a level). **It is
+  TERRITORIAL, not hostile** (`goat.lua`'s `PROVOKE_M` 5): the player
+  within 5 m and seen or heard, or a blow, sets it off; once after them it
+  follows at any range while it senses them; past 5 m it grazes on whatever
+  it sees. Mimics and foreign creatures it still hunts on sight. The horn
+  teaches the **hunting knife** (2 wood and a horn at a workbench, the
+  `knives` skill): 10 damage, 2.2 m, a 60 degree wedge, on the punch's own
+  `Punch_Jab` (impact 0.22 s, recover 0.12), and a tool's `sneak_mult` --
+  6 -- multiplies a blow on a creature that has not NOTICED the player
+  (`Minds::unaware_s`: not seen, heard or struck by them for
+  `kSneakUnawareS`, 3 s). A sneak attack kills a plain goat outright.
+  `--wildlife-test` W4 (ignored at 15 m for 8 s, butted from 4 m) and W15
+  (60 off a one-star goat from behind, then an ordinary 10) are the guards.
+  **A creature's id is not who it is**: `Creatures::clear()` hands ids out
+  from 1 again and a load takes the save's, and the movement layer's body
+  and the minds' memory were kept per id -- a goat spawned after a clear
+  inherited a body twenty metres off. `Mob::serial` (session-unique, not
+  saved) is checked by both, and they start afresh when it differs.
 - `--mob-test` (`build/mob_test.txt`, exit code = failures): 24 game hours
   at the spawn (spawns, distances, biome, unseen, both caps), the player
   2 km away (all freeze, the zone's clock stands for 10 game hours), a save

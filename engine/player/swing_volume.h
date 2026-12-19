@@ -4,7 +4,7 @@
 //
 // A swing used to be one ray from the head along the view, and the first
 // thing it met took the whole blow. A ray has no width, so a sheep low in
-// the grass or a mouflon crossing the view was a few pixels the crosshair
+// the grass or a goat crossing the view was a few pixels the crosshair
 // had to be exactly on at the impact; and one swing could only ever hit one
 // thing, where a real one -- and Valheim's -- carries through everything in
 // its arc.

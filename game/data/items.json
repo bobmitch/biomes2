@@ -142,8 +142,8 @@
        {"e": [0.40, 0.40, 0.07, 0.05], "c": "#f6f2e8"},
        {"e": [0.62, 0.52, 0.06, 0.05], "c": "#f6f2e8"}
      ]},
-    {"id": "skin", "name": "Mouflon skin", "world": true, "kind": "resource", "stack": 20,
-     "description": "A raw hide off a mouflon, stiff with fat and hair. Stretched on a tanning rack, it becomes leather.",
+    {"id": "skin", "name": "Goat skin", "world": true, "kind": "resource", "stack": 20,
+     "description": "A raw hide off a goat, stiff with fat and hair. Stretched on a tanning rack, it becomes leather.",
      "drop_colour": "#7a4a2a",
      "drop_shape": "fleece",
      "icon": [
@@ -188,6 +188,43 @@
        {"r": [0.70, 0.30, 0.86, 0.40], "rot": -35, "c": "#e2d4bc"},
        {"e": [0.86, 0.30, 0.06, 0.06], "c": "#e2d4bc"},
        {"e": [0.88, 0.38, 0.06, 0.06], "c": "#e2d4bc"}
+     ]},
+    {"id": "raw_goat", "name": "Raw goat meat", "world": true, "kind": "resource", "stack": 20,
+     "description": "Lean, dark meat off a hill goat. Cook it over a fire.",
+     "drop_colour": "#8a2a2e",
+     "drop_shape": "haunch",
+     "icon": [
+       {"e": [0.48, 0.54, 0.30, 0.22], "rot": -28, "c": "#7a2026"},
+       {"e": [0.46, 0.52, 0.24, 0.16], "rot": -28, "c": "#a33438"},
+       {"e": [0.42, 0.50, 0.08, 0.04], "rot": -28, "c": "#d8b8a8"},
+       {"r": [0.68, 0.26, 0.86, 0.35], "rot": -40, "c": "#efe6d6"},
+       {"e": [0.86, 0.25, 0.05, 0.05], "c": "#efe6d6"},
+       {"e": [0.88, 0.33, 0.05, 0.05], "c": "#efe6d6"}
+     ]},
+    {"id": "cooked_goat", "name": "Roast goat", "kind": "food", "stack": 20,
+     "_note": "Lean where mutton is rich: less health than mutton, more stamina.",
+     "description": "Roasted on a spit. Lean and strong -- it keeps your legs going.",
+     "food": {"health": 22, "stamina": 24, "regen": 2, "duration_s": 1200},
+     "drop_colour": "#5e3018",
+     "drop_shape": "haunch",
+     "icon": [
+       {"e": [0.48, 0.54, 0.30, 0.22], "rot": -28, "c": "#4a2410"},
+       {"e": [0.46, 0.52, 0.24, 0.16], "rot": -28, "c": "#7a3e1c"},
+       {"e": [0.40, 0.48, 0.08, 0.04], "rot": -28, "c": "#b87a44"},
+       {"r": [0.68, 0.26, 0.86, 0.35], "rot": -40, "c": "#e2d4bc"},
+       {"e": [0.86, 0.25, 0.05, 0.05], "c": "#e2d4bc"},
+       {"e": [0.88, 0.33, 0.05, 0.05], "c": "#e2d4bc"}
+     ]},
+    {"id": "goat_horn", "name": "Goat horn", "world": true, "kind": "resource", "stack": 20,
+     "description": "A heavy, ridged horn off a hill goat. Hard enough to hold an edge.",
+     "drop_colour": "#8a7458",
+     "drop_shape": "branch",
+     "icon": [
+       {"p": [0.22, 0.86, 0.34, 0.90, 0.46, 0.70, 0.62, 0.52, 0.80, 0.40, 0.88, 0.22, 0.78, 0.12, 0.74, 0.28, 0.58, 0.38, 0.40, 0.54, 0.26, 0.72], "c": "#6a5640"},
+       {"p": [0.26, 0.84, 0.32, 0.86, 0.44, 0.68, 0.60, 0.50, 0.78, 0.38, 0.84, 0.22, 0.79, 0.17, 0.74, 0.32, 0.57, 0.42, 0.40, 0.58, 0.29, 0.74], "c": "#9a8264"},
+       {"r": [0.36, 0.66, 0.44, 0.68], "rot": -45, "c": "#5a4834"},
+       {"r": [0.50, 0.53, 0.58, 0.55], "rot": -40, "c": "#5a4834"},
+       {"r": [0.64, 0.42, 0.72, 0.44], "rot": -30, "c": "#5a4834"}
      ]},
     {"id": "burnt_meat", "name": "Burnt meat", "kind": "resource", "stack": 20,
      "description": "Left on the fire too long. Good for nothing now.",
@@ -275,6 +312,19 @@
        {"p": [0.72, 0.31, 0.75, 0.34, 0.88, 0.14, 0.68, 0.25], "c": "#b2b8bd"},
        {"p": [0.30, 0.74, 0.36, 0.80, 0.46, 0.70, 0.40, 0.64], "c": "#9a6a3c"},
        {"p": [0.62, 0.42, 0.68, 0.48, 0.73, 0.43, 0.67, 0.37], "c": "#5a3a1e"}
+     ]},
+    {"id": "hunting_knife", "name": "Hunting knife", "kind": "tool", "use": "weapon",
+     "description": "A goat horn ground to an edge and set in a wooden grip. Quick, short and light -- and deadly from behind: a creature that has not noticed you takes six times the blow.",
+     "_note": "A STAB on the punch's own clip (Punch_Jab, landing at 0.22 s): little damage, short reach, a narrow wedge, and almost no recovery. sneak_mult multiplies a blow on a creature that has not seen, heard or been struck by the player for the last few seconds (Minds::unaware_s).",
+     "tool": {"skill": "knives", "use_skill": "one_handed", "damage": 10, "reach_m": 2.2, "arc_deg": 60, "arc_v_deg": 40, "impact_s": 0.22, "recover_s": 0.12,
+              "sneak_mult": 6.0,
+              "anim": "Punch_Jab", "anim_s": 0},
+     "icon": [
+       {"p": [0.16, 0.90, 0.22, 0.94, 0.44, 0.70, 0.38, 0.64], "c": "#5e3e22"},
+       {"p": [0.18, 0.90, 0.21, 0.92, 0.42, 0.69, 0.39, 0.66], "c": "#7e5634"},
+       {"r": [0.36, 0.62, 0.46, 0.66], "rot": -45, "c": "#3e2a18"},
+       {"p": [0.42, 0.62, 0.46, 0.66, 0.90, 0.12, 0.80, 0.16], "c": "#b8a688"},
+       {"p": [0.44, 0.62, 0.46, 0.64, 0.88, 0.14, 0.82, 0.17], "c": "#e2d6be"}
      ]},
     {"id": "wool_hood", "name": "Wool hood", "kind": "wear",
      "description": "Felted wool pulled over the head. Warm, light, and it barely turns a blow.",

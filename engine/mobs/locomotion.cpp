@@ -71,6 +71,12 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
     for (size_t i = 0; i < live.size(); ++i) {
         Mob& m = live[i];
         Body& b = bodies_[m.id];
+        if (b.serial != m.serial) {
+            // Another creature had this id (Mob::serial): its body is not this one's.
+            if (b.walker && physics_) physics_->remove_walker(b.walker);
+            b = Body();
+            b.serial = m.serial;
+        }
         const CreatureKind& K = table_->kinds[size_t(m.kind)];
         const unsigned short include = include_for(m.kind);
 

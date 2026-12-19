@@ -51,6 +51,7 @@ public:
     };
     // Per creature, this session.
     struct Body {
+        uint64_t serial = 0;            // whose (Mob::serial): another creature under the same id starts afresh
         int walker = 0;                 // physics body, near only
         bool close = false;
         std::vector<float> corners;     // the path, xyz each

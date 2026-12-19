@@ -555,6 +555,17 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   room; it wants terrain only. Nothing in the game lights a fire
   underground yet except the player's own torch, which is carried.
   [Lighting; ADR-005]
+- **`--wildlife-test` W13's splat check is flaky**, on the committed build
+  as well (2 runs in 3 red on 2026-12-19): two splat-free stills of one
+  scene differ by 1,500-2,600 pixels a quarter darker, run to run, against
+  a bar of twice that plus 600, and the splats are worth 1,800-4,700. The
+  stills already pin the wind, the ground cover and the shadow filter;
+  what still moves between them was not found. [Creatures; ADR-018]
+- **The goat's other targets are still on sight.** It is territorial
+  toward the PLAYER only (goat.lua's PROVOKE_M); mimics and foreign
+  creatures it still charges from as far as it sees them. Nothing is drawn
+  in the hand for the hunting knife (as for every tool), and a sneak attack
+  says so on the HUD only. [Creatures; ADR-017]
 - **ONLY FOUR FLAMES WANDER, and they share twelve faces a frame**
   (`kMovingFlames`, `kFlameFacesPerFrame` in renderer.cpp). The fifth fire
   in importance keeps a fixed light and shadow, and with three or four

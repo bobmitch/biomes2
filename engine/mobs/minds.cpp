@@ -391,6 +391,12 @@ const Minds::Mind* Minds::mind(uint32_t id) const {
     return it == minds_.end() ? nullptr : &it->second;
 }
 
+double Minds::unaware_s(const Mob& m) const {
+    const auto it = minds_.find(m.id);
+    if (it == minds_.end() || it->second.serial != m.serial) return 1e9;
+    return clock_ - it->second.noticed;
+}
+
 // kinds[kind][hook](handle, ev): `nev` named numbers as an event table, or
 // with nev < 0 one plain number (on_think's dt).
 void Minds::call(int kind, const char* hook, Mob& m, int nev, const float* ev, const char* const* names,
@@ -440,12 +446,14 @@ void Minds::call(int kind, const char* hook, Mob& m, int nev, const float* ev, c
 void Minds::hurt(Mob& m, float damage, const float from[3], uint32_t attacker) {
     static const char* const kHurt[] = {"damage", "health", "x", "y", "z", "dist"};
     Mind& d = minds_[m.id];
+    if (d.serial != m.serial) { d = Mind(); d.serial = m.serial; }   // another creature had this id
     if (!d.awake) {
         d.awake = true;
         call(m.kind, "on_wake", m, 0, nullptr, nullptr);
     }
     // It knows where that came from, whether or not it can see them.
     for (int k = 0; k < 3; ++k) d.seen[k] = from[k];
+    if (attacker == 0) d.noticed = clock_;
     const float dx = from[0] - m.pos[0], dy = from[1] - m.pos[1], dz = from[2] - m.pos[2];
     const float ev[6] = {damage, m.health, from[0], from[1], from[2],
                          std::sqrt(dx * dx + dy * dy + dz * dz)};
@@ -461,12 +469,14 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
     for (const Mob& m : live) alive[m.id] = true;
     for (auto it = minds_.begin(); it != minds_.end();) it = alive.count(it->first) ? std::next(it) : minds_.erase(it);
     if (dt <= 0.0f) return;
+    clock_ += dt;
 
     static const char* const kSee[] = {"x", "y", "z", "dist"};
     static const char* const kHear[] = {"x", "y", "z", "dist", "db"};
     for (size_t i = 0; i < live.size(); ++i) {
         Mob& m = live[i];
         Mind& d = minds_[m.id];
+        if (d.serial != m.serial) { d = Mind(); d.serial = m.serial; }   // another creature had this id
         if (!d.awake) {
             d.awake = true;
             d.until = float(m.id % 7u) * 0.03f;   // out of step with each other
@@ -521,6 +531,7 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
                 db = perception::level_at(p.level_db, dist);
             }
         }
+        if (seeing || hearing) d.noticed = clock_;
         if (seeing) {
             for (int k = 0; k < 3; ++k) d.seen[k] = p.feet[k];
             const float ev[4] = {p.feet[0], p.feet[1], p.feet[2], dist};

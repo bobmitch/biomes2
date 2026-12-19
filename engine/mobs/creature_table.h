@@ -73,7 +73,11 @@ struct CreatureKind {
         std::string item;
         int count_min = 1, count_max = 1;
         float chance = 1.0f;
+        float star_chance = 0.0f;   // added to the chance per star (a starred goat's horns)
     };
+    // Ids this kind was known by: a save naming one gets this kind (the goat
+    // was the mouflon). CreatureTable::find answers to them.
+    std::vector<std::string> was;
     std::vector<Drop> drops;
     // WHAT ITS BODY BURSTS INTO (docs/adr-018 decision 6): which particle
     // rows (particles.json ids, so a mimic can bleed black with no colour

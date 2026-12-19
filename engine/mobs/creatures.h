@@ -61,7 +61,17 @@ struct Mob {
     // 5: 0 idle, 1 grazing, 2 alert). Session only, NOT saved: a thawed
     // creature's script says it again.
     int   anim = 0;
+    // WHICH creature this is, for this process: unique however ids are
+    // reused. An id is NOT -- clear() hands them out from 1 again and a load
+    // takes the save's -- and what the movement layer and the minds keep
+    // per id (a physics body, a memory) belonged to whatever last held it:
+    // a goat spawned after a clear() inherited a body twenty metres off.
+    // They reset their state when the serial differs. Not saved; a creature
+    // keeps its serial while frozen in its zone.
+    uint64_t serial = 0;
 };
+// A new serial (Mob::serial), never 0.
+uint64_t next_mob_serial();
 
 // A creature's maximum health: its kind's, times its star level's. DERIVED,
 // never stored, so retuning a row moves every creature of that kind.

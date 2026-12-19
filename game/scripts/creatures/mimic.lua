@@ -21,7 +21,7 @@
 --             to where it last saw them
 --   LOOK      there: turns about for a few seconds
 --   RETURN    walks home, then idles
---   FIGHT     struck by another CREATURE (a mouflon, ADR-017): turns on it
+--   FIGHT     struck by another CREATURE (a goat, ADR-017): turns on it
 --             and swings at it until it is dead or gone. Seeing the player
 --             takes over, as it does from any other state.
 --

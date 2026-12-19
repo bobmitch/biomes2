@@ -380,7 +380,7 @@
     },
     {
       "name": "glacier", "tier": 5, "map_colour": [0.88, 0.92, 0.96],
-      "_note": "ADR-021 decision 4 (revised 2026-12-17): THE MOUNTAIN ROW. Placed by the mountains block, not by quota: every land cell whose mean mountain lift clears its snowline. Its height is the massif's (field.h mountain_one), so its own profile is only texture -- a base of 110 m here was a plateau under every snowline. Grows conifers and its own forage over all of it, and mouflon spawn on it (creatures.json).",
+      "_note": "ADR-021 decision 4 (revised 2026-12-17): THE MOUNTAIN ROW. Placed by the mountains block, not by quota: every land cell whose mean mountain lift clears its snowline. Its height is the massif's (field.h mountain_one), so its own profile is only texture -- a base of 110 m here was a plateau under every snowline. Grows conifers and its own forage over all of it, and goats spawn on it (creatures.json).",
       "area_fraction": 0.0, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 10.0, "amplitude": 30.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.48, "ridge_blend": 0.45, "flatness": 1.05,

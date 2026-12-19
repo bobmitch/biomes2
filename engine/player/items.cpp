@@ -23,6 +23,9 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (t.has("recover_s")) out.recover_s = float(t.number("recover_s"));
     if (t.has("anim")) out.anim = t.string("anim");
     if (t.has("anim_s")) out.anim_s = float(t.number("anim_s"));
+    if (t.has("sneak_mult")) out.sneak_mult = float(t.number("sneak_mult"));
+    if (out.sneak_mult < 1.0f || out.sneak_mult > 50.0f)
+        throw std::runtime_error(who + ": tool sneak_mult is 1 to 50");
     // The skills it trains (ADR-019): checked against skills.json by the
     // caller that has both tables, since the items load first.
     if (t.has("skill")) out.skill = t.string("skill");

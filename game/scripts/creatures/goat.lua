@@ -1,13 +1,15 @@
--- The mouflon (game/data/creatures.json): a wild sheep, dark and goat-like,
--- with heavy curled horns. Aggressive on sight. docs/adr-017-wildlife.md,
--- decision 4.
+-- The goat (game/data/creatures.json): a wild hill goat with heavy curled
+-- horns -- the mouflon until 2026-12-19. TERRITORIAL, not hostile: it lets
+-- the player be until they come within PROVOKE_M AND it sees or hears them
+-- there (or strikes it), then it stamps, charges and butts. Out of that
+-- range it grazes on, whatever it sees. docs/adr-017-wildlife.md, decision 4.
 --
--- What it goes for is its row's `hunts`: the player, mimics, and any
--- creature native to another biome -- never its own herd or the sheep.
+-- What else it goes for is its row's `hunts`: mimics and any creature
+-- native to another biome, on sight -- never its own herd or the sheep.
 --
 --   IDLE    grazes, a short walk about home every so often
---   ALERT   sees something it hunts: stops, faces it and stamps for
---           ALERT_FOR seconds -- the telegraph before the charge
+--   ALERT   provoked: stops, faces it and stamps for ALERT_FOR seconds --
+--           the telegraph before the charge
 --   CHARGE  runs at it
 --   ATTACK  within its reach: faces it and butts (a windup, a blow that
 --           lands only if the target is still in reach and in front of it,
@@ -17,7 +19,8 @@
 --
 -- Struck, it turns on whoever did it. A nearer target than its current one
 -- takes over only if it is clearly nearer (SWITCH_GAIN), so it does not
--- flick between two.
+-- flick between two. Once it is after the player it keeps after them at any
+-- distance while it can see or hear them; PROVOKE_M is only what starts it.
 
 local IDLE, ALERT, CHARGE, ATTACK, SEARCH, RETURN = 0, 1, 2, 3, 4, 5
 
@@ -28,6 +31,7 @@ local HOLD_GIVE = 1.3
 local SWITCH_GAIN = 4.0    -- metres nearer before it changes target
 local WANDER = 14.0
 local LEASH = 70.0         -- this far from home it gives up and goes back
+local PROVOKE_M = 5.0      -- the player within this, seen or heard, sets it off
 
 -- Per creature, this session: its clock, its target ({who = "player" or a
 -- creature id, x, y, z, at}), when it next wanders.
@@ -63,9 +67,23 @@ function M.on_wake(c)
 	c:set_anim(hunting(c:state()) and "alert" or "graze")
 end
 
-function M.on_see(c, ev)
-	if c:hunts_player() then sighted(c, "player", ev.x, ev.y, ev.z, ev.dist) end
+-- The player, seen or heard: within PROVOKE_M it is provoked; already
+-- after them, it keeps track of where they are at any distance.
+local function sensed_player(c, ev)
+	if not c:hunts_player() then return end
+	local tg = target[c:id()]
+	local after = hunting(c:state()) and tg and tg.who == "player"
+	if after then
+		tg.x, tg.y, tg.z, tg.at = ev.x, ev.y, ev.z, now(c)
+		c:set_mark(ev.x, ev.y, ev.z)
+	elseif ev.dist <= PROVOKE_M then
+		sighted(c, "player", ev.x, ev.y, ev.z, ev.dist)
+	end
 end
+
+function M.on_see(c, ev) sensed_player(c, ev) end
+
+function M.on_hear(c, ev) sensed_player(c, ev) end
 
 function M.on_see_creature(c, ev)
 	if ev.hunt == 1 then sighted(c, ev.id, ev.x, ev.y, ev.z, ev.dist) end
@@ -83,7 +101,7 @@ end
 
 -- Where its target is now, or nil if it is gone. A creature it has seen
 -- in the last LOSE_AFTER seconds is followed; the player only while seen
--- (on_see refreshes it), so hiding works.
+-- or heard (sensed_player refreshes it), so hiding works.
 local function locate(c, tg)
 	if tg.who == "player" then return tg.x, tg.y, tg.z end
 	local x, y, z = c:creature(tg.who)

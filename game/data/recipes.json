@@ -49,6 +49,12 @@
      "description": "A stone point on a long haft, the grip bound in leather.",
      "cost": [{"item": "wood", "count": 4}, {"item": "stone", "count": 2}, {"item": "leather", "count": 1}]},
 
+    {"id": "hunting_knife", "name": "Hunting knife", "item": "hunting_knife",
+     "station": "workbench", "category": "weapons",
+     "_note": "Known once a goat horn is held (wood is held long before): the first horn off a goat teaches it.",
+     "description": "A goat horn ground to an edge, in a wooden grip. Quick, and six times the blow on a creature that has not noticed you.",
+     "cost": [{"item": "wood", "count": 2}, {"item": "goat_horn", "count": 1}]},
+
     {"id": "wool_hood", "name": "Wool hood", "item": "wool_hood",
      "station": "workbench", "category": "clothing",
      "_note": "WOOL IS LIGHT: little armour and no stamina cost (items.json `wear`). Leather is the heavy set.",
@@ -73,7 +79,7 @@
     {
       "id": "leather",
       "name": "Leather",
-      "_note": "Made AT a tanning rack (E on it), from a mouflon's skin.",
+      "_note": "Made AT a tanning rack (E on it), from a goat's skin.",
       "description": "A skin scraped, stretched and cured on the rack.",
       "item": "leather",
       "station": "tanning_rack",
@@ -111,7 +117,7 @@
     {
       "id": "tanning_rack",
       "name": "Tanning rack",
-      "_note": "Known the moment a skin is held (wood is held long before), so the first mouflon brought down teaches the rack.",
+      "_note": "Known the moment a skin is held (wood is held long before), so the first goat brought down teaches the rack.",
       "description": "Two posts and two rails to stretch a skin on. Use it with E to turn skins into leather.",
       "piece": "tanning_rack",
       "station": "workbench",

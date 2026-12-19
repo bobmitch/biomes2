@@ -113,8 +113,14 @@ public:
         uint32_t ticks = 0;
         uint32_t rolls = 0;         // c:random()'s counter
         uint32_t creatures_seen = 0;  // on_see_creature calls, for the tests
+        double noticed = -1e9;       // clock_ when it last saw, heard or was struck by the player
+        uint64_t serial = 0;         // whose (Mob::serial): another creature under the same id starts afresh
     };
     const Mind* mind(uint32_t id) const;
+    // How long since it last NOTICED the player -- saw, heard or was struck
+    // by them -- in seconds; a creature that never has is unaware for ever.
+    // What a sneak attack asks (ToolStats::sneak_mult).
+    double unaware_s(const Mob& m) const;
     size_t errors() const { return errors_; }
 
 private:
@@ -130,6 +136,7 @@ private:
     lua_State* L_ = nullptr;
     std::vector<bool> scripted_;
     std::unordered_map<uint32_t, Mind> minds_;
+    double clock_ = 0.0;   // seconds of update() so far
     perception::LightCurve light_;
     Player player_;
     size_t errors_ = 0;

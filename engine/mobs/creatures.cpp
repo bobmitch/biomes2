@@ -51,6 +51,11 @@ void Creatures::set_world(uint64_t field_id) {
     clear();
 }
 
+uint64_t next_mob_serial() {
+    static uint64_t n = 0;
+    return ++n;
+}
+
 void Creatures::clear() {
     zones_.clear();
     active_.clear();
@@ -126,6 +131,7 @@ uint32_t Creatures::spawn_at(int kind, const float pos[3], float yaw, double now
     if (!table_ || kind < 0 || size_t(kind) >= table_->kinds.size()) return 0;
     Mob m;
     m.id = next_id_++;
+    m.serial = next_mob_serial();
     m.kind = kind;
     std::memcpy(m.pos, pos, sizeof m.pos);
     std::memcpy(m.home, pos, sizeof m.home);
@@ -300,6 +306,7 @@ void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, co
             if (env.visible && env.visible(feet, head)) continue;
             Mob m;
             m.id = next_id_++;
+            m.serial = next_mob_serial();
             m.kind = R.kind;
             std::memcpy(m.pos, feet, sizeof feet);
             std::memcpy(m.home, feet, sizeof feet);
@@ -484,6 +491,7 @@ bool Creatures::load(const char* path, std::string& error) {
             if (!get_mob(f, mob, kind, version)) return fail("truncated");
             if (kind >= nk || kind_map[kind] < 0) continue;
             mob.kind = kind_map[kind];
+            mob.serial = next_mob_serial();
             if (mob.stars > table_->max_stars(mob.kind)) mob.stars = table_->max_stars(mob.kind);
             if (mob.health > mob_max_health(*table_, mob)) mob.health = mob_max_health(*table_, mob);
             rec.frozen.push_back(mob);

@@ -94,6 +94,11 @@ struct ToolStats {
     // two_handed -- the swing's stamina). Ids in game/data/skills.json;
     // empty trains nothing. The engine never names one.
     std::string skill, use_skill;
+    // A SNEAK ATTACK: a blow on a creature that has not noticed the player
+    // -- not seen, heard or been struck by them for the last few seconds
+    // (Minds::unaware_s) -- is multiplied by this. 1 for an ordinary
+    // weapon; the hunting knife is what it is for.
+    float sneak_mult = 1.0f;
 };
 
 struct ItemDef {

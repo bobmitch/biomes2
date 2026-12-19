@@ -27,7 +27,7 @@ struct QuadBody {
     // Horns: 0 none, else each horn's length along its curl (a ram's, about
     // three quarters of a turn), with its base radius.
     float horns = 0.0f, horn_r = 0.04f;
-    // How much of a pale SADDLE patch on the flanks (the mouflon ram's), 0..1.
+    // How much of a pale SADDLE patch on the flanks (the goat's), 0..1.
     float saddle = 0.0f;
     // sRGB as typed (#rrggbb in the JSON).
     float coat[3] = {0.85f, 0.82f, 0.74f};

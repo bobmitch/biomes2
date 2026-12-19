@@ -380,7 +380,7 @@ void build_quadruped(const QuadBody& b, CharacterModel& out, QuadRig& rig) {
             r.w1 = 0.0f;
             rings.push_back(r);
         }
-        const bool bare = f > 0.3f;   // a sheep's face is bare skin; a mouflon's is hair
+        const bool bare = f > 0.3f;   // a sheep's face is bare skin; a goat's is hair
         B.tube(rings, 16, [&](int i, float, float, V3) {
             Builder::Look lk;
             lk.cls = bare ? kQuadSkin : kQuadCoat;

@@ -3557,38 +3557,54 @@ void set_drop_tints() {
 
 uint64_t g_creature_drops = 0;   // items a kill has set down this session (the reports)
 
-// What a kill leaves (ADR-017 decision 2): each of the kind's drops rolls
-// its chance, then a count, times the star level's `drops`, and is set down
-// where it fell -- a little apart per entry, so two items are two things to
-// aim at. The rolls are a hash of the CREATURE, so a test can predict them.
-// Returns how many items went down.
-int creature_drops(const engine::mobs::Mob& m, const float* from = nullptr) {
-    if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) return 0;
+// What a kill ROLLS (ADR-017 decision 2): each of the kind's drops rolls its
+// chance (plus `star_chance` a star), then a count, times the star level's
+// `drops`. The rolls are a hash of the CREATURE, so a test can predict them
+// -- and roll them without setting anything down. Entry index, count.
+uint64_t drop_mix(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+// `h_out` takes the hash where the rolls left it, which the throws go on from.
+std::vector<std::pair<size_t, int> > roll_drops(const engine::mobs::Mob& m, uint64_t* h_out = nullptr) {
+    std::vector<std::pair<size_t, int> > rolled;
+    if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) return rolled;
     const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
     const float mult = g_creature_table.level(m.stars).drops;
-    auto mix = [](uint64_t x) {
-        x += 0x9E3779B97F4A7C15ull;
-        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-        return x ^ (x >> 31);
-    };
+    auto mix = drop_mix;
     uint64_t born = 0;
     std::memcpy(&born, &m.born, sizeof born);
     uint64_t h = mix(mix(uint64_t(m.id) * 0x100000001B3ull ^ uint64_t(m.kind)) ^ born);
-    int total = 0;
-    std::vector<std::pair<size_t, int> > rolled;   // entry, count
     for (size_t i = 0; i < K.drops.size(); ++i) {
         const engine::mobs::CreatureKind::Drop& d = K.drops[i];
         h = mix(h ^ (0xD5u + i));
-        if (float(h >> 40) / float(1ull << 24) >= d.chance) continue;
+        // The chance rises per star (`star_chance`): a starred goat is likelier to leave its horn.
+        const float chance = (std::min)(1.0f, d.chance + d.star_chance * float(m.stars));
+        if (float(h >> 40) / float(1ull << 24) >= chance) continue;
         h = mix(h);
         const int span = d.count_max - d.count_min + 1;
         const int base = d.count_min + int(h % uint64_t(span > 0 ? span : 1));
         const int count = int(std::floor(float(base) * mult + 0.5f));
         if (count <= 0) continue;
         rolled.push_back(std::make_pair(i, count));
-        total += count;
     }
+    if (h_out) *h_out = h;
+    return rolled;
+}
+
+// What a kill leaves: roll_drops, set down where it fell -- a little apart
+// per entry, so two items are two things to aim at. Returns how many items
+// went down.
+int creature_drops(const engine::mobs::Mob& m, const float* from = nullptr) {
+    if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) return 0;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+    uint64_t h = 0;
+    const std::vector<std::pair<size_t, int> > rolled = roll_drops(m, &h);
+    auto mix = drop_mix;
+    int total = 0;
+    for (const std::pair<size_t, int>& r : rolled) total += r.second;
     // THROWN OUT OF THE BODY (ADR-018 decision 1): from its middle, each
     // object up and out on a bearing of its own, tumbling -- up to
     // max_thrown objects for the whole kill, a count split between them,
@@ -4046,9 +4062,25 @@ std::unordered_map<uint32_t, double> g_creature_hurt_at;   // id -> wall_s() it 
 
 // A blow at one creature the swing reached (swing_query's target), at
 // `point`, the swing travelling along `dir`. True if it took it.
+// How long a creature must have gone without noticing the player -- seeing,
+// hearing or being struck by them -- for a blow to be a SNEAK ATTACK.
+const double kSneakUnawareS = 3.0;
+uint64_t g_sneak_attacks = 0;   // this session, for the tests
+
 bool strike_creature(uint32_t id, const float point[3], const float dir[3],
-                     const engine::player::ToolStats& tool) {
-    if (!g_creatures_ok || tool.damage <= 0.0f) return false;
+                     const engine::player::ToolStats& tool_in) {
+    if (!g_creatures_ok || tool_in.damage <= 0.0f) return false;
+    // A SNEAK ATTACK: a creature that has not noticed the player takes the
+    // tool's sneak_mult times the blow (the hunting knife's six). Asked
+    // before the blow, which is the moment it notices.
+    engine::player::ToolStats tool = tool_in;
+    bool sneak = false;
+    const engine::mobs::Mob* target = g_creatures.find_live(id);
+    if (tool.sneak_mult > 1.0f && g_minds_ok && target && g_minds.unaware_s(*target) >= kSneakUnawareS) {
+        tool.damage *= tool.sneak_mult;
+        sneak = true;
+        ++g_sneak_attacks;
+    }
     bool died = false;
     if (!g_combat.hit(g_creatures.live(), id, tool.damage, died)) return false;
     {
@@ -4080,10 +4112,11 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
         }
         creature_died(id);
         g_creature_hurt_at.erase(id);
-        hud_say(name + " dies");
+        hud_say(sneak ? "Sneak attack! " + name + " dies" : name + " dies");
     } else {
         if (g_minds_ok) g_minds.hurt(*m, tool.damage, from);
         g_creature_hurt_at[id] = wall_s();
+        if (sneak) hud_say("Sneak attack on the " + name);
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "hit the %s", name.c_str());
     }
     return true;
@@ -10113,8 +10146,8 @@ int run_combat_test() {
     std::fprintf(f, "\nD. quality stars and what a kill leaves (ADR-017)\n");
     {
         const engine::mobs::CreatureTable& T = g_creature_table;
-        const int sheep = T.find("amalthea"), mouf = T.find("mouflon"), lord = T.find("satyr_lord");
-        check(sheep >= 0 && mouf >= 0 && lord >= 0, "creatures.json has the amalthea, the mouflon and the satyr_lord");
+        const int sheep = T.find("amalthea"), mouf = T.find("goat"), lord = T.find("satyr_lord");
+        check(sheep >= 0 && mouf >= 0 && lord >= 0, "creatures.json has the amalthea, the goat and the satyr_lord");
         if (sheep >= 0 && mouf >= 0 && lord >= 0) {
             // D1. The table.
             std::snprintf(buf, sizeof buf,
@@ -10158,7 +10191,7 @@ int run_combat_test() {
                       std::fabs(engine::mobs::mob_max_health(T, *A2) - A2->health) < 0.01f && L2 && L2->stars == 0,
                   buf);
 
-            // D4. A starred blow: a one-star mouflon a metre off, facing the player.
+            // D4. A starred blow: a one-star goat a metre off, facing the player.
             C.clear();
             g_combat.clear();
             const float bx = M[0] - player[0], bz = M[2] - player[2];
@@ -10173,7 +10206,7 @@ int run_combat_test() {
             for (int k = 0; k < 120 && dealt < 0.0f; ++k)
                 g_combat.update(1.0f / 60.0f, C.live(), tg, [&](const engine::mobs::Combat::Blow& b) { dealt = b.damage; });
             const float want_dmg = T.kinds[size_t(mouf)].attack.damage * T.level(1).damage;
-            std::snprintf(buf, sizeof buf, "D4 a one-star mouflon's blow: %.1f (its kind's %.1f x %.1f)", dealt,
+            std::snprintf(buf, sizeof buf, "D4 a one-star goat's blow: %.1f (its kind's %.1f x %.1f)", dealt,
                           T.kinds[size_t(mouf)].attack.damage, T.level(1).damage);
             check(std::fabs(dealt - want_dmg) < 0.01f, buf);
             g_combat.clear();
@@ -10188,23 +10221,25 @@ int run_combat_test() {
                 }
                 return n;
             };
-            const int iw = g_items.find("wool"), im = g_items.find("raw_mutton");
+            const int iw = g_items.find("wool"), im = g_items.find("raw_mutton"), ig = g_items.find("raw_goat");
             const bool layer = g_renderer.drops().ready();
             auto death = [&](int kind, int stars, float side, int& wool, int& meat, int& total) {
                 const float at[3] = {player[0] - bz / bl * side, player[1], player[2] + bx / bl * side};
                 float pos[3] = {at[0], wg.height(at[0], at[2]), at[2]};
                 const uint32_t id = C.spawn_at(kind, pos, 0.0f, 12.0 * 3600.0 + side, stars);
-                const int bag_w = iw >= 0 ? g_surv.inventory().count_of(iw) : 0, bag_m = im >= 0 ? g_surv.inventory().count_of(im) : 0;
-                const int w0 = count_near("wool", pos), m0 = count_near("raw_mutton", pos);
+                // Meat is the kind's own: mutton off a sheep, goat off a goat.
+                const int bag_w = iw >= 0 ? g_surv.inventory().count_of(iw) : 0,
+                          bag_m = (im >= 0 ? g_surv.inventory().count_of(im) : 0) + (ig >= 0 ? g_surv.inventory().count_of(ig) : 0);
+                const int w0 = count_near("wool", pos), m0 = count_near("raw_mutton", pos) + count_near("raw_goat", pos);
                 const uint64_t before = g_creature_drops;
                 creature_died(id);
                 total = int(g_creature_drops - before);
                 if (layer) {
                     wool = count_near("wool", pos) - w0;
-                    meat = count_near("raw_mutton", pos) - m0;
+                    meat = count_near("raw_mutton", pos) + count_near("raw_goat", pos) - m0;
                 } else {
                     wool = (iw >= 0 ? g_surv.inventory().count_of(iw) : 0) - bag_w;
-                    meat = (im >= 0 ? g_surv.inventory().count_of(im) : 0) - bag_m;
+                    meat = (im >= 0 ? g_surv.inventory().count_of(im) : 0) + (ig >= 0 ? g_surv.inventory().count_of(ig) : 0) - bag_m;
                 }
                 return C.find_live(id) == nullptr;
             };
@@ -10217,11 +10252,41 @@ int run_combat_test() {
             check(g0 && w0 >= 1 && w0 <= 2 && m0 >= 1 && m0 <= 2 && t0 == w0 + m0, buf);
             std::snprintf(buf, sizeof buf, "D5 a two-star amalthea leaves %d wool and %d mutton (3-6 each: x3)", w2, m2);
             check(g2 && w2 >= 3 && w2 <= 6 && m2 >= 3 && m2 <= 6 && t2 == w2 + m2, buf);
-            // ... and its SKIN, one a mouflon, which is what leather is made
+            // ... and its SKIN, one a goat, which is what leather is made
             // from (the rest of the total once the mutton is counted).
-            std::snprintf(buf, sizeof buf, "D5 a one-star mouflon leaves %d mutton (2-6: x2), %d skin (2: x2) and %d wool",
-                          mf, tf - mf, wf);
-            check(gf && mf >= 2 && mf <= 6 && wf == 0 && tf - mf == 2, buf);
+            // (A one-star goat leaves its horn half the time, two of them: x2.)
+            std::snprintf(buf, sizeof buf, "D5 a one-star goat leaves %d goat meat (2-6: x2), %d skin and horn (2 skin, "
+                          "and 2 horns or none) and %d wool", mf, tf - mf, wf);
+            check(gf && mf >= 2 && mf <= 6 && wf == 0 && (tf - mf == 2 || tf - mf == 4), buf);
+            // D5b. THE HORN'S CHANCE RISES WITH THE STARS (creatures.json
+            // `star_chance`): 25% plain, 50% at one star, 75% at two --
+            // rolled for 2000 goats a level, nothing set down.
+            {
+                const engine::mobs::CreatureKind& G = T.kinds[size_t(mouf)];
+                size_t horn = G.drops.size();
+                for (size_t i = 0; i < G.drops.size(); ++i)
+                    if (G.drops[i].item == "goat_horn") horn = i;
+                check(horn < G.drops.size(), "D5b the goat drops a goat horn");
+                float share[3] = {0, 0, 0};
+                const int n = 2000;
+                for (int st = 0; st < 3 && horn < G.drops.size(); ++st) {
+                    int got = 0;
+                    for (int i = 0; i < n; ++i) {
+                        engine::mobs::Mob probe;
+                        probe.id = uint32_t(90000 + i);
+                        probe.kind = mouf;
+                        probe.stars = st;
+                        probe.born = 100.0 + double(i) * 7.0;
+                        for (const std::pair<size_t, int>& r : roll_drops(probe))
+                            if (r.first == horn) { ++got; break; }
+                    }
+                    share[st] = float(got) / float(n);
+                }
+                std::snprintf(buf, sizeof buf, "D5b a goat leaves a horn %.1f%% plain, %.1f%% at one star, %.1f%% at two "
+                              "(25 / 50 / 75)", share[0] * 100.0f, share[1] * 100.0f, share[2] * 100.0f);
+                check(std::fabs(share[0] - 0.25f) < 0.04f && std::fabs(share[1] - 0.50f) < 0.04f &&
+                          std::fabs(share[2] - 0.75f) < 0.04f, buf);
+            }
             // ... and the same creature always leaves the same thing.
             {
                 engine::mobs::Mob probe;
@@ -10249,7 +10314,7 @@ int run_combat_test() {
             const bool loaded = D.load("build/combat_test.bin", err);
             D.update(12.0 * 3600.0, player, engine::mobs::SpawnEnv());
             const Mob* back = D.find_live(s6);
-            std::snprintf(buf, sizeof buf, "D6 a two-star mouflon at 70 of %.0f comes back with %d stars and %.0f",
+            std::snprintf(buf, sizeof buf, "D6 a two-star goat at 70 of %.0f comes back with %d stars and %.0f",
                           T.kinds[size_t(mouf)].health * 3.0f, back ? back->stars : -1, back ? back->health : -1.0f);
             check(loaded && back && back->stars == 2 && std::fabs(back->health - 70.0f) < 0.01f, buf);
 
@@ -10547,8 +10612,8 @@ int run_combat_test() {
 // --wildlife-test (docs/adr-017-wildlife.md, phase 2): creatures that see
 // and strike each other, on the shipping world at the spawn. The amalthea
 // flees the player, a herd runs together on one sheep's alarm, the
-// mouflon charges the player, fights a mimic (which fights back) and kills
-// it, a sheep runs from a mouflon that leaves it alone, and a creature
+// goat charges the player, fights a mimic (which fights back) and kills
+// it, a sheep runs from a goat that leaves it alone, and a creature
 // killed by a creature leaves its loot. build/wildlife_test.txt; exit code
 // = failures.
 int run_wildlife_test() {
@@ -10574,27 +10639,27 @@ int run_wildlife_test() {
     check(g_creatures_ok && g_minds_ok && g_nav_ok && g_surv_ok, "the creatures, their scripts, the navmesh and the items");
     if (!g_creatures_ok || !g_minds_ok || !g_nav_ok || !g_surv_ok) return done();
     const engine::mobs::CreatureTable& T = g_creature_table;
-    const int sheep = T.find("amalthea"), mouf = T.find("mouflon"), mimic = T.find("mimic"), lord = T.find("satyr_lord");
-    check(sheep >= 0 && mouf >= 0 && mimic >= 0 && lord >= 0, "the amalthea, the mouflon, the mimic and the satyr lord");
+    const int sheep = T.find("amalthea"), mouf = T.find("goat"), mimic = T.find("mimic"), lord = T.find("satyr_lord");
+    check(sheep >= 0 && mouf >= 0 && mimic >= 0 && lord >= 0, "the amalthea, the goat, the mimic and the satyr lord");
     if (sheep < 0 || mouf < 0 || mimic < 0 || lord < 0) return done();
-    std::snprintf(buf, sizeof buf, "W1 homes: amalthea %s, mouflon %s, mimic %s, satyr lord %s",
+    std::snprintf(buf, sizeof buf, "W1 homes: amalthea %s, goat %s, mimic %s, satyr lord %s",
                   T.kinds[size_t(sheep)].home_name.c_str(), T.kinds[size_t(mouf)].home_name.c_str(),
                   T.kinds[size_t(mimic)].home_name.c_str(),
                   T.kinds[size_t(lord)].home < 0 ? "(none)" : T.kinds[size_t(lord)].home_name.c_str());
     check(T.kinds[size_t(sheep)].home >= 0 && T.kinds[size_t(sheep)].home == T.kinds[size_t(mouf)].home &&
               T.kinds[size_t(lord)].home < 0, buf);
     check(T.fears(sheep, mouf) && T.fears(sheep, mimic) && !T.fears(sheep, sheep) && T.kinds[size_t(sheep)].fears.player,
-          "W1 the amalthea fears the player, the mouflon and the mimic, and not its own");
+          "W1 the amalthea fears the player, the goat and the mimic, and not its own");
     check(T.hunts(mouf, mimic) && !T.hunts(mouf, sheep) && !T.hunts(mouf, mouf) && T.kinds[size_t(mouf)].hunts.player &&
               !T.hunts(mouf, lord),
-          "W1 the mouflon hunts the player and the mimic; not the sheep, its own, or a boss with no home");
+          "W1 the goat hunts the player and the mimic; not the sheep, its own, or a boss with no home");
     {
         engine::mobs::CreatureTable T2 = T;
         int other = -1;
         for (size_t b = 0; b < g_renderer.world().table().size(); ++b)
             if (int(b) != T2.kinds[size_t(mouf)].home) { other = int(b); break; }
         T2.kinds[size_t(lord)].home = other;
-        std::snprintf(buf, sizeof buf, "W1 `foreign`: give the satyr lord another home (biome %d) and the mouflon hunts it", other);
+        std::snprintf(buf, sizeof buf, "W1 `foreign`: give the satyr lord another home (biome %d) and the goat hunts it", other);
         check(other >= 0 && T2.hunts(mouf, lord), buf);
     }
 
@@ -10604,6 +10669,14 @@ int run_wildlife_test() {
     C.clear();
     g_combat.clear();
     float tsim = 0.0f;
+    // THE WEATHER IS PINNED unless the command line set it (--build-test's
+    // reason): W13 compares two stills of one scene, and on automatic weather
+    // the drift between them was the weather's own clock -- a longer W4 put
+    // its splat check against a floor half again as high and it went red.
+    if (g_renderer.weather().automatic()) {
+        g_renderer.set_sea_state(0.0f);
+        g_renderer.set_rain_on(false);
+    }
     g_walk = true;
     g_surv_run = true;
     g_surv.new_game(12.0f);
@@ -10641,6 +10714,7 @@ int run_wildlife_test() {
     // jogging (loud, lit); otherwise they are not there to perceive.
     bool present = true;
     float speed = 5.0f;
+    bool crouch = false;
     std::unordered_map<uint32_t, bool> butts_seen;   // quadrupeds whose body played a butt
     auto run = [&](float seconds, const std::function<bool()>& until) {
         const float dt = 1.0f / 60.0f;
@@ -10658,6 +10732,7 @@ int run_wildlife_test() {
             si.body = present;
             si.grounded = true;
             si.speed = speed;
+            si.crouching = crouch;
             si.lux = 50000.0f;
             g_stealth.update(dt, si);
             engine::player::Motion mo;
@@ -10754,34 +10829,54 @@ int run_wildlife_test() {
         }
     }
 
-    // ---- W4. a mouflon charges the player ---------------------------------------
-    std::fprintf(f, "\nW4. a mouflon 15 m from the player\n");
+    // ---- W4. a goat lets the player be until they come within 5 m --------------
+    std::fprintf(f, "\nW4. a goat 15 m from a walking player, then one 4 m off\n");
     {
         C.clear();
         g_combat.clear();
         g_surv.new_game(12.0f);
         present = true;
-        speed = 1.4f;
+        speed = 1.4f;   // a walk: 50 dB, seen in daylight from well past 15 m
         float at[3];
         const bool ok = spot(15.0f, 2.4f, at);
         check(ok, "a clear spot 15 m out");
         if (ok) {
-            const uint32_t id = C.spawn_at(mouf, at, facing(at, player), noon);
+            // W4a. It sees them at 15 m and grazes on.
+            const uint32_t far_id = C.spawn_at(mouf, at, facing(at, player), noon);
+            const unsigned long long b0 = g_combat.blows_landed();
+            run(8.0f, nullptr);
+            const Mob* m = C.find_live(far_id);
+            const engine::mobs::Minds::Mind* md = g_minds.mind(far_id);
+            std::snprintf(buf, sizeof buf, "W4a a goat 15 m off for 8 s, a walking player in plain view (it noticed them: "
+                          "%s): state %d (0 grazing, 4 searching, 5 home), %.1f m off, blows %llu",
+                          (C.find_live(far_id) ? g_minds.unaware_s(*C.find_live(far_id)) : 1e9) < 1.0 ? "yes" : "no", m ? m->state : -1,
+                          m ? flat_dist(m->pos, player) : -1.0f, (unsigned long long)(g_combat.blows_landed() - b0));
+            check(m && md && (C.find_live(far_id) ? g_minds.unaware_s(*C.find_live(far_id)) : 1e9) < 1.0 && (m->state == 0 || m->state >= 4) &&
+                      flat_dist(m->pos, player) > 8.0f && g_combat.blows_landed() == b0, buf);
+            C.clear();
+            g_combat.clear();
+        }
+        float near_at[3];
+        const bool ok2 = spot(4.0f, 2.4f, near_at);
+        check(ok2, "a clear spot 4 m out");
+        if (ok2) {
+            // W4b. Within 5 m it charges and butts.
+            const uint32_t id = C.spawn_at(mouf, near_at, facing(near_at, player), noon);
             const unsigned long long b0 = g_combat.blows_landed();
             const float h0 = g_surv.health();
             const float took = run(15.0f, [&] { return g_combat.blows_landed() > b0; });
             const Mob* m = C.find_live(id);
-            std::snprintf(buf, sizeof buf, "W4 it charged and butted the player after %.1f s: health %.1f -> %.1f "
+            std::snprintf(buf, sizeof buf, "W4b a goat 4 m off charged and butted the player after %.1f s: health %.1f -> %.1f "
                           "(its blow %.0f)", took, h0, g_surv.health(), T.kinds[size_t(mouf)].attack.damage);
             check(m && g_combat.blows_landed() > b0 &&
                       std::fabs((h0 - g_surv.health()) - T.kinds[size_t(mouf)].attack.damage) < 0.5f, buf);
-            check(butts_seen.count(id) != 0, "W4 its body played the butt (the windup is SEEN, decision 5)");
+            check(butts_seen.count(id) != 0, "W4b its body played the butt (the windup is SEEN, decision 5)");
         }
         g_surv.new_game(12.0f);
     }
 
-    // ---- W5. a mouflon and a mimic, the player away ----------------------------
-    std::fprintf(f, "\nW5. a mouflon and a mimic 8 m apart, the player not there\n");
+    // ---- W5. a goat and a mimic, the player away ----------------------------
+    std::fprintf(f, "\nW5. a goat and a mimic 8 m apart, the player not there\n");
     {
         C.clear();
         g_combat.clear();
@@ -10799,18 +10894,18 @@ int run_wildlife_test() {
                 if (const Mob* x = C.find_live(mf)) mouf_low = (std::min)(mouf_low, x->health);
                 return !C.find_live(mm) || !C.find_live(mf);
             });
-            std::snprintf(buf, sizeof buf, "W5 they fought for %.1f s: the mimic down to %.0f, the mouflon to %.0f",
+            std::snprintf(buf, sizeof buf, "W5 they fought for %.1f s: the mimic down to %.0f, the goat to %.0f",
                           took, mimic_low, mouf_low);
             check(mimic_low < T.kinds[size_t(mimic)].health && mouf_low < T.kinds[size_t(mouf)].health, buf);
             std::snprintf(buf, sizeof buf, "W5 one killed the other (%s left), through creature_died (%llu kills by creatures)",
-                          C.find_live(mm) ? "the mimic" : (C.find_live(mf) ? "the mouflon" : "neither"),
+                          C.find_live(mm) ? "the mimic" : (C.find_live(mf) ? "the goat" : "neither"),
                           (unsigned long long)(g_creature_kills_by_creatures - kills0));
             check(g_creature_kills_by_creatures - kills0 == 1 && (!C.find_live(mm) != !C.find_live(mf)), buf);
         }
     }
 
-    // ---- W6. a sheep runs from a mouflon that leaves it alone -------------------
-    std::fprintf(f, "\nW6. an amalthea 10 m in front of a mouflon, the player not there\n");
+    // ---- W6. a sheep runs from a goat that leaves it alone -------------------
+    std::fprintf(f, "\nW6. an amalthea 10 m in front of a goat, the player not there\n");
     {
         C.clear();
         g_combat.clear();
@@ -10827,14 +10922,14 @@ int run_wildlife_test() {
             const Mob* y = C.find_live(mf);
             const float d1 = x && y ? flat_dist(x->pos, y->pos) : -1.0f;
             std::snprintf(buf, sizeof buf, "W6 the sheep ran: %.1f m -> %.1f m apart, its health %.0f of %.0f, the "
-                          "mouflon's state %d (0 grazing)", d0, d1, x ? x->health : -1.0f,
+                          "goat's state %d (0 grazing)", d0, d1, x ? x->health : -1.0f,
                           T.kinds[size_t(sheep)].health, y ? y->state : -1);
             check(x && y && d1 > d0 + 12.0f && x->health == T.kinds[size_t(sheep)].health && y->state == 0, buf);
         }
     }
 
     // ---- W7. a creature's kill leaves the victim's loot --------------------------
-    std::fprintf(f, "\nW7. a mouflon's blow finishes a wounded amalthea\n");
+    std::fprintf(f, "\nW7. a goat's blow finishes a wounded amalthea\n");
     {
         C.clear();
         g_combat.clear();
@@ -11144,7 +11239,7 @@ int run_wildlife_test() {
                 if (d > 8.0f + 0.01f) ++max_spread_bad;
             }
         }
-        std::snprintf(buf, sizeof buf, "W10 spawned: %d amalthea in %d herds (biggest %d), %d mouflon; most alive at once "
+        std::snprintf(buf, sizeof buf, "W10 spawned: %d amalthea in %d herds (biggest %d), %d goat; most alive at once "
                       "%d and %d (caps 10 and 3)", n_sheep, herds, biggest, n_mouf, most[0], most[1]);
         check(n_sheep >= 6 && herds >= 2 && biggest >= 3 && n_mouf >= 1 && most[0] <= 10 && most[1] <= 3, buf);
         std::snprintf(buf, sizeof buf, "W10 a herd keeps together: every member within %.1f m of its first (group_r 8)", widest);
@@ -11382,7 +11477,7 @@ int run_wildlife_test() {
     }
 
     // ---- W12. the bodies go limp (docs/adr-018 phase 2) --------------------
-    // A sheep, a mouflon and a mimic side by side 9 m out, killed together
+    // A sheep, a goat and a mimic side by side 9 m out, killed together
     // by a blow from the player's side: each leaves a RAGDOLL of the
     // right parts and a plausible mass, thrown away from the blow, which
     // comes to rest on the ground with no part inside it, lies there, then
@@ -11396,7 +11491,7 @@ int run_wildlife_test() {
         const bool ok = spot(9.0f, 0.9f, a);
         check(ok, "W12 a spot 9 m out");
         const int kinds[3] = {sheep, mouf, mimic};
-        const char* names[3] = {"amalthea", "mouflon", "mimic"};
+        const char* names[3] = {"amalthea", "goat", "mimic"};
         const int want_parts[3] = {15, 15, 11};
         if (ok) {
             // Across the line of sight, 2.4 m apart.
@@ -11997,7 +12092,10 @@ int run_wildlife_test() {
             std::vector<std::pair<std::string, int> > grave_holds = {{"stone", 4}};
             g_renderer.drops().add_grave("someone", grave_holds, at_grave, gs);
             // THE PICK-UP CUE: both wool drops are cued, the grave is not,
-            // and a second of drops_cue_frame throws motes off them.
+            // and three seconds of drops_cue_frame throw motes off them. A
+            // drop is cued at 5% a frame, ~6 motes a second for the two, and
+            // the rolls are a hash of the drop's id: one second fell in the
+            // tail (1 mote) the day a goat's horn moved every id after it.
             {
                 std::vector<engine::Drops::Cue> cv;
                 const float eye[3] = {player[0], player[1] + 1.6f, player[2]};
@@ -12010,16 +12108,16 @@ int run_wildlife_test() {
                 g_pickup_cue = true;
                 // Each frame RENDERED: the particle request queue drains at
                 // a frame, and the swings and bursts before this filled it.
-                for (int i = 0; i < 60; ++i) {
+                for (int i = 0; i < 180; ++i) {
                     drops_cue_frame(1.0f / 60.0f);
                     engine::ViewConstants v = {};
                     fill_view(g_camera, g_res_w, g_res_h, tsim, v);
                     g_renderer.render(v);
                 }
                 g_pickup_cue = was;
-                std::snprintf(buf, sizeof buf, "W14 the pick-up cue: %zu drops cued of 3 lying (the grave is not), %llu motes in a second",
+                std::snprintf(buf, sizeof buf, "W14 the pick-up cue: %zu drops cued of 3 lying (the grave is not), %llu motes in three seconds (~18 wanted)",
                               cv.size(), (unsigned long long)(g_cue_emitted - e0));
-                check(cv.size() == 2 && g_cue_emitted - e0 >= 2, buf);
+                check(cv.size() == 2 && g_cue_emitted - e0 >= 8, buf);
             }
             const int w0 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
             g_surv.skills().set(pick, 0);
@@ -12082,6 +12180,94 @@ int run_wildlife_test() {
             g_surv.skills().set(pick, 0);
         }
         C.clear();
+    }
+
+    // ---- W15. the hunting knife: a sneak attack ------------------------------
+    // A goat 1.9 m ahead with its back to the player, who has made no sound
+    // and is behind its 240 degree eyes: the knife's first stab is a SNEAK
+    // ATTACK, sneak_mult times the blow. (The player is not PRESENT while it
+    // settles, as in W11: a goat spawned that close to the player's capsule
+    // was shoved twenty metres off it.) Struck, it has noticed them: the
+    // second is an ordinary blow.
+    std::fprintf(f, "\nW15. the hunting knife: a sneak attack from behind, then an ordinary stab\n");
+    {
+        C.clear();
+        g_combat.clear();
+        g_surv.new_game(12.0f);
+        const int kn = g_items.find("hunting_knife");
+        check(kn >= 0, "W15 the hunting knife is in items.json");
+        float at[3];
+        const bool ok = kn >= 0 && spot(1.9f, 2.4f, at);
+        check(ok, "W15 a clear spot 1.9 m out");
+        if (ok) {
+            const engine::player::ToolStats knife = g_items[kn].tool;
+            equip_item("hunting_knife");
+            present = false;
+            speed = 0.0f;
+            crouch = true;
+            const float away = facing(player, at);   // facing on along the player -> goat line: its back to them
+            // One star (twice the health), so the sneak attack leaves it
+            // standing for the ordinary stab after it.
+            const uint32_t id = C.spawn_at(mouf, at, away, noon, 1);
+            const float d_spawn = C.find_live(id) ? flat_dist(C.find_live(id)->pos, player) : -1.0f;
+            run(4.0f, nullptr);   // it looks about, and has nothing to notice
+            {
+                const Mob* w = C.find_live(id);
+                std::snprintf(buf, sizeof buf, "W15 the goat was put %.1f m off with its back to the player and stands "
+                              "%.1f m off after 4 s (state %d, id %u)", d_spawn, w ? flat_dist(w->pos, player) : -1.0f,
+                              w ? w->state : -1, id);
+                check(w && flat_dist(w->pos, player) < 2.4f, buf);
+            }
+            const double calm = C.find_live(id) ? g_minds.unaware_s(*C.find_live(id)) : 1e9;
+            const float head_y = player[1] + kEyeAboveFeet;
+            auto stab = [&](const float target[3]) {
+                g_walk = true;
+                g_cam_dist = 4.5f;
+                g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
+                float d[3] = {target[0] - player[0], target[1] - head_y, target[2] - player[2]};
+                const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                for (float& x : d) x /= dl;
+                g_camera.yaw = std::atan2(d[0], d[2]);
+                g_camera.pitch = std::asin((std::max)(-1.0f, (std::min)(1.0f, d[1])));
+                g_swing.clear();
+                g_swing.begin(knife);
+                for (int i = 0; i < 240; ++i)
+                    if (g_swing.update(1.0f / 60.0f)) { land_swing(tsim); break; }
+                g_swing.clear();
+            };
+            const Mob* m = C.find_live(id);
+            const float h0 = m ? m->health : -1.0f;
+            const engine::mobs::CreatureKind& GK = T.kinds[size_t(mouf)];
+            const float mid[3] = {m ? m->pos[0] : at[0], (m ? m->pos[1] : at[1]) + GK.body.height * 0.75f,
+                                  m ? m->pos[2] : at[2]};
+            const uint64_t s0 = g_sneak_attacks;
+            stab(mid);
+            m = C.find_live(id);
+            const float h1 = m ? m->health : 0.0f;
+            const float dmg_mult = named_skill_effect(knife.skill, engine::player::Effect::DamageMult);
+            const float want = knife.damage * dmg_mult * knife.sneak_mult;
+            std::snprintf(buf, sizeof buf, "W15 it never noticed them (%s), so the first stab is a sneak attack: health "
+                          "%.0f -> %.0f (%.0f: %.0f x %.0f), sneak attacks %llu",
+                          calm > 1e8 ? "unaware for ever" : "unaware for a while", h0, h1, h0 - h1, knife.damage * dmg_mult,
+                          knife.sneak_mult, (unsigned long long)(g_sneak_attacks - s0));
+            check(calm >= 3.0 && g_sneak_attacks - s0 == 1 && std::fabs((h0 - h1) - (std::min)(want, h0)) < 0.5f, buf);
+            if (m) {
+                const float mid2[3] = {m->pos[0], m->pos[1] + GK.body.height * 0.75f, m->pos[2]};
+                const uint64_t s1 = g_sneak_attacks;
+                stab(mid2);
+                const Mob* m2 = C.find_live(id);
+                const float h2 = m2 ? m2->health : 0.0f;
+                std::snprintf(buf, sizeof buf, "W15 struck, it has noticed them: the second stab %.0f -> %.0f (%.0f, an "
+                              "ordinary blow), sneak attacks %llu", h1, h2, h1 - h2, (unsigned long long)(g_sneak_attacks - s1));
+                check(g_sneak_attacks == s1 && std::fabs((h1 - h2) - (std::min)(knife.damage * dmg_mult, h1)) < 0.5f, buf);
+            }
+            std::snprintf(buf, sizeof buf, "W15 the knife is quick: lands %.2f s after the press, free again %.2f s later",
+                          knife.impact_s, knife.recover_s);
+            check(knife.impact_s + knife.recover_s < 0.5f, buf);
+            crouch = false;
+        }
+        C.clear();
+        g_surv.new_game(12.0f);
     }
 
     std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());
@@ -14714,7 +14900,7 @@ int run_mob_test() {
         C.update(now, home, env);
         for (const Mob& m : C.live()) {
             // The mimic's rule is the one being checked: the wildlife's own
-            // rules (a mouflon from the forest's, at 0.5) are not held to it.
+            // rules (a goat from the forest's, at 0.5) are not held to it.
             if (m.kind != mimic) continue;
             if (known.count(m.id)) continue;
             known[m.id] = true;

@@ -111,6 +111,10 @@ bool CreatureTable::hunts(int a, int b) const {
 int CreatureTable::find(const std::string& id) const {
     for (size_t i = 0; i < kinds.size(); ++i)
         if (kinds[i].id == id) return int(i);
+    // A name a kind used to go by (its `was`): an old save's mouflon is a goat.
+    for (size_t i = 0; i < kinds.size(); ++i)
+        for (const std::string& w : kinds[i].was)
+            if (w == id) return int(i);
     return -1;
 }
 
@@ -252,6 +256,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 hunt_names.push_back(names("hunts"));
                 if (e.has("home")) k.home_name = e.string("home");
             }
+            if (e.has("was"))
+                for (const jsonlite::Value& w : e.array("was")) k.was.push_back(w.str);
             if (e.has("max_stars")) {
                 k.max_stars = int(e.number("max_stars"));
                 if (k.max_stars < 0) throw std::runtime_error(k.id + ": max_stars >= 0");
@@ -267,6 +273,9 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                         dr.count_max = int(c[1].num);
                     }
                     if (d.has("chance")) dr.chance = float(d.number("chance"));
+                    if (d.has("star_chance")) dr.star_chance = float(d.number("star_chance"));
+                    if (dr.star_chance < 0.0f || dr.star_chance > 1.0f)
+                        throw std::runtime_error(k.id + ": a drop's star_chance is 0..1");
                     if (dr.item.empty() || dr.count_min < 0 || dr.count_max < dr.count_min || dr.count_max < 1 ||
                         dr.chance < 0.0f || dr.chance > 1.0f)
                         throw std::runtime_error(k.id + ": a drop names an item, 0 <= count min <= max, max >= 1, chance 0..1");
