@@ -1101,7 +1101,22 @@ void PhysicsWorld::set_push_strength(float newtons) {
 void PhysicsWorld::update(float dt, float vx, float vz, bool jump, float swim) {
     if (!impl_ || !impl_->character) return;
     if (dt > 0.05f) dt = 0.05f;
-    step_body(impl_->character.GetPtr(), player_, dt, vx, vz, jump, swim);
+    if (held_) {
+        // CARRIED (a raft's passenger, ADR-023): at the seat, dry, still --
+        // no gravity, no water, no medium -- so stamina, breath and the
+        // swim do not see the sea under a raft.
+        impl_->character->SetPosition(JPH::RVec3(held_at_[0], held_at_[1], held_at_[2]));
+        impl_->character->SetLinearVelocity(JPH::Vec3::sZero());
+        player_.medium = Medium::Dry;
+        player_.sea_here = false;
+        player_.submerged = 0.0f;
+        player_.diving = false;
+        player_.pending_launch = 0.0f;
+        player_.knock[0] = player_.knock[1] = 0.0f;
+        vx = vz = 0.0f;
+    } else {
+        step_body(impl_->character.GetPtr(), player_, dt, vx, vz, jump, swim);
+    }
     // What it ended up leaning on, and anything it walked into. Jolt's contact normal points towards the
     // character, so walking INTO something is a negative dot with where the
     // feet were asked to go. The character's own step has just run, so the

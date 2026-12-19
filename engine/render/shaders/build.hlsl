@@ -975,6 +975,20 @@ SceneOut ps_build(VSOut i) {
             const float n = fire_noise(i.local * 9.0f) * 0.6f + fire_noise(i.local * 31.0f) * 0.4f;
             falb = float3(0.52f, 0.40f, 0.26f) * (0.75f + 0.5f * n);
             frough = 0.75f;
+            if (i.mat < 3.25f) {
+                // A RAFT'S ROPE (`mat` 3.2, build_raft): twisted fibre, a
+                // lay of strands along it, grey-brown.
+                const float lay = 0.5f + 0.5f * sin(dot(i.local, float3(90.0f, 140.0f, 90.0f)));
+                falb = float3(0.36f, 0.31f, 0.22f) * (0.7f + 0.45f * lay) * (0.85f + 0.3f * n);
+                frough = 0.9f;
+            } else if (i.mat > 3.35f) {
+                // A RAFT'S LEATHER SAIL (`mat` 3.4): tanned hides stitched
+                // together, darker and redder than a raw one, the seams a
+                // darker line every so often.
+                const float seam = smoothstep(0.465f, 0.5f, abs(frac(i.local.x * 1.6f + 0.3f) - 0.5f));
+                falb = float3(0.40f, 0.24f, 0.13f) * (0.7f + 0.55f * n) * (1.0f - 0.45f * seam);
+                frough = 0.7f;
+            }
         } else {
             fire_look(i.mat, i.local, dl, falb, frough, fglow);
             falb *= i.tint;

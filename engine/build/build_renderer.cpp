@@ -99,6 +99,7 @@ static float look_kind(PieceKind k) {
         case PieceKind::RoofHip:
         case PieceKind::RoofValley: return float(int(PieceKind::Roof45));
         case PieceKind::Gable: return 7.0f;
+        case PieceKind::Raft: return float(int(PieceKind::Campfire));   // drawn detail only
         default: return float(int(k));
     }
 }
@@ -426,6 +427,26 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             // from the sun, so its direct target is zero regardless. The
             // trees and the rocks have always had a list of their own for
             // the sun. Here the partition is enough: in frustum first.
+            if (in) out[n++] = g; else defer_.push_back(g);
+        }
+        // THE EXTRAS OF THIS TYPE (a raft): its own pose, no cache, no
+        // scan row (it wears none), culled as a piece is.
+        for (const BuildExtra& x : extras_) {
+            if (x.type != int(m)) continue;
+            const float dx = x.pos[0] - cam[0], dz = x.pos[2] - cam[2];
+            if (dx * dx + dz * dz > (kDrawDist + radius) * (kDrawDist + radius)) continue;
+            if (n >= max_drawn_) { ++dropped_; continue; }
+            bool in = true;
+            for (int p = 0; p < 6 && in; ++p)
+                if (planes[p][0] * x.pos[0] + planes[p][1] * x.pos[1] + planes[p][2] * x.pos[2] +
+                    planes[p][3] < -radius) in = false;
+            BuildGpu g = {};
+            for (int k = 0; k < 3; ++k) g.pos[k] = x.pos[k];
+            for (int k = 0; k < 4; ++k) g.rot[k] = x.rot[k];
+            for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
+            g.look = piece_look(d);
+            g.mode = 0.0f;
+            g.lm = -1.0f;
             if (in) out[n++] = g; else defer_.push_back(g);
         }
         const UINT cam_n = n - first;

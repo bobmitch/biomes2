@@ -76,8 +76,20 @@ struct BuildGpu {
 };
 static_assert(sizeof(BuildGpu) == 64, "BuildInst in build.hlsl");
 
+// A THING DRAWN AS A PIECE THAT IS NOT IN THE STRUCTURES: a raft (ADR-023),
+// which moves every frame and so is never placed. Drawn with its type's own
+// mesh, no surface cache (the open-ground answer), casting like any piece.
+struct BuildExtra {
+    int   type = -1;
+    float pos[3] = {0, 0, 0};
+    float rot[4] = {0, 0, 0, 1};
+};
+
 class BuildRenderer {
 public:
+    // This frame's extras, drawn with the pieces of their type.
+    void set_extras(const std::vector<BuildExtra>& e) { extras_ = e; }
+    const std::vector<BuildExtra>& extras() const { return extras_; }
     static const UINT kFrames = 2;
     static const UINT kMaxDrawn = 16384;
     static constexpr float kDrawDist = 160.0f;    // metres, flat
@@ -163,7 +175,8 @@ private:
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
     ComPtr<ID3D12PipelineState> pso_, shadow_pso_, ghost_pso_, marker_pso_;
     std::vector<Group> groups_[kFrames];
-    std::vector<BuildGpu> defer_;   // this model's pieces outside the frustum, appended after the rest
+    std::vector<BuildGpu> defer_;
+    std::vector<BuildExtra> extras_;   // this model's pieces outside the frustum, appended after the rest
     int ghost_group_[kFrames] = {-1, -1};
     int marker_group_[kFrames] = {-1, -1};
 };

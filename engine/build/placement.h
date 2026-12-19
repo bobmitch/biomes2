@@ -153,6 +153,8 @@ public:
     // point -- the caller knows the recipe, this does not.
     using StationFn = std::function<uint32_t(const std::string& name, const float at[3], int& level)>;
     void set_station(const StationFn& s) { station_ = s; }
+    // Still water's level, for a piece placed on WATER (a raft, ADR-023).
+    void set_sea_level(float y) { sea_level_ = y; have_sea_ = true; }
     void set_snap_radius(float r) { radius_ = r > 0.0f ? r : kSnapRadius; }
     float snap_radius() const { return radius_; }
 
@@ -173,6 +175,9 @@ private:
     GroundFn ground_;
     StationFn station_;
     float radius_ = kSnapRadius;
+    float sea_level_ = 0.0f;
+    bool  have_sea_ = false;
+    Ghost solve_water(const Aim& a, const PieceDef& d);
     float last_yaw_ = 0.0f;
     bool  have_last_ = false;
 };

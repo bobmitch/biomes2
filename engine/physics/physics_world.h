@@ -313,6 +313,13 @@ public:
     // Straight up at inVy. The only way to ask whether the UNDERSIDE of an
     // overhang is collision at all: walking cannot reach it.
     void launch_character(float vy);
+    // HELD: the character is carried (a raft's passenger, ADR-023) -- put
+    // at `feet` every step, dry, with no gravity and no water, until let go.
+    void set_character_held(bool on, const float feet[3] = nullptr) {
+        held_ = on;
+        if (on && feet) for (int k = 0; k < 3; ++k) held_at_[k] = feet[k];
+    }
+    bool character_held() const { return held_; }
     // A KNOCK (ADR-018): `v` m/s added to the player's own motion, its
     // horizontal part dying away over about a third of a second and its
     // vertical part a launch. What a blast does to whoever is standing in it.
@@ -325,6 +332,7 @@ public:
 
     // The sea. Set every frame, because time and sea state move.
     void set_sea(const SeaParams& s) { sea_ = s; }
+    const SeaParams& sea() const { return sea_; }
     // The GENERATED terrain's column height. Water is a half-space -- every
     // bit of air under sea level is water -- and this only weights its waves:
     // the deep sea's trains by the generated depth, and the beach's swash
@@ -480,6 +488,8 @@ private:
     float radius_ = 0.35f;
     float half_height_ = 0.50f;
     bool  crouched_ = false;
+    bool  held_ = false;
+    float held_at_[3] = {0, 0, 0};
 };
 
 }  // namespace engine

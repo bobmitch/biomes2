@@ -53,8 +53,48 @@ namespace build {
 // same reason, and the draw does not see their numbers at all: it is told
 // a LOOK (build_renderer.cpp's `look_kind`), where a cap and both corners
 // are roofs and a gable is a kind of its own in the eighth slot.
+// A RAFT is last of all (ADR-023): a piece TYPE for the menu, the recipe,
+// the ghost and the draw, and a VESSEL once placed -- engine/build/raft.h
+// owns it, not Structures, because everything Structures hangs off a
+// placement assumes the piece never moves.
 enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
-                       Gable, RoofCap, RoofHip, RoofValley, Spit, Rack };
+                       Gable, RoofCap, RoofHip, RoofValley, Spit, Rack, Raft };
+
+// HOW A RAFT SAILS (pieces.json `vessel`, ADR-023). Every speed is data,
+// because they get tuned in play. Forces in newtons, speeds in m/s, the
+// model's +z is the bow and +x the starboard side.
+struct VesselDef {
+    float mass_kg = 1000.0f;      // with the water it drags along (added mass)
+    float draft_m = 0.16f;        // the hull's bottom under the waterline (the origin)
+    float seat[3] = {0.0f, 0.2f, -0.95f};   // the passenger's feet, model space
+    // The four sail levels as shares of the sail's area: stowed, reefed,
+    // half, full. Stowed must be 0 -- the paddle steps are the stowed sail.
+    float sail_levels[4] = {0.0f, 1.0f / 3.0f, 2.0f / 3.0f, 1.0f};
+    float sail_force = 45.0f;     // N per (m/s)^2 of apparent wind, full sail, dead astern
+    float sail_side = 0.35f;      // the share of it that pushes sideways on a reach
+    float dead_deg = 45.0f;       // no drive within this of the wind's eye
+    float windage = 0.6f;          // N per (m/s)^2: the hull and the passenger, at any sail
+    float drag_fwd = 30.0f;       // N per (m/s)^2, fore and aft
+    float drag_side = 240.0f;     // ... and abeam: the logs resist sliding sideways
+    float drag_lin = 25.0f;       // N per m/s, both ways, so it comes to a stop
+    float paddle_n = 70.0f;       // the rudder sculled forward
+    float paddle_back_n = 45.0f;  // ... and backward
+    float max_speed = 6.0f;
+    float turn_still = 0.18f;     // rad/s of turn sculling in still water
+    float turn_per_ms = 0.30f;    // ... and more per m/s of way on her
+    float turn_max = 0.7f;
+    float turn_tau = 0.5f;        // seconds for the turn to answer the tiller
+    float heave_hz = 0.8f;         // how fast it follows the water's height ...
+    float tilt_hz = 0.7f;         // ... and its slope
+    float max_tilt_deg = 22.0f;   // pitch and roll are CLAMPED: it never capsizes
+    float ram_safe_ms = 1.3f;     // closing on land slower than this costs nothing
+    float ram_damage = 40.0f;     // health a m/s over it
+    float ram_cooldown_s = 0.6f;
+    float sink_s = 2.5f;          // settling under at zero health
+    float min_depth_m = 0.5f;     // water under the hull to be placed
+    float leave_m = 5.0f;         // how far off the hull dry ground may be to step onto
+    float board_m = 3.2f;         // reach from the hand to the hull to board it
+};
 
 // ---------------------------------------------------------------------------
 // THE PIECES THAT ARE NOT A BOX TO THE LIGHT. A gable is a triangle and a
@@ -388,7 +428,9 @@ struct PieceDef {
     // STAND on something -- a candle, and the furniture after it -- which
     // have no business on a lattice meant for walls: they go where you
     // point, on top of whatever is there, and snap to nothing.
-    enum class PlaceMode { Lattice, Surface };
+    // `Water` is a raft's (ADR-023): on still water, where the aim meets
+    // sea level, over enough depth -- and handed to engine/build/raft.h.
+    enum class PlaceMode { Lattice, Surface, Water };
     PlaceMode place = PlaceMode::Lattice;
     bool  burns() const { return light_lumens > 0.0f && light_range > 0.0f; }
     // WHAT IT BURNS, if it is a fire that goes out (pieces.json `fuel`):
@@ -426,6 +468,15 @@ struct PieceDef {
         return -1;
     }
     StationDef station;
+    // A RAFT (ADR-023): how it sails, which sail level this type draws
+    // (0 stowed .. 3 full), and the types drawing each level. The loader
+    // derives `id@1` .. `id@3` from the row; they have no recipe and are
+    // never in the menu. -1 for every other kind.
+    VesselDef vessel;
+    int sail = 0;
+    int sail_types[4] = {-1, -1, -1, -1};
+    bool vessel_variant = false;   // derived, not a row of its own
+    bool is_vessel() const { return kind == PieceKind::Raft; }
     std::vector<SnapPoint> snaps;
     // THE SCANS THIS TYPE WEARS, from its material by its kind: the
     // primary on a wall's outside, a floor's top and a roof's shakes, the

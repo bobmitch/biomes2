@@ -3401,9 +3401,33 @@ seed 0), and nothing in the game crosses water but swimming: about eight
 seconds of stamina, then drowning. The copper, the satyr shrine and the
 oracle tablet are on the start's own landmass by construction; the hermit's
 hut prefers it (183 of 200 seeds) but needs forest, so on the rest he is
-across water and cannot be reached. A raft or boat is the next piece of the
-early game this world now asks for. `validate`'s "on foot from spawn" is 18%
+across water and cannot be reached. `validate`'s "on foot from spawn" is 18%
 of land (was 27%).
+
+**The raft is built** (ADR-023, 2026-12-19, `--raft-test`), NOT YET PLAYED.
+What it leaves open:
+
+- **Every speed is a first guess.** Full sail runs at about 0.55 of the
+  wind, the paddle 1 m/s; a 210 m strait takes 72 s in a 6 m/s wind. In a
+  calm (58% of the time) it is a paddle at walking pace.
+- **The default weather's wind may be against the crossing**, and a square
+  sail cannot beat upwind by design: the answer is to paddle or wait.
+- **No repair.** The game has none; a rammed raft is taken back with the
+  hammer and rebuilt.
+- **The tiller and the rudder are not animated**, and the passenger sits in
+  the crouch pose (no sitting clip is used).
+- **It has no collider**: the player cannot stand on it unboarded, logs and
+  creatures pass through it, and nothing but the passenger's own blow
+  probe knows it is there. Creatures do not target it.
+- **The passenger cannot fall off** in a storm, and nothing aboard gets
+  wet.
+- **Only one raft has a passenger** (one player).
+- **The sail is drawn at four fixed shapes**; it does not swing to the
+  wind, and the stays and sheets do not move.
+- **Ramming is tested at 13 points of the hull's bottom** against the edited
+  field: a thin spit of rock between them is missed.
+- **The map does not mark a raft**, so one left on a far shore can be
+  lost.
 
 ## Placed rocks and terrain inside a room are lit as open ground
 

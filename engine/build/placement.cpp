@@ -135,6 +135,7 @@ Ghost Placement::solve(const Aim& a) {
     }
     const PieceDef& d = (*table_)[a.type];
     const float quantum = kTurnStep * kPi / 180.0f;
+    if (d.place == PieceDef::PlaceMode::Water) return solve_water(a, d);
 
     // --- 1. WHICH WAY IT FACES, which the snap never decides -------------
     // The wheel, plus a heading carried over from the last piece put
@@ -487,6 +488,80 @@ Ghost Placement::solve(const Aim& a) {
     // The station the RECIPE asks for, in reach of the player AND of where
     // the piece would go -- or someone standing at the edge of the ring
     // builds a wall fifty metres further out.
+    if (!a.station.empty() && station_) {
+        int level = 0;
+        g.station = station_(a.station, g.pos, level);
+        if (!g.station) {
+            g.why = "no " + a.station + " in reach";
+            return g;
+        }
+    }
+    g.ok = true;
+    return g;
+}
+
+// ON WATER (a raft, ADR-023): where the aim meets STILL water, the bow
+// pointing the way the player looks (and the wheel turning it), with at
+// least `min_depth_m` of water under the hull's middle and its four
+// corners -- the EDITED ground, so a channel dug from the sea is water --
+// and the recipe's station in reach of the player and of the raft. No
+// lattice and no join: a raft is never part of anything built.
+Ghost Placement::solve_water(const Aim& a, const PieceDef& d) {
+    Ghost g;
+    g.type = a.type;
+    const float quantum = kTurnStep * kPi / 180.0f;
+    float head = 0.0f;
+    if (std::fabs(a.dir[0]) > 1e-5f || std::fabs(a.dir[2]) > 1e-5f) head = std::atan2(a.dir[0], a.dir[2]);
+    head = std::floor(head / quantum + 0.5f) * quantum;
+    quat_yaw(head + float(a.turn) * quantum, g.rot);
+    if (!have_sea_ || !ground_) { g.why = "no sea"; return g; }
+    // The reach as a parameter along the eye's ray, as solve() turns it.
+    float t_reach = a.reach;
+    {
+        const float v[3] = {a.hand[0] - a.eye[0], a.hand[1] - a.eye[1], a.hand[2] - a.eye[2]};
+        const float along = dot3(v, a.dir);
+        const float perp2 = dot3(v, v) - along * along;
+        const float r2 = (a.reach + 4.0f) * (a.reach + 4.0f);
+        if (perp2 < r2) {
+            const float h = along + std::sqrt(r2 - perp2);
+            if (h > 0.0f) t_reach = h;
+        }
+    }
+    // Where the ray reaches sea level, if it does before the ground.
+    float t_sea = -1.0f;
+    if (a.dir[1] < -1e-4f) t_sea = (sea_level_ - a.eye[1]) / a.dir[1];
+    float t_ground = 1e30f;
+    if (a.has_ground) {
+        const float v[3] = {a.ground[0] - a.eye[0], a.ground[1] - a.eye[1], a.ground[2] - a.eye[2]};
+        t_ground = std::sqrt(dot3(v, v));
+    }
+    float t = t_sea;
+    if (t < 0.0f || t > t_reach) {
+        // Looking out over the water rather than down at it: the point at
+        // arm's length, dropped onto the water.
+        t = t_reach;
+    }
+    if (a.has_ground && t_ground < t && a.ground[1] > sea_level_) {
+        for (int k = 0; k < 3; ++k) g.pos[k] = a.ground[k];
+        g.why = "it must go in the water";
+        return g;
+    }
+    for (int k = 0; k < 3; ++k) g.pos[k] = a.eye[k] + a.dir[k] * t;
+    g.pos[1] = sea_level_;
+    // Water under the middle and the four corners of the hull.
+    const float sy = std::sin(head + float(a.turn) * quantum), cy = std::cos(head + float(a.turn) * quantum);
+    const float hw = 0.5f * d.w, hl = 0.5f * d.h;
+    const float pts[5][2] = {{0, 0}, {-hw, -hl}, {hw, -hl}, {-hw, hl}, {hw, hl}};
+    for (int i = 0; i < 5; ++i) {
+        // Model x is (cos, -sin) in the world and model z (sin, cos).
+        const float wx = g.pos[0] + pts[i][0] * cy + pts[i][1] * sy;
+        const float wz = g.pos[2] - pts[i][0] * sy + pts[i][1] * cy;
+        const float gy = ground_(wx, wz, sea_level_ + 2.0f);
+        if (gy > sea_level_ - d.vessel.min_depth_m) {
+            g.why = gy > sea_level_ ? "it must go in the water" : "the water is too shallow there";
+            return g;
+        }
+    }
     if (!a.station.empty() && station_) {
         int level = 0;
         g.station = station_(a.station, g.pos, level);

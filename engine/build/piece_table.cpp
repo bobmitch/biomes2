@@ -93,6 +93,12 @@ void axis_points(float lo, float hi, std::vector<float>& out) {
 
 void build_snaps(PieceDef& d) {
     std::vector<float> xs, ys, zs;
+    // A RAFT joins nothing (it is placed on water, ADR-023): one point, at
+    // its middle, because the loader insists every piece has one.
+    if (d.kind == PieceKind::Raft) {
+        d.snaps.push_back(SnapPoint());
+        return;
+    }
     // A ROOF CAP, A HIP AND A VALLEY are roofs, and theirs is a roof's
     // lattice: whole metres in PLAN, lifted onto the top surface -- r min,
     // r max, or the cap's two slopes -- so a corner's edges land on the
@@ -484,6 +490,145 @@ void build_rack(PieceDef& d) {
             float c2[3] = {c[0], c[1], c[2] - 0.008f}, e2[3] = {e[0], e[1], e[2] - 0.008f};
             add_quad_out(v, idx, a2, b2, c2, e2, back, kMatHide);
         }
+}
+
+// --- A RAFT, DRAWN (ADR-023) ----------------------------------------------
+// Shoddily roped-together logs with a leather sail: a row of logs along the
+// model's z (the bow is +z), two cross poles lashed over them with rope in
+// an X at every crossing, a mast stepped ahead of the middle with its yard,
+// the sail let down `sail` of its four levels (rolled on the yard when it is
+// stowed, and the reefed part rolled above it), and a tiller over the
+// starboard quarter on a rudder post down into the water. Everything is the
+// spit's plain round timber (`mat` 5); the rope and the leather are the
+// hide's own branch of build.hlsl (`mat` 3.2 and 3.4). The box is the whole
+// of it, mast and rudder included, so the draw's cull sphere holds the mast.
+const float kMatRope = 3.2f;
+const float kMatSail = 3.4f;
+
+void build_raft(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    FireRng rng;
+    rng.s = 0x7AF7u;   // every raft the same raft; the sail levels too
+    const float W = d.w, L = d.h, r = 0.5f * d.thickness;
+    int n = int(std::floor(W / d.thickness + 0.5f));
+    if (n < 3) n = 3;
+    // THE LOGS: uneven lengths and girths, a little out of line.
+    for (int i = 0; i < n; ++i) {
+        const float x = -0.5f * W + (float(i) + 0.5f) * W / float(n) + rng.in(-0.02f, 0.02f);
+        const float rad = r * rng.in(0.82f, 1.0f);
+        const float y = rng.in(-0.025f, 0.02f);
+        const float A[3] = {x + rng.in(-0.03f, 0.03f), y, -0.5f * L - rng.in(-0.1f, 0.14f)};
+        const float B[3] = {x + rng.in(-0.04f, 0.04f), y + rng.in(-0.02f, 0.02f), 0.5f * L + rng.in(-0.14f, 0.12f)};
+        add_log(v, idx, A, B, rad, 5.0f, 9);
+    }
+    // THE CROSS POLES, a little askew, and the rope lashing each crossing.
+    const float pole_y = r + 0.035f;
+    for (int c = 0; c < 2; ++c) {
+        const float zp = c == 0 ? -0.5f * L + 0.42f : 0.5f * L - 0.38f;
+        const float skew = rng.in(-0.06f, 0.06f);
+        const float A[3] = {-0.5f * W - 0.1f, pole_y, zp + skew};
+        const float B[3] = {0.5f * W + 0.08f, pole_y + rng.in(-0.015f, 0.015f), zp - skew};
+        add_log(v, idx, A, B, 0.05f, 5.0f, 7);
+        for (int i = 0; i < n; ++i) {
+            const float x = -0.5f * W + (float(i) + 0.5f) * W / float(n);
+            const float zc = zp + skew * (-2.0f * x / W);
+            const float k = rng.in(0.85f, 1.15f);
+            // An X over the crossing, from the log's side up over the pole.
+            const float a0[3] = {x - 0.09f * k, r * 0.35f, zc - 0.07f};
+            const float a1[3] = {x + 0.09f * k, pole_y + 0.045f, zc + 0.07f};
+            const float b0[3] = {x + 0.09f * k, r * 0.35f, zc - 0.07f};
+            const float b1[3] = {x - 0.09f * k, pole_y + 0.045f, zc + 0.07f};
+            add_log(v, idx, a0, a1, 0.013f, kMatRope, 5);
+            add_log(v, idx, b0, b1, 0.013f, kMatRope, 5);
+            // ... and the odd loose end hanging off it.
+            if (rng.next() < 0.3f) {
+                const float e1[3] = {x + rng.in(-0.12f, 0.12f), r * 0.1f, zc + rng.in(0.08f, 0.2f)};
+                add_log(v, idx, a1, e1, 0.01f, kMatRope, 4);
+            }
+        }
+    }
+    // THE MAST, ahead of the middle, a little off upright, and its stays.
+    const float mz = 0.35f;
+    const float mast_top = 2.55f;
+    const float foot[3] = {0.0f, r * 0.5f, mz};
+    const float top[3] = {0.03f, mast_top, mz - 0.04f};
+    add_log(v, idx, foot, top, 0.055f, 5.0f, 8);
+    {
+        const float bow[3] = {0.0f, r + 0.02f, 0.5f * L - 0.12f};
+        const float s1[3] = {0.5f * W - 0.12f, r + 0.02f, mz - 0.8f};
+        const float s2[3] = {-0.5f * W + 0.12f, r + 0.02f, mz - 0.8f};
+        const float t2[3] = {0.03f, mast_top - 0.12f, mz - 0.04f};
+        add_log(v, idx, t2, bow, 0.008f, kMatRope, 4);
+        add_log(v, idx, t2, s1, 0.008f, kMatRope, 4);
+        add_log(v, idx, t2, s2, 0.008f, kMatRope, 4);
+    }
+    // THE YARD across the mast's head, and the sail hung from it.
+    const float yard_y = mast_top - 0.2f;
+    const float yz = mz + 0.08f;
+    const float half = 0.85f;
+    {
+        const float A[3] = {-half, yard_y, yz}, B[3] = {half, yard_y + 0.03f, yz};
+        add_log(v, idx, A, B, 0.035f, 5.0f, 7);
+    }
+    const float share = d.vessel.sail_levels[d.sail < 0 ? 0 : (d.sail > 3 ? 3 : d.sail)];
+    const float drop = 1.8f;   // the sail's full depth
+    // What is ROLLED on the yard: all of it stowed, what is reefed away
+    // otherwise -- a thicker roll the more is taken in.
+    if (share < 0.999f) {
+        const float rr = 0.03f + 0.06f * (1.0f - share);
+        const float A[3] = {-half + 0.06f, yard_y - 0.03f - rr, yz + 0.02f};
+        const float B[3] = {half - 0.06f, yard_y - 0.02f - rr, yz + 0.02f};
+        add_log(v, idx, A, B, rr, kMatSail, 9);
+    }
+    if (share > 0.0f) {
+        const float H = drop * share;
+        const float vtop = yard_y - 0.05f - (share < 0.999f ? 0.06f + 0.12f * (1.0f - share) : 0.0f);
+        const int NU = 6, NV = 6;
+        auto at = [&](int i, int j, float o[3]) {
+            const float fu = float(i) / float(NU), fv = float(j) / float(NV);
+            // Bellied forward, more at the foot, and a skin is not a rectangle.
+            const float bow = (0.08f + 0.12f * share) * std::sin(3.14159265f * fu) *
+                              (0.35f + 0.65f * std::sin(1.4f * fv + 0.2f));
+            const float wob = 0.03f * std::sin(fv * 7.0f + fu * 2.0f);
+            o[0] = (-half + 0.05f) + (2.0f * half - 0.1f) * fu + (i == 0 ? wob : (i == NU ? -wob : 0.0f));
+            o[1] = vtop - H * fv;
+            o[2] = yz + 0.05f + bow;
+        };
+        for (int j = 0; j < NV; ++j)
+            for (int i = 0; i < NU; ++i) {
+                float a[3], b[3], c[3], e[3];
+                at(i, j, a); at(i + 1, j, b); at(i + 1, j + 1, c); at(i, j + 1, e);
+                const float front[3] = {0.0f, 0.0f, 1.0f}, back[3] = {0.0f, 0.0f, -1.0f};
+                add_quad_out(v, idx, a, b, c, e, front, kMatSail);
+                float a2[3] = {a[0], a[1], a[2] - 0.01f}, b2[3] = {b[0], b[1], b[2] - 0.01f};
+                float c2[3] = {c[0], c[1], c[2] - 0.01f}, e2[3] = {e[0], e[1], e[2] - 0.01f};
+                add_quad_out(v, idx, a2, b2, c2, e2, back, kMatSail);
+            }
+        // Its sheets, from the foot's corners down to the deck aft.
+        float fl[3], fr[3];
+        at(0, NV, fl); at(NU, NV, fr);
+        const float dl[3] = {-0.5f * W + 0.15f, r + 0.05f, mz - 0.9f};
+        const float dr[3] = {0.5f * W - 0.15f, r + 0.05f, mz - 0.9f};
+        add_log(v, idx, fl, dl, 0.008f, kMatRope, 4);
+        add_log(v, idx, fr, dr, 0.008f, kMatRope, 4);
+    }
+    // THE TILLER AND THE RUDDER, over the starboard quarter.
+    {
+        const float sx = 0.32f;
+        const float pivot[3] = {sx, r + 0.18f, -0.5f * L - 0.08f};
+        const float hand[3] = {sx - 0.04f, r + 0.32f, -0.5f * L + 0.75f};
+        add_log(v, idx, pivot, hand, 0.028f, 5.0f, 6);
+        const float low[3] = {sx, -0.5f, -0.5f * L - 0.38f};
+        add_log(v, idx, pivot, low, 0.04f, 5.0f, 6);
+        const float lo[3] = {sx - 0.025f, -0.62f, -0.5f * L - 0.62f};
+        const float hi[3] = {sx + 0.025f, -0.12f, -0.5f * L - 0.28f};
+        add_box(v, idx, lo, hi, 5.0f);
+        // The rope that holds the post to the stern log.
+        const float q0[3] = {sx - 0.08f, r * 0.3f, -0.5f * L + 0.02f};
+        const float q1[3] = {sx + 0.06f, r + 0.12f, -0.5f * L - 0.1f};
+        add_log(v, idx, q0, q1, 0.014f, kMatRope, 5);
+    }
 }
 
 // A quad of the DRAWN mesh, wound to face `out` whatever order the corners
@@ -1481,6 +1626,24 @@ void PieceTable::build_geometry(PieceDef& d) {
             build_rack(d);
             break;
         }
+        // A RAFT (ADR-023): the box is the whole of it, mast and rudder
+        // included -- the draw culls on it -- and what is drawn is logs,
+        // rope and a leather sail (build_raft).
+        case PieceKind::Raft: {
+            const float r = 0.5f * t;
+            const float lo[3] = {-0.5f * d.w - 0.1f, -0.62f, -0.5f * d.h - 0.62f};
+            const float hi[3] = {0.5f * d.w + 0.1f, 2.6f, 0.5f * d.h + 0.15f};
+            // ITS SIX FACES ARE A TOKEN: a raft is never placed, so the
+            // surface cache never gives it a tile -- it draws with the
+            // open-ground answer -- and a box the size of the raft would ask
+            // the loader's tile check for 3,664 texels it will never get. The
+            // cull extent (lo, hi) is the whole raft.
+            const float tlo[3] = {-0.25f, -r, -0.25f}, thi[3] = {0.25f, r, 0.25f};
+            add_box(d.verts, d.idx, tlo, thi);
+            for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            build_raft(d);
+            break;
+        }
         // THE PIECES THAT ARE NOT BOXES (GiPart in the header): their
         // `verts` are the lightmap's parallelograms only, and what they
         // draw, collide as and show the light are made beside them.
@@ -1537,6 +1700,12 @@ void PieceTable::build_geometry(PieceDef& d) {
     }
     d.gi_cp = 1.0f;
     d.gi_sp = 0.0f;
+    // A RAFT IS NEVER IN THE GI (it is never placed): its shape there is
+    // the token box its six faces are, so nothing derived from it lies.
+    if (d.kind == PieceKind::Raft) {
+        d.gi_c[0] = d.gi_c[1] = d.gi_c[2] = 0.0f;
+        d.gi_h[0] = 0.25f; d.gi_h[1] = 0.5f * d.thickness; d.gi_h[2] = 0.25f;
+    }
     if (d.kind == PieceKind::Roof45 || d.kind == PieceKind::Stair) {
         const float t = d.thickness;
         const float rise = d.rise > 0.0f ? d.rise : d.h;
@@ -1755,9 +1924,10 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "roof_icorner") d.kind = PieceKind::RoofValley;
             else if (kind == "spit") d.kind = PieceKind::Spit;
             else if (kind == "rack") d.kind = PieceKind::Rack;
+            else if (kind == "raft") d.kind = PieceKind::Raft;
             else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
                                                  "campfire, stair, gable, roof_cap, roof_ocorner, "
-                                                 "roof_icorner, spit or rack");
+                                                 "roof_icorner, spit, rack or raft");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -1919,7 +2089,59 @@ bool PieceTable::load(const char* path, std::string& error) {
                 const std::string pm = e.string("placement");
                 if (pm == "surface") d.place = PieceDef::PlaceMode::Surface;
                 else if (pm == "lattice") d.place = PieceDef::PlaceMode::Lattice;
-                else throw std::runtime_error(d.id + ": placement is lattice or surface");
+                else if (pm == "water") d.place = PieceDef::PlaceMode::Water;
+                else throw std::runtime_error(d.id + ": placement is lattice, surface or water");
+            }
+            // A RAFT (ADR-023) floats: it is placed on water and only there,
+            // and nothing else is.
+            if ((d.kind == PieceKind::Raft) != (d.place == PieceDef::PlaceMode::Water))
+                throw std::runtime_error(d.id + ": a raft is placed on water, and only a raft is");
+            if (e.has("vessel")) {
+                if (d.kind != PieceKind::Raft) throw std::runtime_error(d.id + ": only a raft has a vessel block");
+                const jsonlite::Value& vs = e.at("vessel");
+                VesselDef& V = d.vessel;
+                struct Key { const char* k; float* f; };
+                const Key keys[] = {
+                    {"mass_kg", &V.mass_kg}, {"draft_m", &V.draft_m}, {"sail_force", &V.sail_force},
+                    {"sail_side", &V.sail_side}, {"dead_deg", &V.dead_deg}, {"windage", &V.windage},
+                    {"drag_fwd", &V.drag_fwd}, {"drag_side", &V.drag_side}, {"drag_lin", &V.drag_lin},
+                    {"paddle_n", &V.paddle_n}, {"paddle_back_n", &V.paddle_back_n},
+                    {"max_speed", &V.max_speed}, {"turn_still", &V.turn_still},
+                    {"turn_per_ms", &V.turn_per_ms}, {"turn_max", &V.turn_max}, {"turn_tau", &V.turn_tau},
+                    {"heave_hz", &V.heave_hz}, {"tilt_hz", &V.tilt_hz}, {"max_tilt_deg", &V.max_tilt_deg},
+                    {"ram_safe_ms", &V.ram_safe_ms}, {"ram_damage", &V.ram_damage},
+                    {"ram_cooldown_s", &V.ram_cooldown_s}, {"sink_s", &V.sink_s},
+                    {"min_depth_m", &V.min_depth_m}, {"leave_m", &V.leave_m}, {"board_m", &V.board_m}};
+                // A TYPO IS REFUSED, never ignored: a speed that silently kept
+                // its default is a tuning session spent on nothing.
+                for (const auto& kv : vs.obj) {
+                    if (kv.first == "_note") continue;
+                    bool known = kv.first == "seat" || kv.first == "sail_levels";
+                    for (const Key& k : keys)
+                        if (kv.first == k.k) { known = true; *k.f = float(vs.number(k.k)); }
+                    if (!known) throw std::runtime_error(d.id + ": vessel has no key '" + kv.first + "'");
+                }
+                if (vs.has("seat")) {
+                    const jsonlite::Array& a = vs.array("seat");
+                    if (a.size() != 3) throw std::runtime_error(d.id + ": vessel.seat is [x, y, z]");
+                    for (int k = 0; k < 3; ++k) V.seat[k] = float(a[size_t(k)].num);
+                }
+                if (vs.has("sail_levels")) {
+                    const jsonlite::Array& a = vs.array("sail_levels");
+                    if (a.size() != 4) throw std::runtime_error(d.id + ": vessel.sail_levels is four shares");
+                    for (int k = 0; k < 4; ++k) V.sail_levels[k] = float(a[size_t(k)].num);
+                }
+                if (V.sail_levels[0] != 0.0f)
+                    throw std::runtime_error(d.id + ": vessel.sail_levels[0] is the stowed sail and must be 0");
+                for (int k = 1; k < 4; ++k)
+                    if (!(V.sail_levels[k] > V.sail_levels[k - 1]) || V.sail_levels[k] > 1.0f)
+                        throw std::runtime_error(d.id + ": vessel.sail_levels rise from 0 to at most 1");
+                if (V.mass_kg <= 0.0f || V.draft_m <= 0.0f || V.max_speed <= 0.0f || V.turn_tau <= 0.0f ||
+                    V.heave_hz <= 0.0f || V.tilt_hz <= 0.0f || V.sink_s <= 0.0f || V.max_tilt_deg <= 0.0f ||
+                    V.max_tilt_deg >= 60.0f || V.dead_deg < 0.0f || V.dead_deg >= 90.0f)
+                    throw std::runtime_error(d.id + ": vessel numbers out of range");
+            } else if (d.kind == PieceKind::Raft) {
+                throw std::runtime_error(d.id + ": a raft needs a vessel block");
             }
             // ADR-011 phase 0: the override and the window bit. Both
             // are read by nothing yet, so a row that sets one changes no
@@ -2014,9 +2236,11 @@ bool PieceTable::load(const char* path, std::string& error) {
                         break;
                     case PieceKind::Campfire:
                     case PieceKind::Spit:
-                    case PieceKind::Rack: break;
+                    case PieceKind::Rack:
+                    case PieceKind::Raft: break;
                 }
             }
+            const PieceDef proto = d;   // a raft's sail levels are built from it
             build_geometry(d);
             // A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE. Every placed
             // piece is drawn into every local light's shadow faces --
@@ -2038,6 +2262,22 @@ bool PieceTable::load(const char* path, std::string& error) {
             }
             if (d.snaps.empty()) throw std::runtime_error(d.id + ": no snap points");
             p_.push_back(d);
+            // A RAFT DRAWS ITS SAIL (ADR-023 decision 20): three more types,
+            // `id@1` .. `id@3`, the sail let down to each level. No recipe
+            // names them, so they are never in the menu.
+            if (d.kind == PieceKind::Raft) {
+                const int base = int(p_.size()) - 1;
+                for (int lvl = 1; lvl <= 3; ++lvl) {
+                    PieceDef vd = proto;
+                    vd.id = d.id + "@" + std::to_string(lvl);
+                    vd.sail = lvl;
+                    vd.vessel_variant = true;
+                    build_geometry(vd);
+                    p_.push_back(vd);
+                }
+                for (int lvl = 0; lvl <= 3; ++lvl)
+                    for (int k = 0; k < 4; ++k) p_[size_t(base + lvl)].sail_types[k] = base + k;
+            }
         }
         if (p_.empty()) throw std::runtime_error("no pieces");
     } catch (const std::exception& e) {

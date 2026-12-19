@@ -67,6 +67,7 @@
 #include "engine/build/structures.h"
 #include "engine/build/prefabs.h"
 #include "engine/build/build_bvh.h"
+#include "engine/build/raft.h"
 #include "engine/player/survival.h"
 #include "engine/player/swing.h"
 #include "engine/player/swing_volume.h"
@@ -218,6 +219,15 @@ float g_crouch_cam = 0.0f;
 
 bool first_person() { return g_cam_dist < kFirstPersonBelow; }
 
+// THE RAFTS (docs/adr-023-raft.md): what has been launched, and the one the
+// player sits in. Declared up here because the character's animation and
+// the camera have to know whether it is seated; everything else about them
+// is with the building code below.
+engine::build::Rafts g_rafts;
+const engine::build::Raft* raft_aboard() {
+    return g_rafts.aboard() ? g_rafts.find(g_rafts.aboard()) : nullptr;
+}
+
 // The wheel: in walk mode the camera's distance, 15% a notch, through first
 // person at the near end; in flight, the flying speed.
 void zoom(float notches) {
@@ -248,7 +258,15 @@ void update_character(float dt, float t, float vx, float vz) {
     for (int k = 0; k < 3; ++k) g_prev_feet[k] = g_feet[k];
     g_have_prev_feet = true;
     g_char_speed += (speed - g_char_speed) * (1.0f - std::exp(-12.0f * dt));
-    if (first_person()) {
+    // SEATED ON A RAFT: crouched at the tiller, still, facing the bow --
+    // the raft's way is not a stride.
+    const engine::build::Raft* raft = raft_aboard();
+    if (raft) {
+        g_char_speed = 0.0f;
+        g_char_yaw = raft->yaw;
+    }
+    if (raft) {
+    } else if (first_person()) {
         g_char_yaw = g_camera.yaw;
     } else if (vx * vx + vz * vz > 0.01f) {
         // Turn towards the way we are going, the short way round, quickly.
@@ -266,7 +284,8 @@ void update_character(float dt, float t, float vx, float vz) {
     in.vertical = vy;
     in.time = t;
     in.torch = g_renderer.carried_torch();
-    in.crouch = g_crouch;
+    in.crouch = g_crouch || raft != nullptr;
+    if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
     g_anim.update(in);
 }
 
@@ -2097,6 +2116,22 @@ void build_place() {
         hud_say(engine::player::Survival::craft_message(c));
         return;
     }
+    // A RAFT IS LAUNCHED, not placed (ADR-023): the vessels own it.
+    if (g_pieces[g_ghost.type].is_vessel()) {
+        const float yaw = 2.0f * std::atan2(g_ghost.rot[1], g_ghost.rot[3]);
+        const uint32_t rid = g_rafts.add(g_ghost.type, g_ghost.pos, yaw);
+        if (!rid) {
+            g_surv.refund(r);
+            hud_say("Cannot launch it there");
+            return;
+        }
+        g_build_turn = 0;
+        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Build,
+                             "Launched a raft.", std::string(), true);
+        hud_say("Launched the raft");
+        sound("build_place", g_ghost.pos);
+        return;
+    }
     const uint32_t id = g_structures.place(g_ghost.type, g_ghost.pos, g_ghost.rot,
                                            g_surv.game_seconds(), g_ghost.grounded);
     if (!id) {
@@ -2129,8 +2164,11 @@ int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left
 void cook_spill_at(uint32_t id);   // with the cooking station's E, below
 float fire_fuel_left(uint32_t id);
 
+bool raft_remove();   // the raft's glue, below
+
 // Right click with the hammer: take it back, in full.
 void build_remove() {
+    if (raft_remove()) return;
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
@@ -2170,6 +2208,258 @@ void build_remove() {
     if (q) sound("build_remove", q->pos);
     g_structures.remove(id);
     hud_say("Took back the " + lower_case(name));
+}
+
+// --- The raft (docs/adr-023-raft.md) ------------------------------------
+// A piece TYPE for the menu, the recipe, the ghost and the draw; a VESSEL
+// (engine/build/raft.h) once it is on the water. This is the glue: the
+// world it floats in, boarding and stepping off through E, the ladder and
+// the tiller, the passenger held at the seat, the hull taking blows.
+uint64_t g_raft_rams = 0;          // the reports: times it rammed the land
+float    g_raft_rammed = 0.0f;     // ... and what that cost it
+uint64_t g_raft_struck = 0;        // creature blows it took
+uint64_t g_raft_sunk = 0;
+bool     g_raft_key_w = false, g_raft_key_s = false;   // the ladder steps on the press
+
+float raft_sea_level() { return g_renderer.world().params().sea_level; }
+
+// The water over a point, as the swimmer floats on it -- the same sea, the
+// same clock (physics was handed both this frame by sync_sea) and the same
+// rule: the generated column's depth weights the waves, so dug water is calm.
+float raft_water_y(float x, float z) {
+    const float lvl = raft_sea_level();
+    const engine::SeaParams& sp = g_physics.sea();
+    if (!sp.on) return lvl;
+    const float ground = g_renderer.world().height(x, z);
+    const float depth = lvl - ground;
+    const float bottom = lvl - 0.16f;
+    return lvl + ww_sea_at(x, z, sp.time, sp.sea, sp.swash, depth, ground - bottom);
+}
+
+void rafts_setup() {
+    g_rafts.init(&g_pieces);
+    g_placement.set_sea_level(raft_sea_level());
+    g_rafts.set_world(
+        raft_water_y,
+        [](float x, float z, float out[2]) {
+            // The weather's wind times the GUST FIELD at the raft: the
+            // function the grass bends in and the smoke drifts on.
+            const engine::WeatherState& w = g_renderer.weather_state();
+            const float g = wind_gust_at(x, z, w.wind_dir[0], w.wind_dir[1], w.gust, w.drift[0],
+                                         w.drift[1], float(g_renderer.weather_time()));
+            out[0] = w.wind_dir[0] * w.wind_speed * g;
+            out[1] = w.wind_dir[1] * w.wind_speed * g;
+        },
+        [](float x, float y, float z) { return g_renderer.edited_density(x, y, z) > 0.0f; },
+        [](float x, float z, float from_y) { return g_renderer.ground_below(x, z, from_y); });
+}
+
+// The recipe that makes a raft of this type, for the hammer's refund.
+int raft_recipe(int type) {
+    if (!g_recipes_ok || !g_pieces.valid(type)) return -1;
+    const std::string& id = g_pieces[type].id;
+    for (int i = 0; i < g_recipes.size(); ++i)
+        if (g_recipes[i].builds() && g_recipes[i].piece == id) return i;
+    return -1;
+}
+
+// The raft E would board: the one the crosshair is on within the hand's
+// reach of its hull, or failing that the one the body is right beside (a
+// swimmer at its side, looking anywhere).
+uint32_t aim_raft() {
+    if (!g_walk || !g_rafts.ready() || g_rafts.aboard()) return 0;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    float back = 0.0f;
+    for (int k = 0; k < 3; ++k) back += (hand[k] - eye[k]) * (hand[k] - eye[k]);
+    back = std::sqrt(back);
+    float t = 0.0f;
+    const uint32_t id = g_rafts.ray(eye, fwd, back + 6.0f, t);
+    if (id) {
+        const engine::build::Raft* r = g_rafts.find(id);
+        const float hit[3] = {eye[0] + fwd[0] * t, eye[1] + fwd[1] * t, eye[2] + fwd[2] * t};
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k) d2 += (hit[k] - hand[k]) * (hit[k] - hand[k]);
+        if (r && std::sqrt(d2) <= g_rafts.def(*r).vessel.board_m) return id;
+    }
+    const float body[3] = {g_feet[0], g_feet[1] + 0.8f, g_feet[2]};
+    for (const engine::build::Raft& r : g_rafts.list())
+        if (!r.sinking && g_rafts.hull_distance(r, body) < 1.0f) return r.id;
+    return 0;
+}
+
+void raft_hold_passenger() {
+    const engine::build::Raft* r = raft_aboard();
+    if (!r) {
+        if (g_physics.character_held()) g_physics.set_character_held(false);
+        return;
+    }
+    float seat[3];
+    g_rafts.seat(*r, seat);
+    g_physics.set_character_held(true, seat);
+    for (int k = 0; k < 3; ++k) g_feet[k] = seat[k];
+}
+
+void raft_board(uint32_t id) {
+    g_rafts.board(id);
+    g_crouch = false;
+    raft_hold_passenger();
+    const engine::build::Raft* r = raft_aboard();
+    if (r) g_physics.place_character(g_feet[0], g_feet[1], g_feet[2]);
+    hud_say("Aboard the raft -- [W/S] sail   [A/D] tiller   [E] step off");
+    sound("footstep_wood", g_feet);
+}
+
+// Off the raft: onto the nearest dry ground in reach of the hull, else into
+// the water at its side. True if it was dry ground.
+bool raft_leave() {
+    const engine::build::Raft* r = raft_aboard();
+    if (!r) return false;
+    float p[3];
+    const bool dry = g_rafts.step_off_point(*r, p);
+    if (!dry) {
+        // Over the side, abeam, at the water.
+        const float cy = std::cos(r->yaw), sy = std::sin(r->yaw);
+        const float off = 0.5f * g_rafts.def(*r).w + 0.9f;
+        p[0] = r->pos[0] + cy * off;
+        p[2] = r->pos[2] - sy * off;
+        p[1] = r->water_y - 1.2f;
+    }
+    g_rafts.leave();
+    g_physics.set_character_held(false);
+    g_physics.place_character(p[0], p[1] + (dry ? 0.05f : 0.0f), p[2]);
+    for (int k = 0; k < 3; ++k) g_feet[k] = p[k];
+    hud_say(dry ? "You step ashore" : "You slip over the side");
+    return dry;
+}
+
+// The tiller (A / D, held) and the ladder (W / S, on the press).
+const char* raft_ladder_name(int l) {
+    static const char* const n[] = {"paddling back", "stopped", "paddling", "reefed sail", "half sail", "full sail"};
+    return n[l + 1];
+}
+void raft_controls(bool keys) {
+    if (!raft_aboard()) return;
+    const bool w = keys && (GetAsyncKeyState('W') & 0x8000) != 0;
+    const bool s = keys && (GetAsyncKeyState('S') & 0x8000) != 0;
+    const bool a = keys && (GetAsyncKeyState('A') & 0x8000) != 0;
+    const bool d = keys && (GetAsyncKeyState('D') & 0x8000) != 0;
+    if (w && !g_raft_key_w) { g_rafts.step_ladder(+1); hud_say(raft_ladder_name(raft_aboard()->ladder)); }
+    if (s && !g_raft_key_s) { g_rafts.step_ladder(-1); hud_say(raft_ladder_name(raft_aboard()->ladder)); }
+    g_raft_key_w = w;
+    g_raft_key_s = s;
+    g_rafts.steer((d ? 1.0f : 0.0f) - (a ? 1.0f : 0.0f));
+}
+
+// A blow on a raft (a creature's, decision 12).
+void raft_take_blow(uint32_t id, float dmg) {
+    const engine::build::Raft* r = g_rafts.find(id);
+    if (!r) return;
+    ++g_raft_struck;
+    const float at[3] = {r->pos[0], r->pos[1] + 0.1f, r->pos[2]};
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    g_renderer.emit_particles("wood_chip", at, up);
+    sound("hit_piece", at);
+    g_rafts.damage(id, dmg);
+}
+
+// A frame of every raft: the step, what it rammed, who was thrown off, what
+// went under; the passenger to the seat; the draw.
+void raft_frame(float dt) {
+    if (!g_rafts.ready()) return;
+    {
+        const engine::SeaParams& sp = g_physics.sea();
+        g_rafts.set_dry_level(raft_sea_level() + (sp.on ? sp.swash.runup : 0.0f));
+    }
+    g_rafts.step(dt);
+    for (const engine::build::Rafts::Ram& rm : g_rafts.rams()) {
+        ++g_raft_rams;
+        g_raft_rammed += rm.damage;
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("wood_chip", rm.at, up);
+        sound("hit_piece", rm.at);
+        const engine::build::Raft* r = g_rafts.find(rm.id);
+        char b[96];
+        std::snprintf(b, sizeof b, "The raft strikes the shore (%.0f/%.0f)", r ? double(r->health) : 0.0,
+                      r ? double(g_rafts.def(*r).health) : 0.0);
+        if (r && rm.id == g_rafts.aboard()) hud_say(b);
+    }
+    g_rafts.rams().clear();
+    for (uint32_t id : g_rafts.thrown()) {
+        (void)id;
+        // THROWN OFF (decision 11): into the water where they sat, with
+        // everything they carry -- a raft has no hold.
+        g_physics.set_character_held(false);
+        g_physics.place_character(g_feet[0], g_feet[1] - 1.0f, g_feet[2]);
+        g_feet[1] -= 1.0f;
+        hud_say("The raft breaks up under you");
+        sound("log_land", g_feet);
+    }
+    g_rafts.thrown().clear();
+    for (const engine::build::Rafts::Sunk& k : g_rafts.sunk()) {
+        ++g_raft_sunk;
+        (void)k;
+    }
+    g_rafts.sunk().clear();
+    raft_hold_passenger();
+    std::vector<engine::build::BuildExtra> ex;
+    for (const engine::build::Raft& r : g_rafts.list()) {
+        engine::build::BuildExtra x;
+        x.type = g_rafts.draw_type(r);
+        for (int k = 0; k < 3; ++k) x.pos[k] = r.pos[k];
+        g_rafts.rotation(r, x.rot);
+        ex.push_back(x);
+    }
+    g_renderer.builds().set_extras(ex);
+}
+
+// What E says aboard, and near one.
+std::string raft_prompt() {
+    if (const engine::build::Raft* r = raft_aboard()) {
+        const float sp = std::sqrt(r->vel[0] * r->vel[0] + r->vel[1] * r->vel[1]);
+        const float ws = std::sqrt(r->wind[0] * r->wind[0] + r->wind[1] * r->wind[1]);
+        char b[200];
+        std::snprintf(b, sizeof b, "Raft: %s, %.1f m/s, wind %.1f m/s, hull %.0f/%.0f   "
+                      "[W/S] sail   [A/D] tiller   [E] step off",
+                      raft_ladder_name(r->ladder), double(sp), double(ws), double(r->health),
+                      double(g_rafts.def(*r).health));
+        return b;
+    }
+    if (const uint32_t id = aim_raft()) {
+        const engine::build::Raft* r = g_rafts.find(id);
+        char b[96];
+        std::snprintf(b, sizeof b, "[E] Board the raft   (hull %.0f/%.0f)", double(r->health),
+                      double(g_rafts.def(*r).health));
+        return b;
+    }
+    return std::string();
+}
+
+// The hammer's middle click at a raft: taken back for its full cost, like
+// any piece -- but not from under someone.
+bool raft_remove() {
+    if (!g_rafts.ready()) return false;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    float back = 0.0f;
+    for (int k = 0; k < 3; ++k) back += (hand[k] - eye[k]) * (hand[k] - eye[k]);
+    float t = 0.0f;
+    const uint32_t id = g_rafts.ray(eye, fwd, std::sqrt(back) + kBuildReach, t);
+    if (!id) return false;
+    if (g_rafts.aboard() == id) { hud_say("Step off it first"); return true; }
+    const engine::build::Raft* r = g_rafts.find(id);
+    const int rec = raft_recipe(r->type);
+    if (rec >= 0 && g_surv_ok) g_surv.refund(rec);
+    sound("build_remove", r->pos);
+    g_rafts.remove(id);
+    hud_say("Took back the raft");
+    return true;
 }
 
 // --- Sites that mean something (ADR-015 phase 5) --------------------------------
@@ -2483,6 +2773,9 @@ void pick_up() {
         uint32_t npc = 0;
         if (aim_npc(npc)) { talk_to(npc); return; }
     }
+    // THE RAFT (ADR-023): aboard, E steps off; beside one, E boards it.
+    if (raft_aboard()) { raft_leave(); return; }
+    if (const uint32_t raft = aim_raft()) { raft_board(raft); return; }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
@@ -2604,6 +2897,9 @@ bool bare_handed();
 void update_prompt() {
     g_prompt.clear();
     if (!g_captured || g_paused) return;
+    // Aboard a raft the prompt is the raft's: the sail, the way on her,
+    // the wind and the hull.
+    if (raft_aboard()) { g_prompt = raft_prompt(); return; }
     // With the hammer out the crosshair is the BUILD line: what is in
     // hand, and why it cannot go where you are pointing. The build menu
     // (right mouse) is where the piece is chosen; this is what the wheel's
@@ -2637,6 +2933,10 @@ void update_prompt() {
             g_prompt = "[E] Talk to the " + lower_case(npc_name(npc));
             return;
         }
+    }
+    {
+        const std::string rp = raft_prompt();
+        if (!rp.empty()) { g_prompt = rp; return; }
     }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
@@ -5319,6 +5619,23 @@ void combat_frame(float dt) {
         probe_set = true;
         g_combat.set_build_probe([](const float from[3], const float dir[3], float reach,
                                     float damage, float player_d) {
+            // A RAFT'S PASSENGER (ADR-023 decision 12): a creature in the
+            // water cannot reach over the hull, so a blow at someone aboard
+            // from below the deck lands on the raft.
+            if (const engine::build::Raft* raft = raft_aboard()) {
+                if (from[1] < raft->pos[1] + 0.6f && g_rafts.hull_distance(*raft, from) <= reach) {
+                    raft_take_blow(raft->id, damage);
+                    return true;
+                }
+            }
+            {
+                float rt = 0.0f;
+                const uint32_t rid = g_rafts.ready() ? g_rafts.ray(from, dir, reach, rt) : 0;
+                if (rid && (player_d < 0.0f || rt < player_d)) {
+                    raft_take_blow(rid, damage);
+                    return true;
+                }
+            }
             if (!g_build_ok) return false;
             uint32_t id = 0;
             float dist = 0.0f;
@@ -5956,7 +6273,8 @@ bool save_world(const std::string& dir, std::string& err) {
            (!g_build_ok || g_structures.save((dir + "/structures.bin").c_str(), fid, err)) &&
            (!g_creatures_ok || g_creatures.save((dir + "/mobs.bin").c_str(), err)) &&
            g_world_state.save((dir + "/world_state.txt").c_str(), fid, err) &&
-           g_mining.save((dir + "/mined.bin").c_str(), fid, err);
+           g_mining.save((dir + "/mined.bin").c_str(), fid, err) &&
+           (!g_build_ok || g_rafts.save(dir + "/rafts.txt", fid, err));
 }
 
 // What has been mined, onto the rock field: every node part broken or gone.
@@ -6030,6 +6348,14 @@ WorldLoad load_world(const std::string& dir) {
     r.mismatch = r.mismatch || mis;
     apply_mined();
     (void)ok8;
+    // The rafts (ADR-023): where they were left, and whether the player
+    // was aboard one. A world with no rafts.txt has none.
+    if (g_build_ok) {
+        std::string rerr;
+        if (!g_rafts.load(dir + "/rafts.txt", fid, rerr) && r.err.empty()) r.err = rerr;
+        if (raft_aboard()) raft_hold_passenger();
+        else g_physics.set_character_held(false);
+    }
     if (g_nav_ok) g_nav.invalidate_all();
     r.any = r.any || ok1 || ok2 || ok3 || ok4 || ok5 || ok6 ||
             engine::saves::file_exists(dir + "/world_state.txt");
@@ -6261,6 +6587,9 @@ void die_and_wake() {
                     engine::player::Survival::MarkBy::Engine, 0);
     float wake[3];
     g_last_death_bed = wake_point(wake);
+    // Off any raft they died on (ADR-023): a passenger is held at the seat.
+    g_rafts.leave();
+    g_physics.set_character_held(false);
     g_physics.place_character(wake[0], wake[1], wake[2]);
     g_have_prev_feet = false;
     g_surv.respawn();
@@ -7767,6 +8096,12 @@ bool reload_pieces(std::string& note) {
         g_structures.clear();
     }
     const engine::build::PieceTable previous = g_pieces;
+    const char* rtmp = "build/reload_rafts.tmp";
+    bool rafts_saved = false;
+    {
+        std::string re;
+        rafts_saved = g_rafts.ready() && g_rafts.save(rtmp, fid, re);
+    }
     g_pieces = fresh;
     std::string missing_scan, rerr;
     if (!g_renderer.reload_builds(&g_pieces, missing_scan, rerr)) {
@@ -7784,6 +8119,14 @@ bool reload_pieces(std::string& note) {
     }
     g_structures.init(&g_pieces, &g_physics);
     g_placement.init(&g_pieces, &g_structures);
+    // The rafts go round a save too, their types by id (the indices moved):
+    // written before the table was swapped, read back after.
+    {
+        std::string re;
+        rafts_setup();
+        if (rafts_saved) g_rafts.load(rtmp, fid, re);
+        std::remove(rtmp);
+    }
     if (had) {
         std::string le;
         bool mismatch = false;
@@ -20461,6 +20804,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // --dive-test (ADR-015 phase 7): the tin bed nearest the spawn, dived to
     // with and without the Gift, through the real physics.
     const bool dive_mode = hl.find("--dive-test") != std::string::npos;
+    // --raft-test (docs/adr-023-raft.md): the raft from its recipe to a
+    // strait crossed, through the window's own build and E paths.
+    const bool raft_mode = hl.find("--raft-test") != std::string::npos;
     const bool craft_mode = hl.find("--craft-test") != std::string::npos;
     const bool skills_mode = hl.find("--skills-test") != std::string::npos;
     const bool audio_mode = hl.find("--audio-test") != std::string::npos;
@@ -20512,7 +20858,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || dive_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
+                          pit_mode || survival_mode || dive_mode || raft_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
@@ -20946,6 +21292,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     return g_structures.station_for(name, me, at, level);
                 });
                 g_renderer.set_structures(&g_structures);
+                rafts_setup();
             }
             if (FILE* sf = std::fopen("build/startup.txt", "a")) {
                 if (g_build_ok)
@@ -35935,6 +36282,775 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         return 0;
     }
 
+    if (raft_mode) {
+        // --raft-test (docs/adr-023-raft.md): the raft from its row to a
+        // strait crossed. A the table and the loader's refusals; B a raft
+        // launched through build_frame / build_place, refused on land and
+        // out of a bench's reach; D the four sail levels before the wind, a
+        // beam and a head wind, the paddle in a calm and the tiller; E the
+        // waves; C boarded through E (update_prompt, pick_up); F ramming the
+        // shore; G a mimic's blow; J a save and a load aboard; K a real
+        // strait near the spawn crossed by an autopilot on the tiller and the
+        // ladder alone; I the hammer's refund; H sinking.
+        std::remove("build/raft_test.txt");
+        FILE* f = std::fopen("build/raft_test.txt", "w");
+        int fails = 0;
+        auto check = [&](bool ok, const std::string& what) {
+            std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+            std::fflush(f);
+            if (!ok) ++fails;
+        };
+        char buf[600];
+        const engine::WorldGpu& wg = g_renderer.world();
+        const float sea = wg.params().sea_level;
+        const float kPiF = 3.14159265f;
+        g_renderer.set_vsync(false);
+        g_renderer.set_rain_on(false);
+        g_walk = true;
+        g_captured = true;
+        g_paused = false;
+        double T = 0.0;
+        const float dt = 1.0f / 60.0f;
+        auto render = [&]() {
+            MSG m = {};
+            while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, float(T), v);
+            g_renderer.render(v);
+        };
+        auto still = [&](const char* path) {
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, float(T), v);
+            std::string err;
+            check(g_renderer.capture(v, path, err), std::string(path) + " " + err);
+        };
+        // A frame of the game as the window runs it: the rafts, then physics
+        // (the sea at this clock, the passenger held at the seat).
+        auto frame = [&](bool draw) {
+            T += dt;
+            raft_frame(dt);
+            step_window_physics(dt, float(T), 0.0f, 0.0f, false, 0.0f);
+            // The body, as the window poses and draws it (seated aboard).
+            update_character(dt, float(T), 0.0f, 0.0f);
+            publish_character();
+            build_frame(0.0f);
+            if (draw) render();
+        };
+        // The rafts alone, on the CPU: the sea at this clock and a step.
+        auto sim = [&](float secs, const std::function<void()>& each) {
+            const int n = int(secs / dt + 0.5f);
+            for (int i = 0; i < n; ++i) {
+                T += dt;
+                sync_sea(float(T));
+                g_rafts.step(dt);
+                for (const engine::build::Rafts::Ram& rm : g_rafts.rams()) { ++g_raft_rams; g_raft_rammed += rm.damage; }
+                g_rafts.rams().clear();
+                g_rafts.thrown().clear();
+                g_rafts.sunk().clear();
+                if (each) each();
+            }
+        };
+        // The wind blowing the way (dx, dz), at `mps`. The weather's heading
+        // is 0 along +x, 90 degrees along +z, and must not be negative.
+        auto wind = [&](float mps, float dx, float dz) {
+            float h = std::atan2(dz, dx);
+            if (h < 0.0f) h += 2.0f * kPiF;
+            g_renderer.weather().set_wind(mps);
+            g_renderer.weather().set_heading(h);
+            g_renderer.weather().set_swell(0.0f);
+            sync_sea(float(T));
+        };
+        auto inv_of = [&](const char* id) { const int i = g_items.find(id); return i >= 0 ? g_surv.inventory().count_of(i) : -1; };
+        auto bag_of = [&]() {
+            std::vector<std::pair<int, int>> b;
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (!g_surv.inventory().at(i).empty())
+                    b.push_back(std::make_pair(g_surv.inventory().at(i).item, g_surv.inventory().at(i).count));
+            return b;
+        };
+        auto aim_at = [&](const float tgt[3]) {
+            float head[3];
+            chop_origin(head);
+            float dir[3] = {tgt[0] - head[0], tgt[1] - head[1], tgt[2] - head[2]};
+            const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            for (int k = 0; k < 3; ++k) dir[k] /= dl;
+            g_camera.yaw = std::atan2(dir[0], dir[2]);
+            g_camera.pitch = std::asin(dir[1]);
+            g_camera.x = head[0] - dir[0] * g_cam_dist;
+            g_camera.y = head[1] - dir[1] * g_cam_dist;
+            g_camera.z = head[2] - dir[2] * g_cam_dist;
+        };
+        auto put_player = [&](float x, float z) {
+            const float gy = g_renderer.ground_below(x, z, sea + 40.0f);
+            g_physics.set_character_held(false);
+            g_physics.place_character(x, gy + 0.05f, z);
+            g_feet[0] = x; g_feet[1] = gy + 0.05f; g_feet[2] = z;
+            for (int i = 0; i < 20; ++i) frame(false);
+        };
+        auto finish = [&]() {
+            std::fprintf(f, fails ? "\nFAILED: %d failed\n" : "\nALL PASSED: %d failed\n", fails);
+            std::fclose(f);
+            g_renderer.shutdown();
+            g_physics.shutdown();
+            return fails;
+        };
+
+        // --- A. the table ---------------------------------------------------
+        std::fprintf(f, "A. the row, its sail types and the loader's refusals\n");
+        const int rt = g_build_ok ? g_pieces.find("raft") : -1;
+        check(rt >= 0 && g_pieces[rt].is_vessel() && g_pieces[rt].place == engine::build::PieceDef::PlaceMode::Water,
+              "pieces.json has a raft, placed on water");
+        if (rt < 0) return finish();
+        {
+            const engine::build::PieceDef& d = g_pieces[rt];
+            bool ok = true;
+            for (int k = 0; k < 4; ++k) {
+                const int t = d.sail_types[k];
+                ok = ok && g_pieces.valid(t) && g_pieces[t].sail == k && g_pieces[t].is_vessel() &&
+                     (k == 0 ? (t == rt && !g_pieces[t].vessel_variant) : g_pieces[t].vessel_variant) &&
+                     !g_pieces[t].draw_idx.empty();
+            }
+            std::snprintf(buf, sizeof buf, "four sail types drawn (%zu, %zu, %zu, %zu triangles: stowed, reefed, half, full)",
+                          g_pieces[d.sail_types[0]].draw_idx.size() / 3, g_pieces[d.sail_types[1]].draw_idx.size() / 3,
+                          g_pieces[d.sail_types[2]].draw_idx.size() / 3, g_pieces[d.sail_types[3]].draw_idx.size() / 3);
+            check(ok, buf);
+            int named = 0;
+            for (int i = 0; i < g_recipes.size(); ++i)
+                if (g_recipes[i].builds() && g_recipes[i].piece.find("raft@") != std::string::npos) ++named;
+            check(named == 0, "no recipe names a derived sail type");
+            const int rr = g_recipes.find("raft");
+            int w = 0, l = 0, wo = 0;
+            if (rr >= 0)
+                for (const auto& c : g_recipes[rr].cost) {
+                    if (c.item == "wood") w = c.count;
+                    if (c.item == "leather") l = c.count;
+                    if (c.item == "wool") wo = c.count;
+                }
+            std::snprintf(buf, sizeof buf, "the recipe: %d wood, %d leather, %d wool, at a workbench", w, l, wo);
+            check(rr >= 0 && g_recipes[rr].station == "workbench" && w == 50 && l == 12 && wo == 6 &&
+                  g_recipes[rr].cost.size() == 3, buf);
+            // Refusals, on a table of its own.
+            struct Bad { const char* why; const char* row; const char* says; };
+            const Bad bads[] = {
+                {"a raft with no vessel block", R"({"id":"r","shape":{"kind":"raft","w":2,"h":3,"thickness":0.3},"placement":"water"})", "vessel block"},
+                {"a wall placed on water", R"({"id":"r","shape":{"kind":"wall","w":2,"h":2},"placement":"water"})", "only a raft"},
+                {"a raft on land", R"({"id":"r","shape":{"kind":"raft","w":2,"h":3,"thickness":0.3},"vessel":{}})", "only a raft"},
+                {"a vessel key nobody reads", R"({"id":"r","shape":{"kind":"raft","w":2,"h":3,"thickness":0.3},"placement":"water","vessel":{"speedy":3}})", "speedy"},
+                {"a stowed sail that is not 0", R"({"id":"r","shape":{"kind":"raft","w":2,"h":3,"thickness":0.3},"placement":"water","vessel":{"sail_levels":[0.2,0.4,0.6,1]}})", "stowed"},
+            };
+            for (const Bad& b : bads) {
+                const char* path = "build/raft_test_pieces.json";
+                if (FILE* pf = std::fopen(path, "w")) {
+                    std::fprintf(pf, "{\"materials\":[{\"id\":\"wood\",\"albedo\":\"#73502f\"}],\"pieces\":[%s]}", b.row);
+                    std::fclose(pf);
+                }
+                engine::build::PieceTable t;
+                std::string err;
+                const bool loaded = t.load(path, err);
+                check(!loaded && err.find(b.says) != std::string::npos, std::string("refused: ") + b.why + " (" + err + ")");
+                std::remove(path);
+            }
+        }
+
+        // --- the STRAIT: from the spawn, along every 5 degrees, the first
+        // water and the land beyond it. The shortest crossing of 150-650 m
+        // with deep water through its middle and land behind both shores.
+        struct Strait { float a[2], b[2], u[2], len; bool ok; };
+        Strait best = {};
+        best.len = 1e30f;
+        // ... and the WIDEST water, for the sailing trials: a raft running
+        // at 4 m/s for 40 s needs 160 m of sea ahead of it.
+        float open_mid[3] = {0.0f, sea, 0.0f};
+        float open_len = 0.0f;
+        for (int bi = 0; bi < 72; ++bi) {
+            const float ang = 2.0f * kPiF * float(bi) / 72.0f;
+            const float u[2] = {std::sin(ang), std::cos(ang)};
+            float a[2] = {0, 0}, b[2] = {0, 0};
+            int phase = 0;
+            bool deep = true;
+            std::vector<float> shoal;
+            for (float r = 0.0f; r < 2500.0f; r += 2.0f) {
+                const float x = g_spawn.x + u[0] * r, z = g_spawn.z + u[1] * r;
+                const float h = wg.height(x, z);
+                if (phase == 0) {
+                    if (h < sea - 0.3f) { phase = 1; a[0] = x - u[0] * 2.0f; a[1] = z - u[1] * 2.0f; }
+                } else {
+                    const float da = std::sqrt((x - a[0]) * (x - a[0]) + (z - a[1]) * (z - a[1]));
+                    if (h > sea + 0.3f) { phase = 2; b[0] = x; b[1] = z; break; }
+                    if (da > 25.0f && h > sea - 1.2f) shoal.push_back(da);
+                }
+            }
+            // Shoal water is allowed within 25 m of EITHER shore.
+            if (phase == 2) {
+                const float total = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+                for (float da : shoal)
+                    if (da < total - 25.0f) deep = false;
+                if (deep && total > open_len && total < 2400.0f) {
+                    open_len = total;
+                    open_mid[0] = 0.5f * (a[0] + b[0]);
+                    open_mid[2] = 0.5f * (a[1] + b[1]);
+                }
+            }
+            if (phase != 2) continue;
+            const float len = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+            bool land = true;
+            for (float r = 5.0f; r <= 30.0f; r += 5.0f)
+                if (wg.height(b[0] + u[0] * r, b[1] + u[1] * r) < sea + 0.2f) land = false;
+            for (float r = 5.0f; r <= 15.0f; r += 5.0f)
+                if (wg.height(a[0] - u[0] * r, a[1] - u[1] * r) < sea + 0.2f) land = false;
+            if (std::getenv("BIOMES_RAFT_STRAITS"))
+                std::fprintf(f, "   bearing %3d: shore %.0f m out, %.0f m of water, deep %d, land %d\n", bi * 5,
+                             double(std::sqrt((a[0] - g_spawn.x) * (a[0] - g_spawn.x) + (a[1] - g_spawn.z) * (a[1] - g_spawn.z))),
+                             double(len), int(deep), int(land));
+            if (!deep || len < 150.0f || len > 650.0f) continue;
+            if (!land || len >= best.len) continue;
+            best = Strait{{a[0], a[1]}, {b[0], b[1]}, {u[0], u[1]}, len, true};
+        }
+        std::snprintf(buf, sizeof buf, "a strait near the spawn: %.0f m of water from (%.0f, %.0f) to (%.0f, %.0f), heading (%.2f, %.2f)",
+                      double(best.len), double(best.a[0]), double(best.a[1]), double(best.b[0]), double(best.b[1]),
+                      double(best.u[0]), double(best.u[1]));
+        check(best.ok, buf);
+        if (!best.ok) return finish();
+        const float* U = best.u;
+        const float yaw_m = std::atan2(U[0], U[1]);   // the bow out across the strait
+        const float fw[2] = {std::sin(yaw_m), std::cos(yaw_m)};
+        const float rt2[2] = {std::cos(yaw_m), -std::sin(yaw_m)};
+        // Where the raft is launched: the first point out from the shore with
+        // 0.9 m of water under its middle and four corners.
+        float P[3] = {best.a[0], sea, best.a[1]};
+        for (float r = 2.0f; r < 80.0f; r += 0.5f) {
+            const float x = best.a[0] + U[0] * r, z = best.a[1] + U[1] * r;
+            bool ok = true;
+            const float cy = std::cos(yaw_m), sy = std::sin(yaw_m);
+            const float pts[5][2] = {{0, 0}, {-1.1f, -1.6f}, {1.1f, -1.6f}, {-1.1f, 1.6f}, {1.1f, 1.6f}};
+            for (const auto& q : pts)
+                if (g_renderer.ground_below(x + q[0] * cy + q[1] * sy, z - q[0] * sy + q[1] * cy, sea + 2.0f) > sea - 0.9f) ok = false;
+            if (ok) { P[0] = x; P[2] = z; break; }
+        }
+        const float off_shore = std::sqrt((P[0] - best.a[0]) * (P[0] - best.a[0]) + (P[2] - best.a[1]) * (P[2] - best.a[1]));
+        std::fprintf(f, "   the launch: (%.1f, %.1f), %.1f m off the shore, 0.9 m of water under it\n", P[0], P[2], off_shore);
+
+        // Stream the shore in.
+        g_camera.x = best.a[0] - U[0] * 8.0f; g_camera.z = best.a[1] - U[1] * 8.0f;
+        g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, sea + 60.0f) + 3.0f;
+        for (int i = 0; i < 400 && !g_renderer.tree_field().settled(); ++i) { render(); Sleep(2); }
+        for (int i = 0; i < 60; ++i) render();
+
+        // --- B. made at a workbench and launched in the water ------------------
+        std::fprintf(f, "\nB. launched through build_frame and build_place\n");
+        const int bench_t = g_pieces.find("workbench");
+        float bench[3] = {best.a[0] - U[0] * 4.0f, 0.0f, best.a[1] - U[1] * 4.0f};
+        bench[1] = g_renderer.ground_below(bench[0], bench[2], sea + 40.0f);
+        const float brot[4] = {0.0f, std::sin(0.5f * yaw_m), 0.0f, std::cos(0.5f * yaw_m)};
+        uint32_t bench_id = bench_t >= 0 ? g_structures.place(bench_t, bench, brot, g_surv.game_seconds(), true) : 0;
+        build_world_changed();
+        check(bench_id != 0, "a workbench on the shore, behind the beach");
+        g_surv.give(g_items.find("wood"), 120);
+        g_surv.give(g_items.find("leather"), 30);
+        g_surv.give(g_items.find("wool"), 14);
+        {
+            const int hammer = g_items.find("hammer");
+            if (g_surv.inventory().count_of(hammer) == 0) g_surv.give(hammer, 1);
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == hammer) { g_surv.use_slot(i); break; }
+        }
+        build_refresh_menu();
+        g_build_recipe = -1;
+        for (size_t i = 0; i < g_build_menu.size(); ++i)
+            if (g_recipes[g_build_menu[i]].piece == "raft") g_build_recipe = g_build_menu[i];
+        check(hammer_in_hand() && g_build_recipe >= 0, "the raft is in the hammer's build menu once wood, leather and wool are held");
+        put_player(bench[0] - U[0] * 2.0f, bench[2] - U[1] * 2.0f);
+        {
+            const float tgt[3] = {bench[0] - U[0] * 3.0f + U[1] * 3.0f, bench[1], bench[2] - U[1] * 3.0f - U[0] * 3.0f};
+            aim_at(tgt);
+            build_frame(0.0f);
+            check(!g_ghost.ok && g_ghost.why.find("water") != std::string::npos,
+                  "aimed at dry ground, the ghost is red: " + g_ghost.why);
+        }
+        // Wading out beside where it goes, and aiming at the water.
+        put_player(P[0] - U[0] * 4.5f + U[1] * 1.0f, P[2] - U[1] * 4.5f - U[0] * 1.0f);
+        {
+            const float tgt[3] = {P[0], sea, P[2]};
+            aim_at(tgt);
+            build_frame(0.0f);
+            std::snprintf(buf, sizeof buf, "aimed at the water, it may go there%s%s (%.1f m from the bench)", g_ghost.ok ? "" : ": ",
+                          g_ghost.why.c_str(), double(std::sqrt((g_ghost.pos[0] - bench[0]) * (g_ghost.pos[0] - bench[0]) +
+                                                                 (g_ghost.pos[2] - bench[2]) * (g_ghost.pos[2] - bench[2]))));
+            check(g_ghost.ok && std::fabs(g_ghost.pos[1] - sea) < 0.01f, buf);
+            for (int i = 0; i < 10; ++i) render();
+            still("build/raft_ghost.bmp");
+            const int w0 = inv_of("wood"), l0 = inv_of("leather"), o0 = inv_of("wool");
+            build_place();
+            const int w1 = inv_of("wood"), l1 = inv_of("leather"), o1 = inv_of("wool");
+            std::snprintf(buf, sizeof buf, "launched: %zu raft, it cost %d wood, %d leather, %d wool", g_rafts.list().size(),
+                          w0 - w1, l0 - l1, o0 - o1);
+            check(g_rafts.list().size() == 1 && w0 - w1 == 50 && l0 - l1 == 12 && o0 - o1 == 6, buf);
+        }
+        const uint32_t raft_id = g_rafts.list().empty() ? 0 : g_rafts.list()[0].id;
+        {
+            // Out of the bench's reach: refused. The bench is taken away for
+            // it and put back.
+            g_structures.remove(bench_id);
+            build_world_changed();
+            const float tgt[3] = {P[0] + U[1] * 4.0f, sea, P[2] - U[0] * 4.0f};
+            aim_at(tgt);
+            build_frame(0.0f);
+            check(!g_ghost.ok && g_ghost.why.find("workbench") != std::string::npos,
+                  "with no workbench in reach it is refused: " + g_ghost.why);
+            bench_id = g_structures.place(bench_t, bench, brot, g_surv.game_seconds(), true);
+            build_world_changed();
+        }
+        {
+            const int hand = g_surv.equipped();
+            if (hand >= 0) g_surv.use_slot(hand);   // the hammer away: E is E
+        }
+
+        // --- D. sailing ------------------------------------------------------
+        std::fprintf(f, "\nD. sailing (trial rafts in the middle of the strait, the rafts alone on the CPU)\n");
+        // OPEN IN EVERY DIRECTION: a beam reach goes sideways too. The
+        // nearest point to the spawn with 2 m of water for 250 m all round.
+        {
+            bool got = false;
+            for (float rr = 200.0f; rr < 3000.0f && !got; rr += 100.0f)
+                for (int bi = 0; bi < 36 && !got; ++bi) {
+                    const float ang = 2.0f * kPiF * float(bi) / 36.0f;
+                    const float cx = g_spawn.x + std::sin(ang) * rr, cz = g_spawn.z + std::cos(ang) * rr;
+                    bool ok = true;
+                    for (int q = 0; q < 16 && ok; ++q)
+                        for (float d = 0.0f; d <= 250.0f && ok; d += 50.0f) {
+                            const float qa = 2.0f * kPiF * float(q) / 16.0f;
+                            if (wg.height(cx + std::sin(qa) * d, cz + std::cos(qa) * d) > sea - 2.0f) ok = false;
+                        }
+                    if (ok) { open_mid[0] = cx; open_mid[2] = cz; open_len = 500.0f; got = true; }
+                }
+        }
+        const float mid[3] = {open_mid[0], sea, open_mid[2]};
+        std::fprintf(f, "   the trials at (%.0f, %.0f), %.0f m of open water across\n", double(mid[0]), double(mid[2]),
+                     double(open_len));
+        auto trial = [&](float yaw) {
+            const uint32_t id = g_rafts.add(rt, mid, yaw);
+            g_rafts.board(id);
+            return id;
+        };
+        auto fwd_speed = [&](uint32_t id) {
+            const engine::build::Raft* r = g_rafts.find(id);
+            return r ? r->vel[0] * std::sin(r->yaw) + r->vel[1] * std::cos(r->yaw) : 0.0f;
+        };
+        // Steady speed along the heading: the mean of the last 10 s.
+        auto run = [&](uint32_t id, int ladder, float secs) {
+            g_rafts.find(id)->ladder = ladder;
+            double sum = 0.0;
+            int n = 0;
+            const float tail = secs - 10.0f;
+            float tt = 0.0f;
+            sim(secs, [&] { tt += dt; if (tt > tail) { sum += fwd_speed(id); ++n; } });
+            return n ? float(sum / n) : 0.0f;
+        };
+        // THE TRIALS TAKE THE MEAN WIND. The game's is the mean times the
+        // gust field at the raft (0.3 to 2.2 of it, in cells ~90 x 45 m),
+        // and a 40 s run crosses several cells: what it measured was the
+        // gusts. The law is checked on the mean; the crossing (K) sails in
+        // the gusts.
+        g_rafts.set_world(
+            raft_water_y,
+            [](float, float, float out[2]) {
+                const engine::WeatherState& w = g_renderer.weather_state();
+                out[0] = w.wind_dir[0] * w.wind_speed;
+                out[1] = w.wind_dir[1] * w.wind_speed;
+            },
+            [](float x, float y, float z) { return g_renderer.edited_density(x, y, z) > 0.0f; },
+            [](float x, float z, float from_y) { return g_renderer.ground_below(x, z, from_y); });
+        float lv[5] = {0, 0, 0, 0, 0};
+        wind(6.0f, fw[0], fw[1]);
+        for (int l = 0; l <= 4; ++l) {
+            if (l == 1) continue;   // the paddle, below
+            const uint32_t id = trial(yaw_m);
+            lv[l] = run(id, l, 40.0f);
+            g_rafts.remove(id);
+        }
+        std::snprintf(buf, sizeof buf, "before a 6 m/s wind: stopped %.2f, reefed %.2f, half %.2f, full %.2f m/s",
+                      double(lv[0]), double(lv[2]), double(lv[3]), double(lv[4]));
+        check(lv[0] < lv[2] && lv[2] < lv[3] && lv[3] < lv[4] && lv[4] > 2.0f && lv[4] < 4.5f && lv[0] < 0.9f, buf);
+        float beam = 0.0f, head = 0.0f, quarter = 0.0f;
+        {
+            wind(6.0f, rt2[0], rt2[1]);
+            uint32_t id = trial(yaw_m);
+            beam = run(id, 4, 40.0f);
+            g_rafts.remove(id);
+            wind(6.0f, -fw[0], -fw[1]);
+            id = trial(yaw_m);
+            head = run(id, 4, 40.0f);
+            g_rafts.remove(id);
+            wind(6.0f, 0.7071f * (fw[0] + rt2[0]), 0.7071f * (fw[1] + rt2[1]));
+            id = trial(yaw_m);
+            quarter = run(id, 4, 40.0f);
+            g_rafts.remove(id);
+        }
+        std::snprintf(buf, sizeof buf, "full sail, the wind on the quarter %.2f, on the beam %.2f, dead ahead %.2f m/s "
+                      "(running %.2f): a square sail does not beat upwind", double(quarter), double(beam), double(head), double(lv[4]));
+        check(quarter > beam && beam > 0.3f && beam < lv[4] && head <= 0.05f, buf);
+        float pf = 0.0f, pb = 0.0f;
+        {
+            wind(0.0f, fw[0], fw[1]);
+            uint32_t id = trial(yaw_m);
+            pf = run(id, 1, 30.0f);
+            g_rafts.remove(id);
+            id = trial(yaw_m);
+            pb = run(id, -1, 30.0f);
+            g_rafts.remove(id);
+        }
+        std::snprintf(buf, sizeof buf, "in a calm the rudder sculls it: %.2f m/s forward, %.2f back", double(pf), double(pb));
+        check(pf > 0.8f && pf < 1.6f && pb < -0.5f && pb > -1.3f, buf);
+        // THE TILLER: D (starboard) turns the bow to the CAMERA'S right, the
+        // camera behind the raft looking along its bow.
+        {
+            const uint32_t id = trial(yaw_m);
+            g_rafts.find(id)->ladder = 1;
+            sim(8.0f, nullptr);
+            const float y0 = g_rafts.find(id)->yaw;
+            sim(5.0f, [&] { g_rafts.steer(1.0f); });
+            const float y1 = g_rafts.find(id)->yaw;
+            float cf[3], cr[3], cu[3];
+            engine::Camera cam = g_camera;
+            cam.yaw = y0;
+            cam.pitch = 0.0f;
+            cam.basis(cf, cr, cu);
+            const float nf[2] = {std::sin(y1), std::cos(y1)};
+            const float rate = std::fabs(y1 - y0) / 5.0f;
+            std::snprintf(buf, sizeof buf, "paddling, the tiller to starboard turns her %.1f deg/s, to the camera's right (%.2f)",
+                          double(rate * 57.2958f), double(nf[0] * cr[0] + nf[1] * cr[2]));
+            check(y1 < y0 && nf[0] * cr[0] + nf[1] * cr[2] > 0.1f && rate > 0.1f, buf);
+            g_rafts.remove(id);
+            wind(6.0f, fw[0], fw[1]);
+            const uint32_t id2 = trial(yaw_m);
+            g_rafts.find(id2)->ladder = 4;
+            sim(25.0f, nullptr);
+            const float z0 = g_rafts.find(id2)->yaw;
+            sim(3.0f, [&] { g_rafts.steer(-1.0f); });
+            const float rate2 = std::fabs(g_rafts.find(id2)->yaw - z0) / 3.0f;
+            std::snprintf(buf, sizeof buf, "under full sail the tiller to port turns her %.1f deg/s, faster than paddling",
+                          double(rate2 * 57.2958f));
+            check(g_rafts.find(id2)->yaw > z0 && rate2 > rate, buf);
+            g_rafts.remove(id2);
+        }
+
+        rafts_setup();   // the gusts back
+        // --- E. the waves -----------------------------------------------------
+        std::fprintf(f, "\nE. the waves\n");
+        {
+            struct Ride { float heave, worst, rms, gap, drift; };
+            auto ride = [&](float storm, float swell, bool manned) {
+                if (storm >= 0.0f) g_renderer.set_sea_state(storm);
+                else g_renderer.weather().set_wind(0.0f);
+                g_renderer.weather().set_swell(swell);
+                sync_sea(float(T));
+                const uint32_t id = g_rafts.add(rt, mid, yaw_m);
+                if (manned) g_rafts.board(id); else g_rafts.leave();
+                Ride o = {};
+                float lo = 1e9f, hi = -1e9f;
+                double s2 = 0.0, sg = 0.0;
+                int n = 0;
+                sim(15.0f, nullptr);   // settle onto the water
+                const float x0 = g_rafts.find(id)->pos[0], z0 = g_rafts.find(id)->pos[2];
+                sim(60.0f, [&] {
+                    const engine::build::Raft* r = g_rafts.find(id);
+                    lo = (std::min)(lo, r->pos[1]);
+                    hi = (std::max)(hi, r->pos[1]);
+                    o.worst = (std::max)(o.worst, (std::max)(std::fabs(r->pitch), std::fabs(r->roll)));
+                    s2 += double(r->pitch) * r->pitch + double(r->roll) * r->roll;
+                    sg += std::fabs(double(r->pos[1] - raft_water_y(r->pos[0], r->pos[2])));
+                    ++n;
+                });
+                const engine::build::Raft* r = g_rafts.find(id);
+                o.drift = std::sqrt((r->pos[0] - x0) * (r->pos[0] - x0) + (r->pos[2] - z0) * (r->pos[2] - z0));
+                o.heave = hi - lo;
+                o.rms = float(std::sqrt(s2 / (2.0 * (n > 0 ? n : 1)))) * 57.2958f;
+                o.worst *= 57.2958f;
+                o.gap = float(sg / (n > 0 ? n : 1));
+                g_rafts.remove(id);
+                return o;
+            };
+            const float tmax = g_pieces[rt].vessel.max_tilt_deg;
+            const Ride a = ride(0.92f, 3.0f, false);
+            std::snprintf(buf, sizeof buf, "a storm (dial 0.92, 3 m swell), empty: heaves %.2f m, pitch and roll %.1f deg rms "
+                          "(the worst %.1f against a clamp of %.0f), %.2f m off the water on average, drifted %.2f m",
+                          double(a.heave), double(a.rms), double(a.worst), double(tmax), double(a.gap), double(a.drift));
+            check(a.heave > 0.5f && a.rms > 1.0f && a.worst <= tmax + 0.01f && a.gap < 0.15f * a.heave + 0.05f &&
+                  a.drift < 1.5f, buf);
+            const Ride b = ride(0.92f, 3.0f, true);
+            std::snprintf(buf, sizeof buf, "... manned, sail stowed: never over the clamp (worst %.1f deg), drifting with the gale %.1f m",
+                          double(b.worst), double(b.drift));
+            check(b.worst <= tmax + 0.01f, buf);
+            const Ride c = ride(-1.0f, 0.0f, false);
+            std::snprintf(buf, sizeof buf, "a flat calm: heaves %.3f m, tilts %.2f deg rms (a storm %.1f)", double(c.heave),
+                          double(c.rms), double(a.rms));
+            check(c.heave < 0.1f && c.rms < 0.5f && a.rms > 4.0f * c.rms, buf);
+            g_renderer.weather().set_swell(0.0f);
+        }
+
+        // --- C. boarded through E ---------------------------------------------
+        std::fprintf(f, "\nC. boarded through E\n");
+        wind(0.0f, fw[0], fw[1]);
+        {
+            const engine::build::Raft* r = g_rafts.find(raft_id);
+            check(r != nullptr, "the launched raft is still there");
+            if (r) {
+                // Wading at its stern, looking at it.
+                put_player(r->pos[0] - fw[0] * 2.4f, r->pos[2] - fw[1] * 2.4f);
+                r = g_rafts.find(raft_id);
+                const float tgt[3] = {r->pos[0], r->pos[1] + 0.1f, r->pos[2]};
+                aim_at(tgt);
+                update_prompt();
+                check(g_prompt.find("[E] Board the raft") != std::string::npos, "facing it, the prompt: " + g_prompt);
+                pick_up();
+                float seat[3];
+                g_rafts.seat(*g_rafts.find(raft_id), seat);
+                std::snprintf(buf, sizeof buf, "E boards it: aboard %s, held %s, the feet %.2f m from the seat",
+                              raft_aboard() ? "yes" : "no", g_physics.character_held() ? "yes" : "no",
+                              double(std::sqrt((g_feet[0] - seat[0]) * (g_feet[0] - seat[0]) + (g_feet[1] - seat[1]) * (g_feet[1] - seat[1]) +
+                                               (g_feet[2] - seat[2]) * (g_feet[2] - seat[2]))));
+                check(raft_aboard() && raft_aboard()->id == raft_id && g_physics.character_held(), buf);
+                for (int i = 0; i < 30; ++i) frame(false);
+                check(g_physics.medium() == engine::Medium::Dry && !g_physics.sea_present(),
+                      "seated, the body is dry: no swimming, no breath");
+                g_camera.yaw = g_rafts.find(raft_id)->yaw + 0.5f;
+                g_camera.pitch = -0.2f;
+                for (int i = 0; i < 20; ++i) { place_walk_camera(dt); frame(true); }
+                still("build/raft_aboard.bmp");
+            }
+        }
+
+        // --- F. ramming the shore -----------------------------------------------
+        std::fprintf(f, "\nF. ramming the shore\n");
+        {
+            // Sailed at the near shore before an 8 m/s wind.
+            const float back = yaw_m + kPiF;
+            const float at[3] = {best.a[0] + U[0] * (off_shore + 35.0f), sea, best.a[1] + U[1] * (off_shore + 35.0f)};
+            const uint32_t keep = g_rafts.aboard();
+            const uint32_t id = g_rafts.add(rt, at, back);
+            g_rafts.board(id);
+            g_rafts.find(id)->ladder = 4;
+            wind(8.0f, -fw[0], -fw[1]);
+            const float h0 = g_rafts.find(id)->health;
+            const uint64_t rams0 = g_raft_rams;
+            float top = 0.0f;
+            sim(30.0f, [&] { top = (std::max)(top, std::fabs(fwd_speed(id))); });
+            const engine::build::Raft* r = g_rafts.find(id);
+            const float sp = r ? std::sqrt(r->vel[0] * r->vel[0] + r->vel[1] * r->vel[1]) : 0.0f;
+            std::snprintf(buf, sizeof buf, "sailed at it at up to %.1f m/s: %llu ram(s), hull %.0f -> %.0f, now %.2f m/s, %d hull points aground",
+                          double(top), static_cast<unsigned long long>(g_raft_rams - rams0), double(h0),
+                          r ? double(r->health) : 0.0, double(sp), r ? r->contacts : -1);
+            check(r && g_raft_rams > rams0 && r->health < h0 - 40.0f && sp < 1.0f, buf);
+            if (r) {
+                // A crest may carry it a little way up a gentle beach, as it
+                // would; it must not be driven up onto DRY land.
+                const float gm = g_renderer.ground_below(r->pos[0], r->pos[2], sea + 3.0f);
+                std::snprintf(buf, sizeof buf, "it stopped at the water's edge, not up the beach: its middle over ground %.2f m from the sea's level",
+                              double(gm - sea));
+                check(gm < sea + 0.25f, buf);
+                // Backed off fifteen metres and PADDLED into the same beach:
+                // grounded, and free.
+                const float h1 = r->health;
+                engine::build::Raft* rw = g_rafts.find(id);
+                rw->pos[0] += U[0] * 15.0f;
+                rw->pos[2] += U[1] * 15.0f;
+                rw->vel[0] = rw->vel[1] = 0.0f;
+                rw->yaw_rate = 0.0f;
+                rw->contacts = 0;
+                rw->ladder = 1;
+                wind(0.0f, fw[0], fw[1]);
+                const uint64_t rams1 = g_raft_rams;
+                float top2 = 0.0f;
+                sim(30.0f, [&] { top2 = (std::max)(top2, std::fabs(fwd_speed(id))); });
+                std::snprintf(buf, sizeof buf, "backed off and paddled onto it at up to %.2f m/s: aground (%d points), and it cost nothing (%.0f -> %.0f)",
+                              double(top2), g_rafts.find(id)->contacts, double(h1), double(g_rafts.find(id)->health));
+                const engine::build::Raft* rp = g_rafts.find(id);
+                check(g_raft_rams == rams1 && rp->health == h1 && rp->contacts > 0 && top2 > 0.8f, buf);
+            }
+            g_rafts.remove(id);
+            g_rafts.board(keep);
+        }
+
+        // --- G. a mimic's blow --------------------------------------------------
+        std::fprintf(f, "\nG. a mimic in the water strikes at the passenger: the hull takes it\n");
+        {
+            const int mimic = g_creatures_ok ? g_creature_table.find("mimic") : -1;
+            const engine::build::Raft* r = g_rafts.find(raft_id);
+            check(mimic >= 0 && r && raft_aboard(), "a mimic kind, and the passenger aboard");
+            if (mimic >= 0 && r) {
+                for (int i = 0; i < 10; ++i) frame(false);
+                r = g_rafts.find(raft_id);
+                const float rx = std::cos(r->yaw), rz = -std::sin(r->yaw);
+                const float mp[3] = {r->pos[0] + rx * 1.6f, r->water_y - engine::PhysicsWorld::kFloatDepth, r->pos[2] + rz * 1.6f};
+                const float face = std::atan2(g_feet[0] - mp[0], g_feet[2] - mp[2]);
+                const uint32_t mob_id = g_creatures.spawn_at(mimic, mp, face, g_surv.game_seconds());
+                engine::mobs::Mob* m = g_creatures.find_live(mob_id);
+                const float h0 = r->health, hp0 = g_surv.health();
+                const uint64_t st0 = g_raft_struck;
+                const bool began = m && g_combat.begin(*m, 0);
+                for (int i = 0; i < 120; ++i) combat_frame(dt);
+                r = g_rafts.find(raft_id);
+                const float dmg = g_creature_table.kinds[size_t(mimic)].attack.damage;
+                std::snprintf(buf, sizeof buf, "a swing begun %s; the hull %.0f -> %.0f (its blow is %.0f), the passenger %.0f -> %.0f",
+                              began ? "yes" : "no", double(h0), r ? double(r->health) : 0.0, double(dmg), double(hp0), double(g_surv.health()));
+                check(began && r && g_raft_struck == st0 + 1 && std::fabs((h0 - r->health) - dmg) < 0.01f && g_surv.health() == hp0, buf);
+                g_creatures.clear();
+                g_combat.clear();
+            }
+        }
+
+        // --- J. saved and loaded, aboard ------------------------------------------
+        std::fprintf(f, "\nJ. saved with the world, aboard\n");
+        {
+            const engine::build::Raft before = *g_rafts.find(raft_id);
+            const std::string dir = "build/raft_test/world";
+            std::string err;
+            check(save_world(dir, err), "saved " + err);
+            g_rafts.clear();
+            g_physics.set_character_held(false);
+            const WorldLoad wl = load_world(dir);
+            const engine::build::Raft* r = g_rafts.find(raft_id);
+            std::snprintf(buf, sizeof buf, "loaded: %zu raft, %.3f m from where it was, heading %.4f against %.4f, hull %.0f (%.0f), "
+                          "aboard %s %s", g_rafts.list().size(),
+                          r ? double(std::sqrt((r->pos[0] - before.pos[0]) * (r->pos[0] - before.pos[0]) +
+                                               (r->pos[2] - before.pos[2]) * (r->pos[2] - before.pos[2]))) : -1.0,
+                          r ? double(r->yaw) : 0.0, double(before.yaw), r ? double(r->health) : 0.0, double(before.health),
+                          raft_aboard() ? "yes" : "no", wl.err.c_str());
+            check(r && g_rafts.list().size() == 1 && std::fabs(r->pos[0] - before.pos[0]) < 0.01f &&
+                  std::fabs(r->pos[2] - before.pos[2]) < 0.01f && std::fabs(r->yaw - before.yaw) < 1e-3f &&
+                  std::fabs(r->health - before.health) < 0.01f && raft_aboard() && g_physics.character_held(), buf);
+        }
+
+        // --- K. the strait crossed ------------------------------------------------
+        std::fprintf(f, "\nK. the strait crossed, on the tiller and the ladder alone\n");
+        {
+            // A fair wind: 6 m/s, thirty degrees off the line of the crossing,
+            // gusting as the weather gusts.
+            const float wa = yaw_m + 0.52f;
+            wind(6.0f, std::sin(wa), std::cos(wa));
+            engine::build::Raft* r = g_rafts.find(raft_id);
+            r->pos[0] = P[0]; r->pos[2] = P[2]; r->yaw = yaw_m; r->vel[0] = r->vel[1] = 0.0f; r->yaw_rate = 0.0f;
+            r->ladder = 0;
+            for (int i = 0; i < 30; ++i) frame(false);
+            const std::vector<std::pair<int, int>> bag = bag_of();
+            const float hp0 = g_surv.health();
+            const float target[2] = {best.b[0] + U[0] * 6.0f, best.b[1] + U[1] * 6.0f};
+            const double t0 = T;
+            const uint64_t rams0 = g_raft_rams;
+            bool arrived = false, shot = false;
+            int frames = 0;
+            float top = 0.0f;
+            while (T - t0 < 900.0) {
+                r = g_rafts.find(raft_id);
+                if (!r) break;
+                const float dx = target[0] - r->pos[0], dz = target[1] - r->pos[2];
+                const float want = std::atan2(dx, dz);
+                float err = want - r->yaw;
+                err -= 2.0f * kPiF * std::floor((err + kPiF) / (2.0f * kPiF));
+                // +yaw is LEFT, and the tiller to starboard (+) is -yaw.
+                g_rafts.steer((std::max)(-1.0f, (std::min)(1.0f, -err * 3.0f)));
+                // The sail while the wind is not ahead of the way to go, else
+                // the paddle.
+                const engine::WeatherState& w = g_renderer.weather_state();
+                const float dl = (std::max)(0.01f, std::sqrt(dx * dx + dz * dz));
+                const float fair = (w.wind_dir[0] * dx + w.wind_dir[1] * dz) / dl;
+                const int lad = fair > -0.2f ? 4 : 1;
+                g_rafts.step_ladder(lad - r->ladder);
+                frame(frames % 6 == 0);
+                ++frames;
+                r = g_rafts.find(raft_id);
+                if (!r) break;
+                top = (std::max)(top, std::sqrt(r->vel[0] * r->vel[0] + r->vel[1] * r->vel[1]));
+                g_camera.yaw = r->yaw + 0.35f;
+                g_camera.pitch = -0.2f;
+                place_walk_camera(dt);
+                const float done = std::sqrt((r->pos[0] - P[0]) * (r->pos[0] - P[0]) + (r->pos[2] - P[2]) * (r->pos[2] - P[2]));
+                if (!shot && done > 0.4f * best.len) {
+                    still("build/raft_crossing.bmp");
+                    shot = true;
+                }
+                float off[3];
+                if (done > 0.5f * best.len && g_rafts.step_off_point(*r, off)) { arrived = true; break; }
+            }
+            const double took = T - t0;
+            r = g_rafts.find(raft_id);
+            std::snprintf(buf, sizeof buf, "across %.0f m of water in %.0f s (%.1f min, %.2f m/s made good, %.1f at best), %llu ram(s)",
+                          double(best.len), took, took / 60.0, double(best.len) / (took > 0 ? took : 1.0), double(top),
+                          static_cast<unsigned long long>(g_raft_rams - rams0));
+            check(arrived && r, buf);
+            if (arrived && r) {
+                g_rafts.find(raft_id)->ladder = 0;
+                update_prompt();
+                check(g_prompt.find("[E] step off") != std::string::npos, "aboard, the prompt: " + g_prompt);
+                pick_up();
+                for (int i = 0; i < 60; ++i) frame(i % 10 == 0);
+                const float gy = g_renderer.ground_below(g_feet[0], g_feet[2], g_feet[1] + 1.0f);
+                std::snprintf(buf, sizeof buf, "E steps ashore at (%.1f, %.2f, %.1f): %s, %s, the ground %.2f m over the sea, %.0f m from the far shore",
+                              double(g_feet[0]), double(g_feet[1]), double(g_feet[2]), raft_aboard() ? "still aboard" : "off",
+                              g_physics.medium() == engine::Medium::Dry ? "dry" : "WET", double(gy - sea),
+                              double(std::sqrt((g_feet[0] - best.b[0]) * (g_feet[0] - best.b[0]) + (g_feet[2] - best.b[1]) * (g_feet[2] - best.b[1]))));
+                check(!raft_aboard() && !g_physics.character_held() && g_physics.medium() == engine::Medium::Dry &&
+                      g_physics.submersion() <= 0.0f && gy > sea, buf);
+                const std::vector<std::pair<int, int>> now = bag_of();
+                std::snprintf(buf, sizeof buf, "the inventory arrived intact (%zu stacks), and the passenger's health (%.0f -> %.0f)",
+                              now.size(), double(hp0), double(g_surv.health()));
+                check(now == bag && g_surv.health() >= hp0, buf);
+                const engine::build::Raft* rr = g_rafts.find(raft_id);
+                if (rr) {
+                    g_camera.yaw = std::atan2(rr->pos[0] - g_feet[0], rr->pos[2] - g_feet[2]);
+                    g_camera.pitch = -0.12f;
+                    for (int i = 0; i < 10; ++i) { place_walk_camera(dt); frame(true); }
+                    still("build/raft_ashore.bmp");
+                }
+            }
+        }
+
+        // --- I. the hammer takes it back ---------------------------------------------
+        std::fprintf(f, "\nI. the hammer takes it back, in full\n");
+        {
+            const int hammer = g_items.find("hammer");
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == hammer) { g_surv.use_slot(i); break; }
+            const engine::build::Raft* r = g_rafts.find(raft_id);
+            if (r) {
+                const float tgt[3] = {r->pos[0], r->pos[1] + 0.1f, r->pos[2]};
+                aim_at(tgt);
+                const int w0 = inv_of("wood"), l0 = inv_of("leather"), o0 = inv_of("wool");
+                build_remove();
+                std::snprintf(buf, sizeof buf, "middle click: %zu rafts left, %d wood, %d leather, %d wool back",
+                              g_rafts.list().size(), inv_of("wood") - w0, inv_of("leather") - l0, inv_of("wool") - o0);
+                check(g_rafts.find(raft_id) == nullptr && inv_of("wood") - w0 == 50 && inv_of("leather") - l0 == 12 &&
+                      inv_of("wool") - o0 == 6, buf);
+            } else {
+                check(false, "no raft to take back");
+            }
+            const int hand = g_surv.equipped();
+            if (hand >= 0) g_surv.use_slot(hand);
+        }
+
+        // --- H. sunk under the passenger ----------------------------------------------
+        std::fprintf(f, "\nH. sunk under the passenger\n");
+        {
+            const uint32_t id = g_rafts.add(rt, mid, yaw_m);
+            g_rafts.board(id);
+            raft_hold_passenger();
+            g_physics.place_character(g_feet[0], g_feet[1], g_feet[2]);
+            for (int i = 0; i < 30; ++i) frame(false);
+            const std::vector<std::pair<int, int>> bag = bag_of();
+            const uint64_t sunk0 = g_raft_sunk;
+            raft_take_blow(id, 9999.0f);
+            const bool thrown = !raft_aboard();
+            for (int i = 0; i < 240; ++i) frame(false);
+            const std::vector<std::pair<int, int>> now = bag_of();
+            std::snprintf(buf, sizeof buf, "at zero health: thrown off %s, gone under %s, the passenger %s, the inventory %s",
+                          thrown ? "yes" : "no", (g_rafts.find(id) == nullptr && g_raft_sunk == sunk0 + 1) ? "yes" : "no",
+                          g_physics.medium() == engine::Medium::Swimming ? "swimming" : "NOT swimming", now == bag ? "intact" : "CHANGED");
+            check(thrown && g_rafts.find(id) == nullptr && g_raft_sunk == sunk0 + 1 &&
+                  g_physics.medium() == engine::Medium::Swimming && now == bag && !g_physics.character_held(), buf);
+        }
+        return finish();
+    }
+
     if (dive_mode) {
         // --dive-test: is TIN gated by depth, as ADR-015 phase 7 says? The
         // tin bed nearest the spawn, on the floor of a drowned aqueduct;
@@ -36984,11 +38100,21 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // Ctrl dives. Space is both jump and swim-up, so the way out of
             // the water is the key you would already be pressing.
             const float swim = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? -1.0f : 0.0f;
-            step_window_physics(float(dt), t, vx, vz, jump, swim);
+            // ABOARD A RAFT (ADR-023) the keys are the raft's: A/D the
+            // tiller, W/S the ladder. The body sits.
+            if (raft_aboard()) {
+                raft_controls(g_captured && GetForegroundWindow() == hwnd);
+                walk_moving = walk_sprinting = false;
+            }
+            raft_frame(float(dt));
+            const bool seated = raft_aboard() != nullptr;
+            step_window_physics(float(dt), t, seated ? 0.0f : vx, seated ? 0.0f : vz, seated ? false : jump,
+                                seated ? 0.0f : swim);
             cpu.lap("physics (step, terrain sync)");
             update_character(float(dt), t, vx, vz);
             cpu.lap("character animation");
         } else {
+            if (!g_paused) raft_frame(float(dt));
             step_window_physics(float(dt), t, 0.0f, 0.0f, false, 0.0f);
             cpu.lap("physics (step, terrain sync)");
         }
